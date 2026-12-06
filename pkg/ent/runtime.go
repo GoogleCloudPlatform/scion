@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -1138,6 +1139,20 @@ func init() {
 	chatretentionrunDescID := chatretentionrunFields[0].Descriptor()
 	// chatretentionrun.DefaultID holds the default value on creation for the id field.
 	chatretentionrun.DefaultID = chatretentionrunDescID.Default.(func() uuid.UUID)
+	chattriggerbindingFields := schema.ChatTriggerBinding{}.Fields()
+	_ = chattriggerbindingFields
+	// chattriggerbindingDescBoundBy is the schema descriptor for bound_by field.
+	chattriggerbindingDescBoundBy := chattriggerbindingFields[3].Descriptor()
+	// chattriggerbinding.BoundByValidator is a validator for the "bound_by" field. It is called by the builders before save.
+	chattriggerbinding.BoundByValidator = chattriggerbindingDescBoundBy.Validators[0].(func(string) error)
+	// chattriggerbindingDescCreatedAt is the schema descriptor for created_at field.
+	chattriggerbindingDescCreatedAt := chattriggerbindingFields[4].Descriptor()
+	// chattriggerbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
+	chattriggerbinding.DefaultCreatedAt = chattriggerbindingDescCreatedAt.Default.(func() time.Time)
+	// chattriggerbindingDescID is the schema descriptor for id field.
+	chattriggerbindingDescID := chattriggerbindingFields[0].Descriptor()
+	// chattriggerbinding.DefaultID holds the default value on creation for the id field.
+	chattriggerbinding.DefaultID = chattriggerbindingDescID.Default.(func() uuid.UUID)
 	commandrequestFields := schema.CommandRequest{}.Fields()
 	_ = commandrequestFields
 	// commandrequestDescKey is the schema descriptor for key field.
@@ -4774,24 +4789,28 @@ func init() {
 	triggerDescMaxConcurrentDispatches := triggerFields[19].Descriptor()
 	// trigger.DefaultMaxConcurrentDispatches holds the default value on creation for the max_concurrent_dispatches field.
 	trigger.DefaultMaxConcurrentDispatches = triggerDescMaxConcurrentDispatches.Default.(int)
+	// triggerDescIncludeAgentMessages is the schema descriptor for include_agent_messages field.
+	triggerDescIncludeAgentMessages := triggerFields[20].Descriptor()
+	// trigger.DefaultIncludeAgentMessages holds the default value on creation for the include_agent_messages field.
+	trigger.DefaultIncludeAgentMessages = triggerDescIncludeAgentMessages.Default.(bool)
 	// triggerDescStatus is the schema descriptor for status field.
-	triggerDescStatus := triggerFields[21].Descriptor()
+	triggerDescStatus := triggerFields[22].Descriptor()
 	// trigger.DefaultStatus holds the default value on creation for the status field.
 	trigger.DefaultStatus = triggerDescStatus.Default.(string)
 	// triggerDescFireCount is the schema descriptor for fire_count field.
-	triggerDescFireCount := triggerFields[26].Descriptor()
+	triggerDescFireCount := triggerFields[27].Descriptor()
 	// trigger.DefaultFireCount holds the default value on creation for the fire_count field.
 	trigger.DefaultFireCount = triggerDescFireCount.Default.(int)
 	// triggerDescErrorCount is the schema descriptor for error_count field.
-	triggerDescErrorCount := triggerFields[27].Descriptor()
+	triggerDescErrorCount := triggerFields[28].Descriptor()
 	// trigger.DefaultErrorCount holds the default value on creation for the error_count field.
 	trigger.DefaultErrorCount = triggerDescErrorCount.Default.(int)
 	// triggerDescCreated is the schema descriptor for created field.
-	triggerDescCreated := triggerFields[29].Descriptor()
+	triggerDescCreated := triggerFields[30].Descriptor()
 	// trigger.DefaultCreated holds the default value on creation for the created field.
 	trigger.DefaultCreated = triggerDescCreated.Default.(func() time.Time)
 	// triggerDescUpdated is the schema descriptor for updated field.
-	triggerDescUpdated := triggerFields[30].Descriptor()
+	triggerDescUpdated := triggerFields[31].Descriptor()
 	// trigger.DefaultUpdated holds the default value on creation for the updated field.
 	trigger.DefaultUpdated = triggerDescUpdated.Default.(func() time.Time)
 	// trigger.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -4850,20 +4869,28 @@ func init() {
 	triggereventDescPayloadBytes := triggereventFields[15].Descriptor()
 	// triggerevent.DefaultPayloadBytes holds the default value on creation for the payload_bytes field.
 	triggerevent.DefaultPayloadBytes = triggereventDescPayloadBytes.Default.(int)
+	// triggereventDescFacts is the schema descriptor for facts field.
+	triggereventDescFacts := triggereventFields[16].Descriptor()
+	// triggerevent.DefaultFacts holds the default value on creation for the facts field.
+	triggerevent.DefaultFacts = triggereventDescFacts.Default.(string)
+	// triggereventDescOrigin is the schema descriptor for origin field.
+	triggereventDescOrigin := triggereventFields[17].Descriptor()
+	// triggerevent.DefaultOrigin holds the default value on creation for the origin field.
+	triggerevent.DefaultOrigin = triggereventDescOrigin.Default.(string)
 	// triggereventDescStatus is the schema descriptor for status field.
-	triggereventDescStatus := triggereventFields[16].Descriptor()
+	triggereventDescStatus := triggereventFields[18].Descriptor()
 	// triggerevent.DefaultStatus holds the default value on creation for the status field.
 	triggerevent.DefaultStatus = triggereventDescStatus.Default.(string)
 	// triggereventDescMatchCount is the schema descriptor for match_count field.
-	triggereventDescMatchCount := triggereventFields[17].Descriptor()
+	triggereventDescMatchCount := triggereventFields[19].Descriptor()
 	// triggerevent.DefaultMatchCount holds the default value on creation for the match_count field.
 	triggerevent.DefaultMatchCount = triggereventDescMatchCount.Default.(int)
 	// triggereventDescFireCount is the schema descriptor for fire_count field.
-	triggereventDescFireCount := triggereventFields[18].Descriptor()
+	triggereventDescFireCount := triggereventFields[20].Descriptor()
 	// triggerevent.DefaultFireCount holds the default value on creation for the fire_count field.
 	triggerevent.DefaultFireCount = triggereventDescFireCount.Default.(int)
 	// triggereventDescCreated is the schema descriptor for created field.
-	triggereventDescCreated := triggereventFields[21].Descriptor()
+	triggereventDescCreated := triggereventFields[23].Descriptor()
 	// triggerevent.DefaultCreated holds the default value on creation for the created field.
 	triggerevent.DefaultCreated = triggereventDescCreated.Default.(func() time.Time)
 	// triggereventDescID is the schema descriptor for id field.

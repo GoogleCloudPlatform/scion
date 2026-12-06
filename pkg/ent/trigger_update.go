@@ -585,6 +585,20 @@ func (_u *TriggerUpdate) AddMaxConcurrentDispatches(v int) *TriggerUpdate {
 	return _u
 }
 
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (_u *TriggerUpdate) SetIncludeAgentMessages(v bool) *TriggerUpdate {
+	_u.mutation.SetIncludeAgentMessages(v)
+	return _u
+}
+
+// SetNillableIncludeAgentMessages sets the "include_agent_messages" field if the given value is not nil.
+func (_u *TriggerUpdate) SetNillableIncludeAgentMessages(v *bool) *TriggerUpdate {
+	if v != nil {
+		_u.SetIncludeAgentMessages(*v)
+	}
+	return _u
+}
+
 // SetNotify sets the "notify" field.
 func (_u *TriggerUpdate) SetNotify(v string) *TriggerUpdate {
 	_u.mutation.SetNotify(v)
@@ -992,6 +1006,9 @@ func (_u *TriggerUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedMaxConcurrentDispatches(); ok {
 		_spec.AddField(trigger.FieldMaxConcurrentDispatches, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IncludeAgentMessages(); ok {
+		_spec.SetField(trigger.FieldIncludeAgentMessages, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Notify(); ok {
 		_spec.SetField(trigger.FieldNotify, field.TypeString, value)
@@ -1623,6 +1640,20 @@ func (_u *TriggerUpdateOne) AddMaxConcurrentDispatches(v int) *TriggerUpdateOne 
 	return _u
 }
 
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (_u *TriggerUpdateOne) SetIncludeAgentMessages(v bool) *TriggerUpdateOne {
+	_u.mutation.SetIncludeAgentMessages(v)
+	return _u
+}
+
+// SetNillableIncludeAgentMessages sets the "include_agent_messages" field if the given value is not nil.
+func (_u *TriggerUpdateOne) SetNillableIncludeAgentMessages(v *bool) *TriggerUpdateOne {
+	if v != nil {
+		_u.SetIncludeAgentMessages(*v)
+	}
+	return _u
+}
+
 // SetNotify sets the "notify" field.
 func (_u *TriggerUpdateOne) SetNotify(v string) *TriggerUpdateOne {
 	_u.mutation.SetNotify(v)
@@ -2060,6 +2091,9 @@ func (_u *TriggerUpdateOne) sqlSave(ctx context.Context) (_node *Trigger, err er
 	}
 	if value, ok := _u.mutation.AddedMaxConcurrentDispatches(); ok {
 		_spec.AddField(trigger.FieldMaxConcurrentDispatches, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.IncludeAgentMessages(); ok {
+		_spec.SetField(trigger.FieldIncludeAgentMessages, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Notify(); ok {
 		_spec.SetField(trigger.FieldNotify, field.TypeString, value)

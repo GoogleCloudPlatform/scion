@@ -115,6 +115,13 @@ func (s *Server) beginAsyncLaunch(w http.ResponseWriter, r *http.Request, ctx co
 			writeGenericCommandRefused(w, opCreateAgent, genericCmdMsg, nil)
 			return false
 		}
+		if tpe, ok := templatePreflightErrorFrom(err); ok {
+			markAttemptFailed(http.StatusUnprocessableEntity, tpe.PublicMessage())
+			s.agentLifecycleLog.Warn("Agent create failed: preflight: invalid template config",
+				"agent_id", req.ID, "project_id", req.ProjectID, "run_id", opts.RunID, "field", tpe.Field, "error", err)
+			writeTemplatePreflightError(w, opCreateAgent, tpe, nil)
+			return false
+		}
 		if errors.Is(err, config.ErrHarnessConfigNotFound) || errors.Is(err, config.ErrTemplateNotFound) {
 			markAttemptFailed(http.StatusNotFound, "failed to create agent")
 			// Names the resource without err's own text, which can carry

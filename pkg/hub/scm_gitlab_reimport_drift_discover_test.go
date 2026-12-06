@@ -164,15 +164,15 @@ func TestGitLabTemplateReimport_NewCommitSameCommitContentHashAndRateLimit(t *te
 	repo := gitlabfake.NewRepo("grp/sub/repo")
 	repo.Branches["release/v1"] = sha1
 	repo.AddCommit(sha1, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		"README.md":                       []byte("v1"),
 	})
 	repo.AddCommit(sha2, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		"README.md":                       []byte("v2 unrelated"),
 	})
 	repo.AddCommit(sha3, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: gemini\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: gemini\n"),
 		"README.md":                       []byte("v3 changed"),
 	})
 	fake.AddRepo(repo)
@@ -310,10 +310,10 @@ func TestGitLabTemplateReimport_CredentialScopesAndCrossProviderIsolation(t *tes
 	repo.Private = true
 	repo.AcceptedTokens = []string{"glpat-proj-repo", "glpat-proj-grp", "glpat-proj-def", "glpat-hub", "glpat-alice"}
 	repo.Branches["main"] = sha1
-	repo.AddCommit(sha1, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("harness: claude\n")})
-	repo.AddCommit(sha2, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("harness: gemini\n")})
-	repo.AddCommit(sha3, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("harness: codex\n")})
-	repo.AddCommit(sha4, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("harness: opencode\n")})
+	repo.AddCommit(sha1, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("default_harness_config: claude\n")})
+	repo.AddCommit(sha2, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("default_harness_config: gemini\n")})
+	repo.AddCommit(sha3, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("default_harness_config: codex\n")})
+	repo.AddCommit(sha4, map[string][]byte{"templates/priv/scion-agent.yaml": []byte("default_harness_config: opencode\n")})
 	fake.AddRepo(repo)
 
 	srv.templateGitLabClient = p2bNewGitLabClient(fake, nil)
@@ -428,13 +428,13 @@ func TestGitLabTemplateReimport_CredentialScopesAndCrossProviderIsolation(t *tes
 			case strings.Contains(req.URL, "/commits/"):
 				body = `{"sha":"` + sha2 + `"}`
 			case strings.Contains(req.URL, "/git/trees/"):
-				blobSHA := gitlabfake.GitBlobSHA([]byte("harness: gemini\n"))
+				blobSHA := gitlabfake.GitBlobSHA([]byte("default_harness_config: gemini\n"))
 				body = `{"sha":"` + sha2 + `","tree":[` +
 					`{"path":"templates","mode":"040000","type":"tree","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},` +
 					`{"path":"templates/gh-demo","mode":"040000","type":"tree","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},` +
 					`{"path":"templates/gh-demo/scion-agent.yaml","mode":"100644","type":"blob","size":16,"sha":"` + blobSHA + `"}]}`
 			default:
-				body = "harness: gemini\n"
+				body = "default_harness_config: gemini\n"
 			}
 			return &scmfetch.Response{
 				Status: http.StatusOK,
@@ -523,15 +523,15 @@ func TestGitLabTemplateDrift_DetectedNotDetectedAndExperimentOff(t *testing.T) {
 	repo.AcceptedTokens = []string{"glpat-drift-secret"}
 	repo.Branches["main"] = sha1
 	repo.AddCommit(sha1, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		"README.md":                       []byte("v1"),
 	})
 	repo.AddCommit(sha2, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		"README.md":                       []byte("v2 unrelated"),
 	})
 	repo.AddCommit(sha3, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: gemini\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: gemini\n"),
 		"README.md":                       []byte("v3 template changed"),
 	})
 	fake.AddRepo(repo)
@@ -926,7 +926,7 @@ func TestGitLabImport_ExperimentOffFallbackBlockedWorkstationAndHostedAllowlist(
 	localRepo := gitlabfake.NewRepo("grp/repo")
 	localRepo.Branches["main"] = sha
 	localRepo.AddCommit(sha, map[string][]byte{
-		"templates/demo/scion-agent.yaml":       []byte("harness: claude\n"),
+		"templates/demo/scion-agent.yaml":       []byte("default_harness_config: claude\n"),
 		"harness-configs/my-claude/config.yaml": []byte("harness: claude\nimage: example.com/claude:v1\n"),
 	})
 	localFake.AddRepo(localRepo)
@@ -993,7 +993,7 @@ func TestGitLabImport_ExperimentOffFallbackBlockedWorkstationAndHostedAllowlist(
 		hubRepo.AcceptedTokens = []string{"glpat-hub-allowlist-tok"}
 		hubRepo.Branches["main"] = sha
 		hubRepo.AddCommit(sha, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		})
 		hubFake.AddRepo(hubRepo)
 		srv.templateGitLabClient = p2bNewGitLabClient(hubFake, nil)
@@ -1072,14 +1072,14 @@ func TestGitLabParentFolderImport_RefTypeChildURLsReimportAndDrift(t *testing.T)
 				}
 				setRef(sha1)
 				repo.AddCommit(sha1, map[string][]byte{
-					"templates/alpha/scion-agent.yaml":     []byte("harness: claude\n"),
-					"templates/beta/scion-agent.yaml":      []byte("harness: claude\n"),
+					"templates/alpha/scion-agent.yaml":     []byte("default_harness_config: claude\n"),
+					"templates/beta/scion-agent.yaml":      []byte("default_harness_config: claude\n"),
 					"harness-configs/hc-alpha/config.yaml": []byte("harness: claude\nimage: example.com/c:v1\n"),
 					"harness-configs/hc-beta/config.yaml":  []byte("harness: gemini\nimage: example.com/g:v1\n"),
 				})
 				repo.AddCommit(sha2, map[string][]byte{
-					"templates/alpha/scion-agent.yaml":     []byte("harness: gemini\n"),
-					"templates/beta/scion-agent.yaml":      []byte("harness: claude\n"),
+					"templates/alpha/scion-agent.yaml":     []byte("default_harness_config: gemini\n"),
+					"templates/beta/scion-agent.yaml":      []byte("default_harness_config: claude\n"),
 					"harness-configs/hc-alpha/config.yaml": []byte("harness: claude\nimage: example.com/c:v2\n"),
 					"harness-configs/hc-beta/config.yaml":  []byte("harness: gemini\nimage: example.com/g:v1\n"),
 				})
@@ -1336,13 +1336,13 @@ func TestADOAndBitbucketTemplateReimportAndDrift(t *testing.T) {
 		repo.AcceptedTokens = []string{"ado-reimp-pat"}
 		repo.Branches["main"] = sha1
 		repo.AddCommit(sha1, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		})
 		repo.AddCommit(sha2, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: gemini\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: gemini\n"),
 		})
 		repo.AddCommit(sha3, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: codex\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: codex\n"),
 		})
 		fake.AddRepo(repo)
 
@@ -1417,13 +1417,13 @@ func TestADOAndBitbucketTemplateReimportAndDrift(t *testing.T) {
 		repo.DefaultBranch = "main"
 		repo.Branches["main"] = sha1
 		repo.AddCommit(sha1, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		})
 		repo.AddCommit(sha2, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: gemini\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: gemini\n"),
 		})
 		repo.AddCommit(sha3, map[string][]byte{
-			"templates/demo/scion-agent.yaml": []byte("harness: codex\n"),
+			"templates/demo/scion-agent.yaml": []byte("default_harness_config: codex\n"),
 		})
 		fake.AddRepo(repo)
 

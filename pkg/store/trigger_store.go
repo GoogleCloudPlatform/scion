@@ -27,8 +27,11 @@ const (
 	MaxActiveTriggersPerSource       = 50
 	MaxTriggersPerProject            = 200
 	MaxTriggerEventListsBytes        = 8 * 1024
-	MaxTriggerActions                = 8
-	MaxTriggerActionsBytes           = 64 * 1024
+	// MaxTriggerEventFactsBytes is the maximum byte size of a persisted
+	// trigger_events.facts JSON snapshot (64 KiB; triggers-arch O4 FINAL ruling).
+	MaxTriggerEventFactsBytes = 64 * 1024
+	MaxTriggerActions         = 8
+	MaxTriggerActionsBytes    = 64 * 1024
 )
 
 // WebhookEndpoint auth modes, signature modes, statuses, bound lifetimes,
@@ -72,6 +75,7 @@ const (
 	TriggerSourceKindWebhook = "webhook"
 	TriggerSourceKindGitHub  = "github"
 	TriggerSourceKindJira    = "jira"
+	TriggerSourceKindChat    = "chat"
 
 	TriggerDialectCEL = "cel"
 
@@ -324,6 +328,7 @@ type Trigger struct {
 	CoalesceWindowSeconds   int                  `json:"coalesceWindowSeconds,omitempty"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches"`
+	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPolicy `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
 	StatusReason            string               `json:"statusReason,omitempty"`
@@ -386,6 +391,7 @@ type TriggerFieldMask struct {
 	CoalesceWindowSeconds   bool
 	MaxFiresPerMinute       bool
 	MaxConcurrentDispatches bool
+	IncludeAgentMessages    bool
 	Notify                  bool
 	Status                  bool
 }
@@ -408,6 +414,8 @@ type TriggerEvent struct {
 	Payload      string              `json:"payload,omitempty"`
 	PayloadRef   string              `json:"payloadRef,omitempty"`
 	PayloadBytes int                 `json:"payloadBytes"`
+	Facts        string              `json:"facts,omitempty"`
+	Origin       string              `json:"origin,omitempty"`
 	Status       string              `json:"status"`
 	MatchCount   int                 `json:"matchCount"`
 	FireCount    int                 `json:"fireCount"`

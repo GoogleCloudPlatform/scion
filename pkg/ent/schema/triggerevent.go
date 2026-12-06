@@ -78,6 +78,12 @@ func (TriggerEvent) Fields() []ent.Field {
 		field.Int("payload_bytes").
 			Default(0).
 			Immutable(),
+		field.Text("facts").
+			Default("").
+			Immutable(),
+		field.String("origin").
+			Default("").
+			Immutable(),
 		field.String("status").
 			Default("pending"),
 		field.Int("match_count").

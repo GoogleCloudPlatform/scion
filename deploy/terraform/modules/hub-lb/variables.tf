@@ -24,12 +24,29 @@ variable "name" {
 }
 
 variable "hostname" {
-  description = "Public hostname the hub is served at (the managed certificate's only domain). DNS is external: Terraform creates no record. The certificate stays PROVISIONING until a human points an A record for this name at the lb_ip output; nothing here waits for that."
+  description = "Public hostname the hub is served at (the managed certificate's primary domain). DNS is external: Terraform creates no record. The certificate stays PROVISIONING until a human points an A record for this name at the lb_ip output; nothing here waits for that."
   type        = string
 
   validation {
     condition     = can(regex("^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.hostname))
     error_message = "hostname must be a lowercase fully qualified DNS name with no scheme, port, path or trailing dot."
+  }
+}
+
+variable "public_ingress_hostname" {
+  description = "Optional non-IAP public ingress hostname (for webhooks, OIDC discovery/JWKS, and health probes). When non-empty, provisions a second backend service with IAP disabled targeting the same Hub NEG and health check, routes this hostname in the URL map with host_rewrite pinned to this hostname, and includes it in the managed SSL certificate SANs. Must be distinct from hostname."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.public_ingress_hostname == "" || can(regex("^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.public_ingress_hostname))
+    error_message = "public_ingress_hostname must be empty or a lowercase fully qualified DNS name with no scheme, port, path or trailing dot."
+  }
+
+  validation {
+    condition     = var.public_ingress_hostname == "" || var.public_ingress_hostname != var.hostname
+    error_message = "public_ingress_hostname must be distinct from hostname."
   }
 }
 

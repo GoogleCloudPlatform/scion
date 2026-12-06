@@ -90,6 +90,19 @@ DNS_ZONE_DESCRIPTION="${DNS_ZONE_DESCRIPTION:-Scion Hub zone for ${CERT_DOMAIN}}
 # gce-start-hub.sh --no-tls). See gce-start-hub.sh for details.
 SKIP_TLS="${SKIP_TLS:-false}"
 
+# --- Optional: Public Ingress & Trusted Proxies ---
+# HUB_PUBLIC_INGRESS_URL sets server.hub.public_ingress.url in settings.yaml
+# during gce-start-hub.sh --full (e.g., https://public.example.com). Requires
+# the hub.public_ingress experiment to be enabled on the Hub.
+HUB_PUBLIC_INGRESS_URL="${HUB_PUBLIC_INGRESS_URL:-}"
+# Optional comma-separated list of public ingress categories to disable
+# (e.g., "oidc"), mapped to server.hub.public_ingress.disabled_categories.
+HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES="${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES:-}"
+# Optional comma-separated list of trusted proxy CIDRs or IPs (e.g.,
+# "10.128.0.0/20" for Cloud Run Direct VPC Egress), mapped to
+# server.trusted_proxies in settings.yaml.
+HUB_TRUSTED_PROXIES="${HUB_TRUSTED_PROXIES:-}"
+
 # --- Shared Defaults ---
 GITHUB_REPO="${GITHUB_REPO:-GoogleCloudPlatform/scion}"
 # CERT_EMAIL is the contact address Let's Encrypt uses for certificate notices.
@@ -144,6 +157,35 @@ hub_env_base_url() {
 # safe to write into a quoted YAML string: letters, digits and . _ : / -.
 registry_is_valid() {
     [[ "$1" =~ ^[A-Za-z0-9._:/-]+$ ]]
+}
+
+# public_ingress_url_is_valid URL succeeds when URL is an origin-only https://
+# URL (or loopback http:// URL) with no path, query, fragment, userinfo,
+# quotes, or whitespace — safe to write into a quoted YAML string.
+public_ingress_url_is_valid() {
+    local url="$1"
+    if [[ "$url" =~ ^https://[A-Za-z0-9._-]+(:[0-9]{1,5})?$ ]]; then
+        return 0
+    fi
+    if [[ "$url" =~ ^https://\[[0-9A-Fa-f:]+\](:[0-9]{1,5})?$ ]]; then
+        return 0
+    fi
+    if [[ "$url" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?$ ]]; then
+        return 0
+    fi
+    return 1
+}
+
+# trusted_proxy_entry_is_valid ENTRY succeeds when ENTRY is a plain IP or CIDR
+# token safe to write into a quoted YAML string.
+trusted_proxy_entry_is_valid() {
+    [[ "$1" =~ ^[0-9A-Fa-f.:/]+$ ]]
+}
+
+# public_ingress_category_is_valid CAT succeeds when CAT is a lowercase
+# identifier safe to write into a quoted YAML string.
+public_ingress_category_is_valid() {
+    [[ "$1" =~ ^[a-z][a-z0-9_]*$ ]]
 }
 
 # registry_is_loopback REGISTRY succeeds when the host of REGISTRY is a

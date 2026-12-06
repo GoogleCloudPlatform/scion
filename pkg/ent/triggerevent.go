@@ -48,6 +48,10 @@ type TriggerEvent struct {
 	PayloadRef string `json:"payload_ref,omitempty"`
 	// PayloadBytes holds the value of the "payload_bytes" field.
 	PayloadBytes int `json:"payload_bytes,omitempty"`
+	// Facts holds the value of the "facts" field.
+	Facts string `json:"facts,omitempty"`
+	// Origin holds the value of the "origin" field.
+	Origin string `json:"origin,omitempty"`
 	// Status holds the value of the "status" field.
 	Status string `json:"status,omitempty"`
 	// MatchCount holds the value of the "match_count" field.
@@ -70,7 +74,7 @@ func (*TriggerEvent) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case triggerevent.FieldPayloadBytes, triggerevent.FieldMatchCount, triggerevent.FieldFireCount:
 			values[i] = new(sql.NullInt64)
-		case triggerevent.FieldSourceKind, triggerevent.FieldSourceID, triggerevent.FieldType, triggerevent.FieldSubject, triggerevent.FieldDedupKey, triggerevent.FieldBodySha256, triggerevent.FieldAttributes, triggerevent.FieldLists, triggerevent.FieldHeaders, triggerevent.FieldPayload, triggerevent.FieldPayloadRef, triggerevent.FieldStatus, triggerevent.FieldError:
+		case triggerevent.FieldSourceKind, triggerevent.FieldSourceID, triggerevent.FieldType, triggerevent.FieldSubject, triggerevent.FieldDedupKey, triggerevent.FieldBodySha256, triggerevent.FieldAttributes, triggerevent.FieldLists, triggerevent.FieldHeaders, triggerevent.FieldPayload, triggerevent.FieldPayloadRef, triggerevent.FieldFacts, triggerevent.FieldOrigin, triggerevent.FieldStatus, triggerevent.FieldError:
 			values[i] = new(sql.NullString)
 		case triggerevent.FieldOccurredAt, triggerevent.FieldReceivedAt, triggerevent.FieldProcessedAt, triggerevent.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -186,6 +190,18 @@ func (_m *TriggerEvent) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field payload_bytes", values[i])
 			} else if value.Valid {
 				_m.PayloadBytes = int(value.Int64)
+			}
+		case triggerevent.FieldFacts:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field facts", values[i])
+			} else if value.Valid {
+				_m.Facts = value.String
+			}
+		case triggerevent.FieldOrigin:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field origin", values[i])
+			} else if value.Valid {
+				_m.Origin = value.String
 			}
 		case triggerevent.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -304,6 +320,12 @@ func (_m *TriggerEvent) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("payload_bytes=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PayloadBytes))
+	builder.WriteString(", ")
+	builder.WriteString("facts=")
+	builder.WriteString(_m.Facts)
+	builder.WriteString(", ")
+	builder.WriteString("origin=")
+	builder.WriteString(_m.Origin)
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(_m.Status)

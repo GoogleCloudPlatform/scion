@@ -293,6 +293,10 @@ func (v *celObjectVal) Value() any {
 	return v.visibleFields()
 }
 
+// Equal compares two declared object values field-by-field over declared fields
+// only. Fail-closed equality (I4 / #10022): when either operand is an undeclared
+// object type (declared == nil), Equal returns false even for self-comparison,
+// so `x != x` evaluates to true for undeclared objects.
 func (v *celObjectVal) Equal(other ref.Val) ref.Val {
 	o, ok := other.(*celObjectVal)
 	if !ok {

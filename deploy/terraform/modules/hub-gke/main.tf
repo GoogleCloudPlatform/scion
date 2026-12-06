@@ -126,6 +126,11 @@ locals {
             enabled = true
           }
         } : {},
+        var.public_ingress_url != null && var.public_ingress_url != "" ? {
+          publicIngress = {
+            url = var.public_ingress_url
+          }
+        } : {},
       )
 
       serviceAccount = {

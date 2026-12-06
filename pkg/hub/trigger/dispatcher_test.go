@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -4033,4 +4034,282 @@ func TestNormalizeFireSkipReason_CompileBudgetExhaustedAndAgentNameInUse(t *test
 		trigger.NormalizeFireSkipReason("  comment rate limited  "))
 	assert.Equal(t, trigger.FireSkipReasonOther,
 		trigger.NormalizeFireSkipReason("some free-text error"))
+}
+
+type maintenanceCountingTriggerStore struct {
+	*memTriggerStore
+	reapCalled    int
+	reconcileCall int
+	purgeCalled   int
+	releaseCalled int
+	claimPurge    int
+	secretPurge   int
+}
+
+func (m *maintenanceCountingTriggerStore) ReapExpiredTriggerFires(_ context.Context, _ time.Time, _ int) (int, error) {
+	m.reapCalled++
+	return 2, nil
+}
+
+func (m *maintenanceCountingTriggerStore) ReconcileOrphanedPendingTriggerEvents(_ context.Context, _ string, _, _ time.Time, _ string, _ int) (int, error) {
+	m.reconcileCall++
+	return 1, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeOldTriggerHistory(_ context.Context, _ time.Time) (int, int, error) {
+	m.purgeCalled++
+	return 3, 4, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeOldTriggerHistoryWithPayloadRefs(_ context.Context, _ time.Time) (int, int, []string, error) {
+	m.purgeCalled++
+	return 3, 4, nil, nil
+}
+
+func (m *maintenanceCountingTriggerStore) ReleaseTerminalTriggerSubjectClaims(_ context.Context, _ time.Time) (int, error) {
+	m.releaseCalled++
+	return 5, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeOldTriggerSubjectClaims(_ context.Context, _ time.Time) (int, error) {
+	m.claimPurge++
+	return 6, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeExpiredRotatedWebhookSecrets(_ context.Context, _ time.Time, _ time.Duration) (int, error) {
+	m.secretPurge++
+	return 7, nil
+}
+
+// providerChatBindingWrapper reproduces an embedding wrapper (like
+// hub.purgeCountingStore) whose embedded store.Store is nil, declaring its
+// chat-binding backing store explicitly via store.ChatTriggerBindingStoreProvider.
+type providerChatBindingWrapper struct {
+	store.Store
+	inner    store.TriggerStore
+	provided store.ChatTriggerBindingStore
+}
+
+func (w *providerChatBindingWrapper) ReapExpiredTriggerFires(ctx context.Context, now time.Time, limit int) (int, error) {
+	return w.inner.ReapExpiredTriggerFires(ctx, now, limit)
+}
+
+func (w *providerChatBindingWrapper) ReconcileOrphanedPendingTriggerEvents(ctx context.Context, kind string, cutoff, now time.Time, reason string, limit int) (int, error) {
+	return w.inner.ReconcileOrphanedPendingTriggerEvents(ctx, kind, cutoff, now, reason, limit)
+}
+
+func (w *providerChatBindingWrapper) PurgeOldTriggerHistory(ctx context.Context, before time.Time) (int, int, error) {
+	return w.inner.PurgeOldTriggerHistory(ctx, before)
+}
+
+func (w *providerChatBindingWrapper) PurgeOldTriggerHistoryWithPayloadRefs(ctx context.Context, before time.Time) (int, int, []string, error) {
+	return w.inner.PurgeOldTriggerHistoryWithPayloadRefs(ctx, before)
+}
+
+func (w *providerChatBindingWrapper) ReleaseTerminalTriggerSubjectClaims(ctx context.Context, now time.Time) (int, error) {
+	return w.inner.ReleaseTerminalTriggerSubjectClaims(ctx, now)
+}
+
+func (w *providerChatBindingWrapper) PurgeOldTriggerSubjectClaims(ctx context.Context, before time.Time) (int, error) {
+	return w.inner.PurgeOldTriggerSubjectClaims(ctx, before)
+}
+
+func (w *providerChatBindingWrapper) PurgeExpiredRotatedWebhookSecrets(ctx context.Context, now time.Time, grace time.Duration) (int, error) {
+	return w.inner.PurgeExpiredRotatedWebhookSecrets(ctx, now, grace)
+}
+
+func (w *providerChatBindingWrapper) ChatTriggerBindingStore() store.ChatTriggerBindingStore {
+	return w.provided
+}
+
+type fakeOrphanChatBindingStore struct {
+	store.ChatTriggerBindingStore
+	orphanIDs []string
+	deleteErr map[string]error
+	deleted   []string
+}
+
+func (f *fakeOrphanChatBindingStore) ListOrphanChatTriggerBindingConversationIDs(_ context.Context) ([]string, error) {
+	return append([]string(nil), f.orphanIDs...), nil
+}
+
+func (f *fakeOrphanChatBindingStore) DeleteChatTriggerDataForConversation(_ context.Context, convID string) (int, int, int, error) {
+	f.deleted = append(f.deleted, convID)
+	if err := f.deleteErr[convID]; err != nil {
+		return 0, 0, 0, err
+	}
+	return 1, 2, 3, nil
+}
+
+// typedNilTriggerAndChatStore is a TriggerStore + ChatTriggerBindingStore whose
+// trigger-maintenance methods tolerate a nil receiver while its chat-binding
+// sweep method dereferences a field (panicking if called on a typed-nil receiver).
+// This pins the typed-nil guard in resolveChatTriggerBindingStore.
+type typedNilTriggerAndChatStore struct {
+	store.TriggerStore
+	store.ChatTriggerBindingStore
+	mustNotDeref *int
+}
+
+func (*typedNilTriggerAndChatStore) ReapExpiredTriggerFires(_ context.Context, _ time.Time, _ int) (int, error) {
+	return 2, nil
+}
+
+func (*typedNilTriggerAndChatStore) ReconcileOrphanedPendingTriggerEvents(_ context.Context, _ string, _, _ time.Time, _ string, _ int) (int, error) {
+	return 1, nil
+}
+
+func (*typedNilTriggerAndChatStore) PurgeOldTriggerHistory(_ context.Context, _ time.Time) (int, int, error) {
+	return 3, 4, nil
+}
+
+func (*typedNilTriggerAndChatStore) PurgeOldTriggerHistoryWithPayloadRefs(_ context.Context, _ time.Time) (int, int, []string, error) {
+	return 3, 4, nil, nil
+}
+
+func (*typedNilTriggerAndChatStore) ReleaseTerminalTriggerSubjectClaims(_ context.Context, _ time.Time) (int, error) {
+	return 5, nil
+}
+
+func (*typedNilTriggerAndChatStore) PurgeOldTriggerSubjectClaims(_ context.Context, _ time.Time) (int, error) {
+	return 6, nil
+}
+
+func (*typedNilTriggerAndChatStore) PurgeExpiredRotatedWebhookSecrets(_ context.Context, _ time.Time, _ time.Duration) (int, error) {
+	return 7, nil
+}
+
+func (s *typedNilTriggerAndChatStore) ListOrphanChatTriggerBindingConversationIDs(_ context.Context) ([]string, error) {
+	_ = *s.mustNotDeref // panics if called on a typed-nil receiver
+	return nil, nil
+}
+
+func TestRunMaintenanceWithStorage_OrphanChatSweepCapabilityAndObservableSkip(t *testing.T) {
+	now := time.Date(2026, 12, 4, 22, 0, 0, 0, time.UTC)
+
+	t.Run("wrapper implementing provider with nil backing skips observably without panic", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		wrapper := &providerChatBindingWrapper{inner: inner, provided: nil}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		var res trigger.MaintenanceResult
+		var err error
+		require.NotPanics(t, func() {
+			res, err = trigger.RunMaintenanceWithStorage(context.Background(), wrapper, nil, now, trigger.MaintenanceOptions{Logger: logger})
+		})
+		require.NoError(t, err)
+		assert.True(t, res.ChatSweepSkipped)
+		assert.Equal(t, "chat_trigger_binding_store_provider_nil", res.ChatSweepSkipReason)
+		assert.Equal(t, 1, strings.Count(logBuf.String(), "level=WARN"), "must log exactly one WARN per maintenance run")
+		assert.Contains(t, logBuf.String(), "chat_trigger_binding_store_provider_nil")
+		// All other maintenance steps completed unaffected.
+		assert.Equal(t, 2, res.FiresReaped)
+		assert.Equal(t, 1, res.EventsReconciled)
+		assert.Equal(t, 3, res.EventsPurged)
+		assert.Equal(t, 4, res.FiresPurged)
+		assert.Equal(t, 5, res.ClaimsReleased)
+		assert.Equal(t, 6, res.ClaimsPurged)
+		assert.Equal(t, 7, res.RotatedSecretsPurged)
+		assert.Equal(t, 0, res.ChatBindingsPurged)
+		assert.Equal(t, 1, inner.reapCalled)
+		assert.Equal(t, 1, inner.reconcileCall)
+		assert.Equal(t, 1, inner.purgeCalled)
+		assert.Equal(t, 1, inner.releaseCalled)
+		assert.Equal(t, 1, inner.claimPurge)
+		assert.Equal(t, 1, inner.secretPurge)
+	})
+
+	t.Run("wrapper implementing provider returning typed-nil backing skips observably without panic", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		var typedNil *fakeOrphanChatBindingStore
+		wrapper := &providerChatBindingWrapper{inner: inner, provided: typedNil}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		var res trigger.MaintenanceResult
+		var err error
+		require.NotPanics(t, func() {
+			res, err = trigger.RunMaintenanceWithStorage(context.Background(), wrapper, nil, now, trigger.MaintenanceOptions{Logger: logger})
+		})
+		require.NoError(t, err)
+		assert.True(t, res.ChatSweepSkipped)
+		assert.Equal(t, "chat_trigger_binding_store_provider_nil", res.ChatSweepSkipReason)
+		assert.Equal(t, 1, strings.Count(logBuf.String(), "level=WARN"))
+		assert.Equal(t, 2, res.FiresReaped)
+		assert.Equal(t, 0, res.ChatBindingsPurged)
+	})
+
+	t.Run("typed-nil ts skips observably without calling chat-binding methods", func(t *testing.T) {
+		var typedNilTS *typedNilTriggerAndChatStore
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		var res trigger.MaintenanceResult
+		var err error
+		require.NotPanics(t, func() {
+			res, err = trigger.RunMaintenanceWithStorage(context.Background(), typedNilTS, nil, now, trigger.MaintenanceOptions{Logger: logger})
+		})
+		require.NoError(t, err)
+		assert.True(t, res.ChatSweepSkipped)
+		assert.Equal(t, "chat_trigger_binding_store_unsupported", res.ChatSweepSkipReason)
+		assert.Equal(t, 1, strings.Count(logBuf.String(), "level=WARN"))
+		assert.Contains(t, logBuf.String(), "chat_trigger_binding_store_unsupported")
+		assert.Equal(t, 2, res.FiresReaped)
+		assert.Equal(t, 1, res.EventsReconciled)
+		assert.Equal(t, 3, res.EventsPurged)
+		assert.Equal(t, 4, res.FiresPurged)
+		assert.Equal(t, 5, res.ClaimsReleased)
+		assert.Equal(t, 6, res.ClaimsPurged)
+		assert.Equal(t, 7, res.RotatedSecretsPurged)
+		assert.Equal(t, 0, res.ChatBindingsPurged)
+	})
+
+	t.Run("store without ChatTriggerBindingStore skips observably", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		res, err := trigger.RunMaintenanceWithStorage(context.Background(), inner, nil, now, trigger.MaintenanceOptions{Logger: logger})
+		require.NoError(t, err)
+		assert.True(t, res.ChatSweepSkipped)
+		assert.Equal(t, "chat_trigger_binding_store_unsupported", res.ChatSweepSkipReason)
+		assert.Equal(t, 1, strings.Count(logBuf.String(), "level=WARN"))
+		assert.Equal(t, 2, res.FiresReaped)
+		assert.Equal(t, 0, res.ChatBindingsPurged)
+	})
+
+	t.Run("provider with backing store runs sweep and collects per-conversation errors", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		backing := &fakeOrphanChatBindingStore{
+			orphanIDs: []string{"conv-ok-1", "conv-fail", "conv-ok-2"},
+			deleteErr: map[string]error{"conv-fail": errors.New("boom")},
+		}
+		wrapper := &providerChatBindingWrapper{inner: inner, provided: backing}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		res, err := trigger.RunMaintenanceWithStorage(context.Background(), wrapper, nil, now, trigger.MaintenanceOptions{Logger: logger})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "conv-fail")
+		assert.False(t, res.ChatSweepSkipped)
+		assert.Empty(t, res.ChatSweepSkipReason)
+		assert.Empty(t, logBuf.String(), "must not emit skip WARN when sweep runs")
+		assert.Equal(t, []string{"conv-ok-1", "conv-fail", "conv-ok-2"}, backing.deleted)
+		assert.Equal(t, 2, res.ChatBindingsPurged)
+		assert.Equal(t, 3+4, res.EventsPurged)
+		assert.Equal(t, 4+6, res.FiresPurged)
+	})
+}
+
+// TestDispatcher_NoRecoverInDispatcherSource pins the triggers-arch ruling that
+// pkg/hub/trigger/dispatcher.go must never use recover() so genuine production
+// panics in the H2 deletion backstop are never silently swallowed.
+func TestDispatcher_NoRecoverInDispatcherSource(t *testing.T) {
+	src, err := os.ReadFile("dispatcher.go")
+	require.NoError(t, err)
+	assert.NotContains(t, string(src), "recover(", "dispatcher.go must not contain recover()")
 }

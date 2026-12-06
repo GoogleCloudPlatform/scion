@@ -224,6 +224,54 @@ assert_contains "$WORK/preserve-absent.yaml" "backend: memory" \
 assert_contains "$WORK/preserve-absent.yaml" "generated_top_plugin:" \
     "preserved path absent from existing (plugins) keeps generated value"
 
+# --- Public ingress & trusted_proxies merge semantics ----------------------
+
+cat > "$WORK/existing-public-ingress.yaml" <<'EOF'
+active_profile: local
+server:
+  mode: production
+  trusted_proxies:
+    - "10.128.0.0/20"
+  hub:
+    content_url: "https://content.example-usercontent.com"
+    public_ingress:
+      url: "https://public.example.com"
+EOF
+
+# When generated omits public_ingress and trusted_proxies, existing values survive.
+python3 "$MERGE" "$WORK/existing-public-ingress.yaml" "$WORK/generated.yaml" "$WORK/merged-public-keep.yaml" >/dev/null
+assert_contains "$WORK/merged-public-keep.yaml" "10.128.0.0/20" \
+    "existing server.trusted_proxies survives when generated omits it"
+assert_contains "$WORK/merged-public-keep.yaml" "https://public.example.com" \
+    "existing server.hub.public_ingress.url survives when generated omits it"
+assert_contains "$WORK/merged-public-keep.yaml" "https://content.example-usercontent.com" \
+    "existing server.hub.content_url survives when generated omits it"
+
+# When generated sets public_ingress and trusted_proxies, generated wins while keeping content_url.
+cat > "$WORK/generated-public-ingress.yaml" <<'EOF'
+schema_version: "1"
+active_profile: local
+server:
+  mode: production
+  trusted_proxies:
+    - "10.128.0.0/20"
+    - "130.211.0.0/22"
+  hub:
+    public_ingress:
+      url: "https://hooks.example.com"
+      disabled_categories:
+        - "oidc"
+EOF
+python3 "$MERGE" "$WORK/existing-public-ingress.yaml" "$WORK/generated-public-ingress.yaml" "$WORK/merged-public-update.yaml" >/dev/null
+assert_contains "$WORK/merged-public-update.yaml" "130.211.0.0/22" \
+    "generated server.trusted_proxies updates existing list"
+assert_contains "$WORK/merged-public-update.yaml" "https://hooks.example.com" \
+    "generated server.hub.public_ingress.url wins over existing"
+assert_contains "$WORK/merged-public-update.yaml" "oidc" \
+    "generated server.hub.public_ingress.disabled_categories is added"
+assert_contains "$WORK/merged-public-update.yaml" "https://content.example-usercontent.com" \
+    "unrelated server.hub.content_url is preserved during public_ingress merge"
+
 # --- No existing file: generated file written with mode 0600 ---------------
 
 python3 "$MERGE" "$WORK/nonexistent.yaml" "$WORK/generated.yaml" "$WORK/fresh.yaml" >/dev/null

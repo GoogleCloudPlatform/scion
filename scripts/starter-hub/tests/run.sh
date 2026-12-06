@@ -277,6 +277,80 @@ test_full_rejects_unsafe_image_registry() {
     assert_not_contains "$CALLS" "compute scp" "stops before uploading"
 }
 
+# --- gce-start-hub.sh --full public_ingress & trusted_proxies (ptone/scion#11075) ---
+
+test_full_settings_omits_public_ingress_when_unset() {
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}")
+    run_script gce-start-hub.sh --full
+    assert_eq 0 "$RC" "full deploy without public ingress vars passes"
+    local settings
+    settings="$(cat "${STUB_SCP_DIR}/scion-settings.yaml")"
+    assert_not_contains "$settings" "public_ingress:" "public_ingress omitted when unset"
+    assert_not_contains "$settings" "trusted_proxies:" "trusted_proxies omitted when unset"
+}
+
+test_full_settings_public_ingress_and_trusted_proxies() {
+    fresh_state
+    EXTRA_ENV=(
+        "CURL_STUB_BODY=${HEALTHY}"
+        "HUB_PUBLIC_INGRESS_URL=https://public.example.com"
+        "HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES=oidc, health"
+        "HUB_TRUSTED_PROXIES=10.128.0.0/20, 130.211.0.0/22"
+    )
+    run_script gce-start-hub.sh --full
+    assert_eq 0 "$RC" "full deploy with public ingress and trusted proxies passes"
+    local settings
+    settings="$(cat "${STUB_SCP_DIR}/scion-settings.yaml")"
+    assert_contains "$settings" $'  trusted_proxies:\n    - "10.128.0.0/20"\n    - "130.211.0.0/22"\n' \
+        "trusted_proxies list is rendered under server"
+    assert_contains "$settings" $'  hub:\n    public_ingress:\n      url: "https://public.example.com"\n      disabled_categories:\n        - "oidc"\n        - "health"\n' \
+        "public_ingress url and disabled_categories are rendered under server.hub"
+}
+
+test_full_rejects_invalid_public_ingress_url() {
+    for bad_url in "http://public.example.com" "https://public.example.com/path" 'https://public.example.com"evil' "not-a-url"; do
+        fresh_state
+        EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" "HUB_PUBLIC_INGRESS_URL=${bad_url}")
+        run_script gce-start-hub.sh --full
+        assert_eq 1 "$RC" "invalid HUB_PUBLIC_INGRESS_URL (${bad_url}) fails"
+        assert_contains "$OUT" "HUB_PUBLIC_INGRESS_URL" "names HUB_PUBLIC_INGRESS_URL"
+        assert_not_contains "$CALLS" "compute scp" "stops before uploading (${bad_url})"
+    done
+}
+
+test_full_rejects_invalid_trusted_proxies() {
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" 'HUB_TRUSTED_PROXIES=10.128.0.0/20,bad"cidr')
+    run_script gce-start-hub.sh --full
+    assert_eq 1 "$RC" "invalid HUB_TRUSTED_PROXIES fails"
+    assert_contains "$OUT" "HUB_TRUSTED_PROXIES" "names HUB_TRUSTED_PROXIES"
+    assert_not_contains "$CALLS" "compute scp" "stops before uploading"
+
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" $'HUB_TRUSTED_PROXIES=10.128.0.0/20\n130.211.0.0/22')
+    run_script gce-start-hub.sh --full
+    assert_eq 1 "$RC" "multiline HUB_TRUSTED_PROXIES fails"
+    assert_contains "$OUT" "HUB_TRUSTED_PROXIES" "names multiline HUB_TRUSTED_PROXIES"
+    assert_not_contains "$CALLS" "compute scp" "stops before uploading (multiline proxies)"
+}
+
+test_full_rejects_invalid_public_ingress_disabled_categories() {
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" 'HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES=oidc,BAD-CAT')
+    run_script gce-start-hub.sh --full
+    assert_eq 1 "$RC" "invalid HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES fails"
+    assert_contains "$OUT" "HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES" "names HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES"
+    assert_not_contains "$CALLS" "compute scp" "stops before uploading"
+
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" $'HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES=oidc\nhealth')
+    run_script gce-start-hub.sh --full
+    assert_eq 1 "$RC" "multiline HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES fails"
+    assert_contains "$OUT" "HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES" "names multiline HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES"
+    assert_not_contains "$CALLS" "compute scp" "stops before uploading (multiline categories)"
+}
+
 # --- image_registry with ENABLE_GKE=true (ptone/scion#7183) ---
 
 test_full_gke_refuses_loopback_registry() {

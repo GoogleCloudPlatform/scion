@@ -1664,7 +1664,15 @@ func resolveTemplateAndHarnessConfig(ctx context.Context, templateName, harnessC
 	// profile default — only when the request explicitly names it
 	// (ptone/scion#8812 §3.2, §14).
 	if harnessConfigName == config.ShellHarnessConfigName && !isShellRequested {
-		return nil, fmt.Errorf("harness-config %q must be requested explicitly and cannot be resolved from %s", config.ShellHarnessConfigName, hcResolution.Source)
+		msg := fmt.Sprintf("harness-config %q must be requested explicitly and cannot be resolved from %s", config.ShellHarnessConfigName, hcResolution.Source)
+		switch hcResolution.Source {
+		case "template-default":
+			return nil, &config.TemplatePreflightError{Field: "default_harness_config", Message: msg}
+		case "template-harness-config":
+			return nil, &config.TemplatePreflightError{Field: "harness_config", Message: msg}
+		default:
+			return nil, errors.New(msg)
+		}
 	}
 
 	// Load harness-config from disk (check template dirs first)

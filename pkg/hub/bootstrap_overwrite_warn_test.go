@@ -91,7 +91,7 @@ func TestBootstrapTemplatesFromDir_OverwriteWarnsWithHashes(t *testing.T) {
 	srv.templateLog = slog.New(h)
 
 	dir := makeTemplateDir(t, "ws-tmpl", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 	})
 	require.NoError(t, srv.BootstrapTemplatesFromDir(ctx, dir))
 	before, err := s.GetTemplateBySlug(ctx, "ws-tmpl", string(store.TemplateScopeGlobal), "")
@@ -103,7 +103,7 @@ func TestBootstrapTemplatesFromDir_OverwriteWarnsWithHashes(t *testing.T) {
 	assert.Empty(t, overwriteWarnRecords(h), "an unchanged re-import must not warn")
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ws-tmpl", "scion-agent.yaml"),
-		[]byte("harness: claude\nmodel: other\n"), 0644))
+		[]byte("default_harness_config: claude\nmodel: other\n"), 0644))
 	require.NoError(t, srv.BootstrapTemplatesFromDir(ctx, dir))
 
 	after, err := s.GetTemplateBySlug(ctx, "ws-tmpl", string(store.TemplateScopeGlobal), "")

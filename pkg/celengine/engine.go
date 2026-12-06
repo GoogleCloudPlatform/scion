@@ -416,15 +416,25 @@ func (e *Engine) compileInternal(expr string, kind Kind, maxBytes int) (Program,
 		}
 	}
 
+	var objectRoots map[string]string
+	for _, v := range e.env.Variables {
+		if v.Type.kind == typeObject {
+			if objectRoots == nil {
+				objectRoots = make(map[string]string)
+			}
+			objectRoots[v.Name] = v.Type.objectName
+		}
+	}
 	return Program{
-		celEnv:    e.celEnv,
-		rawFormat: e.rawFormat,
-		tzCache:   e.tzCache,
-		regexes:   regexes,
-		checked:   checked,
-		celProg:   celProg,
-		kind:      kind,
-		limits:    e.limits,
+		celEnv:      e.celEnv,
+		rawFormat:   e.rawFormat,
+		tzCache:     e.tzCache,
+		regexes:     regexes,
+		checked:     checked,
+		celProg:     celProg,
+		kind:        kind,
+		limits:      e.limits,
+		objectRoots: objectRoots,
 	}, nil
 }
 
@@ -662,14 +672,15 @@ func rootLocation(checked *cel.Ast) (int, int) {
 // Program is an immutable compiled CEL expression bound to its Engine's
 // Environment, Kind, and ceiling Limits.
 type Program struct {
-	celEnv    *cel.Env
-	rawFormat cel.Program
-	tzCache   *tzLRUCache
-	regexes   map[string]precompiledRegex
-	checked   *cel.Ast
-	celProg   cel.Program
-	kind      Kind
-	limits    Limits
+	celEnv      *cel.Env
+	rawFormat   cel.Program
+	tzCache     *tzLRUCache
+	regexes     map[string]precompiledRegex
+	checked     *cel.Ast
+	celProg     cel.Program
+	kind        Kind
+	limits      Limits
+	objectRoots map[string]string
 }
 
 // IsZero reports whether p is an uninitialized Program value.
@@ -914,6 +925,20 @@ func (p Program) Eval(ctx context.Context, act map[string]any, limits ...Limits)
 
 	if act == nil {
 		act = map[string]any{}
+	}
+
+	// L1 (#10022): refuse any present root variable declared as an Object type
+	// whose runtime value is not a non-nil ObjectValue of the exact declared
+	// type name (e.g. a raw map[string]any), before CEL evaluation runs.
+	for varName, wantType := range p.objectRoots {
+		raw, present := act[varName]
+		if !present {
+			continue
+		}
+		ov, ok := raw.(ObjectValue)
+		if !ok || isNilObjectValue(ov) || ov.ObjectTypeName() != wantType {
+			return nil, EvalStats{}, &EvalError{Reason: ReasonInvalidActivation}
+		}
 	}
 
 	evalCtx, cancel := context.WithTimeoutCause(ctx, eff.EvalTimeout, errEngineTimeout)

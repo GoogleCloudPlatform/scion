@@ -728,7 +728,7 @@ func TestImportTemplatesFromWorkspace_ImportsTemplates(t *testing.T) {
 	if err := os.MkdirAll(templateDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(templateDir, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(templateDir, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(templateDir, "README.md"), []byte("hello"), 0644); err != nil {
@@ -772,7 +772,7 @@ func TestImportTemplatesFromWorkspace_LinkedProject(t *testing.T) {
 			if err := os.MkdirAll(templateDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(templateDir, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(templateDir, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 				t.Fatal(err)
 			}
 			localPath := checkout
@@ -818,7 +818,7 @@ func TestImportTemplatesFromWorkspace_DefaultPath(t *testing.T) {
 	if err := os.MkdirAll(templateDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(templateDir, "scion-agent.yaml"), []byte("harness: gemini\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(templateDir, "scion-agent.yaml"), []byte("default_harness_config: gemini\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -893,7 +893,7 @@ func TestImportTemplatesFromWorkspace_MultipleTemplates(t *testing.T) {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -937,7 +937,7 @@ func TestImportTemplatesFromWorkspace_ParallelManyTemplates(t *testing.T) {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		// A few files each, to also exercise per-file upload parallelism.
@@ -990,7 +990,7 @@ func TestImportTemplatesFromWorkspace_SkipsHiddenDirs(t *testing.T) {
 	if err := os.MkdirAll(tmpl, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tmpl, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpl, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	for _, hidden := range []string{".git", ".github", ".scion"} {
@@ -1413,7 +1413,7 @@ func TestBootstrapTemplatesFromDir_DeletedDefaultStaysDeleted(t *testing.T) {
 		if err := os.MkdirAll(userTmpl, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(userTmpl, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(userTmpl, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1474,7 +1474,7 @@ func TestBootstrapTemplatesFromDir_CorruptLedgerFailsClosedForBuiltins(t *testin
 	if err := os.MkdirAll(existingTmpl, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(existingTmpl, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(existingTmpl, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := srv.BootstrapTemplatesFromDir(ctx, templatesDir); err != nil {
@@ -1500,14 +1500,14 @@ func TestBootstrapTemplatesFromDir_CorruptLedgerFailsClosedForBuiltins(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(existingTmpl, "scion-agent.yaml"), []byte("harness: claude\n# edited\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(existingTmpl, "scion-agent.yaml"), []byte("default_harness_config: claude\n# edited\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	userTmpl := filepath.Join(templatesDir, "my-template")
 	if err := os.MkdirAll(userTmpl, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(userTmpl, "scion-agent.yaml"), []byte("harness: claude\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(userTmpl, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.MaterializeBundledTemplates(globalDir, config.MaterializeOptions{Force: true}); err != nil {
@@ -1549,7 +1549,7 @@ func TestBootstrapTemplatesFromDir_MarksExistingBuiltinWhenSyncFails(t *testing.
 	scope := string(store.TemplateScopeGlobal)
 
 	dir := makeTemplateDir(t, "default", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 	})
 	if err := srv.BootstrapTemplatesFromDir(ctx, dir); err != nil {
 		t.Fatal(err)
@@ -1560,7 +1560,7 @@ func TestBootstrapTemplatesFromDir_MarksExistingBuiltinWhenSyncFails(t *testing.
 	}
 
 	// Change the content so the sync must upload, and make uploads fail.
-	if err := os.WriteFile(filepath.Join(dir, "default", "scion-agent.yaml"), []byte("harness: claude\n# v2\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "default", "scion-agent.yaml"), []byte("default_harness_config: claude\n# v2\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	srv.SetStorage(&failingUploadStorage{mockStorage: stor})

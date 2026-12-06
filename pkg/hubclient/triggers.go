@@ -85,6 +85,15 @@ type TriggerService interface {
 
 	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
 	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
+
+	// CreateChatBinding binds a group/topic conversation as a chat trigger source.
+	CreateChatBinding(ctx context.Context, conversationID string) (*ChatTriggerBinding, error)
+
+	// ListChatBindings lists bound conversations for the project's chat trigger source.
+	ListChatBindings(ctx context.Context) (*ListChatTriggerBindingsResponse, error)
+
+	// DeleteChatBinding unbinds a conversation from the project's chat trigger source.
+	DeleteChatBinding(ctx context.Context, idOrConversationID string) error
 }
 
 // TriggerEventService handles read-only trigger event operations scoped to a project.
@@ -422,6 +431,7 @@ type Trigger struct {
 	Subject                 TriggerSubjectSpec  `json:"subject"`
 	MaxFiresPerMinute       int                 `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                 `json:"maxConcurrentDispatches,omitempty"`
+	IncludeAgentMessages    bool                `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec  `json:"notify,omitempty"`
 	Status                  string              `json:"status"`
 	StatusReason            string              `json:"statusReason,omitempty"`
@@ -447,6 +457,7 @@ type CreateTriggerRequest struct {
 	Subject                 *TriggerSubjectSpec `json:"subject,omitempty"`
 	MaxFiresPerMinute       int                 `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                 `json:"maxConcurrentDispatches,omitempty"`
+	IncludeAgentMessages    bool                `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec  `json:"notify,omitempty"`
 }
 
@@ -461,6 +472,7 @@ type UpdateTriggerRequest struct {
 	Subject                 *TriggerSubjectPatchSpec `json:"subject,omitempty"`
 	MaxFiresPerMinute       *int                     `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
+	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
 	ExpectedRevision        *int                     `json:"expectedRevision,omitempty"`
 	IfMatch                 string                   `json:"-"`

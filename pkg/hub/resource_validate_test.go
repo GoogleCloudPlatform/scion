@@ -62,7 +62,7 @@ func TestValidateStorage_HealthyTemplate(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "healthy", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# bashrc",
 	})
 	src := NewFSResourceSource(br)
@@ -86,7 +86,7 @@ func TestValidateStorage_HealthyTemplate(t *testing.T) {
 	if tmpl.Layout != store.TemplateLayoutBlobs {
 		t.Fatalf("expected blob layout, got %q", tmpl.Layout)
 	}
-	for _, c := range []string{"harness: claude\n", "# bashrc"} {
+	for _, c := range []string{"default_harness_config: claude\n", "# bashrc"} {
 		if ok, _ := stor.Exists(ctx, blobObjectPath(tmpl, c)); !ok {
 			t.Fatalf("expected blob for %q", c)
 		}
@@ -111,7 +111,7 @@ func TestValidateStorage_MissingObject(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "broken", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# bashrc",
 	})
 	src := NewFSResourceSource(br)
@@ -158,7 +158,7 @@ func TestValidateStorage_MissingManifest(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "no-manifest", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 	})
 	src := NewFSResourceSource(br)
 	rs := srv.templateStore()
@@ -176,7 +176,7 @@ func TestValidateStorage_MissingManifest(t *testing.T) {
 	}
 	// Only legacy-layout rows expect a manifest.json.
 	tmpl = moveTemplateToLegacyLayout(t, srv, s, tmpl, map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 	})
 
 	// Delete the manifest from storage
@@ -247,7 +247,7 @@ func TestValidateStorage_ContentHashMismatch(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "hash-mismatch", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# original content",
 	})
 	src := NewFSResourceSource(br)
@@ -267,7 +267,7 @@ func TestValidateStorage_ContentHashMismatch(t *testing.T) {
 	// Only legacy-layout rows re-check object hashes: a blob's name is its
 	// content hash.
 	tmpl = moveTemplateToLegacyLayout(t, srv, s, tmpl, map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# original content",
 	})
 
@@ -306,7 +306,7 @@ func TestRepairStorage_FixesHashMismatch(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "repair-hash", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# correct content",
 	})
 	src := NewFSResourceSource(br)
@@ -325,7 +325,7 @@ func TestRepairStorage_FixesHashMismatch(t *testing.T) {
 	}
 	// A hash mismatch can only be detected on a legacy-layout row.
 	tmpl = moveTemplateToLegacyLayout(t, srv, s, tmpl, map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# correct content",
 	})
 
@@ -428,7 +428,7 @@ func TestRepairStorage_FixesMissingObjects(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "repairable", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# bashrc content",
 	})
 	src := NewFSResourceSource(br)
@@ -552,7 +552,7 @@ func TestPartialUpload_ResourceStaysPending(t *testing.T) {
 
 	// Bootstrap should re-upload and activate the pending resource
 	br := testBundledResource(storage.ResourceKindTemplate, "partial", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 	})
 	src := NewFSResourceSource(br)
 	rs := srv.templateStore()

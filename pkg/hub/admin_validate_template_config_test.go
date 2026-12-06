@@ -159,3 +159,51 @@ func TestAdminValidateResources_ListsTemplateAgentSchemaFindings(t *testing.T) {
 		t.Errorf("schema-unparsable-tpl finding = %+v", unpF)
 	}
 }
+
+func TestAdminValidateResources_ReportsLegacyHarnessPreflightFinding(t *testing.T) {
+	srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+	stor := srv.GetStorage()
+	// Seed a pre-existing template directly in store + storage carrying the
+	// removed top-level 'harness:' field (as existed before save-time refusal).
+	content := []byte("harness: claude\n")
+	tmpl := &store.Template{
+		ID:          api.NewUUID(),
+		Name:        "legacy-harness-tpl",
+		Slug:        "legacy-harness-tpl",
+		Scope:       store.TemplateScopeGlobal,
+		Status:      store.TemplateStatusActive,
+		Layout:      store.TemplateLayoutBlobs,
+		StoragePath: "templates/global/legacy-harness-tpl",
+	}
+	hash, _, err := srv.writeTemplateFileBlob(context.Background(), stor, tmpl, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl.Files = []store.TemplateFile{{Path: "scion-agent.yaml", Size: int64(len(content)), Hash: hash}}
+	if err := s.CreateTemplate(context.Background(), tmpl); err != nil {
+		t.Fatal(err)
+	}
+
+	w := doTemplateRequest(t, srv, http.MethodGet, "/api/v1/admin/validate-resources", "", nil)
+	mustStatus(t, w, http.StatusOK)
+	var resp struct {
+		TemplateConfigFindings []TemplateConfigFinding `json:"templateConfigFindings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v: %s", err, w.Body.String())
+	}
+	var found *TemplateConfigFinding
+	for i := range resp.TemplateConfigFindings {
+		f := &resp.TemplateConfigFindings[i]
+		if f.Kind == TemplateFindingAgentSchema && f.Template == "legacy-harness-tpl" {
+			found = f
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected agent_schema finding for legacy-harness-tpl, got %+v", resp.TemplateConfigFindings)
+	}
+	if !reflect.DeepEqual(found.Keys, []string{"harness"}) || !strings.Contains(found.Message, "'harness' field is no longer supported") {
+		t.Errorf("finding = %+v", found)
+	}
+}

@@ -2163,6 +2163,8 @@ declare -A PROBE_MUTATION=(
   [auth.oauth.web.github.clientSecret]='--set-string|auth.oauth.web.github.clientId=probe-gh-id|--set-string|auth.oauth.web.github.clientSecret=probe-gh-secret2'
   [hub.adminEmails]='--set|hub.adminEmails={probe-admin@example.com}'
   [hub.trustedProxies]='--set|hub.trustedProxies={10.0.0.0/8}'
+  [hub.publicIngress.url]='--set-string|hub.publicIngress.url=https://public.example.com'
+  [hub.publicIngress.disabledCategories]='--set|hub.publicIngress.disabledCategories={oidc}'
   # Above one replica conduit.internalTls "auto" needs a relay Secret; the
   # companion turns the relay off so this leaf moves only the Deployment.
   [replicaCount]='--set|conduit.internalTls.enabled=false|--set|replicaCount=2'

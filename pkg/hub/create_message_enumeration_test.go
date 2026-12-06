@@ -264,8 +264,46 @@ func TestCreateMessageEnumeration(t *testing.T) {
 		}
 	}
 
-	t.Logf("Verified %d CreateMessage call sites: %d stamped, %d exempt",
-		len(sites), len(stamped), len(exempt))
+	// R4-1 (triggers-arch GO #5): classify EVERY CreateMessage call site as
+	// emitting a chat trigger event ("emits: ...") or not emitting
+	// ("no-emit: <reason>"). Adding a new CreateMessage call site without an
+	// explicit emission classification fails this test.
+	chatTriggerEmission := map[string]string{
+		"handlers_chat_v2.go:sendAgentRouted:primary":                "emits: group conversation user->agent post via emitChatTriggerEvent (R4-1)",
+		"handlers_chat_v2.go:sendHumanToHuman":                       "emits: group conversation human-to-human post via emitChatTriggerEvent (R4-1)",
+		"handlers_agent_messaging.go:handleAgentOutboundMessage":     "emits: agent post to group conversation via emitChatTriggerEvent after H2 message policies (R4-1)",
+		"handlers_chat_v2.go:sendAgentRouted:mention":                "no-emit: DM mention copy (R4-2 scope per triggers-arch GO #5)",
+		"agent_dm_operation.go:ExecuteAgentDM":                       "no-emit: direct agent DM (direct conversations are not bindable per R4 Amendment A1.1)",
+		"handlers_agent_messaging.go:handleAgentMessage":             "no-emit: direct user/agent->agent message (not a group conversation post)",
+		"handlers_agent_messaging.go:handleGroupMessage:agent":       "no-emit: group-set fan-out copy to agent (R4-2 scope)",
+		"handlers_agent_messaging.go:handleGroupMessage:user":        "no-emit: group-set fan-out copy to user (R4-2 scope)",
+		"handlers_agent_messaging.go:processMentions":                "no-emit: agent mention copy unit (R4-2 scope)",
+		"handlers_broker_inbound.go:handleBrokerInbound":             "no-emit: broker-inbound surface (R4-2 scope)",
+		"handlers_broker_inbound_routed.go:dispatchRoutedRecipient":  "no-emit: routed broker-inbound surface (R4-2 scope)",
+		"messagebroker.go:deliverToUser":                             "no-emit: broker delivery subscriber (not a primary group post)",
+		"messagebroker.go:deliverToAgent":                            "no-emit: broker delivery subscriber (not a primary group post)",
+		"notifications.go:createInboxMessage":                        "no-emit: agent->user inbox notification DM (direct, not bindable)",
+		"command_run_exec.go:deliverCommandRunOutcome":               "no-emit: system command-run outcome notification",
+		"command_requests_handlers.go:notifyCommandRequestDismissed": "no-emit: system command-request dismissed notification",
+		"message_hold.go:persistScheduledMessageEvent":               "no-emit: scheduled system message (R4-2 filtered self-delivery scope)",
+		"message_hold.go:persistTriggerMessageEvent":                 "no-emit: trigger-fired system message hold row (no group conversation)",
+		"message_hold.go:persistArtifactNoticeMessage":               "no-emit: hub-authored artifact notice hold row (no group conversation)",
+		"internal/hubstorefakes/hook_store.go:CreateMessage":         "no-emit: test-only HookStore wrapper",
+	}
+	for key := range accounted {
+		reason, ok := chatTriggerEmission[key]
+		if !ok || (!strings.HasPrefix(reason, "emits: ") && !strings.HasPrefix(reason, "no-emit: ")) {
+			t.Errorf("CreateMessage call site %q lacks a valid chatTriggerEmission classification (must start with 'emits: ' or 'no-emit: ')", key)
+		}
+	}
+	for key := range chatTriggerEmission {
+		if !accounted[key] {
+			t.Errorf("chatTriggerEmission entry %q is stale (not in accounted CreateMessage sites)", key)
+		}
+	}
+
+	t.Logf("Verified %d CreateMessage call sites: %d stamped, %d exempt, %d classified for chat trigger emission",
+		len(sites), len(stamped), len(exempt), len(chatTriggerEmission))
 }
 
 // isCreateMessageCall returns true if the call expression is a call to a

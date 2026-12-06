@@ -1098,6 +1098,9 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 	if genericCmdMsg, ok := genericCommandErrorFrom(err); ok {
 		return ErrCodeHarnessConfigUnusable, genericCmdMsg
 	}
+	if tpe, ok := templatePreflightErrorFrom(err); ok {
+		return ErrCodeTemplateError, tpe.PublicMessage()
+	}
 	if se, ok := storageMigrationRequiredFrom(err); ok {
 		return ErrCodeStorageMigrationRequired, se.PublicMessage()
 	}

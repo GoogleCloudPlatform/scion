@@ -192,7 +192,7 @@ func buildMultiTemplateTarGz(t *testing.T, commitSHA string, count int, suffix s
 		entries = append(entries,
 			tarEntry{
 				name: fmt.Sprintf("repo-main/templates/%s/scion-agent.yaml", name),
-				body: fmt.Sprintf("schema_version: \"1\"\nharness: claude\n# %s-%s\n", name, suffix),
+				body: fmt.Sprintf("schema_version: \"1\"\ndefault_harness_config: claude\n# %s-%s\n", name, suffix),
 			},
 			tarEntry{
 				name: fmt.Sprintf("repo-main/templates/%s/README.md", name),

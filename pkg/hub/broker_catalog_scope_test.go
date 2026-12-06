@@ -414,7 +414,7 @@ func mustCreateBrokerAgent(t *testing.T, s store.Store, name, projectID, brokerI
 func TestBrokerCatalogScope_UserTemplate_LegacyBrokerAgentBoundAllowed(t *testing.T) {
 	f := setupBrokerScopeTest(t)
 	ownerID := tid("utpl-legacy-owner")
-	wantBytes := []byte("harness: claude\n")
+	wantBytes := []byte("default_harness_config: claude\n")
 	tpl := mustCreateSyncedUserTemplate(t, f, "utpl-legacy-tpl", ownerID, wantBytes)
 
 	for _, phase := range []string{
@@ -453,7 +453,7 @@ func TestBrokerCatalogScope_UserTemplate_FlatBrokerAgentBoundAllowed(t *testing.
 	f := setupBrokerScopeTest(t)
 	flatBroker, flatSecret := f.mustCreateExtraBroker(t, "utpl-flat-broker")
 	ownerID := tid("utpl-flat-owner")
-	wantBytes := []byte("harness: gemini\n")
+	wantBytes := []byte("default_harness_config: gemini\n")
 	tpl := mustCreateSyncedUserTemplate(t, f, "utpl-flat-tpl", ownerID, wantBytes)
 	agent := mustCreateBrokerAgent(t, f.store, "utpl-flat-agent", f.projP.ID, flatBroker.ID, tpl.ID, string(state.PhaseCreated), flatBroker.ID)
 
@@ -474,7 +474,7 @@ func TestBrokerCatalogScope_UserTemplate_AgentBoundNegativeCases(t *testing.T) {
 	aliceID := tid("utpl-neg-alice")
 	bobID := tid("utpl-neg-bob")
 
-	aliceTpl := mustCreateSyncedUserTemplate(t, f, "utpl-neg-alice-tpl", aliceID, []byte("harness: claude\n"))
+	aliceTpl := mustCreateSyncedUserTemplate(t, f, "utpl-neg-alice-tpl", aliceID, []byte("default_harness_config: claude\n"))
 	bobTpl := mustCreateScopeTemplate(t, f.store, "utpl-neg-bob-tpl", store.TemplateScopeUser, bobID, bobID)
 	aliceOtherTpl := mustCreateScopeTemplate(t, f.store, "utpl-neg-alice-other-tpl", store.TemplateScopeUser, aliceID, aliceID)
 
