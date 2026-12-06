@@ -285,6 +285,7 @@ func waitReincarnationWorkerDone(t *testing.T, ch <-chan string) string {
 func TestReincarnateWorker_PublishesIntermediateStepStatuses(t *testing.T) {
 	disp := newReincarnateTestDispatcher()
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	workerDone := watchReincarnationWorkerDone(t, srv)
 	pub := &trackingEventPublisher{}
 	srv.SetEventPublisher(pub)
 	agent := newReincarnateTestAgent(t, s, project, broker, nil)
@@ -292,7 +293,9 @@ func TestReincarnateWorker_PublishesIntermediateStepStatuses(t *testing.T) {
 	rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{})
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 
+	rid := waitReincarnationWorkerDone(t, workerDone)
 	settled := waitForReincarnationSettled(t, s, agent.ID)
+	require.Equal(t, rid, settled.ID)
 	require.Equal(t, store.AgentReincarnationStateCompleted, settled.State)
 
 	var phases []string
