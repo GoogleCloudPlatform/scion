@@ -941,6 +941,26 @@ func TestProxy_NonCanonicalPathsForwardedUnchanged(t *testing.T) {
 			backendBody:    "hub-404-proxy-healthz-sub",
 		},
 		{
+			name:           "percent-encoded proxy-healthz forwarded to hub",
+			method:         http.MethodGet,
+			target:         "/%70roxy-healthz",
+			wantRequestURI: "/%70roxy-healthz",
+			wantPath:       "/proxy-healthz",
+			wantRawPath:    "/%70roxy-healthz",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-encoded-proxy-healthz",
+		},
+		{
+			name:           "percent-encoded trailing proxy-healthz forwarded to hub",
+			method:         http.MethodGet,
+			target:         "/proxy-health%7A",
+			wantRequestURI: "/proxy-health%7A",
+			wantPath:       "/proxy-healthz",
+			wantRawPath:    "/proxy-health%7A",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-encoded-trailing-proxy-healthz",
+		},
+		{
 			name:           "canonical path unchanged",
 			method:         http.MethodGet,
 			target:         "/healthz?ok=1",
@@ -1162,6 +1182,8 @@ func TestProxy_WireNonCanonicalPaths(t *testing.T) {
 		"/a//b?x=1",
 		"/a/../healthz",
 		"/api/v1/hooks/a%2Fb",
+		"/%70roxy-healthz",
+		"/proxy-health%7A",
 	}
 
 	for _, target := range targets {
