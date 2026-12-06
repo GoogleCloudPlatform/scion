@@ -1313,9 +1313,10 @@ func TestMigrateLocalToGCP_ConcurrentDeleteBetweenReadAndSwitchDoesNotResurrect(
 	assertNoLeak(t, report, err, log, plain, raw)
 }
 
-// TestMigrateLocalToGCP_ConcurrentRotationBetweenListAndRead checks that a row
-// rotated between ListSecrets and reading its value is counted as Unverified
-// without writing the stale value to Secret Manager.
+// TestMigrateLocalToGCP_ConcurrentRotationBetweenListAndRead checks that a
+// local rotation landing between ListSecrets and acquiring the per-secret lock
+// is safely picked up when processMigrationRow re-reads the row inside the
+// lock: the newer value (never the stale listed value) is migrated cleanly.
 func TestMigrateLocalToGCP_ConcurrentRotationBetweenListAndRead(t *testing.T) {
 	f := newMigrationFixture(t)
 	const oldPlain, newPlain = "old-list-race-val", "new-list-race-val"
@@ -1343,16 +1344,22 @@ func TestMigrateLocalToGCP_ConcurrentRotationBetweenListAndRead(t *testing.T) {
 	if rotateErr != nil {
 		t.Fatalf("list-race rotate failed: %v", rotateErr)
 	}
-	if !errors.Is(err, ErrMigrationIncomplete) {
-		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	if err != nil {
+		t.Fatalf("MigrateLocalToGCP: %v", err)
 	}
-	if report.Unverified != 1 || report.Migrated != 0 {
-		t.Fatalf("report = %+v, want 1 unverified, 0 migrated", report)
+	if report.Migrated != 1 || report.Unverified != 0 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 1 migrated, 0 unverified, 0 failed", report)
 	}
-	if f.addCount() != 0 {
-		t.Errorf("AddSecretVersion called %d time(s); want 0 when row already changed before read", f.addCount())
+	if got, ok := f.smValue("LIST_RACE_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want (%q, true)", got, ok, newPlain)
 	}
-	f.assertKeptLocal(t, "LIST_RACE_KEY", rawNew, newPlain)
+	row, gErr := f.st.GetSecret(context.Background(), "LIST_RACE_KEY", store.ScopeUser, migScopeID)
+	if gErr != nil {
+		t.Fatalf("GetSecret: %v", gErr)
+	}
+	if row.SecretRef == "" || row.EncryptedValue != "" {
+		t.Fatalf("migrated row = {ref:%q, encLen:%d}, want ref set and local value cleared", row.SecretRef, len(row.EncryptedValue))
+	}
 	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, rawNew)
 }
 
@@ -1538,11 +1545,12 @@ func TestVersionedMockSMClient_LatestIsNewestCreatedRegardlessOfState(t *testing
 	}
 }
 
-// TestMigrateLocalToGCP_TwoConcurrentMigrations verifies that two migrations
-// deterministically racing at the CAS on the same row cannot both claim
-// Migrated: the winner switches the row, the loser counts Unverified with
-// operator guidance, no version is disabled, and neither leaks sensitive
-// material.
+// TestMigrateLocalToGCP_TwoConcurrentMigrations verifies the defense-in-depth
+// 4-field DB CAS when two migrations bypass the shared per-secret lock (e.g.
+// two independent GCPBackend instances during a mixed-version rolling upgrade)
+// and deterministically race at the CAS on the same row: the winner switches
+// the row, the loser counts Unverified with operator guidance, no version is
+// disabled, and neither leaks sensitive material.
 func TestMigrateLocalToGCP_TwoConcurrentMigrations(t *testing.T) {
 	f := newMigrationFixture(t)
 	const plain = "concurrent-migrations-val"
@@ -1550,7 +1558,10 @@ func TestMigrateLocalToGCP_TwoConcurrentMigrations(t *testing.T) {
 
 	target := f.path("CONC_KEY", store.ScopeUser, migScopeID)
 	barrier := newBarrierSMClient(f.sm, target)
-	gcp := NewGCPBackendWithClient(f.st, barrier, "test-project", "test-hub-id")
+	gcps := []*GCPBackend{
+		NewGCPBackendWithClient(f.st, barrier, "test-project", "test-hub-id"),
+		NewGCPBackendWithClient(f.st, barrier, "test-project", "test-hub-id"),
+	}
 
 	var wg sync.WaitGroup
 	reports := make([]MigrationReport, 2)
@@ -1561,7 +1572,7 @@ func TestMigrateLocalToGCP_TwoConcurrentMigrations(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			var buf bytes.Buffer
-			reports[idx], errs[idx] = MigrateLocalToGCP(context.Background(), f.st, f.cipher, gcp, false, &buf)
+			reports[idx], errs[idx] = MigrateLocalToGCP(context.Background(), f.st, f.cipher, gcps[idx], false, &buf)
 			logs[idx] = buf.String()
 		}(i)
 	}
@@ -2287,10 +2298,12 @@ func TestMigrateLocalToGCP_DeleteAndRecreateABABetweenReadAndCAS(t *testing.T) {
 }
 
 // TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead checks that a
-// delete-and-recreate between ListSecrets and GetSecret at the SAME
-// (SecretRef, Version=1) but a NEW row ID is caught and counted as Unverified
-// with zero Secret Manager writes on both migrateRow (including SecretType
-// change environment -> internal) and checkRefRow.
+// delete-and-recreate between ListSecrets and acquiring the per-secret lock is
+// handled using the freshly re-read row inside the lock:
+//   - migrateRow: a row recreated as SecretTypeInternal migrates its new value
+//     and preserves SecretTypeInternal and its local backup ciphertext.
+//   - checkRefRow: a row recreated with a new row ID and the same SecretRef
+//     repairs the envelope using the new row ID in its DB CAS.
 func TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead(t *testing.T) {
 	t.Run("migrateRow_same_empty_ref_version1_new_id_and_type", func(t *testing.T) {
 		f := newMigrationFixture(t)
@@ -2324,21 +2337,21 @@ func TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead(t *testing.T) 
 		if raceErr != nil {
 			t.Fatalf("race hook failed: %v", raceErr)
 		}
-		if !errors.Is(err, ErrMigrationIncomplete) {
-			t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+		if err != nil {
+			t.Fatalf("MigrateLocalToGCP: %v", err)
 		}
-		if report.Unverified != 1 || report.Migrated != 0 || report.Failed != 0 {
-			t.Fatalf("report = %+v, want 1 unverified, 0 migrated, 0 failed", report)
+		if report.Migrated != 1 || report.Unverified != 0 || report.Failed != 0 {
+			t.Fatalf("report = %+v, want 1 migrated, 0 unverified, 0 failed", report)
 		}
-		if f.addCount() != 0 {
-			t.Errorf("AddSecretVersion called %d time(s), want 0", f.addCount())
+		if got, ok := f.smValue("ABA_ID_KEY"); !ok || got != newPlain {
+			t.Fatalf("SM /versions/latest = (%q, %v), want (%q, true)", got, ok, newPlain)
 		}
-		// The recreated internal secret must still hold its local backup untouched.
+		// The recreated internal secret must gain a SecretRef AND keep its local backup.
 		row, gErr := f.st.GetSecret(context.Background(), "ABA_ID_KEY", store.ScopeUser, migScopeID)
 		if gErr != nil {
 			t.Fatalf("GetSecret: %v", gErr)
 		}
-		if row.SecretRef != "" || row.EncryptedValue != rawNew || row.SecretType != store.SecretTypeInternal {
+		if row.SecretRef == "" || row.EncryptedValue != rawNew || row.SecretType != store.SecretTypeInternal {
 			t.Fatalf("recreated internal row was clobbered: type=%q ref=%q encMatches=%v", row.SecretType, row.SecretRef, row.EncryptedValue == rawNew)
 		}
 		assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, rawNew)
@@ -2348,7 +2361,6 @@ func TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead(t *testing.T) 
 		f := newMigrationFixture(t)
 		const oldPlain, newPlain = "old-repair-aba-id-val", "new-repair-aba-id-val"
 		rawOld := f.seedOldRawCopy(t, "REPAIR_ABA_ID", oldPlain)
-		beforeAdd := f.addCount()
 
 		origRow, err := f.st.GetSecret(context.Background(), "REPAIR_ABA_ID", store.ScopeUser, migScopeID)
 		if err != nil {
@@ -2395,14 +2407,21 @@ func TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead(t *testing.T) 
 		if raceErr != nil {
 			t.Fatalf("race hook failed: %v", raceErr)
 		}
-		if !errors.Is(err, ErrMigrationIncomplete) {
-			t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+		if err != nil {
+			t.Fatalf("MigrateLocalToGCP: %v", err)
 		}
-		if report.Unverified != 1 || report.Repaired != 0 || report.Verified != 0 {
-			t.Fatalf("report = %+v, want 1 unverified, 0 repaired, 0 verified", report)
+		if report.Repaired != 1 || report.Unverified != 0 || report.Verified != 0 {
+			t.Fatalf("report = %+v, want 1 repaired, 0 unverified, 0 verified", report)
 		}
-		if f.addCount() != beforeAdd {
-			t.Errorf("AddSecretVersion called %d time(s) during checkRefRow ABA, want 0", f.addCount()-beforeAdd)
+		if got, ok := f.smValue("REPAIR_ABA_ID"); !ok || got != oldPlain {
+			t.Fatalf("SM /versions/latest = (%q, %v), want (%q, true)", got, ok, oldPlain)
+		}
+		row, gErr := f.st.GetSecret(context.Background(), "REPAIR_ABA_ID", store.ScopeUser, migScopeID)
+		if gErr != nil {
+			t.Fatalf("GetSecret: %v", gErr)
+		}
+		if row.ID != tid("repair-aba-v1-b") || row.Version != 2 {
+			t.Fatalf("repaired row = {id:%q, ver:%d}, want {id:%q, ver:2}", row.ID, row.Version, tid("repair-aba-v1-b"))
 		}
 		assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, origRow.SecretRef)
 	})

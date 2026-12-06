@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -42,5 +43,28 @@ func TestWriteErrorFromErr_EncryptionPolicyMismatch(t *testing.T) {
 	}
 	if body.Error.Code != ErrCodeEncryptionPolicyMismatch {
 		t.Fatalf("code = %q, want %q", body.Error.Code, ErrCodeEncryptionPolicyMismatch)
+	}
+}
+
+func TestWriteErrorFromErr_SecretLockBusy(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteErrorFromErr(rec, fmt.Errorf("updating secret: %w", secret.ErrSecretLockBusy), "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rec.Code)
+	}
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if body.Error.Code != ErrCodeConflict {
+		t.Fatalf("code = %q, want %q", body.Error.Code, ErrCodeConflict)
+	}
+	if body.Error.Message == "" {
+		t.Fatal("expected non-empty error message")
 	}
 }

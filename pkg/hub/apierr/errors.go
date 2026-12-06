@@ -540,8 +540,8 @@ const StoreMembersGroupPrincipalMessage = "Project members groups cannot be role
 // The cases are checked in order and the first match wins, which decides the
 // response when err matches more than one (a wrap chain or errors.Join):
 // secret.PermissionError, then the store sentinels in the order listed, then
-// secret.ErrNoSecretBackend, then any hub error implementing httpStatusError,
-// and otherwise a 500.
+// secret.ErrSecretLockBusy and secret.ErrNoSecretBackend, then any hub error
+// implementing httpStatusError, and otherwise a 500.
 func WriteErrorFromErr(w http.ResponseWriter, err error, requestID string) {
 	var statusCode int
 	var code, message string
@@ -621,6 +621,10 @@ func WriteErrorFromErr(w http.ResponseWriter, err error, requestID string) {
 		statusCode = http.StatusConflict
 		code = ErrCodeConflict
 		message = "display name collides with another agent in this project"
+	case errors.Is(err, secret.ErrSecretLockBusy):
+		statusCode = http.StatusConflict
+		code = ErrCodeConflict
+		message = "Secret is currently being updated; please retry"
 	case errors.Is(err, secret.ErrNoSecretBackend):
 		statusCode = http.StatusNotImplemented
 		code = ErrCodeUnavailable

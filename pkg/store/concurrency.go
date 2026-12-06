@@ -512,6 +512,14 @@ const (
 	// snapshot_method under PostgreSQL READ COMMITTED. In the per-object range;
 	// not taken through AdvisoryLocker.
 	LockTrajectoryGeneration AdvisoryLockKey = 0x5C10100E
+
+	// LockSecretMutation is the CLASS ID for per-secret Secret Manager and DB
+	// mutation serialization (ptone/scion#11107): taken through
+	// AdvisoryLocker.TryAdvisoryLockObject(ctx, LockSecretMutation,
+	// StableProjectHash(smName)) by GCPBackend.Set, GCPBackend.Delete, and
+	// MigrateLocalToGCP across Hub replicas so external Secret Manager writes
+	// and DB row updates/deletes for the same secret cannot interleave.
+	LockSecretMutation AdvisoryLockKey = 0x5C10100F
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide
