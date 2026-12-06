@@ -939,6 +939,7 @@ def _prestage_onboarding(
     settings: dict[str, Any] = {
         "colorScheme": "dark",
         "onboardingComplete": True,
+        "showFeedbackSurvey": False,
         "trustedWorkspaces": [workspace],
     }
     # changed starts True for a brand-new file so it's always written, even
@@ -974,6 +975,9 @@ def _prestage_onboarding(
                 changed = True
             if "onboardingComplete" not in settings:
                 settings["onboardingComplete"] = True
+                changed = True
+            if "showFeedbackSurvey" not in settings:
+                settings["showFeedbackSurvey"] = False
                 changed = True
             trusted_workspaces = settings.get("trustedWorkspaces")
             if not isinstance(trusted_workspaces, list):

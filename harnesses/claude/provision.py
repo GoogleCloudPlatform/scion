@@ -112,6 +112,11 @@ EFFORT_ENV_VALUES = frozenset({"low", "medium", "high", "xhigh", "max", "auto"})
 # settings.json, so it must be injected into the supervised process env.
 SKIP_PERMISSIONS_ENV = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
 
+# Suppresses Claude Code's "How is Claude doing?" interactive session quality
+# surveys so unattended agents do not block on terminal input (ptone/scion#11219).
+# Documented at https://code.claude.com/docs/en/env-vars.
+DISABLE_FEEDBACK_SURVEY_ENV = "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"
+
 AUTH = scion_harness.AuthSpec(
     harness="claude",
     methods=[
@@ -432,6 +437,11 @@ def _build_env_overlay(ctx: scion_harness.ProvisionContext, auth: scion_harness.
     # unless an operator or template explicitly set the variable (even to "0" or "").
     if SKIP_PERMISSIONS_ENV not in os.environ:
         env.setdefault(SKIP_PERMISSIONS_ENV, "1")
+    # Suppress "How is Claude doing?" interactive session quality surveys in
+    # unattended containers unless an operator or template explicitly set the
+    # variable (even to "0" or "").
+    if DISABLE_FEEDBACK_SURVEY_ENV not in os.environ:
+        env.setdefault(DISABLE_FEEDBACK_SURVEY_ENV, "1")
 
     return env
 
