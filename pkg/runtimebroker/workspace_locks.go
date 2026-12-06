@@ -25,6 +25,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -85,6 +86,10 @@ type workspaceUser struct {
 	// slugReservation reports the agent holding a slug in a project and
 	// whether that agent's delete is unfinished (OwnershipStore.SlugReservation).
 	slugReservation func(projectID, slug string) (holder string, pending bool, err error)
+	// inspectableRuntimes returns the server's active runtimes so sibling flat
+	// instances sharing WorkspaceLocks can inspect running containers across
+	// the host (e.g. for shared-dir bind-mount checks).
+	inspectableRuntimes func() []scionrt.Runtime
 }
 
 // NewWorkspaceLocks returns an empty lock service.
@@ -135,6 +140,25 @@ func (l *WorkspaceLocks) projectUseByOthers(self *Server, projectID string) (use
 		}
 	}
 	return false, unreadable
+}
+
+// otherInspectableRuntimes returns the runtimes reported by all servers other
+// than self sharing this WorkspaceLocks.
+func (l *WorkspaceLocks) otherInspectableRuntimes(self *Server) []scionrt.Runtime {
+	l.usersMu.Lock()
+	var fns []func() []scionrt.Runtime
+	for s, u := range l.users {
+		if s == self || u.inspectableRuntimes == nil {
+			continue
+		}
+		fns = append(fns, u.inspectableRuntimes)
+	}
+	l.usersMu.Unlock()
+	var out []scionrt.Runtime
+	for _, fn := range fns {
+		out = append(out, fn()...)
+	}
+	return out
 }
 
 // ErrOwnershipSlugReservedElsewhere is a slug another Runtime Broker

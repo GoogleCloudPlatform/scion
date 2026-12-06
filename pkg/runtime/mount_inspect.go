@@ -236,6 +236,16 @@ func sameReportedSource(reported, requested string) bool {
 	return strings.HasPrefix(r, dockerDesktopHostPrefix+"/") && strings.TrimPrefix(r, dockerDesktopHostPrefix) == requested
 }
 
+// NormalizeBindSource cleans a runtime-reported bind source and strips
+// Docker Desktop's /host_mnt host prefix when present.
+func NormalizeBindSource(source string) string {
+	r := filepath.Clean(source)
+	if strings.HasPrefix(r, dockerDesktopHostPrefix+"/") {
+		return strings.TrimPrefix(r, dockerDesktopHostPrefix)
+	}
+	return r
+}
+
 // CheckBindMounts applies the Runtime Broker control-path check
 // (checkBindSource) to the sources of binds. It returns the first refusal.
 func CheckBindMounts(binds []BindMount) error {
@@ -288,6 +298,12 @@ func encodeBindSourcesLabel(binds []BindMount) (string, error) {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
+}
+
+// DecodeBindSourcesLabel parses a LabelBindSources value. A missing or
+// malformed label returns ErrMountsUnverifiable.
+func DecodeBindSourcesLabel(labels map[string]string) ([]BindMount, error) {
+	return decodeBindSourcesLabel(labels)
 }
 
 // decodeBindSourcesLabel parses a LabelBindSources value. A missing or

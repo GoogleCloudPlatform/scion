@@ -5634,6 +5634,19 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 	// Wire runtime reload so reloadSettings can swap the broker's container
 	// engine without a full server restart (fixes onboarding wizard flow).
 	if hubSrv != nil && colocatedBrokerRegistered {
+		hubSrv.AddSharedDirInUseChecker(func(checkCtx context.Context, projectID, name, sourcePath string) ([]hub.SharedDirAffectedAgent, error) {
+			bound, err := rhSrv.CheckSharedDirInUse(checkCtx, projectID, name, sourcePath)
+			out := make([]hub.SharedDirAffectedAgent, len(bound))
+			for i, a := range bound {
+				out[i] = hub.SharedDirAffectedAgent{
+					ID:          a.ID,
+					Name:        a.Name,
+					ContainerID: a.ContainerID,
+					Runtime:     a.Runtime,
+				}
+			}
+			return out, err
+		})
 		hubSrv.SetRuntimeReloadFunc(func() bool {
 			newRT, rec := runtime.GetRuntimeWithRecord(serverRuntimeProjectPath, "")
 			if newRT.Name() == rhSrv.RuntimeName() {

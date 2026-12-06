@@ -23,7 +23,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -31,24 +34,268 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/migrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 )
 
+// defaultSharedDirsMigrateRetryInterval is the periodic backstop cadence for
+// retrying deferred node-local shared-dir migrations while bound containers
+// remain running (catches containers that exit outside broker HTTP handlers).
+const defaultSharedDirsMigrateRetryInterval = 60 * time.Second
+
+// sharedDirsAuxDiscoveryWait bounds how long the initial startup migration
+// pass waits for auxiliary runtime discovery so containers on auxiliary
+// runtimes are inspected before migrating any shared dir.
+const sharedDirsAuxDiscoveryWait = 30 * time.Second
+
 // Broker part of the project-storage migration's shared-dir step
-// (ptone/scion#5823, ptone/scion#5819). Before the broker Layout placed
-// shared dirs on the shared tree, a broker kept a hub-managed project's
-// shared dirs node-local at ~/.scion/project-configs/<slug>__<id8>/
+// (ptone/scion#5823, ptone/scion#5819, ptone/scion#7217). Before the broker
+// Layout placed shared dirs on the shared tree, a broker kept a hub-managed
+// project's shared dirs node-local at ~/.scion/project-configs/<slug>__<id8>/
 // shared-dirs/<name>. Agents on this broker now mount
 // <ProjectRoot>/shared-dirs/<name> instead, so on start a broker whose
 // Layout resolves shared dirs to the shared tree moves that content there
 // with the migration's mover (migrate.Move): copy-only into the leaf the
 // authority creates, never overwriting a file, symlinks refused, the source
-// kept as <name>.migrated-<ts>. Each project's moves run under its
-// provisioning locks. Projects are matched by the hub-written identity of
-// their configuration on the share (project-id and project-slug), whose
-// <slug>__<id8> names the legacy directory. Nothing is deleted; the emptied
-// legacy trees go with the project's deletion (ptone/scion#5835). Per-dir
-// volumes of other runtimes are not touched.
+// kept as <name>.migrated-<ts>. Shared dirs still bound by running containers
+// are deferred (OutcomeDeferred) and left untouched in place until those
+// containers stop, with event-driven and periodic retries. Each project's
+// moves run under its provisioning locks. Projects are matched by the
+// hub-written identity of their configuration on the share (project-id and
+// project-slug), whose <slug>__<id8> names the legacy directory. Nothing is
+// deleted; the emptied legacy trees go with the project's deletion
+// (ptone/scion#5835). Per-dir volumes of other runtimes are not touched.
+
+type sharedDirContainerBinds struct {
+	agent   migrate.AffectedAgent
+	sources []string
+}
+
+type sharedDirInspectFailure struct {
+	projectID string
+	agent     migrate.AffectedAgent
+	reason    string
+}
+
+type sharedDirBindSnapshot struct {
+	listErrs        []string
+	containers      []sharedDirContainerBinds
+	inspectFailures []sharedDirInspectFailure
+}
+
+// inspectableSharedDirRuntimes returns distinct runtimes from s.sweptRuntimes()
+// and any sibling flat instances sharing s.locks() that implement
+// scionrt.MountInspector. Runtimes that do not implement it (Kubernetes,
+// Cloud Run) cannot bind broker-host paths.
+func (s *Server) inspectableSharedDirRuntimes() []scionrt.Runtime {
+	var out []scionrt.Runtime
+	seen := map[any]bool{}
+	add := func(rts []scionrt.Runtime) {
+		for _, rt := range rts {
+			if rt == nil {
+				continue
+			}
+			if _, ok := rt.(scionrt.MountInspector); !ok {
+				continue
+			}
+			if reflect.TypeOf(rt).Comparable() {
+				if seen[rt] {
+					continue
+				}
+				seen[rt] = true
+			}
+			out = append(out, rt)
+		}
+	}
+	add(s.sweptRuntimes())
+	add(s.locks().otherInspectableRuntimes(s))
+	return out
+}
+
+// inspectSharedDirBinds snapshots the bind mounts of all active Scion
+// containers across all inspectable runtimes. Listing or inspection errors are
+// recorded so callers fail closed rather than renaming a bound source.
+func (s *Server) inspectSharedDirBinds(ctx context.Context) *sharedDirBindSnapshot {
+	snap := &sharedDirBindSnapshot{}
+	for _, rt := range s.inspectableSharedDirRuntimes() {
+		insp := rt.(scionrt.MountInspector)
+		listCtx, cancel := context.WithTimeout(ctx, controlPathSweepCallTimeout)
+		agents, err := rt.List(listCtx, nil)
+		cancel()
+		if err != nil {
+			snap.listErrs = append(snap.listErrs, fmt.Sprintf("could not list containers on runtime %s: %v", rt.Name(), err))
+			continue
+		}
+		for _, a := range agents {
+			if a.ContainerID == "" || a.Phase == "stopped" || a.Labels["scion.name"] == "" {
+				continue
+			}
+			name := a.Name
+			if name == "" {
+				name = a.Labels["scion.name"]
+			}
+			affected := migrate.AffectedAgent{
+				ID:          a.ID,
+				Name:        name,
+				ContainerID: a.ContainerID,
+				Runtime:     rt.Name(),
+			}
+			inspectCtx, icancel := context.WithTimeout(ctx, controlPathSweepCallTimeout)
+			ib, err := insp.InspectBindMounts(inspectCtx, a.ContainerID)
+			icancel()
+			if err != nil {
+				snap.inspectFailures = append(snap.inspectFailures, sharedDirInspectFailure{
+					projectID: a.ProjectID,
+					agent:     affected,
+					reason:    fmt.Sprintf("could not inspect bind mounts for container %s on runtime %s: %v", shortContainerID(a.ContainerID), rt.Name(), err),
+				})
+				continue
+			}
+			var sources []string
+			if ib.ReportedKnown {
+				for _, b := range ib.Reported {
+					if b.Source != "" {
+						sources = append(sources, canonicalBindPath(scionrt.NormalizeBindSource(b.Source)))
+					}
+				}
+			}
+			recorded, labelErr := scionrt.DecodeBindSourcesLabel(ib.Labels)
+			if labelErr == nil {
+				for _, b := range recorded {
+					if b.Source != "" {
+						sources = append(sources, canonicalBindPath(scionrt.NormalizeBindSource(b.Source)))
+					}
+				}
+			} else if !ib.ReportedKnown {
+				// Fail closed when the runtime does not report mounts directly
+				// (e.g. Apple container) and the LabelBindSources record is
+				// missing or unparseable.
+				snap.inspectFailures = append(snap.inspectFailures, sharedDirInspectFailure{
+					projectID: a.ProjectID,
+					agent:     affected,
+					reason:    fmt.Sprintf("could not verify bind mounts for container %s on runtime %s: %v", shortContainerID(a.ContainerID), rt.Name(), labelErr),
+				})
+				continue
+			}
+			snap.containers = append(snap.containers, sharedDirContainerBinds{
+				agent:   affected,
+				sources: sources,
+			})
+		}
+	}
+	return snap
+}
+
+func (snap *sharedDirBindSnapshot) check(projectID, srcPath string) (affected []migrate.AffectedAgent, reason string, deferred bool, isErr bool) {
+	if snap == nil {
+		return nil, "", false, false
+	}
+	if len(snap.listErrs) > 0 {
+		return nil, strings.Join(snap.listErrs, "; "), true, true
+	}
+	srcCanon := canonicalBindPath(srcPath)
+	seen := map[migrate.AffectedAgent]bool{}
+	var matched []migrate.AffectedAgent
+	addAgent := func(a migrate.AffectedAgent) {
+		if !seen[a] {
+			seen[a] = true
+			matched = append(matched, a)
+		}
+	}
+	for _, c := range snap.containers {
+		for _, bindSrc := range c.sources {
+			if pathsOverlap(bindSrc, srcCanon) {
+				addAgent(c.agent)
+				break
+			}
+		}
+	}
+	var failReasons []string
+	for _, f := range snap.inspectFailures {
+		if f.projectID == "" || f.projectID == projectID {
+			addAgent(f.agent)
+			failReasons = append(failReasons, f.reason)
+		}
+	}
+	if len(matched) == 0 && len(failReasons) == 0 {
+		return nil, "", false, false
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].Name != matched[j].Name {
+			return matched[i].Name < matched[j].Name
+		}
+		if matched[i].ID != matched[j].ID {
+			return matched[i].ID < matched[j].ID
+		}
+		if matched[i].ContainerID != matched[j].ContainerID {
+			return matched[i].ContainerID < matched[j].ContainerID
+		}
+		return matched[i].Runtime < matched[j].Runtime
+	})
+	if len(failReasons) > 0 {
+		return matched, strings.Join(failReasons, "; "), true, true
+	}
+	return matched, fmt.Sprintf("source is bound by %d running container(s); stop these agents to migrate", len(matched)), true, false
+}
+
+func canonicalBindPath(p string) string {
+	cleaned := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
+}
+
+// pathsOverlap reports whether two cleaned paths are equal or one contains the
+// other on a path-separator boundary (so "scratch" never matches "scratchpad").
+func pathsOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if a == sep {
+		return strings.HasPrefix(b, sep)
+	}
+	if b == sep {
+		return strings.HasPrefix(a, sep)
+	}
+	return strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+}
+
+func shortContainerID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+// CheckSharedDirInUse reports any running containers on this broker (or
+// sibling flat instances) that currently bind sourcePath for projectID.
+// A non-nil error indicates fail-closed deferral (e.g. runtime list/inspect
+// failure).
+func (s *Server) CheckSharedDirInUse(ctx context.Context, projectID, name, sourcePath string) ([]SharedDirBoundAgent, error) {
+	snap := s.inspectSharedDirBinds(ctx)
+	affected, reason, deferred, isErr := snap.check(projectID, sourcePath)
+	if !deferred {
+		return nil, nil
+	}
+	out := make([]SharedDirBoundAgent, len(affected))
+	for i, a := range affected {
+		out[i] = SharedDirBoundAgent{
+			ID:          a.ID,
+			Name:        a.Name,
+			ContainerID: a.ContainerID,
+			Runtime:     a.Runtime,
+		}
+	}
+	if isErr {
+		return out, errors.New(reason)
+	}
+	return out, nil
+}
 
 // migrateLocalSharedDirs runs the hook once (see above) and returns the
 // mover's results. It does nothing when the broker's shared-dir Layout is
@@ -81,6 +328,7 @@ func (s *Server) migrateLocalSharedDirsOpts(ctx context.Context, opts migrate.Op
 	if err != nil {
 		return nil, err
 	}
+	var snap *sharedDirBindSnapshot
 	var out []migrate.Result
 	for _, e := range entries {
 		id, ok := projects[e.Name()]
@@ -156,7 +404,10 @@ func (s *Server) migrateLocalSharedDirsOpts(ctx context.Context, opts migrate.Op
 		if len(pending) == 0 {
 			continue
 		}
-		res, err := s.moveProjectSharedDirs(ctx, layout, id, migrate.Tree{Base: globalDir, Rel: sdRel}, pending, opts)
+		if snap == nil {
+			snap = s.inspectSharedDirBinds(ctx)
+		}
+		res, err := s.moveProjectSharedDirs(ctx, layout, id, migrate.Tree{Base: globalDir, Rel: sdRel}, pending, opts, snap)
 		if err != nil {
 			out = append(out, migrate.Result{Step: migrate.StepSharedDirs, Source: sdPath, Outcome: migrate.OutcomeFailed, Err: err})
 			continue
@@ -202,9 +453,10 @@ func sharedTreeProjects(layout projectfs.Layout) (map[string]string, error) {
 
 // moveProjectSharedDirs moves (or, with opts.DryRun, plans moving) the named
 // node-local shared dirs under src into project projectID's shared-dir leaves
-// on layout. Real moves run under the project's provisioning locks; a dry run
-// neither creates the provisioning state dir nor locks.
-func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Layout, projectID string, src migrate.Tree, names []string, opts migrate.Options) ([]migrate.Result, error) {
+// on layout. Real moves run under the project's provisioning locks and re-check
+// running container bind mounts under the lock; a dry run neither creates the
+// provisioning state dir nor locks.
+func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Layout, projectID string, src migrate.Tree, names []string, opts migrate.Options, snap *sharedDirBindSnapshot) ([]migrate.Result, error) {
 	ws, err := layout.Resolve(projectfs.Project{ID: projectID}, "", projectfs.WorkspaceMount(projectfs.ModeSharedPlain, ""))
 	if err != nil {
 		return nil, err
@@ -226,22 +478,57 @@ func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Lay
 		}
 	}
 	var out []migrate.Result
-	moveAll := func(runCtx context.Context) {
+	var toMove []string
+	resolvedTargets := make(map[string]projectfs.Resolved, len(names))
+	for _, name := range names {
+		from := migrate.Tree{Base: src.Base, Rel: filepath.Join(src.Rel, name)}
+		r, err := layout.Resolve(projectfs.Project{ID: projectID}, "", projectfs.SharedDirMount(api.SharedDir{Name: name}, ""))
+		if err != nil {
+			out = append(out, migrate.Result{Step: migrate.StepSharedDirs, Source: from.String(), Outcome: migrate.OutcomeFailed, Err: fmt.Errorf("resolve target: %w", err)})
+			continue
+		}
+		if affected, reason, deferred, _ := snap.check(projectID, from.String()); deferred {
+			out = append(out, migrate.Result{
+				Step:           migrate.StepSharedDirs,
+				Source:         from.String(),
+				Target:         migrate.Tree{Base: r.HostBase, Rel: r.RelPath}.String(),
+				Outcome:        migrate.OutcomeDeferred,
+				DeferredReason: reason,
+				AffectedAgents: affected,
+			})
+			continue
+		}
+		resolvedTargets[name] = r
+		toMove = append(toMove, name)
+	}
+	if len(toMove) == 0 {
+		return out, nil
+	}
+	moveSelected := func(runCtx context.Context, lockSnap *sharedDirBindSnapshot) {
 		moveOpts := opts
 		moveOpts.Context = runCtx
 		moveOpts.Owner = owner
-		for _, name := range names {
+		for _, name := range toMove {
 			from := migrate.Tree{Base: src.Base, Rel: filepath.Join(src.Rel, name)}
-			r, err := layout.Resolve(projectfs.Project{ID: projectID}, "", projectfs.SharedDirMount(api.SharedDir{Name: name}, ""))
-			if err != nil {
-				out = append(out, migrate.Result{Step: migrate.StepSharedDirs, Source: from.String(), Outcome: migrate.OutcomeFailed, Err: fmt.Errorf("resolve target: %w", err)})
-				continue
+			target := resolvedTargets[name]
+			targetTree := migrate.Tree{Base: target.HostBase, Rel: target.RelPath}
+			if lockSnap != nil {
+				if affected, reason, deferred, _ := lockSnap.check(projectID, from.String()); deferred {
+					out = append(out, migrate.Result{
+						Step:           migrate.StepSharedDirs,
+						Source:         from.String(),
+						Target:         targetTree.String(),
+						Outcome:        migrate.OutcomeDeferred,
+						DeferredReason: reason,
+						AffectedAgents: affected,
+					})
+					continue
+				}
 			}
-			target := r
 			out = append(out, migrate.Move(migrate.Spec{
 				Step:      migrate.StepSharedDirs,
 				Source:    from,
-				Target:    migrate.Tree{Base: r.HostBase, Rel: r.RelPath},
+				Target:    targetTree,
 				NoRename:  true,
 				Normalize: migrate.NormalizeSharedDir,
 				PrepareTarget: func() error {
@@ -255,7 +542,7 @@ func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Lay
 		}
 	}
 	if opts.DryRun {
-		moveAll(ctx)
+		moveSelected(ctx, nil)
 		return out, nil
 	}
 	stateRel := filepath.Join(filepath.Dir(ws.RelPath), provision.ProvisionStateDirName)
@@ -267,28 +554,156 @@ func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Lay
 		return nil, err
 	}
 	err = provision.WithWorkspaceProvisionLocks(ctx, filepath.Join(base, ws.RelPath), func(lockCtx context.Context) error {
-		moveAll(lockCtx)
+		// Re-check container bind mounts under the provisioning lock to close
+		// any TOCTOU window between the initial pass snapshot and Move.
+		lockSnap := s.inspectSharedDirBinds(lockCtx)
+		moveSelected(lockCtx, lockSnap)
 		return nil
 	})
 	return out, err
 }
 
-// startSharedDirsMigrationHook runs migrateLocalSharedDirs once per process
-// in the background (it may wait on the share) and logs its report.
+// startSharedDirsMigrationHook runs migrateLocalSharedDirs in a background
+// cancellable loop. If the initial pass completes with zero deferred items and
+// zero errors, the loop exits cleanly. Otherwise it retries on container
+// stop/delete triggers (triggerSharedDirsMigrationRetry) and a periodic
+// backstop ticker until all deferred shared dirs converge or Shutdown cancels
+// the loop.
 func (s *Server) startSharedDirsMigrationHook(ctx context.Context) {
 	if !s.config.StorageLayout.SharedDirLayout().Backend.Shared() {
 		return
 	}
 	s.sharedDirsMigrateOnce.Do(func() {
+		loopCtx, cancel := context.WithCancel(ctx)
+		notify := make(chan struct{}, 1)
+		done := make(chan struct{})
+		s.mu.Lock()
+		s.sharedDirsMigrateCancel = cancel
+		s.sharedDirsMigrateNotify = notify
+		s.sharedDirsMigrateDone = done
+		interval := s.sharedDirsMigrateInterval
+		s.mu.Unlock()
+		if interval <= 0 {
+			interval = defaultSharedDirsMigrateRetryInterval
+		}
 		go func() {
-			res, err := s.migrateLocalSharedDirs(ctx)
-			if err != nil {
-				slog.Warn("Node-local shared dirs were not migrated to the shared tree; the next broker start retries", "error", err)
+			defer close(done)
+			defer cancel()
+
+			// Wait briefly for auxiliary runtime discovery (no-op on flat
+			// brokers or when discovery was not started) so containers on
+			// auxiliary runtimes are inspected before the first pass.
+			s.waitAuxiliaryRuntimeDiscoveryCtx(loopCtx, sharedDirsAuxDiscoveryWait)
+			if loopCtx.Err() != nil {
 				return
 			}
-			logSharedDirsMigrationResults(slog.Default(), res)
+
+			runPass := func() bool {
+				res, err := s.migrateLocalSharedDirs(loopCtx)
+				if err != nil {
+					if loopCtx.Err() != nil {
+						return false
+					}
+					slog.Warn("Node-local shared dirs were not migrated to the shared tree; retrying", "error", err)
+					return true
+				}
+				logSharedDirsMigrationResults(slog.Default(), res)
+				return hasDeferredSharedDirResult(res)
+			}
+
+			if !runPass() {
+				return
+			}
+
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-loopCtx.Done():
+					return
+				case <-notify:
+				case <-ticker.C:
+				}
+				if loopCtx.Err() != nil {
+					return
+				}
+				if !runPass() {
+					return
+				}
+			}
 		}()
 	})
+}
+
+func hasDeferredSharedDirResult(res []migrate.Result) bool {
+	for _, r := range res {
+		if r.Outcome == migrate.OutcomeDeferred {
+			return true
+		}
+	}
+	return false
+}
+
+// stopSharedDirsMigrationHook cancels the background shared-dir migration
+// retry loop if running.
+func (s *Server) stopSharedDirsMigrationHook() {
+	s.mu.RLock()
+	cancel := s.sharedDirsMigrateCancel
+	s.mu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// triggerSharedDirsMigrationRetry wakes the background shared-dir migration
+// retry loop (if still running with deferred items) after a container stops or
+// is deleted. It is a non-blocking no-op once converged or not started.
+func (s *Server) triggerSharedDirsMigrationRetry() {
+	s.mu.RLock()
+	ch := s.sharedDirsMigrateNotify
+	done := s.sharedDirsMigrateDone
+	s.mu.RUnlock()
+	if ch == nil {
+		return
+	}
+	if done != nil {
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func formatAffectedAgentForLog(a migrate.AffectedAgent) string {
+	label := a.Name
+	if label == "" {
+		label = a.ID
+	}
+	if label == "" {
+		label = shortContainerID(a.ContainerID)
+	}
+	if label == "" {
+		label = "unknown"
+	}
+	var parts []string
+	if a.ID != "" {
+		parts = append(parts, "id="+a.ID)
+	}
+	if a.ContainerID != "" {
+		parts = append(parts, "container="+shortContainerID(a.ContainerID))
+	}
+	if a.Runtime != "" {
+		parts = append(parts, "runtime="+a.Runtime)
+	}
+	if len(parts) == 0 {
+		return label
+	}
+	return fmt.Sprintf("%s (%s)", label, strings.Join(parts, ", "))
 }
 
 func logSharedDirsMigrationResults(logger *slog.Logger, res []migrate.Result) {
@@ -306,6 +721,20 @@ func logSharedDirsMigrationResults(logger *slog.Logger, res []migrate.Result) {
 		}
 		if r.Err != nil {
 			logger.Warn("Node-local shared dir migration failed", append(attrs, "error", r.Err)...)
+			continue
+		}
+		if r.Outcome == migrate.OutcomeDeferred {
+			if r.DeferredReason != "" {
+				attrs = append(attrs, "reason", r.DeferredReason)
+			}
+			if len(r.AffectedAgents) > 0 {
+				formatted := make([]string, 0, len(r.AffectedAgents))
+				for _, a := range r.AffectedAgents {
+					formatted = append(formatted, formatAffectedAgentForLog(a))
+				}
+				attrs = append(attrs, "affected_agents", formatted)
+			}
+			logger.Warn("Node-local shared dir migration deferred while running container(s) bind source", attrs...)
 			continue
 		}
 		if r.Moved() || len(r.Refused) > 0 || len(r.Conflicts) > 0 {

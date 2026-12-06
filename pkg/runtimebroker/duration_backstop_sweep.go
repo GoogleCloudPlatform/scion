@@ -48,11 +48,12 @@ var durationBackstopCallTimeout = 60 * time.Second
 // label or annotation is in the past. Because the deadline lives in runtime
 // metadata rather than broker memory, enforcement survives broker restarts.
 type durationBackstopSweeper struct {
-	runtimes func() []scionrt.Runtime
-	report   func(ctx context.Context, a api.AgentInfo)
-	now      func() time.Time
-	interval time.Duration
-	log      *slog.Logger
+	runtimes  func() []scionrt.Runtime
+	report    func(ctx context.Context, a api.AgentInfo)
+	onStopped func()
+	now       func() time.Time
+	interval  time.Duration
+	log       *slog.Logger
 
 	mu       sync.Mutex
 	reported map[string]struct{}
@@ -261,6 +262,9 @@ func (sw *durationBackstopSweeper) stopExpired(ctx context.Context, rt scionrt.R
 	sw.reported[key] = struct{}{}
 	sw.mu.Unlock()
 
+	if sw.onStopped != nil {
+		sw.onStopped()
+	}
 	if sw.report != nil {
 		sw.report(ctx, a)
 	}
@@ -385,6 +389,7 @@ func (s *Server) startDurationBackstopSweep(ctx context.Context) {
 		s.durationBackstopSweepCancel = cancel
 		s.mu.Unlock()
 		sw := newDurationBackstopSweeper(s.sweptRuntimes, s.reportDurationBackstopStop, s.agentLifecycleLog)
+		sw.onStopped = s.triggerSharedDirsMigrationRetry
 		go sw.run(sweepCtx)
 	})
 }

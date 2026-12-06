@@ -120,6 +120,7 @@ func (s *Server) startAuxiliaryRuntimeDiscovery(ctx context.Context) {
 				return
 			}
 			s.recoverLaunches()
+			s.triggerSharedDirsMigrationRetry()
 		}()
 		s.discoverAuxiliaryRuntimes(pctx)
 	}()
@@ -146,16 +147,26 @@ func (s *Server) stopAuxiliaryRuntimeDiscovery() {
 // startAuxiliaryRuntimeDiscovery, and reports whether it finished (true
 // when none was started).
 func (s *Server) waitAuxiliaryRuntimeDiscovery(timeout time.Duration) bool {
+	return s.waitAuxiliaryRuntimeDiscoveryCtx(context.Background(), timeout)
+}
+
+// waitAuxiliaryRuntimeDiscoveryCtx is waitAuxiliaryRuntimeDiscovery bounded
+// by ctx cancellation as well as timeout.
+func (s *Server) waitAuxiliaryRuntimeDiscoveryCtx(ctx context.Context, timeout time.Duration) bool {
 	s.auxDiscoveryMu.Lock()
 	done := s.auxDiscoveryDone
 	s.auxDiscoveryMu.Unlock()
 	if done == nil {
 		return true
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-done:
 		return true
-	case <-time.After(timeout):
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
 		return false
 	}
 }

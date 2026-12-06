@@ -14,7 +14,25 @@
 
 package hub
 
-import "github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+)
+
+// SharedDirAffectedAgent identifies a running container that binds a legacy
+// shared directory source path.
+type SharedDirAffectedAgent struct {
+	ID          string
+	Name        string
+	ContainerID string
+	Runtime     string
+}
+
+// SharedDirInUseChecker checks whether sourcePath (a legacy shared-dir source
+// for projectID/name) is currently bound by running containers on a
+// co-located runtime broker.
+type SharedDirInUseChecker func(ctx context.Context, projectID, name, sourcePath string) ([]SharedDirAffectedAgent, error)
 
 // ProjectStorageMigrateExecutor is the one-shot project storage migration
 // (ptone/scion#5819): on a hub whose

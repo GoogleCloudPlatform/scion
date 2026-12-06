@@ -3890,6 +3890,9 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	// or a start's failure cleanup (which takes the same lock), cannot come
 	// in between. A start itself does not take that lock.
 	runtimeDeleted := err == nil || errors.Is(err, agent.ErrAgentFilesDelete)
+	if runtimeDeleted {
+		s.triggerSharedDirsMigrationRetry()
+	}
 	if runtimeDeleted && softDelete && projectPath != "" && !filesOfOtherRun {
 		// Phase and deletedAt are written in one locked update (#4681).
 		var deletedAt time.Time

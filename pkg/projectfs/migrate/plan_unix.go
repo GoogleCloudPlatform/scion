@@ -116,6 +116,10 @@ type ProjectInput struct {
 	// SharedDir returns the target of shared dir name. Nil when shared dirs
 	// do not resolve to a shared backend on this hub: step 3 is skipped.
 	SharedDir func(name string) (SharedDirTarget, error)
+	// SharedDirInUse, when set, checks whether sourcePath (a legacy
+	// shared-dir source for projectID/name) is currently bound by running
+	// containers. Non-empty agents or an error defers the shared dir.
+	SharedDirInUse func(ctx context.Context, projectID, name, sourcePath string) ([]AffectedAgent, error)
 	// Tracked reports whether path (relative to the checkout at dir) is
 	// tracked by git. Nil uses GitTracked.
 	Tracked func(ctx context.Context, dir, path string) (bool, error)
@@ -767,6 +771,35 @@ func (rep *ProjectReport) sharedDirs(in ProjectInput, opts Options) {
 		if err != nil {
 			rep.Results = append(rep.Results, Result{Step: StepSharedDirs, Source: src.String(), Outcome: OutcomeFailed, Err: fmt.Errorf("resolve target: %w", err)})
 			continue
+		}
+		if in.SharedDirInUse != nil {
+			checkCtx := opts.Context
+			if checkCtx == nil {
+				checkCtx = context.Background()
+			}
+			agents, err := in.SharedDirInUse(checkCtx, in.ID, name, src.String())
+			if err != nil {
+				rep.Results = append(rep.Results, Result{
+					Step:           StepSharedDirs,
+					Source:         src.String(),
+					Target:         t.Tree.String(),
+					Outcome:        OutcomeDeferred,
+					DeferredReason: fmt.Sprintf("could not verify whether source is in use: %v", err),
+					AffectedAgents: agents,
+				})
+				continue
+			}
+			if len(agents) > 0 {
+				rep.Results = append(rep.Results, Result{
+					Step:           StepSharedDirs,
+					Source:         src.String(),
+					Target:         t.Tree.String(),
+					Outcome:        OutcomeDeferred,
+					DeferredReason: fmt.Sprintf("source is bound by %d running container(s); stop these agents to migrate", len(agents)),
+					AffectedAgents: agents,
+				})
+				continue
+			}
 		}
 		rep.Results = append(rep.Results, Move(Spec{Step: StepSharedDirs, Source: src, Target: t.Tree, NoRename: true, PrepareTarget: t.Prepare, Normalize: NormalizeSharedDir}, opts))
 	}

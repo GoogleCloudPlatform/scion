@@ -685,10 +685,15 @@ type Server struct {
 	nfsStartupReconcileDone chan struct{}
 	nfsReconcileStopped     chan struct{}
 	nfsReconcileOnce        sync.Once
-	// sharedDirsMigrateOnce runs the node-local shared-dir migration hook
-	// once per process (startSharedDirsMigrationHook).
-	sharedDirsMigrateOnce sync.Once
-	nfsReconcileCancel    context.CancelFunc
+	// sharedDirsMigrateOnce, sharedDirsMigrateCancel, sharedDirsMigrateNotify,
+	// and sharedDirsMigrateDone manage the background node-local shared-dir
+	// migration loop (startSharedDirsMigrationHook).
+	sharedDirsMigrateOnce     sync.Once
+	sharedDirsMigrateCancel   context.CancelFunc
+	sharedDirsMigrateNotify   chan struct{}
+	sharedDirsMigrateDone     chan struct{}
+	sharedDirsMigrateInterval time.Duration
+	nfsReconcileCancel        context.CancelFunc
 	// controlPathSweepOnce and controlPathSweepCancel run and stop the
 	// running-agent control-path sweep (startControlPathSweep).
 	controlPathSweepOnce   sync.Once
@@ -833,9 +838,10 @@ func New(cfg ServerConfig, mgr agent.Manager, rt scionrt.Runtime, rec config.Run
 		srv.ownership = NewOwnershipStore(srv.stateDir, fi.Identity.RuntimeBrokerID)
 		srv.ownership.SetConflicting(fi.ConflictingOwnershipKeys)
 		srv.workspaceLocks.registerWorkspaceUser(srv, &workspaceUser{
-			instance:        fi.Identity.RuntimeBrokerID,
-			projectInUse:    srv.ownership.HasLiveAgents,
-			slugReservation: srv.ownership.SlugReservation,
+			instance:            fi.Identity.RuntimeBrokerID,
+			projectInUse:        srv.ownership.HasLiveAgents,
+			slugReservation:     srv.ownership.SlugReservation,
+			inspectableRuntimes: srv.sweptRuntimes,
 		})
 		if am, ok := mgr.(ownerScopedManager); !ok {
 			// Fail closed: a manager that cannot be restricted to this
@@ -1840,10 +1846,6 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 		}
 	}()
 
-	// Move shared dirs this broker kept node-local onto the shared tree
-	// its Layout now places them on (background, once per process).
-	s.startSharedDirsMigrationHook(ctx)
-
 	// Start all hub connections' services. Start is called without
 	// s.hubMu held: it takes the connection's lifecycle lock and, inside,
 	// s.hubMu itself.
@@ -1880,6 +1882,13 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 	} else {
 		s.startAuxiliaryRuntimeDiscovery(ctx)
 	}
+
+	// Move shared dirs this broker kept node-local onto the shared tree
+	// its Layout now places them on (background, with retry while running
+	// containers bind a legacy source). Started after
+	// startAuxiliaryRuntimeDiscovery so the initial pass can wait briefly for
+	// auxiliary runtimes before inspecting container bind mounts.
+	s.startSharedDirsMigrationHook(ctx)
 
 	return nil
 }
@@ -1999,6 +2008,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if backstopCancel != nil {
 		backstopCancel()
 	}
+	s.stopSharedDirsMigrationHook()
 	s.stopShareHealthLoop()
 
 	// Cancel every start still running on a start, restart or create
