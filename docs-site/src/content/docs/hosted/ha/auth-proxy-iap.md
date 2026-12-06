@@ -502,6 +502,76 @@ Key features:
 
 The directory includes a Dockerfile, deploy script, and unit tests. See the `README.md` in `extras/cloudrun-iap-proxy/` for configuration and deployment instructions.
 
+## Public unauthenticated ingress (webhooks, OIDC, health probes)
+
+When the Hub sits behind an authenticating proxy (`auth.mode: proxy` with Google IAP, Cloudflare Access, or another JWT-asserting front door), external systems that cannot complete an interactive sign-in flow—inbound webhook senders, OIDC relying parties fetching discovery or JWKS documents, and load balancer health probes—cannot reach the authenticated Hub hostname (`server.hub.public_url`).
+
+The Hub solves this on the **same `:8080` listener** (no second port, firewall rule, or Kubernetes Service port) by confining a separate non-IAP hostname (`server.hub.public_ingress.url`) through the `public_ingress` role of the Hub's shared host-role guard. The feature is gated by the [`hub.public_ingress`](/scion/reference/experiments/#server-experiments-with-notes) experiment (alpha, off by default).
+
+### Allowlisted endpoints
+
+Only the compiled routes below are served when a request arrives with `Host` matching `server.hub.public_ingress.url`. Matching checks both `r.URL.Path` and `r.URL.EscapedPath()` verbatim (non-canonical paths return `404`).
+
+| Category | Method(s) | Exact canonical path | Notes |
+| :--- | :--- | :--- | :--- |
+| `health` | `GET`, `HEAD` | `/healthz`, `/readyz` | Liveness and readiness probes. |
+| `oidc` | `GET` | `/.well-known/openid-configuration`, `/.well-known/jwks.json` | Public OIDC discovery and signing keys. |
+| `webhooks` | `POST` | `/api/v1/hooks/{id}` | Generic trigger webhooks (HMAC-authenticated endpoints only; `hub_token` endpoints stay on `server.hub.public_url`). Requires `hub.triggers`. |
+| `webhooks` | `POST` | `/api/v1/webhooks/github` | GitHub App HMAC-SHA256 webhooks. The interactive post-install Setup URL (`/github-app/setup`) stays on `server.hub.public_url`. |
+| `webhooks` | `POST` | `/api/v1/webhooks/jira` | Jira Cloud signed webhooks. Requires `hub.jira_integration`. |
+
+Operators can narrow this list with `server.hub.public_ingress.disabled_categories` (values: `health`, `oidc`, `webhooks`), which can only disable categories and never widen the allowlist.
+
+### Defense-in-depth boundary
+
+1. **Non-public Hub `:8080`:** Same VPC/loopback perimeter already required for `auth.mode: proxy`—clients reach `:8080` only through a trusted front door.
+2. **Host-pinned non-IAP front door:** The non-IAP proxy or load balancer unconditionally pins the outbound `Host` header to the public-ingress hostname (and strips identity/credential headers), so a client cannot substitute the authenticated Hub hostname.
+3. **Outermost host-role guard (`public_ingress` role):** Matches strictly on `r.Host` (ignores `X-Forwarded-Host`), enforces the compiled allowlist, strips `Cookie`, `Authorization`, front-proxy identity headers (IAP, generic JWT, and `Cf-Access-*`), `X-Forwarded-User-*`, and `X-Scion-*` headers (preserving only `X-Scion-{Signature,Delivery,Event,Subject}` on `POST /api/v1/hooks/{id}`), and sets `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+4. **Auth-middleware hard-stops:** `UnifiedAuthMiddleware`, `proxyAuthMiddleware`, and `BrokerAuthMiddleware` refuse to establish any user, session, bearer, agent, federation, or broker identity for requests marked by the `public_ingress` role.
+
+### Denied requests
+
+Any path or method outside the allowlist returns `404 Not Found` with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`:
+
+- **Browser `GET`/`HEAD` requests** (`Accept` prefers `text/html`) receive a static HTML click-through page with a hardened Content-Security-Policy, no `Location` header, and a single link to `server.hub.public_url` plus a sanitized version of the requested path (query string and fragment are dropped; non-conforming paths fall back to `/`; the link is omitted when `public_url` is unset or invalid).
+- **All other requests** (APIs, webhook senders, non-HTML clients) receive `404` JSON `{"error":"not_found"}`.
+
+### Hub configuration and OIDC discovery
+
+```yaml
+server:
+  trusted_proxies:
+    - "10.128.0.0/20" # Cloud Run Direct VPC Egress subnet, or GKE ALB ranges
+  hub:
+    public_url: "https://hub.example.com"
+    public_ingress:
+      url: "https://public.example.com"
+      disabled_categories: [] # optional narrowing: health, oidc, webhooks
+```
+
+`server.hub.public_ingress.*` and `server.trusted_proxies` are operator-only settings (file or environment only; refused by the admin API and omitted from `GET /api/v1/admin/server-config`). Enable the `hub.public_ingress` experiment (`scion hub experiments enable hub.public_ingress`, or `SCION_SEED_SERVER_HUB_EXPERIMENTS=hub.public_ingress=true` on a fresh database) and restart the Hub.
+
+When `public_ingress.url` is active:
+
+- Advertised webhook URLs for HMAC trigger endpoints, GitHub App webhooks, and Jira webhooks use `public_ingress.url` (unless the `webhooks` category is disabled). `hub_token` trigger endpoints and `/github-app/setup` stay on `public_url`.
+- `/.well-known/openid-configuration` advertises `jwks_uri` at `<public_ingress.url>/.well-known/jwks.json` (unless `oidc` is disabled), while keeping `issuer` on `public_url` by default to preserve existing token `iss` claims. **Strict OIDC relying parties** (RFC 8414 / OIDC Discovery 1.0 §4.3, including GCP Workload Identity Federation, AWS IAM OIDC, Kubernetes, and `go-oidc`) reject discovery documents where `issuer` differs from the discovery origin; set `oidc.issuer_url` to `server.hub.public_ingress.url` when integrating strict relying parties.
+
+### Cloud Run public proxy (`PROXY_MODE=public`)
+
+For GCE or private-VPC Hubs fronted by Cloud Run, deploy a second service from `extras/cloudrun-iap-proxy/` using `deploy-public.sh` (which sets `PROXY_MODE=public`, `--no-iap`, `--allow-unauthenticated`, and Direct VPC Egress):
+
+```bash
+TARGET_URL="http://<HUB_INTERNAL_IP>:8080" \
+PUBLIC_HOST="public.example.com" \
+PROJECT_ID="<PROJECT_ID>" \
+REGION="us-central1" \
+./extras/cloudrun-iap-proxy/deploy-public.sh
+```
+
+In `PROXY_MODE=public`, the proxy requires `PUBLIC_HOST`, unconditionally pins outbound `Host` and `X-Forwarded-Host` to `PUBLIC_HOST` (or to optional `CONTENT_HOST` when the inbound `Host` matches `CONTENT_HOST`), strips identity/credential headers, preserves the Google Front End client IP in `X-Forwarded-For` (`TRUST_GFE_XFF=true` by default) so Hub per-IP webhook rate limits apply per sender, and enforces tighter timeouts (`ReadHeaderTimeout: 10s`, `ReadTimeout: 30s`, `WriteTimeout: 60s`).
+
+For GKE External ALB deployments, configure `public_ingress_hostname` in [Terraform](/scion/hosted/ha/terraform/) and `hub.publicIngress` in [Helm](/scion/hosted/ha/helm/). For the full three-origin security model, see [Security Reference — Public Unauthenticated Ingress](/scion/reference/security/#64-public-unauthenticated-ingress-and-the-three-origin-model).
+
 ## Interactive CLI sessions (scion attach) via IAP
 
 Connecting an interactive terminal to a running agent's session (`scion attach <agent-name>`) when the Hub is behind IAP requires tunneling through the Google platform guard.

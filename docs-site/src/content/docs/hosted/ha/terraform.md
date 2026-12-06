@@ -46,6 +46,20 @@ layout; see
 [`deploy/terraform/configurations/hub-gke/README.md`](https://github.com/GoogleCloudPlatform/scion/blob/main/deploy/terraform/configurations/hub-gke/README.md)
 for the apply sequence.
 
+To expose non-IAP webhooks, OIDC discovery/JWKS, and health probes alongside an
+IAP-protected GKE hub, set the optional `public_ingress_hostname` variable
+(distinct from `hostname`) on `configurations/hub-gke` or `modules/hub-lb`.
+When set, `modules/hub-lb` creates a second backend service with IAP disabled
+targeting the same Hub NEG (`:8080`) and health check, routes
+`public_ingress_hostname` in the URL map with `host_rewrite` pinned to that
+hostname, and adds it as a SAN on the managed SSL certificate. `hub-gke` passes
+the resulting `https://<public_ingress_hostname>` into the Helm chart's
+`hub.publicIngress.url` value and exports `public_ingress_url` and
+`public_ingress_dns_record` (create the external DNS `A` record pointing to the
+same ALB IP, enable the `hub.public_ingress` experiment, and list the Google
+ALB ranges in `hub.trustedProxies`). See
+[Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes).
+
 ## When to choose it
 
 Choose this over the manual GCP setup guide when you want:

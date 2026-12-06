@@ -24,7 +24,7 @@ If a project has no usable installation, agents fall back to a `GITHUB_TOKEN` se
 
 - A running Hub (see [Hub Setup](/scion/hosted/single-node/hub-server/)) and a Hub admin account. Reading or updating `/api/v1/github-app` routes, syncing installations, and binding an installation to a project require the `hub.github_app.read` or `hub.github_app.update` permission, which Hub admins hold.
 - Permission to create a GitHub App for, and install it on, the GitHub organization or personal account that owns your repositories.
-- A public HTTPS URL for the Hub (`server.hub.public_url`) if you want webhooks. GitHub must be able to reach `https://<hub-public-url>/api/v1/webhooks/github`. The setup redirect after installation only needs to be reachable from the installing user's browser.
+- A public HTTPS URL for the Hub (`server.hub.public_url`) if you want webhooks — or, on a Hub behind an authenticating proxy such as Google IAP, an active [public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) origin (`server.hub.public_ingress.url`). GitHub must be able to reach `<webhook-origin>/api/v1/webhooks/github`. The setup redirect after installation (`/github-app/setup`) only needs to be reachable from the installing user's browser and always stays on `server.hub.public_url`.
 
 ## Step 1: Register the GitHub App on GitHub
 
@@ -36,9 +36,9 @@ If a project has no usable installation, agents fall back to a `GITHUB_TOKEN` se
    | **GitHub App name** | Any unique name, for example `acme-scion`. Its slug forms the installation URL. |
    | **Homepage URL** | Your Hub's public URL. GitHub requires a value; the Hub does not use it. |
    | **Callback URL** / **Request user authorization (OAuth) during installation** | Leave empty and unchecked. The Hub does not use the App's user authorization flow. |
-   | **Setup URL** (under *Post installation*) | `https://<hub-public-url>/github-app/setup`. Check **Redirect on update** so the Hub also hears about repository selection changes made from GitHub. |
+   | **Setup URL** (under *Post installation*) | `https://<hub-public-url>/github-app/setup` (always the authenticated Hub origin, never `server.hub.public_ingress.url`). Check **Redirect on update** so the Hub also hears about repository selection changes made from GitHub. |
    | **Webhook → Active** | Checked if the Hub is reachable from GitHub; otherwise uncheck it (see [Running without webhooks](#running-without-webhooks)). |
-   | **Webhook URL** | `https://<hub-public-url>/api/v1/webhooks/github` |
+   | **Webhook URL** | `https://<hub-public-url>/api/v1/webhooks/github`, or `https://<public-ingress-host>/api/v1/webhooks/github` when `server.hub.public_ingress.url` is active (advertised automatically by `GET /api/v1/github-app` unless the `webhooks` category is disabled). |
    | **Webhook secret** | A long random value, for example from `openssl rand -hex 32`. Keep it for Step 2. |
 
 3. Under **Permissions**, set the repository permissions. The Hub's default token permissions are `contents`, `pull_requests` and `issues` at write and `metadata` at read, so for full functionality grant:

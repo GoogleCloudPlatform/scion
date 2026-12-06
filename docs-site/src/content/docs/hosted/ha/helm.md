@@ -293,8 +293,29 @@ sign in.
 ingress connects to the Hub from, rendered as `server.trusted_proxies` in the
 Hub settings Secret. When empty (the default), the key is omitted: the Hub
 honours no forwarded client address for per-IP rate limits or audit records,
-and its Runtime Broker transport check trusts only loopback. See
+and its Runtime Broker transport check trusts only loopback. For a GKE global
+external Application Load Balancer (`modules/hub-lb`), list Google's documented
+health-check and ALB proxy ranges (`130.211.0.0/22` and `35.191.0.0/16`). See
 [Runtime Broker transport and trusted proxies](/scion/reference/server-config/#runtime-broker-transport-and-trusted-proxies).
+
+### Public ingress
+
+`hub.publicIngress` configures the Hub's optional non-IAP public ingress origin
+(rendered as `server.hub.public_ingress` in `settings.yaml`, active when the
+`hub.public_ingress` experiment is enabled):
+
+```yaml
+hub:
+  publicIngress:
+    url: https://public.example.com
+    disabledCategories: [] # optional narrowing: health, oidc, webhooks
+```
+
+Traffic arrives on the existing single `hub.webPort` listener (`:8080`) with
+`Host` pinned by the front door (for example `modules/hub-lb`'s
+`host_rewrite`); no second container or Service port is created. Pair this with
+`hub.trustedProxies` so per-IP webhook rate limits key on real caller IPs. See
+[Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes).
 
 ### Example: HA hosted values
 

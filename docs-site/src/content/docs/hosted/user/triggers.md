@@ -49,6 +49,10 @@ For `hub_token` endpoints:
 - Unsigned `X-Scion-Event`, `X-Scion-Subject`, and `X-Scion-Delivery` headers are honoured because the caller is authenticated. `attributes.signature_mode` is `"hub_token"`, `attributes.sender` records `<principal kind>:<id>`, and `external_payload.verified` is `"hub-token"`.
 - **Use unpredictable (UUID) delivery IDs:** deduplication is keyed on `(endpoint, delivery)` and is not scoped by sender. Any authorized sender on a `hub_token` endpoint can pre-claim a predictable delivery ID, causing a later sender's delivery with that ID to be dropped as `202 duplicate`.
 
+:::note[Hubs behind IAP (`server.hub.public_ingress.url`)]
+When the Hub is behind an authenticating proxy such as Google IAP and [public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) is active (with the `webhooks` category enabled), HMAC webhook endpoints (`--auth hmac`) automatically advertise their ingress URL on `server.hub.public_ingress.url` so external senders can deliver signed webhooks without signing in. Endpoints using `--auth hub_token` always remain on the authenticated Hub URL (`server.hub.public_url`), because the public-ingress host strips `Authorization` and all other Hub credentials.
+:::
+
 ### Signature modes (`--signature-mode`)
 
 When `--auth hmac` is selected, choose the signature format that matches your sender:
