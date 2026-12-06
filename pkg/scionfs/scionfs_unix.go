@@ -838,11 +838,6 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, perm fs.FileMode) error {
 	if err != nil {
 		return &fs.PathError{Op: "openat", Path: target, Err: err}
 	}
-	if err := unix.Fchmod(tmpFD, uint32(filePerm)); err != nil {
-		_ = unix.Close(tmpFD)
-		_ = unlinkatNoIntr(parentFD, tmpName, 0)
-		return &fs.PathError{Op: "fchmod", Path: target, Err: err}
-	}
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {

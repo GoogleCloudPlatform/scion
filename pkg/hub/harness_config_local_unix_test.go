@@ -52,8 +52,9 @@ func localLinkedConfigYAMLTree(t *testing.T) string {
 	if err := os.Symlink(filepath.Join(outside, "config.yaml"), filepath.Join(parent, "claude-linked", "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	// The link target is valid: the unconfined loader accepts it.
-	if _, err := config.LoadHarnessConfigDir(filepath.Join(parent, "claude-linked")); err != nil {
+	// The link target itself is a valid harness-config, while loading through
+	// the symlinked config.yaml is refused by LoadHarnessConfigDir.
+	if _, err := config.LoadHarnessConfigDir(outside); err != nil {
 		t.Fatalf("fixture: the link target does not load: %v", err)
 	}
 	return parent

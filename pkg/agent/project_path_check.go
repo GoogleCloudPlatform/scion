@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // ProjectPathNotInitializedCode is the stable error code a Runtime Broker
@@ -66,6 +67,22 @@ func (e *ProjectPathNotInitializedError) Is(target error) bool {
 
 // Unwrap makes the refusal an agent-state conflict.
 func (e *ProjectPathNotInitializedError) Unwrap() error { return config.ErrAgentStateConflict }
+
+// resolveExplicitProjectDir resolves projectPath via config.GetResolvedProjectDir
+// and classifies a symlinked .scion refusal on a plain project's explicit path
+// as *ProjectPathNotInitializedError (HTTP 409, naming only the configured path).
+func resolveExplicitProjectDir(projectPath, workspace string, ownWorkspace bool) (string, error) {
+	projectDir, err := config.GetResolvedProjectDir(projectPath)
+	if err != nil {
+		if errors.Is(err, scionfs.ErrSymlink) &&
+			projectPath != "" && projectPath != "global" && projectPath != "home" &&
+			workspace == "" && !ownWorkspace {
+			return "", &ProjectPathNotInitializedError{Path: projectPath}
+		}
+		return "", err
+	}
+	return projectDir, nil
+}
 
 // checkExplicitProjectPath refuses an explicit project path of a plain
 // (non-git) project unless the workspace its agents would mount is that path
