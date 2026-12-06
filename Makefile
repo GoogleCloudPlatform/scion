@@ -888,7 +888,12 @@ WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestTopicReads_MalformedConversationID_Postgres \
 	TestPromoteDM_DoesNotWriteThreadID_Postgres \
 	TestTopicActiveCount_UppercaseArchivedSibling_Postgres \
-	TestTopicConversationLookupInProject_OtherProjectNotFound
+	TestTopicConversationLookupInProject_OtherProjectNotFound \
+	TestSoftDeleteDM_Postgres \
+	TestTopicArchiveAndDelete_Postgres \
+	TestListMessageIDsForAttachment_Postgres \
+	TestListTopicsIncludingDeletedForProjects_Postgres \
+	TestMessageReactionStore_Postgres
 
 test-webchat-pkg-postgres:
 	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \
