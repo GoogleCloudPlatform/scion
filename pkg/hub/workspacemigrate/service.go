@@ -215,8 +215,8 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 			s.markFailed(ctx, mig, "project_changed", fmt.Sprintf("project slug changed from %q to %q before move; retry migration", project.Slug, freshProj.Slug))
 			return
 		}
-		if freshProj.GitRemote != "" {
-			s.markFailed(ctx, mig, CheckGitSharedUnsupported, "project git_remote was set before move; migrating git shared-workspace projects is not yet supported")
+		if freshProj.GitRemote != "" && util.NormalizeGitRemote(freshProj.GitRemote) != util.NormalizeGitRemote(mig.GitRemote) {
+			s.markFailed(ctx, mig, CheckRemoteInvalid, fmt.Sprintf("project git_remote changed to %q before move (expected %q); retry migration", util.NormalizeGitRemote(freshProj.GitRemote), util.NormalizeGitRemote(mig.GitRemote)))
 			return
 		}
 		if freshProj.SharingMode() != store.SharingModeSharedPlain {
