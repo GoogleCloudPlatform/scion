@@ -118,6 +118,13 @@ func TestStoredValueMigrationStatus(t *testing.T) {
 		assert.False(t, completed)
 	})
 
+	t.Run("nil operation without error fails closed as not_found", func(t *testing.T) {
+		status, completed, err := storedValueMigrationStatus(ctx, stubMaintenanceStore{op: nil, err: nil})
+		require.NoError(t, err)
+		assert.Equal(t, "not_found", status)
+		assert.False(t, completed)
+	})
+
 	t.Run("pre-decode completed row is treated as incomplete", func(t *testing.T) {
 		status, completed, err := storedValueMigrationStatus(ctx, stubMaintenanceStore{
 			op: &store.MaintenanceOperation{

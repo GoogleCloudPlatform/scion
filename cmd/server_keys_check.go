@@ -126,9 +126,16 @@ func openKeysCheckStore(s keysSettings) (*entadapter.CompositeStore, error) {
 }
 
 func sqliteDSNPath(dsn string) string {
-	p := strings.TrimPrefix(dsn, "file:")
+	p, isURI := strings.CutPrefix(dsn, "file:")
 	if i := strings.IndexByte(p, '?'); i >= 0 {
 		p = p[:i]
+	}
+	if !isURI {
+		return p
+	}
+	p = strings.TrimPrefix(p, "//")
+	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && p[2] == ':' {
+		p = p[1:]
 	}
 	return p
 }

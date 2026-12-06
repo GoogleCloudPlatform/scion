@@ -235,3 +235,72 @@ func TestPrintKeyStatus_DeadlinesUseDisplayZone(t *testing.T) {
 	assert.Contains(t, out.String(), "legacy: sign_until 2026-10-30 10:00:00 EDT, verify_until 2026-11-01 09:00:00 EST")
 	assert.Contains(t, out.String(), "gen1: sign_until none, verify_until none")
 }
+
+func TestSQLiteDSNPath(t *testing.T) {
+	cases := []struct {
+		name string
+		dsn  string
+		want string
+	}{
+		{
+			name: "plain unix path",
+			dsn:  "/var/lib/scion/hub.db",
+			want: "/var/lib/scion/hub.db",
+		},
+		{
+			name: "plain unix path with query",
+			dsn:  "/var/lib/scion/hub.db?_fk=1",
+			want: "/var/lib/scion/hub.db",
+		},
+		{
+			name: "plain windows path",
+			dsn:  `C:\scion\hub.db`,
+			want: `C:\scion\hub.db`,
+		},
+		{
+			name: "plain UNC path preserved",
+			dsn:  "//server/share/hub.db",
+			want: "//server/share/hub.db",
+		},
+		{
+			name: "file scheme relative path with query",
+			dsn:  "file:hub.db?mode=ro&_busy_timeout=5000",
+			want: "hub.db",
+		},
+		{
+			name: "file scheme single slash unix path",
+			dsn:  "file:/var/lib/scion/hub.db?mode=ro",
+			want: "/var/lib/scion/hub.db",
+		},
+		{
+			name: "file scheme triple slash unix path",
+			dsn:  "file:///path/to/db.sqlite",
+			want: "/path/to/db.sqlite",
+		},
+		{
+			name: "file scheme triple slash unix path with query",
+			dsn:  "file:///path/to/db.sqlite?mode=ro&cache=shared",
+			want: "/path/to/db.sqlite",
+		},
+		{
+			name: "file scheme triple slash windows uppercase drive",
+			dsn:  "file:///C:/path/to/db.sqlite",
+			want: "C:/path/to/db.sqlite",
+		},
+		{
+			name: "file scheme triple slash windows lowercase drive with query",
+			dsn:  "file:///d:/path/to/db.sqlite?mode=ro",
+			want: "d:/path/to/db.sqlite",
+		},
+		{
+			name: "file scheme windows drive without leading slashes",
+			dsn:  "file:C:/path/to/db.sqlite?mode=ro",
+			want: "C:/path/to/db.sqlite",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sqliteDSNPath(tc.dsn))
+		})
+	}
+}

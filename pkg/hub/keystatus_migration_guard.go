@@ -101,6 +101,9 @@ func storedValueMigrationStatus(ctx context.Context, st store.MaintenanceStore) 
 	if err != nil {
 		return "", false, fmt.Errorf("reading %s maintenance status: %w", entadapter.SecretHubIDMigrationKey, err)
 	}
+	if op == nil {
+		return "not_found", false, nil
+	}
 	if op.Status == store.MaintenanceStatusCompleted && entadapter.IsPreDecodeSecretMigration(op) {
 		return "completed (pre-decode)", false, nil
 	}
@@ -128,9 +131,9 @@ func CheckStoredValueMigrationReaderKeys(ctx context.Context, st store.Store, c 
 		return StoredValueMigrationGuard{MigrationStatus: status}, nil
 	}
 	var policy *KeyStatusPolicy
-	if p, err := st.GetEncryptionPolicy(ctx); err == nil {
+	if p, err := st.GetEncryptionPolicy(ctx); err == nil && p != nil {
 		policy = &KeyStatusPolicy{RequiredReadKIDs: slices.Clone(p.RequiredReadKIDs)}
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return StoredValueMigrationGuard{}, fmt.Errorf("reading the database encryption policy: %w", err)
 	}
 	audit, err := runEncryptionAudit(ctx, st, c)
