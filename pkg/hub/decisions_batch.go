@@ -523,9 +523,10 @@ func firstSetComment(answers []*store.DecisionAnswer) string {
 // decisionSetResponseStoreMessage builds the one decision-response row of a set
 // submit (design v5 5.1): sender the answering user, recipient the asking
 // agent, in the prompt's conversation, its body one line per answer in
-// position order. A gone asker (askerGone; asker is then unused) or one
-// that cannot take a message gets the row born failed, as for a one-click
-// answer.
+// position order. A gone asker (askerGone; asker is then unused) gets the row
+// born failed; a comment-free all-confirm set (!willDeliver) gets
+// not_applicable (even if the asker is unreachable, ptone/scion#10525); a set
+// meant for delivery to an unreachable asker gets failed.
 func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserIdentity, ds []*store.Decision, chatKey string, requested map[string]bool, choices map[string]messages.Choice, otherTexts map[string]string, comment string, asker *store.Agent, askerGone, willDeliver bool) *store.Message {
 	var parts []string
 	for _, d := range ds {
@@ -568,7 +569,9 @@ func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserI
 		m.DispatchFailureReason = &reason
 	} else {
 		m.Recipient = "agent:" + asker.Slug
-		if unreachable, why := s.isAgentUnreachable(asker); unreachable && (!willDeliver || (!s.canAutoWakeDecisionAsker(ctx, asker) && !s.canQueueForSuspendedAgent(ctx, asker))) {
+		if !willDeliver {
+			m.DispatchState = store.MessageDispatchNotApplicable
+		} else if unreachable, why := s.isAgentUnreachable(asker); unreachable && !s.canAutoWakeDecisionAsker(ctx, asker) && !s.canQueueForSuspendedAgent(ctx, asker) {
 			reason := agentUnreachableReason(why)
 			m.DispatchState = store.MessageDispatchFailed
 			m.DispatchFailureReason = &reason
