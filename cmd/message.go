@@ -2269,6 +2269,12 @@ var attachmentRoots = []string{"/workspace", "/scion-volumes"}
 // (attachmentRoots). Absolute paths outside the attachment roots are filtered
 // out with a warning. Returns "" for filtered paths.
 func resolveAttachmentPath(p string) string {
+	if err := pathcanon.ValidInputPath(p); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: attachment path %q is outside allowed roots "+
+			"(/workspace, /scion-volumes); skipping\n", p)
+		return ""
+	}
+
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(attachmentRoots[0], p)
 	}
@@ -2281,7 +2287,7 @@ func resolveAttachmentPath(p string) string {
 	}
 
 	for _, root := range attachmentRoots {
-		if ok, err := pathcanon.Within(root, p); err == nil && ok {
+		if ok, err := pathcanon.Within(root, resolved); err == nil && ok {
 			return resolved
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/internal/testutil/wintest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -92,6 +93,10 @@ func TestWindowsResolveAttachmentPath(t *testing.T) {
 			name: "device namespace path",
 			path: `\\.\` + strings.TrimPrefix(existing, `\\?\`),
 		},
+		{
+			name: "UNC path",
+			path: `\\server\share\secret.txt`,
+		},
 	}
 
 	for _, tc := range rejected {
@@ -99,4 +104,30 @@ func TestWindowsResolveAttachmentPath(t *testing.T) {
 			assert.Equal(t, "", resolveAttachmentPath(tc.path))
 		})
 	}
+
+	outDir := filepath.Join(base, "outside")
+	outSubDir := filepath.Join(outDir, "sub")
+	require.NoError(t, os.MkdirAll(outSubDir, 0o755))
+	outFile := filepath.Join(outDir, "secret.txt")
+	require.NoError(t, os.WriteFile(outFile, []byte("secret"), 0o644))
+
+	t.Run("rejects symlink escape and symlink dot-dot escape", func(t *testing.T) {
+		linkOutFile := filepath.Join(work, "link-out.txt")
+		wintest.MustSymlink(t, outFile, linkOutFile)
+		assert.Equal(t, "", resolveAttachmentPath(linkOutFile))
+
+		linkOutSub := filepath.Join(work, "link-out-sub")
+		wintest.MustSymlink(t, outSubDir, linkOutSub)
+		dotDotEscape := linkOutSub + `\..\secret.txt`
+		assert.Equal(t, "", resolveAttachmentPath(dotDotEscape))
+	})
+
+	t.Run("rejects junction escape and junction dot-dot escape", func(t *testing.T) {
+		juncOutSub := filepath.Join(work, "junc-out-sub")
+		wintest.MustJunction(t, outSubDir, juncOutSub)
+		assert.Equal(t, "", resolveAttachmentPath(filepath.Join(juncOutSub, "nonexistent.txt")))
+
+		dotDotEscape := juncOutSub + `\..\secret.txt`
+		assert.Equal(t, "", resolveAttachmentPath(dotDotEscape))
+	})
 }
