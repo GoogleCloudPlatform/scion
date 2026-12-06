@@ -1117,6 +1117,73 @@ func TestValidateAgnosticTemplate_ValidTemplate(t *testing.T) {
 	}
 }
 
+func TestValidateTemplatePreflightBytes_RejectsBrokerPreflightViolations(t *testing.T) {
+	t.Run("top-level harness field in YAML", func(t *testing.T) {
+		findings, err := ValidateTemplatePreflightBytes("scion-agent.yaml", []byte("harness: claude\n"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(findings) != 1 || findings[0].Path != "harness" || !strings.Contains(findings[0].Message, "'harness' field is no longer supported") {
+			t.Fatalf("got findings %+v, want single 'harness' finding", findings)
+		}
+	})
+
+	t.Run("top-level harness field in JSON", func(t *testing.T) {
+		findings, err := ValidateTemplatePreflightBytes("scion-agent.json", []byte(`{"harness":"claude"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(findings) != 1 || findings[0].Path != "harness" {
+			t.Fatalf("got findings %+v, want single 'harness' finding", findings)
+		}
+	})
+
+	t.Run("reserved shell default_harness_config", func(t *testing.T) {
+		findings, err := ValidateTemplatePreflightBytes("scion-agent.yaml", []byte("default_harness_config: shell\n"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(findings) != 1 || findings[0].Path != "default_harness_config" {
+			t.Fatalf("got findings %+v, want single 'default_harness_config' finding", findings)
+		}
+	})
+
+	t.Run("invalid message_mode and clone_depth", func(t *testing.T) {
+		findings, err := ValidateTemplatePreflightBytes("scion-agent.yaml", []byte("message_mode: bogus\nclone_depth: 0\n"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		paths := map[string]bool{}
+		for _, f := range findings {
+			paths[f.Path] = true
+		}
+		if !paths["message_mode"] || !paths["clone_depth"] {
+			t.Fatalf("expected findings for message_mode and clone_depth, got %+v", findings)
+		}
+	})
+
+	t.Run("ValidateTemplateAgentConfig includes preflight harness finding", func(t *testing.T) {
+		findings, err := ValidateTemplateAgentConfig("scion-agent.yaml", []byte("harness: claude\n"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(findings) != 1 || findings[0].Path != "harness" {
+			t.Fatalf("ValidateTemplateAgentConfig findings = %+v, want single 'harness' finding", findings)
+		}
+	})
+
+	t.Run("ValidateAgnosticTemplate returns typed TemplatePreflightError", func(t *testing.T) {
+		err := ValidateAgnosticTemplate(&api.ScionConfig{Harness: "claude"})
+		var tpe *TemplatePreflightError
+		if !errors.As(err, &tpe) {
+			t.Fatalf("expected *TemplatePreflightError, got %T: %v", err, err)
+		}
+		if tpe.Field != "harness" || !strings.Contains(tpe.PublicMessage(), `"harness"`) {
+			t.Errorf("TemplatePreflightError = %+v, PublicMessage = %q", tpe, tpe.PublicMessage())
+		}
+	})
+}
+
 func TestMergeScionConfig_NewFields(t *testing.T) {
 	t.Run("kubernetes override merges all supported fields", func(t *testing.T) {
 		base := &api.ScionConfig{

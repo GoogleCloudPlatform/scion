@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -604,14 +605,12 @@ func (s *Server) handleTemplateFileDelete(w http.ResponseWriter, r *http.Request
 }
 
 // refuseInvalidTemplateAgentConfig pre-checks whether applying updates to tmpl
-// changes its effective agent config file to invalid content. When
-// hub.template_config_validation is enabled, it writes 422 invalid_agent_config
-// and returns true before any blob is written. When the experiment is off, it
-// returns false and lets commitTemplateFiles log the warning once.
+// changes its effective agent config file to invalid content before any blob is
+// written. Broker start preflight violations are always refused with 422
+// invalid_agent_config; schema-only violations are refused here when
+// hub.template_config_validation is enabled and otherwise left for
+// commitTemplateFiles to log once.
 func (s *Server) refuseInvalidTemplateAgentConfig(ctx context.Context, w http.ResponseWriter, tmpl *store.Template, updates map[string][]byte) bool {
-	if !s.experimentEnabled(experiments.TemplateConfigValidation) {
-		return false
-	}
 	next := tmpl.Files
 	for p, data := range updates {
 		sum := sha256.Sum256(data)
@@ -630,6 +629,18 @@ func (s *Server) refuseInvalidTemplateAgentConfig(ctx context.Context, w http.Re
 	}
 	data, inBatch := updates[nextEff.Path]
 	if !inBatch {
+		return false
+	}
+	if !s.experimentEnabled(experiments.TemplateConfigValidation) {
+		preflightFindings, preflightErr := config.ValidateTemplatePreflightBytes(nextEff.Path, data)
+		if preflightErr == nil && len(preflightFindings) > 0 {
+			writeTemplateCommitError(w, &invalidAgentConfigError{
+				templateName: tmpl.Name,
+				fileName:     nextEff.Path,
+				findings:     preflightFindings,
+			})
+			return true
+		}
 		return false
 	}
 	if err := s.validateTemplateAgentConfigBytes(ctx, tmpl.Name, nextEff.Path, data); err != nil {

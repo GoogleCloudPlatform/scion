@@ -300,7 +300,7 @@ func TestGitHubFetchPath2_RefsCredentialsAndAnonArchive(t *testing.T) {
 		},
 		filesByPath: map[string]map[string]string{
 			"templates": {
-				"alpha/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+				"alpha/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 			},
 			"harness-configs": {
 				"my-hc/config.yaml": "harness: claude\n",
@@ -733,7 +733,7 @@ func TestTemplateReimport_WholeOperationTimeBudget(t *testing.T) {
 	const sha = "6666666666666666666666666666666666666666"
 	fake := &fakeImportGitHub{
 		refs:        map[string]string{"refs/heads/main": sha},
-		filesByPath: map[string]map[string]string{"templates/t": {"scion-agent.yaml": "harness: claude\n"}},
+		filesByPath: map[string]map[string]string{"templates/t": {"scion-agent.yaml": "default_harness_config: claude\n"}},
 		delay:       120 * time.Millisecond, // Each HTTP call takes 120ms; 3 calls = 360ms > 200ms total budget.
 	}
 
@@ -771,7 +771,7 @@ func TestHostedImport_GitHubArchiveRedirect(t *testing.T) {
 	var tarBuf bytes.Buffer
 	gzw := gzip.NewWriter(&tarBuf)
 	tw := tar.NewWriter(gzw)
-	content := []byte("schema_version: \"1\"\nharness: claude\n")
+	content := []byte("schema_version: \"1\"\ndefault_harness_config: claude\n")
 	require.NoError(t, tw.WriteHeader(&tar.Header{
 		Typeflag: tar.TypeReg,
 		Name:     "repo-main/alpha/scion-agent.yaml",
@@ -925,7 +925,7 @@ func TestGitHubFetchPath2_HostedVsWorkstationFileLimit(t *testing.T) {
 
 	const sha = "7777777777777777777777777777777777777777"
 	files := make(map[string]string, 2001)
-	files["alpha/scion-agent.yaml"] = "schema_version: \"1\"\nharness: claude\n"
+	files["alpha/scion-agent.yaml"] = "schema_version: \"1\"\ndefault_harness_config: claude\n"
 	for i := 0; i < 2000; i++ {
 		files[fmt.Sprintf("alpha/f-%04d.txt", i)] = "x"
 	}

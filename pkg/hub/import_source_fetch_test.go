@@ -40,7 +40,7 @@ func leakTemplateTarGz(t *testing.T) []byte {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for name, body := range map[string]string{
-		"root/templates/leaked/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+		"root/templates/leaked/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 		"root/templates/leaked/secret.txt":       "hub-only",
 	} {
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}))
@@ -61,7 +61,7 @@ func TestImportSource_ProjectMemberCannotReadHubSources(t *testing.T) {
 	hubDir := t.TempDir()
 	tmplDir := filepath.Join(hubDir, "templates", "leaked")
 	require.NoError(t, os.MkdirAll(tmplDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(tmplDir, "scion-agent.yaml"), []byte("schema_version: \"1\"\nharness: claude\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tmplDir, "scion-agent.yaml"), []byte("schema_version: \"1\"\ndefault_harness_config: claude\n"), 0o644))
 
 	archive := leakTemplateTarGz(t)
 	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

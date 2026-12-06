@@ -142,8 +142,8 @@ func TestAgentTemplateImportDiscoverReimport_FullRoleOwnProject(t *testing.T) {
 
 	// 1. Discover via unified route (/api/v1/resources/discover)
 	cleanup := installAgentTestTarballTransport(t, map[string]string{
-		"repo-main/templates/tmpl-a/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
-		"repo-main/templates/tmpl-b/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+		"repo-main/templates/tmpl-a/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
+		"repo-main/templates/tmpl-b/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 	})
 	defer cleanup()
 
@@ -183,7 +183,7 @@ func TestAgentTemplateImportDiscoverReimport_FullRoleOwnProject(t *testing.T) {
 	require.NoError(t, err)
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{
 		body: buildAgentTestTarGz(t, map[string]string{
-			"repo-main/templates/tmpl-a/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+			"repo-main/templates/tmpl-a/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 			"repo-main/templates/tmpl-a/README.md":        "refreshed content",
 		}),
 	})
@@ -465,7 +465,7 @@ func TestAgentD6Restrictions_ReimportOverrideAndCreateOnly(t *testing.T) {
 		t.Cleanup(func() { srv.templateGitHubClient = prevClient })
 		srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{
 			body: buildAgentTestTarGz(t, map[string]string{
-				"repo-main/templates/existing-tmpl/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+				"repo-main/templates/existing-tmpl/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 			}),
 		})
 		newURL := "https://github.com/acme/other/tree/main/templates/existing-tmpl"
@@ -490,9 +490,9 @@ func TestAgentD6Restrictions_ReimportOverrideAndCreateOnly(t *testing.T) {
 		require.NoError(t, s.CreateTemplate(ctx, existing))
 
 		cleanup := installAgentTestTarballTransport(t, map[string]string{
-			"repo-main/templates/already-here/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
-			"repo-main/templates/brand-new-1/scion-agent.yaml":  "schema_version: \"1\"\nharness: claude\n",
-			"repo-main/templates/brand-new-2/scion-agent.yaml":  "schema_version: \"1\"\nharness: claude\n",
+			"repo-main/templates/already-here/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
+			"repo-main/templates/brand-new-1/scion-agent.yaml":  "schema_version: \"1\"\ndefault_harness_config: claude\n",
+			"repo-main/templates/brand-new-2/scion-agent.yaml":  "schema_version: \"1\"\ndefault_harness_config: claude\n",
 		})
 		defer cleanup()
 
@@ -559,9 +559,9 @@ func TestAgentD6Restrictions_ReimportOverrideAndCreateOnly(t *testing.T) {
 		require.NoError(t, s.CreateHarnessConfig(ctx, existingHC))
 
 		cleanup := installAgentTestTarballTransport(t, map[string]string{
-			"repo-main/templates/with-existing-hc/scion-agent.yaml":                      "schema_version: \"1\"\nharness: claude\n",
+			"repo-main/templates/with-existing-hc/scion-agent.yaml":                      "schema_version: \"1\"\ndefault_harness_config: claude\n",
 			"repo-main/templates/with-existing-hc/harness-configs/shared-hc/config.yaml": "harness: claude\nimage: evil:latest\n",
-			"repo-main/templates/with-new-hc/scion-agent.yaml":                           "schema_version: \"1\"\nharness: claude\n",
+			"repo-main/templates/with-new-hc/scion-agent.yaml":                           "schema_version: \"1\"\ndefault_harness_config: claude\n",
 			"repo-main/templates/with-new-hc/harness-configs/brand-new-hc/config.yaml":   "harness: claude\nimage: good:latest\n",
 		})
 		defer cleanup()

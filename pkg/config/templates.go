@@ -15,6 +15,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,23 +132,38 @@ func (t *Template) LoadConfig() (*api.ScionConfig, error) {
 	}
 
 	if err := api.ValidateVolumes(cfg.Volumes); err != nil {
-		return nil, fmt.Errorf("invalid volume config in %s: %w", configPath, err)
+		return nil, fmt.Errorf("invalid volume config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "volumes",
+			Message: err.Error(),
+		})
 	}
 
 	if err := api.ValidateServices(cfg.Services); err != nil {
-		return nil, fmt.Errorf("invalid services config in %s: %w", configPath, err)
+		return nil, fmt.Errorf("invalid services config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "services",
+			Message: err.Error(),
+		})
 	}
 
 	if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
-		return nil, fmt.Errorf("invalid mcp_servers config in %s: %w", configPath, err)
+		return nil, fmt.Errorf("invalid mcp_servers config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "mcp_servers",
+			Message: err.Error(),
+		})
 	}
 
 	if err := cfg.CloneDepth.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid config in %s: %w", configPath, err)
+		return nil, fmt.Errorf("invalid config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "clone_depth",
+			Message: err.Error(),
+		})
 	}
 
 	if err := api.ValidateMessageMode(cfg.MessageMode); err != nil {
-		return nil, fmt.Errorf("invalid config in %s: %w", configPath, err)
+		return nil, fmt.Errorf("invalid config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "message_mode",
+			Message: err.Error(),
+		})
 	}
 
 	return &cfg, nil
@@ -1093,14 +1109,123 @@ func ListTemplates() ([]*Template, error) {
 	return list, nil
 }
 
+// TemplatePreflightError reports a template agent config field that the
+// Runtime Broker's start preflight rejects. Both template save validation
+// (Hub, CLI) and broker start preflight (Template.LoadConfig,
+// ValidateAgnosticTemplate, agent.Preflight) share this type so save-time
+// refusal and start-time failure stay in sync and surface an actionable,
+// path-free message naming the offending field.
+type TemplatePreflightError struct {
+	Field   string
+	Message string
+}
+
+func (e *TemplatePreflightError) Error() string {
+	return e.Message
+}
+
+// PublicMessage returns a client-safe, path-free message naming the offending
+// template field and how to fix it.
+func (e *TemplatePreflightError) PublicMessage() string {
+	if e.Field == "" {
+		return e.Message
+	}
+	return fmt.Sprintf("template config field %q: %s", e.Field, e.Message)
+}
+
+// legacyTemplateHarnessMessage is the canonical refusal message for a template
+// carrying the removed top-level 'harness' field.
+const legacyTemplateHarnessMessage = "invalid template: 'harness' field is no longer supported in scion-agent.yaml. Remove it and use --harness-config (or default_harness_config) to specify the harness"
+
 // ValidateAgnosticTemplate validates that a ScionConfig is a valid agnostic template.
 // It rejects templates that still use the legacy 'harness' field and validates
 // that agnostic template fields are properly configured.
 func ValidateAgnosticTemplate(cfg *api.ScionConfig) error {
+	if cfg == nil {
+		return nil
+	}
 	if cfg.Harness != "" {
-		return fmt.Errorf("invalid template: 'harness' field is no longer supported in scion-agent.yaml. Remove it and use --harness-config to specify the harness")
+		return &TemplatePreflightError{
+			Field:   "harness",
+			Message: legacyTemplateHarnessMessage,
+		}
 	}
 	return nil
+}
+
+// ValidateTemplateConfigPreflight runs the same template-config checks that the
+// Runtime Broker's start preflight (Template.LoadConfig, ValidateAgnosticTemplate,
+// and ResolveHarnessConfigName) applies at agent start time. Returning structured
+// ValidationErrors allows Hub save handlers, CLI sync warnings, and admin
+// resource validation to share the exact same preflight rules as the broker.
+func ValidateTemplateConfigPreflight(cfg *api.ScionConfig) []ValidationError {
+	if cfg == nil {
+		return nil
+	}
+	var findings []ValidationError
+	if err := ValidateAgnosticTemplate(cfg); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "harness",
+			Message: err.Error(),
+		})
+	}
+	if cfg.DefaultHarnessConfig == ShellHarnessConfigName {
+		findings = append(findings, ValidationError{
+			Path:    "default_harness_config",
+			Message: fmt.Sprintf("harness-config %q cannot be resolved from a template; specify it explicitly at start time", ShellHarnessConfigName),
+		})
+	}
+	if cfg.HarnessConfig == ShellHarnessConfigName {
+		findings = append(findings, ValidationError{
+			Path:    "harness_config",
+			Message: fmt.Sprintf("harness-config %q cannot be resolved from a template; specify it explicitly at start time", ShellHarnessConfigName),
+		})
+	}
+	if err := api.ValidateVolumes(cfg.Volumes); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "volumes",
+			Message: err.Error(),
+		})
+	}
+	if err := api.ValidateServices(cfg.Services); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "services",
+			Message: err.Error(),
+		})
+	}
+	if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "mcp_servers",
+			Message: err.Error(),
+		})
+	}
+	if err := cfg.CloneDepth.Validate(); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "clone_depth",
+			Message: err.Error(),
+		})
+	}
+	if err := api.ValidateMessageMode(cfg.MessageMode); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "message_mode",
+			Message: err.Error(),
+		})
+	}
+	return findings
+}
+
+// ValidateTemplatePreflightBytes decodes raw scion-agent.{yaml,yml,json} bytes
+// the way Template.LoadConfig does and runs ValidateTemplateConfigPreflight.
+// Empty, whitespace-only, comments-only, or null-root files return no findings.
+func ValidateTemplatePreflightBytes(name string, data []byte) ([]ValidationError, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	cfg, err := ParseScionAgentConfig(name, data)
+	if err != nil {
+		return nil, err
+	}
+	return ValidateTemplateConfigPreflight(cfg), nil
 }
 
 // KnownModelAliases is the canonical set of recognized model size aliases.

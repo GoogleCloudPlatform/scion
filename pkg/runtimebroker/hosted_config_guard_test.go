@@ -463,3 +463,71 @@ func TestClassifyStartError_HostedHarnessConfigRefusal(t *testing.T) {
 		t.Errorf("%q should be a pre-container launch refusal", code)
 	}
 }
+
+func templateHarnessPreflightErr() error {
+	return fmt.Errorf("template /var/lib/broker-private/templates/bad: %w", config.ValidateAgnosticTemplate(&api.ScionConfig{Harness: "claude"}))
+}
+
+func assertTemplatePreflightResponse(t *testing.T, statusCode int, body string) ErrorResponse {
+	t.Helper()
+	if statusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body: %s", statusCode, body)
+	}
+	var resp ErrorResponse
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("decode error response: %v (body: %s)", err, body)
+	}
+	if resp.Error.Code != ErrCodeTemplateError {
+		t.Errorf("code = %q, want %q", resp.Error.Code, ErrCodeTemplateError)
+	}
+	if !strings.Contains(resp.Error.Message, `"harness"`) || !strings.Contains(resp.Error.Message, "no longer supported") {
+		t.Errorf("message should name the offending 'harness' field, got %q", resp.Error.Message)
+	}
+	if strings.Contains(resp.Error.Message, "broker-private") {
+		t.Errorf("message leaked broker path: %q", resp.Error.Message)
+	}
+	if resp.Error.Details["field"] != "harness" {
+		t.Errorf("details.field = %v, want %q", resp.Error.Details["field"], "harness")
+	}
+	return resp
+}
+
+func TestTemplatePreflightError_DispatchPathsAnswer422(t *testing.T) {
+	cases := []struct {
+		name, at, path, body string
+		startAttempted       bool
+	}{
+		{"create sync start", "start", "/api/v1/agents",
+			`{"name": "t1", "id": "id-t1", "slug": "t1", "config": {"template": "none"}}`, false},
+		{"create provision-only", "provision", "/api/v1/agents",
+			`{"name": "t2", "id": "id-t2", "slug": "t2", "provisionOnly": true, "config": {"template": "none"}}`, false},
+		{"start", "start", "/api/v1/agents/t3/start", `{"runId": "run-t3"}`, true},
+		{"restart", "start", "/api/v1/agents/t4/restart", `{"runId": "run-t4"}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := dispatchTestEnv(t, true)
+			srv.manager = &unusableManager{at: tc.at, err: templateHarnessPreflightErr()}
+			code, body := postJSON(t, srv, tc.path, tc.body)
+			resp := assertTemplatePreflightResponse(t, code, body)
+			if tc.startAttempted && resp.Error.Details[api.BrokerErrorDetailStartAttempted] != true {
+				t.Errorf("expected %s=true in details, got %v", api.BrokerErrorDetailStartAttempted, resp.Error.Details)
+			}
+		})
+	}
+}
+
+func TestTemplatePreflightError_AsyncAdmission(t *testing.T) {
+	code, body, _ := asyncPreflightFailure(t, "t5", templateHarnessPreflightErr())
+	assertTemplatePreflightResponse(t, code, body)
+}
+
+func TestClassifyStartError_TemplatePreflightError(t *testing.T) {
+	code, _, msg := classifyStartError(context.Background(), templateHarnessPreflightErr(), "", "", store.LaunchKindStart)
+	if code != ErrCodeTemplateError {
+		t.Errorf("code = %q, want %q", code, ErrCodeTemplateError)
+	}
+	if !strings.Contains(msg, `"harness"`) || strings.Contains(msg, "broker-private") {
+		t.Errorf("message should name 'harness' without broker paths, got %q", msg)
+	}
+}

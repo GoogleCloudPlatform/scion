@@ -130,7 +130,7 @@ func TestTemplateFileWrite_HostedProjectBundledHarnessConfig(t *testing.T) {
 	} {
 		t.Run(name+" refused", func(t *testing.T) {
 			srv, s, stor := testTemplateFileServer(t)
-			tmpl := createHostedTestTemplate(t, s, stor, store.TemplateScopeProject, map[string]string{"scion-agent.yaml": "harness: claude\n"})
+			tmpl := createHostedTestTemplate(t, s, stor, store.TemplateScopeProject, map[string]string{"scion-agent.yaml": "default_harness_config: claude\n"})
 			objects := len(stor.content)
 			rec := putTemplateFile(t, srv, tmpl.ID, tc.path, tc.content)
 			assertHostedTemplateRefusal(t, rec, tc.want...)
@@ -157,7 +157,7 @@ func TestTemplateFileWrite_HostedProjectBundledHarnessConfig(t *testing.T) {
 		t.Run(name+" accepted", func(t *testing.T) {
 			srv, s, stor := testTemplateFileServer(t)
 			srv.workstation = tc.workstation
-			tmpl := createHostedTestTemplate(t, s, stor, tc.scope, map[string]string{"scion-agent.yaml": "harness: claude\n"})
+			tmpl := createHostedTestTemplate(t, s, stor, tc.scope, map[string]string{"scion-agent.yaml": "default_harness_config: claude\n"})
 			rec := putTemplateFile(t, srv, tmpl.ID, tc.path, tc.content)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		})
@@ -168,7 +168,7 @@ func TestTemplateFileWrite_HostedProjectBundledHarnessConfig(t *testing.T) {
 // upload refuses the same content before writing.
 func TestTemplateFileUpload_HostedProjectBundledHarnessConfig(t *testing.T) {
 	srv, s, stor := testTemplateFileServer(t)
-	tmpl := createHostedTestTemplate(t, s, stor, store.TemplateScopeProject, map[string]string{"scion-agent.yaml": "harness: claude\n"})
+	tmpl := createHostedTestTemplate(t, s, stor, store.TemplateScopeProject, map[string]string{"scion-agent.yaml": "default_harness_config: claude\n"})
 	objects := len(stor.content)
 	req := templateMultipartRequest(t, tmpl.ID, map[string][]byte{hostedTplHCPath: []byte(hostedHCVolYAML)})
 	rec := httptest.NewRecorder()
@@ -197,7 +197,7 @@ func TestTemplateCommit_HostedProjectChecksEveryBundledConfig(t *testing.T) {
 			srv, s, stor := testTemplateFileServer(t)
 			srv.workstation = tc.workstation
 			tmpl := createHostedTestTemplate(t, s, stor, tc.scope, map[string]string{
-				"scion-agent.yaml": "harness: claude\n",
+				"scion-agent.yaml": "default_harness_config: claude\n",
 				hostedTplHCPath:    hostedTplHCEnvYAML,
 			})
 			rec := putTemplateFile(t, srv, tmpl.ID, "README.md", "# readme")
@@ -220,7 +220,7 @@ func TestCheckHostedTemplateDirs(t *testing.T) {
 	mk := func(name, rel, content string) resourceDir {
 		dir := filepath.Join(parent, name)
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("harness: claude\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644))
 		return resourceDir{name: name, path: dir}
 	}

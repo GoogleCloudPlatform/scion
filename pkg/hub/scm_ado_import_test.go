@@ -54,7 +54,7 @@ func buildFakeADOTemplateZip(t *testing.T, name string) []byte {
 	zw := zip.NewWriter(&buf)
 	w, err := zw.Create(name + "/scion-agent.yaml")
 	require.NoError(t, err)
-	_, err = w.Write([]byte("harness: claude\n"))
+	_, err = w.Write([]byte("default_harness_config: claude\n"))
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
 	return buf.Bytes()
@@ -158,13 +158,13 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 	privRepo.Branches["release/2026/q4"] = shaTag
 	privRepo.Tags["v1.0.0"] = shaTag
 	privRepo.AddCommit(shaMain, map[string][]byte{
-		"go-svc/scion-agent.yaml": []byte("harness: claude\n"),
+		"go-svc/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		"go-svc/README.md":        []byte("hello ado\n"),
-		"a/scion-agent.yaml":      []byte("harness: claude\n"),
-		"b/scion-agent.yaml":      []byte("harness: claude\n"),
+		"a/scion-agent.yaml":      []byte("default_harness_config: claude\n"),
+		"b/scion-agent.yaml":      []byte("default_harness_config: claude\n"),
 	})
 	privRepo.AddCommit(shaTag, map[string][]byte{
-		"go-svc/scion-agent.yaml": []byte("harness: claude\n"),
+		"go-svc/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(privRepo)
 
@@ -172,7 +172,7 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 	pubRepo.Private = false
 	pubRepo.Branches["main"] = shaMain
 	pubRepo.AddCommit(shaMain, map[string][]byte{
-		"public-tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"public-tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(pubRepo)
 
@@ -180,7 +180,7 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 	rootRepo.Private = false
 	rootRepo.Branches["main"] = shaMain
 	rootRepo.AddCommit(shaMain, map[string][]byte{
-		"scion-agent.yaml": []byte("harness: claude\n"),
+		"scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(rootRepo)
 
@@ -357,7 +357,7 @@ func TestSCMImport_ADO_RedirectAndErrorKinds(t *testing.T) {
 	repo.SignInOnUnauth = true
 	repo.Branches["main"] = sha1
 	repo.AddCommit(sha1, map[string][]byte{
-		"tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(repo)
 
