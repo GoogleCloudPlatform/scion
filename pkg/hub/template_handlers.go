@@ -604,6 +604,15 @@ func (s *Server) createTemplateV2(w http.ResponseWriter, r *http.Request) {
 		template.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
 	}
 
+	// Refuse overwriting an app-managed template slug in the same project.
+	if template.Scope == store.TemplateScopeProject && template.ScopeID != "" {
+		if existing, err := s.store.GetTemplateBySlug(ctx, template.Slug, template.Scope, template.ScopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
+	}
+
 	// Create the template record
 	if err := s.store.CreateTemplate(ctx, template); err != nil {
 		writeErrorFromErr(w, err, "")
@@ -736,6 +745,9 @@ func (s *Server) updateTemplateV2(w http.ResponseWriter, r *http.Request, id str
 	if !s.authorize(w, r, templateResource(existing), catalogWriteAction(permissions.ResourceTemplate, existing.Scope, ActionUpdate)) {
 		return
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	var req UpdateTemplateRequest
 	if err := readJSON(r, &req); err != nil {
@@ -789,6 +801,9 @@ func (s *Server) patchTemplateV2(w http.ResponseWriter, r *http.Request, id stri
 	}
 	// SECURITY-GATE: authorize update access to this specific template.
 	if !s.authorize(w, r, templateResource(existing), catalogWriteAction(permissions.ResourceTemplate, existing.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, existing.ManagedBy) {
 		return
 	}
 
@@ -886,6 +901,9 @@ func (s *Server) deleteTemplateV2(w http.ResponseWriter, r *http.Request, id str
 			return
 		}
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	// If deleteFiles is true and we have storage, delete the files
 	if deleteFiles && existing.StoragePath != "" {
@@ -926,6 +944,9 @@ func (s *Server) handleTemplateUpload(w http.ResponseWriter, r *http.Request, id
 
 	// SECURITY-GATE: authorize update access to this template (upload mutates content).
 	if !s.authorize(w, r, templateResource(template), catalogWriteAction(permissions.ResourceTemplate, template.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, template.ManagedBy) {
 		return
 	}
 	if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
@@ -1003,6 +1024,9 @@ func (s *Server) handleTemplateFinalize(w http.ResponseWriter, r *http.Request, 
 
 	// SECURITY-GATE: authorize update access to this template (finalize mutates state).
 	if !s.authorize(w, r, templateResource(template), catalogWriteAction(permissions.ResourceTemplate, template.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, template.ManagedBy) {
 		return
 	}
 
@@ -1281,6 +1305,15 @@ func (s *Server) handleTemplateClone(w http.ResponseWriter, r *http.Request, id 
 	default:
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Cloning into this resource scope is not supported", nil)
 		return
+	}
+
+	// Refuse cloning over an app-managed template slug in the target project.
+	if destScope == store.TemplateScopeProject && scopeID != "" {
+		if existing, err := s.store.GetTemplateBySlug(ctx, api.Slugify(req.Name), destScope, scopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
 	}
 
 	// Create new template based on source

@@ -201,4 +201,13 @@ const (
 	// bb://, or its web URL) that the target runtime broker does not advertise
 	// in Capabilities.SCMSkillProviders (ptone/scion#1421).
 	LaunchCodeSkillSchemeUnsupportedByBroker = "skill_scheme_unsupported_by_broker"
+	// LaunchCodeAppMountNameConflict: a bound Scion Application's mountName
+	// collides with a configured shared directory name on the broker (ptone/scion#11027).
+	LaunchCodeAppMountNameConflict = "app_mount_name_conflict"
+	// LaunchCodeAppMountUnsupported: the broker's runtime and shared-dir
+	// backend cannot realize an immutable read-only application snapshot mount.
+	LaunchCodeAppMountUnsupported = "app_mount_unsupported"
+	// LaunchCodeAppCacheFull: the broker-local application snapshot cache
+	// cannot fit the requested snapshot after evicting all unleased entries.
+	LaunchCodeAppCacheFull = "app_cache_full"
 )

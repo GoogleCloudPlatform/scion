@@ -190,6 +190,7 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		HomeFiles:                    c.HomeFiles,
 		GitHubTokenInstallationOnly:  c.GitHubTokenInstallationOnly,
 		HubGHCredentialRef:           c.HubGHCredentialRef,
+		AppSnapshots:                 c.AppSnapshots,
 		GitSSHKey:                    c.GitSSHKey,
 		SCMSkillProviders:            append([]string(nil), c.SCMSkillProviders...),
 		CaptureHold:                  c.CaptureHold,

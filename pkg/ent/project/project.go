@@ -64,6 +64,8 @@ const (
 	EdgeAgents = "agents"
 	// EdgeGitSSHKey holds the string denoting the git_ssh_key edge name in mutations.
 	EdgeGitSSHKey = "git_ssh_key"
+	// EdgeAppBinding holds the string denoting the app_binding edge name in mutations.
+	EdgeAppBinding = "app_binding"
 	// EdgeJiraLink holds the string denoting the jira_link edge name in mutations.
 	EdgeJiraLink = "jira_link"
 	// Table holds the table name of the project in the database.
@@ -82,6 +84,13 @@ const (
 	GitSSHKeyInverseTable = "project_git_ssh_keys"
 	// GitSSHKeyColumn is the table column denoting the git_ssh_key relation/edge.
 	GitSSHKeyColumn = "project_id"
+	// AppBindingTable is the table that holds the app_binding relation/edge.
+	AppBindingTable = "project_app_bindings"
+	// AppBindingInverseTable is the table name for the ProjectAppBinding entity.
+	// It exists in this package in order to avoid circular dependency with the "projectappbinding" package.
+	AppBindingInverseTable = "project_app_bindings"
+	// AppBindingColumn is the table column denoting the app_binding relation/edge.
+	AppBindingColumn = "project_id"
 	// JiraLinkTable is the table that holds the jira_link relation/edge.
 	JiraLinkTable = "jira_project_links"
 	// JiraLinkInverseTable is the table name for the JiraProjectLink entity.
@@ -298,6 +307,13 @@ func ByGitSSHKeyField(field string, opts ...sql.OrderTermOption) OrderOption {
 	}
 }
 
+// ByAppBindingField orders the results by app_binding field.
+func ByAppBindingField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newAppBindingStep(), sql.OrderByField(field, opts...))
+	}
+}
+
 // ByJiraLinkField orders the results by jira_link field.
 func ByJiraLinkField(field string, opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -316,6 +332,13 @@ func newGitSSHKeyStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(GitSSHKeyInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2O, false, GitSSHKeyTable, GitSSHKeyColumn),
+	)
+}
+func newAppBindingStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(AppBindingInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2O, false, AppBindingTable, AppBindingColumn),
 	)
 }
 func newJiraLinkStep() *sqlgraph.Step {

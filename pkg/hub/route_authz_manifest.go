@@ -88,6 +88,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/runtime-brokers/":        "authenticated", // Runtime broker routes
 	"/api/v1/runtime-brokers/connect": "broker-hmac",   // WebSocket control channel — broker HMAC
 	"/api/v1/attachment-deliveries/":  "broker-hmac",   // Attachment delivery capability redemption (broker credential, one 404)
+	"/api/v1/apps/snapshots/":         "broker-hmac",   // Scion Application snapshot manifest & blob download URLs (broker HMAC)
 
 	// ── Templates ──────────────────────────────────────────────────────
 	"/api/v1/templates":  "authenticated", // List/create templates

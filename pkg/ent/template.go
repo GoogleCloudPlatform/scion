@@ -64,6 +64,10 @@ type Template struct {
 	SourceURL string `json:"source_url,omitempty"`
 	// SourceCommit holds the value of the "source_commit" field.
 	SourceCommit string `json:"source_commit,omitempty"`
+	// ManagedBy holds the value of the "managed_by" field.
+	ManagedBy *string `json:"managed_by,omitempty"`
+	// AppSlug holds the value of the "app_slug" field.
+	AppSlug *string `json:"app_slug,omitempty"`
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Updated holds the value of the "updated" field.
@@ -76,7 +80,7 @@ func (*Template) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case template.FieldName, template.FieldSlug, template.FieldDisplayName, template.FieldDescription, template.FieldHarness, template.FieldDefaultHarnessConfig, template.FieldAgentConfig, template.FieldContentHash, template.FieldScope, template.FieldScopeID, template.FieldProjectID, template.FieldStorageURI, template.FieldStorageBucket, template.FieldStoragePath, template.FieldLayout, template.FieldFiles, template.FieldBaseTemplate, template.FieldStatus, template.FieldOwnerID, template.FieldCreatedBy, template.FieldUpdatedBy, template.FieldSourceURL, template.FieldSourceCommit:
+		case template.FieldName, template.FieldSlug, template.FieldDisplayName, template.FieldDescription, template.FieldHarness, template.FieldDefaultHarnessConfig, template.FieldAgentConfig, template.FieldContentHash, template.FieldScope, template.FieldScopeID, template.FieldProjectID, template.FieldStorageURI, template.FieldStorageBucket, template.FieldStoragePath, template.FieldLayout, template.FieldFiles, template.FieldBaseTemplate, template.FieldStatus, template.FieldOwnerID, template.FieldCreatedBy, template.FieldUpdatedBy, template.FieldSourceURL, template.FieldSourceCommit, template.FieldManagedBy, template.FieldAppSlug:
 			values[i] = new(sql.NullString)
 		case template.FieldCreated, template.FieldUpdated:
 			values[i] = new(sql.NullTime)
@@ -241,6 +245,20 @@ func (_m *Template) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.SourceCommit = value.String
 			}
+		case template.FieldManagedBy:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field managed_by", values[i])
+			} else if value.Valid {
+				_m.ManagedBy = new(string)
+				*_m.ManagedBy = value.String
+			}
+		case template.FieldAppSlug:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field app_slug", values[i])
+			} else if value.Valid {
+				_m.AppSlug = new(string)
+				*_m.AppSlug = value.String
+			}
 		case template.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -357,6 +375,16 @@ func (_m *Template) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("source_commit=")
 	builder.WriteString(_m.SourceCommit)
+	builder.WriteString(", ")
+	if v := _m.ManagedBy; v != nil {
+		builder.WriteString("managed_by=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.AppSlug; v != nil {
+		builder.WriteString("app_slug=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created=")
 	builder.WriteString(_m.Created.Format(time.ANSIC))

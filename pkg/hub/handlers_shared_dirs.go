@@ -184,6 +184,16 @@ func (s *Server) handleProjectSharedDirs(w http.ResponseWriter, r *http.Request,
 			}
 		}
 
+		// Refuse colliding with a bound Scion Application's mountName (design §4.5, AC-9).
+		if s.applicationsEnabled() {
+			if binding, bindErr := s.store.GetProjectAppBinding(ctx, project.ID); bindErr == nil && binding != nil && binding.MountName == newDir.Name {
+				writeError(w, http.StatusConflict, ErrCodeAppMountNameConflict,
+					"Shared directory name \""+newDir.Name+"\" collides with bound application mountName",
+					map[string]interface{}{"mountName": binding.MountName})
+				return
+			}
+		}
+
 		project.SharedDirs = append(project.SharedDirs, newDir)
 		if err := s.store.UpdateProject(ctx, project); err != nil {
 			writeErrorFromErr(w, err, "")

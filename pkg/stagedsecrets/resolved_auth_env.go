@@ -91,6 +91,7 @@ var harnessStrippedEnvNames = []string{
 	"SCION_TRANSPORT_TOKEN_EXPIRY",
 	"SCION_TRANSPORT_TOKEN_FILE", // stripped on the refused-start path; init sets it for children otherwise
 	"SCION_EXTRA_PATH",
+	"SCION_APPEND_PATH",
 	"SCION_NATIVE_TELEMETRY_POLICY",
 }
 

@@ -607,6 +607,17 @@ func (s *Server) failLaunch(ctx context.Context, sender *launchSender, rec *laun
 	if postCompleted && !startAttempted {
 		return
 	}
+	if !postCompleted {
+		if lc.req.ID != "" {
+			s.releaseAppSnapshotLease(lc.req.ID)
+		}
+		if lc.key.Slug != "" && lc.key.Slug != lc.req.ID {
+			s.releaseAppSnapshotLease(lc.key.Slug)
+		}
+		if lc.opts.Name != "" && lc.opts.Name != lc.key.Slug && lc.opts.Name != lc.req.ID {
+			s.releaseAppSnapshotLease(lc.opts.Name)
+		}
+	}
 
 	// The terminal's own context: retries continue past ctx' (which may
 	// already be expired, e.g. the launch-timeout case) until deadline +
@@ -987,6 +998,9 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeBudgetUnmeasured:                "usage is not measured or priced under this project's policy",
 	api.LaunchCodeInvalidMaxDuration:              "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",
 	api.LaunchCodeSkillSchemeUnsupportedByBroker:  "the runtime broker does not support the skill provider; upgrade the broker",
+	api.LaunchCodeAppMountNameConflict:            "the bound application mount name collides with a shared directory",
+	api.LaunchCodeAppMountUnsupported:             "this runtime and storage backend cannot mount an application snapshot",
+	api.LaunchCodeAppCacheFull:                    "the runtime broker application snapshot cache is full",
 }
 
 // maxLaunchReasonLen bounds the runtime reason a failure message carries.

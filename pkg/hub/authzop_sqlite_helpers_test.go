@@ -962,6 +962,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.AccessConstraints ||
 			e.Name == experiments.JiraIntegration ||
 			e.Name == experiments.ProjectTemplateBundles ||
+			e.Name == experiments.ProjectApplications ||
 			e.Name == experiments.SCIMProvisioning {
 			e.Default = true
 		}
@@ -1589,6 +1590,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/jira/bindings/{jira_project_id}":           {"id": f.project, "jira_project_id": "10001"},
 		"/api/v1/projects/{id}/jira/verify":                               {"id": f.project},
 		"/api/v1/projects/{id}/members/assignable-roles":                  {"id": f.project},
+		"/api/v1/projects/{id}/app":                                       {"id": f.project},
 
 		// --- group family ---
 		"/api/v1/groups/{id}":                                 {"id": f.group},

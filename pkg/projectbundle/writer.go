@@ -179,7 +179,11 @@ func prepareBundleForWrite(manifest *Manifest, files []FileContent, limits Limit
 	l := limits.withDefaults()
 
 	m := *manifest
-	m.APIVersion = APIVersionV1Alpha1
+	if m.Application != nil {
+		m.APIVersion = APIVersionV1Alpha2
+	} else {
+		m.APIVersion = APIVersionV1Alpha1
+	}
 	m.Kind = KindProjectTemplateBundle
 
 	if !isValidSlug(m.Metadata.Name) {
@@ -353,6 +357,11 @@ func checkPerKindFileLimit(relPath string, size int64, l Limits) error {
 		if size > l.MaxHookFileBytes {
 			return newError(ErrCodeBundleTooLarge, relPath,
 				fmt.Sprintf("pre-start hook exceeds limit of %d bytes", l.MaxHookFileBytes), nil)
+		}
+	case IsDataPlanePath(relPath):
+		if size > DefaultMaxDataPlaneFileBytes {
+			return newError(ErrCodeBundleTooLarge, relPath,
+				fmt.Sprintf("application data-plane file exceeds limit of %d bytes", DefaultMaxDataPlaneFileBytes), nil)
 		}
 	default:
 		if size > l.MaxTemplateFileBytes {

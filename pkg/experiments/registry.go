@@ -250,6 +250,14 @@ const Artifacts = "hub.artifacts"
 // endpoints answer 404 (experiment_disabled).
 const ProjectTemplateBundles = "project.template_bundles"
 
+// ProjectApplications gates Scion Applications (ptone/scion#11027, P8 follow-on
+// to ptone/scion#1174): binding a project to a git-versioned application with
+// read-only snapshot mounts and app-managed resources. Handlers also require
+// project.template_bundles. While off, app endpoints answer 404 and agent
+// dispatch sends no app snapshot; turning it off after use leaves existing
+// bindings and managed_by markers inert until re-enabled.
+const ProjectApplications = "project.applications"
+
 // AttachmentArtifacts gates storing web-chat attachments as message-scoped
 // artifacts (ptone/scion#4595): while it is on, POST /api/v1/chat/attachments
 // stores each file through the artifact service, which must be installed
@@ -1907,6 +1915,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1174",
+		Owner:       "@ptone",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ProjectApplications,
+		Title:       "Scion applications",
+		Description: "Enables Scion Applications (ptone/scion#11027): binding a project to a git-versioned application with immutable read-only snapshot mounts, app-managed resources, and PATH tool delivery. Requires project.template_bundles. While off, app endpoints answer 404, dispatch sends no app snapshot, and existing bindings/managed_by markers stay inert until re-enabled.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11027",
 		Owner:       "@ptone",
 		ReviewBy:    "2027-05-31",
 	},

@@ -1357,6 +1357,29 @@ func HasGitSSHKeyWith(preds ...predicate.ProjectGitSSHKey) predicate.Project {
 	})
 }
 
+// HasAppBinding applies the HasEdge predicate on the "app_binding" edge.
+func HasAppBinding() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, AppBindingTable, AppBindingColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasAppBindingWith applies the HasEdge predicate on the "app_binding" edge with a given conditions (other predicates).
+func HasAppBindingWith(preds ...predicate.ProjectAppBinding) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newAppBindingStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // HasJiraLink applies the HasEdge predicate on the "jira_link" edge.
 func HasJiraLink() predicate.Project {
 	return predicate.Project(func(s *sql.Selector) {

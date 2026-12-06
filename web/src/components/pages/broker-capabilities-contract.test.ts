@@ -42,6 +42,7 @@ const UNDECLARED_ALLOWED: readonly string[] = [
   'agentMove',
   'agentMoveBundle',
   'agentMoveRecreate',
+  'appSnapshots',
   'asyncLaunch',
   'asyncStart',
   'attachmentDelivery',

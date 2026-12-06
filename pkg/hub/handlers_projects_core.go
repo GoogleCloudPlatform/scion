@@ -3211,6 +3211,10 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		s.handleProjectImportChecklist(w, r, projectID)
 		return
 	}
+	if subPath == "app" || strings.HasPrefix(subPath, "app/") {
+		s.handleProjectApp(w, r, projectID, strings.TrimPrefix(strings.TrimPrefix(subPath, "app"), "/"))
+		return
+	}
 
 	// Check for nested /discover-templates path
 	if subPath == "discover-templates" {

@@ -69,6 +69,26 @@ type ResourceRecord struct {
 	Status       string
 	SourceURL    string
 	SourceCommit string
+	// ManagedBy is store.ManagedByApp when the row is owned by a bound Scion
+	// Application; imports and syncs must not overwrite such a row.
+	ManagedBy string
+}
+
+// appManagedResourceError reports an import that targets a resource owned by a
+// bound Scion Application.
+type appManagedResourceError struct{ name string }
+
+func (e *appManagedResourceError) Error() string {
+	return "resource " + e.name + " is managed by a bound application; detach the application to edit"
+}
+
+// refuseIfAppManaged returns an appManagedResourceError when existing is owned
+// by a bound Scion Application.
+func refuseIfAppManaged(existing *ResourceRecord) error {
+	if existing != nil && existing.ManagedBy == store.ManagedByApp {
+		return &appManagedResourceError{name: existing.Name}
+	}
+	return nil
 }
 
 // Resource lifecycle states. Templates and harness-configs use identical string
@@ -414,6 +434,10 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 	slug := api.Slugify(name)
 	existing, err := p.GetBySlug(ctx, slug, scope, scopeID)
 	if err != nil {
+		return false, err
+	}
+
+	if err := refuseIfAppManaged(existing); err != nil {
 		return false, err
 	}
 
@@ -905,6 +929,7 @@ func templateToRecord(t *store.Template) *ResourceRecord {
 		Status:        t.Status,
 		SourceURL:     t.SourceURL,
 		SourceCommit:  t.SourceCommit,
+		ManagedBy:     t.ManagedBy,
 	}
 }
 

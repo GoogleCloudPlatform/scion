@@ -209,6 +209,9 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Reimport is not supported for this resource scope", nil)
 		return
 	}
+	if refuseAppManaged(w, tmpl.ManagedBy) {
+		return
+	}
 
 	// The body is optional: an empty body means "use the stored source".
 	var req ReimportTemplateRequest

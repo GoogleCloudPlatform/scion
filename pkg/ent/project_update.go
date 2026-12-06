@@ -16,6 +16,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/google/uuid"
 )
@@ -386,6 +387,25 @@ func (_u *ProjectUpdate) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectUpdate {
 	return _u.SetGitSSHKeyID(v.ID)
 }
 
+// SetAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by ID.
+func (_u *ProjectUpdate) SetAppBindingID(id uuid.UUID) *ProjectUpdate {
+	_u.mutation.SetAppBindingID(id)
+	return _u
+}
+
+// SetNillableAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by ID if the given value is not nil.
+func (_u *ProjectUpdate) SetNillableAppBindingID(id *uuid.UUID) *ProjectUpdate {
+	if id != nil {
+		_u = _u.SetAppBindingID(*id)
+	}
+	return _u
+}
+
+// SetAppBinding sets the "app_binding" edge to the ProjectAppBinding entity.
+func (_u *ProjectUpdate) SetAppBinding(v *ProjectAppBinding) *ProjectUpdate {
+	return _u.SetAppBindingID(v.ID)
+}
+
 // SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID.
 func (_u *ProjectUpdate) SetJiraLinkID(id uuid.UUID) *ProjectUpdate {
 	_u.mutation.SetJiraLinkID(id)
@@ -434,6 +454,12 @@ func (_u *ProjectUpdate) RemoveAgents(v ...*Agent) *ProjectUpdate {
 // ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
 func (_u *ProjectUpdate) ClearGitSSHKey() *ProjectUpdate {
 	_u.mutation.ClearGitSSHKey()
+	return _u
+}
+
+// ClearAppBinding clears the "app_binding" edge to the ProjectAppBinding entity.
+func (_u *ProjectUpdate) ClearAppBinding() *ProjectUpdate {
+	_u.mutation.ClearAppBinding()
 	return _u
 }
 
@@ -691,6 +717,35 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AppBindingCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.AppBindingTable,
+			Columns: []string{project.AppBindingColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectappbinding.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AppBindingIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.AppBindingTable,
+			Columns: []string{project.AppBindingColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectappbinding.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {
@@ -1100,6 +1155,25 @@ func (_u *ProjectUpdateOne) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectUpdateOne 
 	return _u.SetGitSSHKeyID(v.ID)
 }
 
+// SetAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by ID.
+func (_u *ProjectUpdateOne) SetAppBindingID(id uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.SetAppBindingID(id)
+	return _u
+}
+
+// SetNillableAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by ID if the given value is not nil.
+func (_u *ProjectUpdateOne) SetNillableAppBindingID(id *uuid.UUID) *ProjectUpdateOne {
+	if id != nil {
+		_u = _u.SetAppBindingID(*id)
+	}
+	return _u
+}
+
+// SetAppBinding sets the "app_binding" edge to the ProjectAppBinding entity.
+func (_u *ProjectUpdateOne) SetAppBinding(v *ProjectAppBinding) *ProjectUpdateOne {
+	return _u.SetAppBindingID(v.ID)
+}
+
 // SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID.
 func (_u *ProjectUpdateOne) SetJiraLinkID(id uuid.UUID) *ProjectUpdateOne {
 	_u.mutation.SetJiraLinkID(id)
@@ -1148,6 +1222,12 @@ func (_u *ProjectUpdateOne) RemoveAgents(v ...*Agent) *ProjectUpdateOne {
 // ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
 func (_u *ProjectUpdateOne) ClearGitSSHKey() *ProjectUpdateOne {
 	_u.mutation.ClearGitSSHKey()
+	return _u
+}
+
+// ClearAppBinding clears the "app_binding" edge to the ProjectAppBinding entity.
+func (_u *ProjectUpdateOne) ClearAppBinding() *ProjectUpdateOne {
+	_u.mutation.ClearAppBinding()
 	return _u
 }
 
@@ -1435,6 +1515,35 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.AppBindingCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.AppBindingTable,
+			Columns: []string{project.AppBindingColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectappbinding.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.AppBindingIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.AppBindingTable,
+			Columns: []string{project.AppBindingColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectappbinding.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

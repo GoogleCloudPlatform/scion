@@ -21,14 +21,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -46,11 +49,13 @@ const (
 
 // ProjectImportResponse is returned on 201 Created for a real import.
 type ProjectImportResponse struct {
-	Project      *store.Project                  `json:"project"`
-	Digest       string                          `json:"digest"`
-	SourceCommit string                          `json:"sourceCommit,omitempty"`
-	Checklist    []projecttransfer.ChecklistItem `json:"checklist,omitempty"`
-	Warnings     []string                        `json:"warnings,omitempty"`
+	Project        *store.Project                  `json:"project"`
+	Digest         string                          `json:"digest"`
+	SnapshotDigest string                          `json:"snapshotDigest,omitempty"`
+	SourceCommit   string                          `json:"sourceCommit,omitempty"`
+	AppBinding     *store.ProjectAppBinding        `json:"appBinding,omitempty"`
+	Checklist      []projecttransfer.ChecklistItem `json:"checklist,omitempty"`
+	Warnings       []string                        `json:"warnings,omitempty"`
 }
 
 // ProjectImportChecklistResponse is returned by
@@ -139,8 +144,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	var (
 		req          projecttransfer.ImportRequest
 		bundle       *projectbundle.Bundle
+		sourceIdx    projectbundle.Index
+		hasSourceIdx bool
 		fetchedDir   string
 		sourceCommit string
+		sanitizedURL string
+		sourceRef    string
 		bundleSource = "upload"
 	)
 	defer func() {
@@ -191,6 +200,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		isAppBind := req.Application != nil && req.Application.Bind
+		if isAppBind && !s.applicationsEnabled() {
+			NotFound(w, "route")
+			return
+		}
+
 		// Enforce remote import source policy via #1421 seam (S5, AC-S7).
 		if s.workstation {
 			if !config.IsRemoteURI(sourceURL) {
@@ -208,17 +223,38 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 		fetchedDir = fetched.Path
 		sourceCommit = fetched.Commit
+		sanitizedURL = util.StripGitURLCredentials(sourceURL)
+		sourceRef = appbinding.ExtractSourceRef(sanitizedURL)
 		bundleSource = sanitizeBundleSourceProvenance(sourceURL, sourceCommit)
 
-		b, readErr := projectbundle.ReadDir(fetchedDir, limits)
-		if readErr != nil {
-			if writeBundleError(w, readErr) {
+		if isAppBind {
+			if sourceCommit == "" {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeAppSourceUnpinnable,
+					"application.bind requires an SCM source that resolves to a pinned commit SHA", nil)
 				return
 			}
-			BadRequest(w, "Failed to read bundle from remote source")
-			return
+			b, idx, readErr := projectbundle.ReadSourceDir(fetchedDir, projectbundle.DefaultSourceLimits())
+			if readErr != nil {
+				if writeBundleError(w, readErr) {
+					return
+				}
+				BadRequest(w, "Failed to read application source from remote repository")
+				return
+			}
+			bundle = b
+			sourceIdx = idx
+			hasSourceIdx = true
+		} else {
+			b, readErr := projectbundle.ReadDir(fetchedDir, limits)
+			if readErr != nil {
+				if writeBundleError(w, readErr) {
+					return
+				}
+				BadRequest(w, "Failed to read bundle from remote source")
+				return
+			}
+			bundle = b
 		}
-		bundle = b
 
 	case "multipart/form-data":
 		r.Body = http.MaxBytesReader(w, r.Body, limits.MaxCompressedBytes+importMultipartOverheadBytes)
@@ -301,6 +337,15 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			ValidationError(w, "bundle part is required", map[string]interface{}{"field": "bundle"})
 			return
 		}
+		if req.Application != nil && req.Application.Bind {
+			if !s.applicationsEnabled() {
+				NotFound(w, "route")
+				return
+			}
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeAppSourceUnpinnable,
+				"application.bind currently requires an SCM sourceUrl with a pinned commit SHA", nil)
+			return
+		}
 
 	default:
 		BadRequest(w, "Expected multipart/form-data or application/json request")
@@ -321,6 +366,51 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	}
 	plan.SourceCommit = sourceCommit
 	importedSettings := s.validateImportPlan(ctx, bundle, plan)
+
+	var appInstall *appInstallOptions
+	if req.Application != nil && req.Application.Bind && bundle.Manifest.Application != nil && hasSourceIdx {
+		mountName := bundle.Manifest.Application.EffectiveMountName(bundle.Manifest.Metadata.Name)
+		// Effective shared dirs follow applyNewProjectDefaults: the Hub default
+		// applies only when the manifest declares none.
+		var effectiveSharedDirs []api.SharedDir
+		if plan.Project != nil {
+			effectiveSharedDirs = plan.Project.SharedDirs
+		}
+		if len(effectiveSharedDirs) == 0 {
+			effectiveSharedDirs = s.defaultProjectSharedDirs()
+		}
+		if appbinding.HasMountNameCollision(mountName, effectiveSharedDirs) {
+			writeError(w, http.StatusConflict, ErrCodeAppMountNameConflict,
+				"Application mountName \""+mountName+"\" collides with a project shared directory of the same name",
+				map[string]interface{}{"mountName": mountName})
+			return
+		}
+		// Planning only: blobs and the app_snapshots row are written by the
+		// executor after every validation and authorization check has passed.
+		snapRes, snapErr := s.appBindingService().PlanSnapshot(bundle, sourceIdx)
+		if snapErr != nil {
+			slog.Error("project import: failed to plan application snapshot", "error", snapErr)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to build application snapshot", nil)
+			return
+		}
+		plan.SnapshotDigest = snapRes.Digest
+		if plan.Application != nil {
+			plan.Application.BinaryPaths = snapRes.BinaryPaths
+			plan.Application.HasBinaries = snapRes.HasBinaries
+			plan.Application.FileCount = snapRes.FileCount
+			plan.Application.TotalBytes = snapRes.TotalBytes
+		}
+		appInstall = &appInstallOptions{
+			ManagedBy:    store.ManagedByApp,
+			Snapshot:     snapRes,
+			SourceURL:    sanitizedURL,
+			SourceRef:    sourceRef,
+			SourceCommit: sourceCommit,
+			MountName:    mountName,
+			PathOnPATH:   bundle.Manifest.Application.PathEnabled(),
+		}
+	}
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, plan)
@@ -358,7 +448,9 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			map[string]interface{}{"field": "expectedDigest"})
 		return
 	}
-	if req.ExpectedDigest != bundle.Digest {
+	digestMatches := req.ExpectedDigest == bundle.Digest ||
+		(appInstall != nil && appInstall.Snapshot != nil && req.ExpectedDigest == appInstall.Snapshot.Digest)
+	if !digestMatches {
 		writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
 			"Bundle digest does not match expectedDigest",
 			map[string]interface{}{
@@ -419,7 +511,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.executeProjectImport(ctx, w, userIdent.ID(), bundle, plan, req, importedSettings, bundleSource, sourceCommit)
+	s.executeProjectImport(ctx, w, userIdent.ID(), bundle, plan, req, importedSettings, bundleSource, sourceCommit, appInstall)
 }
 
 func (s *Server) writeRemoteProjectImportFetchError(w http.ResponseWriter, err error) {

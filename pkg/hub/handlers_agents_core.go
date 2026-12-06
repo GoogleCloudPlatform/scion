@@ -7646,6 +7646,11 @@ func dispatchCreateErrorResponseForBroker(w http.ResponseWriter, err error, agen
 	if writeBrokerRecordReadError(w, err) {
 		return
 	}
+	// A bound application the broker cannot realize, or one whose apply is
+	// incomplete, is a typed refusal (412 / 409), not a broker failure.
+	if writeAppDispatchError(w, err) {
+		return
+	}
 	// The project's clone URL is one provisioning refuses: 422 with the
 	// refusal's fixed text, as at project create.
 	if writeSharedCloneSourceRefused(w, err) {

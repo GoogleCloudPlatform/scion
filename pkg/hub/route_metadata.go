@@ -1863,6 +1863,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/attachment-deliveries/", RouteID: "attachmentDeliveries.redeem",
 		Classification: RouteBrokerHMAC,
 	},
+	"/api/v1/apps/snapshots/": {
+		Pattern: "/api/v1/apps/snapshots/", RouteID: "appSnapshots.manifest",
+		Classification: RouteBrokerHMAC,
+	},
 
 	// -------------------------------------------------------------------------
 	// Agent token: GCP identity and OIDC

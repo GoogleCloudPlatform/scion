@@ -498,6 +498,10 @@ type AgentAppliedConfig struct {
 	TemplateSourceURL    string `json:"templateSourceUrl,omitempty"`    // Template source URL at agent create time
 	TemplateSourceCommit string `json:"templateSourceCommit,omitempty"` // Template source commit SHA at agent create time
 
+	// AppDigest is the Scion Application snapshot digest last dispatched to this
+	// agent on create/start/restart (ptone/scion#11027).
+	AppDigest string `json:"appDigest,omitempty"`
+
 	// RuntimeTargetCandidate is a target reported by one heartbeat that
 	// differs from RuntimeTarget. It becomes RuntimeTarget only when the next
 	// heartbeat reports the same target, so a single heartbeat built before a
@@ -1656,6 +1660,11 @@ type BrokerCapabilities struct {
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// AppSnapshots indicates the broker can realize immutable Scion Application
+	// snapshot mounts and SCION_APP_* environment variables (ptone/scion#11027).
+	// The hub refuses to dispatch an app-bound project's agent to a broker
+	// without it (412 app_broker_unsupported).
+	AppSnapshots bool `json:"appSnapshots,omitempty"`
 	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
 	// this broker resolves directly via SCMSkillResolver (e.g. "gitlab",
 	// "azuredevops", "bitbucket"; ptone/scion#1421). When scm.multi_provider is
@@ -1915,6 +1924,10 @@ type Template struct {
 	SourceURL    string `json:"sourceUrl,omitempty"`
 	SourceCommit string `json:"sourceCommit,omitempty"`
 
+	// Application management (ptone/scion#11027)
+	ManagedBy string `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
+	AppSlug   string `json:"appSlug,omitempty"`   // Original app slug when renamed at install
+
 	// Timestamps
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
@@ -2004,6 +2017,10 @@ type HarnessConfig struct {
 	UpdatedBy    string `json:"updatedBy,omitempty"`
 	SourceURL    string `json:"sourceUrl,omitempty"`
 	SourceCommit string `json:"sourceCommit,omitempty"`
+
+	// Application management (ptone/scion#11027)
+	ManagedBy string `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
+	AppSlug   string `json:"appSlug,omitempty"`   // Original app slug when renamed at install
 
 	// Timestamps
 	Created time.Time `json:"created"`
@@ -6560,6 +6577,71 @@ type AgentDelegatedCredential struct {
 	RevokedAt                 *time.Time
 	RevokeReason              string
 	LastSeenAt                *time.Time
+}
+
+// ManagedByApp is the managed_by marker for rows owned by a bound Scion Application.
+const ManagedByApp = "app"
+
+// AppSourceKind values for ProjectAppBinding.SourceKind.
+const (
+	AppSourceKindSCM    = "scm"
+	AppSourceKindUpload = "upload"
+	AppSourceKindLocal  = "local"
+)
+
+// AppApplyState values for ProjectAppBinding.ApplyState.
+const (
+	AppApplyStateOK       = "ok"
+	AppApplyStateApplying = "applying"
+	AppApplyStateFailed   = "failed"
+)
+
+// AppSnapshot records metadata for an immutable, content-addressed Scion
+// Application snapshot in Hub blob storage (ptone/scion#11027).
+type AppSnapshot struct {
+	Digest       string    `json:"digest"`
+	Name         string    `json:"name"`
+	Version      string    `json:"version,omitempty"`
+	MountName    string    `json:"mountName"`
+	TotalBytes   int64     `json:"totalBytes"`
+	FileCount    int       `json:"fileCount"`
+	HasBinaries  bool      `json:"hasBinaries"`
+	SourceURL    string    `json:"sourceUrl,omitempty"`
+	SourceCommit string    `json:"sourceCommit,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// AppBindingHistoryEntry records one previous snapshot in a project app binding's history.
+type AppBindingHistoryEntry struct {
+	Digest  string    `json:"digest"`
+	Commit  string    `json:"commit,omitempty"`
+	Ref     string    `json:"ref,omitempty"`
+	Version string    `json:"version,omitempty"`
+	At      time.Time `json:"at"`
+	By      string    `json:"by,omitempty"`
+}
+
+// ProjectAppBinding binds a project to one Scion Application at a pinned commit
+// and snapshot digest (ptone/scion#11027).
+type ProjectAppBinding struct {
+	ID             string                   `json:"id"`
+	ProjectID      string                   `json:"projectId"`
+	SourceKind     string                   `json:"sourceKind"`
+	SourceURL      string                   `json:"sourceUrl,omitempty"`
+	Ref            string                   `json:"ref,omitempty"`
+	Commit         string                   `json:"commit,omitempty"`
+	Digest         string                   `json:"digest"`
+	Name           string                   `json:"name"`
+	Version        string                   `json:"version,omitempty"`
+	MountName      string                   `json:"mountName"`
+	PathOnPATH     bool                     `json:"pathOnPath"`
+	DefaultsDigest string                   `json:"defaultsDigest,omitempty"`
+	ApplyState     string                   `json:"applyState"`
+	History        []AppBindingHistoryEntry `json:"history,omitempty"`
+	Revision       int64                    `json:"revision"`
+	CreatedAt      time.Time                `json:"createdAt"`
+	UpdatedAt      time.Time                `json:"updatedAt"`
+	UpdatedBy      string                   `json:"updatedBy,omitempty"`
 }
 
 // ErrAgentDelegationGrantInvalid is returned for an agent delegation grant

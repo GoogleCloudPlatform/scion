@@ -308,6 +308,7 @@ var enumeratedSubRoutePrefixes = map[string]string{
 	"/api/v1/admin/usage/":                      prefixSubRouteTableSource,
 
 	// Resource, user, chat, and messaging prefix dispatchers (enumerated per-method from pkg/hub/prefix_subroutes_test.go)
+	"/api/v1/apps/snapshots/":           prefixSubRouteTableSource,
 	"/api/v1/attachment-deliveries/":    prefixSubRouteTableSource,
 	"/api/v1/auth/tokens/":              prefixSubRouteTableSource,
 	"/api/v1/chat/attachments/":         prefixSubRouteTableSource,

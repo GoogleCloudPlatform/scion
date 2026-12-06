@@ -237,6 +237,18 @@ func (f ApiKeyFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, erro
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ApiKeyMutation", m)
 }
 
+// The AppSnapshotFunc type is an adapter to allow the use of ordinary
+// function as AppSnapshot mutator.
+type AppSnapshotFunc func(context.Context, *ent.AppSnapshotMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AppSnapshotFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AppSnapshotMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AppSnapshotMutation", m)
+}
+
 // The BrokerDispatchFunc type is an adapter to allow the use of ordinary
 // function as BrokerDispatch mutator.
 type BrokerDispatchFunc func(context.Context, *ent.BrokerDispatchMutation) (ent.Value, error)
@@ -1027,6 +1039,18 @@ func (f ProjectFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, err
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectMutation", m)
+}
+
+// The ProjectAppBindingFunc type is an adapter to allow the use of ordinary
+// function as ProjectAppBinding mutator.
+type ProjectAppBindingFunc func(context.Context, *ent.ProjectAppBindingMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ProjectAppBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ProjectAppBindingMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectAppBindingMutation", m)
 }
 
 // The ProjectContributorFunc type is an adapter to allow the use of ordinary

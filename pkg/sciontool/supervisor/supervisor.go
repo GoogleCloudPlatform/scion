@@ -482,6 +482,21 @@ func childEnv(cfg Config, base []string, applySecrets, logSteps bool) ([]string,
 		}
 	}
 
+	// Apply SCION_APPEND_PATH: append its value to PATH (after system tools so
+	// application binaries cannot shadow git, sh, or harness binaries), then
+	// remove it from env (ptone/scion#11027).
+	if appendPath := getEnvVar(env, "SCION_APPEND_PATH"); appendPath != "" {
+		newPath := appendPath
+		if currentPath := getEnvVar(env, "PATH"); currentPath != "" {
+			newPath = currentPath + ":" + appendPath
+		}
+		env = setEnvVar(env, "PATH", newPath)
+		env = removeEnvVar(env, "SCION_APPEND_PATH")
+		if logSteps {
+			log.Debug("Applied SCION_APPEND_PATH: PATH=%s", newPath)
+		}
+	}
+
 	// Resolved-auth entries from the staged blob fill names the runtime env
 	// lacks, before the overlay (harness child only).
 	if applySecrets && len(cfg.AuthEnv) > 0 {

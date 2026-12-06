@@ -133,6 +133,8 @@ func (s *Server) handleTemplateFiles(w http.ResponseWriter, r *http.Request, tem
 		return
 	} else if !s.authorize(w, r, templateResource(template), catalogWriteAction(permissions.ResourceTemplate, template.Scope, ActionUpdate)) {
 		return
+	} else if refuseAppManaged(w, template.ManagedBy) {
+		return
 	}
 
 	if filePath == "" {

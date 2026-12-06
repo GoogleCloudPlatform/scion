@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -97,6 +98,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
@@ -230,6 +232,7 @@ func checkColumn(t, c string) error {
 			agentsuspendscreen.Table:            agentsuspendscreen.ValidColumn,
 			allowlistentry.Table:                allowlistentry.ValidColumn,
 			apikey.Table:                        apikey.ValidColumn,
+			appsnapshot.Table:                   appsnapshot.ValidColumn,
 			brokerdispatch.Table:                brokerdispatch.ValidColumn,
 			brokerjointoken.Table:               brokerjointoken.ValidColumn,
 			brokerreportedrun.Table:             brokerreportedrun.ValidColumn,
@@ -296,6 +299,7 @@ func checkColumn(t, c string) error {
 			pricingconfigrevision.Table:         pricingconfigrevision.ValidColumn,
 			pricingoverride.Table:               pricingoverride.ValidColumn,
 			project.Table:                       project.ValidColumn,
+			projectappbinding.Table:             projectappbinding.ValidColumn,
 			projectcontributor.Table:            projectcontributor.ValidColumn,
 			projectgitsshkey.Table:              projectgitsshkey.ValidColumn,
 			projectprestarthook.Table:           projectprestarthook.ValidColumn,

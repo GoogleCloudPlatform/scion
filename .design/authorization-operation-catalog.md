@@ -81,6 +81,7 @@
 - [project.export](#projectexport) — Inspect export inventory or export a project as a portable .scion-project.tgz template bundle (or manifest YAML). Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)
 - [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)
 - [project.import.checklist](#projectimportchecklist) — Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)
+- [project.app.get](#projectappget) — Read the Scion Application binding and snapshot metadata for a project (human-only; 404 while project.applications or project.template_bundles is off)
 - [schedule.event.list](#scheduleeventlist) — List scheduled events or recurring schedules in a project
 - [schedule.event.read](#scheduleeventread) — Read a scheduled event, a recurring schedule or a schedule's run history
 - [schedule.event.create](#scheduleeventcreate) — Create a scheduled event or recurring schedule of any event type. A user access token needs scheduled_event:create and passes the event type's target checks
@@ -509,6 +510,7 @@
 - [broker.agent.trajectory.segments.content](#brokeragenttrajectorysegmentscontent) — Upload raw trajectory segment bytes during broker harvest via Hub-proxied no-overwrite PUT with HMAC capability URL and broker HMAC auth (behind tokenomics.trajectory_capture)
 - [broker.agent.trajectory.harvests.create](#brokeragenttrajectoryharvestscreate) — Record a broker post-exit / pre-delete / pre-reset harvest outcome report for an agent owned by the calling broker (behind tokenomics.trajectory_capture)
 - [broker.attachment.redeem](#brokerattachmentredeem) — Redeem an attachment delivery capability (ptone/scion#4596): the broker the hub issued it to downloads one attachment, once, before it expires, to write it into the recipient agent's home
+- [broker.app.snapshot.manifest](#brokerappsnapshotmanifest) — Fetch an immutable Scion Application snapshot manifest and paginated blob download URLs for broker hydration (404 while project.applications or project.template_bundles is off)
 - [broker.controlchannel.call](#brokercontrolchannelcall) — Carry a call between the hub and a connected broker over the control channel; each call runs under the operation that initiated it
 - [gcp.identity.create](#gcpidentitycreate) — Create a GCP service account binding
 - [gcp.identity.delete](#gcpidentitydelete) — Delete a GCP service account binding
@@ -3678,6 +3680,39 @@
 
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestProjectBundle_ImportChecklist_ACF9`
+
+---
+
+## project.app.get
+
+**Domain:** project
+
+**Description:** Read the Scion Application binding and snapshot metadata for a project (human-only; 404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/app` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectApp_InstallAndGuards_P81`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_InstallAndGuards_P81`
 
 ---
 
@@ -19162,6 +19197,41 @@
 ### Exemptions
 
 - **internal_only:** The broker authenticates with its own HMAC credential and presents a capability the hub signed for that broker and recipient under the attachment read decision; no user permission applies (scope: broker capability redemption) — waives: `base_permission`
+
+---
+
+## broker.app.snapshot.manifest
+
+**Domain:** broker
+
+**Description:** Fetch an immutable Scion Application snapshot manifest and paginated blob download URLs for broker hydration (404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/apps/snapshots/{digest}` |
+
+**Principals:** `broker`
+
+**Credentials:** `broker_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** broker-self
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_InstallAndGuards_P81`
+
+### Exemptions
+
+- **internal_only:** The runtime broker authenticates with its own HMAC credential to hydrate an immutable content-addressed application snapshot assigned by the hub; no user permission applies (scope: broker snapshot hydration) — waives: `base_permission`
 
 ---
 

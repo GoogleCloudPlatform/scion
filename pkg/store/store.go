@@ -684,6 +684,10 @@ type Store interface {
 
 	// Per-project Git SSH key metadata and pinned known_hosts (ptone/scion#1421)
 	ProjectGitSSHKeyStore
+
+	// Scion Applications snapshots and per-project bindings (ptone/scion#11027)
+	AppSnapshotStore
+	ProjectAppBindingStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.
@@ -6232,4 +6236,31 @@ type UserExecContainerStore interface {
 	// DeleteUserExecContainer removes any registered execution container for
 	// userID. It is idempotent and returns nil when no row exists.
 	DeleteUserExecContainer(ctx context.Context, userID string) error
+}
+
+// AppSnapshotStore persists immutable Scion Application snapshot metadata.
+type AppSnapshotStore interface {
+	// EnsureAppSnapshot inserts snap if no row exists for snap.Digest; if a row
+	// already exists for snap.Digest it returns the existing row unchanged.
+	EnsureAppSnapshot(ctx context.Context, snap *AppSnapshot) (*AppSnapshot, error)
+
+	// GetAppSnapshot retrieves an application snapshot by its canonical digest.
+	// Returns ErrNotFound if absent.
+	GetAppSnapshot(ctx context.Context, digest string) (*AppSnapshot, error)
+
+	// DeleteAppSnapshot removes a snapshot metadata row by digest.
+	DeleteAppSnapshot(ctx context.Context, digest string) error
+}
+
+// ProjectAppBindingStore persists per-project Scion Application bindings.
+type ProjectAppBindingStore interface {
+	// CreateProjectAppBinding inserts a new binding for binding.ProjectID.
+	// Returns ErrAlreadyExists if the project already has a binding.
+	CreateProjectAppBinding(ctx context.Context, binding *ProjectAppBinding) (*ProjectAppBinding, error)
+
+	// GetProjectAppBinding retrieves the binding for projectID, or ErrNotFound.
+	GetProjectAppBinding(ctx context.Context, projectID string) (*ProjectAppBinding, error)
+
+	// DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).
+	DeleteProjectAppBinding(ctx context.Context, projectID string) error
 }

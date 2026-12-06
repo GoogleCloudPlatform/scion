@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -101,6 +102,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
@@ -200,6 +202,8 @@ type Client struct {
 	AllowListEntry *AllowListEntryClient
 	// ApiKey is the client for interacting with the ApiKey builders.
 	ApiKey *ApiKeyClient
+	// AppSnapshot is the client for interacting with the AppSnapshot builders.
+	AppSnapshot *AppSnapshotClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
 	BrokerDispatch *BrokerDispatchClient
 	// BrokerJoinToken is the client for interacting with the BrokerJoinToken builders.
@@ -332,6 +336,8 @@ type Client struct {
 	PricingOverride *PricingOverrideClient
 	// Project is the client for interacting with the Project builders.
 	Project *ProjectClient
+	// ProjectAppBinding is the client for interacting with the ProjectAppBinding builders.
+	ProjectAppBinding *ProjectAppBindingClient
 	// ProjectContributor is the client for interacting with the ProjectContributor builders.
 	ProjectContributor *ProjectContributorClient
 	// ProjectGitSSHKey is the client for interacting with the ProjectGitSSHKey builders.
@@ -470,6 +476,7 @@ func (c *Client) init() {
 	c.AgentSuspendScreen = NewAgentSuspendScreenClient(c.config)
 	c.AllowListEntry = NewAllowListEntryClient(c.config)
 	c.ApiKey = NewApiKeyClient(c.config)
+	c.AppSnapshot = NewAppSnapshotClient(c.config)
 	c.BrokerDispatch = NewBrokerDispatchClient(c.config)
 	c.BrokerJoinToken = NewBrokerJoinTokenClient(c.config)
 	c.BrokerReportedRun = NewBrokerReportedRunClient(c.config)
@@ -536,6 +543,7 @@ func (c *Client) init() {
 	c.PricingConfigRevision = NewPricingConfigRevisionClient(c.config)
 	c.PricingOverride = NewPricingOverrideClient(c.config)
 	c.Project = NewProjectClient(c.config)
+	c.ProjectAppBinding = NewProjectAppBindingClient(c.config)
 	c.ProjectContributor = NewProjectContributorClient(c.config)
 	c.ProjectGitSSHKey = NewProjectGitSSHKeyClient(c.config)
 	c.ProjectPreStartHook = NewProjectPreStartHookClient(c.config)
@@ -701,6 +709,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AgentSuspendScreen:            NewAgentSuspendScreenClient(cfg),
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
+		AppSnapshot:                   NewAppSnapshotClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
 		BrokerReportedRun:             NewBrokerReportedRunClient(cfg),
@@ -767,6 +776,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		PricingConfigRevision:         NewPricingConfigRevisionClient(cfg),
 		PricingOverride:               NewPricingOverrideClient(cfg),
 		Project:                       NewProjectClient(cfg),
+		ProjectAppBinding:             NewProjectAppBindingClient(cfg),
 		ProjectContributor:            NewProjectContributorClient(cfg),
 		ProjectGitSSHKey:              NewProjectGitSSHKeyClient(cfg),
 		ProjectPreStartHook:           NewProjectPreStartHookClient(cfg),
@@ -859,6 +869,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AgentSuspendScreen:            NewAgentSuspendScreenClient(cfg),
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
+		AppSnapshot:                   NewAppSnapshotClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
 		BrokerReportedRun:             NewBrokerReportedRunClient(cfg),
@@ -925,6 +936,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		PricingConfigRevision:         NewPricingConfigRevisionClient(cfg),
 		PricingOverride:               NewPricingOverrideClient(cfg),
 		Project:                       NewProjectClient(cfg),
+		ProjectAppBinding:             NewProjectAppBindingClient(cfg),
 		ProjectContributor:            NewProjectContributorClient(cfg),
 		ProjectGitSSHKey:              NewProjectGitSSHKeyClient(cfg),
 		ProjectPreStartHook:           NewProjectPreStartHookClient(cfg),
@@ -1013,7 +1025,7 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
 		c.AgentLifecycleOutbox, c.AgentRecovery, c.AgentReincarnation,
 		c.AgentServiceAccountAssignment, c.AgentSessionMetrics, c.AgentSuspendScreen,
-		c.AllowListEntry, c.ApiKey, c.BrokerDispatch, c.BrokerJoinToken,
+		c.AllowListEntry, c.ApiKey, c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken,
 		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
 		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
 		c.ChatTriggerBinding, c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch,
@@ -1031,20 +1043,21 @@ func (c *Client) Use(hooks ...Hook) {
 		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
 		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
 		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
-		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
+		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
+		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1060,7 +1073,7 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
 		c.AgentLifecycleOutbox, c.AgentRecovery, c.AgentReincarnation,
 		c.AgentServiceAccountAssignment, c.AgentSessionMetrics, c.AgentSuspendScreen,
-		c.AllowListEntry, c.ApiKey, c.BrokerDispatch, c.BrokerJoinToken,
+		c.AllowListEntry, c.ApiKey, c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken,
 		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
 		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
 		c.ChatTriggerBinding, c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch,
@@ -1078,20 +1091,21 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
 		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
 		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
-		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
+		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
+		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1139,6 +1153,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.AllowListEntry.mutate(ctx, m)
 	case *ApiKeyMutation:
 		return c.ApiKey.mutate(ctx, m)
+	case *AppSnapshotMutation:
+		return c.AppSnapshot.mutate(ctx, m)
 	case *BrokerDispatchMutation:
 		return c.BrokerDispatch.mutate(ctx, m)
 	case *BrokerJoinTokenMutation:
@@ -1271,6 +1287,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.PricingOverride.mutate(ctx, m)
 	case *ProjectMutation:
 		return c.Project.mutate(ctx, m)
+	case *ProjectAppBindingMutation:
+		return c.ProjectAppBinding.mutate(ctx, m)
 	case *ProjectContributorMutation:
 		return c.ProjectContributor.mutate(ctx, m)
 	case *ProjectGitSSHKeyMutation:
@@ -4084,6 +4102,139 @@ func (c *ApiKeyClient) mutate(ctx context.Context, m *ApiKeyMutation) (Value, er
 		return (&ApiKeyDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ApiKey mutation op: %q", m.Op())
+	}
+}
+
+// AppSnapshotClient is a client for the AppSnapshot schema.
+type AppSnapshotClient struct {
+	config
+}
+
+// NewAppSnapshotClient returns a client for the AppSnapshot from the given config.
+func NewAppSnapshotClient(c config) *AppSnapshotClient {
+	return &AppSnapshotClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `appsnapshot.Hooks(f(g(h())))`.
+func (c *AppSnapshotClient) Use(hooks ...Hook) {
+	c.hooks.AppSnapshot = append(c.hooks.AppSnapshot, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `appsnapshot.Intercept(f(g(h())))`.
+func (c *AppSnapshotClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AppSnapshot = append(c.inters.AppSnapshot, interceptors...)
+}
+
+// Create returns a builder for creating a AppSnapshot entity.
+func (c *AppSnapshotClient) Create() *AppSnapshotCreate {
+	mutation := newAppSnapshotMutation(c.config, OpCreate)
+	return &AppSnapshotCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AppSnapshot entities.
+func (c *AppSnapshotClient) CreateBulk(builders ...*AppSnapshotCreate) *AppSnapshotCreateBulk {
+	return &AppSnapshotCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AppSnapshotClient) MapCreateBulk(slice any, setFunc func(*AppSnapshotCreate, int)) *AppSnapshotCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AppSnapshotCreateBulk{err: fmt.Errorf("calling to AppSnapshotClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AppSnapshotCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AppSnapshotCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AppSnapshot.
+func (c *AppSnapshotClient) Update() *AppSnapshotUpdate {
+	mutation := newAppSnapshotMutation(c.config, OpUpdate)
+	return &AppSnapshotUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AppSnapshotClient) UpdateOne(_m *AppSnapshot) *AppSnapshotUpdateOne {
+	mutation := newAppSnapshotMutation(c.config, OpUpdateOne, withAppSnapshot(_m))
+	return &AppSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AppSnapshotClient) UpdateOneID(id string) *AppSnapshotUpdateOne {
+	mutation := newAppSnapshotMutation(c.config, OpUpdateOne, withAppSnapshotID(id))
+	return &AppSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AppSnapshot.
+func (c *AppSnapshotClient) Delete() *AppSnapshotDelete {
+	mutation := newAppSnapshotMutation(c.config, OpDelete)
+	return &AppSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AppSnapshotClient) DeleteOne(_m *AppSnapshot) *AppSnapshotDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AppSnapshotClient) DeleteOneID(id string) *AppSnapshotDeleteOne {
+	builder := c.Delete().Where(appsnapshot.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AppSnapshotDeleteOne{builder}
+}
+
+// Query returns a query builder for AppSnapshot.
+func (c *AppSnapshotClient) Query() *AppSnapshotQuery {
+	return &AppSnapshotQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAppSnapshot},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AppSnapshot entity by its id.
+func (c *AppSnapshotClient) Get(ctx context.Context, id string) (*AppSnapshot, error) {
+	return c.Query().Where(appsnapshot.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AppSnapshotClient) GetX(ctx context.Context, id string) *AppSnapshot {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AppSnapshotClient) Hooks() []Hook {
+	return c.hooks.AppSnapshot
+}
+
+// Interceptors returns the client interceptors.
+func (c *AppSnapshotClient) Interceptors() []Interceptor {
+	return c.inters.AppSnapshot
+}
+
+func (c *AppSnapshotClient) mutate(ctx context.Context, m *AppSnapshotMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AppSnapshotCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AppSnapshotUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AppSnapshotUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AppSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AppSnapshot mutation op: %q", m.Op())
 	}
 }
 
@@ -13240,6 +13391,22 @@ func (c *ProjectClient) QueryGitSSHKey(_m *Project) *ProjectGitSSHKeyQuery {
 	return query
 }
 
+// QueryAppBinding queries the app_binding edge of a Project.
+func (c *ProjectClient) QueryAppBinding(_m *Project) *ProjectAppBindingQuery {
+	query := (&ProjectAppBindingClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(projectappbinding.Table, projectappbinding.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, project.AppBindingTable, project.AppBindingColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // QueryJiraLink queries the jira_link edge of a Project.
 func (c *ProjectClient) QueryJiraLink(_m *Project) *JiraProjectLinkQuery {
 	query := (&JiraProjectLinkClient{config: c.config}).Query()
@@ -13278,6 +13445,155 @@ func (c *ProjectClient) mutate(ctx context.Context, m *ProjectMutation) (Value, 
 		return (&ProjectDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Project mutation op: %q", m.Op())
+	}
+}
+
+// ProjectAppBindingClient is a client for the ProjectAppBinding schema.
+type ProjectAppBindingClient struct {
+	config
+}
+
+// NewProjectAppBindingClient returns a client for the ProjectAppBinding from the given config.
+func NewProjectAppBindingClient(c config) *ProjectAppBindingClient {
+	return &ProjectAppBindingClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `projectappbinding.Hooks(f(g(h())))`.
+func (c *ProjectAppBindingClient) Use(hooks ...Hook) {
+	c.hooks.ProjectAppBinding = append(c.hooks.ProjectAppBinding, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `projectappbinding.Intercept(f(g(h())))`.
+func (c *ProjectAppBindingClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ProjectAppBinding = append(c.inters.ProjectAppBinding, interceptors...)
+}
+
+// Create returns a builder for creating a ProjectAppBinding entity.
+func (c *ProjectAppBindingClient) Create() *ProjectAppBindingCreate {
+	mutation := newProjectAppBindingMutation(c.config, OpCreate)
+	return &ProjectAppBindingCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ProjectAppBinding entities.
+func (c *ProjectAppBindingClient) CreateBulk(builders ...*ProjectAppBindingCreate) *ProjectAppBindingCreateBulk {
+	return &ProjectAppBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ProjectAppBindingClient) MapCreateBulk(slice any, setFunc func(*ProjectAppBindingCreate, int)) *ProjectAppBindingCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ProjectAppBindingCreateBulk{err: fmt.Errorf("calling to ProjectAppBindingClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ProjectAppBindingCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ProjectAppBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ProjectAppBinding.
+func (c *ProjectAppBindingClient) Update() *ProjectAppBindingUpdate {
+	mutation := newProjectAppBindingMutation(c.config, OpUpdate)
+	return &ProjectAppBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ProjectAppBindingClient) UpdateOne(_m *ProjectAppBinding) *ProjectAppBindingUpdateOne {
+	mutation := newProjectAppBindingMutation(c.config, OpUpdateOne, withProjectAppBinding(_m))
+	return &ProjectAppBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ProjectAppBindingClient) UpdateOneID(id uuid.UUID) *ProjectAppBindingUpdateOne {
+	mutation := newProjectAppBindingMutation(c.config, OpUpdateOne, withProjectAppBindingID(id))
+	return &ProjectAppBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ProjectAppBinding.
+func (c *ProjectAppBindingClient) Delete() *ProjectAppBindingDelete {
+	mutation := newProjectAppBindingMutation(c.config, OpDelete)
+	return &ProjectAppBindingDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ProjectAppBindingClient) DeleteOne(_m *ProjectAppBinding) *ProjectAppBindingDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ProjectAppBindingClient) DeleteOneID(id uuid.UUID) *ProjectAppBindingDeleteOne {
+	builder := c.Delete().Where(projectappbinding.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ProjectAppBindingDeleteOne{builder}
+}
+
+// Query returns a query builder for ProjectAppBinding.
+func (c *ProjectAppBindingClient) Query() *ProjectAppBindingQuery {
+	return &ProjectAppBindingQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeProjectAppBinding},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ProjectAppBinding entity by its id.
+func (c *ProjectAppBindingClient) Get(ctx context.Context, id uuid.UUID) (*ProjectAppBinding, error) {
+	return c.Query().Where(projectappbinding.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ProjectAppBindingClient) GetX(ctx context.Context, id uuid.UUID) *ProjectAppBinding {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a ProjectAppBinding.
+func (c *ProjectAppBindingClient) QueryProject(_m *ProjectAppBinding) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(projectappbinding.Table, projectappbinding.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, projectappbinding.ProjectTable, projectappbinding.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *ProjectAppBindingClient) Hooks() []Hook {
+	return c.hooks.ProjectAppBinding
+}
+
+// Interceptors returns the client interceptors.
+func (c *ProjectAppBindingClient) Interceptors() []Interceptor {
+	return c.inters.ProjectAppBinding
+}
+
+func (c *ProjectAppBindingClient) mutate(ctx context.Context, m *ProjectAppBindingMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ProjectAppBindingCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ProjectAppBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ProjectAppBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ProjectAppBindingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ProjectAppBinding mutation op: %q", m.Op())
 	}
 }
 
@@ -20838,12 +21154,12 @@ type (
 		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
 		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox, AgentRecovery,
 		AgentReincarnation, AgentServiceAccountAssignment, AgentSessionMetrics,
-		AgentSuspendScreen, AllowListEntry, ApiKey, BrokerDispatch, BrokerJoinToken,
-		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
-		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
-		Conversation, ConversationParticipant, Decision, DecisionAnswer,
-		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		AgentSuspendScreen, AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch,
+		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
+		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
+		ChatTriggerBinding, CommandRequest, CommandRun, ConduitPrincipalEpoch,
+		ConduitSession, Conversation, ConversationParticipant, Decision,
+		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
 		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
 		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
@@ -20855,15 +21171,15 @@ type (
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
 		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
 		PricingAlias, PricingConfigRevision, PricingOverride, Project,
-		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
-		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
-		Secret, SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
+		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance,
+		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
+		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
+		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
+		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
+		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
+		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
+		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
 		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
@@ -20874,12 +21190,12 @@ type (
 		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
 		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox, AgentRecovery,
 		AgentReincarnation, AgentServiceAccountAssignment, AgentSessionMetrics,
-		AgentSuspendScreen, AllowListEntry, ApiKey, BrokerDispatch, BrokerJoinToken,
-		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
-		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
-		Conversation, ConversationParticipant, Decision, DecisionAnswer,
-		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		AgentSuspendScreen, AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch,
+		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
+		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
+		ChatTriggerBinding, CommandRequest, CommandRun, ConduitPrincipalEpoch,
+		ConduitSession, Conversation, ConversationParticipant, Decision,
+		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
 		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
 		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
@@ -20891,15 +21207,15 @@ type (
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
 		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
 		PricingAlias, PricingConfigRevision, PricingOverride, Project,
-		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
-		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
-		Secret, SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
+		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance,
+		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
+		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
+		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
+		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
+		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
+		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
+		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
 		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,

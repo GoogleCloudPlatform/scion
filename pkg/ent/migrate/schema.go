@@ -932,6 +932,37 @@ var (
 			},
 		},
 	}
+	// AppSnapshotsColumns holds the columns for the "app_snapshots" table.
+	AppSnapshotsColumns = []*schema.Column{
+		{Name: "digest", Type: field.TypeString},
+		{Name: "name", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "mount_name", Type: field.TypeString},
+		{Name: "total_bytes", Type: field.TypeInt64, Default: 0},
+		{Name: "file_count", Type: field.TypeInt, Default: 0},
+		{Name: "has_binaries", Type: field.TypeBool, Default: false},
+		{Name: "source_url", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "source_commit", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// AppSnapshotsTable holds the schema information for the "app_snapshots" table.
+	AppSnapshotsTable = &schema.Table{
+		Name:       "app_snapshots",
+		Columns:    AppSnapshotsColumns,
+		PrimaryKey: []*schema.Column{AppSnapshotsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "appsnapshot_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{AppSnapshotsColumns[9]},
+			},
+			{
+				Name:    "appsnapshot_name",
+				Unique:  false,
+				Columns: []*schema.Column{AppSnapshotsColumns[1]},
+			},
+		},
+	}
 	// BrokerDispatchColumns holds the columns for the "broker_dispatch" table.
 	BrokerDispatchColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -3463,6 +3494,53 @@ var (
 			},
 		},
 	}
+	// ProjectAppBindingsColumns holds the columns for the "project_app_bindings" table.
+	ProjectAppBindingsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "source_kind", Type: field.TypeEnum, Enums: []string{"scm", "upload", "local"}, Default: "scm"},
+		{Name: "source_url", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "ref", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "commit", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "digest", Type: field.TypeString},
+		{Name: "name", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "mount_name", Type: field.TypeString},
+		{Name: "path_on_path", Type: field.TypeBool, Default: true},
+		{Name: "defaults_digest", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "apply_state", Type: field.TypeEnum, Enums: []string{"ok", "applying", "failed"}, Default: "ok"},
+		{Name: "history", Type: field.TypeString, Nullable: true, Size: 2147483647, Default: "[]"},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "updated_by", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "project_id", Type: field.TypeUUID, Unique: true},
+	}
+	// ProjectAppBindingsTable holds the schema information for the "project_app_bindings" table.
+	ProjectAppBindingsTable = &schema.Table{
+		Name:       "project_app_bindings",
+		Columns:    ProjectAppBindingsColumns,
+		PrimaryKey: []*schema.Column{ProjectAppBindingsColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "project_app_bindings_projects_app_binding",
+				Columns:    []*schema.Column{ProjectAppBindingsColumns[17]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "projectappbinding_project_id",
+				Unique:  true,
+				Columns: []*schema.Column{ProjectAppBindingsColumns[17]},
+			},
+			{
+				Name:    "projectappbinding_digest",
+				Unique:  false,
+				Columns: []*schema.Column{ProjectAppBindingsColumns[5]},
+			},
+		},
+	}
 	// ProjectContributorsColumns holds the columns for the "project_contributors" table.
 	ProjectContributorsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -4576,6 +4654,8 @@ var (
 		{Name: "updated_by", Type: field.TypeString, Nullable: true},
 		{Name: "source_url", Type: field.TypeString, Nullable: true},
 		{Name: "source_commit", Type: field.TypeString, Nullable: true},
+		{Name: "managed_by", Type: field.TypeString, Nullable: true},
+		{Name: "app_slug", Type: field.TypeString, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},
 	}
@@ -5932,6 +6012,7 @@ var (
 		AgentSuspendScreensTable,
 		AllowListTable,
 		APIKeysTable,
+		AppSnapshotsTable,
 		BrokerDispatchTable,
 		BrokerJoinTokensTable,
 		BrokerReportedRunsTable,
@@ -5998,6 +6079,7 @@ var (
 		PricingConfigRevisionsTable,
 		PricingOverridesTable,
 		ProjectsTable,
+		ProjectAppBindingsTable,
 		ProjectContributorsTable,
 		ProjectGitSSHKeysTable,
 		ProjectPreStartHooksTable,
@@ -6101,6 +6183,9 @@ func init() {
 	}
 	APIKeysTable.Annotation = &entsql.Annotation{
 		Table: "api_keys",
+	}
+	AppSnapshotsTable.Annotation = &entsql.Annotation{
+		Table: "app_snapshots",
 	}
 	BrokerDispatchTable.Annotation = &entsql.Annotation{
 		Table: "broker_dispatch",
@@ -6285,6 +6370,10 @@ func init() {
 	}
 	ProjectsTable.Annotation.Checks = map[string]string{
 		"projects_fixture_stamp_check": "((fixture_root_id IS NULL AND fixture_issuer_id IS NULL) OR (fixture_root_id IS NOT NULL AND fixture_issuer_id IS NOT NULL))",
+	}
+	ProjectAppBindingsTable.ForeignKeys[0].RefTable = ProjectsTable
+	ProjectAppBindingsTable.Annotation = &entsql.Annotation{
+		Table: "project_app_bindings",
 	}
 	ProjectContributorsTable.Annotation = &entsql.Annotation{
 		Table: "project_contributors",

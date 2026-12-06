@@ -74,13 +74,17 @@ func checkBindSource(src string) (string, error) {
 // checkConfiguredVolumeSource applies the control-path check to a configured
 // volume (settings, profiles, templates, harness configs, shared dirs, the
 // Hub's inline config): inside the Scion global directory only the
-// agent-data subtrees of brokercontrol.VolumeAllowed are allowed. Read-only
-// volumes are checked the same way.
-func checkConfiguredVolumeSource(src string) error {
+// agent-data subtrees of brokercontrol.VolumeAllowed are allowed, plus
+// immutable app snapshot cache directories when readOnly is true.
+func checkConfiguredVolumeSource(src string, readOnly bool) error {
 	if isNamedVolume(src) {
 		return nil
 	}
-	if _, err := brokercontrol.Check(src, brokercontrol.VolumeAllowed); err != nil {
+	allow := brokercontrol.VolumeAllowed
+	if readOnly {
+		allow = brokercontrol.VolumeAllowedReadOnly
+	}
+	if _, err := brokercontrol.Check(src, allow); err != nil {
 		logControlPathRefusal(err)
 		return err
 	}
@@ -186,7 +190,7 @@ func CheckVolumeSourcesWithPolicy(vols []api.VolumeMount, runtimeKind string, gi
 				// again when the container is created.
 				continue
 			}
-			if err := checkConfiguredVolumeSource(expandHostSource(v.Source, refuse)); err != nil {
+			if err := checkConfiguredVolumeSource(expandHostSource(v.Source, refuse), v.ReadOnly); err != nil {
 				return fmt.Errorf("volumes[%d] (target %s): %w", i, v.Target, err)
 			}
 		}

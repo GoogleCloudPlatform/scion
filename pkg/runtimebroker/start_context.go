@@ -160,6 +160,10 @@ type startContextInputs struct {
 	// Config from CreateAgentConfig (nil for startAgent/restartAgent)
 	Config *CreateAgentConfig
 
+	// AppSnapshot carries the bound Scion Application snapshot to mount
+	// read-only into the agent container (ptone/scion#11027).
+	AppSnapshot *api.AppSnapshotMount
+
 	// Persistence is the hub's stamped persistence for this dispatch
 	// (StartOptions.Persistence); see ephemeralPersistenceRefusal.
 	Persistence api.Persistence
@@ -295,7 +299,13 @@ type prehydratedBundle struct {
 //
 // The caller may further customize the returned startContext before calling
 // mgr.Start or mgr.Provision.
-func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (*startContext, error) {
+func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (_ *startContext, retErr error) {
+	var appLeaseOwner string
+	defer func() {
+		if retErr != nil && appLeaseOwner != "" {
+			s.releaseAppSnapshotLease(appLeaseOwner)
+		}
+	}()
 	// The caller must name its operation explicitly: resolveEffectiveHubEndpoint's
 	// ranking depends on it, and there is no safe default to infer from
 	// request shape. Checked first, before any directory or file side effect.
@@ -1200,6 +1210,26 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 
 	if len(in.SharedDirs) > 0 {
 		opts.SharedDirs = in.SharedDirs
+	}
+	if in.AppSnapshot != nil {
+		leaseOwner := in.AgentID
+		if leaseOwner == "" {
+			leaseOwner = in.Slug
+		}
+		if leaseOwner == "" {
+			leaseOwner = in.Name
+		}
+		snapHostDir, err := s.hydrateAppSnapshot(ctx, in.AppSnapshot, leaseOwner, hubConn)
+		if err != nil {
+			return nil, &startContextError{
+				Status:  http.StatusInternalServerError,
+				Code:    ErrCodeRuntimeError,
+				Message: err.Error(),
+			}
+		}
+		opts.AppSnapshot = in.AppSnapshot
+		opts.AppSnapshotHostDir = snapHostDir
+		appLeaseOwner = leaseOwner
 	}
 
 	if len(extraHosts) > 0 {

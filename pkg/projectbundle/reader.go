@@ -35,24 +35,25 @@ type Bundle struct {
 	Digest   string
 	Readme   string
 
-	root    *os.Root
-	tempDir string
-	ownsDir bool
+	root     *os.Root
+	tempDir  string
+	ownsDir  bool
+	ownsRoot bool
 }
 
-// Close releases the underlying *os.Root and deletes the staging temp dir (if
-// owned by this Bundle).
+// Close releases the underlying *os.Root (if owned by this Bundle) and deletes
+// the staging temp dir (if owned by this Bundle).
 func (b *Bundle) Close() error {
 	if b == nil {
 		return nil
 	}
 	var firstErr error
-	if b.root != nil {
+	if b.root != nil && b.ownsRoot {
 		if err := b.root.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		b.root = nil
 	}
+	b.root = nil
 	if b.ownsDir && b.tempDir != "" {
 		if err := os.RemoveAll(b.tempDir); err != nil && firstErr == nil {
 			firstErr = err
@@ -369,6 +370,7 @@ func readFromRoot(root *os.Root, dir string, ownsDir bool, l Limits) (*Bundle, e
 		root:     root,
 		tempDir:  dir,
 		ownsDir:  ownsDir,
+		ownsRoot: true,
 	}, nil
 }
 

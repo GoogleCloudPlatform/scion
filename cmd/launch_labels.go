@@ -95,6 +95,9 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeBudgetUnmeasured:                     "usage is not measured or priced under this project's policy",
 	api.LaunchCodeInvalidMaxDuration:                   "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",
 	api.LaunchCodeSkillSchemeUnsupportedByBroker:       "the runtime broker does not support the skill provider; upgrade the broker",
+	api.LaunchCodeAppMountNameConflict:                 "the bound application mount name collides with a shared directory",
+	api.LaunchCodeAppMountUnsupported:                  "this runtime and storage backend cannot mount an application snapshot",
+	api.LaunchCodeAppCacheFull:                         "the runtime broker application snapshot cache is full",
 }
 
 // launchStepLabel returns the label for a launch step. A step this CLI does

@@ -41,6 +41,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/appcache"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/gcp"
@@ -156,6 +157,13 @@ type ServerConfig struct {
 	// TemplateCacheMaxSize is the maximum size of the template cache in bytes.
 	// Defaults to 100MB if not specified.
 	TemplateCacheMaxSize int64
+
+	// AppCacheDir is the directory for caching immutable Scion Application
+	// snapshots (defaults to ~/.scion/cache/apps).
+	AppCacheDir string
+	// AppCacheMaxSize is the maximum size of the app snapshot cache in bytes
+	// (defaults to 2 GiB).
+	AppCacheMaxSize int64
 
 	// Broker credentials settings
 	// BrokerCredentialsPath is the path to the broker credentials file.
@@ -348,6 +356,8 @@ type Server struct {
 	httpServer *http.Server
 	mux        *http.ServeMux
 	mu         sync.RWMutex
+	appCacheMu sync.Mutex
+	appCache   *appcache.Cache
 	startTime  time.Time
 	// listening is closed once Start's listener is bound (Listening).
 	listening listenSignal

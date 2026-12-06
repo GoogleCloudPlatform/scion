@@ -1758,6 +1758,12 @@ type StartOptions struct {
 	SharedDirs        []SharedDir  // Project-level shared directories (from Hub, merged with settings)
 	ExtraHosts        []string     // Extra --add-host entries for container networking (e.g. "example.com:host-gateway")
 
+	// AppSnapshot carries the bound Scion Application snapshot to mount RO at
+	// /scion-volumes/<mountName> along with its materialized host directory
+	// (ptone/scion#11027).
+	AppSnapshot        *AppSnapshotMount
+	AppSnapshotHostDir string
+
 	// EmptyPerAgentWorkspace gives the agent a private, initially empty,
 	// non-git workspace at <projectDir>/agents/<slug>/workspace (design
 	// #2703). Mutually exclusive with Workspace, GitClone and SharedWorkspace.

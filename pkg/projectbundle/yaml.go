@@ -235,6 +235,22 @@ func validateManifest(m *Manifest, l Limits) error {
 		return newError(ErrCodeInvalidBundle, ManifestFilename,
 			fmt.Sprintf("metadata.name %q must be a valid slug (lowercase alphanumeric and hyphens, <= 63 chars)", m.Metadata.Name), nil)
 	}
+	if m.Application != nil {
+		if m.APIVersion != APIVersionV1Alpha2 {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("application section requires apiVersion %q, got %q", APIVersionV1Alpha2, m.APIVersion), nil)
+		}
+		if m.Application.MountName != "" && !isValidSlug(m.Application.MountName) {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("application.mountName %q must be a valid slug", m.Application.MountName), nil)
+		}
+		for _, plat := range m.Application.Platforms {
+			if strings.TrimSpace(plat) == "" || strings.ContainsAny(plat, "\x00\r\n") {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("application.platforms entry %q is invalid", plat), nil)
+			}
+		}
+	}
 	if len(m.Templates) > l.MaxTemplates {
 		return newError(ErrCodeBundleTooLarge, ManifestFilename,
 			fmt.Sprintf("manifest lists %d templates, exceeding limit of %d", len(m.Templates), l.MaxTemplates), nil)
@@ -558,7 +574,18 @@ func isFileOwnedByManifest(m *Manifest, relPath string) bool {
 	if m.PreStartHook != nil && relPath == m.PreStartHook.Path {
 		return true
 	}
+	if m.Application != nil && IsDataPlanePath(relPath) {
+		return true
+	}
 	return false
+}
+
+// IsDataPlanePath reports whether relPath lies under one of the application
+// data-plane directories (bin/, scripts/, files/).
+func IsDataPlanePath(relPath string) bool {
+	return strings.HasPrefix(relPath, "bin/") ||
+		strings.HasPrefix(relPath, "scripts/") ||
+		strings.HasPrefix(relPath, "files/")
 }
 
 // validateResourceFilesPresent checks that every declared file-bearing resource

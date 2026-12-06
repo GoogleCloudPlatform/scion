@@ -117,6 +117,9 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/admin/usage/
 	{prefix: "/api/v1/admin/usage/", pattern: "/api/v1/admin/usage/{limit}", methods: []string{http.MethodGet}},
 
+	// /api/v1/apps/snapshots/
+	{prefix: "/api/v1/apps/snapshots/", pattern: "/api/v1/apps/snapshots/{digest}", methods: []string{http.MethodGet}},
+
 	// /api/v1/attachment-deliveries/
 	{prefix: "/api/v1/attachment-deliveries/", pattern: "/api/v1/attachment-deliveries/{token}", methods: []string{http.MethodGet}},
 

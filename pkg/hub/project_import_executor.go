@@ -56,6 +56,7 @@ func (s *Server) executeProjectImport(
 	importedSettings *hubclient.ProjectSettings,
 	bundleSource string,
 	sourceCommit string,
+	appInstall *appInstallOptions,
 ) {
 	// ── Step 1: Resolve project name, slug, labels, workspace & annotations ─
 	baseSlug := strings.TrimSpace(req.Slug)
@@ -204,6 +205,20 @@ func (s *Server) executeProjectImport(
 	}
 	rollback = append(rollback, releaseQuota)
 
+	// Persist the planned application snapshot (blobs, manifest and
+	// app_snapshots row) only now that every validation, authorization and
+	// quota check has passed. Content-addressed objects are shared between
+	// imports, so they are not removed on rollback.
+	if appInstall != nil && appInstall.Snapshot != nil {
+		if err := s.appBindingService().PersistSnapshot(ctx, bundle, appInstall.Snapshot,
+			appInstall.SourceURL, appInstall.SourceCommit); err != nil {
+			slog.Error("project import: failed to store application snapshot", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to store application snapshot", nil)
+			return
+		}
+	}
+
 	// ── Step 2: Create project row and owner role binding ────────────────
 	if err := s.createProjectWithOwner(ctx, project, callerID); err != nil {
 		if errors.Is(err, errProjectOwnerBinding) {
@@ -274,7 +289,11 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 5: Import project-scoped templates ──────────────────────────
-	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, &rollback); err != nil {
+	templateManagedBy := ""
+	if appInstall != nil {
+		templateManagedBy = appInstall.ManagedBy
+	}
+	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, templateManagedBy, &rollback); err != nil {
 		slog.Error("project import: template import failed",
 			"project_id", project.ID, "error", err)
 		if isTemplateCommitRefusal(err) {
@@ -330,6 +349,40 @@ func (s *Server) executeProjectImport(
 		}
 		hookImported = true
 		hookScriptSHA256 = plan.PreStartHook.SHA256
+	}
+
+	// ── Step 9b: Bind Scion Application (inside the same rollback stack) ─
+	var createdBinding *store.ProjectAppBinding
+	if appInstall != nil && appInstall.Snapshot != nil {
+		binding, bindErr := s.appBindingService().BindProject(ctx, &store.ProjectAppBinding{
+			ProjectID:  project.ID,
+			SourceKind: store.AppSourceKindSCM,
+			SourceURL:  appInstall.SourceURL,
+			Ref:        appInstall.SourceRef,
+			Commit:     appInstall.SourceCommit,
+			Digest:     appInstall.Snapshot.Digest,
+			Name:       bundle.Manifest.Metadata.Name,
+			Version:    bundle.Manifest.Metadata.Version,
+			MountName:  appInstall.MountName,
+			PathOnPATH: appInstall.PathOnPATH,
+			ApplyState: store.AppApplyStateOK,
+			UpdatedBy:  callerID,
+		})
+		if bindErr != nil {
+			slog.Error("project import: app binding failed",
+				"project_id", project.ID, "error", bindErr)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to record application binding: "+bindErr.Error(), nil)
+			return
+		}
+		createdBinding = binding
+		rollback = append(rollback, func() {
+			rbCtx := context.WithoutCancel(ctx)
+			if delErr := s.store.DeleteProjectAppBinding(rbCtx, project.ID); delErr != nil {
+				slog.Warn("project import rollback: failed to delete app binding",
+					"project_id", project.ID, "error", delErr)
+			}
+		})
 	}
 
 	// ── Step 10: Auto-associate GitHub App installation before clone ───────
@@ -403,12 +456,30 @@ func (s *Server) executeProjectImport(
 	}
 	slog.InfoContext(ctx, "audit: project.import", auditAttrs...)
 
+	var snapDigest string
+	if appInstall != nil && appInstall.Snapshot != nil {
+		snapDigest = appInstall.Snapshot.Digest
+		slog.InfoContext(ctx, "audit: project.app.install",
+			"event", "project.app.install",
+			"project_id", project.ID,
+			"actor_id", callerID,
+			"app_name", bundle.Manifest.Metadata.Name,
+			"app_version", bundle.Manifest.Metadata.Version,
+			"to_commit", appInstall.SourceCommit,
+			"to_digest", snapDigest,
+			"hook_changed", hookImported,
+			"bin_changed", plan.Application != nil && len(plan.Application.BinFiles) > 0,
+		)
+	}
+
 	writeJSON(w, http.StatusCreated, ProjectImportResponse{
-		Project:      project,
-		Digest:       bundle.Digest,
-		SourceCommit: sourceCommit,
-		Checklist:    plan.Checklist,
-		Warnings:     plan.Warnings,
+		Project:        project,
+		Digest:         bundle.Digest,
+		SnapshotDigest: snapDigest,
+		SourceCommit:   sourceCommit,
+		AppBinding:     createdBinding,
+		Checklist:      plan.Checklist,
+		Warnings:       plan.Warnings,
 	})
 }
 
@@ -524,6 +595,7 @@ func (s *Server) importProjectTemplates(
 	planned []projecttransfer.PlannedTemplate,
 	project *store.Project,
 	callerID string,
+	managedBy string,
 	rollback *[]func(),
 ) error {
 	if len(planned) == 0 {
@@ -570,6 +642,10 @@ func (s *Server) importProjectTemplates(
 			Status:      store.TemplateStatusActive,
 			CreatedBy:   callerID,
 			Layout:      store.TemplateLayoutBlobs,
+			ManagedBy:   managedBy,
+		}
+		if managedBy == store.ManagedByApp && pt.OriginalSlug != "" {
+			newTmpl.AppSlug = pt.OriginalSlug
 		}
 		storagePath := s.templateBlobStoragePath(newTmpl)
 		newTmpl.StoragePath = storagePath

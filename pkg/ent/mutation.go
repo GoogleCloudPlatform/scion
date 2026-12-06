@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -98,6 +99,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
@@ -186,6 +188,7 @@ const (
 	TypeAgentSuspendScreen            = "AgentSuspendScreen"
 	TypeAllowListEntry                = "AllowListEntry"
 	TypeApiKey                        = "ApiKey"
+	TypeAppSnapshot                   = "AppSnapshot"
 	TypeBrokerDispatch                = "BrokerDispatch"
 	TypeBrokerJoinToken               = "BrokerJoinToken"
 	TypeBrokerReportedRun             = "BrokerReportedRun"
@@ -252,6 +255,7 @@ const (
 	TypePricingConfigRevision         = "PricingConfigRevision"
 	TypePricingOverride               = "PricingOverride"
 	TypeProject                       = "Project"
+	TypeProjectAppBinding             = "ProjectAppBinding"
 	TypeProjectContributor            = "ProjectContributor"
 	TypeProjectGitSSHKey              = "ProjectGitSSHKey"
 	TypeProjectPreStartHook           = "ProjectPreStartHook"
@@ -30064,6 +30068,899 @@ func (m *ApiKeyMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ApiKeyMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ApiKey edge %s", name)
+}
+
+// AppSnapshotMutation represents an operation that mutates the AppSnapshot nodes in the graph.
+type AppSnapshotMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *string
+	name           *string
+	version        *string
+	mount_name     *string
+	total_bytes    *int64
+	addtotal_bytes *int64
+	file_count     *int
+	addfile_count  *int
+	has_binaries   *bool
+	source_url     *string
+	source_commit  *string
+	created_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*AppSnapshot, error)
+	predicates     []predicate.AppSnapshot
+}
+
+var _ ent.Mutation = (*AppSnapshotMutation)(nil)
+
+// appsnapshotOption allows management of the mutation configuration using functional options.
+type appsnapshotOption func(*AppSnapshotMutation)
+
+// newAppSnapshotMutation creates new mutation for the AppSnapshot entity.
+func newAppSnapshotMutation(c config, op Op, opts ...appsnapshotOption) *AppSnapshotMutation {
+	m := &AppSnapshotMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAppSnapshot,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAppSnapshotID sets the ID field of the mutation.
+func withAppSnapshotID(id string) appsnapshotOption {
+	return func(m *AppSnapshotMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *AppSnapshot
+		)
+		m.oldValue = func(ctx context.Context) (*AppSnapshot, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().AppSnapshot.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAppSnapshot sets the old AppSnapshot of the mutation.
+func withAppSnapshot(node *AppSnapshot) appsnapshotOption {
+	return func(m *AppSnapshotMutation) {
+		m.oldValue = func(context.Context) (*AppSnapshot, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m AppSnapshotMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m AppSnapshotMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of AppSnapshot entities.
+func (m *AppSnapshotMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *AppSnapshotMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *AppSnapshotMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().AppSnapshot.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetName sets the "name" field.
+func (m *AppSnapshotMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *AppSnapshotMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *AppSnapshotMutation) ResetName() {
+	m.name = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *AppSnapshotMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *AppSnapshotMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ClearVersion clears the value of the "version" field.
+func (m *AppSnapshotMutation) ClearVersion() {
+	m.version = nil
+	m.clearedFields[appsnapshot.FieldVersion] = struct{}{}
+}
+
+// VersionCleared returns if the "version" field was cleared in this mutation.
+func (m *AppSnapshotMutation) VersionCleared() bool {
+	_, ok := m.clearedFields[appsnapshot.FieldVersion]
+	return ok
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *AppSnapshotMutation) ResetVersion() {
+	m.version = nil
+	delete(m.clearedFields, appsnapshot.FieldVersion)
+}
+
+// SetMountName sets the "mount_name" field.
+func (m *AppSnapshotMutation) SetMountName(s string) {
+	m.mount_name = &s
+}
+
+// MountName returns the value of the "mount_name" field in the mutation.
+func (m *AppSnapshotMutation) MountName() (r string, exists bool) {
+	v := m.mount_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMountName returns the old "mount_name" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldMountName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMountName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMountName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMountName: %w", err)
+	}
+	return oldValue.MountName, nil
+}
+
+// ResetMountName resets all changes to the "mount_name" field.
+func (m *AppSnapshotMutation) ResetMountName() {
+	m.mount_name = nil
+}
+
+// SetTotalBytes sets the "total_bytes" field.
+func (m *AppSnapshotMutation) SetTotalBytes(i int64) {
+	m.total_bytes = &i
+	m.addtotal_bytes = nil
+}
+
+// TotalBytes returns the value of the "total_bytes" field in the mutation.
+func (m *AppSnapshotMutation) TotalBytes() (r int64, exists bool) {
+	v := m.total_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTotalBytes returns the old "total_bytes" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldTotalBytes(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTotalBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTotalBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTotalBytes: %w", err)
+	}
+	return oldValue.TotalBytes, nil
+}
+
+// AddTotalBytes adds i to the "total_bytes" field.
+func (m *AppSnapshotMutation) AddTotalBytes(i int64) {
+	if m.addtotal_bytes != nil {
+		*m.addtotal_bytes += i
+	} else {
+		m.addtotal_bytes = &i
+	}
+}
+
+// AddedTotalBytes returns the value that was added to the "total_bytes" field in this mutation.
+func (m *AppSnapshotMutation) AddedTotalBytes() (r int64, exists bool) {
+	v := m.addtotal_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTotalBytes resets all changes to the "total_bytes" field.
+func (m *AppSnapshotMutation) ResetTotalBytes() {
+	m.total_bytes = nil
+	m.addtotal_bytes = nil
+}
+
+// SetFileCount sets the "file_count" field.
+func (m *AppSnapshotMutation) SetFileCount(i int) {
+	m.file_count = &i
+	m.addfile_count = nil
+}
+
+// FileCount returns the value of the "file_count" field in the mutation.
+func (m *AppSnapshotMutation) FileCount() (r int, exists bool) {
+	v := m.file_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFileCount returns the old "file_count" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldFileCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFileCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFileCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFileCount: %w", err)
+	}
+	return oldValue.FileCount, nil
+}
+
+// AddFileCount adds i to the "file_count" field.
+func (m *AppSnapshotMutation) AddFileCount(i int) {
+	if m.addfile_count != nil {
+		*m.addfile_count += i
+	} else {
+		m.addfile_count = &i
+	}
+}
+
+// AddedFileCount returns the value that was added to the "file_count" field in this mutation.
+func (m *AppSnapshotMutation) AddedFileCount() (r int, exists bool) {
+	v := m.addfile_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetFileCount resets all changes to the "file_count" field.
+func (m *AppSnapshotMutation) ResetFileCount() {
+	m.file_count = nil
+	m.addfile_count = nil
+}
+
+// SetHasBinaries sets the "has_binaries" field.
+func (m *AppSnapshotMutation) SetHasBinaries(b bool) {
+	m.has_binaries = &b
+}
+
+// HasBinaries returns the value of the "has_binaries" field in the mutation.
+func (m *AppSnapshotMutation) HasBinaries() (r bool, exists bool) {
+	v := m.has_binaries
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHasBinaries returns the old "has_binaries" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldHasBinaries(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHasBinaries is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHasBinaries requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHasBinaries: %w", err)
+	}
+	return oldValue.HasBinaries, nil
+}
+
+// ResetHasBinaries resets all changes to the "has_binaries" field.
+func (m *AppSnapshotMutation) ResetHasBinaries() {
+	m.has_binaries = nil
+}
+
+// SetSourceURL sets the "source_url" field.
+func (m *AppSnapshotMutation) SetSourceURL(s string) {
+	m.source_url = &s
+}
+
+// SourceURL returns the value of the "source_url" field in the mutation.
+func (m *AppSnapshotMutation) SourceURL() (r string, exists bool) {
+	v := m.source_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceURL returns the old "source_url" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldSourceURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceURL: %w", err)
+	}
+	return oldValue.SourceURL, nil
+}
+
+// ClearSourceURL clears the value of the "source_url" field.
+func (m *AppSnapshotMutation) ClearSourceURL() {
+	m.source_url = nil
+	m.clearedFields[appsnapshot.FieldSourceURL] = struct{}{}
+}
+
+// SourceURLCleared returns if the "source_url" field was cleared in this mutation.
+func (m *AppSnapshotMutation) SourceURLCleared() bool {
+	_, ok := m.clearedFields[appsnapshot.FieldSourceURL]
+	return ok
+}
+
+// ResetSourceURL resets all changes to the "source_url" field.
+func (m *AppSnapshotMutation) ResetSourceURL() {
+	m.source_url = nil
+	delete(m.clearedFields, appsnapshot.FieldSourceURL)
+}
+
+// SetSourceCommit sets the "source_commit" field.
+func (m *AppSnapshotMutation) SetSourceCommit(s string) {
+	m.source_commit = &s
+}
+
+// SourceCommit returns the value of the "source_commit" field in the mutation.
+func (m *AppSnapshotMutation) SourceCommit() (r string, exists bool) {
+	v := m.source_commit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceCommit returns the old "source_commit" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldSourceCommit(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceCommit is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceCommit requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceCommit: %w", err)
+	}
+	return oldValue.SourceCommit, nil
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (m *AppSnapshotMutation) ClearSourceCommit() {
+	m.source_commit = nil
+	m.clearedFields[appsnapshot.FieldSourceCommit] = struct{}{}
+}
+
+// SourceCommitCleared returns if the "source_commit" field was cleared in this mutation.
+func (m *AppSnapshotMutation) SourceCommitCleared() bool {
+	_, ok := m.clearedFields[appsnapshot.FieldSourceCommit]
+	return ok
+}
+
+// ResetSourceCommit resets all changes to the "source_commit" field.
+func (m *AppSnapshotMutation) ResetSourceCommit() {
+	m.source_commit = nil
+	delete(m.clearedFields, appsnapshot.FieldSourceCommit)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *AppSnapshotMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *AppSnapshotMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the AppSnapshot entity.
+// If the AppSnapshot object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AppSnapshotMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *AppSnapshotMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the AppSnapshotMutation builder.
+func (m *AppSnapshotMutation) Where(ps ...predicate.AppSnapshot) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the AppSnapshotMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *AppSnapshotMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.AppSnapshot, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *AppSnapshotMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *AppSnapshotMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (AppSnapshot).
+func (m *AppSnapshotMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *AppSnapshotMutation) Fields() []string {
+	fields := make([]string, 0, 9)
+	if m.name != nil {
+		fields = append(fields, appsnapshot.FieldName)
+	}
+	if m.version != nil {
+		fields = append(fields, appsnapshot.FieldVersion)
+	}
+	if m.mount_name != nil {
+		fields = append(fields, appsnapshot.FieldMountName)
+	}
+	if m.total_bytes != nil {
+		fields = append(fields, appsnapshot.FieldTotalBytes)
+	}
+	if m.file_count != nil {
+		fields = append(fields, appsnapshot.FieldFileCount)
+	}
+	if m.has_binaries != nil {
+		fields = append(fields, appsnapshot.FieldHasBinaries)
+	}
+	if m.source_url != nil {
+		fields = append(fields, appsnapshot.FieldSourceURL)
+	}
+	if m.source_commit != nil {
+		fields = append(fields, appsnapshot.FieldSourceCommit)
+	}
+	if m.created_at != nil {
+		fields = append(fields, appsnapshot.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *AppSnapshotMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case appsnapshot.FieldName:
+		return m.Name()
+	case appsnapshot.FieldVersion:
+		return m.Version()
+	case appsnapshot.FieldMountName:
+		return m.MountName()
+	case appsnapshot.FieldTotalBytes:
+		return m.TotalBytes()
+	case appsnapshot.FieldFileCount:
+		return m.FileCount()
+	case appsnapshot.FieldHasBinaries:
+		return m.HasBinaries()
+	case appsnapshot.FieldSourceURL:
+		return m.SourceURL()
+	case appsnapshot.FieldSourceCommit:
+		return m.SourceCommit()
+	case appsnapshot.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *AppSnapshotMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case appsnapshot.FieldName:
+		return m.OldName(ctx)
+	case appsnapshot.FieldVersion:
+		return m.OldVersion(ctx)
+	case appsnapshot.FieldMountName:
+		return m.OldMountName(ctx)
+	case appsnapshot.FieldTotalBytes:
+		return m.OldTotalBytes(ctx)
+	case appsnapshot.FieldFileCount:
+		return m.OldFileCount(ctx)
+	case appsnapshot.FieldHasBinaries:
+		return m.OldHasBinaries(ctx)
+	case appsnapshot.FieldSourceURL:
+		return m.OldSourceURL(ctx)
+	case appsnapshot.FieldSourceCommit:
+		return m.OldSourceCommit(ctx)
+	case appsnapshot.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown AppSnapshot field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AppSnapshotMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case appsnapshot.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case appsnapshot.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case appsnapshot.FieldMountName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMountName(v)
+		return nil
+	case appsnapshot.FieldTotalBytes:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTotalBytes(v)
+		return nil
+	case appsnapshot.FieldFileCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFileCount(v)
+		return nil
+	case appsnapshot.FieldHasBinaries:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHasBinaries(v)
+		return nil
+	case appsnapshot.FieldSourceURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceURL(v)
+		return nil
+	case appsnapshot.FieldSourceCommit:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceCommit(v)
+		return nil
+	case appsnapshot.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AppSnapshot field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *AppSnapshotMutation) AddedFields() []string {
+	var fields []string
+	if m.addtotal_bytes != nil {
+		fields = append(fields, appsnapshot.FieldTotalBytes)
+	}
+	if m.addfile_count != nil {
+		fields = append(fields, appsnapshot.FieldFileCount)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *AppSnapshotMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case appsnapshot.FieldTotalBytes:
+		return m.AddedTotalBytes()
+	case appsnapshot.FieldFileCount:
+		return m.AddedFileCount()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AppSnapshotMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case appsnapshot.FieldTotalBytes:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTotalBytes(v)
+		return nil
+	case appsnapshot.FieldFileCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddFileCount(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AppSnapshot numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *AppSnapshotMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(appsnapshot.FieldVersion) {
+		fields = append(fields, appsnapshot.FieldVersion)
+	}
+	if m.FieldCleared(appsnapshot.FieldSourceURL) {
+		fields = append(fields, appsnapshot.FieldSourceURL)
+	}
+	if m.FieldCleared(appsnapshot.FieldSourceCommit) {
+		fields = append(fields, appsnapshot.FieldSourceCommit)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *AppSnapshotMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *AppSnapshotMutation) ClearField(name string) error {
+	switch name {
+	case appsnapshot.FieldVersion:
+		m.ClearVersion()
+		return nil
+	case appsnapshot.FieldSourceURL:
+		m.ClearSourceURL()
+		return nil
+	case appsnapshot.FieldSourceCommit:
+		m.ClearSourceCommit()
+		return nil
+	}
+	return fmt.Errorf("unknown AppSnapshot nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *AppSnapshotMutation) ResetField(name string) error {
+	switch name {
+	case appsnapshot.FieldName:
+		m.ResetName()
+		return nil
+	case appsnapshot.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case appsnapshot.FieldMountName:
+		m.ResetMountName()
+		return nil
+	case appsnapshot.FieldTotalBytes:
+		m.ResetTotalBytes()
+		return nil
+	case appsnapshot.FieldFileCount:
+		m.ResetFileCount()
+		return nil
+	case appsnapshot.FieldHasBinaries:
+		m.ResetHasBinaries()
+		return nil
+	case appsnapshot.FieldSourceURL:
+		m.ResetSourceURL()
+		return nil
+	case appsnapshot.FieldSourceCommit:
+		m.ResetSourceCommit()
+		return nil
+	case appsnapshot.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown AppSnapshot field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *AppSnapshotMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *AppSnapshotMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *AppSnapshotMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *AppSnapshotMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *AppSnapshotMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *AppSnapshotMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *AppSnapshotMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown AppSnapshot unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *AppSnapshotMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown AppSnapshot edge %s", name)
 }
 
 // BrokerDispatchMutation represents an operation that mutates the BrokerDispatch nodes in the graph.
@@ -97981,6 +98878,8 @@ type ProjectMutation struct {
 	clearedagents                      bool
 	git_ssh_key                        *uuid.UUID
 	clearedgit_ssh_key                 bool
+	app_binding                        *uuid.UUID
+	clearedapp_binding                 bool
 	jira_link                          *uuid.UUID
 	clearedjira_link                   bool
 	done                               bool
@@ -99249,6 +100148,45 @@ func (m *ProjectMutation) ResetGitSSHKey() {
 	m.clearedgit_ssh_key = false
 }
 
+// SetAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by id.
+func (m *ProjectMutation) SetAppBindingID(id uuid.UUID) {
+	m.app_binding = &id
+}
+
+// ClearAppBinding clears the "app_binding" edge to the ProjectAppBinding entity.
+func (m *ProjectMutation) ClearAppBinding() {
+	m.clearedapp_binding = true
+}
+
+// AppBindingCleared reports if the "app_binding" edge to the ProjectAppBinding entity was cleared.
+func (m *ProjectMutation) AppBindingCleared() bool {
+	return m.clearedapp_binding
+}
+
+// AppBindingID returns the "app_binding" edge ID in the mutation.
+func (m *ProjectMutation) AppBindingID() (id uuid.UUID, exists bool) {
+	if m.app_binding != nil {
+		return *m.app_binding, true
+	}
+	return
+}
+
+// AppBindingIDs returns the "app_binding" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// AppBindingID instead. It exists only for internal usage by the builders.
+func (m *ProjectMutation) AppBindingIDs() (ids []uuid.UUID) {
+	if id := m.app_binding; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetAppBinding resets all changes to the "app_binding" edge.
+func (m *ProjectMutation) ResetAppBinding() {
+	m.app_binding = nil
+	m.clearedapp_binding = false
+}
+
 // SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by id.
 func (m *ProjectMutation) SetJiraLinkID(id uuid.UUID) {
 	m.jira_link = &id
@@ -99910,12 +100848,15 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.agents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
 	if m.git_ssh_key != nil {
 		edges = append(edges, project.EdgeGitSSHKey)
+	}
+	if m.app_binding != nil {
+		edges = append(edges, project.EdgeAppBinding)
 	}
 	if m.jira_link != nil {
 		edges = append(edges, project.EdgeJiraLink)
@@ -99937,6 +100878,10 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 		if id := m.git_ssh_key; id != nil {
 			return []ent.Value{*id}
 		}
+	case project.EdgeAppBinding:
+		if id := m.app_binding; id != nil {
+			return []ent.Value{*id}
+		}
 	case project.EdgeJiraLink:
 		if id := m.jira_link; id != nil {
 			return []ent.Value{*id}
@@ -99947,7 +100892,7 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.removedagents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -99970,12 +100915,15 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 3)
+	edges := make([]string, 0, 4)
 	if m.clearedagents {
 		edges = append(edges, project.EdgeAgents)
 	}
 	if m.clearedgit_ssh_key {
 		edges = append(edges, project.EdgeGitSSHKey)
+	}
+	if m.clearedapp_binding {
+		edges = append(edges, project.EdgeAppBinding)
 	}
 	if m.clearedjira_link {
 		edges = append(edges, project.EdgeJiraLink)
@@ -99991,6 +100939,8 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedagents
 	case project.EdgeGitSSHKey:
 		return m.clearedgit_ssh_key
+	case project.EdgeAppBinding:
+		return m.clearedapp_binding
 	case project.EdgeJiraLink:
 		return m.clearedjira_link
 	}
@@ -100003,6 +100953,9 @@ func (m *ProjectMutation) ClearEdge(name string) error {
 	switch name {
 	case project.EdgeGitSSHKey:
 		m.ClearGitSSHKey()
+		return nil
+	case project.EdgeAppBinding:
+		m.ClearAppBinding()
 		return nil
 	case project.EdgeJiraLink:
 		m.ClearJiraLink()
@@ -100021,11 +100974,1436 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 	case project.EdgeGitSSHKey:
 		m.ResetGitSSHKey()
 		return nil
+	case project.EdgeAppBinding:
+		m.ResetAppBinding()
+		return nil
 	case project.EdgeJiraLink:
 		m.ResetJiraLink()
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)
+}
+
+// ProjectAppBindingMutation represents an operation that mutates the ProjectAppBinding nodes in the graph.
+type ProjectAppBindingMutation struct {
+	config
+	op              Op
+	typ             string
+	id              *uuid.UUID
+	source_kind     *projectappbinding.SourceKind
+	source_url      *string
+	ref             *string
+	commit          *string
+	digest          *string
+	name            *string
+	version         *string
+	mount_name      *string
+	path_on_path    *bool
+	defaults_digest *string
+	apply_state     *projectappbinding.ApplyState
+	history         *string
+	revision        *int64
+	addrevision     *int64
+	created_at      *time.Time
+	updated_at      *time.Time
+	updated_by      *string
+	clearedFields   map[string]struct{}
+	project         *uuid.UUID
+	clearedproject  bool
+	done            bool
+	oldValue        func(context.Context) (*ProjectAppBinding, error)
+	predicates      []predicate.ProjectAppBinding
+}
+
+var _ ent.Mutation = (*ProjectAppBindingMutation)(nil)
+
+// projectappbindingOption allows management of the mutation configuration using functional options.
+type projectappbindingOption func(*ProjectAppBindingMutation)
+
+// newProjectAppBindingMutation creates new mutation for the ProjectAppBinding entity.
+func newProjectAppBindingMutation(c config, op Op, opts ...projectappbindingOption) *ProjectAppBindingMutation {
+	m := &ProjectAppBindingMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeProjectAppBinding,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withProjectAppBindingID sets the ID field of the mutation.
+func withProjectAppBindingID(id uuid.UUID) projectappbindingOption {
+	return func(m *ProjectAppBindingMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ProjectAppBinding
+		)
+		m.oldValue = func(ctx context.Context) (*ProjectAppBinding, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ProjectAppBinding.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withProjectAppBinding sets the old ProjectAppBinding of the mutation.
+func withProjectAppBinding(node *ProjectAppBinding) projectappbindingOption {
+	return func(m *ProjectAppBindingMutation) {
+		m.oldValue = func(context.Context) (*ProjectAppBinding, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ProjectAppBindingMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ProjectAppBindingMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of ProjectAppBinding entities.
+func (m *ProjectAppBindingMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ProjectAppBindingMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ProjectAppBindingMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ProjectAppBinding.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ProjectAppBindingMutation) SetProjectID(u uuid.UUID) {
+	m.project = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ProjectAppBindingMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ProjectAppBindingMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetSourceKind sets the "source_kind" field.
+func (m *ProjectAppBindingMutation) SetSourceKind(pk projectappbinding.SourceKind) {
+	m.source_kind = &pk
+}
+
+// SourceKind returns the value of the "source_kind" field in the mutation.
+func (m *ProjectAppBindingMutation) SourceKind() (r projectappbinding.SourceKind, exists bool) {
+	v := m.source_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceKind returns the old "source_kind" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldSourceKind(ctx context.Context) (v projectappbinding.SourceKind, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceKind: %w", err)
+	}
+	return oldValue.SourceKind, nil
+}
+
+// ResetSourceKind resets all changes to the "source_kind" field.
+func (m *ProjectAppBindingMutation) ResetSourceKind() {
+	m.source_kind = nil
+}
+
+// SetSourceURL sets the "source_url" field.
+func (m *ProjectAppBindingMutation) SetSourceURL(s string) {
+	m.source_url = &s
+}
+
+// SourceURL returns the value of the "source_url" field in the mutation.
+func (m *ProjectAppBindingMutation) SourceURL() (r string, exists bool) {
+	v := m.source_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceURL returns the old "source_url" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldSourceURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceURL: %w", err)
+	}
+	return oldValue.SourceURL, nil
+}
+
+// ClearSourceURL clears the value of the "source_url" field.
+func (m *ProjectAppBindingMutation) ClearSourceURL() {
+	m.source_url = nil
+	m.clearedFields[projectappbinding.FieldSourceURL] = struct{}{}
+}
+
+// SourceURLCleared returns if the "source_url" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) SourceURLCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldSourceURL]
+	return ok
+}
+
+// ResetSourceURL resets all changes to the "source_url" field.
+func (m *ProjectAppBindingMutation) ResetSourceURL() {
+	m.source_url = nil
+	delete(m.clearedFields, projectappbinding.FieldSourceURL)
+}
+
+// SetRef sets the "ref" field.
+func (m *ProjectAppBindingMutation) SetRef(s string) {
+	m.ref = &s
+}
+
+// Ref returns the value of the "ref" field in the mutation.
+func (m *ProjectAppBindingMutation) Ref() (r string, exists bool) {
+	v := m.ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRef returns the old "ref" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldRef(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRef: %w", err)
+	}
+	return oldValue.Ref, nil
+}
+
+// ClearRef clears the value of the "ref" field.
+func (m *ProjectAppBindingMutation) ClearRef() {
+	m.ref = nil
+	m.clearedFields[projectappbinding.FieldRef] = struct{}{}
+}
+
+// RefCleared returns if the "ref" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) RefCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldRef]
+	return ok
+}
+
+// ResetRef resets all changes to the "ref" field.
+func (m *ProjectAppBindingMutation) ResetRef() {
+	m.ref = nil
+	delete(m.clearedFields, projectappbinding.FieldRef)
+}
+
+// SetCommit sets the "commit" field.
+func (m *ProjectAppBindingMutation) SetCommit(s string) {
+	m.commit = &s
+}
+
+// Commit returns the value of the "commit" field in the mutation.
+func (m *ProjectAppBindingMutation) Commit() (r string, exists bool) {
+	v := m.commit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCommit returns the old "commit" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldCommit(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCommit is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCommit requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCommit: %w", err)
+	}
+	return oldValue.Commit, nil
+}
+
+// ClearCommit clears the value of the "commit" field.
+func (m *ProjectAppBindingMutation) ClearCommit() {
+	m.commit = nil
+	m.clearedFields[projectappbinding.FieldCommit] = struct{}{}
+}
+
+// CommitCleared returns if the "commit" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) CommitCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldCommit]
+	return ok
+}
+
+// ResetCommit resets all changes to the "commit" field.
+func (m *ProjectAppBindingMutation) ResetCommit() {
+	m.commit = nil
+	delete(m.clearedFields, projectappbinding.FieldCommit)
+}
+
+// SetDigest sets the "digest" field.
+func (m *ProjectAppBindingMutation) SetDigest(s string) {
+	m.digest = &s
+}
+
+// Digest returns the value of the "digest" field in the mutation.
+func (m *ProjectAppBindingMutation) Digest() (r string, exists bool) {
+	v := m.digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDigest returns the old "digest" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDigest: %w", err)
+	}
+	return oldValue.Digest, nil
+}
+
+// ResetDigest resets all changes to the "digest" field.
+func (m *ProjectAppBindingMutation) ResetDigest() {
+	m.digest = nil
+}
+
+// SetName sets the "name" field.
+func (m *ProjectAppBindingMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *ProjectAppBindingMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *ProjectAppBindingMutation) ResetName() {
+	m.name = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *ProjectAppBindingMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *ProjectAppBindingMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ClearVersion clears the value of the "version" field.
+func (m *ProjectAppBindingMutation) ClearVersion() {
+	m.version = nil
+	m.clearedFields[projectappbinding.FieldVersion] = struct{}{}
+}
+
+// VersionCleared returns if the "version" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) VersionCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldVersion]
+	return ok
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *ProjectAppBindingMutation) ResetVersion() {
+	m.version = nil
+	delete(m.clearedFields, projectappbinding.FieldVersion)
+}
+
+// SetMountName sets the "mount_name" field.
+func (m *ProjectAppBindingMutation) SetMountName(s string) {
+	m.mount_name = &s
+}
+
+// MountName returns the value of the "mount_name" field in the mutation.
+func (m *ProjectAppBindingMutation) MountName() (r string, exists bool) {
+	v := m.mount_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMountName returns the old "mount_name" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldMountName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMountName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMountName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMountName: %w", err)
+	}
+	return oldValue.MountName, nil
+}
+
+// ResetMountName resets all changes to the "mount_name" field.
+func (m *ProjectAppBindingMutation) ResetMountName() {
+	m.mount_name = nil
+}
+
+// SetPathOnPath sets the "path_on_path" field.
+func (m *ProjectAppBindingMutation) SetPathOnPath(b bool) {
+	m.path_on_path = &b
+}
+
+// PathOnPath returns the value of the "path_on_path" field in the mutation.
+func (m *ProjectAppBindingMutation) PathOnPath() (r bool, exists bool) {
+	v := m.path_on_path
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPathOnPath returns the old "path_on_path" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldPathOnPath(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPathOnPath is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPathOnPath requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPathOnPath: %w", err)
+	}
+	return oldValue.PathOnPath, nil
+}
+
+// ResetPathOnPath resets all changes to the "path_on_path" field.
+func (m *ProjectAppBindingMutation) ResetPathOnPath() {
+	m.path_on_path = nil
+}
+
+// SetDefaultsDigest sets the "defaults_digest" field.
+func (m *ProjectAppBindingMutation) SetDefaultsDigest(s string) {
+	m.defaults_digest = &s
+}
+
+// DefaultsDigest returns the value of the "defaults_digest" field in the mutation.
+func (m *ProjectAppBindingMutation) DefaultsDigest() (r string, exists bool) {
+	v := m.defaults_digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDefaultsDigest returns the old "defaults_digest" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldDefaultsDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDefaultsDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDefaultsDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDefaultsDigest: %w", err)
+	}
+	return oldValue.DefaultsDigest, nil
+}
+
+// ClearDefaultsDigest clears the value of the "defaults_digest" field.
+func (m *ProjectAppBindingMutation) ClearDefaultsDigest() {
+	m.defaults_digest = nil
+	m.clearedFields[projectappbinding.FieldDefaultsDigest] = struct{}{}
+}
+
+// DefaultsDigestCleared returns if the "defaults_digest" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) DefaultsDigestCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldDefaultsDigest]
+	return ok
+}
+
+// ResetDefaultsDigest resets all changes to the "defaults_digest" field.
+func (m *ProjectAppBindingMutation) ResetDefaultsDigest() {
+	m.defaults_digest = nil
+	delete(m.clearedFields, projectappbinding.FieldDefaultsDigest)
+}
+
+// SetApplyState sets the "apply_state" field.
+func (m *ProjectAppBindingMutation) SetApplyState(ps projectappbinding.ApplyState) {
+	m.apply_state = &ps
+}
+
+// ApplyState returns the value of the "apply_state" field in the mutation.
+func (m *ProjectAppBindingMutation) ApplyState() (r projectappbinding.ApplyState, exists bool) {
+	v := m.apply_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApplyState returns the old "apply_state" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldApplyState(ctx context.Context) (v projectappbinding.ApplyState, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApplyState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApplyState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApplyState: %w", err)
+	}
+	return oldValue.ApplyState, nil
+}
+
+// ResetApplyState resets all changes to the "apply_state" field.
+func (m *ProjectAppBindingMutation) ResetApplyState() {
+	m.apply_state = nil
+}
+
+// SetHistory sets the "history" field.
+func (m *ProjectAppBindingMutation) SetHistory(s string) {
+	m.history = &s
+}
+
+// History returns the value of the "history" field in the mutation.
+func (m *ProjectAppBindingMutation) History() (r string, exists bool) {
+	v := m.history
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHistory returns the old "history" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldHistory(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHistory is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHistory requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHistory: %w", err)
+	}
+	return oldValue.History, nil
+}
+
+// ClearHistory clears the value of the "history" field.
+func (m *ProjectAppBindingMutation) ClearHistory() {
+	m.history = nil
+	m.clearedFields[projectappbinding.FieldHistory] = struct{}{}
+}
+
+// HistoryCleared returns if the "history" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) HistoryCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldHistory]
+	return ok
+}
+
+// ResetHistory resets all changes to the "history" field.
+func (m *ProjectAppBindingMutation) ResetHistory() {
+	m.history = nil
+	delete(m.clearedFields, projectappbinding.FieldHistory)
+}
+
+// SetRevision sets the "revision" field.
+func (m *ProjectAppBindingMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *ProjectAppBindingMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *ProjectAppBindingMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *ProjectAppBindingMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *ProjectAppBindingMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *ProjectAppBindingMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *ProjectAppBindingMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *ProjectAppBindingMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *ProjectAppBindingMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *ProjectAppBindingMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *ProjectAppBindingMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetUpdatedBy sets the "updated_by" field.
+func (m *ProjectAppBindingMutation) SetUpdatedBy(s string) {
+	m.updated_by = &s
+}
+
+// UpdatedBy returns the value of the "updated_by" field in the mutation.
+func (m *ProjectAppBindingMutation) UpdatedBy() (r string, exists bool) {
+	v := m.updated_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedBy returns the old "updated_by" field's value of the ProjectAppBinding entity.
+// If the ProjectAppBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectAppBindingMutation) OldUpdatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedBy: %w", err)
+	}
+	return oldValue.UpdatedBy, nil
+}
+
+// ClearUpdatedBy clears the value of the "updated_by" field.
+func (m *ProjectAppBindingMutation) ClearUpdatedBy() {
+	m.updated_by = nil
+	m.clearedFields[projectappbinding.FieldUpdatedBy] = struct{}{}
+}
+
+// UpdatedByCleared returns if the "updated_by" field was cleared in this mutation.
+func (m *ProjectAppBindingMutation) UpdatedByCleared() bool {
+	_, ok := m.clearedFields[projectappbinding.FieldUpdatedBy]
+	return ok
+}
+
+// ResetUpdatedBy resets all changes to the "updated_by" field.
+func (m *ProjectAppBindingMutation) ResetUpdatedBy() {
+	m.updated_by = nil
+	delete(m.clearedFields, projectappbinding.FieldUpdatedBy)
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *ProjectAppBindingMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[projectappbinding.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *ProjectAppBindingMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *ProjectAppBindingMutation) ProjectIDs() (ids []uuid.UUID) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *ProjectAppBindingMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// Where appends a list predicates to the ProjectAppBindingMutation builder.
+func (m *ProjectAppBindingMutation) Where(ps ...predicate.ProjectAppBinding) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ProjectAppBindingMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ProjectAppBindingMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ProjectAppBinding, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ProjectAppBindingMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ProjectAppBindingMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ProjectAppBinding).
+func (m *ProjectAppBindingMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ProjectAppBindingMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.project != nil {
+		fields = append(fields, projectappbinding.FieldProjectID)
+	}
+	if m.source_kind != nil {
+		fields = append(fields, projectappbinding.FieldSourceKind)
+	}
+	if m.source_url != nil {
+		fields = append(fields, projectappbinding.FieldSourceURL)
+	}
+	if m.ref != nil {
+		fields = append(fields, projectappbinding.FieldRef)
+	}
+	if m.commit != nil {
+		fields = append(fields, projectappbinding.FieldCommit)
+	}
+	if m.digest != nil {
+		fields = append(fields, projectappbinding.FieldDigest)
+	}
+	if m.name != nil {
+		fields = append(fields, projectappbinding.FieldName)
+	}
+	if m.version != nil {
+		fields = append(fields, projectappbinding.FieldVersion)
+	}
+	if m.mount_name != nil {
+		fields = append(fields, projectappbinding.FieldMountName)
+	}
+	if m.path_on_path != nil {
+		fields = append(fields, projectappbinding.FieldPathOnPath)
+	}
+	if m.defaults_digest != nil {
+		fields = append(fields, projectappbinding.FieldDefaultsDigest)
+	}
+	if m.apply_state != nil {
+		fields = append(fields, projectappbinding.FieldApplyState)
+	}
+	if m.history != nil {
+		fields = append(fields, projectappbinding.FieldHistory)
+	}
+	if m.revision != nil {
+		fields = append(fields, projectappbinding.FieldRevision)
+	}
+	if m.created_at != nil {
+		fields = append(fields, projectappbinding.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, projectappbinding.FieldUpdatedAt)
+	}
+	if m.updated_by != nil {
+		fields = append(fields, projectappbinding.FieldUpdatedBy)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ProjectAppBindingMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case projectappbinding.FieldProjectID:
+		return m.ProjectID()
+	case projectappbinding.FieldSourceKind:
+		return m.SourceKind()
+	case projectappbinding.FieldSourceURL:
+		return m.SourceURL()
+	case projectappbinding.FieldRef:
+		return m.Ref()
+	case projectappbinding.FieldCommit:
+		return m.Commit()
+	case projectappbinding.FieldDigest:
+		return m.Digest()
+	case projectappbinding.FieldName:
+		return m.Name()
+	case projectappbinding.FieldVersion:
+		return m.Version()
+	case projectappbinding.FieldMountName:
+		return m.MountName()
+	case projectappbinding.FieldPathOnPath:
+		return m.PathOnPath()
+	case projectappbinding.FieldDefaultsDigest:
+		return m.DefaultsDigest()
+	case projectappbinding.FieldApplyState:
+		return m.ApplyState()
+	case projectappbinding.FieldHistory:
+		return m.History()
+	case projectappbinding.FieldRevision:
+		return m.Revision()
+	case projectappbinding.FieldCreatedAt:
+		return m.CreatedAt()
+	case projectappbinding.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case projectappbinding.FieldUpdatedBy:
+		return m.UpdatedBy()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ProjectAppBindingMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case projectappbinding.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case projectappbinding.FieldSourceKind:
+		return m.OldSourceKind(ctx)
+	case projectappbinding.FieldSourceURL:
+		return m.OldSourceURL(ctx)
+	case projectappbinding.FieldRef:
+		return m.OldRef(ctx)
+	case projectappbinding.FieldCommit:
+		return m.OldCommit(ctx)
+	case projectappbinding.FieldDigest:
+		return m.OldDigest(ctx)
+	case projectappbinding.FieldName:
+		return m.OldName(ctx)
+	case projectappbinding.FieldVersion:
+		return m.OldVersion(ctx)
+	case projectappbinding.FieldMountName:
+		return m.OldMountName(ctx)
+	case projectappbinding.FieldPathOnPath:
+		return m.OldPathOnPath(ctx)
+	case projectappbinding.FieldDefaultsDigest:
+		return m.OldDefaultsDigest(ctx)
+	case projectappbinding.FieldApplyState:
+		return m.OldApplyState(ctx)
+	case projectappbinding.FieldHistory:
+		return m.OldHistory(ctx)
+	case projectappbinding.FieldRevision:
+		return m.OldRevision(ctx)
+	case projectappbinding.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case projectappbinding.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case projectappbinding.FieldUpdatedBy:
+		return m.OldUpdatedBy(ctx)
+	}
+	return nil, fmt.Errorf("unknown ProjectAppBinding field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectAppBindingMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case projectappbinding.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case projectappbinding.FieldSourceKind:
+		v, ok := value.(projectappbinding.SourceKind)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceKind(v)
+		return nil
+	case projectappbinding.FieldSourceURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceURL(v)
+		return nil
+	case projectappbinding.FieldRef:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRef(v)
+		return nil
+	case projectappbinding.FieldCommit:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCommit(v)
+		return nil
+	case projectappbinding.FieldDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDigest(v)
+		return nil
+	case projectappbinding.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case projectappbinding.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case projectappbinding.FieldMountName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMountName(v)
+		return nil
+	case projectappbinding.FieldPathOnPath:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPathOnPath(v)
+		return nil
+	case projectappbinding.FieldDefaultsDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDefaultsDigest(v)
+		return nil
+	case projectappbinding.FieldApplyState:
+		v, ok := value.(projectappbinding.ApplyState)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApplyState(v)
+		return nil
+	case projectappbinding.FieldHistory:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHistory(v)
+		return nil
+	case projectappbinding.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case projectappbinding.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case projectappbinding.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case projectappbinding.FieldUpdatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedBy(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAppBinding field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ProjectAppBindingMutation) AddedFields() []string {
+	var fields []string
+	if m.addrevision != nil {
+		fields = append(fields, projectappbinding.FieldRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ProjectAppBindingMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case projectappbinding.FieldRevision:
+		return m.AddedRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectAppBindingMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case projectappbinding.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAppBinding numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ProjectAppBindingMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(projectappbinding.FieldSourceURL) {
+		fields = append(fields, projectappbinding.FieldSourceURL)
+	}
+	if m.FieldCleared(projectappbinding.FieldRef) {
+		fields = append(fields, projectappbinding.FieldRef)
+	}
+	if m.FieldCleared(projectappbinding.FieldCommit) {
+		fields = append(fields, projectappbinding.FieldCommit)
+	}
+	if m.FieldCleared(projectappbinding.FieldVersion) {
+		fields = append(fields, projectappbinding.FieldVersion)
+	}
+	if m.FieldCleared(projectappbinding.FieldDefaultsDigest) {
+		fields = append(fields, projectappbinding.FieldDefaultsDigest)
+	}
+	if m.FieldCleared(projectappbinding.FieldHistory) {
+		fields = append(fields, projectappbinding.FieldHistory)
+	}
+	if m.FieldCleared(projectappbinding.FieldUpdatedBy) {
+		fields = append(fields, projectappbinding.FieldUpdatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ProjectAppBindingMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ProjectAppBindingMutation) ClearField(name string) error {
+	switch name {
+	case projectappbinding.FieldSourceURL:
+		m.ClearSourceURL()
+		return nil
+	case projectappbinding.FieldRef:
+		m.ClearRef()
+		return nil
+	case projectappbinding.FieldCommit:
+		m.ClearCommit()
+		return nil
+	case projectappbinding.FieldVersion:
+		m.ClearVersion()
+		return nil
+	case projectappbinding.FieldDefaultsDigest:
+		m.ClearDefaultsDigest()
+		return nil
+	case projectappbinding.FieldHistory:
+		m.ClearHistory()
+		return nil
+	case projectappbinding.FieldUpdatedBy:
+		m.ClearUpdatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAppBinding nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ProjectAppBindingMutation) ResetField(name string) error {
+	switch name {
+	case projectappbinding.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case projectappbinding.FieldSourceKind:
+		m.ResetSourceKind()
+		return nil
+	case projectappbinding.FieldSourceURL:
+		m.ResetSourceURL()
+		return nil
+	case projectappbinding.FieldRef:
+		m.ResetRef()
+		return nil
+	case projectappbinding.FieldCommit:
+		m.ResetCommit()
+		return nil
+	case projectappbinding.FieldDigest:
+		m.ResetDigest()
+		return nil
+	case projectappbinding.FieldName:
+		m.ResetName()
+		return nil
+	case projectappbinding.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case projectappbinding.FieldMountName:
+		m.ResetMountName()
+		return nil
+	case projectappbinding.FieldPathOnPath:
+		m.ResetPathOnPath()
+		return nil
+	case projectappbinding.FieldDefaultsDigest:
+		m.ResetDefaultsDigest()
+		return nil
+	case projectappbinding.FieldApplyState:
+		m.ResetApplyState()
+		return nil
+	case projectappbinding.FieldHistory:
+		m.ResetHistory()
+		return nil
+	case projectappbinding.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case projectappbinding.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case projectappbinding.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case projectappbinding.FieldUpdatedBy:
+		m.ResetUpdatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAppBinding field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ProjectAppBindingMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.project != nil {
+		edges = append(edges, projectappbinding.EdgeProject)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ProjectAppBindingMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case projectappbinding.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ProjectAppBindingMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ProjectAppBindingMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ProjectAppBindingMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedproject {
+		edges = append(edges, projectappbinding.EdgeProject)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ProjectAppBindingMutation) EdgeCleared(name string) bool {
+	switch name {
+	case projectappbinding.EdgeProject:
+		return m.clearedproject
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ProjectAppBindingMutation) ClearEdge(name string) error {
+	switch name {
+	case projectappbinding.EdgeProject:
+		m.ClearProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAppBinding unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ProjectAppBindingMutation) ResetEdge(name string) error {
+	switch name {
+	case projectappbinding.EdgeProject:
+		m.ResetProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectAppBinding edge %s", name)
 }
 
 // ProjectContributorMutation represents an operation that mutates the ProjectContributor nodes in the graph.
@@ -134108,6 +136486,8 @@ type TemplateMutation struct {
 	updated_by             *string
 	source_url             *string
 	source_commit          *string
+	managed_by             *string
+	app_slug               *string
 	created                *time.Time
 	updated                *time.Time
 	clearedFields          map[string]struct{}
@@ -135282,6 +137662,104 @@ func (m *TemplateMutation) ResetSourceCommit() {
 	delete(m.clearedFields, template.FieldSourceCommit)
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (m *TemplateMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *TemplateMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the Template entity.
+// If the Template object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TemplateMutation) OldManagedBy(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (m *TemplateMutation) ClearManagedBy() {
+	m.managed_by = nil
+	m.clearedFields[template.FieldManagedBy] = struct{}{}
+}
+
+// ManagedByCleared returns if the "managed_by" field was cleared in this mutation.
+func (m *TemplateMutation) ManagedByCleared() bool {
+	_, ok := m.clearedFields[template.FieldManagedBy]
+	return ok
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *TemplateMutation) ResetManagedBy() {
+	m.managed_by = nil
+	delete(m.clearedFields, template.FieldManagedBy)
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (m *TemplateMutation) SetAppSlug(s string) {
+	m.app_slug = &s
+}
+
+// AppSlug returns the value of the "app_slug" field in the mutation.
+func (m *TemplateMutation) AppSlug() (r string, exists bool) {
+	v := m.app_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAppSlug returns the old "app_slug" field's value of the Template entity.
+// If the Template object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TemplateMutation) OldAppSlug(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAppSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAppSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAppSlug: %w", err)
+	}
+	return oldValue.AppSlug, nil
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (m *TemplateMutation) ClearAppSlug() {
+	m.app_slug = nil
+	m.clearedFields[template.FieldAppSlug] = struct{}{}
+}
+
+// AppSlugCleared returns if the "app_slug" field was cleared in this mutation.
+func (m *TemplateMutation) AppSlugCleared() bool {
+	_, ok := m.clearedFields[template.FieldAppSlug]
+	return ok
+}
+
+// ResetAppSlug resets all changes to the "app_slug" field.
+func (m *TemplateMutation) ResetAppSlug() {
+	m.app_slug = nil
+	delete(m.clearedFields, template.FieldAppSlug)
+}
+
 // SetCreated sets the "created" field.
 func (m *TemplateMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -135388,7 +137866,7 @@ func (m *TemplateMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TemplateMutation) Fields() []string {
-	fields := make([]string, 0, 25)
+	fields := make([]string, 0, 27)
 	if m.name != nil {
 		fields = append(fields, template.FieldName)
 	}
@@ -135458,6 +137936,12 @@ func (m *TemplateMutation) Fields() []string {
 	if m.source_commit != nil {
 		fields = append(fields, template.FieldSourceCommit)
 	}
+	if m.managed_by != nil {
+		fields = append(fields, template.FieldManagedBy)
+	}
+	if m.app_slug != nil {
+		fields = append(fields, template.FieldAppSlug)
+	}
 	if m.created != nil {
 		fields = append(fields, template.FieldCreated)
 	}
@@ -135518,6 +138002,10 @@ func (m *TemplateMutation) Field(name string) (ent.Value, bool) {
 		return m.SourceURL()
 	case template.FieldSourceCommit:
 		return m.SourceCommit()
+	case template.FieldManagedBy:
+		return m.ManagedBy()
+	case template.FieldAppSlug:
+		return m.AppSlug()
 	case template.FieldCreated:
 		return m.Created()
 	case template.FieldUpdated:
@@ -135577,6 +138065,10 @@ func (m *TemplateMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldSourceURL(ctx)
 	case template.FieldSourceCommit:
 		return m.OldSourceCommit(ctx)
+	case template.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case template.FieldAppSlug:
+		return m.OldAppSlug(ctx)
 	case template.FieldCreated:
 		return m.OldCreated(ctx)
 	case template.FieldUpdated:
@@ -135751,6 +138243,20 @@ func (m *TemplateMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSourceCommit(v)
 		return nil
+	case template.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case template.FieldAppSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAppSlug(v)
+		return nil
 	case template.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -135849,6 +138355,12 @@ func (m *TemplateMutation) ClearedFields() []string {
 	if m.FieldCleared(template.FieldSourceCommit) {
 		fields = append(fields, template.FieldSourceCommit)
 	}
+	if m.FieldCleared(template.FieldManagedBy) {
+		fields = append(fields, template.FieldManagedBy)
+	}
+	if m.FieldCleared(template.FieldAppSlug) {
+		fields = append(fields, template.FieldAppSlug)
+	}
 	return fields
 }
 
@@ -135916,6 +138428,12 @@ func (m *TemplateMutation) ClearField(name string) error {
 		return nil
 	case template.FieldSourceCommit:
 		m.ClearSourceCommit()
+		return nil
+	case template.FieldManagedBy:
+		m.ClearManagedBy()
+		return nil
+	case template.FieldAppSlug:
+		m.ClearAppSlug()
 		return nil
 	}
 	return fmt.Errorf("unknown Template nullable field %s", name)
@@ -135993,6 +138511,12 @@ func (m *TemplateMutation) ResetField(name string) error {
 		return nil
 	case template.FieldSourceCommit:
 		m.ResetSourceCommit()
+		return nil
+	case template.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case template.FieldAppSlug:
+		m.ResetAppSlug()
 		return nil
 	case template.FieldCreated:
 		m.ResetCreated()
