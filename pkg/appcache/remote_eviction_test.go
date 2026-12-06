@@ -376,3 +376,155 @@ func (s *stubBlobSource) FetchManifest(context.Context, string) (*appsnapshot.Ma
 func (s *stubBlobSource) OpenBlob(context.Context, string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(s.data)), nil
 }
+
+type headerInjectRoundTripper struct {
+	base    http.RoundTripper
+	headers map[string]string
+}
+
+func (h *headerInjectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	for k, v := range h.headers {
+		cloned.Header.Set(k, v)
+	}
+	return h.base.RoundTrip(cloned)
+}
+
+type staticPageFetcher struct {
+	pages map[int]*RemoteManifestPage
+	calls atomic.Int32
+}
+
+func (f *staticPageFetcher) GetSnapshotManifestPage(_ context.Context, _ string, page, _ int) (*RemoteManifestPage, error) {
+	f.calls.Add(1)
+	return f.pages[page], nil
+}
+
+// TestRemoteSource_OriginIsolationSchemeAndPaginationBounds verifies:
+//   - sameOrigin normalizes default HTTP/HTTPS ports and requires http(s) schemes.
+//   - Hub-origin blob proxy URLs use AuthHTTPClient while external signed URLs
+//     use PlainHTTPClient and never receive Hub Authorization / X-Scion-* headers.
+//   - Non-http(s) blob URL schemes are rejected.
+//   - Empty/stuck HasMore pages terminate with an error.
+func TestRemoteSource_OriginIsolationSchemeAndPaginationBounds(t *testing.T) {
+	t.Run("sameOrigin default ports and schemes", func(t *testing.T) {
+		if !sameOrigin("http://hub.example.com", "http://hub.example.com:80/api/v1/apps/snapshots/x") {
+			t.Fatal("expected http default port :80 equivalence")
+		}
+		if !sameOrigin("https://hub.example.com:443", "https://hub.example.com/api/v1/apps/snapshots/x") {
+			t.Fatal("expected https default port :443 equivalence")
+		}
+		if sameOrigin("https://hub.example.com", "http://hub.example.com/x") {
+			t.Fatal("different schemes must not match")
+		}
+		if sameOrigin("https://hub.example.com", "https://storage.googleapis.com/bucket/blob") {
+			t.Fatal("different hosts must not match")
+		}
+		if sameOrigin("file:///tmp/hub", "file:///tmp/hub/blob") {
+			t.Fatal("non-http(s) schemes must not match")
+		}
+	})
+
+	t.Run("auth isolation between hub proxy and external signed URL", func(t *testing.T) {
+		ctx := context.Background()
+		blobData := []byte("blob-payload")
+		sum := sha256.Sum256(blobData)
+		shaHex := hex.EncodeToString(sum[:])
+
+		var hubSawAuth, hubSawScion bool
+		hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hubSawAuth = r.Header.Get("Authorization") == "Bearer hub-secret"
+			hubSawScion = r.Header.Get("X-Scion-Broker-ID") == "broker-1"
+			_, _ = w.Write(blobData)
+		}))
+		defer hubSrv.Close()
+
+		var extSawAuth, extSawScion bool
+		extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			extSawAuth = r.Header.Get("Authorization") != ""
+			extSawScion = r.Header.Get("X-Scion-Broker-ID") != ""
+			_, _ = w.Write(blobData)
+		}))
+		defer extSrv.Close()
+
+		authClient := &http.Client{
+			Transport: &headerInjectRoundTripper{
+				base: hubSrv.Client().Transport,
+				headers: map[string]string{
+					"Authorization":     "Bearer hub-secret",
+					"X-Scion-Broker-ID": "broker-1",
+				},
+			},
+		}
+
+		// Hub-origin proxy URL receives AuthHTTPClient headers.
+		srcHub := &RemoteSource{
+			HubOrigin:       hubSrv.URL,
+			AuthHTTPClient:  authClient,
+			PlainHTTPClient: extSrv.Client(),
+			blobURLs:        map[string]string{shaHex: hubSrv.URL + "/proxy"},
+		}
+		rc, err := srcHub.OpenBlob(ctx, shaHex)
+		if err != nil {
+			t.Fatalf("OpenBlob(hub): %v", err)
+		}
+		_, _ = io.ReadAll(rc)
+		_ = rc.Close()
+		if !hubSawAuth || !hubSawScion {
+			t.Fatalf("expected AuthHTTPClient headers on hub origin (auth=%v, scion=%v)", hubSawAuth, hubSawScion)
+		}
+
+		// External signed URL uses PlainHTTPClient and never receives Hub auth headers.
+		srcExt := &RemoteSource{
+			HubOrigin:       hubSrv.URL,
+			AuthHTTPClient:  authClient,
+			PlainHTTPClient: extSrv.Client(),
+			blobURLs:        map[string]string{shaHex: extSrv.URL + "/signed"},
+		}
+		rc, err = srcExt.OpenBlob(ctx, shaHex)
+		if err != nil {
+			t.Fatalf("OpenBlob(ext): %v", err)
+		}
+		_, _ = io.ReadAll(rc)
+		_ = rc.Close()
+		if extSawAuth || extSawScion {
+			t.Fatalf("Hub credentials leaked to external signed URL (auth=%v, scion=%v)", extSawAuth, extSawScion)
+		}
+	})
+
+	t.Run("non-http(s) blob URL rejected", func(t *testing.T) {
+		ctx := context.Background()
+		shaHex := strings.Repeat("a", 64)
+		for _, badURL := range []string{"file:///etc/passwd", "ftp://example.com/blob", "http:///missing-host"} {
+			src := &RemoteSource{
+				blobURLs: map[string]string{shaHex: badURL},
+			}
+			if _, err := src.OpenBlob(ctx, shaHex); err == nil {
+				t.Fatalf("expected OpenBlob(%q) to fail", badURL)
+			}
+		}
+	})
+
+	t.Run("stuck empty HasMore page terminates with error", func(t *testing.T) {
+		ctx := context.Background()
+		shaHex := strings.Repeat("b", 64)
+		fetcher := &staticPageFetcher{
+			pages: map[int]*RemoteManifestPage{
+				2: {Blobs: nil, Page: 2, HasMore: true},
+			},
+		}
+		src := &RemoteSource{
+			Fetcher:  fetcher,
+			digest:   "sha256:" + strings.Repeat("c", 64),
+			blobURLs: map[string]string{},
+			nextPage: 2,
+			hasMore:  true,
+		}
+		if _, err := src.OpenBlob(ctx, shaHex); err == nil {
+			t.Fatal("expected error when pagination returns empty page with HasMore=true")
+		}
+		if calls := fetcher.calls.Load(); calls != 1 {
+			t.Fatalf("expected pagination to terminate after 1 empty page, got %d calls", calls)
+		}
+	})
+}

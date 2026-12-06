@@ -30,6 +30,10 @@ import (
 // from GET /api/v1/apps/snapshots/{digest} (design §4.5).
 const DefaultRemotePageSize = 500
 
+// maxRemoteBlobPages caps pagination iterations in resolveBlobURL so a
+// misbehaving server cannot spin the broker indefinitely.
+const maxRemoteBlobPages = 10000
+
 // RemoteBlobInfo describes one blob download entry returned by the Hub.
 type RemoteBlobInfo struct {
 	SHA256      string
@@ -127,6 +131,10 @@ func (s *RemoteSource) OpenBlob(ctx context.Context, sha256Hex string) (io.ReadC
 	if err != nil {
 		return nil, err
 	}
+	parsed, err := url.Parse(strings.TrimSpace(blobURL))
+	if err != nil || parsed.Host == "" || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
+		return nil, fmt.Errorf("invalid blob download URL scheme or host for %s", sha256Hex)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, blobURL, nil)
 	if err != nil {
@@ -165,9 +173,22 @@ func (s *RemoteSource) resolveBlobURL(ctx context.Context, sha256Hex string) (st
 		pageNum := s.nextPage
 		s.mu.Unlock()
 
+		if pageNum > maxRemoteBlobPages {
+			s.mu.Lock()
+			s.hasMore = false
+			s.mu.Unlock()
+			return "", fmt.Errorf("snapshot %s pagination exceeded limit (%d pages)", digest, maxRemoteBlobPages)
+		}
+
 		page, err := s.Fetcher.GetSnapshotManifestPage(ctx, digest, pageNum, pageSize)
 		if err != nil {
 			return "", fmt.Errorf("fetch snapshot %s blob page %d: %w", digest, pageNum, err)
+		}
+		if page == nil {
+			s.mu.Lock()
+			s.hasMore = false
+			s.mu.Unlock()
+			return "", fmt.Errorf("hub returned nil page %d for snapshot %s", pageNum, digest)
 		}
 
 		s.mu.Lock()
@@ -180,7 +201,11 @@ func (s *RemoteSource) resolveBlobURL(ctx context.Context, sha256Hex string) (st
 			}
 		}
 		s.nextPage = pageNum + 1
-		s.hasMore = page.HasMore
+		if len(page.Blobs) == 0 || (page.TotalPages > 0 && pageNum >= page.TotalPages) {
+			s.hasMore = false
+		} else {
+			s.hasMore = page.HasMore
+		}
 		s.mu.Unlock()
 	}
 }
@@ -196,13 +221,37 @@ func (s *RemoteSource) httpClientForURL(rawURL string) *http.Client {
 }
 
 func sameOrigin(hubOrigin, targetURL string) bool {
-	hu, err := url.Parse(strings.TrimSpace(hubOrigin))
-	if err != nil || hu.Scheme == "" || hu.Host == "" {
+	hs, hh, hp, ok := normalizedHTTPOrigin(hubOrigin)
+	if !ok {
 		return false
 	}
-	tu, err := url.Parse(strings.TrimSpace(targetURL))
-	if err != nil || tu.Scheme == "" || tu.Host == "" {
+	ts, th, tp, ok := normalizedHTTPOrigin(targetURL)
+	if !ok {
 		return false
 	}
-	return strings.EqualFold(hu.Scheme, tu.Scheme) && strings.EqualFold(hu.Host, tu.Host)
+	return hs == ts && hh == th && hp == tp
+}
+
+func normalizedHTTPOrigin(raw string) (scheme, host, port string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", "", false
+	}
+	host = strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", "", "", false
+	}
+	port = u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme, host, port, true
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 )
 
@@ -282,5 +283,31 @@ func TestBuildStartContext_AC11_AppCacheFullAndReconcile(t *testing.T) {
 	var sce *startContextError
 	if !errors.As(err, &sce) || sce.Code != api.LaunchCodeAppCacheFull {
 		t.Fatalf("expected startContextError(%s), got %v", api.LaunchCodeAppCacheFull, err)
+	}
+
+	// Reconcile leases against a runtime with no live containers: agent-1's
+	// stale lease is dropped so snap1 can be evicted and agent-2 succeeds.
+	prevRT := srv.runtime
+	srv.runtime = &scionrt.MockRuntime{
+		ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		},
+	}
+	srv.reconcileAppSnapshotLeases(context.Background())
+	srv.runtime = prevRT
+
+	sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+		Name:        "agent-2",
+		AgentID:     "agent-2-id",
+		Config:      &CreateAgentConfig{},
+		HTTPRequest: r,
+		Operation:   opCreate,
+		AppSnapshot: &api.AppSnapshotMount{Name: "app-two", MountName: "app-two", Digest: snap2.Digest},
+	})
+	if err != nil {
+		t.Fatalf("buildStartContext(agent-2) after lease reconcile failed: %v", err)
+	}
+	if sc.Opts.AppSnapshotHostDir == "" {
+		t.Fatal("expected hydrated AppSnapshotHostDir after lease reconcile")
 	}
 }

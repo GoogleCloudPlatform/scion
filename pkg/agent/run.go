@@ -2443,7 +2443,7 @@ authDone:
 	// Layout was built from, when it was loaded; the home storage below is
 	// resolved from the same snapshot.
 	var startGlobalSettings *config.VersionedSettings
-	if len(effectiveSharedDirs) > 0 {
+	if len(effectiveSharedDirs) > 0 || opts.AppSnapshot != nil {
 		globalSettings, _, gErr := config.LoadGlobalSettingsWithOverlayFor(ctx)
 		if gErr != nil {
 			// A broken global settings file must fail closed (design G5)

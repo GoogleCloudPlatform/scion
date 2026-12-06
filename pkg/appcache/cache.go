@@ -265,22 +265,60 @@ func (c *Cache) EnsureSnapshot(ctx context.Context, digest, agentID string, src 
 		return "", fmt.Errorf("chmod snapshot root: %w", err)
 	}
 
+	// Persist canonical manifest JSON via tmp-then-rename before committing
+	// snapDir so eviction never observes a materialized snapshot without its
+	// manifest.
+	canonical, err := manifest.CanonicalJSON()
+	if err != nil {
+		cleanupTmp()
+		_ = c.releaseLeaseLocked(digest, agentID)
+		return "", fmt.Errorf("marshal snapshot manifest %s: %w", digest, err)
+	}
+	if err := c.writeManifestLocked(digest, canonical); err != nil {
+		cleanupTmp()
+		_ = c.releaseLeaseLocked(digest, agentID)
+		return "", fmt.Errorf("write snapshot manifest %s: %w", digest, err)
+	}
+
 	if err := os.Rename(tmpDir, snapDir); err != nil {
 		cleanupTmp()
 		// If another caller materialized concurrently, use it.
 		if info, statErr := os.Stat(snapDir); statErr == nil && info.IsDir() {
 			return snapDir, nil
 		}
+		_ = os.Remove(c.manifestPath(digest))
 		_ = c.releaseLeaseLocked(digest, agentID)
 		return "", fmt.Errorf("rename snapshot dir: %w", err)
 	}
 
-	// Record canonical manifest JSON so eviction can track blob references.
-	if canonical, mErr := manifest.CanonicalJSON(); mErr == nil {
-		_ = os.WriteFile(c.manifestPath(digest), canonical, 0o644)
-	}
-
 	return snapDir, nil
+}
+
+func (c *Cache) writeManifestLocked(digest string, data []byte) error {
+	manifestsDir := filepath.Join(c.baseDir, "manifests")
+	tmpFile, err := os.CreateTemp(manifestsDir, digestDirName(digest)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o444); err != nil { //winsec:not-protection immutable read-only app snapshot manifest permissions
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, c.manifestPath(digest)); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (c *Cache) ensureBlobLocked(ctx context.Context, sha256Hex string, expectedSize int64, src BlobSource) error {

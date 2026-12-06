@@ -32,9 +32,6 @@ const (
 	// (design §4.7). Covers in-flight installs/upgrades and active signed URLs.
 	DefaultSnapshotGCGrace = 24 * time.Hour
 
-	// MinSnapshotGCGrace is the shortest grace period accepted by ClampGCGrace.
-	MinSnapshotGCGrace = time.Hour
-
 	// SnapshotGCInterval is how often the Hub runs the snapshot garbage collector.
 	SnapshotGCInterval = time.Hour
 
@@ -58,17 +55,6 @@ type SnapshotGCReport struct {
 	DeletedBlobs       int `json:"deletedBlobs"`
 	DeletedSharedTrees int `json:"deletedSharedTrees"`
 	Errors             int `json:"errors"`
-}
-
-// ClampGCGrace raises a grace period below MinSnapshotGCGrace to the minimum.
-func ClampGCGrace(grace time.Duration) time.Duration {
-	if grace <= 0 {
-		return DefaultSnapshotGCGrace
-	}
-	if grace < MinSnapshotGCGrace {
-		return MinSnapshotGCGrace
-	}
-	return grace
 }
 
 // CollectGarbage performs one mark-and-sweep pass over Hub application
@@ -164,29 +150,38 @@ func CollectGarbage(
 			continue
 		}
 
-		if err := st.DeleteAppSnapshot(ctx, snap.Digest); err != nil && !errors.Is(err, store.ErrNotFound) {
-			report.Errors++
-			// Keep in live set so we do not delete its blobs while row remains.
-			keptDigests = append(keptDigests, snap.Digest)
-			continue
+		// Delete external state (M2 shared-root tree and manifest object) before
+		// removing the app_snapshots DB row so transient cleanup failures remain
+		// discoverable and self-healing on the next GC pass.
+		cleanupFailed := false
+		if sharedRoot != "" {
+			removed, remErr := RemoveFromSharedRoot(sharedRoot, subPathRoot, snap.Digest)
+			if remErr != nil {
+				report.Errors++
+				cleanupFailed = true
+			} else if removed {
+				report.DeletedSharedTrees++
+			}
 		}
-		report.DeletedSnapshots++
 
 		manifestPath := appsnapshot.ManifestStoragePath(hubID, snap.Digest)
 		if err := stor.Delete(ctx, manifestPath); err == nil {
 			report.DeletedManifests++
 		} else if !errors.Is(err, storage.ErrNotFound) {
 			report.Errors++
+			cleanupFailed = true
 		}
 
-		if sharedRoot != "" {
-			removed, remErr := RemoveFromSharedRoot(sharedRoot, subPathRoot, snap.Digest)
-			if remErr != nil {
-				report.Errors++
-			} else if removed {
-				report.DeletedSharedTrees++
-			}
+		if cleanupFailed {
+			keptDigests = append(keptDigests, snap.Digest)
+			continue
 		}
+
+		if err := st.DeleteAppSnapshot(ctx, snap.Digest); err != nil && !errors.Is(err, store.ErrNotFound) {
+			report.Errors++
+			continue
+		}
+		report.DeletedSnapshots++
 	}
 
 	// ── Step 3: Sweep unreferenced blobs older than grace ───────────────
