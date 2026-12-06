@@ -1771,3 +1771,113 @@ func TestProjectGitHub_PermissionsRoundTripAndNextMint(t *testing.T) {
 	delDenied := doRequestAsUser(t, srv, viewer, http.MethodDelete, "/api/v1/projects/"+proj.ID+"/github-permissions", nil)
 	assert.Equal(t, http.StatusForbidden, delDenied.Code, delDenied.Body.String())
 }
+
+// Workflows is opt-in through custom permissions: the defaults never request
+// it even when the App grants it, PUT accepts only "write" or empty (GitHub
+// has no read level for workflows), and once stored the read model and the
+// next mint both carry it.
+func TestProjectGitHub_WorkflowsPermissionOptIn(t *testing.T) {
+	fakeAPI := newProjectGitHubFakeAPI(t, "workflows-app", map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"issues":        "write",
+		"metadata":      "read",
+		"workflows":     "write",
+	})
+	srv, st, admin := setupProjectGitHubTestHub(t, fakeAPI)
+	ctx := context.Background()
+
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: 8411,
+		AccountLogin:   "acme",
+		AccountType:    "Organization",
+		AppID:          1,
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	proj := &store.Project{
+		ID:        tid("pg-perm-wf"),
+		Name:      "pg-perm-wf",
+		Slug:      tid("pg-perm-wf"),
+		GitRemote: fakeAPI.srv.URL + "/acme/wf-repo",
+		CreatedBy: admin.ID,
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	bindRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/projects/"+proj.ID+"/github-installation", map[string]int64{"installation_id": 8411})
+	require.Equal(t, http.StatusOK, bindRec.Code, bindRec.Body.String())
+
+	permsPath := "/api/v1/projects/" + proj.ID + "/github-permissions"
+
+	// 1. Default mode never requests workflows, even though the App grants it.
+	reloaded, err := st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+	_, _, err = srv.mintGitHubAppToken(ctx, reloaded)
+	require.NoError(t, err)
+	assert.NotContains(t, fakeAPI.lastMintPerms(), "workflows")
+
+	getDefault := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, getDefault.Code, getDefault.Body.String())
+	var defaultResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(getDefault.Body.Bytes(), &defaultResp))
+	assert.Equal(t, "default", defaultResp.Permissions.Mode)
+	assert.NotContains(t, defaultResp.Permissions.Requested, "workflows")
+	assert.NotContains(t, defaultResp.Permissions.Effective, "workflows")
+	assert.Equal(t, "write", defaultResp.Permissions.AppGranted["workflows"])
+
+	// 2. PUT rejects workflows levels other than "write", storing nothing.
+	for name, level := range map[string]string{"read": "read", "admin": "admin"} {
+		t.Run("put rejects workflows "+name, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPut, permsPath, map[string]string{
+				"contents":  "write",
+				"metadata":  "read",
+				"workflows": level,
+			})
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			var errResp ErrorResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+			assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+			assert.Equal(t, `workflows must be "write" or empty: GitHub has no read level for workflows`, errResp.Error.Message)
+			got, err := st.GetProject(ctx, proj.ID)
+			require.NoError(t, err)
+			assert.Nil(t, got.GitHubPermissions, "nothing stored")
+		})
+	}
+
+	// 3. PUT accepts workflows=write and returns the stored set.
+	want := map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"metadata":      "read",
+		"workflows":     "write",
+	}
+	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, permsPath, want)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+	var putResp map[string]string
+	require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &putResp))
+	assert.Equal(t, want, putResp)
+
+	getPerms := doRequestAsUser(t, srv, admin, http.MethodGet, permsPath, nil)
+	require.Equal(t, http.StatusOK, getPerms.Code, getPerms.Body.String())
+	var stored map[string]string
+	require.NoError(t, json.Unmarshal(getPerms.Body.Bytes(), &stored))
+	assert.Equal(t, want, stored)
+
+	// 4. The read model shows the workflows row as requested, granted and effective.
+	getCustom := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/projects/"+proj.ID+"/github", nil)
+	require.Equal(t, http.StatusOK, getCustom.Code, getCustom.Body.String())
+	var customResp ProjectGitHubResponse
+	require.NoError(t, json.Unmarshal(getCustom.Body.Bytes(), &customResp))
+	assert.Equal(t, "custom", customResp.Permissions.Mode)
+	assert.Equal(t, want, customResp.Permissions.Requested)
+	assert.Equal(t, "write", customResp.Permissions.AppGranted["workflows"])
+	assert.Equal(t, want, customResp.Permissions.Effective)
+	assert.Empty(t, customResp.Permissions.Capped)
+
+	// 5. The next mint requests workflows:write.
+	reloaded, err = st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+	_, _, err = srv.mintGitHubAppToken(ctx, reloaded)
+	require.NoError(t, err)
+	assert.Equal(t, want, fakeAPI.lastMintPerms())
+}

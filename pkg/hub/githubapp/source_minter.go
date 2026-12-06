@@ -47,6 +47,11 @@ func TokenPermissionsFromScope(scope source.CredentialScope) (TokenPermissions, 
 			perms.Checks = val
 		case "actions":
 			perms.Actions = val
+		case "workflows":
+			if val != "write" {
+				return TokenPermissions{}, fmt.Errorf("githubapp: invalid permission level %q for %q: only \"write\" is supported", rawVal, k)
+			}
+			perms.Workflows = val
 		default:
 			return TokenPermissions{}, fmt.Errorf("githubapp: unknown permission %q", k)
 		}
@@ -78,6 +83,9 @@ func TokenPermissionsToMap(perms TokenPermissions) map[string]string {
 	}
 	if perms.Actions != "" {
 		out["actions"] = perms.Actions
+	}
+	if perms.Workflows != "" {
+		out["workflows"] = perms.Workflows
 	}
 	return out
 }

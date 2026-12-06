@@ -50,7 +50,7 @@ If a project has no usable installation, agents fall back to a `GITHUB_TOKEN` se
    | **Issues** | Read and write |
    | **Metadata** | Read-only (selected automatically) |
 
-   Add **Checks** or **Actions** only if you also give a project those token permissions (see [Token permissions](/scion/hosted/user/github/#token-permissions)).
+   Add **Checks**, **Actions** or **Workflows** only if you also give a project those token permissions (see [Token permissions](/scion/hosted/user/github/#token-permissions)). **Workflows** (read and write; GitHub offers no read-only level) is what lets agents push changes to `.github/workflows/`; **Actions** does not. With it, an agent in a project that opts in can change workflows that run with the repository's secrets, so grant it only if some project needs it.
 
    :::caution[Token permissions are capped at the App's permissions]
    For a project without its own token permissions, the Hub caps the defaults at what the App grants: it drops any permission the App lacks and lowers `write` to `read` where the App grants only read. An App with only **Contents** and **Metadata**, for example, gets git-only tokens and stays healthy (`ok`) as long as at least one default permission overlaps. The Hub refuses the token and marks the project `degraded` (`permission_denied`) if the App grants none of the defaults, or fails closed (`token_mint_failed`) if it can't read the App's permissions.

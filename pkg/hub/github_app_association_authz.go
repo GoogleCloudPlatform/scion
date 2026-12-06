@@ -493,7 +493,8 @@ func (c *githubRepoAccessCache) invalidateProject(projectID string) {
 }
 
 // hasUsableStoredGitHubPermissions reports whether stored names at least one
-// known permission field with a valid level ("read" or "write").
+// known permission field with a valid level ("read" or "write"; only "write"
+// for workflows).
 func hasUsableStoredGitHubPermissions(stored *store.GitHubTokenPermissions) bool {
 	if stored == nil {
 		return false
@@ -510,7 +511,7 @@ func hasUsableStoredGitHubPermissions(stored *store.GitHubTokenPermissions) bool
 			return true
 		}
 	}
-	return false
+	return stored.Workflows == "write"
 }
 
 // effectiveGitHubTokenPermissions computes the effective GitHub App
@@ -536,10 +537,13 @@ func effectiveGitHubTokenPermissions(
 // nothing usable is stored) DefaultTokenPermissions intersected with the App's
 // granted permissions:
 //
-//   - Only the six known fields are ever requested, each as "read" or
-//     "write"; any other stored value is dropped.
+//   - Only the seven known fields are ever requested, each as "read" or
+//     "write" (workflows only as "write"); any other stored value is dropped.
 //   - "write" survives only when grant.WriteAllowed; otherwise it is
-//     lowered to "read". Nothing is ever added above the stored value.
+//     lowered to "read", except workflows, which has no "read" level and is
+//     dropped. Nothing is ever added above the stored value: when usable
+//     stored permissions scope to nothing under grant (workflows alone under
+//     a read-only grant), ok is false rather than falling back to defaults.
 //   - When nothing usable is stored, DefaultTokenPermissions is intersected
 //     with appPermissions (and write fields lowered to read for a pull-only
 //     grant). If appPermissions is nil/empty or shares no permissions with
@@ -573,6 +577,7 @@ func githubTokenPermissionsForGrant(
 			Metadata:     level(p.Metadata),
 			Checks:       level(p.Checks),
 			Actions:      level(p.Actions),
+			Workflows:    githubapp.WriteOnlyLevel(level(p.Workflows)),
 		}
 	}
 	if stored != nil {
@@ -583,10 +588,14 @@ func githubTokenPermissionsForGrant(
 			Metadata:     stored.Metadata,
 			Checks:       stored.Checks,
 			Actions:      stored.Actions,
+			Workflows:    stored.Workflows,
 		})
 	}
 	if perms != (githubapp.TokenPermissions{}) {
 		return perms, false, true
+	}
+	if hasUsableStoredGitHubPermissions(stored) {
+		return githubapp.TokenPermissions{}, false, false
 	}
 	perms = scope(githubapp.IntersectTokenPermissions(githubapp.DefaultTokenPermissions(), appPermissions))
 	if perms == (githubapp.TokenPermissions{}) {
@@ -602,7 +611,8 @@ func validGitHubTokenPermissionLevel(v string) bool {
 }
 
 // validateGitHubTokenPermissions checks every field of a project GitHub token
-// permission set, returning the name of the first invalid field.
+// permission set. For the first invalid field it returns a client-safe
+// message naming the field and its accepted levels.
 func validateGitHubTokenPermissions(p store.GitHubTokenPermissions) (string, bool) {
 	for _, f := range []struct{ name, value string }{
 		{"contents", p.Contents},
@@ -613,8 +623,11 @@ func validateGitHubTokenPermissions(p store.GitHubTokenPermissions) (string, boo
 		{"actions", p.Actions},
 	} {
 		if !validGitHubTokenPermissionLevel(f.value) {
-			return f.name, false
+			return fmt.Sprintf("%s must be \"read\", \"write\" or empty", f.name), false
 		}
+	}
+	if p.Workflows != "" && p.Workflows != "write" {
+		return "workflows must be \"write\" or empty: GitHub has no read level for workflows", false
 	}
 	return "", true
 }
