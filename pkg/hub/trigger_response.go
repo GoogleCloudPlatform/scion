@@ -322,9 +322,22 @@ type TriggerEventDetailResponse struct {
 	Payload json.RawMessage   `json:"payload,omitempty"`
 }
 
-// webhookEndpointIngressURL returns the full public ingress URL for endpointID.
-func (s *Server) webhookEndpointIngressURL(endpointID string) string {
-	base := strings.TrimRight(s.HubEndpointFor(HubEndpointForWebhooks), "/")
+// webhookEndpointIngressURL returns the externally reachable ingress URL for
+// endpointID. Only HMAC-authenticated endpoints advertise PublicIngress;
+// hub_token endpoints require authenticated Scion credentials (which are
+// stripped on public_ingress) and stay on Public (falling back to Operator).
+func (s *Server) webhookEndpointIngressURL(endpointID, authMode string) string {
+	var base string
+	if authMode == store.WebhookAuthModeHubToken {
+		eps := s.HubEndpoints()
+		base = eps.Public
+		if base == "" {
+			base = eps.Operator
+		}
+	} else {
+		base = s.HubEndpointFor(HubEndpointForWebhooks)
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	return base + "/api/v1/hooks/" + endpointID
 }
 
@@ -383,7 +396,7 @@ func (s *Server) buildWebhookEndpointResponseWithCache(ctx context.Context, ep s
 		ProjectID:           ep.ProjectID,
 		Name:                ep.Name,
 		Description:         ep.Description,
-		URL:                 s.webhookEndpointIngressURL(ep.ID),
+		URL:                 s.webhookEndpointIngressURL(ep.ID, authMode),
 		AuthMode:            authMode,
 		AllowProjectAgents:  ep.AllowProjectAgents,
 		SignatureMode:       ep.SignatureMode,

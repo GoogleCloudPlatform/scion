@@ -108,7 +108,7 @@ func (s *Server) jiraNow() time.Time {
 }
 
 func (s *Server) jiraWebhookURL() string {
-	base := strings.TrimRight(strings.TrimSpace(s.HubEndpoints().Public), "/")
+	base := strings.TrimRight(strings.TrimSpace(s.HubEndpointFor(HubEndpointForWebhooks)), "/")
 	if base == "" {
 		return "/api/v1/webhooks/jira"
 	}

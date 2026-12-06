@@ -84,6 +84,9 @@ func TestPublicIngressRoutes_DenyAllOthers(t *testing.T) {
 		{http.MethodGet, "/.well-known/openid-configuration/extra"},
 		{http.MethodPost, "/healthz"},
 		{http.MethodGet, "/api/v1/webhooks/github"},
+		{http.MethodGet, "/api/v1/webhooks/jira"},
+		{http.MethodPost, "//api/v1/webhooks/jira"},
+		{http.MethodPost, "/api/v1/webhooks/%6aira"},
 		{http.MethodGet, "/api/v1/hooks/11111111-1111-4111-8111-111111111111"},
 		{http.MethodPost, "/api/v1/hooks/not-a-uuid"},
 	}
@@ -141,6 +144,7 @@ func TestPublicIngressRoutes_NoIdentityLeak(t *testing.T) {
 		{http.MethodGet, "/.well-known/jwks.json"},
 		{http.MethodPost, "/api/v1/hooks/" + epID},
 		{http.MethodPost, "/api/v1/webhooks/github"},
+		{http.MethodPost, "/api/v1/webhooks/jira"},
 	}
 
 	for _, rt := range routes {
@@ -221,6 +225,14 @@ func TestPublicIngress_AllowlistPositivePaths(t *testing.T) {
 		assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
 		assert.NotEqual(t, "no-store", rec.Header().Get("Cache-Control"))
 		assert.NotEqual(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+		if path == "/.well-known/openid-configuration" {
+			var doc struct {
+				Issuer  string `json:"issuer"`
+				JWKSURI string `json:"jwks_uri"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+			assert.Equal(t, piTestPublicOrigin+"/.well-known/jwks.json", doc.JWKSURI)
+		}
 	}
 
 	// 3. POST /api/v1/hooks/{id} with valid scion_v1 HMAC signature succeeds.
@@ -295,6 +307,87 @@ func TestPublicIngress_AllowlistPositivePaths(t *testing.T) {
 					"expected 401/403 for %s, got %d: %s", tc.name, recBad.Code, recBad.Body.String())
 			})
 		}
+	})
+
+	// 5. POST /api/v1/webhooks/jira with valid X-Hub-Signature succeeds,
+	// forged identity headers are stripped/ignored, invalid/missing signature
+	// is rejected, and disabling the webhooks category returns 404.
+	t.Run("POST /api/v1/webhooks/jira HMAC-SHA256", func(t *testing.T) {
+		const jiraSecret = "jira-whsec-public-ingress-test"
+		setExperimentOverrides(t, srv, map[string]bool{
+			experiments.HubPublicIngress: true,
+			experiments.Triggers:         true,
+			experiments.JiraIntegration:  true,
+		})
+		srv.mu.Lock()
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL:         "https://acme.atlassian.net",
+			CloudID:         "11111111-2222-4333-8444-555555555555",
+			WebhooksEnabled: true,
+		}
+		srv.mu.Unlock()
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, jiraSecret, "Jira webhook secret", "admin"))
+
+		assert.Equal(t, piTestPublicOrigin+"/api/v1/webhooks/jira", srv.jiraWebhookURL())
+
+		jiraPayload := []byte(`{"webhookEvent":"jira:issue_updated","timestamp":1700000000000,"issue":{"id":"10001","key":"PROJ-1"}}`)
+		mac := hmac.New(sha256.New, []byte(jiraSecret))
+		mac.Write(jiraPayload)
+		validSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+		reqValid := httptest.NewRequest(http.MethodPost, piTestPublicOrigin+"/api/v1/webhooks/jira", bytes.NewReader(jiraPayload))
+		reqValid.Host = piTestPublicHost
+		reqValid.Header.Set("Content-Type", "application/json")
+		reqValid.Header.Set("X-Hub-Signature", validSig)
+		reqValid.Header.Set("X-Atlassian-Webhook-Identifier", "jira-deliv-1")
+		reqValid.Header.Set("X-Goog-IAP-JWT-Assertion", "forged-iap")
+		reqValid.Header.Set("Authorization", "Bearer "+testDevToken)
+		reqValid.Header.Set("X-Scion-Signature", "should-be-stripped")
+		recValid := httptest.NewRecorder()
+		h.ServeHTTP(recValid, reqValid)
+		assert.True(t, recValid.Code == http.StatusOK || recValid.Code == http.StatusAccepted,
+			"expected 200/202 for valid Jira webhook, got %d: %s", recValid.Code, recValid.Body.String())
+		assert.Equal(t, "nosniff", recValid.Header().Get("X-Content-Type-Options"))
+		assert.Equal(t, "no-referrer", recValid.Header().Get("Referrer-Policy"))
+
+		for _, tc := range []struct {
+			name string
+			sig  string
+		}{
+			{"missing signature", ""},
+			{"invalid signature", "sha256=deadbeef"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reqBad := httptest.NewRequest(http.MethodPost, piTestPublicOrigin+"/api/v1/webhooks/jira", bytes.NewReader(jiraPayload))
+				reqBad.Host = piTestPublicHost
+				reqBad.Header.Set("Content-Type", "application/json")
+				reqBad.Header.Set("X-Atlassian-Webhook-Identifier", "jira-deliv-bad")
+				if tc.sig != "" {
+					reqBad.Header.Set("X-Hub-Signature", tc.sig)
+				}
+				recBad := httptest.NewRecorder()
+				h.ServeHTTP(recBad, reqBad)
+				assert.True(t, recBad.Code == http.StatusUnauthorized || recBad.Code == http.StatusForbidden,
+					"expected 401/403 for %s, got %d: %s", tc.name, recBad.Code, recBad.Body.String())
+			})
+		}
+
+		// Disabling the webhooks category causes HostRoleGuard to return 404.
+		srv.mu.Lock()
+		srv.config.PublicIngress.DisabledCategories = []string{config.PublicIngressCategoryWebhooks}
+		srv.mu.Unlock()
+		t.Cleanup(func() {
+			srv.mu.Lock()
+			srv.config.PublicIngress.DisabledCategories = nil
+			srv.mu.Unlock()
+		})
+		reqDisabled := httptest.NewRequest(http.MethodPost, piTestPublicOrigin+"/api/v1/webhooks/jira", bytes.NewReader(jiraPayload))
+		reqDisabled.Host = piTestPublicHost
+		reqDisabled.Header.Set("Content-Type", "application/json")
+		reqDisabled.Header.Set("X-Hub-Signature", validSig)
+		recDisabled := httptest.NewRecorder()
+		h.ServeHTTP(recDisabled, reqDisabled)
+		assert.Equal(t, http.StatusNotFound, recDisabled.Code)
 	})
 }
 

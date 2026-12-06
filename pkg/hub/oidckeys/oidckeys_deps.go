@@ -32,6 +32,20 @@ type OIDCDeps interface {
 	KeyManager() *OIDCKeyManager
 	// IssuerURL is the issuer the discovery document and tokens name.
 	IssuerURL() string
+	// JWKSBaseURL is the base origin advertised in the discovery document's
+	// jwks_uri (<JWKSBaseURL>/.well-known/jwks.json). When empty,
+	// HandleOIDCDiscovery falls back to IssuerURL().
+	//
+	// When server.hub.public_ingress.url is active (and the "oidc" category
+	// is not disabled), the hub returns the public-ingress origin here so
+	// unauthenticated relying parties behind IAP can fetch JWKS, while
+	// IssuerURL() remains public_url by default to preserve existing token
+	// "iss" claims. Note (RFC 8414 / OIDC Discovery 1.0 §4.3): strict OIDC
+	// relying parties (GCP Workload Identity Federation, AWS IAM OIDC,
+	// Kubernetes, go-oidc) reject discovery documents whose "issuer" does
+	// not match the discovery origin; operators integrating strict RPs
+	// should set oidc.issuer_url to server.hub.public_ingress.url.
+	JWKSBaseURL() string
 	// TokenLifetime is the validity of an issued identity token.
 	TokenLifetime() time.Duration
 	// TokenRateLimiter limits identity token requests per agent. It

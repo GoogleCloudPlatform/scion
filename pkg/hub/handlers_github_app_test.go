@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -53,6 +55,109 @@ func TestHandleGetGitHubApp(t *testing.T) {
 	if resp.Configured {
 		t.Error("expected configured=false for default config")
 	}
+}
+
+func TestHandleGetGitHubApp_PublicIngressURLs(t *testing.T) {
+	const (
+		hubOrigin    = "https://hub.example.com"
+		publicOrigin = "https://public.example.com"
+	)
+
+	setExperiment := func(t *testing.T, srv *Server, enabled bool) {
+		t.Helper()
+		var active []experiments.Experiment
+		for _, e := range srv.experimentRegistry().All() {
+			if e.Name == experiments.HubPublicIngress {
+				e.Default = enabled
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, nil)
+		if err != nil {
+			t.Fatalf("NewRegistry: %v", err)
+		}
+		srv.experiments = reg
+	}
+
+	t.Run("public ingress active", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.HubEndpoints = &HubEndpoints{Operator: hubOrigin, Public: hubOrigin}
+		srv.config.PublicIngress = config.PublicIngressConfig{URL: publicOrigin}
+		setExperiment(t, srv, true)
+
+		rec := doRequest(t, srv, http.MethodGet, "/api/v1/github-app", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp GitHubAppConfigResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got, want := resp.WebhookURL, publicOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("webhook_url = %q, want %q", got, want)
+		}
+		if got, want := resp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("setup_url = %q, want %q", got, want)
+		}
+
+		// PUT /api/v1/github-app also advertises webhook_url and setup_url.
+		webhooksEnabled := true
+		putRec := doRequest(t, srv, http.MethodPut, "/api/v1/github-app", GitHubAppConfigUpdateRequest{
+			WebhooksEnabled: &webhooksEnabled,
+		})
+		if putRec.Code != http.StatusOK {
+			t.Fatalf("PUT expected 200, got %d: %s", putRec.Code, putRec.Body.String())
+		}
+		var putResp GitHubAppConfigResponse
+		if err := json.NewDecoder(putRec.Body).Decode(&putResp); err != nil {
+			t.Fatalf("PUT decode: %v", err)
+		}
+		if got, want := putResp.WebhookURL, publicOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("PUT webhook_url = %q, want %q", got, want)
+		}
+		if got, want := putResp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("PUT setup_url = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("public ingress unset", func(t *testing.T) {
+		srv, _ := testServer(t)
+		srv.config.HubEndpoints = &HubEndpoints{Operator: hubOrigin, Public: hubOrigin}
+		setExperiment(t, srv, false)
+
+		rec := doRequest(t, srv, http.MethodGet, "/api/v1/github-app", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp GitHubAppConfigResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got, want := resp.WebhookURL, hubOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("webhook_url = %q, want %q", got, want)
+		}
+		if got, want := resp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("setup_url = %q, want %q", got, want)
+		}
+
+		webhooksEnabled := true
+		putRec := doRequest(t, srv, http.MethodPut, "/api/v1/github-app", GitHubAppConfigUpdateRequest{
+			WebhooksEnabled: &webhooksEnabled,
+		})
+		if putRec.Code != http.StatusOK {
+			t.Fatalf("PUT expected 200, got %d: %s", putRec.Code, putRec.Body.String())
+		}
+		var putResp GitHubAppConfigResponse
+		if err := json.NewDecoder(putRec.Body).Decode(&putResp); err != nil {
+			t.Fatalf("PUT decode: %v", err)
+		}
+		if got, want := putResp.WebhookURL, hubOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("PUT webhook_url = %q, want %q", got, want)
+		}
+		if got, want := putResp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("PUT setup_url = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestHandleUpdateGitHubApp(t *testing.T) {

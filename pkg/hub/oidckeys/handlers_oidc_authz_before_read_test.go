@@ -68,6 +68,7 @@ func (f *oidcFakeRateLimiter) Allow(string) bool { return f.allow }
 
 type oidcFakeDeps struct {
 	km              *OIDCKeyManager
+	jwksBaseURL     string
 	caller          OIDCCallerAgent
 	hasCaller       bool
 	rateLimiter     OIDCRateLimiter
@@ -78,6 +79,7 @@ type oidcFakeDeps struct {
 
 func (d *oidcFakeDeps) KeyManager() *OIDCKeyManager       { return d.km }
 func (d *oidcFakeDeps) IssuerURL() string                 { return "https://hub.example.test" }
+func (d *oidcFakeDeps) JWKSBaseURL() string               { return d.jwksBaseURL }
 func (d *oidcFakeDeps) TokenLifetime() time.Duration      { return 5 * time.Minute }
 func (d *oidcFakeDeps) TokenRateLimiter() OIDCRateLimiter { return d.rateLimiter }
 func (d *oidcFakeDeps) Agents() OIDCAgentReader           { return d.agents }

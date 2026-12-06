@@ -1359,6 +1359,14 @@ type OIDCProviderConfig struct {
 	// IssuerURL is the OIDC issuer URL (the "iss" claim in identity tokens).
 	// Must be a valid HTTPS URL in hosted mode (HTTP allowed in workstation mode).
 	// Defaults to the Hub endpoint if empty.
+	//
+	// When server.hub.public_ingress.url is active, /.well-known/openid-configuration
+	// advertises jwks_uri on the public-ingress origin while keeping issuer as
+	// public_url by default (preserving existing token "iss" claims). Strict OIDC
+	// relying parties (RFC 8414 / OIDC Discovery 1.0 §4.3, such as GCP Workload
+	// Identity Federation, AWS IAM OIDC, Kubernetes, and go-oidc) reject discovery
+	// documents where issuer != discovery origin; set issuer_url to
+	// server.hub.public_ingress.url when integrating strict relying parties.
 	IssuerURL string `json:"issuer_url,omitempty" yaml:"issuer_url,omitempty" koanf:"issuer_url"`
 	// Enabled controls whether the OIDC IdP feature is active. Default: false.
 	Enabled bool `json:"enabled" yaml:"enabled" koanf:"enabled"`

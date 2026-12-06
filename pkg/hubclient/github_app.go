@@ -82,6 +82,8 @@ type GitHubAppConfig struct {
 	PrivateKeyOverridesSecret bool                     `json:"private_key_overrides_secret,omitempty"`
 	HasWebhookSecret          bool                     `json:"has_webhook_secret"`
 	InstallationURL           string                   `json:"installation_url,omitempty"`
+	WebhookURL                string                   `json:"webhook_url,omitempty"`
+	SetupURL                  string                   `json:"setup_url,omitempty"`
 	Triggers                  *GitHubTriggersReadiness `json:"triggers,omitempty"`
 }
 

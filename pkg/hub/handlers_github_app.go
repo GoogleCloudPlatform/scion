@@ -58,6 +58,8 @@ type GitHubAppConfigResponse struct {
 	PrivateKeyOverridesSecret bool                     `json:"private_key_overrides_secret,omitempty"`
 	HasWebhookSecret          bool                     `json:"has_webhook_secret"`
 	InstallationURL           string                   `json:"installation_url,omitempty"`
+	WebhookURL                string                   `json:"webhook_url,omitempty"`
+	SetupURL                  string                   `json:"setup_url,omitempty"`
 	ExtraReposPolicy          string                   `json:"extra_repos_policy,omitempty"`
 	RateLimit                 *githubapp.RateLimitInfo `json:"rate_limit,omitempty"`
 	Triggers                  *GitHubTriggersReadiness `json:"triggers,omitempty"`
@@ -136,6 +138,8 @@ func (s *Server) handleGetGitHubApp(w http.ResponseWriter, r *http.Request) {
 		PrivateKeyOverridesSecret: keyStatus.overridesSecret,
 		HasWebhookSecret:          hasWebhookSecret,
 		InstallationURL:           cfg.InstallationURL,
+		WebhookURL:                githubAppWebhookURL(s.HubEndpointFor(HubEndpointForWebhooks)),
+		SetupURL:                  githubAppSetupURL(s.HubEndpoints()),
 		ExtraReposPolicy:          config.NormalizeGitHubExtraReposPolicy(cfg.ExtraReposPolicy),
 		RateLimit:                 rateLimit,
 		Triggers:                  triggers,
@@ -267,8 +271,37 @@ func (s *Server) handleUpdateGitHubApp(w http.ResponseWriter, r *http.Request) {
 		PrivateKeyOverridesSecret: keyStatus.overridesSecret,
 		HasWebhookSecret:          hasWebhookSecret,
 		InstallationURL:           cfg.InstallationURL,
+		WebhookURL:                githubAppWebhookURL(s.HubEndpointFor(HubEndpointForWebhooks)),
+		SetupURL:                  githubAppSetupURL(s.HubEndpoints()),
 		ExtraReposPolicy:          config.NormalizeGitHubExtraReposPolicy(cfg.ExtraReposPolicy),
 	})
+}
+
+// githubAppWebhookURL returns the externally reachable GitHub App webhook URL
+// (/api/v1/webhooks/github). base is resolved via HubEndpointForWebhooks
+// (PublicIngress when active, falling back to Public).
+func githubAppWebhookURL(base string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		return "/api/v1/webhooks/github"
+	}
+	return base + "/api/v1/webhooks/github"
+}
+
+// githubAppSetupURL returns the GitHub App post-installation Setup URL
+// (/github-app/setup). Setup is an interactive browser redirect and always
+// stays on the authenticated Hub origin (Public, falling back to Operator),
+// never PublicIngress.
+func githubAppSetupURL(eps HubEndpoints) string {
+	base := eps.Public
+	if base == "" {
+		base = eps.Operator
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		return "/github-app/setup"
+	}
+	return base + "/github-app/setup"
 }
 
 // setGitHubAppSecret stores a GitHub App secret via the secrets backend,
