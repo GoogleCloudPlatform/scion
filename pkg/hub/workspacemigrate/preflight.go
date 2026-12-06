@@ -86,12 +86,19 @@ type agentClassification struct {
 	unsupportedRuntime []string
 }
 
+// runtimeRequiresLinuxBroker reports whether a running agent on rt depends on
+// verified Linux host rename/mount semantics (docker, podman) and therefore
+// requires the agent's broker host OS to be positively identified as "linux".
+func runtimeRequiresLinuxBroker(rt string) bool {
+	return rt == "docker" || rt == "podman"
+}
+
 // classifyAgents partitions agents into transitioning (including in-flight
 // reincarnations, in-flight launches/start claims, and active deletions),
 // failed/held deletions, and agents that may still hold a live container
-// (PhaseRunning or ContainerStatusStopQueued) along with any whose runtime is
-// not in allowlist.
-func classifyAgents(agents []store.Agent, allowlist map[string]bool) agentClassification {
+// (PhaseRunning or ContainerStatusStopQueued) along with any whose runtime
+// (or broker host OS, for docker/podman) is not allowed.
+func classifyAgents(agents []store.Agent, allowlist map[string]bool, brokerOS func(string) string) agentClassification {
 	var cls agentClassification
 	for _, ag := range agents {
 		label := ag.Slug
@@ -115,6 +122,20 @@ func classifyAgents(agents []store.Agent, allowlist map[string]bool) agentClassi
 					rtLabel = "unknown"
 				}
 				cls.unsupportedRuntime = append(cls.unsupportedRuntime, fmt.Sprintf("%s (%s)", label, rtLabel))
+				continue
+			}
+			if runtimeRequiresLinuxBroker(rt) {
+				osName := ""
+				if brokerOS != nil {
+					osName = strings.ToLower(strings.TrimSpace(brokerOS(ag.RuntimeBrokerID)))
+				}
+				if osName != "linux" {
+					osLabel := osName
+					if osLabel == "" {
+						osLabel = "unknown-os"
+					}
+					cls.unsupportedRuntime = append(cls.unsupportedRuntime, fmt.Sprintf("%s (%s on %s)", label, rt, osLabel))
+				}
 			}
 		}
 	}
@@ -264,7 +285,7 @@ func (s *Service) Preflight(ctx context.Context, project *store.Project, req Req
 	if err != nil {
 		return res, paths, fmt.Errorf("list project agents: %w", err)
 	}
-	cls := classifyAgents(agents, s.supportedRunningRuntimes())
+	cls := classifyAgents(agents, s.supportedRunningRuntimes(), s.deps.BrokerOS)
 
 	if blocked, detail, affected := transitioningBlock(cls); blocked {
 		res.add(PreflightCheck{

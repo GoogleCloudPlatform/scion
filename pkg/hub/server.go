@@ -3792,9 +3792,10 @@ type Server struct {
 	// ingest commits (token_budget_evaluator.go).
 	tokenBudgetEvaluator *TokenBudgetEvaluator
 
-	// Test seams for workspace migration execution (nil/false in production).
-	workspaceMigrateTestMover workspacemigrate.Mover
-	workspaceMigrateSync      bool
+	// Test seams for workspace migration execution (nil/false/"" in production).
+	workspaceMigrateTestMover  workspacemigrate.Mover
+	workspaceMigrateSync       bool
+	workspaceMigrateTestHostOS string
 
 	// budgetBreachHandler handles P3.2 breach side effects (notifications,
 	// suspend_and_pause sweep, usage.budget analytics) asynchronously outside

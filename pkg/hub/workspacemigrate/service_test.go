@@ -325,8 +325,9 @@ func TestService_HappyPathSharedBackend_OpenFileSurvivesRename(t *testing.T) {
 	ms := newMemStore()
 	tmp := t.TempDir()
 	svc, proj, published := makeTestService(t, ms, tmp, false, nil)
-	// Simulate an allowlisted runtime for the running-agent happy path.
+	// Simulate an allowlisted runtime on a Linux broker for the running-agent happy path.
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	// Add one stopped agent and one running agent on docker.
 	agStopped := &store.Agent{
@@ -446,17 +447,18 @@ func TestService_HappyPathLocalBackend_RestoresDotScion(t *testing.T) {
 		t.Fatalf("state = %q, want completed (%s)", res.Migration.State, res.Migration.ErrorDetail)
 	}
 
-	// User file is in orig-workspace; .scion is NOT in orig-workspace and IS back in projects/<slug>/.scion.
+	// User file is in orig-workspace; .scion is left in orig-workspace (always-copy,
+	// #11012) so running container mounts stay attached, and is copied to projects/<slug>/.scion.
 	destDir := filepath.Join(tmp, "project-configs", proj.Slug+"__"+proj.ID[:8], "shared-dirs", "orig-workspace")
 	if _, err := os.Stat(filepath.Join(destDir, "hello.txt")); err != nil {
 		t.Fatalf("hello.txt missing in orig-workspace: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(destDir, ".scion")); !os.IsNotExist(err) {
-		t.Fatalf(".scion should not remain inside orig-workspace, err=%v", err)
+	if _, err := os.Stat(filepath.Join(destDir, ".scion", "settings.yaml")); err != nil {
+		t.Fatalf(".scion/settings.yaml should remain in orig-workspace under always-copy, err=%v", err)
 	}
 	restoredSettings := filepath.Join(tmp, "projects", proj.Slug, ".scion", "settings.yaml")
 	if _, err := os.Stat(restoredSettings); err != nil {
-		t.Fatalf(".scion/settings.yaml not restored to local project dir: %v", err)
+		t.Fatalf(".scion/settings.yaml not copied to local project dir: %v", err)
 	}
 }
 
@@ -785,7 +787,7 @@ func TestClassifyAgents_InFlightStartClaimAndLaunchAreTransitioning(t *testing.T
 			Runtime:     "docker",
 			LaunchState: "active",
 		},
-	}, allow)
+	}, allow, nil)
 	if len(cls.transitioning) != 2 || cls.transitioning[0] != "ag-claim" || cls.transitioning[1] != "ag-launch" {
 		t.Fatalf("transitioning = %v, want [ag-claim ag-launch]", cls.transitioning)
 	}
@@ -831,20 +833,32 @@ func TestService_PreserveDirConflictBetweenPreflightAndClaim(t *testing.T) {
 	}
 }
 
-// TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only verifies that
-// running Kubernetes agents are allowed (producing a running_agents warning,
-// not a block) only when project storage is positively identified as shared
-// NFSv3 subPath, while Docker, Podman, Cloud Run, Filestore CSI, NFSv4.x, and
-// unidentified Kubernetes configurations fail closed with
-// running_unsupported_runtime.
-func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
+// TestSupportedRunningRuntimesForStorage_AllowlistMatrix verifies every row of
+// the backend- and broker-OS-aware running-runtime allowlist (design §3,
+// ptone/scion#11012 §3):
+//   - kubernetes on claim-backed NFSv3 subPath (unchanged from slice 1);
+//   - docker & podman on Linux local (explicit or nil default) and Linux NFSv3;
+//   - everything else (darwin, unknown/remote broker OS, apple/container,
+//     cloudrun, unknown runtime, gke-shared-volume, cloudrun-volume, NFSv4.x,
+//     legacy split flags, missing mount_root, incomplete shares) fails closed
+//     with running_unsupported_runtime.
+func TestSupportedRunningRuntimesForStorage_AllowlistMatrix(t *testing.T) {
 	ctx := context.Background()
 
+	localExplicit := &config.V1ProjectStorageConfig{Backend: "local"}
 	nfsV3PVDefault := &config.V1ProjectStorageConfig{
 		Backend: "nfs",
 		NFS: &config.V1NFSConfig{
 			MountRoot: "/mnt/nfs",
 			Shares:    []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+		},
+	}
+	nfsV3Inline := &config.V1ProjectStorageConfig{
+		Backend: "nfs",
+		NFS: &config.V1NFSConfig{
+			MountRoot:    "/mnt/nfs",
+			MountOptions: "vers=3,hard",
+			Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
 		},
 	}
 	nfsV3Explicit := &config.V1ProjectStorageConfig{
@@ -863,28 +877,49 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
 		},
 	}
+	nfsV41 := &config.V1ProjectStorageConfig{
+		Backend: "nfs",
+		NFS: &config.V1NFSConfig{
+			MountRoot:    "/mnt/nfs",
+			MountOptions: "vers=4.1,hard",
+			Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+		},
+	}
+	gkeVolume := &config.V1ProjectStorageConfig{
+		Backend:         "gke-shared-volume",
+		GKESharedVolume: &config.V1GKESharedVolumeConfig{VolumeName: "v", PVClaimName: "pvc"},
+	}
+	cloudRunVolume := &config.V1ProjectStorageConfig{
+		Backend:        "cloudrun-volume",
+		CloudRunVolume: &config.V1CloudRunVolumeConfig{VolumeName: "v"},
+	}
 
 	cases := []struct {
 		name      string
 		runtime   string
+		brokerOS  string // "" simulates unknown / remote broker OS
 		storage   *config.V1ProjectStorageConfig
 		wantAllow bool
 	}{
+		// --- Kubernetes (unchanged from slice 1) ---
 		{
-			name:      "kubernetes on NFSv3 default mount options with claim-backed PV",
+			name:      "kubernetes on NFSv3 default mount options with claim-backed PV (remote/unknown broker OS)",
 			runtime:   "kubernetes",
+			brokerOS:  "",
 			storage:   nfsV3PVDefault,
 			wantAllow: true,
 		},
 		{
 			name:      "kubernetes on NFSv3 explicit vers=3 with static PV",
 			runtime:   "kubernetes",
+			brokerOS:  "",
 			storage:   nfsV3Explicit,
 			wantAllow: true,
 		},
 		{
 			name:      "kubernetes on NFSv3 explicit nfsvers=3 with static PV",
 			runtime:   "kubernetes",
+			brokerOS:  "",
 			storage:   nfsV3Nfsvers,
 			wantAllow: true,
 		},
@@ -928,16 +963,9 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			wantAllow: false,
 		},
 		{
-			name:    "kubernetes on inline NFS share without PVName stays denied even with vers=3",
-			runtime: "kubernetes",
-			storage: &config.V1ProjectStorageConfig{
-				Backend: "nfs",
-				NFS: &config.V1NFSConfig{
-					MountRoot:    "/mnt/nfs",
-					MountOptions: "vers=3,hard",
-					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
-				},
-			},
+			name:      "kubernetes on inline NFS share without PVName stays denied even with vers=3",
+			runtime:   "kubernetes",
+			storage:   nfsV3Inline,
 			wantAllow: false,
 		},
 		{
@@ -985,64 +1013,37 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			wantAllow: false,
 		},
 		{
-			name:      "docker on NFSv3 stays denied",
-			runtime:   "docker",
-			storage:   nfsV3PVDefault,
-			wantAllow: false,
-		},
-		{
-			name:      "podman on NFSv3 stays denied",
-			runtime:   "podman",
-			storage:   nfsV3PVDefault,
-			wantAllow: false,
-		},
-		{
-			name:      "cloudrun on NFSv3 stays denied",
-			runtime:   "cloudrun",
-			storage:   nfsV3PVDefault,
-			wantAllow: false,
-		},
-		{
 			name:      "kubernetes with nil storage config fails closed",
 			runtime:   "kubernetes",
+			brokerOS:  "linux",
 			storage:   nil,
 			wantAllow: false,
 		},
 		{
 			name:      "kubernetes on local backend stays denied",
 			runtime:   "kubernetes",
-			storage:   &config.V1ProjectStorageConfig{Backend: "local"},
+			brokerOS:  "linux",
+			storage:   localExplicit,
 			wantAllow: false,
 		},
 		{
-			name:    "kubernetes on gke-shared-volume (Filestore CSI) stays denied",
-			runtime: "kubernetes",
-			storage: &config.V1ProjectStorageConfig{
-				Backend:         "gke-shared-volume",
-				GKESharedVolume: &config.V1GKESharedVolumeConfig{VolumeName: "v", PVClaimName: "pvc"},
-			},
+			name:      "kubernetes on gke-shared-volume (Filestore CSI) stays denied",
+			runtime:   "kubernetes",
+			brokerOS:  "linux",
+			storage:   gkeVolume,
 			wantAllow: false,
 		},
 		{
-			name:    "kubernetes on cloudrun-volume stays denied",
-			runtime: "kubernetes",
-			storage: &config.V1ProjectStorageConfig{
-				Backend:        "cloudrun-volume",
-				CloudRunVolume: &config.V1CloudRunVolumeConfig{VolumeName: "v"},
-			},
+			name:      "kubernetes on cloudrun-volume stays denied",
+			runtime:   "kubernetes",
+			brokerOS:  "linux",
+			storage:   cloudRunVolume,
 			wantAllow: false,
 		},
 		{
-			name:    "kubernetes on NFSv4.1 stays denied",
-			runtime: "kubernetes",
-			storage: &config.V1ProjectStorageConfig{
-				Backend: "nfs",
-				NFS: &config.V1NFSConfig{
-					MountRoot:    "/mnt/nfs",
-					MountOptions: "vers=4.1,hard",
-					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
-				},
-			},
+			name:      "kubernetes on NFSv4.1 stays denied",
+			runtime:   "kubernetes",
+			storage:   nfsV41,
 			wantAllow: false,
 		},
 		{
@@ -1053,7 +1054,7 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 				NFS: &config.V1NFSConfig{
 					MountRoot:    "/mnt/nfs",
 					MountOptions: "nfsvers=4,hard",
-					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
 				},
 			},
 			wantAllow: false,
@@ -1066,7 +1067,7 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 				NFS: &config.V1NFSConfig{
 					MountRoot:    "/mnt/nfs",
 					MountOptions: "hard,noatime",
-					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
 				},
 			},
 			wantAllow: false,
@@ -1092,6 +1093,190 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			},
 			wantAllow: false,
 		},
+
+		// --- Docker & Podman on Linux local + Linux NFSv3 (#11012 §3) ---
+		{
+			name:      "docker on Linux local explicit allowed",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   localExplicit,
+			wantAllow: true,
+		},
+		{
+			name:      "docker on Linux local default (nil storage) allowed",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   nil,
+			wantAllow: true,
+		},
+		{
+			name:      "podman on Linux local explicit allowed",
+			runtime:   "podman",
+			brokerOS:  "linux",
+			storage:   localExplicit,
+			wantAllow: true,
+		},
+		{
+			name:      "docker on Linux NFSv3 (PVName) allowed",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   nfsV3PVDefault,
+			wantAllow: true,
+		},
+		{
+			name:      "docker on Linux NFSv3 (inline Server+Export) allowed",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   nfsV3Inline,
+			wantAllow: true,
+		},
+		{
+			name:      "podman on Linux NFSv3 (PVName) allowed",
+			runtime:   "podman",
+			brokerOS:  "linux",
+			storage:   nfsV3PVDefault,
+			wantAllow: true,
+		},
+		{
+			name:      "podman on Linux NFSv3 (inline Server+Export) allowed",
+			runtime:   "podman",
+			brokerOS:  "linux",
+			storage:   nfsV3Inline,
+			wantAllow: true,
+		},
+
+		// --- Fail-closed OS / remote-broker / backend / runtime cases ---
+		{
+			name:      "docker on darwin local stays denied",
+			runtime:   "docker",
+			brokerOS:  "darwin",
+			storage:   localExplicit,
+			wantAllow: false,
+		},
+		{
+			name:      "podman on darwin local stays denied",
+			runtime:   "podman",
+			brokerOS:  "darwin",
+			storage:   localExplicit,
+			wantAllow: false,
+		},
+		{
+			name:      "docker on darwin NFSv3 stays denied",
+			runtime:   "docker",
+			brokerOS:  "darwin",
+			storage:   nfsV3Inline,
+			wantAllow: false,
+		},
+		{
+			name:      "docker on local with unknown/remote broker OS fails closed",
+			runtime:   "docker",
+			brokerOS:  "",
+			storage:   localExplicit,
+			wantAllow: false,
+		},
+		{
+			name:      "podman on NFSv3 with unknown/remote broker OS fails closed",
+			runtime:   "podman",
+			brokerOS:  "",
+			storage:   nfsV3Inline,
+			wantAllow: false,
+		},
+		{
+			name:      "docker on Linux NFSv4.1 stays denied",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   nfsV41,
+			wantAllow: false,
+		},
+		{
+			name:      "podman on Linux NFSv4.1 stays denied",
+			runtime:   "podman",
+			brokerOS:  "linux",
+			storage:   nfsV41,
+			wantAllow: false,
+		},
+		{
+			name:     "docker on Linux NFSv3 without MountRoot fails closed",
+			runtime:  "docker",
+			brokerOS: "linux",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountOptions: "vers=3,hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:     "docker on Linux local with LegacySharedDirsNFS fails closed",
+			runtime:  "docker",
+			brokerOS: "linux",
+			storage: &config.V1ProjectStorageConfig{
+				Backend:             "local",
+				LegacySharedDirsNFS: &config.V1NFSConfig{MountRoot: "/mnt/legacy"},
+			},
+			wantAllow: false,
+		},
+		{
+			name:     "docker on Linux local with LegacySharedDirsLocal fails closed",
+			runtime:  "docker",
+			brokerOS: "linux",
+			storage: &config.V1ProjectStorageConfig{
+				Backend:               "local",
+				LegacySharedDirsLocal: true,
+			},
+			wantAllow: false,
+		},
+		{
+			name:      "docker on Linux gke-shared-volume stays denied",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   gkeVolume,
+			wantAllow: false,
+		},
+		{
+			name:      "podman on Linux cloudrun-volume stays denied",
+			runtime:   "podman",
+			brokerOS:  "linux",
+			storage:   cloudRunVolume,
+			wantAllow: false,
+		},
+		{
+			name:      "docker on Linux unknown storage backend fails closed",
+			runtime:   "docker",
+			brokerOS:  "linux",
+			storage:   &config.V1ProjectStorageConfig{Backend: "mystery"},
+			wantAllow: false,
+		},
+		{
+			name:      "apple runtime on darwin local stays denied",
+			runtime:   "apple",
+			brokerOS:  "darwin",
+			storage:   localExplicit,
+			wantAllow: false,
+		},
+		{
+			name:      "container runtime on darwin local stays denied",
+			runtime:   "container",
+			brokerOS:  "darwin",
+			storage:   localExplicit,
+			wantAllow: false,
+		},
+		{
+			name:      "cloudrun on Linux NFSv3 stays denied",
+			runtime:   "cloudrun",
+			brokerOS:  "linux",
+			storage:   nfsV3PVDefault,
+			wantAllow: false,
+		},
+		{
+			name:      "unknown runtime on Linux local stays denied",
+			runtime:   "custom-rt",
+			brokerOS:  "linux",
+			storage:   localExplicit,
+			wantAllow: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -1100,12 +1285,17 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			tmp := t.TempDir()
 			svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 			svc.deps.SupportedRunningRuntimes = SupportedRunningRuntimesForStorage(tc.storage)
+			if tc.brokerOS != "" {
+				osVal := tc.brokerOS
+				svc.deps.BrokerOS = func(string) string { return osVal }
+			}
 			ms.agents["a-run"] = &store.Agent{
-				ID:        "a-run",
-				Slug:      "ag-run",
-				ProjectID: proj.ID,
-				Phase:     string(state.PhaseRunning),
-				Runtime:   tc.runtime,
+				ID:              "a-run",
+				Slug:            "ag-run",
+				ProjectID:       proj.ID,
+				Phase:           string(state.PhaseRunning),
+				Runtime:         tc.runtime,
+				RuntimeBrokerID: "broker-1",
 			}
 
 			pf, _, err := svc.Preflight(ctx, proj, Request{

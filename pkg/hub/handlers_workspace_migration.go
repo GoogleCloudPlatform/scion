@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"runtime"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
@@ -76,8 +77,20 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 			}
 		},
 		SupportedRunningRuntimes: workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig),
-		Mover:                    s.workspaceMigrateTestMover,
-		SyncExecution:            s.workspaceMigrateSync,
+		BrokerOS: func(brokerID string) string {
+			// The hub does not yet receive broker host OS in registration or
+			// heartbeat data; fail closed for remote brokers and report the
+			// hub's own runtime.GOOS only for its co-located embedded broker(s).
+			if !s.isEmbeddedBroker(brokerID) {
+				return ""
+			}
+			if s.workspaceMigrateTestHostOS != "" {
+				return s.workspaceMigrateTestHostOS
+			}
+			return runtime.GOOS
+		},
+		Mover:         s.workspaceMigrateTestMover,
+		SyncExecution: s.workspaceMigrateSync,
 	})
 }
 

@@ -157,6 +157,11 @@ type Deps struct {
 	// survive an in-place directory rename while running (§3). If nil,
 	// DefaultSupportedRunningRuntimes() is used.
 	SupportedRunningRuntimes map[string]bool
+	// BrokerOS returns the host OS (runtime.GOOS, e.g. "linux", "darwin") of
+	// the broker running an agent, or "" when unknown. Runtimes that depend on
+	// host OS rename/mount semantics (docker, podman) fail closed unless
+	// BrokerOS returns "linux".
+	BrokerOS func(brokerID string) string
 	// Now returns the current UTC time; defaults to time.Now.
 	Now func() time.Time
 	// SyncExecution runs Execute synchronously inside Start (intended for tests).
@@ -176,50 +181,71 @@ func DefaultSupportedRunningRuntimes() map[string]bool {
 }
 
 // SupportedRunningRuntimesForStorage returns the allowlist of agent runtimes
-// permitted to remain running across an in-place workspace rename for the
-// given hub project storage configuration.
+// permitted by the given hub project storage configuration to remain running
+// across an in-place workspace rename (design §3, ptone/scion#11012 §3):
 //
-// Only Kubernetes on a positively identified claim-backed shared NFSv3 subPath
-// backend is allowed for v1 (verified on Linux NFSv3 subPath; no ESTALE and
-// clean continuation into orig-workspace). Every share in ps.NFS.Shares must
-// carry a non-empty PVName (claim-backed PVC subPath mount; inline NFS shares
-// do not mount via PVC subPath and kubelet mounts them with kernel defaults),
-// and transitional legacy split flags (LegacySharedDirsNFS, LegacySharedDirsLocal)
-// must be absent.
+//   - local (nil, empty backend, or "local", with no legacy split flags):
+//     allows "docker" and "podman" (subject to BrokerOS == "linux" in
+//     classifyAgents; macOS/darwin and unknown/remote brokers fail closed).
+//   - nfs (with no legacy split flags, at least one valid share, and NFSv3
+//     positively identified by nfsMountOptionsAreV3):
+//   - allows "docker" and "podman" when MountRoot is non-empty (subject to
+//     BrokerOS == "linux" in classifyAgents);
+//   - allows "kubernetes" only when every share carries a non-empty PVName
+//     (claim-backed PVC subPath mount; unchanged from slice 1).
 //
 // Config-trust boundary: the hub has no Kubernetes API client to inspect the
 // cluster PV's spec.mountOptions directly, so this gate trusts
 // server.project_storage.nfs.mount_options (empty built-in default "vers=3,..."
 // or explicit vers=3/nfsvers=3) to match the PV backing pv_name.
 //
-// Every other runtime (docker, podman, cloudrun, apple, container, unknown)
-// and every other storage configuration (nil, local, cloudrun-volume,
-// gke-shared-volume / Filestore CSI, inline NFS without PVName, legacy split
-// flags, NFSv4.x, custom mount_options omitting vers=3/nfsvers=3, or empty
-// NFS share declarations) fails closed to an empty set.
+// Every other runtime (cloudrun, apple, container, unknown) and every other
+// storage configuration (cloudrun-volume, gke-shared-volume / Filestore CSI,
+// legacy split flags, NFSv4.x, custom mount_options omitting vers=3/nfsvers=3,
+// empty NFS share declarations, or incomplete shares) fails closed.
 func SupportedRunningRuntimesForStorage(ps *config.V1ProjectStorageConfig) map[string]bool {
-	if ps == nil {
+	if ps != nil && (ps.LegacySharedDirsNFS != nil || ps.LegacySharedDirsLocal) {
 		return map[string]bool{}
 	}
-	if ps.LegacySharedDirsNFS != nil || ps.LegacySharedDirsLocal {
-		return map[string]bool{}
+	backend := ""
+	if ps != nil {
+		backend = strings.ToLower(strings.TrimSpace(ps.Backend))
 	}
-	if strings.ToLower(strings.TrimSpace(ps.Backend)) != "nfs" {
-		return map[string]bool{}
-	}
-	if ps.NFS == nil || len(ps.NFS.Shares) == 0 {
-		return map[string]bool{}
-	}
-	for _, sh := range ps.NFS.Shares {
-		if strings.TrimSpace(sh.PVName) == "" {
+	switch backend {
+	case "", config.WorkspaceStorageBackendLocal:
+		return map[string]bool{
+			"docker": true,
+			"podman": true,
+		}
+	case config.WorkspaceStorageBackendNFS:
+		if ps.NFS == nil || len(ps.NFS.Shares) == 0 {
 			return map[string]bool{}
 		}
-	}
-	if !nfsMountOptionsAreV3(ps.NFS.MountOptions) {
+		if !nfsMountOptionsAreV3(ps.NFS.MountOptions) {
+			return map[string]bool{}
+		}
+		allHavePVName := true
+		for _, sh := range ps.NFS.Shares {
+			hasPV := strings.TrimSpace(sh.PVName) != ""
+			hasInline := strings.TrimSpace(sh.Server) != "" && strings.TrimSpace(sh.Export) != ""
+			if !hasPV {
+				allHavePVName = false
+			}
+			if !hasPV && !hasInline {
+				return map[string]bool{}
+			}
+		}
+		allowed := map[string]bool{}
+		if strings.TrimSpace(ps.NFS.MountRoot) != "" {
+			allowed["docker"] = true
+			allowed["podman"] = true
+		}
+		if allHavePVName {
+			allowed["kubernetes"] = true
+		}
+		return allowed
+	default:
 		return map[string]bool{}
-	}
-	return map[string]bool{
-		"kubernetes": true,
 	}
 }
 

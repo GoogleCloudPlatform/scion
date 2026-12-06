@@ -168,8 +168,8 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 		t.Fatalf("GET latest after dryRun: status = %d, want 404", rec.Code)
 	}
 
-	// 4. Running agent on an unverified runtime (docker) blocks with 409
-	// running_unsupported_runtime under the default empty allowlist.
+	// 4. Running agent on docker with an unknown/remote broker OS (no embedded
+	// broker registered) fails closed with 409 running_unsupported_runtime.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode":    "clone-per-agent",
 		"gitRemote":     "https://github.com/org/repo",
@@ -1116,4 +1116,197 @@ func TestProjectWorkspaceMigration_StaleStartSnapshotRefreshesAcrossCommit(t *te
 		t.Fatalf("createUnderClaim with stale snapshot: %v", err)
 	}
 	assertMigrated("createUnderClaim", seenInCreateClaim)
+}
+
+// TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4Blocked
+// verifies ptone/scion#11012 end-to-end through the Hub HTTP handlers:
+//   - a running Docker agent on a remote/unknown broker fails closed (409);
+//   - a running Docker agent on a co-located darwin broker fails closed (409);
+//   - a running Docker agent on Linux NFSv4.1 fails closed (409);
+//   - a running Docker agent on a co-located Linux local broker is allowed
+//     (dry-run emits warn: running_agents, real run completes, orig-workspace
+//     keeps .scion with an empty agents/ dir, and agents/* move back to
+//     ~/.scion/projects/<slug>/.scion/agents/).
+func TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4Blocked(t *testing.T) {
+	ctx := context.Background()
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+
+	srv, s := testServer(t)
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendLocal,
+	}
+	srv.workspaceMigrateSync = true
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Docker Linux Local Project",
+		Slug: "docker-linux-local-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	wsDir := filepath.Join(homeDir, ".scion", "projects", proj.Slug)
+	if err := os.MkdirAll(filepath.Join(wsDir, ".scion", "agents", "ag-docker", "home"), 0o755); err != nil {
+		t.Fatalf("mkdir wsDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "note.txt"), []byte("docker-live"), 0o644); err != nil {
+		t.Fatalf("write note.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".scion", "settings.yaml"), []byte("schema_version: '1'\n"), 0o644); err != nil {
+		t.Fatalf("write settings.yaml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".scion", "agents", "ag-docker", "home", "token.txt"), []byte("secret-tok"), 0o644); err != nil {
+		t.Fatalf("write token.txt: %v", err)
+	}
+
+	embeddedBrokerID := "broker-embedded-1"
+	remoteBrokerID := "broker-remote-1"
+	srv.SetEmbeddedBrokerID(embeddedBrokerID)
+
+	agDocker := &store.Agent{
+		ID:              uuid.New().String(),
+		Slug:            "ag-docker",
+		Name:            "ag-docker",
+		ProjectID:       proj.ID,
+		Phase:           string(state.PhaseRunning),
+		Runtime:         "docker",
+		RuntimeBrokerID: remoteBrokerID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	if err := s.CreateAgent(ctx, agDocker); err != nil {
+		t.Fatalf("CreateAgent agDocker: %v", err)
+	}
+
+	// 1. Remote broker (unknown host OS) must block with 409 running_unsupported_runtime.
+	srv.workspaceMigrateTestHostOS = "linux"
+	remoteRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if remoteRec.Code != http.StatusConflict {
+		t.Fatalf("POST with docker on remote broker: status=%d, want 409 (body=%s)", remoteRec.Code, remoteRec.Body.String())
+	}
+	var blockResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(remoteRec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRunningUnsupportedRuntime {
+		t.Fatalf("remote broker block code = %q (err=%v), want %q", blockResp.Code, err, workspacemigrate.CheckRunningUnsupportedRuntime)
+	}
+
+	// Point agent at the hub's co-located embedded broker.
+	agDocker.RuntimeBrokerID = embeddedBrokerID
+	if err := s.UpdateAgent(ctx, agDocker); err != nil {
+		t.Fatalf("UpdateAgent agDocker broker: %v", err)
+	}
+
+	// 2. Co-located darwin broker must block with 409 running_unsupported_runtime.
+	srv.workspaceMigrateTestHostOS = "darwin"
+	darwinRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if darwinRec.Code != http.StatusConflict {
+		t.Fatalf("POST with docker on darwin local: status=%d, want 409 (body=%s)", darwinRec.Code, darwinRec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(darwinRec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRunningUnsupportedRuntime {
+		t.Fatalf("darwin local block code = %q (err=%v), want %q", blockResp.Code, err, workspacemigrate.CheckRunningUnsupportedRuntime)
+	}
+
+	// 3. Co-located Linux broker on NFSv4.1 must block with 409 running_unsupported_runtime.
+	srv.workspaceMigrateTestHostOS = "linux"
+	nfsMountRoot := t.TempDir()
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendNFS,
+		NFS: &config.V1NFSConfig{
+			MountRoot:    nfsMountRoot,
+			MountOptions: "vers=4.1,hard",
+			Shares:       []config.V1NFSShare{{ID: "primary", Server: "127.0.0.1", Export: "/export"}},
+		},
+	}
+	nfsv4Rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if nfsv4Rec.Code != http.StatusConflict {
+		t.Fatalf("POST with docker on Linux NFSv4.1: status=%d, want 409 (body=%s)", nfsv4Rec.Code, nfsv4Rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(nfsv4Rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRunningUnsupportedRuntime {
+		t.Fatalf("Linux NFSv4.1 block code = %q (err=%v), want %q", blockResp.Code, err, workspacemigrate.CheckRunningUnsupportedRuntime)
+	}
+
+	// 4. Co-located Linux broker on local backend: dry-run emits warn: running_agents (no block).
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendLocal,
+	}
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun with docker on Linux local: status=%d, want 200 (body=%s)", dryRec.Code, dryRec.Body.String())
+	}
+	var dryResp struct {
+		Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+	}
+	if err := json.Unmarshal(dryRec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode dryRun: %v", err)
+	}
+	sawRunningWarn := false
+	for _, c := range dryResp.Preflight {
+		if c.Check == workspacemigrate.CheckRunningUnsupportedRuntime && c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected running_unsupported_runtime block for docker on Linux local: %+v", c)
+		}
+		if c.Check == workspacemigrate.CheckRunningAgents && c.Status == workspacemigrate.CheckStatusWarn {
+			sawRunningWarn = true
+		}
+	}
+	if !sawRunningWarn {
+		t.Fatalf("expected running_agents warn in dryRun preflight, got %+v", dryResp.Preflight)
+	}
+
+	// 5. Real run completes and preserves always-copy .scion + empty orig-workspace/.scion/agents.
+	startRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate with docker on Linux local: status=%d, want 202 (body=%s)", startRec.Code, startRec.Body.String())
+	}
+	latest, err := s.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("latest after docker Linux local migration = (%+v, %v), want completed", latest, err)
+	}
+
+	destDir, err := projectRecordSharedDirPath(proj, workspacemigrate.DefaultPreserveAs)
+	if err != nil {
+		t.Fatalf("projectRecordSharedDirPath: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(destDir, "note.txt")); err != nil || string(data) != "docker-live" {
+		t.Fatalf("orig-workspace/note.txt = (%q, %v), want docker-live", string(data), err)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, ".scion", "settings.yaml")); err != nil {
+		t.Fatalf("orig-workspace/.scion/settings.yaml missing: %v", err)
+	}
+	destAgentsEntries, err := os.ReadDir(filepath.Join(destDir, ".scion", "agents"))
+	if err != nil {
+		t.Fatalf("readdir orig-workspace/.scion/agents: %v", err)
+	}
+	if len(destAgentsEntries) != 0 {
+		t.Fatalf("orig-workspace/.scion/agents must be empty, got %d entries", len(destAgentsEntries))
+	}
+	if data, err := os.ReadFile(filepath.Join(wsDir, ".scion", "agents", "ag-docker", "home", "token.txt")); err != nil || string(data) != "secret-tok" {
+		t.Fatalf("restored agent token = (%q, %v), want secret-tok", string(data), err)
+	}
 }
