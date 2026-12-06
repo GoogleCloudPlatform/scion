@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -1104,8 +1105,9 @@ func TestOIDCKeyManager_KeysetSaveAndLoad(t *testing.T) {
 	require.NoError(t, err)
 
 	// The keyset should have been saved to DB on init.
-	keys, err := mgr.loadKeysetFromDB(ctx)
+	loaded, err := mgr.loadKeysetFromDB(ctx)
 	require.NoError(t, err)
+	keys := loaded.keys
 	require.Len(t, keys, 1, "Keyset in DB should contain the active key")
 	assert.Equal(t, mgr.JWKS().Keys[0].KeyID, keys[0].KeyID)
 	assert.True(t, keys[0].Active)
@@ -1131,8 +1133,9 @@ func TestOIDCKeyManager_KeysetSaveAndLoadAfterRotation(t *testing.T) {
 	require.NoError(t, err)
 
 	// The keyset in DB should contain both keys.
-	keys, err := mgr.loadKeysetFromDB(ctx)
+	loaded, err := mgr.loadKeysetFromDB(ctx)
 	require.NoError(t, err)
+	keys := loaded.keys
 	require.Len(t, keys, 2, "Keyset in DB should contain active + rotated key")
 
 	kids := []string{keys[0].KeyID, keys[1].KeyID}
@@ -1402,8 +1405,9 @@ func TestOIDCKeyManager_CleanupPersistsToDB(t *testing.T) {
 	assert.Len(t, mgr.JWKS().Keys, 1)
 
 	// Verify DB was updated.
-	keys, err := mgr.loadKeysetFromDB(ctx)
+	loaded, err := mgr.loadKeysetFromDB(ctx)
 	require.NoError(t, err)
+	keys := loaded.keys
 	assert.Len(t, keys, 1, "DB keyset should also have expired key removed")
 }
 
@@ -1502,4 +1506,609 @@ func TestOIDCKeyManager_BackupIsEncrypted(t *testing.T) {
 				secret.EncryptedPrefix, keysetRaw[:min(len(keysetRaw), 30)])
 		}
 	}
+}
+
+func TestOIDCKeyManager_StartupSkipsUnchangedKeysetWrite(t *testing.T) {
+	s := createOIDCTestStore(t)
+	ctx := context.Background()
+	hubID := "test-hub-startup-unchanged"
+	cipher := secret.NewLegacyValueCipher("")
+
+	// First startup: no keyset stored yet, so it must be written (version 1).
+	mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+		ValueCipher: cipher,
+		Store:       s,
+		HubID:       hubID,
+		IssuerURL:   "https://hub.example.com",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, mgr1)
+
+	first, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, first.Version, "first startup should persist the initial keyset")
+
+	// Two subsequent startups with an unchanged keyset must leave the stored version alone.
+	for i := range 2 {
+		mgr, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, mgr1.JWKS().Keys[0].KeyID, mgr.JWKS().Keys[0].KeyID)
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, first.Version, after.Version, "restart %d should not bump stored keyset version when unchanged", i+1)
+		assert.True(t, first.EncryptedValue == after.EncryptedValue, "restart %d should not rewrite stored keyset value when unchanged", i+1)
+	}
+}
+
+func TestOIDCKeyManager_StartupKeysetPersistence(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("writes when signing key exists but no keyset is stored yet", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-startup-no-keyset"
+		cipher := secret.NewLegacyValueCipher("")
+
+		// Pre-seed only the signing key (e.g., upgraded hub with no keyset row yet).
+		key, err := GenerateRSAKeyPair()
+		require.NoError(t, err)
+		pemBytes, err := EncodePEMPrivateKey(key)
+		require.NoError(t, err)
+		require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+			ID:             oidcSigningKeySecretID(hubID),
+			Key:            SecretKeyOIDCSigningKey,
+			EncryptedValue: string(pemBytes),
+			Scope:          store.ScopeHub,
+			ScopeID:        hubID,
+			SecretType:     store.SecretTypeInternal,
+		}))
+
+		_, err = s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		mgr, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		require.Equal(t, computeKeyID(&key.PublicKey), mgr.JWKS().Keys[0].KeyID)
+
+		stored, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, stored.Version, "startup must write keyset when none is stored")
+	})
+
+	t.Run("rotation writes and bumps version; subsequent restarts leave version alone", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-startup-rotate-then-restart"
+		cipher := secret.NewLegacyValueCipher("")
+
+		mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		v1, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, v1.Version)
+
+		// RotateKey must persist and bump the keyset version.
+		require.NoError(t, mgr1.RotateKey(ctx))
+		afterRotate, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, v1.Version+1, afterRotate.Version, "RotateKey must bump stored keyset version")
+		require.Len(t, mgr1.JWKS().Keys, 2)
+
+		// Two restarts with the rotated (2-key) keyset must not bump version.
+		for i := range 2 {
+			mgr, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+				ValueCipher: cipher,
+				Store:       s,
+				HubID:       hubID,
+				IssuerURL:   "https://hub.example.com",
+			})
+			require.NoError(t, err)
+			assert.Len(t, mgr.JWKS().Keys, 2, "restart %d must preserve rotated key", i+1)
+
+			afterRestart, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+			require.NoError(t, err)
+			assert.Equal(t, afterRotate.Version, afterRestart.Version, "restart %d with unchanged rotated keyset must not bump version", i+1)
+			assert.True(t, afterRotate.EncryptedValue == afterRestart.EncryptedValue, "restart %d must not rewrite unchanged rotated keyset", i+1)
+		}
+	})
+
+	t.Run("writes when active key changes in secret backend", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-startup-active-changed"
+		cipher := secret.NewLegacyValueCipher("")
+		backend := newOIDCMockSecretBackend()
+
+		mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			Backend:     backend,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		// Replace the active signing key in the secret backend with a new RSA key.
+		newKey, err := GenerateRSAKeyPair()
+		require.NoError(t, err)
+		newPEM, err := EncodePEMPrivateKey(newKey)
+		require.NoError(t, err)
+		_, _, err = backend.Set(ctx, &secret.SetSecretInput{
+			Name:       SecretKeyOIDCSigningKey,
+			Value:      string(newPEM),
+			SecretType: store.SecretTypeInternal,
+			Scope:      store.ScopeHub,
+			ScopeID:    hubID,
+		})
+		require.NoError(t, err)
+
+		mgr2, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			Backend:     backend,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.NotEqual(t, mgr1.JWKS().Keys[0].KeyID, mgr2.JWKS().Keys[0].KeyID)
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version+1, after.Version, "startup must write keyset when active key changed")
+	})
+
+	t.Run("writes when expired rotated key is pruned on startup", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-startup-expired-pruned"
+		cipher := secret.NewLegacyValueCipher("")
+
+		mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		require.NoError(t, mgr1.RotateKey(ctx))
+
+		// Age the rotated key past the overlap window and persist it.
+		mgr1.mu.Lock()
+		for _, k := range mgr1.allKeys {
+			if !k.Active {
+				k.DeactivatedAt = time.Now().Add(-25 * time.Hour)
+			}
+		}
+		mgr1.mu.Unlock()
+		require.NoError(t, mgr1.saveKeysetToDB(ctx))
+
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		// Startup prunes the expired rotated key, changing keyset contents -> must write.
+		mgr2, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.Len(t, mgr2.JWKS().Keys, 1)
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version+1, after.Version, "startup must write keyset when expired rotated keys are pruned")
+	})
+
+	t.Run("ignores JSON formatting and array order differences", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-startup-semantic-eq"
+		cipher := secret.NewLegacyValueCipher("")
+
+		mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		require.NoError(t, mgr1.RotateKey(ctx))
+
+		// Rewrite stored keyset with reversed order and pretty-printed JSON.
+		sec, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		var records []OIDCKeyRecord
+		require.NoError(t, json.Unmarshal([]byte(sec.EncryptedValue), &records))
+		require.Len(t, records, 2)
+		records[0], records[1] = records[1], records[0]
+		pretty, err := json.MarshalIndent(records, "", "  ")
+		require.NoError(t, err)
+		sec.EncryptedValue = string(pretty)
+		require.NoError(t, s.UpdateSecret(ctx, sec))
+
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		// Restart should compare semantically and NOT rewrite.
+		mgr2, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.Len(t, mgr2.JWKS().Keys, 2)
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version, after.Version, "formatting and order differences must not trigger startup rewrite")
+	})
+
+	t.Run("encrypted v2 cipher skips unchanged restart and re-seals once on writer rotation", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-startup-v2-cipher"
+		c1 := oidcCASV2Cipher(t, "k1", "k1")
+
+		_, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c1,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		v1, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, v1.Version)
+		assert.True(t, strings.HasPrefix(v1.EncryptedValue, "enc:v2:k1:"))
+
+		// Restart with same writer key k1: must not rewrite.
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c1,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		afterSame, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, v1.Version, afterSame.Version)
+		assert.True(t, v1.EncryptedValue == afterSame.EncryptedValue)
+
+		// Restart with new writer key k2 (k1 still in reader ring): re-seals once.
+		c2 := oidcCASV2Cipher(t, "k2", "k1", "k2")
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c2,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		resealed, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, v1.Version+1, resealed.Version, "writer rotation must re-seal keyset once")
+		assert.True(t, strings.HasPrefix(resealed.EncryptedValue, "enc:v2:k2:"))
+
+		// Subsequent restart with k2: must not rewrite again.
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c2,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		afterReseal, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, resealed.Version, afterReseal.Version)
+		assert.True(t, resealed.EncryptedValue == afterReseal.EncryptedValue)
+	})
+}
+
+type failingKeysetReadStore struct {
+	store.Store
+	readErr      error
+	upsertCalled bool
+}
+
+func (f *failingKeysetReadStore) GetSecretValue(ctx context.Context, key, scope, scopeID string) (string, error) {
+	if key == SecretKeyOIDCKeyset && f.readErr != nil {
+		return "", f.readErr
+	}
+	return f.Store.GetSecretValue(ctx, key, scope, scopeID)
+}
+
+func (f *failingKeysetReadStore) UpsertSecret(ctx context.Context, sec *store.Secret) (bool, error) {
+	if sec != nil && sec.Key == SecretKeyOIDCKeyset {
+		f.upsertCalled = true
+	}
+	return f.Store.UpsertSecret(ctx, sec)
+}
+
+func TestOIDCKeyManager_StartupLoadErrorPreservesStoredKeyset(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("store read error does not overwrite stored keyset", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-load-err-store"
+		cipher := secret.NewLegacyValueCipher("")
+
+		_, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		wrapped := &failingKeysetReadStore{
+			Store:   s,
+			readErr: errors.New("transient db error"),
+		}
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       wrapped,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.False(t, wrapped.upsertCalled, "startup must not overwrite keyset on store read error")
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version, after.Version)
+		assert.True(t, before.EncryptedValue == after.EncryptedValue)
+	})
+
+	t.Run("undecryptable stored keyset is preserved without overwrite", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-load-err-decrypt"
+		cipher := oidcCASV2Cipher(t, "k2", "k2")
+
+		_, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+
+		// Replace stored keyset with ciphertext sealed by a foreign key.
+		sec, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		sec.EncryptedValue = oidcCASSealForeign(t, "k2", `[{"kid":"foreign"}]`)
+		require.NoError(t, s.UpdateSecret(ctx, sec))
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		wrapped := &failingKeysetReadStore{Store: s}
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       wrapped,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.False(t, wrapped.upsertCalled, "startup must not overwrite undecryptable keyset")
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version, after.Version)
+		assert.True(t, before.EncryptedValue == after.EncryptedValue)
+	})
+
+	t.Run("corrupt JSON stored keyset is preserved without overwrite", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-load-err-json"
+		cipher := secret.NewLegacyValueCipher("")
+
+		_, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+
+		sec, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		sec.EncryptedValue = "{not-valid-json"
+		require.NoError(t, s.UpdateSecret(ctx, sec))
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		wrapped := &failingKeysetReadStore{Store: s}
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: cipher,
+			Store:       wrapped,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.False(t, wrapped.upsertCalled, "startup must not overwrite corrupt JSON keyset")
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version, after.Version)
+		assert.True(t, before.EncryptedValue == after.EncryptedValue)
+	})
+
+	t.Run("unparseable key record in stored keyset is preserved without overwrite", func(t *testing.T) {
+		s := createOIDCTestStore(t)
+		hubID := "test-hub-load-err-unparseable"
+		c1 := oidcCASV2Cipher(t, "k1", "k1")
+
+		mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c1,
+			Store:       s,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		require.NoError(t, mgr1.RotateKey(ctx))
+
+		// Age the rotated key past the overlap window so startup pruning
+		// would otherwise change the keyset and trigger a rewrite.
+		mgr1.mu.Lock()
+		for _, k := range mgr1.allKeys {
+			if !k.Active {
+				k.DeactivatedAt = time.Now().Add(-25 * time.Hour)
+			}
+		}
+		mgr1.mu.Unlock()
+		require.NoError(t, mgr1.saveKeysetToDB(ctx))
+
+		sec, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		plaintext, err := c1.Decrypt(sec.EncryptedValue)
+		require.NoError(t, err)
+		var records []OIDCKeyRecord
+		require.NoError(t, json.Unmarshal([]byte(plaintext), &records))
+		const unparseableKID = "scion-oidc-future000001"
+		records = append(records, OIDCKeyRecord{
+			KID:           unparseableKID,
+			PrivateKeyPEM: "not-a-valid-pem",
+			Active:        false,
+			CreatedAt:     time.Now(),
+		})
+		data, err := json.Marshal(records)
+		require.NoError(t, err)
+		sealed, err := c1.Encrypt(string(data))
+		require.NoError(t, err)
+		sec.EncryptedValue = sealed
+		require.NoError(t, s.UpdateSecret(ctx, sec))
+		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+
+		// Restart with both a cipher writer rotation (k1 -> k2, making
+		// sealedByWriter=false) and an expired rotated key (making
+		// keysetsEqual=false). Only the skippedUnparseable > 0 guard prevents
+		// saveKeysetToDB from overwriting and dropping the unparseable record.
+		c2 := oidcCASV2Cipher(t, "k2", "k1", "k2")
+		wrapped := &failingKeysetReadStore{Store: s}
+		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c2,
+			Store:       wrapped,
+			HubID:       hubID,
+			IssuerURL:   "https://hub.example.com",
+		})
+		require.NoError(t, err)
+		assert.False(t, wrapped.upsertCalled, "startup must not drop unparseable key entries even when rewrite triggers apply")
+
+		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
+		require.NoError(t, err)
+		assert.Equal(t, before.Version, after.Version)
+		assert.True(t, before.EncryptedValue == after.EncryptedValue)
+
+		afterPlain, err := c2.Decrypt(after.EncryptedValue)
+		require.NoError(t, err)
+		var afterRecords []OIDCKeyRecord
+		require.NoError(t, json.Unmarshal([]byte(afterPlain), &afterRecords))
+		kids := make([]string, 0, len(afterRecords))
+		for _, rec := range afterRecords {
+			kids = append(kids, rec.KID)
+		}
+		assert.Contains(t, kids, unparseableKID, "unparseable key record must remain in stored keyset")
+	})
+}
+
+func TestKeysetsEqual(t *testing.T) {
+	k1, err := GenerateRSAKeyPair()
+	require.NoError(t, err)
+	k2, err := GenerateRSAKeyPair()
+	require.NoError(t, err)
+
+	kid1 := computeKeyID(&k1.PublicKey)
+	kid2 := computeKeyID(&k2.PublicKey)
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	t0Plus2 := t0.In(time.FixedZone("UTC+2", 2*3600))
+
+	mk := func(kid string, key *rsa.PrivateKey, active bool, created, deactivated time.Time) *OIDCSigningKey {
+		var pub *rsa.PublicKey
+		if key != nil {
+			pub = &key.PublicKey
+		}
+		return &OIDCSigningKey{
+			KeyID:         kid,
+			PrivateKey:    key,
+			PublicKey:     pub,
+			Active:        active,
+			CreatedAt:     created,
+			DeactivatedAt: deactivated,
+		}
+	}
+
+	t.Run("equal regardless of order, CreatedAt, and DeactivatedAt timezone", func(t *testing.T) {
+		a := []*OIDCSigningKey{
+			mk(kid1, k1, true, t0, time.Time{}),
+			mk(kid2, k2, false, t0, t0),
+		}
+		b := []*OIDCSigningKey{
+			mk(kid2, k2, false, t0.Add(time.Hour), t0Plus2),
+			mk(kid1, k1, true, t0.Add(2*time.Hour), time.Time{}),
+		}
+		eq, cmpErr := keysetsEqual(a, b)
+		require.NoError(t, cmpErr)
+		assert.True(t, eq)
+	})
+
+	t.Run("different Active flag", func(t *testing.T) {
+		a := []*OIDCSigningKey{mk(kid1, k1, true, t0, time.Time{})}
+		b := []*OIDCSigningKey{mk(kid1, k1, false, t0, time.Time{})}
+		eq, cmpErr := keysetsEqual(a, b)
+		require.NoError(t, cmpErr)
+		assert.False(t, eq)
+	})
+
+	t.Run("different DeactivatedAt instant", func(t *testing.T) {
+		a := []*OIDCSigningKey{mk(kid2, k2, false, t0, t0)}
+		b := []*OIDCSigningKey{mk(kid2, k2, false, t0, t0.Add(time.Second))}
+		eq, cmpErr := keysetsEqual(a, b)
+		require.NoError(t, cmpErr)
+		assert.False(t, eq)
+	})
+
+	t.Run("different private key material under same KID", func(t *testing.T) {
+		a := []*OIDCSigningKey{mk(kid1, k1, true, t0, time.Time{})}
+		b := []*OIDCSigningKey{mk(kid1, k2, true, t0, time.Time{})}
+		eq, cmpErr := keysetsEqual(a, b)
+		require.NoError(t, cmpErr)
+		assert.False(t, eq)
+	})
+
+	t.Run("duplicate KIDs", func(t *testing.T) {
+		a := []*OIDCSigningKey{
+			mk(kid1, k1, true, t0, time.Time{}),
+			mk(kid1, k1, true, t0, time.Time{}),
+		}
+		b := []*OIDCSigningKey{
+			mk(kid1, k1, true, t0, time.Time{}),
+			mk(kid2, k2, false, t0, t0),
+		}
+		eq, cmpErr := keysetsEqual(a, b)
+		require.NoError(t, cmpErr)
+		assert.False(t, eq)
+	})
+
+	t.Run("nil private key returns comparison error", func(t *testing.T) {
+		a := []*OIDCSigningKey{mk(kid1, k1, true, t0, time.Time{})}
+		b := []*OIDCSigningKey{mk(kid1, nil, true, t0, time.Time{})}
+		eq, cmpErr := keysetsEqual(a, b)
+		require.Error(t, cmpErr)
+		assert.False(t, eq)
+	})
 }

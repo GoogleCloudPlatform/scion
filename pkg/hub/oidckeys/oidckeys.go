@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -189,15 +190,20 @@ func NewOIDCKeyManager(ctx context.Context, cfg OIDCKeyManagerConfig) (*OIDCKeyM
 	mgr.signer = signer
 
 	// Restore rotated keys from the DB keyset so the JWKS overlap window
-	// survives hub restarts and is consistent across instances.
+	// survives hub restarts and is consistent across instances. Only persist
+	// back to DB when no keyset is stored yet, the stored ciphertext is not
+	// sealed by the active cipher writer, or the keyset contents differ.
 	if cfg.Store != nil {
-		if restoreErr := mgr.restoreRotatedKeysFromDB(ctx); restoreErr != nil {
+		needsSave, restoreErr := mgr.restoreRotatedKeysFromDB(ctx)
+		if restoreErr != nil {
 			// The stored keyset is preserved: saving now would replace
 			// rotated keys this instance cannot read (ptone/scion#1530 §5).
 			log.Warn("Failed to restore rotated OIDC keys from DB keyset; the stored keyset is preserved and not rewritten", "error", restoreErr)
-		} else if saveErr := mgr.saveKeysetToDB(ctx); saveErr != nil {
-			// Persist the current keyset (active + any restored rotated keys) to DB.
-			log.Warn("Failed to save OIDC keyset to DB", "error", saveErr)
+		} else if needsSave {
+			if saveErr := mgr.saveKeysetToDB(ctx); saveErr != nil {
+				// Persist the current keyset (active + any restored rotated keys) to DB.
+				log.Warn("Failed to save OIDC keyset to DB", "error", saveErr)
+			}
 		}
 	}
 
@@ -770,9 +776,17 @@ func (m *OIDCKeyManager) saveKeysetToDB(ctx context.Context) error {
 	return nil
 }
 
+// loadedKeyset holds the parsed signing keys loaded from the database
+// together with metadata needed to decide whether startup must rewrite it.
+type loadedKeyset struct {
+	keys               []*OIDCSigningKey
+	sealedByWriter     bool
+	skippedUnparseable int
+}
+
 // loadKeysetFromDB loads the full keyset from the database and returns
-// the parsed signing keys.
-func (m *OIDCKeyManager) loadKeysetFromDB(ctx context.Context) ([]*OIDCSigningKey, error) {
+// the parsed signing keys along with storage metadata.
+func (m *OIDCKeyManager) loadKeysetFromDB(ctx context.Context) (*loadedKeyset, error) {
 	if m.store == nil {
 		return nil, store.ErrNotFound
 	}
@@ -789,18 +803,23 @@ func (m *OIDCKeyManager) loadKeysetFromDB(ctx context.Context) ([]*OIDCSigningKe
 	if decErr != nil {
 		return nil, fmt.Errorf("decrypting OIDC keyset: %w", decErr)
 	}
-	val = plaintext
+	sealedByWriter := true
+	if m.cipher.Enabled() {
+		_, sealedByWriter = m.cipher.DecryptWriter(val)
+	}
 
 	var records []OIDCKeyRecord
-	if err := json.Unmarshal([]byte(val), &records); err != nil {
+	if err := json.Unmarshal([]byte(plaintext), &records); err != nil {
 		return nil, fmt.Errorf("unmarshaling OIDC keyset: %w", err)
 	}
 
 	keys := make([]*OIDCSigningKey, 0, len(records))
+	skipped := 0
 	for _, rec := range records {
 		privKey, err := DecodePEMPrivateKey([]byte(rec.PrivateKeyPEM))
 		if err != nil {
 			m.log.Warn("Skipping unparseable key in OIDC keyset", "kid", rec.KID, "error", err)
+			skipped++
 			continue
 		}
 		keys = append(keys, &OIDCSigningKey{
@@ -812,32 +831,94 @@ func (m *OIDCKeyManager) loadKeysetFromDB(ctx context.Context) ([]*OIDCSigningKe
 			DeactivatedAt: rec.DeactivatedAt,
 		})
 	}
-	return keys, nil
+	return &loadedKeyset{
+		keys:               keys,
+		sealedByWriter:     sealedByWriter,
+		skippedUnparseable: skipped,
+	}, nil
 }
 
-// restoreRotatedKeysFromDB loads the keyset from the database and merges
-// any rotated (inactive) keys into the in-memory key list. This restores
-// the JWKS overlap window across hub restarts.
-func (m *OIDCKeyManager) restoreRotatedKeysFromDB(ctx context.Context) error {
-	keys, err := m.loadKeysetFromDB(ctx)
+// keysetsEqual reports whether two OIDC signing keysets are semantically equal:
+// the same set of keys by KeyID, identical private key material (compared in
+// constant time on PKCS#8 DER bytes), identical Active state, and equal
+// DeactivatedAt instants. Slice order and CreatedAt (which startup re-stamps
+// for the loaded active key) are ignored. Duplicate KIDs in either slice return
+// (false, nil). Any error encoding private key material is returned so callers
+// never silently overwrite a stored keyset on comparison failure.
+func keysetsEqual(stored, current []*OIDCSigningKey) (bool, error) {
+	if len(stored) != len(current) {
+		return false, nil
+	}
+	byKID := make(map[string]*OIDCSigningKey, len(stored))
+	for _, k := range stored {
+		if k == nil || k.KeyID == "" {
+			return false, nil
+		}
+		if _, dup := byKID[k.KeyID]; dup {
+			return false, nil
+		}
+		byKID[k.KeyID] = k
+	}
+	seen := make(map[string]bool, len(current))
+	for _, k := range current {
+		if k == nil || k.KeyID == "" {
+			return false, nil
+		}
+		if seen[k.KeyID] {
+			return false, nil
+		}
+		seen[k.KeyID] = true
+		other, ok := byKID[k.KeyID]
+		if !ok {
+			return false, nil
+		}
+		if k.Active != other.Active || !k.DeactivatedAt.Equal(other.DeactivatedAt) {
+			return false, nil
+		}
+		if k.PrivateKey == nil || other.PrivateKey == nil {
+			return false, errors.New("comparing OIDC keyset: nil private key")
+		}
+		curDER, err := x509.MarshalPKCS8PrivateKey(k.PrivateKey)
+		if err != nil {
+			return false, fmt.Errorf("comparing OIDC keyset: marshaling key %s: %w", k.KeyID, err)
+		}
+		storedDER, err := x509.MarshalPKCS8PrivateKey(other.PrivateKey)
+		if err != nil {
+			return false, fmt.Errorf("comparing OIDC keyset: marshaling stored key %s: %w", other.KeyID, err)
+		}
+		if subtle.ConstantTimeCompare(curDER, storedDER) != 1 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// restoreRotatedKeysFromDB loads the keyset from the database, merges any
+// rotated (inactive) keys into the in-memory key list, and reports whether
+// startup must persist the resulting keyset (true when nothing is stored yet,
+// the stored value is not sealed by the active cipher writer, or the stored
+// keyset contents differ from the startup keyset).
+//
+// Any load or comparison error returns (false, err) so startup preserves the
+// stored keyset rather than overwriting it.
+func (m *OIDCKeyManager) restoreRotatedKeysFromDB(ctx context.Context) (bool, error) {
+	loaded, err := m.loadKeysetFromDB(ctx)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil // No keyset yet — first run.
+			return true, nil // No keyset yet — first run.
 		}
-		return err
+		return false, err
 	}
 
 	// Build a set of KIDs already in m.allKeys.
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	existing := make(map[string]bool, len(m.allKeys))
 	for _, k := range m.allKeys {
 		existing[k.KeyID] = true
 	}
 
 	restored := 0
-	for _, k := range keys {
+	for _, k := range loaded.keys {
 		if existing[k.KeyID] {
 			continue
 		}
@@ -851,27 +932,47 @@ func (m *OIDCKeyManager) restoreRotatedKeysFromDB(ctx context.Context) error {
 		m.allKeys = append(m.allKeys, k)
 		restored++
 	}
+	current := make([]*OIDCSigningKey, len(m.allKeys))
+	copy(current, m.allKeys)
+	totalKeys := len(m.allKeys)
+	m.mu.Unlock()
 
 	if restored > 0 {
 		m.log.Info("Restored rotated OIDC keys from DB keyset",
 			"restored_count", restored,
-			"total_keys", len(m.allKeys),
+			"total_keys", totalKeys,
 		)
 	}
-	return nil
+
+	if loaded.skippedUnparseable > 0 {
+		// Preserve the stored keyset: rewriting would drop entries this
+		// instance could not parse.
+		return false, fmt.Errorf("stored OIDC keyset contains %d unparseable key(s)", loaded.skippedUnparseable)
+	}
+
+	if !loaded.sealedByWriter {
+		return true, nil
+	}
+
+	equal, cmpErr := keysetsEqual(loaded.keys, current)
+	if cmpErr != nil {
+		return false, cmpErr
+	}
+	return !equal, nil
 }
 
 // refreshKeysFromDB reloads the full keyset from the database and updates
 // the in-memory state. This is called periodically by StartRefreshLoop to
 // ensure all instances converge to the same JWKS.
 func (m *OIDCKeyManager) refreshKeysFromDB(ctx context.Context) {
-	keys, err := m.loadKeysetFromDB(ctx)
+	loaded, err := m.loadKeysetFromDB(ctx)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			m.log.Warn("Failed to refresh OIDC keyset from DB", "error", err)
 		}
 		return
 	}
+	keys := loaded.keys
 
 	if len(keys) == 0 {
 		return // Don't clear our keys if DB returned empty.
