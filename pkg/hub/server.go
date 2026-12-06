@@ -2931,6 +2931,9 @@ type Server struct {
 	// attachmentRetention paces the attachment retention sweep inside the
 	// artifact maintenance loop (attachments_retention.go).
 	attachmentRetention attachmentRetention
+	// backfillAttachmentsRunning prevents concurrent legacy attachment backfill
+	// runs on the same hub instance (ptone/scion#4600).
+	backfillAttachmentsRunning atomic.Bool
 
 	// Presence manager for in-memory user presence tracking (nil = disabled).
 	// Single-node only; see design §4.5 HA limitation.
@@ -9462,6 +9465,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/maintenance/operations", s.guarded("/api/v1/admin/maintenance/operations", s.handleAdminMaintenanceOps))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/operations/", s.guarded("/api/v1/admin/maintenance/operations/", s.handleAdminMaintenanceOps))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/migrations/", s.guarded("/api/v1/admin/maintenance/migrations/", s.handleAdminMaintenanceMigrations))
+	s.mux.HandleFunc("/api/v1/admin/attachments/backfill", s.guarded("/api/v1/admin/attachments/backfill", s.handleAdminAttachmentsBackfill))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/check-updates", s.guarded("/api/v1/admin/maintenance/check-updates", s.handleCheckForUpdates))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/update-available", s.guarded("/api/v1/admin/maintenance/update-available", s.handleUpdateAvailable))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/restart", s.guarded("/api/v1/admin/maintenance/restart", s.handleAdminRestart))

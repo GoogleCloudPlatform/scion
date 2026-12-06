@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -77,6 +79,9 @@ type AttachmentInfo struct {
 	// MessageProjectID is the project recorded at bind time
 	// (Artifact.MessageProjectID), set by MessageAttachments.
 	MessageProjectID *string
+	// LegacyAttachmentID is the legacy webchat_attachment id for backfilled
+	// attachments (ptone/scion#4600), set by MessageAttachments.
+	LegacyAttachmentID string
 }
 
 // AttachmentState is what UsableAttachment found.
@@ -467,6 +472,7 @@ func (s *Service) MessageAttachments(ctx context.Context, messageIDs []string) (
 			out[msgID] = append(out[msgID], AttachmentInfo{
 				ID: row.Artifact.ID, Name: row.File.Path, MediaType: row.File.MediaType, Size: row.File.Size,
 				SHA256: row.File.SHA256, MessageProjectID: row.Artifact.MessageProjectID,
+				LegacyAttachmentID: row.Artifact.LegacyAttachmentID,
 			})
 		}
 	}
@@ -773,6 +779,194 @@ func (r *AttachmentRetirer) Retire(ctx context.Context, st Store, checker ScopeC
 // look an attachment up, so a request names one only if it became one
 // after the route read it.
 const CodeAttachmentNotShareable = "attachment_not_shareable"
+
+// backfillAttachmentNamespace is the fixed UUIDv5 namespace for deterministic
+// artifact IDs created by legacy attachment backfill (ptone/scion#4600).
+var backfillAttachmentNamespace = uuid.MustParse("9b2d3c4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
+
+// BackfillAttachmentArtifactID returns the deterministic artifact UUID for a
+// backfilled legacy attachment linked to messageID (ptone/scion#4600). Using a
+// deterministic UUIDv5 makes backfill idempotent and resumable across crashes
+// and retries without a schema migration, and lets history/message reads
+// deduplicate legacy links against backfilled artifact rows.
+func BackfillAttachmentArtifactID(legacyID, messageID string) string {
+	return uuid.NewSHA1(backfillAttachmentNamespace, []byte("scion:legacy-attachment-backfill:"+legacyID+":"+messageID)).String()
+}
+
+// BackfilledBlob describes a legacy attachment's bytes uploaded to the
+// content-addressed artifact blob store.
+type BackfilledBlob struct {
+	Digest string
+	Size   int64
+}
+
+// UploadBackfillAttachmentBlob streams body into the content-addressed
+// artifact blob store and returns its SHA-256 digest and exact byte size
+// (ptone/scion#4600). It is content-addressed and idempotent; callers upload
+// the bytes once per legacy attachment even when linked to multiple messages.
+func (s *Service) UploadBackfillAttachmentBlob(ctx context.Context, mediaType string, body io.Reader) (BackfilledBlob, error) {
+	b, ok := s.backend()
+	if !ok {
+		return BackfilledBlob{}, ErrUnavailable
+	}
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	spool, err := spoolBody(body, b.maxFileBytes(ctx))
+	if errors.Is(err, errTooLarge) {
+		return BackfilledBlob{}, ErrAttachmentTooLarge
+	}
+	if err != nil {
+		return BackfilledBlob{}, fmt.Errorf("artifacts: read legacy attachment: %w", err)
+	}
+	defer spool.Close()
+	if err := s.putBlob(ctx, b, spool, mediaType); err != nil {
+		return BackfilledBlob{}, fmt.Errorf("artifacts: store legacy attachment blob: %w", err)
+	}
+	return BackfilledBlob{Digest: spool.digest, Size: spool.size}, nil
+}
+
+// BackfillAttachmentParams describes one message-scoped artifact to create
+// from a legacy webchat attachment (ptone/scion#4600).
+type BackfillAttachmentParams struct {
+	LegacyID          string
+	SetLegacyIDColumn bool
+	MessageID         string
+	MessageProjectID  string
+	OwnerKind         string
+	OwnerRef          string
+	Name              string
+	MediaType         string
+	Size              int64
+	Digest            string
+	CreatedAt         time.Time
+}
+
+const defaultBackfillAttachmentName = "attachment"
+
+// NormalizeBackfillAttachmentName validates a legacy attachment filename
+// against the same rules enforced by cleanFilePath (no path separators,
+// no leading dots, no control/format characters, not a reserved path) and
+// falls back to a safe name when a legacy filename would be rejected.
+func NormalizeBackfillAttachmentName(name string) string {
+	if clean, err := cleanFilePath(name); err == nil && !strings.Contains(clean, "/") && !isReservedPath(clean) {
+		return clean
+	}
+	candidate := strings.ReplaceAll(name, "\\", "/")
+	if idx := strings.LastIndex(candidate, "/"); idx >= 0 {
+		candidate = candidate[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range candidate {
+		if r == utf8.RuneError || r < 0x20 || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	candidate = strings.TrimLeft(b.String(), ".")
+	if len(candidate) > maxSegmentBytes {
+		var out strings.Builder
+		for _, r := range candidate {
+			if out.Len()+utf8.RuneLen(r) > maxSegmentBytes {
+				break
+			}
+			out.WriteRune(r)
+		}
+		candidate = out.String()
+	}
+	if clean, err := cleanFilePath(candidate); err == nil && !strings.Contains(clean, "/") && !isReservedPath(clean) {
+		return clean
+	}
+	return defaultBackfillAttachmentName
+}
+
+// HasBackfilledAttachment reports whether a backfilled artifact row (live or
+// soft-deleted) already exists for (legacyID, messageID).
+func (s *Service) HasBackfilledAttachment(ctx context.Context, legacyID, messageID string) (bool, error) {
+	b, ok := s.backend()
+	if !ok {
+		return false, ErrUnavailable
+	}
+	return b.store.HasBackfilledAttachment(ctx, BackfillAttachmentArtifactID(legacyID, messageID))
+}
+
+// BackfillMessageAttachment creates a message-scoped attachment artifact for a
+// legacy attachment whose bytes have already been uploaded via
+// UploadBackfillAttachmentBlob (ptone/scion#4600). It returns created=false,
+// nil when the artifact was already backfilled (idempotent).
+func (s *Service) BackfillMessageAttachment(ctx context.Context, p BackfillAttachmentParams) (bool, string, error) {
+	b, ok := s.backend()
+	if !ok {
+		return false, "", ErrUnavailable
+	}
+	if p.LegacyID == "" || p.MessageID == "" || p.Digest == "" {
+		return false, "", errors.New("artifacts: backfill requires legacy id, message id, and digest")
+	}
+	clean, err := cleanFilePath(p.Name)
+	if err != nil || strings.Contains(clean, "/") || isReservedPath(clean) {
+		return false, "", ErrAttachmentName
+	}
+	mediaType := p.MediaType
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	ownerKind := p.OwnerKind
+	if ownerKind == "" {
+		ownerKind = PrincipalKindUser
+	}
+	ownerRef := p.OwnerRef
+	if ownerRef == "" {
+		ownerRef = "system"
+	}
+	createdAt := p.CreatedAt.UTC()
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	artID := BackfillAttachmentArtifactID(p.LegacyID, p.MessageID)
+	msgProj := p.MessageProjectID
+	legacyCol := ""
+	if p.SetLegacyIDColumn {
+		legacyCol = p.LegacyID
+	}
+	a := &Artifact{
+		ID:                 artID,
+		ScopeKind:          ScopeKindMessage,
+		ScopeRef:           p.MessageID,
+		OwnerKind:          ownerKind,
+		OwnerRef:           ownerRef,
+		Title:              clean,
+		CurrentSeq:         1,
+		CreatedAt:          createdAt,
+		UpdatedAt:          createdAt,
+		MessageProjectID:   &msgProj,
+		LegacyAttachmentID: legacyCol,
+	}
+	v := &Version{
+		ID:            uuid.NewString(),
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          VersionKindAttachment,
+		EntryPath:     clean,
+		TotalBytes:    p.Size,
+		FileCount:     1,
+		CreatedByKind: ownerKind,
+		CreatedByRef:  ownerRef,
+		CreatedAt:     createdAt,
+		State:         VersionStateReady,
+	}
+	f := File{
+		VersionID: v.ID,
+		Path:      clean,
+		Size:      p.Size,
+		SHA256:    p.Digest,
+		MediaType: mediaType,
+	}
+	created, err := b.store.BackfillMessageAttachment(ctx, a, v, f)
+	if err != nil {
+		return false, "", err
+	}
+	return created, artID, nil
+}
 
 func writeAttachmentNotShareable(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, CodeAttachmentNotShareable,

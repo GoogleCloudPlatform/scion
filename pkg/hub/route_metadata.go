@@ -983,6 +983,11 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RouteHubAdmin,
 		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
 	},
+	"/api/v1/admin/attachments/backfill": {
+		Pattern: "/api/v1/admin/attachments/backfill", RouteID: "admin.attachments.backfill",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
+	},
 	"/api/v1/admin/maintenance/check-updates": {
 		Pattern: "/api/v1/admin/maintenance/check-updates", RouteID: "admin.maintenance.checkUpdates",
 		Classification: RouteHubAdmin,

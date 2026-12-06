@@ -891,3 +891,196 @@ func TestStoreListArtifactsBySourceAttachments(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreBackfillMessageAttachment(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, _ *sql.DB, st Store, _ func() *sql.DB) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		legacyID := uuid.NewString()
+		msg1 := "msg-backfill-1"
+		msg2 := "msg-backfill-2"
+		proj := "proj-1"
+		digest := strings.Repeat("a", 64)
+
+		art1ID := BackfillAttachmentArtifactID(legacyID, msg1)
+		art2ID := BackfillAttachmentArtifactID(legacyID, msg2)
+
+		exists, err := st.HasBackfilledAttachment(ctx, art1ID)
+		if err != nil || exists {
+			t.Fatalf("before backfill: exists=%v, err=%v; want false, nil", exists, err)
+		}
+
+		makeRow := func(artID, msgID, legacyCol string) (*Artifact, *Version, File) {
+			vID := uuid.NewString()
+			p := proj
+			return &Artifact{
+					ID: artID, ScopeKind: ScopeKindMessage, ScopeRef: msgID,
+					OwnerKind: PrincipalKindUser, OwnerRef: "user-1", Title: "doc.txt",
+					CurrentSeq: 1, CreatedAt: now, UpdatedAt: now,
+					MessageProjectID: &p, LegacyAttachmentID: legacyCol,
+				}, &Version{
+					ID: vID, ArtifactID: artID, Seq: 1, Kind: VersionKindAttachment,
+					EntryPath: "doc.txt", TotalBytes: 5, FileCount: 1,
+					CreatedByKind: PrincipalKindUser, CreatedByRef: "user-1",
+					CreatedAt: now, State: VersionStateReady,
+				}, File{
+					VersionID: vID, Path: "doc.txt", Size: 5, SHA256: digest, MediaType: "text/plain",
+				}
+		}
+
+		a1, v1, f1 := makeRow(art1ID, msg1, legacyID)
+		created, err := st.BackfillMessageAttachment(ctx, a1, v1, f1)
+		if err != nil || !created {
+			t.Fatalf("first backfill = (%v, %v); want (true, nil)", created, err)
+		}
+
+		// Idempotent second call creates nothing.
+		a1Dup, v1Dup, f1Dup := makeRow(art1ID, msg1, legacyID)
+		created, err = st.BackfillMessageAttachment(ctx, a1Dup, v1Dup, f1Dup)
+		if err != nil || created {
+			t.Fatalf("second backfill = (%v, %v); want (false, nil)", created, err)
+		}
+
+		// Resolves by both artifact ID and legacy_attachment_id.
+		byArtID, err := st.GetAttachment(ctx, art1ID)
+		if err != nil || byArtID.ID != art1ID || byArtID.ScopeRef != msg1 {
+			t.Fatalf("GetAttachment(art1ID) = %+v, %v", byArtID, err)
+		}
+		if byArtID.MessageProjectID == nil || *byArtID.MessageProjectID != proj {
+			t.Fatalf("MessageProjectID = %v, want %q", byArtID.MessageProjectID, proj)
+		}
+		byLegacy, err := st.GetAttachment(ctx, legacyID)
+		if err != nil || byLegacy.ID != art1ID {
+			t.Fatalf("GetAttachment(legacyID) = %+v, %v; want %s", byLegacy, err, art1ID)
+		}
+
+		// Multi-linked second message (legacyCol = "") succeeds with its own deterministic ID.
+		a2, v2, f2 := makeRow(art2ID, msg2, "")
+		created, err = st.BackfillMessageAttachment(ctx, a2, v2, f2)
+		if err != nil || !created {
+			t.Fatalf("second linked message backfill = (%v, %v); want (true, nil)", created, err)
+		}
+		listed, err := st.ListMessageAttachments(ctx, []string{msg1, msg2})
+		if err != nil {
+			t.Fatalf("ListMessageAttachments: %v", err)
+		}
+		if len(listed[msg1]) != 1 || listed[msg1][0].Artifact.LegacyAttachmentID != legacyID {
+			t.Fatalf("msg1 attachments = %+v", listed[msg1])
+		}
+		if len(listed[msg2]) != 1 || listed[msg2][0].Artifact.ID != art2ID {
+			t.Fatalf("msg2 attachments = %+v", listed[msg2])
+		}
+
+		// Soft-deleting art1 must still count as already backfilled (no resurrection).
+		if _, err := st.RetireScope(ctx, ScopeKindMessage, msg1, &messageGoneActor, 10); err != nil {
+			t.Fatalf("RetireScope: %v", err)
+		}
+		exists, err = st.HasBackfilledAttachment(ctx, art1ID)
+		if err != nil || !exists {
+			t.Fatalf("after soft-delete: exists=%v, err=%v; want true, nil", exists, err)
+		}
+		a1Resurrect, v1Resurrect, f1Resurrect := makeRow(art1ID, msg1, legacyID)
+		created, err = st.BackfillMessageAttachment(ctx, a1Resurrect, v1Resurrect, f1Resurrect)
+		if err != nil || created {
+			t.Fatalf("backfill after soft-delete = (%v, %v); want (false, nil)", created, err)
+		}
+	})
+}
+
+func TestStoreBackfillMessageAttachment_LegacyIDClaimedByRetiredRow(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, _ *sql.DB, st Store, _ func() *sql.DB) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		legacyID := uuid.NewString()
+		msg1 := "msg-multi-1"
+		msg2 := "msg-multi-2"
+		proj := "proj-1"
+		digest := strings.Repeat("b", 64)
+
+		art1ID := BackfillAttachmentArtifactID(legacyID, msg1)
+		art2ID := BackfillAttachmentArtifactID(legacyID, msg2)
+
+		makeRow := func(artID, msgID, legacyCol string) (*Artifact, *Version, File) {
+			vID := uuid.NewString()
+			p := proj
+			return &Artifact{
+					ID: artID, ScopeKind: ScopeKindMessage, ScopeRef: msgID,
+					OwnerKind: PrincipalKindUser, OwnerRef: "user-1", Title: "doc.txt",
+					CurrentSeq: 1, CreatedAt: now, UpdatedAt: now,
+					MessageProjectID: &p, LegacyAttachmentID: legacyCol,
+				}, &Version{
+					ID: vID, ArtifactID: artID, Seq: 1, Kind: VersionKindAttachment,
+					EntryPath: "doc.txt", TotalBytes: 5, FileCount: 1,
+					CreatedByKind: PrincipalKindUser, CreatedByRef: "user-1",
+					CreatedAt: now, State: VersionStateReady,
+				}, File{
+					VersionID: vID, Path: "doc.txt", Size: 5, SHA256: digest, MediaType: "text/plain",
+				}
+		}
+
+		// Pass 1 backfills msg1 with legacy_attachment_id = legacyID, then stops before msg2.
+		a1, v1, f1 := makeRow(art1ID, msg1, legacyID)
+		created, err := st.BackfillMessageAttachment(ctx, a1, v1, f1)
+		if err != nil || !created {
+			t.Fatalf("backfill msg1 = (%v, %v); want (true, nil)", created, err)
+		}
+
+		// Before resume, msg1 is soft-deleted and retired (retaining legacy_attachment_id on the soft-deleted row).
+		if _, err := st.RetireScope(ctx, ScopeKindMessage, msg1, &messageGoneActor, 10); err != nil {
+			t.Fatalf("RetireScope(msg1): %v", err)
+		}
+
+		// On resume, msg2 is promoted to first live message and requests legacy_attachment_id = legacyID.
+		// HasBackfilledAttachment(art2ID) must report false even though retired art1 holds legacyID,
+		// and BackfillMessageAttachment must still insert art2ID (with legacy_attachment_id = NULL).
+		exists, err := st.HasBackfilledAttachment(ctx, art2ID)
+		if err != nil || exists {
+			t.Fatalf("HasBackfilledAttachment(art2ID) = (%v, %v); want (false, nil)", exists, err)
+		}
+		a2, v2, f2 := makeRow(art2ID, msg2, legacyID)
+		created, err = st.BackfillMessageAttachment(ctx, a2, v2, f2)
+		if err != nil || !created {
+			t.Fatalf("backfill msg2 after msg1 retired = (%v, %v); want (true, nil)", created, err)
+		}
+		if a2.LegacyAttachmentID != "" {
+			t.Errorf("a2.LegacyAttachmentID = %q, want empty (claimed by retired art1)", a2.LegacyAttachmentID)
+		}
+		got2, err := st.GetAttachment(ctx, art2ID)
+		if err != nil || got2.ID != art2ID || got2.ScopeRef != msg2 {
+			t.Fatalf("GetAttachment(art2ID) = %+v, %v", got2, err)
+		}
+		// Subsequent backfill of art2ID is a no-op.
+		a2Dup, v2Dup, f2Dup := makeRow(art2ID, msg2, legacyID)
+		created, err = st.BackfillMessageAttachment(ctx, a2Dup, v2Dup, f2Dup)
+		if err != nil || created {
+			t.Fatalf("second backfill msg2 = (%v, %v); want (false, nil)", created, err)
+		}
+	})
+}
+
+func TestNormalizeBackfillAttachmentName(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "report.txt", want: "report.txt"},
+		{in: ".gitignore", want: "gitignore"},
+		{in: "..hidden", want: "hidden"},
+		{in: "../etc/passwd", want: "passwd"},
+		{in: `..\..\secret.txt`, want: "secret.txt"},
+		{in: "..", want: defaultBackfillAttachmentName},
+		{in: ".", want: defaultBackfillAttachmentName},
+		{in: "", want: defaultBackfillAttachmentName},
+		{in: "_remote", want: defaultBackfillAttachmentName},
+		{in: "bad\x00name.txt", want: "badname.txt"},
+	}
+	for _, tc := range cases {
+		got := NormalizeBackfillAttachmentName(tc.in)
+		if got != tc.want {
+			t.Errorf("NormalizeBackfillAttachmentName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if clean, err := cleanFilePath(got); err != nil || clean != got || strings.Contains(clean, "/") || isReservedPath(clean) {
+			t.Errorf("NormalizeBackfillAttachmentName(%q) = %q failed cleanFilePath check: %v", tc.in, got, err)
+		}
+	}
+}

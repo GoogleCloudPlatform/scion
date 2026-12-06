@@ -151,7 +151,7 @@ func (s *sqlStore) listMessageAttachmentsChunk(ctx context.Context, chunk []stri
 	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ")
 	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT
 		a.id, a.scope_kind, a.scope_ref, a.owner_kind, a.owner_ref, a.title, a.current_seq, a.created_at, a.updated_at,
-		a.message_project_id,
+		a.message_project_id, a.legacy_attachment_id,
 		f.version_id, f.path, f.size, f.sha256, f.media_type, f.origin, f.source_url, f.fetch_status, f.fetch_error, f.received
 		FROM artifact a
 		JOIN artifact_version v ON v.artifact_id = a.id AND v.seq = a.current_seq
@@ -169,17 +169,18 @@ func (s *sqlStore) listMessageAttachmentsChunk(ctx context.Context, chunk []stri
 			created, updated                 dbTime
 			digest, src, status, fetchErrMsg sql.NullString
 			received                         bool
-			messageProject                   sql.NullString
+			messageProject, legacyAttID      sql.NullString
 		)
 		a, f := &row.Artifact, &row.File
 		if err := rows.Scan(&a.ID, &a.ScopeKind, &a.ScopeRef, &a.OwnerKind, &a.OwnerRef, &a.Title, &seq, &created, &updated,
-			&messageProject,
+			&messageProject, &legacyAttID,
 			&f.VersionID, &f.Path, &f.Size, &digest, &f.MediaType, &f.Origin, &src, &status, &fetchErrMsg, &received); err != nil {
 			return fmt.Errorf("artifacts: scan message attachment: %w", err)
 		}
 		a.CurrentSeq = int(seq.Int64)
 		a.CreatedAt, a.UpdatedAt = created.Time, updated.Time
 		a.MessageProjectID = nullStringPtr(messageProject)
+		a.LegacyAttachmentID = legacyAttID.String
 		f.SHA256, f.SourceURL, f.FetchStatus, f.FetchError = digest.String, src.String, status.String, fetchErrMsg.String
 		f.Pending = !received
 		out[a.ScopeRef] = append(out[a.ScopeRef], row)
@@ -420,4 +421,121 @@ func (s *sqlStore) SweepDeliveryRedemptions(ctx context.Context, before time.Tim
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
+}
+
+// HasBackfilledAttachment implements Store.
+func (s *sqlStore) HasBackfilledAttachment(ctx context.Context, artifactID string) (bool, error) {
+	if artifactID == "" {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM artifact WHERE id = ? LIMIT 1`), artifactID).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("artifacts: check backfilled artifact id: %w", err)
+	}
+	return false, nil
+}
+
+func (s *sqlStore) hasLegacyAttachmentID(ctx context.Context, legacyAttachmentID string) (bool, error) {
+	if legacyAttachmentID == "" {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM artifact WHERE legacy_attachment_id = ? LIMIT 1`), legacyAttachmentID).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("artifacts: check backfilled legacy attachment id: %w", err)
+	}
+	return false, nil
+}
+
+// BackfillMessageAttachment implements Store.
+func (s *sqlStore) BackfillMessageAttachment(ctx context.Context, a *Artifact, v *Version, f File) (bool, error) {
+	if a == nil || v == nil {
+		return false, errors.New("artifacts: backfill needs an artifact and a version")
+	}
+	if a.ScopeKind != ScopeKindMessage || a.ScopeRef == "" {
+		return false, errors.New("artifacts: backfill requires a message-scoped artifact")
+	}
+	if v.ArtifactID != a.ID || v.State != VersionStateReady {
+		return false, errors.New("artifacts: backfill requires a ready version belonging to the artifact")
+	}
+	if exists, err := s.HasBackfilledAttachment(ctx, a.ID); err != nil {
+		return false, err
+	} else if exists {
+		return false, nil
+	}
+
+	legacyCol := a.LegacyAttachmentID
+	if legacyCol != "" {
+		taken, err := s.hasLegacyAttachmentID(ctx, legacyCol)
+		if err != nil {
+			return false, err
+		}
+		if taken {
+			legacyCol = ""
+		}
+	}
+
+	insertOnce := func(legacy string) (bool, error) {
+		tx, err := txdiag.BeginTx(ctx, s.db, nil)
+		if err != nil {
+			return false, fmt.Errorf("artifacts: begin backfill: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		var msgProj any
+		if a.MessageProjectID != nil {
+			msgProj = *a.MessageProjectID
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact
+			(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, expiry_source, created_at, updated_at, message_project_id, legacy_attachment_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			a.ID, a.ScopeKind, a.ScopeRef, a.OwnerKind, a.OwnerRef, nullString(a.Key), a.Title, nullInt(v.Seq),
+			s.nullTimeArg(a.ExpiresAt), nil, s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt),
+			msgProj, nullString(legacy)); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+		if err := s.insertVersion(ctx, tx, v, []File{f}); err != nil {
+			return false, err
+		}
+		if err := commit(tx); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	created, err := insertOnce(legacyCol)
+	if err != nil {
+		// Concurrent backfill retry hitting PRIMARY KEY: treat as idempotent already-present.
+		if exists, checkErr := s.HasBackfilledAttachment(ctx, a.ID); checkErr == nil && exists {
+			return false, nil
+		}
+		// Concurrent backfill retry hitting idx_artifact_legacy_attachment: another row
+		// claimed legacy_attachment_id, so retry inserting this artifact with NULL.
+		if legacyCol != "" {
+			if taken, checkErr := s.hasLegacyAttachmentID(ctx, legacyCol); checkErr == nil && taken {
+				legacyCol = ""
+				created, err = insertOnce("")
+				if err != nil {
+					if exists, checkErr := s.HasBackfilledAttachment(ctx, a.ID); checkErr == nil && exists {
+						return false, nil
+					}
+					return false, fmt.Errorf("artifacts: insert backfilled artifact: %w", err)
+				}
+			}
+		}
+		if err != nil {
+			return false, fmt.Errorf("artifacts: insert backfilled artifact: %w", err)
+		}
+	}
+	a.LegacyAttachmentID = legacyCol
+	a.CurrentSeq = v.Seq
+	return created, nil
 }

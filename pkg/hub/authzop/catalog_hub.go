@@ -388,6 +388,7 @@ var hubOperations = []OperationSpec{
 			// handleAdminMaintenanceMigrations (admin_maintenance.go) only
 			// accepts "/migrations/{id}/run", not a bare "/migrations/{id}".
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/maintenance/migrations/{id}/run", Method: "POST"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/attachments/backfill", Method: "POST"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/maintenance/update-available", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/maintenance/update-available", Method: "DELETE"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/maintenance/update-status", Method: "GET"},

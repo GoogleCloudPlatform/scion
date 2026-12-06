@@ -191,6 +191,10 @@ type Artifact struct {
 	// "" are distinct values and are never converted into each other. Rows
 	// that are not attachments always read nil.
 	MessageProjectID *string
+	// LegacyAttachmentID is, for a backfilled attachment artifact
+	// (ptone/scion#4600), the id of the legacy webchat_attachment row it
+	// stands for, or "" for an ordinary artifact/attachment.
+	LegacyAttachmentID string
 }
 
 // ArtifactRef names an artifact and its home scope.
@@ -773,6 +777,20 @@ type Store interface {
 	// artifacts of scope kind, in ascending order, strictly after after
 	// ("" = from the start).
 	ListLiveScopeRefs(ctx context.Context, kind, after string, limit int) ([]string, error)
+
+	// HasBackfilledAttachment reports whether an artifact row (live or
+	// soft-deleted) already exists with the given deterministic artifactID.
+	// Used for per-(legacyID, messageID) idempotent backfill (ptone/scion#4600)
+	// so soft-deleted backfilled rows are not resurrected.
+	HasBackfilledAttachment(ctx context.Context, artifactID string) (bool, error)
+
+	// BackfillMessageAttachment atomically inserts a message-scoped attachment
+	// artifact (including message_project_id and optional legacy_attachment_id),
+	// its ready version, and its file row when no row already exists for a.ID.
+	// If a.LegacyAttachmentID is already claimed by another row (live or
+	// soft-deleted), it clears legacy_attachment_id to NULL and still inserts
+	// a.ID. It returns created=false, nil when a.ID already exists (idempotent).
+	BackfillMessageAttachment(ctx context.Context, a *Artifact, v *Version, f File) (bool, error)
 
 	// TransferOwner atomically transfers ownership of artifactID to opts.To
 	// under the artifact's row lock, checking opts.ExpectOwner and actor.Expect,

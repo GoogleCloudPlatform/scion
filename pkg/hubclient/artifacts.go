@@ -152,6 +152,11 @@ type ArtifactService interface {
 	// (DELETE /api/v1/artifacts/{id}/review-draft). When expectRev > 0, passes
 	// ?rev=<expectRev> for optimistic concurrency control.
 	DeleteReviewDraft(ctx context.Context, id string, expectRev int) error
+
+	// BackfillAttachments runs the admin-only legacy local-disk chat attachment
+	// backfill into the artifact service (POST /api/v1/admin/attachments/backfill,
+	// ptone/scion#4600).
+	BackfillAttachments(ctx context.Context, req *AttachmentsBackfillRequest) (*AttachmentsBackfillResult, error)
 }
 
 // ArtifactLink describes a share link. It never carries the token.
@@ -1055,4 +1060,50 @@ func (s *artifactService) DeleteReviewDraft(ctx context.Context, id string, expe
 		return err
 	}
 	return apiclient.CheckResponse(resp)
+}
+
+// AttachmentsBackfillRequest is the request body for
+// POST /api/v1/admin/attachments/backfill (ptone/scion#4600).
+type AttachmentsBackfillRequest struct {
+	DryRun    bool `json:"dry_run"`
+	BatchSize int  `json:"batch_size,omitempty"`
+}
+
+// AttachmentsBackfillItemError reports one per-attachment or per-link error
+// encountered during backfill without aborting the run.
+type AttachmentsBackfillItemError struct {
+	AttachmentID string `json:"attachment_id"`
+	MessageID    string `json:"message_id,omitempty"`
+	Error        string `json:"error"`
+}
+
+// AttachmentsBackfillResult summarizes one run (or dry-run) of the legacy
+// chat attachment backfill into the artifact service (ptone/scion#4600).
+type AttachmentsBackfillResult struct {
+	DryRun                 bool                           `json:"dry_run"`
+	AttachmentsScanned     int                            `json:"attachments_scanned"`
+	AttachmentsBackfilled  int                            `json:"attachments_backfilled"`
+	MessagesLinked         int                            `json:"messages_linked"`
+	ArtifactsCreated       int                            `json:"artifacts_created"`
+	Bytes                  int64                          `json:"bytes"`
+	AlreadyBackfilled      int                            `json:"already_backfilled"`
+	Skipped                int                            `json:"skipped"`
+	SkippedUnlinkedStale   int                            `json:"skipped_unlinked_stale"`
+	SkippedUnlinkedRecent  int                            `json:"skipped_unlinked_recent"`
+	SkippedMissing         int                            `json:"skipped_missing"`
+	SkippedDeletedMessages int                            `json:"skipped_deleted_messages"`
+	Failed                 int                            `json:"failed"`
+	Errors                 []AttachmentsBackfillItemError `json:"errors,omitempty"`
+}
+
+// BackfillAttachments implements ArtifactService.
+func (s *artifactService) BackfillAttachments(ctx context.Context, req *AttachmentsBackfillRequest) (*AttachmentsBackfillResult, error) {
+	if req == nil {
+		req = &AttachmentsBackfillRequest{}
+	}
+	resp, err := s.c.post(ctx, "/api/v1/admin/attachments/backfill", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[AttachmentsBackfillResult](resp)
 }

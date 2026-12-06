@@ -277,6 +277,20 @@ Starred messages are a built-in feature of native chat. For what users see, see 
 - **Background cleanup**: Each Hub instance checks a batch of up to 500 stars every 10 minutes. It removes stars whose message, conversation, project or owner was deleted, and updates a star whose message moved to another conversation. It never removes a star because of a permission or an account status: a star the owner can no longer read stays hidden and comes back if access is restored.
 - **Reconciling after an older release**: If a Hub ever ran an older release whose direct-message promotions did not update stars, run **Starred Messages Reconciliation** (`chat-star-reconcile`) from the maintenance panel, or with `POST /api/v1/admin/maintenance/operations/chat-star-reconcile/run`, and wait for the run to finish (`GET /api/v1/admin/maintenance/operations/chat-star-reconcile/runs/<runId>`). It checks every star in batches, repeating full passes until a pass updates and removes nothing, and its log lists each pass and the totals checked, updated and removed. If stars were still changing after 3 passes, the run fails and asks to be run again; run it again until it completes. If the run fails for another reason, such as a database error or its 30-minute time limit, run it again too: each run starts from the beginning and nothing is lost. It takes no parameters, is safe to run again, and can run while users are active. It uses the same permission as the other maintenance operations (`hub.maintenance.execute`).
 
+### Legacy chat attachment backfill
+
+After `hub.attachment_artifacts` is enabled and validated on a Hub with artifact storage configured, administrators can copy existing legacy local-disk chat attachments into the artifact service as message-scoped artifacts while keeping historical attachment URLs resolvable:
+
+```bash
+# Preview counts without uploading bytes or writing artifact rows
+scion admin attachments backfill --dry-run
+
+# Run the backfill (resumable and idempotent; default batch size 100)
+scion admin attachments backfill
+```
+
+The command calls `POST /api/v1/admin/attachments/backfill` (human mode only; requires `hub.maintenance.execute` on the Hub). It uploads each linked attachment's bytes once into the content-addressed artifact blob store, creates one `message`-scoped artifact per live linked message (with `legacy_attachment_id` set so existing `/api/v1/chat/attachments/<id>` URLs continue to resolve with the same read rule), skips and reports unlinked uploads and files missing on disk, and continues past per-item errors without aborting. It is safe to re-run after an interruption or completion: already-backfilled items are skipped without creating duplicates, and legacy files on disk and message metadata are never deleted by the backfill.
+
 ### Operation Execution & History
 
 All maintenance tasks executed through the panel are tracked. The maintenance interface provides:

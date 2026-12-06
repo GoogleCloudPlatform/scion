@@ -274,6 +274,10 @@ type WebChatStore interface {
 	// attachment is linked to.
 	ListMessageIDsForAttachment(ctx context.Context, attachmentID string, limit int) ([]string, error)
 
+	// ListAttachments returns up to limit legacy attachment metadata rows
+	// ordered by id ASC strictly after afterID ("" starts from the beginning).
+	ListAttachments(ctx context.Context, afterID string, limit int) ([]AttachmentMeta, error)
+
 	// --- Phase-3 Message extension methods ---
 
 	// SetMessageReplyTo records that messageID is a reply to replyToID.
@@ -3068,6 +3072,42 @@ LIMIT ?
 		return nil, fmt.Errorf("webchat store: list messages for attachment: %w", err)
 	}
 	return ids, nil
+}
+
+// ListAttachments returns up to limit attachment metadata rows ordered by id
+// ASC strictly after afterID ("" starts from the beginning).
+func (s *SqliteWebChatStore) ListAttachments(ctx context.Context, afterID string, limit int) ([]AttachmentMeta, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	const query = `
+SELECT id, project_id, filename, mime_type, size, uploaded_by, created_at
+FROM webchat_attachment
+WHERE id > ?
+ORDER BY id ASC
+LIMIT ?
+`
+	rows, err := s.db.QueryContext(ctx, query, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("webchat store: list attachments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var result []AttachmentMeta
+	for rows.Next() {
+		var meta AttachmentMeta
+		var createdAt string
+		if err := rows.Scan(&meta.ID, &meta.ProjectID, &meta.Filename, &meta.MimeType,
+			&meta.Size, &meta.UploadedBy, &createdAt); err != nil {
+			return nil, fmt.Errorf("webchat store: scan attachment: %w", err)
+		}
+		meta.CreatedAt = parseSQLiteTime(createdAt)
+		result = append(result, meta)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("webchat store: list attachments: %w", err)
+	}
+	return result, nil
 }
 
 // GetAttachmentsByMessage returns all attachments linked to a message.
