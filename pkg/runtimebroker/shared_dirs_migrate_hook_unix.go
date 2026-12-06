@@ -687,6 +687,9 @@ func formatAffectedAgentForLog(a migrate.AffectedAgent) string {
 	if label == "" {
 		label = shortContainerID(a.ContainerID)
 	}
+	if label == "" {
+		label = "unknown"
+	}
 	var parts []string
 	if a.ID != "" {
 		parts = append(parts, "id="+a.ID)

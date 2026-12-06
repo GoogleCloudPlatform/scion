@@ -997,3 +997,57 @@ func TestCheckSharedDirInUse_UnrelatedProjectInspectFailureDoesNotMisclassifyBou
 		t.Fatalf("CheckSharedDirInUse(projectB) agents = %+v, want [dev-b]", agentsB)
 	}
 }
+
+func TestFormatAffectedAgentForLog(t *testing.T) {
+	tests := []struct {
+		name  string
+		agent migrate.AffectedAgent
+		want  string
+	}{
+		{
+			name: "all fields",
+			agent: migrate.AffectedAgent{
+				Name:        "dev-1",
+				ID:          "agent-1",
+				ContainerID: "0123456789abcdef",
+				Runtime:     "docker",
+			},
+			want: "dev-1 (id=agent-1, container=0123456789ab, runtime=docker)",
+		},
+		{
+			name: "fallback to ID",
+			agent: migrate.AffectedAgent{
+				ID:      "agent-2",
+				Runtime: "podman",
+			},
+			want: "agent-2 (id=agent-2, runtime=podman)",
+		},
+		{
+			name: "fallback to short container ID",
+			agent: migrate.AffectedAgent{
+				ContainerID: "fedcba9876543210",
+			},
+			want: "fedcba987654 (container=fedcba987654)",
+		},
+		{
+			name:  "all identifiers empty",
+			agent: migrate.AffectedAgent{},
+			want:  "unknown",
+		},
+		{
+			name: "all identifiers empty with runtime",
+			agent: migrate.AffectedAgent{
+				Runtime: "docker",
+			},
+			want: "unknown (runtime=docker)",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatAffectedAgentForLog(tc.agent); got != tc.want {
+				t.Errorf("formatAffectedAgentForLog(%+v) = %q, want %q", tc.agent, got, tc.want)
+			}
+		})
+	}
+}
