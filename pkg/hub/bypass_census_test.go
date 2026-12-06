@@ -68,8 +68,10 @@ func TestBypassCensus(t *testing.T) {
 		{file: "internal/authz/authz_delegation_ceiling.go", lineSubstr: "IsSystemAdmin", description: "delegation ceiling system admin check (KEEP)"},
 
 		// ─── Authorization infrastructure (permanent or deprecating) ─────
-		{file: "authorize.go", lineSubstr: "func (s *Server) requireAdmin(", description: "requireAdmin helper definition (DEPRECATED — fallback only)"},
+		{file: "authorize.go", lineSubstr: "func (s *authorizeService) requireAdmin(", description: "requireAdmin helper definition (DEPRECATED — fallback only)"},
 		{file: "authorize.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "requireAdmin implementation"},
+		{file: "deps_authorize.go", lineSubstr: "func (s *Server) requireAdmin(", description: "requireAdmin Server forwarder (DEPRECATED — fallback only)"},
+		{file: "deps_authorize.go", lineSubstr: "return svc.requireAdmin(w, r)", description: "requireAdmin Server forwarder call (DEPRECATED — fallback only)"},
 		{file: "admin_delegation_adoption.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "delegation-provenance adoption admin check: system admin only, no registered permission exists for it"},
 		{file: "handlers_env_secrets.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(userIdent)", description: "hub-scope env and secret access: session credential plus unscoped admin; no registered permission covers hub-level env and secret material"},
 		{file: "route_metadata.go", lineSubstr: "requireAdmin(w, r)", description: "routeGuard fallback for unconverted routes (temporary)"},

@@ -60,6 +60,7 @@ var authzAgentIdentitiesCallSites = map[string][]seamCallerSite{
 		{file: "pkg/hub/internal/authz/authz_resource_parent_ceiling.go", fn: "(*AuthzService).DecideStoredAgentServiceAccountUse"},
 		{file: "pkg/hub/internal/authz/authz_delivery_census.go", fn: "(*AuthzService).runtimeReadCensusRow"},
 		{file: "pkg/hub/internal/authz/authz_owner_material_chain.go", fn: "(*OwnerChainCheck).SharedChainWithheld"},
+		{file: "pkg/hub/authorize_message.go", fn: "(*authorizeService).authorizeDelegatedAgentMessage"},
 	},
 	"AgentToken": {
 		{file: "pkg/hub/internal/authz/authz.go", fn: "(*AuthzService).AgentTokenIdentity"},
@@ -194,6 +195,9 @@ func (a *AuthzService) LaunchDeliveryUATFacts() { _ = a.AgentTokenIdentity() }
 			"pkg/hub/internal/authz/authz_owner_material_chain.go": `package authz
 func (c *OwnerChainCheck) SharedChainWithheld() { _ = c.a.StoredAgent() }
 `,
+			"pkg/hub/authorize_message.go": `package hub
+func (s *authorizeService) authorizeDelegatedAgentMessage() { ids := s.identities(); _ = ids.StoredAgent(nil) }
+`,
 			"hack/delivery-census/main.go": `package main
 import _ "github.com/GoogleCloudPlatform/scion/pkg/hub"
 func main() {}
@@ -226,6 +230,15 @@ func main() {}
 				files: withOverlay(map[string]string{
 					"pkg/hub/rogue.go": `package hub
 func rogue() { newAuthzServiceWithSeams() }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_unlisted_stored_agent_in_authorize_message",
+				files: withOverlay(map[string]string{
+					"pkg/hub/authorize_message.go": validBase["pkg/hub/authorize_message.go"] + `
+func (s *authorizeService) unlistedMint() { ids := s.identities(); _ = ids.StoredAgent(nil) }
 `,
 				}),
 				wantErr: true,
