@@ -811,7 +811,8 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestConduitHA_C19_FunctionalSmoke \
 	TestConduitHA_MessageForward_RoundRobinLB \
 	TestConduitHA_MessageForward_TimeoutAndTypedError \
-	TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation
+	TestConduitHA_MessageForward_ConcurrencyAndBrokerIsolation \
+	TestUTCTimestampAutoRun_JSONAndRetiredCard
 
 ## test-hub-postgres: Run the pkg/hub Postgres tests of shard SHARD=K (SHARD=all: every shard holding one)
 # Requires SCION_TEST_POSTGRES_URL (integration tests) and

@@ -486,78 +486,50 @@ func (c *cancelOnWrite) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestUTCTimestampNormalize_ExecutorWiring checks the seed, the executor
-// registration, a dry run and a real run through the migrations endpoint.
-func TestUTCTimestampNormalize_ExecutorWiring(t *testing.T) {
+// TestUTCTimestampNormalize_ManualCardRetired checks that utc-timestamp-normalize
+// is retired from the manual Admin -> Maintenance API/UI (omitted from the list,
+// 404 on get/run endpoints, no manual executor) while its internal row stays
+// seeded for startup auto-run coordination.
+func TestUTCTimestampNormalize_ManualCardRetired(t *testing.T) {
 	srv, s := newTestServerWithStore(t)
 	ctx := context.Background()
 	key := entadapter.UTCTimestampNormalizeKey
 	require.Equal(t, "utc-timestamp-normalize", key)
 
+	// Internal row remains seeded for startup claim fencing and snapshot retention.
 	op, err := s.GetMaintenanceOperation(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, store.MaintenanceCategoryMigration, op.Category)
 	assert.Equal(t, store.MaintenanceStatusPending, op.Status)
 
-	ex, err := srv.resolveMaintenanceExecutor(key)
-	require.NoError(t, err)
-	nex, ok := ex.(*UTCTimestampNormalizeExecutor)
-	require.True(t, ok, "got %T", ex)
-	require.NotNil(t, nex.DB)
-	db := nex.DB
-
-	proj := normProject(t, s, "norm-exec")
-	id := tid("norm-exec-msg")
-	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID: id, ProjectID: proj.ID, Sender: "user:alice", Recipient: "agent:bot",
-		Msg: "x", Channel: "web", CreatedAt: normBase,
-	}))
-	const legacy = "2026-10-01 09:45:00 +0545 +0545"
-	execOne(t, db, "UPDATE messages SET created = ? WHERE id = ?", legacy, id)
+	// Manual executor is removed.
+	_, err = srv.resolveMaintenanceExecutor(key)
+	require.Error(t, err)
+	assert.False(t, rerunnableMigrations[key])
 
 	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
-	run := func(body string) *store.MaintenanceOperation {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/"+key+"/run", strings.NewReader(body))
-		req = req.WithContext(contextWithIdentity(req.Context(), admin))
-		rr := httptest.NewRecorder()
-		srv.handleAdminMaintenanceMigrations(rr, req)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		var got *store.MaintenanceOperation
-		require.Eventually(t, func() bool {
-			got, err = s.GetMaintenanceOperation(ctx, key)
-			return err == nil && got.Status != store.MaintenanceStatusRunning
-		}, 10*time.Second, 20*time.Millisecond)
-		return got
-	}
 
-	got := run(`{"params":{"dryRun":true}}`)
-	assert.Equal(t, store.MaintenanceStatusPending, got.Status, got.Result)
-	assert.Contains(t, got.Result, "dry run")
-	assert.Equal(t, legacy, rawText(t, db, "SELECT CAST(created AS TEXT) FROM messages WHERE id = ?", id))
+	// Omitted from GET /api/v1/admin/maintenance/operations (no manual UI card).
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations", nil)
+	listReq = listReq.WithContext(contextWithIdentity(listReq.Context(), admin))
+	listRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(listRR, listReq)
+	require.Equal(t, http.StatusOK, listRR.Code, listRR.Body.String())
+	assert.NotContains(t, listRR.Body.String(), key)
 
-	got = run(`{}`)
-	assert.Equal(t, store.MaintenanceStatusCompleted, got.Status, got.Result)
-	assert.NotContains(t, got.Result, legacy)
-	assert.Equal(t, "2026-10-01 04:00:00 +0000 UTC", rawText(t, db, "SELECT CAST(created AS TEXT) FROM messages WHERE id = ?", id))
+	// GET /api/v1/admin/maintenance/operations/utc-timestamp-normalize returns 404.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations/"+key, nil)
+	getReq = getReq.WithContext(contextWithIdentity(getReq.Context(), admin))
+	getRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(getRR, getReq)
+	assert.Equal(t, http.StatusNotFound, getRR.Code, getRR.Body.String())
 
-	// A completed run can run again: a row written afterwards (an older
-	// binary, a restored backup) is rewritten and the startup check goes
-	// silent.
-	id2 := tid("norm-exec-msg-2")
-	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID: id2, ProjectID: proj.ID, Sender: "user:alice", Recipient: "agent:bot",
-		Msg: "y", Channel: "web", CreatedAt: normBase,
-	}))
-	execOne(t, db, "UPDATE messages SET created = ? WHERE id = ?", "2026-10-01 13:00:01 +0900 JST m=+0.5", id2)
-
-	got = run(`{}`)
-	assert.Equal(t, store.MaintenanceStatusCompleted, got.Status, got.Result)
-	assert.Contains(t, got.Result, "rewrote 1 values")
-	assert.Equal(t, "2026-10-01 04:00:01 +0000 UTC", rawText(t, db, "SELECT CAST(created AS TEXT) FROM messages WHERE id = ?", id2))
-	logs := captureSlog(t)
-	srv.checkStoredTimestamps(ctx)
-	assert.Empty(t, logs.String())
+	// POST /api/v1/admin/maintenance/migrations/utc-timestamp-normalize/run returns 404.
+	runReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/"+key+"/run", strings.NewReader(`{}`))
+	runReq = runReq.WithContext(contextWithIdentity(runReq.Context(), admin))
+	runRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceMigrations(runRR, runReq)
+	assert.Equal(t, http.StatusNotFound, runRR.Code, runRR.Body.String())
 }
 
 // TestUTCTimestampNormalize_StartupCheckUnparseableOnly checks that when the

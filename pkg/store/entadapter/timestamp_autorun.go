@@ -95,17 +95,20 @@ func WithAutoRunIncomplete(metadata string, on bool) string {
 // It writes Metadata only, as one compare-and-set against the text it read,
 // so it never changes the row's status, result or times, and it does nothing
 // while the row is running or after a concurrent change to Metadata. It
-// reports whether it removed the key. Only SQLite stores are written: the key
-// is never set on other dialects.
+// reports whether it removed the key.
 func ClearUTCTimestampAutoRunKey(ctx context.Context, db *sql.DB, dbDialect string) (bool, error) {
 	sqlite, err := isSQLiteDialect(db, dbDialect)
-	if err != nil || !sqlite {
+	if err != nil {
 		return false, err
 	}
+	var q string
+	if sqlite {
+		q = `SELECT status, metadata FROM maintenance_operations WHERE "key" = ?`
+	} else {
+		q = `SELECT status, metadata FROM maintenance_operations WHERE "key" = $1`
+	}
 	var status, metadata string
-	err = db.QueryRowContext(ctx,
-		`SELECT status, metadata FROM maintenance_operations WHERE "key" = ?`,
-		UTCTimestampNormalizeKey).Scan(&status, &metadata)
+	err = db.QueryRowContext(ctx, q, UTCTimestampNormalizeKey).Scan(&status, &metadata)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -115,7 +118,7 @@ func ClearUTCTimestampAutoRunKey(ctx context.Context, db *sql.DB, dbDialect stri
 	if status == store.MaintenanceStatusRunning || !AutoRunIncompleteSet(metadata) {
 		return false, nil
 	}
-	return clearAutoRunKeyCAS(ctx, db, metadata)
+	return clearAutoRunKeyCAS(ctx, db, sqlite, metadata)
 }
 
 // clearAutoRunKeyCAS writes metadata without UTCTimestampAutoRunIncompleteKey
@@ -124,9 +127,14 @@ func ClearUTCTimestampAutoRunKey(ctx context.Context, db *sql.DB, dbDialect stri
 // the caller's read, make it safe against a manual run that starts, or a
 // write that lands, between that read and this write. It reports whether a
 // row changed.
-func clearAutoRunKeyCAS(ctx context.Context, db *sql.DB, old string) (bool, error) {
-	res, err := db.ExecContext(ctx,
-		`UPDATE maintenance_operations SET metadata = ? WHERE "key" = ? AND status <> ? AND metadata = ?`,
+func clearAutoRunKeyCAS(ctx context.Context, db *sql.DB, sqlite bool, old string) (bool, error) {
+	var q string
+	if sqlite {
+		q = `UPDATE maintenance_operations SET metadata = ? WHERE "key" = ? AND status <> ? AND metadata = ?`
+	} else {
+		q = `UPDATE maintenance_operations SET metadata = $1 WHERE "key" = $2 AND status <> $3 AND metadata = $4`
+	}
+	res, err := db.ExecContext(ctx, q,
 		WithAutoRunIncomplete(old, false), UTCTimestampNormalizeKey, store.MaintenanceStatusRunning, old)
 	if err != nil {
 		return false, err

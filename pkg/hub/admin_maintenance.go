@@ -140,6 +140,12 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 
 	log.Debug("Execute migration requested", maintenanceLogAttrs(key, "user", user.Email())...)
 
+	if !s.maintenanceOperationAvailable(key) {
+		log.Debug("Migration not available", maintenanceLogAttrs(key)...)
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Migration not found", nil)
+		return
+	}
+
 	// Look up the migration.
 	op, err := s.store.GetMaintenanceOperation(ctx, key)
 	if err != nil {
@@ -384,9 +390,6 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 		return &AppliedConfigTZCleanupExecutor{Store: s.store}, nil
 	case entadapter.AutoExposeEnvNormalizeKey:
 		return &AutoExposeEnvNormalizeExecutor{Store: s.store}, nil
-	case entadapter.UTCTimestampNormalizeKey:
-		db, dbDialect := s.storeDB()
-		return &UTCTimestampNormalizeExecutor{DB: db, Dialect: dbDialect}, nil
 	case entadapter.TemplateBlobGCKey:
 		return &TemplateBlobGCExecutor{srv: s}, nil
 	case entadapter.PassthroughTranslationReviewKey:

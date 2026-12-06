@@ -87,9 +87,21 @@ var maintenanceOperationExperiments = map[string]string{
 	entadapter.NFSOrphanScanKey:            experiments.RuntimeOrphanReconcile,
 }
 
-// maintenanceOperationAvailable reports whether operation key exists on
-// this hub now (its experiment, if any, is on).
+// retiredManualMaintenanceOperations lists maintenance operation keys whose
+// manual Maintenance UI card and HTTP endpoints have been retired while their
+// internal row remains in the store for background startup coordination
+// (claim fencing and snapshot retention).
+var retiredManualMaintenanceOperations = map[string]bool{
+	entadapter.UTCTimestampNormalizeKey: true,
+}
+
+// maintenanceOperationAvailable reports whether operation key is available
+// through the manual maintenance HTTP API and UI (not retired, and its
+// experiment, if any, is on).
 func (s *Server) maintenanceOperationAvailable(key string) bool {
+	if retiredManualMaintenanceOperations[key] {
+		return false
+	}
 	name, gated := maintenanceOperationExperiments[key]
 	return !gated || s.experimentEnabled(name)
 }

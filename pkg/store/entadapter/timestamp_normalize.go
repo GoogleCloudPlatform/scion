@@ -212,6 +212,13 @@ func NormalizeUTCTimestamps(ctx context.Context, db *sql.DB, dbDialect string, l
 			if len(opts.Tables) > 0 && !slices.Contains(opts.Tables, jt.table) {
 				continue
 			}
+			present, err := hasJSONTargetColumn(ctx, db, false, nil, jt)
+			if err != nil {
+				return n.report, fmt.Errorf("table %s: %w", jt.table, err)
+			}
+			if !present {
+				continue
+			}
 			if err := n.jsonColumn(ctx, jt); err != nil {
 				return n.report, fmt.Errorf("table %s: %w", jt.table, err)
 			}
@@ -244,55 +251,104 @@ type TimestampCheck struct {
 	Unreadable []string
 }
 
-// CheckStoredTimestamps inspects a SQLite store's ent time columns and
-// reports which tables still need the utc-timestamp-normalize operation. It
-// uses the normalizer's own canonical predicate, so the two cannot disagree.
-// On Postgres, whose scalar time columns are timestamptz, it reports nothing.
+// CheckStoredTimestamps inspects a store's timestamps and reports which tables
+// still need the utc-timestamp-normalize pass. It uses the normalizer's own
+// canonical predicates and JSON parser, so the two cannot disagree.
 //
-// Cost: on a canonical store each column is one full scan that matches
+// On SQLite it checks every ent scalar time column and the JSON-embedded time
+// columns in jsonTimeTargets. On Postgres, whose scalar time columns are
+// timestamptz, it checks the JSON-embedded time columns in jsonTimeTargets.
+//
+// Cost: on a canonical store each checked column is one scan that matches
 // nothing. When a column has non-canonical values the scan stops at the first
 // parseable one, so only tables whose leftovers are all unparseable (rare,
-// and few rows) are read to the end. The four-digit probe is one EXISTS per
-// column.
+// and few rows) are read to the end. On SQLite, the four-digit probe is one
+// EXISTS per scalar time column.
 func CheckStoredTimestamps(ctx context.Context, db *sql.DB, dbDialect string) (TimestampCheck, error) {
 	var out TimestampCheck
 	sqlite, err := isSQLiteDialect(db, dbDialect)
-	if err != nil || !sqlite {
-		return out, err
-	}
-	tables, err := sqliteTables(ctx, db)
 	if err != nil {
 		return out, err
 	}
-	targets, err := entTimeTargets(ctx, db, tables)
-	if err != nil {
-		return out, err
+
+	type tableState struct {
+		needsRun    bool
+		unparseable bool
+		unreadable  bool
 	}
-	for _, tg := range targets {
-		needsRun, unparseable := false, false
-		unreadable, err := hasUnreadable(ctx, db, tg)
+	var order []string
+	states := map[string]*tableState{}
+	stateFor := func(table string) *tableState {
+		st, ok := states[table]
+		if !ok {
+			st = &tableState{}
+			states[table] = st
+			order = append(order, table)
+		}
+		return st
+	}
+
+	var tables map[string]bool
+	if sqlite {
+		tables, err = sqliteTables(ctx, db)
 		if err != nil {
 			return out, err
 		}
-		for _, col := range tg.columns {
-			if needsRun {
-				break
-			}
-			parseable, unparse, err := classifyNonCanonical(ctx, db, tg.table, col)
+		targets, err := entTimeTargets(ctx, db, tables)
+		if err != nil {
+			return out, err
+		}
+		for _, tg := range targets {
+			st := stateFor(tg.table)
+			unreadable, err := hasUnreadable(ctx, db, tg)
 			if err != nil {
-				return out, fmt.Errorf("probe %s.%s: %w", tg.table, col, err)
+				return out, err
 			}
-			needsRun = needsRun || parseable
-			unparseable = unparseable || unparse
+			st.unreadable = unreadable
+			for _, col := range tg.columns {
+				if st.needsRun {
+					break
+				}
+				parseable, unparse, err := classifyNonCanonical(ctx, db, tg.table, col)
+				if err != nil {
+					return out, fmt.Errorf("probe %s.%s: %w", tg.table, col, err)
+				}
+				st.needsRun = st.needsRun || parseable
+				st.unparseable = st.unparseable || unparse
+			}
 		}
+	}
+
+	for _, jt := range jsonTimeTargets {
+		present, err := hasJSONTargetColumn(ctx, db, sqlite, tables, jt)
+		if err != nil {
+			return out, fmt.Errorf("probe %s.%s: %w", jt.table, jt.column, err)
+		}
+		if !present {
+			continue
+		}
+		st := stateFor(jt.table)
+		if st.needsRun {
+			continue
+		}
+		parseable, unparse, err := classifyNonCanonicalJSON(ctx, db, sqlite, jt)
+		if err != nil {
+			return out, fmt.Errorf("probe %s.%s: %w", jt.table, jt.column, err)
+		}
+		st.needsRun = st.needsRun || parseable
+		st.unparseable = st.unparseable || unparse
+	}
+
+	for _, table := range order {
+		st := states[table]
 		switch {
-		case needsRun:
-			out.NeedsRun = append(out.NeedsRun, tg.table)
-		case unparseable:
-			out.UnparseableOnly = append(out.UnparseableOnly, tg.table)
+		case st.needsRun:
+			out.NeedsRun = append(out.NeedsRun, table)
+		case st.unparseable:
+			out.UnparseableOnly = append(out.UnparseableOnly, table)
 		}
-		if unreadable {
-			out.Unreadable = append(out.Unreadable, tg.table)
+		if st.unreadable {
+			out.Unreadable = append(out.Unreadable, table)
 		}
 	}
 	return out, nil
@@ -370,6 +426,62 @@ func classifyNonCanonical(ctx context.Context, db *sql.DB, table, col string) (p
 		unparseable = true
 	}
 	return false, unparseable, rows.Err()
+}
+
+// classifyNonCanonicalJSON reads the non-null JSON values of one column until
+// it finds one whose embedded times rewriteJSONTimes would change. It reports
+// whether one would change and whether any failed to parse.
+func classifyNonCanonicalJSON(ctx context.Context, db *sql.DB, sqlite bool, jt jsonTarget) (parseable, unparseable bool, err error) {
+	col := quoteIdent(jt.column)
+	tbl := quoteIdent(jt.table)
+	var q string
+	if sqlite {
+		q = fmt.Sprintf("SELECT CAST(%s AS TEXT) FROM %s WHERE %s IS NOT NULL", col, tbl, col)
+	} else {
+		q = fmt.Sprintf("SELECT %s::text FROM %s WHERE %s IS NOT NULL", col, tbl, col)
+	}
+	rows, err := db.QueryContext(ctx, q)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw sql.NullString
+		if err := rows.Scan(&raw); err != nil {
+			return false, false, err
+		}
+		if !raw.Valid || raw.String == "" {
+			continue
+		}
+		_, changed, rerr := rewriteJSONTimes(raw.String, jt)
+		if rerr != nil {
+			unparseable = true
+			continue
+		}
+		if changed {
+			return true, unparseable, nil
+		}
+	}
+	return false, unparseable, rows.Err()
+}
+
+// hasJSONTargetColumn reports whether jt's table and column exist in db.
+func hasJSONTargetColumn(ctx context.Context, db *sql.DB, sqlite bool, tables map[string]bool, jt jsonTarget) (bool, error) {
+	if sqlite {
+		if !tables[jt.table] {
+			return false, nil
+		}
+		cols, err := sqliteColumns(ctx, db, jt.table)
+		if err != nil {
+			return false, err
+		}
+		return slices.Contains(cols, jt.column), nil
+	}
+	var exists bool
+	err := db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2)`,
+		jt.table, jt.column).Scan(&exists)
+	return exists, err
 }
 
 // unreadableSQL returns a SQLite predicate that is true when col holds

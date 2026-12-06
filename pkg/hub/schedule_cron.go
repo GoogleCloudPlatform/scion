@@ -176,8 +176,8 @@ func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
 			// a pause that reported success but did not take effect.
 			// Stop rather than spin at startup.
 			log.Error("schedule zone-prefix check: stopped, the store returned no new rows; "+
-				"check store health, and on a SQLite hub upgraded from a non-UTC zone run the "+
-				"utc-timestamp-normalize maintenance operation", "paused", paused)
+				"check store health, and on a SQLite hub upgraded from a non-UTC zone restart the hub "+
+				"so the startup utc-timestamp-normalize pass can complete", "paused", paused)
 			break
 		}
 	}

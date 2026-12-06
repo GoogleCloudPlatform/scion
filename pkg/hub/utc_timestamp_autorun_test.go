@@ -21,6 +21,8 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,9 +31,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -604,7 +608,8 @@ func TestUTCTimestampAutoRun_BudgetFromOuterContext(t *testing.T) {
 }
 
 // TestUTCTimestampAutoRun_UnparseableLeftover: after a run only values that
-// do not parse remain: one warning, no error, row completed.
+// do not parse remain: bounded per-row warning plus summary warning, no error,
+// row completed, and the stored value is never logged.
 func TestUTCTimestampAutoRun_UnparseableLeftover(t *testing.T) {
 	srv, s, db, _ := newFileNormServer(t)
 	_ = seedNormMsg(t, s, db, "good", "2026-10-01 13:00:00 +0900 JST")
@@ -614,7 +619,8 @@ func TestUTCTimestampAutoRun_UnparseableLeftover(t *testing.T) {
 	srv.checkStoredTimestamps(context.Background())
 	out := logs.String()
 	assert.NotContains(t, out, "level=ERROR")
-	assert.Equal(t, 1, strings.Count(out, "level=WARN"), out)
+	assert.Equal(t, 2, strings.Count(out, "level=WARN"), out)
+	assert.Contains(t, out, "unparseable value left unchanged: table=messages column=created")
 	assert.Contains(t, out, "cannot parse remain")
 	assert.NotContains(t, out, "garbage-auto-7f3a")
 	op := normOp(t, s)
@@ -668,14 +674,17 @@ type dialectStore struct {
 func (d *dialectStore) DB() *sql.DB     { return d.db }
 func (d *dialectStore) Dialect() string { return d.dialect }
 
-// TestUTCTimestampAutoRun_NonSQLiteDialect: nothing runs on other dialects.
-func TestUTCTimestampAutoRun_NonSQLiteDialect(t *testing.T) {
+// TestUTCTimestampAutoRun_UnsupportedDialect: an unsupported dialect logs a
+// warning, writes nothing, and takes no snapshot. (Real Postgres is covered by
+// TestUTCTimestampAutoRun_JSONAndRetiredCard.)
+func TestUTCTimestampAutoRun_UnsupportedDialect(t *testing.T) {
 	_, s, db, path := newFileNormServer(t)
 	const legacy = "2026-10-01 13:00:00 +0900 JST"
-	id := seedNormMsg(t, s, db, "pg", legacy)
+	id := seedNormMsg(t, s, db, "unsupported", legacy)
 	logs := captureSlog(t)
-	(&Server{store: &dialectStore{Store: s, db: db, dialect: "postgres"}}).checkStoredTimestamps(context.Background())
-	assert.Empty(t, logs.String())
+	(&Server{store: &dialectStore{Store: s, db: db, dialect: "mysql"}}).checkStoredTimestamps(context.Background())
+	assert.Contains(t, logs.String(), "could not inspect stored timestamps")
+	assert.NotContains(t, logs.String(), "level=ERROR")
 	assert.Equal(t, legacy, msgCreated(t, db, id))
 	assert.Empty(t, normSnapshots(t, path))
 	assert.Equal(t, store.MaintenanceStatusPending, normOp(t, s).Status)
@@ -864,4 +873,120 @@ func TestUTCTimestampAutoRun_LosesRaceToConcurrentClaim(t *testing.T) {
 	assert.Equal(t, store.MaintenanceStatusRunning, op.Status)
 	assert.Equal(t, "admin@example.com", op.StartedBy)
 	assert.False(t, entadapter.AutoRunIncompleteSet(op.Metadata))
+}
+
+// TestUTCTimestampAutoRun_JSONAndRetiredCard verifies that startup timestamp
+// normalization automatically detects and rewrites JSON-embedded timestamps on
+// both SQLite and Postgres (via enttest.NewClient) without taking a SQLite
+// snapshot on Postgres, and that the manual Maintenance card and HTTP
+// endpoints for utc-timestamp-normalize are retired on both backends.
+func TestUTCTimestampAutoRun_JSONAndRetiredCard(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	drv, ok := entc.SQLDriver(client.Driver())
+	require.True(t, ok, "test client is not backed by database/sql")
+	cs := entadapter.NewCompositeStore(client)
+	require.NoError(t, cs.SeedMaintenanceOperations(ctx))
+	srv, _ := testServerWithStore(t, cs)
+
+	isPostgres := enttest.Active()
+	var snapshotCalls atomic.Int32
+	if isPostgres {
+		setVar(t, &timestampSnapshot, func(context.Context, *sql.DB, string, time.Time) (entadapter.SQLiteSnapshot, error) {
+			snapshotCalls.Add(1)
+			return entadapter.SQLiteSnapshot{}, errors.New("SQLite snapshot must not run on Postgres")
+		})
+	} else {
+		setVar(t, &timestampSnapshot, func(context.Context, *sql.DB, string, time.Time) (entadapter.SQLiteSnapshot, error) {
+			snapshotCalls.Add(1)
+			return entadapter.SQLiteSnapshot{Path: filepath.Join(t.TempDir(), "hub.db.pre-utc-timestamp-normalize-20261001T000000Z.bak")}, nil
+		})
+	}
+
+	proj := normProject(t, cs, "auto-json-backend")
+	agentID := tid("auto-json-agent")
+	require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "auto-json-agent",
+		Name:      "auto-json-agent",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+	}))
+	pol, err := client.AccessPolicy.Create().
+		SetName("auto-json-policy").
+		SetScopeType("hub").
+		SetResourceType("*").
+		SetActions([]string{"read"}).
+		SetEffect("allow").
+		Save(ctx)
+	require.NoError(t, err)
+	policyID := pol.ID.String()
+
+	setJSON := func(table, column, id, raw string) {
+		t.Helper()
+		q := "UPDATE " + table + " SET " + column + " = ? WHERE id = ?"
+		if isPostgres {
+			q = "UPDATE " + table + " SET " + column + " = $1::jsonb WHERE id = $2"
+		}
+		res, err := drv.DB().ExecContext(ctx, q, raw, id)
+		require.NoError(t, err)
+		n, err := res.RowsAffected()
+		require.NoError(t, err)
+		require.Equal(t, int64(1), n)
+	}
+	rawJSON := func(table, column, id string) string {
+		t.Helper()
+		q := "SELECT CAST(" + column + " AS TEXT) FROM " + table + " WHERE id = ?"
+		if isPostgres {
+			q = "SELECT " + column + "::text FROM " + table + " WHERE id = $1"
+		}
+		var s string
+		require.NoError(t, drv.DB().QueryRowContext(ctx, q, id).Scan(&s))
+		return s
+	}
+
+	setJSON("agents", "exposed_ports", agentID,
+		`[{"port":8080,"label":"web","exposedAt":"2026-10-01T18:00:00.5+09:00","exposedBy":"u"}]`)
+	setJSON("access_policies", "conditions", policyID,
+		`{"validFrom":"2026-10-01T09:45:00+05:45","validUntil":"2026-10-02T02:00:00+02:00"}`)
+
+	logs := captureSlog(t)
+	out, _ := srv.checkAndNormalizeTimestamps(ctx)
+	assert.Equal(t, autoRunDone, out, logs.String())
+	if isPostgres {
+		assert.Zero(t, snapshotCalls.Load(), "Postgres auto-run must skip SQLite snapshots")
+	} else {
+		assert.Equal(t, int32(1), snapshotCalls.Load())
+	}
+
+	ports := rawJSON("agents", "exposed_ports", agentID)
+	assert.Contains(t, ports, `"2026-10-01T09:00:00.5Z"`)
+	assert.NotContains(t, ports, "+09:00")
+	cond := rawJSON("access_policies", "conditions", policyID)
+	assert.Contains(t, cond, `"2026-10-01T04:00:00Z"`)
+	assert.Contains(t, cond, `"2026-10-02T00:00:00Z"`)
+
+	op := normOp(t, cs)
+	assert.Equal(t, store.MaintenanceStatusCompleted, op.Status)
+	assert.Equal(t, timestampAutoRunStartedBy, op.StartedBy)
+	assert.False(t, entadapter.AutoRunIncompleteSet(op.Metadata))
+
+	// A second startup check finds nothing to rewrite.
+	out, _ = srv.checkAndNormalizeTimestamps(ctx)
+	assert.Equal(t, autoRunNothing, out)
+
+	// Manual card and HTTP endpoints are retired on this backend too.
+	admin := NewAuthenticatedUser("u-auto-json", "admin@example.com", "Admin", "admin", "cli")
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations", nil)
+	listReq = listReq.WithContext(contextWithIdentity(listReq.Context(), admin))
+	listRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(listRR, listReq)
+	require.Equal(t, http.StatusOK, listRR.Code, listRR.Body.String())
+	assert.NotContains(t, listRR.Body.String(), entadapter.UTCTimestampNormalizeKey)
+
+	runReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/"+entadapter.UTCTimestampNormalizeKey+"/run", strings.NewReader(`{}`))
+	runReq = runReq.WithContext(contextWithIdentity(runReq.Context(), admin))
+	runRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceMigrations(runRR, runReq)
+	assert.Equal(t, http.StatusNotFound, runRR.Code, runRR.Body.String())
 }
