@@ -851,6 +851,21 @@ step_npm_tools
 				snippet: `step_npm_tools latest`,
 				wantMsg: "FAIL: @playwright/cli version 'latest' must be a concrete semver pin",
 			},
+			{
+				name:    "set +e with floating env",
+				snippet: `set +e; PLAYWRIGHT_CLI_VERSION=latest; step_npm_tools`,
+				wantMsg: "FAIL: @playwright/cli version 'latest' must be a concrete semver pin",
+			},
+			{
+				name:    "set +e with explicit floating argument",
+				snippet: `set +e; step_npm_tools latest`,
+				wantMsg: "FAIL: @playwright/cli version 'latest' must be a concrete semver pin",
+			},
+			{
+				name:    "set -e suppressed by || caller",
+				snippet: `PLAYWRIGHT_CLI_VERSION=latest; rc=0; step_npm_tools || rc=$?; exit "$rc"`,
+				wantMsg: "FAIL: @playwright/cli version 'latest' must be a concrete semver pin",
+			},
 		}
 
 		for _, tc := range cases {

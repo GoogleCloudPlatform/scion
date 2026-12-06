@@ -655,9 +655,9 @@ resolve_playwright_cli_version() {
 step_npm_tools() {
   local pw_cli_ver
   if [ "$#" -gt 0 ]; then
-    pw_cli_ver="$(resolve_playwright_cli_version "$1")"
+    pw_cli_ver="$(resolve_playwright_cli_version "$1")" || return 1
   else
-    pw_cli_ver="$(resolve_playwright_cli_version)"
+    pw_cli_ver="$(resolve_playwright_cli_version)" || return 1
   fi
   log "installing global npm tooling (@playwright/cli@${pw_cli_ver})"
   npm install -g chrome-devtools-mcp "@playwright/cli@${pw_cli_ver}"
