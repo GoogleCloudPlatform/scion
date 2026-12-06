@@ -30,10 +30,12 @@ leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
 leaf        internal/agentrole      # A3-p0a; imports internal/principal
 leaf        internal/authzkernel
+leaf        internal/googleid       # imports internal/upstreamtext
 leaf        internal/hubdeps        # imports internal/principal
 leaf        internal/keymaterial
 leaf        internal/portview
 leaf        internal/principal      # imports permissions
+leaf        internal/upstreamtext   # imports internal/principal
 leaf        jiraapp
 leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance

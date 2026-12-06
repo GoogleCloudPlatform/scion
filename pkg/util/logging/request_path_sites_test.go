@@ -135,6 +135,7 @@ var requestPathSites = []requestPathSite{
 	{"federation_visitor_messaging.go", "matchVisitorConversationSubRoute", "URL.Path", 1, "routing: checks the /api/v1/conversations/ prefix before extracting the conversation id and action; compared only, never logged"},
 	{"federation_visitor_messaging.go", "matchVisitorDMSubRoute", "URL.Path", 1, "routing: matches the visitor DM sub-route and cuts its conversation key; compared only, never logged"},
 	{"federation_visitor_messaging.go", "matchVisitorProjectAgentsSubRoute", "URL.EscapedPath", 1, "routing: resolves the project agent list or agent read sub-route a visitor may use from the percent-encoded path; compared only, never logged"},
+	// pkgmove:ref-ok requestPathSites keys on filepath.Base; requestPathScanDirs explicitly scans pkg/hub/internal/googleid.
 	{"google_credential_validator.go", "NewGoogleCredentialValidator", "URL(bare)", 1, "not the served request: an outbound redirect to a pinned Google endpoint"},
 	{"handlers_access_constraints.go", "Server.handleAdminAccessConstraintByID", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"handlers_access_constraints.go", "Server.handleAdminAccessConstraintPreviews", "URL.Path", 1, "routing: extracts ids and sub-routes"},
@@ -610,11 +611,15 @@ func goFiles(t *testing.T, dirs ...string) []string {
 
 // requestPathScanDirs returns the directories TestRequestPathSites scans
 // under pkgDir (the module's pkg directory): pkg/hub, each pkg/hub area
-// directory listed in hack/area-dirs.txt (entries), and pkg/artifacts. A
-// move that lists its directory there is scanned here without a change to
-// this file (ptone/scion#4275).
+// directory listed in hack/area-dirs.txt (entries), pkg/hub/internal/googleid
+// (which holds moved HTTP client redirect checks), and pkg/artifacts. A
+// move that lists its directory in area-dirs.txt is scanned here without a
+// change to this file (ptone/scion#4275).
 func requestPathScanDirs(pkgDir string, entries []areadirs.Entry) []string {
-	dirs := []string{filepath.Join(pkgDir, "hub")}
+	dirs := []string{
+		filepath.Join(pkgDir, "hub"),
+		filepath.Join(pkgDir, "hub", "internal", "googleid"),
+	}
 	for _, e := range entries {
 		dirs = append(dirs, filepath.Join(pkgDir, "hub", filepath.FromSlash(e.Dir)))
 	}
@@ -714,7 +719,7 @@ func TestRequestPathSitesCoversAreaDirs(t *testing.T) {
 	if !slices.Contains(dirs, ".") {
 		t.Errorf("scanned directories %v do not include this package", dirs)
 	}
-	for _, want := range []string{"hub", "artifacts"} {
+	for _, want := range []string{"hub", "hub/internal/googleid", "artifacts"} {
 		if !slices.Contains(dirs, filepath.Join("..", "..", filepath.FromSlash(want))) {
 			t.Errorf("scanned directories %v do not include pkg/%s", dirs, want)
 		}
