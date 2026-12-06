@@ -438,6 +438,7 @@ func TestPutServerConfigDB_AuthorizedDomainsLockout(t *testing.T) {
 		if strings.Contains(rr.Body.String(), authorizedDomainsPinnedReason) {
 			t.Errorf("response must not report key pinned: %s", rr.Body.String())
 		}
+		applyOps(srv, ops)
 		if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"example.com"}) {
 			t.Errorf("running = %v, want [example.com]", got)
 		}

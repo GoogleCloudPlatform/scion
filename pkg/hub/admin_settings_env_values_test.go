@@ -551,7 +551,10 @@ func TestFileMode_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 		t.Setenv("SCION_SERVER_DATABASE_URL", secret)
 		t.Setenv("SCION_SERVER_HUB_HOST", "0.0.0.0")
 		srv := &Server{maintenance: NewMaintenanceState(false, "")}
-		srv.config.StartupServerSettings = &config.V1ServerConfig{Database: &config.V1DatabaseConfig{URL: guess}}
+		srv.config.StartupServerSettings = &config.V1ServerConfig{
+			Database: &config.V1DatabaseConfig{URL: guess},
+			Hub:      &config.V1HubConfig{Host: "0.0.0.0"},
+		}
 		rr := httptest.NewRecorder()
 		srv.handleAdminServerConfig(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
 		if rr.Code != http.StatusOK {
@@ -597,7 +600,10 @@ func TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 			t.Fatalf("Refresh: %v", err)
 		}
 		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
-		srv.config.StartupServerSettings = &config.V1ServerConfig{Database: &config.V1DatabaseConfig{URL: guess}}
+		srv.config.StartupServerSettings = &config.V1ServerConfig{
+			Database: &config.V1DatabaseConfig{URL: guess},
+			Hub:      &config.V1HubConfig{Host: "0.0.0.0"},
+		}
 		srv.SetOperationalSettings(ops)
 		rr := httptest.NewRecorder()
 		srv.handleGetServerConfigDB(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
