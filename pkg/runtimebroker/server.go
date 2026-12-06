@@ -1778,6 +1778,10 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 		slog.Info("swept stale host git ssh temp directories", "removed", removed, "failed", failed)
 	}
 
+	// Reconcile persisted app snapshot leases against live runtime containers
+	// so leases for containers that no longer exist are dropped (design §4.5).
+	s.reconcileAppSnapshotLeases(ctx)
+
 	s.mu.Lock()
 	s.startTime = time.Now()
 	s.servicesStarted = true

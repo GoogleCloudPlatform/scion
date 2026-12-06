@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appcache"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -1227,24 +1228,44 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		opts.SharedDirs = in.SharedDirs
 	}
 	if in.AppSnapshot != nil {
-		leaseOwner := in.AgentID
-		if leaseOwner == "" {
-			leaseOwner = in.Slug
-		}
-		if leaseOwner == "" {
-			leaseOwner = in.Name
-		}
-		snapHostDir, err := s.hydrateAppSnapshot(ctx, in.AppSnapshot, leaseOwner, hubConn)
-		if err != nil {
-			return nil, &startContextError{
-				Status:  http.StatusInternalServerError,
-				Code:    ErrCodeRuntimeError,
-				Message: err.Error(),
+		if isKubernetesRuntimeName(dispatchRuntimeType) || isCloudRunRuntimeName(dispatchRuntimeType) {
+			// Mode M2 (Hub-materialized shared-backend mount) or unsupported:
+			// k8s and Cloud Run mount the Hub's shared-root snapshot tree directly
+			// (or refuse with app_mount_unsupported) rather than hydrating into
+			// broker-local appcache.
+			opts.AppSnapshot = in.AppSnapshot
+		} else {
+			leaseOwner := in.AgentID
+			if leaseOwner == "" {
+				leaseOwner = in.Slug
 			}
+			if leaseOwner == "" {
+				leaseOwner = in.Name
+			}
+			snapHostDir, err := s.hydrateAppSnapshot(ctx, in.AppSnapshot, leaseOwner, hubConn)
+			if err != nil {
+				if errors.Is(err, appcache.ErrCacheFull) {
+					return nil, &startContextError{
+						Status:  http.StatusInsufficientStorage,
+						Code:    api.LaunchCodeAppCacheFull,
+						Message: launchFailureText[api.LaunchCodeAppCacheFull],
+						OriginalErr: &runtime.LaunchFailure{
+							Code: api.LaunchCodeAppCacheFull,
+							Step: api.LaunchStepLaunching,
+							Err:  err,
+						},
+					}
+				}
+				return nil, &startContextError{
+					Status:  http.StatusInternalServerError,
+					Code:    ErrCodeRuntimeError,
+					Message: err.Error(),
+				}
+			}
+			opts.AppSnapshot = in.AppSnapshot
+			opts.AppSnapshotHostDir = snapHostDir
+			appLeaseOwner = leaseOwner
 		}
-		opts.AppSnapshot = in.AppSnapshot
-		opts.AppSnapshotHostDir = snapHostDir
-		appLeaseOwner = leaseOwner
 	}
 
 	if len(extraHosts) > 0 {

@@ -16,9 +16,11 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -58,4 +60,75 @@ func TestResolveAppSnapshotMount(t *testing.T) {
 	if !errors.As(err, &lf) || lf.Code != api.LaunchCodeAppMountNameConflict {
 		t.Fatalf("expected LaunchFailure(%s), got %v", api.LaunchCodeAppMountNameConflict, err)
 	}
+}
+
+func TestResolveAppSnapshotForRuntime_AC10_M2AndUnsupported(t *testing.T) {
+	appSnap := &api.AppSnapshotMount{
+		Name:       "hello-app",
+		Version:    "1.0.0",
+		Commit:     "deadbeef",
+		MountName:  "hello-app",
+		Digest:     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		PathOnPATH: true,
+	}
+
+	t.Run("k8s with NFS returns M2 SharedDirRealization", func(t *testing.T) {
+		layout := projectfs.Layout{
+			Backend:     projectfs.BackendNFS,
+			SubPathRoot: "projects",
+			Share:       projectfs.Share{PVName: "nfs-pvc", Server: "10.0.0.1", Export: "/export"},
+		}
+		vol, storage, env, err := ResolveAppSnapshotForRuntime(appSnap, "", nil, layout, "kubernetes", "/workspace")
+		if err != nil {
+			t.Fatalf("ResolveAppSnapshotForRuntime(k8s+nfs): %v", err)
+		}
+		if vol != nil {
+			t.Fatalf("expected nil bind VolumeMount for M2, got %+v", vol)
+		}
+		if storage == nil || storage.Backend != "nfs" || storage.PVClaimName != "nfs-pvc" {
+			t.Fatalf("unexpected M2 SharedDirRealization: %+v", storage)
+		}
+		if env["SCION_APP_DIR"] != "/scion-volumes/hello-app" || env["SCION_APPEND_PATH"] != "/scion-volumes/hello-app/bin" {
+			t.Fatalf("unexpected env: %+v", env)
+		}
+	})
+
+	t.Run("k8s on local backend refuses with app_mount_unsupported", func(t *testing.T) {
+		layout := projectfs.Layout{Backend: projectfs.BackendLocal}
+		_, _, _, err := ResolveAppSnapshotForRuntime(appSnap, "", nil, layout, "kubernetes", "/workspace")
+		var lf *runtime.LaunchFailure
+		if !errors.As(err, &lf) || lf.Code != api.LaunchCodeAppMountUnsupported {
+			t.Fatalf("expected LaunchFailure(%s), got %v", api.LaunchCodeAppMountUnsupported, err)
+		}
+		if !strings.Contains(lf.Err.Error(), "kubernetes") || !strings.Contains(lf.Err.Error(), "local") {
+			t.Fatalf("error should name runtime and backend, got %q", lf.Err.Error())
+		}
+	})
+
+	t.Run("cloudrun with NFS returns M2 SharedDirRealization", func(t *testing.T) {
+		layout := projectfs.Layout{
+			Backend:     projectfs.BackendNFS,
+			SubPathRoot: "projects",
+			Share:       projectfs.Share{Server: "10.0.0.2", Export: "/srv/nfs"},
+		}
+		_, storage, _, err := ResolveAppSnapshotForRuntime(appSnap, "", nil, layout, "cloudrun", "/workspace")
+		if err != nil {
+			t.Fatalf("ResolveAppSnapshotForRuntime(cloudrun+nfs): %v", err)
+		}
+		if storage == nil || storage.Backend != "nfs" || storage.Server != "10.0.0.2" {
+			t.Fatalf("unexpected Cloud Run M2 storage: %+v", storage)
+		}
+	})
+
+	t.Run("cloudrun without NFS refuses with app_mount_unsupported", func(t *testing.T) {
+		layout := projectfs.Layout{Backend: projectfs.BackendLocal}
+		_, _, _, err := ResolveAppSnapshotForRuntime(appSnap, "", nil, layout, "cloudrun", "/workspace")
+		var lf *runtime.LaunchFailure
+		if !errors.As(err, &lf) || lf.Code != api.LaunchCodeAppMountUnsupported {
+			t.Fatalf("expected LaunchFailure(%s), got %v", api.LaunchCodeAppMountUnsupported, err)
+		}
+		if !strings.Contains(lf.Err.Error(), "cloudrun") || !strings.Contains(lf.Err.Error(), "local") {
+			t.Fatalf("error should name runtime and backend, got %q", lf.Err.Error())
+		}
+	})
 }

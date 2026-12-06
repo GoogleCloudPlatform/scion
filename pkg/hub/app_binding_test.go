@@ -233,12 +233,34 @@ templates:
 		t.Fatalf("shared-dir collision body %s missing %q", rec.Body.String(), ErrCodeAppMountNameConflict)
 	}
 
-	// Direct call to handleAppSnapshots requires broker identity and returns manifest + blobs.
+	// Direct call to handleAppSnapshots requires broker identity, enforces
+	// broker scoping (404 for an unrelated broker), and returns manifest + blobs
+	// for a broker providing for the bound project.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/apps/snapshots/"+snapRes.Digest, nil)
 	snapRec := httptest.NewRecorder()
 	srv.handleAppSnapshots(snapRec, req)
 	if snapRec.Code != http.StatusForbidden {
 		t.Fatalf("unauthenticated GET /apps/snapshots/{digest} = %d, want 403", snapRec.Code)
+	}
+	unscopedReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("broker-unrelated")))
+	snapRec = httptest.NewRecorder()
+	srv.handleAppSnapshots(snapRec, unscopedReq)
+	if snapRec.Code != http.StatusNotFound {
+		t.Fatalf("unscoped broker GET /apps/snapshots/{digest} = %d (%s), want 404", snapRec.Code, snapRec.Body.String())
+	}
+	if err := st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     "broker-1",
+		Name:   "broker-1",
+		Status: store.BrokerStatusOnline,
+	}); err != nil {
+		t.Fatalf("CreateRuntimeBroker: %v", err)
+	}
+	if err := st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: proj.ID,
+		BrokerID:  "broker-1",
+		Status:    store.BrokerStatusOnline,
+	}); err != nil {
+		t.Fatalf("AddProjectProvider: %v", err)
 	}
 	brokerReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("broker-1")))
 	snapRec = httptest.NewRecorder()

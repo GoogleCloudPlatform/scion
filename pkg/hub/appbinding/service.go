@@ -54,9 +54,11 @@ type Store interface {
 
 // Service owns snapshot building, binding persistence, and broker snapshot manifest serving.
 type Service struct {
-	store   Store
-	storage storage.Storage
-	hubID   string
+	store       Store
+	storage     storage.Storage
+	hubID       string
+	sharedRoot  string
+	subPathRoot string
 }
 
 // NewService constructs a new appbinding Service.
@@ -66,6 +68,15 @@ func NewService(st Store, stor storage.Storage, hubID string) *Service {
 		storage: stor,
 		hubID:   hubID,
 	}
+}
+
+// WithSharedRoot configures the Hub's M2 shared-backend mount root and
+// subPathRoot so PersistSnapshot also materializes snapshots to
+// <sharedRoot>/[<subPathRoot>/]apps/sha256-<hex>/ (design §4.5).
+func (s *Service) WithSharedRoot(sharedRoot, subPathRoot string) *Service {
+	s.sharedRoot = sharedRoot
+	s.subPathRoot = subPathRoot
+	return s
 }
 
 // PlanSnapshot computes the snapshot manifest, digest and summary for a
@@ -103,6 +114,11 @@ func (s *Service) PersistSnapshot(
 	})
 	if err != nil {
 		return fmt.Errorf("record app snapshot metadata: %w", err)
+	}
+	if s.sharedRoot != "" {
+		if _, err := MaterializeToSharedRoot(ctx, s.sharedRoot, s.subPathRoot, res.Manifest, s.storage, s.hubID); err != nil {
+			return fmt.Errorf("materialize M2 app snapshot: %w", err)
+		}
 	}
 	return nil
 }

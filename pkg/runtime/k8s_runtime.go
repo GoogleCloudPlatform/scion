@@ -3297,6 +3297,27 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		})
 	}
 
+	// Mode M2: Mount Hub-materialized Scion Application snapshot read-only on
+	// shared backends, or refuse with typed app_mount_unsupported on local.
+	if config.AppSnapshot != nil {
+		appTarget := projectfs.SharedDirTarget(config.AppSnapshot.MountName, false, k8sContainerWorkspace)
+		appStorage := config.AppSnapshotStorage
+		if appStorage == nil {
+			appStorage = config.SharedDirStorage
+		}
+		appVol, appSubPath, err := appSnapshotPodVolume(appStorage, config.AppSnapshot, appTarget)
+		if err != nil {
+			return nil, err
+		}
+		pod.Spec.Volumes = append(pod.Spec.Volumes, appVol)
+		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
+			Name:      appVol.Name,
+			MountPath: appTarget,
+			SubPath:   appSubPath,
+			ReadOnly:  true,
+		})
+	}
+
 	// Process Volumes
 	var gcsVolumes []gcsVolumeInfo
 

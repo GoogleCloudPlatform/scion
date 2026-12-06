@@ -27,6 +27,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,7 +91,7 @@ func New(baseDir string, maxBytes int64) (*Cache, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
-	for _, sub := range []string{"blobs", "snapshots", "leases"} {
+	for _, sub := range []string{"blobs", "snapshots", "manifests", "leases"} {
 		if err := os.MkdirAll(filepath.Join(baseDir, sub), 0o755); err != nil {
 			return nil, fmt.Errorf("init appcache %s: %w", sub, err)
 		}
@@ -104,16 +105,23 @@ func New(baseDir string, maxBytes int64) (*Cache, error) {
 // BaseDir returns the root directory of the cache.
 func (c *Cache) BaseDir() string { return c.baseDir }
 
+// MaxBytes returns the configured cache size budget in bytes.
+func (c *Cache) MaxBytes() int64 { return c.maxBytes }
+
 // digestDirName converts a canonical "sha256:<hex>" digest into a colon-free
 // directory name ("sha256-<hex>") so bind-mount specs (-v src:dst:ro) and
 // POSIX PATH separators never misparse the colon.
 func digestDirName(digest string) string {
-	return strings.ReplaceAll(digest, ":", "-")
+	return appsnapshot.DigestDirName(digest)
 }
 
 // SnapshotDir returns the materialized directory path for digest.
 func (c *Cache) SnapshotDir(digest string) string {
 	return filepath.Join(c.baseDir, "snapshots", digestDirName(digest))
+}
+
+func (c *Cache) manifestPath(digest string) string {
+	return filepath.Join(c.baseDir, "manifests", digestDirName(digest)+".json")
 }
 
 func (c *Cache) blobPath(sha256Hex string) string {
@@ -181,6 +189,15 @@ func (c *Cache) EnsureSnapshot(ctx context.Context, digest, agentID string, src 
 	if got := manifest.Digest(); got != digest {
 		_ = c.releaseLeaseLocked(digest, agentID)
 		return "", fmt.Errorf("snapshot manifest digest mismatch: got %s, want %s", got, digest)
+	}
+
+	// Enforce cache budget before downloading blobs and materializing.
+	// Estimate additional disk usage: missing blobs plus executable files
+	// (which are copied rather than hardlinked to preserve blob 0444 perms).
+	neededBytes := c.estimateNeededBytesLocked(manifest)
+	if err := c.ensureCapacityLocked(neededBytes, manifest); err != nil {
+		_ = c.releaseLeaseLocked(digest, agentID)
+		return "", err
 	}
 
 	// Stream and verify every missing blob into blobs/<sha256>.
@@ -258,6 +275,11 @@ func (c *Cache) EnsureSnapshot(ctx context.Context, digest, agentID string, src 
 		return "", fmt.Errorf("rename snapshot dir: %w", err)
 	}
 
+	// Record canonical manifest JSON so eviction can track blob references.
+	if canonical, mErr := manifest.CanonicalJSON(); mErr == nil {
+		_ = os.WriteFile(c.manifestPath(digest), canonical, 0o644)
+	}
+
 	return snapDir, nil
 }
 
@@ -273,7 +295,7 @@ func (c *Cache) ensureBlobLocked(ctx context.Context, sha256Hex string, expected
 	}
 	defer func() { _ = rc.Close() }()
 
-	tmpFile, err := os.CreateTemp(filepath.Join(c.baseDir, "blobs"), ".tmp-"+sha256Hex+"-*")
+	tmpFile, err := os.CreateTemp(filepath.Join(c.baseDir, "blobs"), sha256Hex+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create blob temp file: %w", err)
 	}
@@ -284,7 +306,10 @@ func (c *Cache) ensureBlobLocked(ctx context.Context, sha256Hex string, expected
 	}
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmpFile, h), rc)
+	// Cap the read at expectedSize+1 so a corrupted or malicious stream cannot
+	// exhaust disk space past the manifest-declared blob size.
+	limited := io.LimitReader(rc, expectedSize+1)
+	n, err := io.Copy(io.MultiWriter(tmpFile, h), limited)
 	if err != nil {
 		cleanup()
 		return fmt.Errorf("stream blob %s: %w", sha256Hex, err)
@@ -427,6 +452,264 @@ func (c *Cache) isLeasedLocked(digest string) bool {
 		}
 	}
 	return false
+}
+
+// ReconcileLeases drops any persisted lease whose owning agentID is not in
+// liveAgentIDs (called at broker start against live runtime containers so
+// leases for containers that no longer exist are freed for eviction).
+func (c *Cache) ReconcileLeases(liveAgentIDs map[string]bool) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	leasesRoot := filepath.Join(c.baseDir, "leases")
+	digestDirs, err := os.ReadDir(leasesRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+
+	dropped := 0
+	for _, dd := range digestDirs {
+		if !dd.IsDir() {
+			continue
+		}
+		dPath := filepath.Join(leasesRoot, dd.Name())
+		files, err := os.ReadDir(dPath)
+		if err != nil {
+			continue
+		}
+		remaining := 0
+		for _, f := range files {
+			if f.IsDir() {
+				continue
+			}
+			fPath := filepath.Join(dPath, f.Name())
+			raw, readErr := os.ReadFile(fPath)
+			agentID := strings.TrimSpace(string(raw))
+			if readErr != nil || agentID == "" {
+				agentID = f.Name()
+			}
+			if !liveAgentIDs[agentID] {
+				if remErr := os.Remove(fPath); remErr == nil || os.IsNotExist(remErr) {
+					dropped++
+					continue
+				}
+			}
+			remaining++
+		}
+		if remaining == 0 {
+			_ = os.Remove(dPath)
+		}
+	}
+	return dropped, nil
+}
+
+// UsageBytes returns the current disk usage of blobs and non-hardlinked
+// materialized files in the cache.
+func (c *Cache) UsageBytes() (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.usageBytesLocked()
+}
+
+func (c *Cache) usageBytesLocked() (int64, error) {
+	var total int64
+	blobsDir := filepath.Join(c.baseDir, "blobs")
+	blobEntries, err := os.ReadDir(blobsDir)
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+	for _, e := range blobEntries {
+		if e.IsDir() || strings.Contains(e.Name(), ".tmp") {
+			continue
+		}
+		if info, statErr := e.Info(); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	// Count copied executable files in materialized snapshots (0444 files are
+	// hardlinked to blobs/ and share their blocks).
+	snapsDir := filepath.Join(c.baseDir, "snapshots")
+	snapEntries, err := os.ReadDir(snapsDir)
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+	for _, se := range snapEntries {
+		if !se.IsDir() || strings.HasPrefix(se.Name(), ".tmp-") {
+			continue
+		}
+		_ = filepath.Walk(filepath.Join(snapsDir, se.Name()), func(_ string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil || info.IsDir() || !info.Mode().IsRegular() {
+				return nil
+			}
+			if info.Mode().Perm()&0o111 != 0 {
+				total += info.Size()
+			}
+			return nil
+		})
+	}
+	return total, nil
+}
+
+func (c *Cache) estimateNeededBytesLocked(manifest *appsnapshot.Manifest) int64 {
+	var needed int64
+	seenBlob := make(map[string]bool, len(manifest.Entries))
+	for _, entry := range manifest.Entries {
+		if !seenBlob[entry.SHA256] {
+			seenBlob[entry.SHA256] = true
+			if info, err := os.Stat(c.blobPath(entry.SHA256)); err != nil || !info.Mode().IsRegular() || info.Size() != entry.Size {
+				needed += entry.Size
+			}
+		}
+		if entry.Mode&0o111 != 0 {
+			needed += entry.Size
+		}
+	}
+	return needed
+}
+
+// ensureCapacityLocked checks whether neededBytes fits within c.maxBytes,
+// evicting unleased snapshots in LRU order and then unreferenced blobs.
+// Never evicts a leased snapshot. Returns ErrCacheFull if the snapshot still
+// cannot fit after evicting everything unleased.
+func (c *Cache) ensureCapacityLocked(neededBytes int64, incoming *appsnapshot.Manifest) error {
+	if c.maxBytes <= 0 {
+		return nil
+	}
+	usage, err := c.usageBytesLocked()
+	if err != nil {
+		return fmt.Errorf("measure appcache usage: %w", err)
+	}
+	if usage+neededBytes <= c.maxBytes {
+		return nil
+	}
+
+	// Collect all unleased materialized snapshots sorted oldest-first (LRU).
+	type candidate struct {
+		dirName string
+		modTime time.Time
+	}
+	snapsDir := filepath.Join(c.baseDir, "snapshots")
+	entries, err := os.ReadDir(snapsDir)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read snapshots dir for eviction: %w", err)
+	}
+	var unleased []candidate
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		if c.isLeasedDirNameLocked(e.Name()) {
+			continue
+		}
+		modTime := time.Time{}
+		if info, infoErr := e.Info(); infoErr == nil {
+			modTime = info.ModTime()
+		}
+		unleased = append(unleased, candidate{dirName: e.Name(), modTime: modTime})
+	}
+	sort.Slice(unleased, func(i, j int) bool {
+		if !unleased[i].modTime.Equal(unleased[j].modTime) {
+			return unleased[i].modTime.Before(unleased[j].modTime)
+		}
+		return unleased[i].dirName < unleased[j].dirName
+	})
+
+	for _, cand := range unleased {
+		snapPath := filepath.Join(snapsDir, cand.dirName)
+		_ = makeTreeWritable(snapPath)
+		_ = os.RemoveAll(snapPath)
+		_ = os.Remove(filepath.Join(c.baseDir, "manifests", cand.dirName+".json"))
+		_ = os.Remove(filepath.Join(c.baseDir, "leases", cand.dirName))
+
+		// Sweep blobs no longer referenced by any remaining snapshot or incoming.
+		c.sweepUnreferencedBlobsLocked(incoming)
+
+		usage, err = c.usageBytesLocked()
+		if err != nil {
+			return fmt.Errorf("measure appcache usage after eviction: %w", err)
+		}
+		// Re-estimate neededBytes since an evicted blob may now be needed again
+		// (only if incoming didn't protect it, though incoming protects its blobs).
+		if usage+neededBytes <= c.maxBytes {
+			return nil
+		}
+	}
+
+	// Even if there were no unleased snapshots, sweep any dangling unreferenced blobs.
+	c.sweepUnreferencedBlobsLocked(incoming)
+	usage, err = c.usageBytesLocked()
+	if err != nil {
+		return fmt.Errorf("measure appcache usage after blob sweep: %w", err)
+	}
+	if usage+neededBytes > c.maxBytes {
+		return fmt.Errorf("%w: usage=%d needed=%d max=%d", ErrCacheFull, usage, neededBytes, c.maxBytes)
+	}
+	return nil
+}
+
+func (c *Cache) isLeasedDirNameLocked(dirName string) bool {
+	entries, err := os.ReadDir(filepath.Join(c.baseDir, "leases", dirName))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// sweepUnreferencedBlobsLocked removes blobs in blobs/ that are not referenced
+// by any currently materialized snapshot's manifest or by incoming.
+func (c *Cache) sweepUnreferencedBlobsLocked(incoming *appsnapshot.Manifest) {
+	referenced := make(map[string]bool)
+	if incoming != nil {
+		for _, e := range incoming.Entries {
+			referenced[e.SHA256] = true
+		}
+	}
+	snapsDir := filepath.Join(c.baseDir, "snapshots")
+	snapEntries, err := os.ReadDir(snapsDir)
+	if err != nil {
+		return
+	}
+	for _, se := range snapEntries {
+		if !se.IsDir() || strings.HasPrefix(se.Name(), ".tmp-") {
+			continue
+		}
+		mPath := filepath.Join(c.baseDir, "manifests", se.Name()+".json")
+		raw, readErr := os.ReadFile(mPath)
+		if readErr != nil {
+			// If a materialized snapshot lacks its manifest file, abort blob sweep
+			// so we never delete blobs still hardlinked by that snapshot.
+			return
+		}
+		var m appsnapshot.Manifest
+		if json.Unmarshal(raw, &m) != nil {
+			return
+		}
+		for _, e := range m.Entries {
+			referenced[e.SHA256] = true
+		}
+	}
+
+	blobsDir := filepath.Join(c.baseDir, "blobs")
+	blobEntries, err := os.ReadDir(blobsDir)
+	if err != nil {
+		return
+	}
+	for _, be := range blobEntries {
+		if be.IsDir() || strings.Contains(be.Name(), ".tmp") {
+			continue
+		}
+		if !referenced[be.Name()] {
+			_ = os.Remove(filepath.Join(blobsDir, be.Name()))
+		}
+	}
 }
 
 func makeTreeWritable(root string) error {

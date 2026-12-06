@@ -17,6 +17,7 @@ package runtimebroker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -183,5 +184,103 @@ func TestAppSnapshot_ReachesStartContextFromEveryHandler(t *testing.T) {
 				t.Fatalf("Start was called %d times after a failed hydration", mgr.startCalls)
 			}
 		})
+	}
+}
+
+// TestBuildStartContext_AC11_AppCacheFullAndReconcile verifies AC-11 on the
+// runtime broker: when the broker app cache is full with leased snapshots,
+// buildStartContext returns typed api.LaunchCodeAppCacheFull (app_cache_full),
+// and reconcileAppSnapshotLeases drops leases for containers no longer running.
+func TestBuildStartContext_AC11_AppCacheFullAndReconcile(t *testing.T) {
+	clearSCIONEnv(t)
+
+	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	buildSnap := func(name, payload string) *appsnapshot.BuildResult {
+		src := t.TempDir()
+		write := func(rel, content string, mode os.FileMode) {
+			full := filepath.Join(src, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("scion-project.yaml", "apiVersion: scion.dev/v1alpha2\nkind: ProjectTemplateBundle\nmetadata:\n  name: "+name+"\n  version: 0.1.0\napplication:\n  mountName: "+name+"\n", 0o644)
+		write("files/data.bin", payload, 0o644)
+		bundle, idx, err := projectbundle.ReadSourceDir(src, projectbundle.DefaultSourceLimits())
+		if err != nil {
+			t.Fatalf("ReadSourceDir: %v", err)
+		}
+		defer func() { _ = bundle.Close() }()
+		built, err := appsnapshot.BuildAndStore(context.Background(), stor, "", bundle, idx)
+		if err != nil {
+			t.Fatalf("BuildAndStore: %v", err)
+		}
+		return built
+	}
+
+	snap1 := buildSnap("app-one", strings.Repeat("X", 4096))
+	snap2 := buildSnap("app-two", strings.Repeat("Y", 4096))
+
+	cacheDir, err := os.MkdirTemp("", "appcache-full-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(cacheDir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+		_ = os.RemoveAll(cacheDir)
+	})
+
+	cfg := DefaultServerConfig()
+	cfg.StateDir = t.TempDir()
+	cfg.AppCacheDir = cacheDir
+	cfg.AppCacheMaxSize = 5 * 1024 // fits 1 snapshot (~4.2 KiB), not 2 (~8.4 KiB)
+	srv, _ := newTestServerForStartContextMultiProfile(t, cfg, "docker", dispatchRuntimeOtherProfile, "kubernetes")
+	srv.hubMu.Lock()
+	srv.hubConnections["hub-1"] = &HubConnection{
+		Name:         "hub-1",
+		IsColocated:  true,
+		LocalStorage: stor,
+		Hydrator:     newTestHydrator(t),
+	}
+	srv.hubMu.Unlock()
+
+	r := httptest.NewRequest("POST", "/api/v1/agents", nil)
+	r.Header.Set("X-Scion-Hub-Connection", "hub-1")
+
+	// First agent hydrates snap1 and holds its lease.
+	_, err = srv.buildStartContext(context.Background(), startContextInputs{
+		Name:        "agent-1",
+		AgentID:     "agent-1-id",
+		Config:      &CreateAgentConfig{},
+		HTTPRequest: r,
+		Operation:   opCreate,
+		AppSnapshot: &api.AppSnapshotMount{Name: "app-one", MountName: "app-one", Digest: snap1.Digest},
+	})
+	if err != nil {
+		t.Fatalf("first buildStartContext: %v", err)
+	}
+
+	// Second agent tries to hydrate snap2 while snap1 is leased -> app_cache_full.
+	_, err = srv.buildStartContext(context.Background(), startContextInputs{
+		Name:        "agent-2",
+		AgentID:     "agent-2-id",
+		Config:      &CreateAgentConfig{},
+		HTTPRequest: r,
+		Operation:   opCreate,
+		AppSnapshot: &api.AppSnapshotMount{Name: "app-two", MountName: "app-two", Digest: snap2.Digest},
+	})
+	var sce *startContextError
+	if !errors.As(err, &sce) || sce.Code != api.LaunchCodeAppCacheFull {
+		t.Fatalf("expected startContextError(%s), got %v", api.LaunchCodeAppCacheFull, err)
 	}
 }

@@ -17,10 +17,13 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 )
 
@@ -327,4 +330,67 @@ func ensurePodInlineNFSVolume(volumes *[]corev1.Volume, vol corev1.Volume) strin
 	}
 	*volumes = append(*volumes, vol)
 	return vol.Name
+}
+
+// appSnapshotPodVolume returns the read-only Kubernetes volume and subPath for
+// a Mode M2 Hub-materialized Scion Application snapshot on a shared backend
+// (nfs, gke-shared-volume, or cloudrun-volume; design §4.5).
+func appSnapshotPodVolume(r *SharedDirRealization, appSnap *api.AppSnapshotMount, target string) (corev1.Volume, string, error) {
+	backendName := "local"
+	if r != nil && r.Backend != "" {
+		backendName = r.Backend
+	}
+	if !r.Shared() {
+		return corev1.Volume{}, "", newLaunchFailure(
+			api.LaunchCodeAppMountUnsupported,
+			api.LaunchStepLaunching,
+			"",
+			fmt.Errorf("application snapshot mount unsupported on runtime \"kubernetes\" with storage backend %q", backendName),
+		)
+	}
+	subPath, err := appsnapshot.SharedSubPath(r.SubPathRoot, appSnap.Digest)
+	if err != nil {
+		return corev1.Volume{}, "", fmt.Errorf("app snapshot %q: %w", appSnap.MountName, err)
+	}
+	share := sharedDirNFSShare(r)
+	if !share.Mountable() {
+		return corev1.Volume{}, "", newLaunchFailure(
+			api.LaunchCodeAppMountUnsupported,
+			api.LaunchStepLaunching,
+			"",
+			fmt.Errorf("application snapshot mount unsupported on runtime \"kubernetes\" with storage backend %q (no claim or inline NFS share configured)", backendName),
+		)
+	}
+	if share.ClaimName != "" {
+		src, err := podVolumeSource(projectfs.Realized{
+			ClaimName: share.ClaimName,
+			SubPath:   subPath,
+			Target:    target,
+			ReadOnly:  true,
+		})
+		if err != nil {
+			return corev1.Volume{}, "", fmt.Errorf("app snapshot %q: %w", appSnap.MountName, err)
+		}
+		return corev1.Volume{Name: "app-snapshot", VolumeSource: src}, subPath, nil
+	}
+	exportRoot := path.Clean(share.Export)
+	if !path.IsAbs(exportRoot) {
+		return corev1.Volume{}, "", fmt.Errorf("app snapshot %q: inline NFS export %q must be absolute", appSnap.MountName, share.Export)
+	}
+	serverPath := path.Join(exportRoot, subPath)
+	if err := validateUnixPathBelowRoot(serverPath, exportRoot); err != nil {
+		return corev1.Volume{}, "", fmt.Errorf("app snapshot %q: %w", appSnap.MountName, err)
+	}
+	src, err := podVolumeSource(projectfs.Realized{
+		NFS: &projectfs.NFSSource{
+			Server: share.Server,
+			Path:   serverPath,
+		},
+		Target:   target,
+		ReadOnly: true,
+	})
+	if err != nil {
+		return corev1.Volume{}, "", fmt.Errorf("app snapshot %q: %w", appSnap.MountName, err)
+	}
+	return corev1.Volume{Name: "app-snapshot", VolumeSource: src}, "", nil
 }

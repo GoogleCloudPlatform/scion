@@ -8722,6 +8722,10 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	// (exits when ctx is cancelled).
 	s.startTemplateBlobGC(ctx)
 
+	// Collect unrooted Scion Application snapshots, manifests, blobs, and M2
+	// shared-root trees after the 24h grace period (exits when ctx is cancelled).
+	s.startAppSnapshotGC(ctx)
+
 	// Start rate limiter cleanup goroutines (exit when ctx is cancelled).
 	if s.gcpTokenRateLimiter != nil {
 		s.gcpTokenRateLimiter.StartCleanup(ctx)

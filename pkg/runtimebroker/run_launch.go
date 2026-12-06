@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appcache"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -1105,6 +1106,9 @@ const projectPathNotInitializedLaunchText = "the project path on the Runtime Bro
 // matches. op names the operation in the template-not-found text (see
 // launchOp).
 func classifyStartErrorCode(err error, templateSlug, op string) (code, message string) {
+	if errors.Is(err, appcache.ErrCacheFull) {
+		return api.LaunchCodeAppCacheFull, launchFailureText[api.LaunchCodeAppCacheFull]
+	}
 	if d, ok := harnessPolicyRefusalFrom(err); ok {
 		return LaunchErrCodeHarnessConfigPolicy, d.Message
 	}

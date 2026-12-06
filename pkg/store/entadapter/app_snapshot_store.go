@@ -107,6 +107,19 @@ func (s *AppSnapshotStore) GetAppSnapshot(ctx context.Context, digest string) (*
 	return entAppSnapshotToStore(row), nil
 }
 
+// ListAppSnapshots returns all recorded application snapshot metadata rows.
+func (s *AppSnapshotStore) ListAppSnapshots(ctx context.Context) ([]*store.AppSnapshot, error) {
+	rows, err := s.client.AppSnapshot.Query().All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.AppSnapshot, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entAppSnapshotToStore(r))
+	}
+	return out, nil
+}
+
 // DeleteAppSnapshot deletes a snapshot metadata row by digest.
 func (s *AppSnapshotStore) DeleteAppSnapshot(ctx context.Context, digest string) error {
 	if digest == "" {

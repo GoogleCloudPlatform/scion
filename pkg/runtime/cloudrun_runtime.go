@@ -45,6 +45,7 @@ import (
 	"cloud.google.com/go/run/apiv2/runpb"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -557,6 +558,9 @@ func (r *CloudRunRuntime) Run(ctx context.Context, cfg RunConfig) (string, error
 		return "", err
 	}
 	if _, _, err := r.cloudRunSharedDirVolumes(cfg); err != nil {
+		return "", err
+	}
+	if _, _, err := r.cloudRunAppSnapshotVolume(cfg); err != nil {
 		return "", err
 	}
 	if err := r.checkOwnerLabel(cfg); err != nil {
@@ -1238,6 +1242,13 @@ func (r *CloudRunRuntime) buildCloudRunInstance(cfg RunConfig, uid, gid int, nfs
 		volumeMounts = append(volumeMounts, sdMounts...)
 	}
 
+	if appVol, appMount, err := r.cloudRunAppSnapshotVolume(cfg); err != nil {
+		return nil, err
+	} else if appVol != nil && appMount != nil {
+		volumes = append(volumes, appVol)
+		volumeMounts = append(volumeMounts, appMount)
+	}
+
 	labels := CloudRunStoredLabels(cfg.Labels)
 	// An instance created under a broker-resolved identity records it,
 	// hashed, so a later start can log whether the identity changed.
@@ -1464,6 +1475,76 @@ func (r *CloudRunRuntime) cloudRunSharedDirVolumes(cfg RunConfig) ([]*runpb.Volu
 		})
 	}
 	return vols, mounts, nil
+}
+
+// cloudRunAppSnapshotVolume realizes cfg.AppSnapshot as a read-only Cloud Run
+// inline NFS volume from the instance's NFS share (mode M2, design §4.5).
+// Refuses with typed app_mount_unsupported when Cloud Run has no NFS backend.
+func (r *CloudRunRuntime) cloudRunAppSnapshotVolume(cfg RunConfig) (*runpb.Volume, *runpb.VolumeMount, error) {
+	if cfg.AppSnapshot == nil {
+		return nil, nil, nil
+	}
+	sds := cfg.AppSnapshotStorage
+	if sds == nil {
+		sds = cfg.SharedDirStorage
+	}
+	backendName := "local"
+	if sds != nil && sds.Backend != "" {
+		backendName = sds.Backend
+	}
+	if sds == nil || sds.Backend != string(projectfs.BackendNFS) {
+		return nil, nil, newLaunchFailure(
+			api.LaunchCodeAppMountUnsupported,
+			api.LaunchStepLaunching,
+			"",
+			fmt.Errorf("application snapshot mount unsupported on runtime \"cloudrun\" with storage backend %q", backendName),
+		)
+	}
+	var runtimeServer, runtimeExport string
+	if r.config != nil {
+		runtimeServer, runtimeExport = r.config.NFSServer, r.config.NFSExport
+	}
+	server, export, err := resolveCloudRunNFSTarget(runtimeServer, runtimeExport, sds.Server, sds.Export)
+	if err != nil {
+		return nil, nil, newLaunchFailure(
+			api.LaunchCodeAppMountUnsupported,
+			api.LaunchStepLaunching,
+			"",
+			fmt.Errorf("application snapshot mount unsupported on runtime \"cloudrun\" with storage backend %q: %w", backendName, err),
+		)
+	}
+	exportRoot := path.Clean(export)
+	if !path.IsAbs(exportRoot) {
+		return nil, nil, fmt.Errorf("cloudrun: nfs_export must be an absolute server path, got %q", export)
+	}
+	sdRoot, err := config.ResolveSubPathRoot(sds.SubPathRoot)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cloudrun: invalid app snapshot NFS %w", err)
+	}
+	subPath, err := appsnapshot.SharedSubPath(filepath.ToSlash(sdRoot), cfg.AppSnapshot.Digest)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cloudrun: app snapshot %q: %w", cfg.AppSnapshot.MountName, err)
+	}
+	serverPath := path.Join(exportRoot, subPath)
+	if err := validateUnixPathBelowRoot(serverPath, exportRoot); err != nil {
+		return nil, nil, fmt.Errorf("cloudrun: invalid app snapshot NFS path: %w", err)
+	}
+	target := projectfs.SharedDirTarget(cfg.AppSnapshot.MountName, false, cfg.ContainerWorkspace)
+	vol := &runpb.Volume{
+		Name: "app-snapshot",
+		VolumeType: &runpb.Volume_Nfs{
+			Nfs: &runpb.NFSVolumeSource{
+				Server:   server,
+				Path:     serverPath,
+				ReadOnly: true,
+			},
+		},
+	}
+	mount := &runpb.VolumeMount{
+		Name:      "app-snapshot",
+		MountPath: target,
+	}
+	return vol, mount, nil
 }
 
 // cloudRunIdentityLabel is the instance label holding cloudRunIdentityHash

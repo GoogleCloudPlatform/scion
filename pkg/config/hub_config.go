@@ -909,6 +909,10 @@ type RuntimeBrokerConfig struct {
 	// SCION_INIT_FIREWALL.
 	InitFirewall *InitFirewallConfig `json:"initFirewall,omitempty" yaml:"initFirewall,omitempty" koanf:"initFirewall"`
 
+	// AppCacheMaxBytes is the maximum size of the broker-local Scion
+	// Application snapshot cache in bytes (default 2 GiB).
+	AppCacheMaxBytes int64 `json:"app_cache_max_bytes,omitempty" yaml:"app_cache_max_bytes,omitempty" koanf:"app_cache_max_bytes"`
+
 	// ConduitDeliverRuntimes lists the runtime names whose agents may deliver
 	// messages over Conduit when the hub enables hub.conduit_deliver
 	// (server.broker.conduit_deliver_runtimes). When nil (unset), defaults to
