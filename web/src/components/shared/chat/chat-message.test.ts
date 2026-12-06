@@ -1668,6 +1668,18 @@ describe('scion-chat-message delivery state', () => {
     expect(icon?.getAttribute('name')).toBe('pause-circle');
   });
 
+  // ptone/scion#10525 (OQ2): comment-free decision confirmations stored with
+  // dispatchState=not_applicable must not show an "Accepted" or other delivery badge.
+  it('renders no delivery badge for dispatchState=not_applicable', async () => {
+    const el = await mountOutbound({
+      dispatchState: 'not_applicable',
+      interruptDowngraded: true,
+    });
+
+    expect(deliveryState(el)).toBeNull();
+    expect(el.shadowRoot?.textContent).not.toContain('Accepted');
+  });
+
   it('shows a "Not delivered to any agent" hint for dispatchState=no_recipient', async () => {
     const el = await mountOutbound({
       dispatchState: 'no_recipient',

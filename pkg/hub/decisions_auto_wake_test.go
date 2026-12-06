@@ -485,12 +485,20 @@ func TestDecisionAnswer_InterpretedConfirmNoWakeOverrideWakes(t *testing.T) {
 
 	f.suspendAgent(t, state.SuspendReasonIdle)
 
-	// Confirming an interpreted answer delivers nothing and must NOT wake.
+	// Confirming an interpreted answer delivers nothing and must NOT wake,
+	// and stores not_applicable rather than failed: agent unreachable (ptone/scion#10525 OQ1).
 	rr := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decisions/"+prompt1.Decisions[0].RowID+"/answer", map[string]any{"choice_id": "1"})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+	var confOut DecisionAnswerResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &confOut))
 	f.srv.autoWakeWork.wg.Wait()
 	assert.Empty(t, f.disp.getStartCalls(), "confirming an interpreted answer must not wake the asking agent")
 	assert.Empty(t, f.disp.delivered())
+	storedConf, err := f.store.GetMessage(ctx, confOut.ResponseMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchNotApplicable, storedConf.DispatchState)
+	assert.Equal(t, store.DeliveryStatusNotApplicable, storedConf.DeliveryStatus)
+	assert.Nil(t, storedConf.DispatchFailureReason)
 
 	// Overriding an interpreted answer DOES deliver and MUST wake.
 	rr = doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decisions/"+prompt2.Decisions[0].RowID+"/answer", map[string]any{"choice_id": "2"})

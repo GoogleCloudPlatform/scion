@@ -275,6 +275,7 @@ Exit codes:
      succeeded (some recipients received the message or may have; do not resend
      to the whole group, retry only the recipients listed as failed).
   4  With --wait: timed out while still accepted.
+  5  With --wait: settled without live delivery (deferred to catch-up, or not_applicable).
 
 Examples:
   scion message my-agent "Please review the PR"

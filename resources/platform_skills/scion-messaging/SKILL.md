@@ -378,11 +378,11 @@ session, and do not act on them twice. In a group conversation, or a direct
 conversation where you were @mentioned, a message that @mentions you is listed
 once, as the original post, without this note; if your mention copy then
 arrives, it repeats that post under a different `message_id`, so do not act on
-it twice. In `--json` output, check `dispatchState`
-rather than `deliveryStatus` alone: only `pending`, `dispatched`, `delivering`,
-and `awaiting_session` are in flight — `deferred` rows also map to
-`"deliveryStatus": "accepted"` but are never dispatched and must be read from
-catch-up.
+it twice. In `--json` output, `deliveryStatus` distinguishes in-flight rows
+(`"accepted"`) from settled rows (`"delivered"`, `"unconfirmed"`, `"failed"`,
+`"deferred"`, and `"not_applicable"`). `"deferred"` rows are saved for catch-up
+while the recipient reincarnates and are never dispatched; `"not_applicable"`
+rows (such as comment-free decision confirmations) require no live delivery.
 
 ### Handling `agent.input-needed`
 
@@ -450,7 +450,7 @@ scion message @<agent-name> "Please review." --wait
 scion message @<agent-name> "Please review." --wait=2m
 ```
 
-With `--wait`, exit codes report the outcome: `0` delivered, `2` failed, `3` unconfirmed (`partial` — check before resending), `4` timed out while still `accepted`, and `1` error (including when `hub.message_delivery_status` is off or the message resolved to a non-agent recipient whose delivery status is not tracked; if a message ID was printed, the message was sent — check its status rather than resending).
+With `--wait`, exit codes report the outcome: `0` delivered, `2` failed, `3` unconfirmed (`partial` — check before resending), `4` timed out while still `accepted`, `5` settled without live delivery (`deferred` — saved for catch-up while reincarnating, do not resend; or `not_applicable` — recorded without live delivery), and `1` error (including when `hub.message_delivery_status` is off or the message resolved to a non-agent recipient whose delivery status is not tracked; if a message ID was printed, the message was sent — check its status rather than resending).
 <!-- scion:end-experiment -->
 
 ## Message length

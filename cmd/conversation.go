@@ -1178,8 +1178,9 @@ func populateDeliveryStatuses(items []store.Message) {
 
 // isPendingDeliveryState reports whether dispatchState represents a message
 // that is still in flight toward a delivery attempt (ptone/scion#10323, D7-A).
-// Deliberately excludes store.MessageDispatchDeferred: deferred rows are saved
-// for catch-up during reincarnation and are never dispatched.
+// Deliberately excludes store.MessageDispatchDeferred (saved for catch-up
+// during reincarnation) and store.MessageDispatchNotApplicable (recorded
+// without live delivery, ptone/scion#10525).
 func isPendingDeliveryState(dispatchState string) bool {
 	switch dispatchState {
 	case store.MessageDispatchPending,
@@ -1204,13 +1205,12 @@ func pendingDeliveryNotice(msg *store.Message, caller conversationCaller) string
 	if !isPendingDeliveryState(msg.DispatchState) {
 		return ""
 	}
-	// Comment-free decision confirmations (pkg/hub/decisions_answer.go
-	// decisionResponseStoreMessage with willDeliver=false) are stored with
-	// DispatchState=dispatched and DispatchedAt=nil and are never handed to a
-	// dispatcher, making them indistinguishable from in-flight direct decision
-	// answers at this layer. Skip annotating them rather than showing a
-	// permanent "(pending delivery ...)" note; if a real decision answer arrives
-	// later, message_id deduplication handles the repeat (ptone/scion#10323).
+	// Legacy comment-free decision confirmations written before
+	// store.MessageDispatchNotApplicable (ptone/scion#10525) were stored with
+	// DispatchState=dispatched and DispatchedAt=nil and never handed to a
+	// dispatcher. Keep skipping them so historical rows do not show a permanent
+	// "(pending delivery ...)" note; if a real decision answer arrives later,
+	// message_id deduplication handles the repeat (ptone/scion#10323).
 	if msg.Type == messages.TypeDecisionResponse && msg.DispatchState == store.MessageDispatchDispatched && msg.DispatchedAt == nil {
 		return ""
 	}
