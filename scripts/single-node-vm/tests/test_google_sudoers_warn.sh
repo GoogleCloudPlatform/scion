@@ -22,7 +22,7 @@ test_deploy_warns_when_scion_in_google_sudoers() {
   out_warn="$( (
     # shellcheck disable=SC2034 # read by the eval'd deploy.sh check
     INSTANCE_NAME="scion-hub-test" ZONE="us-central1-a" PROJECT_ID="demo-project"
-    # shellcheck disable=SC2329 # invoked indirectly via eval "$block"
+    # shellcheck disable=SC2317,SC2329 # invoked indirectly via eval "$block"
     warn() { echo "WARNING: $*" >&2; }
     eval "$block"
   ) 2>&1)"
@@ -34,7 +34,7 @@ test_deploy_warns_when_scion_in_google_sudoers() {
   out_clean="$( (
     # shellcheck disable=SC2034 # read by the eval'd deploy.sh check
     INSTANCE_NAME="scion-hub-test" ZONE="us-central1-a" PROJECT_ID="demo-project"
-    # shellcheck disable=SC2329 # invoked indirectly via eval "$block"
+    # shellcheck disable=SC2317,SC2329 # invoked indirectly via eval "$block"
     warn() { echo "WARNING: $*" >&2; }
     eval "$block"
   ) 2>&1)"
