@@ -99,6 +99,11 @@ type HubServerConfig struct {
 	// (settings file only, no env); read once at startup.
 	AllowedImportSources []string `json:"allowedImportSources,omitempty" yaml:"allowedImportSources,omitempty" koanf:"allowedImportSources"`
 
+	// ImportFetchMaxConcurrent (server.hub.import_fetch_max_concurrent) caps
+	// concurrent remote import fetches running hub-wide at once (0 = hub default).
+	// Read once at startup.
+	ImportFetchMaxConcurrent int `json:"importFetchMaxConcurrent,omitempty" yaml:"importFetchMaxConcurrent,omitempty" koanf:"importFetchMaxConcurrent"`
+
 	// Experiments (server.hub.experiments) seeds initial hub-wide experiment
 	// overrides into the Hub database at startup when no admin-managed
 	// overrides exist. Merged with SCION_SEED_SERVER_HUB_EXPERIMENTS (env wins

@@ -2998,6 +2998,9 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			if hub.LaunchKeepaliveSeconds != nil {
 				keys = append(keys, "server.hub.launch_keepalive_seconds")
 			}
+			if hub.ImportFetchMaxConcurrent != nil {
+				keys = append(keys, "server.hub.import_fetch_max_concurrent")
+			}
 			if hub.AuditRetentionDays != nil {
 				keys = append(keys, "server.hub.audit_retention_days")
 			}

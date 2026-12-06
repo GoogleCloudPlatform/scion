@@ -426,6 +426,9 @@ func (s *Server) writeRemoteProjectImportFetchError(w http.ResponseWriter, err e
 	if writeImportRateLimitError(w, err) {
 		return
 	}
+	if writeImportBusyError(w, err) {
+		return
+	}
 	if errors.Is(err, config.ErrImportSourceNotAllowed) {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
 		return

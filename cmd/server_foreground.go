@@ -3392,6 +3392,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		InternalURL:                   cfg.Hub.InternalURL,
 		PublicIngress:                 cfg.Hub.PublicIngress,
 		AllowedImportSources:          cfg.Hub.AllowedImportSources,
+		ImportFetchMaxConcurrent:      cfg.Hub.ImportFetchMaxConcurrent,
 		SlowRequestThreshold:          cfg.SlowRequestThreshold,
 		StalledThreshold:              cfg.Hub.StalledThreshold,
 		AutoSuspendIdle:               cfg.Hub.AutoSuspendIdle,

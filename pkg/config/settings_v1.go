@@ -2016,6 +2016,10 @@ type V1ServerHubConfig struct {
 	// HubServerConfig.AllowedImportSources). It is settings-file only (no env):
 	// the server-config API refuses it in every mode (AllowedImportSourcesKey).
 	AllowedImportSources []string `json:"allowed_import_sources,omitempty" yaml:"allowed_import_sources,omitempty" koanf:"allowed_import_sources"`
+	// ImportFetchMaxConcurrent is server.hub.import_fetch_max_concurrent (see
+	// HubServerConfig.ImportFetchMaxConcurrent). Zero or unset uses the hub
+	// default.
+	ImportFetchMaxConcurrent *int `json:"import_fetch_max_concurrent,omitempty" yaml:"import_fetch_max_concurrent,omitempty" koanf:"import_fetch_max_concurrent"`
 	// Experiments seeds initial hub-wide experiment overrides into the Hub
 	// database at startup (server.hub.experiments). Applied only when no
 	// admin-managed overrides exist in the database; persisted admin overrides
@@ -5244,6 +5248,9 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.AllowedImportSources != nil {
 			gc.Hub.AllowedImportSources = v1.Hub.AllowedImportSources
 		}
+		if v1.Hub.ImportFetchMaxConcurrent != nil && *v1.Hub.ImportFetchMaxConcurrent > 0 {
+			gc.Hub.ImportFetchMaxConcurrent = *v1.Hub.ImportFetchMaxConcurrent
+		}
 		if len(v1.Hub.Experiments) > 0 {
 			gc.Hub.Experiments = maps.Clone(v1.Hub.Experiments)
 		}
@@ -5937,6 +5944,10 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			URL:                gc.Hub.PublicIngress.URL,
 			DisabledCategories: append([]string(nil), gc.Hub.PublicIngress.DisabledCategories...),
 		}
+	}
+	if gc.Hub.ImportFetchMaxConcurrent > 0 {
+		n := gc.Hub.ImportFetchMaxConcurrent
+		v1Hub.ImportFetchMaxConcurrent = &n
 	}
 	if gc.Hub.TestIdentities != nil {
 		ti := &V1TestIdentitiesConfig{

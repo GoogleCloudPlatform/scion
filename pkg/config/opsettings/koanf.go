@@ -79,6 +79,9 @@ var layer0Prefixes = []string{
 	// startup from the settings file only (no env); the server-config API
 	// refuses it in every mode.
 	"server.hub.allowed_import_sources",
+	// Hub-wide remote import fetch concurrency cap (ptone/scion#8787): read
+	// once at startup; restart required to change.
+	"server.hub.import_fetch_max_concurrent",
 	// Hub class (test admin tier gate input). Layer-0 so no DB section can
 	// hold it; the server-config API additionally refuses it in every mode,
 	// including workstation hubs where other Layer-0 keys are writable.

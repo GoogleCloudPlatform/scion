@@ -256,6 +256,9 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 
 	cachePath, err := s.fetchRemoteForImport(ctx, store.TemplateScopeProject, req.ProjectID, base)
 	if err != nil {
+		if writeImportBusyError(w, err) {
+			return
+		}
 		kind := ""
 		var ife *importFetchError
 		if errors.As(err, &ife) {
