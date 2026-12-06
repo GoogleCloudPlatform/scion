@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -48,6 +49,10 @@ func (e *ProjectStorageMigrateExecutor) Run(ctx context.Context, w io.Writer, pa
 	rep, err := migrate.Run(ctx, in, migrate.Options{DryRun: dryRun, AdoptUnverified: adoptUnverified(params["adoptUnverified"])})
 	rep.WriteLog(w)
 	if !dryRun {
+		e.srv.storageMigrationNotice.recordDeferred(rep.Deferred() > 0)
+		if rep.Deferred() > 0 {
+			_, _ = fmt.Fprintf(w, "note: %d item(s) were deferred because running containers or agents still use them; stop the listed agents and re-run this migration to finish\n", rep.Deferred())
+		}
 		// A workspace this run moved or copied may hold an older image's
 		// workspace-root provisioning marker (lock-drop note §3.4): promote
 		// it now rather than at the next hub start.
@@ -116,6 +121,46 @@ func (s *Server) projectStorageMigrateInput(ctx context.Context, withObjects boo
 			return false, err
 		}
 		return a.ProjectID == projectID && storageMigrateAgentStopped(a.Phase), nil
+	}
+	// Step 3 checks whether any co-located broker has running containers
+	// binding the legacy shared-dir source path.
+	if checkers := s.sharedDirInUseCheckers(); len(checkers) > 0 {
+		in.SharedDirInUse = func(checkCtx context.Context, projectID, name, sourcePath string) ([]migrate.AffectedAgent, error) {
+			seen := map[migrate.AffectedAgent]bool{}
+			var agents []migrate.AffectedAgent
+			var firstErr error
+			for _, fn := range checkers {
+				got, cerr := fn(checkCtx, projectID, name, sourcePath)
+				for _, a := range got {
+					ma := migrate.AffectedAgent{
+						ID:          a.ID,
+						Name:        a.Name,
+						ContainerID: a.ContainerID,
+						Runtime:     a.Runtime,
+					}
+					if !seen[ma] {
+						seen[ma] = true
+						agents = append(agents, ma)
+					}
+				}
+				if cerr != nil && firstErr == nil {
+					firstErr = cerr
+				}
+			}
+			sort.Slice(agents, func(i, j int) bool {
+				if agents[i].Name != agents[j].Name {
+					return agents[i].Name < agents[j].Name
+				}
+				if agents[i].ID != agents[j].ID {
+					return agents[i].ID < agents[j].ID
+				}
+				if agents[i].ContainerID != agents[j].ContainerID {
+					return agents[i].ContainerID < agents[j].ContainerID
+				}
+				return agents[i].Runtime < agents[j].Runtime
+			})
+			return agents, firstErr
+		}
 	}
 	if stor := s.GetStorage(); withObjects && stor != nil {
 		hubID := s.HubID()
@@ -274,6 +319,9 @@ func (s *Server) planStorageMigration(ctx context.Context) (map[string]string, e
 	pending := map[string]string{}
 	for _, id := range rep.PendingProjects() {
 		pending[id] = ""
+	}
+	for _, id := range rep.DeferredProjects() {
+		pending[id] = noticeReasonDeferred
 	}
 	for _, id := range rep.IdentityBlockedProjects() {
 		pending[id] = noticeReasonIdentity

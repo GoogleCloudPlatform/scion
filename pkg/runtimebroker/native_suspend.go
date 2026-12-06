@@ -256,6 +256,7 @@ func (s *Server) finishResolvedStop(ctx context.Context, w http.ResponseWriter, 
 	s.agentLifecycleLog.Info("Agent stopped",
 		"agent_id", id,
 		"phase", string(state.PhaseStopped))
+	s.triggerSharedDirsMigrationRetry()
 	s.writeStopAccepted(w, id)
 }
 
@@ -288,6 +289,7 @@ func (s *Server) finishStopError(w http.ResponseWriter, span trace.Span, id, pro
 	s.agentLifecycleLog.Info("Agent stopped (already stopped/not found)",
 		"agent_id", id,
 		"phase", string(state.PhaseStopped))
+	s.triggerSharedDirsMigrationRetry()
 	s.writeStopAccepted(w, id)
 }
 

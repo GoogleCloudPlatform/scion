@@ -122,6 +122,8 @@ func cloudRunHomes(l projectfs.Layout, projectID string, agents []AgentRef, rech
 			}
 			if !stopped {
 				if r := deferIfPresent(spec); r != nil {
+					r.DeferredReason = "agent is running"
+					r.AffectedAgents = []AffectedAgent{{ID: a.ID, Name: a.Slug, Runtime: "cloudrun"}}
 					out = append(out, *r)
 				}
 				continue

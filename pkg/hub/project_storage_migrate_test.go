@@ -503,3 +503,73 @@ func TestProjectStorageMigrate_SharedDirSymlinksListedInDryRunAndReport(t *testi
 		assert.True(t, os.IsNotExist(lerr), "symlink %s must not be copied", skipped)
 	}
 }
+
+// Bound node-local shared dirs are deferred with AFFECTED AGENT lines and
+// deferred=N in both dry-run and real-run logs; unbound shared dirs still
+// migrate; and the Files tab notice remains visible until deferred dirs finish.
+func TestProjectStorageMigrate_SharedDirDeferredAndNotice(t *testing.T) {
+	f := newStorageMigrateFixture(t)
+	share := f.useNFS(t)
+	g := f.globalDir(t)
+	ctx := context.Background()
+
+	sdRoot := filepath.Join(g, "project-configs", projectfs.LocalConfigDirName(f.project.Slug, f.project.ID), "shared-dirs")
+	writeFiles(t, sdRoot, map[string]string{
+		"scratchpad/notes.txt": "bound-notes",
+		"data/items.txt":       "unbound-data",
+	})
+
+	bound := true
+	f.srv.SetSharedDirInUseChecker(func(checkCtx context.Context, projectID, name, sourcePath string) ([]SharedDirAffectedAgent, error) {
+		if bound && projectID == f.project.ID && name == "scratchpad" {
+			return []SharedDirAffectedAgent{
+				{ID: "agent-uuid-1", Name: "dev-1", ContainerID: "abcdef1234567890", Runtime: "docker"},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	// Dry run surfaces deferred dir, affected agent, and deferred=1 without modifying disk.
+	dryLog, err := runStorageMigrate(t, f.srv, true)
+	require.NoError(t, err, dryLog)
+	assert.Contains(t, dryLog, "step 3-shared-dirs deferred")
+	assert.Contains(t, dryLog, "AFFECTED AGENT dev-1 (id=agent-uuid-1, container=abcdef123456, runtime=docker)")
+	assert.Contains(t, dryLog, "step 3-shared-dirs would-merge")
+	assert.Contains(t, dryLog, "deferred=1")
+	_, statErr := os.Stat(filepath.Join(share, "projects", f.project.ID))
+	assert.True(t, os.IsNotExist(statErr), "dry run must not create the project tree")
+
+	// Real run migrates unbound "data" and leaves bound "scratchpad" untouched.
+	runLog, err := runStorageMigrate(t, f.srv, false)
+	require.NoError(t, err, runLog)
+	assert.Contains(t, runLog, "step 3-shared-dirs deferred")
+	assert.Contains(t, runLog, "deferred=1")
+	assert.Contains(t, runLog, "note: 1 item(s) were deferred")
+
+	gotData, err := os.ReadFile(filepath.Join(share, "projects", f.project.ID, "shared-dirs", "data", "items.txt"))
+	require.NoError(t, err, runLog)
+	assert.Equal(t, "unbound-data", string(gotData))
+	_, statErr = os.Stat(filepath.Join(share, "projects", f.project.ID, "shared-dirs", "scratchpad"))
+	assert.True(t, os.IsNotExist(statErr), "bound scratchpad must not be migrated")
+	assert.FileExists(t, filepath.Join(sdRoot, "scratchpad", "notes.txt"))
+
+	// Even if the maintenance operation is marked completed, the Files tab
+	// notice stays visible while deferred items remain.
+	op, err := f.srv.store.GetMaintenanceOperation(ctx, entadapter.ProjectStorageMigrateKey)
+	require.NoError(t, err)
+	op.Status = store.MaintenanceStatusCompleted
+	require.NoError(t, f.srv.store.UpdateMaintenanceOperation(ctx, op))
+
+	n := waitForNotice(t, f.srv, f.project)
+	assert.Contains(t, n.Message, "deferred")
+
+	// Once the container stops, re-running migrates scratchpad and clears the notice.
+	bound = false
+	runLog2, err := runStorageMigrate(t, f.srv, false)
+	require.NoError(t, err, runLog2)
+	assert.Contains(t, runLog2, "deferred=0")
+	gotScratch, err := os.ReadFile(filepath.Join(share, "projects", f.project.ID, "shared-dirs", "scratchpad", "notes.txt"))
+	require.NoError(t, err, runLog2)
+	assert.Equal(t, "bound-notes", string(gotScratch))
+	assert.Nil(t, f.srv.workspaceMigrationNotice(ctx, f.project))
+}

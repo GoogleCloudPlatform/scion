@@ -16,7 +16,11 @@
 
 package runtimebroker
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
 
 // The node-local shared-dir migration hook moves trees with the project
 // storage migration's mover (pkg/projectfs/migrate), which builds only on
@@ -25,3 +29,14 @@ import "context"
 
 // startSharedDirsMigrationHook does nothing on this platform.
 func (s *Server) startSharedDirsMigrationHook(ctx context.Context) {}
+
+// stopSharedDirsMigrationHook does nothing on this platform.
+func (s *Server) stopSharedDirsMigrationHook() {}
+
+// triggerSharedDirsMigrationRetry does nothing on this platform.
+func (s *Server) triggerSharedDirsMigrationRetry() {}
+
+// CheckSharedDirInUse always fails closed with errors.ErrUnsupported on this platform.
+func (s *Server) CheckSharedDirInUse(ctx context.Context, projectID, name, sourcePath string) ([]SharedDirBoundAgent, error) {
+	return nil, fmt.Errorf("shared dir in-use check: %w on this platform", errors.ErrUnsupported)
+}
