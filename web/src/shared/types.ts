@@ -1241,6 +1241,8 @@ export interface Agent {
   updated?: string;
   createdAt?: string;
   updatedAt?: string;
+  /** Soft-deletion timestamp when the agent has been deleted; Go zero-time or absent when live. */
+  deletedAt?: string;
   harnessConfig?: string;
   harnessAuth?: string;
   resolvedHarness?: string;

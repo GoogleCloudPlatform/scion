@@ -220,7 +220,7 @@ describe('asker answerability', () => {
     const thread = await open();
     const card = await cardOf(thread, 'p1');
     expect(card.answerBlocked).toBe(false);
-    expect(text(card.shadowRoot.querySelector('.note'))).toContain('is no longer running');
+    expect(text(card.shadowRoot.querySelector('.note'))).toContain('was deleted');
   });
 
   it('shows the read-only reason, without an asker read, in a thread the viewer cannot post in', async () => {

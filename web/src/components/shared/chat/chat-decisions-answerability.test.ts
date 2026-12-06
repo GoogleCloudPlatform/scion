@@ -281,7 +281,7 @@ describe('asker gone', () => {
     const note = root(el).querySelector('.note')!;
     expect(note.querySelector('b')!.textContent).toBe('release-bot');
     expect(text(note)).toBe(
-      'release-bot is no longer running. Your answer will be recorded but not delivered.'
+      'release-bot was deleted. Your answer will be routed to its supervising agent if one is running.'
     );
     expect(note.querySelector('sl-icon')!.getAttribute('name')).toBe('info-circle');
     expect(text(root(el).querySelector('.row-foot'))).toContain('Awaiting your answer');

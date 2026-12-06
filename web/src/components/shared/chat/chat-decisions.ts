@@ -3013,9 +3013,9 @@ export class ScionChatDecisions extends LitElement {
   }
 
   /**
-   * The asker no longer exists (design §4.3 "Asker gone"): still
-   * answerable, the hub records the answer without delivering it. Single
-   * and set cards.
+   * The asker no longer exists (design §4.3 "Asker gone", ptone/scion#10983):
+   * still answerable; the hub routes the answer to a supervising agent if one
+   * is running, or records it without delivery otherwise. Single and set cards.
    */
   renderAskerGoneNote(): TemplateResult | typeof nothing {
     if (this.effectiveAnswerability.state !== 'gone') return nothing;
@@ -3025,7 +3025,8 @@ export class ScionChatDecisions extends LitElement {
     return html`<div class="note" role="note" data-note="asker-gone">
       <sl-icon name="info-circle" aria-hidden="true"></sl-icon>
       <span
-        ><b>${name}</b> is no longer running. Your answer will be recorded but not delivered.</span
+        ><b>${name}</b> was deleted. Your answer will be routed to its supervising agent if one is
+        running.</span
       >
     </div>`;
   }

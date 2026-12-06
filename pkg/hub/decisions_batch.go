@@ -382,21 +382,23 @@ func (s *Server) handleDecisionSetAnswer(w http.ResponseWriter, r *http.Request,
 		})
 	}
 
-	asker, askerGone, ok := s.decisionAsker(w, ctx, ds[0].AskerAgentID)
+	// The decision-response is a message from the user to the asking agent (or
+	// to a supervising ancestor if the asking agent was soft-deleted): the chat
+	// send's messaging check, unless nothing is delivered (a gone asker with no
+	// deliverable supervisor or a comment-free all-confirm set; confirming with
+	// a comment delivers it to the recipient, ptone/scion#9834 D4).
+	needsDelivery := !allConfirm || comment != ""
+	target, ok := s.resolveDecisionDeliveryTarget(w, ctx, user, ds[0].AskerAgentID, needsDelivery)
 	if !ok {
 		return
 	}
-	// The decision-response is a message from the user to the asking agent:
-	// the chat send's messaging check, unless nothing is delivered (a gone
-	// asker or a comment-free all-confirm set; confirming with a comment
-	// delivers it to the asking agent, ptone/scion#9834 D4).
-	willDeliver := !askerGone && (!allConfirm || comment != "")
-	if willDeliver {
-		if allowed, reason, _ := s.authorizeAgentMessage(ctx, user, asker, false); !allowed {
+	willDeliver := target.Agent != nil && needsDelivery
+	if willDeliver && !target.RoutedToSupervisor {
+		if allowed, reason, _ := s.authorizeAgentMessage(ctx, user, target.Agent, false); !allowed {
 			details := map[string]interface{}{
 				"reason":        mapReasonToCode(reason),
 				"senderMode":    "user",
-				"recipientMode": asker.MessageMode,
+				"recipientMode": target.Agent.MessageMode,
 			}
 			if allConfirm && comment != "" {
 				details["commentOnly"] = true
@@ -405,7 +407,7 @@ func (s *Server) handleDecisionSetAnswer(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	responseMsg := s.decisionSetResponseStoreMessage(ctx, user, ds, chatKey, requested, choices, otherTexts, comment, asker, askerGone, willDeliver)
+	responseMsg := s.decisionSetResponseStoreMessage(ctx, user, ds, chatKey, requested, choices, otherTexts, comment, target, willDeliver)
 
 	// Steps 5 to 7 in one transaction.
 	res, err := s.store.RecordAnswerSet(ctx, &store.RecordAnswerSetInput{
@@ -456,7 +458,15 @@ func (s *Server) handleDecisionSetAnswer(w http.ResponseWriter, r *http.Request,
 	setView := decisionResponseSetView(msgID, res.BatchID, ds, res.Answers)
 	s.publishDecisionResponseSet(ctx, responseMsg, setView)
 	if willDeliver {
-		s.deliverDecisionSetResponse(ctx, asker, responseMsg, msgID, res, overridden)
+		var routeCtx *decisionRouteContext
+		if target.RoutedToSupervisor {
+			routeCtx = &decisionRouteContext{
+				OriginalAskerID:   ds[0].AskerAgentID,
+				OriginalAskerName: ds[0].AskerAgentName,
+				IsDM:              strings.HasPrefix(chatKey, "dm:"),
+			}
+		}
+		s.deliverDecisionSetResponse(ctx, target.Agent, responseMsg, msgID, res, overridden, routeCtx)
 	}
 	for _, v := range views {
 		if requested[v.RowID] {
@@ -521,12 +531,13 @@ func firstSetComment(answers []*store.DecisionAnswer) string {
 }
 
 // decisionSetResponseStoreMessage builds the one decision-response row of a set
-// submit (design v5 5.1): sender the answering user, recipient the asking
-// agent, in the prompt's conversation, its body one line per answer in
-// position order. A gone asker (askerGone; asker is then unused) or one
-// that cannot take a message gets the row born failed, as for a one-click
-// answer.
-func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserIdentity, ds []*store.Decision, chatKey string, requested map[string]bool, choices map[string]messages.Choice, otherTexts map[string]string, comment string, asker *store.Agent, askerGone, willDeliver bool) *store.Message {
+// submit (design v5 5.1): sender the answering user, recipient the resolved
+// delivery target (the asking agent, or its supervising ancestor if the asker
+// was soft-deleted), in the prompt's conversation, its body one line per answer
+// in position order. A deleted asker with no deliverable supervisor
+// (target.Agent == nil) or an unreachable target gets the row born failed, as
+// for a one-click answer.
+func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserIdentity, ds []*store.Decision, chatKey string, requested map[string]bool, choices map[string]messages.Choice, otherTexts map[string]string, comment string, target decisionDeliveryTarget, willDeliver bool) *store.Message {
 	var parts []string
 	for _, d := range ds {
 		if requested[d.ID] {
@@ -561,14 +572,16 @@ func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserI
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
 	}
-	if askerGone {
+	if target.Agent == nil {
 		m.Recipient = "agent:" + ds[0].AskerAgentName
-		reason := agentGoneReason
+		reason := agentDeletedNoSupervisorReason
 		m.DispatchState = store.MessageDispatchFailed
 		m.DispatchFailureReason = &reason
 	} else {
-		m.Recipient = "agent:" + asker.Slug
-		if unreachable, why := s.isAgentUnreachable(asker); unreachable && (!willDeliver || (!s.canAutoWakeDecisionAsker(ctx, asker) && !s.canQueueForSuspendedAgent(ctx, asker))) {
+		m.Recipient = "agent:" + target.Agent.Slug
+		m.RecipientID = target.Agent.ID
+		m.AgentID = target.Agent.ID
+		if unreachable, why := s.isAgentUnreachable(target.Agent); unreachable && (!willDeliver || (!s.canAutoWakeDecisionAsker(ctx, target.Agent) && !s.canQueueForSuspendedAgent(ctx, target.Agent))) {
 			reason := agentUnreachableReason(why)
 			m.DispatchState = store.MessageDispatchFailed
 			m.DispatchFailureReason = &reason
@@ -617,9 +630,10 @@ func (s *Server) publishDecisionResponseSet(ctx context.Context, m *store.Messag
 }
 
 // decisionSetAgentLines is the hub-formatted text delivered to the asking agent
-// for a set (design v5 5.1): a header, then one line per answer in position
-// order. The questions are the agent's own text, truncated.
-func decisionSetAgentLines(promptID string, answers []*store.DecisionAnswer, overridden map[string]*store.DecisionAnswer) string {
+// (or supervising ancestor when routeCtx != nil) for a set (design v5 5.1): a
+// header, then one line per answer in position order. The questions are the
+// agent's own text, truncated.
+func decisionSetAgentLines(promptID string, answers []*store.DecisionAnswer, overridden map[string]*store.DecisionAnswer, routeCtx *decisionRouteContext) string {
 	who := ""
 	if len(answers) > 0 {
 		who = answers[0].AnsweredByEmail
@@ -631,7 +645,11 @@ func decisionSetAgentLines(promptID string, answers []*store.DecisionAnswer, ove
 	if len(answers) == 1 {
 		noun = "decision"
 	}
-	lines := []string{fmt.Sprintf("[decision-response] %d %s answered by %s (prompt %s)", len(answers), noun, who, promptID)}
+	prefix := "[decision-response] "
+	if routeCtx != nil && routeCtx.OriginalAskerName != "" {
+		prefix = fmt.Sprintf("[decision-response] (for deleted child agent %q) ", routeCtx.OriginalAskerName)
+	}
+	lines := []string{fmt.Sprintf("%s%d %s answered by %s (prompt %s)", prefix, len(answers), noun, who, promptID)}
 	for _, a := range answers {
 		notes := []string{"choice " + a.ChoiceID}
 		if a.MatchedDefault {
@@ -661,6 +679,9 @@ func decisionSetAgentLines(promptID string, answers []*store.DecisionAnswer, ove
 	if setComment := firstSetComment(answers); setComment != "" {
 		lines = append(lines, "comment="+strconv.Quote(setComment))
 	}
+	if routeCtx != nil && routeCtx.IsDM {
+		lines = append(lines, decisionDMFollowUpNote(who))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -675,18 +696,18 @@ func decisionAnswersMetadata(answers []*store.DecisionAnswer) string {
 	return strings.Join(parts, ",")
 }
 
-// deliverDecisionSetResponse dispatches a set's response to the asking agent:
-// one message with a line per answer and the hub-set decision_batch and
-// decision_answers metadata. A stopped or deleted asker leaves the row failed;
-// the answers stand either way.
-func (s *Server) deliverDecisionSetResponse(ctx context.Context, asker *store.Agent, m *store.Message, promptID string, res *store.AnswerSetResult, overridden map[string]*store.DecisionAnswer) {
-	if asker == nil || m.DispatchState != store.MessageDispatchDispatched {
+// deliverDecisionSetResponse dispatches a set's response to the delivery target
+// (asking agent or supervising ancestor): one message with a line per answer
+// and the hub-set decision_batch and decision_answers metadata. A stopped or
+// deleted target leaves the row failed; the answers stand either way.
+func (s *Server) deliverDecisionSetResponse(ctx context.Context, target *store.Agent, m *store.Message, promptID string, res *store.AnswerSetResult, overridden map[string]*store.DecisionAnswer, routeCtx *decisionRouteContext) {
+	if target == nil || m.DispatchState != store.MessageDispatchDispatched {
 		return
 	}
 	if s.GetDispatcher() == nil {
 		return
 	}
-	text := decisionSetAgentLines(promptID, res.Answers, overridden)
+	text := decisionSetAgentLines(promptID, res.Answers, overridden, routeCtx)
 	sm := &messages.StructuredMessage{
 		Version:        messages.Version,
 		Timestamp:      m.CreatedAt.UTC().Format(time.RFC3339),
@@ -699,11 +720,19 @@ func (s *Server) deliverDecisionSetResponse(ctx context.Context, asker *store.Ag
 		Channel:        m.Channel,
 		ConversationID: m.ConversationID,
 	}
-	_, _ = s.dispatchDecisionResponse(ctx, asker, m, text, sm, func(meta map[string]string) {
+	_, _ = s.dispatchDecisionResponse(ctx, target, m, text, sm, func(meta map[string]string) {
 		meta[messages.MetadataDecisionBatch] = res.BatchID
 		meta[messages.MetadataDecisionAnswers] = decisionAnswersMetadata(res.Answers)
 		if setComment := firstSetComment(res.Answers); setComment != "" {
 			meta[messages.MetadataDecisionComment] = setComment
+		}
+		if routeCtx != nil {
+			if routeCtx.OriginalAskerID != "" {
+				meta[messages.MetadataDecisionOriginalAskerID] = routeCtx.OriginalAskerID
+			}
+			if routeCtx.OriginalAskerName != "" {
+				meta[messages.MetadataDecisionOriginalAskerName] = routeCtx.OriginalAskerName
+			}
 		}
 	}, "set decision-response")
 }

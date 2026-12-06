@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
@@ -1481,9 +1482,28 @@ func TestDecisionResponseAgentLine_OtherGolden(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, decisionResponseAgentLine(tc.answer, tc.overridden))
+			assert.Equal(t, tc.want, decisionResponseAgentLine(tc.answer, tc.overridden, nil))
 		})
 	}
+	t.Run("routed to supervisor with DM note", func(t *testing.T) {
+		ans := &store.DecisionAnswer{
+			Key:             "D1",
+			Version:         1,
+			QuestionText:    "Ship it?",
+			ChoiceID:        "1",
+			ChoiceLabel:     "Yes",
+			AnsweredByEmail: "alice@example.com",
+		}
+		got := decisionResponseAgentLine(ans, nil, &decisionRouteContext{
+			OriginalAskerID:   "child-1",
+			OriginalAskerName: "worker-1",
+			IsDM:              true,
+		})
+		assert.Equal(t,
+			`[decision-response] (for deleted child agent "worker-1") D1 v1 ("Ship it?") answer=Yes (choice 1) by alice@example.com`+"\n"+
+				`(originally asked in a DM with alice@example.com; reply to alice@example.com directly if follow-up is needed)`,
+			got)
+	})
 }
 
 func TestDecisions_AllowOther_SingleEndToEndValidationAndAskerOnlyDelivery(t *testing.T) {
@@ -2233,4 +2253,254 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, rrConfirmOK.Code, rrConfirmOK.Body.String())
 	assert.Len(t, f.dispatcher.getMessages()[beforeNoCmt:], 0)
+}
+
+func TestDecisions_DeletedAskerRoutesToSupervisor(t *testing.T) {
+	f := newDecisionsFixture(t)
+	ctx := context.Background()
+
+	conv, err := f.store.GetConversationByExternalRef(ctx, "native", "thread:"+f.project.ID+":"+f.topicID)
+	require.NoError(t, err)
+
+	makeAgent := func(slug, name, phase, msgMode, createdBy string, ancestry []string) *store.Agent {
+		ag := &store.Agent{
+			ID:              api.NewUUID(),
+			Slug:            slug,
+			Name:            name,
+			ProjectID:       f.project.ID,
+			RuntimeBrokerID: f.agent.RuntimeBrokerID,
+			OwnerID:         f.bob.ID,
+			CreatedBy:       createdBy,
+			Ancestry:        ancestry,
+			Phase:           phase,
+			Activity:        "idle",
+			MessageMode:     msgMode,
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	softDelete := func(agentID string) {
+		now := time.Now().UTC()
+		n, err := f.store.UpdateAgentDeletion(ctx, agentID, store.DeletionPredicate{}, store.DeletionFields{DeletedAt: &now})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+	}
+
+	seedTopicDecision := func(asker *store.Agent, key, question string) string {
+		decs, err := messages.NormalizeDecisions("decisions", decisionInputs(t, fmt.Sprintf(`[{"id":%q,"question":%q,"choices":["yes","no"]}]`, key, question)))
+		require.NoError(t, err)
+		res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+			Message: &store.Message{
+				ID: api.NewUUID(), ProjectID: f.project.ID,
+				Sender: "agent:" + asker.Slug, SenderID: asker.ID,
+				Recipient: "chat", ConversationID: conv.ID,
+				Channel: "web", CreatedAt: time.Now().UTC(),
+			},
+			Intro: "prompt", AskerAgentID: asker.ID, AskerAgentName: asker.Name,
+			ChatKey: f.topicID, Decisions: decs,
+		})
+		require.NoError(t, err)
+		return res.Decisions[0].RowID
+	}
+
+	// 1. Soft-deleted child with running direct creator routes to creator with
+	//    deleted-child prefix & metadata; decisions row preserves original asker;
+	//    held-message redrive preserves the same prefix & metadata.
+	t.Run("routes to running direct creator and preserves redrive context", func(t *testing.T) {
+		supervisor := makeAgent("sup-direct", "Supervisor Direct", string(state.PhaseRunning), store.MessageModeProject, f.bob.ID, []string{f.bob.ID})
+		child := makeAgent("child-direct", "Child Worker", string(state.PhaseRunning), store.MessageModeProject, supervisor.ID, []string{f.bob.ID, supervisor.ID})
+		rowID := seedTopicDecision(child, "del-direct-1", "Deploy to prod?")
+		softDelete(child.ID)
+
+		before := len(f.dispatcher.getMessages())
+		rr := f.answer(t, f.bob, rowID, map[string]interface{}{"choice_id": "1"})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var out DecisionAnswerResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+		assert.Equal(t, child.ID, out.Decision.AskerAgentID, "decision row keeps original asker ID")
+		assert.Equal(t, child.Name, out.Decision.AskerAgentName, "decision row keeps original asker name")
+
+		respMsg, err := f.store.GetMessage(ctx, out.ResponseMessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDispatched, respMsg.DispatchState)
+		assert.Equal(t, supervisor.ID, respMsg.AgentID)
+		assert.Equal(t, supervisor.ID, respMsg.RecipientID)
+		assert.Equal(t, "agent:"+supervisor.Slug, respMsg.Recipient)
+
+		dispatched := f.dispatcher.getMessages()[before:]
+		require.Len(t, dispatched, 1)
+		assert.Equal(t, supervisor.Slug, dispatched[0].agentSlug)
+		require.NotNil(t, dispatched[0].structured)
+		wantMsg := fmt.Sprintf(`[decision-response] (for deleted child agent %q) del-direct-1 v1 ("Deploy to prod?") answer=yes (choice 1) by %s`, child.Name, f.bob.Email)
+		assert.Equal(t, wantMsg, dispatched[0].structured.Msg)
+		assert.Equal(t, child.ID, dispatched[0].structured.Metadata[messages.MetadataDecisionOriginalAskerID])
+		assert.Equal(t, child.Name, dispatched[0].structured.Metadata[messages.MetadataDecisionOriginalAskerName])
+
+		// Held-message redrive enrichment preserves deleted-child prefix & metadata.
+		sm := &messages.StructuredMessage{
+			Metadata: map[string]string{messages.MetadataDecisionOriginalAskerID: "spoofed"},
+		}
+		failReason, enrichErr := f.srv.enrichHeldDecisionResponse(ctx, respMsg, sm)
+		require.NoError(t, enrichErr)
+		assert.Empty(t, failReason)
+		assert.Equal(t, wantMsg, sm.Msg)
+		assert.Equal(t, child.ID, sm.Metadata[messages.MetadataDecisionOriginalAskerID])
+		assert.Equal(t, child.Name, sm.Metadata[messages.MetadataDecisionOriginalAskerName])
+	})
+
+	// 2. Soft-deleted child whose direct parent is stopped/deleted and another
+	//    intermediate parent is unauthorized (MessageModeNone) walks up to running grandparent.
+	t.Run("walks past deleted, stopped, and unauthorized parents to running grandparent", func(t *testing.T) {
+		grandparent := makeAgent("gp-run", "Grandparent", string(state.PhaseRunning), store.MessageModeProject, f.bob.ID, []string{f.bob.ID})
+		unauthParent := makeAgent("p-unauth", "Unauth Parent", string(state.PhaseRunning), store.MessageModeNone, grandparent.ID, []string{f.bob.ID, grandparent.ID})
+		stoppedParent := makeAgent("p-stopped", "Stopped Parent", string(state.PhaseStopped), store.MessageModeProject, unauthParent.ID, []string{f.bob.ID, grandparent.ID, unauthParent.ID})
+		deletedParent := makeAgent("p-deleted", "Deleted Parent", string(state.PhaseRunning), store.MessageModeProject, stoppedParent.ID, []string{f.bob.ID, grandparent.ID, unauthParent.ID, stoppedParent.ID})
+		child := makeAgent("child-deep", "Deep Worker", string(state.PhaseRunning), store.MessageModeProject, deletedParent.ID, []string{f.bob.ID, grandparent.ID, unauthParent.ID, stoppedParent.ID, deletedParent.ID})
+		rowID := seedTopicDecision(child, "del-walk-1", "Approve migration?")
+		softDelete(deletedParent.ID)
+		softDelete(child.ID)
+
+		before := len(f.dispatcher.getMessages())
+		rr := f.answer(t, f.alice, rowID, map[string]interface{}{"choice_id": "2"})
+		require.Equal(t, http.StatusOK, rr.Code, "unauthorized intermediate ancestor must be skipped, not 403: %s", rr.Body.String())
+
+		dispatched := f.dispatcher.getMessages()[before:]
+		require.Len(t, dispatched, 1)
+		assert.Equal(t, grandparent.Slug, dispatched[0].agentSlug)
+		assert.Contains(t, dispatched[0].structured.Msg, fmt.Sprintf(`(for deleted child agent %q)`, child.Name))
+		assert.Equal(t, child.ID, dispatched[0].structured.Metadata[messages.MetadataDecisionOriginalAskerID])
+	})
+
+	// 3. No deliverable ancestor (user-created root agent, or all ancestors stopped/deleted)
+	//    records answer (200 OK), stores failed row, and does not deliver.
+	t.Run("no deliverable ancestor records failed without delivery", func(t *testing.T) {
+		rootChild := makeAgent("root-child", "Root Worker", string(state.PhaseRunning), store.MessageModeProject, f.bob.ID, []string{f.bob.ID})
+		rowID := seedTopicDecision(rootChild, "del-none-1", "Continue?")
+		softDelete(rootChild.ID)
+
+		before := len(f.dispatcher.getMessages())
+		rr := f.answer(t, f.bob, rowID, map[string]interface{}{"choice_id": "1"})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var out DecisionAnswerResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+		respMsg, err := f.store.GetMessage(ctx, out.ResponseMessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchFailed, respMsg.DispatchState)
+		require.NotNil(t, respMsg.DispatchFailureReason)
+		assert.Equal(t, agentDeletedNoSupervisorReason, *respMsg.DispatchFailureReason)
+		assert.Empty(t, f.dispatcher.getMessages()[before:])
+	})
+
+	// 4. Hard-deleted asker (ErrNotFound) falls back gracefully to failed/no-delivery.
+	t.Run("hard-deleted asker records failed without delivery", func(t *testing.T) {
+		hardChild := makeAgent("hard-child", "Hard Worker", string(state.PhaseRunning), store.MessageModeProject, f.bob.ID, []string{f.bob.ID})
+		rowID := seedTopicDecision(hardChild, "del-hard-1", "Archive?")
+		require.NoError(t, f.store.DeleteAgent(ctx, hardChild.ID))
+
+		before := len(f.dispatcher.getMessages())
+		rr := f.answer(t, f.bob, rowID, map[string]interface{}{"choice_id": "1"})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var out DecisionAnswerResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+		respMsg, err := f.store.GetMessage(ctx, out.ResponseMessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchFailed, respMsg.DispatchState)
+		require.NotNil(t, respMsg.DispatchFailureReason)
+		assert.Equal(t, agentDeletedNoSupervisorReason, *respMsg.DispatchFailureReason)
+		assert.Empty(t, f.dispatcher.getMessages()[before:])
+	})
+
+	// 5. Comment-free confirm on deleted asker does NOT deliver even when supervisor is running.
+	t.Run("comment-free confirm on deleted asker does not deliver to supervisor", func(t *testing.T) {
+		supervisor := makeAgent("sup-confirm", "Sup Confirm", string(state.PhaseRunning), store.MessageModeProject, f.bob.ID, []string{f.bob.ID})
+		child := makeAgent("child-confirm", "Child Confirm", string(state.PhaseRunning), store.MessageModeProject, supervisor.ID, []string{f.bob.ID, supervisor.ID})
+		rowID := seedTopicDecision(child, "del-confirm-1", "Confirm?")
+
+		// Seed an agent-interpreted answer from Bob.
+		replyMsg := &store.Message{
+			ID: api.NewUUID(), ProjectID: f.project.ID,
+			Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
+			Recipient: "chat", ConversationID: conv.ID,
+			Msg: "yes", Type: messages.TypeInstruction, Channel: "web",
+			DispatchState: store.MessageDispatchDispatched, CreatedAt: time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateMessage(ctx, replyMsg))
+		_, _, err := f.store.RecordAnswer(ctx, &store.RecordAnswerInput{
+			DecisionRowID: rowID, ChoiceID: "1",
+			AnsweredByUserID: f.bob.ID, AnsweredByName: f.bob.DisplayName, AnsweredByEmail: f.bob.Email,
+			Provenance: store.DecisionProvenanceAgentInterpreted, Outcome: store.DecisionOutcomeAnswer,
+			InterpretedByAgentID: child.ID,
+			Surface:              store.DecisionSurfaceNative, SourceMessageID: replyMsg.ID,
+			ResponseMessage: &store.Message{
+				ID: api.NewUUID(), ProjectID: f.project.ID, ConversationID: conv.ID,
+				Sender: "agent:" + child.Slug, SenderID: child.ID,
+				Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID,
+				Msg: "recorded yes", Type: messages.TypeDecisionResponse,
+				Channel: "web", DispatchState: store.MessageDispatchDispatched,
+				CreatedAt: time.Now().UTC(),
+			},
+		})
+		require.NoError(t, err)
+		softDelete(child.ID)
+
+		before := len(f.dispatcher.getMessages())
+		rr := f.answer(t, f.bob, rowID, map[string]interface{}{"choice_id": "1"})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Empty(t, f.dispatcher.getMessages()[before:], "comment-free confirm must not deliver to supervisor")
+	})
+
+	// 6. DM prompt from deleted child routes to supervisor with DM follow-up note.
+	t.Run("DM prompt routes to supervisor with DM follow-up note", func(t *testing.T) {
+		supervisor := makeAgent("sup-dm", "Sup DM", string(state.PhaseRunning), store.MessageModeProject, f.bob.ID, []string{f.bob.ID})
+		child := makeAgent("child-dm", "Child DM", string(state.PhaseRunning), store.MessageModeProject, supervisor.ID, []string{f.bob.ID, supervisor.ID})
+		dmKey, err := messages.DMConversationKey("agent", child.ID, "user", f.bob.ID)
+		require.NoError(t, err)
+		dmConv := &store.Conversation{
+			ID: api.NewUUID(), ProjectID: &f.project.ID, Kind: "direct",
+			Surface: "native", ExternalRef: dmKey, CreatedAt: time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateConversation(ctx, dmConv))
+		decs, err := messages.NormalizeDecisions("decisions", decisionInputs(t, `[{"id":"del-dm-1","question":"Merge PR?","choices":["yes","no"]}]`))
+		require.NoError(t, err)
+		dmRes, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+			Message: &store.Message{
+				ID: api.NewUUID(), ProjectID: f.project.ID,
+				Sender: "agent:" + child.Slug, SenderID: child.ID,
+				Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID,
+				ConversationID: dmConv.ID, Channel: "web", CreatedAt: time.Now().UTC(),
+			},
+			Intro: "dm prompt", AskerAgentID: child.ID, AskerAgentName: child.Name,
+			ChatKey: dmKey, Decisions: decs,
+		})
+		require.NoError(t, err)
+		softDelete(child.ID)
+
+		before := len(f.dispatcher.getMessages())
+		rr := f.answer(t, f.bob, dmRes.Decisions[0].RowID, map[string]interface{}{"choice_id": "1"})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var out DecisionAnswerResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+		respMsg, err := f.store.GetMessage(ctx, out.ResponseMessageID)
+		require.NoError(t, err)
+
+		dispatched := f.dispatcher.getMessages()[before:]
+		require.Len(t, dispatched, 1)
+		assert.Equal(t, supervisor.Slug, dispatched[0].agentSlug)
+		assert.Contains(t, dispatched[0].structured.Msg, fmt.Sprintf(`(for deleted child agent %q)`, child.Name))
+		assert.Contains(t, dispatched[0].structured.Msg, fmt.Sprintf("(originally asked in a DM with %s; reply to %s directly if follow-up is needed)", f.bob.Email, f.bob.Email))
+
+		// Redrive also includes the DM follow-up note.
+		sm := &messages.StructuredMessage{}
+		failReason, enrichErr := f.srv.enrichHeldDecisionResponse(ctx, respMsg, sm)
+		require.NoError(t, enrichErr)
+		assert.Empty(t, failReason)
+		assert.Equal(t, dispatched[0].structured.Msg, sm.Msg)
+		assert.Equal(t, child.ID, sm.Metadata[messages.MetadataDecisionOriginalAskerID])
+		assert.Equal(t, child.Name, sm.Metadata[messages.MetadataDecisionOriginalAskerName])
+	})
 }

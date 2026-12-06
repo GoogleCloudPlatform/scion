@@ -1822,7 +1822,7 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 					Key:        "A",
 					Version:    1,
 					Provenance: "selected",
-				}, nil)
+				}, nil, nil)
 			},
 		},
 		{
@@ -1854,7 +1854,7 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 				require.NoError(t, s.CreateMessage(context.Background(), m))
 				srv.deliverDecisionSetResponse(context.Background(), target, m, tid("prompt-id"), &store.AnswerSetResult{
 					BatchID: tid("batch-id"),
-				}, nil)
+				}, nil, nil)
 			},
 		},
 	}

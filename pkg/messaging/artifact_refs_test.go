@@ -198,14 +198,16 @@ func TestStripReservedMetadata_StripsSenderTimezone(t *testing.T) {
 // stripped before delivery (design choices v4, 4.4).
 func TestStripReservedMetadata_StripsDecisionKeys(t *testing.T) {
 	md := map[string]string{
-		"foo":                                  "bar",
-		messages.MetadataDecisionKey:           "D1",
-		messages.MetadataDecisionVersion:       "1",
-		messages.MetadataChoiceID:              "yes",
-		messages.MetadataDecisionProvenance:    "direct",
-		messages.MetadataDecisionBatch:         "b1",
-		messages.MetadataDecisionAnswers:       "D1@1=yes",
-		messages.MetadataDecisionDismissReason: "stale",
+		"foo":                                      "bar",
+		messages.MetadataDecisionKey:               "D1",
+		messages.MetadataDecisionVersion:           "1",
+		messages.MetadataChoiceID:                  "yes",
+		messages.MetadataDecisionProvenance:        "direct",
+		messages.MetadataDecisionBatch:             "b1",
+		messages.MetadataDecisionAnswers:           "D1@1=yes",
+		messages.MetadataDecisionDismissReason:     "stale",
+		messages.MetadataDecisionOriginalAskerID:   "child-1",
+		messages.MetadataDecisionOriginalAskerName: "worker-1",
 	}
 	out := StripReservedMetadata(md)
 	for _, k := range []string{
@@ -216,6 +218,8 @@ func TestStripReservedMetadata_StripsDecisionKeys(t *testing.T) {
 		messages.MetadataDecisionBatch,
 		messages.MetadataDecisionAnswers,
 		messages.MetadataDecisionDismissReason,
+		messages.MetadataDecisionOriginalAskerID,
+		messages.MetadataDecisionOriginalAskerName,
 	} {
 		if _, ok := out[k]; ok {
 			t.Errorf("%s survived the strip: %v", k, out)
