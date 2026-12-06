@@ -327,19 +327,47 @@ release-candidate, or nightly tag is pushed. It:
 3. Builds the Linux plugin binaries.
 4. Packages and uploads the build artifacts.
 5. Generates a `SHA256SUMS` checksums file covering every published asset.
-6. Creates a GitHub release and marks non-stable channels as pre-releases. Preview, rc and
-   stable releases link the docs release notes page for the tag and list the pull requests
-   since the previous release in the same channel (see [Release notes](#release-notes)).
-7. Force-updates the matching `stable`, `preview`, or `nightly` channel branch.
-8. Updates the corresponding channel in `LATEST.json` on `main`.
-9. Calls [`docs-snapshot.yml`](../.github/workflows/docs-snapshot.yml) to build and attach a
-   versioned documentation tarball (`scion-docs-<tag>.tar.gz` and `.sha256`) to the GitHub
-   release (see [Versioned documentation snapshots](#versioned-documentation-snapshots)).
-10. For preview tags only, calls [`publish-homebrew.yml`](../.github/workflows/publish-homebrew.yml)
-    (see [Homebrew publishing](#homebrew-publishing)).
+6. Creates the GitHub release as a **draft** with every asset, and marks non-stable channels as
+   pre-releases. Preview, rc and stable releases link the docs release notes page for the tag
+   and list the pull requests since the previous release in the same channel (see
+   [Release notes](#release-notes)).
+7. Calls [`docs-snapshot.yml`](../.github/workflows/docs-snapshot.yml) to build and attach a
+   versioned documentation tarball (`scion-docs-<tag>.tar.gz` and `.sha256`) to the draft
+   (see [Versioned documentation snapshots](#versioned-documentation-snapshots)).
+8. Publishes the release (`publish-release`; stable releases become "latest"), even if the docs
+   snapshot failed, then force-updates the matching `stable`, `preview`, or `nightly` channel
+   branch. See [Immutable releases](#immutable-releases).
+9. After publishing, updates the corresponding channel in `LATEST.json` on `main`.
+10. After publishing, for preview tags only, calls
+    [`publish-homebrew.yml`](../.github/workflows/publish-homebrew.yml) (see
+    [Homebrew publishing](#homebrew-publishing)).
 
 Release-candidate tags route to the preview branch and preview manifest entry. They are not
 published to Homebrew.
+
+### Immutable releases
+
+The repository is meant to run with GitHub **release immutability** (Settings > General >
+Releases > Enable release immutability; an organization policy can also enable it). It applies to
+every release published after it is enabled, nightlies included. Once a release is published,
+its tag cannot move and its assets cannot be added, replaced or removed. A release can still be
+deleted (the nightly cleanup does this), but its tag name can never be reused.
+
+So everything a release carries is attached while it is a draft: `build-release.yml` creates the
+draft with the binaries and `SHA256SUMS`, `docs-snapshot.yml` adds the docs tarball to the draft,
+and only then does `publish-release` publish it. Consequences:
+
+- If the docs snapshot fails, the release is still published, without a docs tarball, and that
+  cannot be fixed afterwards. The versioned docs site then lacks that release.
+- A manual `docs-snapshot.yml` run (backfill) needs a published release and works only for
+  releases published before immutability was enabled.
+- If a run fails after `Create Release` succeeded, rerun the failed jobs: `publish-release`
+  publishes the existing draft, and does nothing for a release that is already published. If
+  `Create Release` itself failed partway, delete the leftover draft before rerunning: the action
+  updates an existing draft in place, and that update can drop the generated release notes.
+- Enable immutability only once this draft flow is on `main` and one release (for example the
+  next nightly) has gone through it. The older flow published first and attached the docs
+  snapshot afterwards, which immutability refuses.
 
 ### Downgrade floor guard
 
@@ -389,8 +417,9 @@ The documentation site (`https://googlecloudplatform.github.io/scion/`) serves `
 Publishing a versioned snapshot splits across two workflows because the `github-pages` environment
 accepts deployments only from `refs/heads/main`:
 
-1. **Snapshot build (`docs-snapshot.yml`):** Called by `build-release.yml` after creating the
-   GitHub release (or dispatched manually). [`build-release-snapshot.sh`](../scripts/docs/build-release-snapshot.sh)
+1. **Snapshot build (`docs-snapshot.yml`):** Called by `build-release.yml` while the GitHub
+   release is still a draft (or dispatched manually for an already published release; see
+   [Immutable releases](#immutable-releases)). [`build-release-snapshot.sh`](../scripts/docs/build-release-snapshot.sh)
    extracts `docs-site/` from `refs/tags/<tag>`, builds the static site with
    `DOCS_BASE=/scion/<tag> DOCS_CHANNEL=<channel> DOCS_VERSION=<tag>`, verifies with
    `verify-snapshot-links.mjs` that no unprefixed `/scion/` internal links leaked into the HTML, and
@@ -415,7 +444,8 @@ accepts deployments only from `refs/heads/main`:
 
 **Backfilling or rerunning snapshots.** `assemble-pages.mjs` fails closed if a retained release's
 tarball and `.sha256` checksum do not match. To attach snapshots to historical releases (such as
-`v0.3.0` and `v0.4.0-preview.2`) or repair an interrupted asset upload, dispatch
+`v0.3.0` and `v0.4.0-preview.2`) or, for releases published before [release immutability](#immutable-releases) was enabled,
+repair an interrupted asset upload, dispatch
 `docs-snapshot.yml` from `main` with one or more space- or comma-separated tags:
 
 ```bash
