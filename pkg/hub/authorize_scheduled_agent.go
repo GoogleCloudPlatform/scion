@@ -27,6 +27,13 @@ const scheduleAuthoringCredentialRefusedMessage = "this credential kind cannot c
 // endpoint authoring routes.
 const triggerAuthoringCredentialRefusedMessage = "this credential kind cannot create, update or resume triggers or webhook endpoints"
 
+// allowedMutationCredentials is the closed set of credential kinds permitted
+// for user mutation endpoints.
+var allowedMutationCredentials = map[CredentialKind]bool{
+	CredentialKindInteractive: true,
+	CredentialKindDev:         true,
+}
+
 // deferredAuthoringCredentialAllowed reports whether the request's
 // credential may author deferred work: create a scheduled event, recurring
 // schedule, or trigger, or update or resume a schedule or trigger. The rule is

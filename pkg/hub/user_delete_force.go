@@ -167,7 +167,7 @@ func (s *Server) forceDeleteUser(w http.ResponseWriter, r *http.Request, actor U
 		if denial == nil {
 			continue
 		}
-		if denial.indeterminate {
+		if denial.Indeterminate() {
 			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 				"unable to authorize the deletion of the user's agents; retry", nil)
 			return true

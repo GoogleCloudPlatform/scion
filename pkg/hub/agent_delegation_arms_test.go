@@ -184,7 +184,7 @@ func TestAgentDelegation_PermissiveHelpersRefuse(t *testing.T) {
 	target := &store.Agent{ID: "agent-y", ProjectID: "project-x"}
 	denial := s.authorizeAgentTargetAction(context.Background(), id, target, ActionLifecycle)
 	require.NotNil(t, denial)
-	assert.Equal(t, http.StatusForbidden, denial.status)
+	assert.Equal(t, http.StatusForbidden, denial.Status())
 
 	ok, _, _ := s.authorizeAgentMessage(context.Background(), id, target, false)
 	assert.False(t, ok)

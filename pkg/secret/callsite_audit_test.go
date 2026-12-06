@@ -425,7 +425,7 @@ var legacyEntryConsumers = map[string]legacyEntryConsumer{
 		"behind keyringManaged()"},
 	"ensureSigningKey@pkg/hub/port_view.go:(*Server).initPortViewKey": {1, consumerLegacyOnly,
 		"behind keyringManaged()"},
-	"ensureSigningKey@pkg/hub/authorized_list.go:(*Server).initListCursorSealer": {1, consumerLegacyOnly,
+	"ensureSigningKey@pkg/hub/list_cursor_sealer.go:(*Server).initListCursorSealer": {1, consumerLegacyOnly,
 		"behind keyringManaged()"},
 	"ensureSigningKey@pkg/hub/attachment_delivery.go:(*Server).initAttachmentDeliveryKey": {1, consumerLegacyOnly,
 		"behind keyringManaged(); attachment delivery is integrated (ring mode: managedCapabilityKeys)"},

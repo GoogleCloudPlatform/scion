@@ -129,12 +129,12 @@ func (s *Server) authorizeScheduledExecAuthoringOpts(
 	}
 
 	if denial := s.authorizeAgentTargetAction(ctx, identity, target, ActionAttach); denial != nil {
-		if denial.status == http.StatusUnauthorized {
+		if denial.Status() == http.StatusUnauthorized {
 			Unauthorized(w)
 			return nil, false
 		}
 		if !s.scheduledTargetReadable(ctx, identity, target) {
-			logAuthzDenial(r, identity, agentResource(target), ActionAttach, "exec schedule authoring: "+denial.reason)
+			logAuthzDenial(r, identity, agentResource(target), ActionAttach, "exec schedule authoring: "+denial.Reason())
 			NotFound(w, "Agent")
 			return nil, false
 		}
@@ -196,12 +196,12 @@ func (s *Server) authorizeStoredExecTargetForUpdate(
 		return false, true
 	}
 	if denial := s.authorizeAgentTargetAction(ctx, identity, prevTarget, ActionAttach); denial != nil {
-		if denial.status == http.StatusUnauthorized {
+		if denial.Status() == http.StatusUnauthorized {
 			Unauthorized(w)
 			return false, false
 		}
 		if !s.scheduledTargetReadable(ctx, identity, prevTarget) {
-			logAuthzDenial(r, identity, agentResource(prevTarget), ActionAttach, "exec schedule authoring: "+denial.reason)
+			logAuthzDenial(r, identity, agentResource(prevTarget), ActionAttach, "exec schedule authoring: "+denial.Reason())
 			NotFound(w, "Agent")
 			return false, false
 		}

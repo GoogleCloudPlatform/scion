@@ -1099,20 +1099,20 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 ) (AgentRole, error) {
 	if d := s.authorizeAgentCreateDecision(ctx, caller, projectID); d != nil {
 		code := ErrCodeForbidden
-		if d.status == http.StatusUnauthorized {
+		if d.Status() == http.StatusUnauthorized {
 			code = ErrCodeUnauthorized
 		}
-		msg := d.message
-		if msg == "" && d.status == http.StatusForbidden {
+		msg := d.Message()
+		if msg == "" && d.Status() == http.StatusForbidden {
 			msg = agentCreateDenyMessage
 		}
 		return "", &dispatchAgentValidationError{
-			status:   d.status,
+			status:   d.Status(),
 			code:     code,
 			message:  msg,
-			reason:   d.reason,
-			deniedBy: d.deniedBy,
-			cause:    d.cause,
+			reason:   d.Reason(),
+			deniedBy: d.DeniedBy(),
+			cause:    d.Cause(),
 		}
 	}
 

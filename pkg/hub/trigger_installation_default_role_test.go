@@ -930,7 +930,7 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 	// 1. Cannot create agents (ScopeAgentCreate is full-only).
 	denial := f.srv.authorizeAgentCreateDecision(agCtx, agIdent, f.proj.ID)
 	require.NotNil(t, denial, "baseline agent must not be allowed to create agents")
-	assert.Equal(t, http.StatusForbidden, denial.status)
+	assert.Equal(t, http.StatusForbidden, denial.Status())
 
 	// 2. Cannot directly author dispatch_agent trigger (reaches authorizeAgentCreateDecision -> H1).
 	rec := f.doTrigger(t, agCtx, http.MethodPost, basePath, CreateTriggerRequest{

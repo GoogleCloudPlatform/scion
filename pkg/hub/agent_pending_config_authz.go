@@ -344,15 +344,15 @@ func (s *Server) pendingSaverMayApply(ctx context.Context, agent *store.Agent, d
 	// ActionAttach through authorizeAgentTargetAction.
 	if isShellAgent(agent) {
 		if denial := s.authorizeAgentTargetAction(ctx, d.identity, agent, ActionAttach); denial != nil {
-			if denial.indeterminate {
+			if denial.Indeterminate() {
 				return d, errPendingReauthIndeterminate
 			}
 			confirm := s.authorizeAgentTargetAction(maskAllAuthzMemo(ctx), d.identity, agent, ActionAttach)
 			if confirm != nil {
-				if confirm.indeterminate {
+				if confirm.Indeterminate() {
 					return d, errPendingReauthIndeterminate
 				}
-				d.out, d.reason = saverUnauthorized, "execution container agent.attach denied: "+confirm.reason
+				d.out, d.reason = saverUnauthorized, "execution container agent.attach denied: "+confirm.Reason()
 				return d, nil
 			}
 		}

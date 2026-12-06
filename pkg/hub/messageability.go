@@ -38,13 +38,12 @@ type AgentMessageabilityDetail struct {
 }
 
 // Reason codes for messaging authorization denials.
+// ReasonModeDirectNoEdge, ReasonModeTreeOutside, and ReasonModeIncompatible
+// are defined in authorize_message.go alongside evaluateSameProjectModes.
 const (
 	ReasonModeNone          = "mode_none"
 	ReasonModeNoneSender    = "mode_none_sender"
 	ReasonModeOwnerOnly     = "mode_owner_only"
-	ReasonModeDirectNoEdge  = "mode_direct_no_edge"
-	ReasonModeTreeOutside   = "mode_tree_outside"
-	ReasonModeIncompatible  = "mode_incompatible"
 	ReasonMissingPermission = "missing_permission"
 )
 
