@@ -24,7 +24,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // Service orchestrates preflight, claim, move, commit, and rollback for
@@ -111,7 +110,7 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 	}
 	replayRemote := effectiveRaw
 	if replayRemote != "" {
-		replayRemote = util.NormalizeGitRemote(replayRemote)
+		replayRemote = normalizeRemoteForCompare(replayRemote)
 	}
 
 	// Check for idempotent replay of an active migration with identical params.
@@ -192,7 +191,7 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 
 func sameParams(active *store.ProjectWorkspaceMigration, req Request, normRemote string) bool {
 	branchMatch := req.DefaultBranch == "" || active.DefaultBranch == req.DefaultBranch
-	remoteMatch := active.GitRemote == normRemote || (req.GitRemote != "" && active.GitRemote == req.GitRemote)
+	remoteMatch := normalizeRemoteForCompare(active.GitRemote) == normRemote || (req.GitRemote != "" && active.GitRemote == req.GitRemote)
 	return active.ToMode == req.TargetMode &&
 		remoteMatch &&
 		branchMatch &&
@@ -215,9 +214,25 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 			s.markFailed(ctx, mig, "project_changed", fmt.Sprintf("project slug changed from %q to %q before move; retry migration", project.Slug, freshProj.Slug))
 			return
 		}
-		if freshProj.GitRemote != "" && util.NormalizeGitRemote(freshProj.GitRemote) != util.NormalizeGitRemote(mig.GitRemote) {
-			s.markFailed(ctx, mig, CheckRemoteInvalid, fmt.Sprintf("project git_remote changed to %q before move (expected %q); retry migration", util.NormalizeGitRemote(freshProj.GitRemote), util.NormalizeGitRemote(mig.GitRemote)))
-			return
+		snapRemote := strings.TrimSpace(project.GitRemote)
+		freshRemote := strings.TrimSpace(freshProj.GitRemote)
+		if snapRemote == "" {
+			if freshRemote != "" {
+				s.markFailed(ctx, mig, CheckRemoteInvalid, fmt.Sprintf("project git_remote was added (%q) before move; retry migration", normalizeRemoteForCompare(freshRemote)))
+				return
+			}
+		} else {
+			if freshRemote == "" {
+				s.markFailed(ctx, mig, CheckRemoteInvalid, "project git_remote was removed before move; retry migration")
+				return
+			}
+			normFresh := normalizeRemoteForCompare(freshRemote)
+			normSnap := normalizeRemoteForCompare(snapRemote)
+			normMig := normalizeRemoteForCompare(mig.GitRemote)
+			if normFresh != normSnap || normFresh != normMig {
+				s.markFailed(ctx, mig, CheckRemoteInvalid, fmt.Sprintf("project git_remote changed to %q before move (expected %q); retry migration", normFresh, normSnap))
+				return
+			}
 		}
 		if freshProj.SharingMode() != store.SharingModeSharedPlain {
 			s.markFailed(ctx, mig, CheckNotSharedWorkspace, fmt.Sprintf("project workspace mode changed to %q before move", freshProj.SharingMode()))

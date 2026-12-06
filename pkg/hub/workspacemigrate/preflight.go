@@ -234,7 +234,7 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 			// supplied on an existing git project: preserve the project's
 			// clone-url label (e.g. SSH) if it matches.
 			if cl := strings.TrimSpace(project.Labels[store.LabelCloneURL]); cl != "" &&
-				util.NormalizeGitRemote(rawRemote) == util.NormalizeGitRemote(project.GitRemote) {
+				normalizeRemoteForCompare(rawRemote) == normalizeRemoteForCompare(project.GitRemote) {
 				rawRemote = cl
 			}
 		}
@@ -264,9 +264,9 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 	}
 
 	if remoteValid {
-		normRemote = util.NormalizeGitRemote(rawRemote)
+		normRemote = normalizeRemoteForCompare(rawRemote)
 		if project.GitRemote != "" {
-			existingNorm := util.NormalizeGitRemote(project.GitRemote)
+			existingNorm := normalizeRemoteForCompare(project.GitRemote)
 			if normRemote != existingNorm {
 				remoteValid = false
 				res.add(PreflightCheck{
@@ -634,6 +634,14 @@ func (s *Service) listAllProjectAgents(ctx context.Context, projectID string) ([
 		}
 		cursor = page.NextCursor
 	}
+}
+
+// normalizeRemoteForCompare strips embedded URL credentials before trimming and
+// normalizing so preflight matching, Step 1 rechecks, and replay checks agree
+// with DeriveGitConfig (e.g. "https://git@github.com:8443/org/repo" normalizes
+// to "github.com:8443/org/repo", never "github.com/8443/org/repo").
+func normalizeRemoteForCompare(raw string) string {
+	return util.NormalizeGitRemote(util.StripGitURLCredentials(strings.TrimSpace(raw)))
 }
 
 // isSchemelessCanonicalRemote reports whether raw is a schemeless canonical

@@ -1451,4 +1451,193 @@ func TestService_Step1Recheck_GitRemoteEdges(t *testing.T) {
 				res.Migration.State, res.Migration.ErrorCode, res.Migration.ErrorDetail, store.WorkspaceMigrationStateCompleted)
 		}
 	})
+
+	t.Run("git_remote removed between preflight and Step 1 is rejected", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+		projSnap := *proj
+		projSnap.GitRemote = "github.com/org/repo"
+		projSnap.Labels = map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+			store.LabelWorkspaceMode: store.WorkspaceModeShared,
+		}
+		// Concurrent writer clears git_remote before Step 1 recheck.
+		ms.projects[proj.ID].GitRemote = ""
+		ms.projects[proj.ID].Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+
+		res, err := svc.Start(ctx, &projSnap, "u1", Request{
+			TargetMode:    "clone-per-agent",
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("migration state = %q, want %q", res.Migration.State, store.WorkspaceMigrationStateFailed)
+		}
+		if res.Migration.ErrorCode != CheckRemoteInvalid {
+			t.Fatalf("error code = %q, want %q", res.Migration.ErrorCode, CheckRemoteInvalid)
+		}
+		wsDir := filepath.Join(tmp, "projects", proj.ID, "workspace")
+		if _, statErr := os.Stat(wsDir); statErr != nil {
+			t.Fatalf("workspace directory should remain untouched after Step 1 rejection: %v", statErr)
+		}
+	})
+
+	for _, tc := range []struct {
+		name        string
+		addedRemote string
+	}{
+		{name: "non-git project with git_remote added equal to mig (https) is rejected", addedRemote: "https://github.com/org/repo"},
+		{name: "non-git project with git_remote added equal to mig (scp ssh) is rejected", addedRemote: "git@github.com:org/repo.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := newMemStore()
+			tmp := t.TempDir()
+			svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+			// Preflight sees non-git project (GitRemote == ""); before Step 1,
+			// stored project has GitRemote set to the same repository as mig.GitRemote.
+			projSnap := *proj
+			ms.projects[proj.ID].GitRemote = tc.addedRemote
+			ms.projects[proj.ID].Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+
+			res, err := svc.Start(ctx, &projSnap, "u1", Request{
+				TargetMode:    "clone-per-agent",
+				GitRemote:     "https://github.com/org/repo",
+				DefaultBranch: "main",
+				PreserveAs:    "orig-workspace",
+			})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if res.Migration.State != store.WorkspaceMigrationStateFailed {
+				t.Fatalf("migration state = %q, want %q", res.Migration.State, store.WorkspaceMigrationStateFailed)
+			}
+			if res.Migration.ErrorCode != CheckRemoteInvalid {
+				t.Fatalf("error code = %q, want %q", res.Migration.ErrorCode, CheckRemoteInvalid)
+			}
+			wsDir := filepath.Join(tmp, "projects", proj.ID, "workspace")
+			if _, statErr := os.Stat(wsDir); statErr != nil {
+				t.Fatalf("workspace directory should remain untouched after Step 1 rejection: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestService_RemoteNormalizationWithCredentialsAndPort(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("preflight blocks https://git@github.com:8443/org/repo against existing github.com/8443/org/repo", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+		proj.GitRemote = "github.com/8443/org/repo"
+		proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+
+		probeCalls := 0
+		svc.deps.GitProbe = &countingGitProbe{onProbe: func() { probeCalls++ }}
+
+		dry, err := svc.DryRun(ctx, proj, "u1", Request{
+			TargetMode: "clone-per-agent",
+			GitRemote:  "https://git@github.com:8443/org/repo",
+			DryRun:     true,
+		})
+		if err != nil {
+			t.Fatalf("DryRun: %v", err)
+		}
+		if probeCalls != 0 {
+			t.Fatalf("GitProbe.ProbeRemote called %d time(s), want 0 when remote_invalid blocks", probeCalls)
+		}
+		foundBlock := false
+		for _, c := range dry.Preflight {
+			if c.Check == CheckRemoteInvalid && c.Status == CheckStatusBlock {
+				foundBlock = true
+			}
+		}
+		if !foundBlock {
+			t.Fatalf("expected %q block in preflight, got %+v", CheckRemoteInvalid, dry.Preflight)
+		}
+	})
+
+	t.Run("Step 1 recheck rejects https://git@github.com:8443/org/repo against snapshot github.com/8443/org/repo", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+		projSnap := *proj
+		projSnap.GitRemote = "github.com/8443/org/repo"
+		projSnap.Labels = map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+			store.LabelWorkspaceMode: store.WorkspaceModeShared,
+		}
+		ms.projects[proj.ID].GitRemote = "https://git@github.com:8443/org/repo"
+		ms.projects[proj.ID].Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+
+		res, err := svc.Start(ctx, &projSnap, "u1", Request{
+			TargetMode:    "clone-per-agent",
+			GitRemote:     "https://github.com/8443/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("migration state = %q, want %q", res.Migration.State, store.WorkspaceMigrationStateFailed)
+		}
+		if res.Migration.ErrorCode != CheckRemoteInvalid {
+			t.Fatalf("error code = %q, want %q", res.Migration.ErrorCode, CheckRemoteInvalid)
+		}
+		wsDir := filepath.Join(tmp, "projects", proj.ID, "workspace")
+		if _, statErr := os.Stat(wsDir); statErr != nil {
+			t.Fatalf("workspace directory should remain untouched after Step 1 rejection: %v", statErr)
+		}
+	})
+
+	t.Run("preflight matches github.com:8443/org/repo with https://git@github.com:8443/org/repo", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+		// Clear DeriveGitConfig so preflight uses its own normalized remote directly.
+		svc.deps.DeriveGitConfig = nil
+		proj.GitRemote = "github.com:8443/org/repo"
+		proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+
+		pf, _, err := svc.preflight(ctx, proj, "u1", Request{
+			TargetMode:    "clone-per-agent",
+			GitRemote:     "https://git@github.com:8443/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+			Reincarnate:   "none",
+		})
+		if err != nil {
+			t.Fatalf("preflight: %v", err)
+		}
+		if pf.Blocked {
+			t.Fatalf("preflight unexpectedly blocked: code=%q checks=%+v", pf.BlockCode, pf.Checks)
+		}
+		if pf.ResolvedGitRemote != "github.com:8443/org/repo" {
+			t.Fatalf("ResolvedGitRemote = %q, want %q", pf.ResolvedGitRemote, "github.com:8443/org/repo")
+		}
+	})
+}
+
+type countingGitProbe struct {
+	onProbe func()
+}
+
+func (p *countingGitProbe) ProbeRemote(_ context.Context, _ RemoteProbeInput) (RemoteProbeResult, error) {
+	if p.onProbe != nil {
+		p.onProbe()
+	}
+	return RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"}, nil
+}
+
+func (p *countingGitProbe) InspectWorkspace(_ context.Context, _ string) (WorkspaceGitStatus, error) {
+	return WorkspaceGitStatus{}, nil
 }
