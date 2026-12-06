@@ -1100,7 +1100,9 @@ func TestDispatchDelivery_GCPSecretRefMatchesResolve(t *testing.T) {
 		return setAt(name, scope, "/etc/md/"+strings.ToLower(name))
 	}
 	repoint := func(rec *store.Secret, ref string) {
-		applied, err := m.store.UpdateSecretRefIfMatches(ctx, rec.Key, rec.Scope, rec.ScopeID, rec.SecretRef, rec.Version, ref)
+		applied, err := m.store.UpdateSecretRefIfMatches(ctx, rec.Key, rec.Scope, rec.ScopeID, store.SecretRefCondition{
+			ID: rec.ID, Ref: rec.SecretRef, Version: rec.Version, SecretType: rec.SecretType,
+		}, ref)
 		require.NoError(t, err)
 		require.True(t, applied)
 	}

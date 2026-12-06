@@ -580,7 +580,9 @@ func fenceConformance(t *testing.T, s store.Store) {
 		_, err = s.UpdateSecretMeta(ctx, legacyRow.Key, scope, scopeID, &store.SecretMetaUpdate{Description: &desc})
 		require.NoError(t, err)
 		cur := snapshot(t, legacyRow.Key)
-		applied, err := s.UpdateSecretRefIfMatches(ctx, legacyRow.Key, scope, scopeID, "", cur.Version, "gcpsm:projects/fake/secrets/n")
+		applied, err := s.UpdateSecretRefIfMatches(ctx, legacyRow.Key, scope, scopeID, store.SecretRefCondition{
+			ID: cur.ID, Ref: "", Version: cur.Version, SecretType: cur.SecretType,
+		}, "gcpsm:projects/fake/secrets/n")
 		require.NoError(t, err)
 		assert.True(t, applied)
 		cur = snapshot(t, legacyRow.Key)
@@ -650,7 +652,9 @@ func refOnlyConformance(t *testing.T, s store.Store) {
 	// behaviour and still applies.
 	require.NoError(t, encCreate(ctx, s, encSecret("REF_PRE_POLICY", scope, scopeID, "", ref1)))
 	pre := get(t, "REF_PRE_POLICY")
-	applied, err := s.UpdateSecretRefIfMatches(ctx, pre.Key, scope, scopeID, ref1, pre.Version, "")
+	applied, err := s.UpdateSecretRefIfMatches(ctx, pre.Key, scope, scopeID, store.SecretRefCondition{
+		ID: pre.ID, Ref: ref1, Version: pre.Version, SecretType: pre.SecretType,
+	}, "")
 	require.NoError(t, err)
 	assert.True(t, applied)
 	assert.Equal(t, "", get(t, pre.Key).SecretRef)
@@ -664,27 +668,47 @@ func refOnlyConformance(t *testing.T, s store.Store) {
 
 	t.Run("ref CAS clearing the ref of an empty row is refused", func(t *testing.T) {
 		before := get(t, "REF_ONLY")
-		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, ref1, before.Version, "")
+		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref1, Version: before.Version, SecretType: before.SecretType,
+		}, "")
 		require.ErrorIs(t, err, store.ErrEncryptionPolicyMismatch)
 		assert.False(t, applied)
 		unchanged(t, before)
 	})
 	t.Run("ref CAS with a failing compare is not applied, not refused", func(t *testing.T) {
 		before := get(t, "REF_ONLY")
-		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, ref2, before.Version, "")
+		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref2, Version: before.Version, SecretType: before.SecretType,
+		}, "")
 		require.NoError(t, err)
 		assert.False(t, applied)
-		applied, err = s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, ref1, before.Version+1, "")
+		applied, err = s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref1, Version: before.Version + 1, SecretType: before.SecretType,
+		}, "")
 		require.NoError(t, err)
 		assert.False(t, applied)
-		applied, err = s.UpdateSecretRefIfMatches(ctx, "REF_MISSING", scope, scopeID, ref1, 1, "")
+		applied, err = s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: uuid.NewString(), Ref: ref1, Version: before.Version, SecretType: before.SecretType,
+		}, "")
+		require.NoError(t, err)
+		assert.False(t, applied)
+		applied, err = s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref1, Version: before.Version, SecretType: store.SecretTypeInternal,
+		}, "")
+		require.NoError(t, err)
+		assert.False(t, applied)
+		applied, err = s.UpdateSecretRefIfMatches(ctx, "REF_MISSING", scope, scopeID, store.SecretRefCondition{
+			ID: uuid.NewString(), Ref: ref1, Version: 1, SecretType: store.SecretTypeEnvironment,
+		}, "")
 		require.NoError(t, err)
 		assert.False(t, applied)
 		unchanged(t, before)
 	})
 	t.Run("ref-only rotation to a non-empty ref applies", func(t *testing.T) {
 		before := get(t, "REF_ONLY")
-		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, ref1, before.Version, ref2)
+		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref1, Version: before.Version, SecretType: before.SecretType,
+		}, ref2)
 		require.NoError(t, err)
 		assert.True(t, applied)
 		after := get(t, before.Key)
@@ -694,12 +718,35 @@ func refOnlyConformance(t *testing.T, s store.Store) {
 	})
 	t.Run("ref CAS clearing the ref of a row with a value applies", func(t *testing.T) {
 		before := get(t, "REF_VALUE")
-		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, ref1, before.Version, "")
+		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref1, Version: before.Version, SecretType: before.SecretType,
+		}, "")
 		require.NoError(t, err)
 		assert.True(t, applied)
 		after := get(t, before.Key)
 		assert.Equal(t, "", after.SecretRef)
 		assert.True(t, after.EncryptedValue == before.EncryptedValue)
+	})
+	t.Run("ref+clear CAS setting empty ref is refused under policy", func(t *testing.T) {
+		before := get(t, "REF_VALUE")
+		applied, err := s.UpdateSecretRefAndClearValueIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: before.SecretRef, Version: before.Version, SecretType: before.SecretType,
+		}, "")
+		require.ErrorIs(t, err, store.ErrEncryptionPolicyMismatch)
+		assert.False(t, applied)
+		unchanged(t, before)
+	})
+	t.Run("ref+clear CAS setting non-empty ref clears value under policy", func(t *testing.T) {
+		before := get(t, "REF_VALUE")
+		applied, err := s.UpdateSecretRefAndClearValueIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: before.SecretRef, Version: before.Version, SecretType: before.SecretType,
+		}, ref2)
+		require.NoError(t, err)
+		assert.True(t, applied)
+		after := get(t, before.Key)
+		assert.Equal(t, ref2, after.SecretRef)
+		assert.Equal(t, "", after.EncryptedValue)
+		assert.Equal(t, before.Version+1, after.Version)
 	})
 	t.Run("UpdateSecret clearing the ref of an empty row is refused", func(t *testing.T) {
 		before := get(t, "REF_ONLY")
@@ -735,7 +782,9 @@ func refOnlyConformance(t *testing.T, s store.Store) {
 		upd.Description = "metadata on an empty row"
 		require.ErrorIs(t, encUpdate(ctx, s, &upd), store.ErrEncryptionPolicyMismatch)
 		unchanged(t, before)
-		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, "", before.Version, ref1)
+		applied, err := s.UpdateSecretRefIfMatches(ctx, before.Key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: "", Version: before.Version, SecretType: before.SecretType,
+		}, ref1)
 		require.NoError(t, err)
 		assert.True(t, applied)
 		assert.Equal(t, ref1, get(t, before.Key).SecretRef)
@@ -814,7 +863,19 @@ func transitionInTxConformance(t *testing.T, s store.Store) {
 			if err != nil {
 				return err
 			}
-			_, err = tx.UpdateSecretRefIfMatches(ctx, cur.Key, scope, scopeID, cur.SecretRef, cur.Version, fmt.Sprintf("%s-%02d", ref, n))
+			_, err = tx.UpdateSecretRefIfMatches(ctx, cur.Key, scope, scopeID, store.SecretRefCondition{
+				ID: cur.ID, Ref: cur.SecretRef, Version: cur.Version, SecretType: cur.SecretType,
+			}, fmt.Sprintf("%s-%02d", ref, n))
+			return err
+		},
+		"UpdateSecretRefAndClearValueIfMatches": func(tx store.Store, n int) error {
+			cur, err := tx.GetSecret(ctx, refKey, scope, scopeID)
+			if err != nil {
+				return err
+			}
+			_, err = tx.UpdateSecretRefAndClearValueIfMatches(ctx, cur.Key, scope, scopeID, store.SecretRefCondition{
+				ID: cur.ID, Ref: cur.SecretRef, Version: cur.Version, SecretType: cur.SecretType,
+			}, fmt.Sprintf("%s-clear-%02d", ref, n))
 			return err
 		},
 		"a refused CreateSecret": func(tx store.Store, n int) error {

@@ -63,7 +63,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		require.NoError(t, ss.CreateSecret(ctx, sec))
 		require.Empty(t, sec.SecretRef)
 
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_NIL", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_NIL", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
 		require.NoError(t, err)
 		assert.True(t, applied, "CAS with expectedRef=\"\" must match a SQL-NULL secret_ref")
 
@@ -78,7 +80,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		sec := &store.Secret{ID: uuid.New().String(), Key: "CAS_SET", EncryptedValue: "v", Scope: store.ScopeUser, ScopeID: scopeID, SecretRef: "gcpsm:projects/p/secrets/legacy"}
 		require.NoError(t, ss.CreateSecret(ctx, sec))
 
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_SET", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_SET", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
 		require.NoError(t, err)
 		assert.False(t, applied)
 
@@ -93,7 +97,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		sec := &store.Secret{ID: uuid.New().String(), Key: "CAS_MISMATCH", EncryptedValue: "v", Scope: store.ScopeUser, ScopeID: scopeID, SecretRef: "gcpsm:projects/p/secrets/legacy"}
 		require.NoError(t, ss.CreateSecret(ctx, sec))
 
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_MISMATCH", store.ScopeUser, scopeID, "gcpsm:projects/p/secrets/stale-snapshot", 1, "gcpsm:projects/p/secrets/new")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_MISMATCH", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "gcpsm:projects/p/secrets/stale-snapshot", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
 		require.NoError(t, err)
 		assert.False(t, applied)
 
@@ -119,7 +125,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_ABA", store.ScopeUser, scopeID, "gcpsm:projects/p/secrets/legacy", 1, "gcpsm:projects/p/secrets/prefixed")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_ABA", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "gcpsm:projects/p/secrets/legacy", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/prefixed")
 		require.NoError(t, err)
 		assert.False(t, applied, "a same-ref CAS must not apply once Version has moved past the expected value")
 
@@ -128,7 +136,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		assert.Equal(t, "gcpsm:projects/p/secrets/legacy", got.SecretRef)
 		assert.Equal(t, 2, got.Version)
 
-		applied, err = ss.UpdateSecretRefIfMatches(ctx, "CAS_ABA", store.ScopeUser, scopeID, "gcpsm:projects/p/secrets/legacy", 2, "gcpsm:projects/p/secrets/prefixed")
+		applied, err = ss.UpdateSecretRefIfMatches(ctx, "CAS_ABA", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "gcpsm:projects/p/secrets/legacy", Version: 2, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/prefixed")
 		require.NoError(t, err)
 		assert.True(t, applied)
 	})
@@ -141,7 +151,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		}
 		require.NoError(t, ss.CreateSecret(ctx, sec))
 
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_MATCH", store.ScopeUser, scopeID, "gcpsm:projects/p/secrets/legacy", 1, "gcpsm:projects/p/secrets/prefixed")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "CAS_MATCH", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "gcpsm:projects/p/secrets/legacy", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/prefixed")
 		require.NoError(t, err)
 		assert.True(t, applied)
 
@@ -154,7 +166,9 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 	})
 
 	t.Run("MissingRowReturnsNoError", func(t *testing.T) {
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "ghost", store.ScopeUser, uuid.New().String(), "", 1, "gcpsm:projects/p/secrets/new")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "ghost", store.ScopeUser, uuid.New().String(), store.SecretRefCondition{
+			ID: uuid.New().String(), Ref: "", Version: 1, SecretType: store.SecretTypeEnvironment,
+		}, "gcpsm:projects/p/secrets/new")
 		require.NoError(t, err)
 		assert.False(t, applied)
 	})
@@ -162,10 +176,13 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 	t.Run("ScopeIsolation", func(t *testing.T) {
 		userScope := uuid.New().String()
 		projectScope := uuid.New().String()
-		require.NoError(t, ss.CreateSecret(ctx, &store.Secret{ID: uuid.New().String(), Key: "SAME_KEY", EncryptedValue: "u", Scope: store.ScopeUser, ScopeID: userScope}))
+		userSec := &store.Secret{ID: uuid.New().String(), Key: "SAME_KEY", EncryptedValue: "u", Scope: store.ScopeUser, ScopeID: userScope}
+		require.NoError(t, ss.CreateSecret(ctx, userSec))
 		require.NoError(t, ss.CreateSecret(ctx, &store.Secret{ID: uuid.New().String(), Key: "SAME_KEY", EncryptedValue: "p", Scope: store.ScopeProject, ScopeID: projectScope}))
 
-		applied, err := ss.UpdateSecretRefIfMatches(ctx, "SAME_KEY", store.ScopeUser, userScope, "", 1, "gcpsm:projects/p/secrets/user")
+		applied, err := ss.UpdateSecretRefIfMatches(ctx, "SAME_KEY", store.ScopeUser, userScope, store.SecretRefCondition{
+			ID: userSec.ID, Ref: "", Version: 1, SecretType: userSec.SecretType,
+		}, "gcpsm:projects/p/secrets/user")
 		require.NoError(t, err)
 		assert.True(t, applied)
 
@@ -173,5 +190,68 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, proj.SecretRef)
 		assert.Equal(t, 1, proj.Version)
+	})
+
+	t.Run("ClearValueAppliesAndClearsPayload", func(t *testing.T) {
+		scopeID := uuid.New().String()
+		sec := &store.Secret{
+			ID: uuid.New().String(), Key: "CAS_CLEAR", EncryptedValue: "v-local", Scope: store.ScopeUser, ScopeID: scopeID,
+			Description: "keep me",
+		}
+		require.NoError(t, ss.CreateSecret(ctx, sec))
+
+		applied, err := ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.True(t, applied)
+
+		got, err := ss.GetSecret(ctx, "CAS_CLEAR", store.ScopeUser, scopeID)
+		require.NoError(t, err)
+		assert.Equal(t, "gcpsm:projects/p/secrets/new", got.SecretRef)
+		assert.Empty(t, got.EncryptedValue)
+		assert.Equal(t, 2, got.Version)
+		assert.Equal(t, "keep me", got.Description)
+	})
+
+	t.Run("ClearValueMismatchLeavesPayloadIntact", func(t *testing.T) {
+		scopeID := uuid.New().String()
+		sec := &store.Secret{
+			ID: uuid.New().String(), Key: "CAS_CLEAR_MISS", EncryptedValue: "v-keep", Scope: store.ScopeUser, ScopeID: scopeID,
+			SecretRef: "gcpsm:projects/p/secrets/legacy",
+		}
+		require.NoError(t, ss.CreateSecret(ctx, sec))
+
+		applied, err := ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.False(t, applied)
+
+		applied, err = ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "gcpsm:projects/p/secrets/legacy", Version: 2, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.False(t, applied)
+
+		// Row ID mismatch (delete-and-recreate ABA with identical ref & version).
+		applied, err = ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: uuid.New().String(), Ref: "gcpsm:projects/p/secrets/legacy", Version: 1, SecretType: sec.SecretType,
+		}, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.False(t, applied)
+
+		// SecretType mismatch.
+		applied, err = ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, store.SecretRefCondition{
+			ID: sec.ID, Ref: "gcpsm:projects/p/secrets/legacy", Version: 1, SecretType: store.SecretTypeFile,
+		}, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.False(t, applied)
+
+		got, err := ss.GetSecret(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID)
+		require.NoError(t, err)
+		assert.Equal(t, "gcpsm:projects/p/secrets/legacy", got.SecretRef)
+		assert.Equal(t, "v-keep", got.EncryptedValue)
+		assert.Equal(t, 1, got.Version)
 	})
 }

@@ -247,16 +247,30 @@ func updateSecretRow(ctx context.Context, c *ent.Client, secret *store.Secret) e
 
 // UpdateSecretRefIfMatches conditionally updates only the secret_ref column,
 // applying the change (and incrementing version) only if the row's current
-// secret_ref equals expectedRef AND its current version equals
-// expectedVersion. See store.SecretStore for the full contract, including
-// why the version predicate is required, not merely the ref (ptone/scion#2152
-// round-4 review finding 1).
+// ID, secret_ref, version, and secret_type all match expected. See
+// store.SecretStore for the full contract.
 //
 // The write is fenced (ptone/scion#1530 §6): it takes the policy lock and
 // then the row lock like every payload write, and under a policy it returns
 // store.ErrEncryptionPolicyMismatch instead of leaving a row with neither a
 // value nor a ref (newRef "" on a reference-only row).
-func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expected store.SecretRefCondition, newRef string) (bool, error) {
+	return s.updateSecretRefIfMatches(ctx, key, scope, scopeID, expected, newRef, false)
+}
+
+// UpdateSecretRefAndClearValueIfMatches conditionally sets secret_ref to
+// newRef, clears encrypted_value to "", and increments version only if the
+// row's current ID, secret_ref, version, and secret_type all match expected.
+// See store.SecretStore for the full contract.
+func (s *SecretStore) UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID string, expected store.SecretRefCondition, newRef string) (bool, error) {
+	return s.updateSecretRefIfMatches(ctx, key, scope, scopeID, expected, newRef, true)
+}
+
+func (s *SecretStore) updateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expected store.SecretRefCondition, newRef string, clearValue bool) (bool, error) {
+	uid, err := parseUUID(expected.ID)
+	if err != nil {
+		return false, err
+	}
 	// secret_ref is an optional (nullable) column: a record that never had a
 	// ref set stores SQL NULL, not "". entsecret.SecretRefEQ("") compiles to
 	// "secret_ref = ''", which SQL NULL never matches — so matching an
@@ -278,12 +292,12 @@ func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, 
 	// (Exception: this method persists a literal "" when newRef is empty,
 	// which the reference-only conformance in pkg/store/storetest uses to
 	// reach the arm before a policy exists.)
-	refPredicate := entsecret.SecretRefEQ(expectedRef)
-	if expectedRef == "" {
+	refPredicate := entsecret.SecretRefEQ(expected.Ref)
+	if expected.Ref == "" {
 		refPredicate = entsecret.Or(entsecret.SecretRefIsNil(), entsecret.SecretRefEQ(""))
 	}
 	applied := false
-	err := s.runFencedWrite(ctx, func(c *ent.Client) error {
+	err = s.runFencedWrite(ctx, func(c *ent.Client) error {
 		// Lock order: policy, then the secret row. A reference-only row
 		// (empty value) holds its payload in the ref, so under a policy
 		// the ref must not be cleared from it.
@@ -298,24 +312,36 @@ func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, 
 		if err != nil {
 			return err
 		}
-		if existing.SecretRef != expectedRef || existing.Version != expectedVersion {
+		if existing.ID != uid.String() ||
+			existing.SecretRef != expected.Ref ||
+			existing.Version != expected.Version ||
+			existing.SecretType != expected.SecretType {
 			return nil // the compare fails: not applied
 		}
-		if !policy.AllowsRowPayload(existing.EncryptedValue, newRef) {
+		resultingValue := existing.EncryptedValue
+		if clearValue {
+			resultingValue = ""
+		}
+		if !policy.AllowsRowPayload(resultingValue, newRef) {
 			return store.ErrEncryptionPolicyMismatch
 		}
-		n, err := c.Secret.Update().
+		upd := c.Secret.Update().
 			Where(
+				entsecret.IDEQ(uid),
 				entsecret.KeyEQ(key),
 				entsecret.ScopeEQ(scope),
 				entsecret.ScopeIDEQ(scopeID),
 				refPredicate,
-				entsecret.VersionEQ(expectedVersion),
+				entsecret.VersionEQ(expected.Version),
+				entsecret.SecretTypeEQ(entsecret.SecretType(expected.SecretType)),
 			).
 			SetSecretRef(newRef).
 			AddVersion(1).
-			SetUpdated(time.Now()).
-			Save(ctx)
+			SetUpdated(time.Now())
+		if clearValue {
+			upd.SetEncryptedValue("")
+		}
+		n, err := upd.Save(ctx)
 		if err != nil {
 			return mapError(err)
 		}

@@ -224,9 +224,14 @@ func (s *jwtAliasCountingStore) UpdateSecretValueIfVersion(ctx context.Context, 
 	return s.Store.UpdateSecretValueIfVersion(ctx, key, scope, scopeID, v, val)
 }
 
-func (s *jwtAliasCountingStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, v int, newRef string) (bool, error) {
+func (s *jwtAliasCountingStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expected store.SecretRefCondition, newRef string) (bool, error) {
 	s.c.write("store.UpdateSecretRefIfMatches", key)
-	return s.Store.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, expectedRef, v, newRef)
+	return s.Store.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, expected, newRef)
+}
+
+func (s *jwtAliasCountingStore) UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID string, expected store.SecretRefCondition, newRef string) (bool, error) {
+	s.c.write("store.UpdateSecretRefAndClearValueIfMatches", key)
+	return s.Store.UpdateSecretRefAndClearValueIfMatches(ctx, key, scope, scopeID, expected, newRef)
 }
 
 func (s *jwtAliasCountingStore) UpdateSecretMeta(ctx context.Context, key, scope, scopeID string, meta *store.SecretMetaUpdate) (*store.Secret, error) {

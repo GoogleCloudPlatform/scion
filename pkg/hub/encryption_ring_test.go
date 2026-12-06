@@ -416,7 +416,9 @@ func TestCiphertextReplacementKeepsIdentities(t *testing.T) {
 	ref := "gcpsm:projects/fake/secrets/agent"
 	agent, err := st.GetSecret(ctx, SecretKeyAgentSigningKey, store.ScopeHub, encTestHubID)
 	require.NoError(t, err)
-	applied, err := st.UpdateSecretRefIfMatches(ctx, agent.Key, agent.Scope, agent.ScopeID, "", agent.Version, ref)
+	applied, err := st.UpdateSecretRefIfMatches(ctx, agent.Key, agent.Scope, agent.ScopeID, store.SecretRefCondition{
+		ID: agent.ID, Ref: "", Version: agent.Version, SecretType: agent.SecretType,
+	}, ref)
 	require.NoError(t, err)
 	require.True(t, applied)
 

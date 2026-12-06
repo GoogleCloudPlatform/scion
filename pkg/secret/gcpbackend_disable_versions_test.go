@@ -107,15 +107,18 @@ func (m *versionedMockSMClient) AccessSecretVersion(_ context.Context, req *smpb
 		return nil, status.Errorf(codes.NotFound, "secret %s not found", parent)
 	}
 	if verPart == "latest" {
-		for i := len(list) - 1; i >= 0; i-- {
-			if list[i].state == smpb.SecretVersion_ENABLED {
-				return &smpb.AccessSecretVersionResponse{
-					Name:    list[i].name,
-					Payload: &smpb.SecretPayload{Data: append([]byte(nil), list[i].data...)},
-				}, nil
-			}
+		// Real GCP Secret Manager: versions/latest is an alias to the most
+		// recently created SecretVersion regardless of state. Accessing it
+		// when that version is DISABLED or DESTROYED fails with
+		// FAILED_PRECONDITION (it never falls back to an older ENABLED version).
+		latest := list[len(list)-1]
+		if latest.state != smpb.SecretVersion_ENABLED {
+			return nil, status.Errorf(codes.FailedPrecondition, "version %s is not enabled", latest.name)
 		}
-		return nil, status.Errorf(codes.FailedPrecondition, "no enabled versions for %s", parent)
+		return &smpb.AccessSecretVersionResponse{
+			Name:    latest.name,
+			Payload: &smpb.SecretPayload{Data: append([]byte(nil), latest.data...)},
+		}, nil
 	}
 	wantNum, err := strconv.ParseInt(verPart, 10, 64)
 	if err != nil {
