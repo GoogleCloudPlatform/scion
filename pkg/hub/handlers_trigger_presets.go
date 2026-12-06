@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -192,7 +193,15 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 		} else if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
 			fields := req.Fields
 			if projectID != "" && reg.Presets.ResolveFields != nil {
-				fields, cErr = reg.Presets.ResolveFields(ctx, s, projectID, presetID, req.Fields)
+				var resolveErr error
+				fields, cErr, resolveErr = reg.Presets.ResolveFields(ctx, s, projectID, presetID, req.Fields)
+				if resolveErr != nil {
+					// Never log field values.
+					slog.WarnContext(ctx, "trigger preset field resolution failed",
+						"source_kind", kind, "preset", presetID, "project_id", projectID, "error", resolveErr)
+					writeErrorFromErr(w, resolveErr, "")
+					return
+				}
 			}
 			if cErr == nil {
 				compiled, cErr = reg.Presets.Compile(presetID, fields)

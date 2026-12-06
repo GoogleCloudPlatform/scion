@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -152,7 +153,7 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	var resolveCalls, compileCalls int
 	wrapped := *jiraReg.Presets
 	origResolve, origCompile := wrapped.ResolveFields, wrapped.Compile
-	wrapped.ResolveFields = func(c context.Context, sv *Server, pid, preset string, f map[string]any) (map[string]any, *TriggerPresetCompileError) {
+	wrapped.ResolveFields = func(c context.Context, sv *Server, pid, preset string, f map[string]any) (map[string]any, *TriggerPresetCompileError, error) {
 		resolveCalls++
 		return origResolve(c, sv, pid, preset, f)
 	}
@@ -501,4 +502,120 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 	var putResp ProjectJiraTriggerSettingsResponse
 	require.NoError(t, json.Unmarshal(putRR.Body.Bytes(), &putResp))
 	assert.Equal(t, resp.Warnings, putResp.Warnings)
+}
+
+func TestTriggerPresets_Compile_ResolveFieldsErrorClassification(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setJiraTriggersExperimentsForPresets(t, srv, false, true)
+
+	ownerID := tid("resolve-cls-owner")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: ownerID, Email: "resolve-cls-owner@example.com", DisplayName: "Owner",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now().UTC(),
+	}))
+	owner := NewAuthenticatedUser(ownerID, "resolve-cls-owner@example.com", "Owner", store.UserRoleMember, "api")
+	projID := tid("resolve-cls-proj")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID: projID, Name: "resolve-cls-proj", Slug: "resolve-cls-proj", CreatedBy: ownerID,
+	}))
+	role, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: tid("resolve-cls-rb"), RoleDefinitionID: role.ID, PrincipalType: "user",
+		PrincipalID: ownerID, ScopeType: store.RoleScopeProject, ScopeID: projID,
+	})
+	require.NoError(t, err)
+
+	jiraReg, ok := LookupTriggerSourceHub("jira")
+	require.True(t, ok)
+	var stubResolve func() (map[string]any, *TriggerPresetCompileError, error)
+	var compileCalls int
+	var compiledWith map[string]any
+	wrapped := *jiraReg.Presets
+	wrapped.ResolveFields = func(context.Context, *Server, string, string, map[string]any) (map[string]any, *TriggerPresetCompileError, error) {
+		return stubResolve()
+	}
+	wrapped.Compile = func(_ string, f map[string]any) (any, *TriggerPresetCompileError) {
+		compileCalls++
+		compiledWith = f
+		return map[string]any{"ok": true}, nil
+	}
+	jiraReg.Presets = &wrapped
+	RegisterTestTriggerSourceHub(t, "jira", jiraReg)
+
+	do := func(projectID string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, mErr := json.Marshal(map[string]any{"preset": "jira.asa_mentioned", "project_id": projectID, "fields": map[string]any{"k": "v"}})
+		require.NoError(t, mErr)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithCredentialContext(contextWithIdentity(ctx, owner), CredentialContext{Kind: CredentialKindInteractive}))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Infrastructure error -> 500, generic body, Compile never called.
+	stubResolve = func() (map[string]any, *TriggerPresetCompileError, error) {
+		return nil, nil, errors.New("db exploded: secret-detail")
+	}
+	rr := do(projID)
+	assert.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+	assert.NotContains(t, rr.Body.String(), "secret-detail")
+	assert.Zero(t, compileCalls)
+
+	// Compile error -> 400 with fields, Compile never called.
+	stubResolve = func() (map[string]any, *TriggerPresetCompileError, error) {
+		return nil, &TriggerPresetCompileError{
+			Message: "preset field validation failed",
+			Fields:  []TriggerPresetFieldError{{Field: "account_id", Code: "required", Message: "m"}},
+		}, nil
+	}
+	rr = do(projID)
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "account_id")
+	assert.Zero(t, compileCalls)
+
+	// Both nil -> Compile once with the resolved map.
+	stubResolve = func() (map[string]any, *TriggerPresetCompileError, error) {
+		return map[string]any{"resolved": "yes"}, nil, nil
+	}
+	rr = do(projID)
+	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, 1, compileCalls)
+	assert.Equal(t, map[string]any{"resolved": "yes"}, compiledWith)
+
+	// project_id empty: ResolveFields is not consulted (stateless parity).
+	stubResolve = func() (map[string]any, *TriggerPresetCompileError, error) {
+		t.Fatal("ResolveFields must not run without project_id")
+		return nil, nil, nil
+	}
+	compileCalls = 0
+	rr = do("")
+	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, 1, compileCalls)
+	assert.Equal(t, map[string]any{"k": "v"}, compiledWith)
+}
+
+func TestResolveJiraTriggerPresetFields_StoreFaultIsError(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	// Business state (no link): compile error, not an error.
+	fields, cErr, err := resolveJiraTriggerPresetFields(ctx, srv, tid("no-such-project"), "jira.asa_mentioned", nil)
+	require.NoError(t, err)
+	require.NotNil(t, cErr)
+	assert.Nil(t, fields)
+	assert.Equal(t, "jira_not_linked", cErr.Fields[0].Code)
+
+	// Infrastructure fault (canceled context against the store): error, no compile error.
+	_ = s
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	fields, cErr, err = resolveJiraTriggerPresetFields(canceled, srv, tid("any-project"), "jira.asa_mentioned", nil)
+	require.Error(t, err)
+	assert.Nil(t, cErr)
+	assert.Nil(t, fields)
+	assert.False(t, errors.Is(err, store.ErrNotFound))
 }

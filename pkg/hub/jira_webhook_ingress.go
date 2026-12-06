@@ -789,49 +789,52 @@ func resolveJiraTriggerPresetFields(
 	srv *Server,
 	projectID, presetID string,
 	fields map[string]any,
-) (map[string]any, *TriggerPresetCompileError) {
+) (map[string]any, *TriggerPresetCompileError, error) {
 	if presetID != trigjira.PresetASAMentioned || projectID == "" {
-		return fields, nil
+		return fields, nil, nil
 	}
 	if fields != nil {
 		if raw, exists := fields["account_id"]; exists && raw != nil {
 			if s, isStr := raw.(string); !isStr || strings.TrimSpace(s) != "" {
-				return fields, nil
+				return fields, nil, nil
 			}
 		}
 	}
-	if srv == nil || srv.store == nil {
+	accountErr := func(code, msg string) (map[string]any, *TriggerPresetCompileError, error) {
 		return nil, &TriggerPresetCompileError{
 			Message: "preset field validation failed",
-			Fields: []TriggerPresetFieldError{{
-				Field:   "account_id",
-				Code:    "jira_not_linked",
-				Message: "project does not have a linked Atlassian service account",
-			}},
-		}
+			Fields:  []TriggerPresetFieldError{{Field: "account_id", Code: code, Message: msg}},
+		}, nil
+	}
+	const (
+		notLinkedMsg   = "project does not have a linked Atlassian service account"
+		unavailableMsg = "project's assigned Atlassian service account is unavailable"
+	)
+	if srv == nil || srv.store == nil {
+		return accountErr("jira_not_linked", notLinkedMsg)
 	}
 
+	// Only infrastructure failures are returned as errors (5xx); a missing
+	// link or service account is a business state reported as a 400.
 	link, err := srv.store.GetJiraProjectLink(ctx, projectID)
-	if err != nil || link == nil {
-		return nil, &TriggerPresetCompileError{
-			Message: "preset field validation failed",
-			Fields: []TriggerPresetFieldError{{
-				Field:   "account_id",
-				Code:    "jira_not_linked",
-				Message: "project does not have a linked Atlassian service account",
-			}},
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return accountErr("jira_not_linked", notLinkedMsg)
 		}
+		return nil, nil, fmt.Errorf("resolve jira project link: %w", err)
+	}
+	if link == nil {
+		return accountErr("jira_not_linked", notLinkedMsg)
 	}
 	asa, err := srv.store.GetJiraServiceAccount(ctx, link.ServiceAccountID)
-	if err != nil || asa == nil || strings.TrimSpace(asa.AccountID) == "" {
-		return nil, &TriggerPresetCompileError{
-			Message: "preset field validation failed",
-			Fields: []TriggerPresetFieldError{{
-				Field:   "account_id",
-				Code:    "jira_asa_unavailable",
-				Message: "project's assigned Atlassian service account is unavailable",
-			}},
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return accountErr("jira_asa_unavailable", unavailableMsg)
 		}
+		return nil, nil, fmt.Errorf("resolve jira service account: %w", err)
+	}
+	if asa == nil || strings.TrimSpace(asa.AccountID) == "" {
+		return accountErr("jira_asa_unavailable", unavailableMsg)
 	}
 
 	resolved := make(map[string]any, len(fields)+1)
@@ -839,7 +842,7 @@ func resolveJiraTriggerPresetFields(
 		resolved[k] = v
 	}
 	resolved["account_id"] = strings.TrimSpace(asa.AccountID)
-	return resolved, nil
+	return resolved, nil, nil
 }
 
 // collectJiraStaleMentionWarnings performs a strictly read-only scan of the

@@ -130,8 +130,13 @@ type TriggerSourcePresetProvider struct {
 	Compile func(presetID string, fields map[string]any) (any, *TriggerPresetCompileError)
 	// ResolveFields optionally resolves provider-specific server-side field
 	// defaults before Compile runs when POST /api/v1/trigger-presets/compile is
-	// called with a project_id.
-	ResolveFields func(ctx context.Context, srv *Server, projectID, presetID string, fields map[string]any) (map[string]any, *TriggerPresetCompileError)
+	// called with a project_id. A non-nil *TriggerPresetCompileError is a
+	// caller-correctable validation failure (400). A non-nil error is an
+	// infrastructure failure (store, context, secret backend) and is mapped by
+	// writeErrorFromErr (5xx); it must never wrap a business state in
+	// store.ErrNotFound, which would surface as 404. Compile is not called
+	// when either is returned.
+	ResolveFields func(ctx context.Context, srv *Server, projectID, presetID string, fields map[string]any) (map[string]any, *TriggerPresetCompileError, error)
 }
 
 // TriggerSourceHubRegistration groups all hub-layer hooks and sibling
