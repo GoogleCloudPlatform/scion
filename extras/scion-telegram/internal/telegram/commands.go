@@ -194,6 +194,9 @@ func (h *CommandHandler) HandleCommand(msg *TGMessage) bool {
 	case "/agents":
 		h.handleAgents(msg)
 		return true
+	case "/restart":
+		h.handleRestart(msg)
+		return true
 	case "/unlink":
 		h.handleUnlink(msg)
 		return true
@@ -483,6 +486,7 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/setup — Link this group to a project\n" +
 			"/default — Set the default agent\n" +
 			"/agents — List agents in the linked project\n" +
+			"/restart <agent> — Restart an agent (keeps its work, reconnects its tools)\n" +
 			"/terminal <agent> — Get the web terminal URL for an agent\n" +
 			"/settings — Configure group settings\n" +
 			"/unlink — Unlink this group from its project\n" +
@@ -493,6 +497,7 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 		text = "Available commands (DM):\n" +
 			"/register — Link your Telegram account to your scion hub identity\n" +
 			"/unregister — Remove your Telegram account link\n" +
+			"/restart <project> <agent> — Restart an agent (keeps its work, reconnects its tools)\n" +
 			"/status — Show linked groups and registration status\n" +
 			"/notifications — Manage per-agent notification subscriptions\n" +
 			"/help — Show this help message\n\n" +
