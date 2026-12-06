@@ -349,7 +349,7 @@ scion trigger create \
     --wake
 ```
 
-Note that `scion trigger update` does not register `--comment` or `--reply-in-thread`, and single-action `update` supports `message` and `dispatch-agent` only; update triggers containing `github.comment` via the Hub API or recreate them.
+`scion trigger update` also supports `--comment`, `--reply-in-thread`, and repeatable `--action` groups (including `github.comment`) for both single-action and multi-action updates.
 
 ## Large Payloads (> 64 KiB, up to 1 MiB)
 

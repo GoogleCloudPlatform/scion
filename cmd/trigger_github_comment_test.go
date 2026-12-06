@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -718,4 +719,410 @@ func TestTriggerUpdate_DispatchAckCommentPreserveClearAndRederive(t *testing.T) 
 		assert.Equal(t, updatedAckBody, gotPatch.Action.AckComment.Body)
 		assert.Nil(t, gotPatch.Action.UntrustedVars)
 	})
+}
+
+func resetTriggerUpdateGitHubCommentFlags(t *testing.T) {
+	t.Helper()
+	origName := triggerUpdateName
+	origDesc := triggerUpdateDescription
+	origWebhook := triggerUpdateWebhookRef
+	origGitHub := triggerUpdateGitHub
+	origTypes := triggerUpdateMatchTypes
+	origAction := triggerUpdateAction
+	origAgent := triggerUpdateAgent
+	origMessage := triggerUpdateMessage
+	origDispatch := triggerUpdateDispatch
+	origComment := triggerUpdateComment
+	origReplyInThread := triggerUpdateReplyInThread
+
+	reset := func() {
+		updateActionCollector.reset()
+		triggerUpdateCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+		triggerUpdateName = ""
+		triggerUpdateDescription = ""
+		triggerUpdateWebhookRef = ""
+		triggerUpdateGitHub = false
+		triggerUpdateMatchTypes = nil
+		triggerUpdateAction = ""
+		triggerUpdateAgent = ""
+		triggerUpdateMessage = ""
+		triggerUpdateDispatch = dispatchAgentFlagValues{}
+		triggerUpdateComment = ""
+		triggerUpdateReplyInThread = false
+	}
+	reset()
+	t.Cleanup(func() {
+		reset()
+		triggerUpdateName = origName
+		triggerUpdateDescription = origDesc
+		triggerUpdateWebhookRef = origWebhook
+		triggerUpdateGitHub = origGitHub
+		triggerUpdateMatchTypes = origTypes
+		triggerUpdateAction = origAction
+		triggerUpdateAgent = origAgent
+		triggerUpdateMessage = origMessage
+		triggerUpdateDispatch = origDispatch
+		triggerUpdateComment = origComment
+		triggerUpdateReplyInThread = origReplyInThread
+	})
+}
+
+func TestTriggerUpdate_GitHubComment(t *testing.T) {
+	const trigID = "66666666-6666-6666-6666-666666666666"
+
+	defaultExisting := func() hubclient.Trigger {
+		return hubclient.Trigger{
+			ID:                    trigID,
+			ProjectID:             "proj-1",
+			Name:                  "gh-comment-rule",
+			AuthorizationRevision: 7,
+			Source:                hubclient.TriggerSourceSpec{Kind: "github"},
+			Match:                 hubclient.TriggerMatchSpec{Types: []string{"github.pull_request_review_comment.created"}},
+			Action: hubclient.TriggerActionSpec{
+				Type:          "github.comment",
+				Body:          "Initial ack @${event.attributes.sender}",
+				Target:        "event",
+				ReplyInThread: true,
+				UntrustedVars: []string{"event.attributes.*"},
+			},
+			Status: "active",
+		}
+	}
+
+	runUpdate := func(t *testing.T, existing hubclient.Trigger, cliArgs []string) (hubclient.UpdateTriggerRequest, map[string]any, string, error) {
+		t.Helper()
+		resetTriggerUpdateGitHubCommentFlags(t)
+
+		var (
+			gotPatch    hubclient.UpdateTriggerRequest
+			gotRawPatch map[string]any
+			patchCount  int
+		)
+		withMockTriggerHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Method {
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(existing)
+			case http.MethodPatch:
+				patchCount++
+				bodyBytes, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(bodyBytes, &gotPatch))
+				require.NoError(t, json.Unmarshal(bodyBytes, &gotRawPatch))
+				resp := existing
+				resp.AuthorizationRevision++
+				if gotPatch.Action != nil {
+					resp.Action = *gotPatch.Action
+				}
+				if gotPatch.Actions != nil {
+					resp.Actions = *gotPatch.Actions
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		require.NoError(t, triggerUpdateCmd.Flags().Parse(cliArgs))
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = runTriggerUpdate(triggerUpdateCmd, []string{trigID})
+		})
+		if runErr != nil {
+			assert.Equal(t, 0, patchCount, "failed client-side validation must not send PATCH")
+		} else {
+			assert.Equal(t, 1, patchCount, "expected exactly one PATCH request")
+		}
+		return gotPatch, gotRawPatch, out, runErr
+	}
+
+	t.Run("flags are registered on trigger update", func(t *testing.T) {
+		assert.NotNil(t, triggerUpdateCmd.Flags().Lookup("comment"))
+		assert.NotNil(t, triggerUpdateCmd.Flags().Lookup("reply-in-thread"))
+		assert.NotNil(t, triggerUpdateCmd.Flags().Lookup("allow"))
+		assert.NotNil(t, triggerUpdateCmd.Flags().Lookup("action"))
+	})
+
+	t.Run("update --comment preserves replyInThread and re-derives untrustedVars without sending untouched fields", func(t *testing.T) {
+		gotPatch, gotRaw, out, err := runUpdate(t, defaultExisting(), []string{
+			"--comment", "Updated for @${event.attributes.sender} on ${event.subject}",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, "github.comment", gotPatch.Action.Type)
+		assert.Equal(t, "Updated for @${event.attributes.sender} on ${event.subject}", gotPatch.Action.Body)
+		assert.Equal(t, "event", gotPatch.Action.Target)
+		assert.True(t, gotPatch.Action.ReplyInThread)
+		assert.Equal(t, []string{"event.attributes.sender", "event.subject"}, gotPatch.Action.UntrustedVars)
+
+		// Untouched top-level fields must not be sent.
+		assert.Equal(t, []string{"action", "expectedRevision"}, sortedMapKeys(gotRaw))
+		assert.Contains(t, out, "Action:  github.comment (reply-in-thread)")
+		assert.Contains(t, out, "Comment: Updated for @${event.attributes.sender} on ${event.subject}")
+	})
+
+	t.Run("update --comment to static text clears untrustedVars", func(t *testing.T) {
+		gotPatch, gotRaw, _, err := runUpdate(t, defaultExisting(), []string{
+			"--comment", "Static acknowledgement without placeholders",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, "Static acknowledgement without placeholders", gotPatch.Action.Body)
+		assert.Empty(t, gotPatch.Action.UntrustedVars)
+		actionMap, ok := gotRaw["action"].(map[string]any)
+		require.True(t, ok)
+		_, hasUntrusted := actionMap["untrustedVars"]
+		assert.False(t, hasUntrusted, "cleared untrustedVars must be omitted from PATCH JSON")
+	})
+
+	t.Run("update --reply-in-thread=false clears replyInThread while preserving body and untrustedVars", func(t *testing.T) {
+		gotPatch, gotRaw, _, err := runUpdate(t, defaultExisting(), []string{
+			"--reply-in-thread=false",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, "github.comment", gotPatch.Action.Type)
+		assert.Equal(t, "Initial ack @${event.attributes.sender}", gotPatch.Action.Body)
+		assert.Equal(t, "event", gotPatch.Action.Target)
+		assert.False(t, gotPatch.Action.ReplyInThread)
+		assert.Equal(t, []string{"event.attributes.*"}, gotPatch.Action.UntrustedVars)
+
+		actionMap, ok := gotRaw["action"].(map[string]any)
+		require.True(t, ok)
+		_, hasReplyKey := actionMap["replyInThread"]
+		assert.False(t, hasReplyKey, "cleared replyInThread must be omitted from PATCH JSON")
+		assert.Equal(t, []string{"action", "expectedRevision"}, sortedMapKeys(gotRaw))
+	})
+
+	t.Run("update --reply-in-thread=true enables replyInThread while preserving body", func(t *testing.T) {
+		existing := defaultExisting()
+		existing.Action.ReplyInThread = false
+
+		gotPatch, gotRaw, _, err := runUpdate(t, existing, []string{
+			"--reply-in-thread",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.True(t, gotPatch.Action.ReplyInThread)
+		assert.Equal(t, "Initial ack @${event.attributes.sender}", gotPatch.Action.Body)
+		assert.Equal(t, []string{"event.attributes.*"}, gotPatch.Action.UntrustedVars)
+		assert.Equal(t, []string{"action", "expectedRevision"}, sortedMapKeys(gotRaw))
+	})
+
+	t.Run("update --allow sets explicit untrustedVars without re-deriving", func(t *testing.T) {
+		gotPatch, _, _, err := runUpdate(t, defaultExisting(), []string{
+			"--comment", "Ack @${event.attributes.sender}",
+			"--allow", "event.attributes.*",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, []string{"event.attributes.*"}, gotPatch.Action.UntrustedVars)
+	})
+
+	t.Run("update --allow alone updates untrustedVars while preserving body and replyInThread", func(t *testing.T) {
+		gotPatch, _, _, err := runUpdate(t, defaultExisting(), []string{
+			"--allow", "event.attributes.sender",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, "Initial ack @${event.attributes.sender}", gotPatch.Action.Body)
+		assert.True(t, gotPatch.Action.ReplyInThread)
+		assert.Equal(t, []string{"event.attributes.sender"}, gotPatch.Action.UntrustedVars)
+	})
+
+	t.Run("switch from message to github.comment via --action github.comment", func(t *testing.T) {
+		existing := defaultExisting()
+		existing.Action = hubclient.TriggerActionSpec{
+			Type:      "message",
+			AgentName: "lead",
+			Message:   "old msg",
+		}
+		gotPatch, gotRaw, _, err := runUpdate(t, existing, []string{
+			"--action", "github.comment",
+			"--comment", "Switched @${event.attributes.sender}",
+			"--reply-in-thread",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, "github.comment", gotPatch.Action.Type)
+		assert.Equal(t, "Switched @${event.attributes.sender}", gotPatch.Action.Body)
+		assert.Equal(t, "event", gotPatch.Action.Target)
+		assert.True(t, gotPatch.Action.ReplyInThread)
+		assert.Equal(t, []string{"event.attributes.sender"}, gotPatch.Action.UntrustedVars)
+		assert.Empty(t, gotPatch.Action.AgentName)
+		assert.Empty(t, gotPatch.Action.Message)
+		assert.Equal(t, []string{"action", "expectedRevision"}, sortedMapKeys(gotRaw))
+	})
+
+	t.Run("switch webhook message trigger to github.comment when --github is also passed", func(t *testing.T) {
+		existing := defaultExisting()
+		existing.Source = hubclient.TriggerSourceSpec{Kind: "webhook", ID: "ep-1"}
+		existing.Action = hubclient.TriggerActionSpec{
+			Type:      "message",
+			AgentName: "lead",
+			Message:   "old msg",
+		}
+		gotPatch, gotRaw, _, err := runUpdate(t, existing, []string{
+			"--github",
+			"--type", "github.issues.opened",
+			"--action", "github.comment",
+			"--comment", "Welcome!",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gotPatch.Source)
+		assert.Equal(t, "github", gotPatch.Source.Kind)
+		require.NotNil(t, gotPatch.Action)
+		assert.Equal(t, "github.comment", gotPatch.Action.Type)
+		assert.Equal(t, "Welcome!", gotPatch.Action.Body)
+		assert.Equal(t, []string{"action", "expectedRevision", "match", "source"}, sortedMapKeys(gotRaw))
+	})
+
+	t.Run("multi-action update with github.comment and dispatch-agent", func(t *testing.T) {
+		gotPatch, gotRaw, _, err := runUpdate(t, defaultExisting(), []string{
+			"--action", "github.comment",
+			"--comment", "Starting review for @${event.attributes.sender}",
+			"--reply-in-thread",
+			"--action", "dispatch-agent",
+			"--template", "reviewer",
+			"--task", "Review PR",
+		})
+		require.NoError(t, err)
+		assert.Nil(t, gotPatch.Action)
+		require.NotNil(t, gotPatch.Actions)
+		require.Len(t, *gotPatch.Actions, 2)
+		assert.Equal(t, "github.comment", (*gotPatch.Actions)[0].Type)
+		assert.Equal(t, "Starting review for @${event.attributes.sender}", (*gotPatch.Actions)[0].Body)
+		assert.True(t, (*gotPatch.Actions)[0].ReplyInThread)
+		assert.Equal(t, []string{"event.attributes.sender"}, (*gotPatch.Actions)[0].UntrustedVars)
+		assert.Equal(t, "dispatch_agent", (*gotPatch.Actions)[1].Type)
+		assert.Equal(t, "reviewer", (*gotPatch.Actions)[1].Template)
+		assert.Equal(t, []string{"actions", "expectedRevision"}, sortedMapKeys(gotRaw))
+	})
+
+	t.Run("non-action update on github.comment trigger omits action from PATCH", func(t *testing.T) {
+		gotPatch, gotRaw, _, err := runUpdate(t, defaultExisting(), []string{
+			"--description", "Updated description only",
+		})
+		require.NoError(t, err)
+		assert.Nil(t, gotPatch.Action)
+		require.NotNil(t, gotPatch.Description)
+		assert.Equal(t, "Updated description only", *gotPatch.Description)
+		assert.Equal(t, []string{"description"}, sortedMapKeys(gotRaw))
+	})
+
+	t.Run("validation errors are rejected client-side without PATCH", func(t *testing.T) {
+		cases := []struct {
+			name            string
+			existing        func() hubclient.Trigger
+			args            []string
+			wantErrContains string
+		}{
+			{
+				name:            "empty --comment",
+				existing:        defaultExisting,
+				args:            []string{"--comment", ""},
+				wantErrContains: "--comment cannot be empty",
+			},
+			{
+				name:            "whitespace-only --comment",
+				existing:        defaultExisting,
+				args:            []string{"--comment", "   "},
+				wantErrContains: "--comment cannot be empty",
+			},
+			{
+				name:            "invalid template in --comment",
+				existing:        defaultExisting,
+				args:            []string{"--comment", "Bad ${event.attributes.sender"},
+				wantErrContains: `invalid template in slot "github.comment.body"`,
+			},
+			{
+				name: "switch to --action github.comment without --comment",
+				existing: func() hubclient.Trigger {
+					tr := defaultExisting()
+					tr.Action = hubclient.TriggerActionSpec{Type: "message", AgentName: "lead", Message: "hi"}
+					return tr
+				},
+				args:            []string{"--action", "github.comment"},
+				wantErrContains: "--comment is required for --action github.comment",
+			},
+			{
+				name: "switch webhook trigger to github.comment without --github",
+				existing: func() hubclient.Trigger {
+					tr := defaultExisting()
+					tr.Source = hubclient.TriggerSourceSpec{Kind: "webhook", ID: "ep-1"}
+					tr.Action = hubclient.TriggerActionSpec{Type: "message", AgentName: "lead", Message: "hi"}
+					return tr
+				},
+				args:            []string{"--action", "github.comment", "--comment", "Hi"},
+				wantErrContains: "--comment requires --github",
+			},
+			{
+				name:            "switch github.comment trigger source to --webhook",
+				existing:        defaultExisting,
+				args:            []string{"--webhook", "deploys", "--comment", "Hi"},
+				wantErrContains: "--comment requires --github",
+			},
+			{
+				name: "--comment on message trigger without --action",
+				existing: func() hubclient.Trigger {
+					tr := defaultExisting()
+					tr.Action = hubclient.TriggerActionSpec{Type: "message", AgentName: "lead", Message: "hi"}
+					return tr
+				},
+				args:            []string{"--comment", "Hi"},
+				wantErrContains: `--comment cannot be used with action type "message"`,
+			},
+			{
+				name: "--reply-in-thread on dispatch_agent trigger without --action",
+				existing: func() hubclient.Trigger {
+					tr := defaultExisting()
+					tr.Action = hubclient.TriggerActionSpec{Type: "dispatch_agent", Template: "dev", Task: "go"}
+					return tr
+				},
+				args:            []string{"--reply-in-thread"},
+				wantErrContains: `--reply-in-thread cannot be used with action type "dispatch_agent"`,
+			},
+			{
+				name:            "--message on github.comment trigger",
+				existing:        defaultExisting,
+				args:            []string{"--message", "nope"},
+				wantErrContains: `--message cannot be used with action type "github.comment"`,
+			},
+			{
+				name:            "--task on github.comment trigger",
+				existing:        defaultExisting,
+				args:            []string{"--task", "nope"},
+				wantErrContains: `--task cannot be used with action type "github.comment"`,
+			},
+			{
+				name:            "--ack-comment on github.comment trigger",
+				existing:        defaultExisting,
+				args:            []string{"--ack-comment", "nope"},
+				wantErrContains: `--ack-comment cannot be used with action type "github.comment"`,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _, _, err := runUpdate(t, tc.existing(), tc.args)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErrContains)
+			})
+		}
+	})
+}
+
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[j] < keys[i] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	return keys
 }
