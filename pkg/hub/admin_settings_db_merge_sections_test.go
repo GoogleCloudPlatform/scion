@@ -197,10 +197,13 @@ func TestMergeSectionOnCurrent_TelemetryEnvPinnedNestedKey(t *testing.T) {
 	assert.Equal(t, jsonMap(t, storedTelemetry), got)
 }
 
-// The env var name maps to the nested koanf key the merge looks for.
+// telemetry.cloud.enabled is Layer-1: SCION_SERVER_* is excluded from
+// LoadEnvKoanf, while SCION_SEED_* reaches LoadSeedEnvKoanf.
 func TestLoadEnvKoanf_TelemetryCloudEnabledKey(t *testing.T) {
 	t.Setenv("SCION_SERVER_TELEMETRY_CLOUD_ENABLED", "true")
-	assert.Contains(t, config.LoadEnvKoanf().Keys(), "telemetry.cloud.enabled")
+	assert.NotContains(t, config.LoadEnvKoanf().Keys(), "telemetry.cloud.enabled")
+	t.Setenv("SCION_SEED_TELEMETRY_CLOUD_ENABLED", "true")
+	assert.Contains(t, config.LoadSeedEnvKoanf().Keys(), "telemetry.cloud.enabled")
 }
 
 // #3717 repro at the handler: a save from the Server Config page keeps the
@@ -269,17 +272,15 @@ const storedAgentDefaults = `{
 	"default_gcp_identity_mode": "block"
 }`
 
-// #3719 repro at the handler: with default_template pinned by env, the
-// page leaves it out of the save, and the other agent_defaults fields
-// survive. On a seeded row only the env-pinned key is dropped, so this
-// node's env value is not written into the shared row.
+// With default_template set via Layer-1 SCION_SERVER_*, LoadEnvKoanf drops it
+// so it does not pin or drop stored agent_defaults fields on save.
 func TestPutServerConfigDB_AgentDefaultsEnvPinnedSaveKeepsOtherFields(t *testing.T) {
 	for _, origin := range []string{"managed", "seeded"} {
 		t.Run(origin, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("SCION_SERVER_DEFAULTTEMPLATE", "env-template")
 			envK := config.LoadEnvKoanf()
-			require.Contains(t, envK.Keys(), "default_template")
+			require.NotContains(t, envK.Keys(), "default_template")
 			fakeStore := newFakeHubSettingStore()
 			ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
 			srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
@@ -292,9 +293,6 @@ func TestPutServerConfigDB_AgentDefaultsEnvPinnedSaveKeepsOtherFields(t *testing
 			want := jsonMap(t, storedAgentDefaults)
 			want["default_model"] = "m1"
 			want["default_max_turns"] = float64(60)
-			if origin == "seeded" {
-				delete(want, "default_template")
-			}
 			assert.Equal(t, want, sectionRowRaw(t, fakeStore, "agent_defaults"))
 		})
 	}

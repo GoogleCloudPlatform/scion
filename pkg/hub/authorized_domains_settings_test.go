@@ -153,33 +153,23 @@ func TestApplySnapshot_AuthorizedDomainsSavedAppliesLive(t *testing.T) {
 	}
 }
 
-// A SCION_SERVER_* variable pins the list on the node: the saved list is
-// stored but the hub keeps the startup (environment) value.
+// Layer-1 SCION_SERVER_* does not pin authorized_domains: the saved DB list
+// takes effect and is not reported skipped.
 func TestApplySnapshot_AuthorizedDomainsEnvPinWins(t *testing.T) {
 	bootK, envK := pinnedDomainsKoanfs(t, "env.example")
 	srv, _, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
 
 	saveAccess(t, ops, `{"authorized_domains":["saved.example"]}`)
 	res := applyOps(srv, ops)
-	if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"env.example"}) {
-		t.Fatalf("running = %v, want the pinned [env.example]", got)
+	if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"saved.example"}) {
+		t.Fatalf("running = %v, want saved [saved.example]", got)
 	}
-	if slices.Contains(appliedKeys(res), "authorized_domains") {
-		t.Errorf("applied = %v, the pinned list did not change", appliedKeys(res))
+	if !slices.Contains(appliedKeys(res), "authorized_domains") {
+		t.Errorf("applied = %v, want authorized_domains applied", appliedKeys(res))
 	}
-
-	// The save report lists the key as skipped, with a reason that names
-	// no value.
 	skips := srv.layer1ApplySkips()
-	if !skips.AuthorizedDomainsPinned {
-		t.Fatal("layer1ApplySkips: AuthorizedDomainsPinned = false, want true")
-	}
-	r := savedKeysReport{Applied: []string{authorizedDomainsKey, "server.hub.admin_emails"}}.withSkipped(skips)
-	if slices.Contains(r.Applied, authorizedDomainsKey) || !slices.Contains(r.Applied, "server.hub.admin_emails") {
-		t.Errorf("report applied = %v", r.Applied)
-	}
-	if len(r.Skipped) != 1 || r.Skipped[0] != (skippedKey{Key: authorizedDomainsKey, Reason: authorizedDomainsPinnedReason}) {
-		t.Errorf("report skipped = %+v", r.Skipped)
+	if skips.AuthorizedDomainsPinned {
+		t.Fatal("layer1ApplySkips: AuthorizedDomainsPinned = true, want false")
 	}
 }
 
@@ -234,13 +224,13 @@ func TestWarnAuthorizedDomainsDrift(t *testing.T) {
 			}
 		}
 	})
-	t.Run("pinned", func(t *testing.T) {
+	t.Run("saved differs with ignored Layer-1 env", func(t *testing.T) {
 		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
 		srv, _, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
 		saveAccess(t, ops, `{"authorized_domains":["saved.example"]}`)
 		logs := captureAuthorizedDomainsWarnLogs(t)
 		srv.WarnAuthorizedDomainsDrift(ops.Snapshot())
-		if out := logs.String(); !strings.Contains(out, msg) || !strings.Contains(out, "in_effect=deployment_pin") {
+		if out := logs.String(); !strings.Contains(out, msg) || !strings.Contains(out, "in_effect=saved") {
 			t.Errorf("warning = %q", out)
 		}
 	})
@@ -438,18 +428,18 @@ func TestPutServerConfigDB_AuthorizedDomainsLockout(t *testing.T) {
 			t.Error("access row written on refusal")
 		}
 	})
-	t.Run("pinned node: an allowed saved list is stored and reported skipped", func(t *testing.T) {
+	t.Run("allowed saved list is stored and applied (Layer-1 env does not pin)", func(t *testing.T) {
 		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
 		srv, fakeStore, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
 		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":["example.com"]}}}`)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 		}
-		if !strings.Contains(rr.Body.String(), authorizedDomainsPinnedReason) {
-			t.Errorf("response does not report the pinned key skipped: %s", rr.Body.String())
+		if strings.Contains(rr.Body.String(), authorizedDomainsPinnedReason) {
+			t.Errorf("response must not report key pinned: %s", rr.Body.String())
 		}
-		if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"env.example"}) {
-			t.Errorf("running = %v, want the pinned [env.example]", got)
+		if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"example.com"}) {
+			t.Errorf("running = %v, want [example.com]", got)
 		}
 		access, _ := readAccessRow(t, fakeStore)
 		if !slices.Equal(access.AuthorizedDomains, []string{"example.com"}) {
@@ -593,16 +583,11 @@ func TestPutServerConfigFile_AuthorizedDomains(t *testing.T) {
 			t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 		}
 	})
-	t.Run("env pin wins and is not checked", func(t *testing.T) {
+	t.Run("Layer-1 env does not pin; lockout check still refuses", func(t *testing.T) {
 		srv, _ := newDomainsFileServer(t, []string{"env.example"})
 		t.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "env.example")
 		rr := putAuthorizedDomainsServerConfigFile(srv, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
-		}
-		if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"env.example"}) {
-			t.Errorf("running = %v, want the pinned [env.example]", got)
-		}
+		assertLockoutRefusal(t, rr, "other.example", "env.example")
 	})
 }
 
