@@ -97,16 +97,22 @@ describe('fetchAskerAnswerability', () => {
     expect(await fetchAskerAnswerability('a1', 'release-bot')).toEqual({ state: 'gone' });
   });
 
-  it('is ok on 200 when deletedAt is Go zero time', async () => {
-    apiFetch.mockResolvedValue(
-      res(200, {
-        id: 'a1',
-        name: 'release-bot',
-        deletedAt: '0001-01-01T00:00:00Z',
-        _messageability: { canMessage: true },
-      })
-    );
-    expect(await fetchAskerAnswerability('a1', 'release-bot')).toEqual({ state: 'ok' });
+  it('is ok on 200 when deletedAt is Go zero time (without invoking Date.parse)', async () => {
+    const parseSpy = vi.spyOn(Date, 'parse');
+    try {
+      apiFetch.mockResolvedValue(
+        res(200, {
+          id: 'a1',
+          name: 'release-bot',
+          deletedAt: '0001-01-01T00:00:00Z',
+          _messageability: { canMessage: true },
+        })
+      );
+      expect(await fetchAskerAnswerability('a1', 'release-bot')).toEqual({ state: 'ok' });
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it('is unknown (still answerable) on a network error', async () => {

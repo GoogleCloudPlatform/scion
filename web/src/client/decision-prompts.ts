@@ -521,7 +521,7 @@ export function answerabilityFromDenial(
 
 /** Whether a serialized `deletedAt` is set (the hub may send Go's zero time). */
 function deletedAtSet(value: unknown): boolean {
-  if (typeof value !== 'string' || !value) return false;
+  if (typeof value !== 'string' || !value || value.startsWith('0001-01-01')) return false;
   const ms = Date.parse(value);
   return Number.isFinite(ms) && ms > 0;
 }
