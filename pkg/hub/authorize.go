@@ -1211,17 +1211,12 @@ const (
 //   - every other credential is denied.
 //
 // ok is false with a stable reason on denial.
-func selfScopedDecisionWith(_ hubdeps.IdentityClassifier, identity Identity, permissionID, rowProjectID string) (ok bool, reason string) {
+func selfScopedDecisionWith(cls hubdeps.IdentityClassifier, identity Identity, permissionID, rowProjectID string) (ok bool, reason string) {
 	if !permissions.IsSelfPermission(permissionID) {
 		return false, selfScopeReasonNotSelfPermission
 	}
 	switch v := identity.(type) {
 	case *AuthenticatedUser:
-		if v == nil {
-			return false, selfScopeReasonCredential
-		}
-		return true, ""
-	case *DevUser:
 		if v == nil {
 			return false, selfScopeReasonCredential
 		}
@@ -1245,6 +1240,11 @@ func selfScopedDecisionWith(_ hubdeps.IdentityClassifier, identity Identity, per
 		}
 		return true, ""
 	default:
+		if cls != nil {
+			if pc, cc, classified := cls.Contexts(identity); classified && pc.Kind == PrincipalKindDev && cc.Kind == CredentialKindDev {
+				return true, ""
+			}
+		}
 		return false, selfScopeReasonCredential
 	}
 }
