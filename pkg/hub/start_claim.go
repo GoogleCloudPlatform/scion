@@ -357,13 +357,21 @@ type claimedDispatch func(ctx context.Context, fence func() error) (handoff bool
 // fence check immediately before dispatch, and the outcome. Credential
 // handling is the dispatch's own and is unchanged. With start claims off,
 // it records run intent running and runs dispatch as before.
-func (s *Server) withStartClaim(ctx context.Context, agent *store.Agent, kind store.StartClaimKind, existing *startClaimRun, dispatch claimedDispatch) error {
-	return s.withStartClaimWithID(ctx, agent, kind, existing, func(ctx context.Context, _ string, fence func() error) (bool, error) {
-		return dispatch(ctx, fence)
-	})
+type startClaimIDCtxKey struct{}
+
+func withStartClaimID(ctx context.Context, claimID string) context.Context {
+	if claimID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, startClaimIDCtxKey{}, claimID)
 }
 
-func (s *Server) withStartClaimWithID(ctx context.Context, agent *store.Agent, kind store.StartClaimKind, existing *startClaimRun, dispatch func(ctx context.Context, claimID string, fence func() error) (bool, error)) error {
+func startClaimIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(startClaimIDCtxKey{}).(string)
+	return id
+}
+
+func (s *Server) withStartClaim(ctx context.Context, agent *store.Agent, kind store.StartClaimKind, existing *startClaimRun, dispatch claimedDispatch) error {
 	if !s.startClaimsEnabled() {
 		if kind == store.StartClaimWake || kind == store.StartClaimRecovery {
 			if _, _, err := s.swapSystemRunIntent(ctx, agent, store.RunIntentRunning); err != nil {
@@ -372,7 +380,7 @@ func (s *Server) withStartClaimWithID(ctx context.Context, agent *store.Agent, k
 		} else if _, err := s.recordRunIntent(ctx, agent, store.RunIntentRunning); err != nil {
 			return err
 		}
-		_, err := dispatch(ctx, "", func() error { return nil })
+		_, err := dispatch(ctx, func() error { return nil })
 		return err
 	}
 	run := existing
@@ -384,7 +392,7 @@ func (s *Server) withStartClaimWithID(ctx context.Context, agent *store.Agent, k
 	}
 	// The dispatch checks the fence immediately before dispatching (after
 	// any capacity reservation, which it rolls back if the fence fails).
-	handoff, err := dispatch(run.Context(), run.claim.ID, run.check)
+	handoff, err := dispatch(withStartClaimID(run.Context(), run.claim.ID), run.check)
 	outcome := startOutcomeOf(err)
 	if handoff && err == nil {
 		outcome = startHandedOff
@@ -1365,7 +1373,8 @@ type createClaimOpts struct {
 // An accepted async launch takes the claim over: the launch's end settles it.
 func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, opts createClaimOpts, dispatch func(ctx context.Context) (*CreateDispatchResult, error)) (*CreateDispatchResult, error) {
 	var created *CreateDispatchResult
-	err := s.withStartClaimWithID(ctx, agent, store.StartClaimCreate, nil, func(ctx context.Context, claimID string, fence func() error) (bool, error) {
+	err := s.withStartClaim(ctx, agent, store.StartClaimCreate, nil, func(ctx context.Context, fence func() error) (bool, error) {
+		claimID := startClaimIDFromContext(ctx)
 		if err := fence(); err != nil {
 			return false, err
 		}
