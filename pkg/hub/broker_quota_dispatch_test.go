@@ -688,7 +688,10 @@ func claimDeleteInHook(t *testing.T, srv *Server, agentID string) *agentDeletion
 // not the starting the claim captured, with the failed marker set.
 func TestStartDispatch_FailedStartThenFailedDeleteEndsStopped(t *testing.T) {
 	srv, s := testServer(t)
-	disp := &hookedStartDispatcher{failStart: true}
+	disp := &hookedStartDispatcher{
+		failStart: true,
+		startErr:  fmt.Errorf("simulated broker start refusal: %w", errStartRequestNotSent),
+	}
 	disp.deleteErr = errors.New("simulated broker delete failure")
 	srv.SetDispatcher(disp)
 	setBrokerAgentCeiling(t, s, 2)
