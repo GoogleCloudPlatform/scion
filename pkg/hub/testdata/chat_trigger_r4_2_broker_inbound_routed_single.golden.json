@@ -1,0 +1,89 @@
+{
+  "attributes": {
+    "conversation_id": "\u003cCONV_ID\u003e",
+    "conversation_kind": "group",
+    "has_attachments": "false",
+    "kind": "text",
+    "mention_agent_count": "1",
+    "mention_user_count": "0",
+    "origin": "bridge",
+    "sender_kind": "user",
+    "sender_slug": "r42-owner@example.com",
+    "type": "instruction"
+  },
+  "facts": {
+    "actor": {
+      "attributes": {
+        "labels": {},
+        "name": "R42 Owner"
+      },
+      "id": "\u003cUSER_ID\u003e",
+      "kind": "user",
+      "project_id": "\u003cPROJECT_ID\u003e",
+      "slug": "r42-owner@example.com"
+    },
+    "message": {
+      "artifact_count": 0,
+      "attachment_count": 0,
+      "body": "@alpha golden discord single",
+      "body_source": "persisted",
+      "body_truncated": false,
+      "bytes": 28,
+      "context": {
+        "conversation": {
+          "agent_count": 1,
+          "agent_participant_ids": [
+            "\u003cAGENT1_ID\u003e"
+          ],
+          "id": "\u003cCONV_ID\u003e",
+          "kind": "group",
+          "project_id": "\u003cPROJECT_ID\u003e",
+          "ref": "conv:\u003cCONV_ID\u003e",
+          "surface": "discord",
+          "thread_id": "",
+          "user_count": 1,
+          "user_participant_ids": [
+            "\u003cUSER_ID\u003e"
+          ]
+        },
+        "delivery": {
+          "copy": false,
+          "cross_project": false,
+          "delegated": false,
+          "surface": "group_post",
+          "via": "explicit"
+        },
+        "mentions": {
+          "agent_count": 1,
+          "agent_ids": [
+            "\u003cAGENT1_ID\u003e"
+          ],
+          "user_count": 0,
+          "user_ids": []
+        }
+      },
+      "created_at": "\u003cCREATED_AT\u003e",
+      "has_choices": false,
+      "id": "\u003cMSG_ID\u003e",
+      "intent": "request",
+      "kind": "text",
+      "origin": "bridge",
+      "type": "instruction",
+      "urgent": false
+    },
+    "target": {
+      "attributes": {
+        "labels": {},
+        "name": "Alpha",
+        "template_lookup": "error"
+      },
+      "id": "\u003cAGENT1_ID\u003e",
+      "kind": "agent",
+      "project_id": "\u003cPROJECT_ID\u003e",
+      "slug": "alpha"
+    }
+  },
+  "origin": "bridge",
+  "source_kind": "chat",
+  "type": "chat.message.text"
+}

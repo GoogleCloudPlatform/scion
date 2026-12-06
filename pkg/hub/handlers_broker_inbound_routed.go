@@ -769,6 +769,59 @@ func (s *Server) dispatchRoutedRecipient(
 		// Idempotent across the recipients of one post.
 		if persisted {
 			s.ensureGroupUserParticipant(ctx, effectiveConv.ConversationID, senderUserID)
+			if senderUser, ok := params.sender.(*AuthenticatedUser); ok && senderUser != nil &&
+				storeMsg.ConversationID != "" && params.req.ProjectID != "" {
+				isCopy := !params.isPrimary
+				delivSurface := "group_post"
+				delivVia := "explicit"
+				var mentionAgentIDs []string
+				var recipAgent *store.Agent
+				if isCopy {
+					delivSurface = "mention_delivery"
+					delivVia = "body-mention"
+					recipAgent = agent // single-recipient mention copy (arch-go-v1)
+				} else {
+					if params.plan != nil && params.plan.PrimaryIsDefault {
+						delivVia = "default-agent"
+					}
+					if params.plan != nil {
+						for _, ag := range params.plan.Agents {
+							if ag != nil && ag.ID != "" {
+								mentionAgentIDs = append(mentionAgentIDs, ag.ID)
+							}
+						}
+						if len(params.plan.Agents) == 1 {
+							recipAgent = agent // single-recipient routed delivery (arch-go-v1)
+						}
+					}
+				}
+				s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+					ProjectID:       params.req.ProjectID,
+					ConversationID:  storeMsg.ConversationID,
+					MessageID:       storeMsg.ID,
+					CreatedAt:       storeMsg.CreatedAt,
+					MessageType:     storeMsg.Type,
+					Body:            storeMsg.Msg, // [D2]: persisted Msg
+					Urgent:          storeMsg.Urgent,
+					AttachmentCount: len(msg.Attachments),
+					SenderKind:      "user",
+					SenderID:        senderUser.ID(),
+					SenderSlug:      senderUser.Email(),
+					SenderName:      senderUser.DisplayName(),
+					SenderProjectID: params.req.ProjectID,
+					// Hub-verified broker HMAC identity only (v1 §3.3a, arch-go-v1 pin (c)).
+					IsBridgeSender:  GetBrokerIdentityFromContext(ctx) != nil,
+					RecipientKind:   "agent",
+					RecipientID:     agent.ID,
+					RecipientAgent:  recipAgent,
+					DeliverySurface: delivSurface,
+					DeliveryVia:     delivVia,
+					Copy:            isCopy,
+					FanoutCopy:      storeMsg.FanoutCopy,
+					DedupKey:        storeMsg.FanoutPrimaryID,
+					MentionAgentIDs: mentionAgentIDs,
+				})
+			}
 		}
 	}
 

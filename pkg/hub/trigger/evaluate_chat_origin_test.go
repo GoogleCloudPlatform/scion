@@ -81,6 +81,12 @@ func TestEvaluate_ChatOriginPrefilterFailsClosed(t *testing.T) {
 			wantOutcome:          CandidateOutcomeMatched,
 		},
 		{
+			name:                 "bridge_origin_matches_by_default",
+			origin:               "bridge",
+			includeAgentMessages: false,
+			wantOutcome:          CandidateOutcomeMatched,
+		},
+		{
 			name:                 "empty_origin_allowed_when_opted_in",
 			origin:               "",
 			includeAgentMessages: true,

@@ -2731,6 +2731,30 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 					}
 				}
 				s.events.PublishUserMessage(ctx, mentionStoreMsg, attachmentRefs, nil)
+				if !isDirectParent && projectID != "" && mentionStoreMsg.ConversationID != "" {
+					s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+						ProjectID:       projectID,
+						ConversationID:  mentionStoreMsg.ConversationID,
+						MessageID:       mentionStoreMsg.ID,
+						CreatedAt:       mentionStoreMsg.CreatedAt,
+						MessageType:     mentionStoreMsg.Type,
+						Body:            mentionStoreMsg.Msg, // [D2]: persisted Msg
+						AttachmentCount: len(attachmentRefs),
+						SenderKind:      "user",
+						SenderID:        user.ID(),
+						SenderSlug:      user.Email(),
+						SenderName:      user.DisplayName(),
+						SenderProjectID: projectID,
+						RecipientKind:   "agent",
+						RecipientID:     mentionAgent.ID,
+						RecipientAgent:  mentionAgent, // arch-go-v1: standalone mention copy sets RecipientEnd
+						DeliverySurface: "mention_delivery",
+						DeliveryVia:     "body-mention",
+						Copy:            true,
+						FanoutCopy:      mentionStoreMsg.FanoutCopy,
+						DedupKey:        mentionStoreMsg.FanoutPrimaryID,
+					})
+				}
 			}
 			// The mention's record, written before the migration and hold
 			// gates and the dispatch outcome (see logMessageRecord).

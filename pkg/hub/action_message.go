@@ -650,6 +650,31 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		renderMessageID = storeMsg.ID
 		renderCreatedAt = storeMsg.CreatedAt
 		dispatchCtx = withDispatchMessageID(retryCtx, storeMsg.ID)
+		// R4-2 (arch-go-v1 pin (a)): pre-wired no-op while scheduled messages
+		// carry ConversationID == "". ma.SelfDelivery MUST remain on the
+		// delivery unit if scheduled messages ever gain a conversation so #9950
+		// self-delivery filtering stays enforced before any store read.
+		if req.Authority.DefinitionKind == hubfire.DefinitionKindSchedule {
+			senderKind := auth.PrincipalKind
+			if senderKind != "user" && senderKind != "agent" {
+				senderKind = ""
+			}
+			s.emitChatTriggerEvent(retryCtx, chatTriggerEmitInput{
+				ProjectID:      agent.ProjectID,
+				ConversationID: storeMsg.ConversationID,
+				MessageID:      storeMsg.ID,
+				CreatedAt:      storeMsg.CreatedAt,
+				MessageType:    storeMsg.Type,
+				Body:           storeMsg.Msg,
+				Urgent:         storeMsg.Urgent,
+				SenderKind:     senderKind,
+				SenderID:       auth.PrincipalID,
+				RecipientKind:  "agent",
+				RecipientID:    agent.ID,
+				RecipientAgent: agent,
+				SelfDelivery:   ma.SelfDelivery,
+			})
+		}
 	}
 	structuredMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
 		MessageID:     renderMessageID,

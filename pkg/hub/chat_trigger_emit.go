@@ -54,15 +54,32 @@ type chatTriggerEmitInput struct {
 	SenderName      string
 	SenderProjectID string
 	SenderAgent     *store.Agent
+	// IsBridgeSender MUST be set ONLY from hub-verified broker HMAC identity,
+	// never from request fields or metadata (v1 §3.3a, arch-go-v1 pin (c)).
+	IsBridgeSender bool
 
-	// Optional recipient for #9950 self-delivery check.
-	RecipientKind string
-	RecipientID   string
-	Delegated     bool
+	// Optional recipient for #9950 self-delivery check and single-recipient
+	// event.target projection (arch-go-v1: RecipientAgent is populated iff the
+	// delivery unit has exactly ONE recipient principal).
+	RecipientKind  string
+	RecipientID    string
+	RecipientAgent *store.Agent
+	Delegated      bool
+	// SelfDelivery carries a pre-computed #9950 self-delivery classification
+	// on the delivery unit (e.g. scheduledMessageSelfDelivery); checked before
+	// any store read.
+	SelfDelivery bool
 
 	// Delivery routing metadata.
 	DeliverySurface string
 	DeliveryVia     string
+	Copy            bool
+
+	// Dedup metadata: FanoutCopy=true skips emission before any store read when
+	// the primary row already emitted for this conversation; DedupKey optionally
+	// overrides MessageID as the canonical (source_kind, source_id, dedup_key) key.
+	FanoutCopy bool
+	DedupKey   string
 
 	// Resolved mention IDs.
 	MentionAgentIDs []string
@@ -190,6 +207,10 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 	if s == nil || !s.chatTriggersEnabled() || s.store == nil {
 		return
 	}
+	// Dedup & #9950 self-delivery pre-checks BEFORE any store read.
+	if in.FanoutCopy || in.SelfDelivery {
+		return
+	}
 	if in.ConversationID == "" || in.ProjectID == "" || in.MessageID == "" || in.SenderID == "" {
 		return
 	}
@@ -291,6 +312,20 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		return
 	}
 
+	// Build optional single-recipient RecipientEnd (arch-go-v1: populated iff
+	// the delivery unit has exactly ONE recipient principal; nil for group posts).
+	var recipientEnd *rulefacts.End
+	if in.RecipientAgent != nil {
+		end := rulefacts.EndFromAgentWithLookup(rulefacts.AgentInput{
+			ID:        in.RecipientAgent.ID,
+			Slug:      in.RecipientAgent.Slug,
+			Name:      in.RecipientAgent.Name,
+			ProjectID: in.RecipientAgent.ProjectID,
+			Labels:    in.RecipientAgent.Labels,
+		}, nil, nil)
+		recipientEnd = &end
+	}
+
 	msgType := strings.TrimSpace(in.MessageType)
 	if msgType == "" {
 		msgType = "chat"
@@ -310,7 +345,9 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		Urgent:          in.Urgent,
 		AttachmentCount: in.AttachmentCount,
 		ArtifactCount:   in.ArtifactCount,
+		IsBridgeSender:  in.IsBridgeSender,
 		SenderEnd:       senderEnd,
+		RecipientEnd:    recipientEnd,
 		Mentions: rulefacts.MentionsFacts{
 			AgentCount: int64(len(in.MentionAgentIDs)),
 			UserCount:  int64(len(in.MentionUserIDs)),
@@ -326,11 +363,12 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		msgInput.BodySource = rulefacts.BodySourcePersisted
 	}
 
+	convSurface := mapHubConversationSurface(conv.Surface)
 	convInfo := &rulefacts.ConversationInfo{
 		Ref:                 "conv:" + conv.ID,
 		ID:                  conv.ID,
 		Kind:                mappedKind,
-		Surface:             mapHubConversationSurface(conv.Surface),
+		Surface:             convSurface,
 		ProjectID:           *conv.ProjectID, // strictly from conversation row (A2/F-1)
 		AgentCount:          len(agentIDs),
 		UserCount:           len(userIDs),
@@ -354,6 +392,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 	facts, err := rulefacts.FromMessage(msgInput, convInfo, rulefacts.DeliveryInfo{
 		Surface:   deliverySurface,
 		Via:       deliveryVia,
+		Copy:      in.Copy,
 		Delegated: in.Delegated,
 	})
 	if err != nil {
@@ -383,10 +422,17 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 	}
 	payloadBytes, _ := json.Marshal(payloadMap)
 
+	// Origin is strictly derived from authenticated principal + hub-verified
+	// bridge identity + conversation row surface (never from facts or request fields).
+	origin := in.SenderKind
+	if in.SenderKind == "user" && in.IsBridgeSender && convSurface != "" && convSurface != "native" {
+		origin = string(rulefacts.OriginBridge)
+	}
+
 	attrs := map[string]string{
 		"kind":                string(facts.Message.Kind),
 		"type":                facts.Message.Type,
-		"origin":              in.SenderKind,
+		"origin":              origin,
 		"conversation_id":     conv.ID,
 		"conversation_kind":   mappedKind,
 		"sender_kind":         in.SenderKind,
@@ -396,6 +442,11 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		"has_attachments":     strconv.FormatBool(in.AttachmentCount > 0 || in.ArtifactCount > 0),
 	}
 
+	dedupKey := in.DedupKey
+	if dedupKey == "" {
+		dedupKey = in.MessageID
+	}
+
 	storeEv := store.TriggerEvent{
 		ID:           uuid.NewString(),
 		ProjectID:    in.ProjectID,
@@ -403,7 +454,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		SourceID:     conv.ID,
 		Type:         "chat.message." + string(facts.Message.Kind),
 		Subject:      "chat:" + conv.ID,
-		DedupKey:     in.MessageID,
+		DedupKey:     dedupKey,
 		OccurredAt:   createdAt.UTC(),
 		ReceivedAt:   now,
 		Attributes:   attrs,
@@ -412,7 +463,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		Payload:      string(payloadBytes),
 		PayloadBytes: len(payloadBytes),
 		Facts:        string(factsBytes),
-		Origin:       in.SenderKind, // strictly from authenticated principal, never from facts
+		Origin:       origin, // strictly from authenticated principal (+ hub-verified bridge), never from facts
 		Status:       store.TriggerEventStatusPending,
 		CreatedAt:    now,
 	}
