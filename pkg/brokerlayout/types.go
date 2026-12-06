@@ -53,6 +53,7 @@ const (
 	// Private-state permission reasons (§4.2, §4.4).
 	ReasonNotDirectory        = "not_directory"
 	ReasonForeignOwner        = "foreign_owner"
+	ReasonUnreadable          = "unreadable"
 	ReasonWorldWritable       = "world_writable"
 	ReasonGroupWritableUPG    = "group_writable_upg"
 	ReasonGroupWritableShared = "group_writable_shared"
@@ -239,8 +240,11 @@ func (r *Report) UnrepairableProject(slug string) []Finding {
 }
 
 // UnrepairableForLaunch returns Unrepairable findings that block a launch for
-// projectSlug (all host-wide findings plus any findings scoped to projectSlug).
-func (r *Report) UnrepairableForLaunch(projectSlug string) []Finding {
+// projectSlug/agentName: all host-wide findings, any findings scoped to
+// projectSlug (for named-project launches), and any ScopeAgent findings for
+// agentName (or all ScopeAgent findings when agentName is empty) on
+// global-project launches (projectSlug == "").
+func (r *Report) UnrepairableForLaunch(projectSlug, agentName string) []Finding {
 	if r == nil {
 		return nil
 	}
@@ -249,7 +253,7 @@ func (r *Report) UnrepairableForLaunch(projectSlug string) []Finding {
 		if f.Disposition != Unrepairable {
 			continue
 		}
-		if f.Scope.IsHost() || (projectSlug != "" && f.Scope.Slug == projectSlug) {
+		if findingMatchesLaunch(f.Scope, projectSlug, agentName) {
 			out = append(out, f)
 		}
 	}
@@ -257,8 +261,11 @@ func (r *Report) UnrepairableForLaunch(projectSlug string) []Finding {
 }
 
 // RepairableForLaunch returns Repairable findings that affect a launch for
-// projectSlug (all host-wide findings plus any findings scoped to projectSlug).
-func (r *Report) RepairableForLaunch(projectSlug string) []Finding {
+// projectSlug/agentName: all host-wide findings, any findings scoped to
+// projectSlug (for named-project launches), and any ScopeAgent findings for
+// agentName (or all ScopeAgent findings when agentName is empty) on
+// global-project launches (projectSlug == "").
+func (r *Report) RepairableForLaunch(projectSlug, agentName string) []Finding {
 	if r == nil {
 		return nil
 	}
@@ -267,11 +274,21 @@ func (r *Report) RepairableForLaunch(projectSlug string) []Finding {
 		if f.Disposition != Repairable {
 			continue
 		}
-		if f.Scope.IsHost() || (projectSlug != "" && f.Scope.Slug == projectSlug) {
+		if findingMatchesLaunch(f.Scope, projectSlug, agentName) {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+func findingMatchesLaunch(scope Scope, projectSlug, agentName string) bool {
+	if scope.IsHost() {
+		return true
+	}
+	if projectSlug != "" {
+		return scope.Slug == projectSlug
+	}
+	return scope.Agent != "" && (agentName == "" || scope.Agent == agentName)
 }
 
 // HealthSummary returns a path-free /healthz component value for the layout

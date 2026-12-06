@@ -23,9 +23,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -33,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/filelock"
 )
 
 // writeUPGFixture creates temporary passwd/group files for the current euid/egid
@@ -917,7 +920,6 @@ func TestApplyWritesOnReadNoOp(t *testing.T) {
 func TestScanScope(t *testing.T) {
 	writeUPGFixture(t, true)
 	globalDir := makeCleanGlobalDir(t)
-	const projID = "12345678-1234-1234-1234-1234567890ab"
 
 	for _, slug := range []string{"proj-a", "proj-b"} {
 		projDir := filepath.Join(globalDir, "projects", slug)
@@ -928,7 +930,6 @@ func TestScanScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = projID
 
 	rep, err := ScanScope(globalDir, "proj-a")
 	if err != nil {
@@ -937,4 +938,180 @@ func TestScanScope(t *testing.T) {
 	if len(rep.Findings) != 1 || rep.Findings[0].Scope != ScopeProject("proj-a") {
 		t.Fatalf("ScanScope(proj-a) = %+v, want single finding for proj-a only", rep.Findings)
 	}
+}
+
+func TestReportForLaunch_ScopeAgent(t *testing.T) {
+	rep := &Report{
+		Findings: []Finding{
+			{Kind: KindPrivateStateMode, Disposition: Repairable, Reason: ReasonGroupWritableUPG, Scope: ScopeAgent("g1")},
+			{Kind: KindPrivateStateMode, Disposition: Unrepairable, Reason: ReasonWorldWritable, Scope: ScopeAgent("g2")},
+			{Kind: KindPrivateStateMode, Disposition: Repairable, Reason: ReasonGroupWritableUPG, Scope: ScopeProject("proj-a")},
+		},
+	}
+
+	// Global launch for g1 sees only g1's finding.
+	if got := rep.RepairableForLaunch("", "g1"); len(got) != 1 || got[0].Scope != ScopeAgent("g1") {
+		t.Fatalf("RepairableForLaunch('', 'g1') = %+v, want [g1]", got)
+	}
+	if got := rep.UnrepairableForLaunch("", "g1"); len(got) != 0 {
+		t.Fatalf("UnrepairableForLaunch('', 'g1') = %+v, want empty", got)
+	}
+	// Global launch for g2 sees g2's unrepairable finding.
+	if got := rep.UnrepairableForLaunch("", "g2"); len(got) != 1 || got[0].Scope != ScopeAgent("g2") {
+		t.Fatalf("UnrepairableForLaunch('', 'g2') = %+v, want [g2]", got)
+	}
+	// Global launch with empty agentName sees all ScopeAgent findings.
+	if got := rep.RepairableForLaunch("", ""); len(got) != 1 || got[0].Scope != ScopeAgent("g1") {
+		t.Fatalf("RepairableForLaunch('', '') = %+v, want [g1]", got)
+	}
+	// Named-project launch ignores ScopeAgent findings.
+	if got := rep.RepairableForLaunch("proj-a", "g1"); len(got) != 1 || got[0].Scope != ScopeProject("proj-a") {
+		t.Fatalf("RepairableForLaunch('proj-a', 'g1') = %+v, want [proj-a]", got)
+	}
+}
+
+func TestScanUnopenableDirFailsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses 0000 directory permissions")
+	}
+	writeUPGFixture(t, true)
+	globalDir := makeCleanGlobalDir(t)
+
+	lmDir := filepath.Join(globalDir, "launch-markers")
+	if err := os.MkdirAll(lmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lmDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lmDir, 0o755) })
+
+	rep, err := Scan(globalDir)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if !rep.HasUnrepairableHost() {
+		t.Fatalf("expected unrepairable host finding for 0000 launch-markers, got %+v", rep.Findings)
+	}
+	host := rep.UnrepairableHost()
+	if len(host) != 1 || host[0].Reason != ReasonUnreadable || host[0].Path != lmDir {
+		t.Fatalf("unexpected host findings: %+v", host)
+	}
+	if !strings.HasPrefix(rep.HealthSummary(), "degraded: ") || !strings.Contains(rep.HealthSummary(), ReasonUnreadable) {
+		t.Fatalf("HealthSummary = %q, want degraded with %s", rep.HealthSummary(), ReasonUnreadable)
+	}
+}
+
+func TestApplyPermissionsLockContentionAndConcurrency(t *testing.T) {
+	writeUPGFixture(t, true)
+
+	t.Run("external lock prevents permission mutation and mode log write", func(t *testing.T) {
+		oldMask := syscall.Umask(0o002)
+		defer syscall.Umask(oldMask)
+
+		globalDir := makeCleanGlobalDir(t)
+		lmDir := filepath.Join(globalDir, "launch-markers")
+		if err := os.MkdirAll(lmDir, 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(lmDir, 0o775); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Scan(globalDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !rep.HasRepairable() {
+			t.Fatal("expected repairable finding")
+		}
+
+		lk, err := filelock.Acquire(filepath.Join(globalDir, brokerLayoutLockName), 0o600, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lk.Unlock()
+
+		prevWait := brokerLayoutLockWait
+		brokerLayoutLockWait = 100 * time.Millisecond
+		defer func() { brokerLayoutLockWait = prevWait }()
+
+		res, err := Apply(globalDir, rep)
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if res.DirsTightened != 0 {
+			t.Fatalf("DirsTightened = %d, want 0 while lock held", res.DirsTightened)
+		}
+		fi, err := os.Stat(lmDir)
+		if err != nil || fi.Mode().Perm() != 0o775 {
+			t.Fatalf("dir mode modified while lock held: %v (%v)", fi, err)
+		}
+		if _, err := os.Stat(filepath.Join(globalDir, ModeRepairLogName)); !os.IsNotExist(err) {
+			t.Fatalf("mode log should not be written while lock held: %v", err)
+		}
+	})
+
+	t.Run("concurrent Apply calls preserve all JSONL mode records", func(t *testing.T) {
+		oldMask := syscall.Umask(0o002)
+		defer syscall.Umask(oldMask)
+
+		globalDir := makeCleanGlobalDir(t)
+		lmDir := filepath.Join(globalDir, "launch-markers")
+		cacheDir := filepath.Join(globalDir, "cache")
+		for _, d := range []string{lmDir, cacheDir} {
+			if err := os.MkdirAll(d, 0o775); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(d, 0o775); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		fullRep, err := Scan(globalDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep1 := &Report{}
+		rep2 := &Report{}
+		for _, f := range fullRep.Findings {
+			switch f.Root {
+			case "launch-markers":
+				rep1.Findings = append(rep1.Findings, f)
+			case "cache":
+				rep2.Findings = append(rep2.Findings, f)
+			}
+		}
+		if len(rep1.Findings) != 1 || len(rep2.Findings) != 1 {
+			t.Fatalf("expected 1 finding each, got %d and %d", len(rep1.Findings), len(rep2.Findings))
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = Apply(globalDir, rep1)
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = Apply(globalDir, rep2)
+		}()
+		wg.Wait()
+
+		raw, err := os.ReadFile(filepath.Join(globalDir, ModeRepairLogName))
+		if err != nil {
+			t.Fatalf("read mode log: %v", err)
+		}
+		seen := make(map[string]bool)
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var rec ModeRepairRecord
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("invalid JSONL %q: %v", line, err)
+			}
+			seen[rec.Path] = true
+		}
+		if !seen["launch-markers"] || !seen["cache"] {
+			t.Fatalf("lost JSONL record under concurrent Apply: seen=%v raw=%s", seen, string(raw))
+		}
+	})
 }

@@ -40,14 +40,19 @@ import (
 
 const (
 	// brokerLayoutLockName is the cross-process lock file inside <globalDir>
-	// serializing marker migrations across broker processes (§5.2).
+	// serializing layout repairs across broker processes (§5.2, §6.2).
 	brokerLayoutLockName = ".broker-layout.lock"
 	// retiredMarkerBackupName is the backup copy written inside
 	// project-configs/<dirName>/.scion/ before removing the retired marker (§5.2).
 	retiredMarkerBackupName = "retired-workspace-marker"
-	// brokerLayoutLockWait bounds how long Apply waits for .broker-layout.lock.
-	brokerLayoutLockWait = 30 * time.Second
+	// permRepairBatchSize bounds simultaneously open directory FDs during
+	// applyPermissions so large brokers stay well below RLIMIT_NOFILE.
+	permRepairBatchSize = 64
 )
+
+// brokerLayoutLockWait bounds how long Apply waits for .broker-layout.lock.
+// Overridable in tests.
+var brokerLayoutLockWait = 30 * time.Second
 
 // Apply repairs Repairable findings in report under globalDir:
 //  1. Private-state directory permissions first, top-down (§4.4), clearing only
@@ -82,14 +87,30 @@ func Apply(globalDir string, report *Report) (*ApplyResult, error) {
 		}
 	}
 
+	if len(permFindings) == 0 && len(markerFindings) == 0 {
+		return res, nil
+	}
+
+	// Acquire .broker-layout.lock once across both permission tightening
+	// (including the layout-repair-modes.jsonl read-modify-write) and marker
+	// migration so concurrent broker processes sharing <globalDir> cannot race.
+	lockPath := filepath.Join(cleanGlobal, brokerLayoutLockName)
+	lk, err := filelock.Acquire(lockPath, 0o600, brokerLayoutLockWait)
+	if err != nil {
+		slog.Warn("broker layout: timed out or failed acquiring layout lock; skipping repair",
+			"lock", lockPath, "error", err)
+		return res, nil
+	}
+	defer lk.Unlock()
+
 	// Pass 1: permissions first, top-down (§4.4).
 	if len(permFindings) > 0 {
 		applyPermissions(cleanGlobal, parentDir, baseName, permFindings, res)
 	}
 
-	// Pass 2: retired markers second (§5.2), serialized by .broker-layout.lock.
+	// Pass 2: retired markers second (§5.2).
 	if len(markerFindings) > 0 {
-		applyMarkers(cleanGlobal, parentDir, baseName, markerFindings, res)
+		applyMarkers(parentDir, baseName, markerFindings, res)
 	}
 
 	return res, nil
@@ -109,6 +130,26 @@ func applyPermissions(cleanGlobal, parentDir, baseName string, findings []Findin
 	euid := uint32(os.Geteuid())
 	tightenedPerRoot := make(map[string]int)
 
+	for start := 0; start < len(findings); start += permRepairBatchSize {
+		end := start + permRepairBatchSize
+		if end > len(findings) {
+			end = len(findings)
+		}
+		applyPermissionsBatch(cleanGlobal, parentDir, baseName, euid, findings[start:end], tightenedPerRoot, res)
+	}
+
+	roots := make([]string, 0, len(tightenedPerRoot))
+	for root := range tightenedPerRoot {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	for _, root := range roots {
+		slog.Info("broker layout: tightened directories under root (g-w)",
+			"root", root, "count", tightenedPerRoot[root])
+	}
+}
+
+func applyPermissionsBatch(cleanGlobal, parentDir, baseName string, euid uint32, batch []Finding, tightenedPerRoot map[string]int, res *ApplyResult) {
 	type verifiedDir struct {
 		finding     Finding
 		dir         *scionfs.Dir
@@ -116,14 +157,14 @@ func applyPermissions(cleanGlobal, parentDir, baseName string, findings []Findin
 		curMode     uint32
 		newMode     uint32
 	}
-	var verified []verifiedDir
+	verified := make([]verifiedDir, 0, len(batch))
 	defer func() {
 		for _, v := range verified {
 			_ = v.dir.Close()
 		}
 	}()
 
-	for _, f := range findings {
+	for _, f := range batch {
 		relToGlobal, err := filepath.Rel(cleanGlobal, f.Path)
 		if err != nil || strings.HasPrefix(relToGlobal, "..") {
 			f.Disposition = Unrepairable
@@ -225,16 +266,6 @@ func applyPermissions(cleanGlobal, parentDir, baseName string, findings []Findin
 		slog.Debug("broker layout: tightened private-state directory (g-w)",
 			"root", f.Root, "path", f.Path, "old_mode", fmt.Sprintf("%04o", v.curMode), "new_mode", fmt.Sprintf("%04o", v.newMode))
 	}
-
-	roots := make([]string, 0, len(tightenedPerRoot))
-	for root := range tightenedPerRoot {
-		roots = append(roots, root)
-	}
-	sort.Strings(roots)
-	for _, root := range roots {
-		slog.Info("broker layout: tightened directories under root (g-w)",
-			"root", root, "count", tightenedPerRoot[root])
-	}
 }
 
 func appendModeRepairLog(parentDir, baseName string, records []ModeRepairRecord) error {
@@ -272,16 +303,7 @@ func appendModeRepairLog(parentDir, baseName string, records []ModeRepairRecord)
 	return gDir.WriteFileAtomic(ModeRepairLogName, buf.Bytes(), 0o600)
 }
 
-func applyMarkers(cleanGlobal, parentDir, baseName string, findings []Finding, res *ApplyResult) {
-	lockPath := filepath.Join(cleanGlobal, brokerLayoutLockName)
-	lk, err := filelock.Acquire(lockPath, 0o600, brokerLayoutLockWait)
-	if err != nil {
-		slog.Warn("broker layout: timed out or failed acquiring layout lock; skipping marker migration",
-			"lock", lockPath, "error", err)
-		return
-	}
-	defer lk.Unlock()
-
+func applyMarkers(parentDir, baseName string, findings []Finding, res *ApplyResult) {
 	bwRel := filepath.ToSlash(filepath.Join(baseName, config.BrokerWorkspacesDir))
 
 	for _, f := range findings {

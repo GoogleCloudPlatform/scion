@@ -344,7 +344,11 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	if in.Config != nil {
 		hubDefaults = in.Config.HubAgentDefaults
 	}
-	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(in.ProjectSlug, in.ProjectPath), hubDefaults); sce != nil {
+	layoutAgentName := in.Slug
+	if layoutAgentName == "" {
+		layoutAgentName = api.Slugify(in.Name)
+	}
+	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(in.ProjectSlug, in.ProjectPath), layoutAgentName, hubDefaults); sce != nil {
 		return nil, sce
 	}
 

@@ -129,7 +129,7 @@ func (s *Server) acquireLayoutRepairLock(ctx context.Context, wait time.Duration
 //   - Repairable findings + experiment OFF: refuses clearly naming the
 //     experiment without modifying disk.
 //   - Unrepairable findings remaining: refuses clearly without leaking host paths.
-func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug string, defaults *api.HubAgentDefaults) *startContextError {
+func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug, agentName string, defaults *api.HubAgentDefaults) *startContextError {
 	// Only run launch-time layout checks once startServices has completed the
 	// startup scan. Isolated handler unit tests that construct a Server via
 	// New() without startServices bypass startup hooks.
@@ -154,8 +154,8 @@ func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug str
 		}
 	}
 
-	repFindings := scopedRep.RepairableForLaunch(projectSlug)
-	unrepFindings := scopedRep.UnrepairableForLaunch(projectSlug)
+	repFindings := scopedRep.RepairableForLaunch(projectSlug, agentName)
+	unrepFindings := scopedRep.UnrepairableForLaunch(projectSlug, agentName)
 
 	// Fast path: no findings for this launch.
 	if len(repFindings) == 0 && len(unrepFindings) == 0 {
@@ -172,6 +172,12 @@ func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug str
 		repairEnabled := api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.BrokerLayoutRepair) ||
 			defaults.ExperimentEnabled(experiments.BrokerLayoutRepair)
 		if !repairEnabled {
+			if len(unrepFindings) > 0 {
+				for _, f := range unrepFindings {
+					slog.Error("broker layout: launch refused due to unrepairable finding", f.LogAttrs()...)
+				}
+				return brokerLayoutRefusal(unrepFindings, false)
+			}
 			return brokerLayoutRefusal(repFindings, true)
 		}
 
@@ -216,8 +222,8 @@ func (s *Server) checkAndRepairBrokerLayout(ctx context.Context, projectSlug str
 		}
 		s.updateLayoutState(fullRep)
 		scopedRep = fullRep
-		repFindings = scopedRep.RepairableForLaunch(projectSlug)
-		unrepFindings = scopedRep.UnrepairableForLaunch(projectSlug)
+		repFindings = scopedRep.RepairableForLaunch(projectSlug, agentName)
+		unrepFindings = scopedRep.UnrepairableForLaunch(projectSlug, agentName)
 	} else if s.layoutDegraded.Load() && !scopedRep.HasUnrepairableHost() {
 		if fullRep, fullErr := brokerlayout.Scan(globalDir); fullErr == nil {
 			s.updateLayoutState(fullRep)

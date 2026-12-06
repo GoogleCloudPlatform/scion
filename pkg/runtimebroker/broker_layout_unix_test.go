@@ -411,3 +411,106 @@ func TestBrokerLayoutUpgradeCombined_APlusB(t *testing.T) {
 		t.Fatalf("retired marker should be removed: %v", err)
 	}
 }
+
+func TestBrokerLayoutUpgradeGlobalAgentScope(t *testing.T) {
+	installUPGTestFixture(t, true)
+
+	oldMask := syscall.Umask(0o002)
+	defer syscall.Umask(oldMask)
+
+	home := t.TempDir()
+	globalDir := filepath.Join(home, ".scion")
+	agentsDir := filepath.Join(globalDir, "agents")
+	gRepair := filepath.Join(agentsDir, "g-repair")
+	gRepairHI := filepath.Join(gRepair, config.HarnessInputsRecordDirName)
+	gBad := filepath.Join(agentsDir, "g-bad")
+	gClean := filepath.Join(agentsDir, "g-clean")
+
+	for _, d := range []string{globalDir, agentsDir, gClean} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{gRepair, gRepairHI} {
+		if err := os.MkdirAll(d, 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o775); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(gBad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gBad, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, _ := newLayoutUpgradeTestServer(t, home)
+	if err := srv.startServices(context.Background(), false); err != nil {
+		t.Fatalf("startServices: %v", err)
+	}
+
+	dispatchGlobal := func(agentName string, repairEnabled bool) *httptest.ResponseRecorder {
+		var exps []string
+		if repairEnabled {
+			exps = []string{experiments.BrokerLayoutRepair}
+		}
+		reqBody := CreateAgentRequest{
+			Name:        agentName,
+			ProjectPath: globalDir,
+			Config: &CreateAgentConfig{
+				HubAgentDefaults: &api.HubAgentDefaults{
+					Experiments: exps,
+				},
+			},
+		}
+		data, err := json.Marshal(reqBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. g-repair with experiment OFF -> refused naming experiment, dir stays 0775.
+	recOff := dispatchGlobal("g-repair", false)
+	if recOff.Code != http.StatusPreconditionFailed || !strings.Contains(recOff.Body.String(), experiments.BrokerLayoutRepair) {
+		t.Fatalf("g-repair OFF = %d %s, want 412 naming %s", recOff.Code, recOff.Body.String(), experiments.BrokerLayoutRepair)
+	}
+	if fi, _ := os.Stat(gRepair); fi.Mode().Perm() != 0o775 {
+		t.Fatalf("g-repair mode changed while OFF: %04o", fi.Mode().Perm())
+	}
+
+	// 2. g-repair with experiment ON -> repairs g-repair & harness-inputs to 0755 and succeeds.
+	recOn := dispatchGlobal("g-repair", true)
+	if recOn.Code != http.StatusCreated && recOn.Code != http.StatusOK {
+		t.Fatalf("g-repair ON = %d %s, want 200/201", recOn.Code, recOn.Body.String())
+	}
+	for _, d := range []string{gRepair, gRepairHI} {
+		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o755 {
+			t.Fatalf("%s mode = %04o (%v), want 0755", d, fi.Mode().Perm(), err)
+		}
+	}
+
+	// 3. g-bad (0777 world-writable) -> refused with 412 even with experiment ON.
+	recBad := dispatchGlobal("g-bad", true)
+	if recBad.Code != http.StatusPreconditionFailed {
+		t.Fatalf("g-bad = %d %s, want 412", recBad.Code, recBad.Body.String())
+	}
+
+	// 4. g-clean (0755) -> succeeds without being blocked by unrelated g-bad.
+	recClean := dispatchGlobal("g-clean", true)
+	if recClean.Code != http.StatusCreated && recClean.Code != http.StatusOK {
+		t.Fatalf("g-clean = %d %s, want 200/201", recClean.Code, recClean.Body.String())
+	}
+}

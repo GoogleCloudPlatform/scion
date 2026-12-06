@@ -268,7 +268,11 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 
 	// Step 1b: launch-time layout re-check before writing the launch marker.
 	// Fast path (no findings) takes no lock and performs zero writes.
-	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(lc.req.ProjectSlug, lc.opts.ProjectPath), nil); sce != nil {
+	layoutAgentName := lc.key.Slug
+	if layoutAgentName == "" {
+		layoutAgentName = api.Slugify(lc.opts.Name)
+	}
+	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(lc.req.ProjectSlug, lc.opts.ProjectPath), layoutAgentName, nil); sce != nil {
 		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, sce.Message, "")
 		return
 	}

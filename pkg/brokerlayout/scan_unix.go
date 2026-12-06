@@ -110,6 +110,10 @@ func scan(globalDir string, scoped bool, projectSlug string) (*Report, error) {
 			})
 			return rep, nil
 		}
+		if errors.Is(err, fs.ErrPermission) {
+			rep.Findings = append(rep.Findings, classifyUnopenableDir(cleanGlobal, ".", ScopeHost, euid, nil))
+			return rep, nil
+		}
 		return nil, fmt.Errorf("broker layout scan: open %s: %w", cleanGlobal, err)
 	}
 	defer func() { _ = gDir.Close() }()
@@ -168,10 +172,45 @@ func (s *scanner) openAndAudit(parent *scionfs.Dir, rel, fullPath, root string, 
 			})
 			return nil, false
 		}
+		// Fail closed on EACCES or other open errors (e.g. foreign-owned 0700
+		// or owner-0000 directories) by falling back to Lstat on parent.
+		info, _ := parent.Lstat(rel)
+		s.report.Findings = append(s.report.Findings, classifyUnopenableDir(fullPath, root, scope, s.euid, info))
 		return nil, false
 	}
 	s.auditOpenDir(d, fullPath, root, maxDepth, scope)
 	return d, true
+}
+
+func classifyUnopenableDir(fullPath, root string, scope Scope, euid uint32, info fs.FileInfo) Finding {
+	if info == nil {
+		info, _ = os.Lstat(fullPath)
+	}
+	if info != nil {
+		if st, ok := info.Sys().(*unix.Stat_t); ok && st.Uid != euid {
+			return Finding{
+				Kind:        KindPrivateStateMode,
+				Disposition: Unrepairable,
+				Reason:      ReasonForeignOwner,
+				Path:        fullPath,
+				Root:        root,
+				Scope:       scope,
+				Remediation: fmt.Sprintf("verify ownership of %s (owned by uid %d, broker runs as uid %d) and chown to the broker user if appropriate", shellQuote(fullPath), st.Uid, euid),
+				uid:         st.Uid,
+				gid:         st.Gid,
+				mode:        uint32(st.Mode & 0o7777),
+			}
+		}
+	}
+	return Finding{
+		Kind:        KindPrivateStateMode,
+		Disposition: Unrepairable,
+		Reason:      ReasonUnreadable,
+		Path:        fullPath,
+		Root:        root,
+		Scope:       scope,
+		Remediation: fmt.Sprintf("restore owner read/search permissions on %s: chmod u+rx %s", shellQuote(fullPath), shellQuote(fullPath)),
+	}
 }
 
 func (s *scanner) auditOpenDir(d *scionfs.Dir, fullPath, root string, maxDepth int, scope Scope) {
