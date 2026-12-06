@@ -22,8 +22,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var messageGetJSON bool
-
 var messageGetCmd = &cobra.Command{
 	Use:   "get <message-id>",
 	Short: "Get a message by ID",
@@ -38,14 +36,10 @@ Examples:
 }
 
 func init() {
-	messageGetCmd.Flags().BoolVar(&messageGetJSON, "json", false, "Output message as JSON")
 	messageCmd.AddCommand(messageGetCmd)
 }
 
 func runMessageGet(cmd *cobra.Command, args []string) error {
-	if messageGetJSON {
-		outputFormat = "json"
-	}
 
 	_, client, err := requireHubClient()
 	if err != nil {

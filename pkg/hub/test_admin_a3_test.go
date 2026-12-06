@@ -836,7 +836,7 @@ func TestTestAdminA3_RuntimeSecretReadClamped(t *testing.T) {
 		a := &store.Agent{ID: agentID, Slug: "a3-rs-" + agentID[:6], Name: "a3 rs", ProjectID: own, Phase: string(state.PhaseRunning),
 			StateVersion: 1, Ancestry: []string{rootID}, Fixture: stamp, Created: time.Now(), Updated: time.Now()}
 		require.NoError(t, s.CreateAgent(ctx, a))
-		scopes, err := srv.authzService.clampTestAdminRootedScopes(ctx, a, ScopesForRole(AgentRoleFull))
+		scopes, err := srv.authzService.ClampTestAdminRootedScopes(ctx, a, ScopesForRole(AgentRoleFull))
 		require.NoError(t, err)
 		tok := srv.generateRecordedAgentToken(t, agentID, own, scopes, []string{rootID})
 		return doRequestWithAgentToken(t, srv, http.MethodPost, "/api/v1/agent/secrets", secretFetchRequest{Keys: []string{"A3_SECRET"}}, tok)
@@ -974,8 +974,9 @@ func TestTestAdminA3_UnverifiedKindGuardAnswerIsNeutral(t *testing.T) {
 
 	saved := srv.authzService
 	later := &a3LaterReadFaultStore{Store: s}
-	svc := NewAuthzService(later, saved.logger)
-	setAuthzTestAdminTier(svc, func(string) bool { return true }, time.Now)
+	svc := newAuthzServiceWith(later, saved.Logger(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	srv.authzService = svc
 	t.Cleanup(func() { srv.authzService = saved })
 
@@ -1044,8 +1045,9 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (0) admin tier on, every user read failing: the account-status gate's
 	// users-row read is the first user read in decide, and it refuses
 	// before step 0c.
-	unread := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
-	setAuthzTestAdminTier(unread, func(string) bool { return true }, time.Now)
+	unread := newAuthzServiceWith(newKindErrStore(s), srv.authzService.Logger(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	d = unread.Decide(ctx, req)
 	t.Logf("(0) user row unreadable, tier on: allowed=%v denied_by=%q reason=%q deny_cause=%q", d.Allowed, d.DeniedBy, d.Reason, d.DenyCause)
 	assert.False(t, d.Allowed)
@@ -1056,8 +1058,9 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (i) admin tier on, cold cache: the status gate's users-row read
 	// succeeds and the step 0c kind read after it fails.
 	laterOn := &a3LaterReadFaultStore{Store: s}
-	on := NewAuthzService(laterOn, srv.authzService.logger)
-	setAuthzTestAdminTier(on, func(string) bool { return true }, time.Now)
+	on := newAuthzServiceWith(laterOn, srv.authzService.Logger(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	laterOn.budget(1)
 	d = on.Decide(ctx, req)
 	t.Logf("(i) tier on: allowed=%v denied_by=%q reason=%q", d.Allowed, d.DeniedBy, d.Reason)
@@ -1069,7 +1072,7 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (ii) admin tier off (step 0c skipped), cold cache: the status gate's
 	// read succeeds and only the clamp's kind read can refuse.
 	laterOff := &a3LaterReadFaultStore{Store: s}
-	off := NewAuthzService(laterOff, srv.authzService.logger)
+	off := NewAuthzService(laterOff, srv.authzService.Logger())
 	laterOff.budget(1)
 	d = off.Decide(ctx, req)
 	t.Logf("(ii) tier off: allowed=%v denied_by=%q reason=%q deny_cause=%q", d.Allowed, d.DeniedBy, d.Reason, d.DenyCause)
@@ -1084,10 +1087,10 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// the same cache (as the row block does) turns the clamp's read into a
 	// cache hit; the status gate's users-row read is the only store read.
 	laterWarm := &a3LaterReadFaultStore{Store: s}
-	warm := NewAuthzService(laterWarm, srv.authzService.logger)
-	k, err := kindForPrincipalVia(ctx, s, warm.kindCache(), human.ID)
+	warm := NewAuthzService(laterWarm, srv.authzService.Logger())
+	k, err := kindForPrincipalVia(ctx, s, warm.KindCache(), human.ID)
 	require.NoError(t, err)
-	require.True(t, k.isHuman())
+	require.True(t, k.IsHuman())
 	laterWarm.budget(1)
 	d = warm.Decide(ctx, req)
 	t.Logf("(iv) warmed cache, tier off: allowed=%v denied_by=%q reason=%q", d.Allowed, d.DeniedBy, d.Reason)
@@ -1197,7 +1200,7 @@ func TestTestAdminA3_KindReadFailClosedRealWiring(t *testing.T) {
 		Resource: Resource{Type: "test_identity"}, Action: ActionIssue, Permission: permissionTestIdentityIssue,
 		TargetEvidence: hubCollectionEvidence(permissionTestIdentityIssue)}
 	require.True(t, srv.testAdminTierOn(), "the admin tier is on")
-	require.NotNil(t, srv.authzService.kindCache(), "the server's authorization service has the shared kind cache")
+	require.NotNil(t, srv.authzService.KindCache(), "the server's authorization service has the shared kind cache")
 
 	f.arm(human.ID)
 	f.budget(0)

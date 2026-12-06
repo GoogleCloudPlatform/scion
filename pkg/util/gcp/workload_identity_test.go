@@ -66,3 +66,52 @@ func TestIsWorkloadIdentityPoolPrincipal(t *testing.T) {
 		}
 	}
 }
+
+func TestIsValidGCPServiceAccountEmail(t *testing.T) {
+	valid := []string{
+		"worker@my-proj.iam.gserviceaccount.com",
+		"123456789-compute@developer.gserviceaccount.com",
+		"sa_1.test-2@sub.example.com",
+	}
+	for _, s := range valid {
+		if !IsValidGCPServiceAccountEmail(s) {
+			t.Errorf("IsValidGCPServiceAccountEmail(%q) = false, want true", s)
+		}
+		if !IsValidGCPIdentityValue(s) {
+			t.Errorf("IsValidGCPIdentityValue(%q) = false, want true", s)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"not-an-email",
+		"@example.com",
+		"user@",
+		"user@localhost",
+		"a@b@c.com",
+		"user@.example.com",
+		"user@example.com.",
+		"user@-example.com",
+		"user@example.com-",
+		"user@example..com",
+		"user name@example.com",
+		"user@example.com\n",
+		"user\x1b[31m@example.com",
+		"user\u202e@example.com",
+		"<script>@example.com",
+		"user/path@example.com",
+		strings.Repeat("a", 251) + "@b.com",
+	}
+	for _, s := range invalid {
+		if IsValidGCPServiceAccountEmail(s) {
+			t.Errorf("IsValidGCPServiceAccountEmail(%q) = true, want false", s)
+		}
+		if IsValidGCPIdentityValue(s) {
+			t.Errorf("IsValidGCPIdentityValue(%q) = true, want false", s)
+		}
+	}
+
+	if !IsValidGCPIdentityValue("my-proj.svc.id.goog") {
+		t.Error("IsValidGCPIdentityValue should accept a valid WI pool principal")
+	}
+}

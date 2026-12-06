@@ -205,7 +205,6 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Chain-level default rejection reason template returned on HTTP 422")
 	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Chain-level default advisory remediation template returned on HTTP 422")
 	cmd.Flags().Int64Var(&expectedRevision, "expected-revision", 0, "Require stored policy revision to match before updating")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 
 	return cmd
 }

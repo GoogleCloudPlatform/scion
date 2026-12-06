@@ -289,6 +289,18 @@ func phaseHasLiveOrTransitionalContainer(phase string) bool {
 	return false
 }
 
+// agentProvisionFailed reports whether agent is still in phase created after a
+// provision-only create whose broker provision failed (ptone/scion#7546). Such
+// an agent has nothing provisioned on the broker yet, so its first start
+// provisions from scratch and config edits apply directly rather than being
+// held for reincarnation.
+func agentProvisionFailed(agent *store.Agent) bool {
+	return agent != nil &&
+		state.Phase(agent.Phase) == state.PhaseCreated &&
+		agent.AppliedConfig != nil &&
+		agent.AppliedConfig.ProvisionFailed
+}
+
 // AgentEditability is the per-agent, per-caller result of the mutability
 // table, returned as "editability" on GET /api/v1/agents/{id}.
 type AgentEditability struct {
@@ -321,12 +333,17 @@ type FieldEditState struct {
 	// (ptone/scion#5605). The Edit page disables its Unlimited control.
 	UnlimitedUnsupported bool `json:"unlimitedUnsupported,omitempty"`
 	// SubfieldClearUnsupported is set on resources when the agent's broker
-	// does not advertise clearedResourceSubfields (or the agent has none):
-	// no start would apply a resources edit that leaves out a sub-field the
-	// agent stores (requests or limits cpu or memory, or disk), so such a
-	// clear takes effect only at the next reincarnation and the PATCH
-	// reports it in heldForReincarnate (ptone/scion#5676). The Edit page
-	// says so before a save.
+	// does not apply resources sub-field clears at start (needs both
+	// clearedFields and clearedResourceSubfields; false when unprovisioned):
+	// no start would apply a partial resources edit that leaves out a
+	// sub-field the agent stores (requests or limits cpu or memory, or disk)
+	// while keeping another sub-field set, so such a partial clear takes
+	// effect only at the next reincarnation and the PATCH reports it in
+	// heldForReincarnate (ptone/scion#5676). A whole-key clear (resources:
+	// null or {}) is governed by ClearNeedsReincarnate instead, which
+	// clearedFields alone satisfies (ptone/scion#6939). The Edit page checks
+	// ClearNeedsReincarnate for a whole-key clear and
+	// SubfieldClearUnsupported for a partial sub-field clear.
 	SubfieldClearUnsupported bool `json:"subfieldClearUnsupported,omitempty"`
 	// Reason explains a locked field.
 	Reason string `json:"reason,omitempty"`
@@ -368,8 +385,16 @@ func buildAgentEditability(agent *store.Agent, access agentEditAccess) *AgentEdi
 		Fields: make(map[string]FieldEditState, len(agentEditFields)),
 	}
 	live := phaseHasLiveOrTransitionalContainer(agent.Phase)
+	unprovisioned := agentProvisionFailed(agent)
 	for _, f := range agentEditFields {
 		d, reason := editDisposition(f, agent.Phase, deleted)
+		// A provision-rendered key on an agent whose provision-only create
+		// failed has never been rendered on the broker: its first start
+		// provisions from scratch, so the edit takes effect at the next start
+		// (ptone/scion#7546).
+		if d == EditReincarnate && unprovisioned && f.Tier == EditTierProvision {
+			d = EditNow
+		}
 		// A provision-rendered key the agent's broker re-renders at start
 		// takes effect at the next start when no container is live.
 		rerendered := d == EditReincarnate && !live && access.Broker.appliesAtStart(f.Key)
@@ -405,7 +430,7 @@ func buildAgentEditability(agent *store.Agent, access agentEditAccess) *AgentEdi
 		// merge keeps, and for a re-rendered key whose clear the start
 		// merge keeps too (agent_instructions, skills, services; the
 		// system prompt's clear is applied through cleared_fields).
-		clearHeld := (f.Tier == EditTierContainer && strings.HasPrefix(f.Key, agentConfigKeyPrefix)) || rerendered || rerenderedHeld
+		clearHeld := !unprovisioned && ((f.Tier == EditTierContainer && strings.HasPrefix(f.Key, agentConfigKeyPrefix)) || rerendered || rerenderedHeld)
 		st := FieldEditState{
 			Tier:                  f.Tier,
 			Disposition:           d,
@@ -418,7 +443,7 @@ func buildAgentEditability(agent *store.Agent, access agentEditAccess) *AgentEdi
 		if unlimitedCountFieldKeys[f.Key] && !access.Broker.UnlimitedCountLimits {
 			st.UnlimitedUnsupported = true
 		}
-		if f.Key == agentConfigKeyPrefix+"resources" && !access.Broker.resourceSubfieldClearAppliesAtStart() {
+		if !unprovisioned && f.Key == agentConfigKeyPrefix+"resources" && !access.Broker.resourceSubfieldClearAppliesAtStart() {
 			st.SubfieldClearUnsupported = true
 		}
 		// A resume continues the harness's conversation: whether a changed

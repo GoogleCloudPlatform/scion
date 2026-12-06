@@ -306,7 +306,7 @@ func (e *HTTPExecutor) resolveIdentityAndToken(ctx context.Context, hook *store.
 // the same cause, so a frequently firing hook cannot flood either. The next
 // record carries the number of refusals left out.
 func (e *HTTPExecutor) recordFireRefusal(ctx context.Context, hook *store.LifecycleHook, agent *store.Agent, trigger, saEmail string, action *store.LifecycleHookAction, denied *HookFireDeniedError) {
-	record, suppressed := e.refusals.admit(hook.ID, string(denied.Cause))
+	record, suppressed := e.refusals.Admit(hook.ID, string(denied.Cause))
 	if !record {
 		return
 	}

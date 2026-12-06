@@ -20,7 +20,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -33,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -819,19 +819,18 @@ func TestWriteRootFile_SwappedSymlinkAndSpecialFile(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = root.Close() }()
 
-		swap := func(name string) {
-			if name != "target" {
+		restore := scionfs.SetBeforeStepHookForTest(func(op, rel string) {
+			if op != "write_atomic_rename" || rel != "target" {
 				return
 			}
 			_ = os.Remove(targetPath)
 			_ = os.Symlink("sibling", targetPath)
-		}
-		rootFileBeforeOpenHook.Store(&swap)
-		t.Cleanup(func() { rootFileBeforeOpenHook.Store(nil) })
+		})
+		t.Cleanup(restore)
 
 		err = writeRootFile(root, "target", "new-val\n")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, unix.ELOOP, "in-root symlink must be refused directly by openat(O_NOFOLLOW)")
+		assert.ErrorIs(t, err, scionfs.ErrSymlink, "in-root symlink must be refused by scionfs")
 
 		gotSibling, err := os.ReadFile(filepath.Join(dir, "sibling"))
 		require.NoError(t, err)
@@ -859,15 +858,14 @@ func TestWriteRootFile_SwappedSymlinkAndSpecialFile(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = root.Close() }()
 
-		swap := func(name string) {
-			if name != "target" {
+		restore := scionfs.SetBeforeStepHookForTest(func(op, rel string) {
+			if op != "write_atomic_rename" || rel != "target" {
 				return
 			}
 			_ = os.Remove(targetPath)
 			_ = syscall.Mkfifo(targetPath, 0o600)
-		}
-		rootFileBeforeOpenHook.Store(&swap)
-		t.Cleanup(func() { rootFileBeforeOpenHook.Store(nil) })
+		})
+		t.Cleanup(restore)
 
 		runWithinTimeout(t, 2*time.Second, func() {
 			err := writeRootFile(root, "target", "new-val\n")
@@ -899,8 +897,8 @@ func TestWriteRootFile_SwappedSymlinkAndSpecialFile(t *testing.T) {
 			}
 		})
 
-		swap := func(name string) {
-			if name != "target" {
+		restore := scionfs.SetBeforeStepHookForTest(func(op, rel string) {
+			if op != "write_atomic_rename" || rel != "target" {
 				return
 			}
 			_ = os.Remove(targetPath)
@@ -911,9 +909,8 @@ func TestWriteRootFile_SwappedSymlinkAndSpecialFile(t *testing.T) {
 			if err == nil {
 				readerFile = f
 			}
-		}
-		rootFileBeforeOpenHook.Store(&swap)
-		t.Cleanup(func() { rootFileBeforeOpenHook.Store(nil) })
+		})
+		t.Cleanup(restore)
 
 		runWithinTimeout(t, 2*time.Second, func() {
 			err := writeRootFile(root, "target", "new-val\n")
@@ -983,7 +980,7 @@ func TestWriteRootFile_SwappedSymlinkAndSpecialFile(t *testing.T) {
 
 		err = writeRootFile(root, "symdir/item", "val\n")
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR), "expected ELOOP or ENOTDIR, got: %v", err)
+		assert.ErrorIs(t, err, scionfs.ErrSymlink, "expected ErrSymlink, got: %v", err)
 
 		entries, err := os.ReadDir(subDir)
 		require.NoError(t, err)

@@ -71,7 +71,7 @@ func resetAdminRoleFlags(t *testing.T) {
 		}
 		// Belt and braces: the shared variables themselves.
 		testIdentityIssueAdminRole, testIdentityWebCodeAdminRole, testIdentityAdminRole = "", "", ""
-		testIdentityPurpose, testIdentityOut, testIdentityJSON = "", "", false
+		testIdentityPurpose, testIdentityOut, outputJSONFlag = "", "", false
 		testIdentityTTL, testIdentityLifetime = 0, 0
 	})
 }

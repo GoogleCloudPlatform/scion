@@ -12,6 +12,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func envListToMap(env []string) map[string]string {
@@ -86,7 +87,7 @@ func TestBuildAgentEnv_BrokerModeSkipsConfigTZ(t *testing.T) {
 				t.Errorf("TZ must never be reported missing in broker mode; missing=%v warnings=%v", missing, warnings)
 			}
 			if !mapsEqual(cfg.Env, cfgBefore) {
-				t.Errorf("scionCfg.Env was mutated: got %v, want %v", cfg.Env, cfgBefore)
+				t.Errorf("scionCfg.Env was mutated: %s", testutil.DiffEnvMaps(cfgBefore, cfg.Env))
 			}
 		})
 	}
@@ -125,13 +126,13 @@ func TestResolveAuthEnvOverlay_BrokerModeSkipsHarnessConfigEntryTZ(t *testing.T)
 	opts := api.StartOptions{BrokerMode: true}
 	overlay, dropped := resolveAuthEnvOverlay(&opts, settings, "", "claude-cfg")
 	if _, ok := opts.Env["TZ"]; ok {
-		t.Errorf("broker mode: harness-config entry TZ merged into opts.Env: %v", opts.Env)
+		t.Errorf("broker mode: harness-config entry TZ merged into opts.Env: %s", testutil.FormatEnvMap(opts.Env))
 	}
 	if _, ok := overlay["TZ"]; ok {
-		t.Errorf("broker mode: harness-config entry TZ in the auth overlay: %v", overlay)
+		t.Errorf("broker mode: harness-config entry TZ in the auth overlay: %s", testutil.FormatEnvMap(overlay))
 	}
 	if opts.Env["OTHER"] != "kept" {
-		t.Errorf("broker mode: other entry keys must still merge; opts.Env=%v", opts.Env)
+		t.Errorf("broker mode: other entry keys must still merge; opts.Env=%s", testutil.FormatEnvMap(opts.Env))
 	}
 	want := []droppedBrokerEnv{{Key: "TZ", Value: "Europe/Paris", Layer: envLayerHarnessConfigEntry}}
 	if !slices.Equal(dropped, want) {

@@ -125,7 +125,6 @@ func TestPrompts_AutoConfirmWritesNothingToStdout(t *testing.T) {
 	defer func() { os.Stdout = origStdout }()
 
 	errOut := withPromptIO(t, strings.NewReader(""), false)
-	ShowSyncPlan(&SyncResult{ToRegister: []string{"a1"}}, true)
 	ShowLinkPrompt("widgets", true)
 	ShowProjectDeletePrompt("widgets", 2, nil, false, true)
 	_, _, _ = ShowMatchingProjectsPrompt("widgets", []ProjectMatch{{ID: "id-1", Name: "widgets"}}, "", true, false)

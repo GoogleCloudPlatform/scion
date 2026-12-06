@@ -273,7 +273,7 @@ func (s *Server) handleTestAdminResidue(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	k, err := s.kindForPrincipal(ctx, actor.ID())
-	if err != nil || !k.isHuman() {
+	if err != nil || !k.IsHuman() {
 		logAuthzDenial(r, actor, Resource{Type: permissions.ResourceTestIdentity}, Action("residue"), "caller is not a human user")
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "the residue report requires a human super-admin session",
 			map[string]interface{}{"reason": testAdminReasonCallerNotHuman})

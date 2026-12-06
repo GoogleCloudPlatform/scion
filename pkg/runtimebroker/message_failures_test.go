@@ -561,4 +561,48 @@ func TestSendMessage_VerifiedOutcomeWiring(t *testing.T) {
 			t.Fatalf("got Code=%q Reason=%q, want awaiting_session / not_ready", f.Code, f.Reason)
 		}
 	})
+
+	t.Run("buffered_container_not_running_reports_awaiting_session_and_reason", func(t *testing.T) {
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			if fn := agent.DeliveryFailureHandlerFromContext(ctx); fn != nil {
+				fn(errors.Join(agent.ErrContainerNotRunning, agent.ErrHarnessNotReady, agent.ErrAwaitingSession))
+			}
+			return nil
+		})
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "hello", MessageID: "msg-cnr-buf", ProjectID: "proj-1"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		reports := waitForReports(t, hubA, 1)
+		if len(reports[0].Failures) != 1 {
+			t.Fatalf("expected 1 failure, got %+v", reports[0].Failures)
+		}
+		f := reports[0].Failures[0]
+		if f.Code != hubclient.MessageFailureCodeAwaitingSession || f.Reason != "container_not_running" {
+			t.Fatalf("got Code=%q Reason=%q, want awaiting_session / container_not_running", f.Code, f.Reason)
+		}
+	})
+
+	t.Run("buffered_post_paste_partial_does_not_report_container_not_running", func(t *testing.T) {
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			if fn := agent.DeliveryFailureHandlerFromContext(ctx); fn != nil {
+				fn(&agent.PartialDeliveryError{Err: errors.New("container ctr-1 is not running")})
+			}
+			return nil
+		})
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "hello", MessageID: "msg-partial-buf", ProjectID: "proj-1"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		reports := waitForReports(t, hubA, 1)
+		if len(reports[0].Failures) != 1 {
+			t.Fatalf("expected 1 failure, got %+v", reports[0].Failures)
+		}
+		f := reports[0].Failures[0]
+		if f.Code != "" {
+			t.Fatalf("post-paste PartialDeliveryError must not set Code, got %q (reason %q)", f.Code, f.Reason)
+		}
+	})
 }

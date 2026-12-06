@@ -50,26 +50,15 @@ func initWithProjectID(t *testing.T, gitForm bool, projectID string, seed func(r
 		t.Fatalf("InitProject: %v", err)
 	}
 
-	if gitForm {
-		id, err := ReadProjectID(scionDir)
-		if err != nil {
-			t.Fatalf("ReadProjectID: %v", err)
-		}
-		ext, err := GetGitProjectExternalConfigDir(scionDir)
-		if err != nil {
-			t.Fatalf("GetGitProjectExternalConfigDir: %v", err)
-		}
-		return id, ext
-	}
-	marker, err := ReadProjectMarker(scionDir)
+	id, err := ReadProjectID(scionDir)
 	if err != nil {
-		t.Fatalf("ReadProjectMarker: %v", err)
+		t.Fatalf("ReadProjectID: %v", err)
 	}
-	ext, err := marker.ExternalProjectPath()
+	ext, err := GetGitProjectExternalConfigDir(scionDir)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("GetGitProjectExternalConfigDir: %v", err)
 	}
-	return marker.ProjectID, ext
+	return id, ext
 }
 
 func TestInitProject_ProjectIDOptionIsRecordedIdentity(t *testing.T) {
@@ -80,8 +69,8 @@ func TestInitProject_ProjectIDOptionIsRecordedIdentity(t *testing.T) {
 		name    string
 		gitForm bool
 	}{
-		{"project-id file", true},
-		{"marker file", false},
+		{"git project", true},
+		{"non-git project", false},
 	} {
 		t.Run(form.name+"/new project", func(t *testing.T) {
 			id, ext := initWithProjectID(t, form.gitForm, projectID, nil)
@@ -106,18 +95,10 @@ func TestInitProject_ProjectIDOptionIsRecordedIdentity(t *testing.T) {
 		t.Run(form.name+"/identity present", func(t *testing.T) {
 			seed := func(root string) {
 				scionPath := filepath.Join(root, DotScion)
-				if form.gitForm {
-					if err := os.MkdirAll(scionPath, 0755); err != nil {
-						t.Fatal(err)
-					}
-					if err := WriteProjectID(scionPath, otherID); err != nil {
-						t.Fatal(err)
-					}
-					return
+				if err := os.MkdirAll(scionPath, 0755); err != nil {
+					t.Fatal(err)
 				}
-				if err := WriteProjectMarker(scionPath, &ProjectMarker{
-					ProjectID: otherID, ProjectName: "other", ProjectSlug: "other",
-				}); err != nil {
+				if err := WriteProjectID(scionPath, otherID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -138,24 +119,16 @@ func TestInitProject_WithoutProjectIDKeepsPresentIdentity(t *testing.T) {
 		name    string
 		gitForm bool
 	}{
-		{"project-id file", true},
-		{"marker file", false},
+		{"git project", true},
+		{"non-git project", false},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			seed := func(root string) {
 				scionPath := filepath.Join(root, DotScion)
-				if form.gitForm {
-					if err := os.MkdirAll(scionPath, 0755); err != nil {
-						t.Fatal(err)
-					}
-					if err := WriteProjectID(scionPath, presentID); err != nil {
-						t.Fatal(err)
-					}
-					return
+				if err := os.MkdirAll(scionPath, 0755); err != nil {
+					t.Fatal(err)
 				}
-				if err := WriteProjectMarker(scionPath, &ProjectMarker{
-					ProjectID: presentID, ProjectName: "id-project", ProjectSlug: "id-project",
-				}); err != nil {
+				if err := WriteProjectID(scionPath, presentID); err != nil {
 					t.Fatal(err)
 				}
 			}

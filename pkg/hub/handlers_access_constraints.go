@@ -1595,7 +1595,7 @@ func (s *Server) buildAffectedPrincipal(
 		return ap
 	}
 
-	currentPerms, err := s.authzService.getEffectivePermissions(ctx, principalType, principalID, scopeType, scopeID)
+	currentPerms, err := s.authzService.GetEffectivePermissions(ctx, principalType, principalID, scopeType, scopeID)
 	if err != nil {
 		slog.Warn("preview: failed to resolve effective permissions",
 			"principalType", principalType, "principalID", principalID, "error", err)

@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -226,7 +227,7 @@ func normalizedAudits(records []*store.DecisionAuditRecord) []store.DecisionAudi
 // to a nested evaluation for a delegator inside the delegation ceiling).
 func isRelationshipCandidateCall(stack []string) bool {
 	for i := 0; i+1 < len(stack); i++ {
-		if frameMatches(stack[i], "evaluateRelationshipCandidates") && frameMatches(stack[i+1], "decideRequest") {
+		if frameMatches(stack[i], "EvaluateRelationshipCandidates") && frameMatches(stack[i+1], "DecideRequest") {
 			return true
 		}
 	}
@@ -237,7 +238,7 @@ func isRelationshipCandidateCall(stack []string) bool {
 // constraint load for the requester.
 func isDecideConstraintLoad(stack []string) bool {
 	for i := 0; i+1 < len(stack); i++ {
-		if frameMatches(stack[i], "accessConstraintRestrictions") && frameMatches(stack[i+1], "decideRequest") {
+		if frameMatches(stack[i], "AccessConstraintRestrictions") && frameMatches(stack[i+1], "DecideRequest") {
 			return true
 		}
 	}
@@ -356,14 +357,14 @@ func TestMemoInstall_RelationshipCandidatesNeverObserveMemo(t *testing.T) {
 	var projectAccessStageMemo int
 	for _, rec := range mstore.recordedCalls() {
 		candidate := isRelationshipCandidateCall(rec.stack)
-		ceiling := stackHas(rec.stack, "checkDelegationCeiling")
+		ceiling := stackHas(rec.stack, "CheckDelegationCeiling")
 		// The project-access stage is the one relationship stage that reads
 		// the requester's memo: it evaluates the requester's own access.
 		// The delegation ceiling's user hop (userRelationshipAuthority)
 		// also runs the stage, for the delegator rather than the requester
 		// (ptone/scion#3433): it reads no memo, like every other stage.
-		ceilingHopStage := stackHas(rec.stack, "userRelationshipAuthority")
-		projectAccessStage := candidate && stackHas(rec.stack, "relationshipProjectAccessStage") && !ceilingHopStage
+		ceilingHopStage := stackHas(rec.stack, "UserRelationshipAuthority")
+		projectAccessStage := candidate && stackHas(rec.stack, "RelationshipProjectAccessStage") && !ceilingHopStage
 		if projectAccessStage {
 			// The request context carries both keys; the stage must never
 			// reach the edges memo's only consumer, the delegation-edge
@@ -380,7 +381,7 @@ func TestMemoInstall_RelationshipCandidatesNeverObserveMemo(t *testing.T) {
 			switch {
 			case rec.method == "ListAccessConstraints" && stackHas(rec.stack, "SystemAuthorityProof"):
 				candidateViaSystemAuthority++
-			case rec.method == "ListAccessConstraints" && stackHas(rec.stack, "getEffectivePermissions"):
+			case rec.method == "ListAccessConstraints" && stackHas(rec.stack, "GetEffectivePermissions"):
 				candidateViaDelegatorPermissions++
 			case rec.method == "GetDelegationEdgesForDelegate":
 				candidateEdges++
@@ -398,7 +399,7 @@ func TestMemoInstall_RelationshipCandidatesNeverObserveMemo(t *testing.T) {
 		if rec.hasInputMemo && memoLoaders[rec.method] {
 			inputMemoSeen++
 			known := isPrincipalInputsLoad(rec.stack) || isDecideConstraintLoad(rec.stack) ||
-				stackHas(rec.stack, "applyListScopeConstraints") || stackHas(rec.stack, "relationshipProjectAccessStage")
+				stackHas(rec.stack, "applyListScopeConstraints") || stackHas(rec.stack, "RelationshipProjectAccessStage")
 			assert.True(t, known, "%s #%d observed the input memo outside its known consumers; stack: %v", rec.method, rec.n, rec.stack)
 		}
 	}
@@ -507,7 +508,7 @@ func TestMemoInstall_SourceAgentConstraintFaultStillDenies(t *testing.T) {
 	run := func(ctx context.Context) ([]Decision, []*store.DecisionAuditRecord, int) {
 		reached := 0
 		st := newMemoTestStore(s)
-		st.fault = countingFault("ListAccessConstraints", "relationshipSourceDelegationHolds", 0, &reached)
+		st.fault = countingFault("ListAccessConstraints", "RelationshipSourceDelegationHolds", 0, &reached)
 		authz, emit := newRecordingAuthz(st)
 		var out []Decision
 		for i := 0; i < n; i++ {
@@ -542,7 +543,7 @@ func TestMemoInstall_SourceAgentEdgeFaultNotServedFromMemo(t *testing.T) {
 	run := func(ctx context.Context) ([]Decision, []*store.DecisionAuditRecord, int) {
 		reached := 0
 		st := newMemoTestStore(s)
-		st.fault = onlyAtCall("GetDelegationEdgesForDelegate", "relationshipSourceDelegationHolds", 2, &reached)
+		st.fault = onlyAtCall("GetDelegationEdgesForDelegate", "RelationshipSourceDelegationHolds", 2, &reached)
 		authz, emit := newRecordingAuthz(st)
 		out := []Decision{f.decide(authz, ctx), f.decide(authz, ctx)}
 		return out, emit.snapshot(), reached
@@ -584,7 +585,7 @@ func TestMemoInstall_DelegationChainWalkMasksInputsIntrinsically(t *testing.T) {
 	mstore.mu.Unlock()
 	before := mstore.snapshotCounts()
 	for i := 0; i < 2; i++ {
-		allowed, reason, err := authz.walkDelegationChain(mctx, projectRes, ActionRead, "project.read", f.agentID, true, store.RoleScopeProject, f.projectID, nil)
+		allowed, reason, err := authz.WalkDelegationChain(mctx, projectRes, ActionRead, "project.read", f.agentID, true, store.RoleScopeProject, f.projectID, nil)
 		require.NoError(t, err)
 		require.True(t, allowed, "walk %d must allow: %q", i, reason)
 	}
@@ -624,7 +625,7 @@ func TestMemoInstall_ExecutionProjectAdmissionMasksInputsIntrinsically(t *testin
 	mstore.recordCalls = true
 	mstore.mu.Unlock()
 	before := mstore.countOf("ListAccessConstraints")
-	ok, reason := authz.executionProjectAdmission(mctx, principalContextForIdentity(f.agent), "skill.read")
+	ok, reason := authz.ExecutionProjectAdmission(mctx, principalContextForIdentity(f.agent), "skill.read")
 	require.True(t, ok, "admission must pass on system authority: %q", reason)
 
 	recs := mstore.recordedCalls()
@@ -671,13 +672,13 @@ func TestMemoInstall_ExecutionSourceResolverIsNotCached(t *testing.T) {
 	admissionEdgeLoads := func(ctx context.Context) int {
 		mstore := newMemoTestStore(s)
 		authz, _ := newRecordingAuthz(mstore)
-		_, err := authz.getCachedDelegationEdges(ctx, store.DelegationPrincipalAgent, sa.agentID)
+		_, err := authz.GetCachedDelegationEdges(ctx, store.DelegationPrincipalAgent, sa.agentID)
 		require.NoError(t, err)
 		mstore.mu.Lock()
 		mstore.recordCalls = true
 		mstore.mu.Unlock()
 		for i := 0; i < decisions; i++ {
-			ok, reason := authz.executionProjectAdmission(ctx, principalContextForIdentity(sa.agent), "skill.read")
+			ok, reason := authz.ExecutionProjectAdmission(ctx, principalContextForIdentity(sa.agent), "skill.read")
 			require.True(t, ok, "admission must pass on system authority: %q", reason)
 		}
 		n := 0
@@ -840,7 +841,7 @@ func capsParityPrincipals(t *testing.T, s store.Store) []capsParityPrincipal {
 func TestMemoInstall_CapabilitiesForActionsMatchesBaseline(t *testing.T) {
 	_, s := authzTestSetup(t)
 	bg := context.Background()
-	all := ResourceActions["agent"]
+	all := authz.ResourceActions["agent"]
 	require.Equal(t, ActionRead, all[0], "the agent action order starts with read")
 	sets := map[string][]Action{"read": all[:1], "rest": all[1:], "all": all}
 
@@ -918,7 +919,7 @@ func TestMemoInstall_BrokerOnBehalfOfMatchesBaseline(t *testing.T) {
 	_, ok := BrokerOnBehalfOfFromContext(oboCtx)
 	require.True(t, ok, "the ctx carries the on-behalf-of marker")
 
-	actions := ResourceActions["agent"]
+	actions := authz.ResourceActions["agent"]
 	resources := []Resource{f.agentRes, f.agentRes}
 	// run returns the GetEffectiveGroups count after each of the two calls,
 	// so a missing install at either call is visible on its own.
@@ -1296,9 +1297,9 @@ func TestMemoInstall_ListEndpointsLoadInputsOncePerRequest(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/N=%d", ep.name, n), func(t *testing.T) {
 				counts := func(masked bool) (map[string]int, int) {
 					mstore := newMemoTestStore(f.store)
-					orig := f.srv.authzService.store
-					f.srv.authzService.store = mstore
-					defer func() { f.srv.authzService.store = orig }()
+					orig := f.srv.authzService.Store()
+					f.srv.setTestAuthzStore(mstore)
+					defer func() { f.srv.setTestAuthzStore(orig) }()
 					r := runListRequest(t, f.srv, ep.path, auth, masked)
 					require.Equal(t, http.StatusOK, r.status, r.body)
 					return mstore.snapshotCounts(), len(r.audits)
@@ -1324,9 +1325,9 @@ func TestMemoInstall_ListEndpointsLoadInputsOncePerRequest(t *testing.T) {
 			tok := f.srv.generateRecordedAgentToken(t, selfID, f.project.ID, ScopesForRole(AgentRoleFull), []string{f.owner.ID})
 			counts := func(masked bool) (map[string]int, int) {
 				mstore := newMemoTestStore(f.store)
-				orig := f.srv.authzService.store
-				f.srv.authzService.store = mstore
-				defer func() { f.srv.authzService.store = orig }()
+				orig := f.srv.authzService.Store()
+				f.srv.setTestAuthzStore(mstore)
+				defer func() { f.srv.setTestAuthzStore(orig) }()
 				r := runListRequest(t, f.srv, f.listPath(""), agentListAuth(tok), masked)
 				require.Equal(t, http.StatusOK, r.status, r.body)
 				return mstore.snapshotCounts(), len(r.audits)
@@ -1369,7 +1370,7 @@ func TestMemoInstall_CapabilityFunctionsLoadInputsOncePerCall(t *testing.T) {
 			return a.ComputeCapabilitiesBatch(ctx, f.user, []Resource{f.agentRes, other}, "agent")
 		},
 		"actions": func(a *AuthzService, ctx context.Context) []*Capabilities {
-			return a.ComputeCapabilitiesForActions(ctx, f.user, []Resource{f.agentRes, other}, ResourceActions["agent"])
+			return a.ComputeCapabilitiesForActions(ctx, f.user, []Resource{f.agentRes, other}, authz.ResourceActions["agent"])
 		},
 	}
 	for _, name := range []string{"single", "scope", "batch", "actions"} {

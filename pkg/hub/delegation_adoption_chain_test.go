@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/delegationadoption"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -120,7 +121,7 @@ func TestAdoptedParentChildCeilingIsSubsetOfAncestors(t *testing.T) {
 
 	_, childEdge := f.childOf(t, f.legacy, "adopt-subset-x")
 	assert.Subset(t, lEdge.PermissionIDs, childEdge.PermissionIDs, "a new child of an adopted parent stays within it")
-	assert.Equal(t, hubDeliveryPermissionList, deliverOf(childEdge.PermissionIDs), "the adopted chain passes delivery eligibility")
+	assert.Equal(t, authz.HubDeliveryPermissionList, deliverOf(childEdge.PermissionIDs), "the adopted chain passes delivery eligibility")
 }
 
 // Parity: the adopted full ceiling is what a session-created full parent
@@ -147,7 +148,7 @@ func TestAdoptedEdgeMatchesNewChildParity(t *testing.T) {
 			childAtV1 = append(childAtV1, id)
 			continue
 		}
-		assert.True(t, legacyChainExcludedPermissions[id], "%s is left out of the adopted ceiling but held by unrecorded chains", id)
+		assert.True(t, authz.LegacyChainExcludedPermissions[id], "%s is left out of the adopted ceiling but held by unrecorded chains", id)
 	}
 	assert.Equal(t, childAtV1, withoutUse)
 	assert.True(t, roleFitsCeiling(adopted.EffectCeiling, AgentRoleFull))
@@ -219,7 +220,7 @@ func TestAdoptedEdgeDeniesOtherProject(t *testing.T) {
 		CreateAgentRequest{Name: "adopt-proj-x"}, f.agentToken(t, f.legacy.ID))
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	var cause DenyCause
-	allowed, _, err := f.srv.authzService.walkDelegationChainWithCause(ctx, Resource{Type: "agent", ParentType: "project", ParentID: other.ID},
+	allowed, _, err := f.srv.authzService.WalkDelegationChainWithCause(ctx, Resource{Type: "agent", ParentType: "project", ParentID: other.ID},
 		ActionCreate, "agent.create", f.legacy.ID, false, store.RoleScopeProject, other.ID, nil, &cause)
 	require.NoError(t, err)
 	assert.False(t, allowed, "the adopted edge supplies nothing in another project")

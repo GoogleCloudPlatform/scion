@@ -1807,3 +1807,75 @@ func TestDeliverExec_VerifyHookPreStartNotReady(t *testing.T) {
 		}
 	})
 }
+
+func TestErrContainerNotRunning_PrePasteVsPostPaste(t *testing.T) {
+	t.Run("errNoRunningContainer matches both ErrAgentNotFound and ErrContainerNotRunning", func(t *testing.T) {
+		err := errNoRunningContainer("agent-1")
+		if !errors.Is(err, ErrAgentNotFound) {
+			t.Fatalf("expected ErrAgentNotFound, got %v", err)
+		}
+		if !errors.Is(err, ErrContainerNotRunning) {
+			t.Fatalf("expected ErrContainerNotRunning, got %v", err)
+		}
+	})
+
+	t.Run("verify=hook pre-start stopped container wraps ErrContainerNotRunning", func(t *testing.T) {
+		const hookCapsJSON = `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n"
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-stop", Name: "hook-stop", ContainerID: "ctr-hook-stop", ContainerStatus: "running"}},
+			listHandler: func(call int) ([]api.AgentInfo, error) {
+				if call == 1 {
+					return []api.AgentInfo{{ID: "hook-stop", Name: "hook-stop", ContainerID: "ctr-hook-stop", ContainerStatus: "running"}}, nil
+				}
+				return []api.AgentInfo{{ID: "hook-stop", Name: "hook-stop", ContainerID: "ctr-hook-stop", ContainerStatus: "Exited (0)"}}, nil
+			},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return hookCapsJSON, nil
+				}
+				t.Fatalf("unexpected exec after container stopped: %v", cmd)
+				return "", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		err := mgr.Message(context.Background(), "hook-stop", "", "hello", true)
+		if !errors.Is(err, ErrContainerNotRunning) {
+			t.Fatalf("expected ErrContainerNotRunning, got %v", err)
+		}
+		if !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("expected ErrAwaitingSession, got %v", err)
+		}
+	})
+
+	t.Run("execDeliveryError wraps pre-paste container-not-running but not daemon-down or post-paste", func(t *testing.T) {
+		prePaste := execDeliveryError(context.Background(), "a1", []string{"Enter"},
+			errors.New("Error response from daemon: container ctr-1 is not running"))
+		if !errors.Is(prePaste, ErrContainerNotRunning) {
+			t.Fatalf("expected pre-paste container-not-running to wrap ErrContainerNotRunning, got %v", prePaste)
+		}
+		var partial *PartialDeliveryError
+		if errors.As(prePaste, &partial) {
+			t.Fatalf("pre-paste error must not be PartialDeliveryError: %v", prePaste)
+		}
+
+		daemonDown := execDeliveryError(context.Background(), "a1", []string{"Enter"},
+			errors.New("Cannot connect: docker daemon is not running"))
+		if errors.Is(daemonDown, ErrContainerNotRunning) {
+			t.Fatalf("daemon-down error must not wrap ErrContainerNotRunning, got %v", daemonDown)
+		}
+
+		postPaste := execDeliveryError(context.Background(), "a1", []string{"Enter"},
+			&tmuxdeliver.PartialError{
+				Stage: tmuxdeliver.StageSubmit,
+				Err:   errors.New("Error response from daemon: container ctr-1 is not running"),
+			})
+		if !errors.As(postPaste, &partial) {
+			t.Fatalf("post-paste error must be PartialDeliveryError, got %v", postPaste)
+		}
+		if errors.Is(postPaste, ErrContainerNotRunning) {
+			t.Fatalf("post-paste PartialDeliveryError must NEVER wrap ErrContainerNotRunning: %v", postPaste)
+		}
+	})
+}

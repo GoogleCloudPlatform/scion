@@ -55,15 +55,13 @@ var (
 	entryAbsent scionEntryState = func(t *testing.T, ws string) { clearEntry(t, ws) }
 	entryMarker scionEntryState = func(t *testing.T, ws string) {
 		clearEntry(t, ws)
-		m := &config.ProjectMarker{ProjectID: recordHubID, ProjectName: "proj", ProjectSlug: "proj"}
-		if err := config.WriteProjectMarker(filepath.Join(ws, ".scion"), m); err != nil {
+		if err := os.WriteFile(filepath.Join(ws, ".scion"), []byte("project-id: "+recordHubID+"\nproject-slug: proj\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	entryMarkerEdited scionEntryState = func(t *testing.T, ws string) {
 		clearEntry(t, ws)
-		m := &config.ProjectMarker{ProjectID: recordHubID, ProjectName: "other", ProjectSlug: "other"}
-		if err := config.WriteProjectMarker(filepath.Join(ws, ".scion"), m); err != nil {
+		if err := os.WriteFile(filepath.Join(ws, ".scion"), []byte("project-id: "+recordHubID+"\nproject-slug: other\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -243,8 +241,8 @@ func TestWorkspaceConfigRecord_MarkerReplacedByDirectoryRefused(t *testing.T) {
 			"config": {"template": "claude", "sharedWorkspace": true}}`
 	}
 	postCreateAgent(t, srv, body("first"))
-	if !config.IsProjectMarkerFile(filepath.Join(ws, ".scion")) {
-		t.Fatal("fixture: the first create should leave a .scion marker")
+	if _, err := os.Lstat(filepath.Join(ws, ".scion")); !os.IsNotExist(err) {
+		t.Fatalf("fixture: the first create should leave no .scion file in workspace, stat err = %v", err)
 	}
 	mgr.provisionCalled = false
 
@@ -288,15 +286,15 @@ func TestRecordHubProjectFilesChecked_ChangeDuringWriteRefused(t *testing.T) {
 	ws := hubWorkspace(t)
 	in := startContextInputs{AgentID: "a1", ProjectPath: ws, ProjectID: recordHubID, ProjectSlug: "proj"}
 
-	// absent -> marker written by the broker: recorded.
+	// absent -> stays absent (no marker written by the broker): recorded.
 	if err := srv.recordHubProjectFilesChecked(context.Background(), in); err != nil {
 		t.Fatalf("first record: %v", err)
 	}
-	if !config.IsProjectMarkerFile(filepath.Join(ws, ".scion")) {
-		t.Fatal("fixture: expected the broker to write a marker")
+	if _, err := os.Lstat(filepath.Join(ws, ".scion")); !os.IsNotExist(err) {
+		t.Fatalf("fixture: expected no .scion entry written by the broker, stat err = %v", err)
 	}
 	recorded, _, err := checkWorkspaceConfigRecordState(ws, recordHubID)
-	if err != nil || recorded.Kind != workspaceConfigMarker {
+	if err != nil || recorded.Kind != workspaceConfigAbsent {
 		t.Fatalf("recorded state = %+v, %v", recorded, err)
 	}
 
@@ -333,9 +331,9 @@ func TestBrokerWorkspaceConfigChange(t *testing.T) {
 		want          bool
 	}{
 		{"unchanged", dirNoID, dirNoID, "proj", true},
-		{"marker written where absent", absent, own, "proj", true},
+		{"marker written where absent", absent, own, "proj", false},
 		{"marker for another slug", absent, own, "other", false},
-		{"stale marker rewritten", workspaceConfigState{Kind: workspaceConfigMarker, Detail: "x"}, own, "proj", true},
+		{"stale marker rewritten", workspaceConfigState{Kind: workspaceConfigMarker, Detail: "x"}, own, "proj", false},
 		{"project-id written into an existing directory", dirNoID, dirHub, "proj", true},
 		{"stale project-id rewritten", dirOther, dirHub, "proj", true},
 		{"directory with another id", dirNoID, dirOther, "proj", false},

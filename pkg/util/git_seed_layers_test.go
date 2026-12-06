@@ -21,12 +21,56 @@ package util
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// seedLayersGitTimeout and seedLayersGitWaitDelay bound every git command run
+// by seedLayersRepo so a hung git child or a descendant holding stdout/stderr
+// open fails fast instead of blocking until the CI watchdog. Overridden in tests.
+var (
+	seedLayersGitTimeout   = 30 * time.Second
+	seedLayersGitWaitDelay = 5 * time.Second
+)
+
+// runSeedLayersGit runs git for test fixture setup with a per-command timeout,
+// WaitDelay, null stdin (os/exec connects nil Stdin to os.DevNull), HostGitArgs
+// pins plus gc.auto=0, and a scrubbed environment with terminal prompts off.
+func runSeedLayersGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, seedLayersGitTimeout)
+	defer cancel()
+	full := append(append(HostGitArgs(), "-c", "gc.auto=0"), args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = dir
+	cmd.Stdin = nil // os/exec attaches os.DevNull
+	cmd.WaitDelay = seedLayersGitWaitDelay
+	env := HostGitEnv(os.Environ())
+	for _, kv := range [][2]string{
+		{"GIT_CONFIG_GLOBAL", os.DevNull},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_TERMINAL_PROMPT", "0"},
+		{"GIT_AUTHOR_NAME", "t"},
+		{"GIT_AUTHOR_EMAIL", "t@example.com"},
+		{"GIT_COMMITTER_NAME", "t"},
+		{"GIT_COMMITTER_EMAIL", "t@example.com"},
+	} {
+		env = setEnvValue(env, kv[0], kv[1])
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			return out, fmt.Errorf("git %v: %w: %w", args, ctxErr, err)
+		}
+		return out, fmt.Errorf("git %v: %w", args, err)
+	}
+	return out, nil
+}
 
 // seedLayersRepo makes a repository with one commit and a linked worktree, and
 // returns its common dir, the worktree path and the worktree's admin name.
@@ -39,12 +83,8 @@ func seedLayersRepo(t *testing.T) (commonDir, worktree, adminName string) {
 	repo := filepath.Join(root, "repo")
 	run := func(dir string, args ...string) {
 		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
-			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+		if out, err := runSeedLayersGit(t.Context(), dir, args...); err != nil {
+			t.Fatalf("%v\n%s", err, out)
 		}
 	}
 	run(root, "init", "-q", "-b", "main", repo)
@@ -285,4 +325,203 @@ func TestCheckSeedRepoConfigLayers_JoinsLayersWithoutRunningGit(t *testing.T) {
 	if !strings.Contains(msg, "core.pager (a command or hook-location setting, never given to agents): remove each from the git config file that sets it, in "+seedLayerOwnWorktree+".") || !strings.HasSuffix(msg, refusalsGitChecksNote) {
 		t.Errorf("text lacks the per-layer remedy or the note: %s", msg)
 	}
+}
+
+func seedFakeScriptOnPath(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func killRecordedPID(t *testing.T, pidFile string) {
+	t.Helper()
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		var pid int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
+			return
+		}
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+}
+
+func overrideDuration(t *testing.T, target *time.Duration, d time.Duration) {
+	t.Helper()
+	orig := *target
+	*target = d
+	t.Cleanup(func() { *target = orig })
+}
+
+func holdPipeScript(pidFile string) string {
+	return "#!/bin/sh\nsleep 30 &\necho $! > '" + pidFile + "'\nexit 0\n"
+}
+
+func TestSeedLayersGit_TimeoutFailsFast(t *testing.T) {
+	overrideDuration(t, &seedLayersGitTimeout, 150*time.Millisecond)
+	seedFakeScriptOnPath(t, "#!/bin/sh\nexec sleep 30\n")
+	start := time.Now()
+	_, err := runSeedLayersGit(t.Context(), t.TempDir(), "status")
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("runSeedLayersGit took %v, want fast failure on timeout", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestSeedLayersGit_WaitDelayBoundsHeldPipes(t *testing.T) {
+	overrideDuration(t, &seedLayersGitWaitDelay, 150*time.Millisecond)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "hold.pid")
+	killRecordedPID(t, pidFile)
+	seedFakeScriptOnPath(t, holdPipeScript(pidFile))
+	start := time.Now()
+	_, err := runSeedLayersGit(t.Context(), dir, "status")
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("runSeedLayersGit took %v, want fast failure on WaitDelay", elapsed)
+	}
+	if !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("error = %v, want exec.ErrWaitDelay", err)
+	}
+}
+
+func TestSeedLayersGit_HardensEnvAndArgs(t *testing.T) {
+	t.Setenv("GIT_DIR", "/bogus-git-dir")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath=/tmp/evil'")
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	t.Setenv("GIT_EDITOR", "vi")
+	seedFakeScriptOnPath(t, "#!/bin/sh\nprintf 'GIT_DIR=%s\\nGIT_CONFIG_PARAMETERS=%s\\nGIT_TERMINAL_PROMPT=%s\\nGIT_EDITOR=%s\\nGIT_CONFIG_GLOBAL=%s\\nGIT_CONFIG_NOSYSTEM=%s\\nARGV=%s\\n' \"$GIT_DIR\" \"$GIT_CONFIG_PARAMETERS\" \"$GIT_TERMINAL_PROMPT\" \"$GIT_EDITOR\" \"$GIT_CONFIG_GLOBAL\" \"$GIT_CONFIG_NOSYSTEM\" \"$*\"\n")
+	out, err := runSeedLayersGit(t.Context(), t.TempDir(), "init", "-q")
+	if err != nil {
+		t.Fatalf("runSeedLayersGit: %v\n%s", err, out)
+	}
+	got := string(out)
+	for _, want := range []string{
+		"GIT_DIR=\n",
+		"GIT_CONFIG_PARAMETERS=\n",
+		"GIT_TERMINAL_PROMPT=0\n",
+		"GIT_EDITOR=\n",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull + "\n",
+		"GIT_CONFIG_NOSYSTEM=1\n",
+		"ARGV=" + strings.Join(append(HostGitArgs(), "-c", "gc.auto=0", "init", "-q"), " ") + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q\nfull output:\n%s", want, got)
+		}
+	}
+}
+
+func TestCheckSeedRepoConfigLayers_CrossCheckTimeoutAndWaitDelay(t *testing.T) {
+	t.Run("default timeout on unbounded context", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		overrideDuration(t, &hostGitCheckTimeout, 150*time.Millisecond)
+		seedFakeScriptOnPath(t, "#!/bin/sh\nexec sleep 30\n")
+		start := time.Now()
+		err := CheckSeedRepoConfigLayers(context.Background(), commonDir, "", false)
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on timeout", elapsed)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+	t.Run("caller deadline respected", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		seedFakeScriptOnPath(t, "#!/bin/sh\nexec sleep 30\n")
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err := CheckSeedRepoConfigLayers(ctx, commonDir, "", false)
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on caller deadline", elapsed)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+	t.Run("waitdelay bounds held stdout pipe", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		overrideDuration(t, &hostGitCheckWaitDelay, 150*time.Millisecond)
+		pidFile := filepath.Join(t.TempDir(), "hold.pid")
+		killRecordedPID(t, pidFile)
+		seedFakeScriptOnPath(t, holdPipeScript(pidFile))
+		start := time.Now()
+		err := CheckSeedRepoConfigLayers(context.Background(), commonDir, "", false)
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on WaitDelay", elapsed)
+		}
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("error = %v, want exec.ErrWaitDelay", err)
+		}
+	})
+}
+
+func TestCheckSeedSubmodules_GitlinksTimeoutAndWaitDelay(t *testing.T) {
+	t.Run("default timeout on unbounded context", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		overrideDuration(t, &hostGitCheckTimeout, 150*time.Millisecond)
+		seedFakeScriptOnPath(t, "#!/bin/sh\nexec sleep 30\n")
+		start := time.Now()
+		err := CheckSeedSubmodules(context.Background(), commonDir, filepath.Dir(commonDir), "")
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on timeout", elapsed)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+	t.Run("waitdelay bounds held stdout pipe", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		overrideDuration(t, &hostGitCheckWaitDelay, 150*time.Millisecond)
+		pidFile := filepath.Join(t.TempDir(), "hold.pid")
+		killRecordedPID(t, pidFile)
+		seedFakeScriptOnPath(t, holdPipeScript(pidFile))
+		start := time.Now()
+		err := CheckSeedSubmodules(context.Background(), commonDir, filepath.Dir(commonDir), "")
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on WaitDelay", elapsed)
+		}
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("error = %v, want exec.ErrWaitDelay", err)
+		}
+	})
+}
+
+func TestReadFilterPins_TimeoutAndWaitDelay(t *testing.T) {
+	t.Run("default timeout on unbounded context", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		overrideDuration(t, &hostGitCheckTimeout, 150*time.Millisecond)
+		seedFakeScriptOnPath(t, "#!/bin/sh\nexec sleep 30\n")
+		start := time.Now()
+		_, err := readFilterPins(context.Background(), commonDir, HostGitArgs(), HostGitEnv(os.Environ()))
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on timeout", elapsed)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+	t.Run("waitdelay bounds held stdout pipe", func(t *testing.T) {
+		commonDir, _, _ := seedLayersRepo(t)
+		overrideDuration(t, &hostGitCheckWaitDelay, 150*time.Millisecond)
+		pidFile := filepath.Join(t.TempDir(), "hold.pid")
+		killRecordedPID(t, pidFile)
+		seedFakeScriptOnPath(t, holdPipeScript(pidFile))
+		start := time.Now()
+		_, err := readFilterPins(context.Background(), commonDir, HostGitArgs(), HostGitEnv(os.Environ()))
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("took %v, want fast failure on WaitDelay", elapsed)
+		}
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("error = %v, want exec.ErrWaitDelay", err)
+		}
+	})
 }

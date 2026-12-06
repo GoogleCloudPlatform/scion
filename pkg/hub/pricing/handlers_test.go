@@ -899,6 +899,13 @@ func TestHandlers_TextFieldLengthCaps(t *testing.T) {
 			},
 		},
 		{
+			name: "service_tier too long",
+			req: OverrideRequest{
+				ModelKey: "claude-sonnet-4-6", Provider: "anthropic", ServiceTier: overProvider,
+				EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+			},
+		},
+		{
 			name: "notes too long",
 			req: OverrideRequest{
 				ModelKey: "claude-sonnet-4-6", Provider: "anthropic",
@@ -962,6 +969,13 @@ func TestHandlers_TextFieldLengthCaps(t *testing.T) {
 		Notes: overNotes,
 	}, map[string]string{"If-Match": ovETag})
 	assert.Equal(t, http.StatusBadRequest, putOvBad.Code)
+
+	putOvBadTier := doPricingReq(t, h.HandleOverrideByID, http.MethodPut, "/api/v1/admin/pricing/overrides/"+ov.ID, OverrideRequest{
+		ModelKey: "claude-sonnet-4-6", Provider: "anthropic", ServiceTier: overProvider,
+		EffectiveFrom: "2026-12-01T00:00:00Z", InputPer1M: "1", OutputPer1M: "2",
+	}, map[string]string{"If-Match": ovETag})
+	assert.Equal(t, http.StatusBadRequest, putOvBadTier.Code)
+	assert.Contains(t, putOvBadTier.Body.String(), "service_tier exceeds maximum length")
 
 	alRec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
 		Alias: "cap-test-alias", ModelKey: "claude-sonnet-4-6",

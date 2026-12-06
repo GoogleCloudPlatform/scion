@@ -2105,13 +2105,13 @@ func TestTriggerWebhookCLI_GetAndOneCallCreate(t *testing.T) {
 	t.Cleanup(func() { clitime.SetZone(prevZone) })
 
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origWhName, origWhDesc := triggerWebhookName, triggerWebhookDescription
 	origWhAgent, origWhToSelf, origWhMsg := triggerWebhookAgent, triggerWebhookToSelf, triggerWebhookMessage
 	origWhInt, origWhWake := triggerWebhookInterrupt, triggerWebhookWake
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerWebhookName, triggerWebhookDescription = origWhName, origWhDesc
 		triggerWebhookAgent, triggerWebhookToSelf, triggerWebhookMessage = origWhAgent, origWhToSelf, origWhMsg
 		triggerWebhookInterrupt, triggerWebhookWake = origWhInt, origWhWake
@@ -2203,7 +2203,7 @@ func TestTriggerWebhookCLI_GetAndOneCallCreate(t *testing.T) {
 
 	resetCreateFlags := func() {
 		outputFormat = ""
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		triggerWebhookName = "github-ci"
 		triggerWebhookDescription = "Signed CI ingress"
 		triggerWebhookAgent = ""
@@ -2287,7 +2287,7 @@ func TestTriggerWebhookCLI_GetAndOneCallCreate(t *testing.T) {
 	t.Run("one-call create with --agent UUID and --json", func(t *testing.T) {
 		resetCreateFlags()
 		seenCreateReqs = nil
-		triggerOutputJSON = true
+		outputJSONFlag = true
 		triggerWebhookAgent = agentUUID
 		triggerWebhookMessage = "Deploy hook arrived"
 
@@ -2325,7 +2325,7 @@ func TestTriggerWebhookCLI_GetAndOneCallCreate(t *testing.T) {
 		assert.Contains(t, getOut, "Received:       7 (rejected: 1)")
 		assert.NotContains(t, getOut, "secret-shown-once-xyz")
 
-		triggerOutputJSON = true
+		outputJSONFlag = true
 		getJSON := captureStdout(t, func() {
 			require.NoError(t, runTriggerWebhookGet(triggerWebhookGetCmd, []string{epID[:8]}))
 		})
@@ -2335,7 +2335,7 @@ func TestTriggerWebhookCLI_GetAndOneCallCreate(t *testing.T) {
 		assert.Equal(t, "github-ci", gotEP.Name)
 		assert.Equal(t, 2, gotEP.SecretVersion)
 
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		err := runTriggerWebhookGet(triggerWebhookGetCmd, []string{"hidden-other"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "owned by this agent")
@@ -2377,14 +2377,14 @@ func TestTriggerCLI_JSONFlagEverywhere(t *testing.T) {
 	t.Cleanup(clitime.SetNow(func() time.Time { return fixedNow }))
 
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origName, origWebhook, origAgent, origMsg := triggerName, triggerWebhookRef, triggerAgent, triggerMessage
 	origWhere, origWhereFile, origSubj := triggerWhereRules, triggerWhereFile, triggerSubjectExpr
 	origWhName := triggerWebhookName
 	origEvPayload := triggerEventPayloadOnly
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerName, triggerWebhookRef, triggerAgent, triggerMessage = origName, origWebhook, origAgent, origMsg
 		triggerWhereRules, triggerWhereFile, triggerSubjectExpr = origWhere, origWhereFile, origSubj
 		triggerWebhookName = origWhName
@@ -2468,9 +2468,9 @@ func TestTriggerCLI_JSONFlagEverywhere(t *testing.T) {
 	}, hubsync.CredentialKindOAuth)
 
 	// Every leaf subcommand under `scion trigger` must expose `--json` via inherited/local flags
-	// and emit valid JSON when `triggerOutputJSON = true` (even when `outputFormat == ""`).
+	// and emit valid JSON when `outputJSONFlag = true` (even when `outputFormat == ""`).
 	outputFormat = ""
-	triggerOutputJSON = true
+	outputJSONFlag = true
 	triggerName = "t1"
 	triggerWebhookRef = epID
 	triggerAgent = "lead"
@@ -2536,14 +2536,14 @@ func TestTriggerEventAndHistoryCLI_SanitizesTerminalControlAndBidiCharacters(t *
 	t.Cleanup(func() { textOutputIsTerminal = origIsTTY })
 
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origEvPayload := triggerEventPayloadOnly
 	origEvSource, origEvWebhook, origEvStatus, origEvSince := triggerEventListSource, triggerEventListWebhook, triggerEventListStatus, triggerEventListSince
 	origEvLimit, origEvCursor := triggerEventListLimit, triggerEventListCursor
 	origHistLimit, origHistCursor := triggerHistoryLimit, triggerHistoryCursor
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerEventPayloadOnly = origEvPayload
 		triggerEventListSource, triggerEventListWebhook, triggerEventListStatus, triggerEventListSince = origEvSource, origEvWebhook, origEvStatus, origEvSince
 		triggerEventListLimit, triggerEventListCursor = origEvLimit, origEvCursor
@@ -2654,7 +2654,7 @@ func TestTriggerEventAndHistoryCLI_SanitizesTerminalControlAndBidiCharacters(t *
 
 	// 1. `scion trigger event get <id>` (human mode) escapes ANSI, CR/LF, DEL, C1, and Cf bidi overrides in subject, attributes, lists, headers, error, and payload.
 	outputFormat = ""
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerEventPayloadOnly = false
 	evGetOut := captureStdout(t, func() {
 		require.NoError(t, runTriggerEventGet(triggerEventGetCmd, []string{evID}))
@@ -2705,7 +2705,7 @@ func TestTriggerEventAndHistoryCLI_SanitizesTerminalControlAndBidiCharacters(t *
 	assert.Contains(t, histOut, `\u{202e}`)
 
 	// 5. `--json` output on event get, event list, and trigger history ALSO escapes DEL, C1, Cf, and U+2028/U+2029 as \uXXXX, normalises invalid UTF-8, and round-trips original strings via json.Unmarshal.
-	triggerOutputJSON = true
+	outputJSONFlag = true
 
 	jsonGetOut := captureStdout(t, func() {
 		require.NoError(t, runTriggerEventGet(triggerEventGetCmd, []string{evID}))
@@ -2771,10 +2771,10 @@ func TestTriggerGetCLI_SanitizesTerminalControlAndBidiCharacters(t *testing.T) {
 	t.Cleanup(func() { textOutputIsTerminal = origIsTTY })
 
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 	})
 
 	const trID = "33333333-4444-4333-8444-555555555555"
@@ -2814,7 +2814,7 @@ func TestTriggerGetCLI_SanitizesTerminalControlAndBidiCharacters(t *testing.T) {
 	}, hubsync.CredentialKindOAuth)
 
 	outputFormat = ""
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	out := captureStdout(t, func() {
 		require.NoError(t, runTriggerGet(triggerGetCmd, []string{trID}))
 	})
@@ -2845,15 +2845,15 @@ func TestTriggerGetCLI_SanitizesTerminalControlAndBidiCharacters(t *testing.T) {
 
 func TestTriggerEventCLI_ResolvePrefixScanBoundAndFullUUIDSkipsList(t *testing.T) {
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origEvPayload := triggerEventPayloadOnly
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerEventPayloadOnly = origEvPayload
 	})
 	outputFormat = ""
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerEventPayloadOnly = false
 
 	const fullUUID = "aaaaaaaa-4444-4333-8444-555555555555"

@@ -312,7 +312,7 @@ func TestRelationshipProjectAccess_Invariants(t *testing.T) {
 			f.hubUser(t, userID)
 			group := Resource{Type: "group", ID: tid("rpa-nonproject-group-" + string(kind)), OwnerID: userID}
 
-			kindStage, _ := f.srv.authzService.relationshipProjectAccessStage(ctx,
+			kindStage, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx,
 				principalContextForIdentity(rpaIdentity(kind, userID, f.projectID)), group, "group.update", RelationshipRuleOwner, nil)
 			assert.Empty(t, kindStage, "the stage does not apply to a non-project target")
 			if kind == rpaInteractive {
@@ -338,7 +338,7 @@ func TestRelationshipProjectAccess_Invariants(t *testing.T) {
 			Ancestry: []string{tid("rpa-agent-root"), ancestorID},
 		})
 
-		kindStage, _ := f.srv.authzService.relationshipProjectAccessStage(ctx,
+		kindStage, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx,
 			principalContextForIdentity(ancestor), descendant, "agent.notify", RelationshipRuleAncestor, nil)
 		assert.Empty(t, kindStage)
 		d := decidePerm(f.srv.authzService, ancestor, descendant, Action("notify"), "agent.notify", true)
@@ -360,48 +360,11 @@ func TestRelationshipProjectAccess_Invariants(t *testing.T) {
 		user, err := f.store.GetUser(ctx, userID)
 		require.NoError(t, err)
 
-		ok, reason, err := f.srv.authzService.userRelationshipAuthority(ctx, user, agentResource(agent), ActionAttach, "agent.attach")
+		ok, reason, err := f.srv.authzService.UserRelationshipAuthority(ctx, user, agentResource(agent), ActionAttach, "agent.attach")
 		require.NoError(t, err)
 		assert.False(t, ok, "ceiling-walk relationship authority requires project access: %s", reason)
 		assert.Contains(t, reason, RelationshipRejectProjectAccess)
 	})
-}
-
-// TestRelationshipProjectAccess_StagePlacement pins that the stage runs
-// after the hub-attested ancestry stage and before the relationship fact.
-func TestRelationshipProjectAccess_StagePlacement(t *testing.T) {
-	f := newRPAFixture(t, "placement")
-	ctx := context.Background()
-	userID := tid("rpa-placement-user")
-	f.hubUser(t, userID)
-	principal := principalContextForIdentity(rpaIdentity(rpaInteractive, userID, f.projectID))
-	res := agentResource(&store.Agent{ID: tid("rpa-placement-agent"), ProjectID: f.projectID, OwnerID: userID, Ancestry: []string{userID}})
-	access := &relationshipProjectAccess{memo: &ProjectAdmissionCache{}}
-
-	factCalled := false
-	c := relationshipCandidate{
-		rule: RelationshipRuleOwner,
-		fact: func(context.Context) (*SharingSource, bool, string, error) {
-			factCalled = true
-			return nil, true, "", nil
-		},
-		decision: Decision{Allowed: true},
-	}
-	var rejectedBy string
-	_, ok, _ := f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionAttach, "agent.attach", nil, c, access,
-		func(kind, _ string) { rejectedBy = kind })
-	assert.False(t, ok)
-	assert.Equal(t, RelationshipRejectProjectAccess, rejectedBy)
-	assert.False(t, factCalled, "the relationship fact must not run after a project-access reject")
-
-	// A permission outside the relationship policy is rejected at stage 1,
-	// before the project-access stage reads anything.
-	before := f.counting.calls(userID)
-	_, ok, _ = f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionDelete, "project.delete", nil, c, access,
-		func(kind, _ string) { rejectedBy = kind })
-	assert.False(t, ok)
-	assert.Equal(t, RelationshipRejectPolicy, rejectedBy)
-	assert.Equal(t, before, f.counting.calls(userID))
 }
 
 // TestRelationshipProjectAccess_ProjectParentWithoutID pins that a
@@ -415,7 +378,7 @@ func TestRelationshipProjectAccess_ProjectParentWithoutID(t *testing.T) {
 	res := Resource{Type: "agent", ID: tid("rpa-noparentid-agent"), OwnerID: memberID, ParentType: "project"}
 	ident := rpaIdentity(rpaInteractive, memberID, f.projectID)
 
-	kind, _ := f.srv.authzService.relationshipProjectAccessStage(ctx, principalContextForIdentity(ident), res, "agent.attach", RelationshipRuleOwner, nil)
+	kind, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx, principalContextForIdentity(ident), res, "agent.attach", RelationshipRuleOwner, nil)
 	assert.Equal(t, RelationshipRejectProjectAccess, kind)
 
 	d := decidePerm(f.srv.authzService, ident, res, ActionAttach, "agent.attach", true)
@@ -435,11 +398,11 @@ func TestRelationshipProjectAccess_RuleFilter(t *testing.T) {
 	res := agentResource(&store.Agent{ID: tid("rpa-rulefilter-agent"), ProjectID: f.projectID, OwnerID: userID, Ancestry: []string{userID}})
 
 	for _, rule := range []RelationshipRuleID{RelationshipRuleProgeny, RelationshipRuleHubMemberSAAssign} {
-		kind, _ := f.srv.authzService.relationshipProjectAccessStage(ctx, principal, res, "agent.attach", rule, nil)
+		kind, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx, principal, res, "agent.attach", rule, nil)
 		assert.Empty(t, kind, "rule %s is not gated", rule)
 	}
 	for _, rule := range []RelationshipRuleID{RelationshipRuleOwner, RelationshipRuleAncestor} {
-		kind, _ := f.srv.authzService.relationshipProjectAccessStage(ctx, principal, res, "agent.attach", rule, nil)
+		kind, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx, principal, res, "agent.attach", rule, nil)
 		assert.Equal(t, RelationshipRejectProjectAccess, kind, "rule %s is gated", rule)
 	}
 }
@@ -463,7 +426,7 @@ func TestRelationshipProjectAccess_DevPrincipal(t *testing.T) {
 	assert.Equal(t, RelationshipRejectProjectAccess, relationshipResult(t, d, RelationshipRuleOwner).RejectedBy)
 
 	grantProjectAccessOnly(t, f.store, dev.ID(), f.projectID)
-	kind, _ := f.srv.authzService.relationshipProjectAccessStage(ctx, principalContextForIdentity(dev), res, "agent.attach", RelationshipRuleOwner, nil)
+	kind, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx, principalContextForIdentity(dev), res, "agent.attach", RelationshipRuleOwner, nil)
 	assert.Empty(t, kind)
 	d = decidePerm(f.srv.authzService, dev, res, ActionAttach, "agent.attach", true)
 	assert.True(t, d.Allowed, "dev owner with access: %s", d.Reason)
@@ -501,7 +464,7 @@ func TestRelationshipProjectAccess_ProjectScopedResources(t *testing.T) {
 			require.Equal(t, f.projectID, resourceProjectScope(res), "constructor must set the project parent")
 
 			for _, kind := range rpaPrincipals {
-				kindStage, _ := f.srv.authzService.relationshipProjectAccessStage(ctx,
+				kindStage, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx,
 					principalContextForIdentity(rpaIdentity(kind, userID, f.projectID)), res, tc.perm, RelationshipRuleOwner, nil)
 				assert.Equal(t, RelationshipRejectProjectAccess, kindStage, "%s without access", kind)
 			}
@@ -512,7 +475,7 @@ func TestRelationshipProjectAccess_ProjectScopedResources(t *testing.T) {
 			grantProjectAccessOnly(t, f.store, userID, f.projectID)
 
 			for _, kind := range rpaPrincipals {
-				kindStage, _ := f.srv.authzService.relationshipProjectAccessStage(ctx,
+				kindStage, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx,
 					principalContextForIdentity(rpaIdentity(kind, userID, f.projectID)), res, tc.perm, RelationshipRuleOwner, nil)
 				assert.Empty(t, kindStage, "%s with access", kind)
 			}
@@ -741,17 +704,17 @@ func TestRelationshipProjectAccess_MessageAncestorKinds(t *testing.T) {
 	res := agentResource(agent)
 
 	scoped := rpaIdentity(rpaUAT, f.ownerID, f.projectID)
-	admitted, fault := f.srv.authzService.messageAncestorProjectAccess(ctx, scoped, f.projectID, res)
+	admitted, fault := f.srv.authzService.MessageAncestorProjectAccess(ctx, scoped, f.projectID, res)
 	assert.True(t, admitted, "a UAT holder is checked by uatMessageGate")
 	assert.False(t, fault)
 
 	fed := NewFederatedUserIdentity("https://peer.example", f.ownerID, "fed@test.com", "Fed", "member", nil)
-	admitted, fault = f.srv.authzService.messageAncestorProjectAccess(ctx, fed, f.projectID, res)
+	admitted, fault = f.srv.authzService.MessageAncestorProjectAccess(ctx, fed, f.projectID, res)
 	assert.False(t, admitted, "a non-local principal is not admitted")
 	assert.False(t, fault)
 
 	agentIdent := newFullAgentIdentity(tid("rpa-msgkinds-agent"), f.projectID, []string{f.ownerID}, allRegisteredAgentScopes())
-	admitted, fault = f.srv.authzService.messageAncestorProjectAccess(ctx, agentIdent, f.projectID, res)
+	admitted, fault = f.srv.authzService.MessageAncestorProjectAccess(ctx, agentIdent, f.projectID, res)
 	assert.False(t, admitted, "an agent principal is not admitted")
 	assert.False(t, fault)
 }

@@ -113,6 +113,7 @@ func (HarnessConfig) Fields() []ent.Field {
 func (HarnessConfig) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("slug", "scope", "scope_id").Unique(),
+		index.Fields("scope", "scope_id"),
 		index.Fields("harness"),
 		index.Fields("status"),
 		index.Fields("content_hash"),

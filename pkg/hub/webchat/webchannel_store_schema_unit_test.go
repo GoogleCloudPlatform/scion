@@ -162,7 +162,6 @@ func TestPgWebChatStore_TableExistsError_Surfaces(t *testing.T) {
 	})
 
 	for name, run := range map[string]func(*PgWebChatStore) error{
-		"addThreadIDIndex":                   func(s *PgWebChatStore) error { return s.addThreadIDIndex() },
 		"backfillNativeMessageConversations": func(s *PgWebChatStore) error { return s.backfillNativeMessageConversations() },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -175,12 +174,11 @@ func TestPgWebChatStore_TableExistsError_Surfaces(t *testing.T) {
 }
 
 // TestPgWebChatStore_ThreadMigrations_MessagesAbsent_NotRecorded checks that
-// when messages does not exist yet, the thread_id index and conversation
-// backfill migrations do nothing and are not marked completed, so the next Init
-// runs them once the Ent migration has created the table.
+// when messages does not exist yet, the conversation backfill migration does
+// nothing and is not marked completed, so the next Init runs it once the Ent
+// migration has created the table.
 func TestPgWebChatStore_ThreadMigrations_MessagesAbsent_NotRecorded(t *testing.T) {
 	for name, run := range map[string]func(*PgWebChatStore) error{
-		"addThreadIDIndex":                   func(s *PgWebChatStore) error { return s.addThreadIDIndex() },
 		"backfillNativeMessageConversations": func(s *PgWebChatStore) error { return s.backfillNativeMessageConversations() },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -218,12 +216,9 @@ func TestPgWebChatStore_UsesResolvedCurrentSchema(t *testing.T) {
 	n, err = s.CountPendingMessages(ctx, "thread-1")
 	require.NoError(t, err)
 	assert.Equal(t, 7, n)
-	require.NoError(t, s.addThreadIDIndex())
 
 	assert.Len(t, p.statements(`SELECT COUNT(*) FROM "tenant-a"."messages" WHERE`), 2,
 		"message counts must name the current schema")
-	assert.Len(t, p.statements(`CREATE INDEX IF NOT EXISTS idx_messages_thread_id ON "tenant-a"."messages"`), 1,
-		"the thread_id index must be created on the current schema's table")
 	assert.Len(t, p.statements(pgCurrentSchemaQuery), 1, "current_schema() is resolved once and cached")
 }
 

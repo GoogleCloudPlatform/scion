@@ -1410,7 +1410,7 @@ func (svc *ProjectMembershipService) principalExistsDecision(ctx context.Context
 func (svc *ProjectMembershipService) refuseTestAdminMemberGrantee(ctx context.Context, principalType, principalID string) *MembershipDecision {
 	var reason string
 	if svc.authz != nil {
-		if denied := svc.authz.refuseTestAdminGrantee(ctx, GrantDescriptor{GranteeType: principalType, GranteeID: principalID}); denied != nil {
+		if denied := svc.authz.RefuseTestAdminGrantee(ctx, GrantDescriptor{GranteeType: principalType, GranteeID: principalID}); denied != nil {
 			reason = denied.Reason
 		}
 	} else {

@@ -1702,11 +1702,9 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 		})
 		require.NoError(t, err)
 		require.Equal(t, "group", kind)
-		surface := outboundThreadSurface(kind, tc.channel)
-		require.Equal(t, tc.surface, surface)
 
 		convRes, err := messaging.ResolveOrCreateConversationByKey(
-			ctx, s, slog.Default(), extRef, kind, projID, messaging.WithSurface(surface))
+			ctx, s, slog.Default(), extRef, kind, projID, messaging.WithSurface(tc.surface))
 		require.NoError(t, err)
 
 		msg := &messages.StructuredMessage{

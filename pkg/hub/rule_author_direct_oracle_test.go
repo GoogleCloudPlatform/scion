@@ -120,7 +120,7 @@ func setupRuleAuthorDirectOracleFixture(t *testing.T) *ruleAuthorDirectOracleFix
 	// Count agent role-binding / group lookups in authzService to pin that
 	// rule.author_direct is never read when hub.rule_proposals is off or on
 	// CEL-only fire paths (arch-pre-checkpoint constraint (a)/(b)).
-	authzHook := &hubstorefakes.HookStore{Store: srv.authzService.store, Fault: &storeFaultSwitch{}}
+	authzHook := &hubstorefakes.HookStore{Store: srv.authzService.Store(), Fault: &storeFaultSwitch{}}
 	authzHook.Fault.Arm()
 	authzHook.OnGetEffectiveGroupsForAgent = func(ctx context.Context, agentID string) ([]string, error) {
 		f.agentRoleBindingLookups.Add(1)
@@ -135,7 +135,7 @@ func setupRuleAuthorDirectOracleFixture(t *testing.T) *ruleAuthorDirectOracleFix
 		}
 		return s.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 	}
-	srv.authzService.store = authzHook
+	srv.setTestAuthzStore(authzHook)
 	f.authzHook = authzHook
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -418,7 +418,7 @@ func TestRuleAuthorDirect_Oracle_FireTimeAuthorityMatrix(t *testing.T) {
 	agOnlyDirect, agOnlyDirectIdent, _ := f.newAuthoringAgent(t, "only-direct", []string{"rule.author_direct"})
 
 	agentCeiling := func(ident AgentIdentity) store.EffectCeiling {
-		c, _, err := f.srv.authzService.sourceEffectCeiling(ctx, ident)
+		c, _, err := f.srv.authzService.SourceEffectCeiling(ctx, ident)
 		require.NoError(t, err)
 		return c
 	}
@@ -625,7 +625,7 @@ func TestRuleAuthorDirect_Oracle_RevocationBetweenPreEvalAndActionTime(t *testin
 			})
 			require.NoError(t, err)
 
-			ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+			ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 			require.NoError(t, err)
 
 			tr := f.insertTrigger(t, "oracle-rev-"+revokePerm, store.InitiatorAttribution{
@@ -760,7 +760,7 @@ func TestRuleAuthorDirect_Oracle_AuthoringDirectVsProposalAndKeepDirect(t *testi
 	// 5. Agent with rule.author_direct + trigger.update (NO trigger.create) re-attributing S1 trigger -> 400 system_one_authority.
 	// Insert an S1 trigger held by agNoCreatePatch on its own endpoint so ActionRead + source check succeed.
 	epUpdateOnly := f.createEndpointAs(t, agNoCreatePatchIdent, "ep-update-only")
-	noCreateCeiling, _, err := f.srv.authzService.sourceEffectCeiling(context.Background(), agNoCreatePatchIdent)
+	noCreateCeiling, _, err := f.srv.authzService.SourceEffectCeiling(context.Background(), agNoCreatePatchIdent)
 	require.NoError(t, err)
 	s1ForUpdateOnly := f.insertTrigger(t, "s1-for-update-only", store.InitiatorAttribution{
 		AttributionVersion:      1,
@@ -874,7 +874,7 @@ func TestRuleAuthorDirect_Oracle_FlagOffZeroBehaviour(t *testing.T) {
 
 	// 4. Fire time on a System One trigger attributed to agent holder is refused with 0 I/O
 	// and ZERO rule.author_direct / agent role-binding lookups.
-	ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agHolderIdent)
+	ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agHolderIdent)
 	require.NoError(t, err)
 	trS1 := f.insertTrigger(t, "flagoff-s1-fire", store.InitiatorAttribution{
 		AttributionVersion:      1,
@@ -911,7 +911,7 @@ func TestRuleAuthorDirect_Oracle_LateRevocationInsideActionFire(t *testing.T) {
 	setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 	ag, agIdent, bindingID := f.newAuthoringAgent(t, "late-rev", []string{"trigger.create", "rule.author_direct"})
-	ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+	ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 	require.NoError(t, err)
 
 	attr := store.InitiatorAttribution{
@@ -983,7 +983,7 @@ func TestRuleAuthorDirect_Oracle_MidFireFlagTransitions(t *testing.T) {
 		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "midfire-on-off", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		tr := f.insertTrigger(t, "midfire-on-off-trig", store.InitiatorAttribution{
@@ -1023,7 +1023,7 @@ func TestRuleAuthorDirect_Oracle_MidFireFlagTransitions(t *testing.T) {
 		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "midfire-off-on", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		msgPayload, err := json.Marshal(map[string]any{
@@ -1139,7 +1139,7 @@ func TestRuleAuthorDirect_Oracle_WakeGatedByAuthority(t *testing.T) {
 
 		target := newSuspendedTarget(t, f, "prewake")
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "wake-pre", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		msgPayload, err := json.Marshal(map[string]any{
@@ -1204,7 +1204,7 @@ func TestRuleAuthorDirect_Oracle_WakeGatedByAuthority(t *testing.T) {
 
 		target := newSuspendedTarget(t, f, "midwake")
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "wake-mid", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		wakeDisp := &wakeCountingOracleDispatcher{
@@ -1286,7 +1286,7 @@ func TestRuleAuthorDirect_Oracle_WakeGatedByAuthority(t *testing.T) {
 
 		target := newSuspendedTarget(t, f, "midwake-bd")
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "wake-mid-bd", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		wakeDisp := &wakeCountingOracleDispatcher{
@@ -1392,7 +1392,7 @@ func TestRuleAuthorDirect_Oracle_WakeGatedByAuthority(t *testing.T) {
 		require.NoError(t, f.store.CreateAgent(ctx, target))
 
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "autowake-mid", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		var msgAttempts atomic.Int32
@@ -1524,7 +1524,7 @@ func TestRuleAuthorDirect_Oracle_BindingCheckDispatchAgent(t *testing.T) {
 		setupDispatchInfra(t, f, fmt.Sprintf("%v", revoke))
 
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, fmt.Sprintf("da-%v", revoke), []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		beforeAgents, err := f.store.ListAgents(ctx, store.AgentFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
@@ -1611,7 +1611,7 @@ func TestRuleAuthorDirect_Oracle_BindingCheckExec(t *testing.T) {
 		ag.RunID = "run-exec-oracle"
 		require.NoError(t, f.store.UpdateAgent(ctx, ag))
 
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		attr := store.InitiatorAttribution{
@@ -1767,7 +1767,7 @@ func TestRuleAuthorDirect_Oracle_BindingCheckGitHubComment(t *testing.T) {
 		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "gh-rev", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 		require.NoError(t, f.store.DeleteRoleBinding(ctx, bindingID))
 
@@ -1824,7 +1824,7 @@ func TestRuleAuthorDirect_Oracle_BindingCheckGitHubComment(t *testing.T) {
 		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "gh-err", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		transientErr := errors.New("transient store timeout")
@@ -1886,7 +1886,7 @@ func TestRuleAuthorDirect_Oracle_MissingEventTriggerRefused(t *testing.T) {
 	setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 	ag, agIdent, _ := f.newAuthoringAgent(t, "nil-trig", []string{"trigger.create", "rule.author_direct"})
-	ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+	ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 	require.NoError(t, err)
 
 	msgPayload, err := json.Marshal(map[string]any{
@@ -1964,7 +1964,7 @@ func TestRuleAuthorDirect_Oracle_MissingEventTriggerRefused(t *testing.T) {
 		require.NoError(t, f.store.CreateAgent(ctx, execTarget))
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "exec-nil-trig", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		execPayload, err := json.Marshal(map[string]any{
@@ -2026,7 +2026,7 @@ func TestRuleAuthorDirect_Oracle_VerbMatrixDeletePauseResume(t *testing.T) {
 	insertAgentTrigger := func(t *testing.T, f *ruleAuthorDirectOracleFixture, name string, agIdent AgentIdentity, epID string, withS1 bool, paused bool) string {
 		t.Helper()
 		ctx := context.Background()
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 		rules := []store.TriggerMatchRule{
 			{Dialect: "cel", Expr: `event.type == "webhook.received"`},
@@ -2318,7 +2318,7 @@ func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
 		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "bd-msg-rev", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		msgPayload, err := json.Marshal(map[string]any{
@@ -2381,7 +2381,7 @@ func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
 		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "bd-msg-lease", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		msgPayload, err := json.Marshal(map[string]any{
@@ -2458,7 +2458,7 @@ func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
 		require.NoError(t, f.store.CreateAgent(ctx, execTarget))
 
 		ag, agIdent, bindingID := f.newAuthoringAgent(t, "bd-exec-rev", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		execPayload, err := json.Marshal(map[string]any{
@@ -2544,7 +2544,7 @@ func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
 		require.NoError(t, f.store.CreateAgent(ctx, execTarget))
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "bd-exec-lease", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		execPayload, err := json.Marshal(map[string]any{
@@ -2641,7 +2641,7 @@ func TestRuleAuthorDirect_Oracle_TriggerPersistedRow_M3M6AndBeforeDelivery(t *te
 		require.True(t, f.srv.conduitDeliverEnabled())
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "m3-bd", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		payloadBytes, err := json.Marshal(MessageEventPayload{
@@ -2721,7 +2721,7 @@ func TestRuleAuthorDirect_Oracle_TriggerPersistedRow_M3M6AndBeforeDelivery(t *te
 		require.NoError(t, f.store.UpdateAgent(ctx, f.targetAgent))
 
 		ag, agIdent, _ := f.newAuthoringAgent(t, "m6-aw", []string{"trigger.create", "rule.author_direct"})
-		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		ceiling, _, err := f.srv.authzService.SourceEffectCeiling(ctx, agIdent)
 		require.NoError(t, err)
 
 		// First dispatch fails with container-not-running while agent is

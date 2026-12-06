@@ -26,3 +26,4 @@
  * `project-triggers.ts`.
  */
 import './github/register.js';
+import './jira/register.js';

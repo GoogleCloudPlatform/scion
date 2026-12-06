@@ -701,7 +701,7 @@ func TestWorkloadAdminCredentials_CallerAdmission(t *testing.T) {
 		c := context.WithValue(context.Background(), userContextKey{}, ident)
 		c = contextWithIdentity(c, ident)
 		c = contextWithCredentialContext(c, cred)
-		c = ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(dl, sub, time.Time{}, "", false, nil))
+		c = ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(dl, sub, time.Time{}, "", nil))
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/x/token", nil).WithContext(c)
 		w := httptest.NewRecorder()
 		_, allowed, admitted := e.srv.testIdentityCallerAdmitting(w, r, admit, perms...)

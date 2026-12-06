@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 )
@@ -62,12 +63,12 @@ func TestMintCandidateScopes_ShellAgentCapped(t *testing.T) {
 							HarnessConfig: sig.colHarnessConfig,
 							AppliedConfig: applied,
 						}
-						authz := &AuthzService{mintDevAuthOverride: devAuth}
-						got := authz.mintCandidateScopes(agent)
+						authz := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: devAuth})
+						got := authz.MintCandidateScopes(agent)
 
 						// Invariant 1/2/3/4: result is always a subset of shellRuntimeScopes.
-						assert.True(t, scopesSubsetOf(got, shellRuntimeScopes),
-							"shell scopes %v must be subset of %v", got, shellRuntimeScopes)
+						assert.True(t, scopesSubsetOf(got, authz2.ShellRuntimeScopes),
+							"shell scopes %v must be subset of %v", got, authz2.ShellRuntimeScopes)
 
 						// Expected: ScopesForRole(effectiveRole) ∩ shellRuntimeScopes,
 						// preserving candidate order, with GCP token scopes dropped.
@@ -77,7 +78,7 @@ func TestMintCandidateScopes_ShellAgentCapped(t *testing.T) {
 						}
 						var want []AgentTokenScope
 						for _, s := range ScopesForRole(effectiveRole) {
-							if slices.Contains(shellRuntimeScopes, s) {
+							if slices.Contains(authz2.ShellRuntimeScopes, s) {
 								want = append(want, s)
 							}
 						}
@@ -91,7 +92,7 @@ func TestMintCandidateScopes_ShellAgentCapped(t *testing.T) {
 							case AgentRoleReadOnly:
 								assert.Equal(t, []AgentTokenScope{ScopeAgentStatusUpdate}, got)
 							case AgentRoleBaseline, AgentRoleFull:
-								assert.Equal(t, shellRuntimeScopes, got)
+								assert.Equal(t, authz2.ShellRuntimeScopes, got)
 							}
 						}
 
@@ -109,11 +110,11 @@ func TestMintCandidateScopes_ShellAgentCapped(t *testing.T) {
 			ID:            "shell-nil-applied",
 			HarnessConfig: config.ShellHarnessConfigName,
 		}
-		gotNoDev := (&AuthzService{mintDevAuthOverride: false}).mintCandidateScopes(agent)
+		gotNoDev := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: false}).MintCandidateScopes(agent)
 		assert.Empty(t, gotNoDev)
 
-		gotDev := (&AuthzService{mintDevAuthOverride: true}).mintCandidateScopes(agent)
-		assert.Equal(t, shellRuntimeScopes, gotDev)
+		gotDev := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: true}).MintCandidateScopes(agent)
+		assert.Equal(t, authz2.ShellRuntimeScopes, gotDev)
 	})
 }
 
@@ -147,8 +148,8 @@ func TestMintCandidateScopes_NonShellUnchanged(t *testing.T) {
 							HarnessConfig: hc,
 							AppliedConfig: applied,
 						}
-						authz := &AuthzService{mintDevAuthOverride: devAuth}
-						got := authz.mintCandidateScopes(agent)
+						authz := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: devAuth})
+						got := authz.MintCandidateScopes(agent)
 
 						effectiveRole := role
 						if devAuth && CompareRoles(effectiveRole, AgentRoleFull) < 0 {

@@ -23,9 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -218,7 +216,7 @@ const msgBufferPrefix = "scion-msg"
 // counter alone is only unique within the process that owns it: every
 // AgentManager in one broker process shares this package-level counter, so
 // it tells their deliveries apart, but a short-lived CLI invocation (scion
-// message, scion broadcast) starts a fresh process whose counter restarts at
+// message) starts a fresh process whose counter restarts at
 // 1, so two such processes — two concurrent CLI calls, or a CLI call racing
 // the broker, against the same agent — would otherwise both name their first
 // delivery "scion-msg-1". msgBufferNonce below supplies the part that tells
@@ -521,6 +519,7 @@ func (m *AgentManager) Delete(ctx context.Context, agentID string, deleteFiles b
 	agents, err := m.listRuntime(ctx, map[string]string{"scion.name": slug})
 	util.Debugf("delete: mgr.Delete container list completed in %v", time.Since(listStart))
 	var target runtime.RunRef
+	var runtimeImage string
 	if err == nil {
 		// Resolve project name from projectPath (if provided) to scope the
 		// container lookup; refuse ambiguous matches rather than picking one.
@@ -531,9 +530,10 @@ func (m *AgentManager) Delete(ctx context.Context, agentID string, deleteFiles b
 		}
 		if found {
 			target = runtime.RunRef{ID: runtime.AgentOperationID(entry), RunID: entry.RunID}
+			runtimeImage = entry.Image
 		}
 	}
-	return m.deleteResolved(ctx, agentID, "", target, deleteFiles, projectPath, removeBranch)
+	return m.deleteResolved(ctx, agentID, "", target, runtimeImage, deleteFiles, projectPath, removeBranch)
 }
 
 // ErrAgentFilesDelete wraps a failure of the agent's file cleanup in a
@@ -549,9 +549,16 @@ var ErrAgentFilesDelete = errors.New("failed to delete agent files")
 // the resolved entry's run ID and is passed through to Runtime.Delete.
 // projectPath is used verbatim for file deletion. sharerKey ("" means
 // agentName) and the Hub project ID from ctx (api.HubProjectIDFromContext)
-// are passed to DeleteHubAgentFiles.
+// are passed to DeleteHubAgentFiles. The image of the resolved entry, when
+// the caller attached it (api.ContextWithDeleteRuntimeImage), is offered to a
+// delete-time agent home ownership repair; DeleteTarget never lists the
+// runtime to find it.
 func (m *AgentManager) DeleteTarget(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
-	return m.deleteResolved(ctx, agentName, sharerKey, ref, deleteFiles, projectPath, removeBranch)
+	var runtimeImage string
+	if ref.ID != "" {
+		runtimeImage = api.DeleteRuntimeImageFromContext(ctx)
+	}
+	return m.deleteResolved(ctx, agentName, sharerKey, ref, runtimeImage, deleteFiles, projectPath, removeBranch)
 }
 
 // deletePreStopTimeout bounds the graceful stop delete runs before it
@@ -560,7 +567,12 @@ func (m *AgentManager) DeleteTarget(ctx context.Context, agentName, sharerKey st
 // the hub's deferred-delete wait (dispatchDeleteTimeout, 15s, in pkg/hub).
 const deletePreStopTimeout = 10 * time.Second
 
-func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
+// deleteResolved deletes the runtime entry ref and, with deleteFiles, the
+// agent's files. runtimeImage is the image of the entry the caller resolved
+// ("" when there is none): an agent started through the Hub records no image
+// in scion-agent.json, so after the entry is removed it is the only local
+// record of an image the ownership repair helper can run on.
+func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, runtimeImage string, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
 	if targetID := ref.ID; targetID != "" {
 		// Stop the container gracefully before force-removing it. This ensures
 		// bind mounts (e.g. shared-dir volumes) are properly released before
@@ -600,7 +612,7 @@ func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey 
 		preDeleteImage := capturePreDeleteAgentImage(ctx, agentName, sharerKey, projectPath, hubProjectID)
 		branchDeleted, err := deleteHubFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
 		if err != nil && !errors.Is(err, ErrAgentProjectUnresolved) && !errors.Is(err, ErrAgentFilesDeleteRefused) && isDeleteRepairableErr(err) {
-			if m.repairAgentHomesForDelete(ctx, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage) {
+			if m.repairAgentHomesForDelete(ctx, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage, runtimeImage) {
 				retryBranchDeleted, retryErr := deleteHubFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
 				branchDeleted = branchDeleted || retryBranchDeleted
 				err = retryErr
@@ -726,7 +738,7 @@ func (e *agentNotFoundError) Error() string {
 }
 
 func (e *agentNotFoundError) Is(target error) bool {
-	return target == ErrAgentNotFound
+	return target == ErrAgentNotFound || target == ErrContainerNotRunning
 }
 
 // errNoRunningContainer formats the error returned when a message target
@@ -1533,8 +1545,7 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 		if projectDir == "" {
 			projectDir = agent.ProjectPath
 		}
-		scionJSON := filepath.Join(config.ResolveAgentDir(projectDir, agent.Name), "scion-agent.json")
-		if data, err := os.ReadFile(scionJSON); err == nil {
+		if data, err := ReadAgentConfigFile(config.ResolveAgentDir(projectDir, agent.Name)); err == nil {
 			var cfg api.ScionConfig
 			if err := json.Unmarshal(data, &cfg); err == nil && cfg.Harness != "" {
 				harnessName = cfg.Harness
@@ -1568,9 +1579,10 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 		}
 	}
 	err = m.deliverResolved(ctx, agent, h, ds, d)
-	if errors.Is(err, errDeliveryInFlight) {
-		// The hub refused a duplicate of a delivery another call owns;
-		// that owner reports the outcome (review FV1-N1).
+	if errors.Is(err, errDeliveryInFlight) || errors.Is(err, errDeliveryHeldByHub) {
+		// The hub either refused a duplicate of a delivery another call owns
+		// (409 in_flight, review FV1-N1) or already placed every row into the
+		// ready hold (422 not_ready with held=true, ptone/scion#11062).
 		return nil
 	}
 	return err
@@ -1773,11 +1785,12 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		} else if execStatus == deliverExecPreStart && probe.isVerifyHook() {
 			// Provably pre-start failure (ctx already done before exec or
 			// container not running / restarting): `sciontool deliver` never
-			// started, so no paste could have occurred. Hold as not_ready so
-			// redrive can deliver once the container/harness is ready.
+			// started, so no paste could have occurred. Hold as not_ready (or
+			// container_not_running when toolErr wraps ErrContainerNotRunning)
+			// so redrive can deliver once the container/harness is ready.
 			slog.Warn("sciontool deliver failed before start on verify=hook; holding not_ready",
 				"container_id", agent.ContainerID, "error", toolErr)
-			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %v", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
+			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %w", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
 		} else if probe.isVerifyHook() {
 			// Ambiguous failure after `sciontool deliver` started (ctx
 			// cancellation, exec stream failure, non-zero exit, or unparsable
@@ -1832,6 +1845,9 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 func execDeliveryError(ctx context.Context, agentName string, submitKeys []string, err error) error {
 	var partial *tmuxdeliver.PartialError
 	if !errors.As(err, &partial) {
+		if isPrePasteContainerNotRunningError(err) {
+			return fmt.Errorf("failed to send message to agent '%s' (%w): %w", agentName, ErrContainerNotRunning, err)
+		}
 		return fmt.Errorf("failed to send message to agent '%s': %w", agentName, err)
 	}
 	keys := strings.Join(submitKeys, " ")
@@ -1843,6 +1859,27 @@ func execDeliveryError(ctx context.Context, agentName string, submitKeys []strin
 	default:
 		return &PartialDeliveryError{Err: fmt.Errorf("failed to send message to agent '%s': %w", agentName, partial.Err)}
 	}
+}
+
+// isPrePasteContainerNotRunningError reports whether a pre-paste exec failure
+// definitively indicates the target container/sandbox was stopped or absent
+// (never daemon-unavailable errors, and never called on PartialDeliveryError).
+func isPrePasteContainerNotRunningError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrContainerNotRunning) || errors.Is(err, runtime.ErrContainerNotFound) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "daemon is not running") ||
+		strings.Contains(msg, "container system is not running") ||
+		strings.Contains(msg, "container service is not running") {
+		return false
+	}
+	return strings.Contains(msg, "no such container") ||
+		(strings.Contains(msg, "container") && strings.Contains(msg, "is not running")) ||
+		(strings.Contains(msg, "sandbox") && strings.Contains(msg, "is not running"))
 }
 
 // execRunner runs tmuxdeliver steps in containerID through the runtime's

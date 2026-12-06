@@ -618,7 +618,7 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		Permission: "gcp_service_account.create",
 	}).Allowed
 	if !isAdmin {
-		if ok, err := s.authzService.isCurrentHubMember(r.Context(), user.ID()); err != nil || !ok {
+		if ok, err := s.authzService.IsCurrentHubMember(r.Context(), user.ID()); err != nil || !ok {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
 				"You must be a hub member to register a hub-scoped service account", nil)
 			return
@@ -971,6 +971,12 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	if err := s.store.CreateGCPServiceAccount(r.Context(), sa); err != nil {
+		slog.Error("GCP SA mint (hub scope): failed to store minted service account, attempting cleanup",
+			"sa_email", saEmail, "error", err)
+		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+			slog.Error("GCP SA mint (hub scope): best-effort cleanup of orphaned SA failed after store write error",
+				"sa_email", saEmail, "error", delErr)
+		}
 		if errors.Is(err, store.ErrAlreadyExists) {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
 				"a service account with this email already exists", nil)

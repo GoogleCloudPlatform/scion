@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -916,11 +917,11 @@ func TestShellAgentEnvAndSecretIsolation_H2(t *testing.T) {
 	shellEnv, _, _, err := d.resolveEnvFromStorageWithSource(ctx, shellAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "good-owner-val", shellEnv["OWNER_ENV"], "shell agent must receive owner user-scope env")
-	assert.NotContains(t, shellEnv, "PROMPT_COMMAND", "shell agent must not receive project env")
-	assert.NotContains(t, shellEnv, "HUB_ENV", "shell agent must not receive hub env")
-	assert.NotContains(t, shellEnv, "BROKER_ENV", "shell agent must not receive broker env")
-	assert.NotContains(t, shellEnv, "PROGENY_ENV", "shell agent must not receive progeny env")
-	assert.NotContains(t, shellEnv, "AGENT_ENV", "shell agent must not receive agent-scoped env")
+	testutil.AssertEnvMapNotContainsKey(t, shellEnv, "PROMPT_COMMAND", "shell agent must not receive project env")
+	testutil.AssertEnvMapNotContainsKey(t, shellEnv, "HUB_ENV", "shell agent must not receive hub env")
+	testutil.AssertEnvMapNotContainsKey(t, shellEnv, "BROKER_ENV", "shell agent must not receive broker env")
+	testutil.AssertEnvMapNotContainsKey(t, shellEnv, "PROGENY_ENV", "shell agent must not receive progeny env")
+	testutil.AssertEnvMapNotContainsKey(t, shellEnv, "AGENT_ENV", "shell agent must not receive agent-scoped env")
 
 	shellSecs, _, err := d.resolveSecrets(ctx, shellAgent)
 	require.NoError(t, err)
@@ -929,11 +930,11 @@ func TestShellAgentEnvAndSecretIsolation_H2(t *testing.T) {
 		shellSecMap[rs.Name] = rs.Value
 	}
 	assert.Equal(t, "owner-sec-val", shellSecMap["OWNER_SECRET"], "shell agent must receive owner user-scope secret")
-	assert.NotContains(t, shellSecMap, "PROJECT_SECRET", "shell agent must not receive project secret")
-	assert.NotContains(t, shellSecMap, "HUB_SECRET", "shell agent must not receive hub secret")
-	assert.NotContains(t, shellSecMap, "BROKER_SECRET", "shell agent must not receive broker secret")
-	assert.NotContains(t, shellSecMap, "PROGENY_SECRET", "shell agent must not receive progeny secret")
-	assert.NotContains(t, shellSecMap, "AGENT_SECRET", "shell agent must not receive agent-scoped secret")
+	testutil.AssertEnvMapNotContainsKey(t, shellSecMap, "PROJECT_SECRET", "shell agent must not receive project secret")
+	testutil.AssertEnvMapNotContainsKey(t, shellSecMap, "HUB_SECRET", "shell agent must not receive hub secret")
+	testutil.AssertEnvMapNotContainsKey(t, shellSecMap, "BROKER_SECRET", "shell agent must not receive broker secret")
+	testutil.AssertEnvMapNotContainsKey(t, shellSecMap, "PROGENY_SECRET", "shell agent must not receive progeny secret")
+	testutil.AssertEnvMapNotContainsKey(t, shellSecMap, "AGENT_SECRET", "shell agent must not receive agent-scoped secret")
 
 	asNeeded, err := d.resolveAsNeededForKeys(ctx, shellAgent, []string{
 		"PROJ_AS_NEEDED", "OWNER_AS_NEEDED", "PROJECT_AS_NEEDED_SEC", "OWNER_AS_NEEDED_SEC", "AGENT_AS_NEEDED_SEC",
@@ -941,20 +942,20 @@ func TestShellAgentEnvAndSecretIsolation_H2(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "good-owner-an", asNeeded["OWNER_AS_NEEDED"])
 	assert.Equal(t, "owner-an-sec", asNeeded["OWNER_AS_NEEDED_SEC"])
-	assert.NotContains(t, asNeeded, "PROJ_AS_NEEDED")
-	assert.NotContains(t, asNeeded, "PROJECT_AS_NEEDED_SEC")
-	assert.NotContains(t, asNeeded, "AGENT_AS_NEEDED_SEC")
+	testutil.AssertEnvMapNotContainsKey(t, asNeeded, "PROJ_AS_NEEDED")
+	testutil.AssertEnvMapNotContainsKey(t, asNeeded, "PROJECT_AS_NEEDED_SEC")
+	testutil.AssertEnvMapNotContainsKey(t, asNeeded, "AGENT_AS_NEEDED_SEC")
 
 	// 3. Start/resume/restart path: selectDeliveryEnv + selectDeliverySecretsWith.
 	sel := newDeliverySelector(nil, shellAgent, PurposeRestart)
 	startEnv, _, err := d.selectDeliveryEnv(ctx, sel, shellAgent, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "good-owner-val", startEnv["OWNER_ENV"])
-	assert.NotContains(t, startEnv, "PROMPT_COMMAND")
-	assert.NotContains(t, startEnv, "HUB_ENV")
-	assert.NotContains(t, startEnv, "BROKER_ENV")
-	assert.NotContains(t, startEnv, "PROGENY_ENV")
-	assert.NotContains(t, startEnv, "AGENT_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, startEnv, "PROMPT_COMMAND")
+	testutil.AssertEnvMapNotContainsKey(t, startEnv, "HUB_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, startEnv, "BROKER_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, startEnv, "PROGENY_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, startEnv, "AGENT_ENV")
 
 	startSecs, _, _, err := d.selectDeliverySecretsWith(ctx, sel, shellAgent, nil)
 	require.NoError(t, err)
@@ -963,11 +964,11 @@ func TestShellAgentEnvAndSecretIsolation_H2(t *testing.T) {
 		startSecMap[rs.Name] = rs.Value
 	}
 	assert.Equal(t, "owner-sec-val", startSecMap["OWNER_SECRET"])
-	assert.NotContains(t, startSecMap, "PROJECT_SECRET")
-	assert.NotContains(t, startSecMap, "HUB_SECRET")
-	assert.NotContains(t, startSecMap, "BROKER_SECRET")
-	assert.NotContains(t, startSecMap, "PROGENY_SECRET")
-	assert.NotContains(t, startSecMap, "AGENT_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, startSecMap, "PROJECT_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, startSecMap, "HUB_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, startSecMap, "BROKER_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, startSecMap, "PROGENY_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, startSecMap, "AGENT_SECRET")
 
 	// 4. Control: an LLM agent in the same project still receives project env, project secret, and agent-scoped secret.
 	llmEnv, _, _, err := d.resolveEnvFromStorageWithSource(ctx, llmAgent)

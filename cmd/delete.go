@@ -26,7 +26,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
 )
@@ -286,13 +285,6 @@ func cleanupAfterHubDelete(hubCtx *HubContext, agentName string, removeBranch bo
 	// The Hub dispatches container cleanup to the runtime broker, but local
 	// filesystem artifacts must be removed by the CLI to avoid orphaned agents.
 	branchDeleted, err = agent.DeleteAgentFiles(agentName, projectPath, removeBranch)
-
-	// Keep sync watermark current after a successful Hub delete. If hub server
-	// time is unavailable in this flow, UpdateLastSyncedAt falls back to local UTC.
-	if hubCtx != nil && hubCtx.ProjectPath != "" {
-		hubsync.UpdateLastSyncedAt(hubCtx.ProjectPath, time.Time{})
-		hubsync.RemoveSyncedAgent(hubCtx.ProjectPath, agentName)
-	}
 	return branchDeleted, err
 }
 
@@ -398,12 +390,6 @@ func deleteAgentsCleanupOnly(hubCtx *HubContext, hubErr error, agentNames []stri
 			record(name, "error", fmt.Sprintf("local cleanup failed: %v", err))
 			continue
 		}
-		if cleanupCtx == nil {
-			// Without a hub context cleanupAfterHubDelete does not touch the
-			// sync state; drop the agent's synced entry here, so a later
-			// agent with the same name is not taken for a stale one.
-			removeSyncedAgentForProject(name)
-		}
 		msg := fmt.Sprintf("Removed local files for agent '%s'.", name)
 		if branchDeleted {
 			msg += fmt.Sprintf(" Git branch associated with agent '%s' deleted.", name)
@@ -426,17 +412,6 @@ func deleteAgentsCleanupOnly(hubCtx *HubContext, hubErr error, agentNames []stri
 		return fmt.Errorf("failed to clean up some agents:\n  %s", strings.Join(errs, "\n  "))
 	}
 	return nil
-}
-
-// removeSyncedAgentForProject removes agentName from the synced-agent list
-// of the current project (projectPath, resolved). Resolution failures are
-// ignored: there is then no sync state to update.
-func removeSyncedAgentForProject(agentName string) {
-	resolved, _, err := config.ResolveProjectPath(projectPath)
-	if err != nil || resolved == "" {
-		return
-	}
-	hubsync.RemoveSyncedAgent(resolved, agentName)
 }
 
 // agentStillOnHub reports whether the Hub still has a live (not

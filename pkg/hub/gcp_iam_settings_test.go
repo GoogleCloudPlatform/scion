@@ -17,16 +17,21 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"cloud.google.com/go/policytroubleshooter/iam/apiv3/iampb"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -940,11 +945,30 @@ func TestGCPIAMReload_NotAppliedWriteIsNotAttributable(t *testing.T) {
 // not-applied scenario with the process local zone set west of UTC. Every
 // audit record the feature writes (change, not-applied, refusal) must carry
 // a UTC timestamp, and the later not-applied record must still sort after
-// the change it names. Not parallel: it changes time.Local.
+// the change it names.
+//
+// It re-execs itself in a child process with TZ=Pacific/Honolulu (UTC-10, no
+// DST) rather than mutating process-global time.Local, which races with
+// background goroutines in the shared pkg/hub test binary under -race.
 func TestGCPIAMReload_NotAppliedWriteIsNotAttributableInNonUTCZone(t *testing.T) {
-	orig := time.Local
-	time.Local = time.FixedZone("UTC-10", -10*60*60)
-	t.Cleanup(func() { time.Local = orig })
+	if os.Getenv("SCION_TZ_CHILD") == "" {
+		pattern := "^" + regexp.QuoteMeta(t.Name()) + "$"
+		cmd := exec.Command(os.Args[0], "-test.run="+pattern, "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), "SCION_TZ_CHILD=1", "TZ=Pacific/Honolulu")
+		out, err := cmd.CombinedOutput()
+		switch {
+		case err != nil:
+			t.Fatalf("child process (TZ=Pacific/Honolulu) failed: %v\n%s", err, out)
+		case bytes.Contains(out, []byte("--- SKIP: "+t.Name())):
+			t.Skip("child process skipped:\n" + string(out))
+		case !bytes.Contains(out, []byte("--- PASS: "+t.Name())):
+			t.Fatalf("child process did not report running %s (pattern %q):\n%s", t.Name(), pattern, out)
+		}
+		return
+	}
+	if _, off := time.Now().Zone(); off != -10*60*60 {
+		t.Fatalf("expected TZ=Pacific/Honolulu (-10:00) in child process, got time.Local=%q offset=%ds", time.Local, off)
+	}
 
 	f := newIAMFixture(t, iamEnforceClosed)
 	g := newIAMFixture(t, iamEnforceClosed)

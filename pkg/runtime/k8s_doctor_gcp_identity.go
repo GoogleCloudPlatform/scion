@@ -354,35 +354,7 @@ func isWorkloadIdentityPoolPrincipal(s string) bool {
 }
 
 func isValidGCPServiceAccountEmail(s string) bool {
-	if s == "" || len(s) > gcpIdentityMaxValueLen {
-		return false
-	}
-	local, domain, ok := strings.Cut(s, "@")
-	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") || !strings.Contains(domain, ".") {
-		return false
-	}
-	if domain[0] == '.' || domain[len(domain)-1] == '.' || domain[0] == '-' || domain[len(domain)-1] == '-' {
-		return false
-	}
-	for i := 0; i < len(local); i++ {
-		c := local[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		isAllowedPunct := c == '.' || c == '_' || c == '-'
-		if !isAlpha && !isDigit && !isAllowedPunct {
-			return false
-		}
-	}
-	for i := 0; i < len(domain); i++ {
-		c := domain[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		isAllowedPunct := c == '.' || c == '-'
-		if !isAlpha && !isDigit && !isAllowedPunct {
-			return false
-		}
-	}
-	return true
+	return gcputil.IsValidGCPServiceAccountEmail(s)
 }
 
 func isValidGCPProjectID(s string) bool {

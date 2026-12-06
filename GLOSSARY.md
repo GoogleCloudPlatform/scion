@@ -381,7 +381,7 @@ A message mode (`tree`) that permits messaging from the agent's origin owner plu
 _See also_: Creation tree, Owner-created root, Message Mode
 
 **Message Group**:
-A set of recipients addressed by a single send, correlated by a shared `group_id`, as opposed to a direct message to one recipient or a broadcast to all agents in a project.
+A set of recipients addressed by a single send, correlated by a shared `group_id`, as opposed to a direct message to one recipient.
 _Avoid_: group, set, group chat, room, thread
 _See also_: Group (different concept — hub users, not recipients), Thread Group (different concept — a project's threads, not recipients)
 
@@ -664,6 +664,36 @@ _See also_: Fire, Waiting fire
 A durable, atomic per-`(trigger_id, action_index, subject)` lease (`trigger_subject_claims`) acquired by a `dispatch_agent` (or `exec`) trigger with `subject.mode` set to `skip` or `reuse`. Binds to the live dispatched agent (or active exec run) so concurrent events for the same subject are skipped (`subject busy`) or routed to the live agent until that agent is deleted or enters a terminal phase (`stopped`, `error`, or `halted`). Unbound claims abandoned before creation commits become reclaimable after 5 minutes.
 _Avoid_: subject lock, dedup lock
 _See also_: Trigger, Fire
+
+**GitHub command** (triggers):
+An `@<app-slug> /<name> [args]` mention in an issue, pull request, or review comment (also accepting configured `command_mention_aliases`). The GitHub source parses it into `command` and `command_args` event attributes, and the **Project GitHub page**'s Commands table configures what each GitHub command does (including dispatching an **Installation agent**).
+_Avoid_: bare "command" (collides with **Command request**), slash command
+_See also_: Installation agent, Project GitHub page, Trigger, Source
+
+**Installation agent** (triggers):
+An agent dispatched by a `dispatch_agent` trigger with `githubToken: installation` (the default for GitHub App sources) so it acts on GitHub as the App installation rather than a user PAT. When `agentRole` is omitted, its **Agent Authorization Role** defaults to `baseline` (configurable via project annotation `scion.io/default-installation-agent-role` or Hub `agent_defaults.default_installation_agent_role`, capped by `scion.io/max-agent-role`, Hub `default_max_agent_role`, and the rule author's delegation ceiling) and is stored on the rule with `agentRoleSource`.
+_Avoid_: bot agent, app agent
+_See also_: Agent Authorization Role, GitHub command, Trigger
+
+**Primary project** (GitHub):
+The project a Hub admin pins (`PUT /api/v1/github-app/repo-routing/{owner}/{repo}`) to receive GitHub events for a repository when several projects share it. Without one, events fan out to every associated project.
+_Avoid_: main project, default project
+_See also_: Project, Source, Project GitHub page
+
+**Extra read-only repository**:
+A repository in the same GitHub App installation account that a project lists (up to 20, behind `hub.github_extra_repos` and governed by `server.github_app.extra_repos_policy`) so its agents and Hub-side `gh://` skill resolution can read it with a separate read-only installation token.
+_Avoid_: sibling token, secondary repo
+_See also_: Project GitHub page, Project
+
+**Project GitHub page**:
+The per-project page (`/projects/{id}/github`) with **Automation**, **Agent access**, and **Connection** tabs. It is the only place GitHub automation is configured (GitHub rules on the project **Triggers** page are read-only and link back here).
+_Avoid_: GitHub settings card
+_See also_: GitHub command, Extra read-only repository, Primary project
+
+**App-shaped source** (triggers):
+A trigger **Source** backed by an installed provider app (GitHub today) that shares the `pkg/hub/trigger/source` seams: installation tenancy, a shared webhook route, and provider actions.
+_Avoid_: integration source
+_See also_: Source, Trigger, Action
 
 ## Observability
 

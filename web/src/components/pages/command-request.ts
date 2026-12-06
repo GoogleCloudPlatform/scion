@@ -305,7 +305,7 @@ export class ScionPageCommandRequest extends LitElement {
           id: projectId,
           label: this.detail?.projectName || projectId,
         })
-      : [{ label: 'Dashboard', href: '/' }];
+      : [{ label: 'Home', href: '/' }];
     return includeCurrent ? [...ancestors, current('Command Request', false)] : ancestors;
   }
 

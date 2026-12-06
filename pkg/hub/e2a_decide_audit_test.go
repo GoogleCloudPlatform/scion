@@ -171,7 +171,7 @@ func TestDecide_DecisionAlwaysAuditOverridesSampling(t *testing.T) {
 	require.False(t, req.AlwaysAudit)
 
 	before := len(emitter.records)
-	srv.authzService.emitDecisionAudit(ctx, req, Decision{Allowed: true, AlwaysAudit: true})
+	srv.authzService.EmitDecisionAudit(ctx, req, Decision{Allowed: true, AlwaysAudit: true})
 	require.Equal(t, before+1, len(emitter.records), "Decision.AlwaysAudit must override allow-sampling on its own")
 }
 

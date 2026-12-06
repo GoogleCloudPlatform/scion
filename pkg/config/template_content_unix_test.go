@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // contentFixture is a project config dir (.scion) holding templates/tpl,
@@ -127,10 +129,11 @@ func TestTemplateContentRefusesLinkedDirectories(t *testing.T) {
 		if err := os.Symlink(f.outside, tplLink); err != nil {
 			t.Fatal(err)
 		}
-		tpl, err := FindTemplateInProjectPath(context.Background(), "linked", f.scionDir)
-		if err != nil {
-			t.Fatalf("FindTemplateInProjectPath: %v", err)
+		if _, err := FindTemplateInProjectPath(context.Background(), "linked", f.scionDir); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("FindTemplateInProjectPath(linked) = %v, want scionfs.ErrSymlink", err)
 		}
+		// Also verify content resolution refuses if swapped for a link after lookup.
+		tpl := templateBelow("linked", f.scionDir, filepath.Join("templates", "linked"), "project")
 		data, err := ResolveContentInChain([]*Template{tpl}, "agents.md")
 		assertRefused(t, data, err, f)
 		if TemplateHasContentFile(tpl, "agents.md") {
@@ -152,7 +155,11 @@ func TestTemplateContentRefusesLinkedDirectories(t *testing.T) {
 		if err := os.Symlink(f.outside, templates); err != nil {
 			t.Fatal(err)
 		}
-		data, err := ResolveContentInChain([]*Template{f.projectTemplate(t)}, "agents.md")
+		if _, err := FindTemplateInProjectPath(context.Background(), "tpl", f.scionDir); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("FindTemplateInProjectPath(through symlinked templates dir) = %v, want scionfs.ErrSymlink", err)
+		}
+		tpl := templateBelow("tpl", f.scionDir, filepath.Join("templates", "tpl"), "project")
+		data, err := ResolveContentInChain([]*Template{tpl}, "agents.md")
 		assertRefused(t, data, err, f)
 	})
 	t.Run("template directory as a Template literal", func(t *testing.T) {

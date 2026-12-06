@@ -68,7 +68,7 @@ func (sc gcsUseScenario) useDecision(t *testing.T, f *gcsFixture) Decision {
 	t.Helper()
 	agent, err := f.store.GetAgent(context.Background(), sc.agent.ID)
 	require.NoError(t, err)
-	return f.srv.authzService.decideStoredAgentServiceAccountUse(context.Background(), agent, sc.sa)
+	return f.srv.authzService.DecideStoredAgentServiceAccountUse(context.Background(), agent, sc.sa)
 }
 
 // gcsEnforceActAs turns on the enforce check mode with checker, keeping the
@@ -273,7 +273,7 @@ func TestGCSLink_SAUse_AccessConstraintFailuresDeny(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGCSFixture(t)
 			fault := &storeFaultSwitch{}
-			f.srv.authzService.store = tc.faulty(f.srv.authzService.store, fault)
+			f.srv.setTestAuthzStore(tc.faulty(f.srv.authzService.Store(), fault))
 			sc := newGCSUseScenario(t, f, "use-ac-fault")
 			control := sc.useDecision(t, f)
 			require.True(t, control.Allowed, "control: cause=%q reason=%q", control.DenyCause, control.Reason)
@@ -312,7 +312,7 @@ func TestGCSLink_SAUse_AccessConstraintRestrictionsHaveCheck(t *testing.T) {
 	require.NoError(t, err)
 
 	r := gcpServiceAccountResource(sc.sa)
-	restrictions, err := f.srv.authzService.accessConstraintRestrictions(context.Background(),
+	restrictions, err := f.srv.authzService.AccessConstraintRestrictions(context.Background(),
 		map[string]struct{}{"agent:" + sc.agent.ID: {}},
 		ResourceContext{ResourceType: r.Type, ResourceID: r.ID, OwnerID: r.OwnerID, ProjectID: projectIDForResource(r), Ancestry: r.Ancestry})
 	require.NoError(t, err)
@@ -410,7 +410,7 @@ func TestGCSLink_SAUse_DecisionAlwaysAudited(t *testing.T) {
 	f := newGCSFixture(t)
 	f.srv.authzService.DecisionAuditSampleRate = 0
 	em := &recordingDecisionAuditEmitter{}
-	prev := f.srv.authzService.decisionAuditEmitter
+	prev := f.srv.authzService.DecisionAuditEmitter()
 	f.srv.authzService.SetDecisionAuditEmitter(em)
 	t.Cleanup(func() { f.srv.authzService.SetDecisionAuditEmitter(prev) })
 	sc := newGCSUseScenario(t, f, "use-audit")

@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // provisionTestRefs are the merged skill references of the provision
@@ -84,7 +85,7 @@ func TestProvisionCredentials_LimitedToSkillFetchKeys(t *testing.T) {
 	m.secret(t, "DEPLOY_PASSWORD", "deploy-value", store.SecretTypeFile, store.ScopeProject, project)
 
 	got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"GH_ACME__TOOLS": "repo-value",
 		"GH_ACME":        "owner-value",
 		"GITHUB_TOKEN":   "default-value",
@@ -106,7 +107,7 @@ func TestProvisionCredentials_AllowsOnDemandExcludesUnknownType(t *testing.T) {
 		m.secret(t, "GITHUB_TOKEN", "od-gh-token-val", store.SecretTypeOnDemand, store.ScopeProject, m.agent.ProjectID)
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
-		assert.Equal(t, map[string]string{"GITHUB_TOKEN": "od-gh-token-val"}, got)
+		testutil.AssertEnvMapEqual(t, map[string]string{"GITHUB_TOKEN": "od-gh-token-val"}, got)
 		assert.Equal(t, []string{"GITHUB_TOKEN"}, fetchedNames(rec))
 	})
 
@@ -118,7 +119,7 @@ func TestProvisionCredentials_AllowsOnDemandExcludesUnknownType(t *testing.T) {
 		// Control: with its real environment type, this exact stored row is
 		// authorized, fetched, and sent.
 		ctrl := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
-		assert.Equal(t, map[string]string{"GITHUB_TOKEN": "real-authorized-val"}, ctrl)
+		testutil.AssertEnvMapEqual(t, map[string]string{"GITHUB_TOKEN": "real-authorized-val"}, ctrl)
 		assert.Equal(t, []string{"GITHUB_TOKEN"}, fetchedNames(rec))
 
 		// Reset spy and rewrite only SecretType on the real authorized row in
@@ -135,7 +136,7 @@ func TestProvisionCredentials_AllowsOnDemandExcludesUnknownType(t *testing.T) {
 		})
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
-		assert.Nil(t, got)
+		testutil.AssertEnvMapNil(t, got)
 		assert.Empty(t, fetchedNames(rec), "unknown-type secret must never be passed to FetchValues")
 	})
 }
@@ -177,7 +178,7 @@ func TestProvisionCredentials_UserScopeTokenNotSent(t *testing.T) {
 		m, rec, _ := newProvisionCredsFixture(t, "pc-user-only", ldOptions{})
 		seedOtherScopes(t, m)
 
-		assert.Nil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "test"))
+		testutil.AssertEnvMapNil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "test"))
 		assert.Empty(t, fetchedNames(rec), "nothing is fetched")
 	})
 	t.Run("beside_project_secret", func(t *testing.T) {
@@ -186,7 +187,7 @@ func TestProvisionCredentials_UserScopeTokenNotSent(t *testing.T) {
 		m.secret(t, "GH_ACME", "project-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-		assert.Equal(t, map[string]string{"GH_ACME": "project-value"}, got)
+		testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "project-value"}, got)
 		rec.mu.Lock()
 		defer rec.mu.Unlock()
 		require.Len(t, rec.fetched, 1)
@@ -220,7 +221,7 @@ func TestProvisionCredentials_RefusedAssociationNotSentOrFetched(t *testing.T) {
 				tc.prep(t, m)
 			}
 
-			assert.Nil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart"))
+			testutil.AssertEnvMapNil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart"))
 			assert.Empty(t, fetchedNames(rec), "a refused secret is never fetched")
 			assert.Zero(t, rec.gets)
 			// The refusal is reported without debug, by name only.
@@ -240,12 +241,12 @@ func TestProvisionCredentials_RefusedAssociationNotSentOrFetched(t *testing.T) {
 // naming the agent and cohort, and no value.
 func TestProvisionCredentials_LegacyAgentServedWithWarn(t *testing.T) {
 	m, rec, buf := newProvisionCredsFixture(t, "pc-legacy", ldOptions{noEdge: true})
-	m.authz.logger = m.d.log
+	m.setLogger(m.d.log)
 	m.secret(t, "GH_ACME", "project-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	m.secret(t, "GITHUB_TOKEN", "default-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 	got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
-	assert.Equal(t, map[string]string{"GH_ACME": "project-value", "GITHUB_TOKEN": "default-value"}, got)
+	testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "project-value", "GITHUB_TOKEN": "default-value"}, got)
 	assert.ElementsMatch(t, []string{"GH_ACME", "GITHUB_TOKEN"}, fetchedNames(rec))
 	assert.Nil(t, findProvisionCredsRecord(buf.records(t), "WARN", "ProvisionCredentials not authorized for delivery to the agent; not sent"))
 	keys := map[string]bool{}
@@ -271,7 +272,7 @@ func TestProvisionCredentials_AdmittedControl(t *testing.T) {
 	m.secret(t, "GITHUB_TOKEN", "default-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 	got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-	assert.Equal(t, map[string]string{"GH_ACME": "project-value", "GITHUB_TOKEN": "default-value"}, got)
+	testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "project-value", "GITHUB_TOKEN": "default-value"}, got)
 	assert.ElementsMatch(t, []string{"GH_ACME", "GITHUB_TOKEN"}, fetchedNames(rec))
 	assert.Nil(t, findProvisionCredsRecord(buf.records(t), "WARN", "ProvisionCredentials not authorized for delivery to the agent; not sent"),
 		"no refusal is reported when every secret is admitted; log: %s", buf.String())
@@ -286,10 +287,12 @@ func TestProvisionCredentials_MintBeforeFetch(t *testing.T) {
 	m.d.SetSecretBackend(&ldRecordingSecretBackend{SecretBackend: m.backend, log: &log})
 	m.secret(t, "GH_ACME", "a", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	m.secret(t, "GH_ACME__TOOLS", "b", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 
 	got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-	require.Len(t, got, 2)
+	if !testutil.AssertEnvMapLen(t, got, 2) {
+		t.FailNow()
+	}
 
 	firstAgent, lastEdges, firstFetch := -1, -1, -1
 	for i, e := range log {
@@ -329,7 +332,7 @@ func TestProvisionCredentials_FetchFailures(t *testing.T) {
 		m.d.SetSecretBackend(&ldFaultSecretBackend{SecretBackend: m.backend, itemErrID: failing.ID})
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "buildCreateRequest")
-		assert.Equal(t, map[string]string{"GITHUB_TOKEN": "value-that-must-not-be-logged-2"}, got)
+		testutil.AssertEnvMapEqual(t, map[string]string{"GITHUB_TOKEN": "value-that-must-not-be-logged-2"}, got)
 		recs := buf.records(t)
 		warn := findProvisionCredsRecord(recs, "WARN", "failed to get project secret for ProvisionCredentials")
 		require.NotNil(t, warn, "log: %s", buf.String())
@@ -344,7 +347,7 @@ func TestProvisionCredentials_FetchFailures(t *testing.T) {
 		seed(t, m)
 		m.d.SetSecretBackend(&ldFaultSecretBackend{SecretBackend: m.backend, fetchErr: errors.New("backend unavailable")})
 
-		assert.Nil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart"))
+		testutil.AssertEnvMapNil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart"))
 		warn := findProvisionCredsRecord(buf.records(t), "WARN", "failed to fetch project secrets for ProvisionCredentials")
 		require.NotNil(t, warn, "log: %s", buf.String())
 	})
@@ -354,7 +357,7 @@ func TestProvisionCredentials_FetchFailures(t *testing.T) {
 		ctx := &provisionEndableCtx{Context: context.Background(), err: context.Canceled}
 		m.d.SetSecretBackend(&provisionEndThenFailBackend{SecretBackend: m.backend, end: ctx.end})
 
-		assert.Nil(t, m.d.resolveProvisionCredentials(ctx, m.agent, "DispatchAgentStart"))
+		testutil.AssertEnvMapNil(t, m.d.resolveProvisionCredentials(ctx, m.agent, "DispatchAgentStart"))
 		assert.Nil(t, findProvisionCredsRecord(buf.records(t), "WARN", "failed to fetch project secrets for ProvisionCredentials"),
 			"no Warn once the request has ended; log: %s", buf.String())
 		assert.NotContains(t, buf.String(), "value-that-must-not-be-logged", "secret values must never be logged")
@@ -365,7 +368,7 @@ func TestProvisionCredentials_FetchFailures(t *testing.T) {
 		m.d.SetSecretBackend(&ldFaultSecretBackend{SecretBackend: m.backend, dropID: missing.ID})
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
-		assert.Equal(t, map[string]string{"GITHUB_TOKEN": "value-that-must-not-be-logged-2"}, got)
+		testutil.AssertEnvMapEqual(t, map[string]string{"GITHUB_TOKEN": "value-that-must-not-be-logged-2"}, got)
 		recs := buf.records(t)
 		warn := findProvisionCredsRecord(recs, "WARN", "failed to get project secret for ProvisionCredentials")
 		require.NotNil(t, warn, "a secret missing from the fetch result is reported; log: %s", buf.String())
@@ -440,9 +443,9 @@ func TestProvisionCredentials_FetchFailures(t *testing.T) {
 
 			got := m.d.resolveProvisionCredentials(ctx, m.agent, "DispatchAgentRestart")
 			if tc.want == nil {
-				assert.Nil(t, got)
+				testutil.AssertEnvMapNil(t, got)
 			} else {
-				assert.Equal(t, tc.want, got)
+				testutil.AssertEnvMapEqual(t, tc.want, got)
 			}
 			var perSecret, summary int
 			var rec map[string]any
@@ -543,15 +546,15 @@ func TestProvisionCredentials_CallerParity(t *testing.T) {
 
 	req, err := m.d.buildCreateRequest(ctx, m.agent, "buildCreateRequest")
 	require.NoError(t, err)
-	assert.Equal(t, want, req.ProvisionCredentials, "create")
+	testutil.AssertEnvMapEqual(t, want, req.ProvisionCredentials, "create")
 
 	require.NoError(t, m.d.DispatchAgentStart(ctx, m.agent, "", false))
 	require.True(t, m.client.startCalled)
-	assert.Equal(t, want, m.client.lastStartExtras.ProvisionCredentials, "start")
+	testutil.AssertEnvMapEqual(t, want, m.client.lastStartExtras.ProvisionCredentials, "start")
 
 	require.NoError(t, m.d.DispatchAgentRestart(ctx, m.agent))
 	require.True(t, m.client.restartCalled)
-	assert.Equal(t, want, m.client.lastRestartExtras.ProvisionCredentials, "restart")
+	testutil.AssertEnvMapEqual(t, want, m.client.lastRestartExtras.ProvisionCredentials, "restart")
 }
 
 // TestProvisionCredentials_NotInContainerEnv: a provision credential goes
@@ -568,8 +571,8 @@ func TestProvisionCredentials_NotInContainerEnv(t *testing.T) {
 
 	require.NoError(t, m.d.DispatchAgentRestart(context.Background(), m.agent))
 	require.True(t, m.client.restartCalled)
-	assert.Equal(t, map[string]string{"GH_ACME": "provision-only"}, m.client.lastRestartExtras.ProvisionCredentials)
-	assert.NotContains(t, m.client.lastRestartResolvedEnv, "GH_ACME")
+	testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "provision-only"}, m.client.lastRestartExtras.ProvisionCredentials)
+	testutil.AssertEnvMapNotContainsKey(t, m.client.lastRestartResolvedEnv, "GH_ACME")
 	for _, s := range m.client.lastRestartExtras.ResolvedSecrets {
 		assert.NotEqual(t, "GH_ACME", s.Name)
 		assert.NotEqual(t, "provision-only", s.Value)
@@ -589,7 +592,7 @@ func TestProvisionCredentials_TokenParamRequiresGitHubToken(t *testing.T) {
 			m.secret(t, "BETA_TOKEN", v, store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 			got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-			assert.Equal(t, map[string]string{"BETA_TOKEN": v}, got)
+			testutil.AssertEnvMapEqual(t, map[string]string{"BETA_TOKEN": v}, got)
 			assert.Nil(t, findProvisionCredsRecord(buf.records(t), "WARN", notShapedWarn), "log: %s", buf.String())
 		}
 	})
@@ -600,7 +603,7 @@ func TestProvisionCredentials_TokenParamRequiresGitHubToken(t *testing.T) {
 		m.secret(t, "GH_ACME", "ghp_ownerkey0123456789", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "DispatchAgentStart")
-		assert.Equal(t, map[string]string{"GH_ACME": "ghp_ownerkey0123456789"}, got)
+		testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "ghp_ownerkey0123456789"}, got)
 		// The value is read only after the secret was authorized: the drop
 		// happens on the fetched value, never before the decision.
 		assert.ElementsMatch(t, []string{"BETA_TOKEN", "GH_ACME"}, fetchedNames(rec))
@@ -623,7 +626,7 @@ func TestProvisionCredentials_TokenParamRequiresGitHubToken(t *testing.T) {
 		m.secret(t, "GITHUB_TOKEN", "not-shaped-default", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-		assert.Equal(t, map[string]string{
+		testutil.AssertEnvMapEqual(t, map[string]string{
 			"GH_ACME":        "legacy0123456789abcdef",
 			"GH_ACME__TOOLS": "not-shaped-repo-value",
 			"GITHUB_TOKEN":   "not-shaped-default",
@@ -636,7 +639,7 @@ func TestProvisionCredentials_TokenParamRequiresGitHubToken(t *testing.T) {
 		m.secret(t, "GH_ACME", "legacy0123456789abcdef", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
 		got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
-		assert.Equal(t, map[string]string{"GH_ACME": "legacy0123456789abcdef"}, got,
+		testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "legacy0123456789abcdef"}, got,
 			"the bare ref's convention key is sent whatever its value")
 		assert.Nil(t, findProvisionCredsRecord(buf.records(t), "WARN", notShapedWarn), "log: %s", buf.String())
 	})
@@ -645,7 +648,7 @@ func TestProvisionCredentials_TokenParamRequiresGitHubToken(t *testing.T) {
 		m.d.SetSkillRefLister(provisionSkillRefs("gh://beta/repo/deploy?token=GH_ACME"))
 		m.secret(t, "GH_ACME", "not-shaped-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 
-		assert.Nil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "test"),
+		testutil.AssertEnvMapNil(t, m.d.resolveProvisionCredentials(context.Background(), m.agent, "test"),
 			"a name used only by ?token= is checked even when it looks like a convention key")
 		warn := findProvisionCredsRecord(buf.records(t), "WARN", notShapedWarn)
 		require.NotNil(t, warn, "log: %s", buf.String())

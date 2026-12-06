@@ -228,20 +228,24 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 			continue
 		}
 
-		// Deduplicate repeated notifications:
-		//   - For IDLE and COMPLETED, the stored agent row is authoritative:
-		//     a new period notifies only when the current row is running, its
-		//     activity matches matchStatus, and its activity_since is strictly
-		//     after the subscription's last notification. Heartbeats and stale
-		//     same-period re-reports (even if delivered after an intermediate
-		//     working event or a Hub restart) remain deduplicated.
-		//   - Every other trigger (WAITING_FOR_INPUT, STALLED, HARNESS_ERROR,
-		//     LIMITS_EXCEEDED, ERROR, SUSPENDED, STOPPED, ...) keeps status-based
-		//     deduplication against the subscription's previous notification.
-		lastNotif, err := nd.store.GetLastNotification(ctx, sub.ID)
+		// Deduplicate repeated notifications per (subscription, agent) so one
+		// agent's notification on a project-scoped subscription never suppresses
+		// another agent's:
+		//   - For IDLE, COMPLETED, and WAITING_FOR_INPUT, the stored agent row
+		//     is authoritative: a new period notifies only when the current row
+		//     is running, its activity matches matchStatus, and its
+		//     activity_since is strictly after the agent's last notification on
+		//     this subscription. Heartbeats and stale same-period re-reports
+		//     (even if delivered after an intermediate working event or a Hub
+		//     restart) remain deduplicated.
+		//   - Every other trigger (STALLED, HARNESS_ERROR, QUOTA_EXHAUSTED,
+		//     DEGENERATE_OUTPUT, LIMITS_EXCEEDED, ERROR, SUSPENDED, STOPPED, ...)
+		//     keeps status-based deduplication against the agent's previous
+		//     notification on this subscription.
+		lastNotif, err := nd.store.GetLastNotification(ctx, sub.ID, statusEvt.AgentID)
 		if err != nil {
 			nd.log.Error("Failed to get last notification",
-				"subscriptionID", sub.ID, "error", err)
+				"subscriptionID", sub.ID, "agent_id", statusEvt.AgentID, "error", err)
 			continue
 		}
 		if lastNotif != nil && strings.EqualFold(lastNotif.Status, matchStatus) {
@@ -259,7 +263,8 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 
 func isPerPeriodNotificationStatus(status string) bool {
 	return strings.EqualFold(status, string(state.ActivityIdle)) ||
-		strings.EqualFold(status, string(state.ActivityCompleted))
+		strings.EqualFold(status, string(state.ActivityCompleted)) ||
+		strings.EqualFold(status, string(state.ActivityWaitingForInput))
 }
 
 func (nd *NotificationDispatcher) activityEnteredAfter(
@@ -983,11 +988,9 @@ func formatNotificationMessage(agent *store.Agent, status string) string {
 		}
 		return msg
 	case "IDLE":
-		msg := fmt.Sprintf("%s is IDLE", agent.Slug)
-		if agent.Message != "" {
-			msg += ": " + agent.Message
-		}
-		return msg
+		// Pre-idle or unrelated status messages (startup/refusal/error text)
+		// are stale and would mislead, matching STALLED (ptone/scion#11061).
+		return fmt.Sprintf("%s is IDLE", agent.Slug)
 	case "LIMITS_EXCEEDED":
 		msg := fmt.Sprintf("%s has reached a state of LIMITS_EXCEEDED", agent.Slug)
 		if agent.Message != "" {

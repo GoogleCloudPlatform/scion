@@ -32,8 +32,8 @@ import (
 // non-test production code anywhere in the repository (including callers via
 // the pkg/hub.Resource type alias and nested modules such as extras/*).
 var resourceInternalTargetSetters = map[string]string{
-	"WithLaunchedTarget":  "agentStatusReadResource",
-	"WithLabelEditTarget": "agentLabelsUpdateResource",
+	"WithLaunchedTarget":  "AgentStatusReadResource",
+	"WithLabelEditTarget": "AgentLabelsUpdateResource",
 	"WithDeliveryItem":    "materialDeliveryResource",
 }
 
@@ -115,8 +115,8 @@ func TestResourceInternalTargetSetters_PinnedToConstructors(t *testing.T) {
 			{
 				name: "allowed_top_level_constructor",
 				src: `package p
-func agentStatusReadResource() { _ = r.WithLaunchedTarget(nil) }
-func agentLabelsUpdateResource() { _ = r.WithLabelEditTarget(nil) }
+func AgentStatusReadResource() { _ = r.WithLaunchedTarget(nil) }
+func AgentLabelsUpdateResource() { _ = r.WithLabelEditTarget(nil) }
 func materialDeliveryResource() { _ = r.WithDeliveryItem(nil) }
 `,
 				wantErr: false,
@@ -146,7 +146,7 @@ func (*s) materialDeliveryResource() { _ = r.WithDeliveryItem(nil) }
 			{
 				name: "wrong_constructor_for_setter",
 				src: `package p
-func agentStatusReadResource() { _ = r.WithDeliveryItem(nil) }
+func AgentStatusReadResource() { _ = r.WithDeliveryItem(nil) }
 `,
 				wantErr: true,
 			},

@@ -298,8 +298,8 @@ func TestHubSARelationshipRule_AcceptsSystemParentShape(t *testing.T) {
 			owned := r
 			owned.OwnerID = f.member.ID
 			var rules []string
-			for _, c := range f.srv.authzService.relationshipCandidates(principalContextForIdentity(member), owned, ActionAssign, "gcp_service_account.assign") {
-				rules = append(rules, string(c.rule))
+			for _, c := range f.srv.authzService.RelationshipCandidates(principalContextForIdentity(member), owned, ActionAssign, "gcp_service_account.assign") {
+				rules = append(rules, string(c.Rule()))
 			}
 			assert.NotContains(t, rules, string(RelationshipRuleOwner), "assign on a hub-scoped account is governed by hub membership, not ownership")
 			assert.Contains(t, rules, string(RelationshipRuleHubMemberSAAssign))

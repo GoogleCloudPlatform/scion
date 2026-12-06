@@ -61,7 +61,7 @@ func TestValidateCommandRequestFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "mutually exclusive")
 	})
 
-	t.Run("conversation target requires --approver", func(t *testing.T) {
+	t.Run("thread target requires --approver", func(t *testing.T) {
 		resetCommandRequestFlags()
 		msgCommandRequestKey = "deploy"
 		msgCommandInline = "echo hi"
@@ -273,8 +273,11 @@ func TestCommandRequestCLI_ListAndApprove(t *testing.T) {
 		commandApproveIsTerminal = func() bool { return true }
 		t.Cleanup(func() { commandApproveIsTerminal = prevTTY })
 
+		origJSON := outputJSONFlag
+		outputJSONFlag = true
+		t.Cleanup(func() { outputJSONFlag = origJSON })
+
 		cmd := newCommandRequestApproveCmd()
-		require.NoError(t, cmd.Flags().Set("json", "true"))
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		err := runCommandRequestApprove(cmd, []string{"req-1"})
@@ -687,5 +690,169 @@ func TestCommandRequestCLI_DismissAndWithdraw(t *testing.T) {
 		out.Reset()
 		require.NoError(t, runCommandRequestWithdraw(cmd, []string{"deploy"}))
 		assert.Contains(t, out.String(), "already withdrawn")
+	})
+}
+
+func TestMessageCommand_CommandRequestTargets(t *testing.T) {
+	const (
+		dmConvID    = "11111111-1111-1111-1111-111111111111"
+		groupConvID = "22222222-2222-2222-2222-222222222222"
+		projectID   = "proj-cmd-req-targets"
+	)
+
+	newTargetHub := func(t *testing.T) (*httptest.Server, *[]hubclient.OutboundMessageRequest) {
+		t.Helper()
+		var got []hubclient.OutboundMessageRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/healthz" && r.Method == http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/"+projectID+"/agents/builder/outbound-message":
+				var req hubclient.OutboundMessageRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				got = append(got, req)
+
+				var cr messages.CommandRequestInput
+				if len(req.CommandRequest) > 0 {
+					require.NoError(t, json.Unmarshal(req.CommandRequest, &cr))
+				}
+
+				if req.ConversationRef == "conv:"+groupConvID && strings.TrimSpace(cr.Approver) == "" {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error": map[string]any{
+							"code":    "validation_error",
+							"message": "command requests sent to a conversation or thread require --approver naming one human participant",
+						},
+					})
+					return
+				}
+
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"message_id":      "msg-cmd-1",
+					"conversation_id": strings.TrimPrefix(req.ConversationRef, "conv:"),
+					"status":          "sent",
+					"command_request": map[string]any{
+						"key":     cr.Key,
+						"version": 1,
+						"row_id":  "row-cmd-1",
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &got
+	}
+
+	setupEnv := func(t *testing.T, endpoint string) {
+		t.Helper()
+		orig := saveMessageTestState()
+		restoreFlags := resetMessageFlags()
+		resetCommandRequestFlags()
+		t.Cleanup(func() {
+			resetCommandRequestFlags()
+			restoreFlags()
+			orig.restore()
+		})
+		clearHubContextEnv(t)
+		t.Setenv("HOME", t.TempDir())
+		t.Chdir(t.TempDir())
+		t.Setenv("SCION_HUB_ENDPOINT", endpoint)
+		t.Setenv("SCION_CLI_MODE", string(ModeAgent))
+		t.Setenv("SCION_AGENT_NAME", "builder")
+		t.Setenv("SCION_PROJECT", "own-project")
+		t.Setenv("SCION_PROJECT_ID", projectID)
+		t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
+	}
+
+	t.Run("1:1 DM conv:<id> succeeds without --approver", func(t *testing.T) {
+		srv, got := newTargetHub(t)
+		setupEnv(t, srv.URL)
+		msgCommandRequestKey = "dm-check"
+		msgCommandInline = "echo ok"
+
+		var err error
+		out := captureStdout(t, func() {
+			err = messageCmd.RunE(messageCmd, []string{"conv:" + dmConvID})
+		})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		assert.Equal(t, "conv:"+dmConvID, (*got)[0].ConversationRef)
+		var cr messages.CommandRequestInput
+		require.NoError(t, json.Unmarshal((*got)[0].CommandRequest, &cr))
+		assert.Equal(t, "dm-check", cr.Key)
+		assert.Empty(t, cr.Approver)
+		assert.Contains(t, out, "dm-check v1 (id row-cmd-1)")
+	})
+
+	t.Run("group conv:<id> without --approver is refused by hub", func(t *testing.T) {
+		srv, got := newTargetHub(t)
+		setupEnv(t, srv.URL)
+		msgCommandRequestKey = "group-check"
+		msgCommandInline = "echo ok"
+
+		var err error
+		_ = captureStdout(t, func() {
+			err = messageCmd.RunE(messageCmd, []string{"conv:" + groupConvID})
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--approver")
+		require.Len(t, *got, 1)
+		assert.Equal(t, "conv:"+groupConvID, (*got)[0].ConversationRef)
+	})
+
+	t.Run("group conv:<id> with --approver succeeds", func(t *testing.T) {
+		srv, got := newTargetHub(t)
+		setupEnv(t, srv.URL)
+		msgCommandRequestKey = "group-ok"
+		msgCommandInline = "echo ok"
+		msgCommandApprover = "@alice@example.com"
+
+		var err error
+		out := captureStdout(t, func() {
+			err = messageCmd.RunE(messageCmd, []string{"conv:" + groupConvID})
+		})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		var cr messages.CommandRequestInput
+		require.NoError(t, json.Unmarshal((*got)[0].CommandRequest, &cr))
+		assert.Equal(t, "@alice@example.com", cr.Approver)
+		assert.Contains(t, out, "group-ok v1 (id row-cmd-1)")
+	})
+
+	t.Run("thread target without --approver is refused client-side", func(t *testing.T) {
+		srv, got := newTargetHub(t)
+		setupEnv(t, srv.URL)
+		msgCommandRequestKey = "thread-no-approver"
+		msgCommandInline = "echo ok"
+
+		err := messageCmd.RunE(messageCmd, []string{"#ops-thread"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--approver")
+		assert.True(t, isUsageError(err))
+		assert.Empty(t, *got, "thread without --approver must fail before contacting hub")
+	})
+
+	t.Run("thread target with --approver succeeds", func(t *testing.T) {
+		srv, got := newTargetHub(t)
+		setupEnv(t, srv.URL)
+		msgCommandRequestKey = "thread-ok"
+		msgCommandInline = "echo ok"
+		msgCommandApprover = "@alice@example.com"
+
+		var err error
+		out := captureStdout(t, func() {
+			err = messageCmd.RunE(messageCmd, []string{"#ops-thread"})
+		})
+		require.NoError(t, err)
+		require.Len(t, *got, 1)
+		assert.Equal(t, "#ops-thread", (*got)[0].ConversationRef)
+		var cr messages.CommandRequestInput
+		require.NoError(t, json.Unmarshal((*got)[0].CommandRequest, &cr))
+		assert.Equal(t, "@alice@example.com", cr.Approver)
+		assert.Contains(t, out, "thread-ok v1 (id row-cmd-1)")
 	})
 }

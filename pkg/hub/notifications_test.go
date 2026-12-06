@@ -472,10 +472,10 @@ func TestFormatNotificationMessage(t *testing.T) {
 			expected: "lead is IDLE",
 		},
 		{
-			name:     "IDLE with message",
+			name:     "IDLE ignores message",
 			agent:    &store.Agent{Slug: "lead", Message: "Between assignments"},
 			status:   "idle",
-			expected: "lead is IDLE: Between assignments",
+			expected: "lead is IDLE",
 		},
 		{
 			name:     "LIMITS_EXCEEDED without message",

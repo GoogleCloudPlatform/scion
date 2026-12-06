@@ -124,11 +124,11 @@ func setupPendingSecretTest(t *testing.T) *pendingMockHub {
 	t.Helper()
 	orig := saveSecretTestState()
 	origFormat := outputFormat
-	origJSON, origNoProgeny, origShowJSON, origRaw := pendingSecretListJSON, pendingSecretApproveNoProgeny, pendingSecretShowJSON, pendingSecretRevealRaw
+	origJSON, origNoProgeny, origRaw := outputJSONFlag, pendingSecretApproveNoProgeny, pendingSecretRevealRaw
 	t.Cleanup(func() {
 		orig.restore()
 		outputFormat = origFormat
-		pendingSecretListJSON, pendingSecretApproveNoProgeny, pendingSecretShowJSON, pendingSecretRevealRaw = origJSON, origNoProgeny, origShowJSON, origRaw
+		outputJSONFlag, pendingSecretApproveNoProgeny, pendingSecretRevealRaw = origJSON, origNoProgeny, origRaw
 	})
 	hub := &pendingMockHub{}
 	server := hub.server(t)
@@ -138,14 +138,14 @@ func setupPendingSecretTest(t *testing.T) *pendingMockHub {
 	t.Setenv("SCION_HUB_ENDPOINT", server.URL)
 	projectPath = setupSecretProject(t, tmpHome, server.URL)
 	outputFormat = ""
-	pendingSecretListJSON = false
+	outputJSONFlag = false
 	pendingSecretApproveNoProgeny = false
-	pendingSecretShowJSON = false
+	outputJSONFlag = false
 	pendingSecretRevealRaw = false
 	origTTY := textOutputIsTerminal
 	t.Cleanup(func() { textOutputIsTerminal = origTTY })
 	textOutputIsTerminal = func() bool { return false }
-	secretOutputJSON = false
+	outputJSONFlag = false
 	secretScope = ""
 	return hub
 }
@@ -180,7 +180,7 @@ func TestRunSecretPendingList(t *testing.T) {
 	assert.Contains(t, out, "Replaces:")
 	assert.Contains(t, hub.requests, "GET /api/v1/pending-secrets")
 
-	pendingSecretListJSON = true
+	outputJSONFlag = true
 	out = captureStdout(t, func() {
 		require.NoError(t, runSecretPendingList(hubSecretPendingListCmd, nil))
 	})
@@ -239,7 +239,7 @@ func TestRunSecretPendingShow(t *testing.T) {
 	assert.NotContains(t, out, "test-value")
 	assert.Contains(t, hub.requests, "GET /api/v1/secrets")
 
-	pendingSecretShowJSON = true
+	outputJSONFlag = true
 	out = captureStdout(t, func() {
 		require.NoError(t, runSecretPendingShow(hubSecretPendingShowCmd, []string{"pend-1"}))
 	})
@@ -282,7 +282,7 @@ func TestRunSecretList_UserScopeShowsState(t *testing.T) {
 	assert.Equal(t, []string{"TOOL_AUTH approved", "TOOL_AUTH pending"}, rows)
 	assert.Contains(t, out, "scion hub secret pending list")
 
-	secretOutputJSON = true
+	outputJSONFlag = true
 	out = captureStdout(t, func() {
 		require.NoError(t, runSecretList(hubSecretListCmd, nil))
 	})
@@ -395,7 +395,7 @@ func TestRunSecretPendingList_TerminalEscapesAgentFields(t *testing.T) {
 	assert.Contains(t, out, `project Al\x07pha`)
 
 	// JSON output keeps the values, JSON-encoded.
-	pendingSecretListJSON = true
+	outputJSONFlag = true
 	out = captureStdout(t, func() {
 		require.NoError(t, runSecretPendingList(hubSecretPendingListCmd, nil))
 	})
@@ -435,7 +435,7 @@ func TestRunSecretList_UserScopeEscapesOnTerminal(t *testing.T) {
 	assert.Contains(t, out, `PEND\u{202e}ING`)
 	assert.Contains(t, out, `environment\x07`)
 
-	secretOutputJSON = true
+	outputJSONFlag = true
 	out = captureStdout(t, func() {
 		require.NoError(t, runSecretList(hubSecretListCmd, nil))
 	})

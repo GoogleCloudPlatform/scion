@@ -21,8 +21,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var artifactDraftsListJSON bool
-
 var artifactDraftsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List your saved review drafts",
@@ -44,11 +42,10 @@ Examples:
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 		defer cancel()
-		return listArtifactReviewDrafts(ctx, client.Artifacts(), cmd.OutOrStdout(), artifactDraftsListJSON || isJSONOutput())
+		return listArtifactReviewDrafts(ctx, client.Artifacts(), cmd.OutOrStdout(), isJSONOutput())
 	},
 }
 
 func init() {
-	artifactDraftsListCmd.Flags().BoolVar(&artifactDraftsListJSON, "json", false, "Print the raw JSON response")
 	artifactDraftsCmd.AddCommand(artifactDraftsListCmd)
 }

@@ -94,6 +94,11 @@ type KubernetesRuntime struct {
 	// to record the in-pod commands Run issues without a real API server.
 	podExec func(ctx context.Context, namespace, podName string, cmd []string) (string, error)
 
+	// podExecWithStdin, when set, replaces execInPodWithStdin's exec transport.
+	// When nil and podExec is set, execInPodWithStdin falls back to podExec so
+	// existing tests that only mock podExec continue to work.
+	podExecWithStdin func(ctx context.Context, namespace, podName string, cmd []string, stdin []byte) (string, error)
+
 	// homeSync, when set, replaces the home directory copy Run performs
 	// (syncToPod). Tests use it to observe the order of the start steps.
 	homeSync func(ctx context.Context, namespace, podName, sourcePath, destPath string, excludes []string) error
@@ -1142,6 +1147,16 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 	} else if config.WorkspaceBackendName == "nfs" && nfsProvisioned {
 		runtimeLog().Info("Skipping workspace sync (NFS backend: workspace pre-populated by init container)",
 			"agent", config.Name, "phase", "workspace-sync-skip")
+	}
+
+	// Write the start command to an agent-private file inside the pod before
+	// signaling the startup gate so SCION_START_CMD only carries the file path.
+	tmuxCmd, err := k8sStartCommand(config)
+	if err != nil {
+		return createdPod.Name, fmt.Errorf("failed to build start command: %w", err)
+	}
+	if err := r.writeStartCmdToPod(ctx, namespace, createdPod.Name, startCmdContainerPath(config.UnixUsername), tmuxCmd, config.Name); err != nil {
+		return createdPod.Name, fmt.Errorf("failed to write start command file: %w", err)
 	}
 
 	// Signal the startup gate: all files are synced and ownership is fixed,
@@ -2270,30 +2285,25 @@ func applyKubernetesBlockIdentity(pod *corev1.Pod) {
 	pod.Spec.NodeSelector = selector
 }
 
-// k8sStartCmdEnv is the env var that carries the pod's start command to the
-// gate script in buildPod. buildPod skips the name in config.Env and in the
-// env-type secrets, so neither replaces the runtime's entry.
+// k8sStartCmdEnv is the env var that carries the path to the pod's start
+// command file to the gate script in buildPod. buildPod skips the name in
+// config.Env and in the env-type secrets, so neither replaces the runtime's
+// entry.
 const k8sStartCmdEnv = "SCION_START_CMD"
 
-func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev1.Pod, error) {
-	// The pod's annotations start from a copy, so the annotations added
-	// below do not modify the caller's config.Annotations.
-	config.Annotations = maps.Clone(config.Annotations)
-
-	// Command Resolution — see buildCommonRunArgs for the Docker/Podman
-	// equivalent. No-auth mode builds a raw shell command string to avoid
-	// the double-sh-c wrapping that previously caused the no-auth command
-	// to be injected as terminal input instead of running standalone.
-	//
+// k8sStartCommand builds the full tmux startup command for a Kubernetes pod.
+// Run writes this script to an agent-private file inside the pod (at
+// startCmdContainerPath) before signaling the startup gate, while buildPod
+// sets SCION_START_CMD to that file path only.
+func k8sStartCommand(config RunConfig) (string, error) {
 	// nfsHome is the value that decides the NFS agent-home mount below. A
 	// pod-local home (no NFS home) is lost when the pod is deleted, so a
 	// resume has no harness session to continue: let it fall back to a
 	// fresh start instead of exiting (ptone/scion#2665).
 	nfsHome, err := nfsHomePod(config)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var cmd []string
 	cmdLine, ok := harnessCmdLine(config, harnessCmdLineOptions{FreshStartOnFailedResume: !nfsHome})
 	if !ok {
 		cmdLine = "sleep infinity"
@@ -2303,7 +2313,21 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 	// report crashes accurately. K8s provides PID 1 a TTY, so attach like
 	// Docker/Podman (see buildCommonRunArgs).
 	agentWindowCmd := tmuxAgentWindowCmdForConfig("sh", cmdLine, config)
-	tmuxCmd := buildTmuxStartCmd(agentWindowCmd, tmuxAttachSession)
+	return buildTmuxStartCmd(agentWindowCmd, tmuxAttachSession), nil
+}
+
+func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev1.Pod, error) {
+	// The pod's annotations start from a copy, so the annotations added
+	// below do not modify the caller's config.Annotations.
+	config.Annotations = maps.Clone(config.Annotations)
+
+	// nfsHome is the value that decides the NFS agent-home mount below.
+	nfsHome, err := nfsHomePod(config)
+	if err != nil {
+		return nil, err
+	}
+	var cmd []string
+	startCmdPath := startCmdContainerPath(config.UnixUsername)
 	// --- K8s Startup Gate ---
 	//
 	// Unlike Docker/Podman where volumes are bind-mounted before the container
@@ -2315,21 +2339,21 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 	//
 	// Solution: the pod command starts with a lightweight gate loop that polls
 	// for a marker file (/tmp/.scion-home-ready). The broker syncs home +
-	// workspace, fixes ownership, then creates the marker. The gate detects
-	// it and exec's the real entrypoint (sciontool init → tmux → harness)
+	// workspace, fixes ownership, writes the start command to an agent-private
+	// file at $SCION_START_CMD, then creates the marker. The gate detects it
+	// and exec's the real entrypoint (sciontool init -- sh "$SCION_START_CMD")
 	// with all files already in place.
 	//
-	// The real startup command is passed via the SCION_START_CMD env var to
-	// avoid shell quoting issues with the tmux command string.
+	// SCION_START_CMD carries only the file path, never the start command text.
 	//
 	// Flow:
 	//   1. Pod starts → gate loop (polling /tmp/.scion-home-ready)
 	//   2. Broker syncs home dir → syncs workspace → chowns files
-	//   3. Broker creates /tmp/.scion-home-ready via execInPod
-	//   4. Gate detects marker → exec sciontool init -- sh -c "$SCION_START_CMD"
+	//   3. Broker writes start command file (0600) → creates /tmp/.scion-home-ready
+	//   4. Gate detects marker → exec sciontool init -- sh "$SCION_START_CMD"
 	//   5. sciontool init sets up user, drops privileges, launches tmux
 	//
-	gateCmd := `while [ ! -f /tmp/.scion-home-ready ]; do sleep 0.2; done; exec sciontool init -- sh -c "$SCION_START_CMD"`
+	gateCmd := `while [ ! -f /tmp/.scion-home-ready ]; do sleep 0.2; done; exec sciontool init -- sh "$SCION_START_CMD"`
 	cmd = []string{"sh", "-c", gateCmd}
 
 	// Env Resolution follows the Docker order (buildCommonRunArgs).
@@ -2352,8 +2376,8 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		appendEnv(corev1.EnvVar{Name: k, Value: v}, false)
 	}
 
-	// The real startup command, consumed by the gate script above.
-	appendEnv(corev1.EnvVar{Name: k8sStartCmdEnv, Value: tmuxCmd}, false)
+	// Path to the agent-private start command file, consumed by the gate script above.
+	appendEnv(corev1.EnvVar{Name: k8sStartCmdEnv, Value: startCmdPath}, false)
 
 	// Harness env (system prompt, agent name, etc.) with the Docker rules
 	// (harnessEnvEntriesWithSource): GetTelemetryEnv wins over GetEnv when
@@ -4931,6 +4955,72 @@ func (r *KubernetesRuntime) execInPod(ctx context.Context, namespace, podName st
 
 	var stdout, stderr bytes.Buffer
 	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdout: &stdout,
+		Stderr: &stderr,
+	})
+	if err != nil {
+		runtimeLog().Debug("exec in pod failed", "pod", podName, "cmd", cmdName,
+			"elapsed_ms", time.Since(execStart).Milliseconds(), "error", err)
+		return stdout.String(), fmt.Errorf("exec failed: %w (stderr: %s)", err, stderr.String())
+	}
+	runtimeLog().Debug("exec in pod complete", "pod", podName, "cmd", cmdName,
+		"elapsed_ms", time.Since(execStart).Milliseconds())
+	return stdout.String(), nil
+}
+
+// writeStartCmdToPod streams tmuxCmd over stdin into startCmdPath inside the
+// pod's agent container with mode 0600 (owned by the pod user, RunAsUser).
+// Writing to a temporary file and atomically renaming replaces any pre-existing
+// symlink at startCmdPath rather than following it.
+func (r *KubernetesRuntime) writeStartCmdToPod(ctx context.Context, namespace, podName, startCmdPath, tmuxCmd, agentName string) error {
+	const writeScript = `umask 077 && dir="$(dirname "$1")" && mkdir -p "$dir" && tmp="${1}.tmp.$$" && cat > "$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" "$1"`
+	cmd := []string{"sh", "-c", writeScript, "sh", startCmdPath}
+	_, err := r.execInPodWithStdinDialRetry(ctx, namespace, podName, cmd, []byte(tmuxCmd+"\n"), agentName, "start-cmd")
+	return err
+}
+
+// execInPodWithStdin runs cmd in the pod's "agent" container with stdin bytes
+// streamed to the process.
+func (r *KubernetesRuntime) execInPodWithStdin(ctx context.Context, namespace, podName string, cmd []string, stdin []byte) (string, error) {
+	execStart := time.Now()
+	cmdName := ""
+	if len(cmd) > 0 {
+		cmdName = cmd[0]
+	}
+
+	if r.podExecWithStdin != nil {
+		return r.podExecWithStdin(ctx, namespace, podName, cmd, stdin)
+	}
+	if r.podExec != nil {
+		return r.podExec(ctx, namespace, podName, cmd)
+	}
+	if r.Client == nil || r.Client.Config == nil {
+		return "", fmt.Errorf("K8s REST config not available (test environment)")
+	}
+	req := r.Client.Clientset.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Name(podName).
+		Namespace(namespace).
+		SubResource("exec")
+
+	option := &corev1.PodExecOptions{
+		Container: agentContainerName,
+		Command:   cmd,
+		Stdin:     true,
+		Stdout:    true,
+		Stderr:    true,
+		TTY:       false,
+	}
+	req.VersionedParams(option, scheme.ParameterCodec)
+
+	executor, err := remotecommand.NewSPDYExecutor(r.Client.Config, "POST", req.URL())
+	if err != nil {
+		return "", err
+	}
+
+	var stdout, stderr bytes.Buffer
+	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdin:  bytes.NewReader(stdin),
 		Stdout: &stdout,
 		Stderr: &stderr,
 	})

@@ -398,7 +398,7 @@ func TestViewAsMember_ClampAndNoEscalation(t *testing.T) {
 
 	// D2 synthesis: adminA (who had no hub-member binding) gets synthesized hub-member permissions
 	// like project.create, while admin permissions like hub.admin_mode.read are denied.
-	clampedPerms, err := srv.authzService.getEffectivePermissions(vamCtx, store.RoleBindingPrincipalUser, adminA.ID, store.RoleScopeSystem, "")
+	clampedPerms, err := srv.authzService.GetEffectivePermissions(vamCtx, store.RoleBindingPrincipalUser, adminA.ID, store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	assert.Contains(t, clampedPerms, "project.create", "D2 must synthesize hub-member for super-admin without hub-member binding")
 	assert.NotContains(t, clampedPerms, "hub.admin_mode.read", "admin permission must be dropped")
@@ -438,9 +438,9 @@ func TestViewAsMember_ClampAndNoEscalation(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			withoutVam, err := srv.authzService.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, uid, store.RoleScopeSystem, "")
+			withoutVam, err := srv.authzService.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, uid, store.RoleScopeSystem, "")
 			require.NoError(t, err)
-			withVam, err := srv.authzService.getEffectivePermissions(contextWithViewAsMember(ctx, uid), store.RoleBindingPrincipalUser, uid, store.RoleScopeSystem, "")
+			withVam, err := srv.authzService.GetEffectivePermissions(contextWithViewAsMember(ctx, uid), store.RoleBindingPrincipalUser, uid, store.RoleScopeSystem, "")
 			require.NoError(t, err)
 
 			for _, p := range withVam {
@@ -2055,15 +2055,13 @@ func TestViewAsMember_AuditSessionModeMarking(t *testing.T) {
 		Action:     ActionRead,
 		Permission: "project.read",
 	}
-	decision := Decision{
-		Allowed:            false,
-		Reason:             "denied in view-as-member",
-		PrincipalKind:      PrincipalKindUser,
-		PrincipalID:        adminID,
-		principalDecorated: true,
-		CredentialKind:     string(CredentialKindInteractive),
-		PermissionID:       "project.read",
-	}
+	decision := decorateDecision(
+		Decision{Allowed: false, Reason: "denied in view-as-member"},
+		decisionReq,
+		PrincipalContext{Kind: PrincipalKindUser, ID: adminID},
+		CredentialContext{Kind: CredentialKindInteractive},
+		"project.read",
+	)
 	reqMetaCtx := logging.ContextWithRequestMeta(vamCtx, &logging.RequestMeta{RequestID: "req-vam-1"})
 	decRec := BuildDecisionAuditRecord(reqMetaCtx, decisionReq, decision)
 	assert.Equal(t, viewAsMemberSessionMode, decRec.SessionMode)

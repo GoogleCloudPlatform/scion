@@ -27,3 +27,7 @@ On substrate, `sciontool` runs root-context operations with an inherited `PATH` 
 - **Stale allowlist entry:** a listed call was removed, moved to another function, or rewritten—update or delete its entry in `execSiteAllowlist` or `execEnvAllowlist`.
 - **Renamed/dot `os/exec` import or escaping constructor value:** switch to plain `import "os/exec"` and call `exec.Command`/`exec.CommandContext` (or a package-level alias var) directly.
 - **New root-context package under `pkg/sciontool/`:** add the directory to `guardedDirs` in `pkg/sciontool/rootexec/guard_test.go`.
+
+## Running root-gated tests safely
+
+Never run the full `cmd/sciontool/commands` test binary under `sudo`: unrelated init/substrate tests strip `/usr/bin/sudo`'s setuid bit and `chown` `/home/scion`, breaking `sudo` in the container, and can hang without a timeout. Compile with `go test -buildvcs=false -c` and run only targeted tests (`-test.run <regex> -test.timeout=60s </dev/null`) on safe packages (`./pkg/sciontool/rootexec`, `./pkg/sciontool/trajectory`, `./pkg/trajectory/shipper`). When a change touches privilege-drop behavior, execute the root-gated tests via targeted `sudo -n` rather than relying on non-root skipped runs.

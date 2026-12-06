@@ -668,7 +668,7 @@ func (s *NotificationStore) MarkNotificationDispatched(ctx context.Context, id s
 // GetLastNotificationStatus returns the status of the most recent notification
 // for a given subscription. Returns ("", nil) if no notifications exist.
 func (s *NotificationStore) GetLastNotificationStatus(ctx context.Context, subscriptionID string) (string, error) {
-	n, err := s.GetLastNotification(ctx, subscriptionID)
+	n, err := s.GetLastNotification(ctx, subscriptionID, "")
 	if err != nil || n == nil {
 		return "", err
 	}
@@ -676,15 +676,23 @@ func (s *NotificationStore) GetLastNotificationStatus(ctx context.Context, subsc
 }
 
 // GetLastNotification returns the most recent notification for a given
-// subscription, or (nil, nil) if no notifications exist.
-func (s *NotificationStore) GetLastNotification(ctx context.Context, subscriptionID string) (*store.Notification, error) {
-	uid, err := parseUUID(subscriptionID)
+// subscription, optionally filtered to a specific agent when agentID is
+// non-empty, or (nil, nil) if no notifications exist.
+func (s *NotificationStore) GetLastNotification(ctx context.Context, subscriptionID, agentID string) (*store.Notification, error) {
+	subUID, err := parseUUID(subscriptionID)
 	if err != nil {
 		return nil, err
 	}
-	e, err := s.client.Notification.Query().
-		Where(notification.SubscriptionIDEQ(uid)).
-		Order(notification.ByCreated(entDesc())).
+	q := s.client.Notification.Query().
+		Where(notification.SubscriptionIDEQ(subUID))
+	if agentID != "" {
+		agentUID, err := parseUUID(agentID)
+		if err != nil {
+			return nil, err
+		}
+		q = q.Where(notification.AgentIDEQ(agentUID))
+	}
+	e, err := q.Order(notification.ByCreated(entDesc())).
 		First(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {

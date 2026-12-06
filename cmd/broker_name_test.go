@@ -397,9 +397,9 @@ func TestKeepHubBrokerName(t *testing.T) {
 func TestBrokerStatus_ConfiguredBrokerName(t *testing.T) {
 	_, globalDir := brokerTestHome(t)
 	setBrokerFlagForTest(t, brokerStatusCmd, "port", strconv.Itoa(unusedPort(t)))
-	savedOutputFormat, savedJSON := outputFormat, brokerStatusJSON
-	t.Cleanup(func() { outputFormat, brokerStatusJSON = savedOutputFormat, savedJSON })
-	brokerStatusJSON = true
+	savedOutputFormat, savedJSON := outputFormat, outputJSONFlag
+	t.Cleanup(func() { outputFormat, outputJSONFlag = savedOutputFormat, savedJSON })
+	outputJSONFlag = true
 
 	runStatus := func() brokerStatusInfo {
 		t.Helper()

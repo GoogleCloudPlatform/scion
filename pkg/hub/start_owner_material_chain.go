@@ -137,11 +137,11 @@ func (g *ownerMaterialGate) allow(ctx context.Context, kind, rowOwner string) bo
 	if g == nil {
 		return true
 	}
-	o := g.check.decide(ctx, rowOwner)
-	if o.outcome != "" {
-		g.count(o.outcome, o.reason, kind)
+	o := g.check.Decide(ctx, rowOwner)
+	if o.Outcome() != "" {
+		g.count(o.Outcome(), o.Reason(), kind)
 	}
-	return o.deliver
+	return o.Deliver()
 }
 
 // withholdShared counts an owner row shared with progeny that start-time
@@ -169,11 +169,11 @@ func (g *ownerMaterialGate) allowSharedNoAncestry(ctx context.Context, kind, row
 	if g == nil {
 		return false
 	}
-	o := g.check.decideShared(ctx, rowOwner)
-	if o.outcome != "" {
-		g.count(o.outcome, o.reason, kind)
+	o := g.check.DecideShared(ctx, rowOwner)
+	if o.Outcome() != "" {
+		g.count(o.Outcome(), o.Reason(), kind)
 	}
-	return o.deliver
+	return o.Deliver()
 }
 
 // count adds one row of kind under outcome and reason.
@@ -185,7 +185,7 @@ func (g *ownerMaterialGate) count(outcome, reason, kind string) {
 	if g.counts[k] == nil {
 		g.counts[k] = &ownerMaterialCounts{}
 	}
-	g.counts[k].add(kind)
+	g.counts[k].Add(kind)
 }
 
 // allowEnvRow applies the rule to a stored env var row listed under filter:
@@ -228,19 +228,19 @@ func (g *ownerMaterialGate) flush(ctx context.Context, site string) {
 		return
 	}
 	a := g.d.authzService
-	agent := g.check.agent
+	agent := g.check.Agent()
 	log := g.d.log
 	if log == nil {
 		log = slog.Default()
 	}
 	for k, c := range g.counts {
-		a.recordOwnerMaterialChain(ctx, site, k.outcome, k.reason, c)
+		a.RecordOwnerMaterialChain(ctx, site, k.outcome, k.reason, c)
 		if !g.d.admitOwnerChainWarn(agent.ID+"/"+site, k.outcome+"/"+k.reason) {
 			continue
 		}
 		log.WarnContext(ctx, ownerMaterialWithheldMsg,
 			"site", site, "agent_id", agent.ID, "reason", k.reason,
-			"secrets", c.secrets, "env_vars", c.envVars)
+			"secrets", c.Secrets(), "env_vars", c.EnvVars())
 	}
 	g.counts = nil
 }
@@ -251,7 +251,7 @@ func (d *HTTPAgentDispatcher) admitOwnerChainWarn(key, cause string) bool {
 	if d.ownerChainWarn == nil {
 		return true
 	}
-	record, _ := d.ownerChainWarn.admit(key, cause)
+	record, _ := d.ownerChainWarn.Admit(key, cause)
 	return record
 }
 

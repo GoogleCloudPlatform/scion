@@ -131,19 +131,11 @@ func validateDecisionFlags(agentTarget, group bool) error {
 	if agentTarget || group {
 		return errors.New("decisions can be sent only to a user or a conversation (user:<email>, @<email>, conv:<id>, #<thread>), not to an agent or a group")
 	}
-	// The hub refuses file attachments or ignores --wake for a decision
-	// prompt; refuse them here, before anything is read or sent.
-	// Artifact references (--artifact) are allowed on decision prompts.
-	for _, f := range []struct {
-		name string
-		set  bool
-	}{
-		{"--attach", len(msgAttach) > 0},
-		{"--wake", msgWake},
-	} {
-		if f.set {
-			return newUsageError("--decisions cannot be combined with %s", f.name)
-		}
+	// The hub ignores --wake for a decision prompt; refuse it here, before
+	// anything is read or sent. Both artifact references (--artifact) and
+	// file attachments (--attach) are allowed on decision prompts.
+	if msgWake {
+		return newUsageError("--decisions cannot be combined with --wake")
 	}
 	if !decisionsSenderIsAgent() {
 		return errors.New("decisions can be sent only by an agent; it works inside an agent container (agent mode, with SCION_AGENT_NAME set)")

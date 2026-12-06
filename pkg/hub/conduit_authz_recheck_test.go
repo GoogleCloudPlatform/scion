@@ -358,10 +358,10 @@ func TestConduitAuthzRecheck_StoreFaultDefers(t *testing.T) {
 func TestConduitAuthzRecheck_AuthzLookupFaultDefers(t *testing.T) {
 	f := newRecheckFixture(t, nil, -1)
 	w := f.open(t, f.u1, grant.StreamKindPTY, 1)
-	fs := newConduitFaultStore(f.srv.authzService.store)
+	fs := newConduitFaultStore(f.srv.authzService.Store())
 	fs.failBindingsList.Store(true)
-	f.srv.authzService.store = fs.asStore()
-	t.Cleanup(func() { f.srv.authzService.store = fs.Store })
+	f.srv.setTestAuthzStore(fs.asStore())
+	t.Cleanup(func() { f.srv.setTestAuthzStore(fs.Store) })
 
 	f.srv.publishConduitAuthzChanged(conduitAuthzMatch{UserID: f.u1.ID()})
 	f.metrics.wait(t, "notify/deferred_unavailable/pty", 1)

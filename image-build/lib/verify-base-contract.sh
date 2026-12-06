@@ -652,6 +652,22 @@ fi
 
 need_cmd npm "global harness installs (chrome-devtools-mcp, @playwright/cli)"
 
+# ShellCheck — lints shell scripts locally in agent containers (matching
+# .github/workflows/ci.yml's shellcheck job). Installed via apt-common on both
+# core-base and thick-prep.
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck_path="$(command -v shellcheck)"
+  if shellcheck_out="$(shellcheck --version 2>&1)"; then
+    shellcheck_ver="$(printf '%s\n' "$shellcheck_out" | awk '/^version:/ {print $2}')"
+    ok "shellcheck ${shellcheck_ver:-present} ($shellcheck_path)"
+  else
+    fail "shellcheck at $shellcheck_path does not run ('shellcheck --version' failed):
+${shellcheck_out:-(no output)}"
+  fi
+else
+  fail "shellcheck missing — shell script linting in agent containers (install via install-core-toolchain.sh apt-common)"
+fi
+
 # helm — an exact pin, not a floor (install-core-toolchain.sh step_helm): chart
 # work on deploy/helm/scion-hub regenerates golden output, and two helm
 # versions can render different manifests. The Dockerfiles forward the pin as

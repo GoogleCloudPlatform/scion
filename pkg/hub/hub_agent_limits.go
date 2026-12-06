@@ -39,22 +39,67 @@ func writeAgentLimitsExperimentDisabled(w http.ResponseWriter) {
 		map[string]interface{}{"experiment": experiments.AgentPolicyLimitCeilings})
 }
 
-// agentEffectiveConfigView projects the effective run limits from a stored
-// AgentEffectiveConfig onto the single-agent GET response. Returns nil when
-// eff is nil or carries no effective limit fields.
-func agentEffectiveConfigView(eff *store.AgentEffectiveConfig) *AgentEffectiveConfigView {
-	if eff == nil {
+// agentEffectiveConfigView projects the effective run limits (and, when
+// includeK8sIdentity is true for a privileged viewer of a current Kubernetes
+// run, the resolved Kubernetes pod identity) from a stored AgentEffectiveConfig
+// onto the single-agent GET response. Returns nil when no visible fields exist.
+func agentEffectiveConfigView(agent *store.Agent, includeK8sIdentity bool) *AgentEffectiveConfigView {
+	if agent == nil || agent.EffectiveConfig == nil {
 		return nil
 	}
-	if eff.MaxTurns <= 0 && eff.MaxModelCalls <= 0 && eff.MaxDuration == "" && len(eff.LimitsClampedBy) == 0 {
+	eff := agent.EffectiveConfig
+	var k8sID *AgentKubernetesIdentityView
+	if includeK8sIdentity && eff.KubernetesIdentity != nil &&
+		(agent.Runtime == "" || agent.Runtime == "kubernetes") &&
+		(eff.Runtime == "" || eff.Runtime == "kubernetes") &&
+		eff.RunID != "" && agent.RunID == eff.RunID {
+		k8sID = &AgentKubernetesIdentityView{
+			Namespace:          eff.KubernetesIdentity.Namespace,
+			ServiceAccountName: eff.KubernetesIdentity.ServiceAccountName,
+			GCPServiceAccount:  eff.KubernetesIdentity.GCPServiceAccount,
+			MetadataMode:       eff.KubernetesIdentity.MetadataMode,
+		}
+		if *k8sID == (AgentKubernetesIdentityView{}) {
+			k8sID = nil
+		}
+	}
+	if eff.MaxTurns <= 0 && eff.MaxModelCalls <= 0 && eff.MaxDuration == "" && len(eff.LimitsClampedBy) == 0 && k8sID == nil {
 		return nil
 	}
 	return &AgentEffectiveConfigView{
-		MaxTurns:        eff.MaxTurns,
-		MaxModelCalls:   eff.MaxModelCalls,
-		MaxDuration:     eff.MaxDuration,
-		LimitsClampedBy: slices.Clone(eff.LimitsClampedBy),
+		MaxTurns:           eff.MaxTurns,
+		MaxModelCalls:      eff.MaxModelCalls,
+		MaxDuration:        eff.MaxDuration,
+		LimitsClampedBy:    slices.Clone(eff.LimitsClampedBy),
+		KubernetesIdentity: k8sID,
 	}
+}
+
+// callerCanViewAgentClusterIdentity reports whether identity is a privileged
+// viewer for agent's project and may receive Kubernetes cluster internals
+// (namespace, Kubernetes ServiceAccount, Workload Identity GSA annotation) on
+// GET /api/v1/agents/{id}.
+//
+// Uses the established project.update permission (ActionUpdate on
+// projectResource(project)), held by super-admin, hub-admin, project-owner, and
+// project-admin on that project — and NOT by project-member, project-viewer,
+// project-visitor, hub-member, hub-viewer, admins of other projects, agents,
+// delegated agents, or brokers. Respects View-As-Member clamping and UAT scope
+// ceilings via AuthzService.CheckAccess. Fails closed on any missing or
+// non-user identity, empty project ID, or store error.
+func (s *Server) callerCanViewAgentClusterIdentity(ctx context.Context, identity Identity, agent *store.Agent) bool {
+	if s == nil || s.authzService == nil || s.store == nil || agent == nil || agent.ProjectID == "" {
+		return false
+	}
+	user, ok := identity.(UserIdentity)
+	if !ok || user == nil {
+		return false
+	}
+	project, err := s.store.GetProject(ctx, agent.ProjectID)
+	if err != nil || project == nil {
+		return false
+	}
+	return s.authzService.CheckAccess(ctx, user, projectResource(project), ActionUpdate).Allowed
 }
 
 // agentLimitCeilings returns the active Hub agent_limits ceilings when the

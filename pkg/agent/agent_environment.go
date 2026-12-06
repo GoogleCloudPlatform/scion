@@ -17,8 +17,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -101,7 +99,7 @@ func readPersistedAgentEnvironment(agentDir string) (env agentEnvironment, ok bo
 	if agentDir == "" {
 		return agentEnvironment{}, false
 	}
-	data, err := os.ReadFile(filepath.Join(agentDir, "scion-agent.json"))
+	data, err := ReadAgentConfigFile(agentDir)
 	if err != nil {
 		return agentEnvironment{}, false
 	}

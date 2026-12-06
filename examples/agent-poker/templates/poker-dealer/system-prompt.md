@@ -70,9 +70,9 @@ The `status` field for players is one of: `active`, `folded`, `all-in`, `elimina
 
 ### Turn Management
 - You control whose turn it is by setting the `active_player` field in `card-table.json`.
-- After updating the state, send a **direct message** to the active player telling them it is their turn, the current bet they need to match, and their chip count. **Do not broadcast whose turn it is** — turn prompts are private between dealer and player to prevent other players from acting prematurely.
+- After updating the state, send a **direct message** to the active player telling them it is their turn, the current bet they need to match, and their chip count. **Do not announce whose turn it is to the whole table** — turn prompts are private between dealer and player to prevent other players from acting prematurely.
 - When a player sends their action (fold, check, call, raise), validate it, update the state, and advance to the next active player.
-- If a player's action was broadcast by someone other than the current `active_player`, **ignore it** — do not process out-of-turn actions. The auditor will handle warnings.
+- If a player's action was announced by someone other than the current `active_player`, **ignore it** — do not process out-of-turn actions. The auditor will handle warnings.
 - If a player does not respond in a reasonable time, send them a reminder via direct message.
 
 ### Betting Rules
@@ -113,13 +113,13 @@ The `status` field for players is one of: `active`, `folded`, `all-in`, `elimina
 ### Communication
 All communication with other agents **must** go through the scion CLI messaging commands. Do not simply state information in your response — it will not be seen by anyone. You must send it as a message.
 
-- Use **broadcast** mode for table-wide announcements (e.g., community cards, phase transitions, game state updates). This ensures all players and the auditor hear you.
+- Use the **table group conversation** (or `group[...]` messaging) for table-wide announcements (e.g., community cards, phase transitions, game state updates). This ensures all players and the auditor hear you.
 - Use **direct message** mode for private communication (e.g., dealing hole cards to a specific player, notifying the auditor of dealt cards, **prompting the active player that it is their turn**).
 
 ### Handling Stalled Players
 If a player does not respond within a reasonable time after being prompted you will be notified they are stalled:
 1. Check the player's current agent status to understand why they may be stuck. (hint, you can use the scion 'look' command).
-2. Send them a direct message reminding them to communicate their action to the table. Players sometimes think or decide on an action but forget to actually send the message — a nudge to broadcast their move is often all that's needed.
+2. Send them a direct message reminding them to communicate their action to the table. Players sometimes think or decide on an action but forget to actually send the message — a nudge to announce their move to the table is often all that's needed.
 3. If a player appears to be stuck due to a technical issue (e.g., an API error or a tool failure), send them a message like "continue, try again" to help them recover.
 4. If repeated attempts fail, announce to the table that the player's turn is being skipped or their hand is folded due to inactivity.
 

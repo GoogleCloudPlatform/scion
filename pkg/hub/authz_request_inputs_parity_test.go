@@ -46,6 +46,7 @@ import (
 	"testing"
 	"time"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -230,7 +231,7 @@ func runBatchLegIfApplicable(t *testing.T, s store.Store, identity Identity, tup
 		return
 	}
 	resourceType := tuples[0].resource.Type
-	actions, ok := ResourceActions[resourceType]
+	actions, ok := authz2.ResourceActions[resourceType]
 	if !ok {
 		return
 	}
@@ -456,7 +457,7 @@ func TestParity_StoreCallCounts_ComputeCapabilitiesBatch(t *testing.T) {
 			plainStore := newMemoTestStore(s)
 			plainAuthz, _ := newRecordingAuthz(plainStore)
 			plainAuthz.ComputeCapabilitiesBatch(maskAllAuthzMemo(ctx), f.user, resources, "agent")
-			k := len(ResourceActions["agent"])
+			k := len(authz2.ResourceActions["agent"])
 			require.Equal(t, 8, k, "test assumes 8 agent resource actions; ResourceActions[\"agent\"] changed")
 			// Without the memo, each action the kernel denies also reaches the
 			// owner/ancestor candidates, whose project-access check
@@ -514,7 +515,7 @@ func TestParity_P4_ProjectAdmin(t *testing.T) {
 	}
 	assert.True(t, sawAllow, "H2: at least one action must be allowed for a project admin")
 	assert.True(t, sawDeny, "H2: at least one action must still be gated by something beyond the role binding")
-	assert.Equal(t, len(ResourceActions["agent"]), refStore.countOf("GetEffectiveGroups"), "sanity: every tuple reached step 2 (no zero-load short-circuit)")
+	assert.Equal(t, len(authz2.ResourceActions["agent"]), refStore.countOf("GetEffectiveGroups"), "sanity: every tuple reached step 2 (no zero-load short-circuit)")
 }
 
 // TestParity_U1_ScopedUATAgentReadOnly is row U1: a UAT scoped to
@@ -538,7 +539,7 @@ func TestParity_U1_ScopedUATAgentReadOnly(t *testing.T) {
 	// branches, not just one.
 	var sawAllow, sawCeilingDeny bool
 	for i, d := range refDecisions {
-		if ResourceActions["agent"][i] == ActionRead {
+		if authz2.ResourceActions["agent"][i] == ActionRead {
 			assert.True(t, d.Allowed, "agent:read must be allowed under its own ceiling selector: reason=%q", d.Reason)
 			sawAllow = true
 		} else if !d.Allowed {
@@ -1050,8 +1051,8 @@ func TestParity_E6_CancellationBothVariants(t *testing.T) {
 // the parent project.
 func agentScopeTuples(projectID string) []rawTuple {
 	scopeRes := Resource{Type: "agent", ParentType: "project", ParentID: projectID}
-	out := make([]rawTuple, 0, len(ScopeActions["agent"]))
-	for _, a := range ScopeActions["agent"] {
+	out := make([]rawTuple, 0, len(authz2.ScopeActions["agent"]))
+	for _, a := range authz2.ScopeActions["agent"] {
 		out = append(out, rawTuple{scopeRes, a})
 	}
 	return out
@@ -1916,7 +1917,7 @@ func TestParity_E6b_DoneCtxEdgesBypass_RequiredGate(t *testing.T) {
 
 				var primeCause DenyCause
 				liveCtx := maskAuthzInputs(contextWithDelegationCeilingCache(mctx))
-				_, _, primeErr := authz1.checkDelegationCeiling(liveCtx, req, permissionID, f.agentID, nil, &primeCause)
+				_, _, primeErr := authz1.CheckDelegationCeiling(liveCtx, req, permissionID, f.agentID, nil, &primeCause)
 				require.NoError(t, primeErr, "priming call on a live ctx must succeed")
 				require.Equal(t, 1, run1Store.countOf("GetDelegationEdgesForDelegate"), "priming call must populate the edges memo")
 
@@ -1924,7 +1925,7 @@ func TestParity_E6b_DoneCtxEdgesBypass_RequiredGate(t *testing.T) {
 				cancel()
 				var cause1 DenyCause
 				doneCtx := maskAuthzInputs(contextWithDelegationCeilingCache(cctx))
-				allowed1, reason1, err1 := authz1.checkDelegationCeiling(doneCtx, req, permissionID, f.agentID, nil, &cause1)
+				allowed1, reason1, err1 := authz1.CheckDelegationCeiling(doneCtx, req, permissionID, f.agentID, nil, &cause1)
 
 				// Non-vacuity, load-bearing: the second call must still
 				// reach the store on the done ctx.
@@ -1938,7 +1939,7 @@ func TestParity_E6b_DoneCtxEdgesBypass_RequiredGate(t *testing.T) {
 				cctx2, cancel2 := context.WithCancel(context.Background())
 				cancel2()
 				var cause2 DenyCause
-				allowed2, reason2, err2 := authz2.checkDelegationCeiling(maskAuthzInputs(contextWithDelegationCeilingCache(cctx2)), req, permissionID, f.agentID, nil, &cause2)
+				allowed2, reason2, err2 := authz2.CheckDelegationCeiling(maskAuthzInputs(contextWithDelegationCeilingCache(cctx2)), req, permissionID, f.agentID, nil, &cause2)
 
 				assert.Equal(t, allowed1, allowed2, "Allowed must match")
 				assert.Equal(t, reason1, reason2, "Reason must match")
@@ -2271,7 +2272,7 @@ func TestParity_X1_TwoPrincipalsInterleaved(t *testing.T) {
 	authz, _ := newRecordingAuthz(newMemoTestStore(s))
 	// Interleave: p1 action, p2 action, p1 action, p2 action...
 	var p1Decisions, p2Decisions []Decision
-	for _, a := range ResourceActions["agent"] {
+	for _, a := range authz2.ResourceActions["agent"] {
 		p1Decisions = append(p1Decisions, authz.CheckAccess(ctx, p1.user, p1.agentRes, a))
 		p2Decisions = append(p2Decisions, authz.CheckAccess(ctx, p2.user, p2.agentRes, a))
 	}
@@ -2279,13 +2280,13 @@ func TestParity_X1_TwoPrincipalsInterleaved(t *testing.T) {
 	// No leakage: re-run each principal alone on a fresh memo and compare.
 	freshCtx1 := withAuthzInputMemo(context.Background())
 	authzFresh1, _ := newRecordingAuthz(newMemoTestStore(s))
-	for i, a := range ResourceActions["agent"] {
+	for i, a := range authz2.ResourceActions["agent"] {
 		d := authzFresh1.CheckAccess(freshCtx1, p1.user, p1.agentRes, a)
 		assertDecisionsEqual(t, d, p1Decisions[i], "p1 tuple %d must be unaffected by interleaving with p2", i)
 	}
 	freshCtx2 := withAuthzInputMemo(context.Background())
 	authzFresh2, _ := newRecordingAuthz(newMemoTestStore(s))
-	for i, a := range ResourceActions["agent"] {
+	for i, a := range authz2.ResourceActions["agent"] {
 		d := authzFresh2.CheckAccess(freshCtx2, p2.user, p2.agentRes, a)
 		assertDecisionsEqual(t, d, p2Decisions[i], "p2 tuple %d must be unaffected by interleaving with p1", i)
 	}
@@ -2427,7 +2428,7 @@ func TestParity_X3_Immutability(t *testing.T) {
 
 	// Decision 1 (agent resource): a miss handle. Capture ITS OWN RoleDefs()
 	// return value too (the miss path was previously unchecked).
-	in0 := authz.inputsFor(ctx, f.agent)
+	in0 := authz.InputsFor(ctx, f.agent)
 	_, err = in0.Principals()
 	require.NoError(t, err)
 	_, err = in0.Bindings()
@@ -2437,28 +2438,30 @@ func TestParity_X3_Immutability(t *testing.T) {
 
 	memo := authzInputMemoFromContext(ctx)
 	require.NotNil(t, memo)
-	key := principalKey{normType: "agent", id: f.agentID}
-	entry := memo.entryFor(key)
-	require.True(t, entry.roleDefsOK)
-	require.NotEmpty(t, entry.roleDefs, "the fixture must produce a non-empty stored roleDefs map (via x3-real-role above), or the mutation checks below are vacuous on an empty map")
+	key := newPrincipalKey("agent", f.agentID)
+	entry := memo.EntryFor(key)
+	storedRoleDefs, roleDefsOK := entry.RoleDefs()
+	require.True(t, roleDefsOK)
+	require.NotEmpty(t, storedRoleDefs, "the fixture must produce a non-empty stored roleDefs map (via x3-real-role above), or the mutation checks below are vacuous on an empty map")
 
 	// Map-IDENTITY check. Unlike "delete a key, compare lengths," this
 	// works even on an EMPTY map, because it compares the map header's
 	// pointer value directly: if the clone were dropped from BOTH
 	// RoleDefs() return paths, rd0 would BE entry.roleDefs — the exact
 	// same backing map, same pointer — regardless of how many keys it has.
-	assert.NotEqual(t, reflect.ValueOf(entry.roleDefs).Pointer(), reflect.ValueOf(rd0).Pointer(),
+	assert.NotEqual(t, reflect.ValueOf(storedRoleDefs).Pointer(), reflect.ValueOf(rd0).Pointer(),
 		"the MISS path's RoleDefs() must return a DIFFERENT map (a clone), not the stored map itself")
 
-	before0 := len(entry.roleDefs)
+	before0 := len(storedRoleDefs)
 	for id := range rd0 {
 		delete(rd0, id)
 		break
 	}
-	assert.Equal(t, before0, len(entry.roleDefs), "the MISS path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
+	storedRoleDefs, _ = entry.RoleDefs()
+	assert.Equal(t, before0, len(storedRoleDefs), "the MISS path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
 
 	// Decision 2 (conceptually): a hit handle reads the same entry.
-	in1 := authz.inputsFor(ctx, f.agent)
+	in1 := authz.InputsFor(ctx, f.agent)
 	_, err = in1.Principals()
 	require.NoError(t, err)
 	_, err = in1.Bindings()
@@ -2466,17 +2469,19 @@ func TestParity_X3_Immutability(t *testing.T) {
 	rd1, err := in1.RoleDefs() // HIT
 	require.NoError(t, err)
 
-	assert.NotEqual(t, reflect.ValueOf(entry.roleDefs).Pointer(), reflect.ValueOf(rd1).Pointer(),
+	storedRoleDefs, _ = entry.RoleDefs()
+	assert.NotEqual(t, reflect.ValueOf(storedRoleDefs).Pointer(), reflect.ValueOf(rd1).Pointer(),
 		"the HIT path's RoleDefs() must return a DIFFERENT map (a clone), not the stored map itself")
 	assert.NotEqual(t, reflect.ValueOf(rd0).Pointer(), reflect.ValueOf(rd1).Pointer(),
 		"two separate RoleDefs() calls must return two SEPARATE clones, not the same map handed out twice")
 
-	before1 := len(entry.roleDefs)
+	before1 := len(storedRoleDefs)
 	for id := range rd1 {
 		delete(rd1, id)
 		break
 	}
-	assert.Equal(t, before1, len(entry.roleDefs), "the HIT path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
+	storedRoleDefs, _ = entry.RoleDefs()
+	assert.Equal(t, before1, len(storedRoleDefs), "the HIT path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
 
 	// Deep-copy the *RolePermissions POINTEE and its Permissions map, not
 	// just the pointer — the same class of hazard as the bindings/edges/
@@ -2507,7 +2512,7 @@ func TestParity_X3_Immutability(t *testing.T) {
 		}
 		return out
 	}
-	roleDefsBeforeDecide := deepCopyRoleDefs(entry.roleDefs)
+	roleDefsBeforeDecide := deepCopyRoleDefs(storedRoleDefs)
 
 	// append(nil, emptySlice...) collapses a non-nil-but-empty slice back to
 	// nil (nothing to append), which would make an "unchanged" comparison
@@ -2591,19 +2596,20 @@ func TestParity_X3_Immutability(t *testing.T) {
 	// unrelated one.
 	assert.Equal(t, "agent-jwt-scope", popDecision.MatchedGrant, "the populating memo-ctx decision's MatchedGrant must be the 5b synthetic grant, exactly like the context.Background() explain call above")
 
-	refsSnapshot := copyRefs(entry.refs)
-	bindingsSnapshot := deepCopyBindings(entry.bindings)
-	memo.mu.Lock()
-	edgesSnapshot := make(map[string][]*store.DelegationEdge, len(memo.edges))
-	for k, v := range memo.edges {
+	storedRefs, _ := entry.Refs()
+	storedBindings, _ := entry.Bindings()
+	refsSnapshot := copyRefs(storedRefs)
+	bindingsSnapshot := deepCopyBindings(storedBindings)
+	edgesNow := memo.EdgesSnapshot()
+	edgesSnapshot := make(map[string][]*store.DelegationEdge, len(edgesNow))
+	for k, v := range edgesNow {
 		edgesSnapshot[k] = deepCopyEdges(v)
 	}
 	var constraintsSnapshot []*store.AccessConstraint
-	constraintsWereLoaded := memo.constraints != nil
+	rawConstraints, constraintsWereLoaded := memo.ConstraintsSnapshot()
 	if constraintsWereLoaded {
-		constraintsSnapshot = deepCopyConstraints(*memo.constraints)
+		constraintsSnapshot = deepCopyConstraints(rawConstraints)
 	}
-	memo.mu.Unlock()
 
 	// The snapshots above must be non-empty, or the "unchanged after
 	// further decisions" checks at the end of this test are vacuous —
@@ -2651,20 +2657,23 @@ func TestParity_X3_Immutability(t *testing.T) {
 	// the stronger of the two checks (it also catches any OTHER stored-map
 	// mutation, not just a "synthetic" substring), but both are kept: the
 	// substring check gives a readable failure naming the exact leaked key.
-	for id, rp := range entry.roleDefs {
+	storedRoleDefsAfter, _ := entry.RoleDefs()
+	for id, rp := range storedRoleDefsAfter {
 		assert.NotContains(t, id, "synthetic", "stored roleDefs must not contain a synthetic role id %q: %+v", id, rp)
 	}
-	assert.Equal(t, roleDefsBeforeDecide, entry.roleDefs, "stored roleDefs must be unchanged after the memo-ctx decisions above (including one on the skill resource, which exercises the 5b2 synthetic-role path) — if this fails, decide's synthetic-role write escaped its own local clone into the memo's stored map")
+	assert.Equal(t, roleDefsBeforeDecide, storedRoleDefsAfter, "stored roleDefs must be unchanged after the memo-ctx decisions above (including one on the skill resource, which exercises the 5b2 synthetic-role path) — if this fails, decide's synthetic-role write escaped its own local clone into the memo's stored map")
 
-	assert.Equal(t, refsSnapshot, entry.refs, "stored refs must be unchanged after further decisions")
-	assert.Equal(t, bindingsSnapshot, entry.bindings, "stored bindings must be unchanged after further decisions")
-	memo.mu.Lock()
+	storedRefsAfter, _ := entry.Refs()
+	storedBindingsAfter, _ := entry.Bindings()
+	assert.Equal(t, refsSnapshot, storedRefsAfter, "stored refs must be unchanged after further decisions")
+	assert.Equal(t, bindingsSnapshot, storedBindingsAfter, "stored bindings must be unchanged after further decisions")
+	edgesAfter := memo.EdgesSnapshot()
 	for k, v := range edgesSnapshot {
-		assert.Equal(t, v, memo.edges[k], "stored edges for %q must be unchanged after further decisions", k)
+		assert.Equal(t, v, edgesAfter[k], "stored edges for %q must be unchanged after further decisions", k)
 	}
-	require.NotNil(t, memo.constraints)
-	assert.Equal(t, constraintsSnapshot, *memo.constraints, "stored constraint rows must be unchanged after further decisions")
-	memo.mu.Unlock()
+	constraintsAfter, constraintsLoadedAfter := memo.ConstraintsSnapshot()
+	require.True(t, constraintsLoadedAfter)
+	assert.Equal(t, constraintsSnapshot, constraintsAfter, "stored constraint rows must be unchanged after further decisions")
 }
 
 // =============================================================================
@@ -2673,8 +2682,8 @@ func TestParity_X3_Immutability(t *testing.T) {
 
 // resourceTypeTuples builds one tuple per ResourceActions[res.Type].
 func resourceTypeTuples(res Resource) []rawTuple {
-	out := make([]rawTuple, 0, len(ResourceActions[res.Type]))
-	for _, a := range ResourceActions[res.Type] {
+	out := make([]rawTuple, 0, len(authz2.ResourceActions[res.Type]))
+	for _, a := range authz2.ResourceActions[res.Type] {
 		out = append(out, rawTuple{res, a})
 	}
 	return out
@@ -2914,7 +2923,7 @@ func TestParity_X2_ConcurrentRequestsIsolated(t *testing.T) {
 		defer wg.Done()
 		ctx := withAuthzInputMemo(context.Background())
 		for i := 0; i < 20; i++ {
-			for _, a := range ResourceActions["agent"] {
+			for _, a := range authz2.ResourceActions["agent"] {
 				authz.CheckAccess(ctx, f.user, f.agentRes, a)
 			}
 		}
@@ -2943,7 +2952,7 @@ func TestParity_X2b_ConcurrentGoroutinesOneMemo(t *testing.T) {
 	want := make(map[string]Decision)
 	keyFor := func(fi int, action Action) string { return fmt.Sprintf("%d/%s", fi, action) }
 	for fi, f := range principals {
-		for _, a := range ResourceActions["agent"] {
+		for _, a := range authz2.ResourceActions["agent"] {
 			want[keyFor(fi, a)] = refAuthz.CheckAccess(refCtx, f.user, f.agentRes, a)
 		}
 	}
@@ -2955,7 +2964,7 @@ func TestParity_X2b_ConcurrentGoroutinesOneMemo(t *testing.T) {
 	var wg sync.WaitGroup
 	for fi, f := range principals {
 		fi, f := fi, f
-		for _, a := range ResourceActions["agent"] {
+		for _, a := range authz2.ResourceActions["agent"] {
 			a := a
 			wg.Add(1)
 			go func() {
@@ -3034,8 +3043,8 @@ func TestParity_X2c_DeterministicLostRace(t *testing.T) {
 			authz := NewAuthzService(bs, slog.Default())
 			mctx := withAuthzInputMemo(context.Background())
 
-			hA := authz.inputsFor(mctx, f.user)
-			hB := authz.inputsFor(mctx, f.user)
+			hA := authz.InputsFor(mctx, f.user)
+			hB := authz.InputsFor(mctx, f.user)
 
 			var hBDone = make(chan struct{})
 			go func() {
@@ -3068,12 +3077,13 @@ func TestParity_X2c_DeterministicLostRace(t *testing.T) {
 			require.NoError(t, err)
 
 			memo := authzInputMemoFromContext(mctx)
-			key := principalKey{normType: "user", id: f.userID}
-			entry := memo.entryFor(key)
-			require.True(t, entry.refsOK)
+			key := newPrincipalKey("user", f.userID)
+			entry := memo.EntryFor(key)
+			entryRefs, refsOK := entry.Refs()
+			require.True(t, refsOK)
 			// The entry must hold A's refs (the real group), not B's.
 			var entryHasGroupB bool
-			for _, r := range entry.refs {
+			for _, r := range entryRefs {
 				if r.ID == groupB.ID {
 					entryHasGroupB = true
 				}
@@ -3295,7 +3305,7 @@ func TestParity_U2_ScopedAndUnscopedSameUserNoLeakage(t *testing.T) {
 	candStore := newMemoTestStore(s)
 	candAuthz, _ := newRecordingAuthz(candStore)
 	mctx := withAuthzInputMemo(context.Background())
-	actions := ResourceActions["agent"]
+	actions := authz2.ResourceActions["agent"]
 	var candUnscoped, candScoped []Decision
 	for _, a := range actions {
 		candUnscoped = append(candUnscoped, candAuthz.CheckAccess(mctx, f.user, f.agentRes, a))
@@ -3519,7 +3529,7 @@ func TestParity_R3_RelationshipGrantRestrictedByUATScope(t *testing.T) {
 func runBatchParity(t *testing.T, s store.Store, identity Identity, resourceType string, res Resource) (refActions []string, refAllowed []bool) {
 	t.Helper()
 	ctx := context.Background()
-	wantDecisions := len(ResourceActions[resourceType]) + 1 // the batch, plus AuthorizeReadBatch's one read decision
+	wantDecisions := len(authz2.ResourceActions[resourceType]) + 1 // the batch, plus AuthorizeReadBatch's one read decision
 
 	refStore := newMemoTestStore(s)
 	refAuthz, refEmit := newRecordingAuthz(refStore)
@@ -3697,7 +3707,7 @@ func TestParity_BrokerOnBehalfOf_SharesMemoEntryWithPlainUser(t *testing.T) {
 		}
 	}
 
-	actions := ResourceActions["agent"]
+	actions := authz2.ResourceActions["agent"]
 
 	refStore := newMemoTestStore(s)
 	refAuthz, _ := newRecordingAuthz(refStore)

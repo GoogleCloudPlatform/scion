@@ -1437,6 +1437,20 @@ func (_c *AgentCreate) SetNillableIdleSuspendClaimUntil(v *time.Time) *AgentCrea
 	return _c
 }
 
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (_c *AgentCreate) SetAutoSuspendClaimReason(v string) *AgentCreate {
+	_c.mutation.SetAutoSuspendClaimReason(v)
+	return _c
+}
+
+// SetNillableAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableAutoSuspendClaimReason(v *string) *AgentCreate {
+	if v != nil {
+		_c.SetAutoSuspendClaimReason(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *AgentCreate) SetID(v uuid.UUID) *AgentCreate {
 	_c.mutation.SetID(v)
@@ -2285,6 +2299,10 @@ func (_c *AgentCreate) createSpec() (*Agent, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.IdleSuspendClaimUntil(); ok {
 		_spec.SetField(agent.FieldIdleSuspendClaimUntil, field.TypeTime, value)
 		_node.IdleSuspendClaimUntil = &value
+	}
+	if value, ok := _c.mutation.AutoSuspendClaimReason(); ok {
+		_spec.SetField(agent.FieldAutoSuspendClaimReason, field.TypeString, value)
+		_node.AutoSuspendClaimReason = &value
 	}
 	if nodes := _c.mutation.ProjectIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -4166,6 +4184,24 @@ func (u *AgentUpsert) UpdateIdleSuspendClaimUntil() *AgentUpsert {
 // ClearIdleSuspendClaimUntil clears the value of the "idle_suspend_claim_until" field.
 func (u *AgentUpsert) ClearIdleSuspendClaimUntil() *AgentUpsert {
 	u.SetNull(agent.FieldIdleSuspendClaimUntil)
+	return u
+}
+
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (u *AgentUpsert) SetAutoSuspendClaimReason(v string) *AgentUpsert {
+	u.Set(agent.FieldAutoSuspendClaimReason, v)
+	return u
+}
+
+// UpdateAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateAutoSuspendClaimReason() *AgentUpsert {
+	u.SetExcluded(agent.FieldAutoSuspendClaimReason)
+	return u
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (u *AgentUpsert) ClearAutoSuspendClaimReason() *AgentUpsert {
+	u.SetNull(agent.FieldAutoSuspendClaimReason)
 	return u
 }
 
@@ -6252,6 +6288,27 @@ func (u *AgentUpsertOne) UpdateIdleSuspendClaimUntil() *AgentUpsertOne {
 func (u *AgentUpsertOne) ClearIdleSuspendClaimUntil() *AgentUpsertOne {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearIdleSuspendClaimUntil()
+	})
+}
+
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (u *AgentUpsertOne) SetAutoSuspendClaimReason(v string) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetAutoSuspendClaimReason(v)
+	})
+}
+
+// UpdateAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateAutoSuspendClaimReason() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateAutoSuspendClaimReason()
+	})
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (u *AgentUpsertOne) ClearAutoSuspendClaimReason() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearAutoSuspendClaimReason()
 	})
 }
 
@@ -8505,6 +8562,27 @@ func (u *AgentUpsertBulk) UpdateIdleSuspendClaimUntil() *AgentUpsertBulk {
 func (u *AgentUpsertBulk) ClearIdleSuspendClaimUntil() *AgentUpsertBulk {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearIdleSuspendClaimUntil()
+	})
+}
+
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (u *AgentUpsertBulk) SetAutoSuspendClaimReason(v string) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetAutoSuspendClaimReason(v)
+	})
+}
+
+// UpdateAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateAutoSuspendClaimReason() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateAutoSuspendClaimReason()
+	})
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (u *AgentUpsertBulk) ClearAutoSuspendClaimReason() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearAutoSuspendClaimReason()
 	})
 }
 

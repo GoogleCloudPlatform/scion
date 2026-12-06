@@ -222,12 +222,23 @@ func TestOwnerMaterialChain_TestAdminDecisionOncePerSite(t *testing.T) {
 	require.NoError(t, err)
 	omcTASeed(t, f.Server.secretBackend, f.ProjectID, f.UserID)
 	armed, faults := false, 0
-	f.Server.authzService.store = omcFlakyKindStore{Store: f.Server.authzService.store, userID: f.UserID, armed: &armed, faults: &faults}
+	arm := func() {
+		w := f.Server.authzService.Wiring()
+		w.TestAdminTier.Enabled = func(string) bool { return true }
+		flakyAuthz := newAuthzServiceWith(
+			omcFlakyKindStore{Store: f.Store, userID: f.UserID, armed: &armed, faults: &faults},
+			f.Server.authzService.Logger(),
+			w,
+		)
+		f.Server.setTestAuthzService(flakyAuthz)
+		f.disp.SetAuthzService(flakyAuthz)
+		armed = true
+	}
 
 	// The armed fault lands on the test-admin decision: it reads the root
 	// user's kind first, and a failed read decides restricted with nothing
 	// allowed (the user scope withheld).
-	armed = true
+	arm()
 	direct := f.disp.testAdminScopesFor(ctx, agent)
 	require.False(t, armed, "the test-admin decision consumed the fault")
 	require.True(t, direct.restricted)
@@ -243,14 +254,14 @@ func TestOwnerMaterialChain_TestAdminDecisionOncePerSite(t *testing.T) {
 		require.Equal(t, before+1, faults, "%s: exactly one faulted read", site)
 	}
 
-	armed = true
+	arm()
 	before := faults
 	resolved, _, err := f.disp.resolveSecrets(ctx, agent)
 	require.NoError(t, err)
 	consumed("resolveSecrets", before)
 	assertNothingOfOwner(t, "resolveSecrets", resolved)
 
-	armed = true
+	arm()
 	before = faults
 	asNeeded, err := f.disp.resolveAsNeededForKeys(ctx, agent, []string{omcTAAsNeeded, omcTAUserOnly}, nil)
 	require.NoError(t, err)
@@ -259,7 +270,7 @@ func TestOwnerMaterialChain_TestAdminDecisionOncePerSite(t *testing.T) {
 	assert.NotContains(t, asNeeded, omcTAUserOnly, "as_needed pass")
 
 	for _, purpose := range []MaterialPurpose{PurposeDispatch, PurposeRestart} {
-		armed = true
+		arm()
 		before = faults
 		got, _, err := f.disp.selectDeliverySecrets(ctx, newDeliverySelector(f.disp.authzService, agent, purpose), agent)
 		require.NoError(t, err)

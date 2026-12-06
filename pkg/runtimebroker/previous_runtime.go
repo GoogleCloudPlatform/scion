@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 // previousRuntimeAmbiguousError is previousRuntimeMatch's answer when more
@@ -83,26 +85,59 @@ func (s *Server) previousRuntimeMatch(ctx context.Context, own *agentOwnRuntime,
 
 // previousRuntimeRefusal is stopInPreviousRuntime's reason to refuse a
 // start: msg is the response text, which names the agent and, for a failed
-// stop, the runtime; it never carries the runtime's raw error, which is
-// logged.
+// stop, the runtime or previous namespace; it never carries the runtime's raw
+// error, which is logged.
 type previousRuntimeRefusal struct {
 	msg string
 }
 
 func (e *previousRuntimeRefusal) Error() string { return e.msg }
 
+// ownK8sListAllNamespace returns the target namespace and true when rt is a
+// KubernetesRuntime with ListAllNamespaces enabled and a non-empty
+// DefaultNamespace. In that mode, listing own returns pods in other namespaces
+// too (ptone/scion#7974).
+func ownK8sListAllNamespace(rt scionrt.Runtime) (string, bool) {
+	k, ok := rt.(*scionrt.KubernetesRuntime)
+	if !ok || k == nil || !k.ListAllNamespaces {
+		return "", false
+	}
+	ns := strings.TrimSpace(k.DefaultNamespace)
+	if ns == "" {
+		return "", false
+	}
+	return ns, true
+}
+
+// staleOtherNamespacePod reports whether prior is a Kubernetes pod in a
+// namespace other than targetNS, returning that pod's namespace.
+func staleOtherNamespacePod(prior agentMatch, targetNS string) (string, bool) {
+	if prior.containerID == "" || prior.manager == nil || prior.entry.Kubernetes == nil {
+		return "", false
+	}
+	podNS := strings.TrimSpace(prior.entry.Kubernetes.Namespace)
+	if podNS == "" || podNS == targetNS {
+		return "", false
+	}
+	return podNS, true
+}
+
 // stopInPreviousRuntime runs before a start of agent id in its own runtime
 // (own, the runtime the start runs in). When own holds no container for the
 // agent, a container of it in another registered runtime
 // (previousRuntimeMatch) is stopped first, as restart stops it, so the
-// agent never runs in two runtimes at once (ptone/scion#4722). It returns a
+// agent never runs in two runtimes at once (ptone/scion#4722). When own is a
+// Kubernetes runtime with ListAllNamespaces enabled and lists a pod for the
+// agent in a different namespace than own's target DefaultNamespace, that
+// stale pod is stopped the same way (ptone/scion#7974). It returns a
 // *previousRuntimeRefusal when the start must not go ahead: that container
 // could not be stopped, or more than one was found. A stop answering that
 // the container is already gone or not running is not a refusal.
 //
-// Anything else leaves the start as it was: own lists the agent (the
-// runtime's own start replaces it), own cannot be listed (the start reports
-// that), or no other runtime holds a container.
+// Anything else leaves the start as it was: own lists the agent in its target
+// namespace (or on a non-list-all runtime, where the runtime's own start
+// handles it), own cannot be listed (the start reports that), or no other
+// runtime holds a container.
 func (s *Server) stopInPreviousRuntime(ctx context.Context, own *agentOwnRuntime, id, projectID string) error {
 	slug := strings.ToLower(id)
 	agents, err := listInOwnRuntime(ctx, own, slug, projectID)
@@ -111,7 +146,22 @@ func (s *Server) stopInPreviousRuntime(ctx context.Context, own *agentOwnRuntime
 	}
 	prior, priorErr := agentMatchFrom(slug, agents, own.mgr, own.rt, own.record)
 	if !errors.Is(priorErr, ErrAgentNotFound) {
-		return nil
+		targetNS, isListAll := ownK8sListAllNamespace(own.rt)
+		if !isListAll {
+			return nil
+		}
+		if priorErr != nil {
+			distinct := dedupeAgentEntries(agents)
+			s.agentLifecycleLog.Warn("Start refused: more than one pod of the agent found across namespaces",
+				"agent_id", id, "project_id", projectID, "containers", len(distinct))
+			return &previousRuntimeRefusal{msg: fmt.Sprintf(
+				"agent '%s' was not started: %d containers of it were found across namespaces; stop them first", id, len(distinct))}
+		}
+		oldNS, stale := staleOtherNamespacePod(prior, targetNS)
+		if !stale {
+			return nil
+		}
+		return s.stopStaleContainer(ctx, id, projectID, prior, fmt.Sprintf("previous namespace '%s'", oldNS))
 	}
 	m, err := s.previousRuntimeMatch(ctx, own, id, projectID, prior, priorErr,
 		"Start: runtime list failed while searching the other runtimes; skipped")
@@ -125,6 +175,14 @@ func (s *Server) stopInPreviousRuntime(ctx context.Context, own *agentOwnRuntime
 	if err != nil || m.containerID == "" || m.manager == nil {
 		return nil
 	}
+	runtimeName := "unknown"
+	if m.runtime != nil {
+		runtimeName = m.runtime.Name()
+	}
+	return s.stopStaleContainer(ctx, id, projectID, m, fmt.Sprintf("previous runtime '%s'", runtimeName))
+}
+
+func (s *Server) stopStaleContainer(ctx context.Context, id, projectID string, m agentMatch, where string) error {
 	runtimeName := "unknown"
 	if m.runtime != nil {
 		runtimeName = m.runtime.Name()
@@ -143,7 +201,7 @@ func (s *Server) stopInPreviousRuntime(ctx context.Context, own *agentOwnRuntime
 			"agent_id", id, "project_id", projectID, "runtime", runtimeName,
 			"target", ref.ID, "error", err)
 		return &previousRuntimeRefusal{msg: fmt.Sprintf(
-			"agent '%s' was not started: its container in previous runtime '%s' could not be stopped", id, runtimeName)}
+			"agent '%s' was not started: its container in %s could not be stopped", id, where)}
 	}
 	s.agentLifecycleLog.Info("Start: stopped container left in previous runtime",
 		"agent_id", id, "project_id", projectID, "runtime", runtimeName, "target", ref.ID)

@@ -24,6 +24,12 @@ pkg/agenthome/tree_other.go | ReadDir | 1 | non-unix fallback for Windows builds
 pkg/agenthome/tree_other.go | entries | 1 | non-unix fallback for Windows builds
 pkg/agenthome/tree_other.go | open | 1 | non-unix fallback for Windows builds
 pkg/agenthome/tree_other.go | writeEntry | 1 | non-unix fallback for Windows builds
+pkg/scionfs/scionfs_unix.go | FromRoot | 1 | opens "." on verified *os.Root to duplicate its directory fd
+pkg/scionfs/scionfs_windows.go | FromRoot | 1 | Windows scionfs opens "." on *os.Root to capture handle identity before anchoring
+pkg/scionfs/scionfs_windows.go | OpenDir | 1 | Windows scionfs opens "." on verified root when rel is "."
+pkg/scionfs/scionfs_windows.go | OpenRead | 1 | Windows scionfs opens after privatefs.Tree.OpenNoFollow and verifies sameHandleIdentity
+pkg/scionfs/scionfs_windows.go | ReadDir | 1 | Windows scionfs opens "." on already-verified directory root
+pkg/scionfs/scionfs_windows.go | openAnchorPairVerified | 1 | Windows scionfs opens "." on anchor root to verify handle identity and policy
 
 # Trusted, private, or single-component verified roots
 pkg/agent/skills_dir_switch.go | readRootDir | 1 | directory listing after realDirs check during harness switch

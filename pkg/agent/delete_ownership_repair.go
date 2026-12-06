@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // Seams for tests to simulate foreign-owned files without root/chown.
@@ -246,13 +248,21 @@ func resolveDeleteRepairCandidateHomes(ctx context.Context, agentName, sharerKey
 
 // resolveDeleteRepairImage finds an already-present local image on rt for the
 // ownership repair helper (which runs with --pull=never). It checks the
-// agent's recorded image first, then the project's effective harness-config
-// images. It never pulls an image during delete.
-func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedProjectDir, preDeleteImage string, settings *config.VersionedSettings) string {
+// agent's recorded image first, then the image of the agent's runtime entry
+// that the caller resolved before the entry was removed, then the project's
+// effective harness-config images (from settings, then from the
+// harness-configs/ directories), each also with the effective image_registry
+// and image_tag applied: a Hub with image_registry runs agents on
+// <registry>/<image>[:<tag>] while harness configs name the bare image, and
+// once the entry is gone (a retried delete) that is the only way to find
+// it. It never pulls an image during delete.
+func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedProjectDir, preDeleteImage, runtimeImage string, settings *config.VersionedSettings) string {
 	var candidates []string
 	seen := map[string]struct{}{}
 	add := func(img string) {
-		if img == "" {
+		// An image reference never starts with "-"; refuse one that
+		// would read as a flag to the runtime CLI.
+		if img == "" || strings.HasPrefix(img, "-") {
 			return
 		}
 		if _, ok := seen[img]; ok {
@@ -262,10 +272,33 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 		candidates = append(candidates, img)
 	}
 	add(preDeleteImage)
+	add(runtimeImage)
+	// The node env (SCION_IMAGE_REGISTRY) beats every settings layer, as on
+	// start (run.go). ImageRegistryLayers is nil-safe.
+	imageRegistry := config.ResolveImageRegistryLayers(
+		settings.ImageRegistryLayers("", config.ImageRegistryFromEnv())).Value
+	// The image_tag a start may have applied (ptone/scion#6625): the
+	// version default of a release build, or a SCION_IMAGE_TAG or
+	// settings-file value. A tag set only in the hub database is not
+	// visible here. Whether the hub applied it depends on its experiments,
+	// so the tagged form is tried in addition to the untagged one.
+	imageTag, err := config.EffectiveImageTag(config.ResolveImageTagLayers(
+		settings.ImageTagLayers("", config.ImageTagFromEnv())).Value, version.Version)
+	if err != nil {
+		imageTag = ""
+	}
+	addHarness := func(img string) {
+		add(img)
+		add(config.RewriteImageRegistry(img, imageRegistry))
+		if imageTag != "" {
+			add(config.RewriteImageTag(img, imageTag))
+			add(config.RewriteImageRef(img, imageRegistry, imageTag))
+		}
+	}
 	if settings != nil {
 		if settings.DefaultHarnessConfig != "" {
 			if hc, ok := settings.HarnessConfigs[settings.DefaultHarnessConfig]; ok {
-				add(hc.Image)
+				addHarness(hc.Image)
 			}
 		}
 		names := make([]string, 0, len(settings.HarnessConfigs))
@@ -274,7 +307,17 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			add(settings.HarnessConfigs[name].Image)
+			addHarness(settings.HarnessConfigs[name].Image)
+		}
+	}
+	// Harness configs on disk (ListHarnessConfigDirs: the global and the
+	// project's harness-configs/ directories, a project entry replacing a
+	// global one of the same name, in name order): a Hub keeps its harness
+	// configs there, not in settings. Their images are only checked for
+	// local presence.
+	if dirs, err := config.ListHarnessConfigDirs(resolvedProjectDir); err == nil {
+		for _, hc := range dirs {
+			addHarness(hc.Config.Image)
 		}
 	}
 	for _, img := range candidates {
@@ -291,7 +334,7 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 // home/ directories to the current process's UID:GID after a permission error
 // blocked deletion (ptone/scion#10032). It returns true if at least one home
 // directory was repaired and the caller should retry removal.
-func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage string) bool {
+func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage, runtimeImage string) bool {
 	if m == nil || m.Runtime == nil {
 		return false
 	}
@@ -307,12 +350,13 @@ func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName,
 	owner := advertisedAgentHomeOwner(settings)
 	procUID := agentFilesProcessUID()
 	procGID := agentFilesProcessGID()
-	if owner.backend == "nfs" || owner.uid != procUID {
+	if !deleteRepairAllowed(owner, procUID, procGID) {
 		slog.Debug("delete: skipping home ownership repair for non-local workspace owner",
-			"agent", agentName, "backend", owner.backend, "owner_uid", owner.uid, "process_uid", procUID)
+			"agent", agentName, "backend", owner.backend, "owner_uid", owner.uid, "owner_gid", owner.gid,
+			"process_uid", procUID, "process_gid", procGID)
 		return false
 	}
-	img := resolveDeleteRepairImage(ctx, m.Runtime, resolvedProjectDir, preDeleteImage, settings)
+	img := resolveDeleteRepairImage(ctx, m.Runtime, resolvedProjectDir, preDeleteImage, runtimeImage, settings)
 	if img == "" {
 		slog.Warn("delete: agent home ownership repair skipped; no local image available",
 			"agent", agentName)
@@ -335,4 +379,29 @@ func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName,
 		repaired = true
 	}
 	return repaired
+}
+
+// deleteRepairAllowed reports whether a delete may give the agent home back
+// to the agent runtime (procUID:procGID) before removing it. The workspace
+// owner must be the agent runtime itself; otherwise the helper's chown would
+// hand the home to an id the workspace does not use.
+//
+// On the nfs backend the owner is the export's stable uid and gid, and a
+// start-time repair must never change it (agentHomeRepair.run). A delete
+// may still repair when that owner is exactly the agent runtime's uid and
+// gid: the chown then sets the export's own ids, and the home is removed
+// right after. Hubs that run the broker as the export's owner (the usual
+// single-VM setup) otherwise keep every agent directory whose home holds a
+// file another uid wrote.
+func deleteRepairAllowed(owner agentHomeOwner, procUID, procGID int) bool {
+	if procUID < 0 || procGID < 0 {
+		return false
+	}
+	if owner.uid != procUID {
+		return false
+	}
+	if owner.backend == "nfs" && owner.gid != procGID {
+		return false
+	}
+	return true
 }

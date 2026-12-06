@@ -15,6 +15,11 @@
 #       1. <hub_id>/analytics/v1/usage_records/
 #       2. <hub_id>/analytics/v1/run_inventories/
 #       3. <hub_id>/trajectories/v1/atif/
+#     A second additive `roles/storage.objectCreator` binding (`converter_folder_creator`)
+#     scopes `storage.folders.create` (no rename/delete) strictly to `/folders/`
+#     resources on those 3 output prefixes (plus exact-match `<hub_id>/analytics/`
+#     and `<hub_id>/analytics/v1/`) for buckets with Hierarchical Namespace (HNS)
+#     enabled; it is an inert no-op on flat-namespace buckets.
 #   - NO write to `trajectories/v1/raw/`.
 #   - NO read of Tier B objects outside `trajectories/v1/raw/` and
 #     `trajectories/v1/atif/`.
@@ -51,8 +56,9 @@ locals {
     local.run_inventories_prefix,
   ]
 
-  # Bucket object resource prefix in GCP IAM Conditions.
+  # Bucket object and HNS folder resource prefixes in GCP IAM Conditions.
   bucket_objects_base = "projects/_/buckets/${var.bucket_name}/objects/"
+  bucket_folders_base = "projects/_/buckets/${var.bucket_name}/folders/"
 
   # Viewer condition: objects.get on any of the 4 owned prefixes OR
   # objects.list on the bucket scoped to one of those 4 prefixes (8 logical
@@ -73,6 +79,34 @@ locals {
     "resource.name.startsWith(\"${local.bucket_objects_base}${p}\")"
   ]
   converter_creator_condition_expression = join(" || ", local.creator_object_clauses)
+
+  # HNS folder creator condition: on buckets with Hierarchical Namespace (HNS)
+  # enabled, uploading an object under a non-existent folder implicitly creates
+  # missing parent folders and requires `storage.folders.create` on
+  # `projects/_/buckets/<bucket>/folders/<path>/`. `roles/storage.objectCreator`
+  # includes `storage.folders.create` while excluding `storage.folders.rename`
+  # and `storage.folders.delete` (avoiding `roles/storage.objectUser` and
+  # `roles/storage.folderAdmin`, which would allow renaming or deleting folders).
+  # Scoping this separate additive binding strictly to `/folders/` resources
+  # (never `/objects/` or `/managedFolders/`) under the 3 output prefixes (plus
+  # exact-match intermediate `<hub_id>/analytics/` and `<hub_id>/analytics/v1/`
+  # folders when analytics export has not yet created them) avoids ForceNew
+  # replacement of `converter_object_creator`, preserves create-only immutability,
+  # and keeps zero write access to `trajectories/v1/raw/`. On flat-namespace
+  # buckets, `/folders/` resources do not exist and this binding is an inert
+  # no-op.
+  folder_creator_prefix_clauses = [
+    for p in local.output_prefixes :
+    "resource.name.startsWith(\"${local.bucket_folders_base}${p}\")"
+  ]
+  folder_creator_parent_clauses = [
+    "resource.name == \"${local.bucket_folders_base}${var.hub_id}/analytics/\"",
+    "resource.name == \"${local.bucket_folders_base}${var.hub_id}/analytics/v1/\"",
+  ]
+  converter_folder_creator_condition_expression = join(" || ", concat(
+    local.folder_creator_prefix_clauses,
+    local.folder_creator_parent_clauses,
+  ))
 }
 
 resource "google_service_account" "converter" {
@@ -105,5 +139,17 @@ resource "google_storage_bucket_iam_member" "converter_object_creator" {
     title       = "scion-traj-conv-write-${local.hub_hash_suffix}"
     description = "Create-only access on usage_records, run_inventories, and atif output prefixes for hub ${var.hub_id} (no raw write)."
     expression  = local.converter_creator_condition_expression
+  }
+}
+
+resource "google_storage_bucket_iam_member" "converter_folder_creator" {
+  bucket = var.bucket_name
+  role   = "roles/storage.objectCreator"
+  member = "serviceAccount:${google_service_account.converter.email}"
+
+  condition {
+    title       = "scion-traj-conv-hns-folders-${local.hub_hash_suffix}"
+    description = "HNS folder creation on usage_records, run_inventories, and atif output prefixes for hub ${var.hub_id} (create-only folders, no raw/rename/delete)."
+    expression  = local.converter_folder_creator_condition_expression
   }
 }

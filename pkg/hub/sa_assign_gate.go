@@ -69,11 +69,8 @@ const (
 const (
 	// SAAssignCheckOff skips the CanActAs call entirely. Assignment is then
 	// gated by Hub policy alone.
+	// SAAssignCheckEnforce lives in authz_pure_helpers.go.
 	SAAssignCheckOff = "off"
-
-	// SAAssignCheckEnforce runs the CanActAs call and denies on anything other
-	// than a positive allow.
-	SAAssignCheckEnforce = "enforce"
 )
 
 var (
@@ -484,28 +481,6 @@ func saAssignForbiddenMessage(cause DenyCause) string {
 	}
 }
 
-// saAssignPreconditionKind names the service-account rule
-// saAssignPolicyPreconditions refused.
-type saAssignPreconditionKind string
-
-const (
-	// saAssignPreconditionUnreachable: the account is not usable from the
-	// project (a project-scoped account of another project, or a
-	// user-scoped account).
-	saAssignPreconditionUnreachable saAssignPreconditionKind = "unreachable"
-	// saAssignPreconditionUnverified: the account is not verified.
-	saAssignPreconditionUnverified saAssignPreconditionKind = "unverified"
-	// saAssignPreconditionHubMode: a hub-scoped account while
-	// gcpIamCheckMode is not enforce.
-	saAssignPreconditionHubMode saAssignPreconditionKind = "hub_mode"
-	// saAssignPreconditionTranslationRecord: the account is the hub record of
-	// a broker's host service account that sandbox passthrough translation
-	// created. It is used only through translation, which applies the
-	// passthrough requirements; it is never an explicit or default
-	// reference.
-	saAssignPreconditionTranslationRecord saAssignPreconditionKind = "translation_record"
-)
-
 // saAssignTranslationRecordMsg is the refusal for naming a translation
 // record explicitly or as a default.
 const saAssignTranslationRecordMsg = "This service account is a broker host service account used for GCP identity " +
@@ -518,42 +493,6 @@ const saAssignTranslationRecordMsg = "This service account is a broker host serv
 func saReferencePreconditions(sa *store.GCPServiceAccount) *saAssignPrecondition {
 	if store.IsHostSATranslationRecord(sa) {
 		return &saAssignPrecondition{Kind: saAssignPreconditionTranslationRecord}
-	}
-	return nil
-}
-
-// saAssignPrecondition is a refusal from saAssignPolicyPreconditions.
-type saAssignPrecondition struct {
-	Kind saAssignPreconditionKind
-}
-
-// saAssignPolicyPreconditions applies the service-account rules that do not
-// depend on the caller or on GCP IAM, in this order:
-//   - the account is reachable from projectID (ReachableFromProject, which
-//     refuses another project's account and every user-scoped account);
-//   - the account is verified (gcpServiceAccountVerified);
-//   - a hub-scoped account requires iamCheckMode == SAAssignCheckEnforce.
-//
-// It returns nil when every rule passes. A nil account is unreachable. The
-// assignment gate (evaluateSAAssignment) and the service-account parent
-// ceiling evaluator both call it, so the two cannot apply different rules to
-// the same account.
-func saAssignPolicyPreconditions(sa *store.GCPServiceAccount, projectID, iamCheckMode string) *saAssignPrecondition {
-	if sa == nil || !sa.ReachableFromProject(projectID) {
-		return &saAssignPrecondition{Kind: saAssignPreconditionUnreachable}
-	}
-	if !gcpServiceAccountVerified(sa) {
-		return &saAssignPrecondition{Kind: saAssignPreconditionUnverified}
-	}
-	// Hub-scoped SA assignment requires gcpIamCheckMode=enforce.
-	//
-	// This is D4: assignment-time coupling, not registration-time. Registration
-	// checks are insufficient because the mode can be switched off later.
-	// gcpIamCheckMode=off remains a transitional escape hatch for project-scoped
-	// assignment only; hub-scoped SAs carry hub-wide blast radius and must not
-	// become assignable when the GCP permission check is disabled.
-	if sa.Scope == store.ScopeHub && iamCheckMode != SAAssignCheckEnforce {
-		return &saAssignPrecondition{Kind: saAssignPreconditionHubMode}
 	}
 	return nil
 }
@@ -654,7 +593,7 @@ func (s *Server) evaluateSAAssignment(ctx context.Context, r *http.Request, sa *
 		}
 		return &saAssignDenial{kind: saAssignDenyForbiddenStructured,
 			msg: msg, resourceType: resource.Type,
-			cause: decision.adoptionDetailsCause()}
+			cause: decision.AdoptionDetailsCause()}
 	}
 
 	// Layer 2: GCP actAs.

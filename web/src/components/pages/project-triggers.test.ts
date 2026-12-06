@@ -192,16 +192,34 @@ describe('scion-page-project-triggers', () => {
 
     expect(detail.shadowRoot?.querySelector('[data-triggers-button]')).toBeNull();
 
-    // Flip flag ON -> header button appears.
+    // Flip flag ON -> Triggers entry appears in project sidebar nav (not header).
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
     setServerFlags({ 'hub.triggers': true });
     await detail.updateComplete;
 
-    const btn = detail.shadowRoot?.querySelector('[data-triggers-button]');
-    expect(btn).toBeTruthy();
-    const link = detail.shadowRoot?.querySelector('[data-triggers-link]') as HTMLAnchorElement;
+    expect(detail.shadowRoot?.querySelector('[data-triggers-button]')).toBeNull();
+
+    await import('../shared/nav.js');
+    const nav = document.createElement('scion-nav');
+    nav.currentPath = '/projects/proj-1';
+    document.body.appendChild(nav);
+    await nav.updateComplete;
+
+    const link = nav.shadowRoot?.querySelector(
+      'a.nav-link[href="/projects/proj-1/triggers"]'
+    ) as HTMLAnchorElement | null;
+    expect(link).toBeTruthy();
     expect(link?.getAttribute('href')).toBe('/projects/proj-1/triggers');
+
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
+    setServerFlags({ 'hub.triggers': false });
+    await nav.updateComplete;
+    expect(
+      nav.shadowRoot?.querySelector('a.nav-link[href="/projects/proj-1/triggers"]')
+    ).toBeNull();
+    nav.remove();
   });
 
   it('renders only webhook endpoints in Endpoints tab when no extra source entry points are enabled', async () => {

@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,6 +55,30 @@ type ldFixture struct {
 	backend *secret.LocalBackend
 	client  *mockRuntimeBrokerClient
 	d       *HTTPAgentDispatcher
+}
+
+func (m *ldFixture) setAuthzStore(t *testing.T, st store.Store) {
+	t.Helper()
+	prev := m.authz
+	next := hdWithStore(t, prev, st)
+	m.authz = next
+	m.d.SetAuthzService(next)
+	t.Cleanup(func() {
+		m.authz = prev
+		m.d.SetAuthzService(prev)
+	})
+}
+
+func (m *ldFixture) setLogger(logger *slog.Logger) {
+	prev := m.authz
+	next := newAuthzServiceWith(prev.Store(), logger, prev.Wiring())
+	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
+	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
+	m.authz = next
+	if m.d != nil {
+		m.d.SetAuthzService(next)
+		m.d.log = logger
+	}
 }
 
 type ldOptions struct {
@@ -716,8 +741,8 @@ func TestDispatchDelivery_UnadmittedAgentGetsOnlyUserMaterial(t *testing.T) {
 	require.NoError(t, m.d.DispatchAgentRestart(context.Background(), m.agent))
 	env := m.client.lastRestartResolvedEnv
 	for _, scope := range []string{store.ScopeProject, store.ScopeHub, store.ScopeRuntimeBroker} {
-		assert.NotContains(t, env, "MD_ENV_"+strings.ToUpper(scope))
-		assert.NotContains(t, env, "MD_SECRET_"+strings.ToUpper(scope))
+		testutil.AssertEnvMapNotContainsKey(t, env, "MD_ENV_"+strings.ToUpper(scope))
+		testutil.AssertEnvMapNotContainsKey(t, env, "MD_SECRET_"+strings.ToUpper(scope))
 	}
 	assert.Equal(t, "env-user", env["MD_ENV_USER"])
 	assert.Equal(t, "secret-user", env["MD_SECRET_USER"])
@@ -739,7 +764,7 @@ func TestDispatchDelivery_MintBeforeFetch(t *testing.T) {
 	m.d.SetSecretBackend(&ldRecordingSecretBackend{SecretBackend: m.backend, log: &log})
 	m.secret(t, "MD_ORDER_PROJECT", "p", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	m.secret(t, "MD_ORDER_BROKER", "b", store.SecretTypeEnvironment, store.ScopeRuntimeBroker, m.broker.ID)
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 
 	_, _, err := m.d.selectDeliverySecrets(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent)
 	require.NoError(t, err)
@@ -822,7 +847,7 @@ func TestDispatchDelivery_DeniedHigherScopeDoesNotMaskLower(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "from-project", env["MD_SHARED_KEY"], "control: project outranks broker")
 
-	hdWithStore(t, m.authz, newLDProjectEnvHiddenStore(m.store))
+	m.setAuthzStore(t, newLDProjectEnvHiddenStore(m.store))
 	sel = newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err = m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)
 	require.NoError(t, err)
@@ -870,18 +895,20 @@ func TestDispatchDelivery_PreservedFilters(t *testing.T) {
 	secrets, _, err := m.d.selectDeliverySecrets(ctx, newDeliverySelector(m.authz, m.agent, PurposeDispatch), m.agent)
 	require.NoError(t, err)
 	byName := map[string]ResolvedSecret{}
+	secretNames := make([]string, 0, len(secrets))
 	for _, s := range secrets {
 		byName[s.Name] = s
+		secretNames = append(secretNames, s.Name)
 	}
-	assert.NotContains(t, byName, "SCION_AGENT_ID", "reserved target dropped")
-	assert.NotContains(t, byName, "MD_AS_NEEDED", "as_needed environment secret left for the second pass")
-	require.Contains(t, byName, "md-file", "file secret placed whatever its mode")
+	assert.NotContains(t, secretNames, "SCION_AGENT_ID", "reserved target dropped")
+	assert.NotContains(t, secretNames, "MD_AS_NEEDED", "as_needed environment secret left for the second pass")
+	require.Contains(t, secretNames, "md-file", "file secret placed whatever its mode")
 	assert.Equal(t, "file-body", byName["md-file"].Value)
 	assert.Equal(t, store.ScopeProject, byName["md-file"].Source)
 
 	env, _, err := m.d.selectDeliveryEnv(ctx, newDeliverySelector(m.authz, m.agent, PurposeDispatch), m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "MD_ENV_AS_NEEDED")
+	testutil.AssertEnvMapNotContainsKey(t, env, "MD_ENV_AS_NEEDED")
 
 	t.Run("hub_id_unset", func(t *testing.T) {
 		m := newLDFixture(t, "filters-nohub", ldOptions{})
@@ -889,7 +916,7 @@ func TestDispatchDelivery_PreservedFilters(t *testing.T) {
 		m.d.SetHubID("")
 		env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 		require.NoError(t, err)
-		assert.NotContains(t, env, "MD_HUB_ENV")
+		testutil.AssertEnvMapNotContainsKey(t, env, "MD_HUB_ENV")
 	})
 }
 
@@ -905,7 +932,7 @@ func TestDispatchDelivery_SelectionRereadsEveryStart(t *testing.T) {
 	holdAgentFor(t, m.store, m.agent.ID, m.agent.ProjectID, m.projectOwnerID)
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "MD_REREAD", "a held agent receives no associated item")
+	testutil.AssertEnvMapNotContainsKey(t, env, "MD_REREAD", "a held agent receives no associated item")
 }
 
 // =============================================================================
@@ -1132,7 +1159,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	ev := m.env(t, "MD_MEMO_ENV", "e", store.ScopeProject, m.agent.ProjectID, false)
 
 	var log []string
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 	edgeReads := func(run func()) int {
 		log = log[:0]
 		run()
@@ -1153,7 +1180,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	// Control: a credential without a memo walks for every item.
 	plain := edgeReads(func() {
 		h := hdIdentity(t, m.authz, m.agent.ID)
-		require.Nil(t, h.admission)
+		require.False(t, h.HasAdmissionMemo())
 		for _, sm := range metas {
 			d := decidePerm(m.authz, h, resFor(sm), ActionDeliver, "secret.deliver", false)
 			require.True(t, d.Allowed, "%s: %s", sm.Name, d.Reason)
@@ -1172,16 +1199,15 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	assert.Less(t, memo, plain, "the selection walked once, not once per item")
 
 	require.NotNil(t, sel.ident)
-	require.NotNil(t, sel.ident.admission, "a selection's credential carries a memo")
-	o, ok := sel.ident.admission.load("secret.deliver")
+	o, ok := sel.ident.AdmissionOutcome("secret.deliver")
 	require.True(t, ok)
-	assert.True(t, o.ok)
-	_, ok = sel.ident.admission.load("env_var.deliver")
+	assert.True(t, o.OK())
+	_, ok = sel.ident.AdmissionOutcome("env_var.deliver")
 	assert.False(t, ok, "each permission has its own walk")
 	allowed, err := sel.authorize(ctx, MaterialKindEnvVar, MaterialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
 	require.NoError(t, err)
 	assert.True(t, allowed)
-	_, ok = sel.ident.admission.load("env_var.deliver")
+	_, ok = sel.ident.AdmissionOutcome("env_var.deliver")
 	assert.True(t, ok)
 
 	// Explain bypasses the memo: the trace still carries the walk's steps.
@@ -1248,14 +1274,14 @@ func TestDispatchDelivery_TestAdminWithheldScopeNotFetched(t *testing.T) {
 	unrecorded := agentOwnedBy(root)
 	got, _, err = d.selectDeliverySecrets(ctx, newDeliverySelector(srv.authzService, unrecorded, PurposeRestart), unrecorded)
 	require.NoError(t, err)
-	assert.Empty(t, got, "no recorded chain: the root's own user scope is withheld")
+	assertLDResolvedSecretsEmpty(t, got, "no recorded chain: the root's own user scope is withheld")
 	assert.Empty(t, rec.fetched, "no recorded chain: the root's own secret value is not fetched")
 
 	rec.fetched = nil
 	withheldAgent := agentOwnedBy(issuer.ID)
 	got, _, err = d.selectDeliverySecrets(ctx, newDeliverySelector(srv.authzService, withheldAgent, PurposeRestart), withheldAgent)
 	require.NoError(t, err)
-	assert.Empty(t, got, "a withheld scope delivers nothing")
+	assertLDResolvedSecretsEmpty(t, got, "a withheld scope delivers nothing")
 	for _, meta := range rec.fetched {
 		assert.NotEqual(t, other.ID, meta.ID, "a withheld secret's value was fetched")
 	}
@@ -1264,6 +1290,22 @@ func TestDispatchDelivery_TestAdminWithheldScopeNotFetched(t *testing.T) {
 // =============================================================================
 // Defensive branches of launch selection
 // =============================================================================
+
+func assertLDResolvedSecretsEmpty(t *testing.T, secrets []ResolvedSecret, msg ...string) {
+	t.Helper()
+	if len(secrets) == 0 {
+		return
+	}
+	names := make([]string, len(secrets))
+	for i, s := range secrets {
+		names[i] = s.Name
+	}
+	if len(msg) > 0 {
+		t.Errorf("expected empty resolved secrets, got names %v: %s", names, strings.Join(msg, " "))
+		return
+	}
+	t.Errorf("expected empty resolved secrets, got names %v", names)
+}
 
 // ldListFaultStore injects single store faults for launch selection's
 // list reads and the probe's stored-agent lookup.
@@ -1382,11 +1424,11 @@ func TestDeliverySelection_DefensiveBranches(t *testing.T) {
 		m := newLDFixture(t, "df-nilagent", ldOptions{})
 		env, plain, err := m.d.selectDeliveryEnv(ctx, restartSel(m, nil), nil, nil)
 		require.NoError(t, err)
-		assert.Empty(t, env)
+		testutil.AssertEnvMapEmpty(t, env)
 		assert.Empty(t, plain)
 		secrets, _, err := m.d.selectDeliverySecrets(ctx, restartSel(m, nil), nil)
 		require.NoError(t, err)
-		assert.Empty(t, secrets)
+		assertLDResolvedSecretsEmpty(t, secrets)
 	})
 	t.Run("no_secret_backend_selects_nothing", func(t *testing.T) {
 		m := newLDFixture(t, "df-nobackend", ldOptions{})
@@ -1394,7 +1436,7 @@ func TestDeliverySelection_DefensiveBranches(t *testing.T) {
 		m.d.secretBackend = nil
 		secrets, _, err := m.d.selectDeliverySecrets(ctx, restartSel(m, m.agent), m.agent)
 		require.NoError(t, err)
-		assert.Empty(t, secrets)
+		assertLDResolvedSecretsEmpty(t, secrets)
 	})
 	t.Run("secret_list_error", func(t *testing.T) {
 		m := newLDFixture(t, "df-secretlist", ldOptions{})
@@ -1538,62 +1580,6 @@ func TestDispatchDelivery_LocalSelectionMatchesResolve(t *testing.T) {
 	}
 }
 
-// TestMaterialAssociation_FactDefensiveBranches: the association fact's
-// defensive branches, each reached by one fault against an admitted
-// control. Most cannot be reached through newHubDeliveryIdentity and
-// materialAssociationCandidate, so the fact is called directly.
-func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
-	m := newLDFixture(t, "fact-df", ldOptions{})
-	ctx := context.Background()
-	sm := m.secret(t, "MD_FACT_DF", "v", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
-	res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, sm.ID, sm.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
-	h := hdIdentity(t, m.authz, m.agent.ID)
-	rule := RelationshipRuleProjectAssociation
-
-	holds, detail := m.authz.materialAssociationFact(ctx, h, rule, res)
-	require.True(t, holds, "control: %s", detail)
-
-	t.Run("nil_evidence", func(t *testing.T) {
-		bad := *h
-		bad.evidence = nil
-		holds, detail := m.authz.materialAssociationFact(ctx, &bad, rule, res)
-		assert.False(t, holds)
-		assert.Equal(t, "delivery credential has no stored-agent evidence", detail)
-	})
-	t.Run("bound_agent_differs", func(t *testing.T) {
-		bad := *h
-		bad.deliveryBoundAgentID = tid("md-fact-df-other")
-		holds, detail := m.authz.materialAssociationFact(ctx, &bad, rule, res)
-		assert.False(t, holds)
-		assert.Equal(t, "delivery credential is bound to a different agent", detail)
-	})
-	t.Run("evidence_agent_differs", func(t *testing.T) {
-		bad := *h
-		other := *m.agent
-		other.ID = tid("md-fact-df-other")
-		bad.evidence = &storedAgentIdentity{agent: &other}
-		holds, detail := m.authz.materialAssociationFact(ctx, &bad, rule, res)
-		assert.False(t, holds)
-		assert.Equal(t, "delivery credential is bound to a different agent", detail)
-	})
-	t.Run("rule_does_not_match_scope", func(t *testing.T) {
-		holds, detail := m.authz.materialAssociationFact(ctx, h, RelationshipRuleHubAssociation, res)
-		assert.False(t, holds)
-		assert.Equal(t, "delivery item scope does not match the association", detail)
-	})
-	t.Run("store_unavailable", func(t *testing.T) {
-		holds, detail := NewAuthzService(nil, nil).materialAssociationFact(ctx, h, rule, res)
-		assert.False(t, holds)
-		assert.Contains(t, detail, "store not available")
-	})
-	t.Run("project_lookup_error", func(t *testing.T) {
-		a := hdWithStore(t, m.authz, &ldFaultStore{Store: m.store, getProjectErr: errors.New("injected project lookup failure")})
-		holds, detail := a.materialAssociationFact(ctx, h, rule, res)
-		assert.False(t, holds)
-		assert.Contains(t, detail, "project lookup failed")
-	})
-}
-
 // TestDeliverySelector_AdmissionMemoKeepsDeny: a denied admission walk is
 // memoized too. The first item stores the deny with its cause, and every
 // later item under the same permission in that selection is denied with the
@@ -1606,7 +1592,7 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 		metas = append(metas, m.secret(t, "MD_MEMO_DENY_"+strings.ToUpper(scope), "v", store.SecretTypeEnvironment, scope, m.scopeID(scope)))
 	}
 	var log []string
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 	edgeReads := func(run func()) int {
 		log = log[:0]
 		run()
@@ -1627,12 +1613,11 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 	})
 	require.Greater(t, first, 0, "the first item walked the chain")
 	require.NotNil(t, sel.ident)
-	require.NotNil(t, sel.ident.admission)
-	o, ok := sel.ident.admission.load("secret.deliver")
+	o, ok := sel.ident.AdmissionOutcome("secret.deliver")
 	require.True(t, ok, "the deny is memoized")
-	assert.False(t, o.ok)
-	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.cause)
-	assert.NotEmpty(t, o.reason)
+	assert.False(t, o.OK())
+	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.Cause())
+	assert.NotEmpty(t, o.Reason())
 
 	rest := edgeReads(func() {
 		for _, sm := range metas[1:] {
@@ -1775,7 +1760,7 @@ func TestDispatchDelivery_UndecryptableSecretFailsStart(t *testing.T) {
 				require.ErrorAs(t, err, &sre)
 				assert.ErrorIs(t, err, secret.ErrResolveDecrypt)
 				assert.False(t, o.called(m), "nothing reaches the broker")
-				assert.NotContains(t, o.env(m), key, "neither value is delivered")
+				testutil.AssertEnvMapNotContainsKey(t, o.env(m), key, "neither value is delivered")
 			})
 		}
 	}
@@ -1808,8 +1793,7 @@ func TestDispatchDelivery_WithheldItemsLoggedAtWarn(t *testing.T) {
 	m := newLDFixture(t, "warn-withheld", ldOptions{edge: withBoundedCeiling("agent.read")})
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	m.authz.logger = logger
-	m.d.log = logger
+	m.setLogger(logger)
 	var keys []string
 	for _, scope := range []string{store.ScopeProject, store.ScopeHub, store.ScopeRuntimeBroker} {
 		m.env(t, "MD_WARN_ENV_"+strings.ToUpper(scope), "warn-env-value-"+scope, scope, m.scopeID(scope), false)
@@ -1820,7 +1804,7 @@ func TestDispatchDelivery_WithheldItemsLoggedAtWarn(t *testing.T) {
 	require.NoError(t, m.d.DispatchAgentRestart(context.Background(), m.agent))
 	env := m.client.lastRestartResolvedEnv
 	for _, k := range keys {
-		assert.NotContains(t, env, k, "withheld item %s was delivered", k)
+		testutil.AssertEnvMapNotContainsKey(t, env, k, "withheld item %s was delivered", k)
 	}
 
 	items := warnRecords(t, buf.Bytes(), "launch material withheld: not authorized for delivery")

@@ -607,7 +607,7 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 				ID:        otherDelegID,
 				GrantorID: issuerAID,
 				Scope:     testIdentityDelegationAdminScope,
-			}, "", time.Time{}, "", false, nil)
+			}, "", time.Time{}, "", nil)
 			body := newC2CountingReader(malformed)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/"+managedAdmin.ID+"/token", body)
 			req.SetPathValue("id", managedAdmin.ID)
@@ -652,7 +652,7 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 				ID:        demotedDelegID,
 				GrantorID: demotedGrantor.ID,
 				Scope:     testIdentityDelegationAdminScope,
-			}, "", time.Time{}, "", false, nil)
+			}, "", time.Time{}, "", nil)
 			demotedCaller := NewAuthenticatedUser(demotedGrantor.ID, demotedGrantor.Email, demotedGrantor.DisplayName, store.UserRoleMember, "api")
 
 			body := newC2CountingReader(malformed)
@@ -676,7 +676,7 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 				ID:        delegID,
 				GrantorID: issuerAID,
 				Scope:     testIdentityDelegationAdminScope,
-			}, "", time.Time{}, "", false, nil)
+			}, "", time.Time{}, "", nil)
 			body := newC2CountingReader(malformed)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/"+managedAdmin.ID+"/token", body)
 			req.SetPathValue("id", managedAdmin.ID)

@@ -232,7 +232,7 @@ func TestScheduledExecRecurringAuthoring_CreateUpdateResumeMatrix(t *testing.T) 
 
 	t.Run("delegated agent credential refused", func(t *testing.T) {
 		before := len(execRecurringStoredSchedules(t, fAgent))
-		delegated := &DelegatedAgentIdentity{agentID: fAgent.caller.ID}
+		delegated := newTestDelegatedAgentIdentity(fAgent.caller.ID, "", "", "")
 		rec := requestAsIdentity(t, fAgent.srv, delegated, http.MethodPost, execRecurringSchedulesPath(fAgent),
 			execRecurringCreateBody("delegated", fAgent.caller.ID, "true"))
 		assert.GreaterOrEqual(t, rec.Code, 400, rec.Body.String())

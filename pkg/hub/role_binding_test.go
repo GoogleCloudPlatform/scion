@@ -826,7 +826,7 @@ func TestGetEffectivePermissions_SystemScope(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	perms, err := srv.authzService.getEffectivePermissions(ctx,
+	perms, err := srv.authzService.GetEffectivePermissions(ctx,
 		store.RoleBindingPrincipalUser, userID,
 		store.RoleScopeSystem, "")
 	require.NoError(t, err)
@@ -863,14 +863,14 @@ func TestGetEffectivePermissions_ProjectScope(t *testing.T) {
 	require.NoError(t, err)
 
 	// Should get project permissions when checking project scope
-	perms, err := srv.authzService.getEffectivePermissions(ctx,
+	perms, err := srv.authzService.GetEffectivePermissions(ctx,
 		store.RoleBindingPrincipalUser, userID,
 		store.RoleScopeProject, projectID)
 	require.NoError(t, err)
 	assert.NotEmpty(t, perms, "project-owner should have project permissions")
 
 	// Should NOT get project permissions when checking a different project
-	otherPerms, err := srv.authzService.getEffectivePermissions(ctx,
+	otherPerms, err := srv.authzService.GetEffectivePermissions(ctx,
 		store.RoleBindingPrincipalUser, userID,
 		store.RoleScopeProject, tid("other-project"))
 	require.NoError(t, err)

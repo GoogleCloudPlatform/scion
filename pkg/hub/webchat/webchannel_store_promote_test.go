@@ -359,19 +359,17 @@ VALUES
 	require.Equal(t, 2, total)
 }
 
-// TestPromoteDM_ThreadIDIndex verifies the thread_id_index migration runs.
-func TestPromoteDM_ThreadIDIndex(t *testing.T) {
+// TestPromoteDM_ThreadIDIndexNotCreated verifies P6 no longer creates idx_messages_thread_id.
+func TestPromoteDM_ThreadIDIndexNotCreated(t *testing.T) {
 	_, db := newPromoteTestStore(t)
 	defer db.Close() //nolint:errcheck
 
-	// Verify the migration was recorded
 	var count int
 	err := db.QueryRow("SELECT COUNT(*) FROM webchat_migrations WHERE name = 'thread_id_index'").Scan(&count)
 	require.NoError(t, err)
-	require.Equal(t, 1, count, "thread_id_index migration should be recorded")
+	require.Equal(t, 0, count, "thread_id_index migration should not be recorded after P6")
 
-	// Verify the index exists
 	err = db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_thread_id'").Scan(&count)
 	require.NoError(t, err)
-	require.Equal(t, 1, count, "idx_messages_thread_id index should exist")
+	require.Equal(t, 0, count, "idx_messages_thread_id index should not be created after P6")
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1178,7 +1179,7 @@ func TestNativeCloudRunEnvKeyReserved(t *testing.T) {
 	env := map[string]string{envNativeCloudRun: "1", "OTHER": "x"}
 	cls := map[string]api.EnvKind{envNativeCloudRun: api.EnvKindPlain}
 	applyNativeCloudRunEnv(env, &cls, false)
-	assert.Equal(t, map[string]string{"OTHER": "x"}, env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x"}, env)
 	_, classified := cls[envNativeCloudRun]
 	assert.False(t, classified)
 	applyNativeCloudRunEnv(env, &cls, true)

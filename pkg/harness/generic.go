@@ -19,12 +19,12 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // ErrEmptyGenericCommand is returned when starting a generic harness would
@@ -280,8 +280,12 @@ func (g *Generic) GetTelemetryEnv() map[string]string {
 }
 
 func (g *Generic) InjectAgentInstructions(agentHome string, content []byte) error {
-	target := filepath.Join(agentHome, "agents.md")
-	return os.WriteFile(target, content, 0644)
+	dir, err := scionfs.Open(agentHome, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.WriteFileAtomic("agents.md", content, 0o644)
 }
 
 func (g *Generic) ResolveAuth(auth api.AuthConfig) (*api.ResolvedAuth, error) {
@@ -322,9 +326,10 @@ func (g *Generic) ResolveAuth(auth api.AuthConfig) (*api.ResolvedAuth, error) {
 const GenericSystemPromptRel = ".scion/system_prompt.md"
 
 func (g *Generic) InjectSystemPrompt(agentHome string, content []byte) error {
-	target := filepath.Join(agentHome, filepath.FromSlash(GenericSystemPromptRel))
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+	dir, err := scionfs.OpenCreate(agentHome, ".scion", 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
 		return fmt.Errorf("failed to create directory for system prompt: %w", err)
 	}
-	return os.WriteFile(target, content, 0644)
+	defer func() { _ = dir.Close() }()
+	return dir.WriteFileAtomic("system_prompt.md", content, 0o644)
 }

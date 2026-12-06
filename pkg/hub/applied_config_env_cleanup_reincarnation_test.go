@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -203,7 +204,7 @@ func TestAppliedConfigEnvCleanupContinuesPastFailedReincarnationUpdate(t *testin
 	assert.Contains(t, log, "Scanned 2 reincarnation record(s);")
 
 	failed := f.get(t, failID)
-	assert.Contains(t, failed.PreviousAppliedConfig.Env, "GITHUB_TOKEN", "the failed record is left as it was")
+	testutil.AssertEnvMapContainsKey(t, failed.PreviousAppliedConfig.Env, "GITHUB_TOKEN", "the failed record is left as it was")
 	cleaned := f.get(t, okID)
 	for name, cfg := range map[string]*store.AgentAppliedConfig{"previous": cleaned.PreviousAppliedConfig, "new": cleaned.NewAppliedConfig} {
 		assertEnvKeys(t, cfg.Env, []string{"INLINE_PLAIN"}, name+".env")
@@ -239,8 +240,8 @@ func TestAppliedConfigEnvCleanupSkipsNonTerminalReincarnations(t *testing.T) {
 	log := f.run(t, nil)
 
 	rec := f.get(t, id)
-	assert.Equal(t, cleanupSnapshotFixture().Env, rec.PreviousAppliedConfig.Env)
-	assert.Equal(t, cleanupSnapshotFixture().CreateInputs.InlineConfig.Env, rec.NewAppliedConfig.CreateInputs.InlineConfig.Env)
+	testutil.AssertEnvMapEqual(t, cleanupSnapshotFixture().Env, rec.PreviousAppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, cleanupSnapshotFixture().CreateInputs.InlineConfig.Env, rec.NewAppliedConfig.CreateInputs.InlineConfig.Env)
 	assert.Contains(t, log, "skipped 1 non-terminal reincarnation record(s)")
 	assert.NotContains(t, log, "reincarnation="+id)
 }
@@ -258,8 +259,8 @@ func TestAppliedConfigEnvCleanupReincarnationDryRun(t *testing.T) {
 	assert.Contains(t, log, "WOULD STRIP reincarnation="+id+" agent="+f.agent.ID+" field=reincarnation.previous.env key=GITHUB_TOKEN")
 	assert.Contains(t, log, "WOULD STRIP reincarnation="+id+" agent="+f.agent.ID+" field=reincarnation.new.createInputs.inlineConfig.env key=USER_SECRET")
 	after := f.get(t, id)
-	assert.Equal(t, before.PreviousAppliedConfig, after.PreviousAppliedConfig)
-	assert.Equal(t, before.NewAppliedConfig, after.NewAppliedConfig)
+	assertCleanupAppliedConfigEqualRedacted(t, before.PreviousAppliedConfig, after.PreviousAppliedConfig)
+	assertCleanupAppliedConfigEqualRedacted(t, before.NewAppliedConfig, after.NewAppliedConfig)
 	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
 }
 
@@ -277,8 +278,65 @@ func TestAppliedConfigEnvCleanupReincarnationIsIdempotent(t *testing.T) {
 
 	assert.Contains(t, log, "Scanned 1 reincarnation record(s); normalized 0 (0 field(s)); skipped 0 non-terminal record(s).")
 	assert.NotContains(t, log, "STRIP")
-	assert.Equal(t, first.PreviousAppliedConfig, second.PreviousAppliedConfig)
-	assert.Equal(t, first.NewAppliedConfig, second.NewAppliedConfig)
+	assertCleanupAppliedConfigEqualRedacted(t, first.PreviousAppliedConfig, second.PreviousAppliedConfig)
+	assertCleanupAppliedConfigEqualRedacted(t, first.NewAppliedConfig, second.NewAppliedConfig)
+}
+
+func assertCleanupAppliedConfigEqualRedacted(t *testing.T, want, got *store.AgentAppliedConfig, msgAndArgs ...any) {
+	t.Helper()
+	if want == nil || got == nil {
+		assert.Equal(t, want == nil, got == nil, msgAndArgs...)
+		return
+	}
+	testutil.AssertEnvMapEqual(t, want.Env, got.Env, msgAndArgs...)
+
+	stripInline := func(c *api.ScionConfig) *api.ScionConfig {
+		if c == nil {
+			return nil
+		}
+		cp := *c
+		cp.Env = nil
+		if c.Telemetry != nil {
+			tel := *c.Telemetry
+			if c.Telemetry.Cloud != nil {
+				cloud := *c.Telemetry.Cloud
+				cloud.Headers = nil
+				tel.Cloud = &cloud
+			}
+			cp.Telemetry = &tel
+		}
+		return &cp
+	}
+	compareInline := func(w, g *api.ScionConfig) {
+		if w == nil || g == nil {
+			assert.Equal(t, w == nil, g == nil, msgAndArgs...)
+			return
+		}
+		testutil.AssertEnvMapEqual(t, w.Env, g.Env, msgAndArgs...)
+		if w.Telemetry != nil && w.Telemetry.Cloud != nil && g.Telemetry != nil && g.Telemetry.Cloud != nil {
+			testutil.AssertEnvMapEqual(t, w.Telemetry.Cloud.Headers, g.Telemetry.Cloud.Headers, msgAndArgs...)
+		}
+	}
+
+	compareInline(want.InlineConfig, got.InlineConfig)
+	if want.CreateInputs != nil && got.CreateInputs != nil {
+		compareInline(want.CreateInputs.InlineConfig, got.CreateInputs.InlineConfig)
+	}
+
+	wCopy, gCopy := *want, *got
+	wCopy.Env, gCopy.Env = nil, nil
+	wCopy.InlineConfig, gCopy.InlineConfig = stripInline(want.InlineConfig), stripInline(got.InlineConfig)
+	if want.CreateInputs != nil {
+		ci := *want.CreateInputs
+		ci.InlineConfig = stripInline(want.CreateInputs.InlineConfig)
+		wCopy.CreateInputs = &ci
+	}
+	if got.CreateInputs != nil {
+		ci := *got.CreateInputs
+		ci.InlineConfig = stripInline(got.CreateInputs.InlineConfig)
+		gCopy.CreateInputs = &ci
+	}
+	assert.Equal(t, &wCopy, &gCopy, msgAndArgs...)
 }
 
 // TestAppliedConfigEnvCleanupStripsAgentCreateInputsEnv covers the agent row's
@@ -364,7 +422,7 @@ func TestAppliedConfigEnvCleanupSameTimestampAcrossPageBoundary(t *testing.T) {
 	for _, id := range agentIDs {
 		a, err := f.store.GetAgent(ctx, id)
 		require.NoError(t, err)
-		assert.NotContains(t, a.AppliedConfig.Env, "GITHUB_TOKEN", "agent %s env must be cleaned", id)
+		testutil.AssertEnvMapNotContainsKey(t, a.AppliedConfig.Env, "GITHUB_TOKEN", "agent %s env must be cleaned", id)
 		require.NotNil(t, a.AppliedConfig.CreateInputs)
 		assertEnvKeys(t, a.AppliedConfig.CreateInputs.InlineConfig.Env, []string{"INLINE_PLAIN"},
 			"createInputs.inlineConfig.env of "+id)
@@ -374,7 +432,7 @@ func TestAppliedConfigEnvCleanupSameTimestampAcrossPageBoundary(t *testing.T) {
 		for name, snap := range map[string]*store.AgentAppliedConfig{
 			"previous": rec.PreviousAppliedConfig, "new": rec.NewAppliedConfig,
 		} {
-			assert.NotContains(t, snap.Env, "GITHUB_TOKEN", "record %s %s snapshot env", id, name)
+			testutil.AssertEnvMapNotContainsKey(t, snap.Env, "GITHUB_TOKEN", "record %s %s snapshot env", id, name)
 			assertEnvKeys(t, snap.CreateInputs.InlineConfig.Env, []string{"INLINE_PLAIN"},
 				"record "+id+" "+name+" createInputs.inlineConfig.env")
 		}

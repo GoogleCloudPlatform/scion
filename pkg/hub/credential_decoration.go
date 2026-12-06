@@ -15,7 +15,6 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,17 +54,6 @@ func decorationBoundaryFromToken(b TokenBoundary) decorationBoundary {
 		return decorationBoundary{Kind: "invalid"}
 	}
 	return decorationBoundary{Kind: string(b.Kind), ProjectID: b.ProjectID}
-}
-
-// CredentialDecorationFromContext returns the descriptive credential
-// decoration recorded on the request's CredentialContext, if any. It always
-// returns a deep copy (see clone) so callers cannot mutate shared state.
-func CredentialDecorationFromContext(ctx context.Context) (CredentialDecoration, bool) {
-	cc := GetCredentialContextFromContext(ctx)
-	if cc.Decoration == nil {
-		return CredentialDecoration{}, false
-	}
-	return cc.Decoration.Clone(), true
 }
 
 // ---------------------------------------------------------------------------

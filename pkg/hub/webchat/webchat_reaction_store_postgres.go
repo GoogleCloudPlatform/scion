@@ -292,8 +292,7 @@ func (s *PgWebChatStore) DeleteMessageReactionsOfConversation(ctx context.Contex
 		subquery += `
 UNION
 SELECT id::text FROM ` + messagesTable + `
- WHERE thread_id = $1
-    OR conversation_id IN (
+ WHERE conversation_id IN (
         SELECT ` + pgUUIDText("lower(conversation_id)") + ` FROM webchat_topic
          WHERE id = $1 AND conversation_id IS NOT NULL AND conversation_id != ''
     )

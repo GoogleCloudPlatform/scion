@@ -129,7 +129,7 @@ describe('scion-page-secret-request', () => {
     expect(page.shadowRoot?.querySelector('a.back-link')).toBeNull();
   });
 
-  it('renders ancestor-only Dashboard breadcrumb in loading and error states and falls back when projectId is absent', async () => {
+  it('renders ancestor-only Home breadcrumb in loading and error states and falls back when projectId is absent', async () => {
     // Loading state: pending fetch keeps page in loading=true
     let resolveFetch!: (res: Response) => void;
     const pendingFetch = new Promise<Response>((resolve) => {
@@ -144,7 +144,7 @@ describe('scion-page-secret-request', () => {
     document.body.appendChild(loadingPage);
     await loadingPage.updateComplete;
 
-    expect(crumbTuples(loadingPage.shadowRoot)).toEqual([['Dashboard', '/']]);
+    expect(crumbTuples(loadingPage.shadowRoot)).toEqual([['Home', '/']]);
     expect(loadingPage.shadowRoot?.querySelector('a.back-link')).toBeNull();
 
     // Error state: 404 response
@@ -154,10 +154,10 @@ describe('scion-page-secret-request', () => {
     });
     await loadingPage.updateComplete;
 
-    expect(crumbTuples(loadingPage.shadowRoot)).toEqual([['Dashboard', '/']]);
+    expect(crumbTuples(loadingPage.shadowRoot)).toEqual([['Home', '/']]);
     expect(loadingPage.shadowRoot?.querySelector('a.back-link')).toBeNull();
 
-    // Loaded state with no projectId falls back to Dashboard / Secret Request
+    // Loaded state with no projectId falls back to Home / Secret Request
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(jsonResponse(makeCard({ projectId: '', projectName: '' })))
@@ -174,7 +174,7 @@ describe('scion-page-secret-request', () => {
     await noProjectPage.updateComplete;
 
     expect(crumbTuples(noProjectPage.shadowRoot)).toEqual([
-      ['Dashboard', '/'],
+      ['Home', '/'],
       ['Secret Request', undefined],
     ]);
   });

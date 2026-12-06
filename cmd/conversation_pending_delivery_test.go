@@ -42,12 +42,12 @@ import (
 func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
-	origMsgJSON := convMsgJSON
-	origCatchUpJSON := convCatchUpJSON
+	origMsgJSON := outputJSONFlag
+	origCatchUpJSON := outputJSONFlag
 	origCatchUpSince := convCatchUpSince
 	defer func() {
-		convMsgJSON = origMsgJSON
-		convCatchUpJSON = origCatchUpJSON
+		outputJSONFlag = origMsgJSON
+		outputJSONFlag = origCatchUpJSON
 		convCatchUpSince = origCatchUpSince
 		if f := conversationMessagesCmd.Flags().Lookup("full"); f != nil {
 			_ = f.Value.Set("false")
@@ -238,7 +238,7 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			name: "catch-up",
 			run: func(full, asJSON bool) string {
 				convCatchUpSince = "2h"
-				convCatchUpJSON = asJSON
+				outputJSONFlag = asJSON
 				if asJSON {
 					outputFormat = "json"
 				} else {
@@ -255,7 +255,7 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		{
 			name: "messages",
 			run: func(full, asJSON bool) string {
-				convMsgJSON = asJSON
+				outputJSONFlag = asJSON
 				if asJSON {
 					outputFormat = "json"
 				} else {

@@ -535,10 +535,7 @@ func TestContract_LegacyEmptyExtRef_BackfillBehavior(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Seed messages referencing this conversation via ThreadID.
-	// Use a thread ID that would normally be the external_ref.
-	threadID := "thread:" + project.ID + ":legacy-topic-123"
-
+	// Seed messages without ConversationID.
 	msg1 := &store.Message{
 		ID:             tid("legacy-msg-1"),
 		ConversationID: "", // Empty = pre-upgrade
@@ -552,7 +549,6 @@ func TestContract_LegacyEmptyExtRef_BackfillBehavior(t *testing.T) {
 		CreatedAt:      time.Now().UTC().Add(-10 * time.Minute),
 	}
 	require.NoError(t, s.CreateMessage(ctx, msg1))
-	testSetLegacyMessageThreadID(t, s, msg1.ID, threadID)
 
 	msg2 := &store.Message{
 		ID:             tid("legacy-msg-2"),
@@ -567,7 +563,6 @@ func TestContract_LegacyEmptyExtRef_BackfillBehavior(t *testing.T) {
 		CreatedAt:      time.Now().UTC().Add(-5 * time.Minute),
 	}
 	require.NoError(t, s.CreateMessage(ctx, msg2))
-	testSetLegacyMessageThreadID(t, s, msg2.ID, threadID)
 
 	// Run production BackfillService.
 	backfillSvc := messaging.NewBackfillService(s, s, nil)

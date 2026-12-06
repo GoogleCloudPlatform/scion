@@ -289,9 +289,9 @@ func TestListAgentsSorted_NoneScopeEchoesSortDir(t *testing.T) {
 
 // TestListAgentsSorted_PagedDecisionCount_Limit500 asserts the exact
 // decision count of a full limit=500 page on the global endpoint: paged
-// with 501 authorized agents, it costs one read decision per candidate for the
-// readable count (501), the fill pass's reads up to the first row past the
-// page (501), 9 decisions per returned row and 4 fixed scope-capability
+// with 501 authorized agents and an empty cursor, it costs one read
+// decision per candidate for the single-pass count + first-page fill
+// (501), 9 decisions per returned row and 4 fixed scope-capability
 // decisions.
 func TestListAgentsSorted_PagedDecisionCount_Limit500(t *testing.T) {
 	f := globalSortedSetup(t)
@@ -307,7 +307,7 @@ func TestListAgentsSorted_PagedDecisionCount_Limit500(t *testing.T) {
 	assert.NotEmpty(t, resp.NextCursor)
 	assert.Equal(t, 501, resp.TotalCount)
 
-	assert.Len(t, emitter.records, 501+501+9*500+4, "count reads + fill reads + 9P+4 at P=500")
+	assert.Len(t, emitter.records, 501+9*500+4, "single-pass count+fill reads + 9P+4 at P=500")
 }
 
 // TestListAgentsSorted_CompleteDecisionCount pins the complete-branch
@@ -330,9 +330,10 @@ func TestListAgentsSorted_CompleteDecisionCount(t *testing.T) {
 }
 
 // TestListAgentsSorted_IncompleteFitLimit1DecisionCount pins the home/graph
-// probe cost: an incomplete fit request with limit=1 costs one read
-// decision per candidate for the readable count, one 50-row fill batch, 9
-// for the one returned row and 4 fixed scope-capability decisions.
+// probe cost: an incomplete fit request with limit=1 and an empty cursor
+// costs one read decision per candidate for the single-pass count +
+// first-page fill, 9 for the one returned row and 4 fixed scope-capability
+// decisions.
 func TestListAgentsSorted_IncompleteFitLimit1DecisionCount(t *testing.T) {
 	f := globalSortedSetup(t)
 	f.createAgentsBulk(t, 1200, "probe", "stopped")
@@ -347,5 +348,5 @@ func TestListAgentsSorted_IncompleteFitLimit1DecisionCount(t *testing.T) {
 	assert.False(t, *resp.Complete)
 	assert.Len(t, resp.Agents, 1)
 
-	assert.Len(t, emitter.records, 1200+50+13)
+	assert.Len(t, emitter.records, 1200+13)
 }

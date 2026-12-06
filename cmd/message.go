@@ -47,7 +47,7 @@ import (
 // sender is an agent, not a person). The Hub uses this only when the user's
 // profile has no pinned time zone (ptone/scion#10366).
 func cliClientTimezone() string {
-	if os.Getenv("SCION_AGENT_NAME") != "" {
+	if os.Getenv("SCION_AGENT_NAME") != "" || hubProfileSelected() {
 		return ""
 	}
 	return clitime.DetectLocalIANA()
@@ -56,6 +56,7 @@ func cliClientTimezone() string {
 var msgInterrupt bool
 var msgAttach []string
 var msgWake bool
+var msgBody string
 var msgBodyFile string
 var msgWait string
 var msgWaitEnabled bool
@@ -176,6 +177,16 @@ func checkRemovedMessageFlags(cmd *cobra.Command) error {
 	return nil
 }
 
+// messageToFlagError returns a short targeted hint when a caller passes
+// `--to <target>` to `scion message`, without dumping the full usage block.
+func messageToFlagError(cmd *cobra.Command) error {
+	toVal, _ := cmd.Flags().GetString("to")
+	if toVal != "" {
+		return newSilentUsageError("'scion message' does not take --to; pass the recipient as the first positional argument: scion message %s <message>", toVal)
+	}
+	return newSilentUsageError("'scion message' does not take --to; pass the recipient as the first positional argument: scion message <recipient> <message> (e.g. conv:<uuid> or @<agent>)")
+}
+
 // messageCmd represents the message command
 var messageCmd = &cobra.Command{
 	Use:     "message [recipient] <message>",
@@ -273,6 +284,9 @@ Examples:
   scion message my-agent --body-file /path/to/message.txt
   echo "message with backticks" | scion message my-agent -`,
 	Args: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("to") {
+			return messageToFlagError(cmd)
+		}
 		// Removed flags: reject here, in argument validation, so the command
 		// fails before any hook, project resolution or network call runs.
 		if cmd.Flags().Changed("raw") {
@@ -284,15 +298,22 @@ Examples:
 		if err := checkSpaceSeparatedWaitArg(cmd, args, true); err != nil {
 			return err
 		}
-		// --body-file provides the message, so we only need recipient.
+		// --message/-m or --body-file provides the message, so we only need recipient.
 		// With decisions or secret requests the body (the intro above the card) is optional.
 		bodyFile, _ := cmd.Flags().GetString("body-file")
+		withMessageFlag := cmd.Flags().Changed("message")
 		withDecisions := cmd.Flags().Changed("decisions") || cmd.Flags().Changed("decisions-file")
 		withSecretRequests := cmd.Flags().Changed("secret-request") || cmd.Flags().Changed("secret-request-file")
 		withCommandRequest := cmd.Flags().Changed("command-request")
-		if bodyFile != "" || withDecisions || withSecretRequests || withCommandRequest {
+		if withMessageFlag && bodyFile != "" {
+			return fmt.Errorf("--message/-m and --body-file are mutually exclusive")
+		}
+		if withMessageFlag || bodyFile != "" || withDecisions || withSecretRequests || withCommandRequest {
 			if len(args) < 1 {
 				return fmt.Errorf("recipient is required")
+			}
+			if len(args) > 1 && withMessageFlag {
+				return fmt.Errorf("--message/-m and positional message arguments are mutually exclusive")
 			}
 			if len(args) > 1 && bodyFile != "" {
 				return fmt.Errorf("--body-file and positional message arguments are mutually exclusive")
@@ -300,12 +321,15 @@ Examples:
 			return nil
 		}
 		if len(args) < 2 {
-			return fmt.Errorf("recipient and message are required unless --body-file is used")
+			return fmt.Errorf("recipient and message are required unless --message/-m or --body-file is used")
 		}
 		return nil
 	},
 	ValidArgsFunction: getAgentNames,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("to") {
+			return messageToFlagError(cmd)
+		}
 		// Refuse removed flags with actionable errors.
 		// Broadcasting has been removed — tell callers to address recipients
 		// explicitly or use a group conversation instead.
@@ -323,6 +347,12 @@ Examples:
 		}
 		// Guard direct RunE invocations (Cobra runs Args first).
 		if err := checkRemovedMessageFlags(cmd); err != nil {
+			return err
+		}
+		// A target-hub profile refuses local-file attachments and
+		// agent-only prompt flags before reading any files or sending
+		// requests (ptone/scion#7223).
+		if err := checkProfileAgentFlags(cmd); err != nil {
 			return err
 		}
 
@@ -351,7 +381,14 @@ Examples:
 			convRef = parsedRecip.convRef
 		}
 
-		// Validate --body-file conflicts
+		// Validate --message/-m and --body-file conflicts
+		withMessageFlag := cmd.Flags().Changed("message")
+		if withMessageFlag && msgBodyFile != "" {
+			return newUsageError("--message/-m and --body-file are mutually exclusive")
+		}
+		if withMessageFlag && len(args) > 1 {
+			return newUsageError("--message/-m and positional message arguments are mutually exclusive")
+		}
 		if msgBodyFile != "" && len(args) > 1 {
 			return newUsageError("--body-file and positional message arguments are mutually exclusive")
 		}
@@ -364,14 +401,18 @@ Examples:
 		msgSecretRequestsPayload = nil
 		msgCommandReqPayload = nil
 		agentTarget := agentName != "" || (convRef != nil && convRef.Kind == messaging.RefAgent)
-		convTarget := convRef != nil && (convRef.Kind == messaging.RefConversation || convRef.Kind == messaging.RefThread)
+		// A #thread ref is always a thread and requires --approver; a conv:<id>
+		// ref may be a 1:1 DM (where the hub defaults the approver to the DM's
+		// human participant) or a group conversation (where the hub refuses
+		// missing --approver), so conv:<id> is resolved server-side.
+		threadTarget := convRef != nil && convRef.Kind == messaging.RefThread
 		if err := validateDecisionFlags(agentTarget, len(groupRecipients) > 0); err != nil {
 			return err
 		}
 		if err := validateSecretRequestFlags(agentTarget, len(groupRecipients) > 0); err != nil {
 			return err
 		}
-		if err := validateCommandRequestFlags(agentTarget, len(groupRecipients) > 0, convTarget); err != nil {
+		if err := validateCommandRequestFlags(agentTarget, len(groupRecipients) > 0, threadTarget); err != nil {
 			return err
 		}
 		if decisionsRequested() {
@@ -397,11 +438,15 @@ Examples:
 			msgCommandReqPayload = payload
 		}
 
-		// Resolve body from --body-file or stdin
+		// Resolve body from --message/-m, --body-file, or stdin
 		var err error
-		message, err = resolveMessageBody(msgBodyFile, message)
-		if err != nil {
-			return err
+		if withMessageFlag {
+			message = msgBody
+		} else {
+			message, err = resolveMessageBody(msgBodyFile, message)
+			if err != nil {
+				return err
+			}
 		}
 		// ptone/scion#5132: rewrite "@agent:<slug>" mentions to "@<slug>"
 		// before sending, so the body renders by convention and the
@@ -476,7 +521,7 @@ Examples:
 		var crossProjectTarget string
 		senderProjectPath := projectPath
 		hasAgentTarget := agentName != "" || (convRef != nil && convRef.Kind == messaging.RefAgent)
-		if hasAgentTarget {
+		if !hubProfileSelected() && hasAgentTarget {
 			crossProjectTarget = detectCrossProjectTarget(cmd)
 			if crossProjectTarget != "" {
 				senderProjectPath = "" // let hub context resolve from agent's own config
@@ -489,8 +534,10 @@ Examples:
 		// wrong. This intentionally does NOT reuse detectCrossProjectTarget:
 		// that helper treats an explicitly empty --project ("") as
 		// same-project, but this check must still reject it, matching
-		// pre-existing behavior.
-		if convRef != nil && convRef.Kind == messaging.RefConversation &&
+		// pre-existing behavior. Under a target-hub profile, --project
+		// always names the target project and SCION_AGENT_NAME /
+		// SCION_PROJECT belong to the runner's own hub, not the target.
+		if !hubProfileSelected() && convRef != nil && convRef.Kind == messaging.RefConversation &&
 			os.Getenv("SCION_AGENT_NAME") != "" && cmd.Flags().Changed("project") {
 			ownProjectSlug := os.Getenv("SCION_PROJECT")
 			ownProjectID := projectkeys.ProjectIDFromEnv(os.Getenv)
@@ -571,9 +618,12 @@ Examples:
 // In agent context (SCION_AGENT_NAME set), returns "agent:<name>".
 // In user context, queries Hub for the current user and returns "user:<displayName>".
 func resolveSenderIdentity(hubCtx *HubContext) string {
-	// Agent context
-	if agentName := os.Getenv("SCION_AGENT_NAME"); agentName != "" {
-		return "agent:" + agentName
+	// Agent context (never under a target-hub profile, where the caller is
+	// the profile's --as test user identity on the target hub).
+	if !hubCtx.profileLocalOnly() {
+		if agentName := os.Getenv("SCION_AGENT_NAME"); agentName != "" {
+			return "agent:" + agentName
+		}
 	}
 
 	// User context — try to resolve from Hub
@@ -898,7 +948,10 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	// CPM cutover (#1693): conv: references now route through the outbound
 	// endpoint like @email and #thread, eliminating the duplicate conversation
 	// send API path. Wake and attachments are fully supported.
-	senderAgent := os.Getenv("SCION_AGENT_NAME")
+	senderAgent := ""
+	if !hubCtx.profileLocalOnly() {
+		senderAgent = os.Getenv("SCION_AGENT_NAME")
+	}
 	if senderAgent != "" {
 		// DEF-164: agent-to-agent messages use the structured message
 		// endpoint, not the outbound (user-only) endpoint. The outbound
@@ -1035,9 +1088,15 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	// @email, conv:<uuid>, and #<thread> require SCION_AGENT_NAME because the
 	// server needs a sender principal to resolve the conversation.
 	if ref.Kind == messaging.RefEmail {
+		if hubCtx.profileLocalOnly() {
+			return fmt.Errorf("@<email> addressing requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", hubCtx.TargetProfile)
+		}
 		return fmt.Errorf("@<email> addressing requires an agent identity; it works inside an agent container where SCION_AGENT_NAME is set")
 	}
 	if ref.Kind != messaging.RefAgent {
+		if hubCtx.profileLocalOnly() {
+			return fmt.Errorf("%s addressing requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", ref.Raw, hubCtx.TargetProfile)
+		}
 		return fmt.Errorf("%s addressing requires an agent identity; it works inside an agent container where SCION_AGENT_NAME is set", ref.Raw)
 	}
 
@@ -1077,6 +1136,9 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 
 	// Determine the sending agent's name. User-targeted messages require an
 	// agent identity so the server can attribute and route the message.
+	if hubCtx.profileLocalOnly() {
+		return fmt.Errorf("user messaging requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", hubCtx.TargetProfile)
+	}
 	senderAgent := os.Getenv("SCION_AGENT_NAME")
 	if senderAgent == "" {
 		return fmt.Errorf("user messaging requires an agent identity; it works inside an agent container where SCION_AGENT_NAME is set")
@@ -1214,6 +1276,16 @@ func parseRecipientArg(recipient string) (recipientArg, error) {
 	// Try parsing as an S4 conversation reference first.
 	// This catches conv:<uuid>, @<agent-slug>, @<email>, #<thread>.
 	if ref, err := messaging.ParseReference(recipient); err == nil {
+		// Normalize @<agent> names to lowercase slugs to match Hub storage
+		// (consistent with bare agent names, agent:<name>, and group[...]).
+		if ref.Kind == messaging.RefAgent {
+			slug := api.Slugify(ref.Value)
+			if slug == "" {
+				return recipientArg{}, newUsageError("invalid agent reference %q: agent name must contain at least one letter or digit", recipient)
+			}
+			ref.Value = slug
+			ref.Raw = "@" + slug
+		}
 		// DEF-138: conv:<uuid> and #<thread> are now fully supported.
 		// Delivery routing through explicit conversation assertion
 		// (P-1..P-3) means the conversation_id survives to the
@@ -1472,6 +1544,11 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 			record(idx, groupRecipientResult{Recipient: recipStr, Status: groupStatusDelivered, MessageID: messageResponseID(sendResp), ConversationID: messageResponseConversationID(sendResp), AttachmentWarnings: warnings})
 
 		case messages.RecipientUser:
+			if hubCtx.profileLocalOnly() {
+				record(idx, groupRecipientResult{Recipient: recipStr, Status: groupStatusFailed,
+					Error: fmt.Sprintf("sending to users requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", hubCtx.TargetProfile)})
+				return
+			}
 			senderAgent := os.Getenv("SCION_AGENT_NAME")
 			if senderAgent == "" {
 				record(idx, groupRecipientResult{Recipient: recipStr, Status: groupStatusFailed,
@@ -2114,24 +2191,26 @@ func init() {
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")
 	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
+	messageCmd.Flags().StringVarP(&msgBody, "message", "m", "", "Message body (alternative to positional args or --body-file)")
 	messageCmd.Flags().StringVar(&msgBodyFile, "body-file", "", "Read message body from a file instead of positional args ('-' reads stdin; trailing CR/LF characters are trimmed)")
 	messageCmd.Flags().StringVar(&msgDecisions, "decisions", "", "Send a decision prompt: a JSON array of decisions for a user or conversation to answer (agents only; needs the web.decisions experiment). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgDecisionsFile, "decisions-file", "", "Read the --decisions JSON from a file ('-' reads stdin, which then excludes --body-file -)")
 	messageCmd.Flags().StringArrayVar(&msgSecretRequests, "secret-request", nil, "Request an agent-scoped secret key from a user or conversation (repeatable; defaults to type on_demand; agents only; needs the hub.agent_secrets experiment). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgSecretDescription, "secret-description", "", "With a single --secret-request: description explaining what the secret is for")
 	messageCmd.Flags().StringVar(&msgSecretRequestFile, "secret-request-file", "", "Read secret request entries (JSON array of {key, description, type, target}; type defaults to on_demand — use environment only when a tool must find it in env at next restart, or file with target) from a file ('-' reads stdin, which then excludes --body-file -)")
-	messageCmd.Flags().StringVar(&msgCommandRequestKey, "command-request", "", "Propose a command to run in the approver's execution container (user DM or conversation with --approver; agents only; needs the hub.command_requests experiment)")
+	messageCmd.Flags().StringVar(&msgCommandRequestKey, "command-request", "", "Propose a command to run in the approver's execution container (user DM or group conversation/thread with --approver; agents only; needs the hub.command_requests experiment)")
 	messageCmd.Flags().StringVar(&msgCommandInline, "command", "", "With --command-request: inline shell command/script to propose")
 	messageCmd.Flags().StringVar(&msgCommandFile, "command-file", "", "With --command-request: read the proposed shell script from a file ('-' reads stdin, which then excludes --body-file -)")
 	messageCmd.Flags().StringVar(&msgCommandDescription, "description", "", "With --command-request: plain-text description of what the command does")
 	messageCmd.Flags().StringVar(&msgCommandWorkdir, "workdir", "", "With --command-request: absolute working directory inside the execution container (defaults to $HOME)")
 	messageCmd.Flags().StringVar(&msgCommandTimeout, "timeout", "", "With --command-request: execution timeout duration (e.g. 15m, 90s; default 10m, max 60m)")
 	messageCmd.Flags().BoolVar(&msgCommandShareOutput, "share-output", false, "With --command-request: ask the approver to share a redacted <= 4 KiB output tail back on completion")
-	messageCmd.Flags().StringVar(&msgCommandApprover, "approver", "", "With --command-request: named human approver (e.g. @alice@example.com); required when targeting a conversation or thread")
+	messageCmd.Flags().StringVar(&msgCommandApprover, "approver", "", "With --command-request: named human approver (e.g. @alice@example.com); required when targeting a group conversation or thread (defaults to the human participant in a 1:1 DM)")
 	messageCmd.Flags().BoolVar(&msgDecisionsUpdate, "update", false, "With --decisions/--decisions-file or --secret-request/--secret-request-file: replace items whose keys already exist (a new version each); without it, reusing an id or pending key is refused. To revise an unanswered set on one card, resend all still-pending keys of that set. To retire without a replacement, use 'scion decisions withdraw' or 'scion secret request withdraw'")
 
 	// Removed flags — kept (hidden) only so their use gets actionable
 	// guidance instead of an unknown-flag error. See Args and RunE.
+	messageCmd.Flags().String("to", "", "Not a flag: pass the recipient as the first positional argument")
 	messageCmd.Flags().BoolP("broadcast", "b", false, "Removed: address recipients explicitly or use a group conversation instead")
 	messageCmd.Flags().BoolP("all", "a", false, "Removed: address recipients explicitly or use a group conversation instead")
 	messageCmd.Flags().String("in", "", "Removed: use 'scion schedule create --in' instead")
@@ -2143,7 +2222,8 @@ func init() {
 	messageCmd.Flags().String("thread-id", "", "Removed: address conversations with conv:<uuid> instead")
 	messageCmd.Flags().StringArray("cc", nil, "Removed: use group[...] addressing or body @mentions instead")
 
-	// Hide removed flags from help
+	// Hide removed and hint-only flags from help
+	_ = messageCmd.Flags().MarkHidden("to")
 	_ = messageCmd.Flags().MarkHidden("broadcast")
 	_ = messageCmd.Flags().MarkHidden("all")
 	_ = messageCmd.Flags().MarkHidden("in")

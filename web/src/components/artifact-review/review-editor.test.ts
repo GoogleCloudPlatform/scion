@@ -16,6 +16,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { findOutOfMarkEdits } from '../../utils/critic-unmarked.js';
+import type { OutOfMarkEdit } from '../../utils/critic-unmarked.js';
 import './review-editor.js';
 import { EARLIER_COMMENT_HINT, OWN_COMMENT_HINT, REVIEW_CHANGE_DELAY_MS } from './review-editor.js';
 import type { ScionReviewEditor } from './review-editor.js';
@@ -51,10 +53,10 @@ function refusedComposition(c: ReviewController): void {
   const view = c.view;
   let p = -1;
   view.state.doc.descendants((n, pos) => {
-    if (p < 0 && n.isText && n.text!.includes('dog')) p = pos + n.text!.indexOf('dog');
+    if (p < 0 && n.isText && n.text!.includes('code')) p = pos + n.text!.indexOf('code');
   });
   c.beginComposition();
-  const tr = view.state.tr.insertText('犬', p, p + 3);
+  const tr = view.state.tr.insertText('犬', p, p + 4);
   tr.setMeta('composition', 1);
   view.dispatch(tr);
   c.endComposition();
@@ -63,7 +65,7 @@ function refusedComposition(c: ReviewController): void {
 
 describe('scion-review-editor review-change', () => {
   it('is not sent for a refused composition in an unedited document', async () => {
-    const { el, changes } = await mount('a dog\n');
+    const { el, changes } = await mount('```\ncode\n```\n');
     const c = controllerOf(el);
     refusedComposition(c);
     await pause();
@@ -663,5 +665,76 @@ describe('scion-review-editor link card (ptone/scion#6874)', () => {
     site.dispatchEvent(modEnter);
     expect(modEnter.defaultPrevented).toBe(true);
     expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+  });
+});
+
+describe('scion-review-editor out-of-mark flags and per-flag revert (#7506)', () => {
+  it('renders inline decorations and right-margin red flags, and emits revert on click', async () => {
+    const base = 'Q: Target date?\n\nA: [placeholder]\n\nNotes: keep.\n';
+    const review = 'Q: Target DATE?\n\nA: {++2026-12-10++}\n\nNotes: keep.{>>checked<<}\n';
+    const edits = findOutOfMarkEdits(review, base);
+    expect(edits).toHaveLength(2);
+
+    const { el } = await mount(review);
+    const reverted: { edit: OutOfMarkEdit; index: number }[] = [];
+    el.addEventListener('review-revert-unmarked', (e) => {
+      reverted.push((e as CustomEvent<{ edit: OutOfMarkEdit; index: number }>).detail);
+    });
+
+    el.outOfMarkEdits = edits;
+    el.activeOutOfMarkIndex = 0;
+    await el.updateComplete;
+
+    // Inline span for replacement + caret widget for deleted placeholder.
+    expect(el.shadowRoot!.querySelectorAll('.oom-span').length).toBe(1);
+    expect(el.shadowRoot!.querySelectorAll('.oom-caret').length).toBe(1);
+
+    // Two right-margin red flags.
+    const flags = el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.oom-flag');
+    expect(flags.length).toBe(2);
+    expect(flags[0].classList.contains('active')).toBe(true);
+    expect(flags[0].getAttribute('aria-current')).toBe('location');
+
+    // Clicking the second flag opens its revert card with the deleted placeholder preview.
+    flags[1].click();
+    await el.updateComplete;
+    const card = el.shadowRoot!.querySelector('.oom-card');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain('[placeholder]');
+
+    // Clicking Revert emits review-revert-unmarked for that span only.
+    const revertBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.oom-revert-btn')!;
+    revertBtn.click();
+    await el.updateComplete;
+    expect(reverted).toHaveLength(1);
+    expect(reverted[0].index).toBe(1);
+    expect(reverted[0].edit.expected).toBe('[placeholder]');
+  });
+
+  it('revealOutOfMarkEdit highlights the target span and works on a mobile viewport (375px)', async () => {
+    const origWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 375, configurable: true });
+    try {
+      const base = 'First line.\n\nSecond line.\n';
+      const review = 'First LINE.\n\nSecond {++good ++}LINE.\n';
+      const edits = findOutOfMarkEdits(review, base);
+      expect(edits).toHaveLength(2);
+
+      const { el } = await mount(review);
+      el.outOfMarkEdits = edits;
+      await el.updateComplete;
+
+      el.revealOutOfMarkEdit(1);
+      await el.updateComplete;
+
+      const flags = el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.oom-flag');
+      expect(flags.length).toBe(2);
+      expect(flags[1].classList.contains('active')).toBe(true);
+      expect(el.shadowRoot!.querySelector('.oom-span-active')).not.toBeNull();
+      expect(el.shadowRoot!.querySelector('.oom-card')).not.toBeNull();
+      expect(el.shadowRoot!.querySelector('.oom-revert-btn')).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true });
+    }
   });
 });

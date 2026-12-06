@@ -77,8 +77,8 @@ type deliverySelector struct {
 
 // logger is the authorization service's logger, or the default logger.
 func (s *deliverySelector) logger() *slog.Logger {
-	if s.authz != nil && s.authz.logger != nil {
-		return s.authz.logger
+	if s.authz != nil && s.authz.Logger() != nil {
+		return s.authz.Logger()
 	}
 	return slog.Default()
 }
@@ -102,11 +102,11 @@ func (s *deliverySelector) mint(ctx context.Context) error {
 	if s.agent == nil || s.agent.ID == "" {
 		return errors.New("material delivery: no target agent")
 	}
-	h, err := s.authz.newLaunchDeliveryIdentity(ctx, s.agent.ID, legacyDeliveryFallbackPurpose(s.purpose))
+	h, err := s.authz.NewLaunchDeliveryIdentity(ctx, s.agent.ID, legacyDeliveryFallbackPurpose(s.purpose))
 	if err != nil {
 		return fmt.Errorf("material delivery: %w", err)
 	}
-	if h.deliveryProjectID != s.agent.ProjectID {
+	if h.ProjectID() != s.agent.ProjectID {
 		return fmt.Errorf("material delivery: agent %s project changed", s.agent.ID)
 	}
 	s.ident = h
@@ -187,22 +187,22 @@ func (s *deliverySelector) authorize(ctx context.Context, kind MaterialKind, rec
 // has ended nothing is logged and the rate-limit slot is not used, so a
 // later live delivery of the item is still logged.
 func (s *deliverySelector) warnLegacyFallback(ctx context.Context, kind MaterialKind, key, scope, scopeID string) {
-	if s.purpose == PurposeAvailabilityProbe || s.ident == nil || s.ident.admission == nil || ctx.Err() != nil {
+	if s.purpose == PurposeAvailabilityProbe || s.ident == nil || ctx.Err() != nil {
 		return
 	}
-	o, ok := s.ident.admission.load(deliverPermissionForKind(kind))
-	if !ok || !o.ok || o.legacyCohort == "" {
+	o, ok := s.ident.AdmissionOutcome(deliverPermissionForKind(kind))
+	if !ok || !o.OK() || o.LegacyCohort() == "" {
 		return
 	}
-	dedupKey := s.agent.ID + "\x00" + o.legacyCohort + "\x00" + string(kind) + "\x00" + scope + "\x00" + scopeID + "\x00" + key
-	if dl := s.authz.legacyDeliveryLog; dl != nil && !dl.first(dedupKey, time.Now()) {
+	dedupKey := s.agent.ID + "\x00" + o.LegacyCohort() + "\x00" + string(kind) + "\x00" + scope + "\x00" + scopeID + "\x00" + key
+	if !s.authz.LegacyDeliveryLogFirst(dedupKey, time.Now()) {
 		return
 	}
 	s.logger().WarnContext(ctx, "launch material delivered through the legacy fallback",
-		"agent_id", s.agent.ID, "purpose", string(s.purpose), "cohort", o.legacyCohort,
+		"agent_id", s.agent.ID, "purpose", string(s.purpose), "cohort", o.LegacyCohort(),
 		"exception", "legacy",
 		"kind", string(kind), "key", key, "scope", scope, "scope_id", scopeID,
-		"reason", o.reason)
+		"reason", o.Reason())
 }
 
 // deliveryAuthzRequest is the Decide request for one launch item. Explain

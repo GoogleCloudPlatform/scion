@@ -116,7 +116,7 @@ func TestExecutionProject_ProgenyParity(t *testing.T) {
 				DelegateType: store.DelegationPrincipalAgent, DelegateID: id,
 				ScopeType: store.RoleScopeProject, ScopeID: f.projectAlpha.ID, Role: string(AgentRoleFull), Active: true,
 			})
-			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(st, f.authz.logger)
+			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(st, f.authz.Logger())
 		}, false},
 		{"super-admin source without project membership", func(t *testing.T, f *goldenFixture) (AgentIdentity, *AuthzService) {
 			adminID := tid("exec-super-admin")
@@ -134,7 +134,7 @@ func TestExecutionProject_ProgenyParity(t *testing.T) {
 		{"agent lookup error", func(t *testing.T, f *goldenFixture) (AgentIdentity, *AuthzService) {
 			id := tid("exec-store-err")
 			seedExecutionAgent(t, f.store, id, f.projectAlpha.ID, secretOwnerAncestry(f), []string{f.projectOwnerID})
-			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(&agentGetErrStore{Store: f.store, failID: id}, f.authz.logger)
+			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(&agentGetErrStore{Store: f.store, failID: id}, f.authz.Logger())
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,18 +195,18 @@ func TestRelationshipRules_AgentSourceRequiresDelegation(t *testing.T) {
 	seedExecutionAgent(t, f.store, readerID, f.projectAlpha.ID, anc, []string{f.projectOwnerID})
 	reader := execAgent(readerID, f.projectAlpha.ID, anc)
 
-	src := SharingSource{Kind: "secret", ID: "q9-src", OwnerID: sourceAgent, Policy: SharingPolicyOptInRequired, OptedIn: true}
-	releaseBuiltinProgenyAdapter(t, f.authz, "secret")
-	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "secret", perms: []string{permissionProjectSecretRead}, sources: []SharingSource{src}}))
+	src := SharingSource{Kind: "template", ID: "q9-src", OwnerID: sourceAgent, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	withTestProgenyPolicyRow(t, "template", "template.read")
+	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: []SharingSource{src}}))
 
 	check := func(want bool) {
 		t.Helper()
-		d := decidePerm(f.authz, reader, Resource{Type: "secret", ID: src.ID}, ActionRead, permissionProjectSecretRead, true)
+		d := decidePerm(f.authz, reader, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", true)
 		assert.Equal(t, want, d.Allowed, "reason %q", d.Reason)
 		if !want {
 			assert.Equal(t, RelationshipRejectSourceInactive, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
 		}
-		pred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(reader), "secret")
+		pred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(reader), "template")
 		assert.Equal(t, want, pred.Matches(src), "list predicate agrees")
 	}
 	check(false)

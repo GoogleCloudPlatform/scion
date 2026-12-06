@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestEnforceWorkspaceGitEnv(t *testing.T) {
@@ -138,7 +139,7 @@ func TestStart_WorkspaceGitEnvIsTheCallers(t *testing.T) {
 			// not exercise that merge path.
 			for _, k := range []string{"WORKSPACE_GIT_PROBE_SETTINGS", "WORKSPACE_GIT_PROBE_HC"} {
 				if !probes[k] {
-					t.Fatalf("probe %s did not reach the container env (env %v): its env layer is not exercised", k, captured.Env)
+					t.Fatalf("probe %s did not reach the container env (env %s): its env layer is not exercised", k, testutil.FormatEnvSlice(captured.Env))
 				}
 			}
 			switch {

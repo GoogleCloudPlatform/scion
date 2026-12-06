@@ -38,8 +38,6 @@ import (
 // ceiling on an edge; every request is decided by the unchanged walk.
 
 const (
-	delegationAdoptionPath = "/api/v1/admin/delegation-adoption"
-
 	// delegationAdoptionMaxHops caps the hops one commit writes. A commit is
 	// all-or-nothing, so a larger plan must be narrowed by scope.
 	delegationAdoptionMaxHops = 500
@@ -109,7 +107,7 @@ func (s *Server) authorizeDelegationAdoption(w http.ResponseWriter, r *http.Requ
 	switch kind {
 	case store.InitiatorCredentialKindSession:
 	case store.InitiatorCredentialKindDevLocal:
-		if s.authzService == nil || !s.authzService.devLocalAuthorityEnabled() {
+		if s.authzService == nil || !s.authzService.DevLocalAuthorityEnabled() {
 			return deny("local development authority not enabled")
 		}
 	default:

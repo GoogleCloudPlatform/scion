@@ -25,17 +25,16 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
-	"gopkg.in/yaml.v3"
 )
 
-// ProjectMarker represents the content of a .scion marker file.
-// When .scion is a file (not a directory), it points to an external
-// project-config directory under ~/.scion/project-configs/.
+// ProjectMarker holds the project identity fields used to derive a project's
+// external project-config directory name (<slug>__<short-uuid>) under
+// ~/.scion/project-configs/.
 type ProjectMarker struct {
 	ProjectID   string `yaml:"project-id"`
 	ProjectName string `yaml:"project-name"`
 	ProjectSlug string `yaml:"project-slug"`
-	Type        string `yaml:"type,omitempty"` // "shadow" for shadowed projects
+	Type        string `yaml:"type,omitempty"` // legacy field retained only for dir-name/compat structs
 }
 
 // ErrInvalidProjectID reports a project ID that does not match the project
@@ -61,11 +60,6 @@ func ValidateProjectID(id string) error {
 // ValidateProjectID. It contains a '-', which never appears in the short form
 // of a valid ID, so it cannot coincide with one.
 const invalidShortID = "invalid-id"
-
-// IsShadow returns true if this marker represents a shadowed project.
-func (m *ProjectMarker) IsShadow() bool {
-	return m.Type == "shadow"
-}
 
 // ShortUUID returns a short form of the project ID for use in directory names.
 // The result is always a single path element: an ID that fails
@@ -123,113 +117,6 @@ func (m ProjectMarker) ExternalProjectPath() (string, error) {
 	return filepath.Join(home, GlobalDir, ProjectConfigsDir, m.DirName(), DotScion), nil
 }
 
-// ReadProjectMarker reads and parses a .scion marker file. A legacy
-// grove-id/grove-name/grove-slug key is migrated to project-id/project-name/
-// project-slug as a side effect on every call (see migrateLegacyMarkerFile;
-// each migration event is reported at most once per process, but the
-// filesystem is always re-checked): when the rewrite cannot happen (e.g. a
-// read-only filesystem), the legacy value is used for this call only.
-func ReadProjectMarker(path string) (*ProjectMarker, error) {
-	overrides := migrateLegacyMarkerFile(path)
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var marker ProjectMarker
-	if err := yaml.Unmarshal(data, &marker); err != nil {
-		return nil, fmt.Errorf("invalid project marker at %s: %w", path, err)
-	}
-	if marker.ProjectID == "" {
-		marker.ProjectID = overrides["project-id"]
-	}
-	if marker.ProjectName == "" {
-		marker.ProjectName = overrides["project-name"]
-	}
-	if marker.ProjectSlug == "" {
-		marker.ProjectSlug = overrides["project-slug"]
-	}
-	if marker.ProjectID == "" || marker.ProjectSlug == "" {
-		return nil, fmt.Errorf("invalid project marker at %s: missing project-id or project-slug", path)
-	}
-	if err := ValidateProjectID(marker.ProjectID); err != nil {
-		return nil, fmt.Errorf("invalid project marker at %s: %w", path, err)
-	}
-	return &marker, nil
-}
-
-// ErrEmptyProjectSlug is returned by WriteProjectMarker for a marker without
-// a project slug. ReadProjectMarker rejects such a marker, and its external
-// project path would be named only by the project ID.
-var ErrEmptyProjectSlug = errors.New("project marker requires a non-empty project-slug")
-
-// WriteProjectMarker writes a ProjectMarker to the given path as a YAML file.
-// A marker with an empty ProjectSlug is refused with ErrEmptyProjectSlug and
-// nothing is written.
-func WriteProjectMarker(path string, marker *ProjectMarker) error {
-	if marker == nil || marker.ProjectSlug == "" {
-		return fmt.Errorf("refusing to write project marker at %s: %w", path, ErrEmptyProjectSlug)
-	}
-	data, err := yaml.Marshal(marker)
-	if err != nil {
-		return fmt.Errorf("failed to marshal project marker: %w", err)
-	}
-	return os.WriteFile(path, data, 0644)
-}
-
-// ResolveProjectMarker reads a .scion marker file and returns the resolved
-// external project path. Returns an error if the marker is invalid or the
-// external path cannot be computed.
-func ResolveProjectMarker(markerPath string) (string, error) {
-	marker, err := ReadProjectMarker(markerPath)
-	if err != nil {
-		return "", err
-	}
-	return marker.ExternalProjectPath()
-}
-
-// IsProjectMarkerFile returns true if the given path is a regular file
-// (not a directory) that could be a project marker. Does not validate content.
-func IsProjectMarkerFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	return !info.IsDir()
-}
-
-// IsOldStyleNonGitProject returns true if the path is a .scion directory
-// in a non-git project (not the global ~/.scion/). This indicates an
-// old-format project that needs to be re-initialized.
-func IsOldStyleNonGitProject(scionPath string) bool {
-	info, err := os.Stat(scionPath)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-
-	// Don't flag the global project
-	home, err := os.UserHomeDir()
-	if err == nil {
-		globalDir := filepath.Join(home, GlobalDir)
-		if abs, err := filepath.Abs(scionPath); err == nil {
-			evalAbs, _ := filepath.EvalSymlinks(abs)
-			evalGlobal, _ := filepath.EvalSymlinks(globalDir)
-			if evalAbs == evalGlobal {
-				return false
-			}
-		}
-	}
-
-	// Check if the parent directory is a git repo
-	parent := filepath.Dir(scionPath)
-	gitDir := filepath.Join(parent, ".git")
-	if _, err := os.Stat(gitDir); err == nil {
-		return false // Git project — not old-style (handled by Phase 3)
-	}
-
-	return true
-}
-
 // IsHubContext returns true if hub context environment variables are available,
 // indicating the CLI is running inside a hub-connected agent container where
 // project data should be accessed via the Hub API rather than the local filesystem.
@@ -239,22 +126,6 @@ func IsHubContext() bool {
 	return os.Getenv("SCION_HUB_ENDPOINT") != "" ||
 		os.Getenv("SCION_HUB_URL") != "" ||
 		os.Getenv(projectkeys.EnvProjectID) != ""
-}
-
-// WriteWorkspaceMarker writes a minimal .scion marker file into a workspace
-// directory so that in-container CLI can discover the project context.
-// This is called during agent provisioning for git projects (where the worktree
-// doesn't contain .scion because it's gitignored) and for hub-managed projects.
-func WriteWorkspaceMarker(workspacePath string, projectID, projectName, projectSlug string) error {
-	if projectID == "" || projectSlug == "" {
-		return fmt.Errorf("project-id and project-slug are required for workspace marker")
-	}
-	marker := &ProjectMarker{
-		ProjectID:   projectID,
-		ProjectName: projectName,
-		ProjectSlug: projectSlug,
-	}
-	return WriteProjectMarker(filepath.Join(workspacePath, DotScion), marker)
 }
 
 // ExtractSlugFromExternalDir extracts the project slug from an external

@@ -76,28 +76,26 @@ func ScionEntry(path string) string {
 }
 
 // ProjectIDAtPath returns the project identity recorded at path, or "".
-// For a .scion directory it is the project-id file. For a
-// .scion marker file (non-git linked project) it is the marker's project ID.
+// For a .scion directory it is the project-id file. For a local-backend
+// hub-managed project workspace (~/.scion/projects/<slug>) without a .scion
+// directory, it is the broker-private record in ~/.scion/broker-workspaces/<slug>.
 // If path is a project's external config dir, which has no project-id file,
 // the result is "".
 func ProjectIDAtPath(path string) string {
 	if path == "" {
 		return ""
 	}
-	marker := ScionEntry(path)
-	if marker == "" {
+	entry := ScionEntry(path)
+	if entry == "" {
 		return ""
 	}
-	info, err := os.Stat(marker)
-	if err != nil {
-		return ""
-	}
-	if info.IsDir() {
-		id, _ := config.ReadProjectID(marker)
+	info, err := os.Stat(entry)
+	if err == nil && info.IsDir() {
+		id, _ := config.ReadProjectID(entry)
 		return id
 	}
-	if m, err := config.ReadProjectMarker(marker); err == nil {
-		return m.ProjectID
+	if id, ok := config.BrokerWorkspaceProjectID(path); ok {
+		return id
 	}
 	return ""
 }

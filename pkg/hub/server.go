@@ -546,6 +546,11 @@ type ServerConfig struct {
 	// hub's registrable domain. Applied live like ContentURL; read it
 	// through contentURLAllowSameSiteLiveValue.
 	ContentURLAllowSameSite bool
+	// PublicIngress is server.hub.public_ingress (ptone/scion#11037):
+	// operator-only startup configuration for the public_ingress role of the
+	// shared host-role guard on :8080. Active only when the hub.public_ingress
+	// experiment is enabled and URL is set.
+	PublicIngress config.PublicIngressConfig
 	// DisableLegacyStorageFallback disables the legacy un-namespaced storage
 	// path fallback. When true, only hub-scoped paths are checked.
 	DisableLegacyStorageFallback bool
@@ -870,6 +875,10 @@ type JiraServerConfig struct {
 	MCPURL          string
 	APIBaseURL      string
 	AuthURL         string
+	// AllowNonAtlassianEndpoints is an operator-only server override permitting
+	// auth_url, api_base_url, and mcp_url to target non-Atlassian hosts (A2 sec
+	// M1). Never settable over HTTP or DB opsettings; preserved across reloads.
+	AllowNonAtlassianEndpoints bool
 }
 
 // SCIMServerConfig holds the non-secret SCIM 2.0 provisioning configuration for
@@ -1149,11 +1158,13 @@ type WorkspaceDispatchSpec struct {
 // across the stop) recreates it from the same git source and template.
 //
 // ProjectPath, ProjectSlug, HarnessConfig, HarnessConfigID,
-// HarnessConfigHash, SharedDirs and ResolvedSecrets are set on a restart
-// only: the start request already carries them as its own StartAgent
+// HarnessConfigHash, SharedDirs, ResolvedSecrets and InlineConfig are set on
+// a restart only: the start request already carries them as its own StartAgent
 // parameters. With them the broker's restart handler no longer depends on
-// finding a live container to learn the agent's project, and a restart gets
-// the same freshly resolved secrets a start gets (ptone/scion#2157).
+// finding a live container to learn the agent's project, gets the same freshly
+// resolved secrets a start gets (ptone/scion#2157), and applies applied
+// inline config edits including cleared_fields and changed_fields
+// (ptone/scion#6780).
 //
 // Zero value is valid and simply carries nothing extra, matching pre-#1960
 // behavior for callers (e.g. local/file-mode dispatch) that have none of this.
@@ -1226,6 +1237,11 @@ type StartExtras struct {
 	// this restart, the same set DispatchAgentStart sends as its
 	// resolvedSecrets parameter. Values are never logged.
 	ResolvedSecrets []ResolvedSecret
+	// InlineConfig carries the agent's applied inline config (with
+	// cleared_fields and changed_fields, and stored Telemetry stripped) on a
+	// restart; StartAgent carries it as its own parameter (ptone/scion#6780).
+	// Nil sends nothing.
+	InlineConfig *api.ScionConfig
 	// AsyncLaunch, LaunchID, LaunchTimeoutSeconds and LaunchKeepaliveSeconds
 	// are a start's asynchronous launch fields (ptone/scion#4669), sent
 	// under the same wire keys as a create's (RemoteCreateAgentRequest).
@@ -1262,6 +1278,10 @@ type StartExtras struct {
 	// message waking a suspended agent (wire key wakeForMessage). False sends
 	// nothing.
 	WakeForMessage bool
+	// WakeReadyHoldSeconds is the Hub's effective message_ready_hold TTL in
+	// seconds when WakeForMessage is true (wire key wakeReadyHoldSeconds;
+	// ptone/scion#10921). Zero sends nothing.
+	WakeReadyHoldSeconds int
 	// InitFirewall carries the hub's operator-authoritative egress firewall
 	// policy (wire key initFirewall). Set unconditionally by the send
 	// wrappers (sendStart, sendRestart) from the hub's server.hub.init_firewall
@@ -1372,6 +1392,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	if len(extras.ResolvedSecrets) > 0 {
 		payload["resolvedSecrets"] = extras.ResolvedSecrets
 	}
+	if extras.InlineConfig != nil {
+		payload["inlineConfig"] = extras.InlineConfig
+	}
 	if len(extras.PreviousProjectIDs) > 0 {
 		payload["previousProjectIds"] = extras.PreviousProjectIDs
 	}
@@ -1395,6 +1418,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.WakeForMessage {
 		payload["wakeForMessage"] = true
+		if extras.WakeReadyHoldSeconds > 0 {
+			payload["wakeReadyHoldSeconds"] = extras.WakeReadyHoldSeconds
+		}
 	}
 	if extras.InitFirewall != nil {
 		payload["initFirewall"] = extras.InitFirewall
@@ -2355,16 +2381,17 @@ type RemoteAgentInfo struct {
 	// The broker's effective configuration (runtimebroker.AgentResponse,
 	// WP1 slice 3): untrusted broker strings, validated by
 	// brokerEffectiveConfigOf before the hub records them.
-	TemplateHash          string   `json:"templateHash,omitempty"`
-	Harness               string   `json:"harness,omitempty"`
-	Model                 string   `json:"model,omitempty"`
-	HarnessConfigRevision string   `json:"harnessConfigRevision,omitempty"`
-	BrokerBuild           string   `json:"brokerBuild,omitempty"`
-	MaxTurns              int      `json:"maxTurns,omitempty"`
-	MaxModelCalls         int      `json:"maxModelCalls,omitempty"`
-	MaxDuration           string   `json:"maxDuration,omitempty"`
-	RunDeadline           string   `json:"runDeadline,omitempty"`
-	LimitsClampedBy       []string `json:"limitsClampedBy,omitempty"`
+	TemplateHash          string                       `json:"templateHash,omitempty"`
+	Harness               string                       `json:"harness,omitempty"`
+	Model                 string                       `json:"model,omitempty"`
+	HarnessConfigRevision string                       `json:"harnessConfigRevision,omitempty"`
+	BrokerBuild           string                       `json:"brokerBuild,omitempty"`
+	MaxTurns              int                          `json:"maxTurns,omitempty"`
+	MaxModelCalls         int                          `json:"maxModelCalls,omitempty"`
+	MaxDuration           string                       `json:"maxDuration,omitempty"`
+	RunDeadline           string                       `json:"runDeadline,omitempty"`
+	LimitsClampedBy       []string                     `json:"limitsClampedBy,omitempty"`
+	KubernetesIdentity    *api.AgentKubernetesIdentity `json:"kubernetesIdentity,omitempty"`
 }
 
 // Server is the Hub API HTTP server.
@@ -2811,6 +2838,9 @@ type Server struct {
 	// rejection is logged at most once per process, so a hub being repeatedly
 	// probed on the GitHub webhook endpoint does not fill its log.
 	githubWebhookNoSecretWarnOnce sync.Once
+	// jiraWebhookNoSecretWarnOnce ensures the Jira "no webhook secret configured"
+	// rejection is logged at most once per process.
+	jiraWebhookNoSecretWarnOnce sync.Once
 
 	// startupGitHubAppPrivateKey records whether GitHubAppConfig.PrivateKey
 	// was populated at server startup (env/config). githubAppPrivateKeyFromSecret
@@ -3206,6 +3236,14 @@ type Server struct {
 	// contentURLAgentWarned is the content URL value last logged as
 	// ignored for being on the agent endpoint's host name.
 	contentURLAgentWarned atomic.Value
+	// contentURLPublicIngressWarned is the content URL value last logged as
+	// ignored for being on the public_ingress.url host name.
+	contentURLPublicIngressWarned atomic.Value
+	// hostRoleTableCache holds the compiled hostguard.Table derived from the
+	// current contentURLLive snapshot and public_ingress configuration so
+	// steady-state requests perform an atomic load with no URL parsing or
+	// table allocation.
+	hostRoleTableCache atomic.Pointer[cachedHostRoleTable]
 
 	// missingAgents and lifecycleOps back the heartbeat missing-container
 	// reconcile (broker_heartbeat_reconcile.go). Zero values are ready to use.
@@ -3343,17 +3381,37 @@ type Server struct {
 	// status writes across requests (lazily initialized by JiraMinter).
 	jiraMinter *jiraapp.Minter
 	// jiraClient caches the shared Atlassian HTTP client (and its SSRF-safe
-	// transport) across requests; rebuilt automatically if jiraHTTPClient is
-	// swapped in tests.
-	jiraClient     *jiraapp.Client
-	jiraClientHTTP *http.Client
+	// transport) across requests; rebuilt automatically if jiraHTTPClient or
+	// AllowNonAtlassianEndpoints changes.
+	jiraClient                  *jiraapp.Client
+	jiraClientHTTP              *http.Client
+	jiraClientAllowNonAtlassian bool
 	// jiraASALocks serializes in-process PUT/DELETE/verify credential and row
 	// mutations per canonical ASA UUID alongside the cross-replica
 	// LockJiraASAMutation advisory lock. Each entry is a 1-buffered semaphore
 	// channel so waiters honor context cancellation and bounded timeouts.
 	jiraASALocksMu sync.Mutex
 	jiraASALocks   map[string]chan struct{}
+	// jiraHealthLock serializes in-process Jira site-config changes (PUT/DELETE
+	// /api/v1/jira). Cross-replica site-config writes serialize via hub_settings
+	// CAS; the periodic health sweep holds store.LockJiraHealthCheck independently
+	// so long-running sweeps never starve site changes.
 	jiraHealthLock chan struct{}
+	// jiraScheduleMu serializes syncJiraHealthCheckSchedule (acquired before s.mu).
+	jiraScheduleMu sync.Mutex
+	// jiraSweepMu coordinates the in-process sweep running flag and the single
+	// coalesced prompt-sweep worker (dirty flag + bounded lock-retry worker).
+	jiraSweepMu                 sync.Mutex
+	jiraSweepRunning            bool
+	jiraSweepStopped            bool
+	jiraSweepPromptDirty        bool
+	jiraSweepPromptWorkerActive bool
+	jiraSweepPromptWg           sync.WaitGroup
+	jiraSweepPromptRetryInitial time.Duration
+	jiraSweepPromptRetryMax     time.Duration
+	jiraSweepPromptRetryTimeout time.Duration
+	jiraSweepPacer              jiraapp.Pacer
+	jiraOrphanGraceWindow       time.Duration
 	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).
 	scimNowFn func() time.Time
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
@@ -3583,6 +3641,7 @@ type Server struct {
 	durableQueue           *durablequeue.StoreQueue
 	webhookIngress         *trigger.Ingress
 	githubWebhookIngress   githubWebhookIngressState
+	jiraWebhookIngress     jiraWebhookIngressState
 	triggerMetricsSnapshot *TriggerSnapshotMetrics
 	triggerMetrics         atomic.Pointer[triggerMetricsHolder]
 
@@ -7207,10 +7266,10 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		state.Activity(agent.StalledFromActivity),
 	))
 	var (
-		priorIntent store.RunIntent
-		intentAt    time.Time
-		claimUntil  time.Time
-		claimedIdle bool
+		priorIntent        store.RunIntent
+		intentAt           time.Time
+		claimUntil         time.Time
+		claimedAutoSuspend bool
 	)
 	if reason == state.SuspendReasonIdle {
 		if !s.experimentEnabled(experiments.IdleSuspend) {
@@ -7246,7 +7305,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				"agent_id", agent.ID, "agent_name", agent.Name, "error", err)
 			return false
 		}
-		claimedIdle = true
+		claimedAutoSuspend = true
 		// The claim is cleared on a definite stop refusal (below), after the
 		// suspension is recorded, and by any user or hub lifecycle write. It is
 		// kept when the commit write fails, when the commit guard rejects and
@@ -7254,7 +7313,13 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		// the idle sweep record suspended(idle) later (recoverIdleSuspendClaims,
 		// "Suspend commit and recovery protocol").
 	} else {
-		priorIntent, intentAt, err = s.swapAutoSuspendRunIntent(ctx, agent, store.RunIntentStopped, s.experimentEnabled(experiments.NeverSuspend))
+		stalledCond := store.StalledSuspendCondition{
+			RunID:                    agent.RunID,
+			ClaimTTL:                 idleSuspendClaimLease(),
+			AllowedStartClaimID:      supersedes,
+			RequireSuspendPolicyAuto: s.experimentEnabled(experiments.NeverSuspend),
+		}
+		priorIntent, intentAt, claimUntil, err = s.claimStalledSuspend(ctx, agent, stalledCond)
 		if errors.Is(err, store.ErrAgentNeverSuspend) {
 			s.clearWorkspaceAtStop(ctx, agent)
 			slog.Info("Scheduler: skipping stalled auto-suspend; agent has never-suspend policy",
@@ -7263,8 +7328,13 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		}
 		if errors.Is(err, store.ErrIdleSuspendPrecondition) {
 			s.clearWorkspaceAtStop(ctx, agent)
-			slog.Info("Scheduler: skipping stalled auto-suspend; active idle-suspend claim holds agent",
-				"agent_id", agent.ID, "agent_name", agent.Name)
+			attrs := []any{"agent_id", agent.ID, "agent_name", agent.Name, "hub_now", time.Now().UTC()}
+			var preErr *store.IdleSuspendPreconditionError
+			if errors.As(err, &preErr) {
+				attrs = append(attrs, "predicate", preErr.Predicate)
+				attrs = append(attrs, preErr.Attrs...)
+			}
+			slog.Info("Scheduler: skipping stalled auto-suspend; precondition lost before stop", attrs...)
 			return false
 		}
 		if err != nil {
@@ -7273,9 +7343,21 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				"agent_id", agent.ID, "agent_name", agent.Name, "error", err)
 			return false
 		}
+		claimedAutoSuspend = true
 	}
 	endAutoSuspend := s.autoSuspending.begin(agent.ID, reason)
 	defer endAutoSuspend()
+	stalledClaimCleanupOnPanic := claimedAutoSuspend && reason != state.SuspendReasonIdle
+	defer func() {
+		if stalledClaimCleanupOnPanic {
+			if priorIntent == store.RunIntentRunning {
+				rctx, rcancel := finalizationContext(ctx)
+				_, _ = s.store.RevertRunIntent(rctx, agent.ID, store.RunIntentStopped, intentAt, store.RunIntentRunning)
+				rcancel()
+			}
+			s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
+		}
+	}()
 	stopRunID := agent.RunID
 	if agent.RuntimeBrokerID != "" {
 		// As for stop and suspend, the dispatch is bounded by
@@ -7300,7 +7382,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				"agent_id", agent.ID, "agent_name", agent.Name, "error", err)
 			// As for suspend: the agent may still be running, so the
 			// record no longer describes a stopped workspace.
-			if claimedIdle && !stopDefinitelyRefused(err) {
+			if reason == state.SuspendReasonIdle && !stopDefinitelyRefused(err) {
 				// Any stop error other than a provable refusal leaves the
 				// outcome unknown: the broker may have stopped the container.
 				// Persist the captured screen (or clear any older row) now:
@@ -7328,9 +7410,10 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 						"agent_id", agent.ID, "agent_name", agent.Name, "error", rerr)
 				}
 			}
-			if claimedIdle {
+			if claimedAutoSuspend {
 				s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
 			}
+			stalledClaimCleanupOnPanic = false
 			return false
 		}
 	}
@@ -7350,20 +7433,21 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		RetainedActivity: preStopRetained,
 		SuspendReason:    string(reason),
 	}
-	if reason == state.SuspendReasonIdle {
+	if claimedAutoSuspend {
 		statusUpdate.IfIdleSuspendCommit = &claimUntil
 	} else {
 		statusUpdate.IfNoActiveIdleClaim = true
 	}
-	// ClaimIdleSuspend commits the idle suspend's intent: once
-	// DispatchAgentStop succeeds, the stop is irreversible and run_intent is
-	// never reverted to running. Only a run change, delete/reincarnation,
+	// ClaimIdleSuspend / ClaimStalledSuspend commits the auto-suspend's intent:
+	// once DispatchAgentStop succeeds, the stop is irreversible and run_intent
+	// is never reverted to running. Only a run change, delete/reincarnation,
 	// foreign start claim, or concurrent user lifecycle action (which clears
 	// idle_suspend_claim_until) skips recording phase=suspended. A failed
 	// record write is retried (recordIdleSuspendCommit) and, if it still
-	// fails, left to sweep recovery with the claim kept.
+	// fails, left to sweep recovery with the claim kept (when idle_suspend is
+	// enabled; otherwise the stalled claim is cleared on final failure).
 	var recorded bool
-	if reason == state.SuspendReasonIdle {
+	if reason == state.SuspendReasonIdle || s.experimentEnabled(experiments.IdleSuspend) {
 		recorded, err = s.recordIdleSuspendCommit(ctx, agent.ID, stopRunID, claimUntil, statusUpdate)
 	} else {
 		recorded, err = s.recordStopStatus(ctx, agent.ID, stopRunID, "auto-suspend", statusUpdate)
@@ -7381,19 +7465,28 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 			s.revokeSuspendedCredentials(ctx, agent.ID)
 		}
 		releaseClaim()
+		if claimedAutoSuspend && reason != state.SuspendReasonIdle && !s.experimentEnabled(experiments.IdleSuspend) {
+			s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
+		}
+		stalledClaimCleanupOnPanic = false
 		return false
 	}
 	if !recorded {
 		releaseClaim()
+		if claimedAutoSuspend && reason != state.SuspendReasonIdle && !s.experimentEnabled(experiments.IdleSuspend) {
+			s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
+		}
+		stalledClaimCleanupOnPanic = false
 		return false
 	}
 
 	s.completeAutoSuspendRecord(ctx, agent, stopRunID, reason)
 	s.persistSuspendScreen(ctx, agent.ID, captured)
 	releaseClaim()
-	if claimedIdle {
+	if claimedAutoSuspend {
 		s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
 	}
+	stalledClaimCleanupOnPanic = false
 	endAutoSuspend()
 	// Non-blocking in-memory publish; final step of auto-suspend.
 	s.events.PublishAgentStatus(ctx, agent)
@@ -8366,6 +8459,9 @@ func (s *Server) registerSchedulerHandlers() {
 	// Register GitHub App health check if the app is configured
 	s.syncGitHubAppHealthCheckSchedule()
 
+	// Register Jira Cloud health sweep if a Jira site is configured
+	s.syncJiraHealthCheckSchedule()
+
 	// Register the scheduled release update check unless the update policy
 	// is disabled. The handler skips hubs whose effective mode is git.
 	mc := s.config.MaintenanceConfig
@@ -8925,6 +9021,7 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		if scheduler != nil {
 			scheduler.Stop()
 		}
+		s.waitJiraHealthSweepPrompt(ctx)
 		s.stopUserDeletionWork(ctx)
 		s.stopTriggerDrainer(ctx)
 		s.stopGroupBudgetSeedDrainer(ctx)
@@ -9625,6 +9722,7 @@ func (s *Server) registerRoutes() {
 
 	// GitHub App webhook and setup callback (unauthenticated — uses webhook signature)
 	s.mux.HandleFunc("/api/v1/webhooks/github", s.guarded("/api/v1/webhooks/github", s.handleGitHubWebhook))
+	s.mux.HandleFunc("/api/v1/webhooks/jira", s.guarded("/api/v1/webhooks/jira", s.requireExperiment(experiments.JiraIntegration, s.handleJiraWebhook)))
 	s.mux.HandleFunc("/github-app/setup", s.guarded("/github-app/setup", s.handleGitHubAppSetup))
 
 	// Generic signed webhook ingress (unauthenticated — scion_v1 HMAC signature,
@@ -9758,12 +9856,12 @@ func (s *Server) applyMiddleware(h http.Handler) http.Handler {
 	// never reaches a span attribute.
 	h = otelhttp.NewHandler(h, "hub", otelhttp.WithFilter(traceableRequest))
 
-	// Outermost of all: the content host's guard (ptone/scion#7107 phase
-	// A). On a request whose Host is server.hub.content_url it serves only
-	// the content route families and removes every credential header,
-	// before any other middleware, authentication included, sees the
-	// request. It must stay the last wrap here.
-	h = s.ContentHostGuard(h)
+	// Outermost of all: the shared host-role guard (ptone/scion#7107 phase A,
+	// ptone/scion#11037). On a request whose Host matches a configured non-IAP
+	// role (content host, public ingress), it serves only that role's closed
+	// route table and removes credential headers before any other middleware,
+	// authentication included, sees the request. It must stay the last wrap here.
+	h = s.HostRoleGuard(h)
 
 	return h
 }

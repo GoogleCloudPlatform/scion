@@ -17,8 +17,12 @@
 package entadapter
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -92,32 +96,68 @@ func TestCreateScheduledEvent_OffsetFireAtRoundTrips(t *testing.T) {
 	assert.True(t, fireAt.Equal(listRes.Items[0].FireAt))
 }
 
-// withLocal temporarily replaces time.Local, restoring the original on
-// cleanup. Used to simulate hubs running under a non-UTC system timezone.
-func withLocal(t *testing.T, loc *time.Location) {
-	t.Helper()
-	orig := time.Local
-	time.Local = loc
-	t.Cleanup(func() { time.Local = orig })
+const scheduleTZChildEnv = "SCION_SCHEDULE_TZ_CHILD"
+
+// exactTestRunPattern builds a -test.run regex that matches t.Name() and
+// nothing else, anchoring every '/'-delimited subtest level individually.
+func exactTestRunPattern(testName string) string {
+	parts := strings.Split(testName, "/")
+	for i, p := range parts {
+		parts[i] = "^" + regexp.QuoteMeta(p) + "$"
+	}
+	return strings.Join(parts, "/")
 }
 
-// nonUTCZones are the time.Local settings the timezone tests run under:
-// Asia/Kathmandu has no letter abbreviation (its Zone() name is the
-// numeric "+0545", which the SQLite driver cannot parse back), and
-// Asia/Tokyo has a named abbreviation ("JST") that reads back fine but
-// must still be stored as UTC text so TEXT comparisons stay correct.
-var nonUTCZones = []string{"Asia/Kathmandu", "Asia/Tokyo"}
+// runInZone executes fn in a child process started with TZ=zone, rather than
+// mutating process-global time.Local (which races with concurrent time.Now()
+// readers under -race). A real subprocess is required because ent's
+// Default(time.Now)/UpdateDefault(time.Now) hooks and schedule_store's
+// time.Now() calls read time.Local directly.
+func runInZone(t *testing.T, zone string, wantOffsetSec int, fn func(t *testing.T)) {
+	t.Helper()
+	if os.Getenv(scheduleTZChildEnv) == "" {
+		pattern := exactTestRunPattern(t.Name())
+		cmd := exec.Command(os.Args[0], "-test.run="+pattern, "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), scheduleTZChildEnv+"=1", "TZ="+zone)
+		out, err := cmd.CombinedOutput()
+		switch {
+		case err != nil:
+			t.Fatalf("child process (TZ=%s) failed: %v\n%s", zone, err, out)
+		case bytes.Contains(out, []byte("--- SKIP: "+t.Name())):
+			t.Skip("child process skipped:\n" + string(out))
+		case !bytes.Contains(out, []byte("--- PASS: "+t.Name())):
+			t.Fatalf("child process did not report running %s (pattern %q):\n%s", t.Name(), pattern, out)
+		}
+		return
+	}
 
-// forEachNonUTCZone runs fn in a subtest per nonUTCZones entry, with
-// time.Local replaced for the subtest's duration.
+	if _, off := time.Now().Zone(); off != wantOffsetSec {
+		t.Fatalf("expected TZ=%s (offset %ds) in child process, got time.Local=%q offset=%ds", zone, wantOffsetSec, time.Local, off)
+	}
+	fn(t)
+}
+
+// nonUTCZones are the TZ settings the timezone tests run under:
+// Asia/Kathmandu (+05:45, no DST) has no letter abbreviation (its Zone() name
+// is the numeric "+0545", which the SQLite driver cannot parse back), and
+// Asia/Tokyo (+09:00, no DST) has a named abbreviation ("JST") that reads back
+// fine but must still be stored as UTC text so TEXT comparisons stay correct.
+var nonUTCZones = []struct {
+	name      string
+	subtest   string
+	offsetSec int
+}{
+	{name: "Asia/Kathmandu", subtest: "Asia_Kathmandu", offsetSec: 5*3600 + 45*60},
+	{name: "Asia/Tokyo", subtest: "Asia_Tokyo", offsetSec: 9 * 3600},
+}
+
+// forEachNonUTCZone runs fn in a subtest per nonUTCZones entry, each in its
+// own child process with TZ set to that zone.
 func forEachNonUTCZone(t *testing.T, fn func(t *testing.T)) {
 	t.Helper()
 	for _, zone := range nonUTCZones {
-		t.Run(zone, func(t *testing.T) {
-			loc, err := time.LoadLocation(zone)
-			require.NoError(t, err)
-			withLocal(t, loc)
-			fn(t)
+		t.Run(zone.subtest, func(t *testing.T) {
+			runInZone(t, zone.name, zone.offsetSec, fn)
 		})
 	}
 }
@@ -259,20 +299,6 @@ func TestScheduleStoreWritesUTC_NonUTCLocal(t *testing.T) {
 			},
 		},
 	}
-	for _, tc := range scheduleCases {
-		t.Run(tc.name, func(t *testing.T) {
-			forEachNonUTCZone(t, func(t *testing.T) {
-				s := newTestScheduleStore(t)
-				id := tc.mutate(t, s)
-				for _, col := range tc.columns {
-					assertUTCColumn(t, s, "schedules", col, id)
-				}
-				_, err := s.GetSchedule(ctx, id)
-				require.NoError(t, err)
-			})
-		})
-	}
-
 	eventCases := []struct {
 		name    string
 		columns []string
@@ -337,9 +363,22 @@ func TestScheduleStoreWritesUTC_NonUTCLocal(t *testing.T) {
 			},
 		},
 	}
-	for _, tc := range eventCases {
-		t.Run(tc.name, func(t *testing.T) {
-			forEachNonUTCZone(t, func(t *testing.T) {
+
+	forEachNonUTCZone(t, func(t *testing.T) {
+		for _, tc := range scheduleCases {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newTestScheduleStore(t)
+				id := tc.mutate(t, s)
+				for _, col := range tc.columns {
+					assertUTCColumn(t, s, "schedules", col, id)
+				}
+				_, err := s.GetSchedule(ctx, id)
+				require.NoError(t, err)
+			})
+		}
+
+		for _, tc := range eventCases {
+			t.Run(tc.name, func(t *testing.T) {
 				s := newTestScheduleStore(t)
 				id := tc.mutate(t, s)
 				for _, col := range tc.columns {
@@ -348,8 +387,8 @@ func TestScheduleStoreWritesUTC_NonUTCLocal(t *testing.T) {
 				_, err := s.GetScheduledEvent(ctx, id)
 				require.NoError(t, err)
 			})
-		})
-	}
+		}
+	})
 }
 
 // TestPurgeOldScheduledEvents_NonUTCLocal checks the purge cutoff bind
@@ -402,28 +441,26 @@ func TestPurgeOldScheduledEvents_NonUTCLocal(t *testing.T) {
 // The "CreateScheduledEvent local times" writer case above overlaps this;
 // it is kept as the documented home of the handler's fireIn path.
 func TestCreateScheduledEvent_FireInUnderNonUTCLocalRoundTrips(t *testing.T) {
-	loc, err := time.LoadLocation("Asia/Kathmandu")
-	require.NoError(t, err)
-	withLocal(t, loc)
+	runInZone(t, "Asia/Kathmandu", 5*3600+45*60, func(t *testing.T) {
+		s := newTestScheduleStore(t)
+		ctx := context.Background()
+		projectID := uuid.NewString()
 
-	s := newTestScheduleStore(t)
-	ctx := context.Background()
-	projectID := uuid.NewString()
+		before := time.Now()
+		fireAt := before.Add(30 * time.Minute) // the handler's fireIn computation
 
-	before := time.Now()
-	fireAt := before.Add(30 * time.Minute) // the handler's fireIn computation
+		evt := &store.ScheduledEvent{
+			ID:        uuid.NewString(),
+			ProjectID: projectID,
+			EventType: "message",
+			FireAt:    fireAt,
+			Payload:   `{"text":"hello"}`,
+			CreatedBy: "user-123",
+		}
+		require.NoError(t, s.CreateScheduledEvent(ctx, evt))
 
-	evt := &store.ScheduledEvent{
-		ID:        uuid.NewString(),
-		ProjectID: projectID,
-		EventType: "message",
-		FireAt:    fireAt,
-		Payload:   `{"text":"hello"}`,
-		CreatedBy: "user-123",
-	}
-	require.NoError(t, s.CreateScheduledEvent(ctx, evt))
-
-	got, err := s.GetScheduledEvent(ctx, evt.ID)
-	require.NoError(t, err)
-	assert.True(t, sameInstantAtStoredPrecision(fireAt, got.FireAt), "fireAt instant must round-trip: want %v got %v", fireAt, got.FireAt)
+		got, err := s.GetScheduledEvent(ctx, evt.ID)
+		require.NoError(t, err)
+		assert.True(t, sameInstantAtStoredPrecision(fireAt, got.FireAt), "fireAt instant must round-trip: want %v got %v", fireAt, got.FireAt)
+	})
 }

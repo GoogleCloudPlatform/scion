@@ -32,7 +32,6 @@ import (
 
 var (
 	convDeleteYes  bool
-	convDeleteJSON bool
 	convDeleteBulk conversationBulkFlags
 
 	// conversationDeleteIsTerminal reports whether stdin is an interactive TTY.
@@ -48,8 +47,8 @@ var conversationDeleteCmd = &cobra.Command{
 	Long: `Soft-delete one or more native direct-message or project group conversations for all participants.
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
 
 Bulk mode (mutually exclusive with positional references):
   Pass --inactive-days N to preview and bulk-delete inactive conversations.
@@ -71,7 +70,6 @@ Examples:
 func init() {
 	conversationCmd.AddCommand(conversationDeleteCmd)
 	conversationDeleteCmd.Flags().BoolVarP(&convDeleteYes, "yes", "y", false, "Skip confirmation prompt")
-	conversationDeleteCmd.Flags().BoolVar(&convDeleteJSON, "json", false, "Output in JSON format")
 	registerBulkFlags(conversationDeleteCmd, &convDeleteBulk, true)
 }
 
@@ -87,9 +85,6 @@ type conversationDeleteJSONResult struct {
 }
 
 func runConversationDelete(cmd *cobra.Command, args []string) error {
-	if convDeleteJSON {
-		outputFormat = "json"
-	}
 
 	bulkMode := hasBulkModeFlag(cmd)
 	if bulkMode && len(args) > 0 {

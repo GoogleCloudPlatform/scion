@@ -6,6 +6,7 @@ Scion release notes are published for each preview and stable release. Earlier n
 
 ## Releases
 
+- [v0.4.0-preview.7](/scion/release-notes/v0-4-0-preview-7/)
 - [v0.4.0-preview.6](/scion/release-notes/v0-4-0-preview-6/)
 - [v0.4.0-preview.5](/scion/release-notes/v0-4-0-preview-5/)
 - [v0.4.0-preview.4](/scion/release-notes/v0-4-0-preview-4/)
@@ -15,6 +16,31 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0](/scion/release-notes/v0-3-0/)
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
+
+## Hub pricing: startup check for snapshot-conflicting admin aliases
+
+- **Pricing snapshot upgrades vs. existing admin aliases:** When a Scion upgrade bundles a pricing snapshot that adds a `model_key` or `unpriceable_models` entry matching an existing Hub admin pricing alias, the stored pricing configuration becomes invalid on upgrade and pricing fails closed (`pricing_config_invalid`) until repaired. The Hub now checks stored admin aliases against the embedded pricing snapshots at startup and logs each conflicting alias (with its `alias`, `alias_id`, `model_key`, and reason) while allowing startup to complete so administrators can remove the conflicting alias or import a repaired configuration via `scion admin pricing export` / `scion admin pricing import`. See [Pricing Configuration Format (v1)](/scion/reference/pricing-config/).
+
+## GitHub App integration: Project GitHub page, Integrations → GitHub, extra read-only repositories, and schema-aware presets
+
+GitHub App management and automation have been consolidated into dedicated admin and project surfaces, alongside experimental extra read-only repository access and schema-aware trigger presets:
+
+- **Project GitHub page (`/projects/{id}/github`):** Projects with a repository on the configured GitHub App host now have a single **GitHub** page with **Connection**, **Agent access**, and (when `hub.triggers` and `hub.github_triggers` are on) **Automation** tabs, backed by `GET /api/v1/projects/{id}/github` and [`scion project github`](/scion/reference/cli/#scion-project) (`status`, `bind`, `unbind`, `permissions`, `repos`). GitHub rules on the project **Triggers** page are read-only and link back to the project GitHub page.
+- **Admin Integrations → GitHub:** Hub-level GitHub App setup, installation discovery, permission sync, and repository primary-project routing now live under **Integrations → GitHub** rather than **Server Config**.
+- **Extra read-only repositories (`hub.github_extra_repos`, experimental):** Projects associated with a GitHub App installation can list up to 20 sibling repositories from the same installation account (`PUT`/`DELETE /api/v1/projects/{id}/github-extra-repos`, `scion project github repos`) so agents can clone/fetch them via a separate read-only installation token and Hub-side `gh://` skills can resolve from them. Governed by the Hub-level [`server.github_app.extra_repos_policy`](/scion/reference/admin-settings/#github-app-extra-repositories-policy) setting (`project_admin` default, `hub_admin`, or `off`).
+- **Schema-aware presets:** Trigger presets (`GET /api/v1/trigger-presets`) now include optional `PresetField.options` descriptors pointing at provider-backed option sources (`GET /api/v1/projects/{id}/github/options?kind=labels|branches|commands_in_use`), and [`scion trigger preset apply --strict`](/scion/reference/cli/#scion-trigger) fails instead of warning when a preset widens eligibility.
+- **Installation agent default role:** installation-token `dispatch_agent` rules default to the `baseline` agent role (see the detailed entry under [Triggers & Webhooks Stage 2](#triggers--webhooks-stage-2-agent-bound-endpoints-dispatch_agent-offline-queuing-ordered-actions-and-large-payloads) below).
+- **Downgrade behaviour (no `DowngradeFloor` bump):** All schema changes are additive, so `pkg/version.DowngradeFloor` is not bumped. If a Hub is downgraded to an older binary that predates these fields, it treats `subject_mode = reuse` as `new` and ignores `coalescing` and `deferred` fire rows.
+
+## Project broadcast removed
+
+The project broadcast feature has been removed:
+
+- **Hub API:** `POST /api/v1/projects/{id}/broadcast` has been removed and now returns `404 Not Found`. Project-wide and global broker broadcast subscriptions and fan-out helpers have also been removed.
+- **CLI & client:** The `scion broadcast` command (including `--all`) and `hubclient.AgentService.BroadcastMessage` / `BroadcastMessageWithOptions` have been removed. Passing the retired `--broadcast` or `--all` flags to `scion message` now points to explicit recipients or group conversations.
+- **Web UI:** The broadcast compose box on the project detail **Messages** section has been removed (project message logs remain viewable read-only).
+- **Replacement:** Use a [group conversation](/scion/hosted/user/messaging/) (`scion conversation create` + `scion message conv:<id>` with `@`-mentions for agents that need proactive delivery) or explicit `group[...]` addressing (`scion message "group[a,b]" ...`).
+- **Historical data:** Existing stored messages with `broadcasted = true` remain readable and continue to display their read-only `broadcast` badge; no database migration or `DowngradeFloor` bump is required.
 
 ## Trigger fires: pre-delivery reclaim (experimental) and accurate closed `exec` fire reporting
 

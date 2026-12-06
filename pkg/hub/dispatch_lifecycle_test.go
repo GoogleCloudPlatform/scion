@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -276,7 +277,7 @@ func TestFinalizeEnvDispatchArgs_RoundTrip(t *testing.T) {
 
 	got, err := UnmarshalFinalizeEnvArgs(raw)
 	require.NoError(t, err)
-	assert.Equal(t, original.Env, got.Env)
+	testutil.AssertEnvMapEqual(t, original.Env, got.Env)
 }
 
 func TestCheckPromptDispatchArgs_RoundTrip(t *testing.T) {

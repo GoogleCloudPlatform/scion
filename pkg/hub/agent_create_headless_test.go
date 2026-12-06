@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -295,7 +296,7 @@ func TestEnvGather_HeadlessDefaultGathers(t *testing.T) {
 
 		assert.True(t, req.NoAuth)
 		assert.Empty(t, req.ResolvedSecrets)
-		assert.NotContains(t, req.ResolvedEnv, "USER_API_KEY")
+		testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "USER_API_KEY")
 	})
 }
 
@@ -316,7 +317,7 @@ func TestHeadlessCreate_UserAndProgenySecrets(t *testing.T) {
 	f := newSchedFire(t, "hc-secrets")
 	// Disable test-server dev-auth full-role override so role caps (e.g.
 	// AgentRoleBaseline) mint their real production scopes.
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	client := installHeadlessGatherDispatcher(t, f)
 
 	ownerUser := hubMemberUser(t, f.store, "hc-secrets-owner")
@@ -546,8 +547,8 @@ func TestHeadlessCreate_EventAttributesNeverSelectMaterial(t *testing.T) {
 
 	req := client.lastCreateReq
 	require.NotNil(t, req)
-	assert.NotContains(t, req.ResolvedEnv, "UNREFERENCED_AS_NEEDED_SECRET")
-	assert.NotContains(t, req.ResolvedEnv, "UNREFERENCED_AS_NEEDED_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "UNREFERENCED_AS_NEEDED_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "UNREFERENCED_AS_NEEDED_ENV")
 	assert.NotContains(t, resolvedSecretMap(req.ResolvedSecrets), "UNREFERENCED_AS_NEEDED_SECRET")
 }
 
@@ -591,8 +592,8 @@ func TestHeadlessCreate_InternalSecretsNeverDelivered(t *testing.T) {
 		require.Equal(t, hubfire.FireStatusFired, out.Status, out.Error)
 
 		req := client.lastCreateReq
-		assert.NotContains(t, req.ResolvedEnv, "TRIGGER_HMAC_SECRET_HUB")
-		assert.NotContains(t, req.ResolvedEnv, "TRIGGER_HMAC_SECRET_PROJ")
+		testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "TRIGGER_HMAC_SECRET_HUB")
+		testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "TRIGGER_HMAC_SECRET_PROJ")
 		byName := resolvedSecretMap(req.ResolvedSecrets)
 		assert.NotContains(t, byName, "TRIGGER_HMAC_SECRET_HUB")
 		assert.NotContains(t, byName, "TRIGGER_HMAC_SECRET_PROJ")
@@ -1626,8 +1627,8 @@ func TestHeadlessCreate_NoAuthOwnerGitTokenFallback(t *testing.T) {
 	assert.Empty(t, req.ResolvedSecrets)
 	assert.Equal(t, ownerGitToken, req.ResolvedEnv[noAuthGitTokenKey])
 	assert.Equal(t, api.EnvKindSecretFetchable, req.EnvClassifications[noAuthGitTokenKey])
-	assert.NotContains(t, req.ResolvedEnv, "ANTHROPIC_API_KEY")
-	assert.NotContains(t, req.ResolvedEnv, "OPENAI_API_KEY")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "ANTHROPIC_API_KEY")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "OPENAI_API_KEY")
 }
 
 var errInjectedGetAgentBySlugFault = errors.New("injected get-agent-by-slug store fault")

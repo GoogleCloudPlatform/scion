@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // newTestServerForRuntimeRemap builds a server whose broker-default runtime
@@ -500,6 +501,7 @@ func newTestServerForSavedProfileRemap(t *testing.T, agentName, remapRuntimeName
 
 	// agentName's own (provisioned) profile is "local" — different from
 	// the project's active profile ("other").
+	writeMinimalAgentConfig(t, dotScion, agentName, "default")
 	agentHome := config.GetAgentHomePath(dotScion, agentName)
 	if err := os.MkdirAll(agentHome, 0755); err != nil {
 		t.Fatal(err)
@@ -575,7 +577,7 @@ func TestStartAgent_HubDefaultPassthroughDowngradedWhenSavedProfileDiffers(t *te
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
 	if !slices.Contains(capturedEnv, "SCION_METADATA_MODE=block") {
-		t.Errorf("expected the saved-profile resolution to downgrade to block, got env %v", capturedEnv)
+		t.Errorf("expected the saved-profile resolution to downgrade to block, got env %s", testutil.FormatEnvSlice(capturedEnv))
 	}
 }
 
@@ -619,10 +621,10 @@ func TestStartAgent_HubDefaultPassthroughKeptWhenSavedProfileResolvesToKubernete
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
 	if !slices.Contains(capturedEnv, "SCION_METADATA_MODE=passthrough") {
-		t.Errorf("expected the saved-profile resolution to Kubernetes to keep passthrough, got env %v", capturedEnv)
+		t.Errorf("expected the saved-profile resolution to Kubernetes to keep passthrough, got env %s", testutil.FormatEnvSlice(capturedEnv))
 	}
 	if slices.ContainsFunc(capturedEnv, func(e string) bool { return strings.HasPrefix(e, "SCION_METADATA_MODE=block") }) {
-		t.Errorf("expected no block mode once resolved to Kubernetes, got env %v", capturedEnv)
+		t.Errorf("expected no block mode once resolved to Kubernetes, got env %s", testutil.FormatEnvSlice(capturedEnv))
 	}
 }
 
@@ -762,7 +764,7 @@ func TestRestartAgent_HubDefaultPassthroughDowngradedWhenSavedProfileDiffers(t *
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
 	if !slices.Contains(capturedEnv, "SCION_METADATA_MODE=block") {
-		t.Errorf("expected the saved-profile resolution to downgrade to block, got env %v", capturedEnv)
+		t.Errorf("expected the saved-profile resolution to downgrade to block, got env %s", testutil.FormatEnvSlice(capturedEnv))
 	}
 }
 
@@ -799,10 +801,10 @@ func TestRestartAgent_HubDefaultPassthroughKeptWhenSavedProfileResolvesToKuberne
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
 	if !slices.Contains(capturedEnv, "SCION_METADATA_MODE=passthrough") {
-		t.Errorf("expected the saved-profile resolution to Kubernetes to keep passthrough, got env %v", capturedEnv)
+		t.Errorf("expected the saved-profile resolution to Kubernetes to keep passthrough, got env %s", testutil.FormatEnvSlice(capturedEnv))
 	}
 	if slices.ContainsFunc(capturedEnv, func(e string) bool { return strings.HasPrefix(e, "SCION_METADATA_MODE=block") }) {
-		t.Errorf("expected no block mode once resolved to Kubernetes, got env %v", capturedEnv)
+		t.Errorf("expected no block mode once resolved to Kubernetes, got env %s", testutil.FormatEnvSlice(capturedEnv))
 	}
 }
 

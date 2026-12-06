@@ -195,11 +195,6 @@ func Channel(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldChannel, v))
 }
 
-// ThreadID applies equality check predicate on the "thread_id" field. It's identical to ThreadIDEQ.
-func ThreadID(v string) predicate.Message {
-	return predicate.Message(sql.FieldEQ(FieldThreadID, v))
-}
-
 // ConversationID applies equality check predicate on the "conversation_id" field. It's identical to ConversationIDEQ.
 func ConversationID(v uuid.UUID) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldConversationID, v))
@@ -1783,81 +1778,6 @@ func ChannelEqualFold(v string) predicate.Message {
 // ChannelContainsFold applies the ContainsFold predicate on the "channel" field.
 func ChannelContainsFold(v string) predicate.Message {
 	return predicate.Message(sql.FieldContainsFold(FieldChannel, v))
-}
-
-// ThreadIDEQ applies the EQ predicate on the "thread_id" field.
-func ThreadIDEQ(v string) predicate.Message {
-	return predicate.Message(sql.FieldEQ(FieldThreadID, v))
-}
-
-// ThreadIDNEQ applies the NEQ predicate on the "thread_id" field.
-func ThreadIDNEQ(v string) predicate.Message {
-	return predicate.Message(sql.FieldNEQ(FieldThreadID, v))
-}
-
-// ThreadIDIn applies the In predicate on the "thread_id" field.
-func ThreadIDIn(vs ...string) predicate.Message {
-	return predicate.Message(sql.FieldIn(FieldThreadID, vs...))
-}
-
-// ThreadIDNotIn applies the NotIn predicate on the "thread_id" field.
-func ThreadIDNotIn(vs ...string) predicate.Message {
-	return predicate.Message(sql.FieldNotIn(FieldThreadID, vs...))
-}
-
-// ThreadIDGT applies the GT predicate on the "thread_id" field.
-func ThreadIDGT(v string) predicate.Message {
-	return predicate.Message(sql.FieldGT(FieldThreadID, v))
-}
-
-// ThreadIDGTE applies the GTE predicate on the "thread_id" field.
-func ThreadIDGTE(v string) predicate.Message {
-	return predicate.Message(sql.FieldGTE(FieldThreadID, v))
-}
-
-// ThreadIDLT applies the LT predicate on the "thread_id" field.
-func ThreadIDLT(v string) predicate.Message {
-	return predicate.Message(sql.FieldLT(FieldThreadID, v))
-}
-
-// ThreadIDLTE applies the LTE predicate on the "thread_id" field.
-func ThreadIDLTE(v string) predicate.Message {
-	return predicate.Message(sql.FieldLTE(FieldThreadID, v))
-}
-
-// ThreadIDContains applies the Contains predicate on the "thread_id" field.
-func ThreadIDContains(v string) predicate.Message {
-	return predicate.Message(sql.FieldContains(FieldThreadID, v))
-}
-
-// ThreadIDHasPrefix applies the HasPrefix predicate on the "thread_id" field.
-func ThreadIDHasPrefix(v string) predicate.Message {
-	return predicate.Message(sql.FieldHasPrefix(FieldThreadID, v))
-}
-
-// ThreadIDHasSuffix applies the HasSuffix predicate on the "thread_id" field.
-func ThreadIDHasSuffix(v string) predicate.Message {
-	return predicate.Message(sql.FieldHasSuffix(FieldThreadID, v))
-}
-
-// ThreadIDIsNil applies the IsNil predicate on the "thread_id" field.
-func ThreadIDIsNil() predicate.Message {
-	return predicate.Message(sql.FieldIsNull(FieldThreadID))
-}
-
-// ThreadIDNotNil applies the NotNil predicate on the "thread_id" field.
-func ThreadIDNotNil() predicate.Message {
-	return predicate.Message(sql.FieldNotNull(FieldThreadID))
-}
-
-// ThreadIDEqualFold applies the EqualFold predicate on the "thread_id" field.
-func ThreadIDEqualFold(v string) predicate.Message {
-	return predicate.Message(sql.FieldEqualFold(FieldThreadID, v))
-}
-
-// ThreadIDContainsFold applies the ContainsFold predicate on the "thread_id" field.
-func ThreadIDContainsFold(v string) predicate.Message {
-	return predicate.Message(sql.FieldContainsFold(FieldThreadID, v))
 }
 
 // ConversationIDEQ applies the EQ predicate on the "conversation_id" field.

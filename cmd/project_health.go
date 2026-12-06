@@ -34,8 +34,7 @@ import (
 )
 
 var (
-	projectHealthAll  bool
-	projectHealthJSON bool
+	projectHealthAll bool
 )
 
 var projectHealthCmd = &cobra.Command{
@@ -72,7 +71,6 @@ Examples:
 
 func init() {
 	projectHealthCmd.Flags().BoolVar(&projectHealthAll, "all", false, "Report status across all projects")
-	projectHealthCmd.Flags().BoolVar(&projectHealthJSON, "json", false, "Output as JSON")
 	projectCmd.AddCommand(projectHealthCmd)
 }
 
@@ -123,9 +121,6 @@ type ProjectStatusResponse struct {
 }
 
 func runProjectHealth(cmd *cobra.Command, args []string) error {
-	if projectHealthJSON {
-		outputFormat = "json"
-	}
 
 	gp := projectPath
 	if gp == "" && globalMode {

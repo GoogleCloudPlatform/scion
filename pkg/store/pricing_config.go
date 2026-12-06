@@ -121,6 +121,8 @@ type PricingConfigStore interface {
 
 	// ReplacePricingConfig atomically replaces all operator pricing overrides
 	// and aliases with the provided sets and bumps the pricing config revision
-	// once. Must be called inside WithTx (returns ErrInvalidInput otherwise).
+	// once. Rows with a non-zero CreatedAt preserve that timestamp (truncated to
+	// microsecond precision); rows with a zero CreatedAt are stamped with the
+	// current time. Must be called inside WithTx (returns ErrInvalidInput otherwise).
 	ReplacePricingConfig(ctx context.Context, overrides []*PricingOverride, aliases []*PricingAlias) (int64, error)
 }

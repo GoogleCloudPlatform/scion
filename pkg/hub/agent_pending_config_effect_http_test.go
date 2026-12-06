@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -420,10 +421,10 @@ func TestPendingFold_MixedEnvEditStaysPendingWhole(t *testing.T) {
 	warnings := effectStopStart(t, srv, agent.ID)
 	starts := disp.snapshot()
 	require.Len(t, starts, 1)
-	assert.NotContains(t, starts[0].inline.Env, "NEW", "the addition waits with the removal")
+	testutil.AssertEnvMapNotContainsKey(t, starts[0].inline.Env, "NEW", "the addition waits with the removal")
 	assert.Equal(t, "2", starts[0].inline.Env["DROP"])
 	after := pendingReloadAgent(t, s, agent.ID)
-	assert.Equal(t, map[string]string{"KEEP": "1", "DROP": "2"}, after.AppliedConfig.InlineConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1", "DROP": "2"}, after.AppliedConfig.InlineConfig.Env)
 	require.NotNil(t, after.PendingConfig)
 	assert.Equal(t, []string{"config.env"}, pendingConfigKeys(after.PendingConfig))
 	assert.Contains(t, warnings, heldForReincarnateWarning([]string{"config.env"}), "env is reported once")
@@ -469,7 +470,7 @@ func TestPendingFold_MixedEditFlagOffUnchanged(t *testing.T) {
 		effectStopStart(t, srv, agent.ID)
 		starts := disp.snapshot()
 		require.Len(t, starts, 1)
-		assert.NotContains(t, starts[0].inline.Env, "NEW")
+		testutil.AssertEnvMapNotContainsKey(t, starts[0].inline.Env, "NEW")
 		assert.NotContains(t, starts[0].inline.Skills, api.SkillReference{URI: "hub://skills/other"})
 		assert.Nil(t, pendingReloadAgent(t, s, agent.ID).PendingConfig, "and it is cleared (I3)")
 	})
@@ -538,7 +539,7 @@ func TestPendingReauth_EnvViewReevaluated(t *testing.T) {
 	warnings := effectStopStart(t, srv, agent.ID)
 	starts := disp.snapshot()
 	require.Len(t, starts, 1)
-	assert.NotContains(t, starts[0].inline.Env, "NEW", "env edit is dropped once saver loses attach")
+	testutil.AssertEnvMapNotContainsKey(t, starts[0].inline.Env, "NEW", "env edit is dropped once saver loses attach")
 	assert.Equal(t, "2", starts[0].inline.Env["DROP"], "DROP is preserved")
 	assert.NotContains(t, starts[0].inline.ClearedFields, api.ClearedEnvPathPrefix+"DROP")
 	assert.Contains(t, warnings, effectDropWarning(pendingDiscardTriggerSaverUnauthorized, "config.env"))
@@ -1430,10 +1431,10 @@ func (w *gateAAuthzFaultStore) arm(userID, first, rest string) {
 // cleanup.
 func gateAInstallAuthzFault(t *testing.T, srv *Server) *gateAAuthzFaultStore {
 	t.Helper()
-	inner := srv.authzService.store
+	inner := srv.authzService.Store()
 	w := &gateAAuthzFaultStore{Store: inner}
-	srv.authzService.store = w
-	t.Cleanup(func() { srv.authzService.store = inner })
+	srv.setTestAuthzStore(w)
+	t.Cleanup(func() { srv.setTestAuthzStore(inner) })
 	return w
 }
 

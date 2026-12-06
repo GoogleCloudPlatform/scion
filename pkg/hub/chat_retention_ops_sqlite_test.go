@@ -51,9 +51,6 @@ func (f *chatRetentionHubFixture) seedPreviewSQLite() (otherProject string, keep
 			Recipient: "agent:bot", Msg: "hello", Type: "chat", Channel: sd.channel,
 			ConversationID: sd.conv, DispatchState: sd.state, CreatedAt: sd.created}
 		require.NoError(f.t, f.s.CreateMessage(f.ctx, m))
-		if sd.thread != "" {
-			testSetLegacyMessageThreadID(f.t, f.s, m.ID, sd.thread)
-		}
 		f.dependents(m.ID)
 		return m.ID
 	}
@@ -63,7 +60,8 @@ func (f *chatRetentionHubFixture) seedPreviewSQLite() (otherProject string, keep
 	recent := now.Add(-time.Hour)
 	live := api.NewUUID()
 	gone := f.deletedConversation(now.Add(-40 * day))
-	legacy := f.rawTopic("", now.Add(-31*day))
+	legacyConv := api.NewUUID()
+	legacy := f.rawTopic(legacyConv, now.Add(-31*day))
 
 	for i := 0; i < 7; i++ {
 		at := old.Add(time.Duration(i) * time.Minute)
@@ -71,7 +69,7 @@ func (f *chatRetentionHubFixture) seedPreviewSQLite() (otherProject string, keep
 		inOther(chatRetentionSeed{created: at}) // agent-to-agent, no conversation
 		f.message(chatRetentionSeed{created: at, channel: "web", conv: gone})
 		inOther(chatRetentionSeed{created: recent, channel: "web", conv: gone})
-		inOther(chatRetentionSeed{created: at, channel: "web", thread: legacy})
+		inOther(chatRetentionSeed{created: at, channel: "web", conv: legacyConv, thread: legacy})
 	}
 	keep = []string{
 		f.message(chatRetentionSeed{created: old, channel: "web", conv: live, state: store.MessageDispatchPending}),

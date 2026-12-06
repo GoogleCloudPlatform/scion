@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,7 +92,7 @@ func TestResponseViewMCPServers_NoAttachOmitsEnvAndHeaders(t *testing.T) {
 		require.Len(t, servers, 2, where)
 
 		local := servers["local-tool"]
-		assert.Nil(t, local.Env, "%s: stdio env must be omitted without attach", where)
+		testutil.AssertEnvMapNil(t, local.Env, "%s: stdio env must be omitted without attach", where)
 		assert.Equal(t, "stdio", local.Transport, where)
 		assert.Equal(t, "local-tool", local.Command, where)
 		assert.Equal(t, []string{"--serve"}, local.Args, where)
@@ -109,7 +110,7 @@ func TestResponseViewMCPServers_NoAttachOmitsEnvAndHeaders(t *testing.T) {
 func TestResponseViewMCPServers_AttachKeepsValues(t *testing.T) {
 	inline, createInputs := decodeMCPServers(t, mcpServersResponseConfig().ResponseView(true))
 	for where, servers := range map[string]map[string]mcpServerView{"inlineConfig": inline, "createInputs.inlineConfig": createInputs} {
-		assert.Equal(t, map[string]string{"TOOL_API_KEY": "stdio-env-value"}, servers["local-tool"].Env, where)
+		testutil.AssertEnvMapEqual(t, map[string]string{"TOOL_API_KEY": "stdio-env-value"}, servers["local-tool"].Env, where)
 		assert.Equal(t, map[string]string{"Authorization": "Bearer header-value"}, servers["remote-tool"].Headers, where)
 	}
 }

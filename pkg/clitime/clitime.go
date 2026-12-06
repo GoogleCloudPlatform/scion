@@ -48,12 +48,20 @@ const (
 )
 
 var (
-	mu   sync.RWMutex
-	zone *time.Location // nil means time.Local
+	mu        sync.RWMutex
+	zone      *time.Location // nil means localZone (or time.Local)
+	localZone *time.Location // nil means time.Local; tests replace it via SetLocalZone
 
 	// now is the clock Relative measures against; tests replace it.
 	now = time.Now
 )
+
+func localLocationLocked() *time.Location {
+	if localZone != nil {
+		return localZone
+	}
+	return time.Local
+}
 
 // ResolveZone returns the display zone for the global --tz and --utc flags.
 // utc takes precedence over tz; the scion root command rejects setting both
@@ -65,7 +73,10 @@ func ResolveZone(tz string, utc bool) (*time.Location, error) {
 		return time.UTC, nil
 	}
 	if tz == "" {
-		return time.Local, nil
+		mu.RLock()
+		loc := localLocationLocked()
+		mu.RUnlock()
+		return loc, nil
 	}
 	// time.LoadLocation treats "" and "UTC" specially and "Local" as the
 	// process zone; "Local" is not an IANA name, so reject it to keep the
@@ -93,9 +104,28 @@ func Zone() *time.Location {
 	mu.RLock()
 	defer mu.RUnlock()
 	if zone == nil {
-		return time.Local
+		return localLocationLocked()
 	}
 	return zone
+}
+
+// SetLocalZone replaces the process local zone fallback used by ResolveZone
+// and Zone when no explicit --tz/--utc override is set, and returns a function
+// that restores the previous value. Passing nil restores time.Local.
+//
+// It exists for tests that need a deterministic non-host default zone without
+// mutating the process-global time.Local, which races with background
+// goroutines calling time.Now.
+func SetLocalZone(loc *time.Location) (restore func()) {
+	mu.Lock()
+	prev := localZone
+	localZone = loc
+	mu.Unlock()
+	return func() {
+		mu.Lock()
+		localZone = prev
+		mu.Unlock()
+	}
 }
 
 // Format renders t in the display zone with the given style. The zero time

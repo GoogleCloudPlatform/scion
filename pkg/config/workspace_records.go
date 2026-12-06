@@ -67,6 +67,81 @@ func ReadWorkspaceRecord(path string) (string, error) {
 	return string(data), nil
 }
 
+// BrokerWorkspaceProjectID returns the hub project ID recorded in
+// <globalDir>/broker-workspaces/<slug> when projectPath is a local-backend
+// hub-managed project workspace (<globalDir>/projects/<slug> or
+// <globalDir>/projects/<slug>/.scion). Returns ("", false) when projectPath
+// is not a direct child of <globalDir>/projects, when no broker workspace
+// record exists, or when the recorded project ID is invalid.
+func BrokerWorkspaceProjectID(projectPath string) (string, bool) {
+	slug, ok := brokerWorkspaceSlug(projectPath)
+	if !ok {
+		return "", false
+	}
+	recordPath, err := BrokerWorkspaceRecordPath(slug)
+	if err != nil {
+		return "", false
+	}
+	projectID, err := ReadWorkspaceRecord(recordPath)
+	if err != nil {
+		return "", false
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" || ValidateProjectID(projectID) != nil {
+		return "", false
+	}
+	return projectID, true
+}
+
+// ResolveBrokerWorkspaceConfigDir returns the external project-config .scion
+// directory (<globalDir>/project-configs/<slug>__<id8>/.scion) for a
+// local-backend hub-managed project workspace (<globalDir>/projects/<slug> or
+// <globalDir>/projects/<slug>/.scion) identified by its broker-private record
+// in <globalDir>/broker-workspaces/<slug>.
+func ResolveBrokerWorkspaceConfigDir(projectPath string) (string, bool) {
+	slug, ok := brokerWorkspaceSlug(projectPath)
+	if !ok {
+		return "", false
+	}
+	projectID, ok := BrokerWorkspaceProjectID(projectPath)
+	if !ok {
+		return "", false
+	}
+	extPath, err := (ProjectMarker{ProjectID: projectID, ProjectSlug: slug}).ExternalProjectPath()
+	if err != nil || extPath == "" {
+		return "", false
+	}
+	return extPath, true
+}
+
+// brokerWorkspaceSlug extracts <slug> when projectPath is
+// <globalDir>/projects/<slug> or <globalDir>/projects/<slug>/.scion.
+func brokerWorkspaceSlug(projectPath string) (string, bool) {
+	if projectPath == "" {
+		return "", false
+	}
+	abs, err := filepath.Abs(projectPath)
+	if err != nil {
+		return "", false
+	}
+	if filepath.Base(abs) == DotScion {
+		abs = filepath.Dir(abs)
+	}
+	globalDir, err := GetGlobalDir()
+	if err != nil {
+		return "", false
+	}
+	projectsDir := filepath.Join(globalDir, ProjectsDir)
+	if resolvePathForComparison(filepath.Dir(abs)) != resolvePathForComparison(projectsDir) {
+		return "", false
+	}
+	slug := filepath.Base(abs)
+	if !isSinglePathElement(slug) {
+		return "", false
+	}
+	return slug, true
+}
+
 // ConfinedProjectConfigRoot returns the project config directory
 // ~/.scion/project-configs/<slug>__<id8> for slug and projectID. ok is false
 // unless slug and projectID are single path elements (non-empty, not ".",
@@ -99,25 +174,20 @@ func isSinglePathElement(s string) bool {
 }
 
 // WorkspaceIdentity is the project identity recorded in a workspace's .scion
-// entry, in either of its two on-disk forms.
+// directory.
 type WorkspaceIdentity struct {
 	// ScionPath is <workspace>/.scion.
 	ScionPath string
-	// Marker is set when .scion is a marker file; nil when it is a
-	// directory holding a project-id file.
-	Marker *ProjectMarker
 	// ID is the recorded project ID; empty for a directory without a
 	// project-id file.
 	ID string
-	// Slug is the marker's project slug, or for a directory the slug
-	// derived from the workspace directory name.
+	// Slug is the slug derived from the workspace directory name.
 	Slug string
 }
 
 // ReadWorkspaceIdentity reads the project identity of the workspace at
 // workspacePath. It returns (nil, nil) when the workspace has no .scion
-// entry, and an error for a .scion entry that is neither a regular file nor
-// a directory.
+// entry, and an error for a .scion entry that is not a directory.
 func ReadWorkspaceIdentity(workspacePath string) (*WorkspaceIdentity, error) {
 	scionPath := filepath.Join(workspacePath, DotScion)
 	info, err := os.Lstat(scionPath)
@@ -127,42 +197,24 @@ func ReadWorkspaceIdentity(workspacePath string) (*WorkspaceIdentity, error) {
 		}
 		return nil, err
 	}
-	switch {
-	case info.Mode().IsRegular():
-		marker, err := ReadProjectMarker(scionPath)
-		if err != nil {
-			return nil, err
-		}
-		return &WorkspaceIdentity{ScionPath: scionPath, Marker: marker, ID: marker.ProjectID, Slug: marker.ProjectSlug}, nil
-	case info.IsDir():
-		id, err := ReadProjectID(scionPath)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		return &WorkspaceIdentity{ScionPath: scionPath, ID: id, Slug: api.Slugify(GetProjectName(scionPath))}, nil
-	default:
+	if !info.IsDir() {
 		return nil, fmt.Errorf("unsupported .scion entry type")
 	}
+	id, err := ReadProjectID(scionPath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return &WorkspaceIdentity{ScionPath: scionPath, ID: id, Slug: api.Slugify(GetProjectName(scionPath))}, nil
 }
 
-// Matches reports whether the identity already is projectID under slug.
+// Matches reports whether the identity already is projectID.
 // The slug of a directory identity follows from the workspace path and is
 // not compared.
-func (w *WorkspaceIdentity) Matches(slug, projectID string) bool {
-	if w.ID != projectID {
-		return false
-	}
-	return w.Marker == nil || w.Slug == slug
+func (w *WorkspaceIdentity) Matches(_ string, projectID string) bool {
+	return w.ID == projectID
 }
 
-// Write records projectID (and, for a marker file, slug) as the identity,
-// in the form the entry already has. Other marker fields are kept.
-func (w *WorkspaceIdentity) Write(slug, projectID string) error {
-	if w.Marker == nil {
-		return WriteProjectID(w.ScionPath, projectID)
-	}
-	updated := *w.Marker
-	updated.ProjectID = projectID
-	updated.ProjectSlug = slug
-	return WriteProjectMarker(w.ScionPath, &updated)
+// Write records projectID in the workspace's .scion directory.
+func (w *WorkspaceIdentity) Write(_ string, projectID string) error {
+	return WriteProjectID(w.ScionPath, projectID)
 }

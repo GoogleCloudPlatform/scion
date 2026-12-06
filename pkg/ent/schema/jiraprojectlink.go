@@ -54,6 +54,11 @@ func (JiraProjectLink) Fields() []ent.Field {
 			Values(store.JiraAccessLevelRead, store.JiraAccessLevelReadWrite),
 		field.Bool("triggers_enabled").
 			Default(false),
+		// Legacy JSON column kept for additive schema compatibility (no
+		// DowngradeFloor bump). Under the per-row binding proof model (§3.3),
+		// jira_project_links.status no longer carries link or binding health;
+		// all runtime state is derived at read time from jira_project_bindings
+		// proof stamps and persisted opsettings cloud_id.
 		field.JSON("status", store.JiraProjectLinkStatus{}).
 			Optional(),
 		field.String("created_by").

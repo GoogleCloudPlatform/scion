@@ -993,6 +993,31 @@ func TestJiraIntegrationExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestJiraTriggersExperimentRegistered pins hub.jira_triggers
+// (ptone/scion#10055): server+web layers, alpha, default off, names hub.triggers
+// and hub.jira_integration requirements.
+func TestJiraTriggersExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(JiraTriggers)
+	if !ok {
+		t.Fatalf("%s is not registered", JiraTriggers)
+	}
+	if JiraTriggers != "hub.jira_triggers" {
+		t.Fatalf("frozen name changed: %q", JiraTriggers)
+	}
+	if e.Default {
+		t.Fatal("hub.jira_triggers must default to off")
+	}
+	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
+		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
+	}
+	if e.Title != "Jira Cloud events as triggers" || e.Issue != "ptone/scion#10055" || e.Stage != StageAlpha || e.Owner != "integrations" || e.ReviewBy != "2027-05-31" {
+		t.Fatalf("unexpected registration: %+v", e)
+	}
+	if !strings.Contains(e.Description, "hub.triggers") || !strings.Contains(e.Description, "hub.jira_integration") {
+		t.Fatalf("description must name requirements on hub.triggers and hub.jira_integration: %q", e.Description)
+	}
+}
+
 // TestSCIMProvisioningExperimentRegistered pins hub.scim_provisioning
 // (GoogleCloudPlatform/scion#6159): server+web layers, alpha, default off.
 func TestSCIMProvisioningExperimentRegistered(t *testing.T) {

@@ -160,6 +160,11 @@ type HubServerConfig struct {
 	// the hub endpoint's registrable domain, which is refused without it.
 	ContentURLAllowSameSite bool `json:"contentUrlAllowSameSite,omitempty" yaml:"contentUrlAllowSameSite,omitempty" koanf:"contentUrlAllowSameSite"`
 
+	// PublicIngress is server.hub.public_ingress (HubPublicIngressKey):
+	// operator-only configuration for the public unauthenticated ingress
+	// origin on the shared :8080 listener (ptone/scion#11037).
+	PublicIngress PublicIngressConfig `json:"publicIngress,omitempty" yaml:"publicIngress,omitempty" koanf:"publicIngress"`
+
 	// MonitoringDashboardURL is an optional absolute http(s) URL of an
 	// external monitoring dashboard for this hub. The Health page links to
 	// it when set. See ValidateMonitoringDashboardURL.
@@ -1842,6 +1847,10 @@ type JiraConfig struct {
 	MCPURL          string `json:"mcpUrl,omitempty" yaml:"mcpUrl,omitempty" koanf:"mcpUrl"`
 	APIBaseURL      string `json:"apiBaseUrl,omitempty" yaml:"apiBaseUrl,omitempty" koanf:"apiBaseUrl"`
 	AuthURL         string `json:"authUrl,omitempty" yaml:"authUrl,omitempty" koanf:"authUrl"`
+	// AllowNonAtlassianEndpoints is an operator-only server override permitting
+	// auth_url, api_base_url, and mcp_url to target non-Atlassian hosts (for
+	// local staging/testing). Never writable via the HTTP API or DB opsettings.
+	AllowNonAtlassianEndpoints bool `json:"allowNonAtlassianEndpoints,omitempty" yaml:"allowNonAtlassianEndpoints,omitempty" koanf:"allowNonAtlassianEndpoints"`
 }
 
 // SCIMConfig holds non-secret configuration for the Hub's SCIM 2.0 provisioning surface.

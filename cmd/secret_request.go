@@ -84,7 +84,6 @@ Examples:
 	cmd.Flags().Bool("dismissed", false, "List dismissed secret requests only")
 	cmd.Flags().Bool("expired", false, "List expired secret requests only")
 	cmd.Flags().Bool("all", false, "List secret requests in all states")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -111,7 +110,6 @@ Examples:
 	}
 	cmd.Flags().Bool("set", false, "Also withdraw every other pending secret request on each key's card")
 	cmd.Flags().String("reason", "", fmt.Sprintf("Optional plain-text reason why the secret is no longer needed (at most %d characters)", msgaction.MaxReasonRunes))
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 

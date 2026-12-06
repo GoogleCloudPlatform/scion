@@ -1742,6 +1742,13 @@ func (svc *BrokerAuthService) applyOnBehalfOf(ctx context.Context, w http.Respon
 func BrokerAuthMiddleware(svc *BrokerAuthService) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Layer 4 hard-stop (ptone/scion#11037): never execute broker HMAC
+			// authentication on public-ingress requests.
+			if IsPublicIngressRequest(r.Context()) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Skip if broker auth service is not configured
 			if svc == nil || !svc.config.Enabled {
 				next.ServeHTTP(w, r)

@@ -113,9 +113,6 @@ func (f *chatRetentionHubFixture) message(sd chatRetentionSeed) string {
 		ConversationID: sd.conv, DispatchState: sd.state, CreatedAt: sd.created,
 	}
 	require.NoError(f.t, f.s.CreateMessage(f.ctx, m))
-	if sd.thread != "" {
-		testSetLegacyMessageThreadID(f.t, f.s, m.ID, sd.thread)
-	}
 	f.dependents(m.ID)
 	return m.ID
 }
@@ -456,8 +453,8 @@ func TestChatRetention_AcceptanceSQLite(t *testing.T) {
 	eligible := 0
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	insMsg, err := tx.PrepareContext(ctx, `INSERT INTO messages (id, project_id, sender, recipient, msg, type, urgent, broadcasted, read, dispatch_state, channel, thread_id, conversation_id, created)
-VALUES (?, ?, 'user:alice', 'agent:bot', 'retention harness', 'chat', false, false, false, ?, ?, ?, ?, ?)`)
+	insMsg, err := tx.PrepareContext(ctx, `INSERT INTO messages (id, project_id, sender, recipient, msg, type, urgent, broadcasted, read, dispatch_state, channel, conversation_id, created)
+VALUES (?, ?, 'user:alice', 'agent:bot', 'retention harness', 'chat', false, false, false, ?, ?, ?, ?)`)
 	require.NoError(t, err)
 	insAddr, err := tx.PrepareContext(ctx, `INSERT INTO message_addressees (id, message_id, principal_kind, principal_id, via, delivery_state) VALUES (?, ?, 'agent', 'bot', 'direct', 'delivered')`)
 	require.NoError(t, err)
@@ -488,17 +485,17 @@ VALUES (?, ?, 'user:alice', 'agent:bot', 'retention harness', 'chat', false, fal
 		case i%101 == 0:
 			state = store.MessageDispatchFailed
 		}
-		var channel, thread, conv any
+		var channel, conv any
 		switch i % 10 {
 		case 0, 1, 2, 3: // DMs
-			channel, conv, thread = "web", dmConvs[i%len(dmConvs)], "dm:user:a:agent:b"
+			channel, conv = "web", dmConvs[i%len(dmConvs)]
 		case 4, 5, 6: // topics
-			channel, conv, thread = "web", topicConvs[i%len(topicConvs)], "topic"
+			channel, conv = "web", topicConvs[i%len(topicConvs)]
 		case 7, 8: // agent-to-agent, no conversation
 		default: // another channel
 			channel = "discord"
 		}
-		_, err := insMsg.ExecContext(ctx, id, project, state, channel, thread, conv, created)
+		_, err := insMsg.ExecContext(ctx, id, project, state, channel, conv, created)
 		require.NoError(t, err)
 		_, err = insAddr.ExecContext(ctx, uuid.NewString(), id)
 		require.NoError(t, err)
@@ -533,7 +530,7 @@ VALUES (?, ?, 'user:alice', 'agent:bot', 'retention harness', 'chat', false, fal
 	// may not land on the cutoff (it depends on the row count); this one
 	// always does, and is asserted on its own below.
 	tieID := uuid.NewString()
-	_, err = insMsg.ExecContext(ctx, tieID, projects[0], store.MessageDispatchDispatched, "web", "topic", topicConvs[0], cutoff)
+	_, err = insMsg.ExecContext(ctx, tieID, projects[0], store.MessageDispatchDispatched, "web", topicConvs[0], cutoff)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 	seedTime := time.Since(seedStart)

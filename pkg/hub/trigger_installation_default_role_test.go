@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -999,8 +1000,8 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 		ctx, instAgent, resolvedEnv, &classifications, resolvedSecrets,
 		[]string{"GITHUB_TOKEN", "OTHER_KEY"}, "create",
 	)
-	assert.NotContains(t, resolvedEnv, "GITHUB_TOKEN", "user PAT env must be stripped for installation agent")
-	assert.NotContains(t, resolvedEnv, "GH_TOKEN", "GH_TOKEN PAT env must be stripped for installation agent")
+	testutil.AssertEnvMapNotContainsKey(t, resolvedEnv, "GITHUB_TOKEN", "user PAT env must be stripped for installation agent")
+	testutil.AssertEnvMapNotContainsKey(t, resolvedEnv, "GH_TOKEN", "GH_TOKEN PAT env must be stripped for installation agent")
 	assert.Equal(t, "keep", resolvedEnv["SAFE_VAR"])
 	assert.Equal(t, []string{"OTHER_KEY"}, filteredAsNeeded)
 	require.Len(t, filteredSecrets, 1)

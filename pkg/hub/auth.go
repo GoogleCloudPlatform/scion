@@ -302,7 +302,7 @@ func normalizeConstraintAuditAuthFailures(w http.ResponseWriter, r *http.Request
 func serveAfterAuth(w http.ResponseWriter, next http.Handler, r *http.Request) {
 	if ctx, note := withAuthzStoppedNote(r.Context()); note != nil {
 		r = r.WithContext(ctx)
-		defer note.emit(r)
+		defer note.Emit(r)
 	}
 	if normalizer, ok := w.(*constraintAuditAuthFailureWriter); ok {
 		next.ServeHTTP(normalizer.ResponseWriter, r)
@@ -346,6 +346,22 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					log.Debug("Skipping auth for unauthenticated endpoint", "path", logging.RequestPath(r))
 				}
 				serveAfterAuth(w, next, r)
+				return
+			}
+
+			// Layer 4 hard-stop (ptone/scion#11037): a request admitted through
+			// the public_ingress role must never execute any proxy authenticator,
+			// session lookup, Bearer/PAT/UAT/dev-token, agent token, federation
+			// token, or workload delegation auth. Only handler-verified webhook
+			// pass-throughs (POST /api/v1/hooks/{id}) may proceed with zero
+			// identity.
+			if IsPublicIngressRequest(ctx) {
+				if isWebhookIngressRequest(r) {
+					ctx = contextWithAuthType(ctx, AuthTypeSignedURL)
+					serveAfterAuth(w, next, r.WithContext(ctx))
+					return
+				}
+				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication not permitted on public ingress", nil)
 				return
 			}
 
@@ -912,7 +928,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 								"invalid access token: no active user record for this token", nil)
 							return
 						}
-						if kind.isTestAdmin() {
+						if kind.IsTestAdmin() {
 							ctx = contextWithTestAdminActor(ctx, u, testAdminCredentialFor(claims.ClientType))
 						}
 					}
@@ -1125,6 +1141,8 @@ func isUnauthenticatedEndpoint(path string) bool {
 	case "/api/v1/brokers/join": // Broker registration bootstrap (uses join token)
 		return true
 	case "/api/v1/webhooks/github": // GitHub App webhook (uses webhook signature verification)
+		return true
+	case "/api/v1/webhooks/jira": // Jira Cloud webhook (uses webhook signature verification)
 		return true
 	case "/github-app/setup": // GitHub App post-installation callback (browser redirect)
 		return true

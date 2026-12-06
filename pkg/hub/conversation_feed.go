@@ -364,7 +364,7 @@ func (s *Server) writeConvReadError(w http.ResponseWriter, r *http.Request, err 
 				action = ActionRead
 			}
 			logAuthzDenial(r, GetIdentityFromContext(r.Context()), denial.resource, action, denial.decision.Reason)
-			writeForbiddenStructuredDenialCause(w, "", denial.resource.Type, action, denial.decision.DeniedBy, denial.decision.adoptionDetailsCause())
+			writeForbiddenStructuredDenialCause(w, "", denial.resource.Type, action, denial.decision.DeniedBy, denial.decision.AdoptionDetailsCause())
 			return
 		}
 		if denial.status == http.StatusUnauthorized {

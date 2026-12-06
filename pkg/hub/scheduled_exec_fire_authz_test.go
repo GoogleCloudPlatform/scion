@@ -49,7 +49,7 @@ func newSchedExec(t *testing.T, name string) *schedExec {
 	enableExecSchedules(t, f.srv)
 	// Mint agent scopes from the agent's role, as production does (the
 	// test server's dev auth otherwise widens every role to full).
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	target := f.sessionAgent(t, name+"-target")
 	f.setRunning(t, target)
 	return &schedExec{schedFire: f, target: target, logs: logs}

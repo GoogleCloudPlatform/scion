@@ -180,7 +180,7 @@ func (h *artifactHost) recipientIdentity(ctx context.Context, kind, ref string) 
 		if testFixtureRejection(user, h.server.testIdentities.enabled, h.server.testIdentities.clock()) != "" {
 			return nil, nil
 		}
-		if user.ID == DevUserID && !h.server.authzService.devLocalAuthorityEnabled() {
+		if user.ID == DevUserID && !h.server.authzService.DevLocalAuthorityEnabled() {
 			return nil, nil
 		}
 		return NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "api"), nil
@@ -196,7 +196,7 @@ func (h *artifactHost) recipientIdentity(ctx context.Context, kind, ref string) 
 			return nil, nil
 		}
 		authz := h.server.authzService
-		scopes, err := authz.ceilingFilteredAgentScopes(maskAllAuthzMemo(ctx), agent, authz.mintCandidateScopes(agent))
+		scopes, err := authz.CeilingFilteredAgentScopes(maskAllAuthzMemo(ctx), agent, authz.MintCandidateScopes(agent))
 		if err != nil {
 			if _, structural := ceilingDenyCauseForError(err); structural {
 				return nil, nil

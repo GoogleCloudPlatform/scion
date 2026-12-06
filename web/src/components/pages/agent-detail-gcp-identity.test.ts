@@ -27,7 +27,12 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { render, nothing, type TemplateResult } from 'lit';
 
-import type { Agent, GCPIdentityConfig, GCPServiceAccount } from '../../shared/types.js';
+import type {
+  Agent,
+  AgentKubernetesIdentity,
+  GCPIdentityConfig,
+  GCPServiceAccount,
+} from '../../shared/types.js';
 
 // chat-thread (imported by agent-detail) pulls in the app entry point,
 // which bootstraps the SPA on load; stub it as the chat tests do.
@@ -70,18 +75,20 @@ type CardHost = {
   renderGCPIdentityCard(
     identity: GCPIdentityConfig | undefined,
     account?: GCPServiceAccount | null,
-    accountLoading?: boolean
+    accountLoading?: boolean,
+    k8sIdentity?: AgentKubernetesIdentity
   ): TemplateResult | typeof nothing;
 };
 
 function renderCard(
   identity: GCPIdentityConfig | undefined,
   account: GCPServiceAccount | null = null,
-  accountLoading = false
+  accountLoading = false,
+  k8sIdentity?: AgentKubernetesIdentity
 ): HTMLElement {
   const el = document.createElement('scion-page-agent-detail') as unknown as CardHost;
   const host = document.createElement('div');
-  render(el.renderGCPIdentityCard(identity, account, accountLoading), host);
+  render(el.renderGCPIdentityCard(identity, account, accountLoading, k8sIdentity), host);
   return host;
 }
 
@@ -96,6 +103,39 @@ describe('agent detail GCP Identity card', () => {
 
   it('renders nothing without an applied identity', () => {
     expect(renderCard(undefined).innerHTML.replace(/<!--.*?-->/g, '')).toBe('');
+  });
+
+  it('renders resolved Kubernetes pod identity for privileged viewers even without applied gcpIdentity', () => {
+    const host = renderCard(undefined, null, false, {
+      namespace: 'scion-agents',
+      serviceAccountName: 'agent-worker-ksa',
+      gcpServiceAccount: 'worker@my-proj.iam.gserviceaccount.com',
+      metadataMode: 'passthrough',
+    });
+    expect(text(host, '.gcp-mode')).toBe('Passthrough');
+    expect(text(host, '.gcp-k8s-namespace')).toBe('scion-agents');
+    expect(text(host, '.gcp-k8s-ksa')).toBe('agent-worker-ksa');
+    expect(text(host, '.gcp-k8s-gsa')).toBe('worker@my-proj.iam.gserviceaccount.com');
+  });
+
+  it('shows Not annotated when Kubernetes pod identity has no Workload Identity GSA annotation', () => {
+    const host = renderCard(undefined, null, false, {
+      namespace: 'default',
+      serviceAccountName: 'default',
+      metadataMode: 'block',
+    });
+    expect(text(host, '.gcp-mode')).toBe('Block');
+    expect(text(host, '.gcp-k8s-namespace')).toBe('default');
+    expect(text(host, '.gcp-k8s-ksa')).toBe('default');
+    expect(text(host, '.gcp-k8s-gsa-none')).toBe('Not annotated');
+  });
+
+  it('renders no Kubernetes cluster rows when kubernetesIdentity is omitted (non-privileged or non-k8s)', () => {
+    const host = renderCard(ASSIGNED, makeAccount(), false, undefined);
+    expect(host.querySelector('.gcp-k8s-namespace')).toBeNull();
+    expect(host.querySelector('.gcp-k8s-ksa')).toBeNull();
+    expect(host.querySelector('.gcp-k8s-gsa')).toBeNull();
+    expect(host.querySelector('.gcp-k8s-gsa-none')).toBeNull();
   });
 
   it('prefers the display name and shows the email as secondary text', () => {

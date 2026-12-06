@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestBuildStartContext_KubernetesAssignWithMapping covers the happy path: a
@@ -79,7 +80,7 @@ func TestBuildStartContext_KubernetesAssignWithMapping(t *testing.T) {
 		t.Errorf("expected ResolvedKubernetesServiceAccountName='agent-worker-ksa', got %q", got)
 	}
 	if sc.Opts.InlineConfig != nil {
-		t.Errorf("expected InlineConfig to be left nil (the resolved KSA is not carried there), got %+v", sc.Opts.InlineConfig)
+		t.Errorf("expected InlineConfig to be left nil (the resolved KSA is not carried there), got non-nil (env: %s)", testutil.FormatEnvMap(sc.Opts.InlineConfig.Env))
 	}
 }
 
@@ -126,10 +127,10 @@ func TestBuildStartContext_KubernetesAssignConflictingNamespaceRejected(t *testi
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for a conflicting explicit namespace, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for a conflicting explicit namespace, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "some-other-namespace") || !strings.Contains(err.Error(), "scion-agents") {
 		t.Errorf("expected the error to name both the explicit and operator-configured namespaces, got %q", err.Error())
@@ -295,10 +296,10 @@ func TestBuildStartContext_KubernetesAssignWithoutMapping(t *testing.T) {
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for an unmapped GSA, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for an unmapped GSA, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	const wantSubstr = `has no Kubernetes ServiceAccount mapped for "unmapped@my-project.iam.gserviceaccount.com"`
 	if !strings.Contains(err.Error(), wantSubstr) {
@@ -328,7 +329,7 @@ func TestBuildStartContext_KubernetesAssignEmptyGSAEmail(t *testing.T) {
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for assign with no GSA email, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for assign with no GSA email, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if strings.Contains(err.Error(), "no Kubernetes ServiceAccount mapped") {
 		t.Errorf("expected a distinct 'requires a service account email' error, not the no-mapping error, got %q", err.Error())
@@ -363,7 +364,7 @@ func TestBuildStartContext_KubernetesAssignGlobalSettingsLoadFailure(t *testing.
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for a malformed global settings file, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for a malformed global settings file, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if strings.Contains(err.Error(), "no Kubernetes ServiceAccount mapped") {
 		t.Errorf("expected a distinct settings-load error, not the no-mapping error, got %q", err.Error())
@@ -401,10 +402,10 @@ func TestBuildStartContext_KubernetesAssignConflictingInlineServiceAccountName(t
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for a conflicting explicit ServiceAccountName, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for a conflicting explicit ServiceAccountName, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "some-other-ksa") || !strings.Contains(err.Error(), "agent-worker-ksa") {
 		t.Errorf("expected the error to name both the explicit and mapped ServiceAccount names, got %q", err.Error())
@@ -438,10 +439,10 @@ func TestBuildStartContext_KubernetesAssignConflictingConfigServiceAccountName(t
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for a conflicting Config.Kubernetes ServiceAccountName, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for a conflicting Config.Kubernetes ServiceAccountName, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "config-level-other-ksa") || !strings.Contains(err.Error(), "agent-worker-ksa") {
 		t.Errorf("expected the error to name both the explicit and mapped ServiceAccount names, got %q", err.Error())
@@ -771,7 +772,7 @@ runtimes:
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for an invalid resolved KSA name, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for an invalid resolved KSA name, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "not a valid Kubernetes ServiceAccount name") {
 		t.Errorf("expected the error to say the resolved KSA name is invalid, got %q", err.Error())

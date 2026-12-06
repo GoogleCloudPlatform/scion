@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/creack/pty"
 )
 
@@ -62,7 +63,7 @@ func TestBuildTmuxListClientsCmd_AgentCredentialAndTrustedPath(t *testing.T) {
 		t.Errorf("Credential.Gid = %d, want 1001", cmd.SysProcAttr.Credential.Gid)
 	}
 	if !slices.Contains(cmd.Env, "TMUX_TMPDIR=/tmp/scion-tmux-test") {
-		t.Errorf("cmd.Env missing TMUX_TMPDIR: %v", cmd.Env)
+		t.Errorf("cmd.Env missing TMUX_TMPDIR: %s", testutil.FormatEnvSlice(cmd.Env))
 	}
 	for _, kv := range cmd.Env {
 		if strings.HasPrefix(kv, "TMUX=") {

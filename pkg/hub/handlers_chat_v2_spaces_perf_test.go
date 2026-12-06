@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -457,7 +458,7 @@ func TestChatSpaces_FewerDecisionsAndStoreCalls(t *testing.T) {
 			legacy := legacyChatSpaces(t, f.srv, f.wcs, identityOf(u))
 			legacyDecisions := countProjectDecisions(emitter.snapshot()[before:])
 
-			k := len(ResourceActions["project"])
+			k := len(authz.ResourceActions["project"])
 			require.Greater(t, k, 1)
 			t.Logf("%s: visible=%d/%d project decisions legacy=%d new=%d; topic reads legacy=%d new=%d; read-state reads legacy=%d new=%d",
 				who, len(legacy), nProjects, legacyDecisions, newDecisions,

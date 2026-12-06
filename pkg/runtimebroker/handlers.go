@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -51,6 +52,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -1543,7 +1545,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		if req.Config != nil && (req.Config.TemplateID != "" || req.Config.TemplateHash != "") {
 			hubConn := s.resolveHubConnection(r)
 			if hubConn != nil {
-				tplPath, err := s.hydrateTemplate(ctx, req.Config, hubConn)
+				tplPath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, req.ID), req.Config, hubConn)
 				if err != nil {
 					sce := &startContextError{
 						Status:      http.StatusInternalServerError,
@@ -1754,7 +1756,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 			}
 			if !tplHydrated && (req.Config.TemplateID != "" || req.Config.TemplateHash != "") {
-				tplPath, err := s.hydrateTemplate(ctx, req.Config, hubConn)
+				tplPath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, req.ID), req.Config, hubConn)
 				if err != nil {
 					failHydrate("template", err)
 					return
@@ -2842,7 +2844,7 @@ func (s *Server) downloadWorkspaceFromGCS(ctx context.Context, req CreateAgentRe
 
 // finishWorkspaceBootstrap records a host-local workspace bootstrap that
 // completed: the broker workspace record for a project directory created by
-// it, and the workspace marker. It returns opts with the workspace set.
+// it. It returns opts with the workspace set.
 func (s *Server) finishWorkspaceBootstrap(req CreateAgentRequest, opts api.StartOptions, workspaceDir string) api.StartOptions {
 	if req.ProjectSlug != "" {
 		if recErr := recordBrokerWorkspaceCopy(req.ProjectSlug, req.ProjectID, !req.workspaceAbsentAtAdmission); recErr != nil {
@@ -2855,14 +2857,6 @@ func (s *Server) finishWorkspaceBootstrap(req CreateAgentRequest, opts api.Start
 	// Keep opts.ProjectPath so that ProvisionAgent resolves the correct
 	// agent directory. The explicit workspace takes precedence over the
 	// worktree logic in ProvisionAgent, so no worktree will be created.
-
-	// Write a workspace marker so in-container CLI
-	// can discover the project context and use the Hub API.
-	if req.ProjectID != "" && req.ProjectSlug != "" {
-		if writeErr := config.WriteWorkspaceMarker(workspaceDir, req.ProjectID, req.ProjectSlug, req.ProjectSlug); writeErr != nil {
-			s.agentLifecycleLog.Warn("Failed to write workspace marker", "agent_id", req.ID, "project_id", req.ProjectID, "error", writeErr)
-		}
-	}
 	return opts
 }
 
@@ -3861,6 +3855,9 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	if forceDelete {
 		deleteCtx = api.ContextWithForceDelete(deleteCtx)
 	}
+	// The entry's image, already in hand, lets a delete-time ownership
+	// repair run its helper without DeleteTarget listing the runtime again.
+	deleteCtx = api.ContextWithDeleteRuntimeImage(deleteCtx, target.image)
 	_, err = target.mgr.DeleteTarget(deleteCtx, target.name, sharerKey, deleteRunRef(target, runID), filesToDelete, projectPath, removeBranch)
 	// A soft delete marks agent-info.json deleted only once the runtime
 	// entry is gone (ptone/scion#4766): some runtimes do not let the host
@@ -4213,6 +4210,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		LaunchKeepaliveSeconds int                 `json:"launchKeepaliveSeconds,omitempty"`
 		PriorStatus            *api.PriorStatus    `json:"priorStatus,omitempty"`
 		WakeForMessage         bool                `json:"wakeForMessage,omitempty"`
+		WakeReadyHoldSeconds   int                 `json:"wakeReadyHoldSeconds,omitempty"`
 		InitFirewall           *RemoteInitFirewall `json:"initFirewall,omitempty"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
@@ -4350,6 +4348,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	// own worktree path, not the shared "worktrees" parent directory every
 	// agent's worktree lives under.
 	startAgentID := startReq.ResolvedEnv["SCION_AGENT_ID"]
+	if startAgentID == "" {
+		startAgentID = hubAgentID
+	}
 
 	// If the request names no project, recover the project path from the
 	// agent's existing container, found by the same project-scoped search
@@ -4652,6 +4653,10 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	s.pendingResume.drop(prKey)
 	if opts.WakeForMessage {
 		runID := opts.RunID
+		var readyHoldTTL time.Duration
+		if startReq.WakeReadyHoldSeconds > 0 {
+			readyHoldTTL = time.Duration(startReq.WakeReadyHoldSeconds) * time.Second
+		}
 		opts.OnDeferredResumePrepare = func(wake, standalone string, ready api.ReadySpec) {
 			s.pendingResume.putUnarmed(prKey, pendingResume{
 				agentID:    id,
@@ -4663,7 +4668,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			})
 		}
 		opts.OnDeferredResume = func(_, _ string) {
-			s.pendingResume.arm(prKey, runID, s.effectivePendingResumeTTL, s.deliverStandaloneResume)
+			s.pendingResume.arm(prKey, runID, func(spec api.ReadySpec) time.Duration {
+				return s.effectivePendingResumeTTL(spec, readyHoldTTL)
+			}, s.deliverStandaloneResume)
 		}
 		opts.OnDeferredResumeCancel = func() {
 			s.pendingResume.dropIfRun(prKey, runID)
@@ -5419,6 +5426,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// secrets the Hub resolved for this restart, handled exactly as on
 		// start (buildStartContext). An older Hub sends none.
 		ResolvedSecrets []api.ResolvedSecret `json:"resolvedSecrets,omitempty"`
+		// InlineConfig mirrors the start path's field (ptone/scion#6780):
+		// applied inline config edits, including cleared_fields and
+		// changed_fields. An older Hub sends none.
+		InlineConfig *api.ScionConfig `json:"inlineConfig,omitempty"`
 		// PriorStatus mirrors the start path's field (ptone/scion#8900).
 		PriorStatus *api.PriorStatus `json:"priorStatus,omitempty"`
 		// InitFirewall carries the hub's operator-authoritative egress firewall policy.
@@ -5541,17 +5552,22 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			s.releaseOwnedStart(sc.Opts.RunID)
 		}
 	}()
+	restartAgentID := restartReq.ResolvedEnv["SCION_AGENT_ID"]
+	if restartAgentID == "" {
+		restartAgentID = r.URL.Query().Get(api.AgentIDQueryParam)
+	}
 	sc, err := s.buildStartContext(ctx, startContextInputs{
 		Name: agentName,
 		// The Hub UUID, as on start: a worktree-per-agent restart resolves
 		// this agent's own worktree from it.
-		AgentID:                     restartReq.ResolvedEnv["SCION_AGENT_ID"],
+		AgentID:                     restartAgentID,
 		ProjectPath:                 projectPath,
 		ProjectPathFromContainer:    projectPathFromContainer,
 		ProjectSlug:                 restartProjectSlug,
 		HubGlobalProject:            restartHubGlobalProject,
 		PreviousProjectIDs:          restartReq.PreviousProjectIDs,
 		Config:                      restartCfg,
+		InlineConfig:                restartReq.InlineConfig,
 		SharedDirs:                  restartReq.SharedDirs,
 		WorkspaceMode:               restartReq.WorkspaceMode,
 		HubEndpoint:                 restartReq.HubEndpoint,
@@ -5589,6 +5605,20 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	opts := sc.Opts
 	if restartReq.Image != "" {
 		opts.Image = restartReq.Image
+	}
+
+	// Once ProjectPath is resolved, confirm agentName's agent directory
+	// resolves under this project's agents root before any file read/write
+	// (checkRestartLegacyPlacement, applyInlineConfigUpdate, ProvisionedProfile),
+	// matching startAgent.
+	if opts.ProjectPath != "" {
+		if projectDir, dirErr := config.GetResolvedProjectDir(opts.ProjectPath); dirErr == nil {
+			if _, containErr := agent.CheckAgentDirContained(projectDir, agentName, restartReq.SharedWorkspace); containErr != nil {
+				trace.SpanFromContext(ctx).SetStatus(codes.Error, containErr.Error())
+				ValidationError(w, "agent id resolves outside the project's agent directory", nil)
+				return
+			}
+		}
 	}
 
 	// Resolve the profile as on start (provisioned, else Hub-sent; see
@@ -5667,7 +5697,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// handler, whose refusal leaves the agent stopped.)
 	rp, perr := s.placementForStart(ctx, res, opts.ProjectPath)
 	if perr == nil {
-		perr = s.checkRestartLegacyPlacement(id, opts.ProjectPath, restartReq.SharedWorkspace, rp)
+		perr = s.checkRestartLegacyPlacement(agentName, opts.ProjectPath, restartReq.InlineConfig, restartReq.SharedWorkspace, rp)
 	}
 	if perr != nil {
 		trace.SpanFromContext(ctx).SetStatus(codes.Error, perr.Error())
@@ -5675,6 +5705,24 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		return
 	}
 	opts.ResolvedPlacement, opts.PlacementResolved = rp, true
+
+	// No volume in the Hub's inline config may reach a Runtime Broker
+	// control path or use an unsupported volume type, and on a hosted broker
+	// member-written inline config may not name host resources; refused
+	// before this endpoint's stop so a refusal leaves the agent running
+	// (matching startAgent).
+	if restartReq.InlineConfig != nil {
+		if err := checkRequestVolumes(resolvedRuntimeType, restartReq.InlineConfig.Volumes); err != nil {
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, volumeRefusalCode(err))
+			writeControlPathRefusal(w, err)
+			return
+		}
+		if err := s.checkHostedRequestConfig(func() string { return resolvedRuntimeType }, restartReq.InlineConfig); err != nil {
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, hostedguard.ErrorCode)
+			writeHostedConfigRefusal(w, err)
+			return
+		}
+	}
 
 	// A profile (or its runtime entry) that still carries a removed storage
 	// override is refused before this endpoint's stop, with the profile the
@@ -5753,6 +5801,19 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			return
 		}
 	}
+
+	// Apply updated InlineConfig to scion-agent.json after the stop leg
+	// succeeds (so a stop failure or run-conflict abort never mutates the
+	// config of a still-running container) and before starting
+	// (ptone/scion#6780). Using opts.InlineConfig keeps buildStartContext's
+	// GitHubTokenInstallationOnly env filtering.
+	if opts.InlineConfig != nil && opts.ProjectPath != "" {
+		s.applyInlineConfigUpdate(ctx, agentName, opts.ProjectPath, opts.InlineConfig, restartReq.SharedWorkspace)
+	}
+	// The provision-rendered keys the hub changed or cleared since
+	// provisioning: the start leg renders their files again
+	// (ptone/scion#3982, ptone/scion#6780).
+	opts.RerenderKeys = api.RerenderConfigKeys(opts.InlineConfig)
 
 	// Policy is evaluated where Start resolves the harness-config; that
 	// runs after the stop above, so a refusal leaves the agent stopped, as
@@ -6024,12 +6085,19 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 			}
 			msgCtx = agent.WithDeliveryFailureHandler(msgCtx, func(deliveryErr error) {
 				f := failure
-				if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
+				switch {
+				case errors.Is(deliveryErr, agent.ErrContainerNotRunning):
 					f.Code = hubclient.MessageFailureCodeAwaitingSession
-				}
-				if errors.Is(deliveryErr, agent.ErrHarnessNotReady) {
+					f.Reason = "container_not_running"
+				case errors.Is(deliveryErr, agent.ErrHarnessNotReady):
+					if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
+						f.Code = hubclient.MessageFailureCodeAwaitingSession
+					}
 					f.Reason = "not_ready"
-				} else {
+				default:
+					if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
+						f.Code = hubclient.MessageFailureCodeAwaitingSession
+					}
 					f.Reason = "broker delivery failed: " + deliveryErr.Error()
 				}
 				go s.reportMessageFailure(connName, f)
@@ -6737,7 +6805,54 @@ func (s *Server) resetAuth(w http.ResponseWriter, r *http.Request, id, projectID
 // maxAgentLogBytes bounds the amount of data read from an agent's agent.log file.
 const maxAgentLogBytes int64 = 10 << 20 // 10 MiB
 
+// parseLogsTail parses and validates the optional tail query parameter for
+// getLogs. An absent, empty, or 0 value means no line limit (return all lines),
+// matching the hub relay and hubclient conventions. Negative, non-numeric, or
+// out-of-range values (> api.MaxAgentLogTail) are rejected.
+func parseLogsTail(q url.Values) (int, error) {
+	raw := q.Get("tail")
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > api.MaxAgentLogTail {
+		return 0, fmt.Errorf("invalid tail parameter: must be an integer between 0 and %d", api.MaxAgentLogTail)
+	}
+	return n, nil
+}
+
+// tailLines returns the last n lines of data, preserving original line endings
+// and trailing newline presence. When n <= 0 or data has at most n lines, data
+// is returned unchanged.
+func tailLines[T ~string | ~[]byte](data T, n int) T {
+	if n <= 0 || len(data) == 0 {
+		return data
+	}
+	end := len(data)
+	// Ignore a single trailing newline when counting lines so "a\nb\n" counts
+	// as 2 lines rather than 3.
+	if data[end-1] == '\n' {
+		end--
+	}
+	lines := 0
+	for i := end - 1; i >= 0; i-- {
+		if data[i] == '\n' {
+			lines++
+			if lines == n {
+				return data[i+1:]
+			}
+		}
+	}
+	return data
+}
+
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID string) {
+	tail, err := parseLogsTail(r.URL.Query())
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+
 	ctx := r.Context()
 
 	// Resolve the correct manager for this agent (may be on an auxiliary runtime like K8s)
@@ -6773,7 +6888,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 		if err == nil {
 			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
+			_, _ = w.Write(tailLines(data, tail))
 			return
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -6819,7 +6934,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(logs))
+	_, _ = io.WriteString(w, tailLines(logs, tail))
 }
 
 // getStats answers the agent stats action. No runtime reports resource
@@ -6873,10 +6988,22 @@ func (s *Server) checkAgentPrompt(w http.ResponseWriter, r *http.Request, id, pr
 	if projectDir == "" {
 		projectDir = agent.ProjectPath
 	}
-	promptPath := filepath.Join(config.ResolveAgentDir(projectDir, agent.Name), "prompt.md")
-	content, err := os.ReadFile(promptPath)
+	agentDir := config.ResolveAgentDir(projectDir, agent.Name)
+	promptPath := filepath.Join(agentDir, "prompt.md")
+	dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
+			writeJSON(w, http.StatusOK, HasPromptResponse{HasPrompt: false})
+			return
+		}
+		s.agentLifecycleLog.Warn("Failed to open agent dir for prompt.md", "agent_id", id, "path", agentDir, "error", err)
+		writeJSON(w, http.StatusOK, HasPromptResponse{HasPrompt: false})
+		return
+	}
+	content, err := dir.ReadFile("prompt.md")
+	_ = dir.Close()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			writeJSON(w, http.StatusOK, HasPromptResponse{HasPrompt: false})
 			return
 		}
@@ -8750,26 +8877,25 @@ func (s *Server) findAuxiliaryRuntimeByType(runtimeType string) (auxiliaryRuntim
 // resolveProjectSettingsDir returns the directory containing settings.yaml for a project.
 // For linked projects, projectPath already points to the .scion directory.
 // For hub-managed projects, projectPath is the workspace root, so settings
-// live in its .scion subdirectory (or the external directory a .scion
-// marker file names). A workspace root's own settings file is workspace
-// content, never project settings, so it is not read when the root has a
-// .scion entry (hubEndpointFromProjectSettings reports one it ignores).
+// live in its .scion subdirectory or, for local-backend hub-managed projects
+// without a workspace .scion directory, in the external project-configs
+// directory identified by ~/.scion/broker-workspaces/<slug>. A workspace
+// root's own settings file is workspace content, never project settings.
 func resolveProjectSettingsDir(projectPath string) string {
 	if filepath.Base(projectPath) == config.DotScion {
 		return projectPath
 	}
 	candidate := filepath.Join(projectPath, config.DotScion)
-	if info, err := os.Lstat(candidate); err == nil {
-		if !info.IsDir() {
-			if resolved, err := config.ResolveProjectMarker(candidate); err == nil {
-				return resolved
-			}
-		}
+	if info, err := os.Lstat(candidate); err == nil && info.IsDir() {
 		return candidate
 	}
+	if extDir, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath); ok {
+		return extDir
+	}
 	if isHubManagedProjectPath(projectPath) {
-		// A hub-managed workspace root without a .scion entry has no
-		// project settings; its own settings file is workspace content.
+		// A hub-managed workspace root without a .scion directory or broker
+		// workspace record has no project settings; its own settings file is
+		// workspace content.
 		return candidate
 	}
 	if config.GetSettingsPath(projectPath) != "" {
@@ -8939,6 +9065,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, slug stri
 			s.agentLifecycleLog.Info("Removed hub-managed project config directory left by an earlier delete", "slug", slug, "path", dir)
 			s.auditBrokerDeletion(r.Context(), requestedID, projectfs.TreeProjectConfig, dir)
 		}
+		removeMatchingBrokerWorkspaceRecord(slug, requestedID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -8997,6 +9124,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, slug stri
 		s.writeDeleteOpError(w, r.Context(), opRemoveProjectDir, err, "", "project_slug", slug, "path", projectPath)
 		return
 	}
+	removeMatchingBrokerWorkspaceRecord(slug, r.URL.Query().Get("project_id"))
 
 	s.agentLifecycleLog.Info("Removed hub-managed project directory", "slug", slug, "path", projectPath)
 	s.auditBrokerDeletion(r.Context(), r.URL.Query().Get("project_id"), projectfs.TreeProjectDir, projectPath)
@@ -9012,6 +9140,28 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, slug stri
 		s.auditBrokerDeletion(r.Context(), r.URL.Query().Get("project_id"), projectfs.TreeProjectConfig, configDir)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeMatchingBrokerWorkspaceRecord removes ~/.scion/broker-workspaces/<slug>
+// when requestedID is non-empty and the record's trimmed content matches
+// requestedID, so another project's workspace record is never deleted.
+func removeMatchingBrokerWorkspaceRecord(slug, requestedID string) {
+	if requestedID == "" {
+		return
+	}
+	recordPath, err := config.BrokerWorkspaceRecordPath(slug)
+	if err != nil {
+		return
+	}
+	recorded, readErr := config.ReadWorkspaceRecord(recordPath)
+	if readErr == nil && strings.TrimSpace(recorded) == requestedID {
+		if globalDir, gErr := config.GetGlobalDir(); gErr == nil && globalDir != "" {
+			if bwDir, oErr := scionfs.OpenBelow(globalDir, filepath.Base(filepath.Dir(recordPath)), scionfs.Options{Policy: scionfs.PolicyPrivateState}); oErr == nil {
+				_ = bwDir.Remove(filepath.Base(recordPath))
+				_ = bwDir.Close()
+			}
+		}
+	}
 }
 
 // brokerProjectDirOwner returns the project ID recorded for the hub-managed
@@ -9089,18 +9239,8 @@ func hubManagedProjectSharedDirsBase(globalDir, projectPath, slug, requestedProj
 		return "", fmt.Errorf("project records a different project ID")
 	}
 	var base string
-	if config.IsProjectMarkerFile(scionPath) {
-		marker, err := config.ReadProjectMarker(scionPath)
-		if err != nil {
-			return "", fmt.Errorf("read project marker: %w", err)
-		}
-		if marker.ProjectID != requestedProjectID || marker.ProjectSlug != slug {
-			return "", fmt.Errorf("project marker does not match the request")
-		}
-		ext, err := marker.ExternalProjectPath()
-		if err != nil {
-			return "", fmt.Errorf("resolve project marker: %w", err)
-		}
+	if ext, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath); ok {
+		var err error
 		if base, err = config.GetSharedDirsBasePath(ext); err != nil {
 			return "", err
 		}
@@ -9159,12 +9299,8 @@ func projectConfigDirFor(globalDir, projectPath, slug, projectID string) string 
 	}
 	var ext string
 	var err error
-	if config.IsProjectMarkerFile(scionPath) {
-		marker, mErr := config.ReadProjectMarker(scionPath)
-		if mErr != nil || marker.ProjectID != projectID || marker.ProjectSlug != slug {
-			return ""
-		}
-		ext, err = marker.ExternalProjectPath()
+	if extDir, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath); ok {
+		ext = extDir
 	} else {
 		ext, err = config.GetGitProjectExternalConfigDir(scionPath)
 	}
@@ -9497,6 +9633,7 @@ type deleteTarget struct {
 	runID       string // the entry's scion.run_id label; empty for legacy or file-only entries
 	agentID     string // the entry's agent_id label; empty for file-only or unlabelled entries
 	harness     string // resolved harness/harness_config hint from runtime entry, if present
+	image       string // the entry's image; empty for a file-only entry
 	projectPath string
 	projectID   string
 }
@@ -9746,6 +9883,7 @@ func (s *Server) resolveDeleteTarget(ctx context.Context, id, projectID, runID, 
 			runID:       m.entry.RunID,
 			agentID:     m.entry.Labels[api.LabelAgentID],
 			harness:     m.entry.Harness,
+			image:       m.entry.Image,
 			projectPath: m.entry.ProjectPath,
 			projectID:   m.entry.ProjectID,
 		}
@@ -10071,23 +10209,23 @@ func findAgentInHubManagedProjects(agentName, projectID string) (string, error) 
 			if !entry.IsDir() {
 				continue
 			}
-			scionDir := filepath.Join(baseDir, entry.Name(), ".scion")
+			wsPath := filepath.Join(baseDir, entry.Name())
+			scionDir := filepath.Join(wsPath, ".scion")
 			if projectID != "" && projectIDAtPath(scionDir) != projectID {
 				continue
 			}
-			// A hub-managed project with no git remote has a .scion marker
-			// file rather than a directory; its agents live under its
-			// external project-configs dir (ptone/scion#2839). That dir is
-			// computed from the directory name and the project ID (the
-			// requested one, or the marker's own for an unscoped lookup)
-			// and used only if the marker agrees with it and it is a real
-			// directory inside project-configs.
-			if config.IsProjectMarkerFile(scionDir) {
-				markerProjectID := projectID
-				if markerProjectID == "" {
-					markerProjectID = projectIDAtPath(scionDir)
+			// A local-backend hub-managed project without a .scion directory
+			// keeps its agents under its external project-configs dir, keyed
+			// by its broker-private record in ~/.scion/broker-workspaces/<slug>.
+			if info, statErr := os.Lstat(scionDir); statErr != nil || !info.IsDir() {
+				recID, ok := config.BrokerWorkspaceProjectID(wsPath)
+				if !ok {
+					continue
 				}
-				resolved := hubMarkerProjectScionDir(globalDir, entry.Name(), markerProjectID, scionDir)
+				if projectID != "" && recID != projectID {
+					continue
+				}
+				resolved := hubBrokerWorkspaceScionDir(globalDir, entry.Name(), recID)
 				if resolved == "" {
 					continue
 				}

@@ -96,6 +96,12 @@ type wrappedSentinel struct {
 func (e wrappedSentinel) Error() string { return e.msg }
 func (e wrappedSentinel) Unwrap() error { return e.target }
 
+type staleTimestampError struct{}
+
+func (staleTimestampError) Error() string {
+	return "jira trigger: webhook timestamp outside freshness window"
+}
+
 // Content-free sentinel errors returned by Jira verification, envelope parsing,
 // and normalisation helpers. None of these include request payloads, header
 // values, or secrets.
@@ -161,8 +167,10 @@ var (
 	ErrPayloadCeilingExceeded = errors.New("jira trigger: projected payload exceeds ceiling")
 
 	// ErrStaleTimestamp is the parent sentinel for webhook timestamps outside the
-	// freshness window (either too old or too far in the future).
-	ErrStaleTimestamp = errors.New("jira trigger: webhook timestamp outside freshness window")
+	// freshness window (either too old or too far in the future). It uses a
+	// named error type so RouteDeps' errorClass surfaces "jira.staleTimestampError"
+	// in server-side logs without exposing payload content.
+	ErrStaleTimestamp error = staleTimestampError{}
 	// ErrTimestampTooOld is returned when now - timestamp > MaxPastAge (6h).
 	// It wraps ErrStaleTimestamp.
 	ErrTimestampTooOld error = wrappedSentinel{

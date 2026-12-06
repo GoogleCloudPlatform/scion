@@ -72,6 +72,7 @@ const (
 	AgentRouteActionEnv                 AgentSubRouteID = "agents.action.env"
 	AgentRouteActionTokenRefresh        AgentSubRouteID = "agents.action.tokenRefresh"
 	AgentRouteActionRefreshToken        AgentSubRouteID = "agents.action.refreshToken"
+	AgentRouteActionJiraToken           AgentSubRouteID = "agents.action.jiraToken"
 	AgentRouteActionOutbound            AgentSubRouteID = "agents.action.outboundMessage"
 	AgentRouteActionMetrics             AgentSubRouteID = "agents.action.metrics"
 	AgentRouteActionMessageMode         AgentSubRouteID = "agents.action.setMessageMode"
@@ -317,6 +318,7 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteActionEnv, form: agentFormByID, segs: []string{"env"}, ops: postOp(opAgentEnv)},
 	{id: AgentRouteActionTokenRefresh, form: agentFormByID, segs: []string{"token", "refresh"}, ops: postOp(opAgentTokenRefresh)},
 	{id: AgentRouteActionRefreshToken, form: agentFormByID, segs: []string{"refresh-token"}, ops: postOp(opAgentTokenRefresh)},
+	{id: AgentRouteActionJiraToken, form: agentFormByID, segs: []string{"jira-token"}, ops: postOp(opAgentTokenRefresh)},
 	{id: AgentRouteActionOutbound, form: agentFormByID, segs: []string{"outbound-message"}, ops: postOp(opAgentOutboundMessage)},
 	{id: AgentRouteActionMetrics, form: agentFormByID, segs: []string{"metrics"}, ops: postOp(opAgentMetricsReport)},
 	{id: AgentRouteActionMessageMode, form: agentFormByID, segs: []string{"set_message_mode"}, ops: postOp(opAgentSetMessageMode)},

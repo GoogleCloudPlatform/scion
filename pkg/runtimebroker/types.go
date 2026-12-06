@@ -292,15 +292,16 @@ type AgentResponse struct {
 	// addendum v12 section 5): the template content hash, the harness and
 	// the effective model Start resolved, and the broker build. Older
 	// brokers omit them, and the hub then records nothing.
-	TemplateHash    string   `json:"templateHash,omitempty"`
-	Harness         string   `json:"harness,omitempty"`
-	Model           string   `json:"model,omitempty"`
-	BrokerBuild     string   `json:"brokerBuild,omitempty"`
-	MaxTurns        int      `json:"maxTurns,omitempty"`
-	MaxModelCalls   int      `json:"maxModelCalls,omitempty"`
-	MaxDuration     string   `json:"maxDuration,omitempty"`
-	RunDeadline     string   `json:"runDeadline,omitempty"`
-	LimitsClampedBy []string `json:"limitsClampedBy,omitempty"`
+	TemplateHash       string                       `json:"templateHash,omitempty"`
+	Harness            string                       `json:"harness,omitempty"`
+	Model              string                       `json:"model,omitempty"`
+	BrokerBuild        string                       `json:"brokerBuild,omitempty"`
+	MaxTurns           int                          `json:"maxTurns,omitempty"`
+	MaxModelCalls      int                          `json:"maxModelCalls,omitempty"`
+	MaxDuration        string                       `json:"maxDuration,omitempty"`
+	RunDeadline        string                       `json:"runDeadline,omitempty"`
+	LimitsClampedBy    []string                     `json:"limitsClampedBy,omitempty"`
+	KubernetesIdentity *api.AgentKubernetesIdentity `json:"kubernetesIdentity,omitempty"`
 }
 
 // AgentConfig contains agent configuration details.
@@ -841,6 +842,16 @@ func effectiveBrokerBuild(info api.AgentInfo) string {
 	return version.Short()
 }
 
+// effectiveKubernetesIdentity echoes the resolved Kubernetes pod identity
+// only when the start that produced info resolved the agent's configuration
+// (matching effectiveBrokerBuild: omitted on already-running and list responses).
+func effectiveKubernetesIdentity(info api.AgentInfo) *api.AgentKubernetesIdentity {
+	if !info.ConfigResolved {
+		return nil
+	}
+	return info.KubernetesIdentity.Clone()
+}
+
 // AgentInfoToResponse converts an api.AgentInfo to an AgentResponse.
 func AgentInfoToResponse(info api.AgentInfo) AgentResponse {
 	phase := info.Phase
@@ -902,6 +913,7 @@ func AgentInfoToResponse(info api.AgentInfo) AgentResponse {
 		MaxDuration:           info.EffectiveMaxDuration,
 		RunDeadline:           info.EffectiveRunDeadline,
 		LimitsClampedBy:       append([]string(nil), info.LimitsClampedBy...),
+		KubernetesIdentity:    effectiveKubernetesIdentity(info),
 		Image:                 info.Image,
 		RuntimeType:           info.Runtime,
 		Profile:               info.Profile,

@@ -125,11 +125,8 @@ import { terminalHref } from '../../client/open-terminal.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { formatNumber } from '../../utils/format-number.js';
 import { replaceSearch } from '../../client/navigation.js';
-import {
-  fetchProjectGitHub,
-  isProjectGitHubVisible,
-  setProjectGitHubVisibility,
-} from '../../client/project-github.js';
+import { fetchProjectGitHub, setProjectGitHubVisibility } from '../../client/project-github.js';
+import { seedProjectNavContext } from '../../client/project-nav-context.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
 import { formatAgentWindowFilterCount } from './agent-filter-count.js';
@@ -177,12 +174,9 @@ import {
   AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
   agentsColumnPickerEnabled,
-  decisionsEnabled,
   isFeatureEnabled,
-  messagePoliciesEnabled,
   tokenBudgetsEnabled,
   tokenomicsPricingEnabled,
-  triggersEnabled,
   usageLedgerEnabled,
 } from '../../utils/feature-flags.js';
 import {
@@ -204,7 +198,6 @@ import {
   type ProjectAgentColumnId,
 } from '../../shared/agent-columns.js';
 import { renderColumnPicker } from '../shared/column-picker.js';
-import { fetchProjectDecisionCounts } from '../../client/project-decisions.js';
 import { agentBadges } from '../shared/agent-badges.js';
 import '../shared/measurement-status-badge.js';
 import type {
@@ -628,18 +621,6 @@ export class ScionPageProjectDetail extends LitElement {
   };
 
   @state()
-  private decisionsEnabled = false;
-
-  @state()
-  private triggersEnabled = false;
-
-  @state()
-  private projectGitHubVisible = false;
-
-  @state()
-  private messagePoliciesEnabled = false;
-
-  @state()
   private usageLedgerEnabled = false;
 
   @state()
@@ -651,15 +632,7 @@ export class ScionPageProjectDetail extends LitElement {
   @state()
   private projectBudgets: UsageBudgetEntry[] = [];
 
-  @state()
-  private waitingOnYouDecisionsCount = 0;
-
-  private decisionsCountAbort: AbortController | null = null;
-  private decisionsCountTimer: ReturnType<typeof setTimeout> | null = null;
-
   private boundOnFeatureFlagsChanged = (): void => {
-    this.triggersEnabled = triggersEnabled();
-    this.messagePoliciesEnabled = messagePoliciesEnabled();
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
     this.requestUpdate();
     const nextUsage = usageLedgerEnabled();
@@ -680,42 +653,6 @@ export class ScionPageProjectDetail extends LitElement {
         void this.loadProjectBudgets();
       }
     }
-    const next = decisionsEnabled();
-    if (next === this.decisionsEnabled) return;
-    this.decisionsEnabled = next;
-    if (!next) {
-      this.cancelDecisionsCountLoad();
-      this.waitingOnYouDecisionsCount = 0;
-      return;
-    }
-    if (this.project && this.projectId) {
-      void this.loadDecisionsCount();
-    }
-  };
-
-  private boundOnDecisionUpdated = (e: Event): void => {
-    if (!this.decisionsEnabled || !this.projectId) return;
-    const raw = (e as CustomEvent).detail as {
-      data?: { projectId?: string };
-      projectId?: string;
-    } | null;
-    const data = raw?.data ?? raw;
-    if (data?.projectId && data.projectId !== this.projectId) return;
-    this.scheduleDecisionsCountRefresh();
-  };
-
-  private boundOnChatMessageReceived = (e: Event): void => {
-    if (!this.decisionsEnabled || !this.projectId) return;
-    const raw = (e as CustomEvent).detail as {
-      data?: { projectId?: string; type?: string; decisions?: unknown };
-      projectId?: string;
-      type?: string;
-      decisions?: unknown;
-    } | null;
-    const data = raw?.data ?? raw;
-    if (data?.projectId && data.projectId !== this.projectId) return;
-    if (data?.type !== 'decision-prompt' && !Array.isArray(data?.decisions)) return;
-    this.scheduleDecisionsCountRefresh();
   };
 
   /**
@@ -1473,11 +1410,6 @@ export class ScionPageProjectDetail extends LitElement {
         cursor: pointer;
       }
 
-      .decisions-btn sl-badge::part(base) {
-        font-size: 0.65rem;
-        margin-left: 0.35rem;
-      }
-
       @media (max-width: 768px) {
         .hide-mobile {
           display: none;
@@ -1590,9 +1522,6 @@ export class ScionPageProjectDetail extends LitElement {
       serverQuery: this.committedServerQ,
     });
 
-    this.decisionsEnabled = decisionsEnabled();
-    this.triggersEnabled = triggersEnabled();
-    this.messagePoliciesEnabled = messagePoliciesEnabled();
     this.usageLedgerEnabled = usageLedgerEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
@@ -1614,8 +1543,6 @@ export class ScionPageProjectDetail extends LitElement {
     stateManager.addEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
-    stateManager.addEventListener('decision-updated', this.boundOnDecisionUpdated);
-    stateManager.addEventListener('chat-message-received', this.boundOnChatMessageReceived);
     this.agentWindow.addEventListener('change', this.boundOnWindowChange);
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = addLeaveGuard(
@@ -1631,12 +1558,9 @@ export class ScionPageProjectDetail extends LitElement {
     stateManager.removeEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
-    stateManager.removeEventListener('decision-updated', this.boundOnDecisionUpdated);
-    stateManager.removeEventListener('chat-message-received', this.boundOnChatMessageReceived);
     this.agentWindow.removeEventListener('change', this.boundOnWindowChange);
     this.cancelAgentsLoad();
     this.cancelGraphAncestorsFetch();
-    this.cancelDecisionsCountLoad();
     this.filesSectionObserver?.disconnect();
     this.filesSectionObserver = null;
     this.observedFilesPlaceholder = null;
@@ -1983,6 +1907,7 @@ export class ScionPageProjectDetail extends LitElement {
     dispatchPageTitle(this, this.project.name || this.projectId, 'Projects');
 
     stateManager.seedProjects([this.project]);
+    seedProjectNavContext(this.project);
 
     // Pre-create data sources for file tabs (the component loads files on connect)
     if (this.hasProjectWorkspace()) {
@@ -2004,9 +1929,6 @@ export class ScionPageProjectDetail extends LitElement {
     if (this.tokenBudgetsFlagEnabled) {
       void this.loadProjectBudgets();
     }
-    if (this.decisionsEnabled) {
-      void this.loadDecisionsCount();
-    }
 
     // Auto-discover GitHub App installation if project has a GitHub remote but no installation
     if (
@@ -2018,18 +1940,10 @@ export class ScionPageProjectDetail extends LitElement {
     }
 
     if (this.project.gitRemote) {
-      void this.loadProjectGitHubVisibility();
+      void fetchProjectGitHub(this.projectId);
     } else {
-      this.projectGitHubVisible = false;
       setProjectGitHubVisibility(this.projectId, false);
     }
-  }
-
-  private async loadProjectGitHubVisibility(): Promise<void> {
-    const projectId = this.projectId;
-    const info = await fetchProjectGitHub(projectId);
-    if (!this.isConnected || this.projectId !== projectId) return;
-    this.projectGitHubVisible = isProjectGitHubVisible(info);
   }
 
   private async loadMetricsSummary(): Promise<void> {
@@ -2054,46 +1968,6 @@ export class ScionPageProjectDetail extends LitElement {
       this.metricsSummary = data;
     } catch {
       this.metricsSummary = null;
-    }
-  }
-
-  private cancelDecisionsCountLoad(): void {
-    if (this.decisionsCountTimer !== null) {
-      clearTimeout(this.decisionsCountTimer);
-      this.decisionsCountTimer = null;
-    }
-    this.decisionsCountAbort?.abort();
-    this.decisionsCountAbort = null;
-  }
-
-  private scheduleDecisionsCountRefresh(): void {
-    if (this.decisionsCountTimer !== null) {
-      clearTimeout(this.decisionsCountTimer);
-    }
-    this.decisionsCountTimer = setTimeout(() => {
-      this.decisionsCountTimer = null;
-      if (this.isConnected && this.decisionsEnabled && this.projectId) {
-        void this.loadDecisionsCount();
-      }
-    }, 100);
-  }
-
-  private async loadDecisionsCount(): Promise<void> {
-    if (!this.decisionsEnabled || !this.projectId) return;
-    this.decisionsCountAbort?.abort();
-    const ac = new AbortController();
-    this.decisionsCountAbort = ac;
-    try {
-      const counts = await fetchProjectDecisionCounts(this.projectId, ac.signal);
-      if (ac.signal.aborted || !this.isConnected || !this.decisionsEnabled) return;
-      this.waitingOnYouDecisionsCount = counts.waitingOnYou;
-    } catch {
-      if (ac.signal.aborted) return;
-      // Non-blocking badge fetch: leave previous/0 count if unavailable.
-    } finally {
-      if (this.decisionsCountAbort === ac) {
-        this.decisionsCountAbort = null;
-      }
     }
   }
 
@@ -3517,84 +3391,6 @@ export class ScionPageProjectDetail extends LitElement {
                   </sl-button>
                 `
             : nothing}
-          ${this.decisionsEnabled
-            ? html`
-                <a
-                  href="/projects/${encodeURIComponent(this.projectId)}/decisions"
-                  style="text-decoration: none;"
-                  data-decisions-link
-                >
-                  <sl-button size="small" class="decisions-btn" data-decisions-button>
-                    <sl-icon slot="prefix" name="signpost-split"></sl-icon>
-                    Decisions
-                    ${this.waitingOnYouDecisionsCount > 0
-                      ? html`<sl-badge variant="primary" pill class="decisions-badge"
-                          >${this.waitingOnYouDecisionsCount}</sl-badge
-                        >`
-                      : nothing}
-                  </sl-button>
-                </a>
-              `
-            : nothing}
-          ${this.projectGitHubVisible
-            ? html`
-                <a
-                  href="/projects/${encodeURIComponent(this.projectId)}/github"
-                  style="text-decoration: none;"
-                  data-github-link
-                >
-                  <sl-button size="small" data-github-button>
-                    <sl-icon slot="prefix" name="github"></sl-icon>
-                    GitHub
-                  </sl-button>
-                </a>
-              `
-            : nothing}
-          ${this.triggersEnabled
-            ? html`
-                <a
-                  href="/projects/${encodeURIComponent(this.projectId)}/triggers"
-                  style="text-decoration: none;"
-                  data-triggers-link
-                >
-                  <sl-button size="small" data-triggers-button>
-                    <sl-icon slot="prefix" name="lightning-charge"></sl-icon>
-                    Triggers
-                  </sl-button>
-                </a>
-              `
-            : nothing}
-          ${this.messagePoliciesEnabled &&
-          canAny(this.project?._capabilities, 'read_message_policies', 'manage_message_policies')
-            ? html`
-                <a
-                  href="/projects/${encodeURIComponent(this.projectId)}/message-policies"
-                  style="text-decoration: none;"
-                  data-message-policies-link
-                >
-                  <sl-button size="small" data-message-policies-button>
-                    <sl-icon slot="prefix" name="shield-check"></sl-icon>
-                    Message Policies
-                  </sl-button>
-                </a>
-              `
-            : nothing}
-          <a href="/projects/${this.projectId}/metrics" style="text-decoration: none;">
-            <sl-button size="small">
-              <sl-icon slot="prefix" name="graph-up"></sl-icon>
-              Metrics
-            </sl-button>
-          </a>
-          ${canAny(this.project?._capabilities, 'update', 'delete', 'manage')
-            ? html`
-                <a href="/projects/${this.projectId}/settings" style="text-decoration: none;">
-                  <sl-button size="small">
-                    <sl-icon slot="prefix" name="gear"></sl-icon>
-                    Settings
-                  </sl-button>
-                </a>
-              `
-            : nothing}
           ${this.renderHeaderOverflow()}
         </div>
       </scion-detail-header>
@@ -4232,7 +4028,12 @@ export class ScionPageProjectDetail extends LitElement {
    */
   private renderHeaderOverflow(): TemplateResult | typeof nothing {
     const leave = leaveVisibility(this.project?._capabilities);
-    if (leave.kind === 'hidden') return nothing;
+    const canSettings = canAny(this.project?._capabilities, 'update', 'delete', 'manage');
+    if (leave.kind === 'hidden' && !canSettings) return nothing;
+    const leaveReason =
+      leave.kind === 'blocked'
+        ? html`<div class="leave-blocked-reason" data-leave-blocked>${leave.reason}</div>`
+        : nothing;
     return html`
       <sl-dropdown placement="bottom-end" data-header-overflow>
         <sl-icon-button
@@ -4241,30 +4042,47 @@ export class ScionPageProjectDetail extends LitElement {
           label="More project actions"
         ></sl-icon-button>
         <sl-menu>
-          <sl-menu-item
-            data-leave-project
-            ?disabled=${leave.kind === 'blocked'}
-            @click=${() => this.openLeaveDialog()}
-          >
-            <sl-icon slot="prefix" name="box-arrow-right"></sl-icon>
-            Leave project
-            ${leave.kind === 'blocked'
-              ? html`<div class="leave-blocked-reason" data-leave-blocked>${leave.reason}</div>`
-              : nothing}
-          </sl-menu-item>
+          ${canSettings
+            ? html`
+                <sl-menu-item
+                  data-project-settings
+                  @click=${() =>
+                    navigateTo(`/projects/${encodeURIComponent(this.projectId)}/settings`)}
+                >
+                  <sl-icon slot="prefix" name="gear"></sl-icon>
+                  Settings
+                </sl-menu-item>
+              `
+            : nothing}
+          ${leave.kind !== 'hidden'
+            ? html`
+                <sl-menu-item
+                  data-leave-project
+                  ?disabled=${leave.kind === 'blocked'}
+                  @click=${() => this.openLeaveDialog()}
+                >
+                  <sl-icon slot="prefix" name="box-arrow-right"></sl-icon>
+                  Leave project ${leaveReason}
+                </sl-menu-item>
+              `
+            : nothing}
         </sl-menu>
       </sl-dropdown>
-      <scion-project-leave-dialog
-        projectId=${this.projectId}
-        projectName=${this.project?.name ?? ''}
-        ?transferAvailable=${can(this.project?._capabilities, 'manage')}
-        @scion-project-left=${(e: CustomEvent<ProjectLeftDetail>) => {
-          if (e.detail.result.remainingAccess !== 'none') void this.loadData();
-        }}
-        @scion-leave-transfer-ownership=${() => {
-          navigateTo(`/projects/${this.projectId}/settings?transfer=1`);
-        }}
-      ></scion-project-leave-dialog>
+      ${leave.kind !== 'hidden'
+        ? html`
+            <scion-project-leave-dialog
+              projectId=${this.projectId}
+              projectName=${this.project?.name ?? ''}
+              ?transferAvailable=${can(this.project?._capabilities, 'manage')}
+              @scion-project-left=${(e: CustomEvent<ProjectLeftDetail>) => {
+                if (e.detail.result.remainingAccess !== 'none') void this.loadData();
+              }}
+              @scion-leave-transfer-ownership=${() => {
+                navigateTo(`/projects/${this.projectId}/settings?transfer=1`);
+              }}
+            ></scion-project-leave-dialog>
+          `
+        : nothing}
     `;
   }
 

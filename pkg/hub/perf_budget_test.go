@@ -118,38 +118,38 @@ var perfBudgets = []perfBudget{
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/projects/" + f.project.ID + "/agents?sort=updated&dir=desc&limit=25&fit=50&stats=1"
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 74, decisions: 280, dbReads: 4, bytes: 50476}, // was 49895: +581 for suspendPolicy (ptone/scion#9181), 23 bytes per row
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 280, dbReads: 4, bytes: 50476}, // authzStoreCalls 74->5 (ptone/scion#7518); bytes +581 for suspendPolicy (ptone/scion#9181)
 	},
 	{
 		name: "project list, page by ids (25)",
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/projects/" + f.project.ID + "/agents?sort=updated&dir=desc&limit=25&ids=" + strings.Join(f.agentIDs[25:50], ",")
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 102, decisions: 205, dbReads: 4, bytes: 44843}, // was 44272: +571 for suspendPolicy (ptone/scion#9181), 23 bytes per row
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 205, dbReads: 4, bytes: 44843}, // authzStoreCalls 102->5 (ptone/scion#7518); bytes +571 for suspendPolicy (ptone/scion#9181)
 	},
 	{
 		name: "project list, graph (limit=500)",
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/projects/" + f.project.ID + "/agents?limit=500"
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 312, decisions: 1005, dbReads: 4, bytes: 192691}, // was 190385: +2306 for suspendPolicy (ptone/scion#9181), 23 bytes per row
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 905, dbReads: 2, bytes: 192691}, // 312/1005/4 -> 5/905/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9181)
 	},
 	{
 		name: "global list, first page (fit, stats)",
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/agents?sort=updated&dir=desc&limit=25&fit=50&stats=1"
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 84, decisions: 474, dbReads: 5, bytes: 52434}, // was 51853: +581 for suspendPolicy (ptone/scion#9181), 23 bytes per row
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 424, dbReads: 4, bytes: 52434}, // 84/474/5 -> 5/424/4 (ptone/scion#7518); bytes +581 for suspendPolicy (ptone/scion#9181)
 	},
 	{
 		name:     "global list, legacy full",
 		path:     func(f *perfBudgetFixture) string { return "/api/v1/agents" },
-		baseline: perfBudgetCounts{authzStoreCalls: 356, decisions: 1080, dbReads: 4, bytes: 200420}, // was 198114: +2306 for suspendPolicy (ptone/scion#9181), 23 bytes per row
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 980, dbReads: 2, bytes: 200420}, // 356/1080/4 -> 5/980/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9181)
 	},
 	{
 		name:     "global list, legacy compact",
 		path:     func(f *perfBudgetFixture) string { return "/api/v1/agents?view=compact" },
-		baseline: perfBudgetCounts{authzStoreCalls: 356, decisions: 1080, dbReads: 4, bytes: 86040}, // was 83734: +2306 for suspendPolicy (ptone/scion#9184), 23 bytes per row
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 980, dbReads: 2, bytes: 86040}, // 356/1080/4 -> 5/980/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9184)
 	},
 	{
 		// Store calls: per-request sender standing (upstream #3101).

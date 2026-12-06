@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
@@ -142,19 +143,15 @@ const requestDoneSummaryMsg = "authorization checks stopped after the request co
 
 // requestDoneNoteCount reads the note's count under its lock.
 func requestDoneNoteCount(n *authzStoppedNote) int {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.count
+	return n.Count()
 }
 
 // requestDoneNoteField reads the note's first site or class under its lock.
 func requestDoneNoteField(n *authzStoppedNote, field string) string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	if field == "site" {
-		return n.firstSite
+		return n.FirstSite()
 	}
-	return n.class
+	return n.Class()
 }
 
 // requestDoneCounts is the shared read counter for a request-end fixture,
@@ -339,11 +336,11 @@ func newRequestDoneFixture(t *testing.T, name string) (*msFixture, *requestDoneS
 	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, fs *storeFaultSwitch) *requestDoneStore {
 		return &requestDoneStore{Store: inner, fault: fs, counter: counter}
 	})
-	srv.authzService.store = &requestDoneStore{
-		Store:   srv.authzService.store,
+	srv.setTestAuthzStore(&requestDoneStore{
+		Store:   srv.authzService.Store(),
 		fault:   fault,
 		counter: counter,
-	}
+	})
 	return newMSFixtureOn(t, name, srv, s), wrapped, fault
 }
 
@@ -358,7 +355,7 @@ func TestAuthzRequestDone_FixtureCountsAuthzServiceStoreReads(t *testing.T) {
 	user := NewAuthenticatedUser(f.userID, f.userID+"@test.com", "User", "member", "web")
 	_ = f.srv.authzService.CheckAccess(context.Background(), user, agentResource(f.agentA), ActionRead)
 
-	assert.Positive(t, rs.total(), "reads through srv.authzService.store must be counted")
+	assert.Positive(t, rs.total(), "reads through srv.authzService.Store() must be counted")
 	assert.Positive(t, rs.countOf("GetEffectiveGroups")+rs.countOf("ListRoleBindingsForPrincipals"),
 		"authzService principal/binding reads must be reflected in rs counts")
 }
@@ -481,7 +478,7 @@ func TestAuthzRequestDone_CapabilityBatchesStopAndDeny(t *testing.T) {
 	for i := range resources {
 		resources[i] = f.agentRes
 	}
-	actions := ResourceActions["agent"]
+	actions := authz2.ResourceActions["agent"]
 	run := map[string]func(context.Context, Identity) []*Capabilities{
 		"batch": func(ctx context.Context, id Identity) []*Capabilities {
 			return authz.ComputeCapabilitiesBatch(ctx, id, resources, "agent")
@@ -570,7 +567,7 @@ func TestAuthzRequestDone_StandingRememberedAndDenies(t *testing.T) {
 		err := f.srv.agentStanding(ctx, f.agentA.ID)
 		require.Error(t, err, "check %d refuses", i)
 		assert.True(t, errors.Is(err, context.Canceled), "check %d: %v", i, err)
-		assert.False(t, errors.Is(err, errAgentNotInStanding), "a cut-short check is not a policy refusal")
+		assert.False(t, errors.Is(err, authz2.ErrAgentNotInStanding), "a cut-short check is not a policy refusal")
 	}
 	assert.Equal(t, 1, rs.countOf("GetAgent"), "only the first check reads; the rest are remembered")
 	assert.Zero(t, logs.count(slog.LevelWarn, requestDoneWarnMsgs...), "no WARN for a check cut short by the request ending")
@@ -788,7 +785,7 @@ func TestAuthzRequestDone_DetachedAndAfterEmit(t *testing.T) {
 	assert.Equal(t, "deadline", requestDoneNoteField(note2, "class"))
 
 	// After the summary: a stopped check is a WARN, and the count is unchanged.
-	note2.emit(httptest.NewRequest(http.MethodGet, "/x", nil))
+	note2.Emit(httptest.NewRequest(http.MethodGet, "/x", nil))
 	require.Len(t, logs.find(requestDoneSummaryMsg), 1)
 	require.Error(t, f.srv.agentStanding(ctx2, f.childC.ID))
 	assert.Equal(t, 2, logs.count(slog.LevelWarn, warn), "a stopped check after the summary is a WARN")

@@ -33,11 +33,10 @@ const (
 	ProjectsDir       = projectkeys.ProjectsDir
 )
 
-// FindProjectRoot walks up the directory tree to find the .scion directory or marker file.
-// When .scion is a file (project marker), it resolves to the external project-config path.
-// In hub context (SCION_HUB_ENDPOINT set), if no .scion is found on the filesystem,
-// returns a synthetic path based on CWD so that settings loading can proceed using
-// environment variables for hub connectivity.
+// FindProjectRoot walks up the directory tree to find the .scion directory.
+// In hub context (SCION_HUB_ENDPOINT set), if no .scion directory is found on
+// the filesystem, returns a synthetic path based on CWD so that settings loading
+// can proceed using environment variables for hub connectivity.
 func FindProjectRoot() (string, bool) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -48,32 +47,11 @@ func FindProjectRoot() (string, bool) {
 	for {
 		p := filepath.Join(dir, DotScion)
 		info, err := os.Stat(p)
-		if err == nil {
-			if info.IsDir() {
-				if abs, err := filepath.EvalSymlinks(p); err == nil {
-					p = abs
-				}
-				// Backfill the workspace record of a git project
-				// initialized before init wrote it.
-				healGitWorkspaceOnce(p)
-				return p, true
+		if err == nil && info.IsDir() {
+			if abs, err := filepath.EvalSymlinks(p); err == nil {
+				p = abs
 			}
-			// .scion is a file (project marker) — resolve to external path
-			if resolved, err := ResolveProjectMarker(p); err == nil {
-				// Verify the resolved external path actually exists on this
-				// filesystem. Inside a container the marker may reference a
-				// host-side project-config directory that doesn't exist locally.
-				if _, statErr := os.Stat(resolved); statErr == nil {
-					return resolved, true
-				}
-			}
-			// Marker file exists but external path can't be resolved
-			// (e.g., inside a container where ~/.scion/project-configs/ doesn't exist).
-			// In hub context, return a synthetic path — the CLI will use the
-			// Hub API and env vars rather than filesystem-based project data.
-			if IsHubContext() {
-				return filepath.Join(filepath.Dir(p), DotScion), true
-			}
+			return p, true
 		}
 
 		parent := filepath.Dir(dir)
@@ -92,38 +70,6 @@ func FindProjectRoot() (string, bool) {
 	}
 
 	return "", false
-}
-
-// FindProjectMarkerPath walks up from the current working directory looking for a
-// .scion marker file (a regular file, not a directory). Returns the absolute path
-// to the marker file, or "" if none is found.
-//
-// The walk stops at the first .scion entry it encounters, regardless of type.
-// If the entry is a regular file, its path is returned. If it is a directory,
-// "" is returned immediately — this keeps the walk consistent with
-// FindProjectRoot, which also stops at the first .scion it finds.
-func FindProjectMarkerPath() string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	dir := wd
-	for {
-		p := filepath.Join(dir, DotScion)
-		info, err := os.Stat(p)
-		if err == nil {
-			if !info.IsDir() {
-				return p // found a marker file
-			}
-			return "" // found a .scion directory — not a marker
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
 }
 
 // GetResolvedProjectDir returns the active .scion directory based on precedence.
@@ -243,18 +189,16 @@ func resolvePathForComparison(path string) string {
 }
 
 // GetProjectConfigDir returns the directory where project config files (settings.yaml,
-// templates/) live. For non-git projects with a .scion marker file, this resolves the
-// marker to its external path under ~/.scion/project-configs/. For git projects with
-// split storage (project-id file exists), this is the external path under
-// ~/.scion/project-configs/. For all other projects (already-resolved external dirs,
-// global), projectDir is returned as-is since it is already the config dir.
+// templates/) live. For projects with split storage (project-id file exists in .scion/),
+// this is the external path under ~/.scion/project-configs/. For local-backend
+// hub-managed projects under ~/.scion/projects/<slug> identified by a broker workspace
+// record, this is the external path under ~/.scion/project-configs/. For all other
+// projects (already-resolved external dirs, global), projectDir is returned as-is.
 func GetProjectConfigDir(projectDir string) string {
-	if IsProjectMarkerFile(projectDir) {
-		if resolved, err := ResolveProjectMarker(projectDir); err == nil && resolved != "" {
-			return resolved
-		}
-	}
 	if extDir, err := GetGitProjectExternalConfigDir(projectDir); err == nil && extDir != "" {
+		return extDir
+	}
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(projectDir); ok {
 		return extDir
 	}
 	return projectDir
@@ -317,35 +261,28 @@ func ResolveProjectPath(path string) (string, bool, error) {
 		return "", false, err
 	}
 
-	// If the path doesn't end with .scion, check if it contains a .scion entry.
+	// If the path doesn't end with .scion, check if it contains a .scion directory
+	// or is a local-backend hub-managed workspace with a broker-workspaces record.
 	// This allows users to pass a project root (e.g. /path/to/project) and have it
 	// resolve to /path/to/project/.scion, matching how FindProjectRoot discovers projects.
 	if filepath.Base(abs) != DotScion {
 		candidate := filepath.Join(abs, DotScion)
-		if info, err := os.Stat(candidate); err == nil {
-			if info.IsDir() {
-				if evaluated, err := filepath.EvalSymlinks(candidate); err == nil {
-					abs = evaluated
-				} else {
-					abs = candidate
-				}
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			if evaluated, err := filepath.EvalSymlinks(candidate); err == nil {
+				abs = evaluated
 			} else {
-				// .scion is a marker file — resolve to external path
-				if resolved, err := ResolveProjectMarker(candidate); err == nil {
-					abs = resolved
-				}
+				abs = candidate
 			}
+		} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+			abs = extDir
 		}
 	} else {
-		// Path ends in .scion — check if it's a marker file (not a directory)
-		if info, err := os.Stat(abs); err == nil && !info.IsDir() {
-			if resolved, err := ResolveProjectMarker(abs); err == nil {
-				abs = resolved
-			}
-		} else if err == nil && info.IsDir() {
+		if info, err := os.Stat(abs); err == nil && info.IsDir() {
 			if evaluated, err := filepath.EvalSymlinks(abs); err == nil {
 				abs = evaluated
 			}
+		} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+			abs = extDir
 		}
 	}
 
@@ -372,33 +309,26 @@ func RequireProjectPath(path string) (string, bool, error) {
 		if err != nil {
 			return "", false, err
 		}
-		// If the path doesn't end with .scion, check if it contains a .scion entry.
+		// If the path doesn't end with .scion, check if it contains a .scion directory
+		// or is a local-backend hub-managed workspace with a broker-workspaces record.
 		if filepath.Base(abs) != DotScion {
 			candidate := filepath.Join(abs, DotScion)
-			if info, err := os.Stat(candidate); err == nil {
-				if info.IsDir() {
-					if evaluated, err := filepath.EvalSymlinks(candidate); err == nil {
-						abs = evaluated
-					} else {
-						abs = candidate
-					}
+			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+				if evaluated, err := filepath.EvalSymlinks(candidate); err == nil {
+					abs = evaluated
 				} else {
-					// .scion is a marker file — resolve to external path
-					if resolved, err := ResolveProjectMarker(candidate); err == nil {
-						abs = resolved
-					}
+					abs = candidate
 				}
+			} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+				abs = extDir
 			}
 		} else {
-			// Path ends in .scion — check if it's a marker file
-			if info, err := os.Stat(abs); err == nil && !info.IsDir() {
-				if resolved, err := ResolveProjectMarker(abs); err == nil {
-					abs = resolved
-				}
-			} else if err == nil && info.IsDir() {
+			if info, err := os.Stat(abs); err == nil && info.IsDir() {
 				if evaluated, err := filepath.EvalSymlinks(abs); err == nil {
 					abs = evaluated
 				}
+			} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+				abs = extDir
 			}
 		}
 		isGlobal := abs == globalDir

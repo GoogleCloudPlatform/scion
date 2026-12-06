@@ -29,7 +29,6 @@ var (
 	messagesIncludeRead bool
 	messagesLimit       = 50
 	messagesAll         bool
-	messagesJSON        bool
 	messagesReadAll     bool
 	messagesAgent       string
 )
@@ -80,7 +79,6 @@ func init() {
 	messagesCmd.Flags().BoolVar(&messagesIncludeRead, "include-read", false, "Include read messages")
 	messagesCmd.Flags().IntVar(&messagesLimit, "limit", 50, "Maximum number of messages to show")
 	messagesCmd.Flags().BoolVar(&messagesAll, "all", false, "Return all messages without a limit")
-	messagesCmd.Flags().BoolVar(&messagesJSON, "json", false, "Output in JSON format")
 	messagesCmd.Flags().StringVar(&messagesAgent, "agent", "", "Filter by agent name or ID")
 
 	// Read flags
@@ -90,10 +88,6 @@ func init() {
 func runMessagesList(cmd *cobra.Command, args []string) error {
 	if err := validateListLimitFlags(cmd, messagesLimit, messagesAll, "limit", "all"); err != nil {
 		return err
-	}
-
-	if messagesJSON {
-		outputFormat = "json"
 	}
 
 	_, client, err := requireHubClient()

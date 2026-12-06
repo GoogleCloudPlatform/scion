@@ -190,17 +190,15 @@ func TestStart_HostedExplicitWorkspaceContainment(t *testing.T) {
 		repoDir = filepath.Join(t.TempDir(), "linked-repo")
 		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "sub", "dir"), 0o755))
 
-		marker := &config.ProjectMarker{
-			ProjectID:   "12345678-1234-1234-1234-1234567890ab",
-			ProjectSlug: "linked-repo",
-		}
-		markerPath := filepath.Join(repoDir, config.DotScion)
-		require.NoError(t, config.WriteProjectMarker(markerPath, marker))
+		scionDir := filepath.Join(repoDir, config.DotScion)
+		require.NoError(t, os.MkdirAll(scionDir, 0o755))
+		require.NoError(t, config.WriteProjectID(scionDir, "12345678-1234-1234-1234-1234567890ab"))
 
 		var err error
-		externalScionDir, err = config.ResolveProjectMarker(markerPath)
+		externalScionDir, err = config.GetGitProjectExternalConfigDir(scionDir)
 		require.NoError(t, err)
 		require.NoError(t, os.MkdirAll(externalScionDir, 0o755))
+		writeMinimalHarness(t, scionDir)
 		writeMinimalHarness(t, externalScionDir)
 
 		if workspacePath == "" {

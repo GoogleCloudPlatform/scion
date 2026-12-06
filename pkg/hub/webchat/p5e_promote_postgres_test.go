@@ -18,7 +18,6 @@ package webchat
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -38,10 +37,9 @@ import (
 )
 
 // TestPromoteDM_DoesNotWriteThreadID_Postgres verifies on PostgreSQL that:
-//  1. CreateMessage leaves messages.thread_id NULL.
+//  1. messages.thread_id is absent post-P6 and CreateMessage writes conversation_id.
 //  2. PromoteDM moves messages to topic.ConversationID (and moves stars on
-//     those messages) without writing messages.thread_id.
-//  3. A second PromoteDM on the same DM key is idempotent (moves 0 rows).
+//     those messages) purely via conversation_id.
 func TestPromoteDM_DoesNotWriteThreadID_Postgres(t *testing.T) {
 	dsn := hubtestutil.RequirePostgresDSN(t)
 	ctx := context.Background()
@@ -96,10 +94,15 @@ func TestPromoteDM_DoesNotWriteThreadID_Postgres(t *testing.T) {
 		CreatedAt:      time.Now().UTC(),
 	}))
 
-	// CreateMessage must leave messages.thread_id NULL.
-	var rawThread sql.NullString
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT thread_id FROM messages WHERE id = $1::uuid`, msgID).Scan(&rawThread))
-	assert.False(t, rawThread.Valid, "CreateMessage must leave messages.thread_id NULL on Postgres")
+	// Post-P6 schema has no messages.thread_id column, and CreateMessage sets conversation_id.
+	var hasThreadCol bool
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('messages') AND attname = 'thread_id' AND attnum > 0 AND NOT attisdropped)`).
+		Scan(&hasThreadCol))
+	assert.False(t, hasThreadCol, "messages.thread_id must be absent on post-P6 Postgres schema")
+	var initialConvID string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT conversation_id::text FROM messages WHERE id = $1::uuid`, msgID).Scan(&initialConvID))
+	assert.Equal(t, dmConv.ID, initialConvID)
 
 	require.NoError(t, wcs.UpsertDM(ctx, WebChatDM{
 		ConversationKey: dmKey,
@@ -129,13 +132,12 @@ func TestPromoteDM_DoesNotWriteThreadID_Postgres(t *testing.T) {
 	assert.Equal(t, 1, promoted.MessageCount)
 	require.NotEmpty(t, promoted.ConversationID)
 
-	// Message moved to promoted.ConversationID, and thread_id is still NULL.
+	// Message moved to promoted.ConversationID.
 	var movedConvID string
 	require.NoError(t, db.QueryRowContext(ctx,
-		`SELECT conversation_id::text, thread_id FROM messages WHERE id = $1::uuid`, msgID).
-		Scan(&movedConvID, &rawThread))
+		`SELECT conversation_id::text FROM messages WHERE id = $1::uuid`, msgID).
+		Scan(&movedConvID))
 	assert.Equal(t, promoted.ConversationID, movedConvID)
-	assert.False(t, rawThread.Valid, "PromoteDM must not write messages.thread_id on Postgres")
 
 	// Star moved to the new topic.
 	gotStar, err := stars.GetMessageStar(ctx, userID, msgID)

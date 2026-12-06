@@ -92,12 +92,15 @@ func TestBuildStartContext_NoMarkerWithoutProjectSlug(t *testing.T) {
 				}
 				return
 			}
-			marker, err := config.ReadProjectMarker(scionPath)
-			if err != nil {
-				t.Fatalf("expected a readable marker: %v", err)
+			if _, statErr := os.Lstat(scionPath); !os.IsNotExist(statErr) {
+				t.Errorf("expected no .scion regular file in workspace, stat err = %v", statErr)
 			}
-			if marker.ProjectID != testOtherProjectID || marker.ProjectSlug != slug {
-				t.Errorf("marker = %+v, want id %q slug %q", marker, testOtherProjectID, slug)
+			extPath, err := (config.ProjectMarker{ProjectID: testOtherProjectID, ProjectSlug: slug}).ExternalProjectPath()
+			if err != nil {
+				t.Fatalf("ExternalProjectPath: %v", err)
+			}
+			if info, statErr := os.Stat(filepath.Join(extPath, "agents")); statErr != nil || !info.IsDir() {
+				t.Errorf("expected external agents dir at %s, stat err = %v", filepath.Join(extPath, "agents"), statErr)
 			}
 		})
 	}
@@ -119,10 +122,10 @@ func TestBuildStartContext_FreshGlobalDirRecordsSlugLessID(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("hub global project dispatch failed: %v", err)
 	}
-	markerPath := filepath.Join(globalDir, config.DotScion)
-	b := readFileOrFatal(t, markerPath)
-	if !strings.Contains(string(b), "project-id: "+hubGlobalID) || !strings.Contains(string(b), `project-slug: ""`) {
-		t.Errorf("unexpected global id record: %q", b)
+	recordPath := filepath.Join(globalDir, globalProjectIDFile)
+	b := readFileOrFatal(t, recordPath)
+	if strings.TrimSpace(string(b)) != hubGlobalID {
+		t.Errorf("unexpected global id record: %q, want %q", b, hubGlobalID)
 	}
 	if !isGlobalDirProjectID(globalDir, hubGlobalID) {
 		t.Error("isGlobalDirProjectID does not admit the recorded id")

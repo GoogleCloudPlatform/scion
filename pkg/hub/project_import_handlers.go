@@ -19,14 +19,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 const (
@@ -40,10 +46,11 @@ const (
 
 // ProjectImportResponse is returned on 201 Created for a real import.
 type ProjectImportResponse struct {
-	Project   *store.Project                  `json:"project"`
-	Digest    string                          `json:"digest"`
-	Checklist []projecttransfer.ChecklistItem `json:"checklist,omitempty"`
-	Warnings  []string                        `json:"warnings,omitempty"`
+	Project      *store.Project                  `json:"project"`
+	Digest       string                          `json:"digest"`
+	SourceCommit string                          `json:"sourceCommit,omitempty"`
+	Checklist    []projecttransfer.ChecklistItem `json:"checklist,omitempty"`
+	Warnings     []string                        `json:"warnings,omitempty"`
 }
 
 // ProjectImportChecklistResponse is returned by
@@ -122,90 +129,181 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limits := s.projectBundleLimits()
-	r.Body = http.MaxBytesReader(w, r.Body, limits.MaxCompressedBytes+importMultipartOverheadBytes)
 
-	mr, err := r.MultipartReader()
-	if err != nil {
-		BadRequest(w, "Expected multipart/form-data request: "+err.Error())
+	mediaType, _, parseCTErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if parseCTErr != nil {
+		BadRequest(w, "Expected multipart/form-data or application/json request")
 		return
 	}
 
 	var (
-		req    projecttransfer.ImportRequest
-		bundle *projectbundle.Bundle
+		req          projecttransfer.ImportRequest
+		bundle       *projectbundle.Bundle
+		fetchedDir   string
+		sourceCommit string
+		bundleSource = "upload"
 	)
 	defer func() {
 		if bundle != nil {
 			_ = bundle.Close()
 		}
+		if fetchedDir != "" {
+			_ = os.RemoveAll(fetchedDir)
+		}
 	}()
 
-	for {
-		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
+	switch mediaType {
+	case "application/json":
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		raw, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
 			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				writeError(w, http.StatusRequestEntityTooLarge, projectbundle.ErrCodeBundleTooLarge,
-					"Uploaded bundle exceeds maximum size limit", nil)
+			if errors.As(readErr, &maxErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, ErrCodeInvalidRequest,
+					"JSON import request body exceeds maximum size limit", nil)
 				return
 			}
-			BadRequest(w, "Failed to read multipart form: "+err.Error())
+			BadRequest(w, "Failed to read request body: "+readErr.Error())
+			return
+		}
+		if len(strings.TrimSpace(string(raw))) == 0 {
+			ValidationError(w, "sourceUrl is required for JSON import requests", map[string]interface{}{"field": "sourceUrl"})
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			BadRequest(w, "Invalid request JSON: "+err.Error())
+			return
+		}
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			BadRequest(w, "Invalid request JSON: trailing data")
 			return
 		}
 
-		switch part.FormName() {
-		case "request":
-			raw, readErr := io.ReadAll(io.LimitReader(part, 1<<20))
-			_ = part.Close()
-			if readErr != nil {
-				BadRequest(w, "Failed to read request part: "+readErr.Error())
+		sourceURL := strings.TrimSpace(req.SourceURL)
+		if sourceURL == "" {
+			ValidationError(w, "sourceUrl is required for JSON import requests", map[string]interface{}{"field": "sourceUrl"})
+			return
+		}
+		if hasBundleControlChars(sourceURL) {
+			ValidationError(w, "sourceUrl must not contain control characters", map[string]interface{}{"field": "sourceUrl"})
+			return
+		}
+
+		// Enforce remote import source policy via #1421 seam (S5, AC-S7).
+		if s.workstation {
+			if !config.IsRemoteURI(sourceURL) {
+				BadRequest(w, "sourceUrl must be a remote URI (http://, https://, or rclone)")
 				return
 			}
-			if len(strings.TrimSpace(string(raw))) > 0 {
-				dec := json.NewDecoder(bytes.NewReader(raw))
-				dec.DisallowUnknownFields()
-				if err := dec.Decode(&req); err != nil {
-					BadRequest(w, "Invalid request JSON: "+err.Error())
-					return
-				}
-				if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-					BadRequest(w, "Invalid request JSON: trailing data")
-					return
-				}
-			}
-		case "bundle":
-			if bundle != nil {
-				_ = part.Close()
-				BadRequest(w, "Multiple bundle parts are not allowed")
+		} else if s.refuseImportSource(w, sourceURL) {
+			return
+		}
+
+		fetched, fetchErr := s.fetchRemoteForImportWithResult(ctx, store.TemplateScopeProject, "", sourceURL)
+		if fetchErr != nil {
+			s.writeRemoteProjectImportFetchError(w, fetchErr)
+			return
+		}
+		fetchedDir = fetched.Path
+		sourceCommit = fetched.Commit
+		bundleSource = sanitizeBundleSourceProvenance(sourceURL, sourceCommit)
+
+		b, readErr := projectbundle.ReadDir(fetchedDir, limits)
+		if readErr != nil {
+			if writeBundleError(w, readErr) {
 				return
 			}
-			b, readErr := projectbundle.Read(part, limits)
-			_ = part.Close()
-			if readErr != nil {
+			BadRequest(w, "Failed to read bundle from remote source")
+			return
+		}
+		bundle = b
+
+	case "multipart/form-data":
+		r.Body = http.MaxBytesReader(w, r.Body, limits.MaxCompressedBytes+importMultipartOverheadBytes)
+
+		mr, err := r.MultipartReader()
+		if err != nil {
+			BadRequest(w, "Expected multipart/form-data request: "+err.Error())
+			return
+		}
+
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
 				var maxErr *http.MaxBytesError
-				if errors.As(readErr, &maxErr) {
+				if errors.As(err, &maxErr) {
 					writeError(w, http.StatusRequestEntityTooLarge, projectbundle.ErrCodeBundleTooLarge,
 						"Uploaded bundle exceeds maximum size limit", nil)
 					return
 				}
-				if writeBundleError(w, readErr) {
-					return
-				}
-				BadRequest(w, "Failed to read bundle: "+readErr.Error())
+				BadRequest(w, "Failed to read multipart form: "+err.Error())
 				return
 			}
-			bundle = b
-		default:
-			_, _ = io.Copy(io.Discard, part)
-			_ = part.Close()
-		}
-	}
 
-	if bundle == nil {
-		ValidationError(w, "bundle part is required", map[string]interface{}{"field": "bundle"})
+			switch part.FormName() {
+			case "request":
+				raw, readErr := io.ReadAll(io.LimitReader(part, 1<<20))
+				_ = part.Close()
+				if readErr != nil {
+					BadRequest(w, "Failed to read request part: "+readErr.Error())
+					return
+				}
+				if len(strings.TrimSpace(string(raw))) > 0 {
+					dec := json.NewDecoder(bytes.NewReader(raw))
+					dec.DisallowUnknownFields()
+					if err := dec.Decode(&req); err != nil {
+						BadRequest(w, "Invalid request JSON: "+err.Error())
+						return
+					}
+					if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+						BadRequest(w, "Invalid request JSON: trailing data")
+						return
+					}
+				}
+			case "bundle":
+				if bundle != nil {
+					_ = part.Close()
+					BadRequest(w, "Multiple bundle parts are not allowed")
+					return
+				}
+				b, readErr := projectbundle.Read(part, limits)
+				_ = part.Close()
+				if readErr != nil {
+					var maxErr *http.MaxBytesError
+					if errors.As(readErr, &maxErr) {
+						writeError(w, http.StatusRequestEntityTooLarge, projectbundle.ErrCodeBundleTooLarge,
+							"Uploaded bundle exceeds maximum size limit", nil)
+						return
+					}
+					if writeBundleError(w, readErr) {
+						return
+					}
+					BadRequest(w, "Failed to read bundle: "+readErr.Error())
+					return
+				}
+				bundle = b
+			default:
+				_, _ = io.Copy(io.Discard, part)
+				_ = part.Close()
+			}
+		}
+
+		if strings.TrimSpace(req.SourceURL) != "" {
+			ValidationError(w, "sourceUrl cannot be combined with a multipart bundle upload", map[string]interface{}{"field": "sourceUrl"})
+			return
+		}
+		if bundle == nil {
+			ValidationError(w, "bundle part is required", map[string]interface{}{"field": "bundle"})
+			return
+		}
+
+	default:
+		BadRequest(w, "Expected multipart/form-data or application/json request")
 		return
 	}
 
@@ -221,6 +319,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	plan.SourceCommit = sourceCommit
 	importedSettings := s.validateImportPlan(ctx, bundle, plan)
 
 	if req.DryRun {
@@ -263,8 +362,36 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
 			"Bundle digest does not match expectedDigest",
 			map[string]interface{}{
-				"expectedDigest": req.ExpectedDigest,
+				"expectedDigest": escapeBundleControlChars(req.ExpectedDigest),
 				"actualDigest":   bundle.Digest,
+			})
+		return
+	}
+
+	// Pin expectedSourceCommit for remote SCM imports so preview -> apply cannot
+	// silently advance to a different commit (TOCTOU protection, §4.5, §4.7 S4).
+	expectedCommit := strings.TrimSpace(req.ExpectedSourceCommit)
+	if sourceCommit != "" {
+		if expectedCommit == "" {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+				"expectedSourceCommit is required for non-dryRun remote SCM import",
+				map[string]interface{}{"field": "expectedSourceCommit"})
+			return
+		}
+		if expectedCommit != sourceCommit {
+			writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
+				"Remote source commit does not match expectedSourceCommit",
+				map[string]interface{}{
+					"expectedSourceCommit": escapeBundleControlChars(expectedCommit),
+					"actualSourceCommit":   sourceCommit,
+				})
+			return
+		}
+	} else if expectedCommit != "" {
+		writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
+			"expectedSourceCommit was specified, but the import source did not resolve to a commit SHA",
+			map[string]interface{}{
+				"expectedSourceCommit": escapeBundleControlChars(expectedCommit),
 			})
 		return
 	}
@@ -292,7 +419,83 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.executeProjectImport(ctx, w, userIdent.ID(), bundle, plan, req, importedSettings)
+	s.executeProjectImport(ctx, w, userIdent.ID(), bundle, plan, req, importedSettings, bundleSource, sourceCommit)
+}
+
+func (s *Server) writeRemoteProjectImportFetchError(w http.ResponseWriter, err error) {
+	if writeImportRateLimitError(w, err) {
+		return
+	}
+	if errors.Is(err, config.ErrImportSourceNotAllowed) {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
+		return
+	}
+	if errors.Is(err, config.ErrRemoteFetchLimit) {
+		writeError(w, http.StatusRequestEntityTooLarge, projectbundle.ErrCodeBundleTooLarge,
+			importFetchErrorMessage(err), nil)
+		return
+	}
+	if errors.Is(err, config.ErrRemoteDownloadTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, http.StatusGatewayTimeout, "remote_fetch_timeout",
+			importFetchErrorMessage(err), nil)
+		return
+	}
+	writeError(w, http.StatusBadRequest, "import_failed", importFetchErrorMessage(err), nil)
+}
+
+func hasBundleControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
+}
+
+func escapeBundleControlChars(s string) string {
+	if !hasBundleControlChars(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			_, _ = fmt.Fprintf(&b, `\x%02x`, r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// sanitizeBundleSourceProvenance returns a credential-free, query-free,
+// control-character-free provenance string for AnnotationBundleSource and
+// audit logs (e.g. "https://github.com/owner/repo/tree/main/bundle@<sha>").
+func sanitizeBundleSourceProvenance(rawURL, sourceCommit string) string {
+	clean := strings.TrimSpace(rawURL)
+	if clean == "" {
+		return "upload"
+	}
+	if !strings.HasPrefix(clean, ":") {
+		stripped := util.StripGitURLCredentials(clean)
+		if u, err := url.Parse(stripped); err == nil && u.Scheme != "" {
+			u.User = nil
+			u.RawQuery = ""
+			u.Fragment = ""
+			clean = u.String()
+		} else {
+			clean = stripped
+		}
+	}
+	clean = escapeBundleControlChars(clean)
+	const maxURLLen = 512
+	if len(clean) > maxURLLen {
+		clean = clean[:maxURLLen]
+	}
+	if sourceCommit != "" {
+		return clean + "@" + escapeBundleControlChars(sourceCommit)
+	}
+	return clean
 }
 
 func (s *Server) authorizeProjectBundleImport(ctx context.Context, w http.ResponseWriter) (UserIdentity, error) {

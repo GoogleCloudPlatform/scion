@@ -92,27 +92,6 @@ func TestValidateProjectID(t *testing.T) {
 	}
 }
 
-func TestReadProjectMarker_RejectsMalformedProjectID(t *testing.T) {
-	for _, tt := range malformedProjectIDs {
-		if strings.TrimSpace(tt.id) == "" {
-			continue // covered by the missing-field check
-		}
-		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), ".scion")
-			if err := WriteProjectMarker(path, &ProjectMarker{
-				ProjectID:   tt.id,
-				ProjectName: "proj",
-				ProjectSlug: "proj",
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if m, err := ReadProjectMarker(path); err == nil {
-				t.Fatalf("ReadProjectMarker() project-id = %q, nil; want an error", m.ProjectID)
-			}
-		})
-	}
-}
-
 func TestReadProjectID_ValidValuesRoundTrip(t *testing.T) {
 	for _, id := range validProjectIDs {
 		t.Run(id, func(t *testing.T) {
@@ -126,25 +105,6 @@ func TestReadProjectID_ValidValuesRoundTrip(t *testing.T) {
 			}
 			if got != id {
 				t.Errorf("ReadProjectID() = %q, want %q", got, id)
-			}
-		})
-	}
-}
-
-func TestReadProjectMarker_ValidValuesRoundTrip(t *testing.T) {
-	for _, id := range validProjectIDs {
-		t.Run(id, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), ".scion")
-			want := &ProjectMarker{ProjectID: id, ProjectName: "My Project", ProjectSlug: "my-project"}
-			if err := WriteProjectMarker(path, want); err != nil {
-				t.Fatal(err)
-			}
-			got, err := ReadProjectMarker(path)
-			if err != nil {
-				t.Fatalf("ReadProjectMarker() error: %v", err)
-			}
-			if *got != *want {
-				t.Errorf("ReadProjectMarker() = %+v, want %+v", *got, *want)
 			}
 		})
 	}

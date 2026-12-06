@@ -947,20 +947,6 @@ func isUnmeasuredTokenStatus(tokenStatus string) bool {
 	}
 }
 
-func hasSummableTokenOverflow(ev *store.UsageEvent) bool {
-	var sum int64
-	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
-		if p == nil || *p <= 0 {
-			continue
-		}
-		if *p > math.MaxInt64-sum {
-			return true
-		}
-		sum += *p
-	}
-	return false
-}
-
 // classifyEventCost is the single pure classification choke point for Track 1
 // ingest pricing. It applies the unmeasured-token rule before any resolver
 // branch, maps resolver/provider errors explicitly, and forwards
@@ -986,10 +972,11 @@ func classifyEventCost(ev *store.UsageEvent, res *pricing.Resolver, resolveErr e
 		if errors.Is(resolveErr, hubpricing.ErrConfigInvalid) {
 			reason = hubpricing.UnpricedReasonConfigInvalid
 		}
+		_, overflow := telemetrycontract.SumNonNegativeTokens(ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite)
 		return eventCostClassification{
 			CostSource:     string(pricing.CostSourceUnpriced),
 			UnpricedReason: reason,
-			Malformed:      hasSummableTokenOverflow(ev) || ev.Calls != 0,
+			Malformed:      overflow || ev.Calls != 0,
 		}
 	}
 

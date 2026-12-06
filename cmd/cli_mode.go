@@ -456,7 +456,7 @@ func hideOtherModeFlags(root *cobra.Command, mode CLIMode) {
 func checkFlagsForMode(cmd *cobra.Command, mode CLIMode) error {
 	var err error
 	cmd.Flags().Visit(func(f *pflag.Flag) {
-		if err != nil {
+		if err != nil || !f.Changed {
 			return
 		}
 		if m := flagModeOf(f); m != "" && m != mode {

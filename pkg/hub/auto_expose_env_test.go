@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -178,9 +179,9 @@ func TestCreateAgent_AppliedEnvDoesNotAliasInlineEnv(t *testing.T) {
 		requestEnv:  map[string]string{"OTHER": "x"},
 	})
 
-	assert.Equal(t, map[string]string{"OTHER": "x"}, inlineEnv(ag), "InlineConfig.Env")
-	assert.Equal(t, map[string]string{"OTHER": "x"}, createInputsEnv(ag), "CreateInputs.InlineConfig.Env")
-	assert.Equal(t, map[string]string{"OTHER": "x", aeKey: "true"}, ag.AppliedConfig.Env, "AppliedConfig.Env")
+	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x"}, inlineEnv(ag), "InlineConfig.Env")
+	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x"}, createInputsEnv(ag), "CreateInputs.InlineConfig.Env")
+	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x", aeKey: "true"}, ag.AppliedConfig.Env, "AppliedConfig.Env")
 }
 
 func TestResolveAutoExposeEnv(t *testing.T) {
@@ -200,7 +201,7 @@ func TestResolveAutoExposeEnv(t *testing.T) {
 	t.Run("project fills a nil env", func(t *testing.T) {
 		ac := &store.AgentAppliedConfig{}
 		resolveAutoExposeEnv(ac, project("false"), nil)
-		assert.Equal(t, map[string]string{aeKey: "false"}, ac.Env)
+		testutil.AssertEnvMapEqual(t, map[string]string{aeKey: "false"}, ac.Env)
 	})
 	t.Run("unparsable annotation leaves env alone", func(t *testing.T) {
 		ac := &store.AgentAppliedConfig{Env: map[string]string{aeKey: "false"}}
@@ -211,7 +212,7 @@ func TestResolveAutoExposeEnv(t *testing.T) {
 		resolveAutoExposeEnv(nil, project("true"), nil)
 		ac := &store.AgentAppliedConfig{}
 		resolveAutoExposeEnv(ac, nil, nil)
-		assert.Nil(t, ac.Env)
+		testutil.AssertEnvMapNil(t, ac.Env)
 	})
 }
 

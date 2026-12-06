@@ -14,6 +14,23 @@
 
 package hub
 
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+
+// newTestDelegatedAgentIdentity constructs a *DelegatedAgentIdentity for tests
+// via NewDelegatedAgentIdentity so staying hub tests do not reference
+// unexported fields of DelegatedAgentIdentity.
+func newTestDelegatedAgentIdentity(agentID, projectID, authorizingUserID, grantID string) *DelegatedAgentIdentity {
+	return NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{},
+		&store.AgentDelegationGrant{
+			ID:             grantID,
+			AgentID:        agentID,
+			AgentProjectID: projectID,
+			IssuerUserID:   authorizingUserID,
+		},
+	)
+}
+
 // identityInventoryExpectation is the classified inventory of every non-test
 // pkg/hub/... concrete type that implements Identity, keyed by the type's
 // declared name. attested records AncestryIsHubAttested's planned outcome. A
@@ -37,7 +54,7 @@ var identityInventoryExpectation = map[string]bool{
 	"FederatedUserIdentity":    false,
 	"FederatedAgentIdentity":   false,
 	"FederatedServiceIdentity": false,
-	"hubDeliveryIdentity":      false,
+	"HubDeliveryIdentity":      false,
 	"DelegatedAgentIdentity":   false,
 	"VisitorIdentity":          false,
 }

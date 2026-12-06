@@ -60,6 +60,23 @@ export interface ManagedRuleLink {
   detach?: ManagedRuleDetachConfig;
 }
 
+export interface SourceFieldDescriptor {
+  /** Full CEL path (e.g. 'event.attributes.status_to' or 'event.lists.labels_added'). */
+  path: string;
+  /** Optional brief description shown as tooltip/hint. */
+  description?: string;
+}
+
+/**
+ * Interim stop-gap field palette for Advanced (CEL) authoring until a
+ * server-side trigger field declarations endpoint exists.
+ */
+export interface SourceFieldPalette {
+  eventTypes?: readonly string[];
+  attributes?: readonly SourceFieldDescriptor[];
+  lists?: readonly SourceFieldDescriptor[];
+}
+
 export interface SourceKindRegistration {
   /** Human-readable label shown in the source kind selector. */
   label: string;
@@ -95,6 +112,13 @@ export interface SourceKindRegistration {
    * the Create dialog shows a redirect notice with a CEL escape.
    */
   createRedirect?: (projectId: string, presetId?: string) => string | null;
+  /**
+   * Interim stop-gap field palette for Advanced (CEL) authoring until a
+   * server-side trigger field declarations endpoint exists. Pure data only;
+   * chips insert text into the event types or CEL expression without
+   * validation, completion, or dialect logic.
+   */
+  fieldPalette?: SourceFieldPalette;
 }
 
 export interface SourceCardContext {
@@ -122,7 +146,7 @@ export interface SourceEntryPointsContext {
  * page Endpoints tab.
  *
  * Built-in webhook endpoints always render in the Endpoints tab. Non-webhook
- * source providers (for example an app-shaped integration such as Jira) plug
+ * source providers (for example an app-shaped integration) plug
  * in without modifying `project-triggers.ts` by:
  * 1. Calling `registerSourceEntryPoints(sourceKind, { isEnabled, load, render })`
  *    from their provider registration module (imported by `source-providers.ts`).
@@ -373,7 +397,7 @@ export function registerSourceCard(sourceKind: string, entry: SourceCardRegistra
 
 /**
  * Registers a source's entry-point section in the Triggers page Endpoints tab.
- * Future non-webhook sources (e.g. Jira) call this from their provider
+ * Non-webhook sources call this from their provider
  * registration module (bootstrapped by `source-providers.ts`) so they appear
  * alongside webhook endpoints without modifying `project-triggers.ts`.
  * Returns an unregister function.

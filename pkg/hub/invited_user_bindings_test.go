@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -127,7 +128,7 @@ func TestInvitedUser_PreRecordedBindings_InertUntilSignIn(t *testing.T) {
 	member, _, err := f.srv.authzService.ProjectMembershipEvidence(ctx,
 		principalContextForIdentity(NewAuthenticatedUser(f.carol.ID, f.carol.Email, "", f.carol.Role, string(ClientTypeWeb))), f.project.ID)
 	assert.False(t, member)
-	assert.ErrorIs(t, err, ErrProjectAccessDenied)
+	assert.ErrorIs(t, err, authz.ErrProjectAccessDenied)
 
 	// First sign-in activates the same row.
 	signedIn, err := f.srv.provisionUser(ctx, &ExternalUserInfo{Email: f.carol.Email, DisplayName: "Carol"})
@@ -235,7 +236,7 @@ func (s *getUserCountingStore) GetUser(ctx context.Context, id string) (*store.U
 func TestDecide_AccountStatusGate_LookupFaultDenies(t *testing.T) {
 	srv, s, alice, _, project := setupDemoPolicyTest(t)
 	counting := &getUserCountingStore{Store: s}
-	srv.authzService.store = counting
+	srv.setTestAuthzStore(counting)
 	ident := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, string(ClientTypeWeb))
 
 	d := decidePerm(srv.authzService, ident, projectResource(project), ActionRead, "project.read", false)
@@ -255,7 +256,7 @@ func TestDecide_AccountStatusGate_LookupFaultDenies(t *testing.T) {
 func TestDecide_AccountStatusGate_UsesInputMemo(t *testing.T) {
 	srv, s, alice, _, project := setupDemoPolicyTest(t)
 	counting := &getUserCountingStore{Store: s}
-	srv.authzService.store = counting
+	srv.setTestAuthzStore(counting)
 	ident := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, string(ClientTypeWeb))
 	req := AuthzRequest{
 		Principal:  principalContextForIdentity(ident),
@@ -265,6 +266,9 @@ func TestDecide_AccountStatusGate_UsesInputMemo(t *testing.T) {
 		Permission: "project.read",
 	}
 
+	// Warm the clamping store's per-user kindCache so the unmemoized count
+	// below measures only the account-status gate's GetUser calls.
+	require.True(t, srv.authzService.Decide(context.Background(), req).Allowed)
 	before := counting.calls.Load()
 	for i := 0; i < 3; i++ {
 		require.True(t, srv.authzService.Decide(context.Background(), req).Allowed)

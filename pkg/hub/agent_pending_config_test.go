@@ -23,6 +23,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,14 +51,14 @@ func TestConfigPatchSubset(t *testing.T) {
 	assert.Equal(t, "m", t1.cfg.Model)
 	assert.Empty(t, t1.cfg.SystemPrompt, "a key outside the subset is zeroed")
 	require.NotNil(t, t1.cfg.Env, "an explicit empty env stays an empty map, not absent")
-	assert.Empty(t, t1.cfg.Env)
+	testutil.AssertEnvMapEmpty(t, t1.cfg.Env)
 	assert.NotContains(t, t1.raw, "not_a_key", "keys the table does not know are dropped")
 
 	t2 := p.subset(func(f agentEditField) bool { return f.Tier == EditTierProvision })
 	assert.Equal(t, map[string]bool{"system_prompt": true}, t2.present)
 	assert.Equal(t, "be brief", t2.cfg.SystemPrompt)
 	assert.Empty(t, t2.cfg.Model)
-	assert.Nil(t, t2.cfg.Env)
+	testutil.AssertEnvMapNil(t, t2.cfg.Env)
 	assert.Contains(t, t2.raw, "System_Prompt", "the raw key keeps the request's spelling")
 
 	assert.Equal(t, "m", p.cfg.Model, "the original is left as it was")
@@ -164,7 +165,7 @@ func TestCloneAppliedConfigCopiesEnvDeeply(t *testing.T) {
 	}
 	cp := cloneAppliedConfig(ac)
 	require.NotNil(t, cp)
-	assert.Equal(t, map[string]string{"A": "1"}, cp.Env, "Env is copied, not redacted")
+	testutil.AssertEnvMapEqual(t, map[string]string{"A": "1"}, cp.Env, "Env is copied, not redacted")
 	cp.Env["A"] = "2"
 	cp.InlineConfig.Model = "x"
 	assert.Equal(t, "1", ac.Env["A"])

@@ -166,10 +166,10 @@ func TestSkillProgenyRead_Conditions(t *testing.T) {
 			// allowed for any agent through the unrelated synthetic
 			// agent-skill-catalog kernel binding (ptone/scion#1968), which
 			// would otherwise mask what this grant does or does not admit.
-			out := authz.evaluateRelationshipCandidates(ctx,
+			out := authz.EvaluateRelationshipCandidates(ctx,
 				principalContextForIdentity(tc.identity), tc.resource, tc.action, tc.perm, nil, false, nil)
-			got := out.accepted != nil && out.accepted.Allowed
-			assert.Equal(t, tc.want, got, "candidates: %+v", out.results)
+			got := out.Accepted() != nil && out.Accepted().Allowed
+			assert.Equal(t, tc.want, got, "candidates: %+v", out.Results())
 
 			if tc.want {
 				return
@@ -178,18 +178,19 @@ func TestSkillProgenyRead_Conditions(t *testing.T) {
 			// not at RelationshipRejectExecutionProject: a stage-order
 			// regression that made execution-project run first would still
 			// leave got == false (vacuously) without this check.
+			results := out.Results()
 			var progeny *RelationshipCandidateResult
-			for i := range out.results {
-				if out.results[i].Rule == RelationshipRuleProgeny {
-					progeny = &out.results[i]
+			for i := range results {
+				if results[i].Rule == RelationshipRuleProgeny {
+					progeny = &results[i]
 					break
 				}
 			}
 			if tc.rejectedBy == noProgenyCandidate {
-				assert.Nil(t, progeny, "expected no progeny candidate: %+v", out.results)
+				assert.Nil(t, progeny, "expected no progeny candidate: %+v", results)
 				return
 			}
-			if assert.NotNil(t, progeny, "expected a progeny candidate: %+v", out.results) {
+			if assert.NotNil(t, progeny, "expected a progeny candidate: %+v", results) {
 				assert.Equal(t, tc.rejectedBy, progeny.RejectedBy)
 			}
 		})

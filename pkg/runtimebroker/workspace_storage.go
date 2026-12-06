@@ -103,8 +103,17 @@ func StorageVolume(layout projectfs.Layout) *api.BrokerVolumeWorkspaceStorage {
 }
 
 // defaultProfile returns the broker's default (active) profile name, as
-// reported on every heartbeat, or nil when it is unknown.
+// reported on every heartbeat, or nil when it is unknown. When a co-located
+// settings overlay is installed, it reads the overlaid active profile from
+// effective settings so heartbeats match co-located registration and dispatch
+// instead of overwriting DefaultProfile with the startup file value.
 func (s *Server) defaultProfile() *string {
+	if config.GetGlobalSettingsOverlay() != nil {
+		if vs, err := globalEffectiveSettings(); err == nil && vs != nil {
+			name := vs.ActiveProfile
+			return &name
+		}
+	}
 	return s.config.DefaultProfile
 }
 

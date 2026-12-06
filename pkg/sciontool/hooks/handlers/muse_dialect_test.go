@@ -1585,7 +1585,7 @@ func TestConfigureMuseProbeCmdSetsHardenedEnvAndProcessGroup(t *testing.T) {
 
 	wantEnv := rootexec.Env("MUSE_NO_AUTO_UPDATE=1")
 	if !slices.Equal(cmd.Env, wantEnv) {
-		t.Fatalf("cmd.Env = %v, want %v", cmd.Env, wantEnv)
+		t.Fatalf("cmd.Env mismatch: %s", testutil.DiffEnvSlices(wantEnv, cmd.Env))
 	}
 	for _, kv := range cmd.Env {
 		if strings.HasPrefix(kv, "SCION_PROBE_TEST_LEAK=") {

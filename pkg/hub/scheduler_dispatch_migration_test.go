@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,7 +84,7 @@ func TestDispatchAgentEventHandler_UserAuthoredChildRoleSurvivesMigration(t *tes
 	require.NoError(t, err)
 	require.True(t, reqNoAuth.NoAuth)
 	require.Empty(t, reqNoAuth.ResolvedSecrets)
-	require.NotContains(t, reqNoAuth.ResolvedEnv, "API_KEY")
+	testutil.RequireEnvMapNotContainsKey(t, reqNoAuth.ResolvedEnv, "API_KEY")
 
 	require.NoError(t, s.Migrate(ctx))
 

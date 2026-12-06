@@ -1089,6 +1089,17 @@ type AgentStore interface {
 	// claimUntil). Returns ErrIdleSuspendPrecondition when any guard fails.
 	ClaimIdleSuspend(ctx context.Context, agentID string, cond IdleSuspendCondition) (prior RunIntent, at time.Time, claimUntil time.Time, err error)
 
+	// ClaimStalledSuspend atomically checks that agentID still satisfies cond on
+	// the locked row (phase=running, activity=stalled, stalled_from_activity !=
+	// initializing, matching run_id, stale live work, no start/delete/
+	// reincarnation/active auto-suspend claim, and suspend_policy != never when
+	// RequireSuspendPolicyAuto is true), swaps run_intent to stopped, sets
+	// idle_suspend_claim_until to storeNow+cond.ClaimTTL, and records
+	// auto_suspend_claim_reason="stalled". Returns ErrAgentNeverSuspend when
+	// blocked by never_suspend, or ErrIdleSuspendPrecondition when any other
+	// guard fails (ptone/scion#9593).
+	ClaimStalledSuspend(ctx context.Context, agentID string, cond StalledSuspendCondition) (prior RunIntent, at time.Time, claimUntil time.Time, err error)
+
 	// ListExpiredIdleSuspendClaims returns non-deleted agents whose
 	// idle_suspend_claim_until is set and has expired on the store clock, with
 	// run_intent=stopped and phase stopping, stopped or error: idle suspends
@@ -2872,6 +2883,11 @@ type TemplateFilter struct {
 	// nil applies no restriction. Only the agent delegated credential's
 	// list sets it (.design/agent-delegation.md §11.8).
 	ProjectIDs []string
+	// AccessScope, when non-nil, pushes the caller's read boundary into the
+	// store query before COUNT and LIMIT (ptone/scion#1965). Excluded from
+	// JSON serialization so cursor bindings depend only on query parameters
+	// and caller identity.
+	AccessScope *CatalogAccessScope `json:"-"`
 }
 
 // HarnessConfigStore defines harness config persistence operations.
@@ -2947,6 +2963,33 @@ type HarnessConfigFilter struct {
 	// path starts with this value (used to find legacy rows nested under a
 	// legacy path, such as pre-blob clones at <slug path>/<clone id>).
 	StoragePathPrefix string
+	// AccessScope, when non-nil, pushes the caller's read boundary into the
+	// store query before COUNT and LIMIT (ptone/scion#1965). Excluded from
+	// JSON serialization so cursor bindings depend only on query parameters
+	// and caller identity.
+	AccessScope *CatalogAccessScope `json:"-"`
+}
+
+// CatalogAccessScope narrows a template or harness-config list query to the
+// rows a specific caller may read, applied in the store query before COUNT
+// and LIMIT/cursor pagination (ptone/scion#1965). A nil AccessScope applies
+// no restriction (unfiltered/admin view); a non-nil zero-value scope matches
+// no rows (fail-closed).
+type CatalogAccessScope struct {
+	// IncludeHubScope matches hub-scoped ("global") catalog items.
+	IncludeHubScope bool
+	// CallerID, when non-empty, matches user-scoped items owned by CallerID
+	// (scope = "user" AND owner_id = CallerID), preserving exact parity with
+	// RelationshipRuleOwner.
+	CallerID string
+	// ProjectIDs matches project-scoped items whose scope_id is in the set
+	// (scope = "project" AND scope_id IN (ProjectIDs...)).
+	ProjectIDs []string
+	// AllExceptProjects, when true, grants unrestricted access across all
+	// scopes except project-scoped rows whose scope_id is in ExcludedProjectIDs.
+	// Used when an admin principal has project-scoped AccessConstraints.
+	AllExceptProjects  bool
+	ExcludedProjectIDs []string
 }
 
 // UserStore defines user persistence operations.
@@ -3860,8 +3903,9 @@ type NotificationStore interface {
 	GetLastNotificationStatus(ctx context.Context, subscriptionID string) (string, error)
 
 	// GetLastNotification returns the most recent notification for a given
-	// subscription, or (nil, nil) if no notifications exist.
-	GetLastNotification(ctx context.Context, subscriptionID string) (*Notification, error)
+	// subscription, optionally filtered to a specific agent when agentID is
+	// non-empty, or (nil, nil) if no notifications exist.
+	GetLastNotification(ctx context.Context, subscriptionID, agentID string) (*Notification, error)
 
 	// ClaimNotificationForDispatch atomically transitions a notification from
 	// dispatched=false to dispatched=true, returning claimed=true if this caller
@@ -4361,18 +4405,6 @@ type GitHubInstallationFilter struct {
 // =============================================================================
 // Messages (Bidirectional Human-Agent Messaging)
 // =============================================================================
-
-// LegacyThreadIDReader is an optional read-only interface implemented by store
-// backends while the retired messages.thread_id column still exists (P5e).
-// It allows pre-P5e migration/attribution readers (messaging/backfill.go,
-// server_attribution_report.go, and the message_hold_redrive pre-upgrade
-// fallback) to inspect legacy thread_id values without keeping ThreadID on
-// store.Message.
-//
-// TODO(P6): remove once messages.thread_id is dropped.
-type LegacyThreadIDReader interface {
-	GetMessageLegacyThreadIDs(ctx context.Context, ids []string) (map[string]string, error)
-}
 
 // MessageStore manages persisted structured messages.
 type MessageStore interface {

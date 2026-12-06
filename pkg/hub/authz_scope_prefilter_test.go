@@ -22,7 +22,6 @@ import (
 	"math/rand"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -509,18 +508,24 @@ func TestAuthzScopePrefilter_ParityMatrix(t *testing.T) {
 	})
 
 	t.Run("test_hub_admin_enabled_disabled_expired", func(t *testing.T) {
-		clamp, ok := srv.authzService.store.(*testFixtureGrantClamp)
-		require.True(t, ok, "expected testFixtureGrantClamp wrapping authz store")
+		origAuthz := srv.authzService
+		t.Cleanup(func() { srv.setTestAuthzService(origAuthz) })
 
-		origAdminTier := clamp.cache.adminTier
-		t.Cleanup(func() { clamp.cache.adminTier = origAdminTier })
+		setAdminTier := func(on bool) {
+			w := origAuthz.Wiring()
+			w.TestAdminTier.Enabled = func(string) bool { return on }
+			next := newAuthzServiceWith(origAuthz.Store(), origAuthz.Logger(), w)
+			next.SetDecisionAuditEmitter(origAuthz.DecisionAuditEmitter())
+			next.DecisionAuditSampleRate = origAuthz.DecisionAuditSampleRate
+			srv.setTestAuthzService(next)
+		}
 
-		clamp.cache.adminTier = func(string) bool { return true }
+		setAdminTier(true)
 		checkParity(t, ctx, userIdent(testHubAdminLive), false)
 		checkParity(t, ctx, userIdent(testHubAdminExpired), false)
 		checkParity(t, ctx, userIdent(testSuperAdmin), false)
 
-		clamp.cache.adminTier = func(string) bool { return false }
+		setAdminTier(false)
 		checkParity(t, ctx, userIdent(testHubAdminLive), false)
 		checkParity(t, ctx, userIdent(testSuperAdmin), false)
 	})
@@ -745,7 +750,7 @@ func TestAuthzScopePrefilter_RegressionGuard(t *testing.T) {
 				require.True(t, capabilityAllows(caps[i], ActionRead))
 			}
 
-			h := srv.authzService.inputsFor(memoCtx, bobIdent)
+			h := srv.authzService.InputsFor(memoCtx, bobIdent)
 			_, err = h.Principals()
 			require.NoError(t, err)
 			filtered, err := h.BindingsForProject(targetProjID)
@@ -917,7 +922,7 @@ func TestBindingScopeIndex_RandomKernelParity(t *testing.T) {
 		}
 
 		pid := projectIDForResource(res)
-		filtered := buildBindingScopeIndex(bs).buildForProject(pid)
+		filtered := buildBindingScopeIndex(bs).BuildForProject(pid)
 		require.Equal(t, len(filtered), cap(filtered), "iter %d: filtered slice must be clipped", iter)
 
 		perm := perms[rng.Intn(len(perms))]
@@ -955,57 +960,4 @@ func TestBindingScopeIndex_RandomKernelParity(t *testing.T) {
 		got := eval(filtered)
 		require.Equal(t, want, got, "iter %d mismatch pid=%q perm=%q res=%+v", iter, pid, perm, res)
 	}
-}
-
-// TestBindingsForProject_SliceIsolationAndRace verifies concurrent
-// BindingsForProject calls are race-free and returned slices are clipped so
-// caller appends cannot mutate cached memo backing arrays.
-func TestBindingsForProject_SliceIsolationAndRace(t *testing.T) {
-	bs := []*store.RoleBinding{
-		{ID: "s", ScopeType: ScopeTypeSystem},
-		{ID: "a", ScopeType: ScopeTypeProject, ScopeID: "p1"},
-		{ID: "b", ScopeType: ScopeTypeProject, ScopeID: "p2"},
-	}
-	m := &authzInputMemo{principals: map[principalKey]*memoEntry{}}
-	e := &memoEntry{bindings: bs, bindingsOK: true}
-	mk := func() *principalInputs {
-		return &principalInputs{
-			ctx:              context.Background(),
-			memo:             m,
-			principalsLoaded: true,
-			bindingsLoaded:   true,
-			bindingsVal:      bs,
-			bindingsEntry:    e,
-		}
-	}
-
-	var wg sync.WaitGroup
-	targets := []string{"p1", "p2", "", "p9"}
-	for i := 0; i < 64; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			out, err := mk().BindingsForProject(targets[i%len(targets)])
-			assert.NoError(t, err)
-			assert.Equal(t, len(out), cap(out), "returned slice must be clipped")
-			_ = append(out, &store.RoleBinding{ID: "evil", ScopeType: ScopeTypeSystem})
-		}(i)
-	}
-	wg.Wait()
-
-	out, err := mk().BindingsForProject("p1")
-	require.NoError(t, err)
-	assert.Equal(t, len(out), cap(out))
-	for _, b := range out {
-		assert.NotEqual(t, "evil", b.ID, "caller append must not leak into cached memo slice")
-	}
-
-	// Done ctx must return unfiltered slice cleanly without panicking.
-	doneCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	h := mk()
-	h.ctx = doneCtx
-	outDone, err := h.BindingsForProject("p1")
-	require.NoError(t, err)
-	assert.Len(t, outDone, len(bs))
 }

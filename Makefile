@@ -610,7 +610,7 @@ test-store-postgres-tail: test-store-postgres-env-check
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \
-		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres|TestAutoMigrateNoOp_Postgres|TestEnsureChatSearchTrigramIndex_Postgres|TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres)$$' \
+		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres|TestAutoMigrateNoOp_Postgres|TestMessagesLegacyColumnsDrop_Postgres|TestEnsureChatSearchTrigramIndex_Postgres|TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres)$$' \
 		./pkg/ent/entc/ > /tmp/test-launch-store-postgres-entc.log 2>&1; \
 	status=$$?; \
 	cat /tmp/test-launch-store-postgres-entc.log; \
@@ -796,6 +796,7 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestTriggers_ConcurrentCaps_Postgres \
 	TestWebhookIngress_ConcurrentPendingCap_Postgres \
 	TestNeverSuspend_QuotaConcurrencyAndIsolation_Postgres \
+	TestUpdateProject_ConcurrentLabelPatches_Postgres \
 	TestConduitHA_DeliverCrossNode \
 	TestConduitHA_FaultHooks \
 	TestConduitHA_2801_C2_BrokerPathCrossNode \
@@ -886,7 +887,8 @@ WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestUpdateTopic_ConcurrentLockOrder_Postgres \
 	TestTopicReads_MalformedConversationID_Postgres \
 	TestPromoteDM_DoesNotWriteThreadID_Postgres \
-	TestTopicActiveCount_UppercaseArchivedSibling_Postgres
+	TestTopicActiveCount_UppercaseArchivedSibling_Postgres \
+	TestTopicConversationLookupInProject_OtherProjectNotFound
 
 test-webchat-pkg-postgres:
 	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \

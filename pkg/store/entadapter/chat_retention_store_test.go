@@ -184,9 +184,6 @@ func (f *chatRetentionFixture) message(m chatRetentionMsg) string {
 	if m.conv != nil {
 		c.SetConversationID(*m.conv)
 	}
-	if m.thread != "" {
-		c.SetThreadID(m.thread)
-	}
 	row, err := c.Save(f.ctx)
 	require.NoError(f.t, err)
 	return row.ID.String()
@@ -708,46 +705,34 @@ func TestChatRetentionStore_SelectConversationMessages(t *testing.T) {
 	}
 	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &conv, state: "pending"})
 	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &conv, state: "deferred"})
-	byThread := []string{
-		f.message(chatRetentionMsg{project: project, created: at, thread: "topic-1"}),
-		f.message(chatRetentionMsg{project: project, created: at, thread: "topic-1"}),
-	}
-	_ = f.message(chatRetentionMsg{project: project, created: at, thread: "topic-1", state: "pending"})
-	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &other, thread: "topic-1"}) // re-keyed elsewhere
 	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &other})
-	_ = f.message(chatRetentionMsg{project: project, created: at, thread: "topic-2"})
 
 	sorted := func(ids []string) []string {
 		out := append([]string{}, ids...)
 		sort.Strings(out)
 		return out
 	}
-	got, err := f.st.SelectChatRetentionConversationMessages(f.ctx, conv.String(), "", 100)
+	got, err := f.st.SelectChatRetentionConversationMessages(f.ctx, conv.String(), 100)
 	require.NoError(t, err)
 	assert.Equal(t, sorted(byConv), sorted(candidateIDs(got)))
 	assert.Equal(t, project.String(), got[0].ProjectID)
 
-	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, "", "topic-1", 100)
+	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, conv.String(), 2)
 	require.NoError(t, err)
-	assert.Equal(t, sorted(byThread), sorted(candidateIDs(got)))
+	assert.Len(t, got, 2)
 
-	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, conv.String(), "topic-1", 100)
+	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, "", 100)
 	require.NoError(t, err)
-	assert.Equal(t, sorted(append(append([]string{}, byConv...), byThread...)), sorted(candidateIDs(got)))
+	assert.Empty(t, got)
 
-	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, conv.String(), "topic-1", 3)
-	require.NoError(t, err)
-	assert.Len(t, got, 3, "the limit spans both arms")
-
-	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, uuid.NewString(), "no-such-topic", 100)
+	got, err = f.st.SelectChatRetentionConversationMessages(f.ctx, uuid.NewString(), 100)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
 
 // TestChatRetentionStore_SelectConversationPage: the preview's page walk
-// of one deleted conversation (or a legacy topic's thread) returns its
-// messages in (created, id) order from a position, never pending or
-// deferred, with their thread; it takes exactly one of the two IDs.
+// of one deleted conversation returns its messages in (created, id) order
+// from a position, never pending or deferred.
 func TestChatRetentionStore_SelectConversationPage(t *testing.T) {
 	f := newChatRetentionFixture(t)
 	project := uuid.New()
@@ -756,23 +741,17 @@ func TestChatRetentionStore_SelectConversationPage(t *testing.T) {
 
 	var byConv []string
 	for i := 0; i < 5; i++ {
-		byConv = append(byConv, f.message(chatRetentionMsg{project: project, created: at.Add(time.Duration(i%3) * time.Minute), conv: &conv, thread: "topic-1"}))
+		byConv = append(byConv, f.message(chatRetentionMsg{project: project, created: at.Add(time.Duration(i%3) * time.Minute), conv: &conv}))
 	}
 	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &conv, state: "pending"})
 	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &other})
-	byThread := []string{
-		f.message(chatRetentionMsg{project: project, created: at, thread: "topic-1"}),
-		f.message(chatRetentionMsg{project: project, created: at.Add(time.Hour), thread: "topic-1"}),
-	}
-	_ = f.message(chatRetentionMsg{project: project, created: at, thread: "topic-1", state: "deferred"})
-	_ = f.message(chatRetentionMsg{project: project, created: at, conv: &other, thread: "topic-1"}) // re-keyed elsewhere
 
-	walk := func(convID, thread string, limit int) []store.ChatRetentionCandidate {
+	walk := func(convID string, limit int) []store.ChatRetentionCandidate {
 		t.Helper()
 		var out []store.ChatRetentionCandidate
 		var pos store.ChatRetentionPosition
 		for i := 0; i < 20; i++ {
-			got, err := f.st.SelectChatRetentionConversationPage(f.ctx, convID, thread, pos, limit)
+			got, err := f.st.SelectChatRetentionConversationPage(f.ctx, convID, pos, limit)
 			require.NoError(t, err)
 			out = append(out, got...)
 			if len(got) < limit {
@@ -783,7 +762,7 @@ func TestChatRetentionStore_SelectConversationPage(t *testing.T) {
 		t.Fatal("the walk did not end")
 		return nil
 	}
-	got := walk(conv.String(), "", 2)
+	got := walk(conv.String(), 2)
 	assert.ElementsMatch(t, byConv, candidateIDs(got))
 	assert.True(t, sort.SliceIsSorted(got, func(i, j int) bool {
 		if !got[i].Created.Equal(got[j].Created) {
@@ -791,24 +770,10 @@ func TestChatRetentionStore_SelectConversationPage(t *testing.T) {
 		}
 		return got[i].ID < got[j].ID
 	}), "(created, id) order")
-	assert.Equal(t, "topic-1", got[0].ThreadID)
 	assert.Equal(t, conv.String(), got[0].ConversationID)
 
-	got = walk("", "topic-1", 1)
-	assert.Equal(t, byThread, candidateIDs(got))
-
-	_, err := f.st.SelectChatRetentionConversationPage(f.ctx, conv.String(), "topic-1", store.ChatRetentionPosition{}, 10)
-	require.Error(t, err, "both IDs")
-	_, err = f.st.SelectChatRetentionConversationPage(f.ctx, "", "", store.ChatRetentionPosition{}, 10)
-	require.Error(t, err, "neither ID")
-
-	cands, err := f.st.SelectChatRetentionCandidates(f.ctx, at.Add(2*time.Hour), store.ChatRetentionPosition{}, 100)
-	require.NoError(t, err)
-	threads := map[string]string{}
-	for _, c := range cands {
-		threads[c.ID] = c.ThreadID
-	}
-	assert.Equal(t, "topic-1", threads[byThread[0]], "the main walk returns the thread too")
+	_, err := f.st.SelectChatRetentionConversationPage(f.ctx, "", store.ChatRetentionPosition{}, 10)
+	require.Error(t, err, "empty conversation ID")
 }
 
 // TestChatRetentionStore_ListRuns: runs are listed newest first, dry runs

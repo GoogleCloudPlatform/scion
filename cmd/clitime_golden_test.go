@@ -16,12 +16,15 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,8 +35,9 @@ import (
 
 // Golden tests for the global --tz/--utc flags. They run the real root
 // command, so flag parsing and the PersistentPreRunE zone resolution are
-// exercised, and they pin the process zone to Asia/Tokyo so a pass cannot
-// come from the host zone happening to match.
+// exercised, and they pin clitime's local zone fallback to Asia/Tokyo (without
+// mutating process-global time.Local) so a pass cannot come from the host zone
+// happening to match.
 
 // The API's UTC strings. The fractional seconds check that JSON output is
 // passed through byte for byte, not reformatted.
@@ -46,10 +50,10 @@ func pinLocalZone(t *testing.T, name string) {
 	t.Helper()
 	loc, err := time.LoadLocation(name)
 	require.NoError(t, err)
-	orig := time.Local
-	time.Local = loc
+	restore := clitime.SetLocalZone(loc)
+	clitime.SetZone(nil)
 	t.Cleanup(func() {
-		time.Local = orig
+		restore()
 		clitime.SetZone(nil)
 	})
 }
@@ -105,13 +109,13 @@ func runRootGolden(t *testing.T, args ...string) (string, error) {
 	restoreAllSilenceUsage(t)
 	origProject, origFormat := projectPath, outputFormat
 	origTZ, origUTC := displayTZ, displayUTC
-	origShowAll, origMsgJSON, origMsgLimit, origMsgAll := messagesIncludeRead, messagesJSON, messagesLimit, messagesAll
-	origSecretJSON, origSecretProject, origSecretBroker := secretOutputJSON, secretProjectScope, secretBrokerScope
+	origShowAll, origMsgJSON, origMsgLimit, origMsgAll := messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll
+	origSecretJSON, origSecretProject, origSecretBroker := outputJSONFlag, secretProjectScope, secretBrokerScope
 	t.Cleanup(func() {
 		projectPath, outputFormat = origProject, origFormat
 		displayTZ, displayUTC = origTZ, origUTC
-		messagesIncludeRead, messagesJSON, messagesLimit, messagesAll = origShowAll, origMsgJSON, origMsgLimit, origMsgAll
-		secretOutputJSON, secretProjectScope, secretBrokerScope = origSecretJSON, origSecretProject, origSecretBroker
+		messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll = origShowAll, origMsgJSON, origMsgLimit, origMsgAll
+		outputJSONFlag, secretProjectScope, secretBrokerScope = origSecretJSON, origSecretProject, origSecretBroker
 		rootCmd.SetArgs(nil)
 		rootCmd.SetErr(nil)
 	})
@@ -121,7 +125,7 @@ func runRootGolden(t *testing.T, args ...string) (string, error) {
 	resetTimeZoneFlagsChanged(t)
 	t.Cleanup(func() { resetTimeZoneFlagsChanged(t) })
 	displayTZ, displayUTC, outputFormat = "", false, ""
-	messagesIncludeRead, messagesJSON, messagesLimit, messagesAll, secretOutputJSON = false, false, 50, false, false
+	messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll = false, false, 50, false
 
 	var stderr bytes.Buffer
 	rootCmd.SetErr(&stderr)
@@ -302,4 +306,42 @@ func TestGlobalTimeZoneFlags_Registered(t *testing.T) {
 	require.NotNil(t, utc, "--utc must be a persistent root flag")
 	assert.Equal(t, "false", utc.DefValue)
 	assert.True(t, strings.Contains(tz.Usage, "IANA"))
+}
+
+// TestPinLocalZone_NoRaceWithConcurrentTimeNow guards against mutating the
+// process-global time.Local in pinLocalZone, which races under -race with any
+// background goroutine calling time.Now() (e.g. PreviewService.cleanupNonces
+// or lingering gRPC transports).
+func TestPinLocalZone_NoRaceWithConcurrentTimeNow(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	started := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		close(started)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+				_ = time.Now()
+				runtime.Gosched()
+			}
+		}
+	}()
+	<-started
+
+	// Run pinLocalZone inside a subtest so both setup and t.Cleanup run while
+	// the background goroutine is actively calling time.Now().
+	t.Run("pin and restore", func(t *testing.T) {
+		pinLocalZone(t, "Asia/Tokyo")
+		loc, err := clitime.ResolveZone("", false)
+		require.NoError(t, err)
+		assert.Equal(t, "Asia/Tokyo", loc.String())
+		assert.Equal(t, "Asia/Tokyo", clitime.Zone().String())
+	})
+
+	cancel()
+	wg.Wait()
 }

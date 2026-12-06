@@ -48,7 +48,6 @@ import (
 )
 
 var (
-	hubOutputJSON    bool
 	hubProjectsLimit = 500
 	hubProjectsAll   bool
 	hubBrokersLimit  = 50
@@ -390,16 +389,12 @@ func init() {
 	hubBrokersCmd.AddCommand(hubBrokersDeleteCmd)
 
 	// Common flags
-	hubStatusCmd.Flags().BoolVar(&hubOutputJSON, "json", false, "Output in JSON format")
-	hubProjectsCmd.Flags().BoolVar(&hubOutputJSON, "json", false, "Output in JSON format")
 	hubProjectsCmd.Flags().IntVar(&hubProjectsLimit, "limit", 500, "Maximum number of projects to show")
 	hubProjectsCmd.Flags().BoolVar(&hubProjectsAll, "all", false, "Return all projects without a limit")
-	hubBrokersCmd.Flags().BoolVar(&hubOutputJSON, "json", false, "Output in JSON format")
 	hubBrokersCmd.Flags().IntVar(&hubBrokersLimit, "limit", 50, "Maximum number of runtime brokers to show")
 	hubBrokersCmd.Flags().BoolVar(&hubBrokersAll, "all", false, "Return all runtime brokers without a limit")
 
 	// Project subcommand flags
-	hubProjectsInfoCmd.Flags().BoolVar(&hubOutputJSON, "json", false, "Output in JSON format")
 	hubProjectsDeleteCmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Answer Yes to the confirmation prompt (required to confirm when stdin is not a terminal)")
 	hubProjectsDeleteCmd.Flags().BoolVar(&nonInteractive, "non-interactive", false, "Non-interactive mode: implies --yes (answers Yes to every confirmation), errors on ambiguous prompts")
 	hubProjectsDeleteCmd.Flags().BoolVar(&hubProjectsDeleteForce, "force", false, "Delete the project even while it has agents that are not deleted yet; their records are removed and runtime deletes are best-effort")
@@ -408,13 +403,11 @@ func init() {
 	hubProjectCreateCmd.Flags().StringVar(&hubProjectCreateName, "name", "", "Human-friendly display name (defaults to repo name)")
 	hubProjectCreateCmd.Flags().StringVar(&hubProjectCreateBranch, "branch", "", "Base branch for the project (defaults to detected default branch, or main)")
 	hubProjectCreateCmd.Flags().StringVar(&hubProjectCreateMode, "workspace-mode", "", "Workspace mode: shared, per-agent or worktree-per-agent (git only); set at create time only")
-	hubProjectCreateCmd.Flags().BoolVar(&hubOutputJSON, "json", false, "Output in JSON format")
 	_ = hubProjectCreateCmd.RegisterFlagCompletionFunc("workspace-mode", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return []string{"shared", "per-agent", "worktree-per-agent"}, cobra.ShellCompDirectiveNoFileComp
 	})
 
 	// Broker subcommand flags
-	hubBrokersInfoCmd.Flags().BoolVar(&hubOutputJSON, "json", false, "Output in JSON format")
 	hubBrokersDeleteCmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Answer Yes to the confirmation prompt (required to confirm when stdin is not a terminal)")
 	hubBrokersDeleteCmd.Flags().BoolVar(&nonInteractive, "non-interactive", false, "Non-interactive mode: implies --yes (answers Yes to every confirmation), errors on ambiguous prompts")
 }
@@ -856,10 +849,6 @@ func hubStatusName(c *config.CLIContext, endpoint string) string {
 }
 
 func runHubStatus(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if hubOutputJSON {
-		outputFormat = "json"
-	}
 
 	// With a hub profile, report the profile session and gate on it.
 	if hubProfileSelected() {
@@ -1463,10 +1452,6 @@ func addProjectBrokersJSON(ctx context.Context, client hubclient.Client, project
 }
 
 func runHubProjects(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if hubOutputJSON {
-		outputFormat = "json"
-	}
 
 	// If a project name is provided, show info for that project
 	if len(args) == 1 {
@@ -1554,10 +1539,6 @@ func runHubProjects(cmd *cobra.Command, args []string) error {
 }
 
 func runHubProjectsInfo(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if hubOutputJSON {
-		outputFormat = "json"
-	}
 
 	projectName, client, uat, err := hubProjectsTarget(args)
 	if err != nil {
@@ -1831,10 +1812,6 @@ func runHubProjectsDelete(cmd *cobra.Command, args []string) error {
 }
 
 func runHubProjectCreate(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if hubOutputJSON {
-		outputFormat = "json"
-	}
 
 	if len(args) == 0 {
 		return runHubProjectCreateHubManaged()
@@ -2198,11 +2175,6 @@ func runHubBrokers(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Bridge --json flag to global --format
-	if hubOutputJSON {
-		outputFormat = "json"
-	}
-
 	_, client, err := loadHubClient()
 	if err != nil {
 		return err
@@ -2269,10 +2241,6 @@ func runHubBrokers(cmd *cobra.Command, args []string) error {
 }
 
 func runHubBrokersInfo(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if hubOutputJSON {
-		outputFormat = "json"
-	}
 
 	// Resolve project path to find project settings
 	resolvedPath, _, err := config.ResolveProjectPath(projectPath)
@@ -2847,17 +2815,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 	if err := config.UpdateSetting(resolvedPath, "hub.linked", "true", isGlobal); err != nil {
 		return fmt.Errorf("failed to save linked state: %w", err)
 	}
-	if !isGlobal {
-		// A git project records its repo root, so that project discovery
-		// can tell its config from an orphaned one.
-		if err := config.RecordGitWorkspace(resolvedPath); err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to record the workspace path: %v\n", err)
-		}
-	}
-	// A project the removed 'scion hub disable' (or hub.local_only) turned
-	// off gets the one-time notice, and the stale switch is cleared, as on
-	// the first command after upgrading.
-	hubsync.ClearStaleModeSettings(os.Stderr, resolvedPath, isGlobal)
 
 	// Record the link in the hub list: the project resolves to this hub
 	// from now on, whatever hub is current. No hub endpoint is written to
@@ -2878,31 +2835,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 
 	fmt.Println()
 	fmt.Printf("Project '%s' is now linked to the Hub.\n", projectName)
-
-	// Offer to import agents left in .scion/agents from local-only mode,
-	// only when there are any the Hub does not know. Only registrations are
-	// offered; hub agents missing locally are not removed.
-	hubCtx := &hubsync.HubContext{
-		Client:      client,
-		Endpoint:    endpoint,
-		Settings:    settings,
-		ProjectID:   effectiveHubProjectID,
-		ProjectPath: resolvedPath,
-		IsGlobal:    isGlobal,
-	}
-	if local, err := hubsync.GetLocalAgents(resolvedPath); err == nil && len(local) > 0 {
-		syncResult, err := hubsync.CompareAgents(ctx, hubCtx)
-		if err != nil {
-			fmt.Printf("Warning: failed to compare agents: %v\n", err)
-		} else if len(syncResult.ToRegister) > 0 {
-			plan := &hubsync.SyncResult{ToRegister: syncResult.ToRegister, ServerTime: syncResult.ServerTime}
-			if hubsync.ShowSyncAfterLinkPrompt(autoConfirm) && hubsync.ShowSyncPlan(plan, autoConfirm) {
-				if err := hubsync.ExecuteSync(ctx, hubCtx, plan, autoConfirm); err != nil {
-					fmt.Printf("Warning: failed to sync agents: %v\n", err)
-				}
-			}
-		}
-	}
 
 	// Offer to sync project templates to Hub
 	offerTemplateSyncOnLinkFn(resolvedPath, endpoint, effectiveHubProjectID, isGlobal)

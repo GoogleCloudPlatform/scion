@@ -490,9 +490,9 @@ func TestSAParentCeiling_PatchSourceCeilingDenied(t *testing.T) {
 	assert.Equal(t, string(DeniedByDelegationCeiling), decodeTargetAPIError(t, rec).Details["denied_by"])
 
 	// An agent source whose row cannot be read: 503.
-	saved := f.srv.authzService.store
-	f.srv.authzService.store = (&spcFaultStore{Store: saved, agentID: f.caller.ID}).asStore()
-	t.Cleanup(func() { f.srv.authzService.store = saved })
+	saved := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore((&spcFaultStore{Store: saved, agentID: f.caller.ID}).asStore())
+	t.Cleanup(func() { f.srv.setTestAuthzStore(saved) })
 	rec = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/a", nil).WithContext(
 		contextWithIdentity(context.Background(), dcAgentIdentity(f.caller.ID, f.proj.ID, AgentRoleFull)))
@@ -501,7 +501,7 @@ func TestSAParentCeiling_PatchSourceCeilingDenied(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 
 	// A session source records principal provenance.
-	f.srv.authzService.store = saved
+	f.srv.setTestAuthzStore(saved)
 	rec = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/a", nil).WithContext(
 		contextWithIdentity(context.Background(), NewAuthenticatedUser(f.owner.ID, f.owner.Email, "", "member", "web")))
@@ -517,9 +517,9 @@ func TestSAParentCeiling_PatchSourceCeilingDenied(t *testing.T) {
 func TestSAParentCeiling_PatchWithoutAssignModeSkipsSourceCeiling(t *testing.T) {
 	f := bypassAgentsSetup(t)
 	agent := pendingAgentForPatch(t, f, "sa-rec-block-patch")
-	saved := f.srv.authzService.store
-	f.srv.authzService.store = newMintAssignErrStore(saved)
-	t.Cleanup(func() { f.srv.authzService.store = saved })
+	saved := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(newMintAssignErrStore(saved))
+	t.Cleanup(func() { f.srv.setTestAuthzStore(saved) })
 	rec := patchGCPIdentityAsOwner(t, f, agent.ID, map[string]interface{}{"metadata_mode": store.GCPMetadataModeBlock})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, store.GCPMetadataModeBlock, mustGetAgent(t, f.store, agent.ID).AppliedConfig.GCPIdentity.MetadataMode)
@@ -829,9 +829,9 @@ func TestSAParentCeiling_ReincarnateRequestRecordsRequester(t *testing.T) {
 			append(ScopesForRole(AgentRoleBaseline), ScopeAgentLifecycle, ScopeAgentSAAssign)...)
 		// The requester's ceiling reads its own assignment rows; that read
 		// fails.
-		saved := srv.authzService.store
-		srv.authzService.store = newMintAssignErrStore(saved)
-		t.Cleanup(func() { srv.authzService.store = saved })
+		saved := srv.authzService.Store()
+		srv.setTestAuthzStore(newMintAssignErrStore(saved))
+		t.Cleanup(func() { srv.setTestAuthzStore(saved) })
 
 		// Every check before the claim passes under the fault: a dry run is
 		// planned.
@@ -871,7 +871,7 @@ func TestSAParentCeiling_MismatchedAssignmentWithholdsUntilReassigned(t *testing
 	})
 	assertParentCeilingDenied(t, f.eval(t), DenyCauseCeilingProvenanceStale)
 	agent := mustGetAgent(t, f.s, f.agent.ID)
-	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(context.Background(), agent, f.srv.authzService.mintCandidateScopes(agent))
+	scopes, err := f.srv.authzService.CeilingFilteredAgentScopes(context.Background(), agent, f.srv.authzService.MintCandidateScopes(agent))
 	require.NoError(t, err)
 	assert.NotContains(t, scopes, GCPTokenScopeForSA(f.sa.ID))
 

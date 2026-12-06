@@ -159,18 +159,11 @@ func TestSecretUse_AgentScopeDoesNotGrantUserMaterial(t *testing.T) {
 	}
 
 	t.Run("kernel denies with no candidate binding", func(t *testing.T) {
-		// f.AgentID (newMaterialFixture) has no recorded delegation edge, so
-		// Stage 2b (execution-project admission) would otherwise deny first
-		// ("relationship grant restricted by execution_project") and mask
-		// the kernel-only denial this subtest pins -- see the sibling
-		// subtest below for that case on its own. The stub gives Stage 2b a
-		// live, admitted source (f.UserID, the fixture's project owner)
-		// without recording an edge, so the request reaches the kernel path.
-		owner, err := f.Store.GetUser(ctx, f.UserID)
-		require.NoError(t, err)
-		prevResolver := f.Server.authzService.sourceResolver
-		f.Server.authzService.sourceResolver = stubSourceResolver{user: owner}
-		t.Cleanup(func() { f.Server.authzService.sourceResolver = prevResolver })
+		// Seed a recorded delegation edge from f.UserID (the fixture's project
+		// owner) to f.AgentID so Stage 2b (execution-project admission) passes
+		// through the real provenanceRootSourceResolver and the request reaches
+		// the kernel-only denial path this subtest pins.
+		seedTestDelegationEdge(t, f.Store, tid("mat-perm-edge"), f.UserID, f.AgentID, f.ProjectID)
 
 		d := decide("some-user-secret")
 		wantReason := `no active binding grants permission "secret.use"`

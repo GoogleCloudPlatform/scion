@@ -580,12 +580,12 @@ func TestRS2_MalformedConstraintExclusionHTTP(t *testing.T) {
 	// for a scope ID that is not a valid UUID.
 	malformedStore := &r2MalformedConstraintStore{Store: s, principalID: admin.ID}
 	origStore := srv.store
-	origAuthzStore := srv.authzService.store
+	origAuthzStore := srv.authzService.Store()
 	srv.store = malformedStore
-	srv.authzService.store = malformedStore
+	srv.setTestAuthzStore(malformedStore)
 	defer func() {
 		srv.store = origStore
-		srv.authzService.store = origAuthzStore
+		srv.setTestAuthzStore(origAuthzStore)
 	}()
 
 	t.Run("project_list_500", func(t *testing.T) {
@@ -1008,14 +1008,14 @@ func TestRS2_OwnerAdminMemberDistinctions(t *testing.T) {
 // store reference for scope resolution.
 func installFailStore(srv *Server, fs *r2FailingStore) func() {
 	origStore := srv.store
-	origAuthzStore := srv.authzService.store
+	origAuthzStore := srv.authzService.Store()
 	fs.Store = origStore
 	st := fs.asStore()
 	srv.store = st
-	srv.authzService.store = st
+	srv.setTestAuthzStore(st)
 	return func() {
 		srv.store = origStore
-		srv.authzService.store = origAuthzStore
+		srv.setTestAuthzStore(origAuthzStore)
 	}
 }
 

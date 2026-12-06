@@ -663,7 +663,12 @@ func TestUsageCLI_JSONPassthrough(t *testing.T) {
 	}
 	withUsageTestTarget(t, svc, "")
 
+	origJSON := outputJSONFlag
+	outputJSONFlag = false
+	t.Cleanup(func() { outputJSONFlag = origJSON })
+
 	cmd := newUsageCmd()
+	cmd.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "")
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"--json"})

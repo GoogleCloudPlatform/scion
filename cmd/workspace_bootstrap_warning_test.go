@@ -55,7 +55,7 @@ func TestStartAgentViaHub_NoWorkspaceRootWarning(t *testing.T) {
 			}
 
 			const projectID, agentName = "proj-root-warn", "root-warn-agent"
-			workspace, resolved := setupMarkerLayoutProject(t)
+			workspace, resolved := setupDirectoryLayoutProject(t)
 			if tc.fromWorkspace {
 				t.Chdir(workspace)
 			} else {

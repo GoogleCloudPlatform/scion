@@ -188,18 +188,17 @@ func (s *failingBindingsStore) ListRoleBindingsForPrincipals(ctx context.Context
 // kept, and the request does not fail.
 func TestAgentListReadRule_DecisionErrorDropsTheRow(t *testing.T) {
 	f := readRuleSetup(t, 6, func(i int) bool { return i >= 3 })
-	// The first row in legacy order (the newest) is decided first in both
-	// of authorizedList's passes. Each pass runs one AuthorizeReadBatch
-	// call with its own input memo, and a failed load is not memoized, so
-	// the first row's decision is the first binding load of each pass:
-	// call 1 (count pass) and call 3 (fill pass; call 2 is the second
-	// row's successful load, which the rest of that pass reuses).
-	failing := &failingBindingsStore{Store: f.store, failOn: map[int]bool{1: true, 3: true}}
+	// With an empty cursor, authorizedList scans once (collecting the first
+	// page during the count pass). The single AuthorizeReadBatch call installs
+	// an input memo and does not memoize a failed load, so the first row's
+	// decision is binding load call 1 (and call 2 is the second row's
+	// successful load, which the remaining rows reuse).
+	failing := &failingBindingsStore{Store: f.store, failOn: map[int]bool{1: true}}
 	f.srv.store = failing
-	f.srv.authzService.store = failing
+	f.srv.setTestAuthzStore(failing)
 	defer func() {
 		f.srv.store = f.store
-		f.srv.authzService.store = f.store
+		f.srv.setTestAuthzStore(f.store)
 	}()
 
 	ctx := contextWithIdentity(context.Background(), NewAuthenticatedUser(f.caller.ID, f.caller.Email, f.caller.DisplayName, f.caller.Role, "test"))
@@ -214,7 +213,7 @@ func TestAgentListReadRule_DecisionErrorDropsTheRow(t *testing.T) {
 	failing.armed = true
 	result, err := f.srv.listAgentsLegacyPage(ctx, identity, filter, "", "rr-binding", 500)
 	require.NoError(t, err, "a row decision error is a denial, not a request failure")
-	require.Equal(t, 2, failing.failed)
+	require.Equal(t, 1, failing.failed)
 	assert.Equal(t, 2, result.TotalCount, "the errored row is dropped from the total")
 	require.Len(t, result.Items, 2, "the errored row is dropped from the page")
 	assert.NotEqual(t, clean.Items[0].ID, result.Items[0].ID, "the first row's decision errored, so it is the one dropped")
@@ -546,9 +545,9 @@ func TestAgentListReadRule_ListRowReadReasonMarked(t *testing.T) {
 
 	listKey := mintScopedUAT(t, f.srv, f.caller.ID, f.project.ID, []string{"agent:list"})
 	c := readReasons(listKey, "limit=500")
-	// The legacy list decides each row twice: once in the count pass and
-	// once in the fill pass.
-	assert.Equal(t, 2*len(f.readable), c.marked, "each listed row's read is marked")
+	// With an empty cursor, the legacy list decides each row once (single-pass
+	// count + page fill).
+	assert.Equal(t, len(f.readable), c.marked, "each listed row's read is marked")
 	assert.Zero(t, c.unmarked)
 	assert.Zero(t, c.deniedMarked, "a denied read is never marked")
 	for _, id := range f.readable {

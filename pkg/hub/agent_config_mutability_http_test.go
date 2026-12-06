@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -570,7 +571,7 @@ func TestAgentEditAccess_RoleNeedsCeiling(t *testing.T) {
 	agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
 		a.Phase = string(state.PhaseStopped)
 	})
-	srv.authzService.mintDevAuthOverride = false
+	srv.setTestMintDevAuthOverride(false)
 	caps := &Capabilities{Actions: []string{string(ActionRead), string(ActionUpdate), string(ActionLifecycle)}}
 
 	for _, tc := range []struct {
@@ -661,7 +662,7 @@ func TestAgentEditGoldens(t *testing.T) {
 			assert.Equal(t, "Asia/Tokyo", after.AppliedConfig.ExplicitTimezone)
 		}},
 		{name: "env", applied: []string{"config.env"}, check: func(t *testing.T, inline *api.ScionConfig) {
-			assert.Equal(t, map[string]string{"NEW": "1"}, inline.Env)
+			testutil.AssertEnvMapEqual(t, map[string]string{"NEW": "1"}, inline.Env)
 		}, agentCheck: func(t *testing.T, after *store.Agent) {
 			assert.Equal(t, "1", after.AppliedConfig.Env["NEW"])
 		}},

@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,7 +53,7 @@ func TestAuthorizeAgentToken_ShellPostConditionFailsClosed(t *testing.T) {
 	// Control: without the fault hook, mint succeeds with exactly the 3 runtime scopes.
 	grant, err := f.srv.AuthorizeAgentToken(ctx, a)
 	require.NoError(t, err)
-	assert.Equal(t, shellRuntimeScopes, grant.Scopes)
+	assert.Equal(t, authz.ShellRuntimeScopes, grant.Scopes)
 
 	// Inject a candidate path that leaks a non-runtime scope past mintCandidateScopes.
 	f.srv.mintCandidatesTestHook = func(_ *store.Agent, candidates []AgentTokenScope) []AgentTokenScope {
@@ -88,7 +89,7 @@ func TestAgentTokenRefresh_ShellLegacyFullTokenNarrowed(t *testing.T) {
 	legacyToken, err := f.srv.GenerateAgentToken(a.ID, a.ProjectID, a.Ancestry, AgentRoleFull, nil)
 	require.NoError(t, err)
 	legacyClaims := f.tokenClaims(t, legacyToken)
-	require.Greater(t, len(legacyClaims.Scopes), len(shellRuntimeScopes), "legacy token carries full scopes")
+	require.Greater(t, len(legacyClaims.Scopes), len(authz.ShellRuntimeScopes), "legacy token carries full scopes")
 	require.Contains(t, legacyClaims.Scopes, ScopeProjectSecretRead)
 	require.NotEmpty(t, legacyClaims.ID, "legacy token has JTI")
 
@@ -103,7 +104,7 @@ func TestAgentTokenRefresh_ShellLegacyFullTokenNarrowed(t *testing.T) {
 
 	newToken := refreshedToken(t, rec)
 	newClaims := f.tokenClaims(t, newToken)
-	assert.Equal(t, shellRuntimeScopes, newClaims.Scopes, "refreshed shell token narrowed to the 3 runtime scopes")
+	assert.Equal(t, authz.ShellRuntimeScopes, newClaims.Scopes, "refreshed shell token narrowed to the 3 runtime scopes")
 
 	// Old credential is revoked.
 	afterCred := getTestAgentCredential(t, f.store, legacyClaims.ID)
@@ -126,7 +127,7 @@ func TestShellAgent_ConduitAdmittedWithCappedToken(t *testing.T) {
 	// Mint a real capped token via the production path.
 	grant, err := authorizeAgentTokenAt(ctx, f.srv, f.store, a, mintSiteStart)
 	require.NoError(t, err)
-	require.Equal(t, shellRuntimeScopes, grant.Scopes)
+	require.Equal(t, authz.ShellRuntimeScopes, grant.Scopes)
 	tok, err := signAndRecordAgentToken(ctx, f.srv, f.store, *grant, "")
 	require.NoError(t, err)
 
@@ -170,7 +171,7 @@ func TestShellAgent_ConduitAdmittedWithCappedToken(t *testing.T) {
 	// RefreshToken succeeds and yields another capped token.
 	refreshRec := doAgentReq(http.MethodPost, "/api/v1/agents/"+a.ID+"/token/refresh", tok, nil)
 	tok = refreshedToken(t, refreshRec)
-	assert.Equal(t, shellRuntimeScopes, f.tokenClaims(t, tok).Scopes)
+	assert.Equal(t, authz.ShellRuntimeScopes, f.tokenClaims(t, tok).Scopes)
 
 	// ListSecrets (project scope) is refused with missing_scope (403).
 	secretsRec := doAgentReq(http.MethodGet, "/api/v1/secrets?scope=project&scopeId="+f.projectID, tok, nil)
@@ -193,13 +194,13 @@ func TestShellAgent_ConduitAdmittedWithCappedToken(t *testing.T) {
 
 	// Secondary §4.1 callers inherit the cap from mintCandidateScopes:
 	// - scope reissue candidates
-	assert.Equal(t, shellRuntimeScopes, reissueCandidateScopes(f.srv.authzService, a, AgentRoleFull))
+	assert.Equal(t, authz.ShellRuntimeScopes, reissueCandidateScopes(f.srv.authzService, a, AgentRoleFull))
 	// - EffectiveAgentAuthority
 	effScopes, _, err := f.srv.authzService.EffectiveAgentAuthority(ctx, a, AgentAuthorityOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, shellRuntimeScopes, effScopes)
+	assert.Equal(t, authz.ShellRuntimeScopes, effScopes)
 	// - artifact recipient eligibility (shell agent lacks project:artifact:read)
-	elig, err := f.srv.authzService.ceilingFilteredAgentScopes(ctx, a, f.srv.authzService.mintCandidateScopes(a))
+	elig, err := f.srv.authzService.CeilingFilteredAgentScopes(ctx, a, f.srv.authzService.MintCandidateScopes(a))
 	require.NoError(t, err)
 	assert.NotContains(t, elig, ScopeProjectArtifactRead)
 }
@@ -210,7 +211,7 @@ func TestDroppedScopesWarning_ShellAgentNone(t *testing.T) {
 
 	// Build a ceiling that permits the 3 runtime scopes' permissions but omits
 	// ceiling-optional scopes (e.g. artifact/template/skill write).
-	runtimeOnlyCeiling := boundedCeiling(sortedUniqueIDs(agentScopeCoverage(shellRuntimeScopes))...)
+	runtimeOnlyCeiling := boundedCeiling(sortedUniqueIDs(agentScopeCoverage(authz.ShellRuntimeScopes))...)
 
 	// Shell agent with full role under the narrowed ceiling: no dropped-scope
 	// warning because the cap is applied to candidates before ceiling filtering.
@@ -222,7 +223,7 @@ func TestDroppedScopesWarning_ShellAgentNone(t *testing.T) {
 
 	shellGrant, err := f.srv.AuthorizeAgentToken(ctx, shellAgent)
 	require.NoError(t, err)
-	assert.Equal(t, shellRuntimeScopes, shellGrant.Scopes)
+	assert.Equal(t, authz.ShellRuntimeScopes, shellGrant.Scopes)
 	assert.Empty(t, shellGrant.DroppedScopes)
 	assert.Empty(t, droppedScopesWarning(shellAgent, &shellGrant))
 
@@ -230,7 +231,7 @@ func TestDroppedScopesWarning_ShellAgentNone(t *testing.T) {
 	shellFull := seedShellMintAgent(t, f, "shell-full-ceiling", AgentRoleFull, state.PhaseStopped)
 	shellFullGrant, err := f.srv.AuthorizeAgentToken(ctx, shellFull)
 	require.NoError(t, err)
-	assert.Equal(t, shellRuntimeScopes, shellFullGrant.Scopes)
+	assert.Equal(t, authz.ShellRuntimeScopes, shellFullGrant.Scopes)
 	assert.Empty(t, shellFullGrant.DroppedScopes)
 	assert.Empty(t, droppedScopesWarning(shellFull, &shellFullGrant))
 

@@ -124,6 +124,29 @@ func TestUsageEventSummableTokens(t *testing.T) {
 	}
 }
 
+func TestSumNonNegativeTokens(t *testing.T) {
+	cases := []struct {
+		name                         string
+		in, out, cacheRead, cacheWrt *int64
+		wantSum                      int64
+		wantOverflow                 bool
+	}{
+		{name: "all_nil", wantSum: 0, wantOverflow: false},
+		{name: "normal", in: int64p(8), out: int64p(5), cacheRead: int64p(3), cacheWrt: int64p(2), wantSum: 18, wantOverflow: false},
+		{name: "ignores_negative_and_zero", in: int64p(-10), out: int64p(0), cacheRead: int64p(7), cacheWrt: int64p(-1), wantSum: 7, wantOverflow: false},
+		{name: "exact_max_int64", in: int64p(math.MaxInt64 - 5), out: int64p(5), wantSum: math.MaxInt64, wantOverflow: false},
+		{name: "overflow_saturates_to_max_int64", in: int64p(math.MaxInt64 - 1), out: int64p(10), wantSum: math.MaxInt64, wantOverflow: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, overflow := SumNonNegativeTokens(tc.in, tc.out, tc.cacheRead, tc.cacheWrt)
+			if got != tc.wantSum || overflow != tc.wantOverflow {
+				t.Fatalf("SumNonNegativeTokens() = (%d, %v), want (%d, %v)", got, overflow, tc.wantSum, tc.wantOverflow)
+			}
+		})
+	}
+}
+
 func TestUsageIngestPaths(t *testing.T) {
 	if got := UsageIngestAgentPath("agent-1"); got != "/api/v1/agents/agent-1/usage/events" {
 		t.Errorf("UsageIngestAgentPath = %q", got)

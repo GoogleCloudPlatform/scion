@@ -48,6 +48,7 @@ const hostedUserGuide = {
 		{ label: 'Scheduling & Events', slug: 'hosted/user/scheduling' },
 		{ label: 'Triggers & Webhooks', slug: 'hosted/user/triggers' },
 		{ label: 'Working with GitHub', slug: 'hosted/user/github' },
+		{ label: 'GitHub Triggers Reference', slug: 'hosted/user/github-triggers' },
 		{ label: 'Scheduled Chat Messages', slug: 'hosted/user/scheduled-send' },
 		{ label: 'External Channels', slug: 'hosted/user/external-channels' },
 		{ label: 'A2A Protocol Bridge', slug: 'hosted/user/a2a-bridge' },
@@ -123,6 +124,7 @@ export default defineConfig({
 							label: 'Release Notes',
 							items: [
 								{ label: 'Overview', slug: 'release-notes' },
+								{ label: 'v0.4.0-preview.7', slug: 'release-notes/v0-4-0-preview-7' },
 								{ label: 'v0.4.0-preview.6', slug: 'release-notes/v0-4-0-preview-6' },
 								{ label: 'v0.4.0-preview.5', slug: 'release-notes/v0-4-0-preview-5' },
 								{ label: 'v0.4.0-preview.4', slug: 'release-notes/v0-4-0-preview-4' },
@@ -206,6 +208,7 @@ export default defineConfig({
 							        { label: 'Federated Workloads (Experimental)', slug: 'hosted/single-node/federated-workloads' },
 							        { label: 'Branding & White-Labeling', slug: 'hosted/single-node/branding' },
 							        { label: 'GitHub App Setup', slug: 'hosted/single-node/github-app' },
+							        { label: 'Jira Cloud Setup', slug: 'hosted/single-node/jira' },
 							        { label: 'Managed Agents', slug: 'hosted/single-node/managed-agents' },
 								{ label: 'Skill Registry & Federation', slug: 'hosted/single-node/skill-registry' },
 								{ label: 'Large File Uploads', slug: 'hosted/ha/large-uploads' },

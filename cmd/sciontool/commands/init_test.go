@@ -916,13 +916,13 @@ func TestWriteEnvFile(t *testing.T) {
 	content := string(data)
 
 	// Should contain SCION_ vars
-	if !strings.Contains(content, `export SCION_AGENT_NAME="test-agent"`) {
+	if !strings.Contains(content, `export SCION_AGENT_NAME='test-agent'`) {
 		t.Errorf("expected SCION_AGENT_NAME in env file, got:\n%s", content)
 	}
-	if !strings.Contains(content, `export SCION_AUTH_TOKEN="secret-token-123"`) {
+	if !strings.Contains(content, `export SCION_AUTH_TOKEN='secret-token-123'`) {
 		t.Errorf("expected SCION_AUTH_TOKEN in env file, got:\n%s", content)
 	}
-	if !strings.Contains(content, `export SCION_HARNESS="gemini"`) {
+	if !strings.Contains(content, `export SCION_HARNESS='gemini'`) {
 		t.Errorf("expected SCION_HARNESS in env file, got:\n%s", content)
 	}
 
@@ -950,7 +950,7 @@ func TestWriteEnvFile_IncludesGitHubToken(t *testing.T) {
 		t.Fatalf("failed to read scion-env file: %v", err)
 	}
 
-	if !strings.Contains(string(data), `export GITHUB_TOKEN="ghp_test123"`) {
+	if !strings.Contains(string(data), `export GITHUB_TOKEN='ghp_test123'`) {
 		t.Errorf("expected GITHUB_TOKEN in env file, got:\n%s", string(data))
 	}
 }
@@ -967,7 +967,7 @@ func TestWriteEnvFile_ReflectsUpdatedGitHubToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read scion-env file: %v", err)
 	}
-	if !strings.Contains(string(data), `export GITHUB_TOKEN="ghs_initial_token_abc123"`) {
+	if !strings.Contains(string(data), `export GITHUB_TOKEN='ghs_initial_token_abc123'`) {
 		t.Fatalf("expected initial GITHUB_TOKEN in env file, got:\n%s", string(data))
 	}
 
@@ -982,7 +982,7 @@ func TestWriteEnvFile_ReflectsUpdatedGitHubToken(t *testing.T) {
 	}
 	content := string(data)
 
-	if !strings.Contains(content, `export GITHUB_TOKEN="ghs_refreshed_token_xyz789"`) {
+	if !strings.Contains(content, `export GITHUB_TOKEN='ghs_refreshed_token_xyz789'`) {
 		t.Errorf("expected refreshed GITHUB_TOKEN in env file, got:\n%s", content)
 	}
 	if strings.Contains(content, "ghs_initial_token_abc123") {
@@ -1258,7 +1258,7 @@ func TestConfigureGitCommand_PropagatesTrustBundleEnv(t *testing.T) {
 	configureGitCommand(cmd, os.Getuid(), os.Getgid())
 
 	if !slices.Contains(cmd.Env, "GIT_SSL_CAINFO=/run/ate/trust-bundle.pem") {
-		t.Errorf("cmd.Env = %v, want it to contain GIT_SSL_CAINFO=/run/ate/trust-bundle.pem", cmd.Env)
+		t.Errorf("cmd.Env = %s, want it to contain GIT_SSL_CAINFO=/run/ate/trust-bundle.pem", testutil.FormatEnvSlice(cmd.Env))
 	}
 }
 

@@ -263,6 +263,7 @@ func (s *Server) handleAgentLaunchReport(w http.ResponseWriter, r *http.Request,
 		(answer.Result == store.LaunchReportResultApplied || answer.Result == store.LaunchReportResultCompleted) {
 		s.recordLaunchReportEcho(ctx, agentID, brokerID, req.LaunchID, req.Agent)
 		s.clearAgentHomeFilesPending(ctx, &updated)
+		s.clearAgentProvisionFailed(ctx, &updated)
 	}
 
 	// A write that changed the row (applied, or a 409 stale_launch that

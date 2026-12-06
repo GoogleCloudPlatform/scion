@@ -38,7 +38,7 @@ func withAgentRevision(t *testing.T, srv *Server, evt store.ScheduledEvent, agen
 	ctx := context.Background()
 	agent, err := srv.store.GetAgent(ctx, agentID)
 	require.NoError(t, err)
-	ceiling, err := srv.authzService.agentRowEffectCeiling(ctx, agent)
+	ceiling, err := srv.authzService.AgentRowEffectCeiling(ctx, agent)
 	require.NoError(t, err)
 	evt.InitiatorAttribution = store.InitiatorAttribution{
 		InitiatorPrincipalKind:  store.DelegationPrincipalAgent,

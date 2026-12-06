@@ -689,3 +689,151 @@ func TestHandlers_Import_DryRunDiffDetailsAndZeroRateFlags(t *testing.T) {
 		{Field: "model_key", Old: "claude-sonnet-4-6", New: "claude-opus-4-6"},
 	}, alDetail.Changes)
 }
+
+func TestHandlers_Import_PreservesCreatedMetadataForUnchangedRows(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+	ctx := context.Background()
+
+	// Original admin seeds two overrides and two aliases.
+	deps.caller = CallerIdentity{UserID: "admin-orig", Email: "orig@example.com"}
+
+	doc1 := []byte(`{
+		"format": "scion.pricing-config",
+		"version": 1,
+		"overrides": [
+			{
+				"model_key": "claude-sonnet-4-6",
+				"provider": "anthropic",
+				"service_tier": "default",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m": "3",
+				"output_per_1m": "15",
+				"notes": "keep-unchanged"
+			},
+			{
+				"model_key": "claude-opus-4-6",
+				"provider": "anthropic",
+				"service_tier": "default",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m": "15",
+				"output_per_1m": "75",
+				"notes": "will-change"
+			}
+		],
+		"aliases": [
+			{"alias": "keep-alias", "model_key": "claude-sonnet-4-6", "notes": "unchanged"},
+			{"alias": "change-alias", "model_key": "claude-sonnet-4-6", "notes": "v1"}
+		]
+	}`)
+	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import", doc1, map[string]string{"If-Match": `"rev-0"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	origOvs, err := deps.st.ListPricingOverrides(ctx)
+	require.NoError(t, err)
+	require.Len(t, origOvs, 2)
+	origOvByModel := map[string]*store.PricingOverride{}
+	for _, ov := range origOvs {
+		origOvByModel[ov.ModelKey] = ov
+	}
+
+	origAls, err := deps.st.ListPricingAliases(ctx)
+	require.NoError(t, err)
+	require.Len(t, origAls, 2)
+	origAlByName := map[string]*store.PricingAlias{}
+	for _, al := range origAls {
+		origAlByName[al.Alias] = al
+	}
+
+	// Ensure wall clock advances past microsecond precision before the second import.
+	time.Sleep(5 * time.Millisecond)
+
+	// Second admin imports: 1 unchanged + 1 changed + 1 added override,
+	// and 1 unchanged + 1 changed + 1 added alias.
+	deps.caller = CallerIdentity{UserID: "admin-importer", Email: "importer@example.com"}
+
+	doc2 := []byte(`{
+		"format": "scion.pricing-config",
+		"version": 1,
+		"overrides": [
+			{
+				"model_key": "claude-sonnet-4-6",
+				"provider": "anthropic",
+				"service_tier": "default",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m": "3",
+				"output_per_1m": "15",
+				"notes": "keep-unchanged"
+			},
+			{
+				"model_key": "claude-opus-4-6",
+				"provider": "anthropic",
+				"service_tier": "default",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m": "12",
+				"output_per_1m": "75",
+				"notes": "will-change"
+			},
+			{
+				"model_key": "claude-haiku-4-5-20251001",
+				"provider": "anthropic",
+				"service_tier": "default",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m": "0.8",
+				"output_per_1m": "4"
+			}
+		],
+		"aliases": [
+			{"alias": "keep-alias", "model_key": "claude-sonnet-4-6", "notes": "unchanged"},
+			{"alias": "change-alias", "model_key": "claude-sonnet-4-6", "notes": "v2"},
+			{"alias": "new-alias", "model_key": "claude-haiku-4-5-20251001"}
+		]
+	}`)
+	rec = doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import", doc2, map[string]string{"If-Match": `"rev-1"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	afterOvs, err := deps.st.ListPricingOverrides(ctx)
+	require.NoError(t, err)
+	require.Len(t, afterOvs, 3)
+	afterOvByModel := map[string]*store.PricingOverride{}
+	for _, ov := range afterOvs {
+		afterOvByModel[ov.ModelKey] = ov
+	}
+
+	// Unchanged override preserves original created_by and created_at.
+	unchangedOv := afterOvByModel["claude-sonnet-4-6"]
+	assert.Equal(t, "admin-orig", unchangedOv.CreatedBy)
+	assert.True(t, unchangedOv.CreatedAt.Equal(origOvByModel["claude-sonnet-4-6"].CreatedAt),
+		"unchanged override created_at changed: got %v, want %v", unchangedOv.CreatedAt, origOvByModel["claude-sonnet-4-6"].CreatedAt)
+
+	// Changed and added overrides record the importing admin and a newer created_at.
+	changedOv := afterOvByModel["claude-opus-4-6"]
+	assert.Equal(t, "admin-importer", changedOv.CreatedBy)
+	assert.True(t, changedOv.CreatedAt.After(origOvByModel["claude-opus-4-6"].CreatedAt))
+
+	addedOv := afterOvByModel["claude-haiku-4-5-20251001"]
+	assert.Equal(t, "admin-importer", addedOv.CreatedBy)
+	assert.True(t, addedOv.CreatedAt.After(origOvByModel["claude-sonnet-4-6"].CreatedAt))
+
+	afterAls, err := deps.st.ListPricingAliases(ctx)
+	require.NoError(t, err)
+	require.Len(t, afterAls, 3)
+	afterAlByName := map[string]*store.PricingAlias{}
+	for _, al := range afterAls {
+		afterAlByName[al.Alias] = al
+	}
+
+	// Unchanged alias preserves original created_by and created_at.
+	unchangedAl := afterAlByName["keep-alias"]
+	assert.Equal(t, "admin-orig", unchangedAl.CreatedBy)
+	assert.True(t, unchangedAl.CreatedAt.Equal(origAlByName["keep-alias"].CreatedAt),
+		"unchanged alias created_at changed: got %v, want %v", unchangedAl.CreatedAt, origAlByName["keep-alias"].CreatedAt)
+
+	// Changed and added aliases record the importing admin and a newer created_at.
+	changedAl := afterAlByName["change-alias"]
+	assert.Equal(t, "admin-importer", changedAl.CreatedBy)
+	assert.True(t, changedAl.CreatedAt.After(origAlByName["change-alias"].CreatedAt))
+
+	addedAl := afterAlByName["new-alias"]
+	assert.Equal(t, "admin-importer", addedAl.CreatedBy)
+	assert.True(t, addedAl.CreatedAt.After(origAlByName["keep-alias"].CreatedAt))
+}

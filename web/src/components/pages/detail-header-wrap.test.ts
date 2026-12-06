@@ -193,6 +193,7 @@ const cases: Array<[string, PageCase]> = [
       state: {
         loading: false,
         project: { id: 'p-1', name: LONG_NAME, slug: 'p', projectType: 'linked', ...CAPS },
+        agentScopeCapabilities: { actions: ['create'] },
       },
       method: 'render',
       icon: 'sl-icon.[folder-fill]',

@@ -97,29 +97,32 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 	}))
 	cliScionEntry := filepath.Join(cliWorkspace, config.DotScion)
 
-	// Both workspaces must use the .scion marker file (external layout).
-	assert.True(t, config.IsProjectMarkerFile(hubScionEntry), "hub-native .scion must be a marker file")
-	assert.True(t, config.IsProjectMarkerFile(cliScionEntry), "CLI non-git .scion must be a marker file")
+	// Hub-native workspace uses broker-private workspace record (no .scion regular
+	// file in workspace); CLI non-git workspace uses standard .scion/ directory.
+	_, err = os.Lstat(hubScionEntry)
+	assert.True(t, os.IsNotExist(err), "hub-native workspace must not have a .scion regular file")
+	hubRecID, ok := config.BrokerWorkspaceProjectID(hubWorkspace)
+	require.True(t, ok, "hub-native workspace must have a broker-workspaces record")
+	assert.Equal(t, project.ID, hubRecID)
 
-	hubMarker, err := config.ReadProjectMarker(hubScionEntry)
+	cliInfo, err := os.Stat(cliScionEntry)
 	require.NoError(t, err)
-	assert.Equal(t, project.ID, hubMarker.ProjectID)
-	assert.Equal(t, project.Slug, hubMarker.ProjectSlug)
-
-	cliMarker, err := config.ReadProjectMarker(cliScionEntry)
+	assert.True(t, cliInfo.IsDir(), "CLI non-git .scion must be a directory")
+	cliGotID, err := config.ReadProjectID(cliScionEntry)
 	require.NoError(t, err)
-	assert.Equal(t, cliProjectID, cliMarker.ProjectID)
-	assert.Equal(t, "cli-parity", cliMarker.ProjectSlug)
+	assert.Equal(t, cliProjectID, cliGotID)
 
-	// Both workspaces must have identical workspace-level .scion entries and
-	// identical external project-config directory layouts.
-	hubExtDir := config.GetProjectConfigDir(hubScionEntry)
+	// Both resolve to external project-config directories under ~/.scion/project-configs/.
+	hubExtDir := config.GetProjectConfigDir(hubWorkspace)
 	cliExtDir := config.GetProjectConfigDir(cliScionEntry)
-	require.NotEqual(t, hubScionEntry, hubExtDir)
+	require.NotEqual(t, hubWorkspace, hubExtDir)
 	require.NotEqual(t, cliScionEntry, cliExtDir)
 
-	assert.Equal(t, collectTreeLayout(t, cliExtDir), collectTreeLayout(t, hubExtDir),
-		"hub-native external project-config layout must match CLI InitProject layout")
+	assert.Equal(t, []layoutEntry{
+		{rel: "agents", isDir: true},
+		{rel: "settings.yaml", isDir: false},
+	}, collectTreeLayout(t, cliExtDir),
+		"CLI non-git external project-config layout must contain agents/ and settings.yaml")
 	assert.Equal(t, []layoutEntry{
 		{rel: "agents", isDir: true},
 		{rel: "settings.yaml", isDir: false},
@@ -130,7 +133,6 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 	vs, err := config.LoadVersionedSettings(hubExtDir)
 	require.NoError(t, err)
 	assert.Equal(t, "1", vs.SchemaVersion)
-	assert.Equal(t, hubWorkspace, vs.WorkspacePath)
 	require.NotNil(t, vs.Hub)
 	require.NotNil(t, vs.Hub.Enabled)
 	assert.True(t, *vs.Hub.Enabled)
@@ -140,32 +142,34 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 
 // TestInitHubManagedProject_Idempotent verifies that calling
 // initHubManagedProject more than once on the local backend preserves the
-// marker file, external config path, custom files, and hub settings.
+// broker-private workspace record, external config path, custom files, and hub settings.
 func TestInitHubManagedProject_Idempotent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	srv, _ := testServer(t)
 
 	project, workspacePath := createTestHubManagedProject(t, srv, "Idempotent Native")
-	scionEntry := filepath.Join(workspacePath, config.DotScion)
-	extDir := config.GetProjectConfigDir(scionEntry)
-	require.NotEqual(t, scionEntry, extDir)
+	extDir := config.GetProjectConfigDir(workspacePath)
+	require.NotEqual(t, workspacePath, extDir)
 
-	markerBefore, err := os.ReadFile(scionEntry)
-	require.NoError(t, err)
+	recordBefore, ok := config.BrokerWorkspaceProjectID(workspacePath)
+	require.True(t, ok)
 
 	// Add a custom template file and custom setting to verify preservation.
 	customTemplate := filepath.Join(extDir, "templates", "custom.yaml")
 	require.NoError(t, os.WriteFile(customTemplate, []byte("name: custom\n"), 0o644))
-	require.NoError(t, config.UpdateSetting(scionEntry, "default_template", "custom", false))
+	require.NoError(t, config.UpdateSetting(extDir, "default_template", "custom", false))
 
 	// Re-run initHubManagedProject.
 	require.NoError(t, srv.initHubManagedProject(context.Background(), project))
 
-	markerAfter, err := os.ReadFile(scionEntry)
-	require.NoError(t, err)
-	assert.Equal(t, string(markerBefore), string(markerAfter), ".scion marker must remain unchanged")
-	assert.Equal(t, extDir, config.GetProjectConfigDir(scionEntry), "external config path must remain unchanged")
+	_, statErr := os.Lstat(filepath.Join(workspacePath, config.DotScion))
+	assert.True(t, os.IsNotExist(statErr), "hub-native workspace must not gain a .scion entry")
+
+	recordAfter, ok := config.BrokerWorkspaceProjectID(workspacePath)
+	require.True(t, ok)
+	assert.Equal(t, recordBefore, recordAfter, "broker-workspaces record must remain unchanged")
+	assert.Equal(t, extDir, config.GetProjectConfigDir(workspacePath), "external config path must remain unchanged")
 
 	customData, err := os.ReadFile(customTemplate)
 	require.NoError(t, err)
@@ -174,7 +178,6 @@ func TestInitHubManagedProject_Idempotent(t *testing.T) {
 	vs, err := config.LoadVersionedSettings(extDir)
 	require.NoError(t, err)
 	assert.Equal(t, "custom", vs.DefaultTemplate, "custom settings must be preserved")
-	assert.Equal(t, workspacePath, vs.WorkspacePath)
 	require.NotNil(t, vs.Hub)
 	require.NotNil(t, vs.Hub.Enabled)
 	assert.True(t, *vs.Hub.Enabled)
@@ -232,25 +235,31 @@ func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
 	assert.Equal(t, collectTreeLayout(t, cliGitExtDir), collectTreeLayout(t, sharedExtDir))
 
 	// Path 3: hub-native project creation (non-git) produces the hub identity
-	// and hub connection settings in its resolved external config dir, just
-	// like Path 2 does.
+	// in broker-workspaces and hub connection settings in its resolved external
+	// config dir, without placing a .scion file in the workspace.
 	nativeProj, nativeWorkspace := createTestHubManagedProject(t, srv, "Native Converged")
-	nativeScion := filepath.Join(nativeWorkspace, config.DotScion)
-	nativeExtDir := config.GetProjectConfigDir(nativeScion)
+	nativeExtDir := config.GetProjectConfigDir(nativeWorkspace)
 
 	for name, tc := range map[string]struct {
-		workspace string
-		extDir    string
-		projectID string
+		workspace       string
+		extDir          string
+		projectID       string
+		useBrokerRecord bool
 	}{
 		"shared-workspace-clone": {workspace: sharedWorkspace, extDir: sharedExtDir, projectID: sharedProj.ID},
-		"hub-native":             {workspace: nativeWorkspace, extDir: nativeExtDir, projectID: nativeProj.ID},
+		"hub-native":             {workspace: nativeWorkspace, extDir: nativeExtDir, projectID: nativeProj.ID, useBrokerRecord: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ident, err := config.ReadWorkspaceIdentity(tc.workspace)
-			require.NoError(t, err)
-			require.NotNil(t, ident)
-			assert.Equal(t, tc.projectID, ident.ID)
+			if tc.useBrokerRecord {
+				gotID, ok := config.BrokerWorkspaceProjectID(tc.workspace)
+				require.True(t, ok)
+				assert.Equal(t, tc.projectID, gotID)
+			} else {
+				ident, err := config.ReadWorkspaceIdentity(tc.workspace)
+				require.NoError(t, err)
+				require.NotNil(t, ident)
+				assert.Equal(t, tc.projectID, ident.ID)
+			}
 
 			vs, err := config.LoadVersionedSettings(tc.extDir)
 			require.NoError(t, err)
@@ -262,25 +271,22 @@ func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
 	}
 }
 
-// TestInitHubManagedProject_SlugRenameUpdatesMarkerAndPreservesSettings is a
-// regression test for R1: renaming a hub-native project's slug on the local
-// backend must rewrite the moved workspace's .scion marker file so it resolves
-// to the renamed project-configs directory, preserving settings.yaml and
-// shared-dir resolution.
-func TestInitHubManagedProject_SlugRenameUpdatesMarkerAndPreservesSettings(t *testing.T) {
+// TestInitHubManagedProject_SlugRenameUpdatesRecordAndPreservesSettings verifies
+// that renaming a hub-native project's slug on the local backend migrates the
+// broker-private workspace record and project-configs directory, preserving
+// settings.yaml and shared-dir resolution without writing any .scion file.
+func TestInitHubManagedProject_SlugRenameUpdatesRecordAndPreservesSettings(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	srv, _ := testServer(t)
 
 	project, oldWorkspace := createTestHubManagedProject(t, srv, "Rename Native")
-	oldScionEntry := filepath.Join(oldWorkspace, config.DotScion)
-	require.True(t, config.IsProjectMarkerFile(oldScionEntry))
-
-	oldMarker, err := config.ReadProjectMarker(oldScionEntry)
-	require.NoError(t, err)
+	oldRecID, ok := config.BrokerWorkspaceProjectID(oldWorkspace)
+	require.True(t, ok)
+	require.Equal(t, project.ID, oldRecID)
 
 	// Set a custom key in settings.yaml before renaming.
-	require.NoError(t, config.UpdateSetting(oldScionEntry, "default_template", "custom-pre-rename", false))
+	require.NoError(t, config.UpdateSetting(oldWorkspace, "default_template", "custom-pre-rename", false))
 
 	// PATCH the project slug through the API.
 	const newSlug = "rename-native-after"
@@ -295,19 +301,17 @@ func TestInitHubManagedProject_SlugRenameUpdatesMarkerAndPreservesSettings(t *te
 
 	newWorkspace, err := localProjectPath(renamed.Slug)
 	require.NoError(t, err)
-	newScionEntry := filepath.Join(newWorkspace, config.DotScion)
-	require.True(t, config.IsProjectMarkerFile(newScionEntry), "renamed workspace .scion must remain a marker file")
+	_, err = os.Lstat(filepath.Join(newWorkspace, config.DotScion))
+	require.True(t, os.IsNotExist(err), "renamed workspace must not have a .scion regular file")
 
-	// Marker must report the new slug while keeping ProjectID and ProjectName.
-	gotMarker, err := config.ReadProjectMarker(newScionEntry)
-	require.NoError(t, err)
-	assert.Equal(t, renamed.ID, gotMarker.ProjectID)
-	assert.Equal(t, oldMarker.ProjectName, gotMarker.ProjectName)
-	assert.Equal(t, newSlug, gotMarker.ProjectSlug)
+	// Broker workspace record must be migrated to newSlug with the same ProjectID.
+	gotID, ok := config.BrokerWorkspaceProjectID(newWorkspace)
+	require.True(t, ok, "broker workspace record must exist under renamed slug")
+	assert.Equal(t, renamed.ID, gotID)
 
 	// Resolved external config dir must contain settings.yaml with hub keys and custom key intact.
-	newExtDir := config.GetProjectConfigDir(newScionEntry)
-	require.NotEqual(t, newScionEntry, newExtDir)
+	newExtDir := config.GetProjectConfigDir(newWorkspace)
+	require.NotEqual(t, newWorkspace, newExtDir)
 	_, err = os.Stat(filepath.Join(newExtDir, "settings.yaml"))
 	require.NoError(t, err, "settings.yaml must exist in resolved external config dir after rename")
 
@@ -325,23 +329,19 @@ func TestInitHubManagedProject_SlugRenameUpdatesMarkerAndPreservesSettings(t *te
 	assert.Equal(t, resolveTestSharedDirPath(t, &renamed, "docs"), sharedDir)
 }
 
-// TestInitHubManagedProject_SlugRenameSkipsForeignMarker verifies that slug
-// rename never rewrites a .scion marker whose ProjectID does not match the
-// project being renamed.
-func TestInitHubManagedProject_SlugRenameSkipsForeignMarker(t *testing.T) {
+// TestInitHubManagedProject_SlugRenameSkipsForeignRecord verifies that slug
+// rename never moves a broker-workspaces record whose ProjectID does not match
+// the project being renamed.
+func TestInitHubManagedProject_SlugRenameSkipsForeignRecord(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	srv, _ := testServer(t)
 
 	project, oldWorkspace := createTestHubManagedProject(t, srv, "Foreign Marker Source")
-	oldScionEntry := filepath.Join(oldWorkspace, config.DotScion)
-
-	foreignMarker := &config.ProjectMarker{
-		ProjectID:   "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-		ProjectName: "Foreign Project",
-		ProjectSlug: "foreign-slug",
-	}
-	require.NoError(t, config.WriteProjectMarker(oldScionEntry, foreignMarker))
+	const foreignID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	oldRecPath, err := config.BrokerWorkspaceRecordPath(project.Slug)
+	require.NoError(t, err)
+	require.NoError(t, config.WriteWorkspaceRecord(oldRecPath, foreignID))
 
 	const newSlug = "foreign-marker-renamed"
 	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+project.ID, map[string]string{
@@ -349,11 +349,13 @@ func TestInitHubManagedProject_SlugRenameSkipsForeignMarker(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
-	newWorkspace, err := localProjectPath(newSlug)
+	// Foreign record under old slug must remain untouched; new slug gets no record.
+	gotOld, err := config.ReadWorkspaceRecord(oldRecPath)
 	require.NoError(t, err)
-	gotMarker, err := config.ReadProjectMarker(filepath.Join(newWorkspace, config.DotScion))
+	assert.Equal(t, foreignID, gotOld)
+	newRecPath, err := config.BrokerWorkspaceRecordPath(newSlug)
 	require.NoError(t, err)
-	assert.Equal(t, foreignMarker.ProjectID, gotMarker.ProjectID)
-	assert.Equal(t, foreignMarker.ProjectName, gotMarker.ProjectName)
-	assert.Equal(t, foreignMarker.ProjectSlug, gotMarker.ProjectSlug)
+	_, err = os.Lstat(newRecPath)
+	assert.True(t, os.IsNotExist(err))
+	_ = oldWorkspace
 }

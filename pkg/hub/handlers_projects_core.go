@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/provisioner"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -396,6 +397,10 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	normalizeADOCloneURLLabel(req.Labels)
 	sanitizeSourceURLLabel(req.Labels)
+	if vErr := validateDefaultBranchLabel(req.Labels); vErr != nil {
+		ValidationError(w, vErr.message, vErr.details)
+		return
+	}
 
 	normalizedRemote, msg := normalizeRequestGitRemote(req.GitRemote)
 	if msg != "" {
@@ -893,7 +898,7 @@ func (s *Server) authorizeProjectCreate(w http.ResponseWriter, r *http.Request) 
 	decision := s.projectCreateDecision(ctx, identity)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, ActionCreate, decision.Reason)
-		writeForbiddenStructuredDenialCause(w, "", resource.Type, ActionCreate, decision.DeniedBy, decision.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, "", resource.Type, ActionCreate, decision.DeniedBy, decision.AdoptionDetailsCause())
 		return false
 	}
 	return true
@@ -919,7 +924,7 @@ func (s *Server) projectOwnerGrantDenial(ctx context.Context) (string, error) {
 		return "cannot create binding: authorization is not available", nil
 	}
 	kept := make(map[string]bool, len(rd.Permissions))
-	for _, p := range s.authzService.intersectCredentialCaveats(scoped, rd.Permissions) {
+	for _, p := range s.authzService.IntersectCredentialCaveats(scoped, rd.Permissions) {
 		kept[p] = true
 	}
 	for _, p := range rd.Permissions {
@@ -1156,15 +1161,16 @@ func writeWorkspaceStorageUnavailable(w http.ResponseWriter, err error) bool {
 // initHubManagedProject seeds the workspace and project configuration of a
 // hub-managed project: settings.yaml with the hub connection settings.
 //
-// On the local workspace backend it creates ~/.scion/projects/<slug> and
-// initializes it through config.InitProject (the same initialization path used
-// by the CLI and shared-workspace clone), then writes the hub connection
-// settings into the initialized project's settings.yaml. On a shared backend
-// it provisions the empty workspace leaf at <ProjectRoot(uuid)>/workspace
-// (provisionHubNativeWorkspace: the leaf at mode 2775 with the default ACL,
-// chowned to the Layout uid:gid, and the provisioning sentinel) and seeds the
-// project configuration at <ProjectRoot(uuid)>/.scion beside workspace/, which
-// no agent mounts.
+// On the local workspace backend it creates ~/.scion/projects/<slug>, writes
+// the broker-private workspace record at ~/.scion/broker-workspaces/<slug>
+// recording project.ID, and initializes the external project configuration at
+// ~/.scion/project-configs/<slug>__<id8>/.scion/ with settings.yaml and hub
+// connection settings — without placing a .scion regular file inside the
+// workspace directory. On a shared backend it provisions the empty workspace
+// leaf at <ProjectRoot(uuid)>/workspace (provisionHubNativeWorkspace: the leaf
+// at mode 2775 with the default ACL, chowned to the Layout uid:gid, and the
+// provisioning sentinel) and seeds the project configuration at
+// <ProjectRoot(uuid)>/.scion beside workspace/, which no agent mounts.
 //
 // A shared workspace storage the hub cannot use, or a failed workspace
 // provisioning, returns an error wrapping errWorkspaceStorageUnavailable;
@@ -1198,17 +1204,48 @@ func (s *Server) initHubManagedProject(ctx context.Context, project *store.Proje
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(workspacePath, 0755); err != nil {
+	globalDir := filepath.Dir(filepath.Dir(workspacePath))
+	wsDir, err := scionfs.OpenCreate(filepath.Dir(globalDir), filepath.Join(filepath.Base(globalDir), "projects", project.Slug), 0o755, scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
+	})
+	if err != nil {
 		return fmt.Errorf("failed to create project workspace directory: %w", err)
 	}
-	scionDir := filepath.Join(workspacePath, config.DotScion)
-	if err := config.InitProject(scionDir, nil, config.InitProjectOpts{
-		SkipRuntimeCheck: true,
-		ProjectID:        project.ID,
-	}); err != nil {
-		return fmt.Errorf("failed to initialize project: %w", err)
+	_ = wsDir.Close()
+	recordPath, err := config.BrokerWorkspaceRecordPath(project.Slug)
+	if err != nil {
+		return fmt.Errorf("failed to resolve broker workspace record path: %w", err)
 	}
-	s.writeHubConnectionSettings(project, scionDir)
+	if err := config.WriteWorkspaceRecord(recordPath, project.ID); err != nil {
+		return fmt.Errorf("failed to write broker workspace record: %w", err)
+	}
+	externalScionDir, err := (config.ProjectMarker{
+		ProjectID:   project.ID,
+		ProjectSlug: project.Slug,
+	}).ExternalProjectPath()
+	if err != nil {
+		return fmt.Errorf("failed to compute external project config path: %w", err)
+	}
+	relExternal, err := filepath.Rel(globalDir, externalScionDir)
+	if err != nil {
+		return fmt.Errorf("failed to resolve external project config dir: %w", err)
+	}
+	extDir, err := scionfs.OpenCreate(globalDir, relExternal, 0o755, scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create project config directory: %w", err)
+	}
+	for _, sub := range []string{"agents", "templates"} {
+		if err := extDir.MkdirAll(sub, 0o755); err != nil {
+			_ = extDir.Close()
+			return fmt.Errorf("failed to create project config directory: %w", err)
+		}
+	}
+	_ = extDir.Close()
+	if err := s.seedHubProjectSettings(project, externalScionDir); err != nil {
+		return fmt.Errorf("failed to initialize project settings: %w", err)
+	}
 	return nil
 }
 
@@ -1323,8 +1360,15 @@ func writeProjectSlugFile(root *os.Root, slug string) error {
 // seedHubProjectSettings seeds the default settings.yaml in scionDir when
 // it has none and writes the hub connection settings into it.
 func (s *Server) seedHubProjectSettings(project *store.Project, scionDir string) error {
+	dir, err := scionfs.Open(scionDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return fmt.Errorf("open project config dir: %w", err)
+	}
+	info, statErr := dir.Lstat("settings.yaml")
+	_ = dir.Close()
 	settingsPath := filepath.Join(scionDir, "settings.yaml")
-	if _, err := os.Stat(settingsPath); os.IsNotExist(err) {
+	switch {
+	case errors.Is(statErr, fs.ErrNotExist):
 		defaultSettings, err := config.GetProjectDefaultSettingsYAML()
 		if err != nil {
 			return fmt.Errorf("failed to read default project settings: %w", err)
@@ -1334,6 +1378,12 @@ func (s *Server) seedHubProjectSettings(project *store.Project, scionDir string)
 		if err := config.CreateSettingsFileIfMissing(settingsPath, defaultSettings); err != nil {
 			return fmt.Errorf("failed to seed settings.yaml: %w", err)
 		}
+	case statErr != nil:
+		return fmt.Errorf("inspect settings.yaml: %w", statErr)
+	case scionfs.IsSymlinkOrReparse(info.Mode()):
+		return fmt.Errorf("inspect settings.yaml: %w", scionfs.ErrSymlink)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("inspect settings.yaml: %w", scionfs.ErrNotRegular)
 	}
 	s.writeHubConnectionSettings(project, scionDir)
 	return nil
@@ -2058,6 +2108,10 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	normalizeADOCloneURLLabel(req.Labels)
 	sanitizeSourceURLLabel(req.Labels)
+	if vErr := validateDefaultBranchLabel(req.Labels); vErr != nil {
+		ValidationError(w, vErr.message, vErr.details)
+		return
+	}
 
 	normalizedRemote, msg := normalizeRequestGitRemote(req.GitRemote)
 	if msg != "" {
@@ -3925,7 +3979,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	ctx := r.Context()
-	project, err := s.store.GetProject(ctx, id)
+	project, err := s.resolveProjectByIDOrSlug(ctx, id)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -3934,7 +3988,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 	// An agent delegated credential is served only on the route routeGuard
 	// admitted for project.read, for the project in its path
 	// (.design/agent-delegation.md §11.1).
-	if !admitDelegatedHandler(w, r, opProjectRead, projectResource(project)) {
+	if !admitDelegatedProjectHandler(w, r, opProjectRead, project) {
 		return
 	}
 
@@ -3992,11 +4046,11 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 	}
 
 	var updates struct {
-		Name                   string            `json:"name,omitempty"`
-		Slug                   string            `json:"slug,omitempty"`
-		Labels                 map[string]string `json:"labels,omitempty"`
-		Annotations            json.RawMessage   `json:"annotations,omitempty"`
-		DefaultRuntimeBrokerID string            `json:"defaultRuntimeBrokerId,omitempty"`
+		Name                   string             `json:"name,omitempty"`
+		Slug                   string             `json:"slug,omitempty"`
+		Labels                 map[string]*string `json:"labels,omitempty"`
+		Annotations            json.RawMessage    `json:"annotations,omitempty"`
+		DefaultRuntimeBrokerID string             `json:"defaultRuntimeBrokerId,omitempty"`
 	}
 
 	if err := readJSON(r, &updates); err != nil {
@@ -4041,70 +4095,81 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 		}
 	}
 
-	oldSlug := project.Slug
-
-	if updates.Name != "" {
-		project.Name = updates.Name
-	}
-	if updates.Slug != "" {
-		newSlug := updates.Slug
-		if newSlug != oldSlug {
-			if isReservedProjectSlug(newSlug) {
-				ValidationError(w, reservedProjectSlugMessage, map[string]interface{}{"field": "slug"})
-				return
-			}
-			if !requireProjectSlugFormat(w, newSlug) {
-				return
-			}
-			existing, err := s.store.GetProjectBySlug(ctx, newSlug)
-			if err != nil && err != store.ErrNotFound {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			if err == nil && existing.ID != project.ID {
-				writeError(w, http.StatusConflict, ErrCodeConflict,
-					fmt.Sprintf("A project with slug %q already exists", newSlug), nil)
-				return
-			}
-			project.Slug = newSlug
-		}
-	}
-	if updates.Labels != nil {
-		// Validate the clone-url only when this request adds or changes it:
-		// the full map is resent on every PATCH, and an unchanged legacy
-		// value must not block unrelated label edits (NormalizeCloneURL
-		// strips it on read).
-		if v, ok := updates.Labels[store.LabelCloneURL]; ok && v != project.Labels[store.LabelCloneURL] {
-			if msg := validateCloneURLLabelValue(updates.Labels); msg != "" {
-				ValidationError(w, msg, cloneURLLabelErrorDetails())
-				return
-			}
-		}
-		normalizeADOCloneURLLabel(updates.Labels)
-		sanitizeSourceURLLabel(updates.Labels)
-		// PATCH replaces the labels map wholesale; keep the server-owned
-		// workspace-mode label and refuse attempts to change it (design
-		// #2703 §2.4 / D6).
-		merged, err := mergePatchWorkspaceModeLabel(project.Labels, updates.Labels)
-		if err != nil {
-			ValidationError(w, err.Error(), nil)
+	if updates.Slug != "" && updates.Slug != project.Slug {
+		if isReservedProjectSlug(updates.Slug) {
+			ValidationError(w, reservedProjectSlugMessage, map[string]interface{}{"field": "slug"})
 			return
 		}
-		merged, err = mergePatchProjectOriginLabel(project.Labels, merged)
-		if err != nil {
-			ValidationError(w, err.Error(), nil)
+		if !requireProjectSlugFormat(w, updates.Slug) {
 			return
 		}
-		project.Labels = merged
-	}
-	if updates.DefaultRuntimeBrokerID != "" {
-		project.DefaultRuntimeBrokerID = updates.DefaultRuntimeBrokerID
 	}
 
-	if err := s.store.UpdateProject(ctx, project); err != nil {
-		writeErrorFromErr(w, err, "")
+	var (
+		updatedProject *store.Project
+		oldSlug        string
+		slugConflict   string
+		labelValErr    *projectLabelValidationError
+	)
+
+	txErr := s.store.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockProjectForMembership(ctx, project.ID); err != nil {
+			return err
+		}
+		latest, err := tx.GetProject(ctx, project.ID)
+		if err != nil {
+			return err
+		}
+		oldSlug = latest.Slug
+
+		if updates.Name != "" {
+			latest.Name = updates.Name
+		}
+		if updates.Slug != "" && updates.Slug != oldSlug {
+			existing, err := tx.GetProjectBySlug(ctx, updates.Slug)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err == nil && existing.ID != latest.ID {
+				slugConflict = updates.Slug
+				return errProjectPatchAborted
+			}
+			latest.Slug = updates.Slug
+		}
+		if updates.Labels != nil {
+			merged, vErr := mergeProjectPatchLabels(latest.Labels, updates.Labels)
+			if vErr != nil {
+				labelValErr = vErr
+				return errProjectPatchAborted
+			}
+			latest.Labels = merged
+		}
+		if updates.DefaultRuntimeBrokerID != "" {
+			latest.DefaultRuntimeBrokerID = updates.DefaultRuntimeBrokerID
+		}
+
+		if err := tx.UpdateProject(ctx, latest); err != nil {
+			return err
+		}
+		updatedProject = latest
+		return nil
+	})
+	if errors.Is(txErr, errProjectPatchAborted) {
+		if slugConflict != "" {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				fmt.Sprintf("A project with slug %q already exists", slugConflict), nil)
+			return
+		}
+		if labelValErr != nil {
+			ValidationError(w, labelValErr.message, labelValErr.details)
+			return
+		}
+	}
+	if txErr != nil {
+		writeErrorFromErr(w, txErr, "")
 		return
 	}
+	project = updatedProject
 	s.invalidateGitHubAssociation(project.ID)
 
 	// If the slug changed, update associated group slugs and filesystem paths.
@@ -4212,7 +4277,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 	// Only the local workspace backend keys it by slug
 	// (~/.scion/projects/<slug>). Derive newPath from oldPath's parent so
 	// the renamed workspace stays alongside the original.
-	var renamedWorkspacePath string
 	if !s.workspaceBackendShared() {
 		if oldPath, err := localProjectPath(oldSlug); err == nil {
 			if _, statErr := os.Stat(oldPath); statErr == nil {
@@ -4221,8 +4285,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 					if err := os.Rename(oldPath, newPath); err != nil {
 						s.projectsLogger().Warn("failed to rename project workspace directory",
 							"project_id", project.ID, "old_path", oldPath, "new_path", newPath, "error", err)
-					} else {
-						renamedWorkspacePath = newPath
 					}
 				}
 			}
@@ -4241,7 +4303,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 		ProjectID:   project.ID,
 		ProjectSlug: newSlug,
 	}
-	configDirRenameFailed := false
 	if oldConfigPath, err := oldMarker.ExternalProjectPath(); err == nil {
 		if newConfigPath, err := newMarker.ExternalProjectPath(); err == nil {
 			oldConfigDir := filepath.Dir(oldConfigPath)
@@ -4250,7 +4311,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 				if _, statErr := os.Stat(newConfigDir); os.IsNotExist(statErr) {
 					if err := os.MkdirAll(filepath.Dir(newConfigDir), 0755); err == nil {
 						if err := os.Rename(oldConfigDir, newConfigDir); err != nil {
-							configDirRenameFailed = true
 							s.projectsLogger().Warn("failed to rename project config directory",
 								"project_id", project.ID, "old_path", oldConfigDir, "new_path", newConfigDir, "error", err)
 						}
@@ -4260,25 +4320,18 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 		}
 	}
 
-	// Rewrite the moved workspace's .scion marker file (local backend) so it
-	// resolves to the renamed external project-config directory. Only rewrite
-	// when the marker belongs to this project so a foreign marker is never
-	// modified.
-	if !s.workspaceBackendShared() && !configDirRenameFailed && renamedWorkspacePath != "" {
-		markerPath := filepath.Join(renamedWorkspacePath, config.DotScion)
-		if config.IsProjectMarkerFile(markerPath) {
-			if existing, err := config.ReadProjectMarker(markerPath); err != nil {
-				s.projectsLogger().Warn("failed to read project marker after slug rename",
-					"project_id", project.ID, "marker_path", markerPath, "error", err)
-			} else if existing.ProjectID == project.ID {
-				updated := &config.ProjectMarker{
-					ProjectID:   existing.ProjectID,
-					ProjectName: existing.ProjectName,
-					ProjectSlug: newSlug,
-				}
-				if err := config.WriteProjectMarker(markerPath, updated); err != nil {
-					s.projectsLogger().Warn("failed to update project marker after slug rename",
-						"project_id", project.ID, "marker_path", markerPath, "new_slug", newSlug, "error", err)
+	// Migrate the broker-private workspace record (~/.scion/broker-workspaces/<slug>)
+	// on the local backend when it belongs to this project.
+	if !s.workspaceBackendShared() {
+		if oldRec, err := config.BrokerWorkspaceRecordPath(oldSlug); err == nil {
+			if recorded, readErr := config.ReadWorkspaceRecord(oldRec); readErr == nil && strings.TrimSpace(recorded) == project.ID {
+				if newRec, err := config.BrokerWorkspaceRecordPath(newSlug); err == nil {
+					if _, statErr := os.Stat(newRec); os.IsNotExist(statErr) {
+						if err := os.Rename(oldRec, newRec); err != nil {
+							s.projectsLogger().Warn("failed to rename broker workspace record",
+								"project_id", project.ID, "old_slug", oldSlug, "new_slug", newSlug, "error", err)
+						}
+					}
 				}
 			}
 		}
@@ -4562,6 +4615,11 @@ func (s *Server) removeHubManagedProjectDir(projectID, slug string) string {
 		return ""
 	}
 	s.removeProjectDirUnderProjectsRoot(projectID, projectPath)
+	if recordPath, err := config.BrokerWorkspaceRecordPath(slug); err == nil {
+		if recorded, readErr := config.ReadWorkspaceRecord(recordPath); readErr == nil && strings.TrimSpace(recorded) == projectID {
+			_ = os.Remove(recordPath)
+		}
+	}
 	return projectPath
 }
 
@@ -4579,7 +4637,20 @@ func (s *Server) removeProjectDirUnderProjectsRoot(projectID, projectPath string
 			"project_id", projectID)
 		return
 	}
-	if err := util.RemoveAllSafe(projectPath); err != nil {
+	globalDir := filepath.Dir(filepath.Dir(projectPath))
+	projectsDir, err := scionfs.OpenBelow(globalDir, "projects", scionfs.Options{
+		Policy: scionfs.PolicyBrokerDelete,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		s.projectsLogger().Warn("failed to open hub-managed projects root for removal",
+			"project_id", projectID, "error_class", fsErrorClass(err))
+		return
+	}
+	defer func() { _ = projectsDir.Close() }()
+	if err := projectsDir.RemoveAll(filepath.Base(projectPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.projectsLogger().Warn("failed to remove hub-managed project directory",
 			"project_id", projectID, "error_class", fsErrorClass(err))
 	}
@@ -4638,7 +4709,18 @@ func (s *Server) removeEmbeddedBrokerProjectDir(slug, removedPath string) {
 	if removedPath != "" && localPath == filepath.Clean(removedPath) {
 		return
 	}
-	if err := util.RemoveAllSafe(localPath); err != nil {
+	projectsDir, err := scionfs.OpenBelow(globalDir, "projects", scionfs.Options{
+		Policy: scionfs.PolicyBrokerDelete,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		s.projectsLogger().Warn("embedded broker project directory removal did not complete")
+		return
+	}
+	defer func() { _ = projectsDir.Close() }()
+	if err := projectsDir.RemoveAll(slug); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.projectsLogger().Warn("embedded broker project directory removal did not complete")
 	}
 }

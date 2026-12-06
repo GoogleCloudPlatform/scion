@@ -62,6 +62,7 @@
         "experiments.hub.github_extra_repos:boolean",
         "experiments.hub.github_triggers:boolean",
         "experiments.hub.jira_integration:boolean",
+        "experiments.hub.jira_triggers:boolean",
         "experiments.hub.k8s_workload_identity_setup:boolean",
         "experiments.hub.large_uploads:boolean",
         "experiments.hub.message_policies:boolean",

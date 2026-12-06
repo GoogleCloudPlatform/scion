@@ -1,7 +1,7 @@
 # Scion Messaging — Semantic Contract Refactor
 
-**Status:** approved; implementation in progress
-**Date:** 2026-08-23 (last revised 2026-08-29)
+**Status:** shipped (epic ptone/scion#8959 complete; P5-D1..D6 amendments in force)
+**Date:** 2026-08-23 (last revised 2026-12-04)
 **Author:** architect agent (`ca-msg-arch`)
 **Base commit:** `a7ac9c489`
 **Companion:** `messaging-conversation-model-findings.md` (grounded defect inventory — read first)
@@ -28,7 +28,9 @@ confirmed by @ptone 2026-08-23.
 >
 > §2.6.3 (`Conversation` and `webchat_topic` as parallel constructs) is **DECIDED** (option ii:
 > `webchat_topic` stays as the native-chat projection and `conversations` owns identity;
-> reaffirmed in ptone/scion#8959, which tracks the remaining V1→V2 cutover program).
+> reaffirmed and shipped in ptone/scion#8959). Under P5-D1..D6, `messages.thread_id` and its
+> indexes were dropped in P6 (ptone/scion#9002), while `channel`, `recipient`, and `recipient_id`
+> remain as hub-owned fields.
 
 ---
 
@@ -1702,21 +1704,21 @@ stakes and reversible; noting it so it gets decided rather than defaulted.
 
 Commit-sized, ordered, each independently reviewable.
 
-| # | Phase | Scope |
-|---|---|---|
-| 1 | Schema | `conversations`, `conversation_participants`, `message_addressees` ent schemas + migrations, both dialects. No behaviour. |
-| 2 | Store layer | `ConversationStore` interface + ent adapter. CRUD, upsert-on-`(surface, external_ref)`, participant management. Unit tests. |
-| 3 | Resolution | `ResolveConversation` service: the `conv:`/`@`/`#` grammar, upsert semantics, `DriftState` transitions. Pure logic, heavily tested. |
-| 4 | Backfill | Migration job implementing §4.1, including the two hazards. Idempotent, resumable, dry-run mode. |
-| 5 | Dual-write | Send paths resolve-or-create and stamp `conversation_id`. Reads unchanged. Divergence logging. |
-| 6 | Envelope | New `Message` type, `Addressee`, the split taxonomy, addressee resolution (§2.4). Old envelope still accepted and mapped. |
-| 7 | Validation choke point | Single `Validate()` invoked on **every** inbound path — the CLI, the Hub HTTP handlers **including native chat**, and broker-inbound. The list is illustrative, **not exhaustive**; see AC-8 and AC-8c. Fixes the Teams violation. |
-| 8 | Read switch | Reads move to `conversation_id`. Old fields derived. Lands behind a **default-off runtime flag, flippable without redeploy** (D3). ~~Gate: soak with divergence logging before proceeding.~~ **Superseded:** there is no production soak before the beta exercise, so the gate is the exercise itself, with divergence counters — including a **fallback counter** distinguishing "no disagreement" from "the new path never ran" — readable live on `GET /api/v1/admin/messaging/divergence`. |
-| 9 | Delivery formatter | New agent-facing JSON (Appendix B). `status` and `visibility` delivered. Metadata allowlist removed — the fields it was smuggling are now first-class. |
-| 10 | CLI split | **`scion message <conversation> <text>` — the conversation becomes a required positional argument, parsed by `ParseReference` and resolved by `Resolve` (§2.5).** Plus `scion broadcast`, `scion keys`; `scion message` reduced to six flags; deprecation mapping. **A deprecation warning may not name a replacement syntax the command cannot yet parse** — see AC-15a. |
-| 11 | Broker edge | Per-plugin `ResolveConversation` at inbound; spoke selection by `conversation.surface`. One commit per plugin. |
-| 12 | Docs | Skill (Appendix B), `docs-site` messaging page, GLOSSARY entries for Conversation / Surface / Addressee / Participant. Fixes the three doc-drift items in `messaging-conversation-model-findings.md` §10. **Documentation describes the build as it ships, not the design's end state** — anything behind a default-off flag is documented as off, and any syntax not yet parseable is not presented as available. See AC-15a; the same rule that governs a deprecation warning governs a docs page. |
-| 13 | Removal | Drop `channel`, `thread_id`, `recipient*`, old type enum. **Not reversible.** **Preconditions:** the beta exercise has passed, and every replacement named in a deprecation warning has shipped and been exercised (AC-15a). Removing a field whose replacement was never reachable strands the callers the warning redirected. |
+| # | Phase | Status | Scope |
+|---|---|---|---|
+| 1 | Schema | Shipped | `conversations`, `conversation_participants`, `message_addressees` ent schemas + migrations, both dialects. No behaviour. |
+| 2 | Store layer | Shipped | `ConversationStore` interface + ent adapter. CRUD, upsert-on-`(surface, external_ref)`, participant management. Unit tests. |
+| 3 | Resolution | Shipped | `ResolveConversation` service: the `conv:`/`@`/`#` grammar, upsert semantics, `DriftState` transitions. Pure logic, heavily tested. |
+| 4 | Backfill | Shipped | Migration job implementing §4.1, including the two hazards. Idempotent, resumable, dry-run mode. |
+| 5 | Dual-write | Shipped | Send paths resolve-or-create and stamp `conversation_id`. Reads unchanged. Divergence logging. |
+| 6 | Envelope | Shipped | New `Message` type, `Addressee`, the split taxonomy, addressee resolution (§2.4). Compat mappers stripped and renamed in P5d (P5-D5). |
+| 7 | Validation choke point | Shipped | Single `Validate()` invoked on **every** inbound path — the CLI, the Hub HTTP handlers **including native chat**, and broker-inbound. The list is illustrative, **not exhaustive**; see AC-8 and AC-8c. Fixes the Teams violation. |
+| 8 | Read switch | Shipped | Reads move to `conversation_id`. Runtime switch (`conversation_envelope_switch`) removed in P3 (ptone/scion#8999). |
+| 9 | Delivery formatter | Shipped | New agent-facing JSON (Appendix B). `status` and `visibility` delivered. Metadata allowlist removed — the fields it was smuggling are now first-class. |
+| 10 | CLI split | Shipped | **`scion message <conversation> <text>` — the conversation becomes a required positional argument, parsed by `ParseReference` and resolved by `Resolve` (§2.5).** Plus `scion broadcast`, `scion keys`; deprecated flags removed in P1 (ptone/scion#8997). |
+| 11 | Broker edge | Shipped | Per-plugin `ResolveConversation` at inbound; outbound `Conversation` (with `kind`) and spoke selection by hub-derived `channel`. Shipped in P4/P5a/P5b (ptone/scion#9000, #9001). |
+| 12 | Docs | Shipped | Skill (Appendix B), `docs-site` messaging page, GLOSSARY entries for Conversation / Surface / Addressee / Participant. |
+| 13 | Removal | Shipped (amended by P5-D1..D6) | Dropped `StructuredMessage.ThreadID`, `Recipients`, `ObserverOnly` from wire (reserved proto 7/14/19), added typed 400 `legacy_message_field` (P5d), stopped writing `messages.thread_id` (P5e), and physically dropped `messages.thread_id` and its three indexes with a `DowngradeFloor` bump in P6 (ptone/scion#9002). Per P5-D1/D2/D3/D6, `channel`, `recipient`, `recipient_id`, and hub-set `plain` remain. |
 
 ---
 

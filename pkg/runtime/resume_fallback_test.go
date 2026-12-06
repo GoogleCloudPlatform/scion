@@ -278,9 +278,9 @@ func TestHarnessCmdLine_OptionOffUnchanged(t *testing.T) {
 		opts harnessCmdLineOptions
 		want string
 	}{
-		{"resume, option off", RunConfig{Harness: h, Resume: true, Task: "hi", CommandArgs: []string{"--x"}}, harnessCmdLineOptions{}, `'claude' '--continue' '--x' 'hi'`},
-		{"no resume, option on", RunConfig{Harness: h, Task: "hi"}, on, `'claude' 'hi'`},
-		{"no resume flag, option on", RunConfig{Harness: noFlag, Resume: true}, on, `'claude'`},
+		{"resume, option off", RunConfig{Harness: h, Resume: true, Task: "hi", CommandArgs: []string{"--x"}}, harnessCmdLineOptions{}, harnessBinaryCheckCmd("claude", `'claude' '--continue' '--x' 'hi'`)},
+		{"no resume, option on", RunConfig{Harness: h, Task: "hi"}, on, harnessBinaryCheckCmd("claude", `'claude' 'hi'`)},
+		{"no resume flag, option on", RunConfig{Harness: noFlag, Resume: true}, on, harnessBinaryCheckCmd("claude", `'claude'`)},
 	} {
 		got, ok := harnessCmdLine(tc.cfg, tc.opts)
 		if !ok || got != tc.want {
@@ -303,18 +303,19 @@ func TestResumeFallback_RuntimeSelection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildPod(nfs=%v): %v", nfs, err)
 		}
-		// The pod's command is a start gate; the harness line is in the
-		// SCION_START_CMD env var it runs.
-		start := podEnv(pod)["SCION_START_CMD"]
-		if start == "" {
+		if got := podEnv(pod)["SCION_START_CMD"]; got == "" {
 			t.Fatalf("buildPod(nfs=%v): no SCION_START_CMD", nfs)
+		}
+		start, err := k8sStartCommand(cfg)
+		if err != nil {
+			t.Fatalf("k8sStartCommand(nfs=%v): %v", nfs, err)
 		}
 		return start
 	}
 	if got := podCmd(false); !strings.Contains(got, "scion_rc") {
 		t.Errorf("pod-local home pod command has no resume fallback: %q", got)
 	}
-	plainWindow := tmuxAgentWindowCmd("sh", `'claude' '--continue'`)
+	plainWindow := tmuxAgentWindowCmd("sh", harnessBinaryCheckCmd("claude", `'claude' '--continue'`))
 	if got, want := podCmd(true), buildTmuxStartCmd(plainWindow, tmuxAttachSession); got != want {
 		t.Errorf("NFS-home pod command = %q, want the plain resume line %q", got, want)
 	}

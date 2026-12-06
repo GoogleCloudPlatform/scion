@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -190,12 +191,12 @@ func (s *standingFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, 
 func installStandingFaults(t *testing.T, f *msFixture) *standingFaultStore {
 	t.Helper()
 	fs := &standingFaultStore{Store: f.s}
-	origSrv, origAuthz := f.srv.store, f.srv.authzService.store
+	origSrv, origAuthz := f.srv.store, f.srv.authzService.Store()
 	f.srv.store = fs
-	f.srv.authzService.store = fs
+	f.srv.setTestAuthzStore(fs)
 	t.Cleanup(func() {
 		f.srv.store = origSrv
-		f.srv.authzService.store = origAuthz
+		f.srv.setTestAuthzStore(origAuthz)
 	})
 	return fs
 }
@@ -302,7 +303,7 @@ func TestStandingGates_RemovedRootDenied(t *testing.T) {
 	})
 	t.Run("tokenMint", func(t *testing.T) {
 		_, err := f.srv.AuthorizeAgentToken(ctx, f.agentA)
-		require.ErrorIs(t, err, errAgentNotInStanding)
+		require.ErrorIs(t, err, authz.ErrAgentNotInStanding)
 	})
 	t.Run("selfMessage", func(t *testing.T) {
 		ok, reason, _ := f.srv.authorizeAgentMessage(ctx, f.agentIdentity(f.agentA), f.agentA, false)
@@ -339,7 +340,7 @@ func TestStandingGates_RemovedRootDenied(t *testing.T) {
 	t.Run("ceilingUserHop", func(t *testing.T) {
 		u, err := f.s.GetUser(ctx, f.userID)
 		require.NoError(t, err)
-		ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, u, agentResource(f.agentA), ActionRead, "agent.read")
+		ok, _, err := f.srv.authzService.UserRelationshipAuthority(ctx, u, agentResource(f.agentA), ActionRead, "agent.read")
 		require.NoError(t, err)
 		assert.False(t, ok, "the removed user's owner relationship must not grant authority")
 	})
@@ -534,7 +535,7 @@ func TestStandingGates_HeldAgent(t *testing.T) {
 		require.ErrorIs(t, fireStandingForTest(ctx, f.srv, evt, f.agentA), errScheduledMessageRefused)
 	})
 	t.Run("ceilingAgentHop", func(t *testing.T) {
-		_, _, err := f.srv.authzService.checkAgentHoldsPermission(ctx, f.agentA.ID, "agent.read", store.RoleScopeProject, f.projectID)
+		_, _, err := f.srv.authzService.CheckAgentHoldsPermission(ctx, f.agentA.ID, "agent.read", store.RoleScopeProject, f.projectID)
 		require.ErrorIs(t, err, store.ErrNotFound)
 	})
 	t.Run("heldMemberStillRefused", func(t *testing.T) {
@@ -558,7 +559,7 @@ func TestHeldAgent_RefusedWithoutDispatcherHook(t *testing.T) {
 	f.hold(f.agentA.ID, f.userID)
 
 	_, err := f.srv.AuthorizeAgentToken(ctx, f.agentA)
-	require.ErrorIs(t, err, errAgentNotInStanding)
+	require.ErrorIs(t, err, authz.ErrAgentNotInStanding)
 	rec := doRequestWithAgentToken(t, f.srv, http.MethodGet, "/api/v1/agents/"+f.agentA.ID, nil, tokA)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 	ok, _, _ := f.srv.authorizeAgentMessage(ctx, f.agentIdentity(f.agentA), f.childC, false)

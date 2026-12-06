@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,7 +84,7 @@ func TestAgentResponseOmitsNonPlainEnv(t *testing.T) {
 		var got store.Agent
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		if got.AppliedConfig != nil {
-			assert.Empty(t, got.AppliedConfig.Env, "non-attach-capable caller must not see any persisted env")
+			testutil.AssertEnvMapEmpty(t, got.AppliedConfig.Env, "non-attach-capable caller must not see any persisted env")
 		}
 	})
 
@@ -100,7 +101,7 @@ func TestAgentResponseOmitsNonPlainEnv(t *testing.T) {
 			}
 			found = true
 			if a.AppliedConfig != nil {
-				assert.Empty(t, a.AppliedConfig.Env, "non-attach-capable caller must not see any persisted env in list")
+				testutil.AssertEnvMapEmpty(t, a.AppliedConfig.Env, "non-attach-capable caller must not see any persisted env in list")
 			}
 		}
 		assert.True(t, found, "expected to find the agent in bob's project-scoped list")
@@ -114,7 +115,7 @@ func TestAgentResponseOmitsNonPlainEnv(t *testing.T) {
 		var got store.Agent
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		if got.AppliedConfig != nil {
-			assert.Empty(t, got.AppliedConfig.Env, "non-attach-capable caller must not see any persisted env in the PATCH response")
+			testutil.AssertEnvMapEmpty(t, got.AppliedConfig.Env, "non-attach-capable caller must not see any persisted env in the PATCH response")
 		}
 	})
 

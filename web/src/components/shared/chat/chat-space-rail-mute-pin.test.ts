@@ -405,3 +405,193 @@ describe('space rail — muted rendering', () => {
     expect(glyph('.mute-toggle')).toBe('bell-slash');
   });
 });
+
+describe('space rail — space ⋮ menu "Mark all as read"', () => {
+  const SPACE_2 = {
+    projectId: 'proj-2',
+    projectName: 'Second Space',
+    projectSlug: 'second-space',
+    unreadCount: 2,
+    hasUnreadMention: false,
+  };
+
+  async function mountWithSpaces(spaces: any[], threadsBySpace: Map<string, any[]>): Promise<any> {
+    const el = document.createElement('scion-chat-space-rail') as any;
+    document.body.appendChild(el);
+    // Let connectedCallback's initial load settle before applying fixture state.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    apiFetchMock.mockClear();
+    el.spaces = spaces;
+    el.threadsBySpace = threadsBySpace;
+    el.collapsedSpaces = new Set<string>();
+    el.loading = false;
+    await el.updateComplete;
+    return el;
+  }
+
+  function spaceMenu(el: any, index = 0): HTMLElement {
+    const menus = el.shadowRoot.querySelectorAll('.space-section .space-header sl-menu');
+    return menus[index] as HTMLElement;
+  }
+
+  function markAllItem(menu: HTMLElement): HTMLElement {
+    return menu.querySelector('sl-menu-item[value="mark-space-read"]') as HTMLElement;
+  }
+
+  it('renders "Mark all as read" in the space ⋮ menu with the check-lg icon', async () => {
+    const el = await mountWithSpaces(
+      [SPACE],
+      new Map([[SPACE.projectId, [thread({ hasUnread: true })]]])
+    );
+
+    const item = markAllItem(spaceMenu(el, 0));
+    expect(item).not.toBeNull();
+    expect(item.textContent?.trim()).toBe('Mark all as read');
+    expect(item.querySelector('sl-icon')?.getAttribute('name')).toBe('check-lg');
+    expect(item.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('marks only the selected space read, clears its badge and threads, and disables the item', async () => {
+    const refreshSpy = vi.spyOn(chatUnread, 'scheduleRefresh').mockImplementation(() => {});
+    try {
+      const el = await mountWithSpaces(
+        [SPACE, SPACE_2],
+        new Map([
+          [SPACE.projectId, [thread({ id: 'topic-1', hasUnread: true })]],
+          [SPACE_2.projectId, [thread({ id: 'topic-2', hasUnread: true, hasUnreadMention: true })]],
+        ])
+      );
+      apiFetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
+
+      const menu2 = spaceMenu(el, 1);
+      const item2 = markAllItem(menu2);
+      menu2.dispatchEvent(new CustomEvent('sl-select', { detail: { item: item2 } }));
+
+      await vi.waitFor(() => {
+        expect(apiFetchMock).toHaveBeenCalledWith(
+          `/api/v1/chat/spaces/${SPACE_2.projectId}/read`,
+          expect.objectContaining({ method: 'POST' })
+        );
+      });
+      await el.updateComplete;
+
+      expect(refreshSpy).toHaveBeenCalledOnce();
+
+      // Target space is cleared and its menu item is now disabled.
+      const updatedSpace2 = el.spaces.find((s: any) => s.projectId === SPACE_2.projectId);
+      expect(updatedSpace2.unreadCount).toBe(0);
+      expect(updatedSpace2.hasUnreadMention).toBe(false);
+      expect(el.threadsBySpace.get(SPACE_2.projectId)[0].hasUnread).toBe(false);
+      expect(el.threadsBySpace.get(SPACE_2.projectId)[0].hasUnreadMention).toBe(false);
+      expect(markAllItem(spaceMenu(el, 1)).hasAttribute('disabled')).toBe(true);
+
+      // Other space is untouched.
+      const updatedSpace1 = el.spaces.find((s: any) => s.projectId === SPACE.projectId);
+      expect(updatedSpace1.unreadCount).toBe(1);
+      expect(el.threadsBySpace.get(SPACE.projectId)[0].hasUnread).toBe(true);
+      expect(markAllItem(spaceMenu(el, 0)).hasAttribute('disabled')).toBe(false);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  it('disables the item and does not call the endpoint when the space has no unread messages', async () => {
+    const readSpace = { ...SPACE, unreadCount: 0, hasUnreadMention: false };
+    const el = await mountWithSpaces(
+      [readSpace],
+      new Map([[readSpace.projectId, [thread({ hasUnread: false })]]])
+    );
+
+    const menu = spaceMenu(el, 0);
+    const item = markAllItem(menu);
+    expect(item).not.toBeNull();
+    expect(item.hasAttribute('disabled')).toBe(true);
+
+    menu.dispatchEvent(new CustomEvent('sl-select', { detail: { item } }));
+    await el.updateComplete;
+
+    expect(apiFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('enables the item when unreadCount is 0 but the space has an unread mention', async () => {
+    const mentionSpace = {
+      ...SPACE,
+      unreadCount: 0,
+      hasUnreadMention: true,
+      unreadTracked: false,
+    };
+    const el = await mountWithSpaces(
+      [mentionSpace],
+      new Map([[mentionSpace.projectId, [thread({ hasUnread: false, hasUnreadMention: true })]]])
+    );
+    apiFetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
+
+    const menu = spaceMenu(el, 0);
+    const item = markAllItem(menu);
+    expect(item.hasAttribute('disabled')).toBe(false);
+
+    menu.dispatchEvent(new CustomEvent('sl-select', { detail: { item } }));
+    await vi.waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledWith(
+        `/api/v1/chat/spaces/${mentionSpace.projectId}/read`,
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+    await el.updateComplete;
+
+    expect(el.spaces[0].hasUnreadMention).toBe(false);
+    expect(el.threadsBySpace.get(mentionSpace.projectId)[0].hasUnreadMention).toBe(false);
+    expect(markAllItem(spaceMenu(el, 0)).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('preserves unread state and badge when the endpoint returns an error', async () => {
+    const refreshSpy = vi.spyOn(chatUnread, 'scheduleRefresh').mockImplementation(() => {});
+    try {
+      const el = await mountWithSpaces(
+        [SPACE],
+        new Map([[SPACE.projectId, [thread({ hasUnread: true })]]])
+      );
+      apiFetchMock.mockResolvedValue(new Response('{}', { status: 500 }));
+
+      const menu = spaceMenu(el, 0);
+      const item = markAllItem(menu);
+      menu.dispatchEvent(new CustomEvent('sl-select', { detail: { item } }));
+
+      await vi.waitFor(() => {
+        expect(apiFetchMock).toHaveBeenCalledWith(
+          `/api/v1/chat/spaces/${SPACE.projectId}/read`,
+          expect.objectContaining({ method: 'POST' })
+        );
+      });
+      await el.updateComplete;
+
+      expect(refreshSpy).not.toHaveBeenCalled();
+      expect(el.spaces[0].unreadCount).toBe(1);
+      expect(el.threadsBySpace.get(SPACE.projectId)[0].hasUnread).toBe(true);
+      expect(markAllItem(spaceMenu(el, 0)).hasAttribute('disabled')).toBe(false);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  it('preserves unread state and badge when the endpoint rejects', async () => {
+    const el = await mountWithSpaces(
+      [SPACE],
+      new Map([[SPACE.projectId, [thread({ hasUnread: true })]]])
+    );
+    apiFetchMock.mockRejectedValue(new Error('network down'));
+
+    const menu = spaceMenu(el, 0);
+    const item = markAllItem(menu);
+    menu.dispatchEvent(new CustomEvent('sl-select', { detail: { item } }));
+
+    await vi.waitFor(() => {
+      expect(apiFetchMock).toHaveBeenCalledTimes(1);
+    });
+    await el.updateComplete;
+
+    expect(el.spaces[0].unreadCount).toBe(1);
+    expect(el.threadsBySpace.get(SPACE.projectId)[0].hasUnread).toBe(true);
+    expect(markAllItem(spaceMenu(el, 0)).hasAttribute('disabled')).toBe(false);
+  });
+});

@@ -222,7 +222,7 @@ func TestDecisionsSend_UserDM(t *testing.T) {
 }
 
 // Acceptance 3 (send-side fields): agent recipients, --update without
-// decisions, attachments and invalid decisions are refused field by field.
+// decisions, and invalid decisions are refused field by field.
 func TestDecisionsSend_Refusals(t *testing.T) {
 	f := newDecisionsFixture(t)
 	cases := []struct {
@@ -233,7 +233,6 @@ func TestDecisionsSend_Refusals(t *testing.T) {
 		{"agent recipient", OutboundMessageRequest{Recipient: "agent:other", Decisions: decisionInputs(t, twoDecisions)}, ErrCodeValidationError},
 		{"broadcast recipient", OutboundMessageRequest{Recipient: "broadcast", Decisions: decisionInputs(t, twoDecisions)}, ErrCodeValidationError},
 		{"update without decisions", OutboundMessageRequest{Recipient: "user:" + f.bob.Email, Msg: "x", DecisionsUpdate: true}, ErrCodeValidationError},
-		{"attachments", OutboundMessageRequest{Recipient: "user:" + f.bob.Email, Decisions: decisionInputs(t, twoDecisions), Attachments: []string{"/workspace/a"}}, ErrCodeValidationError},
 		{"no choices", OutboundMessageRequest{Recipient: "user:" + f.bob.Email, Decisions: decisionInputs(t, `[{"question":"q","choices":[]}]`)}, ErrCodeValidationError},
 		{"never issued number", OutboundMessageRequest{Recipient: "user:" + f.bob.Email, Decisions: decisionInputs(t, `[{"id":"99","question":"q","choices":["a","b"]}]`)}, ErrCodeDecisionKeyNotIssue},
 	}

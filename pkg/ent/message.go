@@ -74,8 +74,6 @@ type Message struct {
 	FanoutPrimaryID *uuid.UUID `json:"fanout_primary_id,omitempty"`
 	// Channel holds the value of the "channel" field.
 	Channel string `json:"channel,omitempty"`
-	// ThreadID holds the value of the "thread_id" field.
-	ThreadID string `json:"thread_id,omitempty"`
 	// ConversationID holds the value of the "conversation_id" field.
 	ConversationID *uuid.UUID `json:"conversation_id,omitempty"`
 	// ConversationSeq holds the value of the "conversation_seq" field.
@@ -108,7 +106,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case message.FieldConversationSeq:
 			values[i] = new(sql.NullInt64)
-		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldThreadID, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID, message.FieldTriggerFireID:
+		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID, message.FieldTriggerFireID:
 			values[i] = new(sql.NullString)
 		case message.FieldDispatchedAt, message.FieldDeliveredAt, message.FieldDeliveringAt, message.FieldHoldUntil, message.FieldNotReachedAt, message.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -315,12 +313,6 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Channel = value.String
 			}
-		case message.FieldThreadID:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field thread_id", values[i])
-			} else if value.Valid {
-				_m.ThreadID = value.String
-			}
 		case message.FieldConversationID:
 			if value, ok := values[i].(*sql.NullScanner); !ok {
 				return fmt.Errorf("unexpected type %T for field conversation_id", values[i])
@@ -526,9 +518,6 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("channel=")
 	builder.WriteString(_m.Channel)
-	builder.WriteString(", ")
-	builder.WriteString("thread_id=")
-	builder.WriteString(_m.ThreadID)
 	builder.WriteString(", ")
 	if v := _m.ConversationID; v != nil {
 		builder.WriteString("conversation_id=")

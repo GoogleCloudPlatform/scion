@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -109,7 +110,7 @@ func TestHubDelivery_Stage4ParityForOtherPrincipals(t *testing.T) {
 			for _, action := range []Action{ActionDeliver, ActionRead} {
 				t.Run(pName+"/"+src.name+"/"+string(action), func(t *testing.T) {
 					s := &SharingSource{Kind: "secret", ID: f.secretID, OwnerID: src.ownerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
-					holds, detail, _ := f.authz.relationshipSourceStage(ctx, principal, s, resource, action, "secret.deliver")
+					holds, detail, _ := f.authz.RelationshipSourceStage(ctx, principal, s, resource, action, "secret.deliver")
 					assert.Equal(t, src.wantHolds, holds, "detail %q", detail)
 					assert.Equal(t, src.wantDetail, detail)
 				})
@@ -202,7 +203,7 @@ func withDevLocalSchedulerProvenance(e *store.DelegationEdge) {
 // production constructor.
 func hdIdentity(t *testing.T, a *AuthzService, agentID string) *hubDeliveryIdentity {
 	t.Helper()
-	h, err := a.newHubDeliveryIdentity(context.Background(), agentID)
+	h, err := a.NewHubDeliveryIdentity(context.Background(), agentID)
 	require.NoError(t, err)
 	return h
 }
@@ -241,7 +242,7 @@ func hdDirect(t *testing.T, a *AuthzService, h *hubDeliveryIdentity, res Resourc
 		Permission: perm,
 	}
 	var r hdCeilingResult
-	allowed, reason, err := a.checkDelegationCeiling(contextWithDelegationCeilingCache(context.Background()), req, perm, h.ID(), &r.explain, &r.cause)
+	allowed, reason, err := a.CheckDelegationCeiling(contextWithDelegationCeilingCache(context.Background()), req, perm, h.ID(), &r.explain, &r.cause)
 	require.NoError(t, err, "the hub_delivery arm never returns an error")
 	r.allowed, r.reason = allowed, reason
 	assert.False(t, hasDecisionStep(r.explain, "delegation_ceiling_allowed"), "the ordinary proof must never run for this type")
@@ -291,7 +292,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 		h := hdIdentity(t, f.authz, c)
 		req := AuthzRequest{Principal: PrincipalContext{Identity: h}, Resource: Resource{Type: "secret", ID: f.secretID}, Action: ActionDeliver, Permission: secretPerm}
 		var explain []DecisionStep
-		allowed, reason, err := f.authz.checkDelegationCeiling(context.Background(), req, secretPerm, c, &explain, nil)
+		allowed, reason, err := f.authz.CheckDelegationCeiling(context.Background(), req, secretPerm, c, &explain, nil)
 		require.NoError(t, err)
 		assert.True(t, allowed, reason)
 		assert.True(t, hasDecisionStep(explain, "delegation_ceiling_delivery_root"))
@@ -351,9 +352,9 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 	// change to selfOperationSet that adds a deliver permission a test
 	// failure here.
 	t.Run("no_self_operation_exception/premise", func(t *testing.T) {
-		require.NotEmpty(t, hubDeliveryPermissionIDs)
-		for id := range hubDeliveryPermissionIDs {
-			assert.False(t, selfOperationSet[id], "%s must not be a self operation", id)
+		require.NotEmpty(t, authz2.HubDeliveryPermissionIDs)
+		for id := range authz2.HubDeliveryPermissionIDs {
+			assert.False(t, authz2.SelfOperationSet[id], "%s must not be a self operation", id)
 		}
 	})
 
@@ -703,7 +704,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 				markAgentSoftDeletedAt(t, context.Background(), f.store, ag.ID, time.Now())
 				return a, h, res
 			},
-			wantReason: "delivery provenance root denied: ", wantPrefix: true, wantCause: DenyCauseForProvenanceError(ErrProvenanceInactive),
+			wantReason: "delivery provenance root denied: ", wantPrefix: true, wantCause: DenyCauseForProvenanceError(authz2.ErrProvenanceInactive),
 		},
 		{
 			// Malformed state (deny-only): a recorded edge whose source
@@ -714,7 +715,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 			setup: single("type-mismatch", "", func(e *store.DelegationEdge) {
 				e.SourcePrincipalKind = store.DelegationPrincipalAgent
 			}),
-			wantReason: "delivery provenance root denied: ", wantPrefix: true, wantCause: DenyCauseForProvenanceError(ErrProvenanceMismatch),
+			wantReason: "delivery provenance root denied: ", wantPrefix: true, wantCause: DenyCauseForProvenanceError(authz2.ErrProvenanceMismatch),
 		},
 		{
 			// Malformed state (deny-only): C's only edge is a scheduler
@@ -726,7 +727,7 @@ func TestHubDelivery_Step10Admission(t *testing.T) {
 			// ErrProvenanceMismatch, which is ceiling_orphaned.
 			name:       "scheduler_edge_inconsistent",
 			setup:      hdSchedulerInconsistent,
-			wantReason: "delivery provenance root denied: ", wantPrefix: true, wantCause: DenyCauseForProvenanceError(ErrProvenanceMismatch),
+			wantReason: "delivery provenance root denied: ", wantPrefix: true, wantCause: DenyCauseForProvenanceError(authz2.ErrProvenanceMismatch),
 		},
 	}
 
@@ -855,7 +856,7 @@ func TestHubDelivery_LivenessCausesMatchOrdinaryWalk(t *testing.T) {
 				Resource:  res, Action: ActionDeliver, Permission: "secret.deliver",
 			}
 			var ordinary DenyCause
-			allowed, reason, err := authz.checkDelegationCeiling(context.Background(), req, "secret.deliver", c, nil, &ordinary)
+			allowed, reason, err := authz.CheckDelegationCeiling(context.Background(), req, "secret.deliver", c, nil, &ordinary)
 			require.NoError(t, err)
 			assert.False(t, allowed, reason)
 			assert.Equal(t, ordinary, r.cause, "the two walks must agree: ordinary %q, hub_delivery %q", reason, r.reason)
@@ -886,11 +887,11 @@ func TestHubDelivery_AuthorityCacheNotShared(t *testing.T) {
 			Principal: PrincipalContext{Kind: PrincipalKindAgent, ID: c, Identity: h},
 			Resource:  Resource{Type: "secret", ID: f.secretID}, Action: ActionDeliver, Permission: "secret.deliver",
 		}
-		require.Empty(t, getDelegationCeilingCache(ctx).authority)
-		allowed, reason, err := f.authz.checkDelegationCeiling(ctx, req, "secret.deliver", c, nil, nil)
+		require.Zero(t, getDelegationCeilingCache(ctx).AuthorityCount())
+		allowed, reason, err := f.authz.CheckDelegationCeiling(ctx, req, "secret.deliver", c, nil, nil)
 		require.NoError(t, err)
 		require.True(t, allowed, "the delivery walk admits through the active project owner: %q", reason)
-		assert.Empty(t, getDelegationCeilingCache(ctx).authority, "the delivery walk wrote no delegator authority")
+		assert.Zero(t, getDelegationCeilingCache(ctx).AuthorityCount(), "the delivery walk wrote no delegator authority")
 	})
 
 	f := newGoldenFixture(t)
@@ -907,10 +908,10 @@ func TestHubDelivery_AuthorityCacheNotShared(t *testing.T) {
 		Principal: PrincipalContext{Kind: PrincipalKindAgent, ID: c, Identity: &storedAgentIdentity{agent: stored}},
 		Resource:  res, Action: ActionDeliver, Permission: "secret.deliver",
 	}
-	allowed, reason, err := f.authz.checkDelegationCeiling(ctx, ordinaryReq, "secret.deliver", c, nil, nil)
+	allowed, reason, err := f.authz.CheckDelegationCeiling(ctx, ordinaryReq, "secret.deliver", c, nil, nil)
 	require.NoError(t, err)
 	require.True(t, allowed, "the ordinary proof admits through the active super-admin: %q", reason)
-	require.NotEmpty(t, getDelegationCeilingCache(ctx).authority, "the ordinary proof cached its delegator authority")
+	require.Positive(t, getDelegationCeilingCache(ctx).AuthorityCount(), "the ordinary proof cached its delegator authority")
 
 	setUserStatus(t, f.store, f.superAdminID, store.UserStatusSuspended)
 
@@ -919,7 +920,7 @@ func TestHubDelivery_AuthorityCacheNotShared(t *testing.T) {
 		Resource:  res, Action: ActionDeliver, Permission: "secret.deliver",
 	}
 	var cause DenyCause
-	allowed, reason, err = f.authz.checkDelegationCeiling(ctx, hdReq, "secret.deliver", c, nil, &cause)
+	allowed, reason, err = f.authz.CheckDelegationCeiling(ctx, hdReq, "secret.deliver", c, nil, &cause)
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.Equal(t, "delegator "+f.superAdminID+" is suspended", reason)
@@ -941,15 +942,12 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	hdEdge(t, f.store, store.DelegationPrincipalUser, f.projectOwnerID, c, f.projectAlpha.ID, nil)
 	h := hdIdentity(t, f.authz, c)
 
-	// literal returns a hub_delivery literal for agent id with the given
+	// literal returns a hub_delivery identity for agent id with the given
 	// stored ancestry.
-	literal := func(id string, ancestry []string) *hubDeliveryIdentity {
-		ag := &store.Agent{ID: id, ProjectID: f.projectAlpha.ID, Ancestry: ancestry}
-		return &hubDeliveryIdentity{
-			agentID: id, deliveryProjectID: f.projectAlpha.ID, deliveryAncestry: ancestry, deliveryOriginUserID: ancestry[0], deliveryBoundAgentID: id,
-			evidence:      &storedAgentIdentity{agent: ag},
-			evidenceAgent: ag,
-		}
+	literal := func(id string, ancestry []string, ownerID string) *hubDeliveryIdentity {
+		return newTestHubDeliveryIdentity(t, &store.Agent{
+			ID: id, ProjectID: f.projectAlpha.ID, Ancestry: ancestry, OwnerID: ownerID,
+		})
 	}
 	src := func(owner string) *SharingSource {
 		return &SharingSource{Kind: "secret", ID: f.secretID, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
@@ -963,7 +961,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	}).asStore(), slog.Default())
 
 	t.Run("user_source/holds", func(t *testing.T) {
-		holds, detail := f.authz.hubDeliverySourceHolds(ctx, h, src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
+		holds, detail := f.authz.HubDeliverySourceHolds(ctx, h, src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
 		assert.True(t, holds, detail)
 		assert.Empty(t, detail)
 	})
@@ -972,9 +970,8 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	// its ancestry position, never by the agent's owner field.
 	t.Run("user_source/owner_differs_from_agent_owner", func(t *testing.T) {
 		a := tid("hd-s4-parent")
-		hd := literal(tid("hd-s4-child"), []string{f.projectOwnerID, a})
-		hd.evidenceAgent.OwnerID = a
-		holds, detail := f.authz.hubDeliverySourceHolds(ctx, hd, src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
+		hd := literal(tid("hd-s4-child"), []string{f.projectOwnerID, a}, a)
+		holds, detail := f.authz.HubDeliverySourceHolds(ctx, hd, src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
 		assert.True(t, holds, detail)
 	})
 
@@ -989,10 +986,6 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 		wantPrefix bool
 	}{
 		{name: "tuple/missing_credential", h: nil, src: src(f.projectOwnerID), wantDetail: "delivery credential is missing"},
-		{name: "tuple/no_evidence", h: func() *hubDeliveryIdentity { x := *h; x.evidence = nil; return &x }(), src: src(f.projectOwnerID),
-			wantDetail: "delivery credential has no stored-agent evidence"},
-		{name: "tuple/wrong_bound", h: func() *hubDeliveryIdentity { x := *h; x.deliveryBoundAgentID = tid("hd-s4-other"); return &x }(), src: src(f.projectOwnerID),
-			wantDetail: "delivery credential is bound to a different agent"},
 		{name: "tuple/action_read", h: h, src: src(f.projectOwnerID), action: ActionRead, wantDetail: "delivery credential is limited to deliver permissions"},
 		{name: "tuple/non_deliver_permission", h: h, src: src(f.projectOwnerID), perm: "secret.use", wantDetail: "delivery credential is limited to deliver permissions"},
 		{name: "owner_empty", h: h, src: src(""), wantDetail: "delivery source has no owner"},
@@ -1000,11 +993,11 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 		{
 			// The form handleAgentSecrets writes for an agent-created row:
 			// no layer strips the prefix.
-			name: "created_by_prefixed_agent_no_match", h: literal(tid("hd-s4-prefixed"), []string{f.projectOwnerID, tid("hd-s4-prefixed-parent")}),
+			name: "created_by_prefixed_agent_no_match", h: literal(tid("hd-s4-prefixed"), []string{f.projectOwnerID, tid("hd-s4-prefixed-parent")}, ""),
 			src: src("agent:" + tid("hd-s4-prefixed-parent")), wantDetail: "delivery source is not in the target's ancestry",
 		},
 		{
-			name: "owner_twice_in_ancestry", h: literal(tid("hd-s4-twice"), []string{f.projectOwnerID, f.projectOwnerID}),
+			name: "owner_twice_in_ancestry", h: literal(tid("hd-s4-twice"), []string{f.projectOwnerID, f.projectOwnerID}, ""),
 			src: src(f.projectOwnerID), wantDetail: "delivery source appears more than once in the target's ancestry",
 		},
 		{
@@ -1014,12 +1007,12 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 			// later is refused before any store read, so even a store
 			// that fails every read gives this detail.
 			name: "agent_source_refused", authz: allFailing,
-			h:          literal(tid("hd-s4-agent-src-child"), []string{f.projectOwnerID, tid("hd-s4-agent-src-parent")}),
+			h:          literal(tid("hd-s4-agent-src-child"), []string{f.projectOwnerID, tid("hd-s4-agent-src-parent")}, ""),
 			src:        src(tid("hd-s4-agent-src-parent")),
 			wantDetail: "delivery source is an agent; agent-owned sources are not admitted",
 		},
 		{
-			name: "user_source/not_live", h: literal(tid("hd-s4-ghost-child"), []string{tid("hd-s4-ghost-user")}),
+			name: "user_source/not_live", h: literal(tid("hd-s4-ghost-child"), []string{tid("hd-s4-ghost-user")}, ""),
 			src: src(tid("hd-s4-ghost-user")), wantDetail: "delivery source user " + tid("hd-s4-ghost-user") + " is not live",
 		},
 		{name: "lookup_error/agent_probe", authz: NewAuthzService((&materialFailingStore{Store: f.store, getAgentErr: errors.New("injected agent failure")}).asStore(), slog.Default()),
@@ -1041,7 +1034,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 			if perm == "" {
 				perm = "secret.deliver"
 			}
-			holds, detail := a.hubDeliverySourceHolds(ctx, row.h, row.src, secret, action, perm)
+			holds, detail := a.HubDeliverySourceHolds(ctx, row.h, row.src, secret, action, perm)
 			assert.False(t, holds)
 			assert.Equal(t, row.wantDetail, detail)
 		})
@@ -1053,7 +1046,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 		hdAgent(t, g.store, gc, g.projectAlpha.ID, []string{g.memberAlphaID})
 		gh := hdIdentity(t, g.authz, gc)
 		setUserStatus(t, g.store, g.memberAlphaID, store.UserStatusSuspended)
-		holds, detail := g.authz.hubDeliverySourceHolds(ctx, gh, src(g.memberAlphaID), secret, ActionDeliver, "secret.deliver")
+		holds, detail := g.authz.HubDeliverySourceHolds(ctx, gh, src(g.memberAlphaID), secret, ActionDeliver, "secret.deliver")
 		assert.False(t, holds)
 		assert.Equal(t, "delivery source user "+g.memberAlphaID+" is suspended", detail)
 	})
@@ -1065,7 +1058,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 		hdAgent(t, g.store, gc, g.projectAlpha.ID, []string{g.projectOwnerID})
 		gh := hdIdentity(t, g.authz, gc)
 		hdAgent(t, g.store, g.projectOwnerID, g.projectAlpha.ID, []string{g.projectOwnerID})
-		holds, detail := g.authz.hubDeliverySourceHolds(ctx, gh, src(g.projectOwnerID), secret, ActionDeliver, "secret.deliver")
+		holds, detail := g.authz.HubDeliverySourceHolds(ctx, gh, src(g.projectOwnerID), secret, ActionDeliver, "secret.deliver")
 		assert.False(t, holds)
 		assert.Equal(t, "delivery source owner resolves to both a user and an agent", detail)
 	})
@@ -1073,7 +1066,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	// The routing: relationshipSourceStage sends every hub_delivery
 	// principal, a typed nil included, to the arm.
 	t.Run("routing", func(t *testing.T) {
-		holds, detail, _ := f.authz.relationshipSourceStage(ctx, PrincipalContext{Kind: PrincipalKindAgent, Identity: (*hubDeliveryIdentity)(nil)},
+		holds, detail, _ := f.authz.RelationshipSourceStage(ctx, PrincipalContext{Kind: PrincipalKindAgent, Identity: (*hubDeliveryIdentity)(nil)},
 			src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
 		assert.False(t, holds)
 		assert.Equal(t, "delivery credential is missing", detail)
@@ -1097,10 +1090,7 @@ func assertNoDeliveryCeilingStep(t *testing.T, d Decision) {
 // configuration (the progeny adapters among it) stays in place.
 func hdWithStore(t *testing.T, a *AuthzService, m store.Store) *AuthzService {
 	t.Helper()
-	orig := a.store
-	a.store = m
-	t.Cleanup(func() { a.store = orig })
-	return a
+	return a.WithStore(m)
 }
 
 // hdDevSecret stores a user-scope secret owned by the local development
@@ -1658,12 +1648,12 @@ func TestHubDelivery_AgentCreatedChain(t *testing.T) {
 	t.Run("uat_parent_deliver_intrinsic", func(t *testing.T) {
 		f := newChainFixture(t, "hd-acc-uat")
 		withDeliveryCredentialKinds(t, CredentialKindHubDelivery)
-		authz := f.srv.authzService
 		// A's token carries agent:create through the dev-auth mint
 		// override (a role below full mints as full, filtered by the
 		// chain ceiling), which the workstation server applies; set it
 		// here so the row does not depend on the test server's default.
-		authz.mintDevAuthOverride = true
+		f.srv.setTestMintDevAuthOverride(true)
+		authz := f.srv.authzService
 		f.setProjectAnnotation(t, projectSettingDefaultAgentRole, string(AgentRoleFull))
 		rec := f.create(t, f.uat(t, minimalSelectors(t)...), CreateAgentRequest{Name: "hd-acc-uat-a"})
 		a, aEdge := f.createdAgent(t, rec, "hd-acc-uat-a")
@@ -1674,7 +1664,7 @@ func TestHubDelivery_AgentCreatedChain(t *testing.T) {
 		c, cEdge := f.childOf(t, a, "hd-acc-uat-c")
 		require.Equal(t, []string{f.creator.ID, a.ID}, c.Ancestry)
 		require.Equal(t, store.EffectCeilingBounded, cEdge.Kind)
-		assert.ElementsMatch(t, hubDeliveryPermissionList, deliverOf(cEdge.PermissionIDs), "A's chain allows the deliver permissions, so C's edge carries them")
+		assert.ElementsMatch(t, authz2.HubDeliveryPermissionList, deliverOf(cEdge.PermissionIDs), "A's chain allows the deliver permissions, so C's edge carries them")
 
 		d := decidePerm(authz, hdIdentity(t, authz, c.ID), userSecret(t, f, "hd-acc-uat"), ActionDeliver, "secret.deliver", true)
 		require.True(t, d.Allowed, "reason %q", d.Reason)

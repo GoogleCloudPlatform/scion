@@ -16,6 +16,8 @@ package projectbundle
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,5 +249,58 @@ func TestWriteAndRead_FullV1MatrixRoundTrip(t *testing.T) {
 	}
 	if string(hookBytes) != "#!/bin/sh\necho ready\n" {
 		t.Fatalf("unexpected hook bytes: %q", string(hookBytes))
+	}
+}
+
+func TestDecodeManifest_WorkspaceDefaultBranchValidation(t *testing.T) {
+	baseManifest := func(branch string) []byte {
+		return []byte("apiVersion: " + APIVersionV1Alpha1 + "\n" +
+			"kind: ProjectTemplateBundle\n" +
+			"metadata:\n" +
+			"  name: branch-test\n" +
+			"project:\n" +
+			"  workspace:\n" +
+			"    mode: git\n" +
+			"    gitRemote: https://github.com/example/app.git\n" +
+			"    defaultBranch: " + branch + "\n")
+	}
+
+	for _, valid := range []string{`""`, `"main"`, `"develop"`, `"release/v1.0"`, `"feat_foo.bar"`} {
+		t.Run("valid_"+valid, func(t *testing.T) {
+			m, err := DecodeManifest(baseManifest(valid), HostedLimits())
+			if err != nil {
+				t.Fatalf("DecodeManifest(%s) unexpected error: %v", valid, err)
+			}
+			if m.Project == nil || m.Project.Workspace == nil {
+				t.Fatalf("expected workspace spec")
+			}
+		})
+	}
+
+	for _, invalid := range []string{
+		`"--upload-pack=touch /tmp/pwn"`,
+		`"a..b"`,
+		`"HEAD"`,
+		`"bad branch"`,
+		`"foo.lock"`,
+		`"-leading-dash"`,
+	} {
+		t.Run("invalid_"+invalid, func(t *testing.T) {
+			_, err := DecodeManifest(baseManifest(invalid), HostedLimits())
+			if err == nil {
+				t.Fatalf("DecodeManifest(%s) expected error, got nil", invalid)
+			}
+			var bErr *Error
+			if !errors.As(err, &bErr) {
+				t.Fatalf("expected *projectbundle.Error, got %T: %v", err, err)
+			}
+			if bErr.Code != ErrCodeInvalidBundle {
+				t.Fatalf("expected code %q, got %q (%v)", ErrCodeInvalidBundle, bErr.Code, err)
+			}
+			rawVal := strings.Trim(invalid, `"`)
+			if rawVal != "HEAD" && strings.Contains(err.Error(), rawVal) {
+				t.Fatalf("error message must not echo rejected branch %q: %v", rawVal, err)
+			}
+		})
 	}
 }

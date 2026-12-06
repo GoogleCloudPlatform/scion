@@ -90,12 +90,14 @@ server:
 
 	projectRoot := filepath.Join(globalDir, "projects", "demo")
 	require.NoError(t, os.MkdirAll(projectRoot, 0o755))
+	recPath, err := config.BrokerWorkspaceRecordPath("demo")
+	require.NoError(t, err)
+	require.NoError(t, config.WriteWorkspaceRecord(recPath, k8sBrokerTestProjectID))
 	marker := &config.ProjectMarker{
 		ProjectID:   k8sBrokerTestProjectID,
 		ProjectName: "demo",
 		ProjectSlug: "demo",
 	}
-	require.NoError(t, config.WriteProjectMarker(filepath.Join(projectRoot, config.DotScion), marker))
 	extDir, err := marker.ExternalProjectPath()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(extDir, 0o755))

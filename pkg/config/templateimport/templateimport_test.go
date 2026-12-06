@@ -825,6 +825,13 @@ func TestValidateScionTemplateConfig(t *testing.T) {
 	warnings := ValidateScionTemplateConfig(badDir, "bad")
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0], "max_duration")
+
+	reservedMCPDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(reservedMCPDir, "scion-agent.yaml"), []byte("default_harness_config: claude\nmcp_servers:\n  scion-jira:\n    transport: streamable-http\n    url: https://example.com/mcp\n"), 0644))
+	mcpWarnings := ValidateScionTemplateConfig(reservedMCPDir, "jira-tpl")
+	require.Len(t, mcpWarnings, 1)
+	assert.Contains(t, mcpWarnings[0], "jira-tpl")
+	assert.Contains(t, mcpWarnings[0], "mcp_servers/scion-jira")
 }
 
 func TestParseScionTemplate(t *testing.T) {

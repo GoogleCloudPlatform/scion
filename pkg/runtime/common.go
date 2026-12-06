@@ -103,18 +103,52 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
+// harnessBinaryCheckCmd wraps runLine with a POSIX-sh pre-flight check for
+// bin so a missing harness binary or wrapper fails immediately with a clear
+// error naming the missing path or command (exit 1) instead of a raw shell
+// exit-127 crash, a bogus resume-fallback retry, or a silent drop into a bare
+// shell.
+func harnessBinaryCheckCmd(bin, runLine string) string {
+	if bin == "" {
+		return runLine
+	}
+	qBin := shellQuote(bin)
+	if strings.Contains(bin, "/") {
+		missingMsg := shellQuote("scion: harness command not found: " + bin)
+		notExecMsg := shellQuote("scion: harness command is not executable: " + bin)
+		return fmt.Sprintf(
+			`if [ ! -e %s ]; then printf '%%s\n' %s >&2; (exit 1); elif [ ! -x %s ]; then printf '%%s\n' %s >&2; (exit 1); else %s; fi`,
+			qBin, missingMsg, qBin, notExecMsg, runLine,
+		)
+	}
+	missingMsg := shellQuote("scion: harness binary not found on PATH: " + bin)
+	return fmt.Sprintf(
+		`if ! command -v %s >/dev/null 2>&1; then printf '%%s\n' %s >&2; (exit 1); else %s; fi`,
+		qBin, missingMsg, runLine,
+	)
+}
+
 // buildNoAuthCmdLine returns a shell command string for no-auth mode.
 // The result is embedded directly into the sh -c command line used by the
 // tmux agent window, avoiding a redundant nested sh -c that previously
 // caused the no-auth command to be fed as terminal input instead of
 // running as a standalone command.
+//
+// When noAuthCmd is set, its executable is checked before running so a missing
+// harness binary fails with a clear error naming the binary instead of
+// silently falling through to a bare shell. After noAuthCmd finishes, it execs
+// the user's normal shell (${SHELL:-bash}) rather than hardcoding bare bash.
 func buildNoAuthCmdLine(noAuthMsg, noAuthCmd string) string {
 	if noAuthCmd != "" {
 		msgPart := ""
 		if noAuthMsg != "" {
 			msgPart = fmt.Sprintf("printf '%%s\\n' %s; ", shellQuote(noAuthMsg))
 		}
-		return fmt.Sprintf("%s%s; exec bash", msgPart, noAuthCmd)
+		runLine := fmt.Sprintf(`%s%s; exec "${SHELL:-bash}"`, msgPart, noAuthCmd)
+		if fields := strings.Fields(noAuthCmd); len(fields) > 0 {
+			return harnessBinaryCheckCmd(fields[0], runLine)
+		}
+		return runLine
 	}
 	if noAuthMsg != "" {
 		return fmt.Sprintf("printf '%%s\\n' %s; exec bash", shellQuote(noAuthMsg))
@@ -183,24 +217,34 @@ func harnessCmdLine(cfg RunConfig, opts harnessCmdLineOptions) (cmdLine string, 
 	}
 	if cfg.Harness != nil {
 		harnessArgs := cfg.Harness.GetCommand(cfg.Task, cfg.Resume, cfg.CommandArgs)
+		if len(harnessArgs) == 0 {
+			return emptyHarnessCmdLine(), true
+		}
 		if cfg.Resume && opts.FreshStartOnFailedResume {
 			freshArgs := cfg.Harness.GetCommand(cfg.Task, false, cfg.CommandArgs)
 			if !slices.Equal(harnessArgs, freshArgs) {
-				return resumeFallbackCmdLine(harnessArgs, freshArgs), true
+				line := resumeFallbackCmdLine(harnessArgs, freshArgs)
+				if len(freshArgs) > 0 {
+					return harnessBinaryCheckCmd(harnessArgs[0], line), true
+				}
+				return line, true
 			}
 		}
 		line := quotedOrEmptyCmdLine(harnessArgs, nil)
-		// When a generic exec-form harness runs the raw task string as argv[0]
-		// and the task contains spaces or shell metacharacters, surface a hint
-		// on exit 127 without altering the command or its exit status.
-		if len(harnessArgs) == 1 && cfg.Task != "" && harnessArgs[0] == cfg.Task && looksLikeShellCommand(cfg.Task) {
-			line = fmt.Sprintf(
-				`%s; scion_rc=$?; if [ "$scion_rc" -eq 127 ]; then printf '%%s\n' %s >&2; fi; (exit "$scion_rc")`,
-				line,
-				shellQuote(genericExecForm127Hint),
-			)
+		// When a generic exec-form harness runs the raw task string as argv[0],
+		// preserve raw exit 127 and surface a hint when the task contains spaces
+		// or shell metacharacters.
+		if len(harnessArgs) == 1 && cfg.Task != "" && harnessArgs[0] == cfg.Task {
+			if looksLikeShellCommand(cfg.Task) {
+				line = fmt.Sprintf(
+					`%s; scion_rc=$?; if [ "$scion_rc" -eq 127 ]; then printf '%%s\n' %s >&2; fi; (exit "$scion_rc")`,
+					line,
+					shellQuote(genericExecForm127Hint),
+				)
+			}
+			return line, true
 		}
-		return line, true
+		return harnessBinaryCheckCmd(harnessArgs[0], line), true
 	}
 	return "", false
 }
@@ -369,6 +413,19 @@ func buildTmuxStartCmd(agentWindowCmd string, end tmuxSessionEnd) string {
 	default:
 		return cmd + " \\; attach-session -t scion"
 	}
+}
+
+// startCmdContainerPath returns the POSIX container path of the agent-private
+// start command file for the given unixUsername. An empty username defaults to
+// "scion" so the path never collapses to "/home/.scion/start-cmd".
+func startCmdContainerPath(unixUsername string) string {
+	if unixUsername == "" {
+		unixUsername = "scion"
+	}
+	if unixUsername == "root" {
+		return path.Join("/root", state.StartCmdFileRelPath)
+	}
+	return path.Join("/home", unixUsername, state.StartCmdFileRelPath)
 }
 
 // errWorktreeAdminUnresolved is returned when the broker-recorded worktree admin
@@ -1185,12 +1242,23 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	tmuxCmd := buildTmuxStartCmd(agentWindowCmd, tmuxAttachSession)
 
 	if len(fuseMounts) > 0 {
-		// Pass tmuxCmd via env var to avoid double-shell quoting issues.
-		// The env var value is set by Docker/Podman without shell
-		// interpretation, then safely expanded by sh via "$SCION_START_CMD".
-		// Must be added before the image name — Docker/Podman require all
-		// flags before the image argument.
-		addTrackedArgEnv(fmt.Sprintf("SCION_START_CMD=%s", tmuxCmd), false)
+		// Write tmuxCmd to an agent-private file under the agent's home dir and
+		// pass only its container path in SCION_START_CMD so the command text
+		// never enters the container environment. Must be added before the
+		// image name — Docker/Podman require all flags before the image argument.
+		startCmdPath := startCmdContainerPath(config.UnixUsername)
+		if config.HomeDir != "" {
+			if agentHome == nil {
+				return nil, fmt.Errorf("open agent home %s for start command file: unavailable", config.HomeDir)
+			}
+			if err := agentHome.MkdirAll(".scion", 0o755); err != nil {
+				return nil, fmt.Errorf("create .scion directory for start command file: %w", err)
+			}
+			if err := agentHome.WriteFile(state.StartCmdFileRelPath, []byte(tmuxCmd+"\n"), 0o600); err != nil {
+				return nil, fmt.Errorf("write start command file: %w", err)
+			}
+		}
+		addTrackedArgEnv(fmt.Sprintf("%s=%s", state.StartCmdEnvVar, startCmdPath), false)
 	}
 
 	// The template env fallback (ptone/scion#4524) is the LAST user/template

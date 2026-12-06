@@ -821,6 +821,104 @@ describe('onboarding system check step: runtime daemon reachability', () => {
       el.remove();
     }
   });
+
+  it('clears the Git version warning and refreshes cached onboarding status on Re-check after upgrading git', async () => {
+    sessionStorage.setItem(
+      'onboardingStatus',
+      JSON.stringify({
+        initialized: true,
+        identitySet: true,
+        runtimeOK: true,
+        harnessesSeeded: true,
+        hasWorkspace: false,
+        complete: false,
+        gitVersion: '2.39.5',
+        gitVersionOK: false,
+      })
+    );
+
+    const el = createPage();
+    let checkCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path: string): Promise<Response> => {
+      if (path === '/api/v1/system/check') {
+        checkCalls++;
+        if (checkCalls === 1) {
+          return Promise.resolve(
+            jsonResponse({
+              ready: true,
+              gitVersion: '2.39.5',
+              gitVersionOK: false,
+              results: [
+                { name: 'git', status: 'pass', message: 'git version 2.39.5' },
+                { name: 'runtime', status: 'pass', message: 'detected runtime: docker' },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            ready: true,
+            gitVersion: '2.56.0',
+            gitVersionOK: true,
+            results: [
+              { name: 'git', status: 'pass', message: 'git version 2.56.0' },
+              { name: 'runtime', status: 'pass', message: 'detected runtime: docker' },
+            ],
+          })
+        );
+      }
+      if (path === '/api/v1/auth/me') {
+        return Promise.resolve(jsonResponse({ displayName: 'Test', email: 'test@example.com' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    try {
+      await mountStep1(el);
+      await (el as unknown as { loadSystemCheck: () => Promise<void> }).loadSystemCheck();
+      await el.updateComplete;
+
+      const initialNames = Array.from(
+        el.shadowRoot?.querySelectorAll('.check-item .name') ?? []
+      ).map((n) => n.textContent?.trim());
+      expect(initialNames).toEqual(['git', 'runtime', 'Git version']);
+      const initialMessages = Array.from(
+        el.shadowRoot?.querySelectorAll('.check-item .message') ?? []
+      ).map((m) => m.textContent?.trim());
+      expect(initialMessages[2]).toContain('Detected: 2.39.5');
+
+      const findBtn = (label: string): Element | undefined =>
+        Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
+          (b) => b.textContent?.trim() === label
+        );
+
+      // Click Re-check after `brew install git` installs 2.56.0.
+      findBtn('Re-check')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        const names = Array.from(el.shadowRoot?.querySelectorAll('.check-item .name') ?? []).map(
+          (n) => n.textContent?.trim()
+        );
+        expect(names).toEqual(['git', 'runtime']);
+      });
+
+      const updatedMessages = Array.from(
+        el.shadowRoot?.querySelectorAll('.check-item .message') ?? []
+      ).map((m) => m.textContent?.trim());
+      expect(updatedMessages[0]).toBe('git version 2.56.0');
+      expect(checkCalls).toBe(2);
+
+      // Cached sessionStorage status is updated so a reload does not regress to 2.39.5.
+      const cached = JSON.parse(sessionStorage.getItem('onboardingStatus') ?? '{}') as {
+        gitVersion?: string;
+        gitVersionOK?: boolean;
+      };
+      expect(cached.gitVersion).toBe('2.56.0');
+      expect(cached.gitVersionOK).toBe(true);
+    } finally {
+      el.remove();
+    }
+  });
 });
 
 describe('onboarding harness step: image status pill and local images', () => {

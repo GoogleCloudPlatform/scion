@@ -18,6 +18,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import './trigger-list.js';
 import type { ScionTriggerList } from './trigger-list.js';
 import type { TriggerDefinition } from './types.js';
+import { registerSourceKind } from './source-extensions.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -1436,5 +1437,72 @@ describe('scion-trigger-list', () => {
 
     // No provider/probe calls ever left the browser.
     expect(requestedUrls.some((u) => u.includes('/test') || u.includes('/probe'))).toBe(false);
+  });
+
+  it('renders provider-neutral fieldPalette in CEL mode and inserts event types and field paths as text', async () => {
+    const unregister = registerSourceKind('custom_palette_src', {
+      label: 'Custom Palette Source',
+      sourceIdMode: 'none',
+      defaultTypes: ['custom.created'],
+      fieldPalette: {
+        eventTypes: ['custom.created', 'custom.updated'],
+        attributes: [{ path: 'event.attributes.status_to', description: 'New status' }],
+        lists: [{ path: 'event.lists.labels_added', description: 'Added labels' }],
+      },
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+      const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (u.includes('/triggers/dialects')) {
+        return Promise.resolve(jsonResponse([{ dialect: 'cel', admitted: true }]));
+      }
+      return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+    });
+
+    try {
+      const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+      el.projectId = 'proj-1';
+      el.pendingCreateSource = 'custom_palette_src';
+      document.body.appendChild(el);
+      await el.updateComplete;
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-field-palette]')).not.toBeNull();
+      });
+
+      // Clicking an eventTypes chip adds it to formTypes (without duplicates).
+      const typeChip = el.shadowRoot?.querySelector(
+        '[data-palette-event-type="custom.updated"]'
+      ) as HTMLButtonElement;
+      expect(typeChip).not.toBeNull();
+      typeChip.click();
+      await el.updateComplete;
+      expect((el as unknown as { formTypes: string[] }).formTypes).toEqual([
+        'custom.created',
+        'custom.updated',
+      ]);
+
+      // Clicking an attribute chip creates a CEL rule when none exists, then list chip appends to it.
+      const attrChip = el.shadowRoot?.querySelector(
+        '[data-palette-field-path="event.attributes.status_to"]'
+      ) as HTMLButtonElement;
+      const listChip = el.shadowRoot?.querySelector(
+        '[data-palette-field-path="event.lists.labels_added"]'
+      ) as HTMLButtonElement;
+      attrChip.click();
+      await el.updateComplete;
+      expect(
+        (el as unknown as { formRules: Array<{ dialect: string; expr: string }> }).formRules
+      ).toEqual([{ dialect: 'cel', expr: 'event.attributes.status_to' }]);
+
+      listChip.click();
+      await el.updateComplete;
+      expect(
+        (el as unknown as { formRules: Array<{ dialect: string; expr: string }> }).formRules
+      ).toEqual([{ dialect: 'cel', expr: 'event.attributes.status_to event.lists.labels_added' }]);
+
+      el.remove();
+    } finally {
+      unregister();
+    }
   });
 });

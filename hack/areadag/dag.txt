@@ -25,6 +25,7 @@ leaf        capacityplan
 leaf        eventfeed
 leaf        eventstreams
 leaf        githubapp               # imports trigger/github, trigger/source
+leaf        hostguard
 leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
 leaf        internal/agentrole      # A3-p0a; imports internal/principal
@@ -45,6 +46,7 @@ leaf        unitdrift               # imported by maintenance
 
 area        analyticsexport
 area        authz/accessconstraint
+area        internal/authz authz/accessconstraint
 area        maintenance
 area        oidckeys
 area        pricing

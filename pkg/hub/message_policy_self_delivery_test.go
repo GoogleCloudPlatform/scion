@@ -260,12 +260,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			OnFailed:      store.MessagePolicyOutcomeReject,
 		})
 
-		delegated := &DelegatedAgentIdentity{
-			agentID:           f.sender.ID,
-			agentProjectID:    f.sender.ProjectID,
-			authorizingUserID: f.alice.ID,
-			grantID:           tid("neg-del-grant"),
-		}
+		delegated := newTestDelegatedAgentIdentity(f.sender.ID, f.sender.ProjectID, f.alice.ID, tid("neg-del-grant"))
 		_, rej := f.srv.evaluateOriginMessagePolicies(ctx, originPolicyEvalInput{
 			sender:                 f.sender,
 			senderIdent:            delegated,
@@ -567,12 +562,7 @@ func TestSelfDelivery_ScheduledMessages(t *testing.T) {
 	assert.Equal(t, int64(0), f.srv.messagePolicySelfExemptions.Load(), "user-authored schedule must not increment self-exemption counter")
 
 	// 4. Delegated identity passed to scheduledMessageSelfDelivery -> always false.
-	delegatedSelf := &DelegatedAgentIdentity{
-		agentID:           selfAgent.ID,
-		agentProjectID:    selfAgent.ProjectID,
-		authorizingUserID: f.creator.ID,
-		grantID:           tid("sched-del-grant"),
-	}
+	delegatedSelf := newTestDelegatedAgentIdentity(selfAgent.ID, selfAgent.ProjectID, f.creator.ID, tid("sched-del-grant"))
 	assert.False(t, scheduledMessageSelfDelivery(selfAuth, delegatedSelf, selfAgent),
 		"delegated identity must never classify scheduled delivery as self")
 }

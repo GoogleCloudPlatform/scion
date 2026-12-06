@@ -163,26 +163,108 @@ func TestNotificationStore_NotificationLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, unack)
 
-	// Last status and full notification by subscription.
+	// Last status and full notification by subscription (and scoped to agent).
 	status, err := s.GetLastNotificationStatus(ctx, subID)
 	require.NoError(t, err)
 	assert.Equal(t, "COMPLETED", status)
 
-	lastNotif, err := s.GetLastNotification(ctx, subID)
+	lastNotif, err := s.GetLastNotification(ctx, subID, "")
 	require.NoError(t, err)
 	require.NotNil(t, lastNotif)
 	assert.Equal(t, notif.ID, lastNotif.ID)
 	assert.Equal(t, "COMPLETED", lastNotif.Status)
 	assert.False(t, lastNotif.CreatedAt.IsZero())
 
+	lastNotif, err = s.GetLastNotification(ctx, subID, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, lastNotif)
+	assert.Equal(t, notif.ID, lastNotif.ID)
+
+	lastNotif, err = s.GetLastNotification(ctx, subID, uuid.NewString())
+	require.NoError(t, err)
+	assert.Nil(t, lastNotif)
+
 	// No notifications for an unknown subscription -> ("", nil) / (nil, nil).
 	unknownSub := uuid.NewString()
 	status, err = s.GetLastNotificationStatus(ctx, unknownSub)
 	require.NoError(t, err)
 	assert.Equal(t, "", status)
-	lastNotif, err = s.GetLastNotification(ctx, unknownSub)
+	lastNotif, err = s.GetLastNotification(ctx, unknownSub, "")
 	require.NoError(t, err)
 	assert.Nil(t, lastNotif)
+}
+
+func TestNotificationStore_GetLastNotification_ScopedByAgent(t *testing.T) {
+	ctx := context.Background()
+	s := newTestNotificationStore(t)
+
+	projectID := uuid.NewString()
+	subID := uuid.NewString()
+	agentA := uuid.NewString()
+	agentB := uuid.NewString()
+	agentC := uuid.NewString()
+
+	t0 := time.Now().UTC().Add(-3 * time.Minute)
+	nA1 := &store.Notification{
+		ID:             uuid.NewString(),
+		SubscriptionID: subID,
+		AgentID:        agentA,
+		ProjectID:      projectID,
+		SubscriberType: "user",
+		SubscriberID:   "user-1",
+		Status:         "WAITING_FOR_INPUT",
+		Message:        "question 1 from A",
+		CreatedAt:      t0,
+	}
+	nB1 := &store.Notification{
+		ID:             uuid.NewString(),
+		SubscriptionID: subID,
+		AgentID:        agentB,
+		ProjectID:      projectID,
+		SubscriberType: "user",
+		SubscriberID:   "user-1",
+		Status:         "COMPLETED",
+		Message:        "B done",
+		CreatedAt:      t0.Add(time.Minute),
+	}
+	nA2 := &store.Notification{
+		ID:             uuid.NewString(),
+		SubscriptionID: subID,
+		AgentID:        agentA,
+		ProjectID:      projectID,
+		SubscriberType: "user",
+		SubscriberID:   "user-1",
+		Status:         "IDLE",
+		Message:        "A idle",
+		CreatedAt:      t0.Add(2 * time.Minute),
+	}
+	require.NoError(t, s.CreateNotification(ctx, nA1))
+	require.NoError(t, s.CreateNotification(ctx, nB1))
+	require.NoError(t, s.CreateNotification(ctx, nA2))
+
+	gotA, err := s.GetLastNotification(ctx, subID, agentA)
+	require.NoError(t, err)
+	require.NotNil(t, gotA)
+	assert.Equal(t, nA2.ID, gotA.ID)
+	assert.Equal(t, "IDLE", gotA.Status)
+
+	gotB, err := s.GetLastNotification(ctx, subID, agentB)
+	require.NoError(t, err)
+	require.NotNil(t, gotB)
+	assert.Equal(t, nB1.ID, gotB.ID)
+	assert.Equal(t, "COMPLETED", gotB.Status)
+
+	gotC, err := s.GetLastNotification(ctx, subID, agentC)
+	require.NoError(t, err)
+	assert.Nil(t, gotC)
+
+	gotAny, err := s.GetLastNotification(ctx, subID, "")
+	require.NoError(t, err)
+	require.NotNil(t, gotAny)
+	assert.Equal(t, nA2.ID, gotAny.ID)
+
+	_, err = s.GetLastNotification(ctx, subID, "not-a-uuid")
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
 }
 
 func TestNotificationStore_AcknowledgeAll(t *testing.T) {

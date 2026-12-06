@@ -177,8 +177,8 @@ func (s *Server) handleAdminEffectiveAccess(w http.ResponseWriter, r *http.Reque
 	// test-identity grant clamp, authz_test_fixture_clamp.go).
 	scopeTypes := []string{store.RoleScopeSystem}
 	bindingStore := store.Store(s.store)
-	if s.authzService != nil && s.authzService.store != nil {
-		bindingStore = s.authzService.store
+	if s.authzService != nil && s.authzService.Store() != nil {
+		bindingStore = s.authzService.Store()
 	}
 	bindings, err := bindingStore.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, nil)
 	if err != nil {

@@ -904,14 +904,27 @@ export interface TelemetryConfig {
 }
 
 /**
- * Broker-reported effective run limits projected onto single-agent GET
- * responses from store.AgentEffectiveConfig.
+ * Broker-reported Kubernetes pod identity for the current run, populated
+ * server-side on single-agent GET for privileged viewers only (ptone/scion#3935).
+ */
+export interface AgentKubernetesIdentity {
+  namespace?: string;
+  serviceAccountName?: string;
+  gcpServiceAccount?: string;
+  metadataMode?: 'assign' | 'passthrough' | 'block';
+}
+
+/**
+ * Broker-reported effective run limits (and, for privileged viewers on a
+ * current Kubernetes run, the resolved Kubernetes pod identity) projected
+ * onto single-agent GET responses from store.AgentEffectiveConfig.
  */
 export interface AgentEffectiveConfig {
   maxTurns?: number;
   maxModelCalls?: number;
   maxDuration?: string;
   limitsClampedBy?: string[];
+  kubernetesIdentity?: AgentKubernetesIdentity;
 }
 
 /**
@@ -1106,9 +1119,11 @@ export interface AgentFieldEditState {
    */
   unlimitedUnsupported?: boolean;
   /**
-   * On config.resources: the agent's broker does not apply a removed
-   * resources sub-field at a start (clearedResourceSubfields capability), so
-   * the removal takes effect only at the next reincarnation.
+   * On config.resources: the agent's broker does not apply a partial
+   * resources sub-field removal at a start (needs both clearedFields and
+   * clearedResourceSubfields), so leaving out a stored sub-field while
+   * keeping others takes effect only at the next reincarnation. A whole-key
+   * clear (resources: null) is governed by clearNeedsReincarnate instead.
    */
   subfieldClearUnsupported?: boolean;
   /** Why a locked field is locked. */
@@ -3335,6 +3350,67 @@ export interface PricingQuoteResponse {
   cache_savings_usd?: string;
   cost_usd_nanos?: number | null;
   cost_usd_micros?: number | null;
+}
+
+/** Single field value change on a modified row in a pricing config import diff. */
+export interface PricingImportFieldChange {
+  field: string;
+  old: string;
+  new: string;
+  zero_rate?: boolean;
+}
+
+/** Field-level changes for one modified row in a pricing config import diff. */
+export interface PricingImportRowChange {
+  key: string;
+  changes: PricingImportFieldChange[];
+}
+
+/** Single field value on an added row in a pricing config import diff. */
+export interface PricingImportAddedField {
+  field: string;
+  value: string;
+  zero_rate?: boolean;
+}
+
+/** Key fields (such as rates) for one added row in a pricing config import diff. */
+export interface PricingImportAddedRow {
+  key: string;
+  fields: PricingImportAddedField[];
+}
+
+/** Per-section diff returned by POST /api/v1/admin/pricing/import. */
+export interface PricingImportDiffSection {
+  added: number;
+  changed: number;
+  removed: number;
+  unchanged: number;
+  added_keys?: string[];
+  changed_keys?: string[];
+  removed_keys?: string[];
+  added_details?: PricingImportAddedRow[];
+  changed_details?: PricingImportRowChange[];
+  zero_rate_keys?: string[];
+}
+
+/** Full diff summary returned by POST /api/v1/admin/pricing/import. */
+export interface PricingImportDiff {
+  overrides: PricingImportDiffSection;
+  aliases: PricingImportDiffSection;
+}
+
+/** Response from POST /api/v1/admin/pricing/import (dry_run=true or apply). */
+export interface PricingImportResponse {
+  dry_run: boolean;
+  previous_revision: number;
+  pricing_revision: number;
+  diff: PricingImportDiff;
+}
+
+/** Located validation problem returned in error.details.problems on 400. */
+export interface PricingImportProblem {
+  location: string;
+  message: string;
 }
 
 /**

@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // setupEmptyPerAgentStartProject writes an in-place project .scion dir under
@@ -210,7 +211,7 @@ func TestStart_EmptyPerAgent_PersistedModeWithoutFlag(t *testing.T) {
 		}
 	}
 	if !hasMode {
-		t.Fatalf("container env must carry SCION_WORKSPACE_MODE=empty-per-agent, got %v", captured.Env)
+		t.Fatalf("container env must carry SCION_WORKSPACE_MODE=empty-per-agent, got %s", testutil.FormatEnvSlice(captured.Env))
 	}
 	if _, ok := env["SCION_WORKSPACE_MODE"]; ok {
 		t.Fatal("Start must not mutate the caller's Env map")

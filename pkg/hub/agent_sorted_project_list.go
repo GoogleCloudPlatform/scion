@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/agentsort"
 )
@@ -492,7 +493,7 @@ func (s *Server) listProjectAgentsSorted(w http.ResponseWriter, r *http.Request,
 		pageReadCaps = s.authzService.ComputeCapabilitiesForActions(ctx, identity, pageResources, []Action{ActionRead})
 	}
 
-	allAgentActions := ResourceActions["agent"]
+	allAgentActions := authz.ResourceActions["agent"]
 	remainingActions := make([]Action, 0, len(allAgentActions))
 	for _, action := range allAgentActions {
 		if action != ActionRead {

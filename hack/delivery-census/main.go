@@ -16,7 +16,7 @@
 // database the launch material delivery admission would refuse at start or
 // restart, which of those the fallback still serves (legacy_* cohorts: no
 // edge, sentinel edge, unadopted edge, adopted; see
-// pkg/hub/authz_material_delivery_legacy.go), and which stay
+// pkg/hub/internal/authz/authz_material_delivery_legacy.go), and which stay
 // withheld (deleted or held parent, held agent, duplicate edges, recorded
 // ceiling, ...), with counts by cohort and by deny cause with and without
 // the fallback. It runs hub.NewAuthzService(...).LaunchDeliveryCensus, the same

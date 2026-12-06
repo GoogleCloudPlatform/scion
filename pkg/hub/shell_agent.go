@@ -50,52 +50,6 @@ func patchBodyHasOwnerField(body []byte) bool {
 	return false
 }
 
-// isShellAgent reports whether agent uses the reserved built-in "shell"
-// harness config (config.ShellHarnessConfigName).
-//
-// Fails closed: returns true when EITHER the indexed harness_config column
-// (Agent.HarnessConfig, populated by entAgentToStore) OR
-// AppliedConfig.HarnessConfig says "shell". If applied_config fails to parse
-// (leaving AppliedConfig nil) or the two disagree, protections stay enforced
-// rather than dropping open.
-func isShellAgent(agent *store.Agent) bool {
-	if agent == nil {
-		return false
-	}
-	if agent.HarnessConfig == config.ShellHarnessConfigName {
-		return true
-	}
-	return agent.AppliedConfig != nil && agent.AppliedConfig.HarnessConfig == config.ShellHarnessConfigName
-}
-
-// shellRuntimeScopes is the maximum set of JWT scopes any token minted or
-// refreshed for a shell execution container may carry (ptone/scion#9743).
-// Applied as a pure intersection (never a grant) in
-// AuthzService.mintCandidateScopes and enforced as a fail-closed
-// post-condition in Server.AuthorizeAgentToken.
-var shellRuntimeScopes = []AgentTokenScope{
-	ScopeAgentStatusUpdate,
-	ScopeAgentTokenRefresh,
-	ScopeAgentPortForward,
-}
-
-// capShellRuntimeScopes returns scopes ∩ shellRuntimeScopes, preserving
-// candidate order, when isShellAgent(agent) is true; otherwise scopes
-// unchanged. It only removes scopes and never grants scopes that were not
-// already present in scopes.
-func capShellRuntimeScopes(agent *store.Agent, scopes []AgentTokenScope) []AgentTokenScope {
-	if !isShellAgent(agent) {
-		return scopes
-	}
-	var out []AgentTokenScope
-	for _, s := range scopes {
-		if slices.Contains(shellRuntimeScopes, s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // scopesSubsetOf reports whether every scope in scopes is contained in allowed.
 func scopesSubsetOf(scopes, allowed []AgentTokenScope) bool {
 	for _, s := range scopes {

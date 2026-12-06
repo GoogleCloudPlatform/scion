@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -784,7 +785,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	scopeResult, err := s.authzService.ResolveListScopes(ctx, identity, "agent.list")
 	scopeDone()
 	if err != nil {
-		if errors.Is(err, errUnresolvablePrincipalScope) {
+		if errors.Is(err, authz.ErrUnresolvablePrincipalScope) {
 			// ptone/scion#3441: a principal whose ID cannot be resolved in the
 			// local store (e.g. a federated user/agent with an "issuer:subject"
 			// ID) holds no local grants and cannot read any row. Fail closed
@@ -2065,7 +2066,7 @@ func (s *Server) applyCreateEffectCeiling(
 	identity := GetIdentityFromContext(ctx)
 	resource := Resource{Type: "agent", ParentType: "project", ParentID: projectID}
 
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {
@@ -4068,9 +4069,15 @@ func (s *Server) createAgentInProject(
 				warnings = append(warnings, api.ProvisionFailedWarningPrefix+dispatchFailureTextWithDefaultTier(err, defaultIdentityTier, defaultIdentityMode))
 				v := false
 				provisioned = &v
+				if updateErr := s.setAgentProvisionFailed(ctx, agent, true); updateErr != nil {
+					warnings = append(warnings, "Failed to record provision failure: "+updateErr.Error())
+				}
 			} else {
 				v := true
 				provisioned = &v
+				if agent.AppliedConfig != nil {
+					agent.AppliedConfig.ProvisionFailed = false
+				}
 				agent.Phase = string(state.PhaseCreated)
 				if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
 					warnings = append(warnings, "Failed to update agent phase: "+err.Error())
@@ -4561,7 +4568,7 @@ func (s *Server) envGatherStoredScope(ctx context.Context, envFilters []store.En
 			if skipAsNeeded && v.InjectionMode == store.InjectionModeAsNeeded {
 				continue
 			}
-			if filter.Scope == store.ScopeUser && !ownerRows.allowsRow(ctx, v.AllowProgeny, envRowOwner(filter, v)) {
+			if filter.Scope == store.ScopeUser && !ownerRows.AllowsRow(ctx, v.AllowProgeny, envRowOwner(filter, v)) {
 				continue
 			}
 			return envScopeSourceLabel(filter.Scope), true
@@ -4583,7 +4590,7 @@ func (s *Server) envGatherUserSecretStored(ctx context.Context, agent *store.Age
 		return false
 	}
 	for _, m := range metas {
-		if ownerRows.allowsSecretRow(ctx, m.AllowProgeny, ownerRowScope(m.ScopeID, agent.OwnerID)) {
+		if ownerRows.AllowsSecretRow(ctx, m.AllowProgeny, ownerRowScope(m.ScopeID, agent.OwnerID)) {
 			return true
 		}
 	}
@@ -5223,6 +5230,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentAction(w, r, id, api.AgentActionTokenRefresh)
 	case AgentRouteActionRefreshToken:
 		s.handleAgentAction(w, r, id, api.AgentActionRefreshToken)
+	case AgentRouteActionJiraToken:
+		s.handleAgentAction(w, r, id, api.AgentActionJiraToken)
 	case AgentRouteActionOutbound:
 		s.handleAgentAction(w, r, id, api.AgentActionOutboundMessage)
 	case AgentRouteActionMetrics:
@@ -5407,20 +5416,24 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 	}
 
 	// Compute capabilities for this agent
+	identity := GetIdentityFromContext(ctx)
+	canViewClusterIdentity := agent.EffectiveConfig != nil &&
+		agent.EffectiveConfig.KubernetesIdentity != nil &&
+		s.callerCanViewAgentClusterIdentity(ctx, identity, agent)
 	resp := AgentWithCapabilities{
 		Agent:               *agent,
 		ResolvedHarness:     resolvedHarness,
 		HarnessCapabilities: &harnessCaps,
 		HarnessVendor:       harness.Vendor(resolvedHarness),
 		ModelSize:           agentModelSize(agent),
-		EffectiveConfig:     agentEffectiveConfigView(agent.EffectiveConfig),
+		EffectiveConfig:     agentEffectiveConfigView(agent, canViewClusterIdentity),
 		CloudLogging:        s.logQueryService != nil,
 		SSHHostKey:          s.agentSSHHostKey(agent),
 		ActivitySince:       activitySince,
 		IdleSuspendAt:       idleSuspendAt,
 		LastReincarnatedAt:  lastReincarnatedAt,
 	}
-	if identity := GetIdentityFromContext(ctx); identity != nil {
+	if identity != nil {
 		resp.Cap = s.authzService.ComputeCapabilities(ctx, identity, agentResource(agent))
 
 		// Compute detailed messageability with reachable counts for the detail endpoint.
@@ -5549,7 +5562,7 @@ func (s *Server) agentEditAccessFor(ctx context.Context, identity Identity, agen
 	// credential scopes must cover the role. A lookup error counts as not
 	// allowed. The role actually requested is checked again, with the
 	// rest of the authority rules, when the reincarnation is asked for.
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		return access
 	}
@@ -7028,6 +7041,7 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 		action == api.AgentActionMetrics ||
 		action == api.AgentActionTokenRefresh ||
 		action == api.AgentActionRefreshToken ||
+		action == api.AgentActionJiraToken ||
 		action == api.AgentActionOutboundMessage
 
 	// --- set_message_mode action: own permission model (D7) ---
@@ -7188,6 +7202,8 @@ actionDispatch:
 		s.handleAgentTokenRefresh(w, r, id)
 	case api.AgentActionRefreshToken:
 		s.handleAgentGitHubTokenRefresh(w, r, id)
+	case api.AgentActionJiraToken:
+		s.handleAgentJiraTokenRefresh(w, r, id)
 	case api.AgentActionOutboundMessage:
 		s.handleAgentOutboundMessage(w, r, id)
 	case api.AgentActionMetrics:

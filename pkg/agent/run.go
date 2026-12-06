@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
@@ -357,9 +358,14 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// sharedWorkspace flag is folded into context.
 	if opts.Resume {
 		agentDir := config.ResolveAgentDir(projectDir, opts.Name)
-		if _, err := os.Stat(agentDir); os.IsNotExist(err) {
-			return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
+		dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
+			}
+			return nil, fmt.Errorf("cannot resume agent '%s': %w", opts.Name, err)
 		}
+		_ = dir.Close()
 	}
 
 	if opts.BrokerMode {
@@ -456,9 +462,14 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 
 	promptFile := filepath.Join(agentDir, "prompt.md")
 	promptFileContent := ""
-	if content, err := os.ReadFile(promptFile); err == nil {
+	agentDirHandle, openErr := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if openErr != nil {
+		return nil, fmt.Errorf("failed to open agent dir %s: %w", agentDir, openErr)
+	}
+	if content, err := agentDirHandle.ReadFile("prompt.md"); err == nil {
 		promptFileContent = strings.TrimSpace(string(content))
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		_ = agentDirHandle.Close()
 		return nil, fmt.Errorf("failed to read prompt file %s: %w", promptFile, err)
 	}
 
@@ -474,10 +485,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		}
 	} else if task != "" {
 		// Explicit prompt always wins — write/overwrite prompt.md
-		if writeErr := os.WriteFile(promptFile, []byte(task), 0644); writeErr != nil {
+		if writeErr := agentDirHandle.WriteFileAtomic("prompt.md", []byte(task), 0644); writeErr != nil {
+			_ = agentDirHandle.Close()
 			return nil, fmt.Errorf("failed to write prompt file %s: %w", promptFile, writeErr)
 		}
 	}
+	_ = agentDirHandle.Close()
 
 	// Load settings for registry resolution
 	settings, settingsWarnings, err := config.LoadEffectiveSettingsFor(ctx, projectDir)
@@ -1411,6 +1424,15 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			return nil, fmt.Errorf("stage harness bundle: %w", err)
 		}
 		util.Debugf("Start: harness reconciliation failed: %v", err)
+	}
+
+	// Ensure default tmux/shell rc files exist on start and restart so a
+	// restart after a harness crash still has the pane-exited hook and shell
+	// rc file that sources ~/.scion/scion-env. Existing files are never
+	// overwritten.
+	isShellHarness := harnessConfigName == config.ShellHarnessConfigName || (h != nil && h.Name() == config.ShellHarnessConfigName)
+	if err := writeAgentHome(ctx, func() error { return ensureDefaultShellEnvFiles(agentHome, isShellHarness) }); err != nil {
+		util.Debugf("Start: ensure default shell env files failed: %v", err)
 	}
 
 	// Re-stage the project pre-start hook on restart. The script content is
@@ -3402,6 +3424,13 @@ authDone:
 		}
 		return nil, err
 	}
+	var resolvedK8sIdentity *api.AgentKubernetesIdentity
+	if resolver, ok := m.Runtime.(runtime.KubernetesIdentityResolver); ok {
+		resolvedK8sIdentity = resolver.ResolveKubernetesIdentity(ctx, runCfg)
+		if resolvedK8sIdentity != nil {
+			resolvedK8sIdentity.MetadataMode = resolvedK8sMetadataMode(opts, runCfg.Env)
+		}
+	}
 	slog.Info("agent start: runtime.Run complete", "agent", opts.Name,
 		"total_elapsed_ms", time.Since(startEntry).Milliseconds())
 	if hasDeferredResume && !memoryRestored {
@@ -3505,6 +3534,7 @@ authDone:
 			if len(clampedLimits) > 0 {
 				a.LimitsClampedBy = append([]string(nil), clampedLimits...)
 			}
+			a.KubernetesIdentity = resolvedK8sIdentity.Clone()
 			a.HarnessAuth = opts.HarnessAuth
 			a.Profile = profileName
 			a.WorkspacePlacement = workspacePlacement
@@ -3544,6 +3574,7 @@ authDone:
 		EffectiveMaxDuration:   effMaxDuration,
 		EffectiveRunDeadline:   runDeadlineStr,
 		LimitsClampedBy:        append([]string(nil), clampedLimits...),
+		KubernetesIdentity:     resolvedK8sIdentity.Clone(),
 		HarnessAuth:            opts.HarnessAuth,
 		Profile:                profileName,
 		WorkspacePlacement:     workspacePlacement,
@@ -3556,6 +3587,34 @@ authDone:
 // kept and so always starts fresh (ptone/scion#7780).
 func harnessResume(opts api.StartOptions) bool {
 	return opts.Resume && !opts.Persistence.IsEphemeral()
+}
+
+// resolvedK8sMetadataMode returns the effective GCP metadata mode ("assign",
+// "passthrough", or "block") for a Kubernetes pod launch. On Kubernetes,
+// "assign" mode rewrites SCION_METADATA_MODE to "passthrough" in pod env so
+// GKE Workload Identity handles credentials natively; opts.KubernetesBlockIdentity
+// and opts.ResolvedKubernetesServiceAccountName preserve the authoritative mode.
+// For env entries, the last SCION_METADATA_MODE entry wins (matching
+// k8sMetadataModeLabelValue and Kubernetes container env precedence).
+func resolvedK8sMetadataMode(opts api.StartOptions, env []string) string {
+	if opts.KubernetesBlockIdentity != nil {
+		return "block"
+	}
+	if opts.ResolvedKubernetesServiceAccountName != "" {
+		return "assign"
+	}
+	var mode string
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && k == "SCION_METADATA_MODE" {
+			mode = v
+		}
+	}
+	switch mode {
+	case "assign", "passthrough", "block":
+		return mode
+	default:
+		return ""
+	}
 }
 
 // workspacePlacementInput is what a start resolved about its workspace.
@@ -4974,6 +5033,42 @@ func buildAuthEnvOverlay(baseEnv map[string]string, secrets []api.ResolvedSecret
 		}
 	}
 	return overlay
+}
+
+// ensureDefaultShellEnvFiles seeds missing embedded default tmux/shell
+// dotfiles (.tmux.conf, and .zshrc for non-shell harnesses) into agentHome
+// without overwriting existing files. This ensures a restart after a harness
+// crash still has the pane-exited hook and the shell rc file that sources
+// ~/.scion/scion-env.
+func ensureDefaultShellEnvFiles(agentHome string, isShellHarness bool) error {
+	if agentHome == "" {
+		return nil
+	}
+	home, err := agenthome.OpenCreate(agentHome, 0o755)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = home.Close() }()
+
+	files := []string{".tmux.conf"}
+	if !isShellHarness {
+		files = append(files, ".zshrc")
+	}
+	for _, name := range files {
+		if _, err := home.Lstat(name); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		data, err := config.EmbedsFS.ReadFile("embeds/templates/default/home/" + name)
+		if err != nil {
+			return err
+		}
+		if err := home.WriteFile(name, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // isNoAuthSelection reports whether the effective auth selection for a

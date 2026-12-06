@@ -770,6 +770,15 @@ func TestUsageIngest_ClassifyEventCostCrossProductInvariant(t *testing.T) {
 		{name: "eur", micros: usagePricingPtrI64(5000), currency: &eur},
 	}
 
+	// Hard-code the expected unmeasured status set rather than calling the
+	// production helper under test (isUnmeasuredTokenStatus).
+	expectedUnmeasuredStatuses := map[string]bool{
+		telemetrycontract.TokenStatusPartial:     true,
+		telemetrycontract.TokenStatusNotReported: true,
+		telemetrycontract.TokenStatusUnverified:  true,
+		telemetrycontract.TokenStatusMalformed:   true,
+	}
+
 	checked := 0
 	for _, rc := range resolverCases {
 		for _, model := range models {
@@ -790,7 +799,7 @@ func TestUsageIngest_ClassifyEventCostCrossProductInvariant(t *testing.T) {
 							}
 							c := classifyEventCost(ev, rc.res, rc.err)
 
-							isUnmeasured := calls > 0 && isUnmeasuredTokenStatus(ts)
+							isUnmeasured := calls > 0 && expectedUnmeasuredStatuses[ts]
 							if isUnmeasured {
 								// Unmeasured-token rule MUST run before any resolver branch.
 								assert.Equal(t, "unpriced", c.CostSource, "unmeasured must be unpriced (resolver=%s)", rc.name)

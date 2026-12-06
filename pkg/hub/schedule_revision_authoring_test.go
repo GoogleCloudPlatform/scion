@@ -62,7 +62,7 @@ func TestScheduleAuthoringRecordsAgentCeiling(t *testing.T) {
 
 	id := createOwnerSchedule(t, srv, author, projectID, "agent-ceiling", "dispatch_agent")
 	rev := loadScheduleRevision(t, s, id)
-	want, _, err := srv.authzService.sourceEffectCeiling(context.Background(), author)
+	want, _, err := srv.authzService.SourceEffectCeiling(context.Background(), author)
 	require.NoError(t, err)
 	assert.Equal(t, store.EffectCeilingBounded, rev.Ceiling.Kind)
 	assert.Equal(t, want.PermissionIDs, rev.Ceiling.PermissionIDs)
@@ -140,8 +140,8 @@ func TestSchedCreateCeilingErrorDeniesWrite(t *testing.T) {
 	t.Run("lookup fault", func(t *testing.T) {
 		uat := NewScopedUserIdentityWithCeiling(owner, projectID, []string{"agent:create"}, "uat-lookup-fault",
 			permissions.FrozenPermissionCeiling{Version: permissions.CeilingVersionV1, PermissionIDs: []string{"agent.create"}})
-		srv.authzService.store = &uatLookupFailingStore{Store: s}
-		defer func() { srv.authzService.store = s }()
+		srv.setTestAuthzStore(&uatLookupFailingStore{Store: s})
+		defer func() { srv.setTestAuthzStore(s) }()
 		_, ok, rec := fireRevisionCeiling(srv, uat, projectID)
 		assert.False(t, ok)
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)

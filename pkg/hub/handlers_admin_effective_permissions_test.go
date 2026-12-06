@@ -658,12 +658,9 @@ func TestAdminEffectivePermissions_ActivationStatusAndTestIdentityClamps(t *test
 	})
 
 	t.Run("caged test_super_admin lacks deny-classified permissions", func(t *testing.T) {
-		setAuthzTestAdminTier(srv.authzService, func(kind string) bool {
+		srv.setTestAdminTier(t, func(kind string) bool {
 			return kind == store.UserKindTestSuperAdmin
 		}, nil)
-		t.Cleanup(func() {
-			setAuthzTestAdminTier(srv.authzService, nil, nil)
-		})
 
 		adminExp := time.Now().UTC().Add(20 * time.Minute)
 		purpose := "effective permissions test"
@@ -1337,12 +1334,9 @@ func TestResolveEffectivePermissions_ParityMatrixWithDecide(t *testing.T) {
 	ctx := context.Background()
 
 	// Enable caged test_super_admin tier so the matrix exercises live test-admin caging.
-	setAuthzTestAdminTier(srv.authzService, func(kind string) bool {
+	srv.setTestAdminTier(t, func(kind string) bool {
 		return kind == store.UserKindTestSuperAdmin
 	}, nil)
-	t.Cleanup(func() {
-		setAuthzTestAdminTier(srv.authzService, nil, nil)
-	})
 
 	projOwnerUser := epCreateUser(t, s, "matrix-proj-owner", store.UserStatusActive)
 	ensureHubMembership(ctx, s, projOwnerUser.ID)

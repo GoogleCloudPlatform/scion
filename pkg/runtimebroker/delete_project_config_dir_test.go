@@ -116,8 +116,8 @@ func TestDeleteProject_KeepsProjectConfigDir(t *testing.T) {
 			writeWorkspaceRecordFor(t, "proj-a", scopeProjB)
 			return scopeProjA
 		}},
-		{"record matches but marker disagrees", func(t *testing.T, home string) string {
-			makeHubMarkerProject(t, home, "proj-a", scopeProjB, "dev")
+		{"record matches but .scion/project-id disagrees", func(t *testing.T, home string) string {
+			makeHubProject(t, home, "proj-a", scopeProjB, "dev")
 			writeWorkspaceRecordFor(t, "proj-a", scopeProjA)
 			return scopeProjA
 		}},
@@ -128,13 +128,12 @@ func TestDeleteProject_KeepsProjectConfigDir(t *testing.T) {
 			}
 			return scopeProjA
 		}},
-		{"marker slug disagrees", func(t *testing.T, home string) string {
+		{"regular .scion file (retired marker)", func(t *testing.T, home string) string {
 			root := filepath.Join(home, ".scion", "projects", "proj-a")
 			if err := os.MkdirAll(root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			m := &config.ProjectMarker{ProjectID: scopeProjA, ProjectName: "other", ProjectSlug: "other"}
-			if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), m); err != nil {
+			if err := os.WriteFile(filepath.Join(root, ".scion"), []byte("project-id: "+scopeProjA+"\nproject-slug: other\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			return scopeProjA
@@ -173,7 +172,7 @@ func TestDeleteProject_KeepsProjectConfigDir(t *testing.T) {
 			assertPresent(t, filepath.Join(dirA, ".scion", "agents", "dev", "home"))
 			assertPresent(t, filepath.Join(sameSlug, "launch-marker"))
 			assertPresent(t, filepath.Join(dirB, "launch-marker"))
-			assertPresent(t, filepath.Join(home, ".scion", "projects", "proj-b", ".scion"))
+			assertPresent(t, filepath.Join(home, ".scion", "projects", "proj-b"))
 		})
 	}
 }
@@ -215,13 +214,12 @@ func TestProjectConfigDirFor(t *testing.T) {
 			seedProjectConfigsEntry(t, home, "proj-a", scopeProjA)
 			return filepath.Join(home, ".scion"), "proj-a", scopeProjA
 		}, sharedEntry: true},
-		{name: "marker slug differs", setup: func(t *testing.T, home string) (string, string, string) {
+		{name: "regular .scion file (retired marker)", setup: func(t *testing.T, home string) (string, string, string) {
 			root := filepath.Join(home, ".scion", "projects", "proj-a")
 			if err := os.MkdirAll(root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			m := &config.ProjectMarker{ProjectID: scopeProjA, ProjectName: "proj-b", ProjectSlug: "proj-b"}
-			if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), m); err != nil {
+			if err := os.WriteFile(filepath.Join(root, ".scion"), []byte("project-id: "+scopeProjA+"\nproject-slug: proj-b\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			seedProjectConfigsEntry(t, home, "proj-a", scopeProjA)
@@ -248,8 +246,11 @@ func TestProjectConfigDirFor(t *testing.T) {
 			if err := os.MkdirAll(root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			m := &config.ProjectMarker{ProjectID: scopeProjA, ProjectName: "proj-a", ProjectSlug: "proj-a"}
-			if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), m); err != nil {
+			recPath, err := config.BrokerWorkspaceRecordPath("proj-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := config.WriteWorkspaceRecord(recPath, scopeProjA); err != nil {
 				t.Fatal(err)
 			}
 			entry := projectConfigsEntry(home, "proj-a", scopeProjA)
@@ -266,8 +267,11 @@ func TestProjectConfigDirFor(t *testing.T) {
 			if err := os.MkdirAll(root, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			m := &config.ProjectMarker{ProjectID: scopeProjA, ProjectName: "proj-a", ProjectSlug: "proj-a"}
-			if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), m); err != nil {
+			recPath, err := config.BrokerWorkspaceRecordPath("proj-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := config.WriteWorkspaceRecord(recPath, scopeProjA); err != nil {
 				t.Fatal(err)
 			}
 			return filepath.Join(home, ".scion"), "proj-a", scopeProjA

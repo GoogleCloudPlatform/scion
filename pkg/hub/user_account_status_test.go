@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,7 @@ func TestCheckUserAccount_RequiresActiveStatus(t *testing.T) {
 
 			for _, status := range append(append([]string{}, nonActiveUserStatuses...), store.UserStatusPending, "status-added-later") {
 				u, err := checkUserAccount(ctx, row(status), p)
-				require.ErrorIs(t, err, ErrProjectAccessDenied, status)
+				require.ErrorIs(t, err, authz.ErrProjectAccessDenied, status)
 				want := accountNotActive
 				if status == store.UserStatusSuspended {
 					want = accountSuspended

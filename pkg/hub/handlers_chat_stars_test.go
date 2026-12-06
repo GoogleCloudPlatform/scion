@@ -697,7 +697,6 @@ func TestChatStars_StateUnresolvedConversation(t *testing.T) {
 		ID: driftMsg, ProjectID: f.projA, Sender: "user:" + f.admin + "@test.com", SenderID: f.admin, Recipient: "chat",
 		Msg: "drifted", Type: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 	}))
-	testSetLegacyMessageThreadID(t, f.s, driftMsg, drift)
 	// Stored directly: the guarded add refuses a key with no webchat_topic
 	// row, and creating the topic would link a conversation (no drift).
 	_, err := f.db.Exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`,

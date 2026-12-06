@@ -116,7 +116,7 @@ func (s *Server) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *
 			"agent_id", sender.ID, "sa_id", sa.ID, "standing", standingReason(err))
 		return false
 	}
-	d := s.authzService.decideStoredAgentServiceAccountUse(ctx, sender, sa)
+	d := s.authzService.DecideStoredAgentServiceAccountUse(ctx, sender, sa)
 	if !d.Allowed {
 		slog.Info("GCS link fetch refused: service account use not authorized",
 			"agent_id", sender.ID, "sa_id", sa.ID, "deny_cause", string(d.DenyCause), "reason", d.Reason)

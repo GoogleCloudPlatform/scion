@@ -51,6 +51,7 @@ type HookStore struct {
 	OnCreateDecisionPrompt                             func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error)
 	OnCreateEnvVar                                     func(ctx context.Context, envVar *store.EnvVar) error
 	OnCreateFederatedUser                              func(ctx context.Context, user *store.User) error
+	OnCreateGCPServiceAccount                          func(ctx context.Context, sa *store.GCPServiceAccount) error
 	OnCreateHarnessConfig                              func(ctx context.Context, hc *store.HarnessConfig) error
 	OnUpdateHarnessConfigContent                       func(ctx context.Context, hc *store.HarnessConfig, expected store.HarnessConfigContentPrecondition) error
 	OnCreateJiraServiceAccount                         func(ctx context.Context, sa *store.JiraServiceAccount) error
@@ -66,6 +67,7 @@ type HookStore struct {
 	OnCreateUser                                       func(ctx context.Context, user *store.User) error
 	OnCreateUserAccessToken                            func(ctx context.Context, token *store.UserAccessToken) error
 	OnCreateVisitorRoleBinding                         func(ctx context.Context, rb *store.RoleBinding) (*store.RoleBinding, error)
+	OnDBNow                                            func(ctx context.Context) (time.Time, error)
 	OnDeactivateAgentServiceAccountAssigns             func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate             func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
@@ -74,6 +76,9 @@ type HookStore struct {
 	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
 	OnMutateJiraProjectLink                            func(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error)
 	OnListJiraProjectBindings                          func(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error)
+	OnListJiraProjectBindingsByCloud                   func(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error)
+	OnListJiraServiceAccounts                          func(ctx context.Context) ([]store.JiraServiceAccount, error)
+	OnGetSecret                                        func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -109,6 +114,7 @@ type HookStore struct {
 	OnGetNotificationSubscriptions                     func(ctx context.Context, agentID string) ([]store.NotificationSubscription, error)
 	OnGetNotificationSubscriptionsByProjectScope       func(ctx context.Context, projectID string) ([]store.NotificationSubscription, error)
 	OnGetProject                                       func(ctx context.Context, id string) (*store.Project, error)
+	OnGetProjectBySlug                                 func(ctx context.Context, slug string) (*store.Project, error)
 	OnGetProjectGitSSHKey                              func(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error)
 	OnGetRoleDefinition                                func(ctx context.Context, id string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionByName                          func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error)
@@ -152,6 +158,7 @@ type HookStore struct {
 	OnListUsers                                        func(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error)
 	OnListWaitingFiresForTarget                        func(ctx context.Context, targetID string, limit int) ([]string, error)
 	OnLockAgentDelegationGrant                         func(ctx context.Context, id string) (*store.AgentDelegationGrant, error)
+	OnLockProjectForMembership                         func(ctx context.Context, projectID string) error
 	OnLockUserRow                                      func(ctx context.Context, id string, exclusive bool) error
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
@@ -161,6 +168,7 @@ type HookStore struct {
 	OnRevokeAgentDelegationGrant                       func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
 	OnSetSkillInjections                               func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error
 	OnSwapAutoSuspendRunIntent                         func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
+	OnClaimStalledSuspend                              func(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error)
 	OnSwapRunIntent                                    func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnSwapSystemRunIntent                              func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnUpdateAgentDeletion                              func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
@@ -172,6 +180,7 @@ type HookStore struct {
 	OnFinishMaintenanceOperation                       func(ctx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error
 	OnUpdateNotificationState                          func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
 	OnUpdateNotificationStateIfAcknowledged            func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
+	OnUpdateProject                                    func(ctx context.Context, project *store.Project) error
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
 	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
 	OnUpdateUser                                       func(ctx context.Context, user *store.User) error
@@ -349,6 +358,13 @@ func (h *HookStore) CreateUserAccessToken(ctx context.Context, token *store.User
 	return h.Store.CreateUserAccessToken(ctx, token)
 }
 
+func (h *HookStore) DBNow(ctx context.Context) (time.Time, error) {
+	if h.OnDBNow != nil && h.Fault.Active() {
+		return h.OnDBNow(ctx)
+	}
+	return h.Store.DBNow(ctx)
+}
+
 func (h *HookStore) DeactivateAgentServiceAccountAssignments(ctx context.Context, agentID string, d store.Deactivation) (int, error) {
 	if h.OnDeactivateAgentServiceAccountAssigns != nil && h.Fault.Active() {
 		return h.OnDeactivateAgentServiceAccountAssigns(ctx, agentID, d)
@@ -496,6 +512,13 @@ func (h *HookStore) GetEnvVar(ctx context.Context, key, scope, scopeID string) (
 	return h.Store.GetEnvVar(ctx, key, scope, scopeID)
 }
 
+func (h *HookStore) CreateGCPServiceAccount(ctx context.Context, sa *store.GCPServiceAccount) error {
+	if h.OnCreateGCPServiceAccount != nil && h.Fault.Active() {
+		return h.OnCreateGCPServiceAccount(ctx, sa)
+	}
+	return h.Store.CreateGCPServiceAccount(ctx, sa)
+}
+
 func (h *HookStore) GetGCPServiceAccount(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
 	if h.OnGetGCPServiceAccount != nil && h.Fault.Active() {
 		return h.OnGetGCPServiceAccount(ctx, id)
@@ -564,6 +587,13 @@ func (h *HookStore) GetProject(ctx context.Context, id string) (*store.Project, 
 		return h.OnGetProject(ctx, id)
 	}
 	return h.Store.GetProject(ctx, id)
+}
+
+func (h *HookStore) GetProjectBySlug(ctx context.Context, slug string) (*store.Project, error) {
+	if h.OnGetProjectBySlug != nil && h.Fault.Active() {
+		return h.OnGetProjectBySlug(ctx, slug)
+	}
+	return h.Store.GetProjectBySlug(ctx, slug)
 }
 
 func (h *HookStore) GetProjectGitSSHKey(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error) {
@@ -825,6 +855,13 @@ func (h *HookStore) LockAgentDelegationGrant(ctx context.Context, id string) (*s
 	return h.Store.LockAgentDelegationGrant(ctx, id)
 }
 
+func (h *HookStore) LockProjectForMembership(ctx context.Context, projectID string) error {
+	if h.OnLockProjectForMembership != nil && h.Fault.Active() {
+		return h.OnLockProjectForMembership(ctx, projectID)
+	}
+	return h.Store.LockProjectForMembership(ctx, projectID)
+}
+
 func (h *HookStore) LockUserRow(ctx context.Context, id string, exclusive bool) error {
 	if h.OnLockUserRow != nil && h.Fault.Active() {
 		return h.OnLockUserRow(ctx, id, exclusive)
@@ -881,6 +918,13 @@ func (h *HookStore) SwapAutoSuspendRunIntent(ctx context.Context, agentID string
 	return h.Store.SwapAutoSuspendRunIntent(ctx, agentID, intent, clear)
 }
 
+func (h *HookStore) ClaimStalledSuspend(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
+	if h.OnClaimStalledSuspend != nil && h.Fault.Active() {
+		return h.OnClaimStalledSuspend(ctx, agentID, cond)
+	}
+	return h.Store.ClaimStalledSuspend(ctx, agentID, cond)
+}
+
 func (h *HookStore) SwapRunIntent(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error) {
 	if h.OnSwapRunIntent != nil && h.Fault.Active() {
 		return h.OnSwapRunIntent(ctx, agentID, intent)
@@ -921,6 +965,13 @@ func (h *HookStore) UpdateNotificationStateIfAcknowledged(ctx context.Context, i
 		return h.OnUpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
 	}
 	return h.Store.UpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
+}
+
+func (h *HookStore) UpdateProject(ctx context.Context, project *store.Project) error {
+	if h.OnUpdateProject != nil && h.Fault.Active() {
+		return h.OnUpdateProject(ctx, project)
+	}
+	return h.Store.UpdateProject(ctx, project)
 }
 
 func (h *HookStore) UpdateRuntimeBroker(ctx context.Context, broker *store.RuntimeBroker) error {
@@ -1165,4 +1216,25 @@ func (h *HookStore) ListJiraProjectBindings(ctx context.Context, projectID strin
 		return h.OnListJiraProjectBindings(ctx, projectID)
 	}
 	return h.Store.ListJiraProjectBindings(ctx, projectID)
+}
+
+func (h *HookStore) ListJiraProjectBindingsByCloud(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error) {
+	if h.OnListJiraProjectBindingsByCloud != nil && h.Fault.Active() {
+		return h.OnListJiraProjectBindingsByCloud(ctx, cloudID)
+	}
+	return h.Store.ListJiraProjectBindingsByCloud(ctx, cloudID)
+}
+
+func (h *HookStore) ListJiraServiceAccounts(ctx context.Context) ([]store.JiraServiceAccount, error) {
+	if h.OnListJiraServiceAccounts != nil && h.Fault.Active() {
+		return h.OnListJiraServiceAccounts(ctx)
+	}
+	return h.Store.ListJiraServiceAccounts(ctx)
+}
+
+func (h *HookStore) GetSecret(ctx context.Context, key, scope, scopeID string) (*store.Secret, error) {
+	if h.OnGetSecret != nil && h.Fault.Active() {
+		return h.OnGetSecret(ctx, key, scope, scopeID)
+	}
+	return h.Store.GetSecret(ctx, key, scope, scopeID)
 }

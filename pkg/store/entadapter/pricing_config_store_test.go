@@ -711,3 +711,84 @@ func TestPricingConfigStore_ReplacePricingConfig_AtomicAndRollback(t *testing.T)
 	assert.Equal(t, "batch note", als[0].Notes)
 	assert.Equal(t, "import-admin", als[0].CreatedBy)
 }
+
+func TestPricingConfigStore_ReplacePricingConfig_PreservesExplicitCreatedAt(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestPricingConfigStore(t)
+
+	preservedTS := time.Date(2026, 1, 15, 8, 30, 45, 123456000, time.UTC)
+	eff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	before := time.Now().UTC().Truncate(time.Microsecond)
+	err := cs.WithTx(ctx, func(tx store.Store) error {
+		require.NoError(t, tx.LockPricingConfig(ctx))
+		_, err := tx.ReplacePricingConfig(ctx,
+			[]*store.PricingOverride{
+				{
+					ModelKey:      "model-preserved",
+					Provider:      "anthropic",
+					ServiceTier:   pricingpkg.ServiceTierDefault,
+					EffectiveFrom: eff,
+					InputPer1M:    "1",
+					OutputPer1M:   "2",
+					Priority:      100,
+					PricingSource: pricingpkg.PricingSourceOverride,
+					CreatedBy:     "orig-admin",
+					CreatedAt:     preservedTS,
+				},
+				{
+					ModelKey:      "model-fresh",
+					Provider:      "anthropic",
+					ServiceTier:   pricingpkg.ServiceTierDefault,
+					EffectiveFrom: eff,
+					InputPer1M:    "3",
+					OutputPer1M:   "4",
+					Priority:      100,
+					PricingSource: pricingpkg.PricingSourceOverride,
+					CreatedBy:     "new-admin",
+				},
+			},
+			[]*store.PricingAlias{
+				{
+					Alias:     "alias-preserved",
+					ModelKey:  "model-preserved",
+					CreatedBy: "orig-admin",
+					CreatedAt: preservedTS,
+				},
+				{
+					Alias:     "alias-fresh",
+					ModelKey:  "model-fresh",
+					CreatedBy: "new-admin",
+				},
+			},
+		)
+		return err
+	})
+	require.NoError(t, err)
+
+	ovs, err := cs.ListPricingOverrides(ctx)
+	require.NoError(t, err)
+	require.Len(t, ovs, 2)
+	ovByModel := map[string]*store.PricingOverride{}
+	for _, ov := range ovs {
+		ovByModel[ov.ModelKey] = ov
+	}
+	assert.Equal(t, "orig-admin", ovByModel["model-preserved"].CreatedBy)
+	assert.True(t, ovByModel["model-preserved"].CreatedAt.Equal(preservedTS),
+		"got %v, want %v", ovByModel["model-preserved"].CreatedAt, preservedTS)
+	assert.Equal(t, "new-admin", ovByModel["model-fresh"].CreatedBy)
+	assert.False(t, ovByModel["model-fresh"].CreatedAt.Before(before))
+
+	als, err := cs.ListPricingAliases(ctx)
+	require.NoError(t, err)
+	require.Len(t, als, 2)
+	alByName := map[string]*store.PricingAlias{}
+	for _, al := range als {
+		alByName[al.Alias] = al
+	}
+	assert.Equal(t, "orig-admin", alByName["alias-preserved"].CreatedBy)
+	assert.True(t, alByName["alias-preserved"].CreatedAt.Equal(preservedTS),
+		"got %v, want %v", alByName["alias-preserved"].CreatedAt, preservedTS)
+	assert.Equal(t, "new-admin", alByName["alias-fresh"].CreatedBy)
+	assert.False(t, alByName["alias-fresh"].CreatedAt.Before(before))
+}

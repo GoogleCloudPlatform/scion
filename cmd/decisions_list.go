@@ -94,7 +94,6 @@ Examples:
 		"answered-by", "provenance", "since", "until", "limit")
 	// Shared across human and agent mode.
 	cmd.Flags().StringP("search", "q", "", "Search Decisions (human mode: filter query up to 512 bytes and 2-200 characters of search text; agent mode: 2-256 character text search)")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 

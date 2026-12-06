@@ -125,7 +125,7 @@ func (s *Server) handleTemplateFiles(w http.ResponseWriter, r *http.Request, tem
 	// template record itself. A read denial reads as 404 (ptone/scion#1916),
 	// matching getTemplateV2; a write denial stays 403.
 	if r.Method == http.MethodGet {
-		if !s.authorizeTemplateReadRoute(w, r, template) {
+		if !s.authorizeTemplateReadRoute(w, r, template, filePath != "") {
 			return
 		}
 	} else if !requireTemplateProfileWriter(w, r, template) {

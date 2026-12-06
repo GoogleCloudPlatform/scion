@@ -153,12 +153,12 @@ func TestTriggerHistory_ShowsWaitingExpiredAndWaitUntil(t *testing.T) {
 	require.NoError(t, err)
 
 	origFn := triggerHubContextFn
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	t.Cleanup(func() {
 		triggerHubContextFn = origFn
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 	})
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerHubContextFn = func() (*HubContext, string, context.Context, context.CancelFunc, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		return &HubContext{Client: client, Endpoint: srv.URL}, "proj-1", ctx, cancel, nil

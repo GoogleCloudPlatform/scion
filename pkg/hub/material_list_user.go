@@ -52,27 +52,27 @@ func (s *Server) agentListUserSecrets(
 	if s.authzService == nil {
 		return secrets, items, false
 	}
-	chain := s.authzService.userSecretChainVerdict(ctx, ident, nil)
+	chain := s.authzService.UserSecretChainVerdict(ctx, ident, nil)
 	switch {
-	case chain.decision.DenyCause == DenyCauseCeilingError:
+	case chain.Decision().DenyCause == DenyCauseCeilingError:
 		return secrets, items, false
-	case !chain.decision.Allowed && chain.unrecorded:
+	case !chain.Decision().Allowed && chain.Unrecorded():
 		s.warnUnrecordedChainRefusal(ctx, "list", agentID, chain)
 		items = append(items, materialSelectionItem(ItemResult{
 			Candidate: Candidate{Kind: MaterialKindSecret, Scope: store.ScopeUser, ScopeID: facts.Root.ID, Grant: GrantProgeny},
 			Reason:    ReasonChainUnrecorded,
-		}, "", chain.decision.Reason))
+		}, "", chain.Decision().Reason))
 		return secrets, items, true
-	case !chain.decision.Allowed:
+	case !chain.Decision().Allowed:
 		items = append(items, materialSelectionItem(ItemResult{
 			Candidate: Candidate{Kind: MaterialKindSecret, Scope: store.ScopeUser, ScopeID: facts.Root.ID, Grant: GrantProgeny},
 			Reason:    ReasonDeniedByPolicy,
-		}, "", chain.decision.Reason))
+		}, "", chain.Decision().Reason))
 		return secrets, items, true
 	}
 
 	// The agent's principal closure, keyed as Decide keys it for step 7c.
-	principals, err := s.authzService.authorizationPrincipals(ctx, ident)
+	principals, err := s.authzService.AuthorizationPrincipals(ctx, ident)
 	if err != nil {
 		return secrets, items, false
 	}
@@ -80,12 +80,13 @@ func (s *Server) agentListUserSecrets(
 	for _, p := range principals {
 		closure[p.Type+":"+p.ID] = struct{}{}
 	}
-	in, err := s.authzService.loadUserSecretSourceInputs(ctx, chain)
+	in, err := s.authzService.LoadUserSecretSourceInputs(ctx, chain)
 	if err != nil {
 		return secrets, items, false
 	}
-	eligible := make(map[string]bool, len(in.progeny))
-	for _, sec := range in.progeny {
+	progeny := in.Progeny()
+	eligible := make(map[string]bool, len(progeny))
+	for _, sec := range progeny {
 		eligible[sec.ID] = true
 	}
 
@@ -138,7 +139,7 @@ func (s *Server) agentListUserSecrets(
 		}
 		// (ii) the agent's own access constraints, with the resource context
 		// Decide step 6 builds for the same resource.
-		if !restrictionsAllow(restrictionsFromConstraints(in.constraints, closure, ResourceContext{
+		if !restrictionsAllow(restrictionsFromConstraints(in.Constraints(), closure, ResourceContext{
 			ResourceType: resource.Type,
 			ResourceID:   resource.ID,
 			OwnerID:      resource.OwnerID,

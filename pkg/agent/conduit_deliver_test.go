@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -1803,4 +1804,63 @@ func TestClassifyConduitAnswer_UnconfirmedAndNotReady(t *testing.T) {
 			t.Fatalf("err = %v, want wrapping ErrHarnessNotReady and ErrAwaitingSession", err)
 		}
 	})
+
+	t.Run("422 not_ready with held=true suppresses duplicate failure report", func(t *testing.T) {
+		outcome, err := classifyConduitAnswer(http.StatusUnprocessableEntity, agentcontrol.DeliverResponse{
+			Outcome: agentcontrol.OutcomeNotReady,
+			Stage:   agentcontrol.StageReady,
+			Held:    true,
+		}, nil)
+		if outcome != conduitDone || !errors.Is(err, errDeliveryHeldByHub) {
+			t.Fatalf("got (%v, %v), want (conduitDone, errDeliveryHeldByHub)", outcome, err)
+		}
+	})
+
+	t.Run("400 bad request distinguishes hub validation from agent refusal", func(t *testing.T) {
+		outcome, err := classifyConduitAnswer(http.StatusBadRequest, agentcontrol.DeliverResponse{
+			Outcome: agentcontrol.OutcomeInvalid,
+			Reason:  agentcontrol.ReasonHubRejected,
+			Field:   agentcontrol.FieldMessageIDs,
+		}, nil)
+		if outcome != conduitDone || err == nil {
+			t.Fatalf("hub 400: got (%v, %v), want (conduitDone, error)", outcome, err)
+		}
+		if !strings.Contains(err.Error(), "delivery refused by the hub: invalid message_ids") {
+			t.Fatalf("hub 400 err = %q, want hub refusal attribution", err.Error())
+		}
+		if strings.Contains(err.Error(), "refused by the agent") {
+			t.Fatalf("hub 400 err = %q must not blame the agent", err.Error())
+		}
+
+		outcome, err = classifyConduitAnswer(http.StatusBadRequest, agentcontrol.DeliverResponse{
+			Outcome: agentcontrol.OutcomeInvalid,
+			Field:   agentcontrol.FieldMessageIDs,
+		}, nil)
+		if outcome != conduitDone || err == nil {
+			t.Fatalf("agent 400: got (%v, %v), want (conduitDone, error)", outcome, err)
+		}
+		if !strings.Contains(err.Error(), "delivery refused by the agent: invalid message_ids") {
+			t.Fatalf("agent 400 err = %q, want agent refusal attribution", err.Error())
+		}
+	})
+}
+
+func TestConduitDeliverRequest_DeduplicatesMessageIDs(t *testing.T) {
+	req := conduitDeliverRequest("d-dedup-1", []string{"m-1", "m-2", "m-1", "m-3", "m-2"}, tmuxdeliver.Request{
+		Op:         tmuxdeliver.OpPaste,
+		Text:       "hello",
+		SubmitKeys: []string{"Enter"},
+	}, nil)
+	want := []string{"m-1", "m-2", "m-3"}
+	if len(req.MessageIDs) != len(want) {
+		t.Fatalf("MessageIDs = %v, want %v", req.MessageIDs, want)
+	}
+	for i := range want {
+		if req.MessageIDs[i] != want[i] {
+			t.Fatalf("MessageIDs[%d] = %q, want %q (full: %v)", i, req.MessageIDs[i], want[i], req.MessageIDs)
+		}
+	}
+	if err := req.ValidateFromBroker(); err != nil {
+		t.Fatalf("ValidateFromBroker failed after dedup: %v", err)
+	}
 }

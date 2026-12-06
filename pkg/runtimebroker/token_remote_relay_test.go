@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,7 +123,7 @@ func TestTokenRemote_OnlyFromGitClone(t *testing.T) {
 			"name": "relay-agent",
 			"config": {"template": "claude", "env": ["`+api.EnvGitTokenRemote+`=`+injected+`"]}
 		}`, http.StatusCreated)
-		assert.NotContains(t, mgr.lastEnv, api.EnvGitTokenRemote)
+		testutil.AssertEnvMapNotContainsKey(t, mgr.lastEnv, api.EnvGitTokenRemote)
 	})
 }
 
@@ -183,7 +184,7 @@ func TestTokenRemote_SharedWorkspaceEnv(t *testing.T) {
 		return sc.Opts.Env
 	}
 	assert.Equal(t, relayTokenRemote, build(relayTokenRemote)[api.EnvGitTokenRemote])
-	assert.NotContains(t, build(""), api.EnvGitTokenRemote, "no token remote without the hub's; the request env entry is dropped")
+	testutil.AssertEnvMapNotContainsKey(t, build(""), api.EnvGitTokenRemote, "no token remote without the hub's; the request env entry is dropped")
 }
 
 // The classifications of the clone URL and token remote keys follow the

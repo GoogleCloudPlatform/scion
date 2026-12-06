@@ -47,17 +47,18 @@ func runSystemOneInstancesCLIForTest(
 	require.NoError(t, err)
 
 	origLoader := systemOneInstancesClientLoader
-	origOutputFormat := outputFormat
+	origOutputFormat, origJSON := outputFormat, outputJSONFlag
 	systemOneInstancesClientLoader = func(_ *cobra.Command, _ bool) (hubclient.SystemOneService, string, error) {
 		return client.SystemOne(), projectID, nil
 	}
-	outputFormat = ""
+	outputFormat, outputJSONFlag = "", false
 	t.Cleanup(func() {
 		systemOneInstancesClientLoader = origLoader
-		outputFormat = origOutputFormat
+		outputFormat, outputJSONFlag = origOutputFormat, origJSON
 	})
 
 	cmd := newSystemOneInstancesCmd()
+	cmd.Flags().BoolVar(&outputJSONFlag, "json", false, "")
 	var outBuf, errBuf bytes.Buffer
 	cmd.SetOut(&outBuf)
 	cmd.SetErr(&errBuf)

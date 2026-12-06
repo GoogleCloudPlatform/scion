@@ -31,8 +31,12 @@ import * as chatStars from '../client/chat-stars.js';
 import * as filterQuery from '../shared/filter-query/index.js';
 import {
   DECISIONS_FLAG,
+  JIRA_INTEGRATION_FLAG,
+  JIRA_TRIGGERS_FLAG,
+  TRIGGERS_FLAG,
   decisionsEnabled,
   isFeatureEnabled,
+  jiraTriggersEnabled,
   setFeatureFlag,
   setServerFlags,
   resetServerFlagStateForTests,
@@ -833,5 +837,37 @@ describe('feature-flags: registry structure guard (ptone/scion#9774)', () => {
     expect(errs[0]).toContain(
       'Helper `literalEnabled()` does not call `isFeatureEnabled(<FLAG_CONST>)`'
     );
+  });
+});
+
+describe('jiraTriggersEnabled()', () => {
+  it('requires hub.triggers, hub.jira_integration, and hub.jira_triggers all to be enabled', () => {
+    window.__SCION_FEATURES__ = {
+      [TRIGGERS_FLAG]: true,
+      [JIRA_INTEGRATION_FLAG]: true,
+      [JIRA_TRIGGERS_FLAG]: true,
+    };
+    expect(jiraTriggersEnabled()).toBe(true);
+
+    window.__SCION_FEATURES__ = {
+      [TRIGGERS_FLAG]: false,
+      [JIRA_INTEGRATION_FLAG]: true,
+      [JIRA_TRIGGERS_FLAG]: true,
+    };
+    expect(jiraTriggersEnabled()).toBe(false);
+
+    window.__SCION_FEATURES__ = {
+      [TRIGGERS_FLAG]: true,
+      [JIRA_INTEGRATION_FLAG]: false,
+      [JIRA_TRIGGERS_FLAG]: true,
+    };
+    expect(jiraTriggersEnabled()).toBe(false);
+
+    window.__SCION_FEATURES__ = {
+      [TRIGGERS_FLAG]: true,
+      [JIRA_INTEGRATION_FLAG]: true,
+      [JIRA_TRIGGERS_FLAG]: false,
+    };
+    expect(jiraTriggersEnabled()).toBe(false);
   });
 });

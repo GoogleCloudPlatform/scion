@@ -159,9 +159,15 @@ func TestDispatchAgentStart_WireCarriesTemplateIdentity(t *testing.T) {
 // TestDispatchAgentRestart_WireCarriesStartInputs: the restart request
 // carries every input the start request carries for recreating the agent
 // (project, harness config, shared dirs, git clone, branch, workspace mode,
-// template identity), with the same values.
+// template identity, applied inline config), with the same values.
 func TestDispatchAgentRestart_WireCarriesStartInputs(t *testing.T) {
 	d, agent, rb := newWireRecreationDispatcher(t, "/home/user/projects/wire/.scion")
+	agent.AppliedConfig.InlineConfig = &api.ScionConfig{
+		Model:         "wire-model",
+		MaxTurns:      api.IntPtr(15),
+		ClearedFields: []string{"system_prompt"},
+		ChangedFields: []string{"skills"},
+	}
 	require.NoError(t, d.DispatchAgentStart(context.Background(), agent, "", false))
 	require.NoError(t, d.DispatchAgentRestart(context.Background(), agent))
 
@@ -171,15 +177,13 @@ func TestDispatchAgentRestart_WireCarriesStartInputs(t *testing.T) {
 	for _, key := range []string{
 		"projectPath", "harnessConfig", "harnessConfigId", "harnessConfigHash",
 		"sharedDirs", "gitClone", "branch", "workspaceMode",
-		"templateName", "templateId", "templateHash",
+		"templateName", "templateId", "templateHash", "inlineConfig",
 	} {
 		require.Contains(t, start, key, "the start request must carry %q", key)
 		assert.Equal(t, start[key], restart[key], "restart must send %q as start does", key)
 	}
 	_, hasTask := restart["task"]
 	assert.False(t, hasTask, "a restart sends no task")
-	_, hasInline := restart["inlineConfig"]
-	assert.False(t, hasInline, "a restart sends no inline config")
 }
 
 // TestDispatchAgentRestart_WireHubNativeProjectSendsSlug: with no provider

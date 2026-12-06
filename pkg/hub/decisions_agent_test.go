@@ -19,7 +19,6 @@ package hub
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1873,24 +1872,16 @@ func TestFormatInterpretedOther_Golden(t *testing.T) {
 }
 
 // TestAgentDecisions_InterpretedWorksWithoutThreadID verifies F1: recording an
-// interpreted decision answer succeeds when both the prompt message and the
-// user's source reply have messages.thread_id nulled (conversation_id only).
+// interpreted decision answer succeeds without messages.thread_id (dropped in P6).
 func TestAgentDecisions_InterpretedWorksWithoutThreadID(t *testing.T) {
 	f := newDecisionsFixture(t)
-	ctx := context.Background()
 
 	dmPrompt := f.sendPromptToBob(t, `[{"id":"NT1","question":"Proceed?","choices":["yes","no"]}]`, false)
 	bobReply := f.bobDMReply(t, dmPrompt.MessageID, "NT1: yes")
-
-	dbp, ok := f.store.(interface{ DB() *sql.DB })
-	require.True(t, ok, "test store must expose DB()")
-	_, err := dbp.DB().ExecContext(ctx, `UPDATE messages SET thread_id = NULL WHERE id IN (?, ?)`,
-		dmPrompt.MessageID, bobReply.ID)
-	require.NoError(t, err)
 
 	rr := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
 		SourceMessageID: bobReply.ID,
 		Answers:         []InterpretedAnswerInput{{Key: "NT1", ChoiceID: "1"}},
 	})
-	require.Equal(t, http.StatusOK, rr.Code, "interpreted answer must succeed with thread_id nulled: %s", rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, "interpreted answer must succeed without thread_id: %s", rr.Body.String())
 }

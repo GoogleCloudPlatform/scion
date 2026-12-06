@@ -517,6 +517,10 @@ func (s *PricingConfigStore) ReplacePricingConfig(ctx context.Context, overrides
 		}
 		builders := make([]*ent.PricingOverrideCreate, 0, end-start)
 		for _, ov := range overrides[start:end] {
+			createdAt := now
+			if !ov.CreatedAt.IsZero() {
+				createdAt = ov.CreatedAt.UTC().Truncate(time.Microsecond)
+			}
 			b := s.client.PricingOverride.Create().
 				SetModelKey(ov.ModelKey).
 				SetProvider(ov.Provider).
@@ -534,7 +538,7 @@ func (s *PricingConfigStore) ReplacePricingConfig(ctx context.Context, overrides
 				SetPricingSource(ov.PricingSource).
 				SetNotes(ov.Notes).
 				SetCreatedBy(ov.CreatedBy).
-				SetCreatedAt(now).
+				SetCreatedAt(createdAt).
 				SetUpdatedAt(now)
 			builders = append(builders, b)
 		}
@@ -551,12 +555,16 @@ func (s *PricingConfigStore) ReplacePricingConfig(ctx context.Context, overrides
 		}
 		builders := make([]*ent.PricingAliasCreate, 0, end-start)
 		for _, al := range aliases[start:end] {
+			createdAt := now
+			if !al.CreatedAt.IsZero() {
+				createdAt = al.CreatedAt.UTC().Truncate(time.Microsecond)
+			}
 			b := s.client.PricingAlias.Create().
 				SetAlias(al.Alias).
 				SetModelKey(al.ModelKey).
 				SetNotes(al.Notes).
 				SetCreatedBy(al.CreatedBy).
-				SetCreatedAt(now).
+				SetCreatedAt(createdAt).
 				SetUpdatedAt(now)
 			builders = append(builders, b)
 		}

@@ -1603,6 +1603,27 @@
           "description": "Optional Hub URL that hub-managed broker plugins call the Hub API on (the hub_url they receive), for deployments where public_url goes through an auth proxy or reverse proxy the plugins cannot pass (for example http://127.0.0.1:8080). It is not a public endpoint, and no other use reads this key. Plugins also receive public_url, but no plugin reads it yet: Slack, Teams, Telegram and Discord still build registration links from hub_url, so setting this key puts its address into those links (Discord's register_url overrides it; the others have no override yet). When unset, plugins receive public_url as hub_url too. Must be scheme://host[:port] only, by the rules of agent_endpoint; the Hub fails to start otherwise. Read once at startup. Settable only in the settings file or environment: the server-config API refuses this key in every mode. Security: with an http:// value off loopback, plugin API traffic travels unencrypted.",
           "x-env-var": "SCION_SERVER_HUB_INTERNALURL"
         },
+        "public_ingress": {
+          "type": "object",
+          "description": "Operator-only configuration for the Hub's public unauthenticated ingress origin on the shared :8080 listener (ptone/scion#11037). Active only when the hub.public_ingress experiment is enabled and url is set. Read once at startup; settable only in the settings file or environment (the server-config API refuses writes in every mode and blanks it on GET).",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "description": "External origin (https://host[:port], or http for loopback only; no path, query, fragment, or userinfo) confined by the public_ingress role of the host-role guard. Must use a host name distinct from public_url, content_url, and agent_endpoint.",
+              "x-env-var": "SCION_SERVER_HUB_PUBLICINGRESS_URL"
+            },
+            "disabled_categories": {
+              "type": "array",
+              "description": "Optional list of public-ingress route categories to disable (narrowing only; allowed values: health, oidc, webhooks).",
+              "items": {
+                "type": "string",
+                "enum": ["health", "oidc", "webhooks"]
+              }
+            }
+          }
+        },
         "class": {
           "type": "string",
           "description": "Deploy-time class of this hub. The only recognised value is \"test\"; unset means the hub is not a test hub. Read once at startup by the --test-mode gate: every level other than off requires \"test\". Settable only in the settings file or environment: the server-config API refuses this key in every mode.",
@@ -3640,7 +3661,8 @@
         "mcp_enabled": { "type": "boolean", "description": "Hub-wide switch for scion-jira Rovo MCP server injection." },
         "mcp_url": { "type": "string", "description": "HTTPS URL of the Atlassian Rovo MCP server (default https://mcp.atlassian.com/v2/mcp)." },
         "api_base_url": { "type": "string", "description": "Base URL for Atlassian Jira REST API calls (default https://api.atlassian.com)." },
-        "auth_url": { "type": "string", "description": "Base URL for Atlassian OAuth token minting (default https://auth.atlassian.com)." }
+        "auth_url": { "type": "string", "description": "Base URL for Atlassian OAuth token minting (default https://auth.atlassian.com)." },
+        "allow_non_atlassian_endpoints": { "type": "boolean", "description": "Operator-only override allowing auth_url, api_base_url, and mcp_url to target non-Atlassian hosts (for staging/testing; never writable via HTTP API or DB opsettings)." }
       },
       "additionalProperties": false
     },

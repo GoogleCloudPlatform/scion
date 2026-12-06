@@ -115,13 +115,13 @@ func TestUATCeilingStep1_ExactScopeDenialIsCeilingGated(t *testing.T) {
 	principal := principalContextForIdentity(scoped)
 	resource := Resource{Type: "agent", ID: agent.ID, OwnerID: ownerID, ParentType: "project", ParentID: project.ID}
 
-	deny := authz.enforceUATConstraints(ctx, principal, scoped, resource, ActionDelete, "agent.delete")
+	deny := authz.EnforceUATConstraints(ctx, principal, scoped, resource, ActionDelete, "agent.delete")
 	require.NotNil(t, deny, "a ceiling that does not include agent.delete must be denied at step 1")
 	assert.False(t, deny.Allowed)
 	assert.Contains(t, deny.Reason, "token does not have scope: agent:delete")
 
 	// Control: the permission the ceiling DOES hold passes step 1 (returns nil).
-	allow := authz.enforceUATConstraints(ctx, principal, scoped, resource, ActionRead, "agent.read")
+	allow := authz.EnforceUATConstraints(ctx, principal, scoped, resource, ActionRead, "agent.read")
 	assert.Nil(t, allow, "the ceiling's own permission must still pass step 1")
 }
 

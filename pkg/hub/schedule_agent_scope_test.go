@@ -518,7 +518,7 @@ func (c *scheduledDecisionCounter) take() int {
 func countScheduledDecisions(t *testing.T, srv *Server) *scheduledDecisionCounter {
 	t.Helper()
 	c := &scheduledDecisionCounter{}
-	prevEmitter, prevRate := srv.authzService.decisionAuditEmitter, srv.authzService.DecisionAuditSampleRate
+	prevEmitter, prevRate := srv.authzService.DecisionAuditEmitter(), srv.authzService.DecisionAuditSampleRate
 	srv.authzService.SetDecisionAuditEmitter(c)
 	srv.authzService.DecisionAuditSampleRate = 1.0
 	t.Cleanup(func() {

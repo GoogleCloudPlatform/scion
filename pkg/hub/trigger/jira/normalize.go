@@ -143,7 +143,6 @@ func Normalize(body []byte, opts Options) (Result, error) {
 			Event: source.Event{
 				Handled:    false,
 				SourceKind: SourceKind,
-				SourceID:   cloudID,
 				OccurredAt: env.OccurredAt,
 				ReceivedAt: opts.Now.UTC(),
 			},
@@ -167,7 +166,6 @@ func Normalize(body []byte, opts Options) (Result, error) {
 			Event: source.Event{
 				Handled:    false,
 				SourceKind: SourceKind,
-				SourceID:   cloudID,
 				OccurredAt: env.OccurredAt,
 				ReceivedAt: opts.Now.UTC(),
 			},

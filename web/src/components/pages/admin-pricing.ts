@@ -35,12 +35,10 @@ import type {
   ListPricingAliasesResponse,
   ListPricingOverridesResponse,
   PricingAlias,
-  PricingAliasRequest,
   PricingCatalogResponse,
+  PricingImportProblem,
+  PricingImportResponse,
   PricingOverride,
-  PricingOverrideRequest,
-  PricingPriceRow,
-  PricingQuoteRequest,
   PricingQuoteResponse,
 } from '../../shared/types.js';
 import {
@@ -50,104 +48,40 @@ import {
 import { formatNumber } from '../../utils/format-number.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
-import { formatUsdMicros, UNKNOWN_VALUE_DISPLAY } from '../../utils/usage-format.js';
-
-interface OverrideFormState {
-  modelKey: string;
-  provider: string;
-  serviceTier: string;
-  contextTierThresholdTokens: string;
-  effectiveFrom: string;
-  effectiveTo: string;
-  inputPer1M: string;
-  outputPer1M: string;
-  cacheReadPer1M: string;
-  cacheWrite5mPer1M: string;
-  cacheWrite1hPer1M: string;
-  speedMultiplier: string;
-  priority: string;
-  notes: string;
-}
-
-interface AliasFormState {
-  alias: string;
-  modelKey: string;
-  notes: string;
-}
-
-interface LookupFormState {
-  model: string;
-  serviceTier: string;
-  at: string;
-  contextInputTotal: string;
-}
-
-interface QuoteFormState {
-  model: string;
-  serviceTier: string;
-  at: string;
-  calls: string;
-  inputTokens: string;
-  outputTokens: string;
-  cacheReadTokens: string;
-  cacheWriteTokens: string;
-  cacheWrite1hTokens: string;
-  contextInputTotal: string;
-}
-
-function defaultEffectiveFromUtc(): string {
-  const now = new Date();
-  now.setMilliseconds(0);
-  return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
-
-function emptyOverrideForm(): OverrideFormState {
-  return {
-    modelKey: '',
-    provider: '',
-    serviceTier: 'default',
-    contextTierThresholdTokens: '0',
-    effectiveFrom: defaultEffectiveFromUtc(),
-    effectiveTo: '',
-    inputPer1M: '',
-    outputPer1M: '',
-    cacheReadPer1M: '',
-    cacheWrite5mPer1M: '',
-    cacheWrite1hPer1M: '',
-    speedMultiplier: '',
-    priority: '100',
-    notes: '',
-  };
-}
-
-function emptyAliasForm(): AliasFormState {
-  return {
-    alias: '',
-    modelKey: '',
-    notes: '',
-  };
-}
-
-function formatIfMatch(updatedAt: string | undefined): string | null {
-  const trimmed = (updatedAt || '').trim();
-  if (!trimmed || Number.isNaN(Date.parse(trimmed))) {
-    return null;
-  }
-  return `"${trimmed}"`;
-}
-
-function optionalString(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  return trimmed === '' ? undefined : trimmed;
-}
-
-function parseOptionalNonNegInt(raw: string): number | undefined {
-  const trimmed = raw.trim();
-  if (trimmed === '') return undefined;
-  const n = Number(trimmed);
-  if (!Number.isInteger(n) || n < 0) return Number.NaN;
-  return n;
-}
+import { UNKNOWN_VALUE_DISPLAY } from '../../utils/usage-format.js';
+import {
+  aliasToFormState,
+  buildAliasRequest,
+  buildOverrideRequest,
+  emptyAliasForm,
+  emptyOverrideForm,
+  formatIfMatch,
+  overrideToFormState,
+  renderAliasDialog,
+  renderDeleteAliasDialog,
+  renderDeleteOverrideDialog,
+  renderOverrideDialog,
+  type AliasFormState,
+  type OverrideFormState,
+} from './admin-pricing-dialogs.js';
+import {
+  formatConfigRevisionEtag,
+  MAX_PRICING_CONFIG_BYTES,
+  parseImportValidationError,
+  parseRevisionFromEtag,
+  parseSourceHubRevision,
+  renderImportDialog,
+  type ImportPreviewSnapshot,
+} from './admin-pricing-import.js';
+import {
+  buildLookupParams,
+  buildQuoteRequest,
+  defaultLookupForm,
+  defaultQuoteForm,
+  renderPreviewTab,
+  type LookupFormState,
+  type QuoteFormState,
+} from './admin-pricing-preview.js';
 
 @customElement('scion-page-admin-pricing')
 export class ScionPageAdminPricing extends LitElement {
@@ -194,32 +128,36 @@ export class ScionPageAdminPricing extends LitElement {
   @state() private deleteAliasBusy = false;
 
   // --- Catalog lookup state ---
-  @state() private lookupForm: LookupFormState = {
-    model: '',
-    serviceTier: '',
-    at: '',
-    contextInputTotal: '',
-  };
+  @state() private lookupForm: LookupFormState = defaultLookupForm();
   @state() private lookupLoading = false;
   @state() private lookupError: string | null = null;
   @state() private lookupResult: PricingCatalogResponse | null = null;
 
   // --- Quote preview state ---
-  @state() private quoteForm: QuoteFormState = {
-    model: '',
-    serviceTier: 'default',
-    at: '',
-    calls: '1',
-    inputTokens: '100000',
-    outputTokens: '25000',
-    cacheReadTokens: '0',
-    cacheWriteTokens: '0',
-    cacheWrite1hTokens: '0',
-    contextInputTotal: '',
-  };
+  @state() private quoteForm: QuoteFormState = defaultQuoteForm();
   @state() private quoteLoading = false;
   @state() private quoteError: string | null = null;
   @state() private quoteResult: PricingQuoteResponse | null = null;
+
+  // --- Export / Import state ---
+  @state() private exporting = false;
+  @state() private exportError: string | null = null;
+  @state() private exportInvalidWarning: string | null = null;
+  @state() private importSuccessMessage: string | null = null;
+  @state() private showImportDialog = false;
+  @state() private importFileName = '';
+  @state() private importRawBody = '';
+  @state() private importSourceRevision: number | null = null;
+  @state() private importUseCurrentRevision = false;
+  @state() private importPreviewLoading = false;
+  @state() private importApplying = false;
+  @state() private importPreviewedSnapshot: ImportPreviewSnapshot | null = null;
+  @state() private importProblems: PricingImportProblem[] = [];
+  @state() private importError: string | null = null;
+  @state() private importConflict = false;
+  @state() private importTooLarge = false;
+  private importRequestSeq = 0;
+  private importAbortController: AbortController | null = null;
 
   private readonly boundOnFeatureFlagsChanged = (): void => {
     const next = tokenomicsPricingEnabled();
@@ -529,6 +467,155 @@ export class ScionPageAdminPricing extends LitElement {
       font-size: 0.875rem;
     }
 
+    .import-file-picker {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 0.875rem;
+      border: 1px dashed var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+      margin-bottom: 1rem;
+    }
+
+    .import-file-picker label {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .import-file-meta {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .import-diff-section {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      padding: 0.875rem;
+      background: var(--scion-bg-subtle);
+      margin-bottom: 0.75rem;
+    }
+
+    .import-diff-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.5rem;
+    }
+
+    .import-diff-title {
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .import-diff-counts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+    }
+
+    .import-diff-keys {
+      margin: 0.5rem 0 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.75rem;
+      font-family: var(--scion-font-mono);
+      overflow-wrap: anywhere;
+      max-height: 16rem;
+      overflow-y: auto;
+    }
+
+    .import-diff-key-added {
+      color: var(--sl-color-success-700);
+    }
+
+    .import-diff-key-changed {
+      color: var(--sl-color-warning-700);
+    }
+
+    .import-diff-key-removed {
+      color: var(--sl-color-danger-700);
+    }
+
+    .import-diff-field-list {
+      margin: 0.25rem 0 0.375rem 1.25rem;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      font-size: 0.75rem;
+      font-family: var(--scion-font-mono);
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .import-diff-field-row {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .import-zero-rate-keys {
+      overflow-wrap: anywhere;
+    }
+
+    .import-problem-truncated {
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius);
+      background: var(--sl-color-warning-50);
+      border: 1px solid var(--sl-color-warning-300);
+      color: var(--sl-color-warning-800);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      overflow-wrap: anywhere;
+    }
+
+    .import-problems-list {
+      margin: 0.5rem 0 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      max-height: 14rem;
+      overflow-y: auto;
+    }
+
+    .import-problem-item {
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      border: 1px solid var(--sl-color-danger-200);
+      font-size: 0.8125rem;
+      overflow-wrap: anywhere;
+    }
+
+    .import-problem-location {
+      font-family: var(--scion-font-mono);
+      font-weight: 600;
+      color: var(--sl-color-danger-700);
+      margin-right: 0.5rem;
+      overflow-wrap: anywhere;
+    }
+
+    .import-conflict-actions {
+      margin-top: 0.625rem;
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
     sl-dialog::part(panel) {
       max-width: 42rem;
       width: 92vw;
@@ -621,83 +708,19 @@ export class ScionPageAdminPricing extends LitElement {
   private openEditOverride(ov: PricingOverride): void {
     this.editingOverride = ov;
     this.editingOverrideEtag = formatIfMatch(ov.updated_at);
-    this.overrideForm = {
-      modelKey: ov.model_key,
-      provider: ov.provider,
-      serviceTier: ov.service_tier || 'default',
-      contextTierThresholdTokens: String(ov.context_tier_threshold_tokens ?? 0),
-      effectiveFrom: ov.effective_from,
-      effectiveTo: ov.effective_to ?? '',
-      inputPer1M: ov.input_per_1m,
-      outputPer1M: ov.output_per_1m,
-      cacheReadPer1M: ov.cache_read_per_1m ?? '',
-      cacheWrite5mPer1M: ov.cache_write_5m_per_1m ?? '',
-      cacheWrite1hPer1M: ov.cache_write_1h_per_1m ?? '',
-      speedMultiplier: ov.speed_multiplier ?? '',
-      priority: String(ov.priority ?? 100),
-      notes: ov.notes ?? '',
-    };
+    this.overrideForm = overrideToFormState(ov);
     this.overrideDialogError = null;
     this.overrideDialogConflict = false;
     this.showOverrideDialog = true;
   }
 
   private async saveOverride(): Promise<void> {
-    const f = this.overrideForm;
-    const modelKey = f.modelKey.trim();
-    const provider = f.provider.trim();
-    const effectiveFrom = f.effectiveFrom.trim();
-    const inputPer1M = f.inputPer1M.trim();
-    const outputPer1M = f.outputPer1M.trim();
-
-    if (!modelKey) {
-      this.overrideDialogError = 'Model key is required.';
+    const built = buildOverrideRequest(this.overrideForm);
+    if (!built.ok) {
+      this.overrideDialogError = built.error;
       return;
     }
-    if (!provider) {
-      this.overrideDialogError = 'Provider is required.';
-      return;
-    }
-    if (!effectiveFrom) {
-      this.overrideDialogError = 'Effective From timestamp (RFC3339 UTC) is required.';
-      return;
-    }
-    if (!inputPer1M || !outputPer1M) {
-      this.overrideDialogError = 'Input and output rates per 1M tokens are required.';
-      return;
-    }
-
-    const threshold = Number(f.contextTierThresholdTokens.trim() || '0');
-    if (!Number.isInteger(threshold) || threshold < 0) {
-      this.overrideDialogError = 'Context tier threshold must be a non-negative integer.';
-      return;
-    }
-
-    const priority = Number(f.priority.trim() || '100');
-    if (!Number.isInteger(priority) || priority < 100) {
-      this.overrideDialogError = 'Priority must be an integer >= 100.';
-      return;
-    }
-
-    const payload: PricingOverrideRequest = {
-      model_key: modelKey,
-      provider,
-      service_tier: f.serviceTier || 'default',
-      context_tier_threshold_tokens: threshold,
-      effective_from: effectiveFrom,
-      effective_to: optionalString(f.effectiveTo) ?? null,
-      input_per_1m: inputPer1M,
-      output_per_1m: outputPer1M,
-      cache_read_per_1m: optionalString(f.cacheReadPer1M) ?? null,
-      cache_write_5m_per_1m: optionalString(f.cacheWrite5mPer1M) ?? null,
-      cache_write_1h_per_1m: optionalString(f.cacheWrite1hPer1M) ?? null,
-      speed_multiplier: optionalString(f.speedMultiplier) ?? null,
-      priority,
-    };
-    const notes = optionalString(f.notes);
-    if (notes !== undefined) {
-      payload.notes = notes;
-    }
+    const { payload } = built;
 
     this.overrideDialogSaving = true;
     this.overrideDialogError = null;
@@ -815,36 +838,19 @@ export class ScionPageAdminPricing extends LitElement {
   private openEditAlias(al: PricingAlias): void {
     this.editingAlias = al;
     this.editingAliasEtag = formatIfMatch(al.updated_at);
-    this.aliasForm = {
-      alias: al.alias,
-      modelKey: al.model_key,
-      notes: al.notes ?? '',
-    };
+    this.aliasForm = aliasToFormState(al);
     this.aliasDialogError = null;
     this.aliasDialogConflict = false;
     this.showAliasDialog = true;
   }
 
   private async saveAlias(): Promise<void> {
-    const alias = this.aliasForm.alias.trim();
-    const modelKey = this.aliasForm.modelKey.trim();
-    if (!alias) {
-      this.aliasDialogError = 'Alias name is required.';
+    const built = buildAliasRequest(this.aliasForm);
+    if (!built.ok) {
+      this.aliasDialogError = built.error;
       return;
     }
-    if (!modelKey) {
-      this.aliasDialogError = 'Target model key is required.';
-      return;
-    }
-
-    const payload: PricingAliasRequest = {
-      alias,
-      model_key: modelKey,
-    };
-    const notes = optionalString(this.aliasForm.notes);
-    if (notes !== undefined) {
-      payload.notes = notes;
-    }
+    const { payload } = built;
 
     this.aliasDialogSaving = true;
     this.aliasDialogError = null;
@@ -945,30 +951,340 @@ export class ScionPageAdminPricing extends LitElement {
   }
 
   // -------------------------------------------------------------------------
+  // Export / Import config
+  // -------------------------------------------------------------------------
+
+  private async handleExportConfig(): Promise<void> {
+    this.exporting = true;
+    this.exportError = null;
+    this.exportInvalidWarning = null;
+    try {
+      const res = await apiFetch('/api/v1/admin/pricing/export');
+      if (!res.ok) {
+        this.exportError = await extractApiError(
+          res,
+          `Failed to export pricing configuration (${res.status})`
+        );
+        return;
+      }
+      const etagRev = parseRevisionFromEtag(res.headers.get('ETag'));
+      const downloadRev = etagRev ?? this.pricingRevision;
+      const validHeader = res.headers.get('X-Scion-Pricing-Config-Valid');
+      if (validHeader === 'false') {
+        this.exportInvalidWarning =
+          'The exported pricing configuration is currently invalid (X-Scion-Pricing-Config-Valid: false). Fix the validation errors in the exported JSON before re-importing.';
+      }
+      const rawText = await res.text();
+      let formatted = rawText;
+      try {
+        formatted = JSON.stringify(JSON.parse(rawText), null, 2) + '\n';
+      } catch {
+        // Keep raw response if not parseable.
+      }
+      const blob = new Blob([formatted], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `scion-pricing-config-rev-${downloadRev}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      this.exportError =
+        err instanceof Error ? err.message : 'Failed to export pricing configuration';
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  private cancelInFlightImportPreview(): number {
+    this.importRequestSeq += 1;
+    this.importAbortController?.abort();
+    this.importAbortController = null;
+    return this.importRequestSeq;
+  }
+
+  private openImportDialog(): void {
+    this.cancelInFlightImportPreview();
+    this.showImportDialog = true;
+    this.importFileName = '';
+    this.importRawBody = '';
+    this.importSourceRevision = null;
+    this.importUseCurrentRevision = false;
+    this.importPreviewLoading = false;
+    this.importApplying = false;
+    this.importPreviewedSnapshot = null;
+    this.importProblems = [];
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+  }
+
+  private closeImportDialog(): void {
+    this.cancelInFlightImportPreview();
+    this.showImportDialog = false;
+    this.importPreviewLoading = false;
+    this.importApplying = false;
+    this.importPreviewedSnapshot = null;
+  }
+
+  private getImportExpectedRevision(): number {
+    if (!this.importUseCurrentRevision && this.importSourceRevision !== null) {
+      return this.importSourceRevision;
+    }
+    return this.pricingRevision;
+  }
+
+  private async handleImportFileSelected(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    const seq = this.cancelInFlightImportPreview();
+    this.importFileName = file.name;
+    this.importRawBody = '';
+    this.importSourceRevision = null;
+    this.importPreviewedSnapshot = null;
+    this.importProblems = [];
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+    this.importUseCurrentRevision = false;
+    this.importPreviewLoading = false;
+
+    if (file.size === 0) {
+      this.importError = `File "${file.name}" is empty (0 bytes). Choose a valid pricing configuration JSON file.`;
+      return;
+    }
+
+    if (file.size > MAX_PRICING_CONFIG_BYTES) {
+      this.importTooLarge = true;
+      this.importError = `File "${file.name}" is ${formatNumber(file.size)} bytes, which exceeds the 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes) maximum size limit.`;
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      if (seq !== this.importRequestSeq) return;
+      if (text.length === 0) {
+        this.importError = `File "${file.name}" is empty (0 bytes). Choose a valid pricing configuration JSON file.`;
+        return;
+      }
+      this.importRawBody = text;
+      this.importSourceRevision = parseSourceHubRevision(text);
+      await this.runImportDryRun();
+    } catch (err) {
+      if (seq !== this.importRequestSeq) return;
+      this.importError = err instanceof Error ? err.message : 'Failed to read selected file';
+    }
+  }
+
+  private async runImportDryRun(): Promise<void> {
+    if (!this.importRawBody) return;
+    const seq = this.cancelInFlightImportPreview();
+    const controller = new AbortController();
+    this.importAbortController = controller;
+
+    this.importPreviewLoading = true;
+    this.importPreviewedSnapshot = null;
+    this.importProblems = [];
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+
+    const body = this.importRawBody;
+    const expectedRev = this.getImportExpectedRevision();
+    const ifMatch = formatConfigRevisionEtag(expectedRev);
+    const sourceRev = this.importSourceRevision;
+    const useCurrentRev = this.importUseCurrentRevision;
+
+    try {
+      const res = await apiFetch('/api/v1/admin/pricing/import?dry_run=true', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': ifMatch,
+        },
+        body,
+        signal: controller.signal,
+      });
+      if (seq !== this.importRequestSeq) return;
+
+      if (res.status === 413) {
+        this.importTooLarge = true;
+        const msg = await extractApiError(
+          res,
+          `Pricing config document exceeds the maximum size of 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes).`
+        );
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
+        return;
+      }
+
+      if (res.status === 412) {
+        await this.loadAll();
+        if (seq !== this.importRequestSeq) return;
+        this.importConflict = true;
+        this.importError =
+          sourceRev !== null && !useCurrentRev
+            ? `This file was exported from revision #${sourceRev}, which is stale because the Hub pricing configuration has changed concurrently (412 Precondition Failed). Re-export to merge changes, or re-preview against the current Hub revision.`
+            : `The Hub pricing configuration changed concurrently (412 Precondition Failed). The page has been refreshed — re-preview against the current revision before applying.`;
+        return;
+      }
+
+      if (res.status === 400) {
+        const bodyText = await res.text();
+        if (seq !== this.importRequestSeq) return;
+        const parsed = parseImportValidationError(
+          bodyText,
+          'Pricing configuration validation failed.'
+        );
+        this.importError = parsed.message;
+        this.importProblems = parsed.problems;
+        return;
+      }
+
+      if (!res.ok) {
+        const msg = await extractApiError(res, `Dry-run validation failed (${res.status})`);
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
+        return;
+      }
+
+      const diff = (await res.json()) as PricingImportResponse;
+      if (seq !== this.importRequestSeq) return;
+      this.importPreviewedSnapshot = Object.freeze({ body, ifMatch, diff });
+    } catch (err) {
+      if (seq !== this.importRequestSeq) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      this.importError = err instanceof Error ? err.message : 'Dry-run validation failed';
+    } finally {
+      if (seq === this.importRequestSeq) {
+        this.importPreviewLoading = false;
+        if (this.importAbortController === controller) {
+          this.importAbortController = null;
+        }
+      }
+    }
+  }
+
+  private async applyImport(): Promise<void> {
+    const snap = this.importPreviewedSnapshot;
+    if (!snap) return;
+    const seq = this.importRequestSeq;
+    this.importApplying = true;
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+
+    try {
+      const res = await apiFetch('/api/v1/admin/pricing/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': snap.ifMatch,
+        },
+        body: snap.body,
+      });
+      if (seq !== this.importRequestSeq) return;
+
+      if (res.status === 413) {
+        this.importTooLarge = true;
+        this.importPreviewedSnapshot = null;
+        const msg = await extractApiError(
+          res,
+          `Pricing config document exceeds the maximum size of 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes).`
+        );
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
+        return;
+      }
+
+      if (res.status === 412) {
+        this.importPreviewedSnapshot = null;
+        await this.loadAll();
+        if (seq !== this.importRequestSeq) return;
+        this.importConflict = true;
+        this.importError =
+          'The Hub pricing configuration changed concurrently while applying the import (412 Precondition Failed). The page has been refreshed — re-preview against the current revision before retrying.';
+        return;
+      }
+
+      if (res.status === 400) {
+        const bodyText = await res.text();
+        if (seq !== this.importRequestSeq) return;
+        const parsed = parseImportValidationError(
+          bodyText,
+          'Pricing configuration validation failed.'
+        );
+        this.importPreviewedSnapshot = null;
+        this.importError = parsed.message;
+        this.importProblems = parsed.problems;
+        return;
+      }
+
+      if (!res.ok) {
+        const msg = await extractApiError(res, `Import failed (${res.status})`);
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
+        return;
+      }
+
+      const applied = (await res.json()) as PricingImportResponse;
+      if (seq !== this.importRequestSeq) return;
+      this.closeImportDialog();
+      this.importSuccessMessage = `Pricing configuration imported (revision #${applied.previous_revision} → #${applied.pricing_revision}). Changes apply to usage recorded after saving.`;
+      await this.loadAll();
+    } catch (err) {
+      if (seq !== this.importRequestSeq) return;
+      this.importError = err instanceof Error ? err.message : 'Failed to apply import';
+    } finally {
+      if (seq === this.importRequestSeq) {
+        this.importApplying = false;
+      }
+    }
+  }
+
+  private renderImportDialog(): TemplateResult | typeof nothing {
+    return renderImportDialog({
+      open: this.showImportDialog,
+      pricingRevision: this.pricingRevision,
+      expectedRevision: this.getImportExpectedRevision(),
+      fileName: this.importFileName,
+      rawBody: this.importRawBody,
+      previewLoading: this.importPreviewLoading,
+      applying: this.importApplying,
+      previewedSnapshot: this.importPreviewedSnapshot,
+      problems: this.importProblems,
+      error: this.importError,
+      conflict: this.importConflict,
+      tooLarge: this.importTooLarge,
+      onClose: () => this.closeImportDialog(),
+      onFileSelected: (e: Event) => void this.handleImportFileSelected(e),
+      onUseCurrentRevision: () => {
+        this.importUseCurrentRevision = true;
+        void this.runImportDryRun();
+      },
+      onApply: () => void this.applyImport(),
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Catalog lookup & Quote preview
   // -------------------------------------------------------------------------
 
   private async runLookup(): Promise<void> {
-    const model = this.lookupForm.model.trim();
-    if (!model) {
-      this.lookupError = 'Enter a model name to look up.';
+    const built = buildLookupParams(this.lookupForm);
+    if (!built.ok) {
+      this.lookupError = built.error;
       return;
-    }
-    const params = new URLSearchParams({ model });
-    if (this.lookupForm.serviceTier.trim()) {
-      params.set('service_tier', this.lookupForm.serviceTier.trim());
-    }
-    if (this.lookupForm.at.trim()) {
-      params.set('at', this.lookupForm.at.trim());
-    }
-    if (this.lookupForm.contextInputTotal.trim()) {
-      params.set('context_input_total', this.lookupForm.contextInputTotal.trim());
     }
 
     this.lookupLoading = true;
     this.lookupError = null;
     try {
-      const res = await apiFetch(`/api/v1/admin/pricing/catalog?${params.toString()}`);
+      const res = await apiFetch(`/api/v1/admin/pricing/catalog?${built.params.toString()}`);
       if (!res.ok) {
         this.lookupError = await extractApiError(res, `Lookup failed (${res.status})`);
         this.lookupResult = null;
@@ -987,47 +1303,11 @@ export class ScionPageAdminPricing extends LitElement {
   }
 
   private async runQuote(): Promise<void> {
-    const model = this.quoteForm.model.trim();
-    if (!model) {
-      this.quoteError = 'Enter a model name to quote.';
+    const built = buildQuoteRequest(this.quoteForm);
+    if (!built.ok) {
+      this.quoteError = built.error;
       return;
     }
-
-    const calls = parseOptionalNonNegInt(this.quoteForm.calls);
-    const inputTokens = parseOptionalNonNegInt(this.quoteForm.inputTokens);
-    const outputTokens = parseOptionalNonNegInt(this.quoteForm.outputTokens);
-    const cacheReadTokens = parseOptionalNonNegInt(this.quoteForm.cacheReadTokens);
-    const cacheWriteTokens = parseOptionalNonNegInt(this.quoteForm.cacheWriteTokens);
-    const cacheWrite1hTokens = parseOptionalNonNegInt(this.quoteForm.cacheWrite1hTokens);
-    const contextInputTotal = parseOptionalNonNegInt(this.quoteForm.contextInputTotal);
-
-    if (
-      [
-        calls,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
-        cacheWrite1hTokens,
-        contextInputTotal,
-      ].some((v) => v !== undefined && Number.isNaN(v))
-    ) {
-      this.quoteError = 'Token counts and calls must be non-negative integers.';
-      return;
-    }
-
-    const payload: PricingQuoteRequest = { model };
-    const serviceTier = optionalString(this.quoteForm.serviceTier);
-    if (serviceTier !== undefined) payload.service_tier = serviceTier;
-    const at = optionalString(this.quoteForm.at);
-    if (at !== undefined) payload.at = at;
-    if (calls !== undefined) payload.calls = calls;
-    if (inputTokens !== undefined) payload.input_tokens = inputTokens;
-    if (outputTokens !== undefined) payload.output_tokens = outputTokens;
-    if (cacheReadTokens !== undefined) payload.cache_read_tokens = cacheReadTokens;
-    if (cacheWriteTokens !== undefined) payload.cache_write_tokens = cacheWriteTokens;
-    if (cacheWrite1hTokens !== undefined) payload.cache_write_1h_tokens = cacheWrite1hTokens;
-    if (contextInputTotal !== undefined) payload.context_input_total = contextInputTotal;
 
     this.quoteLoading = true;
     this.quoteError = null;
@@ -1035,7 +1315,7 @@ export class ScionPageAdminPricing extends LitElement {
       const res = await apiFetch('/api/v1/admin/pricing/quote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(built.payload),
       });
       if (!res.ok) {
         this.quoteError = await extractApiError(res, `Quote failed (${res.status})`);
@@ -1057,63 +1337,6 @@ export class ScionPageAdminPricing extends LitElement {
   // -------------------------------------------------------------------------
   // Render helpers
   // -------------------------------------------------------------------------
-
-  private renderPriceRowSummary(row: PricingPriceRow): TemplateResult {
-    return html`
-      <div class="kv-grid" style="margin-top: 0.75rem;">
-        <div class="kv-item">
-          <span class="kv-label">Model Key</span>
-          <span class="kv-value mono">${row.model_key}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Provider</span>
-          <span class="kv-value">${row.provider}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Tier / Priority</span>
-          <span class="kv-value">${row.service_tier} · P${row.priority}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Context Threshold</span>
-          <span class="kv-value">${formatNumber(row.context_tier_threshold_tokens)} tokens</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Input / 1M</span>
-          <span class="kv-value">$${row.input}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Output / 1M</span>
-          <span class="kv-value">$${row.output}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Cache Read / 1M</span>
-          <span class="kv-value"
-            >${row.cache_read ? `$${row.cache_read}` : UNKNOWN_VALUE_DISPLAY}</span
-          >
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Cache Write 5m / 1M</span>
-          <span class="kv-value"
-            >${row.cache_write_5m ? `$${row.cache_write_5m}` : UNKNOWN_VALUE_DISPLAY}</span
-          >
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">Cache Write 1h / 1M</span>
-          <span class="kv-value"
-            >${row.cache_write_1h ? `$${row.cache_write_1h}` : UNKNOWN_VALUE_DISPLAY}</span
-          >
-        </div>
-        ${row.speed_multiplier
-          ? html`
-              <div class="kv-item">
-                <span class="kv-label">Speed Multiplier</span>
-                <span class="kv-value">${row.speed_multiplier}×</span>
-              </div>
-            `
-          : nothing}
-      </div>
-    `;
-  }
 
   private renderOverridesTab(): TemplateResult {
     return html`
@@ -1317,906 +1540,87 @@ export class ScionPageAdminPricing extends LitElement {
   }
 
   private renderPreviewTab(): TemplateResult {
-    const res = this.lookupResult?.resolution;
-    const q = this.quoteResult;
-
-    return html`
-      <div class="preview-grid">
-        <div class="card" data-testid="pricing-lookup-panel">
-          <h3 class="card-title">
-            <sl-icon name="search"></sl-icon>
-            Lookup Model
-          </h3>
-          <p class="card-subtitle">
-            Inspect how a raw model identifier resolves against embedded snapshots
-            ${this.snapshotDates.length > 0 ? `(${this.snapshotDates.join(', ')})` : ''}, operator
-            overrides, and aliases.
-          </p>
-
-          <div class="form-grid">
-            <sl-input
-              class="form-full"
-              size="small"
-              label="Model identifier"
-              placeholder="e.g. claude-sonnet-4-6 or anthropic/claude-sonnet-4-6"
-              data-testid="pricing-lookup-model-input"
-              .value=${this.lookupForm.model}
-              @sl-input=${(e: Event) => {
-                this.lookupForm = {
-                  ...this.lookupForm,
-                  model: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-select
-              size="small"
-              label="Service tier"
-              data-testid="pricing-lookup-tier-select"
-              .value=${this.lookupForm.serviceTier}
-              @sl-change=${(e: Event) => {
-                this.lookupForm = {
-                  ...this.lookupForm,
-                  serviceTier: (e.target as HTMLSelectElement).value,
-                };
-              }}
-            >
-              <sl-option value="">default</sl-option>
-              <sl-option value="priority">priority</sl-option>
-              <sl-option value="flex">flex</sl-option>
-            </sl-select>
-
-            <sl-input
-              size="small"
-              label="Context input tokens (optional)"
-              placeholder="e.g. 250000"
-              .value=${this.lookupForm.contextInputTotal}
-              @sl-input=${(e: Event) => {
-                this.lookupForm = {
-                  ...this.lookupForm,
-                  contextInputTotal: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              class="form-full"
-              size="small"
-              label="At timestamp (optional RFC3339)"
-              placeholder="Defaults to now (UTC)"
-              .value=${this.lookupForm.at}
-              @sl-input=${(e: Event) => {
-                this.lookupForm = {
-                  ...this.lookupForm,
-                  at: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-          </div>
-
-          <div class="form-actions">
-            <sl-button
-              variant="primary"
-              size="small"
-              ?loading=${this.lookupLoading}
-              data-testid="pricing-lookup-submit-btn"
-              @click=${() => void this.runLookup()}
-            >
-              <sl-icon slot="prefix" name="search"></sl-icon>
-              Lookup
-            </sl-button>
-          </div>
-
-          ${this.lookupError
-            ? html`
-                <sl-alert variant="danger" open style="margin-top: 0.75rem;">
-                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                  ${this.lookupError}
-                </sl-alert>
-              `
-            : nothing}
-          ${res
-            ? html`
-                <div class="result-box" data-testid="pricing-lookup-result">
-                  <div class="result-header">
-                    <div>
-                      <sl-badge
-                        variant=${res.status === 'matched'
-                          ? 'success'
-                          : res.status === 'unpriceable'
-                            ? 'warning'
-                            : 'danger'}
-                      >
-                        ${res.status}
-                      </sl-badge>
-                      ${res.source
-                        ? html`<sl-badge variant="primary" style="margin-left: 0.375rem;">
-                            ${res.source}
-                          </sl-badge>`
-                        : nothing}
-                    </div>
-                    ${res.snapshot_date
-                      ? html`<span class="muted">Snapshot ${res.snapshot_date}</span>`
-                      : nothing}
-                  </div>
-                  ${res.canonical_model
-                    ? html`<div class="muted">
-                        Canonical model: <span class="mono">${res.canonical_model}</span>
-                      </div>`
-                    : nothing}
-                  ${res.reason
-                    ? html`<div class="muted" style="margin-top: 0.25rem;">
-                        Reason: <span class="mono">${res.reason}</span>
-                      </div>`
-                    : nothing}
-                  ${res.row ? this.renderPriceRowSummary(res.row) : nothing}
-                </div>
-              `
-            : nothing}
-        </div>
-
-        <div class="card" data-testid="pricing-quote-panel">
-          <h3 class="card-title">
-            <sl-icon name="calculator"></sl-icon>
-            Quote Preview
-          </h3>
-          <p class="card-subtitle">
-            Preview estimated USD cost for a sample usage event using the active pricing
-            configuration.
-          </p>
-
-          <div class="form-grid">
-            <sl-input
-              class="form-full"
-              size="small"
-              label="Model identifier"
-              placeholder="e.g. claude-sonnet-4-6"
-              data-testid="pricing-quote-model-input"
-              .value=${this.quoteForm.model}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  model: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-select
-              size="small"
-              label="Service tier"
-              .value=${this.quoteForm.serviceTier}
-              @sl-change=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  serviceTier: (e.target as HTMLSelectElement).value,
-                };
-              }}
-            >
-              <sl-option value="default">default</sl-option>
-              <sl-option value="priority">priority</sl-option>
-              <sl-option value="flex">flex</sl-option>
-            </sl-select>
-
-            <sl-input
-              size="small"
-              label="Calls"
-              type="number"
-              min="0"
-              .value=${this.quoteForm.calls}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  calls: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              size="small"
-              label="Input tokens"
-              type="number"
-              min="0"
-              .value=${this.quoteForm.inputTokens}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  inputTokens: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              size="small"
-              label="Output tokens"
-              type="number"
-              min="0"
-              .value=${this.quoteForm.outputTokens}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  outputTokens: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              size="small"
-              label="Cache read tokens"
-              type="number"
-              min="0"
-              .value=${this.quoteForm.cacheReadTokens}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  cacheReadTokens: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              size="small"
-              label="Cache write tokens (total)"
-              type="number"
-              min="0"
-              data-testid="pricing-quote-cache-write-input"
-              .value=${this.quoteForm.cacheWriteTokens}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  cacheWriteTokens: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              size="small"
-              label="Cache write 1h tokens"
-              type="number"
-              min="0"
-              data-testid="pricing-quote-cache-write-1h-input"
-              .value=${this.quoteForm.cacheWrite1hTokens}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  cacheWrite1hTokens: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-
-            <sl-input
-              size="small"
-              label="Context input tokens (optional)"
-              type="number"
-              min="0"
-              placeholder="e.g. 250000"
-              data-testid="pricing-quote-context-input"
-              .value=${this.quoteForm.contextInputTotal}
-              @sl-input=${(e: Event) => {
-                this.quoteForm = {
-                  ...this.quoteForm,
-                  contextInputTotal: (e.target as HTMLInputElement).value,
-                };
-              }}
-            ></sl-input>
-          </div>
-
-          <div class="form-actions">
-            <sl-button
-              variant="primary"
-              size="small"
-              ?loading=${this.quoteLoading}
-              data-testid="pricing-quote-submit-btn"
-              @click=${() => void this.runQuote()}
-            >
-              <sl-icon slot="prefix" name="calculator"></sl-icon>
-              Estimate Cost
-            </sl-button>
-          </div>
-
-          ${this.quoteError
-            ? html`
-                <sl-alert variant="danger" open style="margin-top: 0.75rem;">
-                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                  ${this.quoteError}
-                </sl-alert>
-              `
-            : nothing}
-          ${q
-            ? html`
-                <div class="result-box" data-testid="pricing-quote-result">
-                  <div class="result-header">
-                    <div>
-                      <span class="kv-label">Est. Cost</span>
-                      <div class="result-total" data-testid="pricing-quote-total">
-                        ${formatUsdMicros(q.cost_usd_micros)}
-                      </div>
-                    </div>
-                    <sl-badge
-                      variant=${q.cost_source === 'unpriced'
-                        ? 'danger'
-                        : q.cost_source === 'override'
-                          ? 'primary'
-                          : 'success'}
-                    >
-                      ${q.cost_source}
-                    </sl-badge>
-                  </div>
-
-                  ${q.unpriced_reason
-                    ? html`<div class="muted" style="margin-bottom: 0.5rem;">
-                        Unpriced reason: <span class="mono">${q.unpriced_reason}</span>
-                      </div>`
-                    : nothing}
-
-                  <div class="kv-grid">
-                    ${q.canonical_model
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Canonical Model</span>
-                          <span class="kv-value mono">${q.canonical_model}</span>
-                        </div>`
-                      : nothing}
-                    ${q.total_cost_usd
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Exact USD</span>
-                          <span class="kv-value mono">$${q.total_cost_usd}</span>
-                        </div>`
-                      : nothing}
-                    ${q.input_cost_usd
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Input Cost</span>
-                          <span class="kv-value mono">$${q.input_cost_usd}</span>
-                        </div>`
-                      : nothing}
-                    ${q.output_cost_usd
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Output Cost</span>
-                          <span class="kv-value mono">$${q.output_cost_usd}</span>
-                        </div>`
-                      : nothing}
-                    ${q.cache_read_cost_usd
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Cache Read Cost</span>
-                          <span class="kv-value mono">$${q.cache_read_cost_usd}</span>
-                        </div>`
-                      : nothing}
-                    ${q.cache_write_5m_cost_usd
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Cache Write 5m</span>
-                          <span class="kv-value mono">$${q.cache_write_5m_cost_usd}</span>
-                        </div>`
-                      : nothing}
-                    ${q.cache_write_1h_cost_usd
-                      ? html`<div class="kv-item" data-testid="pricing-quote-cache-write-1h-cost">
-                          <span class="kv-label">Cache Write 1h</span>
-                          <span class="kv-value mono">$${q.cache_write_1h_cost_usd}</span>
-                        </div>`
-                      : nothing}
-                    ${q.cache_savings_usd
-                      ? html`<div class="kv-item">
-                          <span class="kv-label">Est. Cache Savings</span>
-                          <span class="kv-value mono">$${q.cache_savings_usd}</span>
-                        </div>`
-                      : nothing}
-                    <div class="kv-item">
-                      <span class="kv-label">Summable Tokens</span>
-                      <span class="kv-value">${formatNumber(q.summable_tokens)}</span>
-                    </div>
-                  </div>
-                </div>
-              `
-            : nothing}
-        </div>
-      </div>
-    `;
+    return renderPreviewTab({
+      snapshotDates: this.snapshotDates,
+      lookupForm: this.lookupForm,
+      lookupLoading: this.lookupLoading,
+      lookupError: this.lookupError,
+      lookupResult: this.lookupResult,
+      onLookupFormPatch: (patch) => {
+        this.lookupForm = { ...this.lookupForm, ...patch };
+      },
+      onRunLookup: () => void this.runLookup(),
+      quoteForm: this.quoteForm,
+      quoteLoading: this.quoteLoading,
+      quoteError: this.quoteError,
+      quoteResult: this.quoteResult,
+      onQuoteFormPatch: (patch) => {
+        this.quoteForm = { ...this.quoteForm, ...patch };
+      },
+      onRunQuote: () => void this.runQuote(),
+    });
   }
 
   private renderOverrideDialog(): TemplateResult {
-    const isEdit = Boolean(this.editingOverride);
-    return html`
-      <sl-dialog
-        label=${isEdit ? 'Edit Pricing Override' : 'Add Pricing Override'}
-        ?open=${this.showOverrideDialog}
-        data-testid="pricing-override-dialog"
-        @sl-request-close=${(e: Event) => {
-          if (e.target !== e.currentTarget) return;
-          if (this.overrideDialogSaving) {
-            e.preventDefault();
-            return;
-          }
-          this.showOverrideDialog = false;
-        }}
-      >
-        <p class="dialog-note">
-          Changes apply prospectively to usage recorded after saving; previously recorded usage is
-          not repriced.
-        </p>
-
-        ${this.overrideDialogError
-          ? html`
-              <sl-alert
-                variant=${this.overrideDialogConflict ? 'warning' : 'danger'}
-                open
-                class="dialog-alert"
-                data-testid=${this.overrideDialogConflict
-                  ? 'pricing-override-conflict-alert'
-                  : 'pricing-override-error-alert'}
-              >
-                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                ${this.overrideDialogError}
-              </sl-alert>
-            `
-          : nothing}
-
-        <div class="form-grid">
-          <sl-input
-            size="small"
-            label="Model key"
-            help-text="Canonical lowercase model key (e.g. claude-sonnet-4-6)"
-            required
-            data-testid="override-model-key-input"
-            .value=${this.overrideForm.modelKey}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                modelKey: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Provider"
-            help-text="e.g. anthropic, google, openai"
-            required
-            data-testid="override-provider-input"
-            .value=${this.overrideForm.provider}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                provider: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-select
-            size="small"
-            label="Service tier"
-            data-testid="override-service-tier-select"
-            .value=${this.overrideForm.serviceTier}
-            @sl-change=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                serviceTier: (e.target as HTMLSelectElement).value,
-              };
-            }}
-          >
-            <sl-option value="default">default</sl-option>
-            <sl-option value="priority">priority</sl-option>
-            <sl-option value="flex">flex</sl-option>
-          </sl-select>
-
-          <sl-input
-            size="small"
-            label="Priority (>= 100)"
-            type="number"
-            min="100"
-            data-testid="override-priority-input"
-            .value=${this.overrideForm.priority}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                priority: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Effective from (RFC3339 UTC)"
-            placeholder="2026-12-03T00:00:00Z"
-            required
-            data-testid="override-effective-from-input"
-            .value=${this.overrideForm.effectiveFrom}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                effectiveFrom: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Effective to (optional, exclusive)"
-            placeholder="Leave blank for open-ended"
-            data-testid="override-effective-to-input"
-            .value=${this.overrideForm.effectiveTo}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                effectiveTo: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Input rate ($ / 1M tokens)"
-            placeholder="e.g. 3.00"
-            required
-            data-testid="override-input-rate-input"
-            .value=${this.overrideForm.inputPer1M}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                inputPer1M: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Output rate ($ / 1M tokens)"
-            placeholder="e.g. 15.00"
-            required
-            data-testid="override-output-rate-input"
-            .value=${this.overrideForm.outputPer1M}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                outputPer1M: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Cache read ($ / 1M, optional)"
-            placeholder="e.g. 0.30"
-            .value=${this.overrideForm.cacheReadPer1M}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                cacheReadPer1M: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Cache write 5m ($ / 1M, optional)"
-            placeholder="e.g. 3.75"
-            .value=${this.overrideForm.cacheWrite5mPer1M}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                cacheWrite5mPer1M: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Cache write 1h ($ / 1M, optional)"
-            placeholder="e.g. 6.00"
-            .value=${this.overrideForm.cacheWrite1hPer1M}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                cacheWrite1hPer1M: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Context threshold tokens (>= 0)"
-            type="number"
-            min="0"
-            .value=${this.overrideForm.contextTierThresholdTokens}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                contextTierThresholdTokens: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Speed multiplier (optional, > 0)"
-            placeholder="e.g. 1.0"
-            .value=${this.overrideForm.speedMultiplier}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                speedMultiplier: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            size="small"
-            label="Notes (optional)"
-            placeholder="Contract or negotiated rate reference"
-            .value=${this.overrideForm.notes}
-            @sl-input=${(e: Event) => {
-              this.overrideForm = {
-                ...this.overrideForm,
-                notes: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-        </div>
-
-        <div slot="footer" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-          <sl-button
-            variant="default"
-            size="small"
-            ?disabled=${this.overrideDialogSaving}
-            @click=${() => {
-              this.showOverrideDialog = false;
-            }}
-          >
-            Cancel
-          </sl-button>
-          <sl-button
-            variant="primary"
-            size="small"
-            ?loading=${this.overrideDialogSaving}
-            ?disabled=${this.overrideDialogConflict}
-            data-testid="pricing-override-save-btn"
-            @click=${() => void this.saveOverride()}
-          >
-            ${isEdit ? 'Save Changes' : 'Create Override'}
-          </sl-button>
-        </div>
-      </sl-dialog>
-    `;
+    return renderOverrideDialog({
+      open: this.showOverrideDialog,
+      isEdit: Boolean(this.editingOverride),
+      form: this.overrideForm,
+      error: this.overrideDialogError,
+      conflict: this.overrideDialogConflict,
+      saving: this.overrideDialogSaving,
+      onFormPatch: (patch) => {
+        this.overrideForm = { ...this.overrideForm, ...patch };
+      },
+      onClose: () => {
+        this.showOverrideDialog = false;
+      },
+      onSave: () => void this.saveOverride(),
+    });
   }
 
   private renderDeleteOverrideDialog(): TemplateResult {
-    const ov = this.deletingOverride;
-    return html`
-      <sl-dialog
-        label="Delete Pricing Override"
-        ?open=${Boolean(ov)}
-        data-testid="pricing-delete-override-dialog"
-        @sl-request-close=${(e: Event) => {
-          if (e.target !== e.currentTarget) return;
-          if (this.deleteOverrideBusy) {
-            e.preventDefault();
-            return;
-          }
-          this.deletingOverride = null;
-        }}
-      >
-        ${this.deleteOverrideError
-          ? html`
-              <sl-alert
-                variant=${this.deleteOverrideConflict ? 'warning' : 'danger'}
-                open
-                class="dialog-alert"
-                data-testid="pricing-delete-override-error"
-              >
-                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                ${this.deleteOverrideError}
-              </sl-alert>
-            `
-          : nothing}
-        ${ov
-          ? html`
-              <p style="margin: 0 0 0.5rem 0;">
-                Delete override for <strong class="mono">${ov.model_key}</strong>
-                (${ov.service_tier}, priority ${ov.priority})?
-              </p>
-              <p class="muted" style="margin: 0;">
-                Applies to usage recorded after deleting. Previously recorded usage keeps its stored
-                estimate.
-              </p>
-            `
-          : nothing}
-
-        <div slot="footer" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-          <sl-button
-            variant="default"
-            size="small"
-            ?disabled=${this.deleteOverrideBusy}
-            @click=${() => {
-              this.deletingOverride = null;
-            }}
-          >
-            Cancel
-          </sl-button>
-          <sl-button
-            variant="danger"
-            size="small"
-            ?loading=${this.deleteOverrideBusy}
-            ?disabled=${this.deleteOverrideConflict}
-            data-testid="pricing-confirm-delete-override-btn"
-            @click=${() => void this.confirmDeleteOverride()}
-          >
-            Delete Override
-          </sl-button>
-        </div>
-      </sl-dialog>
-    `;
+    return renderDeleteOverrideDialog({
+      override: this.deletingOverride,
+      error: this.deleteOverrideError,
+      conflict: this.deleteOverrideConflict,
+      busy: this.deleteOverrideBusy,
+      onClose: () => {
+        this.deletingOverride = null;
+      },
+      onConfirm: () => void this.confirmDeleteOverride(),
+    });
   }
 
   private renderAliasDialog(): TemplateResult {
-    const isEdit = Boolean(this.editingAlias);
-    return html`
-      <sl-dialog
-        label=${isEdit ? 'Edit Model Alias' : 'Add Model Alias'}
-        ?open=${this.showAliasDialog}
-        data-testid="pricing-alias-dialog"
-        @sl-request-close=${(e: Event) => {
-          if (e.target !== e.currentTarget) return;
-          if (this.aliasDialogSaving) {
-            e.preventDefault();
-            return;
-          }
-          this.showAliasDialog = false;
-        }}
-      >
-        <p class="dialog-note">
-          Aliases map an unrecognized model identifier to a known catalog or override model key.
-          Changes apply to usage recorded after saving.
-        </p>
-
-        ${this.aliasDialogError
-          ? html`
-              <sl-alert
-                variant=${this.aliasDialogConflict ? 'warning' : 'danger'}
-                open
-                class="dialog-alert"
-                data-testid=${this.aliasDialogConflict
-                  ? 'pricing-alias-conflict-alert'
-                  : 'pricing-alias-error-alert'}
-              >
-                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                ${this.aliasDialogError}
-              </sl-alert>
-            `
-          : nothing}
-
-        <div class="form-grid">
-          <sl-input
-            class="form-full"
-            size="small"
-            label="Alias"
-            help-text="Lowercase alias name (cannot shadow a catalog model or unpriceable entry)"
-            required
-            data-testid="alias-name-input"
-            .value=${this.aliasForm.alias}
-            @sl-input=${(e: Event) => {
-              this.aliasForm = {
-                ...this.aliasForm,
-                alias: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            class="form-full"
-            size="small"
-            label="Target model key"
-            help-text="Must exist in the catalog or an operator override (no alias chains)"
-            required
-            data-testid="alias-target-input"
-            .value=${this.aliasForm.modelKey}
-            @sl-input=${(e: Event) => {
-              this.aliasForm = {
-                ...this.aliasForm,
-                modelKey: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-
-          <sl-input
-            class="form-full"
-            size="small"
-            label="Notes (optional)"
-            placeholder="Reason for alias mapping"
-            .value=${this.aliasForm.notes}
-            @sl-input=${(e: Event) => {
-              this.aliasForm = {
-                ...this.aliasForm,
-                notes: (e.target as HTMLInputElement).value,
-              };
-            }}
-          ></sl-input>
-        </div>
-
-        <div slot="footer" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-          <sl-button
-            variant="default"
-            size="small"
-            ?disabled=${this.aliasDialogSaving}
-            @click=${() => {
-              this.showAliasDialog = false;
-            }}
-          >
-            Cancel
-          </sl-button>
-          <sl-button
-            variant="primary"
-            size="small"
-            ?loading=${this.aliasDialogSaving}
-            ?disabled=${this.aliasDialogConflict}
-            data-testid="pricing-alias-save-btn"
-            @click=${() => void this.saveAlias()}
-          >
-            ${isEdit ? 'Save Changes' : 'Create Alias'}
-          </sl-button>
-        </div>
-      </sl-dialog>
-    `;
+    return renderAliasDialog({
+      open: this.showAliasDialog,
+      isEdit: Boolean(this.editingAlias),
+      form: this.aliasForm,
+      error: this.aliasDialogError,
+      conflict: this.aliasDialogConflict,
+      saving: this.aliasDialogSaving,
+      onFormPatch: (patch) => {
+        this.aliasForm = { ...this.aliasForm, ...patch };
+      },
+      onClose: () => {
+        this.showAliasDialog = false;
+      },
+      onSave: () => void this.saveAlias(),
+    });
   }
 
   private renderDeleteAliasDialog(): TemplateResult {
-    const al = this.deletingAlias;
-    return html`
-      <sl-dialog
-        label="Delete Model Alias"
-        ?open=${Boolean(al)}
-        data-testid="pricing-delete-alias-dialog"
-        @sl-request-close=${(e: Event) => {
-          if (e.target !== e.currentTarget) return;
-          if (this.deleteAliasBusy) {
-            e.preventDefault();
-            return;
-          }
-          this.deletingAlias = null;
-        }}
-      >
-        ${this.deleteAliasError
-          ? html`
-              <sl-alert
-                variant=${this.deleteAliasConflict ? 'warning' : 'danger'}
-                open
-                class="dialog-alert"
-                data-testid="pricing-delete-alias-error"
-              >
-                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                ${this.deleteAliasError}
-              </sl-alert>
-            `
-          : nothing}
-        ${al
-          ? html`
-              <p style="margin: 0 0 0.5rem 0;">
-                Delete alias <strong class="mono">${al.alias}</strong> &rarr;
-                <span class="mono">${al.model_key}</span>?
-              </p>
-              <p class="muted" style="margin: 0;">Applies to usage recorded after deleting.</p>
-            `
-          : nothing}
-
-        <div slot="footer" style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-          <sl-button
-            variant="default"
-            size="small"
-            ?disabled=${this.deleteAliasBusy}
-            @click=${() => {
-              this.deletingAlias = null;
-            }}
-          >
-            Cancel
-          </sl-button>
-          <sl-button
-            variant="danger"
-            size="small"
-            ?loading=${this.deleteAliasBusy}
-            ?disabled=${this.deleteAliasConflict}
-            data-testid="pricing-confirm-delete-alias-btn"
-            @click=${() => void this.confirmDeleteAlias()}
-          >
-            Delete Alias
-          </sl-button>
-        </div>
-      </sl-dialog>
-    `;
+    return renderDeleteAliasDialog({
+      alias: this.deletingAlias,
+      error: this.deleteAliasError,
+      conflict: this.deleteAliasConflict,
+      busy: this.deleteAliasBusy,
+      onClose: () => {
+        this.deletingAlias = null;
+      },
+      onConfirm: () => void this.confirmDeleteAlias(),
+    });
   }
 
   override render(): TemplateResult {
@@ -2257,6 +1661,25 @@ export class ScionPageAdminPricing extends LitElement {
           <sl-button
             size="small"
             variant="default"
+            ?loading=${this.exporting}
+            data-testid="pricing-export-btn"
+            @click=${() => void this.handleExportConfig()}
+          >
+            <sl-icon slot="prefix" name="download"></sl-icon>
+            Export
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="default"
+            data-testid="pricing-import-btn"
+            @click=${() => this.openImportDialog()}
+          >
+            <sl-icon slot="prefix" name="upload"></sl-icon>
+            Import
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="default"
             ?loading=${this.loading}
             data-testid="pricing-refresh-btn"
             @click=${() => void this.loadAll()}
@@ -2267,6 +1690,57 @@ export class ScionPageAdminPricing extends LitElement {
         </div>
       </div>
 
+      ${this.importSuccessMessage
+        ? html`
+            <sl-alert
+              variant="success"
+              open
+              closable
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-import-success"
+              @sl-after-hide=${() => {
+                this.importSuccessMessage = null;
+              }}
+            >
+              <sl-icon slot="icon" name="check-circle"></sl-icon>
+              ${this.importSuccessMessage}
+            </sl-alert>
+          `
+        : nothing}
+      ${this.exportInvalidWarning
+        ? html`
+            <sl-alert
+              variant="warning"
+              open
+              closable
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-export-invalid-warning"
+              @sl-after-hide=${() => {
+                this.exportInvalidWarning = null;
+              }}
+            >
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              ${this.exportInvalidWarning}
+            </sl-alert>
+          `
+        : nothing}
+      ${this.exportError
+        ? html`
+            <sl-alert
+              variant="danger"
+              open
+              closable
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-export-error"
+              @sl-after-hide=${() => {
+                this.exportError = null;
+              }}
+            >
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              ${this.exportError}
+            </sl-alert>
+          `
+        : nothing}
       ${this.configError
         ? html`
             <sl-alert
@@ -2333,7 +1807,7 @@ export class ScionPageAdminPricing extends LitElement {
             </sl-tab-group>
           `}
       ${this.renderOverrideDialog()} ${this.renderDeleteOverrideDialog()}
-      ${this.renderAliasDialog()} ${this.renderDeleteAliasDialog()}
+      ${this.renderAliasDialog()} ${this.renderDeleteAliasDialog()} ${this.renderImportDialog()}
     `;
   }
 }

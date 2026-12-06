@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -300,4 +301,118 @@ func TestDeleteAgent_InvalidIDWithDeleteFilesRejected(t *testing.T) {
 	if mgr.DeleteCalls() != 0 {
 		t.Fatalf("expected no Delete call for a rejected id, got %d", mgr.DeleteCalls())
 	}
+}
+
+func TestDeleteProject_BrokerWorkspaceRecordLifecycle(t *testing.T) {
+	const (
+		slug      = "reusable-slug"
+		uuid1     = "11111111-aaaa-4aaa-8aaa-111111111111"
+		uuid2     = "22222222-bbbb-4bbb-8bbb-222222222222"
+		uuidOther = "33333333-cccc-4ccc-8ccc-333333333333"
+	)
+
+	t.Run("removes matching broker-workspaces record and allows slug reuse", func(t *testing.T) {
+		srv := newTestServer(t)
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+
+		projectDir := filepath.Join(tmpHome, config.GlobalDir, "projects", slug)
+		if err := os.MkdirAll(projectDir, 0o755); err != nil {
+			t.Fatalf("mkdir project dir: %v", err)
+		}
+		recordPath, err := config.BrokerWorkspaceRecordPath(slug)
+		if err != nil {
+			t.Fatalf("record path: %v", err)
+		}
+		if err := config.WriteWorkspaceRecord(recordPath, uuid1); err != nil {
+			t.Fatalf("write record: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/"+slug+"?project_id="+uuid1, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(projectDir); !os.IsNotExist(err) {
+			t.Fatalf("expected project dir removed, stat err = %v", err)
+		}
+		if _, err := os.Stat(recordPath); !os.IsNotExist(err) {
+			t.Fatalf("expected broker-workspaces record removed, stat err = %v", err)
+		}
+
+		// Reusing the slug for a new project ID must pass identity verification.
+		if err := os.MkdirAll(projectDir, 0o755); err != nil {
+			t.Fatalf("recreate project dir: %v", err)
+		}
+		if err := verifySharedProjectIdentity(projectDir, uuid2); err != nil {
+			t.Fatalf("verifySharedProjectIdentity for reused slug failed: %v", err)
+		}
+	})
+
+	t.Run("convergence branch removes matching broker-workspaces record when project dir already absent", func(t *testing.T) {
+		srv := newTestServer(t)
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+
+		recordPath, err := config.BrokerWorkspaceRecordPath(slug)
+		if err != nil {
+			t.Fatalf("record path: %v", err)
+		}
+		if err := config.WriteWorkspaceRecord(recordPath, uuid1); err != nil {
+			t.Fatalf("write record: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/"+slug+"?project_id="+uuid1, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(recordPath); !os.IsNotExist(err) {
+			t.Fatalf("expected broker-workspaces record removed in convergence branch, stat err = %v", err)
+		}
+	})
+
+	t.Run("preserves broker-workspaces record belonging to another project", func(t *testing.T) {
+		for _, dirPresent := range []bool{true, false} {
+			name := "project_dir_absent"
+			if dirPresent {
+				name = "project_dir_present"
+			}
+			t.Run(name, func(t *testing.T) {
+				srv := newTestServer(t)
+				tmpHome := t.TempDir()
+				t.Setenv("HOME", tmpHome)
+
+				if dirPresent {
+					projectDir := filepath.Join(tmpHome, config.GlobalDir, "projects", slug)
+					if err := os.MkdirAll(projectDir, 0o755); err != nil {
+						t.Fatalf("mkdir project dir: %v", err)
+					}
+				}
+				recordPath, err := config.BrokerWorkspaceRecordPath(slug)
+				if err != nil {
+					t.Fatalf("record path: %v", err)
+				}
+				if err := config.WriteWorkspaceRecord(recordPath, uuidOther); err != nil {
+					t.Fatalf("write record: %v", err)
+				}
+
+				req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/"+slug+"?project_id="+uuid1, nil)
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusNoContent {
+					t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
+				}
+				got, readErr := config.ReadWorkspaceRecord(recordPath)
+				if readErr != nil {
+					t.Fatalf("expected other project's broker-workspaces record preserved, read err = %v", readErr)
+				}
+				if strings.TrimSpace(got) != uuidOther {
+					t.Fatalf("record = %q, want %q", got, uuidOther)
+				}
+			})
+		}
+	})
 }

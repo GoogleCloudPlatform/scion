@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -137,9 +139,13 @@ func rerenderRecordPath(agentDir string) string {
 
 func readRerenderRecord(agentDir string) rerenderRecord {
 	rec := rerenderRecord{}
-	if data, err := os.ReadFile(rerenderRecordPath(agentDir)); err == nil {
-		if json.Unmarshal(data, &rec) != nil {
-			rec = rerenderRecord{}
+	if dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState}); err == nil {
+		data, rErr := dir.ReadFile(config.RerenderRecordFileName)
+		_ = dir.Close()
+		if rErr == nil {
+			if json.Unmarshal(data, &rec) != nil {
+				rec = rerenderRecord{}
+			}
 		}
 	}
 	if rec.Fingerprints == nil {
@@ -149,34 +155,19 @@ func readRerenderRecord(agentDir string) rerenderRecord {
 }
 
 // writeRerenderRecord writes rec to a new temporary file in agentDir and
-// renames it over the record, so a reader never sees a torn record.
+// renames it over the record via scionfs.WriteFileAtomic, so a reader never
+// sees a torn record and symlinks/hard links are refused.
 func writeRerenderRecord(agentDir string, rec rerenderRecord) error {
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(agentDir, "."+config.RerenderRecordFileName+".tmp-*")
+	dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, rerenderRecordPath(agentDir))
+	defer func() { _ = dir.Close() }()
+	return dir.WriteFileAtomic(config.RerenderRecordFileName, data, 0o644)
 }
 
 // resetRerenderRecord replaces the rerender record with one holding no
@@ -307,21 +298,21 @@ func rerenderPrompts(in rerenderInputs, rec *rerenderRecord, write func(func() e
 		return fp, "", nil
 	}
 	if isContainerScriptHarness(in.Harness) {
-		record := filepath.Join(in.AgentDir, controlPlaneInputsDirName)
-		if err := os.MkdirAll(record, 0o755); err != nil {
+		inputsDir, err := scionfs.OpenCreate(in.AgentDir, controlPlaneInputsDirName, 0o755, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
 			return "", "", err
 		}
+		defer func() { _ = inputsDir.Close() }()
 		staged := filepath.ToSlash(filepath.Join(".scion", "harness", "inputs"))
 		for _, name := range promptInputNames {
-			dst := filepath.Join(record, name)
 			data, ok := files[staged+"/"+name]
 			if !ok {
-				if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+				if err := inputsDir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					return "", "", err
 				}
 				continue
 			}
-			if err := os.WriteFile(dst, data, 0o644); err != nil {
+			if err := inputsDir.WriteFileAtomic(name, data, 0o644); err != nil {
 				return "", "", err
 			}
 		}
@@ -461,11 +452,12 @@ func rerenderSkills(ctx context.Context, in rerenderInputs) error {
 	if !isContainerScriptHarness(in.Harness) {
 		return nil
 	}
-	dir := filepath.Join(in.AgentDir, controlPlaneInputsDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	inputsDir, err := scionfs.OpenCreate(in.AgentDir, controlPlaneInputsDirName, 0o755, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, resolvedSkillsInputName), data, 0o644)
+	defer func() { _ = inputsDir.Close() }()
+	return inputsDir.WriteFileAtomic(resolvedSkillsInputName, data, 0o644)
 }
 
 // rerenderServices writes the services file (writeServicesFile, the

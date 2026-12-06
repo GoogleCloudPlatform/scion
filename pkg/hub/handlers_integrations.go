@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -42,8 +43,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/secretmigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 )
 
 // reconfigureRuntimeKeys lists keys that are injected at runtime/wiring time
@@ -984,12 +987,13 @@ func (s *Server) handleInstallIntegration(w http.ResponseWriter, r *http.Request
 		InternalError(w)
 		return
 	}
-	if _, err := os.Stat(resolvedConfigPath); err != nil {
-		if !os.IsNotExist(err) {
-			slog.Error("Failed to check plugin config file", "plugin", name, "path", resolvedConfigPath, "error", err)
-			InternalError(w)
-			return
-		}
+	exists, err := integrationConfigFileExists(resolvedConfigPath)
+	if err != nil {
+		slog.Error("Failed to check plugin config file", "plugin", name, "path", resolvedConfigPath, "error", err)
+		InternalError(w)
+		return
+	}
+	if !exists {
 		if err := config.CreatePluginConfigFile(name, configFilePath); err != nil {
 			slog.Error("Failed to create plugin config file", "plugin", name, "error", err)
 			InternalError(w)
@@ -1070,12 +1074,13 @@ func (s *Server) handleInstallSelfManaged(w http.ResponseWriter, r *http.Request
 		InternalError(w)
 		return
 	}
-	if _, err := os.Stat(resolvedAdminPath); err != nil {
-		if !os.IsNotExist(err) {
-			slog.Error("Failed to check admin config file", "plugin", name, "path", resolvedAdminPath, "error", err)
-			InternalError(w)
-			return
-		}
+	adminExists, err := integrationConfigFileExists(resolvedAdminPath)
+	if err != nil {
+		slog.Error("Failed to check admin config file", "plugin", name, "path", resolvedAdminPath, "error", err)
+		InternalError(w)
+		return
+	}
+	if !adminExists {
 		if err := createSelfManagedAdminConfig(name, adminConfigPath); err != nil {
 			slog.Error("Failed to create admin config file", "plugin", name, "error", err)
 			InternalError(w)
@@ -1093,12 +1098,13 @@ func (s *Server) handleInstallSelfManaged(w http.ResponseWriter, r *http.Request
 		InternalError(w)
 		return
 	}
-	if _, err := os.Stat(resolvedBridgePath); err != nil {
-		if !os.IsNotExist(err) {
-			slog.Error("Failed to check bridge config file", "plugin", name, "path", resolvedBridgePath, "error", err)
-			InternalError(w)
-			return
-		}
+	bridgeExists, err := integrationConfigFileExists(resolvedBridgePath)
+	if err != nil {
+		slog.Error("Failed to check bridge config file", "plugin", name, "path", resolvedBridgePath, "error", err)
+		InternalError(w)
+		return
+	}
+	if !bridgeExists {
 		if err := createBridgeConfigTemplate(name, bridgeConfigPath, s.HubEndpointFor(HubEndpointForChatBridge)); err != nil {
 			slog.Error("Failed to create bridge config template", "plugin", name, "error", err)
 			InternalError(w)
@@ -1157,17 +1163,62 @@ func (s *Server) handleInstallSelfManaged(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// integrationConfigFileExists checks whether an integration config file under
+// its parent directory exists as a regular file without following symlinks.
+// Returns (false, nil) when either the parent directory or file does not exist;
+// fails closed on symlinks, non-regular files, or policy violations.
+func integrationConfigFileExists(resolvedPath string) (bool, error) {
+	dir, err := scionfs.Open(filepath.Dir(resolvedPath), scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+
+	info, err := dir.Lstat(filepath.Base(resolvedPath))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if scionfs.IsSymlinkOrReparse(info.Mode()) {
+		return false, fmt.Errorf("%w: %s", scionfs.ErrSymlink, filepath.Base(resolvedPath))
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: %s", scionfs.ErrNotRegular, filepath.Base(resolvedPath))
+	}
+	return true, nil
+}
+
+// writeIntegrationConfigFile creates the parent directory (0700) if absent and
+// atomically writes content to resolvedPath (0600) through scionfs, refusing
+// symlinks, hard links, non-regular files, and policy violations.
+func writeIntegrationConfigFile(resolvedPath, content string) error {
+	dirPath := filepath.Dir(resolvedPath)
+	base := filepath.Base(resolvedPath)
+	scDir, err := scionfs.OpenCreate(filepath.Dir(dirPath), filepath.Base(dirPath), 0o700, scionfs.Options{
+		Policy:     scionfs.PolicyPrivateState,
+		Protection: privatefs.Private,
+	})
+	if err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	defer func() { _ = scDir.Close() }()
+
+	return scDir.WriteFileAtomic(base, []byte(content), 0o600)
+}
+
 // createSelfManagedAdminConfig creates a default Hub-side flat admin config
 // file for a self-managed plugin.
 func createSelfManagedAdminConfig(pluginName, configFilePath string) error {
 	resolved, err := resolveTilde(configFilePath)
 	if err != nil {
 		return err
-	}
-
-	dir := filepath.Dir(resolved)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
 	}
 
 	content := "# Scion admin configuration for " + pluginName + "\n"
@@ -1193,7 +1244,7 @@ func createSelfManagedAdminConfig(pluginName, configFilePath string) error {
 		content += "service_account_email: \"\"\n"
 	}
 
-	return os.WriteFile(resolved, []byte(content), 0600)
+	return writeIntegrationConfigFile(resolved, content)
 }
 
 // createBridgeConfigTemplate creates a bridge bootstrap config template file
@@ -1204,11 +1255,6 @@ func createBridgeConfigTemplate(name, configFilePath, hubEndpoint string) error 
 	resolved, err := resolveTilde(configFilePath)
 	if err != nil {
 		return err
-	}
-
-	dir := filepath.Dir(resolved)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
 	}
 
 	var content string
@@ -1249,7 +1295,7 @@ func createBridgeConfigTemplate(name, configFilePath, hubEndpoint string) error 
 		content += "#   level: \"info\"\n"
 	}
 
-	return os.WriteFile(resolved, []byte(content), 0600)
+	return writeIntegrationConfigFile(resolved, content)
 }
 
 // handleRebuildSelfManaged builds a self-managed plugin binary from source

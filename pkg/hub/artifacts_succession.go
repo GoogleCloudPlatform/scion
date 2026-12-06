@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -104,7 +105,7 @@ func (h *artifactHost) resolveArtifactSuccessor(ctx context.Context, child *stor
 			continue
 		}
 		if stErr := s.agentStanding(ctx, cand.ID); stErr != nil {
-			if errors.Is(stErr, errAgentNotInStanding) {
+			if errors.Is(stErr, authz.ErrAgentNotInStanding) {
 				continue
 			}
 			return artifactSuccessor{}, false, stErr

@@ -1020,3 +1020,138 @@ func TestJiraProjectLinkStore_DirectASADeleteCascadesLinksAndBindings(t *testing
 	require.NoError(t, err)
 	assert.Empty(t, bindings, "jira_project_bindings rows must cascade-delete on direct ASA delete")
 }
+
+// TestJiraProjectLinkStore_CreateReChecksRequiredScopeUnderLock verifies A3 sec
+// L1: CreateJiraProjectLink re-checks link.RequiredScope against the FOR UPDATE-
+// locked target ASA row's granted_scopes inside the transaction, rejecting with
+// ErrJiraAccessLevelNotAllowed if the scope was dropped concurrently.
+func TestJiraProjectLinkStore_CreateReChecksRequiredScopeUnderLock(t *testing.T) {
+	s := NewCompositeStore(enttest.NewClient(t))
+	ctx := context.Background()
+
+	asa := seedJiraLinkTestASA(t, s, "l1-asa", "acc-l1-asa")
+	p := seedJiraLinkTestProject(t, s, "L1Proj", "l1-proj")
+
+	// Drop write:jira-work from the ASA's granted_scopes.
+	scopes := []string{"read:jira-work", "read:jira-user"}
+	applied, err := s.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		CheckedAt:     time.Now().UTC().Add(time.Second).Truncate(time.Microsecond),
+		GrantedScopes: &scopes,
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	// Attempting to create a read_write link requiring write:jira-work must fail
+	// with ErrJiraAccessLevelNotAllowed and persist no row.
+	err = s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        p.ID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		RequiredScope:    "write:jira-work",
+	})
+	assert.ErrorIs(t, err, store.ErrJiraAccessLevelNotAllowed)
+
+	_, getErr := s.GetJiraProjectLink(ctx, p.ID)
+	assert.ErrorIs(t, getErr, store.ErrNotFound)
+
+	// Re-grant write:jira-work -> create succeeds.
+	rwScopes := []string{"read:jira-work", "write:jira-work", "read:jira-user"}
+	applied, err = s.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		CheckedAt:     time.Now().UTC().Add(2 * time.Second).Truncate(time.Microsecond),
+		GrantedScopes: &rwScopes,
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        p.ID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		RequiredScope:    "write:jira-work",
+	}))
+}
+
+func TestJiraProjectLinkStore_TargetedBindingQueriesAndTriggersEnabledMutation(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	ctx := context.Background()
+
+	asa := seedJiraLinkTestASA(t, s, "q-asa", "acc-q-asa")
+	p1 := seedJiraLinkTestProject(t, s, "Proj1", "q-proj-1")
+	p2 := seedJiraLinkTestProject(t, s, "Proj2", "q-proj-2")
+	p3 := seedJiraLinkTestProject(t, s, "Proj3", "q-proj-3")
+
+	for _, pid := range []string{p1.ID, p2.ID, p3.ID} {
+		require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+			ProjectID: pid, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+		}))
+	}
+
+	bind := func(pid, cloudID, jpID, jpKey string) {
+		t.Helper()
+		_, err := s.MutateJiraProjectLink(ctx, pid, store.JiraProjectLinkMutation{
+			Kind:                     store.JiraLinkMutationBind,
+			ExpectedServiceAccountID: asa.ID,
+			Binding: &store.JiraProjectBinding{
+				ProjectID:                pid,
+				CloudID:                  cloudID,
+				JiraProjectID:            jpID,
+				JiraProjectKey:           jpKey,
+				VerifiedServiceAccountID: asa.ID,
+			},
+			CheckedAt: time.Now().UTC().Truncate(time.Microsecond),
+		})
+		require.NoError(t, err)
+	}
+
+	bind(p1.ID, "cloud-a", "10001", "ENG")
+	bind(p2.ID, "cloud-a", "10001", "ENG")
+	bind(p2.ID, "cloud-a", "10002", "OPS")
+	bind(p3.ID, "cloud-b", "10001", "ENG")
+
+	// ListJiraProjectBindingsForJiraProject filters by (cloud_id, jira_project_id).
+	got, err := s.ListJiraProjectBindingsForJiraProject(ctx, "cloud-a", "10001")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	gotPIDs := []string{got[0].ProjectID, got[1].ProjectID}
+	assert.ElementsMatch(t, []string{p1.ID, p2.ID}, gotPIDs)
+
+	gotEmpty, err := s.ListJiraProjectBindingsForJiraProject(ctx, "cloud-a", "")
+	require.NoError(t, err)
+	assert.Empty(t, gotEmpty)
+
+	// ListJiraProjectBindingsByCloud returns only bindings on that cloud.
+	byCloudA, err := s.ListJiraProjectBindingsByCloud(ctx, "cloud-a")
+	require.NoError(t, err)
+	assert.Len(t, byCloudA, 3)
+
+	byCloudB, err := s.ListJiraProjectBindingsByCloud(ctx, "cloud-b")
+	require.NoError(t, err)
+	require.Len(t, byCloudB, 1)
+	assert.Equal(t, p3.ID, byCloudB[0].ProjectID)
+
+	// JiraLinkMutationSetTriggersEnabled toggles triggers_enabled and advances Updated.
+	before, err := s.GetJiraProjectLink(ctx, p1.ID)
+	require.NoError(t, err)
+	assert.False(t, before.TriggersEnabled)
+
+	resOn, err := s.MutateJiraProjectLink(ctx, p1.ID, store.JiraProjectLinkMutation{
+		Kind:            store.JiraLinkMutationSetTriggersEnabled,
+		TriggersEnabled: true,
+	})
+	require.NoError(t, err)
+	assert.False(t, resOn.PreviousTriggersEnabled)
+	assert.True(t, resOn.Link.TriggersEnabled)
+	assert.True(t, resOn.Link.Updated.After(before.Updated))
+
+	resOff, err := s.MutateJiraProjectLink(ctx, p1.ID, store.JiraProjectLinkMutation{
+		Kind:            store.JiraLinkMutationSetTriggersEnabled,
+		TriggersEnabled: false,
+	})
+	require.NoError(t, err)
+	assert.True(t, resOff.PreviousTriggersEnabled)
+	assert.False(t, resOff.Link.TriggersEnabled)
+	assert.True(t, resOff.Link.Updated.After(resOn.Link.Updated))
+}

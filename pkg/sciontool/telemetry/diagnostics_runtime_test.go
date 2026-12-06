@@ -60,15 +60,31 @@ func TestRuntimeDeliverySnapshotsSurviveBrokenDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := []*logpb.ResourceLogs{{ScopeLogs: []*logpb.ScopeLogs{{LogRecords: []*logpb.LogRecord{{EventName: "safe"}}}}}}
-	if err := p.handleLogs(ctx, request); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("fake failure=%v", err)
+	if err := p.handleLogs(ctx, request); err != nil {
+		t.Fatalf("admitting failing batch=%v", err)
 	}
-	if p.DeliveryState() != "degraded" {
-		t.Fatalf("failure state=%s", p.DeliveryState())
+	// Async log export processes the admitted batch on its background worker.
+	waitDeadline := time.After(3 * time.Second)
+	for p.Diagnostics()["logs"].Failed < 1 || p.DeliveryState() != "degraded" {
+		select {
+		case <-waitDeadline:
+			t.Fatalf("async failure did not surface: state=%s diagnostics=%+v", p.DeliveryState(), p.Diagnostics()["logs"])
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	backend.fail.Store(false)
 	if err := p.handleLogs(ctx, request); err != nil {
 		t.Fatalf("recovery=%v", err)
+	}
+	waitDeadline = time.After(3 * time.Second)
+	for p.Diagnostics()["logs"].Delivered < 1 || p.QueueDepth().Records != 0 {
+		select {
+		case <-waitDeadline:
+			t.Fatalf("async recovery did not complete: diagnostics=%+v depth=%+v", p.Diagnostics()["logs"], p.QueueDepth())
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	for i := 0; i < 20; i++ {
 		p.logDeliverySnapshot(false)

@@ -131,8 +131,6 @@ func init() {
 	hubTestIdentityCmd.AddCommand(hubTestIdentityProvenanceCmd)
 	hubTestIdentityCleanupCmd.Flags().BoolVar(&testIdentityCleanupDryRun, "dry-run", false, "List what would be removed; change nothing")
 	hubTestIdentityCleanupCmd.Flags().StringVar(&testIdentityCleanupExpectAbsent, "expect-absent", "", `File of "<type>:<id>" lines expected to be gone after the cleanup`)
-	hubTestIdentityCleanupCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Print the report as JSON")
-	hubTestIdentityProvenanceCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Print the answer as JSON")
 }
 
 func runHubTestIdentityCleanup(cmd *cobra.Command, _ []string) error {
@@ -151,7 +149,7 @@ func runHubTestIdentityCleanup(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 	defer cancel()
 	return cleanupTestIdentities(ctx, cmd.OutOrStdout(), client.TestIdentities(), testIdentityCleanupOptions{
-		DryRun: testIdentityCleanupDryRun, ExpectAbsent: expected, JSON: testIdentityJSON,
+		DryRun: testIdentityCleanupDryRun, ExpectAbsent: expected, JSON: isJSONOutput(),
 	})
 }
 
@@ -166,7 +164,7 @@ func runHubTestIdentityProvenance(cmd *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
-	return showTestIdentityProvenance(ctx, cmd.OutOrStdout(), client.TestIdentities(), resource, testIdentityJSON)
+	return showTestIdentityProvenance(ctx, cmd.OutOrStdout(), client.TestIdentities(), resource, isJSONOutput())
 }
 
 // provenanceResourceTypes are the resource types the hub records

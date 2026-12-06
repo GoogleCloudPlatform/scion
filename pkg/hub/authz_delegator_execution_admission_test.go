@@ -21,6 +21,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,7 +77,7 @@ func (f delegatorAdmissionFixture) ownedAgent() Resource {
 
 func (f delegatorAdmissionFixture) evaluate(t *testing.T, res Resource, action Action, perm string) (bool, string) {
 	t.Helper()
-	ok, reason, err := f.authz.evaluateUserDelegatorAuthority(context.Background(), f.userID, res, action, perm, store.RoleScopeProject, f.projectID)
+	ok, reason, err := f.authz.EvaluateUserDelegatorAuthority(context.Background(), f.userID, res, action, perm, store.RoleScopeProject, f.projectID)
 	require.NoError(t, err)
 	return ok, reason
 }
@@ -125,7 +126,7 @@ func TestRelationshipDelegatorExecutionAdmission_DeniedCrossProject(t *testing.T
 	assert.Contains(t, reason, "execution source user lacks admission to the agent's project")
 
 	t.Run("non-project delegation scope", func(t *testing.T) {
-		ok, reason, err := f.authz.evaluateUserDelegatorAuthority(context.Background(), f.userID, f.personalSkill(), ActionRead, "skill.read", store.RoleScopeSystem, "")
+		ok, reason, err := f.authz.EvaluateUserDelegatorAuthority(context.Background(), f.userID, f.personalSkill(), ActionRead, "skill.read", store.RoleScopeSystem, "")
 		require.NoError(t, err)
 		assert.False(t, ok)
 		assert.Contains(t, reason, "execution project does not match the agent's project")
@@ -143,7 +144,7 @@ func TestRelationshipDelegatorExecutionAdmission_InactiveDelegator(t *testing.T)
 	// for an inactive source.
 	u, err := f.store.GetUser(context.Background(), f.userID)
 	require.NoError(t, err)
-	ok, reason, err := f.authz.delegatorExecutionAdmission(context.Background(), u, store.RoleScopeProject, f.projectID, "skill.read", "relationship grant: owner")
+	ok, reason, err := f.authz.DelegatorExecutionAdmission(context.Background(), u, store.RoleScopeProject, f.projectID, "skill.read", "relationship grant: owner")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.Contains(t, reason, "execution source user is not active")
@@ -172,11 +173,11 @@ func TestRelationshipDelegatorNonExecutionUnchanged(t *testing.T) {
 	// With a delegation scope outside the agent's project, the
 	// execution-class permission is refused for the same delegator by the
 	// execution-project stage, while attach is still granted.
-	ok, reason, err := f.authz.evaluateUserDelegatorAuthority(context.Background(), f.userID, f.ownedAgent(), ActionAttach, "agent.attach", store.RoleScopeSystem, "")
+	ok, reason, err := f.authz.EvaluateUserDelegatorAuthority(context.Background(), f.userID, f.ownedAgent(), ActionAttach, "agent.attach", store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	assert.True(t, ok, "reason %q", reason)
 	assert.Contains(t, reason, "relationship grant")
-	ok, reason, err = f.authz.evaluateUserDelegatorAuthority(context.Background(), f.userID, f.personalSkill(), ActionRead, "skill.read", store.RoleScopeSystem, "")
+	ok, reason, err = f.authz.EvaluateUserDelegatorAuthority(context.Background(), f.userID, f.personalSkill(), ActionRead, "skill.read", store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.Contains(t, reason, "execution project does not match the agent's project")
@@ -197,12 +198,12 @@ func TestRelationshipDelegatorExecutionAdmission_LookupError(t *testing.T) {
 	f := newDelegatorAdmissionFixture(t, "fault")
 	u, err := f.store.GetUser(context.Background(), f.userID)
 	require.NoError(t, err)
-	ok, _, err := f.authz.delegatorExecutionAdmission(context.Background(), u, store.RoleScopeProject, "", "skill.read", "relationship grant: owner")
+	ok, _, err := f.authz.DelegatorExecutionAdmission(context.Background(), u, store.RoleScopeProject, "", "skill.read", "relationship grant: owner")
 	assert.False(t, ok)
 	assert.NoError(t, err, "an empty scope is a denial, not a lookup")
-	ok, _, err = f.authz.sourceUserExecutionAdmission(context.Background(), u, "", "skill.read")
+	ok, _, err = f.authz.SourceUserExecutionAdmission(context.Background(), u, "", "skill.read")
 	assert.False(t, ok)
-	assert.ErrorIs(t, err, ErrProjectAccessDenied)
+	assert.ErrorIs(t, err, authz.ErrProjectAccessDenied)
 }
 
 // A source agent's user delegator who holds an execution-class permission on
@@ -219,11 +220,11 @@ func TestRelationshipDelegatorExecutionAdmission_SourceAgentDelegatorNotAdmitted
 	seedExecutionAgent(t, f.store, sourceAgent, f.projectAlpha.ID, []string{sourceUser}, []string{sourceUser})
 
 	record := Resource{Type: "template", ID: tid("dea-template"), OwnerID: sourceUser}
-	holds, _, err := f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, record, "template.read")
+	holds, _, err := f.authz.RelationshipSourceDelegationHolds(ctx, sourceAgent, record, "template.read")
 	require.NoError(t, err)
 	assert.False(t, holds)
 	var steps []DecisionStep
-	allowed, _, err := f.authz.walkDelegationChain(ctx, record, ActionRead, "template.read", sourceAgent, true, store.RoleScopeProject, f.projectAlpha.ID, &steps)
+	allowed, _, err := f.authz.WalkDelegationChain(ctx, record, ActionRead, "template.read", sourceAgent, true, store.RoleScopeProject, f.projectAlpha.ID, &steps)
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	require.NotEmpty(t, steps)
@@ -257,12 +258,12 @@ func (s *admissionFaultStore) ListRoleBindingsForPrincipals(ctx context.Context,
 // role-binding reads, and arms the fault on the last of them. In an
 // admitted control run that last read is the membership lookup of the
 // delegator's execution-project admission, the final step of the decision.
-func installAdmissionFault(t *testing.T, authz *AuthzService, control func()) {
+func installAdmissionFault(t *testing.T, authz **AuthzService, control func()) {
 	t.Helper()
-	real := authz.store
-	fs := &admissionFaultStore{Store: real}
-	authz.store = fs
-	t.Cleanup(func() { authz.store = real })
+	orig := *authz
+	fs := &admissionFaultStore{Store: orig.Store()}
+	*authz = orig.WithStore(fs)
+	t.Cleanup(func() { *authz = orig })
 	control()
 	require.Positive(t, fs.calls, "the control run reads role bindings")
 	fs.failAt, fs.calls = fs.calls, 0
@@ -273,15 +274,15 @@ func installAdmissionFault(t *testing.T, authz *AuthzService, control func()) {
 func TestRelationshipDelegatorExecutionAdmission_LookupErrorFailsClosed(t *testing.T) {
 	f := newDelegatorAdmissionFixture(t, "fault-gate")
 	f.admitWithoutGrant(t, f.projectID)
-	installAdmissionFault(t, f.authz, func() {
+	installAdmissionFault(t, &f.authz, func() {
 		ok, reason := f.evaluate(t, f.personalSkill(), ActionRead, "skill.read")
 		require.True(t, ok, "control: admitted delegator holds skill.read, reason %q", reason)
 	})
 
-	ok, reason, err := f.authz.evaluateUserDelegatorAuthority(context.Background(), f.userID, f.personalSkill(), ActionRead, "skill.read", store.RoleScopeProject, f.projectID)
+	ok, reason, err := f.authz.EvaluateUserDelegatorAuthority(context.Background(), f.userID, f.personalSkill(), ActionRead, "skill.read", store.RoleScopeProject, f.projectID)
 	assert.False(t, ok)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrProjectAccessDenied)
+	assert.ErrorIs(t, err, authz.ErrProjectAccessDenied)
 	assert.Contains(t, err.Error(), errAdmissionLookupFault.Error())
 	assert.Equal(t, "execution project admission check failed", reason)
 }
@@ -302,10 +303,10 @@ func TestRelationshipDelegatorExecutionAdmission_LookupErrorInWalk(t *testing.T)
 
 	walk := func() (bool, []DecisionStep, error) {
 		var steps []DecisionStep
-		allowed, _, err := f.authz.walkDelegationChain(context.Background(), record, ActionRead, "template.read", sourceAgent, true, store.RoleScopeProject, f.projectAlpha.ID, &steps)
+		allowed, _, err := f.authz.WalkDelegationChain(context.Background(), record, ActionRead, "template.read", sourceAgent, true, store.RoleScopeProject, f.projectAlpha.ID, &steps)
 		return allowed, steps, err
 	}
-	installAdmissionFault(t, f.authz, func() {
+	installAdmissionFault(t, &f.authz, func() {
 		allowed, steps, err := walk()
 		require.NoError(t, err)
 		require.True(t, allowed, "control: admitted delegator carries template.read, steps %+v", steps)
@@ -314,7 +315,7 @@ func TestRelationshipDelegatorExecutionAdmission_LookupErrorInWalk(t *testing.T)
 	allowed, steps, err := walk()
 	assert.False(t, allowed)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrProjectAccessDenied)
+	assert.ErrorIs(t, err, authz.ErrProjectAccessDenied)
 	require.NotEmpty(t, steps)
 	last := steps[len(steps)-1]
 	assert.Equal(t, "delegation_ceiling_error", last.Step)

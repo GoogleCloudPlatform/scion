@@ -33,7 +33,6 @@ var (
 	artifactRequestReviewDelegator bool
 	artifactRequestReviewNote      string
 	artifactRequestReviewWithdraw  bool
-	artifactRequestReviewJSON      bool
 )
 
 var artifactRequestReviewCmd = &cobra.Command{
@@ -75,7 +74,7 @@ Examples:
 			Delegator: artifactRequestReviewDelegator,
 			Note:      artifactRequestReviewNote,
 			Withdraw:  artifactRequestReviewWithdraw,
-			JSON:      artifactRequestReviewJSON || isJSONOutput(),
+			JSON:      isJSONOutput(),
 		})
 	},
 }
@@ -85,7 +84,6 @@ func init() {
 	artifactRequestReviewCmd.Flags().BoolVar(&artifactRequestReviewDelegator, "delegator", false, "Request a review from the agent's delegating user (agent mode only)")
 	artifactRequestReviewCmd.Flags().StringVar(&artifactRequestReviewNote, "note", "", "Optional message for the reviewer (at most 1000 characters)")
 	artifactRequestReviewCmd.Flags().BoolVar(&artifactRequestReviewWithdraw, "withdraw", false, "Withdraw the open review request for each --user")
-	artifactRequestReviewCmd.Flags().BoolVar(&artifactRequestReviewJSON, "json", false, "Print the raw JSON response")
 	artifactCmd.AddCommand(artifactRequestReviewCmd)
 }
 

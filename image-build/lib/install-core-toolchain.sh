@@ -157,12 +157,17 @@ ensure_google_keyring() {
 # Playwright's browser registry to it). Its codec graph largely overlaps
 # chromium and playwright-deps, so --no-install-recommends adds ~3 MiB on
 # core-base.
+#
+# The shellcheck linter checks shell scripts locally in agent containers
+# (matching CI's shellcheck job) without rootless downloads or CI round-trips;
+# it adds 0 new transitive dependencies on Debian trixie (~34 MiB installed on
+# amd64).
 COMMON_PACKAGES="
   tmux ca-certificates libexpat1 zlib1g python3 python3-venv make g++ man-db
   curl wget dnsutils less jq bc unzip rsync ripgrep procps psmisc lsof socat
   sudo fzf zsh gnupg2 iptables ipset iproute2 aggregate nano vim openssh-client
   lsb-release dbus-x11 gnome-keyring libsecret-1-0 libsecret-tools tzdata
-  ffmpeg
+  ffmpeg shellcheck
 "
 
 step_apt_common() {

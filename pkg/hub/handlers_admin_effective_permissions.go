@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -99,7 +100,7 @@ func (s *Server) handleAdminEffectivePermissions(w http.ResponseWriter, r *http.
 	)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrUnsupportedPrincipalKind):
+		case errors.Is(err, authz.ErrUnsupportedPrincipalKind):
 			BadRequest(w, "unsupported principal type")
 		case errors.Is(err, store.ErrNotFound):
 			NotFound(w, "Project")

@@ -452,7 +452,7 @@ func TestPatchAgentLabels_Authorization(t *testing.T) {
 	t.Run("federated and delegated agent callers are refused explicitly on merge and PATCH routes", func(t *testing.T) {
 		ctx := context.Background()
 		fedIdent := NewFederatedAgentIdentity("https://peer.example", tid("lbl-fed-agent"), f.project.ID, "fed-agent", f.owner.ID, []string{f.owner.ID}, nil)
-		delegatedIdent := &DelegatedAgentIdentity{agentID: tid("lbl-delegated-agent")}
+		delegatedIdent := newTestDelegatedAgentIdentity(tid("lbl-delegated-agent"), "", "", "")
 
 		identities := []struct {
 			name string
@@ -915,7 +915,7 @@ func TestPatchAgentLabels_PatchAgentPreReadBodyLimit(t *testing.T) {
 	t.Run("agent caller pre-read restores r.Body for downstream readers", func(t *testing.T) {
 		payload := []byte(`{"labels":{"env":"hacked"}}`)
 		req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+f.agent.ID, bytes.NewReader(payload))
-		req = req.WithContext(contextWithIdentity(req.Context(), &DelegatedAgentIdentity{agentID: f.agent.ID}))
+		req = req.WithContext(contextWithIdentity(req.Context(), newTestDelegatedAgentIdentity(f.agent.ID, "", "", "")))
 		rec := httptest.NewRecorder()
 		f.srv.applyAgentUpdate(rec, req, f.agent)
 
@@ -1284,8 +1284,8 @@ func TestPatchAgentLabels_CreatorAgentMatrix(t *testing.T) {
 			target *store.Agent
 		}{
 			{"federated_agent", NewFederatedAgentIdentity("https://peer.example", fedID, f.project.ID, "fed", f.owner.ID, []string{f.owner.ID}, nil), fedTarget},
-			{"agent_delegated", &DelegatedAgentIdentity{agentID: delID, authorizingUserID: f.owner.ID}, delTarget},
-			{"hub_delivery", &hubDeliveryIdentity{agentID: hubDelID, deliveryProjectID: f.project.ID, deliveryAncestry: []string{f.owner.ID}}, hubDelTarget},
+			{"agent_delegated", newTestDelegatedAgentIdentity(delID, "", f.owner.ID, ""), delTarget},
+			{"hub_delivery", newTestHubDeliveryIdentity(t, &store.Agent{ID: hubDelID, ProjectID: f.project.ID, Ancestry: []string{f.owner.ID}}), hubDelTarget},
 		}
 		for _, tc := range identities {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1473,7 +1473,7 @@ func TestPatchAgentLabels_CreatorAgentMatrix(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				allowed, reason, err := f.srv.authzService.checkAgentHoldsPermissionFor(
+				allowed, reason, err := f.srv.authzService.CheckAgentHoldsPermissionFor(
 					ctx, tc.delegatorID, tc.permissionID, tc.scopeType, tc.scopeID, tc.creatorLabelEdit,
 				)
 				require.NoError(t, err)
@@ -1633,18 +1633,18 @@ func TestCreatorLabelEditHolds_Unit(t *testing.T) {
 		"cross-project target must be refused")
 	assert.False(t, creatorLabelEditHolds(parent, agentLabelsUpdateResource(sibling), ActionUpdate, permissionAgentUpdate),
 		"sibling must be refused")
-	assert.False(t, creatorLabelEditHolds(&hubDeliveryIdentity{agentID: parentID, deliveryProjectID: projID}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate),
+	assert.False(t, creatorLabelEditHolds(newTestHubDeliveryIdentity(t, &store.Agent{ID: parentID, ProjectID: projID}), agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate),
 		"hubDeliveryIdentity must be refused")
 
 	// creatorLabelCandidate refuses federated and delegated principals even when ID matches CreatedBy.
 	svc := NewAuthzService(nil, nil)
 	fed := NewFederatedAgentIdentity("https://peer.example", parentID, projID, "fed", ownerID, []string{ownerID}, nil)
-	_, ok := svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: fed}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok := svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: fed}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "federated agent must be refused")
-	_, ok = svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok = svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "non-local principal kind must be refused even with AgentIdentity")
-	_, ok = svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgentDelegated, ID: parentID, Identity: &DelegatedAgentIdentity{agentID: parentID}}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok = svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgentDelegated, ID: parentID, Identity: newTestDelegatedAgentIdentity(parentID, "", "", "")}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "delegated agent must be refused")
-	_, ok = svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok = svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.True(t, ok, "local agent creator must produce creator_label candidate")
 }

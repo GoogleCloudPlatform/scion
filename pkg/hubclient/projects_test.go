@@ -213,3 +213,50 @@ func TestProjectsDeleteWithResult_StorageKept(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectsUpdate_LabelsMergeJSON(t *testing.T) {
+	var rawBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/projects/p1" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&rawBody); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"p1","name":"P1","slug":"p1"}`))
+	}))
+	defer server.Close()
+
+	branch := "develop"
+	empty := ""
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Projects().Update(context.Background(), "p1", &UpdateProjectRequest{
+		Labels: map[string]*string{
+			"scion.dev/default-branch": &branch,
+			"marker":                   &empty,
+			"removed":                  nil,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+
+	lbls, ok := rawBody["labels"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("labels field missing or wrong type: %#v", rawBody)
+	}
+	if got := lbls["scion.dev/default-branch"]; got != "develop" {
+		t.Errorf("default-branch = %#v, want %q", got, "develop")
+	}
+	if got := lbls["marker"]; got != "" {
+		t.Errorf("marker = %#v, want empty string", got)
+	}
+	removedVal, hasRemoved := lbls["removed"]
+	if !hasRemoved || removedVal != nil {
+		t.Errorf("removed = (%#v, present=%v), want (nil, true)", removedVal, hasRemoved)
+	}
+}

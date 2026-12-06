@@ -1739,13 +1739,14 @@ type V1GitHubAppConfig struct {
 // V1JiraConfig holds the Jira Cloud site configuration in settings.yaml format.
 // Secret material (webhook secret, service account credentials) is never stored here.
 type V1JiraConfig struct {
-	SiteURL         string `json:"site_url,omitempty" yaml:"site_url,omitempty" koanf:"site_url"`
-	CloudID         string `json:"cloud_id,omitempty" yaml:"cloud_id,omitempty" koanf:"cloud_id"`
-	WebhooksEnabled bool   `json:"webhooks_enabled,omitempty" yaml:"webhooks_enabled,omitempty" koanf:"webhooks_enabled"`
-	MCPEnabled      bool   `json:"mcp_enabled,omitempty" yaml:"mcp_enabled,omitempty" koanf:"mcp_enabled"`
-	MCPURL          string `json:"mcp_url,omitempty" yaml:"mcp_url,omitempty" koanf:"mcp_url"`
-	APIBaseURL      string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty" koanf:"api_base_url"`
-	AuthURL         string `json:"auth_url,omitempty" yaml:"auth_url,omitempty" koanf:"auth_url"`
+	SiteURL                    string `json:"site_url,omitempty" yaml:"site_url,omitempty" koanf:"site_url"`
+	CloudID                    string `json:"cloud_id,omitempty" yaml:"cloud_id,omitempty" koanf:"cloud_id"`
+	WebhooksEnabled            bool   `json:"webhooks_enabled,omitempty" yaml:"webhooks_enabled,omitempty" koanf:"webhooks_enabled"`
+	MCPEnabled                 bool   `json:"mcp_enabled,omitempty" yaml:"mcp_enabled,omitempty" koanf:"mcp_enabled"`
+	MCPURL                     string `json:"mcp_url,omitempty" yaml:"mcp_url,omitempty" koanf:"mcp_url"`
+	APIBaseURL                 string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty" koanf:"api_base_url"`
+	AuthURL                    string `json:"auth_url,omitempty" yaml:"auth_url,omitempty" koanf:"auth_url"`
+	AllowNonAtlassianEndpoints bool   `json:"allow_non_atlassian_endpoints,omitempty" yaml:"allow_non_atlassian_endpoints,omitempty" koanf:"allow_non_atlassian_endpoints"`
 }
 
 // V1SCIMConfig holds non-secret SCIM 2.0 provisioning configuration in settings.yaml format.
@@ -1999,6 +2000,10 @@ type V1ServerHubConfig struct {
 	// public_url stays the public URL of record. File/env only: the
 	// server-config API refuses it in every mode (HubInternalURLKey).
 	InternalURL string `json:"internal_url,omitempty" yaml:"internal_url,omitempty" koanf:"internal_url"`
+	// PublicIngress configures server.hub.public_ingress (ptone/scion#11037).
+	// Operator-only (file/env): the server-config API refuses writes in every
+	// mode and blanks it on GET (HubPublicIngressKey).
+	PublicIngress *V1ServerHubPublicIngressConfig `json:"public_ingress,omitempty" yaml:"public_ingress,omitempty" koanf:"public_ingress"`
 	// MonitoringDashboardURL is an optional absolute http(s) URL of an
 	// external monitoring dashboard; the Health page links to it when set.
 	// See ValidateMonitoringDashboardURL.
@@ -3200,6 +3205,12 @@ type V1SecretsConfig struct {
 	GCPProjectID            string   `json:"gcp_project_id,omitempty" yaml:"gcp_project_id,omitempty" koanf:"gcp_project_id"`
 	GCPCredentials          string   `json:"gcp_credentials,omitempty" yaml:"gcp_credentials,omitempty" koanf:"gcp_credentials"`
 	GCPReplicationLocations []string `json:"gcp_replication_locations,omitempty" yaml:"gcp_replication_locations,omitempty" koanf:"gcp_replication_locations"`
+}
+
+// V1ServerHubPublicIngressConfig represents server.hub.public_ingress in v1 settings.
+type V1ServerHubPublicIngressConfig struct {
+	URL                string   `json:"url,omitempty" yaml:"url,omitempty" koanf:"url"`
+	DisabledCategories []string `json:"disabled_categories,omitempty" yaml:"disabled_categories,omitempty" koanf:"disabled_categories"`
 }
 
 // V1ServerHubChatConfig holds web chat server limits (server.hub.chat).
@@ -5177,6 +5188,12 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.InternalURL != "" {
 			gc.Hub.InternalURL = v1.Hub.InternalURL
 		}
+		if v1.Hub.PublicIngress != nil {
+			gc.Hub.PublicIngress.URL = v1.Hub.PublicIngress.URL
+			if len(v1.Hub.PublicIngress.DisabledCategories) > 0 {
+				gc.Hub.PublicIngress.DisabledCategories = append([]string(nil), v1.Hub.PublicIngress.DisabledCategories...)
+			}
+		}
 		if v1.Hub.MonitoringDashboardURL != "" {
 			gc.Hub.MonitoringDashboardURL = v1.Hub.MonitoringDashboardURL
 		}
@@ -5774,6 +5791,7 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		gc.Jira.MCPURL = v1.Jira.MCPURL
 		gc.Jira.APIBaseURL = v1.Jira.APIBaseURL
 		gc.Jira.AuthURL = v1.Jira.AuthURL
+		gc.Jira.AllowNonAtlassianEndpoints = v1.Jira.AllowNonAtlassianEndpoints
 	}
 
 	// SCIM
@@ -5913,6 +5931,12 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			AllowedHeaders: gc.Hub.CORSAllowedHeaders,
 			MaxAge:         gc.Hub.CORSMaxAge,
 		},
+	}
+	if gc.Hub.PublicIngress.URL != "" || len(gc.Hub.PublicIngress.DisabledCategories) > 0 {
+		v1Hub.PublicIngress = &V1ServerHubPublicIngressConfig{
+			URL:                gc.Hub.PublicIngress.URL,
+			DisabledCategories: append([]string(nil), gc.Hub.PublicIngress.DisabledCategories...),
+		}
 	}
 	if gc.Hub.TestIdentities != nil {
 		ti := &V1TestIdentitiesConfig{
@@ -6307,15 +6331,16 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	}
 
 	// Jira config
-	if gc.Jira.SiteURL != "" || gc.Jira.CloudID != "" || gc.Jira.WebhooksEnabled || gc.Jira.MCPEnabled || gc.Jira.MCPURL != "" || gc.Jira.APIBaseURL != "" || gc.Jira.AuthURL != "" {
+	if gc.Jira.SiteURL != "" || gc.Jira.CloudID != "" || gc.Jira.WebhooksEnabled || gc.Jira.MCPEnabled || gc.Jira.MCPURL != "" || gc.Jira.APIBaseURL != "" || gc.Jira.AuthURL != "" || gc.Jira.AllowNonAtlassianEndpoints {
 		v1.Jira = &V1JiraConfig{
-			SiteURL:         gc.Jira.SiteURL,
-			CloudID:         gc.Jira.CloudID,
-			WebhooksEnabled: gc.Jira.WebhooksEnabled,
-			MCPEnabled:      gc.Jira.MCPEnabled,
-			MCPURL:          gc.Jira.MCPURL,
-			APIBaseURL:      gc.Jira.APIBaseURL,
-			AuthURL:         gc.Jira.AuthURL,
+			SiteURL:                    gc.Jira.SiteURL,
+			CloudID:                    gc.Jira.CloudID,
+			WebhooksEnabled:            gc.Jira.WebhooksEnabled,
+			MCPEnabled:                 gc.Jira.MCPEnabled,
+			MCPURL:                     gc.Jira.MCPURL,
+			APIBaseURL:                 gc.Jira.APIBaseURL,
+			AuthURL:                    gc.Jira.AuthURL,
+			AllowNonAtlassianEndpoints: gc.Jira.AllowNonAtlassianEndpoints,
 		}
 	}
 
@@ -7036,7 +7061,6 @@ type MigrationResult struct {
 	BackupPath       string   `json:"backup_path"`        // path of backup file created
 	Format           string   `json:"format"`             // "legacy" or "versioned" (already up-to-date)
 	Warnings         []string `json:"warnings"`           // deprecation warnings from AdaptLegacySettings
-	StateMigrated    bool     `json:"state_migrated"`     // true if hub.lastSyncedAt was moved to state.yaml
 	ServerMigrated   bool     `json:"server_migrated"`    // true if server.yaml was merged into settings
 	ServerBackupPath string   `json:"server_backup_path"` // path of server.yaml backup created
 	WasJSON          bool     `json:"was_json"`           // true if source was .json format
@@ -8176,13 +8200,6 @@ func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*Mi
 		}
 	}
 
-	// 5. Handle hub.lastSyncedAt: migrate to state.yaml (written in step 7b,
-	// once the output has passed every check, so a failed migration leaves
-	// nothing changed).
-	if legacy.Hub != nil && legacy.Hub.LastSyncedAt != "" {
-		result.StateMigrated = true
-	}
-
 	// 6. Validate the output
 	outputData, err := yamlv3.Marshal(vs)
 	if err != nil {
@@ -8241,18 +8258,6 @@ func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*Mi
 	// 7. If dryRun, return result without writing
 	if dryRun {
 		return result, nil
-	}
-
-	// 7b. Write hub.lastSyncedAt to state.yaml (see step 5).
-	if result.StateMigrated {
-		state, err := LoadProjectState(dir)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load project state: %w", err)
-		}
-		state.LastSyncedAt = legacy.Hub.LastSyncedAt
-		if err := saveProjectStateLocked(lock, dir, state); err != nil {
-			return nil, fmt.Errorf("failed to save project state: %w", err)
-		}
 	}
 
 	// 8. Back up the original settings file, leaving it in place.

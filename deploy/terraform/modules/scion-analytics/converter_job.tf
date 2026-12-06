@@ -96,5 +96,6 @@ resource "google_cloud_run_v2_job" "trajectory_converter" {
   depends_on = [
     google_storage_bucket_iam_member.converter_object_viewer,
     google_storage_bucket_iam_member.converter_object_creator,
+    google_storage_bucket_iam_member.converter_folder_creator,
   ]
 }

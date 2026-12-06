@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 var bundleHookTestRelPaths = []string{
@@ -562,10 +563,10 @@ func TestHarnessConfigEnv_ReservedLifecycleKeysIgnored(t *testing.T) {
 		opts := api.StartOptions{}
 		overlay, _ := resolveAuthEnvOverlay(&opts, vs, "", "hc-settings")
 		if _, ok := opts.Env["SCION_HOOKS_DIR"]; ok {
-			t.Errorf("opts.Env retained SCION_HOOKS_DIR: %v", opts.Env)
+			t.Errorf("opts.Env retained SCION_HOOKS_DIR: %s", testutil.FormatEnvMap(opts.Env))
 		}
 		if _, ok := overlay["SCION_HOOKS_DIR"]; ok {
-			t.Errorf("auth overlay retained SCION_HOOKS_DIR: %v", overlay)
+			t.Errorf("auth overlay retained SCION_HOOKS_DIR: %s", testutil.FormatEnvMap(overlay))
 		}
 		if opts.Env["KEEP_ME"] != "1" {
 			t.Errorf("KEEP_ME = %q, want 1", opts.Env["KEEP_ME"])

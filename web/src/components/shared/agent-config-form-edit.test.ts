@@ -874,6 +874,105 @@ describe('Resources: removing a stored value', () => {
       resources: { requests: { cpu: '1', memory: '2Gi' } },
     });
   });
+
+  // ptone/scion#6939: a broker with clearedFields but not
+  // clearedResourceSubfields sets clearNeedsReincarnate=false and
+  // subfieldClearUnsupported=true. Emptying every stored sub-field sends
+  // resources: null (a whole-key clear), which applies at the next start;
+  // only a partial removal waits for a reincarnation.
+  const clearedFieldsOnly = (phase: 'stopped' | 'running'): AgentEditability =>
+    hubEditability(phase, {
+      'config.resources': {
+        tier: 'T1',
+        disposition: phase === 'running' ? 'held' : 'now',
+        subfieldClearUnsupported: true,
+      },
+    });
+
+  it('clearedFields-only broker (stopped): whole-key clear shows no reincarnation note', async () => {
+    const el = await mount('stopped', { values: stored }, clearedFieldsOnly('stopped'));
+    for (const name of ['requests.cpu', 'requests.memory', 'limits.cpu'])
+      await setSub(el, name, '');
+    expect(el.collectConfigPatch()).toEqual({ resources: null });
+    expect(note(el)).toBeNull();
+  });
+
+  it('clearedFields-only broker (running/held): whole-key clear shows no reincarnation note', async () => {
+    const el = await mount('stopped', { values: stored }, clearedFieldsOnly('stopped'));
+    for (const name of ['requests.cpu', 'requests.memory', 'limits.cpu'])
+      await setSub(el, name, '');
+    expect(el.collectConfigPatch()).toEqual({ resources: null });
+    el.editability = clearedFieldsOnly('running');
+    await el.updateComplete;
+    expect(field(el, 'config.resources').dataset.disposition).toBe('held');
+    expect(note(el)).toBeNull();
+  });
+
+  it('clearedFields-only broker (stopped): partial sub-field clear still shows reincarnation note', async () => {
+    const el = await mount('stopped', { values: stored }, clearedFieldsOnly('stopped'));
+    await setSub(el, 'limits.cpu', '');
+    expect(el.collectConfigPatch()).toEqual({
+      resources: { requests: { cpu: '1', memory: '2Gi' } },
+    });
+    expect(note(el)).not.toBeNull();
+    expect(note(el)!.textContent).toContain('reincarnation');
+  });
+
+  it('clearedFields-only broker (running/held): partial sub-field clear still shows reincarnation note', async () => {
+    const el = await mount('stopped', { values: stored }, clearedFieldsOnly('stopped'));
+    await setSub(el, 'limits.cpu', '');
+    el.editability = clearedFieldsOnly('running');
+    await el.updateComplete;
+    expect(field(el, 'config.resources').dataset.disposition).toBe('held');
+    expect(note(el)).not.toBeNull();
+    expect(note(el)!.textContent).toContain('holds the whole resources edit until a reincarnation');
+  });
+
+  it('clearedFields-only broker (stopped): emptying the only stored sub-field while setting another is a partial clear', async () => {
+    const el = await mount(
+      'stopped',
+      { values: { resources: { limits: { cpu: '4' } } } },
+      clearedFieldsOnly('stopped')
+    );
+    await setSub(el, 'limits.cpu', '');
+    expect(el.collectConfigPatch()).toEqual({ resources: null });
+    expect(note(el)).toBeNull();
+    await setSub(el, 'requests.cpu', '1');
+    expect(el.collectConfigPatch()).toEqual({ resources: { requests: { cpu: '1' } } });
+    expect(note(el)).not.toBeNull();
+    expect(note(el)!.textContent).toContain('reincarnation');
+  });
+
+  it('held whole-key clear on a broker without clearedFields shows reincarnation note', async () => {
+    const el = await mount('stopped', { values: stored }, unsupported);
+    for (const name of ['requests.cpu', 'requests.memory', 'limits.cpu'])
+      await setSub(el, name, '');
+    expect(el.collectConfigPatch()).toEqual({ resources: null });
+    el.editability = hubEditability('running', {
+      'config.resources': {
+        tier: 'T1',
+        disposition: 'held',
+        clearNeedsReincarnate: true,
+        subfieldClearUnsupported: true,
+      },
+    });
+    await el.updateComplete;
+    expect(field(el, 'config.resources').dataset.disposition).toBe('held');
+    expect(note(el)).not.toBeNull();
+    expect(note(el)!.textContent).toContain('holds the whole resources edit until a reincarnation');
+  });
+
+  it('unprovisioned agent (neither flag set) shows no note for whole or partial clear', async () => {
+    const unprovisioned = hubEditability('created', {
+      'config.resources': { tier: 'T1', disposition: 'now' },
+    });
+    const el = await mount('created', { values: stored }, unprovisioned);
+    await setSub(el, 'limits.cpu', '');
+    expect(note(el)).toBeNull();
+    for (const name of ['requests.cpu', 'requests.memory']) await setSub(el, name, '');
+    expect(el.collectConfigPatch()).toEqual({ resources: null });
+    expect(note(el)).toBeNull();
+  });
 });
 
 describe('Clear on a field that only inherits', () => {

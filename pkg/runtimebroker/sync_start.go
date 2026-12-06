@@ -249,7 +249,7 @@ func (ss *syncStart) takeName(opts api.StartOptions) error {
 	if ss.projectPath == "" {
 		return nil
 	}
-	if err := writeLaunchMarker(ss.projectPath, ss.sharedWorkspace, ss.key.Slug, ss.owner); err != nil {
+	if err := writeLaunchMarkerForProject(ss.projectPath, ss.key.ProjectID, ss.sharedWorkspace, ss.key.Slug, ss.owner); err != nil {
 		// Without the marker the failure cleanup can never confirm
 		// ownership and would leave the files behind, so fail here, as
 		// runLaunch does, rather than start with no way to clean up. Clear
@@ -286,7 +286,7 @@ func (ss *syncStart) ownsName() bool {
 	if ss.projectPath == "" {
 		return false
 	}
-	return launchMarkerMatches(ss.projectPath, ss.sharedWorkspace, ss.key.Slug, ss.owner)
+	return launchMarkerMatchesForProject(ss.projectPath, ss.key.ProjectID, ss.sharedWorkspace, ss.key.Slug, ss.owner)
 }
 
 // testHookNameRegistrationBeforeBegin, when set (tests only), runs in
@@ -316,7 +316,7 @@ func (ss *syncStart) finish() {
 		testHookSyncStartFinish(ss.key)
 	}
 	if ss.projectPath != "" {
-		removeLaunchMarkerIfMatches(ss.projectPath, ss.sharedWorkspace, ss.key.Slug, ss.owner)
+		removeLaunchMarkerIfMatchesForProject(ss.projectPath, ss.key.ProjectID, ss.sharedWorkspace, ss.key.Slug, ss.owner)
 	}
 	if ss.registry != nil && !ss.handedOff {
 		ss.registry.Finish(ss.key, ss.rec)

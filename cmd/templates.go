@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
-	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -793,12 +794,7 @@ func cloneLocalTemplate(srcPath, destName string, destGlobal bool) error {
 		return err
 	}
 
-	destPath := filepath.Join(destTemplatesDir, destName)
-	if _, err := os.Stat(destPath); err == nil {
-		return fmt.Errorf("template %s already exists at %s", destName, destPath)
-	}
-
-	return util.CopyDir(srcPath, destPath)
+	return config.CopyTemplateDir(srcPath, destTemplatesDir, destName)
 }
 
 // cloneFromHubTemplate pulls a Hub template and clones it locally.
@@ -817,8 +813,17 @@ func cloneFromHubTemplate(hubCtx *HubContext, match *TemplateMatch, destName str
 	}
 
 	destPath := filepath.Join(destTemplatesDir, destName)
-	if _, err := os.Stat(destPath); err == nil {
-		return fmt.Errorf("template %s already exists at %s", destName, destPath)
+	if dir, oErr := scionfs.Open(destTemplatesDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}); oErr == nil {
+		exists, eErr := dir.Exists(destName)
+		_ = dir.Close()
+		if eErr != nil {
+			return eErr
+		}
+		if exists {
+			return fmt.Errorf("template %s already exists at %s", destName, destPath)
+		}
+	} else if !errors.Is(oErr, fs.ErrNotExist) {
+		return oErr
 	}
 
 	// Pull directly to destination path
@@ -1439,11 +1444,16 @@ func warnInvalidLocalTemplateAgentConfig(root *os.Root, templateName string, fil
 	for _, f := range files {
 		present[f.Path] = true
 	}
+	dir, err := scionfs.FromRoot(root, templateName, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
 	for _, cfgName := range []string{"scion-agent.yaml", "scion-agent.yml", "scion-agent.json"} {
 		if !present[cfgName] {
 			continue
 		}
-		data, err := root.ReadFile(cfgName)
+		data, err := dir.ReadFile(cfgName)
 		if err != nil {
 			return
 		}
@@ -1454,6 +1464,9 @@ func warnInvalidLocalTemplateAgentConfig(root *os.Root, templateName string, fil
 		}
 		if len(findings) > 0 {
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", config.FormatAgentConfigValidationError(templateName, cfgName, findings))
+		}
+		for _, w := range config.TemplateAgentConfigWarnings(cfgName, data) {
+			fmt.Fprintf(os.Stderr, "Warning: template %s: agent config %s: %s\n", templateName, cfgName, w)
 		}
 		return
 	}
@@ -1979,13 +1992,28 @@ func runTemplateStatus(cmd *cobra.Command, args []string) error {
 // deprecated hubAccess.scopes and emits a warning to stderr. Agent authorization
 // is now controlled by the --role flag; hubAccess.scopes are ignored at dispatch.
 func warnDeprecatedHubAccessScopes(name, templatePath string) {
-	configPath := config.GetScionAgentConfigPath(templatePath)
-	if configPath == "" {
+	dir, err := scionfs.Open(templatePath, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
 		return
 	}
+	defer func() { _ = dir.Close() }()
 
-	data, err := os.ReadFile(configPath)
-	if err != nil {
+	var (
+		cfgName string
+		data    []byte
+	)
+	for _, candidate := range []string{"scion-agent.yaml", "scion-agent.yml", "scion-agent.json"} {
+		b, rErr := dir.ReadFile(candidate)
+		if rErr == nil {
+			cfgName = candidate
+			data = b
+			break
+		}
+		if !errors.Is(rErr, fs.ErrNotExist) {
+			return
+		}
+	}
+	if cfgName == "" {
 		return
 	}
 
@@ -1996,7 +2024,7 @@ func warnDeprecatedHubAccessScopes(name, templatePath string) {
 			Scopes []string `json:"scopes" yaml:"scopes"`
 		} `json:"hubAccess" yaml:"hubAccess"`
 	}
-	ext := filepath.Ext(configPath)
+	ext := filepath.Ext(cfgName)
 	if ext == ".yaml" || ext == ".yml" {
 		if yamlErr := yaml.Unmarshal(data, &raw); yamlErr != nil {
 			return

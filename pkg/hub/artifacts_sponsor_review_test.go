@@ -508,10 +508,10 @@ func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 	require.True(t, homeRead().Allowed, "control without the fault: CheckAccess allows the home read")
 	require.True(t, host.Authorize(asDelegator, f.home, artifacts.PermissionRead), "control without the fault: Authorize allows")
 
-	orig := f.srv.authzService.store
+	orig := f.srv.authzService.Store()
 	fault := &principalBindingFaultStore{Store: orig, userID: f.delegator}
-	f.srv.authzService.store = fault
-	t.Cleanup(func() { f.srv.authzService.store = orig })
+	f.srv.setTestAuthzStore(fault)
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 	decision := homeRead()
 	require.Positive(t, fault.firedCount(), "the fault fired")
 	require.False(t, decision.Allowed, "under the fault: CheckAccess denies")
@@ -522,7 +522,7 @@ func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 	// missing one before any write decision.
 	assert.Equal(t, http.StatusNotFound, review(), "role lookup fault: the review is refused (the read fails closed)")
 
-	f.srv.authzService.store = orig
+	f.srv.setTestAuthzStore(orig)
 	assert.True(t, host.Authorize(asDelegator, f.home, artifacts.PermissionRead), "control: fault cleared, Authorize allows")
 	assert.Equal(t, http.StatusCreated, review(), "control: fault cleared")
 

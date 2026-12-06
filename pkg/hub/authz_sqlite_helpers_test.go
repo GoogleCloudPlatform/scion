@@ -457,7 +457,7 @@ func newFedFixture(t *testing.T, name string) *fedFixture {
 	f := newRPAFixture(t, "fed"+name)
 	owners := installAgentOwnerOverride(t, f.srv)
 	fs := newFederatedBindingStore(owners.asStore())
-	f.srv.authzService.store = fs.asStore()
+	f.srv.setTestAuthzStore(fs.asStore())
 	return &fedFixture{rpaFixture: f, fed: fs, owners: owners}
 }
 
@@ -484,9 +484,9 @@ func newRPAFixture(t *testing.T, name string) *rpaFixture {
 	}
 	createRS1Project(t, s, f.projectID, f.ownerID)
 	f.counting = newRPAStore(s)
-	orig := srv.authzService.store
-	srv.authzService.store = f.counting.asStore()
-	t.Cleanup(func() { srv.authzService.store = orig })
+	orig := srv.authzService.Store()
+	srv.setTestAuthzStore(f.counting.asStore())
+	t.Cleanup(func() { srv.setTestAuthzStore(orig) })
 	return f
 }
 
@@ -690,7 +690,7 @@ func (f *rpaFixture) evaluate(t *testing.T, kind rpaPrincipal, userID string, re
 	out.decision = serverDecidePerm(authz, ident, res, action, perm, true)
 
 	before := f.counting.calls(userID)
-	out.stageKind, _ = authz.relationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
+	out.stageKind, _ = authz.RelationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
 	stageReads := f.counting.calls(userID) - before
 
 	if kind == rpaUAT {
@@ -698,7 +698,7 @@ func (f *rpaFixture) evaluate(t *testing.T, kind rpaPrincipal, userID string, re
 		require.True(t, gated, "UAT request must reach the bearer gate")
 		before = f.counting.calls(userID)
 		var trace bearerGateTrace
-		out.gateDecision = authz.evaluateBearerGate(ctx, principal, in, res, TargetScopeEvidence{}, action, perm, &ProjectAdmissionCache{}, &trace)
+		out.gateDecision = authz.EvaluateBearerGate(ctx, principal, in, res, TargetScopeEvidence{}, action, perm, &ProjectAdmissionCache{}, &trace)
 		gateReads := f.counting.calls(userID) - before
 		out.gateAdmitted = out.gateDecision == nil
 
@@ -873,7 +873,7 @@ func (f *fedFixture) evaluate(t *testing.T, ident Identity, res Resource, perm s
 
 	var out fedOutcome
 	out.decision = serverDecidePerm(authz, ident, res, action, perm, true)
-	out.stageKind, _ = authz.relationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
+	out.stageKind, _ = authz.RelationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
 	out.admission, out.admErr = authz.ProjectTargetAdmission(ctx, principal, resourceProjectScope(res), perm, res, &ProjectAdmissionCache{})
 	return out
 }

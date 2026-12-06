@@ -307,7 +307,7 @@ func (s *Server) listSkills(w http.ResponseWriter, r *http.Request) {
 	// AccessScope with no matching terms, which authorizes nothing.
 	// A token's project set is further reduced by its boundary, and it must
 	// carry skill.list (checked above and again here).
-	scopeResult, err := s.authzService.resolveListScopesWithCeiling(ctx, identity, "project.list", "skill.list")
+	scopeResult, err := s.authzService.ResolveListScopesWithCeiling(ctx, identity, "project.list", "skill.list")
 	resolutionFailed := err != nil
 	if resolutionFailed {
 		// ptone/scion#1954: a principal-resolution error here (e.g. a

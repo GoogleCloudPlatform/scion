@@ -562,7 +562,7 @@ func oadCtx(t *testing.T, d *store.TestIdentityDelegation, passed, adminScope bo
 	ctx, identity := dlOfflineCtx(t, d, passed)
 	if passed {
 		offline := NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), adminScope)
-		ctx = ContextWithWorkloadDelegationState(ctx, NewWorkloadDelegationState(d, d.WorkloadSub, time.Time{}, "", true, offline))
+		ctx = ContextWithWorkloadDelegationState(ctx, NewWorkloadDelegationState(d, d.WorkloadSub, time.Time{}, "", offline))
 	}
 	return ctx, identity
 }
@@ -686,7 +686,7 @@ func TestRecheckOfflineAdminDelegationGrantor(t *testing.T) {
 		if passed {
 			offline = NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), adminScope)
 		}
-		return NewWorkloadDelegationState(d, x4AdminSub, time.Time{}, "", passed, offline)
+		return NewWorkloadDelegationState(d, x4AdminSub, time.Time{}, "", offline)
 	}
 	recheck := func(st *WorkloadDelegationState, permission string) error {
 		return e.s.WithTx(ctx, func(tx store.Store) error {
@@ -733,7 +733,7 @@ func TestRecheckOfflineAdminDelegationGrantor(t *testing.T) {
 	_, _, err = testinfra.RevokeDelegation(ctx, e.client, testinfra.RevokeDelegationInput{HubID: x2HubID, ID: d.ID, Operator: "oad-op"})
 	require.NoError(t, err)
 	d2 := e.offlineAdmin(t, 1)
-	st2 := NewWorkloadDelegationState(d2, x4AdminSub, time.Time{}, "", true,
+	st2 := NewWorkloadDelegationState(d2, x4AdminSub, time.Time{}, "",
 		NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), true))
 	require.NoError(t, recheck(st2, permissionTestIdentityIssueAdmin))
 	_, _, err = testinfra.RevokeDelegation(ctx, e.client, testinfra.RevokeDelegationInput{HubID: x2HubID, ID: d2.ID, Operator: "oad-op"})
@@ -744,7 +744,7 @@ func TestRecheckOfflineAdminDelegationGrantor(t *testing.T) {
 
 	// A forged super-admin-scope row with hub-admin gate state.
 	forged := e.forge(t, testIdentityDelegationSuperAdminScope)
-	st := NewWorkloadDelegationState(forged, x4AdminSub, time.Time{}, "", true,
+	st := NewWorkloadDelegationState(forged, x4AdminSub, time.Time{}, "",
 		NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeAdmin), true))
 	err = recheck(st, permissionTestIdentityIssueAdmin)
 	require.ErrorIs(t, err, errTestAdminIssuerNotLive)
@@ -1009,9 +1009,9 @@ func TestReservedOfflineGrantorID_NeverACaller(t *testing.T) {
 	k, err := e.srv.kindForPrincipal(ctx, reserved)
 	require.NoError(t, err)
 	assert.False(t, k.Found)
-	assert.False(t, k.isHuman())
-	assert.False(t, k.isTestIdentity())
-	assert.False(t, k.isTestAdmin())
+	assert.False(t, k.IsHuman())
+	assert.False(t, k.IsTestIdentity())
+	assert.False(t, k.IsTestAdmin())
 
 	token, _, err := e.srv.userTokenService.GenerateAccessTokenWithTTL(reserved, "", "reserved", store.UserRoleAdmin, ClientTypeAPI, 10*time.Minute)
 	require.NoError(t, err)

@@ -32,16 +32,12 @@ import (
 )
 
 // setWorkspaceMarker replaces a hub-managed workspace's .scion entry with a
-// marker file recording the given project identity.
+// regular file (retired marker format) to verify non-directory entries fail closed.
 func setWorkspaceMarker(t *testing.T, workspacePath, projectID, projectSlug string) {
 	t.Helper()
 	scionPath := filepath.Join(workspacePath, config.DotScion)
 	require.NoError(t, os.RemoveAll(scionPath))
-	require.NoError(t, config.WriteProjectMarker(scionPath, &config.ProjectMarker{
-		ProjectID:   projectID,
-		ProjectName: projectSlug,
-		ProjectSlug: projectSlug,
-	}))
+	require.NoError(t, os.WriteFile(scionPath, []byte("project-id: "+projectID+"\nproject-slug: "+projectSlug+"\n"), 0o644))
 }
 
 // setWorkspaceProjectIDFile replaces a hub-managed workspace's .scion entry
@@ -212,9 +208,9 @@ func TestSharedDirFiles_WorkspaceIdentityMatchingProjectRecord(t *testing.T) {
 			},
 		},
 		{
-			name: "marker file names the project",
+			name: "no .scion directory in hub-managed workspace",
 			identify: func(t *testing.T, workspacePath string, project *store.Project) {
-				setWorkspaceMarker(t, workspacePath, project.ID, project.Slug)
+				// Hub-managed workspaces have no .scion entry; identity is resolved from the project record.
 			},
 		},
 	}

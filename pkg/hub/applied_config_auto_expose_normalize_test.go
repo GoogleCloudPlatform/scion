@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -145,8 +146,8 @@ func TestAutoExposeEnvNormalize_MatchesReincarnate(t *testing.T) {
 			} else {
 				assert.Equal(t, tc.want, gotAE)
 			}
-			assert.Equal(t, map[string]string{"KEEP": "1"}, inlineEnv(got), "the stamp leaves InlineConfig.Env")
-			assert.Equal(t, map[string]string{"KEEP": "1"}, createInputsEnv(got), "CreateInputs is untouched")
+			testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1"}, inlineEnv(got), "the stamp leaves InlineConfig.Env")
+			testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1"}, createInputsEnv(got), "CreateInputs is untouched")
 			assert.Equal(t, "1", got.AppliedConfig.Env["KEEP"])
 
 			version := got.StateVersion
@@ -189,8 +190,8 @@ func TestAutoExposeEnvNormalize_LeavesOthersAlone(t *testing.T) {
 			assert.NotContains(t, log, "RE-DERIVE")
 
 			got := reloadAgent(t, s, agent.ID)
-			assert.Equal(t, wantApplied, got.AppliedConfig.Env)
-			assert.Equal(t, wantInline, inlineEnv(got))
+			testutil.AssertEnvMapEqual(t, wantApplied, got.AppliedConfig.Env)
+			testutil.AssertEnvMapEqual(t, wantInline, inlineEnv(got))
 			assert.Equal(t, agent.StateVersion, got.StateVersion, "no write")
 		})
 	}
@@ -248,11 +249,11 @@ func TestEnvCleanup_AutoExposeKeysExemptFromAllowlist(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, (&AppliedConfigEnvCleanupExecutor{Store: s}).Run(context.Background(), &buf, nil))
 
-	assert.Equal(t, derived, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, derived, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
 	rec, err := s.GetAgentReincarnation(context.Background(), recID)
 	require.NoError(t, err)
-	assert.Equal(t, derived, rec.PreviousAppliedConfig.Env, "previous snapshot")
-	assert.Equal(t, derived, rec.NewAppliedConfig.Env, "new snapshot")
+	testutil.AssertEnvMapEqual(t, derived, rec.PreviousAppliedConfig.Env, "previous snapshot")
+	testutil.AssertEnvMapEqual(t, derived, rec.NewAppliedConfig.Env, "new snapshot")
 }
 
 // TestAutoExposeEnvNormalize_LeavesInlineTZToTZCleanup pins F2:
@@ -268,7 +269,7 @@ func TestAutoExposeEnvNormalize_LeavesInlineTZToTZCleanup(t *testing.T) {
 
 	runAENormalize(t, s, nil)
 	got := reloadAgent(t, s, agent.ID)
-	assert.NotContains(t, inlineEnv(got), aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, inlineEnv(got), aeKey)
 	assert.Equal(t, "Asia/Tokyo", inlineEnv(got)[agentTZEnvKey], "normalization leaves TZ alone")
 
 	var buf bytes.Buffer
@@ -277,8 +278,8 @@ func TestAutoExposeEnvNormalize_LeavesInlineTZToTZCleanup(t *testing.T) {
 	got = reloadAgent(t, s, agent.ID)
 	assert.Equal(t, "Asia/Tokyo", got.AppliedConfig.ExplicitTimezone)
 	assert.True(t, got.AppliedConfig.ExplicitTimezoneLegacy)
-	assert.NotContains(t, inlineEnv(got), agentTZEnvKey)
-	assert.NotContains(t, inlineEnv(got), aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, inlineEnv(got), agentTZEnvKey)
+	testutil.AssertEnvMapNotContainsKey(t, inlineEnv(got), aeKey)
 }
 
 // projectLookupStore makes GetProject fail with err.
@@ -305,8 +306,8 @@ func TestAutoExposeEnvNormalize_ProjectLookup(t *testing.T) {
 		log := runAENormalize(t, &projectLookupStore{Store: s, err: store.ErrNotFound}, nil)
 		assert.Contains(t, log, "RE-DERIVE agent="+agent.ID)
 		got := reloadAgent(t, s, agent.ID)
-		assert.NotContains(t, inlineEnv(got), aeKey)
-		assert.NotContains(t, got.AppliedConfig.Env, aeKey)
+		testutil.AssertEnvMapNotContainsKey(t, inlineEnv(got), aeKey)
+		testutil.AssertEnvMapNotContainsKey(t, got.AppliedConfig.Env, aeKey)
 	})
 	t.Run("lookup error skips the agent", func(t *testing.T) {
 		_, s, _, agent := setupAENormalizeAgent(t, aeNormalizeAgent{
@@ -338,10 +339,10 @@ func TestAutoExposeEnvNormalize_TemplateIsNotATier(t *testing.T) {
 	})
 	fresh, _, err := srv.buildFreshAppliedConfig(context.Background(), agent, project, "")
 	require.NoError(t, err)
-	require.NotContains(t, fresh.Env, aeKey)
+	testutil.RequireEnvMapNotContainsKey(t, fresh.Env, aeKey)
 
 	runAENormalize(t, s, nil)
-	assert.NotContains(t, reloadAgent(t, s, agent.ID).AppliedConfig.Env, aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, reloadAgent(t, s, agent.ID).AppliedConfig.Env, aeKey)
 }
 
 // templateLookupStore makes GetTemplate fail with err.
@@ -367,8 +368,8 @@ func TestAutoExposeEnvNormalize_IgnoresTemplateLookup(t *testing.T) {
 	log := runAENormalize(t, &templateLookupStore{Store: s, err: errors.New("db down")}, nil)
 	assert.Contains(t, log, "re-derived auto-expose on 1 agent(s)")
 	got := reloadAgent(t, s, agent.ID)
-	assert.NotContains(t, inlineEnv(got), aeKey)
-	assert.NotContains(t, got.AppliedConfig.Env, aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, inlineEnv(got), aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, got.AppliedConfig.Env, aeKey)
 }
 
 // failingUpdateStore rejects every agent update.
@@ -408,8 +409,8 @@ func TestAutoExposeEnvNormalize_TouchesOnlyAutoExpose(t *testing.T) {
 	})
 	runAENormalize(t, s, nil)
 	got := reloadAgent(t, s, agent.ID)
-	assert.Equal(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x", "UNSOURCED_VAR": "y", "SCION_AUTO_EXPOSE_MODE": "all"}, got.AppliedConfig.Env)
-	assert.Equal(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x"}, inlineEnv(got))
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x", "UNSOURCED_VAR": "y", "SCION_AUTO_EXPOSE_MODE": "all"}, got.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x"}, inlineEnv(got))
 }
 
 // TestEnvCleanup_AutoExposeSecretStillStripped covers N1: the allowlist
@@ -425,7 +426,7 @@ func TestEnvCleanup_AutoExposeSecretStillStripped(t *testing.T) {
 	}))
 	var buf bytes.Buffer
 	require.NoError(t, (&AppliedConfigEnvCleanupExecutor{Store: s}).Run(context.Background(), &buf, nil))
-	assert.Equal(t, map[string]string{aeKey: "true"}, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{aeKey: "true"}, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
 }
 
 // TestAutoExposeEnvNormalize_RerunsThroughExecuteMigration runs the migration
@@ -453,7 +454,7 @@ func TestAutoExposeEnvNormalize_RerunsThroughExecuteMigration(t *testing.T) {
 	require.Equal(t, store.MaintenanceStatusCompleted, first.Status, first.Result)
 	assert.Contains(t, first.Result, "re-derived auto-expose on 1 agent(s)")
 	after := reloadAgent(t, s, agent.ID)
-	assert.NotContains(t, inlineEnv(after), aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, inlineEnv(after), aeKey)
 
 	second := runMigrationViaHandler(t, srv, s, key, `{}`)
 	require.Equal(t, store.MaintenanceStatusCompleted, second.Status, second.Result)
@@ -504,7 +505,7 @@ func TestAutoExposeEnvNormalize_RetriesVersionConflict(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, res.AgentsNormalized)
 		assert.Equal(t, 0, res.AgentsSkipped)
-		assert.NotContains(t, inlineEnv(reloadAgent(t, s, agent.ID)), aeKey)
+		testutil.AssertEnvMapNotContainsKey(t, inlineEnv(reloadAgent(t, s, agent.ID)), aeKey)
 	})
 	t.Run("re-read row no longer needs it", func(t *testing.T) {
 		_, s, _, agent := setupAENormalizeAgent(t, aeNormalizeAgent{
@@ -536,5 +537,5 @@ func TestAutoExposeEnvNormalize_ScansSoftDeletedAgents(t *testing.T) {
 	})
 	log := runAENormalize(t, s, nil)
 	assert.Contains(t, log, "RE-DERIVE agent="+agent.ID)
-	assert.NotContains(t, inlineEnv(reloadAgent(t, s, agent.ID)), aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, inlineEnv(reloadAgent(t, s, agent.ID)), aeKey)
 }

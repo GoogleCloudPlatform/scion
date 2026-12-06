@@ -1557,6 +1557,94 @@ func (s *Server) adoptExistingAgentBroker(ctx context.Context, w http.ResponseWr
 	return true
 }
 
+// persistExistingAgentAfterStart records the post-start runtime status of a
+// create-on-existing start/resume via UpdateAgentStatus (no whole-row
+// StateVersion CAS, matching writeStartedStatus in start_claim.go) so
+// concurrent metadata PATCHes or held config edits while the broker dispatch
+// is in flight never cause a version conflict that drops the status update or
+// clobbers those concurrent edits (ptone/scion#5725).
+//
+// Only when handleExistingAgent itself mutated RuntimeBrokerID (broker
+// adoption on a brokerless row) or AppliedConfig.Task/Attach (req.Task != "")
+// does it follow up with a targeted re-read-and-merge UpdateAgent retry for
+// those specific fields alone.
+func (s *Server) persistExistingAgentAfterStart(
+	ctx context.Context,
+	existingAgent *store.Agent,
+	op string,
+	adoptedBrokerID string,
+	task string,
+	attach bool,
+) error {
+	// Clear any exit reason/code and prior-generation remnants in memory before
+	// writing status and before serializing the HTTP response. Leaving Activity
+	// empty preserves any live activity (e.g. idle) the resumed container
+	// already reported before afterStart ran (ptone/scion#9859).
+	existingAgent.ExitReason = ""
+	existingAgent.ExitCode = nil
+	existingAgent.Activity = ""
+	existingAgent.ToolName = ""
+	existingAgent.Message = ""
+	existingAgent.StalledFromActivity = ""
+
+	if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
+		s.agentLifecycleLog.Warn("Failed to update agent status after "+op, "agent_id", existingAgent.ID, "error", err)
+		return err
+	}
+	if adoptedBrokerID == "" && task == "" {
+		return nil
+	}
+	if err := s.persistExistingAgentStartMetadata(ctx, existingAgent.ID, adoptedBrokerID, task, attach); err != nil {
+		s.agentLifecycleLog.Warn("Failed to update agent start metadata after "+op, "agent_id", existingAgent.ID, "error", err)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) persistExistingAgentStartMetadata(
+	ctx context.Context,
+	agentID string,
+	adoptedBrokerID string,
+	task string,
+	attach bool,
+) error {
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		latest, err := s.store.GetAgent(ctx, agentID)
+		if err != nil {
+			return err
+		}
+		if !latest.DeletedAt.IsZero() {
+			// Soft-deleted while dispatch was in flight: leave the row to the delete.
+			return nil
+		}
+		changed := false
+		if adoptedBrokerID != "" && latest.RuntimeBrokerID == "" {
+			latest.RuntimeBrokerID = adoptedBrokerID
+			changed = true
+		}
+		if task != "" {
+			cfg := cloneAppliedConfig(latest.AppliedConfig)
+			if cfg == nil {
+				cfg = &store.AgentAppliedConfig{}
+			}
+			cfg.Task = task
+			cfg.Attach = attach
+			latest.AppliedConfig = cfg
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		lastErr = s.store.UpdateAgent(ctx, latest)
+		if lastErr == nil || !errors.Is(lastErr, store.ErrVersionConflict) {
+			return lastErr
+		}
+	}
+	return lastErr
+}
+
 func (s *Server) handleExistingAgent(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -1690,8 +1778,13 @@ func (s *Server) handleExistingAgent(
 	// Branch 1: Suspended agents (or agents mid-idle-suspend claim that have not yet settled)
 	// with Resume=true are restarted in-place (not deleted), preserving harness state.
 	if !req.ProvisionOnly && req.Resume && (rest == string(state.PhaseSuspended) || existingAgent.IdleSuspendClaimActive) {
+		prevBrokerID := existingAgent.RuntimeBrokerID
 		if !s.adoptExistingAgentBroker(ctx, w, existingAgent, runtimeBrokerID) {
 			return existingAgentErrored
+		}
+		adoptedBrokerID := ""
+		if prevBrokerID == "" && existingAgent.RuntimeBrokerID != "" {
+			adoptedBrokerID = existingAgent.RuntimeBrokerID
 		}
 
 		dispatcher := s.GetDispatcher()
@@ -1746,29 +1839,8 @@ func (s *Server) handleExistingAgent(
 			if existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {
 				existingAgent.Phase = string(state.PhaseRunning)
 			}
-			// Clear any exit reason/code left from the prior generation —
-			// including a disruption reason recorded while the agent was still
-			// running (state.ExitReasonPreempted/ExitReasonEvicted) ahead of its
-			// pod actually stopping, which describes the old pod, not this one.
-			existingAgent.ExitReason = ""
-			existingAgent.ExitCode = nil
-			// The row read starting during the dispatch (beginStartDispatch),
-			// so clear the rest of the prior generation's remnants via
-			// UpdateAgentStatus (ClearTerminalRemnants). Leaving Activity empty
-			// preserves any live activity (e.g. idle) the resumed container
-			// already reported before afterStart ran (ptone/scion#9859).
-			existingAgent.Activity = ""
-			existingAgent.ToolName = ""
-			existingAgent.Message = ""
-			existingAgent.StalledFromActivity = ""
-			if softDeleted, err := s.persistDispatchedConfig(ctx, existingAgent); err != nil {
+			if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "resume", adoptedBrokerID, req.Task, req.Attach); err != nil {
 				afterErr = err
-				s.agentLifecycleLog.Warn("Failed to update agent config after resume", "agent_id", existingAgent.ID, "error", err)
-			} else if !softDeleted {
-				if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
-					afterErr = err
-					s.agentLifecycleLog.Warn("Failed to update agent status after resume", "agent_id", existingAgent.ID, "error", err)
-				}
 			}
 			return nil
 		}
@@ -1865,8 +1937,13 @@ func (s *Server) handleExistingAgent(
 
 		resumeInPlace, forcedRecovery := resumeInPlaceDecision(rest, req.Resume, req.ForceResume)
 		if resumeInPlace {
+			prevBrokerID := existingAgent.RuntimeBrokerID
 			if !s.adoptExistingAgentBroker(ctx, w, existingAgent, runtimeBrokerID) {
 				return existingAgentErrored
+			}
+			adoptedBrokerID := ""
+			if prevBrokerID == "" && existingAgent.RuntimeBrokerID != "" {
+				adoptedBrokerID = existingAgent.RuntimeBrokerID
 			}
 
 			dispatcher := s.GetDispatcher()
@@ -1926,29 +2003,8 @@ func (s *Server) handleExistingAgent(
 					return nil
 				}
 				existingAgent.Phase = string(state.PhaseRunning)
-				// Clear any exit reason/code left from the prior generation —
-				// including a disruption reason recorded while the agent was
-				// still running (state.ExitReasonPreempted/ExitReasonEvicted)
-				// ahead of its pod actually stopping, which describes the old
-				// pod, not this one.
-				existingAgent.ExitReason = ""
-				existingAgent.ExitCode = nil
-				// The row read starting during the dispatch
-				// (beginStartDispatch), so clear the rest of the prior
-				// generation's remnants here, as ClearTerminalRemnants does
-				// for a status write.
-				existingAgent.Activity = ""
-				existingAgent.ToolName = ""
-				existingAgent.Message = ""
-				existingAgent.StalledFromActivity = ""
-				if softDeleted, err := s.persistDispatchedConfig(ctx, existingAgent); err != nil {
+				if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "resume", adoptedBrokerID, req.Task, req.Attach); err != nil {
 					afterErr = err
-					s.agentLifecycleLog.Warn("Failed to update agent config after resume", "agent_id", existingAgent.ID, "error", err)
-				} else if !softDeleted {
-					if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
-						afterErr = err
-						s.agentLifecycleLog.Warn("Failed to update agent status after resume", "agent_id", existingAgent.ID, "error", err)
-					}
 				}
 				return nil
 			}
@@ -2220,8 +2276,13 @@ func (s *Server) handleExistingAgent(
 			rest == string(state.PhaseProvisioning)) {
 
 		// Recover RuntimeBrokerID from the freshly-resolved value if the stored one is empty.
+		prevBrokerID := existingAgent.RuntimeBrokerID
 		if !s.adoptExistingAgentBroker(ctx, w, existingAgent, runtimeBrokerID) {
 			return existingAgentErrored
+		}
+		adoptedBrokerID := ""
+		if prevBrokerID == "" && existingAgent.RuntimeBrokerID != "" {
+			adoptedBrokerID = existingAgent.RuntimeBrokerID
 		}
 
 		dispatcher := s.GetDispatcher()
@@ -2287,19 +2348,9 @@ func (s *Server) handleExistingAgent(
 				existingAgent.Phase == storedPhase {
 				existingAgent.Phase = string(state.PhaseRunning)
 			}
-			// Clear any exit reason/code left from the prior generation — see
-			// the equivalent clear in the resume branches above.
-			existingAgent.ExitReason = ""
-			existingAgent.ExitCode = nil
-			if softDeleted, err := s.persistDispatchedConfig(ctx, existingAgent); err != nil {
-				// Log but continue — agent was started.
+			if err := s.persistExistingAgentAfterStart(ctx, existingAgent, "start", adoptedBrokerID, req.Task, req.Attach); err != nil {
+				// Log (inside helper) and continue — agent was started.
 				afterErr = err
-				s.agentLifecycleLog.Warn("Failed to update agent config after start", "agent_id", existingAgent.ID, "error", err)
-			} else if !softDeleted {
-				if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
-					afterErr = err
-					s.agentLifecycleLog.Warn("Failed to update agent status after start", "agent_id", existingAgent.ID, "error", err)
-				}
 			}
 			return nil
 		}
@@ -3579,7 +3630,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 				if err != nil {
 					return false, err
 				}
-				if oc.allowsRow(ctx, ev.AllowProgeny, ownerRowScope(ev.ScopeID, agent.OwnerID)) {
+				if oc.AllowsRow(ctx, ev.AllowProgeny, ownerRowScope(ev.ScopeID, agent.OwnerID)) {
 					return true, nil
 				}
 			}
@@ -3592,7 +3643,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 				if err != nil {
 					return false, err
 				}
-				if oc.allowsSecretRow(ctx, sec.AllowProgeny, ownerRowScope(sec.ScopeID, agent.OwnerID)) {
+				if oc.AllowsSecretRow(ctx, sec.AllowProgeny, ownerRowScope(sec.ScopeID, agent.OwnerID)) {
 					return true, nil
 				}
 			}
@@ -3657,7 +3708,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 		if err != nil {
 			return false, err
 		}
-		if !oc.sharedChainWithheld(ctx) {
+		if !oc.SharedChainWithheld(ctx) {
 			progenySecrets, err := s.store.ListProgenySecrets(ctx, agent.Ancestry)
 			if err != nil {
 				return false, err

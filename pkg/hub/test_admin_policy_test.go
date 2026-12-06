@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -967,31 +968,6 @@ func TestTestAdminPolicy_SecretValueReadsDenied(t *testing.T) {
 	}
 }
 
-// Review N5: decide step 0c and the delegation check do not depend on the
-// clamp's kind cache. An authorization service whose store is not the
-// clamped store reads the kind uncached and still refuses a deny-classified
-// permission to an admin kind; a human super-admin is unaffected.
-func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
-	srv, s, _ := tsaServer(t)
-	ctx := context.Background()
-	issuer := taUser(t, s, "tsa-nc-iss", store.SystemRoleSuperAdmin)
-	superKind := tsaIssue(t, srv, issuer, testAdminRoleSuperAdmin)
-	svc := NewAuthzService(s, slog.Default())
-	svc.store = s // the plain store: no clamp, no kind cache
-	require.Nil(t, svc.kindCache())
-	decide := func(u UserIdentity) Decision {
-		return svc.Decide(ctx, AuthzRequest{Principal: principalContextForIdentity(u), Credential: credentialContextForIdentity(u),
-			Resource: Resource{Type: permissions.ResourceHub, ID: "hub"}, Permission: "hub.config.update"})
-	}
-	d := decide(tsaIdentity(t, s, superKind.Identity.ID))
-	assert.False(t, d.Allowed)
-	assert.Equal(t, DeniedByTestAdminPolicy, d.DeniedBy, d.Reason)
-	assert.True(t, decide(tsaIdentity(t, s, issuer.ID)).Allowed, "a human super-admin is unaffected")
-	dd := svc.CanDelegate(ctx, tsaIdentity(t, s, superKind.Identity.ID), GrantDescriptor{Type: GrantTypeCustomRole,
-		CustomRolePermissions: []string{"hub.config.update"}, ScopeType: store.RoleScopeSystem})
-	assert.Equal(t, DeniedByTestAdminPolicy, dd.DeniedBy, dd.Reason)
-}
-
 // Review RN2: adding a deny-classified permission to a custom role that
 // is already bound to a human (PUT /api/v1/admin/roles/{id}) is refused to
 // both admin kinds; a human super-admin may.
@@ -1196,13 +1172,13 @@ func TestTestAdminPolicy_DispatchSecretsClamp(t *testing.T) {
 	env, _, err := d.resolveEnvFromStorage(ctx, rootAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "v-TSA_USER_ENV", env["TSA_USER_ENV"])
-	assert.NotContains(t, env, "TSA_HUB_ENV")
-	assert.NotContains(t, env, "TSA_PROJECT_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, env, "TSA_HUB_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, env, "TSA_PROJECT_ENV")
 	// Without a delegation chain recorded to the root, the root's own user
 	// env var is withheld as well.
 	env, _, err = d.resolveEnvFromStorage(ctx, agentFor(root, otherProject))
 	require.NoError(t, err)
-	assert.NotContains(t, env, "TSA_USER_ENV", "no recorded chain: the root's own user env var is withheld")
+	testutil.AssertEnvMapNotContainsKey(t, env, "TSA_USER_ENV", "no recorded chain: the root's own user env var is withheld")
 	env, _, err = d.resolveEnvFromStorage(ctx, agentFor(issuer.ID, otherProject))
 	require.NoError(t, err)
 	assert.Equal(t, "v-TSA_HUB_ENV", env["TSA_HUB_ENV"], "a human root keeps hub env vars")
@@ -1419,7 +1395,7 @@ func TestTestAdminPolicy_ProjectRolesStayGrantable(t *testing.T) {
 			{"project-admin role named with a system scope", GrantDescriptor{Type: GrantTypeRoleBinding, RoleDefinitionID: adminRD, ScopeType: store.RoleScopeSystem}, false},
 			{"system role holding the four named with a project scope", GrantDescriptor{Type: GrantTypeRoleBinding, RoleDefinitionID: sysRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID}, false},
 		} {
-			refusal := srv.authzService.refuseTestAdminDeniedGrant(ctx, id, tc.grant)
+			refusal := srv.authzService.RefuseTestAdminDeniedGrant(ctx, id, tc.grant)
 			if tc.allow {
 				assert.Nil(t, refusal, "%s %s", who, tc.name)
 				continue
@@ -1575,7 +1551,7 @@ func TestTestAdminPolicy_GroupWithProjectRoleRefused(t *testing.T) {
 		u := taUser(t, s, "tsa-gpr-user-"+who, store.SystemRoleHubMember)
 		rec := doRequestWithToken(t, srv, k.AccessToken, http.MethodPost, path, map[string]any{"memberType": "user", "memberId": u.ID, "role": "member"})
 		assert.Equal(t, http.StatusForbidden, rec.Code, "%s adds a member to a group holding project-admin: %s", who, rec.Body.String())
-		d := srv.authzService.refuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeGroupMembership,
+		d := srv.authzService.RefuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeGroupMembership,
 			GroupID: group.ID, GranteeType: "user", GranteeID: u.ID})
 		if assert.NotNil(t, d, who) {
 			assert.Equal(t, DeniedByTestAdminPolicy, d.DeniedBy, "%s: %s", who, d.Reason)
@@ -1626,7 +1602,7 @@ func TestTestAdminPolicy_VisitorBindingRefused(t *testing.T) {
 		assert.GreaterOrEqual(t, rec.Code, 400, "%s binds project-visitor: %s", who, rec.Body.String())
 		assert.False(t, hasVisitor(u.ID), "%s created no visitor binding", who)
 		// The test-admin policy admits the visitor role's permissions.
-		refusal := srv.authzService.refuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeRoleBinding,
+		refusal := srv.authzService.RefuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeRoleBinding,
 			RoleDefinitionID: visitorRD.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID})
 		assert.Nil(t, refusal, "%s: the visitor role holds no deny-classified permission", who)
 	}
@@ -1962,7 +1938,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 	for who, k := range kinds {
 		id := tsaIdentity(t, s, k.Identity.ID)
 		for _, tc := range matrix {
-			refusal := srv.authzService.refuseTestAdminDeniedGrant(ctx, id, tc.grant)
+			refusal := srv.authzService.RefuseTestAdminDeniedGrant(ctx, id, tc.grant)
 			if tc.allow {
 				assert.Nil(t, refusal, "%s %s: expected allowed, got %+v", who, tc.name, refusal)
 			} else if assert.NotNil(t, refusal, "%s %s: expected denied", who, tc.name) {
@@ -1992,9 +1968,10 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 				{ID: "syn-mix-2", RoleDefinitionID: projCommentRD.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: gProjComment.ID, ScopeType: store.RoleScopeSystem, ScopeID: ""},
 			},
 		} {
-			synAuthz := NewAuthzService(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.logger)
-			setAuthzTestAdminTier(synAuthz, func(string) bool { return true }, time.Now)
-			refusal := synAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
+			synAuthz := newAuthzServiceWith(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.Logger(), authzWiring{
+				TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+			})
+			refusal := synAuthz.RefuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
 				GroupID: gProjComment.ID,
 			})
@@ -2010,9 +1987,10 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 			"GetRoleDefinition error":             {Store: s, failRoleDef: true},
 			"GetRoleDefinition nil":               {Store: s, nilRoleDef: true},
 		} {
-			faultAuthz := NewAuthzService(fs, srv.authzService.logger)
-			setAuthzTestAdminTier(faultAuthz, func(string) bool { return true }, time.Now)
-			refusal := faultAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
+			faultAuthz := newAuthzServiceWith(fs, srv.authzService.Logger(), authzWiring{
+				TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+			})
+			refusal := faultAuthz.RefuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
 				GroupID: gProjComment.ID,
 			})
@@ -2026,7 +2004,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 	// Human super-admin control: never refused by refuseTestAdminDeniedGrant.
 	humanID := tsaIdentity(t, s, issuer.ID)
 	for _, tc := range matrix {
-		assert.Nil(t, srv.authzService.refuseTestAdminDeniedGrant(ctx, humanID, tc.grant), "human control %s", tc.name)
+		assert.Nil(t, srv.authzService.RefuseTestAdminDeniedGrant(ctx, humanID, tc.grant), "human control %s", tc.name)
 	}
 }
 

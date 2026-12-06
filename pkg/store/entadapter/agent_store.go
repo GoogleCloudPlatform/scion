@@ -248,6 +248,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 	sa.LastDeliveryAt = copyTimePtr(a.LastDeliveryAt)
 	sa.LastAttachedAt = copyTimePtr(a.LastAttachedAt)
 	sa.IdleSuspendClaimUntil = copyTimePtr(a.IdleSuspendClaimUntil)
+	sa.AutoSuspendClaimReason = derefString(a.AutoSuspendClaimReason)
 	if a.StartedAt != nil {
 		sa.StartedAt = *a.StartedAt
 	}
@@ -2544,6 +2545,22 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	if !isAgentReport(su) && su.IfIdleSuspendCommit == nil &&
 		(su.Phase != "" || su.ContainerStatus == store.ContainerStatusStopQueued || su.SuspendReason != "") {
 		upd.ClearIdleSuspendClaimUntil()
+		upd.ClearAutoSuspendClaimReason()
+	}
+
+	// A routine broker heartbeat that neither changes phase nor activity
+	// (nor backfills an exit reason/code) on the locked row must not
+	// overwrite agents.message with a stale detail.message the Hub already
+	// cleared or replaced (ptone/scion#11061). AUTH_LOST notices are exempt
+	// because the container cannot reach the Hub directly to report them.
+	if statusOwned && isBrokerHeartbeat(su) && !su.Restore && su.Message != "" &&
+		!strings.HasPrefix(su.Message, "AUTH_LOST:") {
+		phaseChanged := su.Phase != "" && su.Phase != current.Phase
+		activityChanged := su.Activity != "" && su.Activity != current.Activity
+		exitBackfill := su.ExitReason != "" || su.ExitCode != nil
+		if !phaseChanged && !activityChanged && !exitBackfill {
+			su.Message = ""
+		}
 	}
 
 	if su.Message != "" {

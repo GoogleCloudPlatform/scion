@@ -169,7 +169,7 @@ func (s *Server) projectSystemOneOwnerOrAdminRule(ctx context.Context, identity 
 	if !IsScopedUserIdentity(userIdent) && s.authzService != nil && s.authzService.IsHubAdmin(ctx, userIdent.ID()) {
 		return true
 	}
-	return s.authzService != nil && s.authzService.isProjectOwnerOrAdmin(ctx, userIdent.ID(), projectID)
+	return s.authzService != nil && s.authzService.IsProjectOwnerOrAdmin(ctx, userIdent.ID(), projectID)
 }
 
 func (s *Server) authorizeProjectSystemOneRead(w http.ResponseWriter, r *http.Request, project *store.Project) bool {
@@ -200,7 +200,7 @@ func (s *Server) authorizeProjectSystemOneRead(w http.ResponseWriter, r *http.Re
 		}
 	}
 	logAuthzDenial(r, identity, res, ActionRead, decision.Reason)
-	writeForbiddenStructuredDenialCause(w, "", res.Type, ActionRead, decision.DeniedBy, decision.adoptionDetailsCause())
+	writeForbiddenStructuredDenialCause(w, "", res.Type, ActionRead, decision.DeniedBy, decision.AdoptionDetailsCause())
 	return false
 }
 

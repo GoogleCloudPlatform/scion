@@ -71,16 +71,6 @@ type agentCreateWrite struct {
 	OnCommitTx func(ctx context.Context, tx store.Store) error
 }
 
-// agentAssignedServiceAccountID returns the service account ID of agent's
-// assign-mode GCP identity, or "" when the agent has none.
-func agentAssignedServiceAccountID(agent *store.Agent) string {
-	if agent == nil || agent.AppliedConfig == nil || agent.AppliedConfig.GCPIdentity == nil ||
-		agent.AppliedConfig.GCPIdentity.MetadataMode != store.GCPMetadataModeAssign {
-		return ""
-	}
-	return agent.AppliedConfig.GCPIdentity.ServiceAccountID
-}
-
 // agentHasAssignModeIdentity reports whether agent's applied GCP identity is
 // in assign mode.
 func agentHasAssignModeIdentity(agent *store.Agent) bool {

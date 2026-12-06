@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -300,7 +301,7 @@ func TestPatchAgent_HostedTriggerAgentEnvEchoThenStart(t *testing.T) {
 
 	got, err := s.GetAgent(context.Background(), agent.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"MEMBER_VAR": "b"}, got.AppliedConfig.InlineConfig.Env, "hub-written entries stay out of the inline config")
+	testutil.AssertEnvMapEqual(t, map[string]string{"MEMBER_VAR": "b"}, got.AppliedConfig.InlineConfig.Env, "hub-written entries stay out of the inline config")
 	assert.Equal(t, "trig-1", got.AppliedConfig.Env["SCION_TRIGGER_ID"])
 	assert.Equal(t, "pa$word", got.AppliedConfig.Env["RESOLVED_LITERAL"])
 
@@ -341,7 +342,7 @@ func TestPatchAgent_HostedTriggerAgentEnvEdits(t *testing.T) {
 			}
 			got, err := s.GetAgent(context.Background(), agent.ID)
 			require.NoError(t, err)
-			assert.Equal(t, hostedTriggerAgentStoredEnv, got.AppliedConfig.Env, "nothing stored")
+			testutil.AssertEnvMapEqual(t, hostedTriggerAgentStoredEnv, got.AppliedConfig.Env, "nothing stored")
 		})
 	}
 }

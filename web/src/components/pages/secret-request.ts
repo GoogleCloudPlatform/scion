@@ -357,7 +357,7 @@ export class ScionPageSecretRequest extends LitElement {
           id: this.card.projectId,
           label: this.card.projectName || this.card.projectId,
         })
-      : [{ label: 'Dashboard', href: '/' }];
+      : [{ label: 'Home', href: '/' }];
     return includeCurrent ? [...ancestors, current('Secret Request', false)] : ancestors;
   }
 

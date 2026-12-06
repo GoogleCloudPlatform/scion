@@ -18,27 +18,11 @@ package hub
 
 import (
 	"context"
-	"log/slog"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
-
-// The execution-project stage resolves its source user through the recorded
-// provenance chain unless a test injects a resolver.
-func TestProvenanceRootSourceResolverInstalled(t *testing.T) {
-	_, s := authzTestSetup(t)
-	a := NewAuthzService(s, slog.Default())
-	r, ok := a.executionSourceResolver().(provenanceRootSourceResolver)
-	require.True(t, ok, "resolver is %T", a.executionSourceResolver())
-	assert.Same(t, a, r.a)
-
-	stub := stubSourceResolver{}
-	a.sourceResolver = stub
-	assert.Equal(t, stub, a.executionSourceResolver())
-}
 
 // executionProjectAdmission keeps its outcomes and reason strings with the
 // provenance-root resolver, including for an unrecorded edge, which the
@@ -110,7 +94,7 @@ func TestExecutionAdmissionUnchangedAfterSwap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newProvenanceFixture(t, "swap-"+string(rune('a'+i)), false)
 			agentID, tokenProject := c.setup(t, f)
-			ok, reason := f.a.executionProjectAdmission(context.Background(), PrincipalContext{
+			ok, reason := f.a.ExecutionProjectAdmission(context.Background(), PrincipalContext{
 				Kind:     PrincipalKindAgent,
 				ID:       agentID,
 				Identity: dcAgentIdentity(agentID, tokenProject, AgentRoleFull),

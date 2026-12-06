@@ -365,9 +365,13 @@ func markAgentForDispatch(ctx context.Context, marker agentDeliveryMarker, agent
 	}
 	*agent = *fresh
 	freshDeliverable := state.Phase(fresh.Phase) == state.PhaseRunning || state.Phase(fresh.Phase) == state.PhaseStarting
-	justIdleSuspended := wasRunning && state.Phase(fresh.Phase) == state.PhaseSuspended && state.SuspendReason(fresh.SuspendReason) == state.SuspendReasonIdle
-	if claimActive || justIdleSuspended || (wasDeliverable && !freshDeliverable) {
-		return &errAgentIdleSuspending{agent: fresh, claimActive: claimActive}
+	justAutoSuspended := wasRunning && state.Phase(fresh.Phase) == state.PhaseSuspended && state.SuspendReason(fresh.SuspendReason).AutoWakes()
+	if claimActive || justAutoSuspended || (wasDeliverable && !freshDeliverable) {
+		var reason state.SuspendReason
+		if claimActive {
+			reason = fresh.EffectiveAutoSuspendClaimReason()
+		}
+		return &errAgentIdleSuspending{agent: fresh, claimActive: claimActive, suspendReason: reason}
 	}
 	return nil
 }

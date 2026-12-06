@@ -580,7 +580,7 @@ func TestC0_IsProjectOwner_DirectUserOnly(t *testing.T) {
 
 	// isProjectOwner must NOT return true — the user has admin access via
 	// group, but no direct owner binding.
-	assert.False(t, srv.authzService.isProjectOwner(ctx, user.ID, project.ID),
+	assert.False(t, srv.authzService.IsProjectOwner(ctx, user.ID, project.ID),
 		"C0: group-derived admin binding must NOT grant ownership via isProjectOwner")
 
 	// Verify belt-and-suspenders: store prevents creating group-owner bindings.
@@ -598,7 +598,7 @@ func TestC0_IsProjectOwner_DirectUserOnly(t *testing.T) {
 
 	// Verify that a direct user binding DOES work.
 	require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, user.ID))
-	assert.True(t, srv.authzService.isProjectOwner(ctx, user.ID, project.ID),
+	assert.True(t, srv.authzService.IsProjectOwner(ctx, user.ID, project.ID),
 		"C0: direct user owner binding must grant ownership via isProjectOwner")
 }
 
@@ -636,7 +636,7 @@ func TestC0_IsProjectOwner_ExpiredBinding(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.False(t, srv.authzService.isProjectOwner(ctx, user.ID, project.ID),
+	assert.False(t, srv.authzService.IsProjectOwner(ctx, user.ID, project.ID),
 		"C0: expired owner binding must NOT grant ownership via isProjectOwner")
 }
 
@@ -674,7 +674,7 @@ func TestC0_IsProjectOwner_FutureBinding(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.False(t, srv.authzService.isProjectOwner(ctx, user.ID, project.ID),
+	assert.False(t, srv.authzService.IsProjectOwner(ctx, user.ID, project.ID),
 		"C0: not-yet-active owner binding must NOT grant ownership via isProjectOwner")
 }
 

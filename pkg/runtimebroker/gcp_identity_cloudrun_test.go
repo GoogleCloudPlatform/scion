@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Example accounts for the hub.cloudrun_native_identity broker tests.
@@ -285,7 +286,7 @@ func TestBuildStartContext_CloudRunIdentityGateOffFullEnv(t *testing.T) {
 				t.Fatal("the docker dispatch has no GCP identity env; the comparison would be vacuous")
 			}
 			if !maps.Equal(crEnv, dockerEnv) {
-				t.Errorf("gate-off Cloud Run identity env differs from docker's:\n cloudrun: %v\n docker:   %v", crEnv, dockerEnv)
+				t.Errorf("gate-off Cloud Run identity env differs from docker's: %s", testutil.DiffEnvMaps(dockerEnv, crEnv))
 			}
 		})
 	}
@@ -308,7 +309,7 @@ func TestBuildStartContext_CloudRunIdentityGateOffFullEnv(t *testing.T) {
 				a := buildGateOffStartContext(t, pair.ctxA, srv, mode.gcp)
 				b := buildGateOffStartContext(t, pair.ctxB, srv, mode.gcp)
 				if !maps.Equal(a.Opts.Env, b.Opts.Env) {
-					t.Errorf("Opts.Env differs (%s):\n A: %v\n B: %v", pair.wantSame, a.Opts.Env, b.Opts.Env)
+					t.Errorf("Opts.Env differs (%s): %s", pair.wantSame, testutil.DiffEnvMaps(a.Opts.Env, b.Opts.Env))
 				}
 				if len(a.Opts.Env) == 0 {
 					t.Error("Opts.Env is empty; the comparison would be vacuous")
@@ -1046,7 +1047,7 @@ runtimes:
 				}
 				if tc.wantEnvMode == "block" {
 					if sc.Opts.Env["SCION_METADATA_MODE"] != "block" || sc.Opts.Env["GCE_METADATA_HOST"] != "localhost:18380" {
-						t.Errorf("expected emulator block mode env, got %v", metadataEnv(sc.Opts.Env))
+						t.Errorf("expected emulator block mode env (SCION_METADATA_MODE, GCE_METADATA_HOST), got %s", testutil.FormatEnvMap(metadataEnv(sc.Opts.Env)))
 					}
 				} else {
 					if sc.Opts.Env["SCION_METADATA_MODE"] != "passthrough" {
@@ -1163,7 +1164,7 @@ func TestBuildStartContext_CloudRunBlock(t *testing.T) {
 			env := sc.Opts.Env
 			if env["SCION_METADATA_MODE"] != "block" || env["GCE_METADATA_HOST"] != "localhost:18380" ||
 				env["GCE_METADATA_ROOT"] != "localhost:18380" || env["SCION_METADATA_PORT"] != "18380" {
-				t.Errorf("expected the emulator in block mode, got %v", metadataEnv(env))
+				t.Errorf("expected the emulator in block mode (SCION_METADATA_MODE, GCE_METADATA_HOST, GCE_METADATA_ROOT, SCION_METADATA_PORT), got %s", testutil.FormatEnvMap(metadataEnv(env)))
 			}
 			if v := env["SCION_METADATA_SA_EMAIL"]; v != "" && v != crAssignedSA {
 				t.Errorf("SCION_METADATA_SA_EMAIL = %q, want no block account in the env", v)
@@ -1641,7 +1642,7 @@ func TestBuildStartContext_CloudRunStartWithoutHubModeIsBlock(t *testing.T) {
 			}
 			env := sc.Opts.Env
 			if env["SCION_METADATA_MODE"] != "block" || env["GCE_METADATA_HOST"] != "localhost:18380" {
-				t.Errorf("expected the emulator in block mode, got %v", metadataEnv(env))
+				t.Errorf("expected the emulator in block mode (SCION_METADATA_MODE, GCE_METADATA_HOST), got %s", testutil.FormatEnvMap(metadataEnv(env)))
 			}
 			if v := env["SCION_METADATA_SA_EMAIL"]; v == crAssignedSA {
 				t.Errorf("SCION_METADATA_SA_EMAIL = %q, want no assigned account", v)
@@ -2164,7 +2165,7 @@ func TestBuildStartContext_CloudRunInitFirewallNativeIdentityOff(t *testing.T) {
 			rest := maps.Clone(with.Opts.Env)
 			delete(rest, cloudRunInitFirewallEnv)
 			if !maps.Equal(rest, without.Opts.Env) {
-				t.Errorf("the env with the init firewall differs beyond that key:\n with:    %v\n without: %v", rest, without.Opts.Env)
+				t.Errorf("the env with the init firewall differs beyond that key: %s", testutil.DiffEnvMaps(without.Opts.Env, rest))
 			}
 		})
 	}
@@ -2217,7 +2218,7 @@ func TestBuildStartContext_CloudRunBlockInitFirewallKept(t *testing.T) {
 			}
 			env := sc.Opts.Env
 			if env["SCION_METADATA_MODE"] != "block" || env["GCE_METADATA_HOST"] != "localhost:18380" {
-				t.Errorf("expected metadata mode block, got %v", metadataEnv(env))
+				t.Errorf("expected metadata mode block (SCION_METADATA_MODE, GCE_METADATA_HOST), got %s", testutil.FormatEnvMap(metadataEnv(env)))
 			}
 			if got := env[cloudRunInitFirewallEnv]; got != "true" {
 				t.Errorf("%s = %q, want true unchanged", cloudRunInitFirewallEnv, got)

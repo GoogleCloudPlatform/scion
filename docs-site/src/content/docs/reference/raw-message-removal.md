@@ -17,7 +17,6 @@ retry: a client that still sends `raw` is refused, and nothing is delivered.
 | --- | --- | --- |
 | `scion message --raw <agent> <keys>` | Sent keystrokes | Fails in argument validation, before any request is sent, with guidance naming `scion keys`. This applies to any value of the flag and any target form. |
 | Hub `POST /api/v1/agents/:id/message` or `POST /api/v1/projects/:projectId/agents/:agentIdOrSlug/message` with `raw` or `structured_message.raw` | Sent keystrokes | `422 raw_input_removed` |
-| Hub `POST /api/v1/projects/:projectId/broadcast` with `raw` or `structured_message.raw` | Rejected with an older code | `422 raw_input_removed` |
 | Message Broker plugins: `POST /api/v1/broker/inbound` or `/inbound/routed` with `raw` or `message.raw` | Rejected with an older code | `422 raw_input_removed`, checked before topic validation and sender resolution |
 | A scheduled event or recurring schedule whose advanced `payload` JSON contains `raw` | Rejected with an older code | `422 raw_input_removed`; nothing is stored |
 | Runtime Broker `/message` (Hub-to-broker only) with `raw` or `structured_message.raw` | Sent keystrokes | `422 raw_input_removed`; nothing reaches the agent |

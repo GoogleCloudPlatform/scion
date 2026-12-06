@@ -390,13 +390,11 @@ func TestIdentityClassification_EveryTypeHasExplicitOutcome(t *testing.T) {
 				wantAttested:       true,
 			},
 			{
-				name: "hubDeliveryIdentity",
-				identity: &hubDeliveryIdentity{
-					agentID: tid("classify-hd-agent"), deliveryProjectID: tid("classify-project"),
-					deliveryBoundAgentID: tid("classify-hd-agent"), deliveryAncestry: []string{tid("classify-user")},
-					evidence: &storedAgentIdentity{agent: &store.Agent{ID: tid("classify-hd-agent"),
-						ProjectID: tid("classify-project"), Ancestry: []string{tid("classify-user")}}},
-				},
+				name: "HubDeliveryIdentity",
+				identity: newTestHubDeliveryIdentity(t, &store.Agent{
+					ID: tid("classify-hd-agent"), ProjectID: tid("classify-project"),
+					Ancestry: []string{tid("classify-user")},
+				}),
 				wantPrincipalKind:  PrincipalKindAgent,
 				wantCredentialKind: CredentialKindHubDelivery,
 				wantAttested:       false, // even though evidence alone is attested
@@ -950,7 +948,7 @@ func TestSessionGates_DenyNonSessionCredentials(t *testing.T) {
 	devUser := NewDevUser(DevUserConfig{Username: "dev", DisplayName: "Dev", Email: "dev@localhost"})
 	scopedUAT := NewScopedUserIdentityWithCredentialID(interactiveUser, tid("session-gate-project"), []string{"agent:read"}, tid("session-gate-cred"))
 	agentJWT := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: "agent-1"}}}
-	hubDelivery := &hubDeliveryIdentity{agentID: "session-gate-hub-delivery-agent", deliveryBoundAgentID: "session-gate-hub-delivery-agent"}
+	hubDelivery := newTestHubDeliveryIdentity(t, &store.Agent{ID: "session-gate-hub-delivery-agent"})
 	delegated := adtTestIdentity("session-gate-delegated-agent", tid("session-gate-project"))
 	unknown := &unclassifiedMockIdentity{id: tid("session-gate-unknown")}
 
@@ -1208,7 +1206,7 @@ func TestIdentityClassification_TypedNilTreatedAsMissing(t *testing.T) {
 				identity = (*peerAgentIdentity)(nil)
 			case "explainAgentIdentity":
 				identity = (*explainAgentIdentity)(nil)
-			case "hubDeliveryIdentity":
+			case "HubDeliveryIdentity":
 				identity = (*hubDeliveryIdentity)(nil)
 			case "DelegatedAgentIdentity":
 				identity = (*DelegatedAgentIdentity)(nil)

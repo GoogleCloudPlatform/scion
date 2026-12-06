@@ -910,7 +910,7 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 			agentHB.OtherEntries = more
 			delete(otherEntries, heartbeatAgentKey(ag))
 		}
-		if ag.Detail != nil && ag.Detail.Message != "" {
+		if ag.Detail != nil && ag.Detail.Message != "" && heartbeatShouldIncludeDetailMessage(ag) {
 			agentHB.Message = ag.Detail.Message
 		}
 		projectMap[projectID] = append(projectMap[projectID], agentHB)
@@ -930,6 +930,34 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 	}
 
 	return projects, inventory
+}
+
+// heartbeatShouldIncludeDetailMessage reports whether ag's local
+// detail.message should be relayed on a runtime broker heartbeat.
+// Terminal/unknown phases, failure activities, and AUTH_LOST notices rely on
+// the heartbeat relay; healthy running states omit detail.message so a stale
+// refusal or error left in agent-info.json by an older sciontool is not
+// re-injected into the Hub (ptone/scion#11061).
+func heartbeatShouldIncludeDetailMessage(ag api.AgentInfo) bool {
+	if ag.Detail == nil || ag.Detail.Message == "" {
+		return false
+	}
+	if strings.HasPrefix(ag.Detail.Message, "AUTH_LOST:") {
+		return true
+	}
+	switch state.Phase(ag.Phase) {
+	case state.PhaseError, state.PhaseStopped, "":
+		return true
+	}
+	switch state.Activity(ag.Activity) {
+	case state.ActivityHarnessError,
+		state.ActivityQuotaExhausted,
+		state.ActivityDegenerateOutput,
+		state.ActivityLimitsExceeded,
+		state.ActivityCrashed:
+		return true
+	}
+	return false
 }
 
 // heartbeatAgentID returns the Hub agent ID of a listed entry: the ID the

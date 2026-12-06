@@ -165,6 +165,24 @@ jobs:
           # off the critical path.
           cache: false
 
+      - name: Download Go modules
+        working-directory: ${{ matrix.module }}
+        run: |
+          # Retry cold module downloads to survive transient proxy.golang.org
+          # resets (ptone/scion#8373).
+          for attempt in 1 2 3; do
+            if go mod download; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              backoff=$((attempt * 5))
+              echo "go mod download failed (attempt ${attempt}/3); retrying in ${backoff}s..."
+              sleep "${backoff}"
+            fi
+          done
+          echo "::error::go mod download failed after 3 attempts"
+          exit 1
+
       - name: Build
         working-directory: ${{ matrix.module }}
         run: go build ./...
@@ -277,6 +295,24 @@ jobs:
           # No Go cache (see build-and-test above).
           cache: false
 
+      - name: Download Go modules
+        working-directory: extras/scion-a2a-bridge
+        run: |
+          # Retry cold module downloads to survive transient proxy.golang.org
+          # resets (ptone/scion#8373).
+          for attempt in 1 2 3; do
+            if go mod download; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              backoff=$((attempt * 5))
+              echo "go mod download failed (attempt ${attempt}/3); retrying in ${backoff}s..."
+              sleep "${backoff}"
+            fi
+          done
+          echo "::error::go mod download failed after 3 attempts"
+          exit 1
+
       - name: Run Integration Tests
         working-directory: extras/scion-a2a-bridge
         env:
@@ -318,6 +354,24 @@ jobs:
           go-version-file: 'extras/scion-telegram/go.mod'
           # No Go cache (see build-and-test above).
           cache: false
+
+      - name: Download Go modules
+        working-directory: extras/scion-telegram
+        run: |
+          # Retry cold module downloads to survive transient proxy.golang.org
+          # resets (ptone/scion#8373).
+          for attempt in 1 2 3; do
+            if go mod download; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              backoff=$((attempt * 5))
+              echo "go mod download failed (attempt ${attempt}/3); retrying in ${backoff}s..."
+              sleep "${backoff}"
+            fi
+          done
+          echo "::error::go mod download failed after 3 attempts"
+          exit 1
 
       - name: Run PostgreSQL Tests
         working-directory: extras/scion-telegram
@@ -371,6 +425,24 @@ jobs:
           go-version-file: 'extras/scion-discord/go.mod'
           # No Go cache (see build-and-test above).
           cache: false
+
+      - name: Download Go modules
+        working-directory: extras/scion-discord
+        run: |
+          # Retry cold module downloads to survive transient proxy.golang.org
+          # resets (ptone/scion#8373).
+          for attempt in 1 2 3; do
+            if go mod download; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              backoff=$((attempt * 5))
+              echo "go mod download failed (attempt ${attempt}/3); retrying in ${backoff}s..."
+              sleep "${backoff}"
+            fi
+          done
+          echo "::error::go mod download failed after 3 attempts"
+          exit 1
 
       - name: Run Integration Tests
         working-directory: extras/scion-discord

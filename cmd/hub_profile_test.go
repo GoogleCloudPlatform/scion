@@ -68,7 +68,7 @@ func realCommand(t *testing.T, path string) *cobra.Command {
 func TestHubProfileGate_UnlistedCommandsRefused(t *testing.T) {
 	profileGateEnv(t, "t1")
 	refused := []string{
-		"whoami", "message", "resume", "suspend", "reincarnate", "attach", "keys", "schedule.create",
+		"whoami", "message.status", "message.channels", "message.get", "reincarnate", "attach", "keys", "schedule.create",
 		"expose", "unexpose", "doctor", "hub.add", "hub.list", "hub.rename", "hub.remove",
 		"hub.enable", "hub.link", "hub.secret", "hub.auth.login", "hub.token", "hub.env",
 		"hub.test-identity.delegate.create", "hub.test-identity.delegate.list", "hub.test-identity.delegate.revoke",
@@ -90,7 +90,7 @@ func TestHubProfileGate_UnlistedCommandsRefused(t *testing.T) {
 		"project", "project.service-accounts",
 		"project.service-accounts.add", "project.service-accounts.list", "project.service-accounts.show",
 		"project.service-accounts.remove", "project.service-accounts.verify", "project.service-accounts.mint",
-		"create", "start", "list", "stop", "delete", "look", "logs",
+		"create", "start", "resume", "list", "stop", "suspend", "delete", "look", "logs", "message",
 	}
 	for _, p := range allowed {
 		assert.NoError(t, checkHubProfileGate(realCommand(t, p), ModeHuman), p)
@@ -161,9 +161,18 @@ func TestHubProfileGate_AsAndRunNeedAProfile(t *testing.T) {
 	_, err = runProfileRoot(t, "whoami", "--as", "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown flag: --as")
-	_, err = runProfileRoot(t, "message", "a1", "hi", "--run", "r1")
+	_, err = runProfileRoot(t, "reincarnate", "a1", "--run", "r1")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown flag: --run")
+	_, err = runProfileRoot(t, "resume", "a1", "--as", "x")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--as needs a hub profile")
+	_, err = runProfileRoot(t, "suspend", "a1", "--run", "r1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--run needs a hub profile")
+	_, err = runProfileRoot(t, "message", "a1", "hi", "--run", "r1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--run needs a hub profile")
 }
 
 // Agent mode (ptone/scion#4240): hub status and the test-identity commands refuse
@@ -264,11 +273,11 @@ func runProfileRoot(t *testing.T, args ...string) (profileRun, error) {
 		}
 	}
 	for _, p := range []string{"hub.status", "hub.profile", "hub.test-identity", "hub.projects", "artifact",
-		"project.service-accounts", "create", "start", "list", "stop", "delete", "look", "logs"} {
+		"project.service-accounts", "create", "start", "resume", "list", "stop", "suspend", "delete", "look", "logs", "message"} {
 		walk(realCommand(t, p))
 	}
-	hubOutputJSON, outputFormat, projectPath = false, "", ""
-	t.Cleanup(func() { rootCmd.SetArgs(nil); hubOutputJSON, outputFormat = false, "" })
+	outputJSONFlag, outputFormat, projectPath = false, "", ""
+	t.Cleanup(func() { rootCmd.SetArgs(nil); outputJSONFlag, outputFormat = false, "" })
 	rootCmd.SetArgs(args)
 	var err error
 	var r profileRun
@@ -416,7 +425,7 @@ func TestHubProfile_EndToEnd_GoldenNoFallbackNoLeakNoLocalState(t *testing.T) {
 	assert.Equal(t, 1, target.TokenHits())
 
 	// An unlisted command under the profile is refused and touches nothing.
-	_, err = run("resume", "a1")
+	_, err = run("reincarnate", "a1")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is not available with a hub profile")
 	_, err = run("whoami")

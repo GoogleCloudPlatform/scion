@@ -4772,6 +4772,7 @@ type AgentMutation struct {
 	last_delivery_at           *time.Time
 	last_attached_at           *time.Time
 	idle_suspend_claim_until   *time.Time
+	auto_suspend_claim_reason  *string
 	clearedFields              map[string]struct{}
 	project                    *uuid.UUID
 	clearedproject             bool
@@ -9992,6 +9993,55 @@ func (m *AgentMutation) ResetIdleSuspendClaimUntil() {
 	delete(m.clearedFields, agent.FieldIdleSuspendClaimUntil)
 }
 
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (m *AgentMutation) SetAutoSuspendClaimReason(s string) {
+	m.auto_suspend_claim_reason = &s
+}
+
+// AutoSuspendClaimReason returns the value of the "auto_suspend_claim_reason" field in the mutation.
+func (m *AgentMutation) AutoSuspendClaimReason() (r string, exists bool) {
+	v := m.auto_suspend_claim_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutoSuspendClaimReason returns the old "auto_suspend_claim_reason" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldAutoSuspendClaimReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutoSuspendClaimReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutoSuspendClaimReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutoSuspendClaimReason: %w", err)
+	}
+	return oldValue.AutoSuspendClaimReason, nil
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (m *AgentMutation) ClearAutoSuspendClaimReason() {
+	m.auto_suspend_claim_reason = nil
+	m.clearedFields[agent.FieldAutoSuspendClaimReason] = struct{}{}
+}
+
+// AutoSuspendClaimReasonCleared returns if the "auto_suspend_claim_reason" field was cleared in this mutation.
+func (m *AgentMutation) AutoSuspendClaimReasonCleared() bool {
+	_, ok := m.clearedFields[agent.FieldAutoSuspendClaimReason]
+	return ok
+}
+
+// ResetAutoSuspendClaimReason resets all changes to the "auto_suspend_claim_reason" field.
+func (m *AgentMutation) ResetAutoSuspendClaimReason() {
+	m.auto_suspend_claim_reason = nil
+	delete(m.clearedFields, agent.FieldAutoSuspendClaimReason)
+}
+
 // ClearProject clears the "project" edge to the Project entity.
 func (m *AgentMutation) ClearProject() {
 	m.clearedproject = true
@@ -10308,7 +10358,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 105)
+	fields := make([]string, 0, 106)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10624,6 +10674,9 @@ func (m *AgentMutation) Fields() []string {
 	if m.idle_suspend_claim_until != nil {
 		fields = append(fields, agent.FieldIdleSuspendClaimUntil)
 	}
+	if m.auto_suspend_claim_reason != nil {
+		fields = append(fields, agent.FieldAutoSuspendClaimReason)
+	}
 	return fields
 }
 
@@ -10842,6 +10895,8 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.LastAttachedAt()
 	case agent.FieldIdleSuspendClaimUntil:
 		return m.IdleSuspendClaimUntil()
+	case agent.FieldAutoSuspendClaimReason:
+		return m.AutoSuspendClaimReason()
 	}
 	return nil, false
 }
@@ -11061,6 +11116,8 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldLastAttachedAt(ctx)
 	case agent.FieldIdleSuspendClaimUntil:
 		return m.OldIdleSuspendClaimUntil(ctx)
+	case agent.FieldAutoSuspendClaimReason:
+		return m.OldAutoSuspendClaimReason(ctx)
 	}
 	return nil, fmt.Errorf("unknown Agent field %s", name)
 }
@@ -11805,6 +11862,13 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetIdleSuspendClaimUntil(v)
 		return nil
+	case agent.FieldAutoSuspendClaimReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutoSuspendClaimReason(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Agent field %s", name)
 }
@@ -12189,6 +12253,9 @@ func (m *AgentMutation) ClearedFields() []string {
 	if m.FieldCleared(agent.FieldIdleSuspendClaimUntil) {
 		fields = append(fields, agent.FieldIdleSuspendClaimUntil)
 	}
+	if m.FieldCleared(agent.FieldAutoSuspendClaimReason) {
+		fields = append(fields, agent.FieldAutoSuspendClaimReason)
+	}
 	return fields
 }
 
@@ -12457,6 +12524,9 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		m.ClearIdleSuspendClaimUntil()
+		return nil
+	case agent.FieldAutoSuspendClaimReason:
+		m.ClearAutoSuspendClaimReason()
 		return nil
 	}
 	return fmt.Errorf("unknown Agent nullable field %s", name)
@@ -12780,6 +12850,9 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		m.ResetIdleSuspendClaimUntil()
+		return nil
+	case agent.FieldAutoSuspendClaimReason:
+		m.ResetAutoSuspendClaimReason()
 		return nil
 	}
 	return fmt.Errorf("unknown Agent field %s", name)
@@ -80152,7 +80225,6 @@ type MessageMutation struct {
 	fanout_copy             *bool
 	fanout_primary_id       *uuid.UUID
 	channel                 *string
-	thread_id               *string
 	conversation_id         *uuid.UUID
 	conversation_seq        *int64
 	addconversation_seq     *int64
@@ -81502,55 +81574,6 @@ func (m *MessageMutation) ResetChannel() {
 	delete(m.clearedFields, message.FieldChannel)
 }
 
-// SetThreadID sets the "thread_id" field.
-func (m *MessageMutation) SetThreadID(s string) {
-	m.thread_id = &s
-}
-
-// ThreadID returns the value of the "thread_id" field in the mutation.
-func (m *MessageMutation) ThreadID() (r string, exists bool) {
-	v := m.thread_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldThreadID returns the old "thread_id" field's value of the Message entity.
-// If the Message object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MessageMutation) OldThreadID(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldThreadID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldThreadID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldThreadID: %w", err)
-	}
-	return oldValue.ThreadID, nil
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (m *MessageMutation) ClearThreadID() {
-	m.thread_id = nil
-	m.clearedFields[message.FieldThreadID] = struct{}{}
-}
-
-// ThreadIDCleared returns if the "thread_id" field was cleared in this mutation.
-func (m *MessageMutation) ThreadIDCleared() bool {
-	_, ok := m.clearedFields[message.FieldThreadID]
-	return ok
-}
-
-// ResetThreadID resets all changes to the "thread_id" field.
-func (m *MessageMutation) ResetThreadID() {
-	m.thread_id = nil
-	delete(m.clearedFields, message.FieldThreadID)
-}
-
 // SetConversationID sets the "conversation_id" field.
 func (m *MessageMutation) SetConversationID(u uuid.UUID) {
 	m.conversation_id = &u
@@ -82034,7 +82057,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 38)
+	fields := make([]string, 0, 37)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -82118,9 +82141,6 @@ func (m *MessageMutation) Fields() []string {
 	}
 	if m.channel != nil {
 		fields = append(fields, message.FieldChannel)
-	}
-	if m.thread_id != nil {
-		fields = append(fields, message.FieldThreadID)
 	}
 	if m.conversation_id != nil {
 		fields = append(fields, message.FieldConversationID)
@@ -82213,8 +82233,6 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.FanoutPrimaryID()
 	case message.FieldChannel:
 		return m.Channel()
-	case message.FieldThreadID:
-		return m.ThreadID()
 	case message.FieldConversationID:
 		return m.ConversationID()
 	case message.FieldConversationSeq:
@@ -82298,8 +82316,6 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldFanoutPrimaryID(ctx)
 	case message.FieldChannel:
 		return m.OldChannel(ctx)
-	case message.FieldThreadID:
-		return m.OldThreadID(ctx)
 	case message.FieldConversationID:
 		return m.OldConversationID(ctx)
 	case message.FieldConversationSeq:
@@ -82523,13 +82539,6 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetChannel(v)
 		return nil
-	case message.FieldThreadID:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetThreadID(v)
-		return nil
 	case message.FieldConversationID:
 		v, ok := value.(uuid.UUID)
 		if !ok {
@@ -82689,9 +82698,6 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldChannel) {
 		fields = append(fields, message.FieldChannel)
 	}
-	if m.FieldCleared(message.FieldThreadID) {
-		fields = append(fields, message.FieldThreadID)
-	}
 	if m.FieldCleared(message.FieldConversationID) {
 		fields = append(fields, message.FieldConversationID)
 	}
@@ -82780,9 +82786,6 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldChannel:
 		m.ClearChannel()
-		return nil
-	case message.FieldThreadID:
-		m.ClearThreadID()
 		return nil
 	case message.FieldConversationID:
 		m.ClearConversationID()
@@ -82899,9 +82902,6 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldChannel:
 		m.ResetChannel()
-		return nil
-	case message.FieldThreadID:
-		m.ResetThreadID()
 		return nil
 	case message.FieldConversationID:
 		m.ResetConversationID()

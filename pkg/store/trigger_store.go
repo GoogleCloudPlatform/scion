@@ -71,6 +71,7 @@ const (
 const (
 	TriggerSourceKindWebhook = "webhook"
 	TriggerSourceKindGitHub  = "github"
+	TriggerSourceKindJira    = "jira"
 
 	TriggerDialectCEL = "cel"
 

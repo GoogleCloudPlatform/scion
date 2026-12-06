@@ -295,4 +295,54 @@ describe('branding state & runtime DOM sync', () => {
       'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
     );
   });
+
+  it('restores Inter when SSR omitted it for font_sans="system" and reset arrives before client sync', () => {
+    // Simulate server-rendered SPA <head> for font_sans="system": JetBrains Mono is present,
+    // no Inter link and no #scion-brand-font-sans, and syncFontSansLink('system') never ran.
+    document.head.innerHTML = `
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+      <style id="${BRANDING_STYLE_ID}">html:root { --scion-font-sans: ui-sans-serif, system-ui, sans-serif; }</style>
+    `;
+
+    syncBrandingDOM(null);
+
+    const restored = document.getElementById(BRANDING_FONT_SANS_ID) as HTMLLinkElement | null;
+    expect(restored?.getAttribute('href')).toBe(
+      'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
+    );
+    const mono = document.head.querySelector('link[href*="JetBrains+Mono"]');
+    expect(
+      Boolean(
+        restored &&
+        mono &&
+        restored.compareDocumentPosition(mono) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true);
+
+    // Calling reset again is idempotent (no duplicate Inter links).
+    syncBrandingDOM(null);
+    expect(
+      document.head.querySelectorAll('link[rel="stylesheet"][href*="family=Inter"]')
+    ).toHaveLength(1);
+  });
+
+  it('restores Inter when SSR rendered a custom #scion-brand-font-sans link and reset arrives first', () => {
+    document.head.innerHTML = `
+      <link id="${BRANDING_FONT_SANS_ID}" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+      <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    `;
+
+    syncBrandingDOM(null);
+
+    const restored = document.getElementById(BRANDING_FONT_SANS_ID) as HTMLLinkElement | null;
+    expect(restored?.getAttribute('href')).toBe(
+      'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
+    );
+  });
+
+  it('does not inject Inter into minimal heads that never loaded Google Fonts', () => {
+    // beforeEach sets up a minimal head without Inter or JetBrains Mono.
+    syncBrandingDOM(null);
+    expect(document.head.querySelector('link[rel="stylesheet"]')).toBeNull();
+  });
 });

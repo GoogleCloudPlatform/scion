@@ -64,6 +64,7 @@ import {
 } from '../../utils/feature-flags.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
+import { touchMenuItemStyles } from '../shared/touch-styles.js';
 import { ReviewHeartbeat } from '../../client/review-heartbeat.js';
 import {
   ReviewDraftController,
@@ -136,10 +137,15 @@ import {
   countCritic,
   criticToolBlocked,
   criticToolEdit,
-  onlyMarksChanged,
   projectCritic,
 } from '../../utils/critic.js';
 import type { CriticCounts, CriticTool } from '../../utils/critic.js';
+import {
+  findOutOfMarkEdits,
+  revertAllOutOfMarkEdits,
+  revertOutOfMarkEdit,
+} from '../../utils/critic-unmarked.js';
+import type { OutOfMarkEdit } from '../../utils/critic-unmarked.js';
 import '../shared/artifact-markdown-frame.js';
 import {
   renderUntrustedViewFrame,
@@ -739,11 +745,14 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private graphicalHint: ReviewHint | null = null;
   /** The base version seq of the current review draft (used to guard baseContent). */
   @state() private reviewBaseSeq: number | null = null;
+  /** 0-based index of the active out-of-mark edit in the warning bar (ptone/scion#7506). */
+  @state() private activeOutOfMarkIndex = 0;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
   private preloaded = false;
 
   static override styles = [
     keyboardSafeDialogStyles,
+    touchMenuItemStyles,
     untrustedViewFrameStyles,
     ownerDeletedStyles,
     css`
@@ -760,6 +769,31 @@ export class ScionPageArtifactDetail extends LitElement {
         gap: 0.5rem 1.25rem;
         font-size: 0.8125rem;
         color: var(--sl-color-neutral-600);
+      }
+      .owner-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+      }
+      .owner-agent-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        color: var(--scion-primary);
+        text-decoration: none;
+      }
+      .owner-agent-link:hover,
+      .owner-agent-link:focus-visible {
+        text-decoration: underline;
+      }
+      .owner-agent-name {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+      }
+      .owner-agent-icon {
+        font-size: 0.875rem;
+        flex-shrink: 0;
       }
       .attachment-provenance {
         display: inline-flex;
@@ -1153,6 +1187,30 @@ export class ScionPageArtifactDetail extends LitElement {
       .draft-status-wrap.warning {
         color: var(--sl-color-warning-700, #b45309);
       }
+      .oom-alert-body {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem 0.75rem;
+      }
+      .oom-alert-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .oom-nav {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+      }
+      .oom-counter {
+        font-size: 0.8125rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        padding: 0 0.2rem;
+      }
       .draft-status-wrap.danger {
         color: var(--sl-color-danger-700, #b91c1c);
       }
@@ -1321,9 +1379,9 @@ export class ScionPageArtifactDetail extends LitElement {
           top: -1rem;
         }
         .g-toolbar {
-          flex-wrap: nowrap;
-          gap: 0.125rem;
-          padding: 0.3rem 0.2rem;
+          flex-wrap: wrap;
+          gap: 0.375rem;
+          padding: 0.375rem 0.5rem;
         }
         .g-toolbar .sep,
         .g-toolbar .spacer,
@@ -1342,7 +1400,10 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar .draft-status-icon {
           display: inline-flex;
           align-items: center;
-          font-size: 0.875rem;
+          justify-content: center;
+          min-width: 2.75rem;
+          min-height: 2.75rem;
+          font-size: 1rem;
         }
         /* Visually hidden, still announced by screen readers via aria-live. */
         .g-toolbar .draft-status {
@@ -1354,7 +1415,8 @@ export class ScionPageArtifactDetail extends LitElement {
           white-space: nowrap;
         }
         .g-toolbar sl-button::part(base) {
-          padding-inline: 0.2rem;
+          padding-inline: 0.5rem;
+          justify-content: center;
         }
         .g-toolbar sl-button::part(prefix) {
           padding-inline-end: 0;
@@ -1363,7 +1425,8 @@ export class ScionPageArtifactDetail extends LitElement {
           padding: 0;
         }
         .g-toolbar sl-radio-button::part(button) {
-          padding-inline: 0.25rem;
+          padding-inline: 0.5rem;
+          justify-content: center;
         }
         .g-toolbar sl-radio-button::part(prefix) {
           padding-inline-end: 0;
@@ -1372,16 +1435,11 @@ export class ScionPageArtifactDetail extends LitElement {
           padding: 0;
         }
         .g-review-actions {
-          gap: 0.125rem;
+          gap: 0.375rem;
           margin-left: auto;
         }
         .g-review-actions sl-icon-button::part(base) {
-          padding: 0.125rem 0.25rem;
-          min-width: 1.5rem;
-          min-height: var(--sl-input-height-small, 1.875rem);
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
+          padding: 0;
         }
         /* Visually hidden, still the buttons' accessible names. */
         .g-toolbar .lbl {
@@ -1393,11 +1451,21 @@ export class ScionPageArtifactDetail extends LitElement {
           white-space: nowrap;
         }
       }
-      /* Comment is the only way to comment by touch: a tap target of at
-         least 44px on phones and touch screens. */
+      /* Review toolbar controls share a consistent 44x44px minimum touch
+         target on narrow viewports and touch screens (ptone/scion#11079). */
       @media (max-width: 640px), (pointer: coarse) {
-        .g-toolbar sl-button.comment {
+        .g-toolbar sl-button,
+        .g-toolbar sl-radio-button {
           --sl-input-height-small: 2.75rem;
+        }
+        .g-toolbar sl-button::part(base),
+        .g-toolbar sl-radio-button::part(button),
+        .g-toolbar sl-icon-button::part(base) {
+          min-width: 2.75rem;
+          min-height: 2.75rem;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
         }
       }
       .download-state,
@@ -1970,6 +2038,36 @@ export class ScionPageArtifactDetail extends LitElement {
   private goneOwner(kind: string, ref: string): TemplateResult {
     const name = this.names.get(`${kind}:${ref}`) || shortId(ref);
     return html`<span class="owner-gone">${name}</span>${kind === 'agent' ? ' (agent)' : ''}`;
+  }
+
+  /**
+   * Renders the artifact owner in the header metadata strip:
+   * - deleted owner: struck-through non-link display (ptone/scion#4529);
+   * - live agent owner: robot icon before the agent name, linked to the agent
+   *   detail page when ownerRef is present (ptone/scion#10981);
+   * - human / other owner: plain principal label.
+   */
+  private renderOwner(a: Artifact): TemplateResult {
+    if (a.ownerDeleted) return this.goneOwner(a.ownerKind, a.ownerRef);
+    if (a.ownerKind === 'agent') {
+      const ref = (a.ownerRef ?? '').trim();
+      const icon = html`<sl-icon
+        class="owner-agent-icon"
+        name="robot"
+        aria-hidden="true"
+      ></sl-icon>`;
+      if (!ref) {
+        return html`<span class="owner-agent-name">${icon}Unknown</span> (agent)`;
+      }
+      const name = this.names.get(`agent:${a.ownerRef}`) || shortId(ref);
+      return html`<a
+          class="owner-agent-link"
+          href=${`/agents/${encodeURIComponent(ref)}`}
+          aria-label=${`${name} (agent)`}
+          >${icon}${name}</a
+        >${' (agent)'}`;
+    }
+    return html`${this.label(a.ownerKind, a.ownerRef)}`;
   }
 
   /** Delete… is offered exactly when the hub reports canRetire. */
@@ -3668,7 +3766,6 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private renderHeader(): TemplateResult {
     const { artifact: a, version: v } = this.data!;
-    const owner = this.label(a.ownerKind, a.ownerRef);
     const f = this.entry;
     const ownFiles = v ? v.files.filter((x) => !isRemoteFile(x)) : [];
     // Every action needs a version, edit rights or (for Share) the right
@@ -3721,7 +3818,7 @@ export class ScionPageArtifactDetail extends LitElement {
             </sl-badge>`
           : nothing}
         <div slot="meta" class="meta">
-          <span>Owner: ${a.ownerDeleted ? this.goneOwner(a.ownerKind, a.ownerRef) : owner}</span>
+          <span class="owner-meta">Owner: ${this.renderOwner(a)}</span>
           ${a.formerOwnerKind && a.formerOwnerRef && a.transferredAt
             ? html`<span class="transferred-from">
                 Transferred from ${this.formerOwnerLabel(a.formerOwnerKind, a.formerOwnerRef)} ·
@@ -4819,6 +4916,139 @@ export class ScionPageArtifactDetail extends LitElement {
     </div>`;
   }
 
+  /** Jumps to and highlights the i-th out-of-mark edit (ptone/scion#7506). */
+  private jumpToOutOfMarkEdit(index: number, edits: readonly OutOfMarkEdit[]): void {
+    if (edits.length === 0) return;
+    const idx = ((index % edits.length) + edits.length) % edits.length;
+    this.activeOutOfMarkIndex = idx;
+    const edit = edits[idx];
+    if (this.reviewGraphical && this.reviewView === 'graphical') {
+      this.graphicalEditor?.revealOutOfMarkEdit(idx);
+    } else {
+      this.reviewEditor?.revealRange(edit.sourceFrom, edit.sourceTo, idx);
+    }
+  }
+
+  /** Reverts a single out-of-mark edit while preserving all marks and comments. */
+  private revertSingleOutOfMarkEdit(edit: OutOfMarkEdit): void {
+    const before = this.reviewText;
+    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
+      return;
+    let target: OutOfMarkEdit | undefined = edit;
+    if (this.reviewText !== before) {
+      const freshEdits = findOutOfMarkEdits(this.reviewText, this.reviewBaseline);
+      target =
+        freshEdits.find(
+          (e) =>
+            e.cleanFrom === edit.cleanFrom &&
+            e.cleanTo === edit.cleanTo &&
+            e.kind === edit.kind &&
+            e.expected === edit.expected &&
+            e.actual === edit.actual
+        ) ??
+        freshEdits.find(
+          (e) => e.kind === edit.kind && e.expected === edit.expected && e.actual === edit.actual
+        );
+      if (!target) {
+        this.reviewPreview = this.reviewText;
+        if (this.reviewGraphical) this.refreshReviewSize(this.reviewText);
+        this.draftController?.notifyChange();
+        if (freshEdits.length === 0) {
+          this.activeOutOfMarkIndex = 0;
+        } else if (this.activeOutOfMarkIndex >= freshEdits.length) {
+          this.activeOutOfMarkIndex = freshEdits.length - 1;
+        }
+        return;
+      }
+    }
+    const next = revertOutOfMarkEdit(this.reviewText, target);
+    this.reviewText = next;
+    this.reviewPreview = next;
+    if (this.reviewGraphical) this.refreshReviewSize(next);
+    this.draftController?.notifyChange();
+    const remaining = findOutOfMarkEdits(next, this.reviewBaseline);
+    if (remaining.length === 0) {
+      this.activeOutOfMarkIndex = 0;
+    } else if (this.activeOutOfMarkIndex >= remaining.length) {
+      this.activeOutOfMarkIndex = remaining.length - 1;
+    }
+  }
+
+  /** Reverts all out-of-mark edits at once while preserving all marks and comments. */
+  private revertAllOutOfMark(edits: readonly OutOfMarkEdit[]): void {
+    if (edits.length === 0) return;
+    const before = this.reviewText;
+    if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
+      return;
+    const freshEdits =
+      this.reviewText !== before ? findOutOfMarkEdits(this.reviewText, this.reviewBaseline) : edits;
+    const next =
+      freshEdits.length > 0
+        ? revertAllOutOfMarkEdits(this.reviewText, freshEdits)
+        : this.reviewText;
+    this.reviewText = next;
+    this.reviewPreview = next;
+    if (this.reviewGraphical) this.refreshReviewSize(next);
+    this.activeOutOfMarkIndex = 0;
+    this.draftController?.notifyChange();
+  }
+
+  /** Warning bar shown when text outside CriticMarkup marks differs from baseline (#7506). */
+  private renderOutOfMarkAlert(edits: readonly OutOfMarkEdit[]): TemplateResult | typeof nothing {
+    if (edits.length === 0) return nothing;
+    const activeIdx = Math.max(0, Math.min(this.activeOutOfMarkIndex, edits.length - 1));
+    const current = edits[activeIdx];
+    return html`<sl-alert variant="warning" open class="oom-alert">
+      <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+      <div class="oom-alert-body">
+        <span>
+          Text outside marks has changed. Undo those edits: a review may only add marks.
+        </span>
+        <div class="oom-alert-actions">
+          <div class="oom-nav">
+            <sl-button
+              size="small"
+              class="oom-jump-btn"
+              @click=${(): void => this.jumpToOutOfMarkEdit(activeIdx, edits)}
+            >
+              <sl-icon slot="prefix" name="flag-fill"></sl-icon>
+              Line ${current.line}
+            </sl-button>
+            <span class="oom-counter" aria-live="polite">${activeIdx + 1} of ${edits.length}</span>
+            ${edits.length > 1
+              ? html`<sl-button
+                    size="small"
+                    class="oom-prev-btn"
+                    title="Previous out-of-mark edit"
+                    @click=${(): void => this.jumpToOutOfMarkEdit(activeIdx - 1, edits)}
+                  >
+                    <sl-icon name="chevron-up" label="Previous out-of-mark edit"></sl-icon>
+                  </sl-button>
+                  <sl-button
+                    size="small"
+                    class="oom-next-btn"
+                    title="Next out-of-mark edit"
+                    @click=${(): void => this.jumpToOutOfMarkEdit(activeIdx + 1, edits)}
+                  >
+                    <sl-icon name="chevron-down" label="Next out-of-mark edit"></sl-icon>
+                  </sl-button>`
+              : nothing}
+          </div>
+          <sl-button
+            size="small"
+            variant="danger"
+            outline
+            class="oom-revert-all-btn"
+            @click=${(): void => this.revertAllOutOfMark(edits)}
+          >
+            <sl-icon slot="prefix" name="arrow-counterclockwise"></sl-icon>
+            Revert all out-of-mark edits
+          </sl-button>
+        </div>
+      </div>
+    </sl-alert>`;
+  }
+
   /**
    * Review on the graphical review page (experiment
    * web.artifact_review_editor): one wide editor with a Graphical and
@@ -4831,7 +5061,12 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!v || !f) return nothing;
     const counts = countCritic(this.reviewText);
     const marks = counts.suggestions + counts.comments + counts.highlights;
-    const marksOnly = onlyMarksChanged(this.reviewText, this.reviewBaseline);
+    const outOfMarkEdits = findOutOfMarkEdits(this.reviewText, this.reviewBaseline);
+    const marksOnly = outOfMarkEdits.length === 0;
+    const activeOomIdx =
+      outOfMarkEdits.length === 0
+        ? -1
+        : Math.max(0, Math.min(this.activeOutOfMarkIndex, outOfMarkEdits.length - 1));
     const graphical = this.reviewView === 'graphical';
     return html`
       <div class="edit-bar">
@@ -4990,6 +5225,16 @@ export class ScionPageArtifactDetail extends LitElement {
                   .files=${v.files}
                   .noteAuthor=${this.createdBy(v)}
                   .scrollInset=${this.stickyInset}
+                  .outOfMarkEdits=${outOfMarkEdits}
+                  .activeOutOfMarkIndex=${activeOomIdx}
+                  @review-select-unmarked=${(e: CustomEvent<{ index: number }>): void => {
+                    this.activeOutOfMarkIndex = e.detail.index;
+                  }}
+                  @review-revert-unmarked=${(
+                    e: CustomEvent<{ edit: OutOfMarkEdit; index: number }>
+                  ): void => {
+                    this.revertSingleOutOfMarkEdit(e.detail.edit);
+                  }}
                   @review-change=${(e: CustomEvent<ReviewChangeDetail>): void => {
                     this.reviewText = e.detail.text;
                     this.draftController?.notifyChange();
@@ -5025,17 +5270,22 @@ export class ScionPageArtifactDetail extends LitElement {
                 class="review-editor"
                 .content=${this.reviewText}
                 .language=${getLanguageFromPath(f.path)}
+                .outOfMarkEdits=${outOfMarkEdits}
+                .activeOutOfMarkIndex=${activeOomIdx}
+                @review-select-unmarked=${(e: CustomEvent<{ index: number }>): void => {
+                  this.activeOutOfMarkIndex = e.detail.index;
+                }}
+                @review-revert-unmarked=${(
+                  e: CustomEvent<{ edit: OutOfMarkEdit; index: number }>
+                ): void => {
+                  this.revertSingleOutOfMarkEdit(e.detail.edit);
+                }}
                 @content-changed=${(e: CustomEvent<{ content: string }>): void =>
                   this.onReviewInput(e.detail.content)}
               ></scion-code-editor>`}
         </div>
       </div>
-      ${!marksOnly
-        ? html`<sl-alert variant="warning" open>
-            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-            Text outside marks has changed. Undo those edits: a review may only add marks.
-          </sl-alert>`
-        : nothing}
+      ${this.renderOutOfMarkAlert(outOfMarkEdits)}
       ${this.reviewError
         ? html`<sl-alert variant="danger" open>
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
@@ -5066,7 +5316,12 @@ export class ScionPageArtifactDetail extends LitElement {
     if (!v || !f) return nothing;
     const counts = countCritic(this.reviewText);
     const marks = counts.suggestions + counts.comments + counts.highlights;
-    const marksOnly = onlyMarksChanged(this.reviewText, this.reviewBaseline);
+    const outOfMarkEdits = findOutOfMarkEdits(this.reviewText, this.reviewBaseline);
+    const marksOnly = outOfMarkEdits.length === 0;
+    const activeOomIdx =
+      outOfMarkEdits.length === 0
+        ? -1
+        : Math.max(0, Math.min(this.activeOutOfMarkIndex, outOfMarkEdits.length - 1));
     const p = countCritic(this.reviewPreview);
     const previewMarks = p.suggestions + p.comments + p.highlights;
     const ref = this.data!.artifact.ref;
@@ -5134,12 +5389,7 @@ export class ScionPageArtifactDetail extends LitElement {
           </div>
         </sl-dropdown>
       </div>
-      ${!marksOnly
-        ? html`<sl-alert variant="warning" open>
-            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-            Text outside marks has changed. Undo those edits: a review may only add marks.
-          </sl-alert>`
-        : nothing}
+      ${this.renderOutOfMarkAlert(outOfMarkEdits)}
       ${this.reviewError
         ? html`<sl-alert variant="danger" open>
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
@@ -5165,6 +5415,16 @@ export class ScionPageArtifactDetail extends LitElement {
           class="review-editor"
           .content=${this.reviewText}
           .language=${getLanguageFromPath(f.path)}
+          .outOfMarkEdits=${outOfMarkEdits}
+          .activeOutOfMarkIndex=${activeOomIdx}
+          @review-select-unmarked=${(e: CustomEvent<{ index: number }>): void => {
+            this.activeOutOfMarkIndex = e.detail.index;
+          }}
+          @review-revert-unmarked=${(
+            e: CustomEvent<{ edit: OutOfMarkEdit; index: number }>
+          ): void => {
+            this.revertSingleOutOfMarkEdit(e.detail.edit);
+          }}
           @content-changed=${(e: CustomEvent<{ content: string }>): void =>
             this.onReviewInput(e.detail.content)}
         ></scion-code-editor>

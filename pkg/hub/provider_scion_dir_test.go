@@ -249,23 +249,24 @@ func TestLinkedProjectInitDir_SkipsProjectConfigsTree(t *testing.T) {
 
 // Linking a freshly initialized non-git project whose provider path is its
 // external configuration directory under ~/.scion/project-configs produces no
-// InitProject error, while a real outdated non-git .scion directory outside
-// project-configs still produces the outdated-format error (ptone/scion#7523).
+// InitProject error and skips InitProject, while a workspace-root .scion
+// directory outside project-configs still invokes InitProject (ptone/scion#7523).
 func TestProviderLocalPath_EmbeddedRegisterExternalProjectConfigNoInitError(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Cleanup(config.OverrideIsGitRepo(func() bool { return false }))
 
-	// Initialize a real non-git project: creates marker file and external
-	// config directory under ~/.scion/project-configs/<slug>__<id>/.scion.
+	// Initialize a real non-git project: creates .scion/ directory with project-id
+	// and external config directory under ~/.scion/project-configs/<slug>__<id>/.scion.
 	projRoot := filepath.Join(t.TempDir(), "fresh-nongit")
 	require.NoError(t, os.MkdirAll(projRoot, 0o755))
 	require.NoError(t, config.InitProject(filepath.Join(projRoot, ".scion"), nil, config.InitProjectOpts{SkipRuntimeCheck: true}))
 
-	externalScionDir, isGlobal, err := config.ResolveProjectPath(projRoot)
+	resolvedScionDir, isGlobal, err := config.ResolveProjectPath(projRoot)
 	require.NoError(t, err)
 	require.False(t, isGlobal)
+	externalScionDir := config.GetProjectConfigDir(resolvedScionDir)
 	require.Contains(t, externalScionDir, filepath.Join(".scion", "project-configs"))
 
 	f := brokerAssocSetup(t, "localpath-external-config")
@@ -295,8 +296,8 @@ func TestProviderLocalPath_EmbeddedRegisterExternalProjectConfigNoInitError(t *t
 	assert.Empty(t, initErrs, "linking an external project-configs directory must produce no InitProject error")
 	assert.Empty(t, initCalls, "external project-configs directory is already initialized and must be skipped")
 
-	// A real outdated non-git project (a .scion directory in the workspace root)
-	// must still run InitProject and report the outdated directory format error.
+	// A non-external .scion directory in a non-git workspace root must still
+	// run InitProject (not be skipped like project-configs).
 	outdatedRoot := filepath.Join(t.TempDir(), "outdated-nongit")
 	outdatedScion := filepath.Join(outdatedRoot, ".scion")
 	require.NoError(t, os.MkdirAll(outdatedScion, 0o755))
@@ -310,6 +311,6 @@ func TestProviderLocalPath_EmbeddedRegisterExternalProjectConfigNoInitError(t *t
 		Path:     outdatedScion,
 	})
 	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
-	require.Len(t, initErrs, 1, "a real outdated non-git .scion directory must still trigger InitProject error")
-	assert.Contains(t, initErrs[0].Error(), "outdated directory format")
+	require.Len(t, initCalls, 1, "a workspace-root .scion directory must still invoke InitProject")
+	assert.Empty(t, initErrs, "initializing a non-git .scion directory must succeed")
 }

@@ -106,6 +106,7 @@ var agentWriterClasses = map[string]writerEntry{
 	"run_intent_store.go:AgentStore.RevertRunIntent":                                                           {classExempt, "run_intent is desired state"},
 	"run_intent_store.go:AgentStore.BackfillRunIntent":                                                         {classExempt, "run_intent is desired state"},
 	"idle_suspend_store.go:AgentStore.ClaimIdleSuspend":                                                        {classExempt, "idle_suspend_claim_until and run_intent columns only"},
+	"idle_suspend_store.go:AgentStore.ClaimStalledSuspend":                                                     {classExempt, "idle_suspend_claim_until, auto_suspend_claim_reason and run_intent columns only"},
 	"idle_suspend_store.go:AgentStore.ClearIdleSuspendClaim":                                                   {classExempt, "idle_suspend_claim_until only"},
 	"idle_suspend_store.go:AgentStore.AbandonIdleSuspend":                                                      {classExempt, "run_intent (stopped to running) and message only, under the stamp guard; the stamp is kept as the backoff marker"},
 	"idle_suspend_store.go:AgentStore.MarkAgentDelivery":                                                       {classExempt, "last_delivery_at only"},

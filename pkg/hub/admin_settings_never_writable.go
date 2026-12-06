@@ -47,6 +47,9 @@ var neverAPIWritableSettingsKeys = []string{
 	// The URL hub-managed broker plugins send HMAC-signed Hub API calls
 	// to (ptone/scion#555): a web session must not redirect it.
 	config.HubInternalURLKey,
+	// The Hub's public unauthenticated ingress origin (ptone/scion#11037):
+	// operator-only (file/env); a web session must not set or redirect it.
+	config.HubPublicIngressKey,
 	// The Hub URL a standalone MCP server forwards caller credentials and
 	// transport auth to (ptone/scion#9666): a web session must not redirect it.
 	config.MCPHubEndpointKey,

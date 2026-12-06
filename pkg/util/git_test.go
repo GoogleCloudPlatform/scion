@@ -15,11 +15,13 @@
 package util
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1615,6 +1617,48 @@ func TestCheckGitVersion_Gate(t *testing.T) {
 		t.Setenv("SCION_GIT_BINARY", fakeGitBinary(t, "2.49.0"))
 		if err := CheckGitVersion(); err != nil {
 			t.Errorf("CheckGitVersion() = %v, want nil for git 2.49.0", err)
+		}
+	})
+
+	t.Run("GetGitVersionContext sees newer git installed earlier in PATH", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell-script fake git binary requires unix")
+		}
+		brewDir := t.TempDir()
+		sysDir := t.TempDir()
+		writeGit := func(dir, ver string) {
+			t.Helper()
+			p := filepath.Join(dir, "git")
+			if err := os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\necho 'git version %s'\n", ver)), 0o755); err != nil {
+				t.Fatalf("write fake git: %v", err)
+			}
+		}
+		writeGit(sysDir, "2.39.5")
+		t.Setenv("SCION_GIT_BINARY", "")
+		t.Setenv("PATH", brewDir+string(os.PathListSeparator)+sysDir)
+
+		ver1, _, err := GetGitVersionContext(context.Background())
+		if err != nil {
+			t.Fatalf("initial GetGitVersionContext() error = %v", err)
+		}
+		if ver1 != "2.39.5" {
+			t.Fatalf("initial version = %q, want 2.39.5", ver1)
+		}
+		if err := CheckGitVersionString(ver1); err == nil {
+			t.Fatal("CheckGitVersionString(2.39.5) = nil, want error")
+		}
+
+		writeGit(brewDir, "2.56.0")
+
+		ver2, _, err := GetGitVersionContext(context.Background())
+		if err != nil {
+			t.Fatalf("re-check GetGitVersionContext() error = %v", err)
+		}
+		if ver2 != "2.56.0" {
+			t.Fatalf("re-check version = %q, want 2.56.0", ver2)
+		}
+		if err := CheckGitVersionString(ver2); err != nil {
+			t.Errorf("CheckGitVersionString(2.56.0) = %v, want nil", err)
 		}
 	})
 }

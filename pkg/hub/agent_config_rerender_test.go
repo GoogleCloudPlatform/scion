@@ -282,26 +282,30 @@ func TestAgentEditability_ClearNeedsReincarnateByBroker(t *testing.T) {
 }
 
 // TestAgentEditability_SubfieldClearUnsupported: config.resources carries
-// subfieldClearUnsupported unless the agent's broker applies resources
-// sub-field clears (clearedFields and clearedResourceSubfields); no other
-// field ever carries it (ptone/scion#5676).
+// ClearNeedsReincarnate unless the broker applies whole-key clears
+// (clearedFields) and SubfieldClearUnsupported unless it also applies
+// resources sub-field clears (clearedFields and clearedResourceSubfields);
+// no other field ever carries SubfieldClearUnsupported (ptone/scion#5676,
+// ptone/scion#6939).
 func TestAgentEditability_SubfieldClearUnsupported(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		sup  brokerStartSupport
-		want bool
+		name               string
+		sup                brokerStartSupport
+		wantWholeClearHeld bool
+		wantSubfieldUnsup  bool
 	}{
-		{"no broker", brokerStartSupport{}, true},
-		{"clearedFields only", brokerStartSupport{ClearedFields: true}, true},
-		{"clearedResourceSubfields only", brokerStartSupport{ClearedResourceSubfields: true}, true},
-		{"capable", brokerStartSupport{ClearedFields: true, ClearedResourceSubfields: true}, false},
+		{"no broker", brokerStartSupport{}, true, true},
+		{"clearedFields only", brokerStartSupport{ClearedFields: true}, false, true},
+		{"clearedResourceSubfields only", brokerStartSupport{ClearedResourceSubfields: true}, true, true},
+		{"capable", brokerStartSupport{ClearedFields: true, ClearedResourceSubfields: true}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			access := agentEditAccess{CanUpdate: true, CanChangeRole: true, Broker: tc.sup}
+			access := agentEditAccess{CanUpdate: true, CanChangeRole: true, HeldEdits: true, Broker: tc.sup}
 			for _, phase := range state.Phases() {
 				ed := buildAgentEditability(&store.Agent{Phase: string(phase)}, access)
+				assert.Equal(t, tc.wantWholeClearHeld, ed.Fields["config.resources"].ClearNeedsReincarnate, "config.resources ClearNeedsReincarnate in %s", phase)
 				for _, f := range agentEditFields {
-					want := tc.want && f.Key == "config.resources"
+					want := tc.wantSubfieldUnsup && f.Key == "config.resources"
 					assert.Equal(t, want, ed.Fields[f.Key].SubfieldClearUnsupported, "%s in %s", f.Key, phase)
 				}
 			}

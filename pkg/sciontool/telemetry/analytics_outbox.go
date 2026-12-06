@@ -322,9 +322,11 @@ type AnalyticsOutbox struct {
 	deadLetters, syncUncertain, corruptIntents, unresolved, commitDeferred atomic.Int64
 	invalidLines                                                           atomic.Int64
 
-	// lockWait overrides analyticsLockWait and lockAcquiredHook runs in the
-	// lock goroutine right after the flock is acquired (test seams).
+	// lockWait overrides analyticsLockWait, lockTimer overrides time.NewTimer
+	// for the lock deadline, and lockAcquiredHook runs in the lock goroutine
+	// right after the flock is acquired (test seams).
 	lockWait          time.Duration
+	lockTimer         func(time.Duration) (<-chan time.Time, func())
 	lockAcquiredHook  func()
 	lockDeliveredHook func() // after the handoff to the caller, before the send
 	lockTimeoutHook   func() // when the wait times out, before the handoff check

@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
@@ -335,7 +336,7 @@ func TestResolveRuntime_ProfileEnvNotMerged(t *testing.T) {
 	rtConfig, _, err := vs.ResolveRuntime("")
 	require.NoError(t, err)
 	assert.Equal(t, "runtime_value", rtConfig.Env["RUNTIME_KEY"], "runtime env should be preserved")
-	assert.Len(t, rtConfig.Env, 1, "only runtime env should be present — profile env is no longer merged")
+	testutil.AssertEnvMapLen(t, rtConfig.Env, 1, "only runtime env should be present — profile env is no longer merged")
 }
 
 func TestResolveRuntime_ProfileNotFound(t *testing.T) {

@@ -447,7 +447,9 @@ func TestPhase5BoundedFailureDiagnostics(t *testing.T) {
 	if err := p.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	phase5PostLog(t, p.receiver.httpListenAddr, phase5NativeLog("assistant_response"), http.StatusInternalServerError)
+	// Loopback intake acknowledges admission promptly; remote export failure is
+	// recorded asynchronously in diagnostics and surfaced by Pipeline.Stop.
+	phase5PostLog(t, p.receiver.httpListenAddr, phase5NativeLog("assistant_response"), http.StatusOK)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	stopErr := p.Stop(ctx)

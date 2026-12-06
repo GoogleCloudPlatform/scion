@@ -371,7 +371,7 @@ func TestTemplateResource_UATConfinement(t *testing.T) {
 		r := templateResource(&store.Template{
 			ID: "tmpl-b", Scope: store.TemplateScopeProject, ScopeID: "project-b",
 		})
-		decision := authz.enforceUATConstraints(ctx, principal, scoped, r, ActionRead, "template.read")
+		decision := authz.EnforceUATConstraints(ctx, principal, scoped, r, ActionRead, "template.read")
 		require.NotNil(t, decision, "a project-pinned UAT must be confined against another project's template")
 		assert.False(t, decision.Allowed)
 		assert.Equal(t, "token not scoped for this project", decision.Reason)
@@ -381,7 +381,7 @@ func TestTemplateResource_UATConfinement(t *testing.T) {
 		r := templateResource(&store.Template{
 			ID: "tmpl-a", Scope: store.TemplateScopeProject, ScopeID: tokenProject,
 		})
-		assert.Nil(t, authz.enforceUATConstraints(ctx, principal, scoped, r, ActionRead, "template.read"),
+		assert.Nil(t, authz.EnforceUATConstraints(ctx, principal, scoped, r, ActionRead, "template.read"),
 			"confinement must not fire on the token's own project")
 	})
 
@@ -391,7 +391,7 @@ func TestTemplateResource_UATConfinement(t *testing.T) {
 	// applied.
 	t.Run("global template is denied as hub-level resource", func(t *testing.T) {
 		r := templateResource(&store.Template{ID: "tmpl-global", Scope: store.TemplateScopeGlobal})
-		decision := authz.enforceUATConstraints(ctx, principal, scoped, r, ActionRead, "template.read")
+		decision := authz.EnforceUATConstraints(ctx, principal, scoped, r, ActionRead, "template.read")
 		require.NotNil(t, decision, "project-scoped UAT must be denied access to hub-level global template")
 		assert.False(t, decision.Allowed)
 		assert.Equal(t, "token not scoped for hub-level resources", decision.Reason)

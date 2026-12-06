@@ -231,9 +231,9 @@ func TestRunHubProjectsInfo_Resolve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			hub := setupProjectsDeleteTest(t, true)
-			origJSON := hubOutputJSON
-			t.Cleanup(func() { hubOutputJSON = origJSON })
-			hubOutputJSON = true
+			origJSON := outputJSONFlag
+			t.Cleanup(func() { outputJSONFlag = origJSON })
+			outputJSONFlag = true
 
 			var runErr error
 			out := captureStdout(t, func() {

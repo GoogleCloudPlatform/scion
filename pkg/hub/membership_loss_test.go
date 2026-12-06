@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -877,15 +878,15 @@ func TestCeilingAgentHop_HoldLookupFaultIsCeilingError(t *testing.T) {
 	f.agentA.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}
 	require.NoError(t, f.s.UpdateAgent(ctx, f.agentA))
 	hs := &holdFaultStore{Store: f.s, fail: true}
-	orig := f.srv.authzService.store
-	f.srv.authzService.store = hs
-	t.Cleanup(func() { f.srv.authzService.store = orig })
+	orig := f.srv.authzService.Store()
+	f.srv.setTestAuthzStore(hs)
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 
-	_, _, err := f.srv.authzService.checkAgentHoldsPermission(ctx, f.agentA.ID, "agent.read", store.RoleScopeProject, f.projectID)
-	require.ErrorIs(t, err, errCeilingHoldLookup)
+	_, _, err := f.srv.authzService.CheckAgentHoldsPermission(ctx, f.agentA.ID, "agent.read", store.RoleScopeProject, f.projectID)
+	require.ErrorIs(t, err, authz.ErrCeilingHoldLookup)
 
-	allowed, _, cerr := f.srv.authzService.checkDelegationCeiling(ctx, agentCeilingRequest(f.childC), "agent.read", f.childC.ID, nil, nil)
-	require.ErrorIs(t, cerr, errCeilingHoldLookup)
+	allowed, _, cerr := f.srv.authzService.CheckDelegationCeiling(ctx, agentCeilingRequest(f.childC), "agent.read", f.childC.ID, nil, nil)
+	require.ErrorIs(t, cerr, authz.ErrCeilingHoldLookup)
 	assert.False(t, allowed)
 
 	// Through the decision, the error is tagged DenyCauseCeilingError and is
@@ -911,7 +912,7 @@ func TestCeilingAgentHop_HeldDelegatorNotLive(t *testing.T) {
 	ctx := context.Background()
 	f.hold(f.agentA.ID, f.userID)
 	var cause DenyCause
-	allowed, _, err := f.srv.authzService.checkDelegationCeiling(ctx, agentCeilingRequest(f.childC), "agent.read", f.childC.ID, nil, &cause)
+	allowed, _, err := f.srv.authzService.CheckDelegationCeiling(ctx, agentCeilingRequest(f.childC), "agent.read", f.childC.ID, nil, &cause)
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.Equal(t, DenyCauseCeilingOrphaned, cause)

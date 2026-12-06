@@ -170,18 +170,29 @@ func (l ownerLayout) realProject(t *testing.T, parent, name string) string {
 	return p
 }
 
-// markerProject creates <parent>/<name> whose .scion is a marker naming
-// projectID and slug, and the external dir it resolves to (with the agent
-// dir) for that ID and slug. It returns the project root.
-func (l ownerLayout) markerProject(t *testing.T, parent, name, projectID, slug string) string {
+// brokerWorkspaceProject creates ~/.scion/projects/<name> with a broker-private
+// workspace record in ~/.scion/broker-workspaces/<name> recording projectID,
+// and the external dir under project-configs for slug and projectID.
+func (l ownerLayout) brokerWorkspaceProject(t *testing.T, name, projectID, slug string) string {
+	t.Helper()
+	p := filepath.Join(l.global, "projects", name)
+	mkdirOwnerDirs(t, p, filepath.Join(l.external(slug, projectID), config.DotScion, "agents", ownerAgent))
+	recPath, err := config.BrokerWorkspaceRecordPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteWorkspaceRecord(recPath, projectID); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// regularFileProject creates <parent>/<name> whose .scion is a regular file.
+func (l ownerLayout) regularFileProject(t *testing.T, parent, name, projectID, slug string) string {
 	t.Helper()
 	p := filepath.Join(parent, name)
 	mkdirOwnerDirs(t, p, filepath.Join(l.external(slug, projectID), config.DotScion, "agents", ownerAgent))
-	if err := config.WriteProjectMarker(filepath.Join(p, config.DotScion), &config.ProjectMarker{
-		ProjectID: projectID, ProjectName: slug, ProjectSlug: slug,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeOwnerFile(t, filepath.Join(p, config.DotScion), "project-id: "+projectID+"\nproject-slug: "+slug+"\n")
 	return p
 }
 
@@ -202,12 +213,12 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			p := l.realProject(t, l.src, "repo")
 			return RunOwnerTarget{ProjectPath: filepath.Join(p, config.DotScion), AgentName: ownerAgent, HubProjectID: ownerHubID}, p
 		}},
-		{"linked project with a marker", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			p := l.markerProject(t, l.src, "plain", ownerHubID, "plain")
-			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, l.external("plain", ownerHubID)
+		{"refused: linked project with a regular .scion file", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+			p := l.regularFileProject(t, l.src, "plain", ownerHubID, "plain")
+			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, ""
 		}},
-		{"hub-native project with a marker", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "myproj")
+		{"hub-native project with broker workspace record", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+			p := l.brokerWorkspaceProject(t, "myproj", ownerHubID, "myproj")
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, l.external("myproj", ownerHubID)
 		}},
 		{"hub-native project with a committed .scion", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
@@ -233,8 +244,8 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			p := l.realProject(t, l.src, "local")
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent}, p
 		}},
-		{"refused: local project with a marker, no hub", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			p := l.markerProject(t, l.src, "plain", ownerHubID, "plain")
+		{"refused: local project with a regular .scion file, no hub", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+			p := l.regularFileProject(t, l.src, "plain", ownerHubID, "plain")
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent}, ""
 		}},
 		{"refused: shared workspace, no hub", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
@@ -250,17 +261,15 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			}
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, ""
 		}},
-		{"refused: marker slug differs from the project's", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			// The dir the broker-held slug names exists, so only the slug
-			// check refuses it.
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "other")
+		{"refused: regular .scion file in hub-native project", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+			p := l.regularFileProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "other")
 			mkdirOwnerDirs(t, filepath.Join(l.external("myproj", ownerHubID), config.DotScion, "agents", ownerAgent))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, ""
 		}},
-		{"refused: marker project ID differs from the hub's", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+		{"refused: broker workspace project ID differs from the hub's", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
 			// The dir the hub's ID names exists, so only the ID check
 			// refuses it.
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerOtherID, "myproj")
+			p := l.brokerWorkspaceProject(t, "myproj", ownerOtherID, "myproj")
 			mkdirOwnerDirs(t, filepath.Join(l.external("myproj", ownerHubID), config.DotScion, "agents", ownerAgent))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, ""
 		}},
@@ -289,13 +298,13 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 			mkdirOwnerDirs(t, filepath.Join(ext, config.DotScion, "agents", ownerAgent))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID, SharedWorkspace: true}, ext
 		}},
-		{"refused: marker, external dir is a symlink", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "myproj")
+		{"refused: broker workspace, external dir is a symlink", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+			p := l.brokerWorkspaceProject(t, "myproj", ownerHubID, "myproj")
 			symlinkDirInPlace(t, l.external("myproj", ownerHubID))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, ""
 		}},
-		{"refused: marker, external .scion is a symlink", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "myproj")
+		{"refused: broker workspace, external .scion is a symlink", func(t *testing.T, l ownerLayout) (RunOwnerTarget, string) {
+			p := l.brokerWorkspaceProject(t, "myproj", ownerHubID, "myproj")
 			symlinkDirInPlace(t, filepath.Join(l.external("myproj", ownerHubID), config.DotScion))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}, ""
 		}},
@@ -384,11 +393,11 @@ func TestHostStateRootFor_Layouts(t *testing.T) {
 	}
 }
 
-// A marker whose project ID is not the hub's gives no root: nothing is read
-// from or written to the external dir of either ID.
-func TestHostStateRootFor_MismatchedMarkerProjectID(t *testing.T) {
+// A broker workspace whose project ID is not the hub's gives no root: nothing
+// is read from or written to the external dir of either ID.
+func TestHostStateRootFor_MismatchedBrokerWorkspaceProjectID(t *testing.T) {
 	l := newOwnerLayout(t)
-	p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerOtherID, "myproj")
+	p := l.brokerWorkspaceProject(t, "myproj", ownerOtherID, "myproj")
 	mkdirOwnerDirs(t, filepath.Join(l.external("myproj", ownerHubID), config.DotScion, "agents", ownerAgent))
 	target := RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}
 
@@ -450,7 +459,7 @@ func TestHostStateRootFor_EditedProjectIDFile(t *testing.T) {
 // accepted one.
 func TestHostStateRootFor_IgnoresHostStateContent(t *testing.T) {
 	l := newOwnerLayout(t)
-	refused := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "other")
+	refused := l.regularFileProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "other")
 	for _, slug := range []string{"myproj", "other"} {
 		writeOwnerFile(t, filepath.Join(l.external(slug, ownerHubID), config.DotScion, "agents", ownerAgent, HostStateFile), `{"runId":"run-1"}`)
 	}
@@ -482,18 +491,18 @@ func TestRecordRunOwner_RefusedRootWritesNothing(t *testing.T) {
 			}
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}
 		}},
-		{"marker slug differs", func(t *testing.T, l ownerLayout) RunOwnerTarget {
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "other")
+		{"regular .scion file", func(t *testing.T, l ownerLayout) RunOwnerTarget {
+			p := l.regularFileProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "other")
 			mkdirOwnerDirs(t, filepath.Join(l.external("myproj", ownerHubID), config.DotScion, "agents", ownerAgent))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}
 		}},
-		{"marker project ID differs", func(t *testing.T, l ownerLayout) RunOwnerTarget {
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerOtherID, "myproj")
+		{"broker workspace project ID differs", func(t *testing.T, l ownerLayout) RunOwnerTarget {
+			p := l.brokerWorkspaceProject(t, "myproj", ownerOtherID, "myproj")
 			mkdirOwnerDirs(t, filepath.Join(l.external("myproj", ownerHubID), config.DotScion, "agents", ownerAgent))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}
 		}},
-		{"marker, external dir is a symlink", func(t *testing.T, l ownerLayout) RunOwnerTarget {
-			p := l.markerProject(t, filepath.Join(l.global, "projects"), "myproj", ownerHubID, "myproj")
+		{"broker workspace, external dir is a symlink", func(t *testing.T, l ownerLayout) RunOwnerTarget {
+			p := l.brokerWorkspaceProject(t, "myproj", ownerHubID, "myproj")
 			symlinkDirInPlace(t, l.external("myproj", ownerHubID))
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID}
 		}},
@@ -504,8 +513,8 @@ func TestRecordRunOwner_RefusedRootWritesNothing(t *testing.T) {
 			symlinkDirInPlace(t, ext)
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent, HubProjectID: ownerHubID, SharedWorkspace: true}
 		}},
-		{"marker without hub identity", func(t *testing.T, l ownerLayout) RunOwnerTarget {
-			p := l.markerProject(t, l.src, "plain", ownerHubID, "plain")
+		{"regular .scion file without hub identity", func(t *testing.T, l ownerLayout) RunOwnerTarget {
+			p := l.regularFileProject(t, l.src, "plain", ownerHubID, "plain")
 			return RunOwnerTarget{ProjectPath: p, AgentName: ownerAgent}
 		}},
 		{"shared workspace without hub identity", func(t *testing.T, l ownerLayout) RunOwnerTarget {
@@ -774,12 +783,12 @@ func TestHostStateRootFor_EmptyProjectPath(t *testing.T) {
 			t.Fatalf("root = %s, %v; want the global project's %s", got, err, l.home)
 		}
 	})
-	t.Run("marker above that does not agree", func(t *testing.T) {
+	t.Run("regular .scion file above is refused", func(t *testing.T) {
 		l := newOwnerLayout(t)
-		p := l.markerProject(t, l.src, "plain", ownerHubID, "plain")
+		p := l.regularFileProject(t, l.src, "plain", ownerHubID, "plain")
 		t.Chdir(p)
 		if got, err := HostStateRootFor(RunOwnerTarget{AgentName: ownerAgent}); !errors.Is(err, errHostStateRootRefused) {
-			t.Fatalf("root = %s, %v; want a refusal (no hub identity for a marker)", got, err)
+			t.Fatalf("root = %s, %v; want a refusal for regular .scion file", got, err)
 		}
 	})
 }

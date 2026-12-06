@@ -27,24 +27,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// beforeProjectUpdateStore runs hook once, immediately before the first
-// UpdateProject call for projectID is forwarded to the wrapped store. That is
-// after the handler has read the row and applied its changes, so the hook
-// lands exactly in the read-then-write window of a full-row update.
+// beforeProjectUpdateStore runs hook once, immediately before the first WithTx
+// call is forwarded to the wrapped store. In updateProject that lands after
+// the handler's pre-transaction GetProject + authorize read and before the
+// transaction's LockProjectForMembership + GetProject + UpdateProject, without
+// running the hook inside the SQLite write transaction (which would deadlock
+// MaxOpenConns(1)).
 type beforeProjectUpdateStore struct {
 	store.Store
-	fault     *storeFaultSwitch // nil: always active
-	projectID string
-	hook      func()
-	fired     bool
+	fault *storeFaultSwitch // nil: always active
+	hook  func()
+	fired bool
 }
 
-func (b *beforeProjectUpdateStore) UpdateProject(ctx context.Context, p *store.Project) error {
-	if b.fault.Active() && !b.fired && p.ID == b.projectID {
+func (b *beforeProjectUpdateStore) WithTx(ctx context.Context, fn func(store.Store) error) error {
+	if b.fault.Active() && !b.fired {
 		b.fired = true
 		b.hook()
 	}
-	return b.Store.UpdateProject(ctx, p)
+	return b.Store.WithTx(ctx, fn)
 }
 
 // A PATCH /projects/{id} that read the row before an ownership transfer and
@@ -57,7 +58,6 @@ func TestUpdateProject_ConcurrentTransferOwnershipSurvives(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	wrapped.projectID = project.ID
 	wrapped.hook = func() {
 		rec := doRequestAsUser(t, srv, alice, http.MethodPost,
 			"/api/v1/projects/"+project.ID+"/transfer-ownership",

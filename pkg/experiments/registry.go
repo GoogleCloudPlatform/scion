@@ -701,6 +701,12 @@ const SystemOneBatching = "hub.system_one_batching"
 // routes answer 404, and the web section is hidden.
 const GitHubTriggers = "hub.github_triggers"
 
+// HubPublicIngress gates the public_ingress role of the Hub's host-role guard
+// on the shared :8080 listener (ptone/scion#11037). While off,
+// server.hub.public_ingress.url is ignored (with a startup warning if set) and
+// the public_ingress role is not activated.
+const HubPublicIngress = "hub.public_ingress"
+
 // GitHubExtraRepos gates project-configured extra read-only repositories for
 // GitHub App tokens (ptone/scion#9334): PUT/DELETE
 // /api/v1/projects/{id}/github-extra-repos (404 while off), extra_read token
@@ -714,6 +720,12 @@ const GitHubExtraRepos = "hub.github_extra_repos"
 // and Project Jira UI surfaces (ptone/scion#10054). While off, all Jira
 // routes answer 404, dispatch injects nothing, and the web surfaces are hidden.
 const JiraIntegration = "hub.jira_integration"
+
+// JiraTriggers gates routing Jira Cloud webhook deliveries into the trigger
+// system, Jira trigger authoring, presets, per-project Jira trigger settings,
+// and the Triggers Jira source card (ptone/scion#10055). Requires hub.triggers
+// and hub.jira_integration to be enabled as well.
+const JiraTriggers = "hub.jira_triggers"
 
 // SCIMProvisioning gates SCIM 2.0 user and group provisioning: Hub SCIM
 // operational settings (/api/v1/admin/scim/config), SCIM bearer token
@@ -1671,6 +1683,17 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-05-31",
 	},
 	{
+		Name:        HubPublicIngress,
+		Title:       "Public unauthenticated ingress behind IAP",
+		Description: "Activates the public_ingress role of the Hub's shared host-role guard on :8080 when server.hub.public_ingress.url is configured, confining that hostname to an explicit allowlist of session-less endpoints (health, OIDC discovery/JWKS, and signed inbound webhooks) with credential stripping and auth-middleware hard-stops. While off, server.hub.public_ingress.url is not activated.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11037",
+		Owner:       "auth",
+		ReviewBy:    "2027-06-30",
+	},
+	{
 		Name:        JiraIntegration,
 		Title:       "Jira Cloud integration",
 		Description: "Enables Jira Cloud site configuration, webhook secret rotation, Atlassian service account pool management, project Jira links and bindings, agent credential and Rovo MCP delivery, and the Admin and Project Jira UI surfaces. Server layer: while off, all Jira routes answer 404 and agent dispatch injects nothing. Web layer: controls visibility of the Admin Jira tab and Project Settings Jira card.",
@@ -1678,6 +1701,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10054",
+		Owner:       "integrations",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        JiraTriggers,
+		Title:       "Jira Cloud events as triggers",
+		Description: "Routes Jira Cloud webhook deliveries into the trigger system and enables Jira trigger authoring, presets, and per-project Jira trigger settings. Requires hub.triggers and hub.jira_integration to be enabled as well: the hub checks all three flags server-side, while the web flag affects presentation only. While off, the webhook route verifies deliveries then returns ignored, jira triggers cannot be created, per-project Jira trigger settings answer 404, the web source card is hidden, and existing jira triggers and queued events wait.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10055",
 		Owner:       "integrations",
 		ReviewBy:    "2027-05-31",
 	},

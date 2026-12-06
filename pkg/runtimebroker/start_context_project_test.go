@@ -46,25 +46,17 @@ func TestBuildStartContext_HubManagedProjectWritesMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify .scion marker file was created (not a directory)
+	// Verify no .scion regular file was created in the workspace
 	scionPath := filepath.Join(projectPath, ".scion")
-	if !config.IsProjectMarkerFile(scionPath) {
-		t.Fatal(".scion marker file was not created")
-	}
-
-	// Verify project-id was written via marker
-	marker, err := config.ReadProjectMarker(scionPath)
-	if err != nil {
-		t.Fatalf("failed to read .scion marker: %v", err)
-	}
-	if marker.ProjectID != "6d868c0f-b862-49e0-a44b-3555a3887ee3" {
-		t.Errorf("expected project-id '6d868c0f-b862-49e0-a44b-3555a3887ee3', got %q", marker.ProjectID)
-	}
-	if marker.ProjectSlug != "web-demo" {
-		t.Errorf("expected project-slug 'web-demo', got %q", marker.ProjectSlug)
+	if _, err := os.Lstat(scionPath); !os.IsNotExist(err) {
+		t.Fatalf("expected no .scion entry in workspace, stat err = %v", err)
 	}
 
 	// Verify external project-configs directories were created
+	marker := config.ProjectMarker{
+		ProjectID:   "6d868c0f-b862-49e0-a44b-3555a3887ee3",
+		ProjectSlug: "web-demo",
+	}
 	extPath, err := marker.ExternalProjectPath()
 	if err != nil {
 		t.Fatalf("failed to get external project path: %v", err)
@@ -107,14 +99,14 @@ func TestBuildStartContext_HubManagedProjectSlugResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify project-id was written via marker file
+	// Verify project-id was written via broker-private workspace record (and no .scion file)
 	scionPath := filepath.Join(sc.Opts.ProjectPath, ".scion")
-	marker, err := config.ReadProjectMarker(scionPath)
-	if err != nil {
-		t.Fatalf("failed to read .scion marker: %v", err)
+	if _, err := os.Lstat(scionPath); !os.IsNotExist(err) {
+		t.Fatalf("expected no .scion regular file in hub-managed workspace, stat err = %v", err)
 	}
-	if marker.ProjectID != "aabbccdd-1234-5678-9012-abcdef123456" {
-		t.Errorf("expected project-id from hub, got %q", marker.ProjectID)
+	gotID, ok := config.BrokerWorkspaceProjectID(sc.Opts.ProjectPath)
+	if !ok || gotID != "aabbccdd-1234-5678-9012-abcdef123456" {
+		t.Errorf("BrokerWorkspaceProjectID(%q) = %q, %v; want %q, true", sc.Opts.ProjectPath, gotID, ok, "aabbccdd-1234-5678-9012-abcdef123456")
 	}
 }
 
@@ -327,19 +319,24 @@ func TestBuildStartContext_HubManagedProjectPreservesExistingMarker(t *testing.T
 		srv := newTestServerForStartContext(t, cfg)
 
 		// Pre-create .scion as a marker file (hub-managed project)
-		projectPath := filepath.Join(t.TempDir(), "existing-project")
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		projectPath := filepath.Join(home, ".scion", "projects", "existing-project")
 		if err := os.MkdirAll(projectPath, 0755); err != nil {
 			t.Fatal(err)
 		}
 		existingID := "existing-id-1234-5678"
-		scionPath := filepath.Join(projectPath, ".scion")
+		recPath, err := config.BrokerWorkspaceRecordPath("existing-project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteWorkspaceRecord(recPath, existingID); err != nil {
+			t.Fatal(err)
+		}
 		existingMarker := &config.ProjectMarker{
 			ProjectID:   existingID,
 			ProjectName: "existing-project",
 			ProjectSlug: "existing-project",
-		}
-		if err := config.WriteProjectMarker(scionPath, existingMarker); err != nil {
-			t.Fatal(err)
 		}
 
 		// Create the external config dir so it looks like a live project (not stale).
@@ -357,18 +354,16 @@ func TestBuildStartContext_HubManagedProjectPreservesExistingMarker(t *testing.T
 			ProjectPath: projectPath,
 			ProjectID:   "new-id-from-hub",
 			Operation:   opCreate,
+			Config:      &CreateAgentConfig{Workspace: projectPath},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// Verify existing marker was NOT overwritten (external dir exists → not stale)
-		marker, err := config.ReadProjectMarker(scionPath)
-		if err != nil {
-			t.Fatalf("failed to read marker: %v", err)
-		}
-		if marker.ProjectID != existingID {
-			t.Errorf("expected existing project-id %q to be preserved, got %q", existingID, marker.ProjectID)
+		// Verify existing broker workspace record was NOT overwritten (external dir exists → not stale)
+		gotID, ok := config.BrokerWorkspaceProjectID(projectPath)
+		if !ok || gotID != existingID {
+			t.Errorf("expected existing project-id %q to be preserved, got %q (%v)", existingID, gotID, ok)
 		}
 	})
 
@@ -377,41 +372,39 @@ func TestBuildStartContext_HubManagedProjectPreservesExistingMarker(t *testing.T
 		cfg.StateDir = t.TempDir()
 		srv := newTestServerForStartContext(t, cfg)
 
-		// Pre-create .scion as a marker file (hub-managed project)
-		projectPath := filepath.Join(t.TempDir(), "existing-project")
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		projectPath := filepath.Join(home, ".scion", "projects", "existing-project")
 		if err := os.MkdirAll(projectPath, 0755); err != nil {
 			t.Fatal(err)
 		}
 		existingID := "existing-id-1234-5678"
-		scionPath := filepath.Join(projectPath, ".scion")
-		if err := config.WriteProjectMarker(scionPath, &config.ProjectMarker{
-			ProjectID:   existingID,
-			ProjectName: "existing-project",
-			ProjectSlug: "existing-project",
-		}); err != nil {
+		recPath, err := config.BrokerWorkspaceRecordPath("existing-project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteWorkspaceRecord(recPath, existingID); err != nil {
 			t.Fatal(err)
 		}
 		// Do NOT create the external config dir → simulates project deletion.
 
 		newID := "new-id-from-hub"
-		_, err := srv.buildStartContext(context.Background(), startContextInputs{
+		_, err = srv.buildStartContext(context.Background(), startContextInputs{
 			Name:        "agent-1",
 			ProjectSlug: "existing-project",
 			ProjectPath: projectPath,
 			ProjectID:   newID,
 			Operation:   opCreate,
+			Config:      &CreateAgentConfig{Workspace: projectPath},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// Verify stale marker was overwritten with the hub's new ID.
-		marker, err := config.ReadProjectMarker(scionPath)
-		if err != nil {
-			t.Fatalf("failed to read marker: %v", err)
-		}
-		if marker.ProjectID != newID {
-			t.Errorf("expected stale marker project-id to be overwritten with %q, got %q", newID, marker.ProjectID)
+		// Verify stale broker workspace record was overwritten with the hub's new ID.
+		gotID, ok := config.BrokerWorkspaceProjectID(projectPath)
+		if !ok || gotID != newID {
+			t.Errorf("expected stale broker workspace record to be overwritten with %q, got %q (%v)", newID, gotID, ok)
 		}
 	})
 }

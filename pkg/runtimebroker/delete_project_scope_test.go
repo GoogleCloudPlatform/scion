@@ -445,21 +445,16 @@ func TestDeleteAgent_FileOnlyAgentInBrokerWorkingProject(t *testing.T) {
 	}
 }
 
-// Non-git linked projects use a .scion marker file pointing at an external
-// config dir under ~/.scion/project-configs/.
-func TestDeleteAgent_FileOnlyAgentInLinkedMarkerProject(t *testing.T) {
+// Non-git linked projects use a .scion/ directory with project-id.
+func TestDeleteAgent_FileOnlyAgentInLinkedDirectoryProject(t *testing.T) {
 	mgr := &filteringMockManager{}
 	srv, _ := newScopeTestServer(t, mgr)
-	root := t.TempDir()
-	marker := &config.ProjectMarker{ProjectID: scopeProjB, ProjectName: "linked", ProjectSlug: "linked"}
-	if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), marker); err != nil {
+	root := filepath.Join(t.TempDir(), "linked")
+	scionDir := filepath.Join(root, ".scion")
+	if err := os.MkdirAll(filepath.Join(scionDir, "agents", "dev"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	extDir, err := marker.ExternalProjectPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(extDir, "agents", "dev"), 0o755); err != nil {
+	if err := config.WriteProjectID(scionDir, scopeProjB); err != nil {
 		t.Fatal(err)
 	}
 
@@ -467,8 +462,8 @@ func TestDeleteAgent_FileOnlyAgentInLinkedMarkerProject(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if mgr.LastDeleteProjectPath() != extDir {
-		t.Errorf("file deletion project path %q, want %q", mgr.LastDeleteProjectPath(), extDir)
+	if mgr.LastDeleteProjectPath() != scionDir {
+		t.Errorf("file deletion project path %q, want %q", mgr.LastDeleteProjectPath(), scionDir)
 	}
 }
 
@@ -712,21 +707,24 @@ func TestDeleteAgent_ListFailureWithFilesPresent_FailsWithoutSideEffects(t *test
 	assertUntouched(t, scionB, "dev", infoB)
 }
 
-// makeHubMarkerProject creates a hub-managed project the way the broker's
-// start path does for a project with no git remote: ~/.scion/projects/<slug>/.scion
-// is a marker file, and the agent's provision directory lives under the
-// external project-configs agents directory. It returns the external .scion
-// dir and the agent's provision dir.
+// makeHubMarkerProject creates a local-backend hub-managed project the way the
+// hub/broker does: ~/.scion/projects/<slug> (no .scion regular file), a
+// broker-private record at ~/.scion/broker-workspaces/<slug>, and the agent's
+// provision directory under ~/.scion/project-configs/<slug>__<id8>/.scion/agents/.
 func makeHubMarkerProject(t *testing.T, home, slug, projectID, agentName string) (string, string) {
 	t.Helper()
 	root := filepath.Join(home, ".scion", "projects", slug)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	marker := &config.ProjectMarker{ProjectID: projectID, ProjectName: slug, ProjectSlug: slug}
-	if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), marker); err != nil {
+	recPath, err := config.BrokerWorkspaceRecordPath(slug)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := config.WriteWorkspaceRecord(recPath, projectID); err != nil {
+		t.Fatal(err)
+	}
+	marker := &config.ProjectMarker{ProjectID: projectID, ProjectName: slug, ProjectSlug: slug}
 	extDir, err := marker.ExternalProjectPath()
 	if err != nil {
 		t.Fatal(err)

@@ -195,7 +195,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 	// (ptone/scion#5177), and removes it once it settles.
 	defer func() {
 		if !rec.filesCleanupFailed.Load() && !rec.terminalUndelivered.Load() {
-			removeLaunchMarkerIfMatches(lc.opts.ProjectPath, lc.sharedWorkspace, lc.key.Slug, rec.ID)
+			removeLaunchMarkerIfMatchesForProject(lc.opts.ProjectPath, lc.key.ProjectID, lc.sharedWorkspace, lc.key.Slug, rec.ID)
 		}
 	}()
 
@@ -272,7 +272,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 	// buildStartContext, and the launch took that registration over
 	// (createAgent, beginAsyncLaunch; ptone/scion#2632).
 	if rec.Kind == store.LaunchKindCreate && lc.opts.ProjectPath != "" {
-		if err := writeLaunchMarker(lc.opts.ProjectPath, lc.sharedWorkspace, lc.key.Slug, rec.ID); err != nil {
+		if err := writeLaunchMarkerForProject(lc.opts.ProjectPath, lc.key.ProjectID, lc.sharedWorkspace, lc.key.Slug, rec.ID); err != nil {
 			// A marker write failure silently disables file cleanup for this
 			// launch (cleanupAbortedLaunch's marker check can never match),
 			// so fail the launch here rather than starting the runtime with
@@ -529,6 +529,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 			MaxDuration:           sr.info.EffectiveMaxDuration,
 			RunDeadline:           sr.info.EffectiveRunDeadline,
 			LimitsClampedBy:       append([]string(nil), sr.info.LimitsClampedBy...),
+			KubernetesIdentity:    effectiveKubernetesIdentity(*sr.info),
 		}
 	}
 	// Journalled before it is sent (design wave 3 §1 C-a write 3): a
@@ -790,7 +791,7 @@ func (s *Server) cleanupLaunchFiles(ctx context.Context, rec *launchRecord, opts
 		rec.filesCleanupFailed.Store(true)
 		return failCleanup(rec, cleanupFailFilesLock)
 	}
-	if !launchMarkerMatches(opts.ProjectPath, sharedWorkspace, slug, rec.ID) {
+	if !launchMarkerMatchesForProject(opts.ProjectPath, opts.HubProjectID, sharedWorkspace, slug, rec.ID) {
 		// A newer launch's marker write means this one's files are no
 		// longer this launch's to delete (design §3.8.4).
 		return nil

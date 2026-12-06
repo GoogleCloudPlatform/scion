@@ -199,8 +199,6 @@ Examples:
 	RunE: runServerStatus,
 }
 
-var serverStatusJSON bool
-
 // serverInstallCmd generates a service file for the current platform
 var serverInstallCmd = &cobra.Command{
 	Use:   "install",
@@ -297,9 +295,6 @@ func init() {
 
 	// Stop flags
 	serverStopCmd.Flags().BoolVar(&stopForce, "force", false, "Kill any process listening on the server ports, even without a PID file")
-
-	// Status flags
-	serverStatusCmd.Flags().BoolVar(&serverStatusJSON, "json", false, "Output in JSON format")
 
 	// Install flags
 	serverInstallCmd.Flags().BoolVar(&serverInstallHosted, "hosted", false, "Generate service file for hosted mode")

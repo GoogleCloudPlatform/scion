@@ -52,13 +52,13 @@ import (
 // <func>") that neither filter through ceilingFilteredAgentScopes nor
 // clamp, each with its reason.
 var agentScopeCensusExempt = map[string]string{
-	"agenttoken.go:SignAgentToken":                     "copies grant.Scopes; every AgentTokenGrant with scopes is built by AuthorizeAgentToken (pinned below); the empty-grant fallback agent:status:update is allowed (TestTestAdminA3_ScopeCensus)",
-	"conduit_relay_admit.go:writeRelayAdmission":       "relay admission claims of a USER principal: copies a scoped user credential's own scopes (only a user access token reaches relay admission: relayUserAuthTypes admits no workload delegation), never an agent token's (the agent branch copies only the credential ID); every later relay operation rebuilds the user and is decided with the test-admin policy applied to that user, so the agent clamp is not the control here (pinned by TestTestAdminA3_RelayUserIdentityIgnoresClaimScopes)",
-	"agent_scope_reissue.go:planAgentDelegatorReissue": "scopes from AuthorizeAgentToken (parentGrant)",
-	"deps_base.go:AgentToken":                          "hubdeps.AgentIdentities.AgentToken factory: builds the claims literal from the caller's scopes and decides none itself; each caller is its own census site below (an agentTokenIdentity/AgentToken call is a scope site in the calling function), and the callers are pinned by the C1 guard (authz_seams_guard_test.go)",
-	"authz.go:agentTokenIdentity":                      "nil-safe forwarder to hubdeps.AgentIdentities.AgentToken: passes the caller's scopes through unchanged; the calling function is the census site",
-	"authz_delivery_census.go:launchDeliveryUATFacts":  "read-only census identity for the user secret parent ceiling, built exactly as startSecretResolveOpts builds its owner-path identity (stored role scopes); never signed, and the ceiling evaluation it feeds reads no scope",
-	"httpdispatcher.go:startSecretResolveOpts":         "dispatch-time secret resolution identity (resolveSecrets and resolveAsNeededForKeys), never signed; unchanged by A3 by decision (ti-adm-em 11:41Z): dispatch-time project-scope injection stays under A2's membership rule (provenance-root membership, SystemAuthorityProof)",
+	"agenttoken.go:SignAgentToken":                                   "copies grant.Scopes; every AgentTokenGrant with scopes is built by AuthorizeAgentToken (pinned below); the empty-grant fallback agent:status:update is allowed (TestTestAdminA3_ScopeCensus)",
+	"conduit_relay_admit.go:writeRelayAdmission":                     "relay admission claims of a USER principal: copies a scoped user credential's own scopes (only a user access token reaches relay admission: relayUserAuthTypes admits no workload delegation), never an agent token's (the agent branch copies only the credential ID); every later relay operation rebuilds the user and is decided with the test-admin policy applied to that user, so the agent clamp is not the control here (pinned by TestTestAdminA3_RelayUserIdentityIgnoresClaimScopes)",
+	"agent_scope_reissue.go:planAgentDelegatorReissue":               "scopes from AuthorizeAgentToken (parentGrant)",
+	"deps_base.go:AgentToken":                                        "hubdeps.AgentIdentities.AgentToken factory: builds the claims literal from the caller's scopes and decides none itself; each caller is its own census site below (an agentTokenIdentity/AgentToken call is a scope site in the calling function), and the callers are pinned by the C1 guard (authz_seams_guard_test.go)",
+	"internal/authz/authz.go:AgentTokenIdentity":                     "nil-safe forwarder to hubdeps.AgentIdentities.AgentToken: passes the caller's scopes through unchanged; the calling function is the census site",
+	"internal/authz/authz_delivery_census.go:LaunchDeliveryUATFacts": "read-only census identity for the user secret parent ceiling, built exactly as startSecretResolveOpts builds its owner-path identity (stored role scopes); never signed, and the ceiling evaluation it feeds reads no scope",
+	"httpdispatcher.go:startSecretResolveOpts":                       "dispatch-time secret resolution identity (resolveSecrets and resolveAsNeededForKeys), never signed; unchanged by A3 by decision (ti-adm-em 11:41Z): dispatch-time project-scope injection stays under A2's membership rule (provenance-root membership, SystemAuthorityProof)",
 }
 
 // agentScopeSite is one function that decides an agent scope list.
@@ -110,9 +110,9 @@ func agentScopeSitesInFile(rel string, src []byte) ([]agentScopeSite, error) {
 			switch x := n.(type) {
 			case *ast.CallExpr:
 				switch name := a3CallName(x); name {
-				case "ceilingFilteredAgentScopes", "clampTestAdminRootedScopes":
+				case "ceilingFilteredAgentScopes", "CeilingFilteredAgentScopes", "clampTestAdminRootedScopes", "ClampTestAdminRootedScopes":
 					clamped = true
-				case "agentTokenIdentity", "AgentToken":
+				case "agentTokenIdentity", "AgentTokenIdentity", "AgentToken":
 					// hubdeps.AgentIdentities.AgentToken(subject, project,
 					// ancestry, scopes): the call carries a scope list.
 					if len(x.Args) == 4 {
@@ -218,7 +218,7 @@ func TestTestAdminA3_AgentMintCensus(t *testing.T) {
 			})
 		}
 	})
-	assert.ElementsMatch(t, []string{"authz_effect_ceiling.go:ceilingFilteredAgentScopes", "authz_effect_ceiling.go:agentRowEffectCeiling"}, callers)
+	assert.ElementsMatch(t, []string{"internal/authz/authz_effect_ceiling.go:CeilingFilteredAgentScopes", "internal/authz/authz_effect_ceiling.go:AgentRowEffectCeiling"}, callers)
 }
 
 // TestTestAdminA3_AgentMintCensus_Detects plants each scope-setting form the

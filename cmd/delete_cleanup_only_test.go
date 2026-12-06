@@ -23,11 +23,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -204,20 +202,12 @@ func TestDeleteCleanupOnly_HubUnreachable(t *testing.T) {
 		deleteForce = true
 		projectDir := cleanupOnlyProject(t)
 		agentDir := createAgentDir(t, projectDir, "orphan")
-		resolved, _, err := config.ResolveProjectPath(projectDir)
-		require.NoError(t, err)
-		hubsync.UpdateSyncedAgents(resolved, []string{"orphan", "other"})
 
+		var err error
 		stderr := captureStderr(t, func() { err = deleteAgentsCleanupOnly(nil, unreachable, []string{"orphan"}) })
 		require.NoError(t, err)
 		assert.Contains(t, stderr, "removing local files anyway because of --force")
 		assert.NoDirExists(t, agentDir)
-
-		// The synced entry goes too, so a later agent with the same name is
-		// not taken for a stale one.
-		st, err := config.LoadProjectState(resolved)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"other"}, st.SyncedAgents)
 	})
 
 	t.Run("agent lookup failure refuses without --force", func(t *testing.T) {
@@ -245,14 +235,6 @@ func TestDeleteCleanupOnly_HubUnreachable(t *testing.T) {
 		agentDir := createAgentDir(t, projectDir, "orphan2")
 		resolved, _, err := config.ResolveProjectPath(projectDir)
 		require.NoError(t, err)
-		hubsync.UpdateSyncedAgents(resolved, []string{"orphan2", "other"})
-		// A sync watermark from before: the forced cleanup confirmed nothing
-		// with the hub, so it must not advance it.
-		seeded := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-		hubsync.UpdateLastSyncedAt(resolved, seeded)
-		before, err := config.LoadProjectState(resolved)
-		require.NoError(t, err)
-		require.NotEmpty(t, before.LastSyncedAt)
 
 		// The hub context exists (the preflight passed), but the hub is
 		// gone by the time the agent is looked up.
@@ -267,10 +249,6 @@ func TestDeleteCleanupOnly_HubUnreachable(t *testing.T) {
 		assert.Contains(t, stderr, "could not check agent 'orphan2' on the Hub")
 		assert.Contains(t, stderr, "removing local files anyway because of --force")
 		assert.NoDirExists(t, agentDir, "local files are removed although the hub is unreachable")
-		st, err := config.LoadProjectState(resolved)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"other"}, st.SyncedAgents, "the local sync state is still updated")
-		assert.Equal(t, before.LastSyncedAt, st.LastSyncedAt, "the sync watermark is not advanced: the hub was not checked")
 	})
 
 	t.Run("no hub configured refuses without --force", func(t *testing.T) {

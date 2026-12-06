@@ -265,7 +265,7 @@ func TestHubBrokersJoinTokenCreate_JSON(t *testing.T) {
 	fake := newRecordingHub(t)
 	projectPath = setupSecretProject(t, home, fake.URL)
 	t.Setenv("SCION_HUB_ENDPOINT", fake.URL)
-	hubBrokersJoinTokenJSON = true
+	outputJSONFlag = true
 
 	stdout, stderr, err := runJoinTokenCreateForTest(t, "build-host-3")
 	require.NoError(t, err)
@@ -361,7 +361,7 @@ func TestBrokerJoinToken_MintOnOneMachineJoinOnAnother(t *testing.T) {
 	projectPath = setupSecretProject(t, homeA, ts.URL)
 	t.Setenv("SCION_HUB_ENDPOINT", ts.URL)
 	t.Setenv("SCION_DEV_TOKEN", joinTestDevToken)
-	hubBrokersJoinTokenJSON = true
+	outputJSONFlag = true
 	hubBrokersJoinTokenTTL = 10 * time.Minute
 	mintStart := time.Now()
 	stdout, stderr, err := runJoinTokenCreateForTest(t, "headless-build-host")

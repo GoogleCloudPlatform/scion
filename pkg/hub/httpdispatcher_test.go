@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -779,11 +780,14 @@ func TestHTTPAgentDispatcher_DispatchAgentReprovision(t *testing.T) {
 	if !mockClient.lastCreateReq.Reprovision {
 		t.Error("expected Reprovision to be true in the request")
 	}
-	if mockClient.lastCreateReq.Config == nil || mockClient.lastCreateReq.Config.TemplateHash != "new-generation-hash" {
-		t.Errorf("expected the new generation's TemplateHash to be sent, got %+v", mockClient.lastCreateReq.Config)
+	if mockClient.lastCreateReq.Config == nil {
+		t.Fatal("expected non-nil Config in CreateAgent request")
 	}
-	if mockClient.lastCreateReq.Config == nil || mockClient.lastCreateReq.Config.Image != "new-generation-image:v2" {
-		t.Errorf("expected the new generation's Image to be sent, got %+v", mockClient.lastCreateReq.Config)
+	if mockClient.lastCreateReq.Config.TemplateHash != "new-generation-hash" {
+		t.Errorf("expected the new generation's TemplateHash to be sent, got %q", mockClient.lastCreateReq.Config.TemplateHash)
+	}
+	if mockClient.lastCreateReq.Config.Image != "new-generation-image:v2" {
+		t.Errorf("expected the new generation's Image to be sent, got %q", mockClient.lastCreateReq.Config.Image)
 	}
 	if mockClient.lastEndpoint != "http://localhost:9800" {
 		t.Errorf("expected endpoint 'http://localhost:9800', got '%s'", mockClient.lastEndpoint)
@@ -849,7 +853,7 @@ func TestHTTPAgentDispatcher_ReprovisionDoesNotMergeResolvedEnv(t *testing.T) {
 	require.NotNil(t, mockClient.lastCreateReq)
 	assert.Equal(t, "stored-value", mockClient.lastCreateReq.ResolvedEnv["STORED_VAR"], "the broker must still receive the storage env var")
 	assert.Equal(t, "resolved-value", mockClient.lastCreateReq.ResolvedEnv["RESOLVED_VAR"], "the broker must still receive the environment-type value")
-	assert.Equal(t, map[string]string{"CONFIG_VAR": "config-value"}, agent.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"CONFIG_VAR": "config-value"}, agent.AppliedConfig.Env)
 }
 
 // TestHTTPAgentDispatcher_ReprovisionSkipHoldsForPlainKeys pins that the
@@ -865,8 +869,8 @@ func TestHTTPAgentDispatcher_ReprovisionSkipHoldsForPlainKeys(t *testing.T) {
 	kind, ok := api.ClassifyEnvKey(mockClient.lastCreateReq.EnvClassifications, "STORED_VAR")
 	require.True(t, ok, "STORED_VAR must carry a classification")
 	require.Equal(t, api.EnvKindPlain, kind, "the case only proves the ordering if STORED_VAR is plain")
-	assert.NotContains(t, agent.AppliedConfig.Env, "STORED_VAR")
-	assert.Equal(t, map[string]string{"CONFIG_VAR": "config-value"}, agent.AppliedConfig.Env)
+	testutil.AssertEnvMapNotContainsKey(t, agent.AppliedConfig.Env, "STORED_VAR")
+	testutil.AssertEnvMapEqual(t, map[string]string{"CONFIG_VAR": "config-value"}, agent.AppliedConfig.Env)
 }
 
 // TestHTTPAgentDispatcher_ProvisionMergesResolvedEnv pins the plain provision
@@ -880,7 +884,7 @@ func TestHTTPAgentDispatcher_ProvisionMergesResolvedEnv(t *testing.T) {
 
 	assert.Equal(t, "config-value", agent.AppliedConfig.Env["CONFIG_VAR"])
 	assert.Equal(t, "stored-value", agent.AppliedConfig.Env["STORED_VAR"])
-	assert.NotContains(t, agent.AppliedConfig.Env, "RESOLVED_VAR")
+	testutil.AssertEnvMapNotContainsKey(t, agent.AppliedConfig.Env, "RESOLVED_VAR")
 }
 
 // TestHTTPAgentDispatcher_ReprovisionCarriesAgentEndpointOverride pins that the

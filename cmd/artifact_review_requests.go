@@ -27,8 +27,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var artifactReviewRequestsJSON bool
-
 var artifactReviewRequestsCmd = &cobra.Command{
 	Use:   "review-requests <ref>",
 	Short: "List review requests on an artifact",
@@ -48,12 +46,11 @@ Examples:
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 		defer cancel()
-		return listArtifactReviewRequests(ctx, client.Artifacts(), cmd.OutOrStdout(), args[0], artifactReviewRequestsJSON || isJSONOutput())
+		return listArtifactReviewRequests(ctx, client.Artifacts(), cmd.OutOrStdout(), args[0], isJSONOutput())
 	},
 }
 
 func init() {
-	artifactReviewRequestsCmd.Flags().BoolVar(&artifactReviewRequestsJSON, "json", false, "Print the raw JSON response")
 	artifactCmd.AddCommand(artifactReviewRequestsCmd)
 }
 

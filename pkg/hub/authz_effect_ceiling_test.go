@@ -24,6 +24,7 @@ import (
 	"sort"
 	"testing"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -88,7 +89,7 @@ func TestEveryAgentScopeHasCoverageOrReviewedMapping(t *testing.T) {
 		_, mapped := zeroCoverageMappedPermission(scope)
 		assert.True(t, mapped, "scope %q has no registry coverage and no reviewed mapping", scope)
 	}
-	for prefix, perm := range zeroCoverageScopeMapping {
+	for prefix, perm := range authz2.ZeroCoverageScopeMapping {
 		_, ok := registryPermission(perm)
 		assert.True(t, ok, "mapping for %q names unknown permission %q", prefix, perm)
 	}
@@ -99,10 +100,10 @@ func TestEveryAgentScopeHasCoverageOrReviewedMapping(t *testing.T) {
 // such a permission. Self operations target the agent resource.
 func TestSelfOperationTableMatchesRegistry(t *testing.T) {
 	listed := map[string]int{}
-	for _, id := range selfOperationPermissionIDs {
+	for _, id := range authz2.SelfOperationPermissionIDs {
 		listed[id]++
 	}
-	for _, id := range nonSelfOperationPermissionIDs {
+	for _, id := range authz2.NonSelfOperationPermissionIDs {
 		listed[id]++
 	}
 	rows := 0
@@ -116,7 +117,7 @@ func TestSelfOperationTableMatchesRegistry(t *testing.T) {
 		}
 	}
 	assert.Equal(t, len(listed), rows, "every list entry is a registry permission in scope")
-	for _, id := range selfOperationPermissionIDs {
+	for _, id := range authz2.SelfOperationPermissionIDs {
 		p, ok := registryPermission(id)
 		require.True(t, ok, id)
 		assert.Equal(t, "agent", p.Resource, "self operation %q must target the agent resource", id)
@@ -180,11 +181,11 @@ func TestEffectCeilingAllows(t *testing.T) {
 	b := boundedCeiling("agent.create")
 	for _, p := range allRegistryIDs() {
 		assert.True(t, EffectCeilingAllows(principal, p, false), p)
-		assert.Equal(t, !recordedProvenanceRequired[p] && !legacyChainExcludedPermissions[p], EffectCeilingAllows(unrecorded, p, false), p)
+		assert.Equal(t, !authz2.RecordedProvenanceRequired[p] && !authz2.LegacyChainExcludedPermissions[p], EffectCeilingAllows(unrecorded, p, false), p)
 		assert.False(t, EffectCeilingAllows(store.EffectCeiling{Kind: "other"}, p, true), p)
 		want := p == "agent.create"
 		assert.Equal(t, want, EffectCeilingAllows(b, p, false), p)
-		assert.Equal(t, want || selfOperationSet[p], EffectCeilingAllows(b, p, true), p)
+		assert.Equal(t, want || authz2.SelfOperationSet[p], EffectCeilingAllows(b, p, true), p)
 	}
 	assert.False(t, EffectCeilingAllows(principal, "", false), "empty permission")
 }
@@ -194,9 +195,9 @@ func TestEffectCeilingAllows(t *testing.T) {
 // returned; principal returns all; any unrecorded hop or kind returns none.
 func TestAgentCreateDeliverIDs_BoundedParentSubset(t *testing.T) {
 	t.Run("pure deliverIDsAllowedByChain table", func(t *testing.T) {
-		for mask := 0; mask < 1<<len(hubDeliveryPermissionList); mask++ {
+		for mask := 0; mask < 1<<len(authz2.HubDeliveryPermissionList); mask++ {
 			var subset []string
-			for i, id := range hubDeliveryPermissionList {
+			for i, id := range authz2.HubDeliveryPermissionList {
 				if mask&(1<<i) != 0 {
 					subset = append(subset, id)
 				}
@@ -207,7 +208,7 @@ func TestAgentCreateDeliverIDs_BoundedParentSubset(t *testing.T) {
 			assert.Empty(t, deliverIDsAllowedByChain(ChainCeiling{Ceiling: boundedCeiling(ids...), UnrecordedHops: 1}),
 				"mask %b with an unrecorded hop", mask)
 		}
-		assert.ElementsMatch(t, hubDeliveryPermissionList,
+		assert.ElementsMatch(t, authz2.HubDeliveryPermissionList,
 			deliverIDsAllowedByChain(ChainCeiling{Ceiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal}}))
 		assert.Empty(t, deliverIDsAllowedByChain(ChainCeiling{Ceiling: store.EffectCeiling{}}))
 		assert.Empty(t, deliverIDsAllowedByChain(ChainCeiling{
@@ -222,10 +223,10 @@ func TestAgentCreateDeliverIDs_BoundedParentSubset(t *testing.T) {
 // widens agent-created edges; this test makes that a deliberate test edit.
 func TestHubDeliveryPermissionListLiteral(t *testing.T) {
 	want := []string{"env_var.deliver", "secret.deliver", "skill_injection.deliver"}
-	assert.Equal(t, want, hubDeliveryPermissionList)
-	assert.Len(t, hubDeliveryPermissionSet, len(want))
+	assert.Equal(t, want, authz2.HubDeliveryPermissionList)
+	assert.Len(t, authz2.HubDeliveryPermissionSet, len(want))
 	for _, id := range want {
-		assert.True(t, hubDeliveryPermissionSet[id], id)
+		assert.True(t, authz2.HubDeliveryPermissionSet[id], id)
 	}
 }
 
@@ -249,11 +250,11 @@ func TestChildEffectCeiling(t *testing.T) {
 // Every new ceiling error maps to a DenyCause; lookup faults map to none.
 func TestCeilingErrorsMapToDenyCause(t *testing.T) {
 	cases := map[error]DenyCause{
-		errSourceNotAllowed:        DenyCauseCeilingSourceNotAllowed,
-		errSourceCeilingUnrecorded: DenyCauseCeilingUnrecorded,
-		ErrProvenanceMissing:       DenyCauseCeilingOrphaned,
-		ErrProvenanceAmbiguous:     DenyCauseCeilingOrphaned,
-		ErrProvenanceChain:         DenyCauseCeilingOrphaned,
+		authz2.ErrSourceNotAllowed:        DenyCauseCeilingSourceNotAllowed,
+		authz2.ErrSourceCeilingUnrecorded: DenyCauseCeilingUnrecorded,
+		authz2.ErrProvenanceMissing:       DenyCauseCeilingOrphaned,
+		authz2.ErrProvenanceAmbiguous:     DenyCauseCeilingOrphaned,
+		authz2.ErrProvenanceChain:         DenyCauseCeilingOrphaned,
 	}
 	for err, want := range cases {
 		got, ok := ceilingDenyCauseForError(fmt.Errorf("wrapped: %w", err))
@@ -275,7 +276,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		f := newCeilingFixture(t, "fold-p")
 		a := f.agent(t, "fold-p", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceilPrincip, provSession)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingPrincipal, got.Ceiling.Kind)
 		assert.Zero(t, got.UnrecordedHops)
@@ -285,7 +286,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		f := newCeilingFixture(t, "fold-u")
 		a := f.agent(t, "fold-u", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingUnrecorded, got.Ceiling.Kind)
 		assert.Equal(t, 1, got.UnrecordedHops)
@@ -297,7 +298,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		c := f.agent(t, "fold-b-c", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, boundedCeiling("agent.create", "project.read", "agent.delete"), provSession)
 		f.edge(t, store.DelegationPrincipalAgent, p.ID, c.ID, boundedCeiling("project.read", "agent.delete", "agent.lifecycle", "not.a.permission"), provAgent)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, c)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, c)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingBounded, got.Ceiling.Kind)
 		assert.Equal(t, permissions.CeilingVersionV1, got.Ceiling.Version)
@@ -311,7 +312,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		prov := provSession
 		prov.ProvenanceVersion = 2
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, boundedCeiling("project.read"), prov)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingBounded, got.Ceiling.Kind)
 		assert.Equal(t, []string{"project.read"}, got.Ceiling.PermissionIDs)
@@ -324,7 +325,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		prov := provSession
 		prov.ProvenanceVersion = 2
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceilPrincip, prov)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingUnrecorded, got.Ceiling.Kind, "never read as principal")
 		assert.Equal(t, 1, got.UnrecordedHops)
@@ -342,7 +343,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 		f.edge(t, store.DelegationPrincipalAgent, p.ID, c.ID,
 			boundedCeiling("project.read", "gcp_service_account.assign", "agent.create", "secret.deliver"), provAgent)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, c)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, c)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingBounded, got.Ceiling.Kind)
 		assert.Equal(t, []string{"agent.create", "gcp_service_account.assign", "project.read", "secret.deliver"}, got.Ceiling.PermissionIDs)
@@ -356,7 +357,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		c := f.agent(t, "fold-up-c", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 		f.edge(t, store.DelegationPrincipalAgent, p.ID, c.ID, ceilPrincip, provAgent)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, c)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, c)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingUnrecorded, got.Ceiling.Kind, "not principal")
 		assert.Equal(t, 1, got.UnrecordedHops)
@@ -366,14 +367,14 @@ func TestChainEffectCeilingFold(t *testing.T) {
 	t.Run("missing own edge before and after backfill", func(t *testing.T) {
 		f := newCeilingFixture(t, "fold-m")
 		a := f.agent(t, "fold-m", AgentRoleFull)
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingUnrecorded, got.Ceiling.Kind)
 		assert.Equal(t, 1, got.UnrecordedHops)
 
 		markEdgeBackfillComplete(t, f.store)
-		_, err = f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
-		assert.ErrorIs(t, err, ErrProvenanceMissing)
+		_, err = f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
+		assert.ErrorIs(t, err, authz2.ErrProvenanceMissing)
 	})
 
 	t.Run("missing intermediate edge", func(t *testing.T) {
@@ -381,15 +382,15 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		p := f.agent(t, "fold-mi-p", AgentRoleFull)
 		c := f.agent(t, "fold-mi-c", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalAgent, p.ID, c.ID, ceilPrincip, provAgent)
-		_, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, c)
-		assert.ErrorIs(t, err, ErrProvenanceMissing)
+		_, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, c)
+		assert.ErrorIs(t, err, authz2.ErrProvenanceMissing)
 	})
 
 	t.Run("migration sentinel is an unrecorded terminal hop", func(t *testing.T) {
 		f := newCeilingFixture(t, "fold-s")
 		a := f.agent(t, "fold-s", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, migrationDelegatorID, a.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingUnrecorded, got.Ceiling.Kind)
 		assert.Equal(t, 1, got.UnrecordedHops)
@@ -401,8 +402,8 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		c := f.agent(t, "fold-amb-c", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, ceilPrincip, provSession)
 		f.edge(t, store.DelegationPrincipalAgent, p.ID, c.ID, ceilPrincip, provAgent)
-		_, err := f.authz(newAmbiguousEdgeStore(f.store, p.ID), false, false).chainEffectCeiling(ctx, c)
-		assert.ErrorIs(t, err, ErrProvenanceAmbiguous)
+		_, err := f.authz(newAmbiguousEdgeStore(f.store, p.ID), false, false).ChainEffectCeiling(ctx, c)
+		assert.ErrorIs(t, err, authz2.ErrProvenanceAmbiguous)
 		cause, ok := ceilingDenyCauseForError(err)
 		assert.True(t, ok)
 		assert.Equal(t, DenyCauseCeilingOrphaned, cause)
@@ -414,8 +415,8 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		b := f.agent(t, "fold-cyc-b", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalAgent, b.ID, a.ID, ceilPrincip, provAgent)
 		f.edge(t, store.DelegationPrincipalAgent, a.ID, b.ID, ceilPrincip, provAgent)
-		_, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
-		assert.ErrorIs(t, err, ErrProvenanceChain)
+		_, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
+		assert.ErrorIs(t, err, authz2.ErrProvenanceChain)
 	})
 
 	t.Run("depth exceeded", func(t *testing.T) {
@@ -428,10 +429,10 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		for i := 1; i < len(agents); i++ {
 			f.edge(t, store.DelegationPrincipalAgent, agents[i-1].ID, agents[i].ID, ceilPrincip, provAgent)
 		}
-		_, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, agents[len(agents)-1])
-		assert.ErrorIs(t, err, ErrProvenanceChain)
+		_, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, agents[len(agents)-1])
+		assert.ErrorIs(t, err, authz2.ErrProvenanceChain)
 		// The longest permitted chain resolves.
-		got, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, agents[maxDelegationDepth])
+		got, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, agents[maxDelegationDepth])
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingPrincipal, got.Ceiling.Kind)
 	})
@@ -439,7 +440,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 	t.Run("lookup error is not structural", func(t *testing.T) {
 		f := newCeilingFixture(t, "fold-err")
 		a := f.agent(t, "fold-err", AgentRoleFull)
-		_, err := f.authz(newEdgeLookupErrStore(f.store, a.ID), false, false).chainEffectCeiling(ctx, a)
+		_, err := f.authz(newEdgeLookupErrStore(f.store, a.ID), false, false).ChainEffectCeiling(ctx, a)
 		require.Error(t, err)
 		assert.False(t, isStructuralProvenanceError(err))
 	})
@@ -452,7 +453,7 @@ func TestChainEffectCeilingDevLocalHop(t *testing.T) {
 		f := newCeilingFixture(t, "dl-ok")
 		a := f.agent(t, "dl-ok", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, ceilPrincip, provDevLocal)
-		got, err := f.authz(f.store, true, false).chainEffectCeiling(ctx, a)
+		got, err := f.authz(f.store, true, false).ChainEffectCeiling(ctx, a)
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingPrincipal, got.Ceiling.Kind)
 	})
@@ -461,16 +462,16 @@ func TestChainEffectCeilingDevLocalHop(t *testing.T) {
 		f := newCeilingFixture(t, "dl-off")
 		a := f.agent(t, "dl-off", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, ceilPrincip, provDevLocal)
-		_, err := f.authz(f.store, false, false).chainEffectCeiling(ctx, a)
-		assert.ErrorIs(t, err, errSourceNotAllowed)
+		_, err := f.authz(f.store, false, false).ChainEffectCeiling(ctx, a)
+		assert.ErrorIs(t, err, authz2.ErrSourceNotAllowed)
 	})
 
 	t.Run("delegator is not the dev user", func(t *testing.T) {
 		f := newCeilingFixture(t, "dl-other")
 		a := f.agent(t, "dl-other", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceilPrincip, provDevLocal)
-		_, err := f.authz(f.store, true, false).chainEffectCeiling(ctx, a)
-		assert.ErrorIs(t, err, errSourceNotAllowed)
+		_, err := f.authz(f.store, true, false).ChainEffectCeiling(ctx, a)
+		assert.ErrorIs(t, err, authz2.ErrSourceNotAllowed)
 	})
 
 	t.Run("dev user suspended", func(t *testing.T) {
@@ -481,15 +482,15 @@ func TestChainEffectCeilingDevLocalHop(t *testing.T) {
 		require.NoError(t, err)
 		u.Status = "suspended"
 		require.NoError(t, f.store.UpdateUser(ctx, u))
-		_, err = f.authz(f.store, true, false).chainEffectCeiling(ctx, a)
-		assert.ErrorIs(t, err, errSourceNotAllowed)
+		_, err = f.authz(f.store, true, false).ChainEffectCeiling(ctx, a)
+		assert.ErrorIs(t, err, authz2.ErrSourceNotAllowed)
 	})
 
 	t.Run("dev user lookup fault", func(t *testing.T) {
 		f := newCeilingFixture(t, "dl-err")
 		a := f.agent(t, "dl-err", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, ceilPrincip, provDevLocal)
-		_, err := f.authz(newGetUserErrStore(f.store, DevUserID), true, false).chainEffectCeiling(ctx, a)
+		_, err := f.authz(newGetUserErrStore(f.store, DevUserID), true, false).ChainEffectCeiling(ctx, a)
 		require.Error(t, err)
 		assert.False(t, isStructuralProvenanceError(err))
 	})
@@ -503,24 +504,24 @@ func TestParentDeliverEligibilityStructuralGivesNone(t *testing.T) {
 	p := f.agent(t, "pde-p", AgentRoleFull)
 	markEdgeBackfillComplete(t, f.store)
 
-	ids, err := f.authz(f.store, false, false).parentDeliverEligibility(ctx, p)
+	ids, err := f.authz(f.store, false, false).ParentDeliverEligibility(ctx, p)
 	require.NoError(t, err, "missing edge after backfill")
 	assert.Nil(t, ids)
 
 	f.edge(t, store.DelegationPrincipalUser, DevUserID, p.ID, ceilPrincip, provDevLocal)
-	ids, err = f.authz(f.store, false, false).parentDeliverEligibility(ctx, p)
+	ids, err = f.authz(f.store, false, false).ParentDeliverEligibility(ctx, p)
 	require.NoError(t, err, "dev_local hop with dev auth disabled")
 	assert.Nil(t, ids)
 
-	ids, err = f.authz(newAmbiguousEdgeStore(f.store, p.ID), true, false).parentDeliverEligibility(ctx, p)
+	ids, err = f.authz(newAmbiguousEdgeStore(f.store, p.ID), true, false).ParentDeliverEligibility(ctx, p)
 	require.NoError(t, err, "ambiguous hop")
 	assert.Nil(t, ids)
 
-	ids, err = f.authz(f.store, true, false).parentDeliverEligibility(ctx, p)
+	ids, err = f.authz(f.store, true, false).ParentDeliverEligibility(ctx, p)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, hubDeliveryPermissionList, ids, "principal chain carries every delivery ID")
+	assert.ElementsMatch(t, authz2.HubDeliveryPermissionList, ids, "principal chain carries every delivery ID")
 
-	_, err = f.authz(newEdgeLookupErrStore(f.store, p.ID), true, false).parentDeliverEligibility(ctx, p)
+	_, err = f.authz(newEdgeLookupErrStore(f.store, p.ID), true, false).ParentDeliverEligibility(ctx, p)
 	assert.Error(t, err, "lookup fault is returned")
 }
 
@@ -531,16 +532,16 @@ func TestMintCandidateScopesAndFilter(t *testing.T) {
 	f := newCeilingFixture(t, "mint")
 	a := f.agent(t, "mint", AgentRoleNone)
 
-	assert.Empty(t, f.authz(f.store, false, false).mintCandidateScopes(a))
-	assert.Equal(t, ScopesForRole(AgentRoleFull), f.authz(f.store, false, true).mintCandidateScopes(a))
+	assert.Empty(t, f.authz(f.store, false, false).MintCandidateScopes(a))
+	assert.Equal(t, ScopesForRole(AgentRoleFull), f.authz(f.store, false, true).MintCandidateScopes(a))
 
 	a.AppliedConfig.AgentRole = string(AgentRoleReadOnly)
 	a.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: "sa-1"}
-	assert.Equal(t, []AgentTokenScope{ScopeProjectRead, ScopeAgentStatusUpdate, ScopeProjectArtifactRead, GCPTokenScopeForSA("sa-1")}, f.authz(f.store, false, false).mintCandidateScopes(a))
+	assert.Equal(t, []AgentTokenScope{ScopeProjectRead, ScopeAgentStatusUpdate, ScopeProjectArtifactRead, GCPTokenScopeForSA("sa-1")}, f.authz(f.store, false, false).MintCandidateScopes(a))
 
 	readCoverage := agentScopeCoverage([]AgentTokenScope{ScopeProjectRead})
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, boundedCeiling(append(readCoverage, "agent.create")...), provSession)
-	got, err := f.authz(f.store, false, true).ceilingFilteredAgentScopes(ctx, a, f.authz(f.store, false, true).mintCandidateScopes(a))
+	got, err := f.authz(f.store, false, true).CeilingFilteredAgentScopes(ctx, a, f.authz(f.store, false, true).MintCandidateScopes(a))
 	require.NoError(t, err)
 	assert.Equal(t, []AgentTokenScope{ScopeProjectRead, ScopeAgentStatusUpdate, ScopeAgentTokenRefresh, ScopeAgentNotify, ScopeAgentPortForward, ScopeAgentCreate}, got,
 		"the dev-auth full override is narrowed by the bounded ceiling; the GCP scope needs gcp_service_account.assign; project:artifact:read needs artifact.read")
@@ -557,9 +558,9 @@ func TestMintDevAuthOverrideDefaultsOff(t *testing.T) {
 	a := f.agent(t, "mint-default", AgentRoleNone)
 
 	svc := NewAuthzService(f.store, slog.Default())
-	assert.False(t, svc.mintDevAuthOverride)
-	assert.Empty(t, svc.mintCandidateScopes(a), "NewAuthzService")
-	assert.Empty(t, (&AuthzService{}).mintCandidateScopes(a), "bare AuthzService")
+	assert.False(t, svc.MintDevAuthOverride())
+	assert.Empty(t, svc.MintCandidateScopes(a), "NewAuthzService")
+	assert.Empty(t, (&AuthzService{}).MintCandidateScopes(a), "bare AuthzService")
 }
 
 // New wires the dev-auth mint override from ServerConfig.DevAuthToken: off
@@ -579,13 +580,13 @@ func TestNewWiresMintDevAuthOverrideFromDevAuthToken(t *testing.T) {
 
 			srv, err := newTestHubServer(t, ServerConfig{DevAuthToken: tc.token}, s)
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, srv.authzService.mintDevAuthOverride)
+			assert.Equal(t, tc.want, srv.authzService.MintDevAuthOverride())
 
 			a := &store.Agent{ID: tid("wiring-agent"), AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleNone)}}
 			if tc.want {
-				assert.Equal(t, ScopesForRole(AgentRoleFull), srv.authzService.mintCandidateScopes(a))
+				assert.Equal(t, ScopesForRole(AgentRoleFull), srv.authzService.MintCandidateScopes(a))
 			} else {
-				assert.Empty(t, srv.authzService.mintCandidateScopes(a))
+				assert.Empty(t, srv.authzService.MintCandidateScopes(a))
 			}
 		})
 	}
@@ -599,7 +600,7 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 
 	t.Run("session", func(t *testing.T) {
 		user := NewAuthenticatedUser(f.userID, "u@test.com", "U", "member", "web")
-		c, p, err := authz.sourceEffectCeiling(ctx, user)
+		c, p, err := authz.SourceEffectCeiling(ctx, user)
 		require.NoError(t, err)
 		assert.Equal(t, ceilPrincip, c)
 		assert.Equal(t, store.SourceCredentialSession, p.SourceCredentialKind)
@@ -608,7 +609,7 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 	})
 
 	t.Run("dev user", func(t *testing.T) {
-		c, p, err := authz.sourceEffectCeiling(ctx, NewDevUser(DevUserConfig{Username: "dev", DisplayName: "Dev"}))
+		c, p, err := authz.SourceEffectCeiling(ctx, NewDevUser(DevUserConfig{Username: "dev", DisplayName: "Dev"}))
 		require.NoError(t, err)
 		assert.Equal(t, ceilPrincip, c)
 		assert.Equal(t, store.SourceCredentialDevLocal, p.SourceCredentialKind)
@@ -620,7 +621,7 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 		for _, v := range []permissions.CeilingVersion{permissions.CeilingVersionUnspecified, permissions.CeilingVersionV1} {
 			uat := NewScopedUserIdentityWithCeiling(user, f.projectID, nil, "uat-1",
 				permissions.FrozenPermissionCeiling{Version: v, PermissionIDs: []string{"project.read", "agent.create"}})
-			c, p, err := authz.sourceEffectCeiling(ctx, uat)
+			c, p, err := authz.SourceEffectCeiling(ctx, uat)
 			require.NoError(t, err)
 			assert.Equal(t, store.EffectCeilingBounded, c.Kind)
 			assert.Equal(t, v, c.Version)
@@ -630,8 +631,8 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 			assert.Equal(t, "uat-1", p.SourceCredentialID)
 		}
 		uat := NewScopedUserIdentityWithCeiling(user, f.projectID, nil, "uat-2", permissions.FrozenPermissionCeiling{Version: 99})
-		_, _, err := authz.sourceEffectCeiling(ctx, uat)
-		assert.ErrorIs(t, err, errSourceCeilingUnrecorded)
+		_, _, err := authz.SourceEffectCeiling(ctx, uat)
+		assert.ErrorIs(t, err, authz2.ErrSourceCeilingUnrecorded)
 		cause, _ := ceilingDenyCauseForError(err)
 		assert.Equal(t, DenyCauseCeilingUnrecorded, cause)
 	})
@@ -640,9 +641,9 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 		p := f.agent(t, "src-p", AgentRoleBaseline)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, ceilPrincip, provSession)
 		w := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: p.ID, ID: "jti-1"}, ProjectID: f.projectID}}
-		c, prov, err := authz.sourceEffectCeiling(ctx, w)
+		c, prov, err := authz.SourceEffectCeiling(ctx, w)
 		require.NoError(t, err)
-		want := append(agentScopeCoverage(ScopesForRole(AgentRoleBaseline)), hubDeliveryPermissionList...)
+		want := append(agentScopeCoverage(ScopesForRole(AgentRoleBaseline)), authz2.HubDeliveryPermissionList...)
 		sort.Strings(want)
 		assert.Equal(t, store.EffectCeilingBounded, c.Kind)
 		assert.Equal(t, permissions.CeilingVersionV1, c.Version)
@@ -656,28 +657,28 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 		g := newCeilingFixture(t, "src-ne")
 		p := g.agent(t, "src-ne-p", AgentRoleReadOnly)
 		w := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: p.ID}, ProjectID: g.projectID}}
-		c, _, err := g.authz(g.store, true, false).sourceEffectCeiling(ctx, w)
+		c, _, err := g.authz(g.store, true, false).SourceEffectCeiling(ctx, w)
 		require.NoError(t, err)
 		// An agent without an edge is an unrecorded chain: its role coverage,
 		// less the permissions withheld from unrecorded chains, and no
 		// delivery IDs.
 		var want []string
 		for _, id := range agentScopeCoverage(ScopesForRole(AgentRoleReadOnly)) {
-			if !legacyChainExcludedPermissions[id] {
+			if !authz2.LegacyChainExcludedPermissions[id] {
 				want = append(want, id)
 			}
 		}
 		assert.Equal(t, want, c.PermissionIDs, "coverage only, no delivery IDs, no withheld permissions")
 
 		markEdgeBackfillComplete(t, g.store)
-		_, _, err = g.authz(g.store, true, false).sourceEffectCeiling(ctx, w)
-		assert.ErrorIs(t, err, ErrProvenanceMissing)
+		_, _, err = g.authz(g.store, true, false).SourceEffectCeiling(ctx, w)
+		assert.ErrorIs(t, err, authz2.ErrProvenanceMissing)
 	})
 
 	t.Run("agent parent not found", func(t *testing.T) {
 		w := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: tid("src-missing")}, ProjectID: f.projectID}}
-		_, _, err := authz.sourceEffectCeiling(ctx, w)
-		assert.ErrorIs(t, err, ErrProvenanceChain)
+		_, _, err := authz.SourceEffectCeiling(ctx, w)
+		assert.ErrorIs(t, err, authz2.ErrProvenanceChain)
 	})
 
 	t.Run("identities that are not authority sources", func(t *testing.T) {
@@ -696,8 +697,8 @@ func TestSourceEffectCeilingRows(t *testing.T) {
 			"dev user with bad id": &DevUser{id: "not-the-dev-user"},
 		}
 		for name, id := range cases {
-			_, _, err := authz.sourceEffectCeiling(ctx, id)
-			assert.ErrorIs(t, err, errSourceNotAllowed, name)
+			_, _, err := authz.SourceEffectCeiling(ctx, id)
+			assert.ErrorIs(t, err, authz2.ErrSourceNotAllowed, name)
 		}
 	})
 }

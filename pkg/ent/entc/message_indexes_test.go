@@ -29,7 +29,7 @@ func TestNativeChatTailIndexes(t *testing.T) {
 	require.True(t, ok)
 	db := driver.DB()
 	ctx := context.Background()
-	for _, column := range []string{"conversation_id", "thread_id"} {
+	for _, column := range []string{"conversation_id"} {
 		t.Run(column, func(t *testing.T) {
 			index := "message_" + column + "_channel_created_id"
 			// Exercise an upgrade, not just initial creation. Existing databases

@@ -227,9 +227,13 @@ func (s *Server) applyAgentConfigUpdateHeld(ctx context.Context, w http.Response
 		return out, false
 	}
 
+	unprovisioned := agentProvisionFailed(agent)
 	isHeld := func(f agentEditField) bool {
 		if live {
 			return isContainerConfigField(f) || f.Tier == EditTierProvision
+		}
+		if unprovisioned {
+			return false
 		}
 		return f.Tier == EditTierProvision && !sup.appliesAtStart(f.Key)
 	}
@@ -714,6 +718,12 @@ func (p pendingFoldPlan) dropped() []string {
 func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup brokerStartSupport) (pendingFoldPlan, error) {
 	pc := stored.PendingConfig
 	keep0, waiting := sup.foldKeep(pc)
+	if agentProvisionFailed(stored) {
+		baseKeep := keep0
+		keep0 = func(f agentEditField) bool {
+			return baseKeep(f) || (f.Tier == EditTierProvision && strings.HasPrefix(f.Key, agentConfigKeyPrefix))
+		}
+	}
 	plan := pendingFoldPlan{keep: keep0, waiting: waiting, sup: sup}
 	if pc.IsEmpty() {
 		return plan, nil
@@ -748,7 +758,12 @@ func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup b
 		cmp.Model = s.resolveModelAliasForAgent(ctx, stored, cmp.Model)
 	}
 	applied := appliedInlineWithTask(stored.AppliedConfig)
-	c := classifyHeldEdits(applied, &cmp, p.raw, p.present, plan.envCanView, sup, candidates)
+	var c heldEditClass
+	if agentProvisionFailed(stored) {
+		c = heldEditClass{held: candidates}
+	} else {
+		c = classifyHeldEdits(applied, &cmp, p.raw, p.present, plan.envCanView, sup, candidates)
+	}
 	plan.reincarnate = c.heldForReincarnate
 	skip := make(map[string]bool, len(candidates))
 	for _, k := range c.heldForReincarnate {

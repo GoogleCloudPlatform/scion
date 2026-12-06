@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
-	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -390,30 +389,7 @@ func resolveDoctorAgentRuntime(projectDir, agentName, agentDir string, vs *confi
 		return projectDefaultRuntime
 	}
 
-	if info, ok := readDoctorHomeAgentInfo(projectDir, agentName); ok {
-		if info.Profile != "" && vs != nil {
-			if _, rtName, rtErr := vs.ResolveRuntime(info.Profile); rtErr == nil && rtName != "" {
-				return rtName
-			}
-		}
-		if info.Runtime != "" {
-			return info.Runtime
-		}
-	}
 	return projectDefaultRuntime
-}
-
-func readDoctorHomeAgentInfo(projectDir, agentName string) (*api.AgentInfo, bool) {
-	agentHome := config.GetAgentHomePath(projectDir, agentName)
-	data, err := agenthome.ReadAgentInfo(agentHome)
-	if err != nil {
-		return nil, false
-	}
-	var info api.AgentInfo
-	if err := json.Unmarshal(data, &info); err != nil {
-		return nil, false
-	}
-	return &info, true
 }
 
 func readDoctorScionConfig(agentDir string) (*api.ScionConfig, bool) {

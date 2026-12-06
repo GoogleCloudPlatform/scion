@@ -1968,6 +1968,25 @@ func validateServerPreflight(cfg *config.GlobalConfig) error {
 		return err
 	}
 	cfg.Hub.InternalURL = internalURL
+	publicIngressURL, err := config.ValidatePublicIngressURL(cfg.Hub.PublicIngress.URL)
+	if err != nil {
+		return err
+	}
+	cfg.Hub.PublicIngress.URL = publicIngressURL
+	if err := config.ValidatePublicIngressDisabledCategories(cfg.Hub.PublicIngress.DisabledCategories); err != nil {
+		return err
+	}
+	if cfg.Hub.PublicIngress.URL != "" {
+		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.Endpoint) {
+			return fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.PublicURLKey)
+		}
+		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.ContentURL) {
+			return fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.ContentURLKey)
+		}
+		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.AgentEndpoint) {
+			return fmt.Errorf("%s: must not share a host name with server.hub.agent_endpoint", config.HubPublicIngressURLKey)
+		}
+	}
 	allowedImportSources, err := config.NormalizeAllowedImportSources(cfg.Hub.AllowedImportSources)
 	if err != nil {
 		return err
@@ -3371,6 +3390,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		HubEndpoint:                   hubEndpoint,
 		AgentEndpoint:                 cfg.Hub.AgentEndpoint,
 		InternalURL:                   cfg.Hub.InternalURL,
+		PublicIngress:                 cfg.Hub.PublicIngress,
 		AllowedImportSources:          cfg.Hub.AllowedImportSources,
 		SlowRequestThreshold:          cfg.SlowRequestThreshold,
 		StalledThreshold:              cfg.Hub.StalledThreshold,
@@ -3440,6 +3460,16 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 			InstallationURL:       cfg.GitHubApp.InstallationURL,
 			AppSlug:               cfg.GitHubApp.AppSlug,
 			CommandMentionAliases: append([]string(nil), cfg.GitHubApp.CommandMentionAliases...),
+		},
+		JiraConfig: hub.JiraServerConfig{
+			SiteURL:                    cfg.Jira.SiteURL,
+			CloudID:                    cfg.Jira.CloudID,
+			WebhooksEnabled:            cfg.Jira.WebhooksEnabled,
+			MCPEnabled:                 cfg.Jira.MCPEnabled,
+			MCPURL:                     cfg.Jira.MCPURL,
+			APIBaseURL:                 cfg.Jira.APIBaseURL,
+			AuthURL:                    cfg.Jira.AuthURL,
+			AllowNonAtlassianEndpoints: cfg.Jira.AllowNonAtlassianEndpoints,
 		},
 		OAuthConfig: hub.OAuthConfig{
 			Web: hub.OAuthClientConfig{
@@ -4091,6 +4121,9 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 	// dispatch_agent triggers with empty agentRole and legacy explicit roles
 	// with empty agentRoleSource (ptone/scion#9837 §4.1, R1, N1).
 	runTriggerInstallationRoleBackfill(ctx, s, hubSrv)
+	// Non-fatal startup check for stored operator pricing aliases that conflict
+	// with newly bundled pricing snapshots (ptone/scion#10975).
+	hubSrv.CheckPricingConfigStartup(ctx)
 	// Test admin tier G8, second half: no federation in the stored
 	// operational settings either.
 	if err := hubSrv.VerifyTestAdminFederationOff(); err != nil {
@@ -4354,6 +4387,8 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	hubSrv.WarnAuthorizedDomainsDrift(snap)
 	// A stored content URL that is not in effect (ptone/scion#7107).
 	hubSrv.WarnContentURLNotInEffect()
+	// A configured public_ingress.url while hub.public_ingress is off (ptone/scion#11037).
+	hubSrv.WarnPublicIngressNotInEffect()
 	// A stored broker_policy.admin_managed_only=true while its experiment is
 	// off (ptone/scion#7829).
 	hubSrv.WarnBrokerPolicyExperimentMismatch()
@@ -5353,6 +5388,16 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		}
 	}
 
+	// In co-located mode on any DB-backed Hub, install the global settings
+	// overlay before broker registration so both registration and dispatch
+	// see the Hub's stored runtimes, profiles, harness_configs and
+	// image_registry (see installColocatedSettingsOverlay).
+	// Ordering invariant: the broker's default runtime (rt, from
+	// resolveBrokerDefaultRuntime) is resolved above, before the overlay
+	// exists, so it comes from the settings file and startup never sees an
+	// overlay-only active_profile error.
+	overlayInstalled := installColocatedSettingsOverlay(cfg, hubSrv)
+
 	// Co-located registration and credential generation
 	var inMemoryCreds *brokercredentials.BrokerCredentials
 	var colocatedBrokerRegistered bool
@@ -5363,7 +5408,8 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		}
 		warnColocatedBrokerEndpointTransport(rhEndpoint)
 
-		effectiveID, regErr := registerGlobalProjectAndBrokerPresence(ctx, s, hubSrv.BrokerPresent, brokerID, brokerName, rhEndpoint, rt, serverAutoProvide, brokerSettings, loadBrokerRegistrationWorkspaceStorage(), loadBrokerProfileTypeSettings())
+		regSettings, regProfileVS := loadColocatedBrokerRegistrationSettings(brokerSettings)
+		effectiveID, regErr := registerGlobalProjectAndBrokerPresence(ctx, s, hubSrv.BrokerPresent, brokerID, brokerName, rhEndpoint, rt, serverAutoProvide, regSettings, loadBrokerRegistrationWorkspaceStorage(), regProfileVS)
 		if regErr != nil {
 			// ERROR, not a warning: the co-located broker is how this process
 			// runs agents. Losing it silently left the Hub reporting healthy
@@ -5564,17 +5610,10 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		rhCfg.ColocatedHubID = hubSrv.HubID()
 	}
 
-	// In co-located mode on any DB-backed Hub, install the global settings
-	// overlay so the broker sees the Hub's stored runtimes, profiles,
-	// harness_configs and image_registry (see installColocatedSettingsOverlay).
-	// Ordering invariant: the broker's default runtime (rt, from
-	// resolveBrokerDefaultRuntime) is resolved above, before the overlay
-	// exists, so it comes from the settings file and startup never sees an
-	// overlay-only active_profile error.
-	if installColocatedSettingsOverlay(cfg, hubSrv) {
-		// Built-in profile retention (ptone/scion#5113): enabled only for the
-		// legacy co-located broker, whose ID is known here (registered above).
-		// A failed registration leaves it disabled: the overlay is unchanged.
+	// Built-in profile retention (ptone/scion#5113): enabled only for the
+	// legacy co-located broker, whose ID is known here (registered above).
+	// A failed registration leaves it disabled: the overlay is unchanged.
+	if overlayInstalled {
 		enableColocatedProfileReferences(ctx, hubSrv)
 	}
 	// Kubernetes placement defaults: sibling runtime entries must agree.

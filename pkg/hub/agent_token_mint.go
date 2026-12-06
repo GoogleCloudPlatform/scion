@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -116,13 +117,13 @@ var errMintLookup = errors.New("agent token: ceiling lookup failed")
 // known (SignAgentToken).
 func (s *Server) AuthorizeAgentToken(ctx context.Context, agent *store.Agent) (AgentTokenGrant, error) {
 	if agent == nil {
-		return AgentTokenGrant{}, fmt.Errorf("%w: no agent", ErrProvenanceChain)
+		return AgentTokenGrant{}, fmt.Errorf("%w: no agent", authz.ErrProvenanceChain)
 	}
 	if s.authzService == nil {
 		return AgentTokenGrant{}, fmt.Errorf("%w: authorization service not initialized", errMintLookup)
 	}
 
-	candidates := s.authzService.mintCandidateScopes(agent)
+	candidates := s.authzService.MintCandidateScopes(agent)
 	if hook := s.mintCandidatesTestHook; hook != nil && testing.Testing() {
 		candidates = hook(agent, candidates)
 	}
@@ -133,7 +134,7 @@ func (s *Server) AuthorizeAgentToken(ctx context.Context, agent *store.Agent) (A
 	if err != nil {
 		return AgentTokenGrant{}, fmt.Errorf("%w: %w", errMintLookup, err)
 	}
-	scopes, err := s.authzService.ceilingFilteredAgentScopes(ctx, agent, candidates)
+	scopes, err := s.authzService.CeilingFilteredAgentScopes(ctx, agent, candidates)
 	if err != nil {
 		if isStructuralProvenanceError(err) {
 			return AgentTokenGrant{}, err
@@ -142,13 +143,13 @@ func (s *Server) AuthorizeAgentToken(ctx context.Context, agent *store.Agent) (A
 	}
 	// Fail-closed post-condition (ptone/scion#9743): a shell execution
 	// container token must never carry any scope outside shellRuntimeScopes.
-	if isShellAgent(agent) && !scopesSubsetOf(scopes, shellRuntimeScopes) {
+	if isShellAgent(agent) && !scopesSubsetOf(scopes, authz.ShellRuntimeScopes) {
 		return AgentTokenGrant{}, fmt.Errorf("%w: shell agent scope cap violated", errMintLookup)
 	}
 	// No grant for an agent that is held or not in good standing
 	// (ptone/scion#3433). A lookup fault grants nothing either.
 	if err := s.agentStanding(ctx, agent.ID); err != nil {
-		if errors.Is(err, errAgentNotInStanding) {
+		if errors.Is(err, authz.ErrAgentNotInStanding) {
 			return AgentTokenGrant{}, err
 		}
 		return AgentTokenGrant{}, fmt.Errorf("%w: %w", errMintLookup, err)
@@ -168,7 +169,7 @@ func (s *Server) AuthorizeAgentToken(ctx context.Context, agent *store.Agent) (A
 func droppedCeilingOptionalScopes(candidates, issued []AgentTokenScope) []AgentTokenScope {
 	var out []AgentTokenScope
 	for _, scope := range candidates {
-		if ceilingOptionalRoleScopes[scope] && !slices.Contains(issued, scope) && !slices.Contains(out, scope) {
+		if authz.CeilingOptionalRoleScopes[scope] && !slices.Contains(issued, scope) && !slices.Contains(out, scope) {
 			out = append(out, scope)
 		}
 	}
@@ -261,11 +262,11 @@ func authorizeAgentTokenAt(ctx context.Context, gen AgentTokenGenerator, st stor
 		return &grant, nil
 	}
 	issueErr := &agentTokenIssueError{Site: site, Err: err}
-	if errors.Is(err, errAgentNotInStanding) {
+	if errors.Is(err, authz.ErrAgentNotInStanding) {
 		issueErr.Standing = true
 	} else if cause, structural := ceilingDenyCauseForError(err); structural {
 		issueErr.Cause = cause
-		issueErr.OwnEdgeMissing = errors.Is(err, errOwnEdgeMissing)
+		issueErr.OwnEdgeMissing = errors.Is(err, authz.ErrOwnEdgeMissing)
 	} else if errors.Is(err, errMintLookup) {
 		issueErr.Lookup = true
 	}

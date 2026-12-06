@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
@@ -336,4 +337,21 @@ func TestFlatRelease_NoAbandonAfterStartEntered(t *testing.T) {
 	require.Len(t, rec.Runs, 1)
 	assert.Equal(t, OwnershipStateProvisioning, rec.Runs[0].State, "untouched by the error response")
 	assert.Equal(t, "agent-id-started-agent", flatSlugHolder(t, f, "started-agent"))
+}
+
+// TestUnrecordedHubManagedFilesProof_InvalidProjectIDFailsClosed verifies that
+// unrecordedHubManagedFilesProof returns agent.FilesUnknown when the canonical
+// external project-config root cannot be derived (e.g. empty or invalid projectID).
+func TestUnrecordedHubManagedFilesProof_InvalidProjectIDFailsClosed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	workspace := filepath.Join(home, config.GlobalDir, "projects", "demo-proj")
+	require.NoError(t, os.MkdirAll(workspace, 0o755))
+
+	for _, projectID := range []string{"", "not-a-valid/id", "../escape"} {
+		t.Run("projectID="+projectID, func(t *testing.T) {
+			got := unrecordedHubManagedFilesProof(projectID, "agent-1", workspace)
+			assert.Equal(t, agent.FilesUnknown, got)
+		})
+	}
 }

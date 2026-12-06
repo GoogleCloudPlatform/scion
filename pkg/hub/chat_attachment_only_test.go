@@ -258,7 +258,7 @@ func TestMentions_NoTextNotCopied(t *testing.T) {
 		Version: messages.Version, Sender: "agent:" + f.sender.Slug, SenderID: f.sender.ID,
 		Recipient: "agent:" + f.target.Slug, RecipientID: f.target.ID, Type: messages.TypeInstruction,
 	}
-	res := f.srv.processMentions(ctx, []string{f.aa.Slug}, f.target, msg, "", "")
+	res := f.srv.processMentions(ctx, []string{f.aa.Slug}, f.target, msg, "")
 	require.Len(t, res, 1)
 	require.Equal(t, f.aa.Slug, res[0].Slug)
 	require.Equal(t, "error", res[0].Status)
@@ -280,7 +280,7 @@ func TestMentions_NoTextNotCopied(t *testing.T) {
 
 	// Control: with text, the mention is not refused for want of text.
 	msg.Msg = "see this"
-	res = f.srv.processMentions(ctx, []string{f.aa.Slug}, f.target, msg, "", "")
+	res = f.srv.processMentions(ctx, []string{f.aa.Slug}, f.target, msg, "")
 	require.Len(t, res, 1)
 	require.NotEqual(t, errMentionCopyNeedsText, res[0].Error)
 }
@@ -530,7 +530,7 @@ func TestProcessMentions_AttachmentOnlyWithMentions(t *testing.T) {
 			Version: messages.Version, Sender: "user:" + f.ua.Email, SenderID: f.ua.ID,
 			Recipient: "agent:" + f.target.Slug, RecipientID: f.target.ID, Type: messages.TypeInstruction,
 		}
-		res := f.srv.processMentions(ctx, []string{c.Slug}, f.target, msg, "", "", mentionParentAttachments{
+		res := f.srv.processMentions(ctx, []string{c.Slug}, f.target, msg, "", mentionParentAttachments{
 			messageID:   "",
 			attachments: []AttachmentRef{{ID: "att-1", Name: "a.txt", artifact: true}},
 		})

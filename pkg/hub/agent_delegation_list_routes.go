@@ -21,6 +21,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -62,7 +63,7 @@ func (s *Server) listProjectAgentsDelegated(w http.ResponseWriter, r *http.Reque
 	c := listFilterCollectorFromContext(ctx)
 	writeEmpty := func() {
 		if c != nil {
-			c.markComplete()
+			c.MarkComplete()
 		}
 		s.writeAgentList(ctx, w, view, agentListIncludes{}, ListAgentsResponse{
 			Agents:       []AgentWithCapabilities{},
@@ -93,7 +94,7 @@ func (s *Server) listProjectAgentsDelegated(w http.ResponseWriter, r *http.Reque
 			defer perfPhaseStart(ctx, perfPhaseListDBRead)()
 			return s.store.ListAgents(ctx, filter, opts)
 		},
-		agentResource,
+		authz.AgentResource,
 		func(a *store.Agent) string { return authorizedListCursor(a.Created, a.ID, binding) })
 	if err != nil {
 		writeErrorFromErr(w, err, "")
@@ -102,7 +103,7 @@ func (s *Server) listProjectAgentsDelegated(w http.ResponseWriter, r *http.Reque
 
 	agents, _ := s.buildGlobalAgentPage(ctx, d, result.Items)
 	if c != nil {
-		c.markComplete()
+		c.MarkComplete()
 	}
 	s.writeAgentList(ctx, w, view, agentListIncludes{capabilities: agentListIncludesCapabilities(query)}, ListAgentsResponse{
 		Agents:                agents,
@@ -135,7 +136,7 @@ func (s *Server) listSkillsDelegated(w http.ResponseWriter, r *http.Request, d *
 	c := listFilterCollectorFromContext(ctx)
 	writeEmpty := func() {
 		if c != nil {
-			c.markComplete()
+			c.MarkComplete()
 		}
 		writeJSON(w, http.StatusOK, ListSkillsResponse{Skills: []SkillWithCapabilities{}, TotalCount: 0})
 	}
@@ -154,7 +155,7 @@ func (s *Server) listSkillsDelegated(w http.ResponseWriter, r *http.Request, d *
 		writeEmpty()
 		return
 	}
-	if filter.ScopeID != "" && !scope.admitsProject(filter.ScopeID) {
+	if filter.ScopeID != "" && !scope.AdmitsProject(filter.ScopeID) {
 		writeEmpty()
 		return
 	}
@@ -189,7 +190,7 @@ func (s *Server) listSkillsDelegated(w http.ResponseWriter, r *http.Request, d *
 		skills = append(skills, SkillWithCapabilities{Skill: result.Items[i], Cap: caps[i]})
 	}
 	if c != nil {
-		c.markComplete()
+		c.MarkComplete()
 	}
 	writeJSON(w, http.StatusOK, ListSkillsResponse{
 		Skills:                skills,
@@ -223,7 +224,7 @@ func (s *Server) listTemplatesDelegated(w http.ResponseWriter, r *http.Request, 
 	c := listFilterCollectorFromContext(ctx)
 	writeEmpty := func() {
 		if c != nil {
-			c.markComplete()
+			c.MarkComplete()
 		}
 		writeJSON(w, http.StatusOK, ListTemplatesResponse{Templates: []TemplateWithCapabilities{}, TotalCount: 0})
 	}
@@ -255,7 +256,7 @@ func (s *Server) listTemplatesDelegated(w http.ResponseWriter, r *http.Request, 
 	filter.ScopeID, filter.ProjectID = "", ""
 	switch {
 	case callerProject != "":
-		if !scope.admitsProject(callerProject) {
+		if !scope.AdmitsProject(callerProject) {
 			writeEmpty()
 			return
 		}
@@ -269,7 +270,7 @@ func (s *Server) listTemplatesDelegated(w http.ResponseWriter, r *http.Request, 
 		func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.Template], error) {
 			return s.store.ListTemplates(ctx, filter, opts)
 		},
-		templateResource,
+		authz.TemplateResource,
 		func(t *store.Template) string { return authorizedListCursor(t.Created, t.ID, binding) })
 	if err != nil {
 		writeErrorFromErr(w, err, "")
@@ -286,7 +287,7 @@ func (s *Server) listTemplatesDelegated(w http.ResponseWriter, r *http.Request, 
 		templates = append(templates, TemplateWithCapabilities{Template: result.Items[i], Cap: caps[i]})
 	}
 	if c != nil {
-		c.markComplete()
+		c.MarkComplete()
 	}
 	writeJSON(w, http.StatusOK, ListTemplatesResponse{
 		Templates:             templates,

@@ -87,7 +87,7 @@ func TestAncestryIsHubAttested_EquivalenceTable(t *testing.T) {
 		{"typed-nil *peerAgentIdentity", (*peerAgentIdentity)(nil), false},
 		{"*explainAgentIdentity", newAgentIdentityFromStore(storeAgent("attest-explain")), true},
 		{"typed-nil *explainAgentIdentity", (*explainAgentIdentity)(nil), false},
-		{"*hubDeliveryIdentity", &hubDeliveryIdentity{agentID: tid("attest-hd"), deliveryProjectID: tid("attest-project"), deliveryBoundAgentID: tid("attest-hd"), evidence: &storedAgentIdentity{agent: storeAgent("attest-hd")}}, false},
+		{"*hubDeliveryIdentity", newTestHubDeliveryIdentity(t, &store.Agent{ID: tid("attest-hd"), ProjectID: tid("attest-project")}), false},
 		{"typed-nil *hubDeliveryIdentity", (*hubDeliveryIdentity)(nil), false},
 		{"*brokerIdentityImpl", NewBrokerIdentity(tid("attest-broker")), false},
 		{"typed-nil *brokerIdentityImpl", (*brokerIdentityImpl)(nil), false},
@@ -100,7 +100,7 @@ func TestAncestryIsHubAttested_EquivalenceTable(t *testing.T) {
 		{"typed-nil *FederatedAgentIdentity", (*FederatedAgentIdentity)(nil), false},
 		{"*FederatedServiceIdentity", NewFederatedServiceIdentity("https://issuer.example", "sub", "sa@example.com", nil), false},
 		{"typed-nil *FederatedServiceIdentity", (*FederatedServiceIdentity)(nil), false},
-		{"*DelegatedAgentIdentity", &DelegatedAgentIdentity{agentID: tid("attest-delegated")}, false},
+		{"*DelegatedAgentIdentity", newTestDelegatedAgentIdentity(tid("attest-delegated"), "", "", ""), false},
 		{"typed-nil *DelegatedAgentIdentity", (*DelegatedAgentIdentity)(nil), false},
 
 		// Test fakes that carry the ancestry marker.

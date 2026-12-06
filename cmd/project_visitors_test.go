@@ -175,21 +175,19 @@ func TestMatchProjectVisitor(t *testing.T) {
 	assert.ErrorContains(t, err, "no visitor")
 }
 
-// --json is registered on the commands that print a visitor, so their
-// JSON branches are reachable.
+// --json is inherited from the root persistent flag on all visitor subcommands.
 func TestProjectVisitorsCommand_JSONFlag(t *testing.T) {
 	for _, c := range []*cobra.Command{projectVisitorsListCmd, projectVisitorsAddCmd, projectVisitorsExtendCmd} {
-		f := c.Flags().Lookup("json")
-		require.NotNil(t, f, "%s has --json", c.Name())
+		f := c.InheritedFlags().Lookup("json")
+		require.NotNil(t, f, "%s inherits --json from root", c.Name())
 		assert.Equal(t, "bool", f.Value.Type(), c.Name())
 	}
-	assert.Nil(t, projectVisitorsRemoveCmd.Flags().Lookup("json"), "remove prints no visitor")
 
-	savedFormat := outputFormat
-	t.Cleanup(func() { projectVisitorsJSON, outputFormat = false, savedFormat })
-	projectVisitorsJSON, outputFormat = false, ""
+	savedFormat, savedJSON := outputFormat, outputJSONFlag
+	t.Cleanup(func() { outputJSONFlag, outputFormat = savedJSON, savedFormat })
+	outputJSONFlag, outputFormat = false, ""
 	assert.False(t, projectVisitorsWantJSON())
-	require.NoError(t, projectVisitorsListCmd.Flags().Set("json", "true"))
+	require.NoError(t, rootCmd.PersistentFlags().Set("json", "true"))
 	assert.True(t, projectVisitorsWantJSON())
 }
 

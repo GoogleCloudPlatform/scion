@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -139,7 +140,7 @@ func TestProvenanceRoot_SchedulerWriterRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		ag := f.agent(t, "rt-"+auth.CredentialKind, AgentRoleFull)
 		f.edge(t, auth.PrincipalKind, auth.PrincipalID, ag.ID, c, prov)
-		root, err := f.a.resolveProvenanceChain(ctx, ag, false)
+		root, err := f.a.ResolveProvenanceChain(ctx, ag, false)
 		require.NoError(t, err)
 		assert.Equal(t, ProvenanceRevision{ScheduleID: evt.ScheduleID, EventID: evt.ID, AuthorizationRevision: evt.AuthorizationRevision}, root.Revision)
 		assert.Equal(t, ProvenancePrincipal{Kind: auth.PrincipalKind, ID: auth.PrincipalID}, root.Principal)
@@ -203,18 +204,18 @@ func TestProvenanceRoot_EmptyPermissionID(t *testing.T) {
 	ctx := context.Background()
 	for _, perm := range []string{"", "not.a.permission"} {
 		_, err := f.a.ResolveProvenanceRoot(ctx, ag.ID, ResolveProvenanceOptions{PermissionID: perm})
-		assert.ErrorIs(t, err, ErrProvenanceRequest, "permission %q", perm)
+		assert.ErrorIs(t, err, authz.ErrProvenanceRequest, "permission %q", perm)
 		assert.Equal(t, DenyCauseCeilingError, DenyCauseForProvenanceError(err))
 	}
 	_, err := f.a.ResolveProvenanceRoot(ctx, "", ResolveProvenanceOptions{PermissionID: "agent.create"})
-	assert.ErrorIs(t, err, ErrProvenanceRequest)
+	assert.ErrorIs(t, err, authz.ErrProvenanceRequest)
 }
 
 func TestProvenanceRoot_ZeroEdges(t *testing.T) {
 	f := newProvenanceFixture(t, "zero-edges", false)
 	ag := f.agent(t, "zero-edges", AgentRoleFull)
 	_, err := f.resolve(t, ag.ID)
-	assert.ErrorIs(t, err, ErrProvenanceMissing)
+	assert.ErrorIs(t, err, authz.ErrProvenanceMissing)
 	assert.Equal(t, DenyCauseCeilingOrphaned, DenyCauseForProvenanceError(err))
 
 	t.Run("edge in another project only", func(t *testing.T) {
@@ -230,7 +231,7 @@ func TestProvenanceRoot_ZeroEdges(t *testing.T) {
 			EffectCeiling:       ceilPrincip,
 		}))
 		_, err := f.resolve(t, ag.ID)
-		assert.ErrorIs(t, err, ErrProvenanceMissing)
+		assert.ErrorIs(t, err, authz.ErrProvenanceMissing)
 	})
 }
 
@@ -239,7 +240,7 @@ func TestProvenanceRoot_TwoEdges(t *testing.T) {
 	ag := f.userChild(t, "two-edges", ceilPrincip)
 	a := f.authz(newAmbiguousEdgeStore(f.store, ag.ID), false, false)
 	_, err := a.ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create"})
-	assert.ErrorIs(t, err, ErrProvenanceAmbiguous)
+	assert.ErrorIs(t, err, authz.ErrProvenanceAmbiguous)
 	assert.Equal(t, DenyCauseCeilingOrphaned, DenyCauseForProvenanceError(err))
 }
 
@@ -248,7 +249,7 @@ func TestProvenanceRoot_TypeMismatch(t *testing.T) {
 	ag := f.agent(t, "type-mismatch", AgentRoleFull)
 	f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalAgent, f.userID, store.SourceCredentialSession))
 	_, err := f.resolve(t, ag.ID)
-	assert.ErrorIs(t, err, ErrProvenanceMismatch)
+	assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 	assert.Equal(t, DenyCauseCeilingOrphaned, DenyCauseForProvenanceError(err))
 }
 
@@ -262,7 +263,7 @@ func TestProvenanceRoot_UnsupportedDelegatorType(t *testing.T) {
 		e.SourcePrincipalKind = "group"
 	}}
 	_, err := f.authz(s, false, false).ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create"})
-	assert.ErrorIs(t, err, ErrProvenanceMismatch)
+	assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 }
 
 func TestProvenanceRoot_SchedulerEdgeInconsistent(t *testing.T) {
@@ -289,7 +290,7 @@ func TestProvenanceRoot_SchedulerEdgeInconsistent(t *testing.T) {
 			// Accepting unrecorded hops does not accept an inconsistent
 			// scheduler edge.
 			_, err := f.a.ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create", AllowUnrecordedLegacy: true})
-			assert.ErrorIs(t, err, ErrProvenanceMismatch)
+			assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 		})
 	}
 }
@@ -307,7 +308,7 @@ func TestProvenanceRoot_InitiatorMismatch(t *testing.T) {
 			mutate(&p)
 			f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, ceilPrincip, p)
 			_, err := f.resolve(t, ag.ID)
-			assert.ErrorIs(t, err, ErrProvenanceMismatch)
+			assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 		})
 	}
 }
@@ -317,7 +318,7 @@ func TestProvenanceRoot_UserInactive(t *testing.T) {
 	ag := f.userChild(t, "user-inactive", ceilPrincip)
 	setUserStatus(t, f.store, f.userID, "suspended")
 	_, err := f.resolve(t, ag.ID)
-	assert.ErrorIs(t, err, ErrProvenanceInactive)
+	assert.ErrorIs(t, err, authz.ErrProvenanceInactive)
 	assert.Equal(t, DenyCauseCeilingOrphaned, DenyCauseForProvenanceError(err))
 }
 
@@ -333,7 +334,7 @@ func TestProvenanceRoot_UserNotAdmittedForPermission(t *testing.T) {
 			ag := f.agent(t, "not-admitted-"+slug, AgentRoleFull)
 			f.edge(t, store.DelegationPrincipalUser, outsider, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalUser, outsider, store.SourceCredentialSession))
 			_, err := f.a.ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: perm})
-			assert.ErrorIs(t, err, ErrProvenanceNotAdmitted)
+			assert.ErrorIs(t, err, authz.ErrProvenanceNotAdmitted)
 			assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, DenyCauseForProvenanceError(err))
 
 			// The project owner of the agent's project is admitted.
@@ -350,7 +351,7 @@ func TestProvenanceRoot_AgentDeleted(t *testing.T) {
 		ag := f.userChild(t, "deleted-target", ceilPrincip)
 		softDeleteStoredAgent(t, f.store, ag.ID)
 		_, err := f.resolve(t, ag.ID)
-		assert.ErrorIs(t, err, ErrProvenanceInactive)
+		assert.ErrorIs(t, err, authz.ErrProvenanceInactive)
 	})
 	t.Run("intermediate", func(t *testing.T) {
 		f := newProvenanceFixture(t, "deleted-mid", false)
@@ -358,12 +359,12 @@ func TestProvenanceRoot_AgentDeleted(t *testing.T) {
 		c := f.agentChild(t, "deleted-mid-c", p, boundedCeiling("agent.create"))
 		softDeleteStoredAgent(t, f.store, p.ID)
 		_, err := f.resolve(t, c.ID)
-		assert.ErrorIs(t, err, ErrProvenanceInactive)
+		assert.ErrorIs(t, err, authz.ErrProvenanceInactive)
 	})
 	t.Run("unknown agent", func(t *testing.T) {
 		f := newProvenanceFixture(t, "deleted-unknown", false)
 		_, err := f.resolve(t, tid("pr-no-such-agent"))
-		assert.ErrorIs(t, err, ErrProvenanceInactive)
+		assert.ErrorIs(t, err, authz.ErrProvenanceInactive)
 	})
 }
 
@@ -373,7 +374,7 @@ func TestProvenanceRoot_Sentinel(t *testing.T) {
 	f.edge(t, store.DelegationPrincipalUser, migrationDelegatorID, ag.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 	for _, allow := range []bool{false, true} {
 		_, err := f.a.ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create", AllowUnrecordedLegacy: allow})
-		assert.ErrorIs(t, err, ErrProvenanceChain, "allow=%v", allow)
+		assert.ErrorIs(t, err, authz.ErrProvenanceChain, "allow=%v", allow)
 	}
 }
 
@@ -384,7 +385,7 @@ func TestProvenanceRoot_Cycle(t *testing.T) {
 	f.edge(t, store.DelegationPrincipalAgent, y.ID, x.ID, boundedCeiling("agent.create"), recordedProv(store.DelegationPrincipalAgent, y.ID, store.SourceCredentialAgent))
 	f.edge(t, store.DelegationPrincipalAgent, x.ID, y.ID, boundedCeiling("agent.create"), recordedProv(store.DelegationPrincipalAgent, x.ID, store.SourceCredentialAgent))
 	_, err := f.resolve(t, x.ID)
-	assert.ErrorIs(t, err, ErrProvenanceChain)
+	assert.ErrorIs(t, err, authz.ErrProvenanceChain)
 }
 
 func TestProvenanceRoot_DepthExceeded(t *testing.T) {
@@ -398,7 +399,7 @@ func TestProvenanceRoot_DepthExceeded(t *testing.T) {
 	require.NoError(t, err)
 	deepest := f.agentChild(t, "depth-over", prev, boundedCeiling("agent.create"))
 	_, err = f.resolve(t, deepest.ID)
-	assert.ErrorIs(t, err, ErrProvenanceChain)
+	assert.ErrorIs(t, err, authz.ErrProvenanceChain)
 }
 
 func TestProvenanceRoot_LookupError(t *testing.T) {
@@ -415,7 +416,7 @@ func TestProvenanceRoot_LookupError(t *testing.T) {
 			// The target agent row is read before the fault for "agents",
 			// so resolve the chain directly from the loaded row.
 			a := f.authz(fs.wrap(f.store), false, false)
-			_, err := a.resolveProvenanceChain(context.Background(), c, false)
+			_, err := a.ResolveProvenanceChain(context.Background(), c, false)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, errProvenanceStoreFault)
 			assert.False(t, isStructuralProvenanceError(err))
@@ -442,7 +443,7 @@ func TestProvenanceRoot_UnrecordedDeniedByDefault(t *testing.T) {
 			ag := f.agent(t, "unrec-"+slug, AgentRoleFull)
 			f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, tc.c, tc.p)
 			_, err := f.resolve(t, ag.ID)
-			assert.ErrorIs(t, err, ErrProvenanceUnrecorded)
+			assert.ErrorIs(t, err, authz.ErrProvenanceUnrecorded)
 			assert.Equal(t, DenyCauseCeilingUnrecorded, DenyCauseForProvenanceError(err))
 
 			root, err := f.a.ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create", AllowUnrecordedLegacy: true})
@@ -456,7 +457,7 @@ func TestProvenanceRoot_UnrecordedDeniedByDefault(t *testing.T) {
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 		c := f.agentChild(t, "unrec-mid-c", p, boundedCeiling("agent.create"))
 		_, err := f.resolve(t, c.ID)
-		assert.ErrorIs(t, err, ErrProvenanceUnrecorded)
+		assert.ErrorIs(t, err, authz.ErrProvenanceUnrecorded)
 	})
 }
 
@@ -471,7 +472,7 @@ func TestProvenanceRoot_DevLocalDevAuthDisabled(t *testing.T) {
 			ag := f.agent(t, "dev-off-"+name, AgentRoleFull)
 			f.edge(t, store.DelegationPrincipalUser, DevUserID, ag.ID, ceilPrincip, prov)
 			_, err := f.resolve(t, ag.ID)
-			assert.ErrorIs(t, err, ErrProvenanceSourceNotAllowed)
+			assert.ErrorIs(t, err, authz.ErrProvenanceSourceNotAllowed)
 			assert.Equal(t, DenyCauseCeilingSourceNotAllowed, DenyCauseForProvenanceError(err))
 		})
 	}
@@ -483,7 +484,7 @@ func TestProvenanceRoot_DevLocalPrincipalMismatch(t *testing.T) {
 		ag := f.agent(t, "dev-mm-deleg", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalUser, f.userID, store.SourceCredentialDevLocal))
 		_, err := f.resolve(t, ag.ID)
-		assert.ErrorIs(t, err, ErrProvenanceMismatch)
+		assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 	})
 	t.Run("source principal is another user", func(t *testing.T) {
 		f := newProvenanceFixture(t, "dev-mm-src", true)
@@ -491,7 +492,7 @@ func TestProvenanceRoot_DevLocalPrincipalMismatch(t *testing.T) {
 		ag := f.agent(t, "dev-mm-src", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalUser, f.userID, store.SourceCredentialDevLocal))
 		_, err := f.resolve(t, ag.ID)
-		assert.ErrorIs(t, err, ErrProvenanceMismatch)
+		assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 	})
 	t.Run("scheduler revision with another principal", func(t *testing.T) {
 		f := newProvenanceFixture(t, "dev-mm-sched", true)
@@ -499,7 +500,7 @@ func TestProvenanceRoot_DevLocalPrincipalMismatch(t *testing.T) {
 		p := schedulerProv(store.DelegationPrincipalUser, f.userID, store.InitiatorCredentialKindDevLocal)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, ceilPrincip, p)
 		_, err := f.resolve(t, ag.ID)
-		assert.ErrorIs(t, err, ErrProvenanceMismatch)
+		assert.ErrorIs(t, err, authz.ErrProvenanceMismatch)
 	})
 }
 
@@ -509,7 +510,7 @@ func TestProvenanceRoot_DevLocalUserInactive(t *testing.T) {
 	ag := f.agent(t, "dev-inactive", AgentRoleFull)
 	f.edge(t, store.DelegationPrincipalUser, DevUserID, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalUser, DevUserID, store.SourceCredentialDevLocal))
 	_, err := f.resolve(t, ag.ID)
-	assert.ErrorIs(t, err, ErrProvenanceInactive)
+	assert.ErrorIs(t, err, authz.ErrProvenanceInactive)
 }
 
 // The resolver is authority evidence: it never fills in the agent's
@@ -544,11 +545,11 @@ func TestProvenanceOptionsZeroValueDenies(t *testing.T) {
 	f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 	ctx := context.Background()
 	_, err := f.a.ResolveProvenanceRoot(ctx, ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create"})
-	assert.ErrorIs(t, err, ErrProvenanceUnrecorded)
+	assert.ErrorIs(t, err, authz.ErrProvenanceUnrecorded)
 	_, err = f.a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
-	assert.ErrorIs(t, err, ErrProvenanceUnrecorded)
+	assert.ErrorIs(t, err, authz.ErrProvenanceUnrecorded)
 	_, _, err = f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
-	assert.ErrorIs(t, err, ErrProvenanceUnrecorded)
+	assert.ErrorIs(t, err, authz.ErrProvenanceUnrecorded)
 }
 
 // --- AgentEffectCeiling and EffectiveAgentAuthority: local development ---
@@ -574,11 +575,11 @@ func TestAgentEffectCeiling_DevLocal(t *testing.T) {
 			ctx := context.Background()
 
 			_, err := f.a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
-			assert.ErrorIs(t, err, ErrProvenanceSourceNotAllowed, "AgentEffectCeiling")
+			assert.ErrorIs(t, err, authz.ErrProvenanceSourceNotAllowed, "AgentEffectCeiling")
 			assert.Equal(t, DenyCauseCeilingSourceNotAllowed, DenyCauseForProvenanceError(err))
 
 			_, _, err = f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
-			assert.ErrorIs(t, err, ErrProvenanceSourceNotAllowed, "EffectiveAgentAuthority")
+			assert.ErrorIs(t, err, authz.ErrProvenanceSourceNotAllowed, "EffectiveAgentAuthority")
 			assert.Equal(t, DenyCauseCeilingSourceNotAllowed, DenyCauseForProvenanceError(err))
 		})
 	}
@@ -591,7 +592,7 @@ func TestAgentEffectCeiling_DevLocal(t *testing.T) {
 		ctx := context.Background()
 		_, err := a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
 		assert.ErrorIs(t, err, errProvenanceStoreFault)
-		assert.NotErrorIs(t, err, ErrProvenanceSourceNotAllowed)
+		assert.NotErrorIs(t, err, authz.ErrProvenanceSourceNotAllowed)
 		_, _, err = a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
 		assert.ErrorIs(t, err, errProvenanceStoreFault)
 	})
@@ -634,7 +635,7 @@ func TestAgentEffectCeilingMatchesPerHopAllows(t *testing.T) {
 // by the ceiling inputs, the computation GenerateAgentTokenForAgent runs.
 func mintScopes(t *testing.T, a *AuthzService, ag *store.Agent) []AgentTokenScope {
 	t.Helper()
-	s, err := a.ceilingFilteredAgentScopes(context.Background(), ag, a.mintCandidateScopes(ag))
+	s, err := a.CeilingFilteredAgentScopes(context.Background(), ag, a.MintCandidateScopes(ag))
 	require.NoError(t, err)
 	return s
 }
@@ -648,7 +649,7 @@ func TestFContract_EffectiveAgentAuthority(t *testing.T) {
 		scopes, c, err := f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingPrincipal, c.Kind)
-		assert.Equal(t, f.a.mintCandidateScopes(ag), scopes)
+		assert.Equal(t, f.a.MintCandidateScopes(ag), scopes)
 		assert.Equal(t, mintScopes(t, f.a, ag), scopes)
 	})
 
@@ -669,11 +670,11 @@ func TestFContract_EffectiveAgentAuthority(t *testing.T) {
 	t.Run("missing edge", func(t *testing.T) {
 		f := newProvenanceFixture(t, "fc-missing", false)
 		ag := f.agent(t, "fc-missing", AgentRoleFull)
-		f.a.backfillDone.Store(true)
+		setBackfillCompleted(t, f.a.Store())
 		_, _, err := f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
-		assert.ErrorIs(t, err, ErrProvenanceMissing)
+		assert.ErrorIs(t, err, authz.ErrProvenanceMissing)
 		_, err = f.a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
-		assert.ErrorIs(t, err, ErrProvenanceMissing)
+		assert.ErrorIs(t, err, authz.ErrProvenanceMissing)
 	})
 
 	t.Run("unrecorded edge with zero options", func(t *testing.T) {
@@ -681,7 +682,7 @@ func TestFContract_EffectiveAgentAuthority(t *testing.T) {
 		ag := f.agent(t, "fc-unrec", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, ag.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 		_, _, err := f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
-		assert.ErrorIs(t, err, ErrProvenanceUnrecorded)
+		assert.ErrorIs(t, err, authz.ErrProvenanceUnrecorded)
 	})
 
 	t.Run("bounded parent above an unrecorded hop keeps the narrowing", func(t *testing.T) {
@@ -708,7 +709,7 @@ func TestFContract_EffectiveAgentAuthority(t *testing.T) {
 		got, err := f.a.AgentEffectCeiling(ctx, c.ID, AgentAuthorityOptions{AllowUnrecordedLegacy: true})
 		require.NoError(t, err)
 		assert.Equal(t, store.EffectCeilingUnrecorded, got.Kind)
-		for _, perm := range recordedProvenanceRequiredIDs {
+		for _, perm := range authz.RecordedProvenanceRequiredIDs {
 			assert.False(t, EffectCeilingAllows(got, perm, false), perm)
 		}
 	})
@@ -797,7 +798,7 @@ func TestMintAndContractShareChainFold(t *testing.T) {
 				prev = ag
 			}
 			leaf := prev
-			chain, err := f.a.chainEffectCeiling(ctx, leaf)
+			chain, err := f.a.ChainEffectCeiling(ctx, leaf)
 			require.NoError(t, err)
 			minted := mintScopes(t, f.a, leaf)
 
@@ -810,8 +811,8 @@ func TestMintAndContractShareChainFold(t *testing.T) {
 				assert.Equal(t, chain.Ceiling, zeroCeil)
 				assert.Equal(t, chain.Ceiling, aec)
 			} else {
-				assert.ErrorIs(t, zeroErr, ErrProvenanceUnrecorded)
-				assert.ErrorIs(t, aecErr, ErrProvenanceUnrecorded)
+				assert.ErrorIs(t, zeroErr, authz.ErrProvenanceUnrecorded)
+				assert.ErrorIs(t, aecErr, authz.ErrProvenanceUnrecorded)
 			}
 
 			legacyOpts := AgentAuthorityOptions{AllowUnrecordedLegacy: true}
@@ -822,7 +823,7 @@ func TestMintAndContractShareChainFold(t *testing.T) {
 			assert.Equal(t, aecLegacy, ceil)
 			assert.Subset(t, minted, scopes, "contract never wider than mint")
 
-			for _, perm := range recordedProvenanceRequiredIDs {
+			for _, perm := range authz.RecordedProvenanceRequiredIDs {
 				walk := true
 				for j, c := range edges {
 					e := &store.DelegationEdge{EffectCeiling: c, AuthorityProvenance: store.AuthorityProvenance{ProvenanceVersion: versions[j]}}
@@ -852,30 +853,30 @@ func TestUnrecordedConsumerPolicyTable(t *testing.T) {
 		run        func(f provenanceFixture, ag *store.Agent) error
 	}
 	rows := []row{
-		{"resolveProvenanceChain(allow)", nil, ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
-			_, err := f.a.resolveProvenanceChain(ctx, ag, true)
+		{"resolveProvenanceChain(allow)", nil, authz.ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
+			_, err := f.a.ResolveProvenanceChain(ctx, ag, true)
 			return err
 		}},
-		{"ResolveProvenanceRoot zero options", ErrProvenanceUnrecorded, ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
+		{"ResolveProvenanceRoot zero options", authz.ErrProvenanceUnrecorded, authz.ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
 			_, err := f.a.ResolveProvenanceRoot(ctx, ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create"})
 			return err
 		}},
-		{"AgentEffectCeiling zero options", ErrProvenanceUnrecorded, ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
+		{"AgentEffectCeiling zero options", authz.ErrProvenanceUnrecorded, authz.ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
 			_, err := f.a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
 			return err
 		}},
-		{"EffectiveAgentAuthority zero options", ErrProvenanceUnrecorded, ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
+		{"EffectiveAgentAuthority zero options", authz.ErrProvenanceUnrecorded, authz.ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
 			_, _, err := f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
 			return err
 		}},
-		{"ResolveProvenanceRoot allow", nil, ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
+		{"ResolveProvenanceRoot allow", nil, authz.ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
 			_, err := f.a.ResolveProvenanceRoot(ctx, ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create", AllowUnrecordedLegacy: true})
 			return err
 		}},
-		{"AgentEffectCeiling allow", nil, ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
+		{"AgentEffectCeiling allow", nil, authz.ErrProvenanceMissing, func(f provenanceFixture, ag *store.Agent) error {
 			c, err := f.a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{AllowUnrecordedLegacy: true})
 			if err == nil {
-				for _, p := range recordedProvenanceRequiredIDs {
+				for _, p := range authz.RecordedProvenanceRequiredIDs {
 					if EffectCeilingAllows(c, p, false) {
 						return fmt.Errorf("allows %s", p)
 					}
@@ -887,7 +888,7 @@ func TestUnrecordedConsumerPolicyTable(t *testing.T) {
 	for i, r := range rows {
 		t.Run(r.consumer, func(t *testing.T) {
 			f := newProvenanceFixture(t, fmt.Sprintf("policy-%d", i), false)
-			f.a.backfillDone.Store(true)
+			setBackfillCompleted(t, f.a.Store())
 			unrec := f.agent(t, fmt.Sprintf("policy-%d-u", i), AgentRoleFull)
 			f.edge(t, store.DelegationPrincipalUser, f.userID, unrec.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 			missing := f.agent(t, fmt.Sprintf("policy-%d-m", i), AgentRoleFull)
@@ -910,7 +911,7 @@ func TestUnrecordedConsumerPolicyTable(t *testing.T) {
 			f.edge(t, store.DelegationPrincipalUser, DevUserID, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalUser, DevUserID, store.SourceCredentialDevLocal))
 
 			// The structural chain resolves to the seeded dev user either way.
-			root, err := f.a.resolveProvenanceChain(ctx, ag, true)
+			root, err := f.a.ResolveProvenanceChain(ctx, ag, true)
 			require.NoError(t, err)
 			assert.Equal(t, DevUserID, root.RootUser.ID)
 
@@ -920,8 +921,8 @@ func TestUnrecordedConsumerPolicyTable(t *testing.T) {
 				assert.NoError(t, rerr)
 				assert.NoError(t, aerr)
 			} else {
-				assert.ErrorIs(t, rerr, ErrProvenanceSourceNotAllowed)
-				assert.ErrorIs(t, aerr, ErrProvenanceSourceNotAllowed)
+				assert.ErrorIs(t, rerr, authz.ErrProvenanceSourceNotAllowed)
+				assert.ErrorIs(t, aerr, authz.ErrProvenanceSourceNotAllowed)
 			}
 		}
 	})
@@ -955,13 +956,13 @@ func TestAllowUnrecordedLegacyCallersPinned(t *testing.T) {
 	// walkProvenanceChain is called by resolveProvenanceChain (which
 	// forwards its flag) and by the descriptive authority-state resolver,
 	// whose result is never an authority input.
-	walkAllowedTrue := map[string]bool{"agentAuthorityResolver.resolve": true}
+	walkAllowedTrue := map[string]bool{"AgentAuthorityResolver.Resolve": true}
 	walkCallers := callsIn(files, "walkProvenanceChain")
 	require.NotEmpty(t, walkCallers, "walkProvenanceChain has production callers")
 	for fn, calls := range walkCallers {
 		for _, call := range calls {
 			require.Len(t, call.Args, 5, fn)
-			if fn == "AuthzService.resolveProvenanceChain" {
+			if fn == "AuthzService.ResolveProvenanceChain" {
 				continue
 			}
 			id, ok := call.Args[2].(*ast.Ident)
@@ -1027,11 +1028,11 @@ func TestAllowUnrecordedLegacySetterMatcher(t *testing.T) {
 // each obtains its inputs from loadScopeCeilings.
 func TestScopeFilterSingleSource(t *testing.T) {
 	_, files := parseHubProduction(t)
-	callers := callsIn(files, "filterScopes")
+	callers := callsIn(files, "FilterScopes")
 	want := map[string]bool{
 		"AuthzService.chainFilteredAgentScopes": true,
 		"AuthzService.EffectiveAgentAuthority":  true,
-		"AuthzService.reissueFilteredScopes":    true,
+		"AuthzService.ReissueFilteredScopes":    true,
 	}
 	for fn := range callers {
 		assert.True(t, want[fn], "unexpected filterScopes caller %s", fn)
@@ -1043,8 +1044,8 @@ func TestScopeFilterSingleSource(t *testing.T) {
 	}
 	// ceilingAllowsScope, the per-scope rule, is applied only inside
 	// filterScopes and the role-fit check that selects a child role.
-	for fn := range callsIn(files, "ceilingAllowsScope") {
-		assert.Contains(t, []string{"filterScopes", "roleFitsCeiling", "childRoleWithinCeiling"}, fn, "unexpected ceilingAllowsScope caller %s", fn)
+	for fn := range callsIn(files, "CeilingAllowsScope") {
+		assert.Contains(t, []string{"FilterScopes", "RoleFitsCeiling", "ChildRoleWithinCeiling"}, fn, "unexpected CeilingAllowsScope caller %s", fn)
 	}
 }
 
@@ -1080,7 +1081,7 @@ func TestProvenanceRootSurvivesEventPurge(t *testing.T) {
 	_, _, err = f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
 	require.NoError(t, err)
 
-	ok, reason := f.a.executionProjectAdmission(ctx, PrincipalContext{
+	ok, reason := f.a.ExecutionProjectAdmission(ctx, PrincipalContext{
 		Kind:     PrincipalKindAgent,
 		ID:       ag.ID,
 		Identity: dcAgentIdentity(ag.ID, f.projectID, AgentRoleFull),

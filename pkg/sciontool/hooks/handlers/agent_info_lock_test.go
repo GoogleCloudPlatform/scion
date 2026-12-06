@@ -46,7 +46,7 @@ func readCounter(v any, prefix string) int64 {
 // other writer writing back a stale read (a lost update).
 func TestStatusHandlerParallelWritersLoseNoField(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent-info.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"template":"tpl","phase":"running"}`), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte(`{"template":"tpl","phase":"running","activity":"executing"}`), 0o644))
 
 	a := &StatusHandler{StatusPath: path}
 	b := &StatusHandler{StatusPath: path}

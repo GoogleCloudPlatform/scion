@@ -1171,7 +1171,7 @@ func TestThreadGroupMigration_IndeterminateAccessDefersUser(t *testing.T) {
 	f.setPrefs("u-a", groupsDoc(t, map[string][]personalThreadGroup{f.proj.ID: {tgmPG("g1", "Release", t1)}}), "")
 
 	healthy := f.srv.authzService
-	f.srv.authzService = NewAuthzService(newFailBindingsStore(f.s, errors.New("injected binding resolution failure")), healthy.logger)
+	f.srv.authzService = NewAuthzService(newFailBindingsStore(f.s, errors.New("injected binding resolution failure")), healthy.Logger())
 	t.Cleanup(func() { f.srv.authzService = healthy })
 	id := NewAuthenticatedUser(f.id("u-a"), "", "", store.UserRoleMember, threadGroupMigrationClientType)
 	require.True(t, f.srv.authzService.CheckAccess(context.Background(), id, projectResource(f.proj), ActionRead).IsIndeterminate(),

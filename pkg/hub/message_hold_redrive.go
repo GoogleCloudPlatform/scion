@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -94,21 +95,27 @@ var (
 	// messageHoldBatchSettleCap bounds inter-batch waiting when draining >64
 	// held rows so batches arrive in order without hanging indefinitely.
 	messageHoldBatchSettleCap = 30 * time.Second
+
+	// messageNotReadyRedriveBackoff suppresses immediate re-drives after a
+	// not_ready hold until an activity/readiness change occurs or this window
+	// elapses (ptone/scion#11062).
+	messageNotReadyRedriveBackoff = 15 * time.Second
 )
 
 // messageHoldRuntime coordinates coalesced per-agent re-drive workers and the
 // 30s backstop sweep on a Server replica.
 type messageHoldRuntime struct {
-	mu               sync.Mutex
-	stopped          bool
-	stopLoop         context.CancelFunc
-	abortCtx         context.Context
-	abort            context.CancelFunc
-	inFlight         map[string]bool
-	pending          map[string]bool
-	running          sync.WaitGroup
-	maxHeldOverride  int           // >0 overrides maxHeldMessagesPerAgent in tests
-	leaseTTLOverride time.Duration // >0 overrides messageHoldRedriveLeaseTTL in tests
+	mu                   sync.Mutex
+	stopped              bool
+	stopLoop             context.CancelFunc
+	abortCtx             context.Context
+	abort                context.CancelFunc
+	inFlight             map[string]bool
+	pending              map[string]bool
+	notReadyBackoffUntil map[string]time.Time
+	running              sync.WaitGroup
+	maxHeldOverride      int           // >0 overrides maxHeldMessagesPerAgent in tests
+	leaseTTLOverride     time.Duration // >0 overrides messageHoldRedriveLeaseTTL in tests
 }
 
 func (s *Server) holdRuntime() *messageHoldRuntime {
@@ -117,10 +124,11 @@ func (s *Server) holdRuntime() *messageHoldRuntime {
 	if s.messageHold == nil {
 		abortCtx, abort := context.WithCancel(context.Background())
 		s.messageHold = &messageHoldRuntime{
-			abortCtx: abortCtx,
-			abort:    abort,
-			inFlight: make(map[string]bool),
-			pending:  make(map[string]bool),
+			abortCtx:             abortCtx,
+			abort:                abort,
+			inFlight:             make(map[string]bool),
+			pending:              make(map[string]bool),
+			notReadyBackoffUntil: make(map[string]time.Time),
 		}
 	}
 	return s.messageHold
@@ -173,6 +181,56 @@ func agentAcceptsInput(a *store.Agent) bool {
 		return false
 	}
 	return (state.AgentState{Phase: state.Phase(a.Phase), Activity: state.Activity(a.Activity)}).AcceptsInput()
+}
+
+// agentShouldRedriveOnStatusChange reports whether a status transition from
+// before to after should immediately trigger held-message redrive: either the
+// agent just became input-ready (e.g. initializing -> idle), or its activity
+// changed while input-ready (e.g. harness_error -> idle after a not_ready hold;
+// ptone/scion#11062).
+func agentShouldRedriveOnStatusChange(before, after *store.Agent) bool {
+	if before == nil || !agentAcceptsInput(after) {
+		return false
+	}
+	return !agentAcceptsInput(before) || before.Activity != after.Activity
+}
+
+func (s *Server) recordNotReadyBackoff(agentID string) {
+	if s == nil || agentID == "" || messageNotReadyRedriveBackoff <= 0 {
+		return
+	}
+	rt := s.holdRuntime()
+	rt.mu.Lock()
+	rt.notReadyBackoffUntil[agentID] = time.Now().Add(messageNotReadyRedriveBackoff)
+	rt.mu.Unlock()
+}
+
+func (s *Server) clearNotReadyBackoff(agentID string) {
+	if s == nil || agentID == "" {
+		return
+	}
+	rt := s.holdRuntime()
+	rt.mu.Lock()
+	delete(rt.notReadyBackoffUntil, agentID)
+	rt.mu.Unlock()
+}
+
+func (s *Server) notReadyBackoffActive(agentID string) bool {
+	if s == nil || agentID == "" {
+		return false
+	}
+	rt := s.holdRuntime()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	until, ok := rt.notReadyBackoffUntil[agentID]
+	if !ok {
+		return false
+	}
+	if time.Now().Before(until) {
+		return true
+	}
+	delete(rt.notReadyBackoffUntil, agentID)
+	return false
 }
 
 type agentDeliverSessionState int
@@ -340,6 +398,9 @@ func (s *Server) maybeScheduleHeldMessageRedriveIfConnected(agentID string) {
 // wait for the 30s backstop sweep (ptone/scion#10319).
 func (s *Server) maybeScheduleHeldMessageRedriveIfReady(ctx context.Context, agentID string) {
 	if s == nil || s.store == nil || agentID == "" {
+		return
+	}
+	if s.notReadyBackoffActive(agentID) {
 		return
 	}
 	finCtx, finCancel := finalizationContext(ctx)
@@ -545,6 +606,9 @@ func (s *Server) sweepHeldMessages(parentCtx context.Context) {
 			continue
 		}
 		if agent.IdleSuspendClaimActive || !heldMessageTargetPhaseEligible(agent.Phase) {
+			continue
+		}
+		if s.notReadyBackoffActive(agentID) {
 			continue
 		}
 		ready := agentAcceptsInput(agent)
@@ -760,7 +824,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		return
 	}
 
-	canRedriveReady := agentAcceptsInput(agent)
+	canRedriveReady := agentAcceptsInput(agent) && !s.notReadyBackoffActive(agentID)
 	canRedriveSession := false
 	if s.conduitDeliverEnabled() {
 		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
@@ -820,9 +884,11 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 			slog.Error("message-hold: release redrive lease failed", "agent_id", agentID, "error", rerr)
 			return
 		}
-		// Reschedule only when this pass actually claimed progress (RV3-R1), so an
-		// unswept past-deadline marker can never self-schedule into a tight loop.
-		if claimedAny && !reheldOnTransient && ctx.Err() == nil {
+		// Reschedule only when this pass actually claimed progress (RV3-R1) and
+		// not_ready backoff is not active (ptone/scion#11062), so an unswept
+		// past-deadline marker or a batch that just hit not_ready can never
+		// self-schedule into a tight loop.
+		if claimedAny && !reheldOnTransient && !s.notReadyBackoffActive(agentID) && ctx.Err() == nil {
 			chkCtx, chkCancel := finalizationContext(ctx)
 			stillHeld, herr := s.store.HasAgentDeliveryHold(chkCtx, agentID)
 			chkCancel()
@@ -1223,22 +1289,6 @@ func shouldTranslateHeldWebMentions(row *store.Message) bool {
 	return strings.Contains(row.Msg, "@")
 }
 
-// hasCandidateChatV2Key mirrors chatKeyReadAudience + authorizeDMKeyParticipant
-// + authorizeDMPeer (handlers_chat_send.go) on pure row fields: either a
-// canonical chat-v2 agent DM key naming senderID, or a valid non-"agent:"
-// candidate topic key to be verified against WebChatStore.
-// Read-only fallback for pre-upgrade held rows without the chat_v2_origin
-// marker; remove in P6.
-func hasCandidateChatV2Key(key, senderID string) bool {
-	if !validChatTopicKey(key) {
-		return false
-	}
-	if strings.HasPrefix(key, "dm:") {
-		return isCanonicalChatAgentDMKey(key, senderID)
-	}
-	return !strings.HasPrefix(key, "agent:")
-}
-
 func isCanonicalChatAgentDMKey(key, senderID string) bool {
 	if senderID == "" || !validDMKey(key) {
 		return false
@@ -1257,65 +1307,38 @@ func (s *Server) enrichHeldWebMentions(
 	sm *messages.StructuredMessage,
 	cache *heldWebMentionCache,
 ) error {
-	if row.ChatV2Origin {
-		if row.ConversationID == "" {
+	if !row.ChatV2Origin || row.ConversationID == "" {
+		return nil
+	}
+	conv, err := s.store.GetConversation(ctx, row.ConversationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		conv, err := s.store.GetConversation(ctx, row.ConversationID)
+		return fmt.Errorf("held mention conversation lookup: %w", err)
+	}
+	if conv == nil || (conv.Surface != "" && conv.Surface != "native") {
+		return nil
+	}
+	switch conv.Kind {
+	case "direct":
+		if !isCanonicalChatAgentDMKey(conv.ExternalRef, row.SenderID) {
+			return nil
+		}
+	case "group":
+		_, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef)
+		if parseErr != nil || topicID == "" {
+			return nil
+		}
+		isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, topicID, cache)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return nil
-			}
-			return fmt.Errorf("held mention conversation lookup: %w", err)
+			return err
 		}
-		if conv == nil || (conv.Surface != "" && conv.Surface != "native") {
+		if !isTopic {
 			return nil
 		}
-		switch conv.Kind {
-		case "direct":
-			if !isCanonicalChatAgentDMKey(conv.ExternalRef, row.SenderID) {
-				return nil
-			}
-		case "group":
-			_, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef)
-			if parseErr != nil || topicID == "" {
-				return nil
-			}
-			isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, topicID, cache)
-			if err != nil {
-				return err
-			}
-			if !isTopic {
-				return nil
-			}
-		default:
-			return nil
-		}
-	} else {
-		// Read-only fallback for pre-upgrade held rows without the
-		// chat_v2_origin marker; reads the retired messages.thread_id column
-		// via store.LegacyThreadIDReader. Remove in P6.
-		lr, ok := s.store.(store.LegacyThreadIDReader)
-		if !ok {
-			return nil
-		}
-		legacyIDs, err := lr.GetMessageLegacyThreadIDs(ctx, []string{row.ID})
-		if err != nil {
-			return fmt.Errorf("held mention legacy thread_id lookup: %w", err)
-		}
-		legacyThreadID := legacyIDs[row.ID]
-		if !hasCandidateChatV2Key(legacyThreadID, row.SenderID) {
-			return nil
-		}
-		if !strings.HasPrefix(legacyThreadID, "dm:") {
-			isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, legacyThreadID, cache)
-			if err != nil {
-				return err
-			}
-			if !isTopic {
-				return nil
-			}
-		}
+	default:
+		return nil
 	}
 
 	var (
@@ -2167,7 +2190,7 @@ func (s *Server) revalidateDelegatedHeldMessage(ctx context.Context, row *store.
 		return false, nil
 	}
 	if err := s.agentStanding(ctx, actor.ID); err != nil {
-		if errors.Is(err, errAgentNotInStanding) {
+		if errors.Is(err, authz.ErrAgentNotInStanding) {
 			return false, nil
 		}
 		return false, fmt.Errorf("delegation actor standing: %w", err)
@@ -2177,7 +2200,7 @@ func (s *Server) revalidateDelegatedHeldMessage(ctx context.Context, row *store.
 	issuerPC := principalContextForIdentity(issuerIdent)
 	adm, err := s.authzService.ProjectTargetAdmission(ctx, issuerPC, actor.ProjectID, agentDelegationCreatePermission, agentResource(actor), nil)
 	if err != nil {
-		if errors.Is(err, ErrProjectAccessDenied) && !isProjectAccessLookupFault(err) {
+		if errors.Is(err, authz.ErrProjectAccessDenied) && !isProjectAccessLookupFault(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("delegation issuer project admission: %w", err)
@@ -2216,7 +2239,7 @@ func (s *Server) revalidateIdentityToAgent(ctx context.Context, identity Identit
 
 	if agentIdent, ok := identity.(AgentIdentity); ok {
 		if agentIdent.ID() == target.ID {
-			if err := s.agentStanding(ctx, agentIdent.ID()); err != nil && !errors.Is(err, errAgentNotInStanding) {
+			if err := s.agentStanding(ctx, agentIdent.ID()); err != nil && !errors.Is(err, authz.ErrAgentNotInStanding) {
 				return false, fmt.Errorf("self-message standing lookup: %w", err)
 			}
 			return false, nil
@@ -2254,7 +2277,7 @@ func (s *Server) revalidateIdentityToAgent(ctx context.Context, identity Identit
 				}
 			}
 		}
-		if err := s.agentStanding(ctx, senderAgent.ID); err != nil && !errors.Is(err, errAgentNotInStanding) {
+		if err := s.agentStanding(ctx, senderAgent.ID); err != nil && !errors.Is(err, authz.ErrAgentNotInStanding) {
 			return false, fmt.Errorf("sender agent standing lookup: %w", err)
 		}
 		return false, nil
@@ -2276,7 +2299,7 @@ func (s *Server) revalidateIdentityToAgent(ctx context.Context, identity Identit
 			uatDeniesMessage = true
 		}
 		if !uatDeniesMessage && AncestryIsHubAttested(identity) && canAccessAsAncestor(userIdent.ID(), targetRes) {
-			if _, fault := s.authzService.messageAncestorProjectAccess(ctx, identity, target.ProjectID, targetRes); fault {
+			if _, fault := s.authzService.MessageAncestorProjectAccess(ctx, identity, target.ProjectID, targetRes); fault {
 				return false, errors.New("ancestor project access lookup failed")
 			}
 		}

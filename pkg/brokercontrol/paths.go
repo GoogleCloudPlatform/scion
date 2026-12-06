@@ -117,8 +117,9 @@ var namedEntries = []namedEntry{
 	{"hub-workspaces", Dir, ClassHostState},
 	{"workspace-config-records", Dir, ClassHostState},
 	{"server.pid", File, ClassHostState},
-	// The global project's identity marker.
+	// The global project's identity records.
 	{".scion", File, ClassHostState},
+	{"global-project-id", File, ClassHostState},
 	// Executables the host runs.
 	{"plugins", Dir, ClassHostPlugins},
 	// The co-located Hub's default database and its SQLite side files.

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
@@ -53,6 +54,8 @@ func (s *Server) executeProjectImport(
 	plan *projecttransfer.ImportPlan,
 	req projecttransfer.ImportRequest,
 	importedSettings *hubclient.ProjectSettings,
+	bundleSource string,
+	sourceCommit string,
 ) {
 	// ── Step 1: Resolve project name, slug, labels, workspace & annotations ─
 	baseSlug := strings.TrimSpace(req.Slug)
@@ -116,6 +119,10 @@ func (s *Server) executeProjectImport(
 				defaultBranch := strings.TrimSpace(ws.DefaultBranch)
 				if defaultBranch == "" {
 					defaultBranch = "main"
+				} else if err := gitref.ValidBranch(defaultBranch); err != nil {
+					vErr := defaultBranchValidationError(err)
+					ValidationError(w, vErr.message, vErr.details)
+					return
 				}
 				labels[store.LabelDefaultBranch] = defaultBranch
 			}
@@ -162,8 +169,11 @@ func (s *Server) executeProjectImport(
 	if bundle.Manifest.Metadata.Version != "" {
 		project.Annotations[AnnotationBundleVersion] = bundle.Manifest.Metadata.Version
 	}
+	if bundleSource == "" {
+		bundleSource = "upload"
+	}
 	project.Annotations[AnnotationBundleDigest] = bundle.Digest
-	project.Annotations[AnnotationBundleSource] = "upload"
+	project.Annotations[AnnotationBundleSource] = bundleSource
 	project.Annotations[AnnotationBundleImportedAt] = time.Now().UTC().Format(time.RFC3339)
 	if reqAnnotation != "" {
 		project.Annotations[AnnotationBundleRequirements] = reqAnnotation
@@ -374,7 +384,7 @@ func (s *Server) executeProjectImport(
 		"project_id", project.ID,
 		"actor_id", callerID,
 		"bundle_digest", bundle.Digest,
-		"bundle_source", "upload",
+		"bundle_source", bundleSource,
 		"bundle_name", bundle.Manifest.Metadata.Name,
 		"bundle_version", bundle.Manifest.Metadata.Version,
 		"as_template", req.AsTemplate,
@@ -385,16 +395,20 @@ func (s *Server) executeProjectImport(
 		"env_var_count", countNonSensitiveEnvVars(plan.EnvVars),
 		"hook_imported", hookImported,
 	}
+	if sourceCommit != "" {
+		auditAttrs = append(auditAttrs, "source_commit", sourceCommit)
+	}
 	if hookImported {
 		auditAttrs = append(auditAttrs, "hook_script_sha256", hookScriptSHA256)
 	}
 	slog.InfoContext(ctx, "audit: project.import", auditAttrs...)
 
 	writeJSON(w, http.StatusCreated, ProjectImportResponse{
-		Project:   project,
-		Digest:    bundle.Digest,
-		Checklist: plan.Checklist,
-		Warnings:  plan.Warnings,
+		Project:      project,
+		Digest:       bundle.Digest,
+		SourceCommit: sourceCommit,
+		Checklist:    plan.Checklist,
+		Warnings:     plan.Warnings,
 	})
 }
 

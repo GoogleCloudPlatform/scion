@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/google/uuid"
@@ -247,7 +248,7 @@ func (s *Server) projectGCPServiceAccountCapabilities(ctx context.Context, items
 		if sa.Scope != store.ScopeProject || items[i].Cap == nil {
 			continue
 		}
-		items[i].Cap = overrideCapabilities(ResourceActions["gcp_service_account"], items[i].Cap, func(action Action) (bool, bool) {
+		items[i].Cap = overrideCapabilities(authz.ResourceActions["gcp_service_account"], items[i].Cap, func(action Action) (bool, bool) {
 			if action != ActionDelete && action != ActionVerify {
 				return false, false
 			}
@@ -267,7 +268,7 @@ func (s *Server) projectGCPServiceAccountCapabilities(ctx context.Context, items
 		}
 	}
 	mintConfigured := s.gcpIAMAdmin != nil && s.config.GCPProjectID != ""
-	*scopeCap = *overrideCapabilities(ScopeActions["gcp_service_account"], scopeCap, func(action Action) (bool, bool) {
+	*scopeCap = *overrideCapabilities(authz.ScopeActions["gcp_service_account"], scopeCap, func(action Action) (bool, bool) {
 		switch action {
 		case ActionCreate:
 			return manage, true
@@ -1164,6 +1165,12 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 	}
 
 	if err := s.store.CreateGCPServiceAccount(r.Context(), sa); err != nil {
+		slog.Error("GCP SA mint: failed to store minted service account, attempting cleanup",
+			"project_id", projectID, "sa_email", saEmail, "error", err)
+		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+			slog.Error("GCP SA mint: best-effort cleanup of orphaned SA failed after store write error",
+				"project_id", projectID, "sa_email", saEmail, "error", delErr)
+		}
 		if errors.Is(err, store.ErrAlreadyExists) {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
 				"a service account with this email already exists for this project", nil)
@@ -1280,15 +1287,6 @@ func (s *Server) resolveAgentGCPAssignment(agentRecord *store.Agent) (*store.GCP
 		return nil, false
 	}
 	return agentRecord.AppliedConfig.GCPIdentity, true
-}
-
-// gcpServiceAccountVerified reports whether sa's stored verification state
-// admits it for use by an agent: the Verified flag and the persisted status
-// must both say verified. This is the single verified predicate; every
-// assign, default, start and token-mint check uses it rather than reading
-// sa.Verified directly.
-func gcpServiceAccountVerified(sa *store.GCPServiceAccount) bool {
-	return sa != nil && sa.Verified && sa.VerificationStatus == store.GCPVerificationVerified
 }
 
 // Reasons checkGCPAssignmentAdmissible refuses an agent's GCP identity

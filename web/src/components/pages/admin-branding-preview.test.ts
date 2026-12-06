@@ -130,7 +130,7 @@ describe('scion-branding-preview', () => {
     expect(
       query(element, '[data-preview-contrast-summary="stock"]')?.textContent?.trim()
     ).toContain('Stock palette defaults');
-    expect(element.shadowRoot?.querySelector('[aria-live]')).toBeNull();
+    expect(element.shadowRoot?.querySelector('sl-badge, [role="status"], [aria-live]')).toBeNull();
 
     // Passing custom accent
     element.draft = { ...element.draft, accent_color: '#0d9488' };
@@ -139,6 +139,7 @@ describe('scion-branding-preview', () => {
     expect(query(element, '[data-preview-contrast-summary="pass"]')?.textContent?.trim()).toContain(
       'WCAG AA Pass'
     );
+    expect(element.shadowRoot?.querySelector('sl-badge, [role="status"], [aria-live]')).toBeNull();
 
     // Failing palette override
     element.resolved = resolveBrandingPalette({
@@ -148,6 +149,7 @@ describe('scion-branding-preview', () => {
     expect(query(element, '[data-preview-contrast-summary="fail"]')?.textContent?.trim()).toContain(
       'WCAG AA Fail'
     );
+    expect(element.shadowRoot?.querySelector('sl-badge, [role="status"], [aria-live]')).toBeNull();
 
     // Invalid hex format
     element.resolved = resolveBrandingPalette({ accentColor: '#0d9' });
@@ -156,8 +158,8 @@ describe('scion-branding-preview', () => {
       query(element, '[data-preview-contrast-summary="invalid"]')?.textContent?.trim()
     ).toContain('Invalid color format');
 
-    // Still zero aria-live regions so live color drags are never announced noisily
-    expect(element.shadowRoot?.querySelector('[aria-live]')).toBeNull();
+    // Still zero live regions (no sl-badge / role="status" / aria-live) so live color drags are never announced noisily
+    expect(element.shadowRoot?.querySelector('sl-badge, [role="status"], [aria-live]')).toBeNull();
   });
 
   it('resolves font stacks and corner radii matching Go branding defaults', () => {

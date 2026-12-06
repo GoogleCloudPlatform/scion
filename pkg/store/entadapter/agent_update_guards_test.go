@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -250,5 +251,5 @@ func TestAgentStore_UpdateAgentAppliedConfigMaintenance(t *testing.T) {
 	assert.Equal(t, deleted.Phase, got.Phase)
 	require.NotNil(t, got.AppliedConfig)
 	assert.Equal(t, "Australia/Adelaide", got.AppliedConfig.ExplicitTimezone)
-	assert.Equal(t, map[string]string{"KEEP": "1"}, got.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1"}, got.AppliedConfig.Env)
 }

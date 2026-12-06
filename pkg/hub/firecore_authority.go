@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
@@ -186,11 +187,11 @@ func fireRevisionCeilingConsistent(credentialKind string, c store.EffectCeiling)
 // resolveFireUser applies rule 3 of resolveRecordedAuthority.
 func (s *Server) resolveFireUser(ctx context.Context, auth *FireAuthority, projectID, permissionID string) (Identity, error) {
 	if auth.CredentialKind == store.InitiatorCredentialKindDevLocal {
-		if !s.authzService.devLocalAuthorityEnabled() {
-			return nil, fmt.Errorf("%w: %s: %s", errScheduledAuthorityDenied, errSourceNotAllowed, reasonDevLocalDisabled)
+		if !s.authzService.DevLocalAuthorityEnabled() {
+			return nil, fmt.Errorf("%w: %s: %s", errScheduledAuthorityDenied, authz.ErrSourceNotAllowed, reasonDevLocalDisabled)
 		}
 		if auth.PrincipalID != DevUserID {
-			return nil, fmt.Errorf("%w: %s: %s", errScheduledAuthorityDenied, errSourceNotAllowed, reasonPrincipalInactive)
+			return nil, fmt.Errorf("%w: %s: %s", errScheduledAuthorityDenied, authz.ErrSourceNotAllowed, reasonPrincipalInactive)
 		}
 	}
 	if auth.CredentialKind == store.InitiatorCredentialKindAgent {
@@ -210,7 +211,7 @@ func (s *Server) resolveFireUser(ctx context.Context, auth *FireAuthority, proje
 		Identity: userIdentity,
 	}, projectID, permissionID, executionProjectClass(permissionID), nil)
 	if err != nil {
-		if errors.Is(err, ErrProjectAccessDenied) {
+		if errors.Is(err, authz.ErrProjectAccessDenied) {
 			return nil, fmt.Errorf("%w: principal %s lacks admission to the project", errScheduledAuthorityDenied, user.ID)
 		}
 		return nil, fmt.Errorf("scheduled authority: project admission: %w", err)
@@ -259,7 +260,7 @@ func (s *Server) resolveFireAgentWithStore(ctx context.Context, st store.Store, 
 	authzSvc := s.authzService
 	if st != nil {
 		readStore = st
-		authzSvc = s.authzService.withStore(st)
+		authzSvc = s.authzService.WithStore(st)
 	}
 	agent, err := readStore.GetAgent(ctx, auth.PrincipalID)
 	if err != nil {
@@ -274,7 +275,7 @@ func (s *Server) resolveFireAgentWithStore(ctx context.Context, st store.Store, 
 	if agent.ProjectID == "" || agent.ProjectID != projectID {
 		return nil, fmt.Errorf("%w: principal agent is not in the event's project", errScheduledAuthorityDenied)
 	}
-	scopes, err := authzSvc.ceilingFilteredAgentScopes(ctx, agent, authzSvc.mintCandidateScopes(agent))
+	scopes, err := authzSvc.CeilingFilteredAgentScopes(ctx, agent, authzSvc.MintCandidateScopes(agent))
 	if err != nil {
 		if cause, structural := ceilingDenyCauseForError(err); structural {
 			return nil, fmt.Errorf("%w: %s: %v", errScheduledAuthorityDenied, cause, err)
@@ -377,7 +378,7 @@ func (s *Server) fireEffectCeiling(ctx context.Context, auth FireAuthority) (sto
 		if auth.agent == nil {
 			return store.EffectCeiling{}, store.AuthorityProvenance{}, fmt.Errorf("%w: principal agent not resolved", errScheduledAuthorityDenied)
 		}
-		row, err := s.authzService.agentRowEffectCeiling(ctx, auth.agent)
+		row, err := s.authzService.AgentRowEffectCeiling(ctx, auth.agent)
 		if err != nil {
 			if cause, structural := ceilingDenyCauseForError(err); structural {
 				return store.EffectCeiling{}, store.AuthorityProvenance{}, fmt.Errorf("%w: %s: %v", errScheduledAuthorityDenied, cause, err)
@@ -424,9 +425,9 @@ func (s *Server) agentHasProjectPermissions(ctx context.Context, st store.Store,
 	}
 	authzSvc := s.authzService
 	if st != nil {
-		authzSvc = s.authzService.withStore(st)
+		authzSvc = s.authzService.WithStore(st)
 	}
-	perms, err := authzSvc.projectScopedPermissionsStrict(
+	perms, err := authzSvc.ProjectScopedPermissionsStrict(
 		maskAllAuthzMemo(ctx),
 		store.RoleBindingPrincipalAgent,
 		agentID,
@@ -515,7 +516,7 @@ func (s *Server) checkRecordedTriggerCreateAuthorityWithStore(ctx context.Contex
 			standingStore = st
 		}
 		if standErr := s.evaluateAgentRowStandingForWithStore(maskAllAuthzMemo(ctx), standingStore, auth.agent, false, defaultStandingAdmission); standErr != nil {
-			if errors.Is(standErr, errAgentNotInStanding) {
+			if errors.Is(standErr, authz.ErrAgentNotInStanding) {
 				return false, nil
 			}
 			return false, standErr
@@ -547,7 +548,7 @@ func (s *Server) checkRecordedTriggerCreateAuthorityWithStore(ctx context.Contex
 		}
 		authzSvc := s.authzService
 		if st != nil {
-			authzSvc = s.authzService.withStore(st)
+			authzSvc = s.authzService.WithStore(st)
 		}
 		decision := authzSvc.Decide(ctx, AuthzRequest{
 			Principal:  principalContextForIdentity(userIdent),

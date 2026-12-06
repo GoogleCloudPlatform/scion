@@ -337,11 +337,11 @@ func TestSaveMessageAttachments_404ContinuesRemaining(t *testing.T) {
 func TestConversationMessagesAndCatchUp_AttachmentsDisplay(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
-	origMsgJSON, origMsgFull := convMsgJSON, convMsgFull
-	origCatchUpJSON, origCatchUpFull, origCatchUpSince := convCatchUpJSON, convCatchUpFull, convCatchUpSince
+	origMsgJSON, origMsgFull := outputJSONFlag, convMsgFull
+	origCatchUpJSON, origCatchUpFull, origCatchUpSince := outputJSONFlag, convCatchUpFull, convCatchUpSince
 	defer func() {
-		convMsgJSON, convMsgFull = origMsgJSON, origMsgFull
-		convCatchUpJSON, convCatchUpFull, convCatchUpSince = origCatchUpJSON, origCatchUpFull, origCatchUpSince
+		outputJSONFlag, convMsgFull = origMsgJSON, origMsgFull
+		outputJSONFlag, convCatchUpFull, convCatchUpSince = origCatchUpJSON, origCatchUpFull, origCatchUpSince
 	}()
 
 	const (
@@ -447,7 +447,7 @@ func TestConversationMessagesAndCatchUp_AttachmentsDisplay(t *testing.T) {
 	ts3 := clitime.Format(t3, clitime.Clock)
 
 	// 1. messages table mode: ATT column blank for 0, count for >0.
-	convMsgJSON, convMsgFull, outputFormat = false, false, ""
+	outputJSONFlag, convMsgFull, outputFormat = false, false, ""
 	msgTableOut := captureStdout(t, func() {
 		require.NoError(t, runConversationMessages(newCmd(), []string{convID}))
 	})
@@ -459,7 +459,7 @@ func TestConversationMessagesAndCatchUp_AttachmentsDisplay(t *testing.T) {
 	), msgTableOut)
 
 	// 2. catch-up table mode: ATT column + deferred "not delivered" line aligned under MESSAGE.
-	convCatchUpJSON, convCatchUpFull, convCatchUpSince, outputFormat = false, false, "1h", ""
+	outputJSONFlag, convCatchUpFull, convCatchUpSince, outputFormat = false, false, "1h", ""
 	catchUpTableOut := captureStdout(t, func() {
 		require.NoError(t, runConversationCatchUp(newCmd(), []string{convID}))
 	})
@@ -472,11 +472,11 @@ func TestConversationMessagesAndCatchUp_AttachmentsDisplay(t *testing.T) {
 	), catchUpTableOut)
 
 	// 3. messages --full and catch-up --full: identical per-attachment lines as get-message + deferred notice.
-	convMsgJSON, convMsgFull, outputFormat = false, true, ""
+	outputJSONFlag, convMsgFull, outputFormat = false, true, ""
 	msgFullOut := captureStdout(t, func() {
 		require.NoError(t, runConversationMessages(newCmd(), []string{convID}))
 	})
-	convCatchUpJSON, convCatchUpFull, outputFormat = false, true, ""
+	outputJSONFlag, convCatchUpFull, outputFormat = false, true, ""
 	catchUpFullOut := captureStdout(t, func() {
 		require.NoError(t, runConversationCatchUp(newCmd(), []string{convID}))
 	})
@@ -488,11 +488,11 @@ func TestConversationMessagesAndCatchUp_AttachmentsDisplay(t *testing.T) {
 	}
 
 	// 4. messages --json and catch-up --json: attachments[] and deferredAttachments preserved, zero downloads.
-	convMsgJSON, convMsgFull, outputFormat = true, false, ""
+	outputJSONFlag, convMsgFull, outputFormat = true, false, ""
 	msgJSONOut := captureStdout(t, func() {
 		require.NoError(t, runConversationMessages(newCmd(), []string{convID}))
 	})
-	convCatchUpJSON, convCatchUpFull, outputFormat = true, false, ""
+	outputJSONFlag, convCatchUpFull, outputFormat = true, false, ""
 	catchUpJSONOut := captureStdout(t, func() {
 		require.NoError(t, runConversationCatchUp(newCmd(), []string{convID}))
 	})

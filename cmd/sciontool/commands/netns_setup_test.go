@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func withNetnsSetupSeams(t *testing.T, euid int, install func(mode string, port int) error) {
@@ -154,7 +155,7 @@ func TestRunNetnsSetup_PassesValidatedFirewallPolicy(t *testing.T) {
 		firewallpolicy.EnvAllowSSH + "=true",
 	}
 	if !reflect.DeepEqual(gotExtraEnv, want) {
-		t.Fatalf("runInitFirewall extraEnv = %v, want %v", gotExtraEnv, want)
+		t.Fatalf("runInitFirewall extraEnv mismatch: %s", testutil.DiffEnvSlices(want, gotExtraEnv))
 	}
 }
 

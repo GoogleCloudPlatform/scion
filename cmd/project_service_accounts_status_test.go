@@ -232,7 +232,7 @@ func TestProjectSAShow_AsksForTheStatusOfTheReference(t *testing.T) {
 	defer orig.restore()
 
 	seen := saPathHub(t, saStatusCLIBody)
-	saOutputJSON = false
+	outputJSONFlag = false
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runSAShow(nil, []string{"Worker SA"}))
@@ -253,7 +253,7 @@ func TestProjectSAList_MappedColumn(t *testing.T) {
 	   "mapping":{"mappedProfiles":0,"reportedProfiles":0,"unreportedProfiles":1}},
 	  {"id":"sa-3","scope":"project","email":"three@example.com","verified":false}
 	]}`)
-	saOutputJSON = false
+	outputJSONFlag = false
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runSAList(nil, nil))

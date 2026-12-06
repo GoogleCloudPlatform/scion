@@ -453,7 +453,7 @@ func TestGCPServiceAccountUse_CanDelegateUnaffected(t *testing.T) {
 	saX := tid("sa-candelegate")
 	agent := newFullAgentIdentity(tid("agent-candelegate"), tid("project-candelegate"), nil, []AgentTokenScope{GCPTokenScopeForSA(saX)})
 
-	filtered := authz.intersectCredentialCaveats(agent, []string{permissions.PermissionGCPServiceAccountUse})
+	filtered := authz.IntersectCredentialCaveats(agent, []string{permissions.PermissionGCPServiceAccountUse})
 	if len(filtered) != 0 {
 		t.Fatalf("CanDelegate's caveat intersection must not admit gcp_service_account.use from a per-SA scope, got %v", filtered)
 	}

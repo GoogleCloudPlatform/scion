@@ -52,9 +52,10 @@ func TestInitProject_ExternalRelativeTargetMatchesAbsolute(t *testing.T) {
 	if err := InitProject(DotScion, GetMockHarnesses()); err != nil {
 		t.Fatalf("InitProject(relative) failed: %v", err)
 	}
-	relMarker, err := ReadProjectMarker(filepath.Join(relDir, DotScion))
+	relScionDir := filepath.Join(relDir, DotScion)
+	relExtPath, err := GetGitProjectExternalConfigDir(relScionDir)
 	if err != nil {
-		t.Fatalf("ReadProjectMarker(relative): %v", err)
+		t.Fatalf("GetGitProjectExternalConfigDir(relative): %v", err)
 	}
 
 	// Absolute target for a directory with the same name, run from elsewhere.
@@ -63,27 +64,17 @@ func TestInitProject_ExternalRelativeTargetMatchesAbsolute(t *testing.T) {
 	if err := InitProject(filepath.Join(absDir, DotScion), GetMockHarnesses()); err != nil {
 		t.Fatalf("InitProject(absolute) failed: %v", err)
 	}
-	absMarker, err := ReadProjectMarker(filepath.Join(absDir, DotScion))
+	absScionDir := filepath.Join(absDir, DotScion)
+	absExtPath, err := GetGitProjectExternalConfigDir(absScionDir)
 	if err != nil {
-		t.Fatalf("ReadProjectMarker(absolute): %v", err)
+		t.Fatalf("GetGitProjectExternalConfigDir(absolute): %v", err)
 	}
 
-	if relMarker.ProjectName != "My Project" || relMarker.ProjectSlug != "my-project" {
-		t.Errorf("relative target: got name %q slug %q, want %q %q",
-			relMarker.ProjectName, relMarker.ProjectSlug, "My Project", "my-project")
+	if base := filepath.Base(filepath.Dir(relExtPath)); !strings.HasPrefix(base, "my-project__") {
+		t.Errorf("relative target external project directory %q, want prefix %q", base, "my-project__")
 	}
-	if relMarker.ProjectName != absMarker.ProjectName || relMarker.ProjectSlug != absMarker.ProjectSlug {
-		t.Errorf("relative target gave name %q slug %q; absolute target gave name %q slug %q",
-			relMarker.ProjectName, relMarker.ProjectSlug, absMarker.ProjectName, absMarker.ProjectSlug)
-	}
-
-	// The external directory is named after the slug.
-	extPath, err := relMarker.ExternalProjectPath()
-	if err != nil {
-		t.Fatalf("ExternalProjectPath: %v", err)
-	}
-	if base := filepath.Base(filepath.Dir(extPath)); !strings.HasPrefix(base, "my-project__") {
-		t.Errorf("external project directory %q, want prefix %q", base, "my-project__")
+	if base := filepath.Base(filepath.Dir(absExtPath)); !strings.HasPrefix(base, "my-project__") {
+		t.Errorf("absolute target external project directory %q, want prefix %q", base, "my-project__")
 	}
 }
 

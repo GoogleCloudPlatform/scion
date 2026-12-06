@@ -81,7 +81,12 @@ For a full multi-file app, a backend API or a dev server, the human can use
 `scion tunnel` turned on. Keep the port exposed with `scion expose <port>`
 (the tunnel only reaches exposed ports), then suggest:
 
-    scion tunnel <agent> --port <port>
+    scion tunnel <agent> --port <port> --local-port <port>
+
+Without `--local-port`, `scion tunnel` binds a random free port on `127.0.0.1`;
+pass `--local-port` when the person or app expects a fixed local URL.
+`scion tunnel` is not available in agent mode, so you cannot test the tunnel
+command from inside your container.
 
 The app then opens on a local port on their machine and works as it does
 inside the agent. See

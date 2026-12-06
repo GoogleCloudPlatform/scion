@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -92,12 +93,12 @@ func assertMCPValuesOmitted(t *testing.T, r mcpServersInResponse, path string) {
 	for where, cfg := range r.configs(t) {
 		servers := cfg.MCPServers
 		require.Len(t, servers, 2, "%s %s: every MCP server stays listed", path, where)
-		assert.Nil(t, servers["local-tool"].Env, "%s %s: MCP server env must be omitted without attach", path, where)
+		testutil.AssertEnvMapNil(t, servers["local-tool"].Env, "%s %s: MCP server env must be omitted without attach", path, where)
 		assert.Equal(t, "local-tool", servers["local-tool"].Command, "%s %s", path, where)
 		assert.Nil(t, servers["remote-tool"].Headers, "%s %s: MCP server headers must be omitted without attach", path, where)
 		assert.Equal(t, "https://mcp.example.com/mcp", servers["remote-tool"].URL, "%s %s", path, where)
 		require.Len(t, cfg.Services, 1, "%s %s: every service stays listed", path, where)
-		assert.Nil(t, cfg.Services[0].Env, "%s %s: service env must be omitted without attach", path, where)
+		testutil.AssertEnvMapNil(t, cfg.Services[0].Env, "%s %s: service env must be omitted without attach", path, where)
 		assert.Equal(t, "browser", cfg.Services[0].Name, "%s %s", path, where)
 	}
 }
@@ -106,7 +107,7 @@ func assertMCPValuesOmitted(t *testing.T, r mcpServersInResponse, path string) {
 func assertMCPValuesVisible(t *testing.T, r mcpServersInResponse, path string) {
 	t.Helper()
 	for where, cfg := range r.configs(t) {
-		assert.Equal(t, map[string]string{"TOOL_API_KEY": "stdio-env-value"}, cfg.MCPServers["local-tool"].Env, "%s %s", path, where)
+		testutil.AssertEnvMapEqual(t, map[string]string{"TOOL_API_KEY": "stdio-env-value"}, cfg.MCPServers["local-tool"].Env, "%s %s", path, where)
 		assert.Equal(t, map[string]string{"Authorization": "Bearer header-value"}, cfg.MCPServers["remote-tool"].Headers, "%s %s", path, where)
 		assert.Equal(t, mcpRedactionServices(), cfg.Services, "%s %s", path, where)
 	}

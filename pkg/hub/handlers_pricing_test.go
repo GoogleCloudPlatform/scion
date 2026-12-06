@@ -160,3 +160,171 @@ func TestPricingAdminAPI_AuthzExperimentAndEndToEndFlow(t *testing.T) {
 	}, map[string]string{"If-Match": expETag})
 	require.Equal(t, http.StatusOK, impRec.Code, impRec.Body.String())
 }
+
+func TestPricingAdminAPI_ReadOnlyCallerCannotMutate(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+
+	admin := &store.User{ID: uuid.NewString(), Email: "pricing-rw-admin@example.com", DisplayName: "Admin", Role: "admin", Status: "active"}
+	reader := &store.User{ID: uuid.NewString(), Email: "pricing-ro-reader@example.com", DisplayName: "Reader", Role: "member", Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, admin))
+	require.NoError(t, s.CreateUser(ctx, reader))
+	bindPricingTestSystemRole(t, s, admin.ID, store.SystemRoleHubAdmin)
+	grantSystemPermissions(t, s, reader.ID, "pricing-config-reader", []string{"hub.config.read"})
+
+	// Seed one override and one alias as admin so PUT/DELETE target real IDs with valid ETags.
+	ovRec := doPricingAdminRequest(t, srv, http.MethodPost, "/api/v1/admin/pricing/overrides", admin, map[string]any{
+		"model_key":      "claude-sonnet-4-6",
+		"provider":       "anthropic",
+		"effective_from": "2026-12-01T00:00:00Z",
+		"input_per_1m":   "2.5",
+		"output_per_1m":  "12.5",
+	}, nil)
+	require.Equal(t, http.StatusCreated, ovRec.Code, ovRec.Body.String())
+	ovETag := ovRec.Header().Get("ETag")
+	var seededOv store.PricingOverride
+	require.NoError(t, json.Unmarshal(ovRec.Body.Bytes(), &seededOv))
+
+	alRec := doPricingAdminRequest(t, srv, http.MethodPost, "/api/v1/admin/pricing/aliases", admin, map[string]any{
+		"alias":     "ro-test-alias",
+		"model_key": "claude-sonnet-4-6",
+	}, nil)
+	require.Equal(t, http.StatusCreated, alRec.Code, alRec.Body.String())
+	alETag := alRec.Header().Get("ETag")
+	var seededAl store.PricingAlias
+	require.NoError(t, json.Unmarshal(alRec.Body.Bytes(), &seededAl))
+
+	// Read endpoints all succeed for the hub.config.read-only caller.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/admin/pricing/overrides", nil},
+		{http.MethodGet, "/api/v1/admin/pricing/overrides/" + seededOv.ID, nil},
+		{http.MethodGet, "/api/v1/admin/pricing/aliases", nil},
+		{http.MethodGet, "/api/v1/admin/pricing/aliases/" + seededAl.ID, nil},
+		{http.MethodGet, "/api/v1/admin/pricing/catalog", nil},
+		{http.MethodPost, "/api/v1/admin/pricing/quote", map[string]any{
+			"model":        "claude-sonnet-4-6",
+			"at":           "2026-12-03T12:00:00Z",
+			"input_tokens": 1_000_000,
+		}},
+		{http.MethodGet, "/api/v1/admin/pricing/export", nil},
+	} {
+		rec := doPricingAdminRequest(t, srv, tc.method, tc.path, reader, tc.body, nil)
+		assert.Equal(t, http.StatusOK, rec.Code, "%s %s should succeed for hub.config.read caller: %s", tc.method, tc.path, rec.Body.String())
+	}
+
+	expRec := doPricingAdminRequest(t, srv, http.MethodGet, "/api/v1/admin/pricing/export", reader, nil, nil)
+	require.Equal(t, http.StatusOK, expRec.Code)
+	expETag := expRec.Header().Get("ETag")
+	require.NotEmpty(t, expETag)
+
+	revBefore, err := s.GetPricingConfigRevision(ctx)
+	require.NoError(t, err)
+
+	// Every pricing mutation endpoint (including import and dry-run import) must return 403 Forbidden.
+	mutationCases := []struct {
+		name    string
+		method  string
+		path    string
+		body    any
+		headers map[string]string
+	}{
+		{
+			name:   "create override",
+			method: http.MethodPost,
+			path:   "/api/v1/admin/pricing/overrides",
+			body: map[string]any{
+				"model_key":      "claude-opus-4-6",
+				"provider":       "anthropic",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m":   "10",
+				"output_per_1m":  "50",
+			},
+		},
+		{
+			name:   "update override",
+			method: http.MethodPut,
+			path:   "/api/v1/admin/pricing/overrides/" + seededOv.ID,
+			body: map[string]any{
+				"model_key":      "claude-sonnet-4-6",
+				"provider":       "anthropic",
+				"effective_from": "2026-12-01T00:00:00Z",
+				"input_per_1m":   "3",
+				"output_per_1m":  "15",
+			},
+			headers: map[string]string{"If-Match": ovETag},
+		},
+		{
+			name:    "delete override",
+			method:  http.MethodDelete,
+			path:    "/api/v1/admin/pricing/overrides/" + seededOv.ID,
+			headers: map[string]string{"If-Match": ovETag},
+		},
+		{
+			name:   "create alias",
+			method: http.MethodPost,
+			path:   "/api/v1/admin/pricing/aliases",
+			body: map[string]any{
+				"alias":     "ro-new-alias",
+				"model_key": "claude-sonnet-4-6",
+			},
+		},
+		{
+			name:   "update alias",
+			method: http.MethodPut,
+			path:   "/api/v1/admin/pricing/aliases/" + seededAl.ID,
+			body: map[string]any{
+				"alias":     "ro-test-alias",
+				"model_key": "claude-sonnet-4-6",
+				"notes":     "attempted-edit",
+			},
+			headers: map[string]string{"If-Match": alETag},
+		},
+		{
+			name:    "delete alias",
+			method:  http.MethodDelete,
+			path:    "/api/v1/admin/pricing/aliases/" + seededAl.ID,
+			headers: map[string]string{"If-Match": alETag},
+		},
+		{
+			name:   "import",
+			method: http.MethodPost,
+			path:   "/api/v1/admin/pricing/import",
+			body: map[string]any{
+				"format":    "scion.pricing-config",
+				"version":   1,
+				"overrides": []any{},
+				"aliases":   []any{},
+			},
+			headers: map[string]string{"If-Match": expETag},
+		},
+		{
+			name:   "import dry_run",
+			method: http.MethodPost,
+			path:   "/api/v1/admin/pricing/import?dry_run=true",
+			body: map[string]any{
+				"format":    "scion.pricing-config",
+				"version":   1,
+				"overrides": []any{},
+				"aliases":   []any{},
+			},
+			headers: map[string]string{"If-Match": expETag},
+		},
+	}
+
+	for _, tc := range mutationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doPricingAdminRequest(t, srv, tc.method, tc.path, reader, tc.body, tc.headers)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s must be 403 for hub.config.read-only caller: %s", tc.method, tc.path, rec.Body.String())
+		})
+	}
+
+	// Verify nothing was mutated.
+	revAfter, err := s.GetPricingConfigRevision(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, revBefore, revAfter)
+}

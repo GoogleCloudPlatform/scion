@@ -340,18 +340,25 @@ export function snapshotComposition(state: EditorState): CompositionSnapshot {
 /**
  * After a composition (IME, dictation, autocorrect on some keyboards),
  * which neither the policy nor the tracker touches while it runs, records
- * the composed text as an insertion. check vets the result (the block's
- * container, and that it would save); it returns a refusal reason or null.
- * Returns null when the composition was recorded (or changed nothing), or
- * the reason it was not; the document is then restored to its state
- * before the composition. The transaction carries the composition's id,
- * so history groups it with the composition: one undo reverts both.
+ * the composed edit (insertion, deletion, or replacement) as a suggestion.
+ * check vets the result (the block's container, earlier marks, and that it
+ * would save); it returns a refusal reason or null. Returns null when the
+ * composition was recorded (or changed nothing), or the reason it was not;
+ * the document is then restored to its state before the composition. The
+ * transaction carries the composition's id, so history groups it with the
+ * composition: one undo reverts both.
  */
 export function reconcileComposition(
   view: EditorView,
   snap: CompositionSnapshot,
   compositionId: unknown,
-  check: (doc: Node, blockPos: number, at: number, before: Node) => string | null = () => null
+  check: (
+    doc: Node,
+    blockPos: number,
+    from: number,
+    to: number,
+    before: Node
+  ) => string | null = () => null
 ): string | null {
   const state = view.state;
   const tag = (tr: Transaction): Transaction => {
@@ -383,19 +390,17 @@ export function reconcileComposition(
   const d = diffRange(now.content, block.node.content);
   if (!d) return null;
   const { start, endNow, endOld } = d;
-  // Only insertions are recorded in this version: a composition that
-  // removed text (or replaced a selection) is undone.
-  if (endOld > start) return restore('generic');
   const base = block.pos + 1;
-  // Restore the block, then apply the composed text as one insertion.
+  // Restore the block, then apply the composed edit (insertion, deletion, or
+  // autocorrect/IME replacement) as one tracked suggestion.
   const revert = state.tr.replaceWith(base, base + now.content.size, block.node.content);
   const oldDoc = revert.doc;
-  const step = new ReplaceStep(base + start, base + start, now.slice(start, endNow));
+  const step = new ReplaceStep(base + start, base + endOld, now.slice(start, endNow));
   const applied = step.apply(oldDoc);
   if (!applied.doc) return restore('generic');
-  const t = trackStep(step, oldDoc, applied.doc, { empty: true, head: base + start });
+  const t = trackStep(step, oldDoc, applied.doc, { empty: endOld === start, head: base + start });
   if (!t) return restore('generic');
-  const refused = check(t.transform.doc, block.pos, base + start, oldDoc);
+  const refused = check(t.transform.doc, block.pos, base + start, base + endOld, oldDoc);
   if (refused) return restore(refused);
   revert.step(step);
   for (const st of t.transform.steps) revert.step(st);

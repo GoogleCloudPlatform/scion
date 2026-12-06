@@ -596,11 +596,7 @@ func TestChatAppThreadRef_EndToEnd_And_Validation(t *testing.T) {
 		assertThreadRefValidationError(t, rec, "visitor")
 
 		// Delegated agent credential refused.
-		delegated := &DelegatedAgentIdentity{
-			agentID:           agent.ID,
-			agentProjectID:    proj.ID,
-			authorizingUserID: DevUserID,
-		}
+		delegated := newTestDelegatedAgentIdentity(agent.ID, proj.ID, DevUserID, "")
 		rec = postRaw(delegated, map[string]interface{}{
 			"thread_ref": gchatThread, "structured_message": baseMsg,
 		})

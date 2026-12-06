@@ -31,7 +31,7 @@ func (h *StatusHandler) SetHarnessFailureIf(activity state.Activity, reason stri
 		activity = state.ActivityHarnessError
 	}
 	wrote := false
-	err := h.update(func(info map[string]interface{}) bool {
+	err := h.updateWithMessage(func(info map[string]interface{}) bool {
 		if phase := stringField(info, "phase"); phase != "" && phase != string(state.PhaseRunning) {
 			return false
 		}

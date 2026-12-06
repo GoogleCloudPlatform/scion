@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestStaticCapabilities_AdvertisesGitHubTokenInstallationOnly(t *testing.T) {
@@ -97,7 +98,13 @@ func TestBuildStartContext_GitHubTokenInstallationOnlyStripsConfigAndInlineEnv(t
 		t.Errorf("sc.Opts.Env[KEEP_CFG] = %q, want yes", sc.Opts.Env["KEEP_CFG"])
 	}
 	if sc.Opts.InlineConfig == nil || sc.Opts.InlineConfig.Env["KEEP_INLINE"] != "yes" {
-		t.Fatalf("sc.Opts.InlineConfig.Env missing KEEP_INLINE: %+v", sc.Opts.InlineConfig)
+		var envSummary string
+		if sc.Opts.InlineConfig == nil {
+			envSummary = "<nil InlineConfig>"
+		} else {
+			envSummary = testutil.FormatEnvMap(sc.Opts.InlineConfig.Env)
+		}
+		t.Fatalf("sc.Opts.InlineConfig.Env missing KEEP_INLINE: %s", envSummary)
 	}
 	if _, ok := sc.Opts.InlineConfig.Env["GITHUB_TOKEN"]; ok {
 		t.Errorf("sc.Opts.InlineConfig.Env[GITHUB_TOKEN] must be stripped")
@@ -107,7 +114,7 @@ func TestBuildStartContext_GitHubTokenInstallationOnlyStripsConfigAndInlineEnv(t
 	}
 	// Caller's InlineConfig must not be mutated.
 	if inline.Env["GITHUB_TOKEN"] != "ghp_inline_pat" {
-		t.Errorf("caller inline.Env was mutated: %+v", inline.Env)
+		t.Errorf("caller inline.Env was mutated: %s", testutil.FormatEnvMap(inline.Env))
 	}
 }
 

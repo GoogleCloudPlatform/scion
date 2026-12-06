@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // hubGCPIdentityDispatchCase mirrors the shape pkg/hub's
@@ -138,7 +139,7 @@ func TestBuildStartContext_HubGCPIdentityDispatchFixture(t *testing.T) {
 					}
 					_, redirected := sc.Opts.Env["GCE_METADATA_HOST"]
 					if wantRedirect := want == store.GCPMetadataModeBlock; redirected != wantRedirect {
-						t.Errorf("GCE_METADATA_HOST present = %v, want %v (env %v)", redirected, wantRedirect, sc.Opts.Env)
+						t.Errorf("GCE_METADATA_HOST present = %v, want %v (env %s)", redirected, wantRedirect, testutil.FormatEnvMap(sc.Opts.Env))
 					}
 				})
 			}

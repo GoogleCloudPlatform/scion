@@ -49,6 +49,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -169,15 +170,15 @@ var testAdminRoleGatePolicy = map[string]testAdminRoleGate{
 	"authorize_message.go:authorizeAgentMessage":                                {Policy: testAdminPolicyAllow, Reason: "messaging agents", ViewAsMember: vamEffective()},
 	"handlers_agent_message_mode.go:handleSetMessageMode":                       {Policy: testAdminPolicyAllow, Reason: "agent message mode", ViewAsMember: vamEffective()},
 	"deletion_redact.go:callerSeesDeletionDetail":                               {Policy: testAdminPolicyAllow, Reason: "deletion detail display", ViewAsMember: vamEffective()},
-	"authz_candelegate.go:CanDelegate":                                          {Policy: testAdminPolicyAllow, Reason: "the role-claim shortcut runs after refuseTestAdminDeniedGrant, which refuses any grant by an admin kind holding a deny-classified permission (census-pinned), and refuseTestAdminUnshapedGrant; what remains is forced to expire with the identity by the store's grant shaping (A3)", ViewAsMember: vamEffective()},
+	"internal/authz/authz_candelegate.go:CanDelegate":                           {Policy: testAdminPolicyAllow, Reason: "the role-claim shortcut runs after refuseTestAdminDeniedGrant, which refuses any grant by an admin kind holding a deny-classified permission (census-pinned), and refuseTestAdminUnshapedGrant; what remains is forced to expire with the identity by the store's grant shaping (A3)", ViewAsMember: vamEffective()},
 	// System-admin binding checks outside decide (IsSystemAdmin, IsHubAdmin).
-	"handlers_agent_create_helpers.go:brokerProviderHasOwnerConsent": {Policy: testAdminPolicyAllow, Reason: "reads whether the broker provider's linker (not the caller) is a system admin", ViewAsMember: vamRealByDesign("checks the broker provider linker's admin status, not the caller's; clamp is keyed on caller user ID")},
-	"handlers_brokers.go:brokerRemintTargetAuthorized":               {Policy: testAdminPolicyDeny, Reason: "runtime broker credential remint (key material)", ViewAsMember: vamEffective()},
-	"handlers_brokers.go:authorizedForBrokerRotate":                  {Policy: testAdminPolicyDeny, Reason: "runtime broker secret rotation (key material)", ViewAsMember: vamEffective()},
-	"broker_policy.go:authorizeBrokerManage":                         {Policy: testAdminPolicyDeny, Reason: "approving or revoking admin-managed runtime broker status (ptone/scion#7829)", ViewAsMember: vamEffective()},
-	"authz_delegation_ceiling.go:evaluateUserDelegatorAuthority":     {Policy: testAdminPolicyAllow, Reason: "delegation ceiling of a system-admin delegator; an agent rooted at a test admin is issued no scope covering a deny-classified permission (clampTestAdminRootedScopes, A3)", ViewAsMember: vamEffective()},
-	"project_deletion_service.go:Delete":                             {Policy: testAdminPolicyAllow, Reason: "super-admin project deletion governance", ViewAsMember: vamEffective()},
-	"project_deletion_service.go:checkDeletionGovernance":            {Policy: testAdminPolicyAllow, Reason: "super-admin project deletion governance", ViewAsMember: vamEffective()},
+	"handlers_agent_create_helpers.go:brokerProviderHasOwnerConsent":            {Policy: testAdminPolicyAllow, Reason: "reads whether the broker provider's linker (not the caller) is a system admin", ViewAsMember: vamRealByDesign("checks the broker provider linker's admin status, not the caller's; clamp is keyed on caller user ID")},
+	"handlers_brokers.go:brokerRemintTargetAuthorized":                          {Policy: testAdminPolicyDeny, Reason: "runtime broker credential remint (key material)", ViewAsMember: vamEffective()},
+	"handlers_brokers.go:authorizedForBrokerRotate":                             {Policy: testAdminPolicyDeny, Reason: "runtime broker secret rotation (key material)", ViewAsMember: vamEffective()},
+	"broker_policy.go:authorizeBrokerManage":                                    {Policy: testAdminPolicyDeny, Reason: "approving or revoking admin-managed runtime broker status (ptone/scion#7829)", ViewAsMember: vamEffective()},
+	"internal/authz/authz_delegation_ceiling.go:EvaluateUserDelegatorAuthority": {Policy: testAdminPolicyAllow, Reason: "delegation ceiling of a system-admin delegator; an agent rooted at a test admin is issued no scope covering a deny-classified permission (clampTestAdminRootedScopes, A3)", ViewAsMember: vamEffective()},
+	"project_deletion_service.go:Delete":                                        {Policy: testAdminPolicyAllow, Reason: "super-admin project deletion governance", ViewAsMember: vamEffective()},
+	"project_deletion_service.go:checkDeletionGovernance":                       {Policy: testAdminPolicyAllow, Reason: "super-admin project deletion governance", ViewAsMember: vamEffective()},
 	// Test identity issuance and management: deny states the intent; each
 	// also refuses every test identity kind by kind or by the route
 	// permission.
@@ -488,7 +489,9 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SystemOneEvaluate:                    testAdminPolicyDeny,
 	experiments.SystemOneBatching:                    testAdminPolicyDeny,
 	experiments.GitHubTriggers:                       testAdminPolicyDeny,
+	experiments.HubPublicIngress:                     testAdminPolicyDeny,
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
+	experiments.JiraTriggers:                         testAdminPolicyDeny,
 	experiments.SCIMProvisioning:                     testAdminPolicyDeny,
 	experiments.Triggers:                             testAdminPolicyDeny,
 	experiments.RuleProposals:                        testAdminPolicyDeny,
@@ -607,18 +610,18 @@ func testAdminPolicyProblems(in testAdminPolicyInputs) []string {
 			}
 		}
 	}
-	check("permission", in.Permissions, testAdminPermissionPolicy)
+	check("permission", in.Permissions, authz.TestAdminPermissionPolicy)
 	check("legacy admin route", in.LegacyRoutes, testAdminLegacyRoutePolicy)
 	check("settings section", in.SettingsSections, testAdminSettingsSectionPolicy)
 	check("settings key", in.SettingsKeys, testAdminSettingsKeyPolicy)
 	check("file-live key", in.FileLiveKeys, testAdminFileLiveKeyPolicy)
 	check("experiment", in.Experiments, testAdminExperimentPolicy)
 	for _, id := range testAdminMustDenyPermissions {
-		if testAdminPermissionPolicy[id] != testAdminPolicyDeny {
+		if authz.TestAdminPermissionPolicy[id] != testAdminPolicyDeny {
 			problems = append(problems, fmt.Sprintf("permission %q is in the initial deny set but is not classified deny", id))
 		}
 	}
-	for id, p := range testAdminPermissionPolicy {
+	for id, p := range authz.TestAdminPermissionPolicy {
 		for _, prefix := range testAdminMustDenyPermissionPrefixes {
 			if strings.HasPrefix(id, prefix) && p != testAdminPolicyDeny {
 				problems = append(problems, fmt.Sprintf("permission %q (%s*) must be classified deny", id, prefix))
@@ -667,7 +670,7 @@ func (s *Server) testAdminCallerIsAdminKind(ctx context.Context) (string, bool) 
 	if err != nil {
 		return user.ID(), true
 	}
-	return user.ID(), k.isTestAdmin()
+	return user.ID(), k.IsTestAdmin()
 }
 
 // testAdminPolicyRefuses reports whether the role-claim admin gate key
@@ -689,7 +692,7 @@ func (s *Server) testAdminPolicyRefusesUser(ctx context.Context, userID, key str
 		return false
 	}
 	k, err := s.kindForPrincipal(ctx, userID)
-	if err == nil && !k.isTestAdmin() {
+	if err == nil && !k.IsTestAdmin() {
 		return false
 	}
 	return s.testAdminRoleGateRefused(ctx, userID, key)
@@ -852,7 +855,7 @@ func (d *HTTPAgentDispatcher) testAdminRootScopes(ctx context.Context, agent *st
 	if root == "" {
 		return false, nil, ""
 	}
-	caged, err := d.authzService.principalIsCagedTestAdmin(ctx, root)
+	caged, err := d.authzService.PrincipalIsCagedTestAdmin(ctx, root)
 	if err == nil && !caged {
 		return false, nil, root
 	}
@@ -899,7 +902,7 @@ func (d *HTTPAgentDispatcher) applyTestAdminSecretScopes(ctx context.Context, ag
 		}
 	}
 	if len(withheld) > 0 {
-		d.authzService.reportTestAdminPolicyDenial(ctx, root, "secrets", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
+		d.authzService.ReportTestAdminPolicyDenial(ctx, root, "secrets", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
 	}
 	return out
 }
@@ -935,7 +938,7 @@ func (d *HTTPAgentDispatcher) envScopesForDispatch(ctx context.Context, agent *s
 		withheld = append(withheld, f.Scope)
 	}
 	if len(withheld) > 0 {
-		d.authzService.reportTestAdminPolicyDenial(ctx, root, "env", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
+		d.authzService.ReportTestAdminPolicyDenial(ctx, root, "env", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
 	}
 	return out
 }

@@ -44,18 +44,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
+	gcputil "github.com/GoogleCloudPlatform/scion/pkg/util/gcp"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
-
-// permissionProjectSecretRead is the registry permission ID declared on
-// ResourceProject (pkg/hub/permissions/registry.go). In non-test code it is
-// kept for the compatibility progeny/secret relationship row
-// (storeProgenyAdapter.ReadPermissions, TestRelationshipCharacterization_Progeny);
-// dispatcher resolution authorizes user-scope progeny secrets via secret.use.
-const permissionProjectSecretRead = "project.secret_read"
 
 // HTTPRuntimeBrokerClient is an HTTP-based implementation of RuntimeBrokerClient.
 // It communicates with remote runtime brokers via their REST API.
@@ -1936,7 +1931,61 @@ func brokerEffectiveConfigOf(info *RemoteAgentInfo, brokerID string, log *slog.L
 			eff.LimitsClampedBy = clamped
 		}
 	}
+	if info.KubernetesIdentity != nil && (eff.Runtime == "" || eff.Runtime == "kubernetes") {
+		if k8sID := sanitizeBrokerKubernetesIdentity(info.KubernetesIdentity, brokerID, log); k8sID != nil {
+			eff.KubernetesIdentity = k8sID
+		}
+	}
 	return eff, eff.HasEffectiveFields()
+}
+
+// sanitizeBrokerKubernetesIdentity validates every field of a broker-reported
+// Kubernetes pod identity as untrusted input, omitting any invalid field and
+// returning nil when no valid fields remain.
+func sanitizeBrokerKubernetesIdentity(in *api.AgentKubernetesIdentity, brokerID string, log *slog.Logger) *store.AgentKubernetesIdentity {
+	if in == nil {
+		return nil
+	}
+	var out store.AgentKubernetesIdentity
+	if in.Namespace != "" {
+		if len(validation.IsDNS1123Label(in.Namespace)) == 0 {
+			out.Namespace = in.Namespace
+		} else if log != nil {
+			log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.namespace",
+				"broker_id", brokerID, "len", len(in.Namespace))
+		}
+	}
+	if in.ServiceAccountName != "" {
+		if len(validation.IsDNS1123Subdomain(in.ServiceAccountName)) == 0 {
+			out.ServiceAccountName = in.ServiceAccountName
+		} else if log != nil {
+			log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.serviceAccountName",
+				"broker_id", brokerID, "len", len(in.ServiceAccountName))
+		}
+	}
+	if in.GCPServiceAccount != "" {
+		if gcputil.IsValidGCPIdentityValue(in.GCPServiceAccount) {
+			out.GCPServiceAccount = in.GCPServiceAccount
+		} else if log != nil {
+			log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.gcpServiceAccount",
+				"broker_id", brokerID, "len", len(in.GCPServiceAccount))
+		}
+	}
+	if in.MetadataMode != "" {
+		switch in.MetadataMode {
+		case store.GCPMetadataModeAssign, store.GCPMetadataModePassthrough, store.GCPMetadataModeBlock:
+			out.MetadataMode = in.MetadataMode
+		default:
+			if log != nil {
+				log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.metadataMode",
+					"broker_id", brokerID, "len", len(in.MetadataMode))
+			}
+		}
+	}
+	if out == (store.AgentKubernetesIdentity{}) {
+		return nil
+	}
+	return &out
 }
 
 // forgetRuntimeTarget drops the agent's recorded runtime target (and any
@@ -3938,6 +3987,7 @@ type startEnvResult struct {
 	env             map[string]string
 	classifications map[string]api.EnvKind
 	secrets         []ResolvedSecret
+	inlineConfig    *api.ScionConfig
 	storageEnvCount int
 	projectInfo     projectDispatchInfo
 	workspace       WorkspaceDispatchSpec
@@ -4269,17 +4319,30 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 
+	// Seed InlineConfig for both start and restart from AppliedConfig (with
+	// stored inline telemetry stripped so telemetry travels only as tiers,
+	// ptone/scion#4222) before running credential injectors so injectors can
+	// overlay MCP servers without clobbering user-defined entries
+	// (ptone/scion#6780).
+	var inlineConfig *api.ScionConfig
+	if (site == mintSiteStart || site == mintSiteRestart) && agent.AppliedConfig != nil {
+		tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
+		inlineConfig = tel.inlineConfig(agent.AppliedConfig.InlineConfig)
+	}
+
 	injReq := CredentialInjectionRequest{
 		Agent:              agent,
 		Operation:          caller,
 		ResolvedEnv:        resolvedEnv,
 		EnvClassifications: envClassifications,
 		ResolvedSecrets:    resolvedSecrets,
+		InlineConfig:       inlineConfig,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
 	resolvedSecrets = injReq.ResolvedSecrets
+	inlineConfig = injReq.InlineConfig
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
 	if usesInstallationGitHubToken(agent) {
@@ -4325,6 +4388,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		env:             resolvedEnv,
 		classifications: envClassifications,
 		secrets:         resolvedSecrets,
+		inlineConfig:    inlineConfig,
 		storageEnvCount: len(envFromStorage),
 		projectInfo:     projectInfo,
 		workspace:       wsSpec,
@@ -4605,19 +4669,11 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	tel.injectRequesterEnabled(resolvedEnv, &envClassifications)
 	d.warnGCPTelemetryBlockedWithoutCredentials(ctx, agent, tel, resolvedEnv, startEnv.secrets)
 
-	// Thread through updated InlineConfig so the broker can apply config
-	// changes (e.g. max_turns) made after initial provisioning.
-	var inlineConfig *api.ScionConfig
-	if agent.AppliedConfig != nil {
-		inlineConfig = tel.inlineConfig(agent.AppliedConfig.InlineConfig)
-	}
-	// A broker that does not re-render provision-rendered keys at start
-	// (no changedFields capability) starts with their previous files: say
-	// so in the start response (ptone/scion#3982).
-	d.warnRerenderUnsupported(ctx, agent, inlineConfig)
-	// Likewise for an Unlimited count limit the broker cannot apply
-	// (ptone/scion#5605).
-	d.warnUnlimitedUnsupported(ctx, agent, inlineConfig)
+	// Thread through updated InlineConfig (prepared in buildStartEnv with
+	// telemetry stripped and credential-injector MCP overrides applied) so
+	// the broker can apply config changes (e.g. max_turns, cleared_fields,
+	// changed_fields, injected MCP servers) made after initial provisioning.
+	inlineConfig := d.warnInlineConfigUnsupported(ctx, agent, startEnv.inlineConfig)
 
 	// Carry the same dispatch metadata the create path sends so that a
 	// re-provision reached via start (e.g. after the broker deletes a stale
@@ -4652,6 +4708,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
 		WakeForMessage:              opts.WakeForMessage,
+		WakeReadyHoldSeconds:        wakeReadyHoldSeconds(opts.WakeForMessage, opts.WakeReadyHoldTTL),
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
 		GitSSH:                      startEnv.gitSSH,
 	}
@@ -4770,10 +4827,11 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		// The owning node mints and records its own run ID.
 		d.revertRun(ctx, agent, runID, previousRunID)
 		args := &StartDispatchArgs{
-			Task:           task,
-			Resume:         resume,
-			PriorStatus:    priorStatus,
-			WakeForMessage: opts.WakeForMessage,
+			Task:             task,
+			Resume:           resume,
+			PriorStatus:      priorStatus,
+			WakeForMessage:   opts.WakeForMessage,
+			WakeReadyHoldTTL: opts.WakeReadyHoldTTL,
 		}
 		if opts.Async {
 			// The owner applies its own dispatcher rules; the requester
@@ -4811,6 +4869,16 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		d.forgetRuntimeTarget(ctx, agent)
 	}
 	return nil, nil
+}
+
+// warnInlineConfigUnsupported records capability warnings for the dispatched
+// InlineConfig (prepared in buildStartEnv with telemetry stripped and
+// credential-injector overrides applied) when the target broker cannot apply
+// changed_fields or Unlimited count limits (ptone/scion#3982, ptone/scion#5605).
+func (d *HTTPAgentDispatcher) warnInlineConfigUnsupported(ctx context.Context, agent *store.Agent, inlineConfig *api.ScionConfig) *api.ScionConfig {
+	d.warnRerenderUnsupported(ctx, agent, inlineConfig)
+	d.warnUnlimitedUnsupported(ctx, agent, inlineConfig)
+	return inlineConfig
 }
 
 // dispatchTemplateIdentity returns the agent's Hub template ID and content
@@ -4940,10 +5008,11 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	//
 	// Restart also carries the inputs DispatchAgentStart sends as its own
 	// StartAgent parameters (project path and slug, harness config, shared
-	// dirs) and the same workspace-recreation inputs, so the broker can
-	// resolve the agent's project and recreate its workspace without
-	// finding a live container (ptone/scion#2157). The task, resume flag
-	// and inline config are not sent on restart.
+	// dirs, inline config) and the same workspace-recreation inputs, so the
+	// broker can resolve the agent's project, recreate its workspace without
+	// finding a live container (ptone/scion#2157), and apply applied inline
+	// config edits including cleared_fields and changed_fields
+	// (ptone/scion#6780). The task and resume flag are not sent on restart.
 	//
 	// ResolvedSecrets are the secrets buildStartEnv resolved for this
 	// restart, the single resolution start and reincarnate's start leg use,
@@ -4951,11 +5020,13 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	// would. A resolution error is handled there as on start: it is logged
 	// and the restart proceeds without injected secrets.
 	projectInfo := startEnv.projectInfo
-	// Telemetry tiers for this restart (see dispatch_telemetry.go). A restart
-	// sends no inline config, so it never carries inline telemetry.
+	// Telemetry tiers for this restart (see dispatch_telemetry.go). Inline
+	// telemetry was stripped in buildStartEnv so telemetry travels only as
+	// tiers, matching DispatchAgentStart (ptone/scion#4222).
 	tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
 	tel.injectRequesterEnabled(resolvedEnv, &envClassifications)
 	d.warnGCPTelemetryBlockedWithoutCredentials(ctx, agent, tel, resolvedEnv, startEnv.secrets)
+	inlineConfig := d.warnInlineConfigUnsupported(ctx, agent, startEnv.inlineConfig)
 	priorStatus := dispatchPriorStatusFromContext(ctx)
 	if priorStatus == nil {
 		priorStatus = dispatchPriorStatus(agent)
@@ -4983,6 +5054,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		ProjectSlug:                 projectInfo.projectSlug,
 		SharedDirs:                  projectInfo.sharedDirs,
 		ResolvedSecrets:             startEnv.secrets,
+		InlineConfig:                inlineConfig,
 		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
@@ -6150,7 +6222,7 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 	withheld := func(path string, s secret.SecretMeta, dec Decision) {
 		record, suppressed := true, 0
 		if d.withheldWarn != nil {
-			record, suppressed = d.withheldWarn.admit(agentID+"/"+s.ID, string(dec.DenyCause)+"/"+dec.Reason)
+			record, suppressed = d.withheldWarn.Admit(agentID+"/"+s.ID, string(dec.DenyCause)+"/"+dec.Reason)
 		}
 		if !record {
 			return
@@ -6217,7 +6289,7 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 			}
 			ident := identity()
 			if !chainDone {
-				chain = d.authzService.userSecretChainVerdictFor(ctx, ident)
+				chain = d.authzService.UserSecretChainVerdictFor(ctx, ident)
 				// The views and the census decide shared rows on the
 				// same test (ownerChainCheck.allowsSharedSecret).
 				chainErr, chainUnrecorded = sharedChainWithholds(chain)
@@ -6235,12 +6307,12 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 			}
 			// The row's ceiling reuses the dispatch's chain verdict rather
 			// than walking the chain again.
-			ceiling, _ := d.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, NewPrecomputedUserSecretChain(ident, chain))
+			ceiling, _ := d.authzService.EvaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, NewPrecomputedUserSecretChain(ident, chain))
 			if ceiling.Allowed && ceiling.LegacyFallback() != nil {
-				d.authzService.recordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.LegacyFallback(), agentID, s.ScopeID, s.ID, s.Name)
+				d.authzService.RecordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.LegacyFallback(), agentID, s.ScopeID, s.ID, s.Name)
 			}
 			if ceiling.Allowed && ceiling.UATIntrinsic() {
-				d.authzService.recordUATIntrinsic(ctx, secretUsePermission, uatIntrinsicPathOwnerSecret)
+				d.authzService.RecordUATIntrinsic(ctx, secretUsePermission, uatIntrinsicPathOwnerSecret)
 			}
 			if !ceiling.Allowed {
 				withheld("owner", s, Decision{DenyCause: ceiling.DenyCause, Reason: ceiling.Reason})

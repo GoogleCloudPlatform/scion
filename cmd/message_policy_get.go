@@ -56,6 +56,5 @@ Available in both human mode and agent mode (read-only).`,
 		},
 	}
 
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }

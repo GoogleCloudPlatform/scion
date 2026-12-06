@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -188,7 +189,7 @@ func (s *Server) authorizeWithMessage(w http.ResponseWriter, r *http.Request, re
 	decision := s.authzService.CheckAccess(ctx, identity, resource, action)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, action, decision.Reason)
-		writeForbiddenStructuredDenialCause(w, msg, resource.Type, action, decision.DeniedBy, decision.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, msg, resource.Type, action, decision.DeniedBy, decision.AdoptionDetailsCause())
 		return false
 	}
 	return true
@@ -296,6 +297,36 @@ func (s *Server) brokerMayReadCatalogResource(ctx context.Context, broker Broker
 	}
 }
 
+// brokerMayReadUserTemplateForAgent reports whether an authenticated runtime
+// broker may read a user-scoped template on behalf of a specific dispatched
+// agent (ptone/scion#5770). The signed request must name a live, non-halted
+// agent assigned to this exact broker whose Hub-recorded AppliedConfig.TemplateID
+// matches template.ID. Never matches by template slug, and never applies to
+// list or directory-listing endpoints.
+func (s *Server) brokerMayReadUserTemplateForAgent(ctx context.Context, broker BrokerIdentity, template *store.Template, agentID string) bool {
+	if isNilIdentity(broker) || template == nil || template.Scope != store.TemplateScopeUser || template.ID == "" {
+		return false
+	}
+	if s.store == nil || agentID == "" {
+		return false
+	}
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil || agent == nil {
+		return false
+	}
+	if !agent.DeletedAt.IsZero() || agent.Phase == string(state.PhaseHalted) {
+		return false
+	}
+	brokerID := broker.BrokerID()
+	if brokerID == "" || agent.RuntimeBrokerID != brokerID {
+		return false
+	}
+	if agent.PinnedRuntimeBrokerID != "" && agent.PinnedRuntimeBrokerID != brokerID {
+		return false
+	}
+	return agent.AppliedConfig != nil && agent.AppliedConfig.TemplateID == template.ID
+}
+
 // agentCreateDenyMessage is the client message for a denied agent creation.
 const agentCreateDenyMessage = "You don't have permission to create agents in this project"
 
@@ -401,7 +432,7 @@ func (s *Server) authorizeAgentCreateDecision(ctx context.Context, identity Iden
 			message:  agentCreateDenyMessage,
 			reason:   decision.Reason,
 			deniedBy: decision.DeniedBy,
-			cause:    decision.adoptionDetailsCause(),
+			cause:    decision.AdoptionDetailsCause(),
 		}
 	}
 	// A creating agent must also be in good standing (ptone/scion#3433):
@@ -612,7 +643,7 @@ func (s *Server) authorizeAgentTargetAction(ctx context.Context, identity Identi
 			message:       agentTargetDenyMessage,
 			reason:        decision.Reason,
 			deniedBy:      decision.DeniedBy,
-			cause:         decision.adoptionDetailsCause(),
+			cause:         decision.AdoptionDetailsCause(),
 			indeterminate: decision.IsIndeterminate(),
 		}
 	}

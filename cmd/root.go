@@ -28,6 +28,7 @@ var (
 	globalMode     bool
 	profile        string
 	outputFormat   string
+	outputJSONFlag bool   // --json: alias for --format json
 	hubEndpoint    string // Hub API endpoint override
 	noHub          bool   // Removed --no-hub flag (hidden; any use fails with errNoHubRemoved)
 	autoConfirm    bool   // Auto-confirm prompts (--yes flag)
@@ -88,20 +89,8 @@ return an error instead of blocking.`,
 		}
 		clitime.SetZone(loc)
 
-		if outputFormat != "" {
-			if outputFormat != "json" && outputFormat != "plain" {
-				return fmt.Errorf("invalid format: %s (allowed: json, plain)", outputFormat)
-			}
-			// Reject --format json for interactive/streaming commands
-			if outputFormat == "json" {
-				if reason, ok := interactiveOnlyCommands[cmd.CommandPath()]; ok {
-					return fmt.Errorf("--format json is not supported for '%s' because %s", cmd.CommandPath(), reason)
-				}
-				// Silently ignore --format json for commands that don't support structured output
-				if jsonNoOpCommands[cmd.CommandPath()] {
-					outputFormat = ""
-				}
-			}
+		if err := resolveOutputFormat(cmd); err != nil {
+			return err
 		}
 
 		// Invocation is now known to be well-formed: cobra has parsed the
@@ -222,10 +211,6 @@ return an error instead of blocking.`,
 					nonInteractive = true
 					autoConfirm = true
 				}
-			}
-
-			if projectPath == "" {
-				printShadowNotice(cmd)
 			}
 		}
 
@@ -461,6 +446,9 @@ func showUsageForError(cmd *cobra.Command, err error, autoHelp bool) bool {
 	if isUsageError(err) {
 		return true
 	}
+	if isSilentUsageError(err) {
+		return false
+	}
 	if isAgentModeUnavailableError(err) {
 		return false
 	}
@@ -500,6 +488,23 @@ func isUsageError(err error) bool {
 	return errors.As(err, &ue)
 }
 
+// silentUsageError marks an argument or flag hint error (such as a misplaced
+// flag like `scion message --to`) that already provides targeted guidance and
+// should not dump the command's full usage block.
+type silentUsageError struct{ err error }
+
+func (e *silentUsageError) Error() string { return e.err.Error() }
+func (e *silentUsageError) Unwrap() error { return e.err }
+
+func newSilentUsageError(format string, a ...any) error {
+	return &silentUsageError{err: fmt.Errorf(format, a...)}
+}
+
+func isSilentUsageError(err error) bool {
+	var se *silentUsageError
+	return errors.As(err, &se)
+}
+
 func commandInSubtree(cmd *cobra.Command, name string) bool {
 	for current := cmd; current != nil; current = current.Parent() {
 		if current.Name() == name {
@@ -516,6 +521,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&globalMode, "global", false, "Use the global project (equivalent to --project global)")
 	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "Configuration profile to use (for legacy profile-based Runtime Brokers; select flat Runtime Brokers with --broker)")
 	rootCmd.PersistentFlags().StringVar(&outputFormat, "format", "", "Output format (e.g., json)")
+	rootCmd.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "Output in JSON format (alias for --format json)")
 
 	// Hub integration flags
 	rootCmd.PersistentFlags().StringVar(&hubEndpoint, "hub", "", "Hub nickname or API endpoint URL (overrides SCION_HUB_ENDPOINT)")

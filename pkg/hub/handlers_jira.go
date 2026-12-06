@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	yamlv3 "gopkg.in/yaml.v3"
@@ -54,7 +55,8 @@ const (
 )
 
 // JiraReadiness reports site readiness metadata on GET/PUT /api/v1/jira.
-// LastDeliveryAt and LastDeliveryResult stay nil/empty until Epic B webhook ingress lands.
+// LastDeliveryAt and LastDeliveryResult are populated from in-memory webhook
+// ingress state (jira_webhook_ingress.go) after verified deliveries.
 type JiraReadiness struct {
 	CloudIDResolved    bool       `json:"cloud_id_resolved"`
 	LastDeliveryAt     *time.Time `json:"last_delivery_at,omitempty"`
@@ -161,6 +163,24 @@ func (s *Server) effectiveJiraConfig() JiraServerConfig {
 	return withJiraDefaults(cfg)
 }
 
+func (s *Server) jiraAllowNonAtlassianEndpoints() bool {
+	s.mu.RLock()
+	allow := s.config.JiraConfig.AllowNonAtlassianEndpoints
+	s.mu.RUnlock()
+	return allow
+}
+
+func validateJiraEndpointAtlassianHost(field, normalizedURL string) error {
+	if normalizedURL == "" {
+		return nil
+	}
+	u, err := url.Parse(normalizedURL)
+	if err != nil || !jiraapp.IsAtlassianHost(u.Hostname()) {
+		return fmt.Errorf("%s host must be an Atlassian domain", field)
+	}
+	return nil
+}
+
 // authoritativeJiraConfigWithRevision returns the authoritative Jira Cloud site
 // configuration together with the hub_settings revision for compare-and-swap
 // writes (rev5-O1).
@@ -239,6 +259,7 @@ func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConf
 	cfg = withJiraDefaults(cfg)
 	secretSet := s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret)
 	prevExpiresAt := s.jiraPreviousSecretExpiresAt(ctx)
+	lastDeliveryAt, lastDeliveryResult := s.jiraWebhookIngress.lastDelivery()
 
 	return JiraConfigResponse{
 		SiteURL:                 cfg.SiteURL,
@@ -253,7 +274,9 @@ func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConf
 		PreviousSecretExpiresAt: prevExpiresAt,
 		WebhookURL:              s.jiraWebhookURL(),
 		Readiness: JiraReadiness{
-			CloudIDResolved: cfg.CloudID != "",
+			CloudIDResolved:    cfg.CloudID != "",
+			LastDeliveryAt:     lastDeliveryAt,
+			LastDeliveryResult: lastDeliveryResult,
 		},
 		CloudIDError: cloudIDError,
 	}
@@ -335,11 +358,19 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	allowNonAtlassian := s.jiraAllowNonAtlassianEndpoints()
+
 	if req.MCPURL != nil {
 		norm, err := opsettings.NormalizeJiraHTTPSURL("mcp_url", *req.MCPURL)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "mcp_url"})
 			return
+		}
+		if !allowNonAtlassian {
+			if err := validateJiraEndpointAtlassianHost("mcp_url", norm); err != nil {
+				ValidationError(w, err.Error(), map[string]interface{}{"field": "mcp_url"})
+				return
+			}
 		}
 		next.MCPURL = norm
 	}
@@ -350,6 +381,12 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "api_base_url"})
 			return
 		}
+		if !allowNonAtlassian {
+			if err := validateJiraEndpointAtlassianHost("api_base_url", norm); err != nil {
+				ValidationError(w, err.Error(), map[string]interface{}{"field": "api_base_url"})
+				return
+			}
+		}
 		next.APIBaseURL = norm
 	}
 
@@ -358,6 +395,12 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "auth_url"})
 			return
+		}
+		if !allowNonAtlassian {
+			if err := validateJiraEndpointAtlassianHost("auth_url", norm); err != nil {
+				ValidationError(w, err.Error(), map[string]interface{}{"field": "auth_url"})
+				return
+			}
 		}
 		next.AuthURL = norm
 	}
@@ -420,14 +463,14 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Serialize site changes with LockJiraHealthCheck so concurrent site
-	// updates and future health-check sweeps do not interleave opsettings writes.
+	// Serialize in-process site changes; cross-replica writes serialize via
+	// hub_settings revision CAS (DB mode) or config.LockSettingsDir (YAML mode).
 	if siteOrCloudChanged {
-		releaseLock, err := s.acquireJiraHealthCheckLock(ctx)
+		releaseLock, err := s.acquireJiraSiteConfigLock(ctx)
 		if err != nil {
-			slog.Error("Failed to acquire Jira health check lock for site change", "error", err)
+			slog.Error("Failed to acquire Jira site config lock for site change", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Failed to lock Jira health state for site change", nil)
+				"Failed to lock Jira site config for site change", nil)
 			return
 		}
 		defer releaseLock()
@@ -461,8 +504,14 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	next.AllowNonAtlassianEndpoints = s.config.JiraConfig.AllowNonAtlassianEndpoints
 	s.config.JiraConfig = next
 	s.mu.Unlock()
+
+	s.syncJiraHealthCheckSchedule()
+	if (siteOrCloudChanged || !prevSiteConfigured || prevCloudID == "") && next.SiteURL != "" && next.CloudID != "" {
+		s.triggerJiraHealthSweepPrompt()
+	}
 
 	slog.Info("Jira Cloud configuration updated via admin API",
 		"user", userID,
@@ -540,15 +589,36 @@ func parseJiraPreviousSecretExpiresAt(description string) (time.Time, bool) {
 }
 
 func (s *Server) hasStoredJiraSecret(ctx context.Context, name string) bool {
+	ok, err := s.hasStoredJiraSecretChecked(ctx, name)
+	return err == nil && ok
+}
+
+// hasStoredJiraSecretChecked reports whether a hub-scoped SecretTypeInternal
+// secret exists under name, returning transient backend/store errors so
+// security-critical ingress paths can answer 500 (retryable) instead of
+// treating a transient outage as "not configured".
+func (s *Server) hasStoredJiraSecretChecked(ctx context.Context, name string) (bool, error) {
 	if s.secretBackend != nil {
 		meta, err := s.secretBackend.GetMeta(ctx, name, store.ScopeHub, s.hubID)
-		return err == nil && meta != nil && meta.SecretType == store.SecretTypeInternal
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		return meta != nil && meta.SecretType == store.SecretTypeInternal, nil
 	}
 	if s.store != nil {
 		sec, err := s.store.GetSecret(ctx, name, store.ScopeHub, s.hubID)
-		return err == nil && sec != nil && sec.SecretType == store.SecretTypeInternal
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		return sec != nil && sec.SecretType == store.SecretTypeInternal, nil
 	}
-	return false
+	return false, nil
 }
 
 func (s *Server) jiraPreviousSecretExpiresAt(ctx context.Context) *time.Time {
@@ -678,6 +748,20 @@ func (s *Server) persistJiraConfigToYAML(cfg JiraServerConfig) error {
 	serverRaw, _ := raw["server"].(map[string]interface{})
 	if serverRaw == nil {
 		serverRaw = make(map[string]interface{})
+	}
+	// Preserve operator-configured allow_non_atlassian_endpoints in file mode
+	// across PUT/DELETE /api/v1/jira writes while keeping it non-writable via
+	// the HTTP API and DB opsettings.
+	preserveAllowNonAtlassian := cfg.AllowNonAtlassianEndpoints
+	if !preserveAllowNonAtlassian {
+		if existingJira, ok := serverRaw["jira"].(map[string]interface{}); ok {
+			if allow, ok := existingJira["allow_non_atlassian_endpoints"].(bool); ok && allow {
+				preserveAllowNonAtlassian = true
+			}
+		}
+	}
+	if preserveAllowNonAtlassian {
+		jiraMap["allow_non_atlassian_endpoints"] = true
 	}
 	serverRaw["jira"] = jiraMap
 	raw["server"] = serverRaw

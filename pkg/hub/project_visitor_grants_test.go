@@ -193,7 +193,7 @@ func (f *visitorGrantFixture) visitorPermissions(t *testing.T, token string) []s
 	if !ok {
 		return nil
 	}
-	perms, err := f.srv.authzService.getEffectivePermissions(context.Background(), v.Type(), v.ID(), store.RoleScopeProject, f.projectID)
+	perms, err := f.srv.authzService.GetEffectivePermissions(context.Background(), v.Type(), v.ID(), store.RoleScopeProject, f.projectID)
 	require.NoError(t, err)
 	return perms
 }

@@ -73,9 +73,10 @@ var (
 	// project's key (design §3.3, rev5-O2 option b).
 	ErrJiraPreviousSiteBindingConflict = errors.New("jira project binding collides with a previous-site binding")
 
-	// ErrJiraAccessLevelNotAllowed is returned by MutateJiraProjectLink(Assign)
-	// when RequiredScope is set and the locked target ASA row does not include
-	// that scope in granted_scopes (rev5-O4).
+	// ErrJiraAccessLevelNotAllowed is returned by CreateJiraProjectLink and
+	// MutateJiraProjectLink(Assign) when RequiredScope is set and the locked
+	// target ASA row does not include that scope in granted_scopes (rev5-O4,
+	// A3 sec L1).
 	ErrJiraAccessLevelNotAllowed = errors.New("jira service account lacks required scope for requested access level")
 )
 
@@ -124,6 +125,13 @@ type JiraProjectLink struct {
 	CreatedBy        string                `json:"created_by,omitempty"`
 	Created          time.Time             `json:"created"`
 	Updated          time.Time             `json:"updated"`
+
+	// RequiredScope is an optional transient create-time guard (never persisted
+	// or serialized): when non-empty on CreateJiraProjectLink, the store
+	// re-checks that the FOR UPDATE-locked target ASA row's granted_scopes
+	// contains RequiredScope, returning ErrJiraAccessLevelNotAllowed if missing
+	// (A3 sec L1).
+	RequiredScope string `json:"-"`
 }
 
 // JiraProjectBinding represents one (Scion project, Jira project) binding under
@@ -193,6 +201,10 @@ const (
 	// CheckBindingSet), updates ServiceAccountID/AccessLevel/Updated, and
 	// applies any current-cloud per-row BindingProofs in the same transaction.
 	JiraLinkMutationAssign JiraProjectLinkMutationKind = "assign"
+
+	// JiraLinkMutationSetTriggersEnabled toggles triggers_enabled on the locked
+	// link row and bumps link.Updated.
+	JiraLinkMutationSetTriggersEnabled JiraProjectLinkMutationKind = "set_triggers_enabled"
 )
 
 // JiraProjectLinkMutation describes an atomic, link-row-locked mutation
@@ -238,14 +250,18 @@ type JiraProjectLinkMutation struct {
 	ProofServiceAccountID string
 	BindingProofs         []JiraBindingProofResult
 	CheckedAt             time.Time
+
+	// SetTriggersEnabled field (JiraLinkMutationSetTriggersEnabled):
+	TriggersEnabled bool
 }
 
 // JiraProjectLinkMutationResult is returned by MutateJiraProjectLink.
 type JiraProjectLinkMutationResult struct {
-	Link    *JiraProjectLink
-	Binding *JiraProjectBinding // populated for JiraLinkMutationBind
-	Created bool                // true when Bind inserted a new binding row
-	Updated bool                // true when Bind updated an existing old-cloud binding row in place
+	Link                    *JiraProjectLink
+	Binding                 *JiraProjectBinding // populated for JiraLinkMutationBind
+	Created                 bool                // true when Bind inserted a new binding row
+	Updated                 bool                // true when Bind updated an existing old-cloud binding row in place
+	PreviousTriggersEnabled bool                // populated for JiraLinkMutationSetTriggersEnabled from the locked row
 }
 
 // JiraProjectLinkStore defines persistence operations for Jira project links,
@@ -259,7 +275,9 @@ type JiraProjectLinkMutationResult struct {
 type JiraProjectLinkStore interface {
 	// CreateJiraProjectLink inserts a new Jira project link for a Scion project.
 	// Returns ErrJiraProjectLinkExists if a link already exists for ProjectID,
-	// or ErrNotFound if ProjectID or ServiceAccountID does not exist.
+	// ErrNotFound if ProjectID or ServiceAccountID does not exist, or
+	// ErrJiraAccessLevelNotAllowed if link.RequiredScope is non-empty and the
+	// locked target ASA row lacks that scope in granted_scopes.
 	CreateJiraProjectLink(ctx context.Context, link *JiraProjectLink) error
 
 	// GetJiraProjectLink retrieves the Jira project link for projectID.
@@ -295,6 +313,16 @@ type JiraProjectLinkStore interface {
 	// ListAllJiraProjectBindings returns all bindings across all linked Scion
 	// projects, ordered by project_id, jira_project_key, jira_project_id.
 	ListAllJiraProjectBindings(ctx context.Context) ([]JiraProjectBinding, error)
+
+	// ListJiraProjectBindingsForJiraProject returns all bindings matching
+	// (cloudID, jiraProjectID), using the (cloud_id, jira_project_id) index,
+	// ordered by project_id ascending.
+	ListJiraProjectBindingsForJiraProject(ctx context.Context, cloudID, jiraProjectID string) ([]JiraProjectBinding, error)
+
+	// ListJiraProjectBindingsByCloud returns all bindings for cloudID, ordered
+	// by project_id, jira_project_key, jira_project_id ascending (used for
+	// key-only webhook fallback resolution when issue.fields.project.id is absent).
+	ListJiraProjectBindingsByCloud(ctx context.Context, cloudID string) ([]JiraProjectBinding, error)
 
 	// MutateJiraProjectLink is the single locked write path for bind, unbind,
 	// verify, and assign mutations on an existing Jira project link. Executes

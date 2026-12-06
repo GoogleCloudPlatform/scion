@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,13 +112,13 @@ func TestReincarnate_AutoExposeRederivesProjectTier(t *testing.T) {
 			})
 
 			if tc.want == "" {
-				assert.NotContains(t, fresh.Env, aeKey)
+				testutil.AssertEnvMapNotContainsKey(t, fresh.Env, aeKey)
 			} else {
 				assert.Equal(t, tc.want, fresh.Env[aeKey])
 			}
 			assert.Equal(t, "1", fresh.Env["KEEP"], "explicit non-AE keys carry over")
-			assert.NotContains(t, freshInlineEnv(fresh), aeKey, "a derived value must not become explicit")
-			assert.NotContains(t, freshCreateInputsEnv(fresh), aeKey, "a derived value must not enter CreateInputs")
+			testutil.AssertEnvMapNotContainsKey(t, freshInlineEnv(fresh), aeKey, "a derived value must not become explicit")
+			testutil.AssertEnvMapNotContainsKey(t, freshCreateInputsEnv(fresh), aeKey, "a derived value must not enter CreateInputs")
 
 			plan := computeReincarnationPlan(old.AppliedConfig, fresh, nil, planImageContext{SameBroker: true})
 			switch {
@@ -151,7 +152,7 @@ func TestReincarnate_AutoExposeExplicitCarriesOver(t *testing.T) {
 			})
 			assert.Equal(t, explicit, fresh.Env[aeKey])
 			assert.Equal(t, explicit, freshInlineEnv(fresh)[aeKey])
-			assert.Equal(t, map[string]string{aeKey: explicit}, freshCreateInputsEnv(fresh))
+			testutil.AssertEnvMapEqual(t, map[string]string{aeKey: explicit}, freshCreateInputsEnv(fresh))
 		})
 	}
 }
@@ -168,8 +169,8 @@ func TestReincarnate_AutoExposeDerivedValueDoesNotLeakIntoExplicitRecord(t *test
 		createInputs: ci,
 	})
 	require.Equal(t, "true", fresh.Env[aeKey])
-	assert.Equal(t, map[string]string{"KEEP": "1"}, freshInlineEnv(fresh))
-	assert.Equal(t, map[string]string{"KEEP": "1"}, freshCreateInputsEnv(fresh))
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1"}, freshInlineEnv(fresh))
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1"}, freshCreateInputsEnv(fresh))
 }
 
 // TestReincarnate_AutoExposeLegacyRecordIsStripped covers an agent that
@@ -193,13 +194,13 @@ func TestReincarnate_AutoExposeLegacyRecordIsStripped(t *testing.T) {
 				inlineEnv:   map[string]string{"KEEP": "1", aeKey: "true"},
 			})
 			if tc.want == "" {
-				assert.NotContains(t, fresh.Env, aeKey)
+				testutil.AssertEnvMapNotContainsKey(t, fresh.Env, aeKey)
 			} else {
 				assert.Equal(t, tc.want, fresh.Env[aeKey])
 			}
 			assert.Equal(t, "1", fresh.Env["KEEP"])
-			assert.NotContains(t, freshInlineEnv(fresh), aeKey)
-			assert.NotContains(t, freshCreateInputsEnv(fresh), aeKey)
+			testutil.AssertEnvMapNotContainsKey(t, freshInlineEnv(fresh), aeKey)
+			testutil.AssertEnvMapNotContainsKey(t, freshCreateInputsEnv(fresh), aeKey)
 			assert.Contains(t, warnings, "stripped SCION_AUTO_EXPOSE_PORTS (a project/hub default, not an explicit input) from the reconstructed config")
 		})
 	}

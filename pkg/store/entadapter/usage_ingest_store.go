@@ -810,23 +810,6 @@ func isReportedCostUSD(currency *string) bool {
 	return c == "" || strings.EqualFold(c, "USD")
 }
 
-func usageEventSummableTokens(ev *store.UsageEvent) (int64, bool) {
-	var sum int64
-	var overflow bool
-	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
-		if p == nil || *p <= 0 {
-			continue
-		}
-		if *p > math.MaxInt64-sum {
-			sum = math.MaxInt64
-			overflow = true
-		} else {
-			sum += *p
-		}
-	}
-	return sum, overflow
-}
-
 func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, tableName string, bucketFn func(time.Time) time.Time, events []*store.UsageEvent) error {
 	aggs := make(map[usageRollupKey]*usageRollupAgg, len(events))
 	for _, ev := range events {
@@ -892,7 +875,7 @@ func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, table
 				agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, *ev.CostUSDNanos)
 				agg.costPricedEvents = saturatingAddInt64(agg.costPricedEvents, 1)
 			} else {
-				summable, _ := usageEventSummableTokens(ev)
+				summable, _ := telemetrycontract.SumNonNegativeTokens(ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite)
 				if store.UsageEventCountsAsUnpriced(ev) {
 					agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, 1)
 					if summable > 0 {
@@ -1191,18 +1174,7 @@ func upsertScopeCountersDailyTx(
 		// spike (§4.1 item 3).
 		var tokens int64
 		if !ev.Anomalous {
-			if ev.Input != nil {
-				tokens = saturatingAddInt64(tokens, *ev.Input)
-			}
-			if ev.Output != nil {
-				tokens = saturatingAddInt64(tokens, *ev.Output)
-			}
-			if ev.CacheRead != nil {
-				tokens = saturatingAddInt64(tokens, *ev.CacheRead)
-			}
-			if ev.CacheWrite != nil {
-				tokens = saturatingAddInt64(tokens, *ev.CacheWrite)
-			}
+			tokens, _ = telemetrycontract.SumNonNegativeTokens(ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite)
 		}
 		var unmeasured int64
 		if ev.Calls > 0 && (ev.TokenStatus == telemetrycontract.TokenStatusNotReported ||
@@ -1388,20 +1360,17 @@ func upsertGroupRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectN
 		if !ev.Anomalous {
 			if ev.Input != nil {
 				inTok = *ev.Input
-				tokens = saturatingAddInt64(tokens, inTok)
 			}
 			if ev.Output != nil {
 				outTok = *ev.Output
-				tokens = saturatingAddInt64(tokens, outTok)
 			}
 			if ev.CacheRead != nil {
 				crTok = *ev.CacheRead
-				tokens = saturatingAddInt64(tokens, crTok)
 			}
 			if ev.CacheWrite != nil {
 				cwTok = *ev.CacheWrite
-				tokens = saturatingAddInt64(tokens, cwTok)
 			}
+			tokens, _ = telemetrycontract.SumNonNegativeTokens(ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite)
 		}
 
 		var costNanos, unpricedEvents, unpricedTokens, meteredEvents int64

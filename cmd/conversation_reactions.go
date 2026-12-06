@@ -29,15 +29,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-var convReactionsJSON bool
-
 var conversationReactionsCmd = &cobra.Command{
 	Use:   "reactions <ref> <msg-id>",
 	Short: "Show all reactions and reacting actors on a conversation message",
 	Long: `Show the full breakdown of emoji reactions on a message, including every reacting
 actor and timestamp (reactedAt).
 
-<ref> accepts conv:<uuid>, <uuid>, @<agent>, or #<thread>.
+<ref> accepts conv:<uuid>, <uuid> (full 36-character UUID or unique prefix of at least 8 hex characters), @<agent>, or #<thread>.
 <msg-id> is the full 36-character UUID of the target message.
 
 Examples:
@@ -48,14 +46,10 @@ Examples:
 }
 
 func init() {
-	conversationReactionsCmd.Flags().BoolVar(&convReactionsJSON, "json", false, "Output in JSON format")
 	conversationCmd.AddCommand(conversationReactionsCmd)
 }
 
 func runConversationReactions(cmd *cobra.Command, args []string) error {
-	if convReactionsJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {

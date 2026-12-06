@@ -19,8 +19,9 @@
  * open a review in the graphical view, type, delete and replace, undo,
  * comment by button and by shortcut, edit a comment, see the refusal
  * hints, toggle to the source view and back, save, reload and see the
- * marks, and the stale review path. In Chromium, an IME composition
- * (through the DevTools protocol) is recorded as an insertion.
+ * marks, and the stale review path. In Chromium, IME compositions
+ * (through the DevTools protocol) are recorded as insertions and
+ * substitutions.
  */
 
 import { expect, test } from '@playwright/test';
@@ -315,14 +316,15 @@ test('edits become suggestions, comments work by button and shortcut, and the re
     await cdp.send('Input.imeSetComposition', { text: 'き', selectionStart: 1, selectionEnd: 1 });
     await cdp.send('Input.insertText', { text: '木' });
     await expect.poll(() => editorText(page)).toContain('{++日本下木++}');
-    // A composition over a selected word (it would remove text) is undone,
-    // with the generic hint.
-    const beforeDelete = await editorText(page);
+    // A composition over a selected word (IME / mobile autocorrect
+    // replacement) is recorded as a substitution and undone in one step.
+    const beforeReplace = await editorText(page);
     await selectWord(page, 'journey');
     await cdp.send('Input.imeSetComposition', { text: 'た', selectionStart: 1, selectionEnd: 1 });
     await cdp.send('Input.insertText', { text: '旅' });
-    await expect(hint(page)).toContainText("That change can't be recorded as a suggestion.");
-    await expect.poll(() => editorText(page)).toBe(beforeDelete);
+    await expect.poll(() => editorText(page)).toContain('{~~journey~>旅~~}');
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => editorText(page)).toBe(beforeReplace);
     await cdp.detach();
   }
 

@@ -359,7 +359,12 @@ func TestUsageBudgetsCLI_JSONPassthrough(t *testing.T) {
 	}
 	withUsageTestTarget(t, svc, "")
 
+	origJSON := outputJSONFlag
+	outputJSONFlag = false
+	t.Cleanup(func() { outputJSONFlag = origJSON })
+
 	cmd := newUsageCmd()
+	cmd.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "")
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"budgets", "--json"})
@@ -705,7 +710,12 @@ func TestUsageBudgetsCLI_USDMicrosDisplayAndJSONPassthrough(t *testing.T) {
 		}
 		withUsageTestTarget(t, svc, "proj-usd")
 
+		origJSON := outputJSONFlag
+		outputJSONFlag = false
+		t.Cleanup(func() { outputJSONFlag = origJSON })
+
 		cmd := newUsageCmd()
+		cmd.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "")
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetArgs([]string{"budgets", "--json"})

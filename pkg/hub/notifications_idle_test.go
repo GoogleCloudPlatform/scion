@@ -63,7 +63,7 @@ func TestNotificationDispatcher_IdleNotifiesSubscribedParent(t *testing.T) {
 		return len(env.dispatcher.getCalls()) == 1
 	}, 2*time.Second, 50*time.Millisecond)
 	assert.Equal(t, env.subscriber.ID, env.dispatcher.getCalls()[0].Agent.ID)
-	assert.Contains(t, env.dispatcher.getCalls()[0].Message, "watched-agent is IDLE: Between assignments")
+	assert.Equal(t, "watched-agent is IDLE", env.dispatcher.getCalls()[0].Message)
 
 	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
 	require.NoError(t, err)
@@ -469,7 +469,7 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 		},
 	}
 
-	for _, act := range []state.Activity{state.ActivityIdle, state.ActivityCompleted} {
+	for _, act := range []state.Activity{state.ActivityIdle, state.ActivityCompleted, state.ActivityWaitingForInput} {
 		trigger := strings.ToUpper(string(act))
 		for _, tc := range orderings {
 			for _, restart := range []bool{false, true} {
@@ -532,7 +532,7 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *testing.T) {
 	env := setupNotificationTest(t)
 	ctx := context.Background()
-	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"STALLED", "WAITING_FOR_INPUT", "IDLE"}))
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"STALLED", NotificationStatusHarnessError, "IDLE"}))
 	env.nd.Start()
 	defer env.nd.Stop()
 
@@ -546,13 +546,13 @@ func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *t
 	flushNotificationDispatcher(t, env)
 	assert.Len(t, watchedAgentCalls(env), 1, "STALLED must keep status-based deduplication across stalled -> working -> stalled")
 
-	// Switching to WAITING_FOR_INPUT notifies once, and waiting_for_input -> offline -> waiting_for_input stays deduplicated.
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWaitingForInput))
+	// Switching to HARNESS_ERROR notifies once, and harness_error -> offline -> harness_error stays deduplicated.
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityHarnessError))
 	waitWatchedCalls(t, env, 2)
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityOffline))
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWaitingForInput))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityHarnessError))
 	flushNotificationDispatcher(t, env)
-	assert.Len(t, watchedAgentCalls(env), 2, "WAITING_FOR_INPUT must keep status-based deduplication across offline blips")
+	assert.Len(t, watchedAgentCalls(env), 2, "HARNESS_ERROR must keep status-based deduplication across offline blips")
 
 	// Non-status project events (e.g. exposed-port updates) must not trigger notifications on IDLE periods.
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
@@ -561,6 +561,156 @@ func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *t
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
 	flushNotificationDispatcher(t, env)
 	assert.Len(t, watchedAgentCalls(env), 3)
+}
+
+func TestNotificationDispatcher_RepeatedWaitingForInputNotifiesEachTime(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(
+		ctx, env.sub.ID, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT"},
+	))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// Question 1: agent enters waiting_for_input -> notifies once.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question 1: approve design?",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 1)
+	assert.Contains(t, watchedAgentCalls(env)[0].Message, "Question 1: approve design?")
+
+	// Unchanged repeat / heartbeat in the same waiting_for_input period -> must NOT re-notify.
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, watchedAgentCalls(env), 1, "re-reporting unchanged waiting_for_input must be deduplicated")
+
+	// Agent leaves to working, then asks Question 2 -> notifies a second time.
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question 2: ready to ship?",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 2)
+	assert.Contains(t, watchedAgentCalls(env)[1].Message, "Question 2: ready to ship?")
+
+	notifs, err := env.store.GetNotificationsByAgent(ctx, env.watched.ID, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 2)
+	assert.Equal(t, "WAITING_FOR_INPUT", notifs[0].Status)
+	assert.Equal(t, "WAITING_FOR_INPUT", notifs[1].Status)
+}
+
+func TestNotificationDispatcher_ProjectSubscriptionDedupIsPerAgent(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+
+	// Replace the agent-scoped subscription with a single project-scoped subscription.
+	require.NoError(t, env.store.DeleteNotificationSubscription(ctx, env.sub.ID))
+	projectSub := &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeProject,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      env.subscriber.Slug,
+		ProjectID:         env.project.ID,
+		TriggerActivities: []string{"WAITING_FOR_INPUT", "STALLED"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         "test",
+	}
+	require.NoError(t, env.store.CreateNotificationSubscription(ctx, projectSub))
+
+	// Create a second watched agent in the same project.
+	secondAgent := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "second-watched-agent",
+		Name:            "Second Watched Agent",
+		ProjectID:       env.project.ID,
+		RuntimeBrokerID: env.watched.RuntimeBrokerID,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityWorking),
+	}
+	require.NoError(t, env.store.CreateAgent(ctx, secondAgent))
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	callsFor := func(slug string) []dispatchCall {
+		var out []dispatchCall
+		for _, c := range env.dispatcher.getCalls() {
+			if strings.HasPrefix(c.Message, slug+" ") {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+
+	// Agent B enters waiting_for_input before Agent A's notification is stored,
+	// so B's ActivitySince <= A's notification CreatedAt. Without per-agent
+	// scoping in GetLastNotification, A's notification would be returned as
+	// lastNotif for B and activityEnteredAfter would return false, suppressing B.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question from B",
+	}))
+
+	// Agent A asks a question -> notified.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question from A",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	require.Eventually(t, func() bool { return len(callsFor(env.watched.Slug)) == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	// Confirm B's waiting_for_input entry is not after A's stored notification
+	// CreatedAt, so the WAITING_FOR_INPUT step independently requires per-agent
+	// scoping rather than passing via per-period timestamp comparison.
+	aNotif, err := env.store.GetLastNotification(ctx, projectSub.ID, env.watched.ID)
+	require.NoError(t, err)
+	require.NotNil(t, aNotif)
+	secondFresh := mustGetAgent(t, env.store, secondAgent.ID)
+	require.NotNil(t, secondFresh.ActivitySince)
+	require.False(t, secondFresh.ActivitySince.After(aNotif.CreatedAt),
+		"precondition: agent B's ActivitySince (%v) must not be after agent A's notification CreatedAt (%v)",
+		*secondFresh.ActivitySince, aNotif.CreatedAt)
+
+	// Agent B's waiting_for_input event arrives on the same project subscription
+	// -> must ALSO notify (not suppressed by A).
+	env.pub.PublishAgentStatus(ctx, secondFresh)
+	require.Eventually(t, func() bool { return len(callsFor(secondAgent.Slug)) == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	// Unchanged repeats from A and B stay deduplicated independently.
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, callsFor(env.watched.Slug), 1, "unchanged repeat for agent A must stay deduplicated")
+	assert.Len(t, callsFor(secondAgent.Slug), 1, "unchanged repeat for agent B must stay deduplicated")
+
+	// Non-per-period status (STALLED): A stalls -> notified; B stalls -> also notified;
+	// A stalls again across working -> still deduplicated for A.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityStalled),
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	require.Eventually(t, func() bool { return len(callsFor(env.watched.Slug)) == 2 }, 2*time.Second, 5*time.Millisecond)
+
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityStalled),
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	require.Eventually(t, func() bool { return len(callsFor(secondAgent.Slug)) == 2 }, 2*time.Second, 5*time.Millisecond)
+
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityStalled))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, callsFor(env.watched.Slug), 2, "STALLED repeat for agent A must still be deduplicated")
 }
 
 func TestNotificationDispatcher_AutoSuspendStalledWithRetainedActivityFiresSuspendedOnly(t *testing.T) {
@@ -923,7 +1073,8 @@ func TestNotificationDispatcher_StaleLaunchErrorNotQuotedAfterSuccessfulStart(t 
 	assert.Equal(t, env.watched.Slug+" is IDLE", env.dispatcher.getCalls()[1].Message)
 	assert.NotContains(t, env.dispatcher.getCalls()[1].Message, "agent start refused")
 
-	// 4. Agent works and goes IDLE with a current status message -> quoted.
+	// 4. Agent works and goes IDLE with a message -> IDLE notice omits agent.Message
+	//    to avoid repeating stale or unrelated status text (ptone/scion#11061).
 	time.Sleep(15 * time.Millisecond)
 	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
 		Phase:    string(state.PhaseRunning),
@@ -938,7 +1089,8 @@ func TestNotificationDispatcher_StaleLaunchErrorNotQuotedAfterSuccessfulStart(t 
 	require.Eventually(t, func() bool {
 		return len(env.dispatcher.getCalls()) == 3
 	}, 2*time.Second, 20*time.Millisecond)
-	assert.Equal(t, env.watched.Slug+" is IDLE: Between assignments", env.dispatcher.getCalls()[2].Message)
+	assert.Equal(t, env.watched.Slug+" is IDLE", env.dispatcher.getCalls()[2].Message)
+	assert.NotContains(t, env.dispatcher.getCalls()[2].Message, "Between assignments")
 }
 
 // Regression test for ptone/scion#10336: an attached shell execution container
@@ -1038,4 +1190,104 @@ func TestNotificationDispatcher_AttachedShellHeartbeatAndUptimeTicksDedupeIdle(t
 	require.Eventually(t, func() bool {
 		return len(env.dispatcher.getCalls()) == 2
 	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// Regression test for ptone/scion#11061: a resumed agent whose broker heartbeat
+// carries an old detail.message from a prior start refusal must neither have
+// its stored Message overwritten by routine heartbeats nor emit any IDLE
+// notification containing the stale refusal text.
+func TestNotificationDispatcher_ResumedAgentWithOldDetailMessageProducesNoStaleIdleNotice(t *testing.T) {
+	const oldRefusal = "agent start refused: stale refusal from two weeks ago"
+
+	srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
+	ctx := context.Background()
+
+	// Wire a NotificationDispatcher backed by the same server's store & events.
+	watched := getAgentState(t, s, agentSlug, projectID)
+	subscriber := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "parent-sub",
+		Name:            "parent-sub",
+		ProjectID:       projectID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityWorking),
+	}
+	require.NoError(t, s.CreateAgent(ctx, subscriber))
+
+	sub := &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeAgent,
+		AgentID:           watched.ID,
+		ProjectID:         projectID,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      subscriber.Slug,
+		TriggerActivities: []string{"IDLE"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         subscriber.Slug,
+	}
+	require.NoError(t, s.CreateNotificationSubscription(ctx, sub))
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	srv.SetEventPublisher(pub)
+	dispatcher := &recordingDispatcher{}
+	srv.SetDispatcher(dispatcher)
+	srv.StartNotificationDispatcher()
+
+	// 1. Agent resumed cleanly and reached running/idle with "Harness ready".
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase:                 string(state.PhaseRunning),
+		Activity:              string(state.ActivityIdle),
+		Message:               "Harness ready",
+		ClearTerminalRemnants: true,
+	}))
+	srv.events.PublishAgentStatus(ctx, getAgentState(t, s, agentSlug, projectID))
+
+	require.Eventually(t, func() bool {
+		return len(dispatcher.getCalls()) == 1
+	}, 2*time.Second, 20*time.Millisecond)
+	assert.Equal(t, agentSlug+" is IDLE", dispatcher.getCalls()[0].Message)
+	assert.NotContains(t, dispatcher.getCalls()[0].Message, oldRefusal)
+
+	// 2. A routine broker heartbeat arrives carrying the stale detail.message
+	//    from an older agent-info.json on disk.
+	code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
+		Slug:            agentSlug,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityIdle),
+		ContainerStatus: "Up 30 seconds",
+		Message:         oldRefusal,
+	})
+	require.Equal(t, http.StatusOK, code)
+
+	// Stored message must NOT be overwritten with the stale refusal.
+	afterHB := getAgentState(t, s, agentSlug, projectID)
+	assert.Equal(t, "Harness ready", afterHB.Message)
+	assert.NotContains(t, afterHB.Message, oldRefusal)
+
+	// No second IDLE notification should be emitted by the heartbeat.
+	time.Sleep(150 * time.Millisecond)
+	assert.Len(t, dispatcher.getCalls(), 1)
+
+	// 3. Even if another IDLE period later occurs while some message is stored,
+	//    the IDLE notice never quotes the old refusal or unrelated message.
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWorking),
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	srv.events.PublishAgentStatus(ctx, getAgentState(t, s, agentSlug, projectID))
+
+	require.Eventually(t, func() bool {
+		return len(dispatcher.getCalls()) == 2
+	}, 2*time.Second, 20*time.Millisecond)
+	for i, call := range dispatcher.getCalls() {
+		assert.Equal(t, agentSlug+" is IDLE", call.Message, "notification %d", i)
+		assert.NotContains(t, call.Message, oldRefusal, "notification %d", i)
+	}
 }

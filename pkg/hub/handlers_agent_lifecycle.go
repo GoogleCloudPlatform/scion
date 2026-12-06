@@ -264,7 +264,8 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		if agent.DeletedAt.IsZero() {
 			s.events.PublishAgentStatus(ctx, agent)
 			s.logAgentErrorPhaseEntry(before, agent, errorPhaseSourceAgentStatus)
-			if before != nil && !agentAcceptsInput(before) && agentAcceptsInput(agent) {
+			if agentShouldRedriveOnStatusChange(before, agent) {
+				s.clearNotReadyBackoff(agent.ID)
 				s.scheduleHeldMessageRedrive(agent.ID)
 			}
 		}
@@ -959,6 +960,21 @@ func (s *Server) waitForIdleSuspendBeforeUserStart(ctx context.Context, agent *s
 // lease before DispatchAgentStop runs.
 func (s *Server) claimIdleSuspend(ctx context.Context, agent *store.Agent, cond store.IdleSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
 	prior, at, claimUntil, err := s.store.ClaimIdleSuspend(ctx, agent.ID, cond)
+	if err != nil {
+		return "", time.Time{}, time.Time{}, err
+	}
+	agent.RunIntent = store.RunIntentStopped
+	stored := at
+	agent.RunIntentAt = &stored
+	return prior, at, claimUntil, nil
+}
+
+// claimStalledSuspend atomically checks the stalled-suspend guards on the
+// locked agent row, swaps run_intent to stopped, and records an auto-suspend
+// claim lease with reason "stalled" before DispatchAgentStop runs
+// (ptone/scion#9593).
+func (s *Server) claimStalledSuspend(ctx context.Context, agent *store.Agent, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
+	prior, at, claimUntil, err := s.store.ClaimStalledSuspend(ctx, agent.ID, cond)
 	if err != nil {
 		return "", time.Time{}, time.Time{}, err
 	}

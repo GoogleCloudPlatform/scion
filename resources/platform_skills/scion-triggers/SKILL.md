@@ -192,11 +192,48 @@ When `hub.github_triggers` is enabled, triggers can attach to the project's
 GitHub App source (`--github` with `--type github.<event>`, or via
 `scion trigger preset list|show|apply`).
 
-- For `dispatch-agent` triggers on `--github` sources, `--github-token`
-  defaults to `installation` (suppressing user/project PATs so the agent acts
-  as the GitHub App). When no installation is available for the project, the
-  agent receives no GitHub token and its task trailer notes that GitHub access
-  is unavailable.
+- **Token mode:** for `dispatch-agent` triggers on `--github` sources,
+  `--github-token` defaults to `installation` (suppressing user/project PATs so
+  the agent acts as the GitHub App). When no installation is available for the
+  project, the agent receives no GitHub token and its task trailer notes that
+  GitHub access is unavailable.
+- **Replying back on GitHub:** when dispatched or notified by a GitHub trigger,
+  post results as comments or reviews on the event's PR or issue with `gh` (using
+  the installation token, so you act as the App). Read the target repository,
+  PR/issue number, and requester from the event attributes (`repo`, `number`,
+  `sender` in `~/.scion/trigger-event.json` or the `trigger.fired` envelope).
+  When answering a GitHub command (`command` attribute), address the requester as
+  `@<sender>` and never echo the raw command line, `command_args`, or untrusted
+  `body`/`title` text into your reply.
+- **Agent authoring limits:** on `github` sources, agents (`baseline` and above)
+  may directly author `message` triggers only targeting themselves. Agents
+  cannot directly author `github.comment` triggers or `dispatch-agent` triggers
+  with `--ack-comment` (`github_trigger.comment` has no agent scope and is
+  refused). Directly authoring a `dispatch-agent` trigger on a `github` source
+  requires the `full` role within your delegation ceiling (without
+  `--ack-comment`); agents at `baseline` or below are refused. Humans configure
+  project GitHub automation on the **project GitHub page**
+  (`/projects/{id}/github`, **Automation** tab) rather than through
+  agent-authored triggers.
+- **Default role for installation agents:** `dispatch-agent` triggers whose
+  resolved `githubToken` is `installation` default to the `baseline` agent role
+  (resolved via project annotation `scion.io/default-installation-agent-role` →
+  Hub `agent_defaults.default_installation_agent_role` → `baseline`, capped by
+  `scion.io/max-agent-role`, Hub `default_max_agent_role`, and the author's
+  delegation ceiling) unless the rule author sets `agentRole` explicitly, and
+  store both `agentRole` and `agentRoleSource` (`explicit`,
+  `installation_default`, or `ladder`) on the rule. Pre-existing installation
+  rules with an empty `agentRole` are backfilled once at Hub startup (audited as
+  `trigger_installation_role_backfill`). Defaulted roles are capped at fire time
+  if project or Hub limits are lowered later; explicit roles above a cap are
+  refused (`403` on authoring/update, `refused` at fire). When an update to a
+  trigger that already has `dispatch_agent` actions reorders, adds, or removes
+  actions in a way that changes the count or position of `dispatch_agent`
+  actions, set `agentRole` explicitly (or `noAuth: true`, with `agentRoleSource`
+  omitted or `"explicit"`) on every `dispatch_agent` action because array
+  positions identify actions until stable action IDs land (otherwise the Hub
+  refuses the update with `400` `invalid_rule`, `details.category:
+  "agent_role_pairing"`).
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 

@@ -9,18 +9,22 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
@@ -171,15 +175,34 @@ func checkEnvironment() int {
 	return failures
 }
 
+// readTokenFileSafely reads the agent token file through scionfs without
+// following symlinks, refusing hard links, non-regular files, and oversized
+// files.
+func readTokenFileSafely(tokenPath string) ([]byte, error) {
+	dir, err := scionfs.Open(filepath.Dir(tokenPath), scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+
+	return dir.ReadFile(filepath.Base(tokenPath))
+}
+
 // checkToken inspects the token file and returns (expiry, subject).
 // Expiry is zero-value if the token can't be parsed.
 func checkToken() (time.Time, string) {
 	fmt.Println("\n--- Token ---")
 
 	tokenPath := hub.TokenFilePath()
-	data, err := os.ReadFile(tokenPath)
+	data, err := readTokenFileSafely(tokenPath)
 	if err != nil {
-		fmt.Printf("[FAIL] Token file not found: %s\n", tokenPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			fmt.Printf("[FAIL] Token file not found: %s\n", tokenPath)
+		} else {
+			fmt.Printf("[FAIL] Token file refused: %s (%v)\n", tokenPath, err)
+		}
 		return time.Time{}, ""
 	}
 

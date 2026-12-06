@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,7 +87,7 @@ func TestCloneURLRefusal_ClonePerAgentEveryRuntime(t *testing.T) {
 					srv.Handler().ServeHTTP(w, req)
 					assertCloneURLRefusal(t, w.Code, w.Body.String(), "clone-per-agent")
 					assert.Nil(t, mgr.lastGitClone, "the agent must not be started with the refused URL")
-					assert.NotContains(t, mgr.lastEnv, "SCION_GIT_CLONE_URL")
+					testutil.AssertEnvMapNotContainsKey(t, mgr.lastEnv, "SCION_GIT_CLONE_URL")
 				})
 			}
 		}

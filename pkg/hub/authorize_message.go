@@ -289,7 +289,7 @@ const messageReasonSenderNotPermitted = "sender agent is not permitted to send m
 
 // authorizeAgentMessage is the single choke point for ALL messaging
 // authorization. It implements the decision logic from design doc Section 5
-// (D1-D10). Every ingress (direct API, chat v2, broadcast, broker inbound)
+// (D1-D10). Every ingress (direct API, chat v2, broker inbound)
 // must call this function before delivering a message.
 //
 // The decision table evaluates in this order:
@@ -466,7 +466,7 @@ func (s *Server) authorizeUserToAgent(
 	// target's project. The project and hub branch below applies the same
 	// gate again through CheckAccess.
 	if scoped, ok := userIdent.(*ScopedUserIdentity); ok {
-		if denied := s.authzService.uatMessageGate(ctx, scoped, targetResource); denied != nil {
+		if denied := s.authzService.UatMessageGate(ctx, scoped, targetResource); denied != nil {
 			return false, "agent.message permission denied: " + denied.Reason
 		}
 	}
@@ -493,7 +493,7 @@ func (s *Server) authorizeUserToAgent(
 	// denies.
 	if !uatDeniesMessage && AncestryIsHubAttested(senderIdentity) {
 		if canAccessAsAncestor(userIdent.ID(), targetResource) {
-			admitted, fault := s.authzService.messageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
+			admitted, fault := s.authzService.MessageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
 			if fault {
 				return false, messageAncestorFaultReason(targetAgent.MessageMode)
 			}

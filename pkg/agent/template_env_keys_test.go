@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Tests for template environment keys at provisioning (ptone/scion#4524):
@@ -205,7 +206,7 @@ func TestTemplateJobConfig_DropsEnvAndDedupesWarnings(t *testing.T) {
 	}
 	// A template with env only: no warning, and still no env in the job config.
 	if job := templateJobConfig(ctx, tpl, &api.ScionConfig{Env: map[string]string{"TOOL": "1"}}); job.Env != nil {
-		t.Errorf("env-only template: job Env = %v, want nil", job.Env)
+		t.Errorf("env-only template: job Env = %s, want nil", testutil.FormatEnvMap(job.Env))
 	}
 	if got := warns.Warnings(); len(got) != 1 {
 		t.Errorf("env-only template added a warning: %q", got)

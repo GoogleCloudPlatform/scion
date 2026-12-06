@@ -35,15 +35,18 @@ import (
 
 // resourceSubfieldCapSets are the broker capability sets the sub-field
 // clear tests run against: none, clearedFields only (an older broker that
-// ignores the sub-field entries), and clearedResourceSubfields.
+// ignores the sub-field entries), clearedResourceSubfields only (missing
+// clearedFields), and both.
 var resourceSubfieldCapSets = []struct {
-	name    string
-	caps    store.BrokerCapabilities
-	applies bool
+	name            string
+	caps            store.BrokerCapabilities
+	applies         bool
+	wholeClearApply bool
 }{
 	{name: "none", caps: store.BrokerCapabilities{Reprovision: true}},
-	{name: "clearedFields", caps: store.BrokerCapabilities{Reprovision: true, ClearedFields: true}},
-	{name: "clearedResourceSubfields", caps: store.BrokerCapabilities{Reprovision: true, ClearedFields: true, ClearedResourceSubfields: true}, applies: true},
+	{name: "clearedFields", caps: store.BrokerCapabilities{Reprovision: true, ClearedFields: true}, wholeClearApply: true},
+	{name: "clearedResourceSubfieldsOnly", caps: store.BrokerCapabilities{Reprovision: true, ClearedResourceSubfields: true}},
+	{name: "clearedResourceSubfields", caps: store.BrokerCapabilities{Reprovision: true, ClearedFields: true, ClearedResourceSubfields: true}, applies: true, wholeClearApply: true},
 }
 
 // subfieldTestResources is the agent's own stored resources in these tests.
@@ -288,5 +291,87 @@ func TestDispatchAgentStart_SendsResourceSubfieldClears(t *testing.T) {
 			assert.Equal(t, "3", ic.Resources.Limits.CPU)
 			assert.Empty(t, ic.Resources.Limits.Memory)
 		})
+	}
+}
+
+// TestAgentConfigPatch_ResourcesWholeClearDispositionInvariant pins
+// ptone/scion#6939: on both the live (stopped) and held (running) paths and
+// across all four broker capability combinations, a whole-key resources
+// clear (null or {}) is applied at the next start iff the broker advertises
+// clearedFields — matching !ClearNeedsReincarnate even when
+// SubfieldClearUnsupported is true (clearedFields without
+// clearedResourceSubfields).
+func TestAgentConfigPatch_ResourcesWholeClearDispositionInvariant(t *testing.T) {
+	clearPayloads := []struct {
+		name string
+		val  interface{}
+	}{
+		{name: "null", val: nil},
+		{name: "empty_object", val: map[string]interface{}{}},
+	}
+	for _, held := range []bool{false, true} {
+		path := "live"
+		if held {
+			path = "held"
+		}
+		for _, payload := range clearPayloads {
+			for _, c := range resourceSubfieldCapSets {
+				t.Run(path+"/"+payload.name+"/"+c.name, func(t *testing.T) {
+					disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
+					srv, s, project, broker := setupReincarnateTestServer(t, disp)
+					caps := c.caps
+					setBrokerCapabilities(t, s, broker.ID, &caps)
+					phase := state.PhaseStopped
+					if held {
+						setHeldEditsExperiment(t, srv, true)
+						phase = state.PhaseRunning
+					}
+					agent := newSubfieldTestAgent(t, s, project, broker, phase)
+
+					ed := buildAgentEditability(agent, agentEditAccess{
+						CanUpdate:     true,
+						CanChangeRole: true,
+						HeldEdits:     held,
+						Broker:        brokerStartSupportFrom(&caps),
+					})
+					resState := ed.Fields["config.resources"]
+					assert.Equal(t, !c.wholeClearApply, resState.ClearNeedsReincarnate,
+						"ClearNeedsReincarnate must match whole-key clear support")
+					assert.Equal(t, !c.applies, resState.SubfieldClearUnsupported,
+						"SubfieldClearUnsupported must match partial sub-field clear support")
+
+					resp, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+						"config": map[string]interface{}{"resources": payload.val},
+					})
+					require.Equal(t, http.StatusOK, code, body)
+
+					list := resp.Disposition.Applied
+					if held {
+						list = resp.Disposition.Held
+						pendingLifecycleWarnings(t, srv, agent.ID, "stop")
+					}
+					listed := false
+					for _, k := range list {
+						listed = listed || k == "config.resources"
+					}
+					assert.Equal(t, c.wholeClearApply, listed,
+						"whole-key clear disposition must match !ClearNeedsReincarnate")
+					if c.wholeClearApply {
+						assert.Empty(t, resp.Disposition.HeldForReincarnate)
+						assert.Empty(t, resp.Warnings)
+					} else {
+						assert.Equal(t, []string{"config.resources"}, resp.Disposition.HeldForReincarnate)
+					}
+
+					pendingLifecycleWarnings(t, srv, agent.ID, "start")
+					starts := disp.snapshot()
+					require.NotEmpty(t, starts)
+					persisted := &api.ScionConfig{Resources: subfieldTestResources()}
+					effective := simulateBrokerStart(persisted, starts[len(starts)-1].inline, c.caps, &api.ScionConfig{}, nil)
+					assert.Equal(t, effective.Resources == nil, listed,
+						"listed=%v, but start yields resources=%+v", listed, effective.Resources)
+				})
+			}
+		}
 	}
 }

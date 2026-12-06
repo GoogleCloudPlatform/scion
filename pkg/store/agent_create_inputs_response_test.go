@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // createInputsResponseConfig returns an applied config whose CreateInputs
@@ -92,7 +93,7 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 	t.Run("canAttach false hides create-input env and the telemetry header map", func(t *testing.T) {
 		ci := decodeCreateInputs(t, createInputsResponseConfig().ResponseView(false))
 		if ci.InlineConfig.Env != nil {
-			t.Errorf("expected createInputs.inlineConfig.env to be absent, got: %+v", ci.InlineConfig.Env)
+			t.Errorf("expected createInputs.inlineConfig.env to be absent, got: %s", testutil.FormatEnvMap(ci.InlineConfig.Env))
 		}
 		if ci.InlineConfig.Telemetry == nil || ci.InlineConfig.Telemetry.Cloud == nil {
 			t.Fatal("expected the telemetry cloud config to survive the response view")
@@ -101,7 +102,7 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 			t.Errorf("expected the telemetry endpoint to be kept, got: %q", ci.InlineConfig.Telemetry.Cloud.Endpoint)
 		}
 		if ci.InlineConfig.Telemetry.Cloud.Headers != nil {
-			t.Errorf("expected the telemetry header map to be absent, got: %+v", ci.InlineConfig.Telemetry.Cloud.Headers)
+			t.Errorf("expected the telemetry header map to be absent, got: %s", testutil.FormatEnvMap(ci.InlineConfig.Telemetry.Cloud.Headers))
 		}
 		if ci.HarnessConfig != "claude" {
 			t.Errorf("expected non-env create inputs to be kept, got harnessConfig %q", ci.HarnessConfig)
@@ -111,14 +112,15 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 	t.Run("canAttach true shows create-input env minus GITHUB_TOKEN", func(t *testing.T) {
 		ci := decodeCreateInputs(t, createInputsResponseConfig().ResponseView(true))
 		if ci.InlineConfig.Env["CREATE_PLAIN_VAR"] != "create-plain-value" {
-			t.Errorf("expected CREATE_PLAIN_VAR to be present, got: %+v", ci.InlineConfig.Env)
+			t.Errorf("expected CREATE_PLAIN_VAR to be present, got: %s", testutil.FormatEnvMap(ci.InlineConfig.Env))
 		}
 		if _, ok := ci.InlineConfig.Env["GITHUB_TOKEN"]; ok {
-			t.Errorf("GITHUB_TOKEN must never be marshaled in createInputs.inlineConfig.env, got: %+v", ci.InlineConfig.Env)
+			t.Errorf("GITHUB_TOKEN must never be marshaled in createInputs.inlineConfig.env, got: %s", testutil.FormatEnvMap(ci.InlineConfig.Env))
 		}
-		if ci.InlineConfig.Telemetry == nil || ci.InlineConfig.Telemetry.Cloud == nil ||
-			ci.InlineConfig.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
-			t.Errorf("expected the telemetry header map to be present when canAttach is true, got: %+v", ci.InlineConfig.Telemetry)
+		if ci.InlineConfig.Telemetry == nil || ci.InlineConfig.Telemetry.Cloud == nil {
+			t.Errorf("expected the telemetry cloud config to be present when canAttach is true")
+		} else if ci.InlineConfig.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
+			t.Errorf("expected telemetry header Authorization to match when canAttach is true, got headers: %s", testutil.FormatEnvMap(ci.InlineConfig.Telemetry.Cloud.Headers))
 		}
 	})
 
@@ -139,10 +141,10 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 			}
 			inline := original.CreateInputs.InlineConfig
 			if len(inline.Env) != 2 || inline.Env["GITHUB_TOKEN"] != "ghp_create_input_value" {
-				t.Errorf("the original CreateInputs.InlineConfig.Env must be untouched, got: %+v", inline.Env)
+				t.Errorf("the original CreateInputs.InlineConfig.Env must be untouched, got: %s", testutil.FormatEnvMap(inline.Env))
 			}
 			if inline.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
-				t.Errorf("the original telemetry header map must be untouched, got: %+v", inline.Telemetry.Cloud.Headers)
+				t.Errorf("the original telemetry header map must be untouched, got: %s", testutil.FormatEnvMap(inline.Telemetry.Cloud.Headers))
 			}
 		})
 	}
@@ -173,7 +175,7 @@ func TestAgentAppliedConfigResponseViewDropsClearedFields(t *testing.T) {
 			t.Errorf("canAttach=%v: response carries cleared_fields: %s", canAttach, data)
 		}
 		if !api.IntPtrEqual(view.InlineConfig.MaxTurns, api.IntPtr(3)) {
-			t.Errorf("canAttach=%v: other inline fields must be kept, got %+v", canAttach, view.InlineConfig)
+			t.Errorf("canAttach=%v: other inline fields must be kept, got MaxTurns=%v", canAttach, view.InlineConfig.MaxTurns)
 		}
 		if len(original.InlineConfig.ClearedFields) != 2 {
 			t.Errorf("canAttach=%v: the stored list must be unchanged, got %v", canAttach, original.InlineConfig.ClearedFields)
@@ -200,7 +202,7 @@ func TestAgentAppliedConfigResponseViewDropsChangedFields(t *testing.T) {
 			t.Errorf("canAttach=%v: response carries changed_fields: %s", canAttach, data)
 		}
 		if view.InlineConfig.SystemPrompt != "p" {
-			t.Errorf("canAttach=%v: other inline fields must be kept, got %+v", canAttach, view.InlineConfig)
+			t.Errorf("canAttach=%v: other inline fields must be kept, got SystemPrompt=%q", canAttach, view.InlineConfig.SystemPrompt)
 		}
 		if len(original.InlineConfig.ChangedFields) != 1 {
 			t.Errorf("canAttach=%v: the stored list must be unchanged, got %v", canAttach, original.InlineConfig.ChangedFields)

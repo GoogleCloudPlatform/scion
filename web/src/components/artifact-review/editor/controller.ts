@@ -43,6 +43,8 @@ import { COMMENT, CRITIC_MARK_NAMES } from './schema.js';
 import { ReviewSession } from './session.js';
 import { SKIP_TRACK, reconcileComposition, snapshotComposition, trackPlugin } from './track.js';
 import type { CompositionSnapshot } from './track.js';
+import type { OutOfMarkEdit } from '../../../utils/critic-unmarked.js';
+import { SET_UNMARKED_META, unmarkedPlugin, unmarkedRanges } from './unmarked.js';
 
 /** What the note dialog is asked to show. */
 export interface NoteRequest {
@@ -294,6 +296,7 @@ export class ReviewController {
         pastePlugin((md) => parse(md), onRefuse),
         policyPlugin(onRefuse, unitCheck, (block) => this.session.earlierHint(block)),
         trackPlugin(),
+        unmarkedPlugin(),
         this.uiPlugin(),
         keymap({
           ...keys,
@@ -594,13 +597,13 @@ export class ReviewController {
     }
     const docBefore = view.state.doc;
     const id: unknown = this.uiKey.getState(view.state);
-    const refused = reconcileComposition(view, snap, id, (doc, pos, at, before) => {
-      // Composed text in a list item or a table cell is an insertion like
-      // any other; code takes no suggestions.
+    const refused = reconcileComposition(view, snap, id, (doc, pos, from, to, before) => {
+      // Composed text in a list item or a table cell is tracked like
+      // any other inline edit; code takes no suggestions.
       if (containerClass(view.state.doc.resolve(pos + 1)) === 'code') return 'code';
-      // The same hint as for typing at that place.
-      if (touchesEarlier(before, at, at))
-        return this.session.earlierHint(before.resolve(at).index(0));
+      // The same hint as for typing/replacing at that place.
+      if (touchesEarlier(before, from, to))
+        return this.session.earlierHint(before.resolve(from).index(0));
       const i = doc.resolve(pos).index(0);
       return this.session.unitCheck(doc, i, i);
     });
@@ -684,6 +687,37 @@ export class ReviewController {
   /** Whether an input method composition is running in the view. */
   get isComposing(): boolean {
     return this.core.view.composing || this.composing !== null;
+  }
+
+  /** Updates the out-of-mark edit decorations in the editor (ptone/scion#7506). */
+  setOutOfMarkEdits(edits: readonly OutOfMarkEdit[], source: string, activeIndex: number): void {
+    const view = this.core.view;
+    const tr = view.state.tr
+      .setMeta(SKIP_TRACK, true)
+      .setMeta(SET_UNMARKED_META, { edits, source, activeIndex });
+    view.dispatch(tr);
+  }
+
+  /**
+   * Moves selection to and scrolls the i-th out-of-mark edit into view
+   * (respecting ProseMirror's scrollMargin for the pinned review toolbar).
+   */
+  revealOutOfMarkEdit(index: number): boolean {
+    const view = this.core.view;
+    const ranges = unmarkedRanges(view.state);
+    const range = ranges[index];
+    if (!range) return false;
+    const size = view.state.doc.content.size;
+    const from = Math.max(0, Math.min(range.from, size));
+    const to = Math.max(from, Math.min(range.to, size));
+    try {
+      const sel = TextSelection.create(view.state.doc, from, to);
+      view.dispatch(view.state.tr.setSelection(sel).scrollIntoView().setMeta(SKIP_TRACK, true));
+    } catch {
+      const sel = TextSelection.near(view.state.doc.resolve(from));
+      view.dispatch(view.state.tr.setSelection(sel).scrollIntoView().setMeta(SKIP_TRACK, true));
+    }
+    return true;
   }
 
   /**

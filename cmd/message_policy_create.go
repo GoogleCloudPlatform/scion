@@ -215,7 +215,6 @@ Examples:
 	cmd.Flags().StringArrayVar(&onFailedReasons, "on-failed-reason", nil, "Per-reason failure fallback override REASON=OUTCOME (repeatable)")
 	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Chain-level default rejection reason template returned on HTTP 422")
 	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Chain-level default advisory remediation template returned on HTTP 422")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 
 	return cmd
 }

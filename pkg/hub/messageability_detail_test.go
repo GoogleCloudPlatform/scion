@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -273,7 +274,7 @@ func (f *mdFixture) suspendCarol(t *testing.T) {
 	require.NoError(t, enqueueMembershipLossTx(ctx, f.raw, f.carol.ID, f.project.ID, store.MembershipLossTriggerMemberRemove, AuditActor{}))
 	f.srv.drainMembershipLossChecks(ctx)
 	err = f.srv.agentStanding(ctx, f.carolAgent.ID)
-	require.ErrorIs(t, err, errAgentNotInStanding, "carol's agent is out of standing after her removal")
+	require.ErrorIs(t, err, authz.ErrAgentNotInStanding, "carol's agent is out of standing after her removal")
 }
 
 // The agent GET's store reads and decisions do not grow with the number

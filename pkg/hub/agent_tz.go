@@ -236,7 +236,7 @@ func (d *HTTPAgentDispatcher) resolveStorageTZFor(ctx context.Context, agent *st
 		if report {
 			return gate.allowEnvRow(ctx, filter, v)
 		}
-		return filter.Scope != store.ScopeUser || check.allowsRow(ctx, v.AllowProgeny, envRowOwner(filter, v))
+		return filter.Scope != store.ScopeUser || check.AllowsRow(ctx, v.AllowProgeny, envRowOwner(filter, v))
 	}
 	for _, filter := range d.envScopesInPrecedenceOrder(agent) {
 		filter.Key = agentTZEnvKey

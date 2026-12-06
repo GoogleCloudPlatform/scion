@@ -27,7 +27,6 @@ import (
 
 var (
 	convReactRemove bool
-	convReactJSON   bool
 )
 
 var conversationReactCmd = &cobra.Command{
@@ -35,7 +34,7 @@ var conversationReactCmd = &cobra.Command{
 	Short: "Add or remove an emoji reaction on a conversation message",
 	Long: `Add or remove a curated emoji reaction on a live message in a native conversation.
 
-<ref> accepts conv:<uuid>, <uuid>, @<agent>, or #<thread>.
+<ref> accepts conv:<uuid>, <uuid> (full 36-character UUID or unique prefix of at least 8 hex characters), @<agent>, or #<thread>.
 <msg-id> is the full 36-character UUID of the target message.
 <emoji> accepts either a canonical emoji glyph (for example 👍) or its bare shortcode
 (for example +1, eyes, white_check_mark, stop_sign).
@@ -52,14 +51,10 @@ Examples:
 
 func init() {
 	conversationReactCmd.Flags().BoolVar(&convReactRemove, "remove", false, "Remove your reaction instead of adding it")
-	conversationReactCmd.Flags().BoolVar(&convReactJSON, "json", false, "Output in JSON format")
 	conversationCmd.AddCommand(conversationReactCmd)
 }
 
 func runConversationReact(cmd *cobra.Command, args []string) error {
-	if convReactJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {

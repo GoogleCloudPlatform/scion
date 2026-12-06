@@ -1435,3 +1435,29 @@ func TestListCreatedAgentWithoutUsableAgentInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestList_SkipsOnDiskScanWithoutProjectPathFilter(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	globalDir := filepath.Join(tmp, ".scion")
+	writeCreatedAgentDirWithInfo(t, globalDir, api.AgentInfo{Name: "global-only", Phase: "created", HarnessConfig: "generic"})
+
+	mgr := NewManager(&runtime.MockRuntime{})
+	for _, filter := range []map[string]string{nil, {}, {"scion.agent": "true"}} {
+		agents, err := mgr.List(context.Background(), filter)
+		if err != nil {
+			t.Fatalf("List(%v) error: %v", filter, err)
+		}
+		if len(agents) != 0 {
+			t.Fatalf("List(%v) returned %d on-disk agent(s), want 0 without scion.project_path", filter, len(agents))
+		}
+	}
+
+	scoped, err := mgr.List(context.Background(), map[string]string{"scion.project_path": globalDir})
+	if err != nil {
+		t.Fatalf("List(scoped) error: %v", err)
+	}
+	if len(scoped) != 1 || scoped[0].Name != "global-only" {
+		t.Fatalf("List(scoped) = %+v, want [global-only]", scoped)
+	}
+}

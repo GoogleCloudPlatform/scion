@@ -163,7 +163,7 @@ func TestExecuteAgentKeys_AgentCallerRequiresAttachRelationship(t *testing.T) {
 				// authz_ceiling_store_error_test.go) -- the evaluator must
 				// still deny, never fall back to "allowed" on its own error.
 				addProjectEdge(t, f.store, store.DelegationPrincipalUser, f.owner.ID, callerID, f.projectA.ID)
-				f.srv.authzService.store = newEdgeLookupErrStore(f.store, callerID)
+				f.srv.setTestAuthzStore(newEdgeLookupErrStore(f.store, callerID))
 				token := f.agentToken(t, callerID, f.projectA.ID, ScopeAgentLifecycle)
 				log := installSentinelLogCapture(t)
 

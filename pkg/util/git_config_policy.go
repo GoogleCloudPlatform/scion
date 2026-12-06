@@ -1363,12 +1363,18 @@ func verifyConfigStable(ctx context.Context, dir string, env []string, policy Re
 // environment. dir is where git runs; a seeded refusal has the remote
 // audience, so the constructor leaves its Dir empty.
 func crossCheckAgainstGit(ctx context.Context, dir string, env []string, parsed []gitConfigVar, layer string, seeded bool, audience Audience) error {
+	ctx, cancel := withHostGitCheckTimeout(ctx)
+	defer cancel()
 	args := append(HostGitArgs(), "config", "--show-scope", "-z", "--list")
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = env
+	cmd.WaitDelay = hostGitCheckWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			err = fmt.Errorf("%w: %w", ctxErr, err)
+		}
 		return fmt.Errorf("git in %s: cannot list the repository config to cross-check it: %w", dir, err)
 	}
 	// Compare keys exactly: git lower-cases the section and variable and keeps

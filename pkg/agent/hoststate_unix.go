@@ -17,15 +17,14 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
-	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
-	"syscall"
 
-	"golang.org/x/sys/unix"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 )
 
 // hostStateNoFollowParent is passed as agentinfolock.Options.NoFollowParent.
@@ -35,13 +34,14 @@ import (
 // lock is taken.
 const hostStateNoFollowParent = true
 
-// hostStateDir is agentDir opened once: the resolved trusted root, then
-// each component below it with openat(O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK).
-// Every later operation on HostStateFile (open, temp create, rename) goes
-// through the fd, so a symlink swapped into the path afterwards is not
-// followed either.
+// hostStateDir is agentDir opened once via scionfs.OpenBelow: the resolved
+// trusted root, then each component below it with
+// openat(O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK). Every later operation on
+// HostStateFile (open, atomic temp create, fsync, rename) goes through the
+// pinned scionfs.Dir handle, so a symlink swapped into the path afterwards is
+// not followed either.
 type hostStateDir struct {
-	fd   int
+	dir  *scionfs.Dir
 	path string // agentDir, for messages
 }
 
@@ -50,80 +50,57 @@ type hostStateDir struct {
 // below the root makes it fail. A missing component gives an error that
 // matches fs.ErrNotExist.
 func openHostStateDir(l hostStateLayout) (*hostStateDir, error) {
-	// O_NONBLOCK keeps a FIFO component from blocking the open on a
-	// platform where O_DIRECTORY does not refuse it first.
-	const dirFlags = unix.O_DIRECTORY | unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC
-	fd, err := unix.Open(l.root, dirFlags, 0)
+	opts := scionfs.Options{
+		Policy:       scionfs.PolicyPrivateState,
+		MaxReadBytes: maxHostStateSize,
+		Protection:   privatefs.Private,
+	}
+	dir, err := scionfs.OpenBelow(l.root, path.Join(l.rel...), opts)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: l.root, Err: err}
-	}
-	cur := l.root
-	for i, name := range l.rel {
-		cur = filepath.Join(cur, name)
-		child, err := unix.Openat(fd, name, dirFlags|unix.O_NOFOLLOW, 0)
-		if err != nil {
-			mode, statOK := lstatModeAt(fd, name)
-			_ = unix.Close(fd)
-			return nil, hostStateComponentErr(cur, i, mode, statOK, err)
+		if errors.Is(err, scionfs.ErrSymlink) || errors.Is(err, scionfs.ErrNotDirectory) {
+			cur := l.root
+			for i, name := range l.rel {
+				cur = filepath.Join(cur, name)
+				fi, lErr := os.Lstat(cur)
+				if lErr != nil {
+					break
+				}
+				if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+					return nil, hostStateComponentErr(cur, i, fi.Mode(), true, err)
+				}
+			}
 		}
-		_ = unix.Close(fd)
-		fd = child
+		return nil, fmt.Errorf("host state dir: %w", err)
 	}
-	return &hostStateDir{fd: fd, path: cur}, nil
+	return &hostStateDir{dir: dir, path: l.agentDir()}, nil
 }
 
-func (d *hostStateDir) close() { _ = unix.Close(d.fd) }
+func (d *hostStateDir) close() { _ = d.dir.Close() }
 
-// lstatModeAt returns the file type of name in dirFd without following a
-// symlink, as an fs.FileMode type (permission bits are not set).
-func lstatModeAt(dirFd int, name string) (fs.FileMode, bool) {
-	var st unix.Stat_t
-	if err := unix.Fstatat(dirFd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return 0, false
-	}
-	switch uint32(st.Mode) & unix.S_IFMT {
-	case unix.S_IFDIR:
-		return fs.ModeDir, true
-	case unix.S_IFREG:
-		return 0, true
-	case unix.S_IFLNK:
-		return fs.ModeSymlink, true
-	default:
-		return fs.ModeIrregular, true
-	}
-}
-
-// openFile opens HostStateFile read-only, refusing a symlink at it
-// (O_NOFOLLOW, and O_NONBLOCK so a FIFO cannot block the open).
-//
-// The errno for O_NOFOLLOW on a symlink differs by system (ELOOP on Linux
-// and macOS, EMLINK on FreeBSD and DragonFly, EFTYPE on NetBSD), so after
-// any open error an fstatat decides whether the entry is a symlink, and
-// the error wraps errHostStateSymlink on every unix.
+// openFile opens HostStateFile read-only via scionfs.Dir.OpenRead, refusing
+// symlinks, non-regular files (including FIFOs without blocking), hard links,
+// and foreign-owned or group/world-writable files.
 func (d *hostStateDir) openFile() (*os.File, error) {
-	f, err := dirfd.OpenAt(d.fd, HostStateFile, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	f, _, err := d.dir.OpenRead(HostStateFile)
 	if err != nil {
-		if mode, ok := lstatModeAt(d.fd, HostStateFile); ok && mode&fs.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%w: %s", errHostStateSymlink, filepath.Join(d.path, HostStateFile))
+		target := filepath.Join(d.path, HostStateFile)
+		switch {
+		case errors.Is(err, scionfs.ErrSymlink):
+			return nil, fmt.Errorf("%w: %s", errHostStateSymlink, target)
+		case errors.Is(err, scionfs.ErrNotRegular):
+			return nil, fmt.Errorf("%w: %s", errHostStateNotRegular, target)
+		case errors.Is(err, scionfs.ErrTooLarge):
+			return nil, fmt.Errorf("%w: %s", errHostStateTooLarge, target)
+		default:
+			return nil, err
 		}
-		return nil, &os.PathError{Op: "open", Path: filepath.Join(d.path, HostStateFile), Err: err}
 	}
 	return f, nil
 }
 
-// writeFile writes data to HostStateFile with dirfd.WriteAtNoFollowWithChown
-// on the agentDir fd: an O_EXCL|O_NOFOLLOW temp file, chmod 0600, fsync,
-// then renameat over the leaf (ReplaceLeaf replaces the entry and never
-// writes through it; the read under the same update has already refused a
-// symlink or non-regular file there). uid -1 skips the chown.
-//
-// The helper names the temp file by pid and nanosecond time and does not
-// retry. Two goroutines in one process can only race for a name when the
-// update runs unlocked: the lock file is unusable, or another holder keeps
-// the lock past the wait. The loser's O_EXCL create then fails with EEXIST
-// and it writes nothing, so a collision fails that update (the error wraps
-// EEXIST) and never corrupts the file.
+// writeFile writes data to HostStateFile via scionfs.Dir.WriteFileAtomic on
+// the pinned agentDir handle: an O_CREAT|O_EXCL|O_NOFOLLOW temp file with mode
+// 0600 (privatefs.Private), fsync, renameat over the leaf, and parent fsync.
 func (d *hostStateDir) writeFile(data []byte) error {
-	return dirfd.WriteAtNoFollowWithChown(d.fd, HostStateFile, filepath.Join(d.path, HostStateFile),
-		data, 0o600, -1, -1, dirfd.ReplaceLeaf, syscall.Fchown)
+	return d.dir.WriteFileAtomic(HostStateFile, data, 0o600)
 }

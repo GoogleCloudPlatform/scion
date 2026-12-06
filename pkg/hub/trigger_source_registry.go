@@ -221,6 +221,9 @@ func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
 	if k == "" {
 		return
 	}
+	if reg.AckComment != nil && (reg.AckComment.ParsePayload == nil || reg.AckComment.AuthorizeAuthoring == nil || reg.AckComment.AfterRecord == nil) {
+		panic(fmt.Sprintf("hub: incomplete TriggerSourceAckCommentHook registration for source kind %q: ParsePayload, AuthorizeAuthoring, and AfterRecord are all required", k))
+	}
 	triggerSourceHubMu.Lock()
 	defer triggerSourceHubMu.Unlock()
 	if existing, exists := triggerSourceHubRegs[k]; exists {
@@ -307,7 +310,7 @@ func (s *Server) anyTriggerSourceSettingsEnabled(ctx context.Context) bool {
 	}
 	triggerSourceHubMu.RUnlock()
 	for _, k := range kinds {
-		if policy, ok := trigger.LookupSourceKind(k); !ok || s.sourceKindPolicyEnabled(ctx, policy) {
+		if policy, ok := trigger.LookupSourceKind(k); ok && s.sourceKindPolicyEnabled(ctx, policy) {
 			return true
 		}
 	}
@@ -319,6 +322,9 @@ func (s *Server) anyTriggerSourceSettingsEnabled(ctx context.Context) bool {
 // settings handler after checking the source kind's experiment gate.
 // When no registered settings source kind is enabled, all paths under
 // trigger-sources return NotFound(w, "route") to avoid leaking route existence.
+// When at least one settings source kind is enabled, disabled, unconfigured,
+// and unknown kinds all return NotFound(w, "Trigger source") so the 404 body
+// does not distinguish a disabled kind from an unknown kind.
 func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
 	if !s.anyTriggerSourceSettingsEnabled(r.Context()) {
 		NotFound(w, "route")
@@ -334,8 +340,9 @@ func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *htt
 		NotFound(w, "Trigger source")
 		return
 	}
-	if policy, hasPolicy := trigger.LookupSourceKind(kind); hasPolicy && !s.sourceKindPolicyEnabled(r.Context(), policy) {
-		NotFound(w, "route")
+	policy, hasPolicy := trigger.LookupSourceKind(kind)
+	if !hasPolicy || !s.sourceKindPolicyEnabled(r.Context(), policy) {
+		NotFound(w, "Trigger source")
 		return
 	}
 	reg.SettingsHandler(s, w, r, projectID)

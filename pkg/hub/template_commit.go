@@ -302,6 +302,12 @@ func (s *Server) checkTemplateAgentConfig(ctx context.Context, templateName stri
 // is enabled and logging a warning per finding when it is off.
 func (s *Server) validateTemplateAgentConfigBytes(ctx context.Context, templateName, fileName string, data []byte) error {
 	findings, err := config.ValidateTemplateAgentConfig(fileName, data)
+	if err == nil {
+		for _, w := range config.TemplateAgentConfigWarnings(fileName, data) {
+			slog.WarnContext(ctx, "template commit: agent config warning",
+				"template", templateName, "file", fileName, "warning", w)
+		}
+	}
 	if err == nil && len(findings) == 0 {
 		return nil
 	}

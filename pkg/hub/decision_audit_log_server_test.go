@@ -278,13 +278,12 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 	// a test-only literal in the same shape as authz_delivery_credential_test.go:
 	// newHubDeliveryIdentity's callers are pinned to its own files by
 	// TestHubDelivery_ConstructorCallSites.
-	hubDelivery := &hubDeliveryIdentity{
-		agentID:              liveAgent,
-		deliveryProjectID:    dcProject,
-		deliveryAncestry:     []string{dcOwner},
-		deliveryOriginUserID: dcOwner,
-		deliveryBoundAgentID: liveAgent,
-	}
+	hubDelivery := newTestHubDeliveryIdentity(t, &store.Agent{
+		ID:        liveAgent,
+		ProjectID: dcProject,
+		Ancestry:  []string{dcOwner},
+		OwnerID:   dcOwner,
+	})
 
 	// UAT bearer fixtures: a project-scoped token on its own project.
 	uatProject, uatOwner := setupUATProjectAndOwner(t, s, "dl6-uat")
@@ -498,7 +497,7 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 		req.Permission = res.Type + ".read" // in-domain mapping path for the project case
 		req.Actor = &DecisionActor{Kind: PrincipalKindUser, ID: member.ID}
 		req.Purpose = "parity-check"
-		dec := srv.authzService.decideRequest(c, req)
+		dec := srv.authzService.DecideRequest(c, req)
 		dec.ExplainTrace = []DecisionStep{{Step: "s", Detail: "d"}}
 		dec.Actor = &DecisionActor{Kind: PrincipalKindUser, ID: member.ID}
 		snapshot := func() string {
@@ -516,7 +515,7 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 			return string(b)
 		}
 		pre := snapshot()
-		srv.authzService.emitDecisionAudit(c, req, dec)
+		srv.authzService.EmitDecisionAudit(c, req, dec)
 		assert.Equal(t, pre, snapshot(), "emission mutated the decision or request (%s)", res.Type)
 	}
 }

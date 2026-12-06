@@ -606,6 +606,10 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			s.asyncStartAllowed()
 		var res *StartDispatchResult
 		wakeForMessage := opts.Kind == store.StartClaimWake
+		var wakeReadyHoldTTL time.Duration
+		if wakeForMessage {
+			wakeReadyHoldTTL = s.messageReadyHoldTTL()
+		}
 		dispatch := func(c context.Context) error {
 			if async {
 				kind := store.LaunchKindStart
@@ -614,14 +618,19 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 				}
 				var err error
 				res, err = od.DispatchAgentStartWithOptions(c, agent, opts.Task, opts.Resume, StartDispatchOptions{
-					Async: true, Kind: kind, PriorPhase: sd.restingPhase(), WakeForMessage: wakeForMessage,
+					Async:            true,
+					Kind:             kind,
+					PriorPhase:       sd.restingPhase(),
+					WakeForMessage:   wakeForMessage,
+					WakeReadyHoldTTL: wakeReadyHoldTTL,
 				})
 				return err
 			}
 			if wakeForMessage && hasOptions {
 				var err error
 				res, err = od.DispatchAgentStartWithOptions(c, agent, opts.Task, opts.Resume, StartDispatchOptions{
-					WakeForMessage: true,
+					WakeForMessage:   true,
+					WakeReadyHoldTTL: wakeReadyHoldTTL,
 				})
 				return err
 			}
@@ -688,6 +697,9 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		sd.rollback(ctx)
 	}
 	if err == nil || errors.Is(err, errStartedStatusWrite) {
+		if !accepted {
+			s.clearAgentProvisionFailed(ctx, agent)
+		}
 		s.addEphemeralWorkspaceStartWarning(ctx, agent, hadEphemeral)
 		s.noteStartPendingOutcome(ctx, agent, stillPending)
 		if !accepted && resumedFromSuspended {
@@ -1306,4 +1318,69 @@ func (s *Server) releaseSupersededClaim(ctx context.Context, agentID, claimID st
 			}
 			return nil
 		})
+}
+
+// setAgentProvisionFailed updates AppliedConfig.ProvisionFailed on the
+// persisted agent row (and the in-memory copy) using a narrow
+// UpdateAgentConfig CAS loop so concurrent config or status writes are never
+// clobbered (ptone/scion#7546).
+func (s *Server) setAgentProvisionFailed(ctx context.Context, agent *store.Agent, failed bool) error {
+	if s == nil || s.store == nil || agent == nil || agent.ID == "" {
+		return nil
+	}
+	const maxAttempts = 4
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		fresh, err := s.store.GetAgent(ctx, agent.ID)
+		if err != nil {
+			return err
+		}
+		if !failed && (fresh.AppliedConfig == nil || !fresh.AppliedConfig.ProvisionFailed) {
+			if agent.AppliedConfig != nil {
+				agent.AppliedConfig.ProvisionFailed = false
+			}
+			return nil
+		}
+		if failed && fresh.AppliedConfig != nil && fresh.AppliedConfig.ProvisionFailed {
+			if agent.AppliedConfig == nil {
+				agent.AppliedConfig = &store.AgentAppliedConfig{}
+			}
+			agent.AppliedConfig.ProvisionFailed = true
+			return nil
+		}
+		if fresh.AppliedConfig == nil {
+			fresh.AppliedConfig = &store.AgentAppliedConfig{}
+		}
+		fresh.AppliedConfig.ProvisionFailed = failed
+		version, err := s.store.UpdateAgentConfig(ctx, fresh.ID, fresh.StateVersion, fresh.AppliedConfig, fresh.PendingConfig)
+		if err == nil {
+			if agent.AppliedConfig == nil {
+				agent.AppliedConfig = &store.AgentAppliedConfig{}
+			}
+			agent.AppliedConfig.ProvisionFailed = failed
+			if agent.StateVersion == fresh.StateVersion {
+				agent.StateVersion = version
+			}
+			return nil
+		}
+		lastErr = err
+		if !errors.Is(lastErr, store.ErrVersionConflict) {
+			break
+		}
+	}
+	return lastErr
+}
+
+// clearAgentProvisionFailed clears AppliedConfig.ProvisionFailed on the
+// persisted agent row (and the in-memory copy, if non-nil) once a later
+// provision or start succeeds (ptone/scion#7546). Best-effort: logs a warning
+// on store error or exhausted retries.
+func (s *Server) clearAgentProvisionFailed(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.AppliedConfig == nil || !agent.AppliedConfig.ProvisionFailed {
+		return
+	}
+	if err := s.setAgentProvisionFailed(ctx, agent, false); err != nil {
+		slog.Warn("ProvisionFailed: failed to clear ProvisionFailed on agent",
+			"agent_id", agent.ID, "error", err)
+	}
 }

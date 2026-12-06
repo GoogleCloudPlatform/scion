@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,7 +123,7 @@ func TestAgentStore_UpdateAgentConfig(t *testing.T) {
 	assert.Equal(t, "starting", got.Phase, "the phase written by the status write is kept")
 	assert.Equal(t, "starting up", got.Message)
 	assert.Equal(t, "model-b", got.AppliedConfig.Model)
-	assert.Equal(t, map[string]string{"KEEP": "1", "NEW": "2"}, got.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1", "NEW": "2"}, got.AppliedConfig.Env)
 	require.NotNil(t, got.PendingConfig)
 	assert.Len(t, got.PendingConfig.Config, 3)
 

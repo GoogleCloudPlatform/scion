@@ -296,9 +296,10 @@ type Agent struct {
 	// container; IdleSuspendClaimUntil is the lease expiry of an in-flight
 	// idle auto-suspend. Internal bookkeeping, untagged like the
 	// start_claim_* columns; UpdateAgent and CreateAgent never write them.
-	LastDeliveryAt        *time.Time `json:"-"`
-	LastAttachedAt        *time.Time `json:"-"`
-	IdleSuspendClaimUntil *time.Time `json:"-"`
+	LastDeliveryAt         *time.Time `json:"-"`
+	LastAttachedAt         *time.Time `json:"-"`
+	IdleSuspendClaimUntil  *time.Time `json:"-"`
+	AutoSuspendClaimReason string     `json:"-"`
 	// IdleSuspendClaimActive is true when MarkAgentDelivery observed an
 	// unexpired IdleSuspendClaimUntil against the store clock (storeNow) on
 	// this snapshot. Populated by MarkAgentDelivery so hub callers do not
@@ -658,6 +659,16 @@ type AgentAppliedConfig struct {
 	// emitted in API responses (MarshalJSON clears it unconditionally).
 	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
 
+	// ProvisionFailed records that a provision-only create's broker provision
+	// dispatch failed, leaving the agent in phase created with nothing
+	// provisioned on the broker (ptone/scion#7546). While set on a created
+	// agent, the edit classifier treats config edits as applying directly at
+	// the first start (which provisions from scratch) instead of holding
+	// provision-rendered keys for reincarnation. Cleared when a later
+	// provision or start succeeds. Never emitted in API responses (MarshalJSON
+	// clears it unconditionally).
+	ProvisionFailed bool `json:"provisionFailed,omitempty"`
+
 	// envResponseVisible gates whether MarshalJSON includes Env. It defaults
 	// to false (unexported, zero value), which is the "never emit Env by
 	// default" choke point: any code path that serializes an
@@ -756,6 +767,7 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	view := *ac
 	view.envResponseVisible = canAttach
 	view.GatheredAsNeededKeys = nil
+	view.ProvisionFailed = false
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
 	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation {
@@ -929,6 +941,7 @@ func (ac AgentAppliedConfig) MarshalJSON() ([]byte, error) {
 	type Alias AgentAppliedConfig
 	out := Alias(ac)
 	out.GatheredAsNeededKeys = nil
+	out.ProvisionFailed = false
 	if !ac.envResponseVisible {
 		out.Env = nil
 	} else if len(out.Env) > 0 {
@@ -2903,10 +2916,10 @@ type PrepareOrHoldResult struct {
 }
 
 // MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319,
-// ptone/scion#8363). Empty (SQL NULL) represents the original Conduit session
-// hold; "ready" holds a message until the agent's harness becomes ready
-// (AcceptsInput); "suspended" queues a message for a suspended agent until it
-// resumes and becomes ready.
+// ptone/scion#8363, ptone/scion#9593). Empty (SQL NULL) represents the original
+// Conduit session hold; "ready" holds a message until the agent's harness
+// becomes ready (AcceptsInput); "suspended" queues a message for an
+// auto-suspending or suspended agent until it resumes and becomes ready.
 const (
 	MessageHoldKindSession                = ""
 	MessageHoldKindReady                  = "ready"
@@ -2930,6 +2943,10 @@ type HoldMessageParams struct {
 	HoldKind string
 	// DeliveryOutcome, when non-empty, is persisted alongside the hold transition.
 	DeliveryOutcome string
+	// RebindLaunchID, when true (proof-free holds), refreshes hold_launch_id to
+	// the agent's current RunID even if an earlier RunID was stamped before a
+	// suspend/restart cycle (ptone/scion#9593).
+	RebindLaunchID bool
 }
 
 // DeliveryOutcome is the parsed JSON stored in messages.delivery_outcome

@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -667,7 +668,7 @@ func TestCreateAgent_EmptyModelHarnessDefaultThinkingLevelD2(t *testing.T) {
 		stored, err := s.GetAgent(ctx, resp.Agent.ID)
 		require.NoError(t, err)
 		assert.Nil(t, stored.AppliedConfig.ModelThinkingLevel)
-		assert.NotContains(t, mockClient.lastCreateReq.ResolvedEnv, "SCION_THINKING_LEVEL")
+		testutil.AssertEnvMapNotContainsKey(t, mockClient.lastCreateReq.ResolvedEnv, "SCION_THINKING_LEVEL")
 	})
 }
 
@@ -1227,7 +1228,7 @@ func TestPatchAgent_AliasThinkingLevelMatrix(t *testing.T) {
 						assert.Equal(t, *tc.wantExplicitTL, *after.AppliedConfig.CreateInputs.ThinkingLevel)
 					}
 					if tc.wantDispatched == "" {
-						assert.NotContains(t, mockClient.lastResolvedEnv, "SCION_THINKING_LEVEL")
+						testutil.AssertEnvMapNotContainsKey(t, mockClient.lastResolvedEnv, "SCION_THINKING_LEVEL")
 					} else {
 						assert.Equal(t, tc.wantDispatched, mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
 					}

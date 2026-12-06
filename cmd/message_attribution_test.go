@@ -147,16 +147,16 @@ func newAttributionHub(t *testing.T, msgs []store.Message) *attributionHub {
 func useAttributionHub(t *testing.T, h *attributionHub) {
 	t.Helper()
 	origProjectPath, origOutputFormat := projectPath, outputFormat
-	origMsgJSON, origMsgLimit, origMsgAll, origMsgBefore, origMsgAfter := convMsgJSON, convMsgLimit, convMsgAll, convMsgBefore, convMsgAfter
-	origGetJSON, origGetBody := convGetMessageJSON, convGetMessageBody
-	origCatchUpJSON, origCatchUpSince, origCatchUpLimit, origCatchUpAll := convCatchUpJSON, convCatchUpSince, convCatchUpLimit, convCatchUpAll
-	origInboxJSON, origInboxIncludeRead, origInboxLimit, origInboxAll, origInboxAgent := messagesJSON, messagesIncludeRead, messagesLimit, messagesAll, messagesAgent
+	origMsgJSON, origMsgLimit, origMsgAll, origMsgBefore, origMsgAfter := outputJSONFlag, convMsgLimit, convMsgAll, convMsgBefore, convMsgAfter
+	origGetJSON, origGetBody := outputJSONFlag, convGetMessageBody
+	origCatchUpJSON, origCatchUpSince, origCatchUpLimit, origCatchUpAll := outputJSONFlag, convCatchUpSince, convCatchUpLimit, convCatchUpAll
+	origInboxJSON, origInboxIncludeRead, origInboxLimit, origInboxAll, origInboxAgent := outputJSONFlag, messagesIncludeRead, messagesLimit, messagesAll, messagesAgent
 	t.Cleanup(func() {
 		projectPath, outputFormat = origProjectPath, origOutputFormat
-		convMsgJSON, convMsgLimit, convMsgAll, convMsgBefore, convMsgAfter = origMsgJSON, origMsgLimit, origMsgAll, origMsgBefore, origMsgAfter
-		convGetMessageJSON, convGetMessageBody = origGetJSON, origGetBody
-		convCatchUpJSON, convCatchUpSince, convCatchUpLimit, convCatchUpAll = origCatchUpJSON, origCatchUpSince, origCatchUpLimit, origCatchUpAll
-		messagesJSON, messagesIncludeRead, messagesLimit, messagesAll, messagesAgent = origInboxJSON, origInboxIncludeRead, origInboxLimit, origInboxAll, origInboxAgent
+		outputJSONFlag, convMsgLimit, convMsgAll, convMsgBefore, convMsgAfter = origMsgJSON, origMsgLimit, origMsgAll, origMsgBefore, origMsgAfter
+		outputJSONFlag, convGetMessageBody = origGetJSON, origGetBody
+		outputJSONFlag, convCatchUpSince, convCatchUpLimit, convCatchUpAll = origCatchUpJSON, origCatchUpSince, origCatchUpLimit, origCatchUpAll
+		outputJSONFlag, messagesIncludeRead, messagesLimit, messagesAll, messagesAgent = origInboxJSON, origInboxIncludeRead, origInboxLimit, origInboxAll, origInboxAgent
 	})
 
 	isolateHubEnvForTest(t, h.server.URL, "")
@@ -164,10 +164,10 @@ func useAttributionHub(t *testing.T, h *attributionHub) {
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, h.server.URL, "")
 	outputFormat = ""
-	convMsgJSON, convMsgLimit, convMsgAll, convMsgBefore, convMsgAfter = false, 25, false, "", ""
-	convGetMessageJSON, convGetMessageBody = false, false
-	convCatchUpJSON, convCatchUpSince, convCatchUpLimit, convCatchUpAll = false, "1h", 50, false
-	messagesJSON, messagesIncludeRead, messagesLimit, messagesAll, messagesAgent = false, true, 50, false, ""
+	outputJSONFlag, convMsgLimit, convMsgAll, convMsgBefore, convMsgAfter = false, 25, false, "", ""
+	outputJSONFlag, convGetMessageBody = false, false
+	outputJSONFlag, convCatchUpSince, convCatchUpLimit, convCatchUpAll = false, "1h", 50, false
+	outputJSONFlag, messagesIncludeRead, messagesLimit, messagesAll, messagesAgent = false, true, 50, false, ""
 }
 
 func newAttributionCmd() *cobra.Command {
@@ -272,7 +272,7 @@ func TestConversationMessages_JSONCarriesAttributionFields(t *testing.T) {
 		delegatedAttributionMessage("msg-delegated-001", "u-alice", "grant-1"),
 	})
 	useAttributionHub(t, h)
-	convMsgJSON = true
+	outputJSONFlag = true
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runConversationMessages(newAttributionCmd(), []string{"conv:" + attributionConvID}))
@@ -377,7 +377,7 @@ func TestConversationGetMessage_JSONCarriesAttributionFields(t *testing.T) {
 		delegatedAttributionMessage("msg-delegated-001", "u-alice", "grant-1"),
 	})
 	useAttributionHub(t, h)
-	convGetMessageJSON = true
+	outputJSONFlag = true
 
 	get := func(id string) map[string]any {
 		out := captureStdout(t, func() {
@@ -436,7 +436,7 @@ func TestMessagesInbox_JSONCarriesAttributionFields(t *testing.T) {
 		delegatedAttributionMessage("msg-delegated-001", "u-alice", "grant-1"),
 	})
 	useAttributionHub(t, h)
-	messagesJSON = true
+	outputJSONFlag = true
 
 	out := captureStdout(t, func() { require.NoError(t, runMessagesList(newAttributionCmd(), nil)) })
 	var got struct {

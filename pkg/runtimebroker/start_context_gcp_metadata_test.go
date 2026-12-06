@@ -19,6 +19,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestBuildStartContext_GCPMetadataDefaultBlock(t *testing.T) {
@@ -338,12 +340,12 @@ func TestBuildStartContext_GCPMetadataUnknownModeRejected(t *testing.T) {
 				Operation:   opCreate,
 			})
 			if err == nil {
-				t.Fatalf("expected an error for metadata mode %q, got nil (env: %v)", mode, sc.Opts.Env)
+				t.Fatalf("expected an error for metadata mode %q, got nil (env: %s)", mode, testutil.FormatEnvMap(sc.Opts.Env))
 			}
 			// The start must fail rather than proceed with a partial or absent
 			// redirect, so there is no context to inspect at all.
 			if sc != nil {
-				t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+				t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 			}
 			if !strings.Contains(err.Error(), "Invalid GCP metadata mode") {
 				t.Errorf("expected an invalid-mode error, got %q", err.Error())
@@ -371,7 +373,7 @@ func TestBuildStartContext_GCPMetadataUnknownModeFromResolvedEnv(t *testing.T) {
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected an error for hub-injected mode 'blocked', got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected an error for hub-injected mode 'blocked', got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "Invalid GCP metadata mode") {
 		t.Errorf("expected an invalid-mode error, got %q", err.Error())

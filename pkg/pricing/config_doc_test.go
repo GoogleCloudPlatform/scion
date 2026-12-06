@@ -747,3 +747,52 @@ func TestParseAndValidateConfigDocument_ErrorBodyStaysUnder1MiB(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateConfigDocument_ServiceTierLengthCap(t *testing.T) {
+	atCap := strings.Repeat("t", MaxConfigProviderLen)
+	overCap := strings.Repeat("t", MaxConfigProviderLen+1)
+
+	docAtCap := []byte(fmt.Sprintf(`{
+		"format": "scion.pricing-config",
+		"version": 1,
+		"overrides": [{
+			"model_key": "claude-sonnet-4-6",
+			"provider": "anthropic",
+			"service_tier": %q,
+			"effective_from": "2026-12-01T00:00:00Z",
+			"input_per_1m": "1",
+			"output_per_1m": "2"
+		}]
+	}`, atCap))
+	if _, err := ParseAndValidateConfigDocument(docAtCap); err != nil {
+		t.Fatalf("service_tier at exact cap (%d bytes) rejected: %v", MaxConfigProviderLen, err)
+	}
+
+	docOverCap := []byte(fmt.Sprintf(`{
+		"format": "scion.pricing-config",
+		"version": 1,
+		"overrides": [{
+			"model_key": "claude-sonnet-4-6",
+			"provider": "anthropic",
+			"service_tier": %q,
+			"effective_from": "2026-12-01T00:00:00Z",
+			"input_per_1m": "1",
+			"output_per_1m": "2"
+		}]
+	}`, overCap))
+	_, err := ParseAndValidateConfigDocument(docOverCap)
+	var valErr *ConfigValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *ConfigValidationError for over-cap service_tier, got %v", err)
+	}
+	found := false
+	for _, p := range valErr.Problems {
+		if p.Location == "/overrides/0/service_tier" && strings.Contains(p.Message, "exceeds maximum length") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected /overrides/0/service_tier length cap problem, got %+v", valErr.Problems)
+	}
+}

@@ -178,29 +178,14 @@ With --global, it initializes in the user's home folder.`,
 			return fmt.Errorf("failed to initialize project: %w", appendHubOnlyInitHint(err))
 		}
 
-		// Resolve the projectID and save it to settings.
-		// For non-git projects, targetDir (.scion) is now a marker file, so we must
-		// resolve through it to the external config path. The projectID is already
-		// generated during InitProject — read it back rather than generating a new one.
-		var projectID string
-		markerPath := filepath.Join(filepath.Dir(targetDir), config.DotScion)
-		if config.IsProjectMarkerFile(markerPath) {
-			// Non-git project: read projectID from marker, save to external settings
-			marker, err := config.ReadProjectMarker(markerPath)
-			if err == nil {
-				projectID = marker.ProjectID
-				// projectID is already written during initExternalProject
-			}
-		} else {
-			// Git project: read projectID from file, save to in-repo settings
-			projectID, _ = config.ReadProjectID(targetDir)
-			if projectID == "" {
-				projectID = config.GenerateProjectID()
-			}
-			if err := config.UpdateSetting(targetDir, projectkeys.ConfigProjectIDKey, projectID, false); err != nil {
-				if !isJSONOutput() {
-					fmt.Printf("Warning: failed to save project_id: %v\n", err)
-				}
+		// Read the projectID written during InitProject and save it to settings.
+		projectID, _ := config.ReadProjectID(targetDir)
+		if projectID == "" {
+			projectID = config.GenerateProjectID()
+		}
+		if err := config.UpdateSetting(targetDir, projectkeys.ConfigProjectIDKey, projectID, false); err != nil {
+			if !isJSONOutput() {
+				fmt.Printf("Warning: failed to save project_id: %v\n", err)
 			}
 		}
 

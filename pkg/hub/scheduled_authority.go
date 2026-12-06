@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -57,7 +58,7 @@ func (s *Server) revisionAuthorityCeiling(w http.ResponseWriter, r *http.Request
 		InternalError(w)
 		return store.EffectCeiling{}, false
 	}
-	ceiling, _, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, _, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {
@@ -136,7 +137,7 @@ func scheduledUserAccount(ctx context.Context, users userRowReader, principalID 
 	switch {
 	case err == nil:
 		return user, nil
-	case errors.Is(err, errUserLookupNoRow):
+	case errors.Is(err, authz.ErrUserLookupNoRow):
 		// Must precede the fault case: checkUserAccount reports a lookup
 		// with neither a row nor an error as a lookup fault, which the
 		// scheduled path refuses as an inactive principal.

@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -2276,18 +2277,31 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	}
 
 	// Jira Cloud site config: live-reloaded without restart.
+	// AllowNonAtlassianEndpoints is an operator-only server override (A2 sec M1)
+	// and is always preserved across DB operational-settings reloads.
 	jiraNext := JiraServerConfig{
-		SiteURL:         snap.JiraSiteURL,
-		CloudID:         snap.JiraCloudID,
-		WebhooksEnabled: snap.JiraWebhooksEnabled,
-		MCPEnabled:      snap.JiraMCPEnabled,
-		MCPURL:          snap.JiraMCPURL,
-		APIBaseURL:      snap.JiraAPIBaseURL,
-		AuthURL:         snap.JiraAuthURL,
+		SiteURL:                    snap.JiraSiteURL,
+		CloudID:                    snap.JiraCloudID,
+		WebhooksEnabled:            snap.JiraWebhooksEnabled,
+		MCPEnabled:                 snap.JiraMCPEnabled,
+		MCPURL:                     snap.JiraMCPURL,
+		APIBaseURL:                 snap.JiraAPIBaseURL,
+		AuthURL:                    snap.JiraAuthURL,
+		AllowNonAtlassianEndpoints: s.config.JiraConfig.AllowNonAtlassianEndpoints,
 	}
-	if snap.FromOperationalSettings || jiraNext != (JiraServerConfig{}) {
+	jiraChanged := false
+	jiraPromptSweep := false
+	if snap.FromOperationalSettings || jiraNext != (JiraServerConfig{AllowNonAtlassianEndpoints: s.config.JiraConfig.AllowNonAtlassianEndpoints}) {
 		if s.config.JiraConfig != jiraNext {
+			prevSite := strings.TrimSpace(s.config.JiraConfig.SiteURL)
+			prevCloud := strings.TrimSpace(s.config.JiraConfig.CloudID)
+			nextSite := strings.TrimSpace(jiraNext.SiteURL)
+			nextCloud := strings.TrimSpace(jiraNext.CloudID)
 			s.config.JiraConfig = jiraNext
+			jiraChanged = true
+			if nextSite != "" && nextCloud != "" && (nextSite != prevSite || nextCloud != prevCloud) {
+				jiraPromptSweep = true
+			}
 			applied = append(applied, "jira")
 		}
 	}
@@ -2345,14 +2359,37 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// The parsed content host and the classification are derived here, once
 	// per apply (newContentURLLiveState), so no request parses either URL.
 	prevContent := s.contentURLLiveState()
-	nextContent := newContentURLLiveState(snap.ContentURL, snap.ContentURLAllowSameSite, hubEndpointsFromConfig(s.config).Public, s.config.AgentEndpoint)
-	if prevContent.URL != nextContent.URL {
-		applied = append(applied, "content_url")
+	publicEndpoint := hubEndpointsFromConfig(s.config).Public
+	piURL := s.config.PublicIngress.URL
+	nextContent := newContentURLLiveState(snap.ContentURL, snap.ContentURLAllowSameSite, publicEndpoint, s.config.AgentEndpoint, piURL)
+	if nextContent.class.state == ContentURLStatePublicIngressHost {
+		// Reject a live content_url apply whose host collides with
+		// server.hub.public_ingress.url so the previous host-role table stays
+		// intact.
+		_ = s.contentURLChecked(nextContent, publicEndpoint)
+	} else {
+		piEnabled := piURL != "" && s.experimentEnabled(experiments.HubPublicIngress)
+		if tbl, err := s.buildHostRoleTable(nextContent, publicEndpoint, piEnabled); err != nil {
+			slog.Error("ApplySnapshot: host-role guard table construction failed; retaining previous table", "error", err)
+		} else {
+			if prevContent.URL != nextContent.URL {
+				applied = append(applied, "content_url")
+			}
+			if prevContent.AllowSameSite != nextContent.AllowSameSite {
+				applied = append(applied, "content_url_allow_same_site")
+			}
+			s.contentURLLive.Store(nextContent)
+			s.hostRoleTableCache.Store(&cachedHostRoleTable{
+				live:                 nextContent,
+				public:               publicEndpoint,
+				agentEndpoint:        s.config.AgentEndpoint,
+				publicIngressURL:     piURL,
+				publicIngressEnabled: piEnabled,
+				disabledCategories:   slices.Clone(s.config.PublicIngress.DisabledCategories),
+				table:                tbl,
+			})
+		}
 	}
-	if prevContent.AllowSameSite != nextContent.AllowSameSite {
-		applied = append(applied, "content_url_allow_same_site")
-	}
-	s.contentURLLive.Store(nextContent)
 
 	// image_registry is not applied here: every hub read resolves it from
 	// the operational settings when it needs it (hubScopeImageRegistry,
@@ -2473,6 +2510,12 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 
 	if githubAppChanged {
 		s.syncGitHubAppHealthCheckSchedule()
+	}
+	if jiraChanged {
+		s.syncJiraHealthCheckSchedule()
+		if jiraPromptSweep {
+			s.triggerJiraHealthSweepPrompt()
+		}
 	}
 
 	if iamChanged {

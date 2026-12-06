@@ -170,7 +170,7 @@ func TestScheduledMessageWake_AgentPrincipalNeedsLifecycleScope(t *testing.T) {
 		// The fixture sender has no applied role, so without the test
 		// server's dev-auth role override its scheduled identity carries no
 		// lifecycle scope.
-		f.srv.authzService.mintDevAuthOverride = false
+		f.srv.setTestMintDevAuthOverride(false)
 		err := f.fire(withMockAgentRevision(f.event(true), f.sender.ID))
 		require.Error(t, err)
 		assert.Equal(t, errScheduledMessageRefused.Error(), err.Error())
@@ -179,7 +179,7 @@ func TestScheduledMessageWake_AgentPrincipalNeedsLifecycleScope(t *testing.T) {
 	})
 	t.Run("with the full role the wake resumes and delivers", func(t *testing.T) {
 		f := newSchedWake(t, state.PhaseSuspended)
-		f.srv.authzService.mintDevAuthOverride = false
+		f.srv.setTestMintDevAuthOverride(false)
 		sender, err := f.store.GetAgent(context.Background(), f.sender.ID)
 		require.NoError(t, err)
 		sender.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}
@@ -195,7 +195,7 @@ func TestScheduledMessageWake_AgentPrincipalNeedsLifecycleScope(t *testing.T) {
 		// lifecycle, but the frozen revision ceiling does not. The revision
 		// decides: the fire is refused and nothing starts.
 		f := newSchedWake(t, state.PhaseSuspended)
-		f.srv.authzService.mintDevAuthOverride = false
+		f.srv.setTestMintDevAuthOverride(false)
 		sender, err := f.store.GetAgent(context.Background(), f.sender.ID)
 		require.NoError(t, err)
 		sender.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}

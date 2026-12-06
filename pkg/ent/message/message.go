@@ -70,8 +70,6 @@ const (
 	FieldFanoutPrimaryID = "fanout_primary_id"
 	// FieldChannel holds the string denoting the channel field in the database.
 	FieldChannel = "channel"
-	// FieldThreadID holds the string denoting the thread_id field in the database.
-	FieldThreadID = "thread_id"
 	// FieldConversationID holds the string denoting the conversation_id field in the database.
 	FieldConversationID = "conversation_id"
 	// FieldConversationSeq holds the string denoting the conversation_seq field in the database.
@@ -125,7 +123,6 @@ var Columns = []string{
 	FieldFanoutCopy,
 	FieldFanoutPrimaryID,
 	FieldChannel,
-	FieldThreadID,
 	FieldConversationID,
 	FieldConversationSeq,
 	FieldSenderProjectID,
@@ -178,8 +175,6 @@ var (
 	DefaultFanoutCopy bool
 	// ChannelValidator is a validator for the "channel" field. It is called by the builders before save.
 	ChannelValidator func(string) error
-	// ThreadIDValidator is a validator for the "thread_id" field. It is called by the builders before save.
-	ThreadIDValidator func(string) error
 	// ScheduledEventIDValidator is a validator for the "scheduled_event_id" field. It is called by the builders before save.
 	ScheduledEventIDValidator func(string) error
 	// TriggerFireIDValidator is a validator for the "trigger_fire_id" field. It is called by the builders before save.
@@ -336,11 +331,6 @@ func ByFanoutPrimaryID(opts ...sql.OrderTermOption) OrderOption {
 // ByChannel orders the results by the channel field.
 func ByChannel(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldChannel, opts...).ToFunc()
-}
-
-// ByThreadID orders the results by the thread_id field.
-func ByThreadID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldThreadID, opts...).ToFunc()
 }
 
 // ByConversationID orders the results by the conversation_id field.

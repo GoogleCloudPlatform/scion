@@ -227,7 +227,7 @@ func TestScheduledExecAuthoring_AgentMatrix(t *testing.T) {
 
 	t.Run("delegated agent credential", func(t *testing.T) {
 		before := len(storedExecEvents(t, f))
-		delegated := &DelegatedAgentIdentity{agentID: f.caller.ID}
+		delegated := newTestDelegatedAgentIdentity(f.caller.ID, "", "", "")
 		rec := requestAsIdentity(t, f.srv, delegated, http.MethodPost, execEventsPath(f), execCreateBody(f.caller.ID, "true"))
 		assert.NotEqual(t, http.StatusCreated, rec.Code, rec.Body.String())
 		assert.GreaterOrEqual(t, rec.Code, 400)
