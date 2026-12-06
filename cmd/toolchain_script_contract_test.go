@@ -29,9 +29,11 @@ package cmd
 // is observable without network access.
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -700,5 +702,167 @@ step_golangci_lint
 			"LEGACY-INSTALL -o root -g root -m 0755 /tmp/kubectl /usr/local/bin/kubectl",
 			"LEGACY-SH -s -- -b /usr/local/bin",
 		)
+	})
+}
+
+// TestToolchainPlaywrightCLIPin verifies that install-core-toolchain.sh pins
+// @playwright/cli to a concrete semver version rather than @latest, stays in
+// sync with the Playwright major.minor version pinned in web/package-lock.json,
+// and fails closed without invoking npm when the version is missing or floating.
+func TestToolchainPlaywrightCLIPin(t *testing.T) {
+	e := newToolchainEnv(t)
+
+	scriptBytes, err := os.ReadFile(e.script)
+	if err != nil {
+		t.Fatalf("read %s: %v", e.script, err)
+	}
+	if strings.Contains(string(scriptBytes), "@playwright/cli@latest") {
+		t.Errorf("%s must not reference @playwright/cli@latest", toolchainScript)
+	}
+
+	// Read the repo's pinned Playwright version from web/package-lock.json and
+	// web/package.json so a Playwright upgrade in web/ cannot silently drift from
+	// the image toolchain pin.
+	repoRoot := filepath.Dir(filepath.Dir(filepath.Dir(e.script)))
+	lockPath := filepath.Join(repoRoot, "web", "package-lock.json")
+	lockBytes, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", lockPath, err)
+	}
+	var lockFile struct {
+		Packages map[string]struct {
+			Version string `json:"version"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(lockBytes, &lockFile); err != nil {
+		t.Fatalf("parse %s: %v", lockPath, err)
+	}
+	pwTestVer := lockFile.Packages["node_modules/@playwright/test"].Version
+	pwCoreVer := lockFile.Packages["node_modules/playwright-core"].Version
+	if pwTestVer == "" || pwCoreVer == "" {
+		t.Fatalf("%s: missing @playwright/test (%q) or playwright-core (%q) version", lockPath, pwTestVer, pwCoreVer)
+	}
+	if pwTestVer != pwCoreVer {
+		t.Fatalf("%s: @playwright/test (%s) != playwright-core (%s)", lockPath, pwTestVer, pwCoreVer)
+	}
+	parts := strings.Split(pwCoreVer, ".")
+	if len(parts) < 2 {
+		t.Fatalf("%s: unexpected playwright-core version %q", lockPath, pwCoreVer)
+	}
+	wantMinor := parts[0] + "." + parts[1]
+
+	pkgPath := filepath.Join(repoRoot, "web", "package.json")
+	pkgBytes, err := os.ReadFile(pkgPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", pkgPath, err)
+	}
+	var pkgFile struct {
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if err := json.Unmarshal(pkgBytes, &pkgFile); err != nil {
+		t.Fatalf("parse %s: %v", pkgPath, err)
+	}
+	pkgSpec := strings.TrimLeft(pkgFile.DevDependencies["@playwright/test"], "^~")
+	if !strings.HasPrefix(pkgSpec, wantMinor+".") {
+		t.Fatalf("%s: devDependencies[\"@playwright/test\"] = %q does not match lockfile minor %s", pkgPath, pkgFile.DevDependencies["@playwright/test"], wantMinor)
+	}
+
+	// Verify the script's declared pin and Playwright minor line.
+	out, code := e.run(systemPath, `printf '%s|%s\n' "$PLAYWRIGHT_CLI_VERSION" "$PLAYWRIGHT_CLI_PLAYWRIGHT_MINOR"`)
+	expectOutput(t, "read pin vars", out, code, 0)
+	fields := strings.Split(strings.TrimSpace(out), "|")
+	if len(fields) != 2 {
+		t.Fatalf("unexpected pin output %q", out)
+	}
+	cliVer, cliMinor := fields[0], fields[1]
+	semverRe := regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	if !semverRe.MatchString(cliVer) {
+		t.Errorf("PLAYWRIGHT_CLI_VERSION=%q must be a concrete semver pin", cliVer)
+	}
+	if cliMinor != wantMinor {
+		t.Errorf("PLAYWRIGHT_CLI_PLAYWRIGHT_MINOR=%q does not match web/package-lock.json Playwright %s (minor %s); "+
+			"update PLAYWRIGHT_CLI_VERSION to the @playwright/cli release targeting Playwright %s and bump PLAYWRIGHT_CLI_PLAYWRIGHT_MINOR in %s",
+			cliMinor, pwCoreVer, wantMinor, wantMinor, toolchainScript)
+	}
+
+	t.Run("step_npm_tools installs pinned version", func(t *testing.T) {
+		out, code := e.run(systemPath, `
+npm() { echo "STUB-NPM $*"; }
+step_npm_tools
+`)
+		expectOutput(t, "step_npm_tools default", out, code, 0,
+			"installing global npm tooling (@playwright/cli@"+cliVer+")",
+			"STUB-NPM install -g chrome-devtools-mcp @playwright/cli@"+cliVer,
+		)
+	})
+
+	t.Run("dispatches npm-tools via main", func(t *testing.T) {
+		e2 := newToolchainEnv(t)
+		e2.fake(e2.bin, "npm", `echo "STUB-NPM $*"`)
+		cmd := exec.Command("bash", e2.script, "npm-tools")
+		cmd.Env = []string{"PATH=" + e2.bin + systemPath, "LC_ALL=C"}
+		outBytes, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash %s npm-tools failed: %v\n%s", e2.script, err, outBytes)
+		}
+		expectOutput(t, "dispatched npm-tools", string(outBytes), 0, 0,
+			"STUB-NPM install -g chrome-devtools-mcp @playwright/cli@"+cliVer,
+		)
+	})
+
+	t.Run("fails closed when version is missing or floating", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			snippet string
+			wantMsg string
+		}{
+			{
+				name:    "unset PLAYWRIGHT_CLI_VERSION",
+				snippet: `unset PLAYWRIGHT_CLI_VERSION; step_npm_tools`,
+				wantMsg: "FAIL: @playwright/cli version is not set",
+			},
+			{
+				name:    "empty PLAYWRIGHT_CLI_VERSION",
+				snippet: `PLAYWRIGHT_CLI_VERSION=""; step_npm_tools`,
+				wantMsg: "FAIL: @playwright/cli version is not set",
+			},
+			{
+				name:    "explicit empty argument",
+				snippet: `step_npm_tools ""`,
+				wantMsg: "FAIL: @playwright/cli version is not set",
+			},
+			{
+				name:    "floating latest tag",
+				snippet: `PLAYWRIGHT_CLI_VERSION=latest; step_npm_tools`,
+				wantMsg: "FAIL: @playwright/cli version 'latest' must be a concrete semver pin",
+			},
+			{
+				name:    "floating next tag",
+				snippet: `PLAYWRIGHT_CLI_VERSION=next; step_npm_tools`,
+				wantMsg: "FAIL: @playwright/cli version 'next' must be a concrete semver pin",
+			},
+			{
+				name:    "caret range",
+				snippet: `PLAYWRIGHT_CLI_VERSION='^0.1.17'; step_npm_tools`,
+				wantMsg: "FAIL: @playwright/cli version '^0.1.17' must be a concrete semver pin",
+			},
+			{
+				name:    "explicit floating argument",
+				snippet: `step_npm_tools latest`,
+				wantMsg: "FAIL: @playwright/cli version 'latest' must be a concrete semver pin",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				out, code := e.run(systemPath, `
+npm() { echo "UNEXPECTED-NPM $*"; exit 99; }
+`+tc.snippet)
+				expectOutput(t, tc.name, out, code, 1, tc.wantMsg)
+				if strings.Contains(out, "UNEXPECTED-NPM") {
+					t.Errorf("%s: npm was invoked despite invalid version; output:\n%s", tc.name, out)
+				}
+			})
+		}
 	})
 }
