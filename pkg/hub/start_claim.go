@@ -358,6 +358,12 @@ type claimedDispatch func(ctx context.Context, fence func() error) (handoff bool
 // handling is the dispatch's own and is unchanged. With start claims off,
 // it records run intent running and runs dispatch as before.
 func (s *Server) withStartClaim(ctx context.Context, agent *store.Agent, kind store.StartClaimKind, existing *startClaimRun, dispatch claimedDispatch) error {
+	return s.withStartClaimWithID(ctx, agent, kind, existing, func(ctx context.Context, _ string, fence func() error) (bool, error) {
+		return dispatch(ctx, fence)
+	})
+}
+
+func (s *Server) withStartClaimWithID(ctx context.Context, agent *store.Agent, kind store.StartClaimKind, existing *startClaimRun, dispatch func(ctx context.Context, claimID string, fence func() error) (bool, error)) error {
 	if !s.startClaimsEnabled() {
 		if kind == store.StartClaimWake || kind == store.StartClaimRecovery {
 			if _, _, err := s.swapSystemRunIntent(ctx, agent, store.RunIntentRunning); err != nil {
@@ -366,7 +372,7 @@ func (s *Server) withStartClaim(ctx context.Context, agent *store.Agent, kind st
 		} else if _, err := s.recordRunIntent(ctx, agent, store.RunIntentRunning); err != nil {
 			return err
 		}
-		_, err := dispatch(ctx, func() error { return nil })
+		_, err := dispatch(ctx, "", func() error { return nil })
 		return err
 	}
 	run := existing
@@ -378,7 +384,7 @@ func (s *Server) withStartClaim(ctx context.Context, agent *store.Agent, kind st
 	}
 	// The dispatch checks the fence immediately before dispatching (after
 	// any capacity reservation, which it rolls back if the fence fails).
-	handoff, err := dispatch(run.Context(), run.check)
+	handoff, err := dispatch(run.Context(), run.claim.ID, run.check)
 	outcome := startOutcomeOf(err)
 	if handoff && err == nil {
 		outcome = startHandedOff
@@ -1107,6 +1113,13 @@ var errStartClaimWrite = errors.New("record the start claim")
 // failed: the agent is starting, so for the claim the start succeeded.
 var errStartedStatusWrite = errors.New("agent started but its status could not be recorded")
 
+// errFinalizeStatusWrite marks a synchronous create/finalize dispatch that
+// succeeded at the broker but whose in-claim PersistSync status write failed.
+// startOutcomeOf classifies it as startUnconfirmed and isUnknownDispatchOutcome
+// returns true so callers retain StartClaimUnconfirmed, credentials, and both
+// quota reservations for the start-claim reaper (ptone/scion#2028 CE-4/V2-1).
+var errFinalizeStatusWrite = errors.New("agent created but its status could not be recorded")
+
 // errStartRunNotBegun marks a start dispatch whose run could not be begun
 // (beginRun: no token generator, the agent token could not be signed or its
 // credential recorded, or the run ID could not be recorded), or whose
@@ -1139,6 +1152,11 @@ func (s *Server) reserveStartCapacity(ctx context.Context, agent *store.Agent) (
 		return nil, &startQuotaError{err: err}
 	}
 	return sd, nil
+}
+
+func isStartQuotaError(err error) bool {
+	var qe *startQuotaError
+	return errors.As(err, &qe)
 }
 
 // writeStartQuotaError writes the answer for a start refused by capacity, as
@@ -1317,12 +1335,37 @@ func (s *Server) writeStartClaimError(ctx context.Context, w http.ResponseWriter
 	return false
 }
 
+// createClaimOpts controls in-claim quota reservation and synchronous status
+// persistence inside createUnderClaim (ptone/scion#2028).
+type createClaimOpts struct {
+	// ReserveQuota reserves max_agents_per_broker and max_agents_per_project
+	// inside the create claim with a real cap check before dispatch (idempotent
+	// when create-time reservations already exist).
+	ReserveQuota bool
+	// GatherEnv aligns the 202 EnvRequirements deferral predicate with
+	// createAgentInProject: true treats any non-nil EnvRequirements as a 202
+	// deferral; false only when len(EnvRequirements.Needs) > 0 (V3-3).
+	GatherEnv bool
+	// PreserveTerminal skips PersistSync when preserveTerminalPhase observes
+	// a terminal phase on the row.
+	PreserveTerminal bool
+	// SkipPersistSync, when non-nil and returning true, skips PersistSync
+	// (for example, when a scheduled child was deleted during create).
+	SkipPersistSync func(ctx context.Context) bool
+}
+
 // createUnderClaim runs a create-and-start dispatch under a start claim of
-// kind create. An accepted async launch takes the claim over: the launch's
-// end settles it.
-func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, dispatch func(ctx context.Context) (*CreateDispatchResult, error)) (*CreateDispatchResult, error) {
+// kind create. When opts.ReserveQuota is true, it reserves broker and project
+// quota inside the claim (after a pre-reserve fence and followed by a
+// post-reserve fence) and rolls back newly created reservations conditionally
+// on ExpectedClaimID (or NoStartKindClaim+NotCounted when start claims are
+// disabled) on definite pre-launch failure. On synchronous completion, it
+// normalizes and persists the post-dispatch status inside the claim before
+// run.finish() clears the claim and runs releaseSlotIfIdle (ptone/scion#2028).
+// An accepted async launch takes the claim over: the launch's end settles it.
+func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, opts createClaimOpts, dispatch func(ctx context.Context) (*CreateDispatchResult, error)) (*CreateDispatchResult, error) {
 	var created *CreateDispatchResult
-	err := s.withStartClaim(ctx, agent, store.StartClaimCreate, nil, func(ctx context.Context, fence func() error) (bool, error) {
+	err := s.withStartClaimWithID(ctx, agent, store.StartClaimCreate, nil, func(ctx context.Context, claimID string, fence func() error) (bool, error) {
 		if err := fence(); err != nil {
 			return false, err
 		}
@@ -1332,9 +1375,93 @@ func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, dispa
 		if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
 			return false, err
 		}
-		var err error
-		created, err = dispatch(ctx)
-		return err == nil && created.AcceptedLaunch() != nil, err
+		var brokerReserved, projectReserved bool
+		rollbackQuota := func(rctx context.Context) {
+			if !brokerReserved && !projectReserved {
+				return
+			}
+			var cond store.AgentReleaseCond
+			if claimID != "" {
+				cond = store.AgentReleaseCond{
+					ExpectedRunID:   agent.RunID,
+					ExpectedClaimID: claimID,
+				}
+			} else {
+				// Direct-constructed test server with start claims off (V2-4a):
+				// never pass empty ExpectedClaimID.
+				cond = store.AgentReleaseCond{
+					ExpectedRunID:    agent.RunID,
+					NoStartKindClaim: true,
+					NotCounted:       true,
+				}
+			}
+			qctx, cancel := context.WithTimeout(context.WithoutCancel(rctx), startDispatchRollbackTimeout)
+			defer cancel()
+			if brokerReserved {
+				_, _ = s.releaseBrokerQuotaIf(qctx, agent, cond)
+				brokerReserved = false
+			}
+			if projectReserved {
+				_, _ = s.releaseProjectQuotaIf(qctx, agent, cond)
+				projectReserved = false
+			}
+		}
+		if opts.ReserveQuota {
+			var rerr error
+			if brokerReserved, rerr = s.checkAndReserveBrokerQuota(ctx, agent); rerr != nil {
+				return false, &startQuotaError{err: rerr}
+			}
+			if projectReserved, rerr = s.checkAndReserveProjectQuota(ctx, agent); rerr != nil {
+				rollbackQuota(ctx)
+				return false, &startQuotaError{err: rerr}
+			}
+			// Post-reserve fence: if the claim was lost during Reserve, skip
+			// in-claim rollback and let run.finish() -> releaseSlotIfIdle()
+			// decide conditionally once the claim clears (F7).
+			if err := fence(); err != nil {
+				return false, err
+			}
+		}
+		// Clear stale pre-dispatch ContainerStatus so only a fresh broker reply
+		// (local or cross-node) can report "created" (F1/CE-6).
+		agent.ContainerStatus = ""
+		var derr error
+		created, derr = dispatch(ctx)
+		if derr != nil {
+			if startOutcomeOf(derr) != startUnconfirmed && !errors.Is(derr, errStartClaimLost) {
+				rollbackQuota(ctx)
+			}
+			return false, derr
+		}
+		if created.AcceptedLaunch() != nil {
+			return true, nil
+		}
+		envReqs := created.EnvRequirements()
+		isEnvDeferred := envReqs != nil && (opts.GatherEnv || len(envReqs.Needs) > 0)
+		if isEnvDeferred {
+			rollbackQuota(ctx)
+			return false, nil
+		}
+		// Synchronous completion: persist counted status inside the claim before
+		// run.finish() clears the claim and runs releaseSlotIfIdle() (F1/CE-4).
+		if !s.deleteWonAfterLanding(ctx, agent.ID) &&
+			(opts.SkipPersistSync == nil || !opts.SkipPersistSync(ctx)) &&
+			(!opts.PreserveTerminal || !s.preserveTerminalPhase(ctx, agent)) {
+			if agent.ContainerStatus == "created" {
+				if agent.Phase == "" {
+					agent.Phase = string(state.PhaseCreated)
+				}
+			} else {
+				switch state.Phase(agent.Phase) {
+				case "", state.PhaseCreated, state.PhaseProvisioning, state.PhaseStarting:
+					agent.Phase = string(state.PhaseRunning)
+				}
+			}
+			if perr := s.updateAgentAfterDispatch(ctx, agent); perr != nil {
+				return false, fmt.Errorf("%w: %w", errFinalizeStatusWrite, perr)
+			}
+		}
+		return false, nil
 	})
 	return created, err
 }

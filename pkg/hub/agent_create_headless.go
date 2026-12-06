@@ -986,7 +986,13 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		return agent, nil
 	}
 
-	created, err := s.createUnderClaim(ctx, agent, func(ctx context.Context) (*CreateDispatchResult, error) {
+	created, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, createClaimOpts{
+		ReserveQuota:     true,
+		PreserveTerminal: true,
+		SkipPersistSync: func(ctx context.Context) bool {
+			return !s.scheduledChildLive(ctx, agent)
+		},
+	}, func(ctx context.Context) (*CreateDispatchResult, error) {
 		if len(hc.EventFile) > 0 {
 			ctx = WithCreateHomeFiles(ctx, []api.HomeFile{{
 				Path:    HeadlessEventFilePath,
@@ -1010,9 +1016,11 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	var held *store.ClaimHeldError
 	if errors.As(err, &held) {
 		if len(hc.EventFile) > 0 {
-			slog.Warn("Scheduler: start claim held during homeFiles create; rolling back pending agent",
+			// V3-2: another caller holds a start claim on this row — never
+			// invoke cleanupFailedCreate/releaseAgentQuotas out from under it.
+			slog.Warn("Scheduler: start claim held during homeFiles create; keeping row for holder",
 				"eventID", fireID, "agent_id", agent.ID, "holder", string(held.Kind))
-			return nil, rollback(createRollback{Stage: createStageRunIntent, Cause: err})
+			return nil, fmt.Errorf("failed to dispatch agent %q: %w", slug, err)
 		}
 		slog.Info("Scheduler: agent already starting; event skipped",
 			"eventID", fireID, "agent_id", agent.ID, "holder", string(held.Kind))
@@ -1027,12 +1035,24 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	if errors.Is(err, errStartClaimWrite) {
 		return nil, rollback(createRollback{Stage: createStageRunIntent, Cause: err})
 	}
+	if err != nil && !errors.Is(err, store.ErrDeleteInProgress) && errors.Is(err, errStartClaimLost) {
+		// Sweep S1: a lost claim after dispatch belongs to the superseding
+		// stop/reaper; never delete the row or release quotas unconditionally.
+		return nil, fmt.Errorf("failed to dispatch agent %q: %w", slug, err)
+	}
 	if err != nil && !errors.Is(err, store.ErrDeleteInProgress) &&
-		(errors.Is(err, errStartingWrite) || errors.Is(err, store.ErrClaimPredicate) || errors.Is(err, errStartClaimLost)) {
+		(errors.Is(err, errStartingWrite) || errors.Is(err, store.ErrClaimPredicate)) {
 		if len(hc.EventFile) > 0 {
 			return nil, rollback(createRollback{Stage: createStageRunIntent, Cause: err})
 		}
 		return nil, fmt.Errorf("failed to dispatch agent %q: %w", slug, err)
+	}
+	if err != nil && isUnknownDispatchOutcome(err) && !errors.Is(err, store.ErrDeleteInProgress) {
+		// V2-1: keep agent row, credential, StartClaimUnconfirmed, and both
+		// quota reservations for the start-claim reaper.
+		slog.Warn("Scheduler: headless agent create outcome unknown; keeping for start-claim reaper",
+			"eventID", fireID, "agent_id", agent.ID, "error", err)
+		return agent, nil
 	}
 	if err != nil {
 		slog.Error("Scheduler: failed to dispatch agent creation",
@@ -1042,10 +1062,14 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 			"error", err,
 			"executor_kind", dispatchExecutor.Kind,
 			"executor_id", dispatchExecutor.ID)
+		var deleteRuntime func(context.Context) error
+		if !isStartQuotaError(err) {
+			deleteRuntime = dispatchDeleteFailedCreate(s.store, dispatcher, agent)
+		}
 		return nil, rollback(createRollback{
 			Stage:         createStageDispatch,
 			Cause:         err,
-			DeleteRuntime: dispatchDeleteFailedCreate(s.store, dispatcher, agent),
+			DeleteRuntime: deleteRuntime,
 		})
 	}
 
@@ -1099,15 +1123,6 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		}
 	} else if !s.scheduledChildLive(ctx, agent) {
 		return nil, fmt.Errorf("scheduled dispatch of agent %q: %w", slug, errScheduledChildDeletedDuringCreate)
-	} else if !s.preserveTerminalPhase(ctx, agent) {
-		// Persist the broker's synchronous create echo (including the
-		// resolved Profile recorded by store.ApplyBrokerAgentConfig) so
-		// subsequent starts and reincarnations read it from the store
-		// (ptone/scion#5149).
-		if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-			slog.Warn("Scheduler: failed to persist agent after dispatch",
-				"eventID", fireID, "agent_id", agent.ID, "error", err)
-		}
 	}
 
 	slog.Info("Scheduler: agent dispatched successfully",

@@ -3817,7 +3817,11 @@ func (s *Server) createAgentInProject(
 				// by syncDispatch, derived from the claim's context.
 				// An unknown outcome keeps the agent (keepUnknownOutcomeStart),
 				// so the dispatch keeps the credential it mints on one.
-				created, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+				created, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, createClaimOpts{
+					ReserveQuota:     true,
+					GatherEnv:        true,
+					PreserveTerminal: true,
+				}, func(ctx context.Context) (out *CreateDispatchResult, err error) {
 					err = syncDispatch(ctx, func(dctx context.Context) error {
 						out, err = dispatcher.DispatchAgentCreateWithGather(dctx, agent)
 						return err
@@ -3853,6 +3857,11 @@ func (s *Server) createAgentInProject(
 					// keep it for the start-claim reaper instead of
 					// rolling it back (ptone/scion#4817).
 					s.keepUnknownOutcomeStart(ctx, w, agent, createStageDispatchEnvGather, err, createAudit.ID, true, dispatchWarns.Warnings())
+					return
+				} else if isStartQuotaError(err) {
+					failCreate(createRollback{Stage: createStageDispatchEnvGather, Cause: err, DeleteRuntime: nil}, func() {
+						writeStartQuotaError(w, err)
+					})
 					return
 				} else if err != nil {
 					// Dispatch failed — clean up provisioned files on the broker
@@ -3911,22 +3920,16 @@ func (s *Server) createAgentInProject(
 						TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
 					})
 					return
-				} else {
-					if !s.preserveTerminalPhase(ctx, agent) {
-						if agent.Phase == string(state.PhaseCreated) {
-							agent.Phase = string(state.PhaseProvisioning)
-						}
-						if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-							warnings = append(warnings, "Failed to update agent phase: "+err.Error())
-						}
-					}
 				}
 			} else {
 				// The create runs under its start claim; the dispatch is bounded
 				// by syncDispatch, derived from the claim's context.
 				// An unknown outcome keeps the agent (keepUnknownOutcomeStart),
 				// so the dispatch keeps the credential it mints on one.
-				created, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+				created, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, createClaimOpts{
+					ReserveQuota:     true,
+					PreserveTerminal: true,
+				}, func(ctx context.Context) (out *CreateDispatchResult, err error) {
 					err = syncDispatch(ctx, func(dctx context.Context) error {
 						out, err = dispatcher.DispatchAgentCreateWithGather(dctx, agent)
 						return err
@@ -3962,6 +3965,11 @@ func (s *Server) createAgentInProject(
 					// keep it for the start-claim reaper instead of
 					// rolling it back (ptone/scion#4817).
 					s.keepUnknownOutcomeStart(ctx, w, agent, createStageDispatch, err, createAudit.ID, true, dispatchWarns.Warnings())
+					return
+				} else if isStartQuotaError(err) {
+					failCreate(createRollback{Stage: createStageDispatch, Cause: err, DeleteRuntime: nil}, func() {
+						writeStartQuotaError(w, err)
+					})
 					return
 				} else if err != nil {
 					// Dispatch failed — clean up provisioned files on the broker
@@ -4007,15 +4015,6 @@ func (s *Server) createAgentInProject(
 						MissingEnvVars(w, hubEnvGather.Needs, hubEnvGather)
 					})
 					return
-				} else {
-					if !s.preserveTerminalPhase(ctx, agent) {
-						if agent.Phase == string(state.PhaseCreated) {
-							agent.Phase = string(state.PhaseProvisioning)
-						}
-						if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-							warnings = append(warnings, "Failed to update agent phase: "+err.Error())
-						}
-					}
 				}
 			}
 		} else {
@@ -4718,7 +4717,9 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 	// dispatch bounded by syncDispatch, derived from the claim's context.
 	// An unknown outcome keeps the agent (keepUnknownOutcomeStart), so the
 	// dispatch keeps the credential it mints on one.
-	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+	finalized, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, createClaimOpts{
+		ReserveQuota: true,
+	}, func(ctx context.Context) (out *CreateDispatchResult, err error) {
 		err = syncDispatch(ctx, func(dctx context.Context) error {
 			out, err = dispatcher.DispatchFinalizeEnv(dctx, agent, req.Env)
 			return err
@@ -4730,6 +4731,9 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 	if s.writeStartClaimError(ctx, w, err, agent.ID) {
+		return
+	}
+	if writeStartQuotaError(w, err) {
 		return
 	}
 	if err != nil && isUnknownDispatchOutcome(err) && !errors.Is(err, store.ErrDeleteInProgress) {
@@ -4811,13 +4815,6 @@ func (s *Server) submitAgentEnv(w http.ResponseWriter, r *http.Request, projectI
 				"agent_id", agent.ID, "agent", agent.Name)
 			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
 			return
-		}
-		// Update agent phase from broker response
-		if agent.Phase == string(state.PhaseProvisioning) || agent.Phase == string(state.PhaseCreated) {
-			agent.Phase = string(state.PhaseRunning)
-		}
-		if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-			s.agentLifecycleLog.Warn("Failed to update agent phase after env submit", "agent_id", agent.ID, "error", err)
 		}
 	}
 

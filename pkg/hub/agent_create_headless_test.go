@@ -2018,19 +2018,12 @@ func TestHeadlessCreate_HomeFilesPendingBlocksConcurrentStart(t *testing.T) {
 		require.ErrorAs(t, err, &held, "ClaimHeldError must be returned (kills mutant m5)")
 		require.NotEmpty(t, createdID)
 
-		// The pending orphan agent must have been rolled back.
-		_, gErr := f.store.GetAgent(ctx, createdID)
-		assert.ErrorIs(t, gErr, store.ErrNotFound, "pending orphan agent must be rolled back on ClaimHeldError")
-
-		// Because the orphan agent row was rolled back, Live() sees the missing
-		// agent and lazily releases the bound subject claim so later events are
-		// not stuck busy (preserving P1c-2's post-commit claim invariant).
-		claims := trigger.NewSubjectClaims(f.store, f.store, time.Now)
-		live, liveErr := claims.Live(ctx, trigID, 0, "pr-held-1")
-		require.NoError(t, liveErr)
-		assert.Nil(t, live, "Live must see rolled-back agent is gone and release the claim")
-		_, claimErr := f.store.GetActiveTriggerSubjectClaim(ctx, trigID, 0, "pr-held-1")
-		assert.ErrorIs(t, claimErr, store.ErrNotFound, "bound subject claim must be lazily released after rollback")
+		// V3-2: another caller holds a start claim on the freshly committed row;
+		// createAgentHeadless must NOT hard-delete the row or release quotas out
+		// from under that active claim.
+		kept, gErr := f.store.GetAgent(ctx, createdID)
+		require.NoError(t, gErr, "row held by competing start claim must not be deleted on ClaimHeldError")
+		assert.NotEmpty(t, kept.StartClaimID)
 	})
 
 	t.Run("finalize_env_and_create_family_refused_while_home_files_pending", func(t *testing.T) {
