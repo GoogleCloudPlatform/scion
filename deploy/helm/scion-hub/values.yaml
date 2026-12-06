@@ -465,8 +465,8 @@ config:
   # to a file the chart does not render. Your file has to carry the key on the
   # right, or the hub uses its own default for it:
   #
-  #   auth.mode                  ->  server.auth.mode
-  #   auth.mode                  ->  server.auth.proxy.provider
+  #   auth.mode                          ->  server.auth.mode
+  #   auth.mode                          ->  server.auth.proxy.provider
   #   database.connMaxIdleTime           ->  server.database.conn_max_idle_time
   #   database.connMaxLifetime           ->  server.database.conn_max_lifetime
   #   database.maxIdleConns              ->  server.database.max_idle_conns
@@ -478,18 +478,20 @@ config:
   #   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
   #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #
-  # hub.hubId, rbac.agentNamespace, runtime.namespace and
-  # runtime.listAllNamespaces are the awkward ones, because they keep HALF their
-  # effect: they still name the pod annotation and still shape the RBAC the
-  # chart grants. Only their settings half disappears, so the failure is a hub
-  # whose RBAC and whose configuration disagree about which namespace it works
-  # in - and note that two different values above write the same settings key.
+  # hub.hubId, hub.terminationGracePeriodSeconds, rbac.agentNamespace,
+  # runtime.namespace and runtime.listAllNamespaces are the awkward ones,
+  # because they keep HALF their effect: they still name the pod annotation,
+  # set the pod terminationGracePeriodSeconds, and shape the RBAC the chart
+  # grants. Only their settings half disappears, so the failure is a hub whose
+  # Deployment or RBAC and whose configuration disagree about its grace period
+  # or which namespace it works in - and note that two different values above
+  # write the same settings key.
   #
   # The list is generated from the chart, not maintained by hand: hack/verify.sh
   # mutates every value in this file, renders, and requires each one that only
   # moves the settings document to appear here with the key it actually moved.
   # If you are reading this in a fork whose chart has drifted, run that script
-  # rather than trusting these eleven lines. The same list is printed on install by
+  # rather than trusting these twelve lines. The same list is printed on install by
   # NOTES.txt, from a single definition in templates/_helpers.tpl.
   #
   # Not listed, because they refuse rather than go quiet: config.extra,

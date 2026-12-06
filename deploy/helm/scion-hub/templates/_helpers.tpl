@@ -5290,7 +5290,7 @@ CLI arguments for `scion server start --role relay`.
 {{- $shadowable := list "HOME" "SCION_SERVER_HUB_CONDUIT_PEERSECRET" }}
 {{- range $entry := ($r.extraEnv | default (list)) }}
 {{- $name := toString (dig "name" "" $entry) }}
-{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS|RELAY)_" (upper $name)) (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) }}
+{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS|RELAY)_" (upper $name)) (and (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) (ne (upper $name) "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE")) }}
 {{- fail (printf "relay.extraEnv may not set %s: configure relay database, conduit and server.relay settings through the chart values instead." $name) }}
 {{- end }}
 {{- if has (upper $name) (list "SCION_SERVER_SESSION_SECRET" "SESSION_SECRET" "K_SERVICE") }}

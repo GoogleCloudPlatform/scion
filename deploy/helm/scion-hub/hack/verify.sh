@@ -274,12 +274,14 @@ NO_RENDERED_SETTINGS=(existing-secret)
 #        settings.yaml) when relay.database.user differs from database.user
 # 373 -> 375 for ptone/scion#10106: assert the capped S_max default line
 # (= 8 (with defaults: 4 + 2 + 2)) and negative-assert uncapped max(4, NumCPU).
-# 375 -> 383 for ptone/scion#7079: shutdown_grace rendered from
+# 375 -> 385 for ptone/scion#7079: shutdown_grace rendered from
 # terminationGracePeriodSeconds with a 10s margin (default 45 -> 35s, custom
 # 90 -> 80s, explicit null -> 35s, config.extra override -> 25s, hub.extraEnv
 # override -> omitted from settings.yaml, small grace 5 -> 1s, boundary grace
-# 10 -> 1s, and separate relay pod 45 -> 35s / 60 -> 50s).
-EXPECTED_TOTAL=383
+# 10 -> 1s, full-manifest separate relay pod 45 -> 35s / 60 -> 50s,
+# relay.extraEnv SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE override, and
+# assertRelayExtraEnv still rejecting other SCION_SERVER_HUB_CONDUIT_* vars).
+EXPECTED_TOTAL=385
 
 failures=0
 assertions=0
@@ -1093,18 +1095,35 @@ fi
 grace_relay_def="$WORK/grace-relay-default.yaml"
 grace_relay_60="$WORK/grace-relay-60.yaml"
 if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
-    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
-    -s templates/relay-secret-settings.yaml >"$grace_relay_def" 2>>"$_tcerr" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" >"$grace_relay_def" 2>>"$_tcerr" \
     && "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
     -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
-    --set relay.terminationGracePeriodSeconds=60 \
-    -s templates/relay-secret-settings.yaml >"$grace_relay_60" 2>>"$_tcerr" \
-    && [[ $(grep -cE '^          shutdown_grace: 35s$' "$grace_relay_def") -eq 1 ]] \
-    && [[ $(grep -cE '^          shutdown_grace: 50s$' "$grace_relay_60") -eq 1 ]]; then
-  pass "separate relay settings Secret renders shutdown_grace from relay.terminationGracePeriodSeconds (45 -> 35s, 60 -> 50s)"
+    --set relay.terminationGracePeriodSeconds=60 >"$grace_relay_60" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^      terminationGracePeriodSeconds: 45$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_def" | grep -cE '^          shutdown_grace: 35s$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^      terminationGracePeriodSeconds: 60$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_60" | grep -cE '^          shutdown_grace: 50s$') -eq 1 ]]; then
+  pass "separate relay full manifest renders terminationGracePeriodSeconds and shutdown_grace (45 -> 35s, 60 -> 50s)"
 else
-  fail "separate relay settings Secret did not render shutdown_grace 35s (default) and 50s (60s override)"
+  fail "separate relay full manifest did not render matching terminationGracePeriodSeconds and shutdown_grace (45 -> 35s, 60 -> 50s)"
 fi
+grace_relay_env="$WORK/grace-relay-env-override.yaml"
+if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set 'relay.extraEnv[0].name=SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE' \
+    --set 'relay.extraEnv[0].value=20s' >"$grace_relay_env" 2>>"$_tcerr" \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_env" | grep -cE '^            - name: SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-deployment\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_env" | grep -cE '^              value: 20s$') -eq 1 ]] \
+    && [[ $(awk '/^# Source: scion-hub\/templates\/relay-secret-settings\.yaml$/{p=1; next} /^---$/{p=0} p' "$grace_relay_env" | grep -cF 'shutdown_grace:') -eq 0 ]]; then
+  pass "separate relay full manifest allows SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in relay.extraEnv and omits shutdown_grace from relay settings Secret"
+else
+  fail "separate relay full manifest failed or did not omit shutdown_grace when SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv"
+fi
+expect_render_failure "relay.extraEnv still rejects other SCION_SERVER_HUB_CONDUIT_* vars" \
+  "relay.extraEnv may not set SCION_SERVER_HUB_CONDUIT_PEERAUTH" \
+  -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+  --set 'relay.extraEnv[0].name=SCION_SERVER_HUB_CONDUIT_PEERAUTH' \
+  --set 'relay.extraEnv[0].value=none'
 
 # --------------------------------------------------------------------------
 step "migration-rename-hazard: schema_version is present in every rendered settings.yaml"
