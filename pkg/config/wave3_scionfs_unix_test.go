@@ -230,9 +230,23 @@ func TestPaths_LeftoverRegularDotScionFileFallsThroughToBrokerWorkspaceConfig(t 
 		t.Fatal(err)
 	}
 
+	// Under D1 = "remove" (ptone/scion#11151, ptone/scion#11165), a leftover
+	// regular-file .scion marker fails fast with ErrRetiredProjectMarker until
+	// brokerlayout removes it.
+	if _, _, err := ResolveProjectPath(wsDir); !errors.Is(err, ErrRetiredProjectMarker) {
+		t.Fatalf("ResolveProjectPath(wsDir) with retired marker = %v, want ErrRetiredProjectMarker", err)
+	}
+	if _, _, err := RequireProjectPath(wsDir); !errors.Is(err, ErrRetiredProjectMarker) {
+		t.Fatalf("RequireProjectPath(wsDir) with retired marker = %v, want ErrRetiredProjectMarker", err)
+	}
+
+	// Once the retired marker is removed, resolution uses the broker-workspaces record.
+	if err := os.Remove(filepath.Join(wsDir, DotScion)); err != nil {
+		t.Fatal(err)
+	}
 	got, isGlobal, err := ResolveProjectPath(wsDir)
 	if err != nil {
-		t.Fatalf("ResolveProjectPath(wsDir) error: %v", err)
+		t.Fatalf("ResolveProjectPath(wsDir) after marker removal error: %v", err)
 	}
 	if isGlobal || got != wantExtDir {
 		t.Fatalf("ResolveProjectPath(wsDir) = (%q, %v), want (%q, false)", got, isGlobal, wantExtDir)
@@ -240,7 +254,7 @@ func TestPaths_LeftoverRegularDotScionFileFallsThroughToBrokerWorkspaceConfig(t 
 
 	got, isGlobal, err = RequireProjectPath(wsDir)
 	if err != nil {
-		t.Fatalf("RequireProjectPath(wsDir) error: %v", err)
+		t.Fatalf("RequireProjectPath(wsDir) after marker removal error: %v", err)
 	}
 	if isGlobal || got != wantExtDir {
 		t.Fatalf("RequireProjectPath(wsDir) = (%q, %v), want (%q, false)", got, isGlobal, wantExtDir)

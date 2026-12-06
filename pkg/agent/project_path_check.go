@@ -43,7 +43,8 @@ var ErrProjectPathNotInitialized = errors.New("project path not initialized")
 // (config.IsAgentStateConflict), so a caller that does not know it still
 // answers 409.
 type ProjectPathNotInitializedError struct {
-	Path string
+	Path  string
+	Cause error
 }
 
 func (e *ProjectPathNotInitializedError) Error() string {
@@ -65,19 +66,27 @@ func (e *ProjectPathNotInitializedError) Is(target error) bool {
 	return target == ErrProjectPathNotInitialized
 }
 
-// Unwrap makes the refusal an agent-state conflict.
-func (e *ProjectPathNotInitializedError) Unwrap() error { return config.ErrAgentStateConflict }
+// Unwrap makes the refusal an agent-state conflict while preserving any
+// underlying typed cause (such as config.ErrRetiredProjectMarker).
+func (e *ProjectPathNotInitializedError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{config.ErrAgentStateConflict, e.Cause}
+	}
+	return []error{config.ErrAgentStateConflict}
+}
 
 // resolveExplicitProjectDir resolves projectPath via config.GetResolvedProjectDir
-// and classifies a symlinked .scion refusal on a plain project's explicit path
-// as *ProjectPathNotInitializedError (HTTP 409, naming only the configured path).
+// and classifies a symlinked .scion or retired regular-file .scion marker on a
+// plain project's explicit path as *ProjectPathNotInitializedError (HTTP 409,
+// naming only the configured path) while preserving config.ErrRetiredProjectMarker
+// in the error chain.
 func resolveExplicitProjectDir(projectPath, workspace string, ownWorkspace bool) (string, error) {
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
 	if err != nil {
-		if errors.Is(err, scionfs.ErrSymlink) &&
+		if (errors.Is(err, scionfs.ErrSymlink) || errors.Is(err, config.ErrRetiredProjectMarker)) &&
 			projectPath != "" && projectPath != "global" && projectPath != "home" &&
 			workspace == "" && !ownWorkspace {
-			return "", &ProjectPathNotInitializedError{Path: projectPath}
+			return "", &ProjectPathNotInitializedError{Path: projectPath, Cause: err}
 		}
 		return "", err
 	}

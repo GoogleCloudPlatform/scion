@@ -15,6 +15,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -298,6 +299,43 @@ func ResolveProjectPath(path string) (string, bool, error) {
 	return abs, isGlobal, nil
 }
 
+// ErrRetiredProjectMarker reports a retired regular-file .scion marker
+// (pre-649de09b hub-managed project layout). Path resolution fails fast rather
+// than silently falling back to the bare project root.
+var ErrRetiredProjectMarker = errors.New("retired project marker file")
+
+// RetiredMarkerError describes a retired regular-file .scion marker at Path.
+type RetiredMarkerError struct {
+	Path string
+}
+
+func (e *RetiredMarkerError) Error() string {
+	return fmt.Sprintf("%s is a retired project marker file; the Runtime Broker migrates it at the next launch while experiment broker.layout_repair is on (run \"scion doctor\" on this host for details)", e.Path)
+}
+
+func (e *RetiredMarkerError) Unwrap() error {
+	return ErrRetiredProjectMarker
+}
+
+// ErrUnsupportedScionEntry reports a .scion path whose file type is neither a
+// directory, a symbolic link, nor a retired regular-file marker (e.g. a FIFO
+// or socket).
+var ErrUnsupportedScionEntry = errors.New("unsupported .scion entry")
+
+// UnsupportedScionEntryError describes an unsupported .scion entry at Path.
+type UnsupportedScionEntryError struct {
+	Path string
+	Mode os.FileMode
+}
+
+func (e *UnsupportedScionEntryError) Error() string {
+	return fmt.Sprintf("%s: %v (mode %s)", e.Path, ErrUnsupportedScionEntry, e.Mode)
+}
+
+func (e *UnsupportedScionEntryError) Unwrap() error {
+	return ErrUnsupportedScionEntry
+}
+
 // resolveProjectDirCandidate resolves a candidate project root or .scion path
 // without following symbolic links at a repo's .scion directory. A symlinked
 // global ~/.scion directory remains supported.
@@ -325,6 +363,10 @@ func resolveProjectDirCandidate(abs string) (string, error) {
 			}
 			return candidate, nil
 		}
+		if info.Mode().IsRegular() {
+			return "", &RetiredMarkerError{Path: candidate}
+		}
+		return "", &UnsupportedScionEntryError{Path: candidate, Mode: info.Mode()}
 	}
 
 	if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {

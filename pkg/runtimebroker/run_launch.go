@@ -266,6 +266,17 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 	// under the launching step (design §3.9).
 	currentStep = api.LaunchStepLaunching
 
+	// Step 1b: launch-time layout re-check before writing the launch marker.
+	// Fast path (no findings) takes no lock and performs zero writes.
+	layoutAgentName := lc.key.Slug
+	if layoutAgentName == "" {
+		layoutAgentName = api.Slugify(lc.opts.Name)
+	}
+	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(lc.req.ProjectSlug, lc.opts.ProjectPath), layoutAgentName, nil); sce != nil {
+		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, sce.Message, "")
+		return
+	}
+
 	// Step 2: write the shared marker (create launches only). There is no
 	// superseded launch to wait for here: the create already registered
 	// under the name and waited for any earlier start of it before

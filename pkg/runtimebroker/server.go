@@ -43,6 +43,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/appcache"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokerlayout"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -380,6 +381,12 @@ type Server struct {
 	moveBundleJobs atomic.Pointer[moveBundleJobRegistry]
 	moveBundleOnce sync.Once
 
+	// unverifiedMounts tracks running legacy containers held unverified after
+	// a startup/sweep volume check found a missing host bind source
+	// (ptone/scion#7171).
+	unverifiedMounts     atomic.Pointer[unverifiedMountRegistry]
+	unverifiedMountsOnce sync.Once
+
 	version string
 
 	// Workspace transfer and project delete steps, like workspaceDownload:
@@ -670,6 +677,12 @@ type Server struct {
 	nfsMountReconciler *NFSMountReconciler
 	// storageOverrides caches the StorageOverridesCheck result for /healthz.
 	storageOverrides storageOverridesCache
+	// layoutReport and layoutDegraded cache the broker's on-disk layout audit
+	// result (pkg/brokerlayout) for /healthz and launch-time re-check.
+	layoutReport       atomic.Pointer[brokerlayout.Report]
+	layoutDegraded     atomic.Bool
+	layoutRepairMuOnce sync.Once
+	layoutRepairMu     chan struct{}
 	// nfsHostOwned is set when nfsMountReconciler is the host mounter's:
 	// the host runs its loop, this server never does.
 	nfsHostOwned bool
@@ -1817,6 +1830,9 @@ func (s *Server) startServices(ctx context.Context, withListener bool) error {
 	// Migrate the global ~/.scion layout before scanning projects/ below.
 	if globalDir, err := config.GetGlobalDir(); err == nil {
 		config.MigrateLegacyGlobalLayoutOnce(globalDir, config.NewSlogReporter())
+		if err := s.scanBrokerLayoutAtStartup(globalDir); err != nil {
+			return err
+		}
 	} else {
 		slog.Warn("skipping legacy layout migration: could not resolve global directory", "error", err)
 	}

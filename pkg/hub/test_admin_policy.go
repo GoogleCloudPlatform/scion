@@ -92,6 +92,8 @@ var testAdminLegacyRoutePolicy = map[string]testAdminPolicy{
 	"admin.keys.status": testAdminPolicyDeny,
 	// Lifting a governance hold on one agent.
 	"agents.hold.lift": testAdminPolicyAllow,
+	// Acknowledging an unverified missing-bind-source hold on one agent.
+	"agents.acknowledgeMounts": testAdminPolicyAllow,
 	// Revoking one user's web sessions.
 	"users.sessions.revoke": testAdminPolicyAllow,
 }
@@ -442,6 +444,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.K8sNFSHome:                           testAdminPolicyDeny,
 	experiments.CloudRunNativeIdentity:               testAdminPolicyDeny,
 	experiments.CloudRunEphemeralAgents:              testAdminPolicyDeny,
+	experiments.BrokerLayoutRepair:                   testAdminPolicyDeny,
 	experiments.K8sWorkloadIdentitySetup:             testAdminPolicyDeny,
 	experiments.FlatRuntimeBrokers:                   testAdminPolicyDeny,
 	experiments.FlatCloudRunTarget:                   testAdminPolicyDeny,
@@ -572,7 +575,7 @@ func currentTestAdminPolicyInputs() testAdminPolicyInputs {
 
 // testAdminRequireAdminAtSites are the site names handlers pass to
 // requireAdminAt (the census pins this list against the code).
-var testAdminRequireAdminAtSites = []string{"agents.hold.lift", "users.sessions.revoke"}
+var testAdminRequireAdminAtSites = []string{"agents.acknowledgeMounts", "agents.hold.lift", "users.sessions.revoke"}
 
 // legacyAdminRouteIDs returns the RouteID of every RouteHubAdmin route
 // without a declared permission: the routes whose guard falls back to

@@ -97,6 +97,15 @@ func renameatNoIntr(oldDirFD int, oldName string, newDirFD int, newName string) 
 	}
 }
 
+func linkatNoIntr(oldDirFD int, oldName string, newDirFD int, newName string, flags int) error {
+	for {
+		err := unix.Linkat(oldDirFD, oldName, newDirFD, newName, flags)
+		if err != unix.EINTR {
+			return err
+		}
+	}
+}
+
 func fstatatNoIntr(dirfd int, name string, st *unix.Stat_t, flags int) error {
 	for {
 		err := unix.Fstatat(dirfd, name, st, flags)
@@ -870,6 +879,132 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, perm fs.FileMode) error {
 	}
 	cleanupTmp = false
 	_ = unix.Fsync(parentFD)
+	return nil
+}
+
+// WriteFileNoReplace writes data to rel below d via an O_EXCL temp file in the
+// pinned parent directory followed by fsync and linkat. Unlike WriteFileAtomic,
+// it never replaces an existing entry: if rel already exists (as any file type),
+// linkat fails with unix.EEXIST (matching fs.ErrExist) and the temp file is
+// unlinked.
+func (d *Dir) WriteFileNoReplace(rel string, data []byte, perm fs.FileMode) error {
+	parts, err := splitRel(rel, false)
+	if err != nil {
+		return err
+	}
+	rootFD, release, err := d.acquireFD()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	parentFD, owned, err := d.walkParent(rootFD, parts, "write_no_replace")
+	if err != nil {
+		return err
+	}
+	if owned {
+		defer func() { _ = unix.Close(parentFD) }()
+	}
+
+	leaf := parts[len(parts)-1]
+	target := joinDisplayPath(d.path, parts...)
+	callBeforeStepHook("write_no_replace", rel)
+
+	filePerm := effectiveFilePerm(perm, d.opts.Protection)
+	tmpFD, tmpName, err := createTempInDirFD(parentFD, filePerm)
+	if err != nil {
+		return &fs.PathError{Op: "openat", Path: target, Err: err}
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = unlinkatNoIntr(parentFD, tmpName, 0)
+		}
+	}()
+
+	if err := unix.Fchmod(tmpFD, filePerm); err != nil {
+		_ = unix.Close(tmpFD)
+		return &fs.PathError{Op: "fchmod", Path: target, Err: err}
+	}
+	if err := writeAllFD(tmpFD, data); err != nil {
+		_ = unix.Close(tmpFD)
+		return &fs.PathError{Op: "write", Path: target, Err: err}
+	}
+	if err := unix.Fsync(tmpFD); err != nil {
+		_ = unix.Close(tmpFD)
+		return &fs.PathError{Op: "fsync", Path: target, Err: err}
+	}
+	if err := unix.Close(tmpFD); err != nil {
+		return &fs.PathError{Op: "close", Path: target, Err: err}
+	}
+
+	callBeforeStepHook("write_no_replace_link", rel)
+	if err := linkatNoIntr(parentFD, tmpName, parentFD, leaf, 0); err != nil {
+		return &fs.PathError{Op: "linkat", Path: target, Err: err}
+	}
+	_ = unlinkatNoIntr(parentFD, tmpName, 0)
+	cleanupTmp = false
+	_ = unix.Fsync(parentFD)
+	return nil
+}
+
+// SetDirMode updates the permission bits of the directory pinned by d via
+// fchmod on its open descriptor (TOCTOU-safe). The caller is responsible for
+// preserving any special bits (setgid/sticky) it wants to keep.
+func (d *Dir) SetDirMode(mode uint32) error {
+	rootFD, release, err := d.acquireFD()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	callBeforeStepHook("fchmod", d.path)
+	if err := unix.Fchmod(rootFD, mode); err != nil {
+		return &fs.PathError{Op: "fchmod", Path: d.path, Err: err}
+	}
+	return nil
+}
+
+// RemoveRegularFile removes a single regular file rel below d without
+// following symlinks. Unlike Remove, it refuses symlinks (ErrSymlink),
+// directories and other non-regular files (ErrNotRegular), and files that fail
+// d's regular-file policy (e.g. hard links under RequireSingleLink).
+func (d *Dir) RemoveRegularFile(rel string) error {
+	parts, err := splitRel(rel, false)
+	if err != nil {
+		return err
+	}
+	rootFD, release, err := d.acquireFD()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	parentFD, owned, err := d.walkParent(rootFD, parts, "remove_regular")
+	if err != nil {
+		return err
+	}
+	if owned {
+		defer func() { _ = unix.Close(parentFD) }()
+	}
+
+	leaf := parts[len(parts)-1]
+	target := joinDisplayPath(d.path, parts...)
+	callBeforeStepHook("remove_regular", rel)
+
+	var st unix.Stat_t
+	if err := fstatatNoIntr(parentFD, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return &fs.PathError{Op: "fstatat", Path: target, Err: err}
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return fmt.Errorf("%w: %s", ErrSymlink, target)
+	}
+	if err := checkRegularFilePolicy(&st, d.opts.Policy, target); err != nil {
+		return err
+	}
+	if err := unlinkatNoIntr(parentFD, leaf, 0); err != nil {
+		return &fs.PathError{Op: "unlinkat", Path: target, Err: err}
+	}
 	return nil
 }
 

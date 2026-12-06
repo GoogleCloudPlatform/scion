@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 )
 
 // ---------------------------------------------------------------------------
@@ -349,7 +351,7 @@ func TestExternalBearer_AccessToken_RateLimitedBeyondBurst(t *testing.T) {
 
 	// Every request below uses a distinct token, so every one of them is a
 	// cache miss and must consult the rate limiter.
-	counting := &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{accessTokenErr: ErrGoogleInvalidCredential}}
+	counting := &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{accessTokenErr: googleid.ErrGoogleInvalidCredential}}
 	userStore := newFakeUserStore()
 	extStore := newMemExtIDStore()
 	resolver := NewGoogleIdentityResolver(userStore, extStore, alwaysAuthorized, nil, slog.Default())

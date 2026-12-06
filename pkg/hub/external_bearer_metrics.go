@@ -183,54 +183,6 @@ type ExternalBearerMetricsRecorder interface {
 	RecordExternalBearer(kind ExternalBearerKind, principal ExternalBearerPrincipal, outcome ExternalBearerOutcome)
 }
 
-// GoogleValidatorCacheResult is the "result" label on the
-// google_validator_cache counter, recorded by the caching decorator
-// (google_credential_cache.go) on every ValidateIDToken/ValidateAccessToken
-// call.
-type GoogleValidatorCacheResult string
-
-const (
-	// GoogleValidatorCacheHit is a live, successful cache entry.
-	GoogleValidatorCacheHit GoogleValidatorCacheResult = "hit"
-	// GoogleValidatorCacheMiss is a request not served from cache (the
-	// decorator found no live entry, cached or not, for this key), including
-	// a singleflight follower collapsed into another caller's in-flight
-	// upstream call. The count of actual upstream calls is therefore
-	// bounded above by, but not equal to, the miss count.
-	GoogleValidatorCacheMiss GoogleValidatorCacheResult = "miss"
-	// GoogleValidatorCacheNegativeHit is a live, negatively cached entry
-	// (one of the four errors allowed to be cached
-	// negatively).
-	GoogleValidatorCacheNegativeHit GoogleValidatorCacheResult = "negative_hit"
-)
-
-// googleValidatorCacheResults returns every valid GoogleValidatorCacheResult,
-// in a fixed order.
-func googleValidatorCacheResults() []GoogleValidatorCacheResult {
-	return []GoogleValidatorCacheResult{
-		GoogleValidatorCacheHit,
-		GoogleValidatorCacheMiss,
-		GoogleValidatorCacheNegativeHit,
-	}
-}
-
-// valid reports whether r is one of the named constants above. recordCache
-// (google_credential_cache.go) checks this before handing r to any recorder.
-func (r GoogleValidatorCacheResult) valid() bool {
-	switch r {
-	case GoogleValidatorCacheHit, GoogleValidatorCacheMiss, GoogleValidatorCacheNegativeHit:
-		return true
-	default:
-		return false
-	}
-}
-
-// GoogleValidatorCacheMetricsRecorder records a single cache lookup outcome.
-// Implementations must be safe for concurrent use.
-type GoogleValidatorCacheMetricsRecorder interface {
-	RecordGoogleValidatorCache(result GoogleValidatorCacheResult)
-}
-
 // GEExchangeOutcome is the "outcome" label on the ge_exchange.requests
 // counter, recorded by handleGEGoogleExchange for every POST request — the
 // endpoint's only routable method; a GET/HEAD gets a 405 and is not counted.

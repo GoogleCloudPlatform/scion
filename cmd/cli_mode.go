@@ -74,6 +74,11 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "project.export" and "project.import" (ptone/scion#1174,
 // decision OQ-10). Human-mode only: export carries non-sensitive env values and
 // hook scripts; import creates projects and accepts executable content.
+//
+// Deliberately absent: "agent" and "agent.acknowledge-mounts"
+// (ptone/scion#7171). Human/admin-only: acknowledging an unverified bind-mount
+// hold must never be callable by an agent token; Hub also enforces session-only
+// admin authorization.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,

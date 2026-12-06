@@ -67,6 +67,11 @@ const (
 	// route (1.1, 1.2, 2.1, 2.2) references a single frozen action name
 	// rather than each inventing their own string.
 	AgentActionKeys = "keys"
+
+	// AgentActionAcknowledgeMounts names the admin-only endpoint that runs a
+	// live bind-mount check and acknowledges a missing host bind source hold
+	// on a running legacy container (ptone/scion#7171).
+	AgentActionAcknowledgeMounts = "acknowledge-mounts"
 )
 
 // RuntimeBrokerAgentActionMethod returns the HTTP method for actions routed
@@ -76,7 +81,7 @@ func RuntimeBrokerAgentActionMethod(action string) (string, bool) {
 	switch action {
 	case AgentActionLogs, AgentActionStats, AgentActionHasPrompt:
 		return http.MethodGet, true
-	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys:
+	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts:
 		return http.MethodPost, true
 	default:
 		return "", false

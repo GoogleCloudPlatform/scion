@@ -500,8 +500,11 @@ func TestControlPathSweep_UnrecordedContainers(t *testing.T) {
 		t.Fatalf("after the first sweep, stopped = %v, want [bad] (a control-path source stops at once)", rt.stopped)
 	}
 	sw.tick(context.Background(), now.Add(controlPathSweepTick))
-	if strings.Join(rt.stopped, ",") != "bad,remote,absent" {
-		t.Fatalf("after the retry tick, stopped = %v, want [bad remote absent]; kept must keep running", rt.stopped)
+	if strings.Join(rt.stopped, ",") != "bad,remote" {
+		t.Fatalf("after the retry tick, stopped = %v, want [bad remote]; kept must keep running and absent must be held unverified", rt.stopped)
+	}
+	if _, held := sw.holds.CheckContainer(rt.Name(), "absent"); !held {
+		t.Fatal("expected absent container to be held unverified instead of stopped")
 	}
 }
 

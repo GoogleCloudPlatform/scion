@@ -5190,6 +5190,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 
 	case AgentRouteHoldLift:
 		s.handleAgentHoldLift(w, r, id)
+	case AgentRouteAcknowledgeMounts:
+		s.handleAgentAcknowledgeMounts(w, r, id)
 
 	case AgentRoutePendingConfig:
 		s.handleAgentPendingConfig(w, r, id)

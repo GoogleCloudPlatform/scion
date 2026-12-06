@@ -66,6 +66,9 @@ type controlPathSweeper struct {
 	// failures counts consecutive inspect or verify failures per runtime
 	// and container.
 	failures map[string]int
+	// holds tracks containers held unverified (or explicitly acknowledged)
+	// after a missing host bind source is detected on a pre-label container.
+	holds *unverifiedMountRegistry
 }
 
 // agentRef names a swept agent for markError.
@@ -74,10 +77,15 @@ type agentRef struct {
 }
 
 func newControlPathSweeper(runtimes func() []scionrt.Runtime, log *slog.Logger) *controlPathSweeper {
+	return newControlPathSweeperWithHolds(runtimes, log, newUnverifiedMountRegistry())
+}
+
+func newControlPathSweeperWithHolds(runtimes func() []scionrt.Runtime, log *slog.Logger, holds *unverifiedMountRegistry) *controlPathSweeper {
 	return &controlPathSweeper{
 		runtimes: runtimes,
 		log:      log,
 		failures: map[string]int{},
+		holds:    holds,
 		markError: func(a agentRef) {
 			if a.projectPath == "" {
 				return
@@ -163,6 +171,7 @@ func (sw *controlPathSweeper) sweep(ctx context.Context) {
 		}
 		delete(sw.failures, key)
 	}
+	sw.holds.Prune(seen, unlisted)
 }
 
 // failureKey identifies a container of a runtime in failures.
@@ -204,9 +213,37 @@ func (sw *controlPathSweeper) sweepRuntime(ctx context.Context, rt scionrt.Runti
 		switch {
 		case err == nil:
 			delete(sw.failures, key)
+			// Sticky hold (ptone/scion#7171 Decision B): an existing
+			// unacknowledged hold stays held until explicit operator
+			// acknowledgement, even if a path later reappears on the host.
 			continue
 		case errors.Is(err, brokercontrol.ErrControlPathMount):
-			// A confirmed violation or mismatch: stop now.
+			// A confirmed violation or mismatch: revoke any prior
+			// acknowledgement and keep the container actively held until
+			// sw.stop succeeds (sw.stop clears the hold once rt.Stop returns nil).
+			sw.holds.HoldUnacknowledged(rt.Name(), a, scionrt.BindMountsDigest(ib.Reported))
+		case errors.Is(err, scionrt.ErrMissingBindSource):
+			// Missing host bind source on a pre-label container: hold as
+			// unverified instead of stopping, without triggering 10s retry
+			// loops. If the container was previously acknowledged for the
+			// exact same (bindsDigest, missingIndices), Hold keeps the ack.
+			delete(sw.failures, key)
+			var mbe *scionrt.MissingBindSourceError
+			if errors.As(err, &mbe) {
+				digest := scionrt.BindMountsDigest(ib.Reported)
+				if sw.holds.Hold(rt.Name(), a, digest, mbe.MissingIndices) {
+					sw.log.Warn("control path sweep: holding agent as unverified because a host bind mount source is missing",
+						"agent", a.Name,
+						"slug", a.Slug,
+						"project_id", a.ProjectID,
+						"runtime", rt.Name(),
+						"container", a.ContainerID,
+						"volume_index", mbe.VolumeIndex,
+						"missing_indices", mbe.MissingIndices,
+					)
+				}
+			}
+			continue
 		default:
 			sw.failures[key]++
 			if sw.failures[key] < 2 {
@@ -236,6 +273,7 @@ func (sw *controlPathSweeper) stop(ctx context.Context, rt scionrt.Runtime, key,
 		return
 	}
 	delete(sw.failures, key)
+	sw.holds.ClearContainer(rt.Name(), containerID)
 	sw.markError(ref)
 	if sw.onStopped != nil {
 		sw.onStopped()
@@ -263,7 +301,7 @@ func (s *Server) startControlPathSweep(ctx context.Context) {
 		s.mu.Lock()
 		s.controlPathSweepCancel = cancel
 		s.mu.Unlock()
-		sw := newControlPathSweeper(s.sweptRuntimes, s.agentLifecycleLog)
+		sw := newControlPathSweeperWithHolds(s.sweptRuntimes, s.agentLifecycleLog, s.unverifiedMountTracker())
 		sw.onStopped = s.triggerSharedDirsMigrationRetry
 		go sw.run(loopCtx)
 	})

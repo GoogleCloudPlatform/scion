@@ -834,6 +834,38 @@ type ScopeReissuer interface {
 	ReissueScopes(ctx context.Context, agentID string, dryRun bool) (*ScopeReissueResult, error)
 }
 
+// AcknowledgeMountsResult is the response from
+// POST /api/v1/agents/{id}/acknowledge-mounts (ptone/scion#7171).
+type AcknowledgeMountsResult struct {
+	AgentID        string    `json:"agentId,omitempty"`
+	Status         string    `json:"status"`
+	Agent          string    `json:"agent"`
+	ContainerID    string    `json:"containerId,omitempty"`
+	MissingIndices []int     `json:"missingIndices,omitempty"`
+	BindsDigest    string    `json:"bindsDigest,omitempty"`
+	AcknowledgedBy string    `json:"acknowledgedBy,omitempty"`
+	AcknowledgedAt time.Time `json:"acknowledgedAt"`
+}
+
+// MountAcknowledger runs a live bind-mount check on an agent's container and
+// acknowledges a missing host bind source hold (hub admin only). It is a
+// separate interface so AgentService implementations outside this package are
+// not affected; the client's agent service implements it.
+type MountAcknowledger interface {
+	AcknowledgeMounts(ctx context.Context, agentID string) (*AcknowledgeMountsResult, error)
+}
+
+var _ MountAcknowledger = (*agentService)(nil)
+
+// AcknowledgeMounts calls POST /api/v1/agents/{id}/acknowledge-mounts.
+func (s *agentService) AcknowledgeMounts(ctx context.Context, agentID string) (*AcknowledgeMountsResult, error) {
+	resp, err := s.c.post(ctx, s.agentPath(agentID)+"/acknowledge-mounts", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[AcknowledgeMountsResult](resp)
+}
+
 // ScopeReissueWithheld is one candidate scope left out of the re-issued set.
 type ScopeReissueWithheld struct {
 	Scope string `json:"scope"`

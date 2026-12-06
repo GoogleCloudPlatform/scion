@@ -24,6 +24,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 )
 
 // ---------------------------------------------------------------------------
@@ -147,7 +149,7 @@ func TestGEExchangeMetrics_BadRequest_UnsupportedCredentialType(t *testing.T) {
 }
 
 func TestGEExchangeMetrics_InvalidCredential_ForgedToken(t *testing.T) {
-	validator := &fakeGoogleValidator{idTokenErr: ErrGoogleInvalidCredential}
+	validator := &fakeGoogleValidator{idTokenErr: googleid.ErrGoogleInvalidCredential}
 	userStore := newFakeUserStore()
 	svc := newTestExchangeService(validator, userStore)
 	fake := &fakeGEExchangeMetrics{}

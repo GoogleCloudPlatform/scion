@@ -382,7 +382,7 @@ func TestTestAdminPolicy_LegacyRoutesAndRoleGates(t *testing.T) {
 		}
 		return rec.Code
 	}
-	for _, site := range []string{"agents.hold.lift", "users.sessions.revoke"} {
+	for _, site := range []string{"agents.acknowledgeMounts", "agents.hold.lift", "users.sessions.revoke"} {
 		assert.Equal(t, http.StatusOK, run(superID, site), site)
 	}
 	for _, site := range []string{"admin.delegationAdoption", "admin.delegationAdoption.commits", "", "unknown.site"} {
