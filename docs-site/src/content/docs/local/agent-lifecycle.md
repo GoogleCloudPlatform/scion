@@ -110,6 +110,15 @@ the workspace or a mounted volume rather than under `/tmp` or the container root
 filesystem. Moving `/tmp` off the container overlay filesystem is tracked in
 [ptone/scion#1874](https://github.com/ptone/scion/issues/1874).
 
+On resume, the wake notice delivered to `task_flag` harnesses reflects what
+actually survived: on Docker/Podman (or Kubernetes with NFS home and workspace),
+it notes that the root filesystem and `/tmp` were reset while home, workspace,
+and mounted volumes were preserved; on Kubernetes without NFS home or
+workspace, it states that `$HOME` (including harness session history) and/or
+`/workspace` were reset — and for a fresh `clone-per-agent` clone, warns that
+unpushed local work was not preserved (also surfaced in the start warnings and
+broker log).
+
 ### `start` vs. `resume`
 
 `scion start` and `scion resume` have distinct responsibilities:
@@ -763,11 +772,18 @@ capability, with this caveat for other runtimes:
   survives the container being reclaimed, so suspend/resume and auto-suspend
   continue the harness session with no additional configuration. The same holds
   for any setup with a persistent or NFS-backed home.
-- **Kubernetes / Cloud Run** — these runtimes can have an ephemeral home. Without
-  durable home persistence, resume restarts the container but the harness session
-  **may not continue**. Durable home persistence (for example, object storage
-  such as GCS) is future work, and these runtimes are gated on NFS-style
-  persistence regardless — so do not assume full suspend/resume parity here yet.
+- **Kubernetes / Cloud Run** — these runtimes can have an ephemeral home and
+  workspace. On Kubernetes without NFS home storage, resume launches the harness
+  with a fresh session (`RunConfig.Resume = false`) and delivers a wake notice
+  stating what was reset vs. preserved. If the Runtime Broker's own local agent
+  state directory is also gone (for example after a stateless broker pod
+  restarts), Kubernetes resume re-provisions from the Hub template for
+  `clone-per-agent` (performing a fresh git clone with an explicit warning in
+  both the wake notice and broker/Hub start warnings that unpushed local work
+  was lost) and `empty-per-agent`. `shared` and `worktree-per-agent` fail closed
+  (`409 Conflict`) when broker state is missing unless NFS workspace storage is
+  configured, in which case broker metadata re-provisions against the surviving
+  NFS workspace. See [Kubernetes](/scion/hosted/ha/kubernetes/#preempted-and-evicted-status).
 
 ## See also
 

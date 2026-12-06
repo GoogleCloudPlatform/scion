@@ -354,21 +354,6 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			"agent", opts.Name, "run_id", opts.RunID, "error", listErr)
 	}
 
-	// If resuming, verify the agent exists before proceeding. Probe both
-	// worktree and shared-workspace layouts since this runs before the
-	// sharedWorkspace flag is folded into context.
-	if opts.Resume {
-		agentDir := config.ResolveAgentDir(projectDir, opts.Name)
-		dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
-			}
-			return nil, fmt.Errorf("cannot resume agent '%s': %w", opts.Name, err)
-		}
-		_ = dir.Close()
-	}
-
 	if opts.BrokerMode {
 		ctx = api.ContextWithBrokerMode(ctx)
 	}
@@ -400,6 +385,76 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	if opts.TemplateName != "" {
 		ctx = api.ContextWithTemplateName(ctx, opts.TemplateName)
 	}
+	if opts.HostedMode {
+		ctx = api.ContextWithHostedMode(ctx)
+	}
+
+	// Inspect broker-side agent state before GetAgent runs so we know whether
+	// this start is re-provisioning missing local state (or missing $HOME) and
+	// can enforce resume fail-closed guards consistently with GetAgent's state
+	// directory resolution (ptone/scion#5456). Route the directory probe
+	// through pkg/scionfs so symlink/permission policy refusals fail closed
+	// (#6634).
+	ctx, preAgentDir, preShared, preStateErr := withAgentStateDir(ctx, projectDir, opts.Name)
+	if preStateErr != nil {
+		return nil, preStateErr
+	}
+	reprovisioned := !agentStateProvisioned(preAgentDir)
+	localHomeExisted := true
+	if preDir, preOpenErr := scionfs.Open(preAgentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState}); preOpenErr != nil {
+		if !errors.Is(preOpenErr, fs.ErrNotExist) {
+			if opts.Resume {
+				return nil, fmt.Errorf("cannot resume agent '%s': %w", opts.Name, preOpenErr)
+			}
+		} else {
+			localHomeExisted = false
+		}
+	} else {
+		homePath := config.GetAgentHomePath(projectDir, opts.Name)
+		if filepath.Clean(filepath.Join(preAgentDir, "home")) == filepath.Clean(homePath) {
+			if _, homeStatErr := preDir.Lstat("home"); errors.Is(homeStatErr, fs.ErrNotExist) {
+				localHomeExisted = false
+			}
+		} else if homeParent, hpErr := scionfs.Open(filepath.Dir(homePath), scionfs.Options{Policy: scionfs.PolicyPrivateState}); hpErr != nil {
+			if errors.Is(hpErr, fs.ErrNotExist) {
+				localHomeExisted = false
+			}
+		} else {
+			if _, homeStatErr := homeParent.Lstat(filepath.Base(homePath)); errors.Is(homeStatErr, fs.ErrNotExist) {
+				localHomeExisted = false
+			}
+			_ = homeParent.Close()
+		}
+		_ = preDir.Close()
+	}
+
+	if opts.Resume && reprovisioned {
+		if !opts.BrokerMode {
+			return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
+		}
+		if !isKubernetesRuntime(m.Runtime.Name()) {
+			return nil, fmt.Errorf("%w: cannot resume agent '%s': broker-side state directory is missing; re-create the agent", config.ErrAgentStateDirUnavailable, opts.Name)
+		}
+		preSettings, _, _ := config.LoadEffectiveSettingsFor(ctx, projectDir)
+		emptyStart := isEmptyPerAgentStart(opts)
+		nfsWorkspace := hasMountableNFSWorkspaceBackend(preSettings, m.Runtime.Name(), opts, emptyStart)
+		resolvedMode := store.ResolveWorkspaceSharingMode(opts.Env["SCION_WORKSPACE_MODE"])
+		if emptyStart {
+			resolvedMode = store.SharingModeEmptyPerAgent
+		}
+		isSharedMode := preShared || resolvedMode == store.SharingModeSharedPlain
+		isWorktreeMode := resolvedMode == store.SharingModeWorktreePerAgent
+		if (isSharedMode || isWorktreeMode) && !nfsWorkspace {
+			modeLabel := string(resolvedMode)
+			if isSharedMode {
+				modeLabel = string(store.SharingModeSharedPlain)
+			}
+			return nil, fmt.Errorf("%w: cannot resume agent '%s' in %s mode when broker-side state is missing and NFS workspace storage is not configured; re-create the agent", config.ErrAgentStateDirUnavailable, opts.Name, modeLabel)
+		}
+		if isSharedMode && nfsWorkspace {
+			ctx = contextWithAllowSharedReprovision(ctx)
+		}
+	}
 
 	// Build inline config for GetAgent by merging the dispatch InlineConfig
 	// (which carries volumes, env, image, etc. from templates/harness configs)
@@ -418,9 +473,6 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 
 	util.Debugf("Start: calling GetAgent name=%s template=%q image=%q harnessConfig=%q projectPath=%q profile=%q",
 		opts.Name, opts.Template, opts.Image, opts.HarnessConfig, opts.ProjectPath, opts.Profile)
-	if opts.HostedMode {
-		ctx = api.ContextWithHostedMode(ctx)
-	}
 	// Collect the warnings for template environment keys GetAgent ignores
 	// (ptone/scion#4524); they join the start warnings below.
 	ctx, templateEnvWarns := withTemplateEnvWarnings(ctx)
@@ -2926,6 +2978,20 @@ authDone:
 	// opencode). Non-task_flag harnesses (claude, codex, grok-build, pi, ...)
 	// stay promptless (ptone/scion#8900).
 	//
+	// Compute actual home/workspace persistence across suspension so the
+	// harness session-resume flag and the #10922 wake notice both reflect
+	// reality (ptone/scion#5456).
+	resumePersistence := resumePersistenceFor(resumePersistenceInput{
+		Runtime:            m.Runtime.Name(),
+		HomeStorageBackend: homeStorageBackend,
+		WorkspacePlacement: workspacePlacement,
+		HasGitClone:        opts.GitClone != nil,
+		Reprovisioned:      reprovisioned,
+		LocalHomeExisted:   localHomeExisted,
+		Ephemeral:          opts.Persistence.IsEphemeral(),
+	})
+	effectiveHarnessResume := harnessResume(opts) && resumePersistence.HomePreserved
+
 	// On a message-triggered wake, hold the instruction back via
 	// OnDeferredResume so the harness starts promptless and the broker appends
 	// the wake instruction to the waking message(s) in one buffered delivery —
@@ -2946,9 +3012,9 @@ authDone:
 		}
 	}
 	if opts.Resume && task == "" && harnessUsesTaskFlag(h, finalScionCfg) {
-		standalone := harness.ResumePromptForPriorStatus(opts.PriorStatus)
+		standalone := harness.ResumePromptFor(opts.PriorStatus, resumePersistence)
 		if opts.WakeForMessage && opts.OnDeferredResume != nil {
-			deferredWake = harness.WakeResumeInstruction(opts.PriorStatus)
+			deferredWake = harness.WakeResumeInstructionFor(opts.PriorStatus, resumePersistence)
 			deferredStandalone = standalone
 			hasDeferredResume = true
 			if opts.OnDeferredResumePrepare != nil {
@@ -3056,6 +3122,25 @@ authDone:
 					warnings = append(warnings, notice)
 					relayedWarnings = append(relayedWarnings, notice)
 				}
+			}
+		}
+	}
+
+	if opts.Resume && !opts.Persistence.IsEphemeral() {
+		if resumeWarn := resumeStateLossWarning(reprovisioned, resumePersistence); resumeWarn != "" {
+			slog.Warn("Start: resumed agent with non-persistent or re-provisioned state",
+				"agent", opts.Name, "runtime", m.Runtime.Name(),
+				"reprovisioned", reprovisioned,
+				"home_preserved", resumePersistence.HomePreserved,
+				"workspace_preserved", resumePersistence.WorkspacePreserved,
+				"fresh_clone", resumePersistence.FreshClone,
+				"warning", resumeWarn)
+			warnings = append(warnings, resumeWarn)
+			relayedWarnings = append(relayedWarnings, resumeWarn)
+			if startNotice == "" {
+				startNotice = resumeWarn
+			} else {
+				startNotice = startNotice + "; " + resumeWarn
 			}
 		}
 	}
@@ -3261,7 +3346,7 @@ authDone:
 			return ""
 		}(),
 		Debug:  util.DebugEnabled(),
-		Resume: harnessResume(opts),
+		Resume: effectiveHarnessResume,
 		OnMemoryRestored: func() {
 			memoryRestored = true
 			cancelDeferredResume()
@@ -3588,6 +3673,96 @@ authDone:
 // kept and so always starts fresh (ptone/scion#7780).
 func harnessResume(opts api.StartOptions) bool {
 	return opts.Resume && !opts.Persistence.IsEphemeral()
+}
+
+type resumePersistenceInput struct {
+	Runtime            string
+	HomeStorageBackend string
+	WorkspacePlacement string
+	HasGitClone        bool
+	Reprovisioned      bool
+	LocalHomeExisted   bool
+	Ephemeral          bool
+}
+
+// resumePersistenceFor computes which parts of an agent's state actually
+// survived suspension so RunConfig.Resume and the #10922 wake notice both
+// match reality (ptone/scion#5456).
+func resumePersistenceFor(in resumePersistenceInput) harness.ResumePersistence {
+	if in.Ephemeral {
+		return harness.ResumePersistence{
+			HomePreserved:      false,
+			WorkspacePreserved: false,
+			FreshClone:         in.HasGitClone,
+		}
+	}
+	if isKubernetesRuntime(in.Runtime) {
+		homePreserved := in.HomeStorageBackend == runtime.HomeStorageNFS
+		workspacePreserved := in.WorkspacePlacement == api.WorkspacePlacementExport
+		return harness.ResumePersistence{
+			HomePreserved:      homePreserved,
+			WorkspacePreserved: workspacePreserved,
+			FreshClone:         !workspacePreserved && in.HasGitClone,
+		}
+	}
+	homePreserved := !in.Reprovisioned && in.LocalHomeExisted
+	workspacePreserved := in.WorkspacePlacement == api.WorkspacePlacementExport || !in.Reprovisioned
+	return harness.ResumePersistence{
+		HomePreserved:      homePreserved,
+		WorkspacePreserved: workspacePreserved,
+		FreshClone:         !workspacePreserved && in.HasGitClone,
+	}
+}
+
+// hasMountableNFSWorkspaceBackend reports whether the effective settings select
+// the NFS workspace backend (via startUsesNFSWorkspaceBackend) and, on
+// Kubernetes, configure a mountable share (pv_name or inline server+export).
+// Used before GetAgent to gate whether a missing broker-side agentDir in shared
+// or worktree-per-agent mode can safely re-provision on Kubernetes without
+// falling back to an ephemeral EmptyDir (ptone/scion#5456).
+func hasMountableNFSWorkspaceBackend(settings *config.VersionedSettings, runtimeName string, opts api.StartOptions, emptyPerAgent bool) bool {
+	if !startUsesNFSWorkspaceBackend(settings, opts, emptyPerAgent) {
+		return false
+	}
+	if isKubernetesRuntime(runtimeName) {
+		ws := settings.Server.EffectiveWorkspaceStorage()
+		if ws == nil || ws.NFS == nil || len(ws.NFS.Shares) == 0 {
+			return false
+		}
+		s := ws.NFS.Shares[0]
+		if !(runtime.NFSPodShare{ClaimName: s.PVName, Server: s.Server, Export: s.Export}).Mountable() {
+			return false
+		}
+	}
+	return true
+}
+
+// resumeStateLossWarning returns a user-visible warning when a non-ephemeral
+// resume re-provisions missing broker state or loses workspace state across
+// suspension (e.g. a fresh git clone on stateless Kubernetes).
+func resumeStateLossWarning(reprovisioned bool, p harness.ResumePersistence) string {
+	if !p.WorkspacePreserved && p.FreshClone {
+		if reprovisioned {
+			if p.HomePreserved {
+				return "Resumed agent after broker state was lost: re-provisioned broker metadata from template with a fresh git clone (unpushed local work was not preserved; home on shared storage was preserved)."
+			}
+			return "Resumed agent after local state was lost: re-provisioned from template with a fresh git clone (unpushed local work and prior harness session history were not preserved)."
+		}
+		return "Resumed agent with a fresh git clone: unpushed local work in the previous workspace was not preserved."
+	}
+	if !reprovisioned {
+		return ""
+	}
+	if p.WorkspacePreserved {
+		if !p.HomePreserved {
+			return "Resumed agent after broker state was lost: re-provisioned from template (prior harness session history was not preserved; workspace on shared storage was preserved)."
+		}
+		return "Resumed agent after broker state was lost: re-provisioned broker metadata from template (home and workspace on shared storage were preserved)."
+	}
+	if p.HomePreserved {
+		return "Resumed agent after broker state was lost: re-provisioned broker metadata from template with a fresh empty workspace (unpersisted workspace files were not preserved; home on shared storage was preserved)."
+	}
+	return "Resumed agent after local state was lost: re-provisioned from template with a fresh empty workspace (unpersisted workspace files and prior harness session history were not preserved)."
 }
 
 // resolvedK8sMetadataMode returns the effective GCP metadata mode ("assign",

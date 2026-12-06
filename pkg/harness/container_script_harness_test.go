@@ -256,6 +256,124 @@ func TestDefaultResumePrompt_MentionsSuspensionAndTmpReset(t *testing.T) {
 	}
 }
 
+func TestSuspendResetNotice(t *testing.T) {
+	tests := []struct {
+		name        string
+		persistence ResumePersistence
+		wantSub     []string
+		forbidSub   []string
+	}{
+		{
+			name:        "both home and workspace preserved",
+			persistence: ResumePersistence{HomePreserved: true, WorkspacePreserved: true},
+			wantSub:     []string{"root filesystem", "/tmp", "home, workspace, and mounted volumes are preserved"},
+			forbidSub:   []string{"freshly cloned", "unpushed", "session history"},
+		},
+		{
+			name:        "home reset workspace preserved",
+			persistence: ResumePersistence{HomePreserved: false, WorkspacePreserved: true},
+			wantSub:     []string{"root filesystem", "/tmp", "$HOME", "session history", "/workspace and mounted volumes were preserved"},
+			forbidSub:   []string{"home, workspace, and mounted volumes are preserved", "freshly cloned", "unpushed"},
+		},
+		{
+			name:        "home preserved workspace reset fresh clone",
+			persistence: ResumePersistence{HomePreserved: true, WorkspacePreserved: false, FreshClone: true},
+			wantSub:     []string{"root filesystem", "/tmp", "/workspace", "freshly cloned", "unpushed local work was not preserved", "$HOME and mounted volumes were preserved"},
+			forbidSub:   []string{"home, workspace, and mounted volumes are preserved", "session history"},
+		},
+		{
+			name:        "home preserved workspace reset empty",
+			persistence: ResumePersistence{HomePreserved: true, WorkspacePreserved: false, FreshClone: false},
+			wantSub:     []string{"root filesystem", "/tmp", "/workspace", "unpersisted workspace files were not preserved", "$HOME and mounted volumes were preserved"},
+			forbidSub:   []string{"home, workspace, and mounted volumes are preserved", "freshly cloned"},
+		},
+		{
+			name:        "both reset fresh clone",
+			persistence: ResumePersistence{HomePreserved: false, WorkspacePreserved: false, FreshClone: true},
+			wantSub:     []string{"root filesystem", "/tmp", "$HOME", "session history", "/workspace", "freshly cloned", "unpushed local work was not preserved", "mounted shared volumes were preserved"},
+			forbidSub:   []string{"home, workspace, and mounted volumes are preserved"},
+		},
+		{
+			name:        "both reset empty",
+			persistence: ResumePersistence{HomePreserved: false, WorkspacePreserved: false, FreshClone: false},
+			wantSub:     []string{"root filesystem", "/tmp", "$HOME", "session history", "/workspace", "unpersisted workspace files were not preserved", "mounted shared volumes were preserved"},
+			forbidSub:   []string{"home, workspace, and mounted volumes are preserved", "freshly cloned"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SuspendResetNotice(tc.persistence)
+			for _, sub := range tc.wantSub {
+				if !strings.Contains(got, sub) {
+					t.Errorf("SuspendResetNotice(%+v) = %q, want substring %q", tc.persistence, got, sub)
+				}
+			}
+			for _, sub := range tc.forbidSub {
+				if strings.Contains(got, sub) {
+					t.Errorf("SuspendResetNotice(%+v) = %q, must not contain %q", tc.persistence, got, sub)
+				}
+			}
+		})
+	}
+}
+
+func TestResumeAndWakePromptFor_Persistence(t *testing.T) {
+	ts := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	completed := &api.PriorStatus{Activity: "completed", Summary: "PR #123 opened", At: ts}
+	idle := &api.PriorStatus{Activity: "idle", Summary: "waiting", At: ts}
+	ephemeralClone := ResumePersistence{HomePreserved: false, WorkspacePreserved: false, FreshClone: true}
+	nfsWorkspaceOnly := ResumePersistence{HomePreserved: false, WorkspacePreserved: true}
+
+	t.Run("standalone nil prior fresh clone", func(t *testing.T) {
+		got := ResumePromptFor(nil, ephemeralClone)
+		if !strings.Contains(got, "fresh harness session") {
+			t.Errorf("got %q, want mention of fresh harness session", got)
+		}
+		if !strings.Contains(got, "unpushed local work was not preserved") {
+			t.Errorf("got %q, want unpushed work warning", got)
+		}
+		if strings.Contains(got, "home, workspace, and mounted volumes are preserved") {
+			t.Errorf("got %q, must not falsely claim home/workspace preserved", got)
+		}
+	})
+
+	t.Run("standalone completed prior nfs workspace", func(t *testing.T) {
+		got := ResumePromptFor(completed, nfsWorkspaceOnly)
+		if !strings.Contains(got, "Last reported status: task_completed") {
+			t.Errorf("got %q, want prior status clause", got)
+		}
+		if !strings.Contains(got, "/workspace and mounted volumes were preserved") {
+			t.Errorf("got %q, want workspace preserved notice", got)
+		}
+		if !strings.Contains(got, "do not repeat completed work") {
+			t.Errorf("got %q, want completed work guard", got)
+		}
+	})
+
+	t.Run("wake idle prior fresh clone", func(t *testing.T) {
+		got := WakeResumeInstructionFor(idle, ephemeralClone)
+		if !strings.Contains(got, "handle the message above") {
+			t.Errorf("got %q, want wake prefix", got)
+		}
+		if !strings.Contains(got, "unpushed local work was not preserved") {
+			t.Errorf("got %q, want unpushed work warning", got)
+		}
+		if !strings.Contains(got, "Last reported status: idle") {
+			t.Errorf("got %q, want prior status clause", got)
+		}
+	})
+
+	t.Run("both preserved matches legacy helpers", func(t *testing.T) {
+		both := ResumePersistence{HomePreserved: true, WorkspacePreserved: true}
+		if got, want := ResumePromptFor(completed, both), ResumePromptForPriorStatus(completed); got != want {
+			t.Errorf("ResumePromptFor(both) = %q, want %q", got, want)
+		}
+		if got, want := WakeResumeInstructionFor(idle, both), WakeResumeInstruction(idle); got != want {
+			t.Errorf("WakeResumeInstructionFor(both) = %q, want %q", got, want)
+		}
+	})
+}
+
 func TestContainerScriptHarness_GetCommand_ResumeNoTaskFlag(t *testing.T) {
 	// Harness WITHOUT task_flag: resume without task does NOT inject synthetic prompt.
 	dir := t.TempDir()
