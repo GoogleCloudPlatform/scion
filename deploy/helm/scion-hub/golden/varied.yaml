@@ -88,6 +88,8 @@ stringData:
         max_idle_conns: 7
         max_open_conns: 41
       hub:
+        conduit:
+          shutdown_grace: 35s
         hub_id: ci-varied
         hub_name: CI Varied Hub
       mode: hosted
@@ -274,7 +276,7 @@ spec:
       annotations:
         scion.io/hub-id: "ci-varied"
         checksum/env-config: 4769406357584f47a7d9dc65774946b58e075069d1cf6f71579ae011b94297fc
-        checksum/settings: 3609ccd2676261e57737fc766d28b6558b51d0eef8631bc5d630c1a0ac28747a
+        checksum/settings: 3b4698e3f01a90cb71a8ddfbaf450878fde18110ca3d5c6152e462f73f6117b0
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45

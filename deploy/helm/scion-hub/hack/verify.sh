@@ -274,7 +274,12 @@ NO_RENDERED_SETTINGS=(existing-secret)
 #        settings.yaml) when relay.database.user differs from database.user
 # 373 -> 375 for ptone/scion#10106: assert the capped S_max default line
 # (= 8 (with defaults: 4 + 2 + 2)) and negative-assert uncapped max(4, NumCPU).
-EXPECTED_TOTAL=375
+# 375 -> 383 for ptone/scion#7079: shutdown_grace rendered from
+# terminationGracePeriodSeconds with a 10s margin (default 45 -> 35s, custom
+# 90 -> 80s, explicit null -> 35s, config.extra override -> 25s, hub.extraEnv
+# override -> omitted from settings.yaml, small grace 5 -> 1s, boundary grace
+# 10 -> 1s, and separate relay pod 45 -> 35s / 60 -> 50s).
+EXPECTED_TOTAL=383
 
 failures=0
 assertions=0
@@ -1029,6 +1034,77 @@ fi
 expect_render_failure "hub.terminationGracePeriodSeconds=0" \
   "hub.terminationGracePeriodSeconds: Must be greater than or equal to 1" \
   "${BASE[@]}" --set hub.terminationGracePeriodSeconds=0
+
+# server.hub.conduit.shutdown_grace derived from terminationGracePeriodSeconds
+# with a 10s margin (ptone/scion#7079), clamped to 1s when <= 10, and never
+# overriding an explicit user value in config.extra or hub.extraEnv.
+if [[ $(settings_block "$grace_default" | grep -cE '^      shutdown_grace: 35s$') -eq 1 ]]; then
+  pass "default render sets server.hub.conduit.shutdown_grace to 35s (45s - 10s margin)"
+else
+  fail "default render did not set server.hub.conduit.shutdown_grace: 35s in settings.yaml"
+fi
+if [[ $(settings_block "$grace_user" | grep -cE '^      shutdown_grace: 80s$') -eq 1 ]]; then
+  pass "hub.terminationGracePeriodSeconds=90 renders server.hub.conduit.shutdown_grace: 80s"
+else
+  fail "hub.terminationGracePeriodSeconds=90 did not render server.hub.conduit.shutdown_grace: 80s"
+fi
+if [[ $(settings_block "$grace_null" | grep -cE '^      shutdown_grace: 35s$') -eq 1 ]]; then
+  pass "hub.terminationGracePeriodSeconds=null renders server.hub.conduit.shutdown_grace: 35s (default fallback)"
+else
+  fail "hub.terminationGracePeriodSeconds=null did not fall back to shutdown_grace: 35s"
+fi
+grace_override="$WORK/grace-override.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" --set config.extra.server.hub.conduit.shutdown_grace=25s >"$grace_override" 2>>"$_tcerr" \
+    && [[ $(settings_block "$grace_override" | grep -cE '^      shutdown_grace: 25s$') -eq 1 ]] \
+    && [[ $(settings_block "$grace_override" | grep -cF 'shutdown_grace:') -eq 1 ]]; then
+  pass "explicit config.extra server.hub.conduit.shutdown_grace=25s is respected without collision"
+else
+  fail "explicit config.extra server.hub.conduit.shutdown_grace=25s was overridden or rejected"
+fi
+grace_env_override="$WORK/grace-env-override.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" \
+    --set 'hub.extraEnv[0].name=SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE' \
+    --set 'hub.extraEnv[0].value=22s' >"$grace_env_override" 2>>"$_tcerr" \
+    && [[ $(settings_block "$grace_env_override" | grep -cF 'shutdown_grace:') -eq 0 ]]; then
+  pass "explicit SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv omits chart shutdown_grace from settings.yaml"
+else
+  fail "explicit SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv did not suppress chart shutdown_grace in settings.yaml"
+fi
+grace_small="$WORK/grace-small.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=5 >"$grace_small" 2>>"$_tcerr" \
+    && [[ $(grep -cE '^      terminationGracePeriodSeconds: 5$' "$grace_small") -eq 1 ]] \
+    && [[ $(settings_block "$grace_small" | grep -cE '^      shutdown_grace: 1s$') -eq 1 ]]; then
+  pass "small hub.terminationGracePeriodSeconds=5 clamps server.hub.conduit.shutdown_grace to 1s"
+else
+  fail "small hub.terminationGracePeriodSeconds=5 did not render terminationGracePeriodSeconds: 5 and shutdown_grace: 1s"
+fi
+grace_boundary="$WORK/grace-boundary.yaml"
+if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+    "${BASE[@]}" --set hub.terminationGracePeriodSeconds=10 >"$grace_boundary" 2>>"$_tcerr" \
+    && [[ $(grep -cE '^      terminationGracePeriodSeconds: 10$' "$grace_boundary") -eq 1 ]] \
+    && [[ $(settings_block "$grace_boundary" | grep -cE '^      shutdown_grace: 1s$') -eq 1 ]]; then
+  pass "boundary hub.terminationGracePeriodSeconds=10 clamps server.hub.conduit.shutdown_grace to 1s"
+else
+  fail "boundary hub.terminationGracePeriodSeconds=10 did not render terminationGracePeriodSeconds: 10 and shutdown_grace: 1s"
+fi
+grace_relay_def="$WORK/grace-relay-default.yaml"
+grace_relay_60="$WORK/grace-relay-60.yaml"
+if "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    -s templates/relay-secret-settings.yaml >"$grace_relay_def" 2>>"$_tcerr" \
+    && "$HELM" template tfha-gke-h3 "$CHART_DIR" --namespace "$NAMESPACE" \
+    -f "$CHART_DIR/ci/values-terraform-hub-gke-external.yaml" \
+    --set relay.terminationGracePeriodSeconds=60 \
+    -s templates/relay-secret-settings.yaml >"$grace_relay_60" 2>>"$_tcerr" \
+    && [[ $(grep -cE '^          shutdown_grace: 35s$' "$grace_relay_def") -eq 1 ]] \
+    && [[ $(grep -cE '^          shutdown_grace: 50s$' "$grace_relay_60") -eq 1 ]]; then
+  pass "separate relay settings Secret renders shutdown_grace from relay.terminationGracePeriodSeconds (45 -> 35s, 60 -> 50s)"
+else
+  fail "separate relay settings Secret did not render shutdown_grace 35s (default) and 50s (60s override)"
+fi
 
 # --------------------------------------------------------------------------
 step "migration-rename-hazard: schema_version is present in every rendered settings.yaml"

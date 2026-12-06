@@ -278,7 +278,7 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Seconds the kubelet waits after SIGTERM before it kills the hub pod. Default 45: the Hub's conduit drain (up to about 12s) and then the Runtime Broker's launch drain (up to 10s, within the broker's own 30s shutdown deadline) run before the launch reports are sent, and the Kubernetes default of 30s leaves that little margin. Shorter than about 25s can cut a slow drain off."
+          "description": "Seconds the kubelet waits after SIGTERM before it kills the hub pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace as max(1, terminationGracePeriodSeconds - 10)s (35s at the default 45) unless explicitly overridden via config.extra or SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv. Shorter than about 25s can cut a slow drain off."
         }
       }
     },
@@ -904,7 +904,8 @@
         },
         "terminationGracePeriodSeconds": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Seconds the kubelet waits after SIGTERM before it kills a relay pod. Default 45. The chart also renders server.hub.conduit.shutdown_grace in the relay settings Secret as max(1, relay.terminationGracePeriodSeconds - 10)s (35s at the default 45) unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE is set in relay.extraEnv."
         },
         "probes": {
           "type": "object",

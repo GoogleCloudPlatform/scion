@@ -323,15 +323,15 @@ hub:
     minAvailable: ""
     maxUnavailable: ""
   # Seconds the kubelet waits after SIGTERM before it kills the pod. This pod
-  # runs the Hub and the Runtime Broker in one process. On SIGTERM the Hub first
-  # drains conduit sessions (up to about 12s while
-  # server.hub.conduit.shutdown_grace is unset). The broker then refuses new
-  # launches and spends up to 10s ending the asynchronous launches in flight and
-  # reporting them failed (broker_restarted), within its own 30s shutdown
-  # deadline. The Kubernetes default of 30s fits that but with little margin; 45
-  # leaves room for the drain and its reports. A grace shorter than about 25s
-  # can cut a slow drain off; a launch it did not report is ended later by the
-  # Hub as broker_lost.
+  # runs the Hub and the Runtime Broker in one process. The chart also renders
+  # server.hub.conduit.shutdown_grace as (terminationGracePeriodSeconds - 10)s
+  # (35s at the default 45, matching the 10-second margin in server-config.md;
+  # clamped to 1s when terminationGracePeriodSeconds <= 10 so shutdown_grace
+  # stays > 0) so the whole-process shutdown budget fits inside the pod grace
+  # period. An explicit server.hub.conduit.shutdown_grace in config.extra or
+  # SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE in hub.extraEnv is respected and not
+  # overwritten. A grace shorter than about 25s can cut a slow drain off; a
+  # launch it did not report is ended later by the Hub as broker_lost.
   terminationGracePeriodSeconds: 45
 
 probes:
@@ -467,15 +467,16 @@ config:
   #
   #   auth.mode                  ->  server.auth.mode
   #   auth.mode                  ->  server.auth.proxy.provider
-  #   database.connMaxIdleTime   ->  server.database.conn_max_idle_time
-  #   database.connMaxLifetime   ->  server.database.conn_max_lifetime
-  #   database.maxIdleConns      ->  server.database.max_idle_conns
-  #   database.maxOpenConns      ->  server.database.max_open_conns
-  #   hub.hubId                  ->  server.hub.hub_id
-  #   hub.name                   ->  server.hub.hub_name
-  #   rbac.agentNamespace        ->  runtimes.kubernetes.namespace
-  #   runtime.listAllNamespaces  ->  runtimes.kubernetes.list_all_namespaces
-  #   runtime.namespace          ->  runtimes.kubernetes.namespace
+  #   database.connMaxIdleTime           ->  server.database.conn_max_idle_time
+  #   database.connMaxLifetime           ->  server.database.conn_max_lifetime
+  #   database.maxIdleConns              ->  server.database.max_idle_conns
+  #   database.maxOpenConns              ->  server.database.max_open_conns
+  #   hub.hubId                          ->  server.hub.hub_id
+  #   hub.name                           ->  server.hub.hub_name
+  #   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
+  #   rbac.agentNamespace                ->  runtimes.kubernetes.namespace
+  #   runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
+  #   runtime.namespace                  ->  runtimes.kubernetes.namespace
   #
   # hub.hubId, rbac.agentNamespace, runtime.namespace and
   # runtime.listAllNamespaces are the awkward ones, because they keep HALF their
@@ -1318,6 +1319,11 @@ relay:
   tolerations: []
   affinity: {}
   topologySpreadConstraints: []
+  # Seconds the kubelet waits after SIGTERM before killing a relay pod. The
+  # chart also renders server.hub.conduit.shutdown_grace in the relay settings
+  # Secret as (relay.terminationGracePeriodSeconds - 10)s (35s at the default
+  # 45, clamped to 1s when <= 10), unless SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE
+  # is set in relay.extraEnv.
   terminationGracePeriodSeconds: 45
 
   # HTTP probes on the relay Deployment target the relay role's health endpoint
