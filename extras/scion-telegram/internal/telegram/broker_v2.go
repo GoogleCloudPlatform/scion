@@ -793,6 +793,8 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 	privateCommands := []BotCommand{
 		{Command: "register", Description: "Link your Telegram account to your scion hub identity"},
 		{Command: "unregister", Description: "Remove your Telegram account link"},
+		{Command: "projects", Description: "List the projects you can use"},
+		{Command: "new", Description: "Create an agent: /new <project> <name> [template=<t>] <task>"},
 		{Command: "status", Description: "Show linked groups and registration status"},
 		{Command: "notifications", Description: "Manage agent notification subscriptions"},
 		{Command: "help", Description: "Show available commands"},
@@ -800,6 +802,8 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 	groupCommands := []BotCommand{
 		{Command: "setup", Description: "Link this group to a scion project"},
 		{Command: "agents", Description: "List agents in the linked project"},
+		{Command: "new", Description: "Create an agent: /new <name> [template=<t>] <task>"},
+		{Command: "projects", Description: "List the projects you can use"},
 		{Command: "default", Description: "Set the default agent"},
 		{Command: "settings", Description: "Configure group settings (observer mode, notifications)"},
 		{Command: "unlink", Description: "Unlink this group from its project"},
