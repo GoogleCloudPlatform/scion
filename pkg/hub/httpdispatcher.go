@@ -1777,7 +1777,16 @@ func dispatchProfile(agent *store.Agent) *string {
 // collector on ctx, if the caller attached one.
 func (d *HTTPAgentDispatcher) applyBrokerResponse(ctx context.Context, agent *store.Agent, resp *RemoteAgentResponse) {
 	d.forgetRuntimeTarget(ctx, agent)
-	if resp == nil {
+	if resp == nil || resp.Agent == nil {
+		// Clear any stale pre-dispatch ContainerStatus (e.g. "created") so
+		// callers never misread an empty/nil broker echo as a fresh "created"
+		// reply (ptone/scion#2028 F1/CE-6).
+		agent.ContainerStatus = ""
+		if resp != nil && d.debug {
+			d.log.Debug("applyBrokerResponse: broker response has nil Agent",
+				"agentName", agent.Name,
+			)
+		}
 		return
 	}
 	if resp.Agent != nil {
@@ -1805,10 +1814,6 @@ func (d *HTTPAgentDispatcher) applyBrokerResponse(ctx context.Context, agent *st
 		}
 		applyBrokerAgentConfig(agent, resp.Agent)
 		d.recordWorkspacePlacement(ctx, agent, resp.Agent.WorkspacePlacement)
-	} else if d.debug {
-		d.log.Debug("applyBrokerResponse: broker response has nil Agent",
-			"agentName", agent.Name,
-		)
 	}
 }
 
@@ -3097,6 +3102,18 @@ func (d *HTTPAgentDispatcher) deferredCreateWithGather(ctx context.Context, agen
 	if cr.Launch != nil {
 		return &CreateDispatchResult{Launch: cr.Launch}, nil
 	}
+	if cr.EnvRequirements == nil {
+		agent.ContainerStatus = cr.ContainerStatus
+		if cr.Phase != "" {
+			agent.Phase = cr.Phase
+		}
+		if cr.Activity != "" {
+			agent.Activity = cr.Activity
+		}
+		if cr.RuntimeState != "" {
+			agent.RuntimeState = cr.RuntimeState
+		}
+	}
 	return envReqsResult(cr.EnvRequirements), nil
 }
 
@@ -3355,6 +3372,16 @@ func (d *HTTPAgentDispatcher) deferredFinalizeEnv(ctx context.Context, agent *st
 	mergeAgentGatheredAsNeededKeys(agent, fr.GatheredAsNeededKeys)
 	if fr.Launch != nil {
 		return &CreateDispatchResult{Launch: fr.Launch}, nil
+	}
+	agent.ContainerStatus = fr.ContainerStatus
+	if fr.Phase != "" {
+		agent.Phase = fr.Phase
+	}
+	if fr.Activity != "" {
+		agent.Activity = fr.Activity
+	}
+	if fr.RuntimeState != "" {
+		agent.RuntimeState = fr.RuntimeState
 	}
 	return nil, nil
 }
@@ -5864,6 +5891,7 @@ func (d *HTTPAgentDispatcher) deferredStart(ctx context.Context, agent *store.Ag
 	if res.Launch != nil {
 		return &StartDispatchResult{Launch: res.Launch}, nil
 	}
+	agent.ContainerStatus = res.ContainerStatus
 	return nil, nil
 }
 

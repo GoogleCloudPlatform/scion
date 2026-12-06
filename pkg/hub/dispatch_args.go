@@ -224,6 +224,14 @@ type FinalizeEnvResult struct {
 	// (ptone/scion#10706), so the requesting node persists them on
 	// AppliedConfig.
 	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
+	// Phase, ContainerStatus, Activity, and RuntimeState carry the broker's
+	// synchronous post-dispatch status echo back to the requesting node so
+	// PersistSync inside createUnderClaim sees the fresh broker status
+	// (ptone/scion#2028 F1).
+	Phase           string `json:"phase,omitempty"`
+	ContainerStatus string `json:"containerStatus,omitempty"`
+	Activity        string `json:"activity,omitempty"`
+	RuntimeState    string `json:"runtimeState,omitempty"`
 }
 
 // CreateWithGatherResult is serialized into broker_dispatch.result by the owner.
@@ -238,6 +246,13 @@ type CreateWithGatherResult struct {
 	// env vars and environment secrets admitted by the owner's create gather
 	// (ptone/scion#10706).
 	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
+	// Phase, ContainerStatus, Activity, and RuntimeState carry the broker's
+	// synchronous post-dispatch status echo back to the requesting node
+	// (ptone/scion#2028 F1).
+	Phase           string `json:"phase,omitempty"`
+	ContainerStatus string `json:"containerStatus,omitempty"`
+	Activity        string `json:"activity,omitempty"`
+	RuntimeState    string `json:"runtimeState,omitempty"`
 }
 
 // LifecycleDispatchResult is serialized into broker_dispatch.result by the
@@ -258,12 +273,15 @@ type LifecycleDispatchResult struct {
 	// The agent reaches its success phase only when the launch ends, so
 	// the requester stops waiting once the row is done with it.
 	Launch *LaunchAccepted `json:"launch,omitempty"`
+	// ContainerStatus carries the broker's fresh synchronous ContainerStatus
+	// echo back to the requesting node (ptone/scion#2028 F1/N4).
+	ContainerStatus string `json:"containerStatus,omitempty"`
 }
 
 // marshalLifecycleResult returns the result for a completed start or restart
 // row: "" when there is nothing to carry, as before.
 func marshalLifecycleResult(r LifecycleDispatchResult) string {
-	if len(r.Warnings) == 0 && !r.DeleteWon && r.Launch == nil {
+	if len(r.Warnings) == 0 && !r.DeleteWon && r.Launch == nil && r.ContainerStatus == "" {
 		return ""
 	}
 	b, err := json.Marshal(r)

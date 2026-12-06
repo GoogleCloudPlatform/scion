@@ -413,7 +413,7 @@ func (s *Server) execDispatchStart(ctx context.Context, d store.BrokerDispatch) 
 	if err != nil {
 		return "", fmt.Errorf("dispatch start: %w", err)
 	}
-	return s.lifecycleDispatchResult(ctx, agent.ID, warns, res.AcceptedLaunch()), nil
+	return s.lifecycleDispatchResult(ctx, agent.ID, warns, res.AcceptedLaunch(), agent.ContainerStatus), nil
 }
 
 // lifecycleDispatchResult is the result a completed start or restart row
@@ -424,11 +424,12 @@ func (s *Server) execDispatchStart(ctx context.Context, d store.BrokerDispatch) 
 // DeleteWon only ends its wait for a success phase that will not come.
 // launch is the asynchronous launch the start was accepted as, or nil for a
 // synchronous start (ptone/scion#4669); it also ends the requester's wait.
-func (s *Server) lifecycleDispatchResult(ctx context.Context, agentID string, warns *dispatchWarnings, launch *LaunchAccepted) string {
+func (s *Server) lifecycleDispatchResult(ctx context.Context, agentID string, warns *dispatchWarnings, launch *LaunchAccepted, containerStatus string) string {
 	return marshalLifecycleResult(LifecycleDispatchResult{
-		Warnings:  warns.Warnings(),
-		DeleteWon: s.deleteWonAfterLanding(ctx, agentID),
-		Launch:    launch,
+		Warnings:        warns.Warnings(),
+		DeleteWon:       s.deleteWonAfterLanding(ctx, agentID),
+		Launch:          launch,
+		ContainerStatus: containerStatus,
 	})
 }
 
@@ -594,7 +595,7 @@ func (s *Server) execDispatchRestart(ctx context.Context, d store.BrokerDispatch
 	if err := dispatcher.DispatchAgentRestart(ctx, agent); err != nil {
 		return "", fmt.Errorf("dispatch restart: %w", err)
 	}
-	return s.lifecycleDispatchResult(ctx, agent.ID, warns, nil), nil
+	return s.lifecycleDispatchResult(ctx, agent.ID, warns, nil, agent.ContainerStatus), nil
 }
 
 func (s *Server) execDispatchDelete(ctx context.Context, d store.BrokerDispatch) (string, error) {
@@ -855,6 +856,10 @@ func (s *Server) execDispatchFinalizeEnv(ctx context.Context, d store.BrokerDisp
 		Launch:               finalized.AcceptedLaunch(),
 		Warnings:             warns.Warnings(),
 		GatheredAsNeededKeys: agentGatheredAsNeededKeys(agent),
+		Phase:                agent.Phase,
+		ContainerStatus:      agent.ContainerStatus,
+		Activity:             agent.Activity,
+		RuntimeState:         agent.RuntimeState,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal finalize_env result: %w", err)
@@ -901,6 +906,10 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 		Launch:               created.AcceptedLaunch(),
 		Warnings:             warns.Warnings(),
 		GatheredAsNeededKeys: agentGatheredAsNeededKeys(agent),
+		Phase:                agent.Phase,
+		ContainerStatus:      agent.ContainerStatus,
+		Activity:             agent.Activity,
+		RuntimeState:         agent.RuntimeState,
 	}
 	result, err := json.Marshal(cr)
 	if err != nil {
