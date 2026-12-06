@@ -130,8 +130,9 @@ func TestTriggerEnvV3_DynAdvisoryLint(t *testing.T) {
 }
 
 // TestTriggerEnvV3_DocsExamplesCompile guards R4-3 (ptone/scion#10050,
-// Amendment A1 §A1.2): every CEL code block and CLI `--where '...'` example in
-// the user-facing trigger documentation compiles cleanly under trigger env v3.
+// Amendment A1 §A1.2): every CEL code block and CLI `--where` example (both
+// single-quoted `--where '...'` and double-quoted `--where "..."`) in the
+// user-facing trigger documentation compiles cleanly under trigger env v3.
 func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 	require.Equal(t, 3, triggerrule.EnvironmentVersion)
 
