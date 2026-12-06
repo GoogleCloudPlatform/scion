@@ -485,7 +485,15 @@ func (s *authorizeService) authorizeDelegatedAgentMessage(ctx context.Context, s
 	if actor == nil {
 		return false, messageReasonSenderNotPermitted, nil
 	}
-	d := s.evaluateAgentMessageForSender(ctx, &storedAgentIdentity{agent: actor}, actor, target)
+	ids := s.identities()
+	if ids == nil {
+		return false, messageReasonSenderNotPermitted, nil
+	}
+	actorIdent := ids.StoredAgent(actor)
+	if actorIdent == nil {
+		return false, messageReasonSenderNotPermitted, nil
+	}
+	d := s.evaluateAgentMessageForSender(ctx, actorIdent, actor, target)
 	return d.Allowed, d.Reason, &d
 }
 
