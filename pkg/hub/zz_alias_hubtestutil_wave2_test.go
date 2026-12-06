@@ -53,11 +53,6 @@ func decodeAPIError(t *testing.T, body []byte) apiErrorBody {
 	return hubtestutil.DecodeAPIError(t, body)
 }
 
-func decodeErrorMessage(t *testing.T, body []byte) string {
-	t.Helper()
-	return hubtestutil.DecodeErrorMessage(t, body)
-}
-
 func decodeItems(t *testing.T, raw json.RawMessage) []map[string]json.RawMessage {
 	t.Helper()
 	return hubtestutil.DecodeItems(t, raw)
@@ -75,11 +70,6 @@ func decodeObject(t *testing.T, body []byte) map[string]json.RawMessage {
 
 func emptyKoanf() *koanf.Koanf {
 	return hubtestutil.EmptyKoanf()
-}
-
-func errorBody(t *testing.T, rec *httptest.ResponseRecorder) (string, map[string]interface{}) {
-	t.Helper()
-	return hubtestutil.ErrorBody(t, rec)
 }
 
 func findRecord(records []slog.Record, msg string) (slog.Record, bool) {

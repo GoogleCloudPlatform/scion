@@ -117,7 +117,8 @@ func urdUserExists(t *testing.T, s store.Store, id string) bool {
 func requireSystemBindingRefusal(t *testing.T, rec *httptest.ResponseRecorder, label string) {
 	t.Helper()
 	assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", label, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeForbidden, code, label)
 	assert.Equal(t, userDeleteSystemBindingReason, details["reason"], "%s: details.reason", label)
 }
@@ -279,7 +280,7 @@ func TestUserDeleteToken_LastProjectOwnerProtected(t *testing.T) {
 
 	rec := doRequestWithToken(t, srv, key, http.MethodDelete, "/api/v1/users/"+target, nil)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeLastOwner, code)
 	assert.True(t, urdUserExists(t, s, target))
 
@@ -440,7 +441,8 @@ func (h *urdHiddenBindingsStore) GetUser(ctx context.Context, id string) (*store
 func requireBindingStateDrift(t *testing.T, rec *httptest.ResponseRecorder, label string) {
 	t.Helper()
 	require.Equal(t, http.StatusConflict, rec.Code, "%s: %s", label, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeConflict, code, label)
 	assert.Equal(t, bindingStateDriftReason, details["reason"], "%s: details.reason", label)
 }
@@ -586,7 +588,7 @@ func TestUserDeleteToken_ForceUsesTokenAgentDelete(t *testing.T) {
 	deleteOnly := mintHubConfigToken(t, f.srv, admin, hubBoundary(), "user:delete")
 	rec := doRequestWithToken(t, f.srv, deleteOnly, http.MethodDelete, path, nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeUserDeleteForceForbidden, code)
 	_, err := f.s.GetUserDeletionByUser(context.Background(), f.dave.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound, "nothing written")

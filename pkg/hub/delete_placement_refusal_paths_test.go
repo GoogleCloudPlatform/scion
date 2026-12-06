@@ -136,7 +136,8 @@ func TestAgentDelete_JoinAnswersRememberedRefusalForItsClaim(t *testing.T) {
 	rec = httptest.NewRecorder()
 	require.True(t, f.srv.resolveJoinFromRow(rec, context.Background(), f.agent.ID, claim, true))
 	require.Equal(t, http.StatusConflict, rec.Code)
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeConflict, code, "an entry for another claim is not used")
 	assert.NotContains(t, details, "pinnedRuntimeTargetId")
 
@@ -144,7 +145,7 @@ func TestAgentDelete_JoinAnswersRememberedRefusalForItsClaim(t *testing.T) {
 	deletionPlacementRefusals.Delete(f.agent.ID)
 	rec = httptest.NewRecorder()
 	require.True(t, f.srv.resolveJoinFromRow(rec, context.Background(), f.agent.ID, claim, true))
-	code, _ = errorBody(t, rec)
+	code = decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeConflict, code, "no entry: the plain conflict")
 }
 

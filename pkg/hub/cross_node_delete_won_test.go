@@ -163,7 +163,8 @@ func TestCrossNodeLifecycle_DeleteWonAfterLanding_CarriesOwnerWarnings(t *testin
 					return
 				}
 				require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-				code, details := errorBody(t, rec)
+				apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+				code, details := apiErr.Code, apiErr.Details
 				assert.Equal(t, ErrCodeDeleteInProgress, code)
 				assert.Equal(t, agent.ID, details["agentId"])
 				assert.Equal(t, []interface{}{warning}, details["warnings"],

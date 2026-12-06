@@ -98,11 +98,11 @@ func TestListAgentsSorted_DirValidatedBeforeSort(t *testing.T) {
 	f := globalSortedSetup(t)
 	rec := doRequestAsUser(t, f.srv, f.admin, http.MethodGet, f.listPath("sort=bogus&dir=sideways"), nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Equal(t, "invalid dir", decodeErrorMessage(t, rec.Body.Bytes()))
+	assert.Equal(t, "invalid dir", decodeAPIError(t, rec.Body.Bytes()).Error.Message)
 
 	rec = doRequestAsUser(t, f.srv, f.admin, http.MethodGet, f.listPath("sort=bogus&dir=asc"), nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Equal(t, "invalid sort", decodeErrorMessage(t, rec.Body.Bytes()))
+	assert.Equal(t, "invalid sort", decodeAPIError(t, rec.Body.Bytes()).Error.Message)
 }
 
 // --- legacy byte identity --------------------------------------------------

@@ -378,7 +378,8 @@ func TestForceDeleteUser_StoppingRefusals(t *testing.T) {
 	}{{http.MethodDelete, nil}, {http.MethodPatch, map[string]interface{}{"status": "active"}}, {http.MethodPatch, map[string]interface{}{"displayName": "D"}}} {
 		rec := doRequest(t, f.srv, tc.method, "/api/v1/users/"+f.dave.ID, tc.body)
 		require.Equal(t, http.StatusConflict, rec.Code, "%s: %s", tc.method, rec.Body.String())
-		code, details := errorBody(t, rec)
+		apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+		code, details := apiErr.Code, apiErr.Details
 		assert.Equal(t, ErrCodeUserDeletionInProgress, code)
 		assert.Equal(t, v.DeletionID, details["deletionId"])
 	}
@@ -409,7 +410,8 @@ func TestForceDeleteUser_ForbiddenWritesNothing(t *testing.T) {
 
 	rec := doRequestAsUser(t, srv, actor, http.MethodDelete, "/api/v1/users/"+target.ID+"?force=true", nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeUserDeleteForceForbidden, code)
 	agents, _ := details["agents"].([]interface{})
 	require.Len(t, agents, 1)
@@ -479,7 +481,7 @@ func TestForceDeleteUser_BlockersChangedRoute409(t *testing.T) {
 
 	rec := f.forceDelete(t)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeUserDeleteBlockersChanged, code)
 	u, err := f.s.GetUser(ctx, f.dave.ID)
 	require.NoError(t, err)
@@ -504,7 +506,7 @@ func TestForceDeleteUser_LastOwnerStillRefused(t *testing.T) {
 
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/users/"+daveID+"?force=true", nil)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeLastOwner, code)
 	u, err := s.GetUser(ctx, daveID)
 	require.NoError(t, err)
@@ -755,7 +757,8 @@ func TestForceDeleteUser_OneForbiddenAgentRefusesAll(t *testing.T) {
 
 	rec := doRequestAsUser(t, srv, actor, http.MethodDelete, "/api/v1/users/"+target.ID+"?force=true", nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeUserDeleteForceForbidden, code)
 	agents, _ := details["agents"].([]interface{})
 	require.Len(t, agents, 1, "only the agent the caller may not delete is named: %v", agents)

@@ -208,7 +208,7 @@ func TestHostGitAccess_PullSSHRefused(t *testing.T) {
 
 				code, body := hostGitPull(t, srv, p.ID)
 				require.Equal(t, http.StatusUnprocessableEntity, code, body)
-				assert.Equal(t, sshRefusalWant(tc.edge, withSecret), decodeErrorMessage(t, []byte(body)))
+				assert.Equal(t, sshRefusalWant(tc.edge, withSecret), decodeAPIError(t, []byte(body)).Error.Message)
 				assert.False(t, sshRan(t, record), "git must not reach ssh")
 				assert.Len(t, hostGitInvocations(t, gitLog), gitRuns, "git must not run")
 			})

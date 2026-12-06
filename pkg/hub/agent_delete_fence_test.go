@@ -161,7 +161,7 @@ func TestDeleteFence_StaleDispatchIsNotActedOn(t *testing.T) {
 			view := store.ComputeAgentDeletion(got, time.Now())
 			require.NotNil(t, view)
 			assert.Equal(t, store.DeletionCodeAbandoned, view.Code, "the claim reads abandoned")
-			_, details := errorBody(t, rec)
+			details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 			assert.Equal(t, store.DeletionCodeAbandoned, details["deletionCode"])
 			assert.Contains(t, rec.Body.String(), "after its deadline", "a stale-specific message")
 		})

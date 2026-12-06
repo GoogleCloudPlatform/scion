@@ -61,7 +61,7 @@ func assertSlugReserved(t *testing.T, rec *httptest.ResponseRecorder, slug strin
 func assertGlobalNameReserved(t *testing.T, rec *httptest.ResponseRecorder, field, value string) {
 	t.Helper()
 	require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeGlobalNameReserved, code, "body: %s", rec.Body.String())
 	assert.Contains(t, rec.Body.String(), value)
 	assert.Contains(t, rec.Body.String(), `"reason":"shadows_global"`)

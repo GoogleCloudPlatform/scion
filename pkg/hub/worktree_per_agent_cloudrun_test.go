@@ -230,7 +230,7 @@ func TestWorktreePerAgent_CloudRun_CreateRefused412AndSupportedModesPass(t *test
 		})
 		require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
 		require.Contains(t, rec.Body.String(), ErrCodeUnsupportedCapability)
-		msg := decodeErrorMessage(t, rec.Body.Bytes())
+		msg := decodeAPIError(t, rec.Body.Bytes()).Error.Message
 		require.Contains(t, msg, broker.Name)
 		require.Contains(t, msg, `"Worktree per agent" (worktree-per-agent)`)
 		require.Contains(t, msg, "clone-per-agent")

@@ -98,7 +98,8 @@ func TestAgentDelete_PlacementBackstopRefusesUnderForceAndBestEffort(t *testing.
 
 			r := f.del(t, tc.query)
 			require.Equal(t, http.StatusConflict, r.rec.Code, r.rec.Body.String())
-			code, details := errorBody(t, r.rec)
+			apiErr := decodeAPIError(t, r.rec.Body.Bytes()).Error
+			code, details := apiErr.Code, apiErr.Details
 			assert.Equal(t, ErrCodeRuntimeTargetPinStale, code, "the refusal's own code (ptone/scion#4958)")
 			assert.Equal(t, store.DeletionCodePlacementConflict, details["deletionCode"])
 			assert.Contains(t, r.rec.Body.String(), "saved placement is inconsistent")
@@ -328,7 +329,7 @@ func TestEnvGatherRecreate_PlacementPreCheckBeforeIntent(t *testing.T) {
 	body := map[string]interface{}{"name": a.Name, "projectId": f.project.ID, "template": "claude", "gatherEnv": true, "cleanupMode": "force"}
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", body)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeRuntimeTargetPinStale, code)
 	assert.False(t, f.client.deleteCalled, "nothing is dispatched")
 	after := mustGetAgent(t, f.s, a.ID)
@@ -390,7 +391,7 @@ func TestEnvGatherRecreate_PlacementRefusalNotOverriddenByForce(t *testing.T) {
 			}
 			rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents", body)
 			require.Equal(t, http.StatusConflict, rec2.Code, rec2.Body.String())
-			code, _ := errorBody(t, rec2)
+			code := decodeAPIError(t, rec2.Body.Bytes()).Error.Code
 			assert.Equal(t, ErrCodeRuntimeTargetPinStale, code)
 			_, err := st.GetAgent(ctx, oldID)
 			require.NoError(t, err, "the provisioning row is kept")

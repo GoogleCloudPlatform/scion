@@ -117,7 +117,8 @@ func TestAgentDeleteEngine_BrokerFailureRollsBack(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 	assert.Less(t, time.Since(start), 3*time.Second, "answered within the stub's latency, not at deleteSyncWait")
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeRuntimeError, code)
 	assert.Equal(t, store.DeletionCodeRuntimeError, details["deletionCode"])
 	assert.Contains(t, rec.Body.String(), "broker boom")
@@ -450,7 +451,7 @@ func TestAgentDeleteEngine_PanicAbandonsPromptly(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 	assert.Less(t, time.Since(start), 3*time.Second)
-	_, details := errorBody(t, rec)
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeAbandoned, details["deletionCode"])
 
 	got := mustGetAgent(t, s, agent.ID)

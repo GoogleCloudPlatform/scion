@@ -89,7 +89,8 @@ func TestManagedDelete_CloudCleanupError_RollsBack(t *testing.T) {
 
 			rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-			code, details := errorBody(t, rec)
+			apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+			code, details := apiErr.Code, apiErr.Details
 			assert.Equal(t, ErrCodeRuntimeError, code)
 			assert.Equal(t, store.DeletionCodeRuntimeError, details["deletionCode"])
 			assert.Contains(t, rec.Body.String(), tc.want)

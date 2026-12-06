@@ -115,7 +115,7 @@ func TestCreateAgent_EmptyPerAgent_412MessageNamesBrokerAndAlternatives(t *testi
 		ProjectID: project.ID,
 	})
 	require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
-	msg := decodeErrorMessage(t, rec.Body.Bytes())
+	msg := decodeAPIError(t, rec.Body.Bytes()).Error.Message
 	require.Equal(t, "broker "+broker.Name+" "+brokerLacksEmptyPerAgentDetail, msg)
 	require.Contains(t, msg, `"Empty directory per agent"`)
 	require.Contains(t, msg, "Cloud Run and Substrate brokers")

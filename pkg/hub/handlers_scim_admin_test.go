@@ -466,7 +466,7 @@ func TestSCIMServerConfig_GenericPathRefused(t *testing.T) {
 	requireRefused := func(rec *httptest.ResponseRecorder, what string) {
 		t.Helper()
 		require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", what, rec.Body.String())
-		code, _ := errorBody(t, rec)
+		code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 		assert.Equal(t, "validation_failed", code, what)
 		assert.Contains(t, rec.Body.String(), "PUT /api/v1/admin/scim/config", what)
 	}
@@ -599,7 +599,7 @@ func TestSCIMAdminAPI_ConfigStrictCASAndAuditFirst(t *testing.T) {
 	require.NoError(t, err)
 	rec = putConfig(map[string]any{"max_tokens": 5})
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, "revision_conflict", code)
 	row, err := s.GetHubSetting(ctx, opsettings.SCIMSectionName)
 	require.NoError(t, err)

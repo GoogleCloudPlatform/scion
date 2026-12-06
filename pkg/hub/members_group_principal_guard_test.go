@@ -96,7 +96,8 @@ func projectRoleDef(t *testing.T, s store.Store, name string) *store.RoleDefinit
 func requireMembersGroupRefusal(t *testing.T, rec *httptest.ResponseRecorder, wantCode, groupID string) {
 	t.Helper()
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, wantCode, code, rec.Body.String())
 	require.NotNil(t, details, "details must be present: %s", rec.Body.String())
 	assert.Equal(t, projectMembersGroupDetailReason, details["reason"], rec.Body.String())
@@ -307,7 +308,7 @@ func TestMembersGroupPrincipalGuard_AdminRoleBindingUnauthorizedActor(t *testing
 
 			rec := doRequestAsUser(t, f.srv, xReader, http.MethodPost, "/api/v1/admin/role-bindings", body)
 			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-			_, details := errorBody(t, rec)
+			details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 			assert.NotContains(t, details, "groupId", rec.Body.String())
 			assert.NotContains(t, rec.Body.String(), g.ID, "the body must not name the group")
 			requireNoGroupBindings(t, f.s, g.ID)
@@ -317,7 +318,8 @@ func TestMembersGroupPrincipalGuard_AdminRoleBindingUnauthorizedActor(t *testing
 				"the actor must hold no role on Y")
 			rec = doRequestAsUser(t, f.srv, f.creator, http.MethodPost, "/api/v1/admin/role-bindings", body)
 			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			code, details := errorBody(t, rec)
+			apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+			code, details := apiErr.Code, apiErr.Details
 			assert.Equal(t, ErrCodeInvalidRequest, code, rec.Body.String())
 			assert.NotContains(t, details, "groupId", rec.Body.String())
 			assert.NotContains(t, rec.Body.String(), g.ID, "the body must not name the group")

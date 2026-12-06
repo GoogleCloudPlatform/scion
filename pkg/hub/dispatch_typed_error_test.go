@@ -60,7 +60,8 @@ func requireSkillRelay(t *testing.T, err error) {
 	require.True(t, relaySkillResolutionError(rec, err), "error is not the broker's typed skill error: %v", err)
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
 	assert.Equal(t, "30", rec.Header().Get("Retry-After"))
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, skillResolutionErrorCode, code)
 	assert.Equal(t, "rate_limited", details["cause"])
 	assert.Contains(t, rec.Body.String(), "could not be resolved: rate limited")
@@ -104,7 +105,7 @@ func TestCrossNodeStart_RelaysRuntimeUnavailable(t *testing.T) {
 	require.True(t, writeBrokerRuntimeUnavailable(rec, err, "docker"), "error is not the broker's runtime_unavailable: %v", err)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.Equal(t, "17", rec.Header().Get("Retry-After"))
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, brokerCodeRuntimeUnavailable, code)
 }
 
@@ -240,7 +241,7 @@ func TestCrossNodeDataOps_RelayTypedBrokerError(t *testing.T) {
 		rec := httptest.NewRecorder()
 		dispatchCreateErrorResponse(rec, err, f.agent.ID)
 		assert.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
-		code, _ := errorBody(t, rec)
+		code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 		assert.Equal(t, skillResolutionErrorCode, code)
 	})
 	t.Run("finalize_env", func(t *testing.T) {
@@ -484,7 +485,8 @@ func TestCrossNodeFinalizeEnvHandler_RelaysEnvStillMissing(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+agent.ProjectID+"/agents/"+agent.Slug+"/env",
 		map[string]interface{}{"env": map[string]string{"A_KEY": "v"}})
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeMissingEnvVars, code)
 	assert.Equal(t, []interface{}{"B_KEY"}, details["missingKeys"])
 	gather, ok := details["envGather"].(map[string]interface{})
@@ -570,7 +572,8 @@ func TestCrossNodeStartHandler_RelaysTypedSkillError(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+string(api.AgentActionStart), nil)
 	require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
 	assert.Equal(t, "30", rec.Header().Get("Retry-After"))
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, skillResolutionErrorCode, code)
 	assert.Equal(t, "rate_limited", details["cause"])
 }
@@ -582,7 +585,7 @@ func TestCrossNodeStopHandler_RelaysRuntimeUnavailable(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+string(api.AgentActionStop), nil)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 	assert.Equal(t, "17", rec.Header().Get("Retry-After"))
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, brokerCodeRuntimeUnavailable, code)
 }
 
@@ -606,7 +609,7 @@ func TestCrossNodeFinalizeEnvHandler_RelaysHubRefusals(t *testing.T) {
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+agent.ProjectID+"/agents/"+agent.Slug+"/env",
 				map[string]interface{}{"env": map[string]string{"A_KEY": "v"}})
 			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-			code, _ := errorBody(t, rec)
+			code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 			assert.Equal(t, tc.wantCode, code)
 		})
 	}
@@ -622,7 +625,8 @@ func TestCrossNodeCreate_RelaysDeleteInProgress(t *testing.T) {
 	rec := httptest.NewRecorder()
 	dispatchCreateErrorResponse(rec, err, f.agent.ID)
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	code, details := errorBody(t, rec)
+	apiErr := decodeAPIError(t, rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeDeleteInProgress, code)
 	assert.Equal(t, f.agent.ID, details["agentId"])
 }

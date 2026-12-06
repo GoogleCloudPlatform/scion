@@ -324,7 +324,7 @@ func TestEnvGatherRecreate_RunMismatchRefusal(t *testing.T) {
 			rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents", body)
 			require.Equal(t, tc.wantCode, rec2.Code, rec2.Body.String())
 			if tc.wantCode == http.StatusConflict {
-				code, _ := errorBody(t, rec2)
+				code := decodeAPIError(t, rec2.Body.Bytes()).Error.Code
 				assert.Equal(t, ErrCodeConflict, code)
 				assert.Contains(t, rec2.Body.String(), "holds run run-other of this agent")
 			}

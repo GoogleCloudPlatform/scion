@@ -340,7 +340,7 @@ func TestAgentDelegationLifecycle_SoftDeleteRollsBackWhenRevocationFails(t *test
 
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	_, details := errorBody(t, rec)
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeFinalizeFailed, details["deletionCode"])
 
 	got := mustGetAgent(t, s, agent.ID)
@@ -361,7 +361,7 @@ func TestAgentDelegationLifecycle_HardDeleteRollsBackWhenRevocationFails(t *test
 
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	_, details := errorBody(t, rec)
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeFinalizeFailed, details["deletionCode"])
 
 	assert.False(t, agentGone(t, s, agent.ID), "the row is present")
@@ -380,7 +380,7 @@ func TestAgentDelegationLifecycle_SoftDeleteRollsBackWhenRevocationAuditFails(t 
 
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	_, details := errorBody(t, rec)
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeFinalizeFailed, details["deletionCode"])
 
 	assert.True(t, mustGetAgent(t, s, agent.ID).DeletedAt.IsZero(), "not soft-deleted")
