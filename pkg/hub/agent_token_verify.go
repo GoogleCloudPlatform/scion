@@ -129,7 +129,8 @@ func verifyAgentTokenCredential(ctx context.Context, cfg AuthConfig, log *slog.L
 }
 
 // Agent-token refusal causes. A cause is logged only: the client gets
-// writeAgentTokenRefused whatever the cause.
+// writeAgentTokenRefused for all causes except agentTokenCauseRefreshSuspended,
+// which returns 403 "agent is suspended".
 const (
 	agentTokenCauseRevoked            = "revoked"              // credential revoked
 	agentTokenCauseUnrecorded         = "unrecorded"           // credential not found in store
