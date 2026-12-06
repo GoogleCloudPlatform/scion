@@ -793,6 +793,8 @@ describe('Project GitHub App card (M1.1)', () => {
       td.textContent?.trim()
     );
     expect(cells.slice(0, 4)).toEqual(['Workflows', '—', 'write', '—']);
+    // Not requested: no caution.
+    expect(root.querySelector('[data-testid="github-perm-caution-workflows"]')).toBeNull();
     const rowKeys = Array.from(root.querySelectorAll('tr[data-permission]')).map((tr) =>
       tr.getAttribute('data-permission')
     );
@@ -832,13 +834,21 @@ describe('Project GitHub App card (M1.1)', () => {
     workflowsSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(workflowsSelect!.getAttribute('value')).toBe('');
+    expect(root.querySelector('[data-testid="github-perm-caution-workflows"]')).toBeNull();
 
     workflowsSelect!.value = 'write';
     workflowsSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(workflowsSelect!.getAttribute('value')).toBe('write');
-    // The App grants workflows, so no beyond-grant warning.
+    // The App grants workflows, so no beyond-grant warning, but selecting
+    // write shows the CI caution in the Note column.
     expect(root.querySelector('[data-testid="github-perm-beyond-grant-workflows"]')).toBeNull();
+    const caution = root.querySelector('[data-testid="github-perm-caution-workflows"]');
+    expect(caution).not.toBeNull();
+    expect(caution!.textContent).toContain('CI workflows');
+    expect(caution!.closest('tr')?.getAttribute('data-permission')).toBe('workflows');
+    // Only the Workflows row carries it.
+    expect(root.querySelectorAll('[data-testid^="github-perm-caution-"]')).toHaveLength(1);
 
     const saveBtn = root.querySelector('[data-testid="github-perm-save-button"]') as HTMLElement;
     saveBtn.click();

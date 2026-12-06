@@ -113,14 +113,14 @@ The **Token Permissions** table shows seven GitHub App repository permissions—
 | **Requested** | What the project asks for (either the Hub defaults or your custom selection). |
 | **App grant** | What the Hub's GitHub App is currently granted on GitHub. |
 | **Effective** | What minted tokens actually receive after caps are applied. |
-| **Note** | Explains why a permission is capped or warns if a custom request exceeds the App grant. |
+| **Note** | Explains why a permission is capped, warns if a custom request exceeds the App grant, and cautions that `workflows: write` lets agents change CI. |
 
 Two modes are available to project admins:
 
 - **Use defaults (capped to App grant)** (`Default`): the Hub requests `contents: write`, `pull_requests: write`, `issues: write`, and `metadata: read`, and automatically caps each permission to what the App grants (dropping permissions the App lacks and lowering `write` to `read` where the App grants only `read`).
 - **Custom**: lets you choose `none`, `read`, or `write` per permission (at least one permission must be `read` or `write`) and click **Save permissions**. Click **Reset to defaults** to return to default mode.
 
-**Workflows** is never part of the defaults, and GitHub defines it only at the `write` level, so its selector offers `none` and `write`. Agents need `workflows: write` to push a commit that creates or changes a file under `.github/workflows/`; without it, GitHub refuses the push (*"refusing to allow a GitHub App to create or update workflow … without `workflows` permission"*). The **Actions** permission covers workflow runs and artifacts and does not allow editing workflow files. Because the association's read-only proof lowers `write` to `read` and Workflows has no `read` level, a read-only association drops Workflows from the token.
+**Workflows** is never part of the defaults, and GitHub defines it only at the `write` level, so its selector offers `none` and `write`. Agents need `workflows: write` to push a commit that creates or changes a file under `.github/workflows/`; without it, GitHub refuses the push (*"refusing to allow a GitHub App to create or update workflow … without `workflows` permission"*). The **Actions** permission covers workflow runs and artifacts and does not allow editing workflow files. Because the association's read-only proof lowers `write` to `read` and Workflows has no `read` level, a read-only association drops Workflows from the token; if Workflows is the only permission the project requests, the Hub mints no token and marks the project `degraded` (`permission_denied`) until you add another permission or a hub admin binds the installation.
 
 :::caution[Custom permissions are not capped at the App grant]
 In **Custom** mode, requesting a level higher than the **App grant** shows the warning *"The App does not grant this; tokens will fail until the App is updated."* Saving such a request causes GitHub to reject token minting and leaves the project `degraded` (`permission_denied`) until either the App's permissions are updated on GitHub or you lower the project's custom permissions.

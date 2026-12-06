@@ -460,6 +460,10 @@ export class ScionProjectGithubCard extends LitElement {
       display: block;
     }
 
+    .github-perm-caution {
+      display: block;
+    }
+
     .github-perm-controls {
       display: flex;
       flex-wrap: wrap;
@@ -962,6 +966,7 @@ export class ScionProjectGithubCard extends LitElement {
                 appGrantKnown &&
                 requested !== '' &&
                 githubPermissionLevelRank(requested) > githubPermissionLevelRank(appGrant);
+              const workflowsCaution = row.key === 'workflows' && requested === 'write';
               return html`
                 <tr data-permission=${row.key}>
                   <td>${row.label}</td>
@@ -1005,6 +1010,14 @@ export class ScionProjectGithubCard extends LitElement {
                           class="github-perm-warning"
                           data-testid=${`github-perm-beyond-grant-${row.key}`}
                           >${'The App does not grant this; tokens will fail until the App is updated.'}</span
+                        >`
+                      : ''}
+                    ${workflowsCaution
+                      ? html`<span
+                          class="github-cap-reason github-perm-caution"
+                          data-testid="github-perm-caution-workflows"
+                          >Agents can change CI workflows, which run with the repository's
+                          secrets.</span
                         >`
                       : ''}
                   </td>
