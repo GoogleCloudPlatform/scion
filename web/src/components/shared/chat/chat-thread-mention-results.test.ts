@@ -446,7 +446,9 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     const heldBadge = footer?.querySelector('.mention-badge.mention-held');
     expect(heldBadge).toBeTruthy();
     expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain('@suspended-agent');
-    expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain('queued until it resumes');
+    expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+      'queued until it resumes'
+    );
   });
 
   it('renders failed mention footer with its badge and no "Also notified" list', async () => {
