@@ -278,8 +278,13 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 	} else {
 		// Pass a deep copy to the background worker so the caller's
 		// StartResult.Migration snapshot is never concurrently mutated.
+		// Derive the worker context from ctx's values (preserving caller
+		// identity for post-commit batch reincarnation) while binding its
+		// cancellation to Service.Shutdown via shutdownCtx.
 		workerMig := cloneMigration(mig)
-		s.launchWorker(func(workCtx context.Context) {
+		s.launchWorker(func(shutdownCtx context.Context) {
+			workCtx, cancel := deriveWorkerContext(ctx, shutdownCtx)
+			defer cancel()
 			s.execute(workCtx, project, workerMig, paths, rawRemote)
 		})
 	}
@@ -485,13 +490,14 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		// an already-committed migration.
 		if freshMig, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && freshMig != nil {
 			if isCommittedMigrationState(freshMig.State) {
+				prevOwner := mig.LeaseOwner
 				*mig = *freshMig
 				if s.deps.PublishProjectUpdated != nil && s.deps.Projects != nil {
 					if freshProj, pErr := s.deps.Projects.GetProject(ctx, project.ID); pErr == nil && freshProj != nil {
 						s.deps.PublishProjectUpdated(ctx, freshProj)
 					}
 				}
-				if mig.State == store.WorkspaceMigrationStateReincarnating {
+				if mig.State == store.WorkspaceMigrationStateReincarnating && mig.LeaseOwner == prevOwner {
 					s.runReincarnating(ctx, mig, mig.ReincarnateScope)
 				}
 				return
@@ -514,9 +520,23 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 	}
 
 	// Step 5 (optional): post-commit batch reincarnation. Runs after the claim
-	// is released and never rolls back the migration.
+	// is released under the worker's active lease and never rolls back the
+	// migration.
 	if mig.State == store.WorkspaceMigrationStateReincarnating {
 		s.runReincarnating(ctx, mig, mig.ReincarnateScope)
+	}
+}
+
+// deriveWorkerContext returns a context that inherits values from reqCtx (such
+// as caller identity for per-agent reincarnation authz) without inheriting
+// reqCtx's HTTP cancellation, while cancelling whenever shutdownCtx cancels.
+func deriveWorkerContext(reqCtx, shutdownCtx context.Context) (context.Context, func()) {
+	valCtx := context.WithoutCancel(reqCtx)
+	workCtx, cancel := context.WithCancel(valCtx)
+	stopAfter := context.AfterFunc(shutdownCtx, cancel)
+	return workCtx, func() {
+		stopAfter()
+		cancel()
 	}
 }
 
@@ -555,6 +575,9 @@ func (s *Service) updateOwned(ctx context.Context, mig *store.ProjectWorkspaceMi
 	if upd.ClearLease {
 		mig.LeaseOwner = ""
 		mig.LeaseExpiresAt = nil
+	}
+	if upd.SetReincarnations {
+		mig.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), upd.Reincarnations...)
 	}
 	return true, nil
 }

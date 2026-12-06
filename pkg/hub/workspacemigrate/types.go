@@ -280,7 +280,7 @@ type Deps struct {
 	IsStorageMigrationRunning func(ctx context.Context) (bool, error)
 	PublishProjectUpdated     func(ctx context.Context, p *store.Project)
 	Mover                     Mover
-	GitProbe GitProbe
+	GitProbe                  GitProbe
 	// Reincarnator invokes the hub's agent reincarnation service during the
 	// post-commit reincarnating step and POST .../{mid}/reincarnate.
 	Reincarnator AgentReincarnator

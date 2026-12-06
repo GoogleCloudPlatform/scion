@@ -688,3 +688,110 @@ func TestService_ReincarnateBatch_DeletedFailedAgentClearsWarnings(t *testing.T)
 		t.Fatalf("expected historical failed entry for deleted agent a2 to be preserved: %+v", after.Reincarnations)
 	}
 }
+
+func TestService_ReincarnateBatch_LeaseLossFencesStaleWorker(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SyncExecution = true
+	svc.deps.ReincarnateConcurrency = 1
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "beta", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	ms.migrations["m-lease"] = &store.ProjectWorkspaceMigration{
+		ID:          "m-lease",
+		ProjectID:   proj.ID,
+		State:       store.WorkspaceMigrationStateCompleted,
+		Step:        store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &fixedNow,
+		UpdatedAt:   fixedNow,
+	}
+
+	var calls atomic.Int32
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			calls.Add(1)
+			// Simulate another replica taking over the lease while agent 1 is running.
+			ms.mu.Lock()
+			ms.migrations["m-lease"].LeaseOwner = "replica-successor:999"
+			ms.migrations["m-lease"].Reincarnations = []store.WorkspaceMigrationReincarnation{
+				{AgentID: "successor-marker", Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted},
+			}
+			ms.mu.Unlock()
+			return ReincarnateResult{
+				ReincarnationID: "stale-" + ag.ID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+
+	_, err := svc.ReincarnateBatch(ctx, proj, "m-lease", ReincarnateRequest{Scope: ReincarnateScopeAll})
+	if err != nil {
+		t.Fatalf("ReincarnateBatch: %v", err)
+	}
+	// Stale worker must NOT launch the second agent after seeing lease loss on agent 1's update.
+	if calls.Load() != 1 {
+		t.Fatalf("stale worker launched %d agents after lease loss, want 1", calls.Load())
+	}
+	// Successor's lease owner and reincarnations must remain intact (not clobbered by stale worker).
+	after, _ := ms.GetProjectWorkspaceMigration(ctx, "m-lease")
+	if after.LeaseOwner != "replica-successor:999" {
+		t.Fatalf("LeaseOwner = %q, want replica-successor:999", after.LeaseOwner)
+	}
+	if len(after.Reincarnations) != 1 || after.Reincarnations[0].AgentID != "successor-marker" {
+		t.Fatalf("successor reincarnations were clobbered: %+v", after.Reincarnations)
+	}
+}
+
+func TestService_ReincarnateBatch_ShutdownTracksAndCancelsWorker(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SyncExecution = false
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	ms.migrations["m-shut"] = &store.ProjectWorkspaceMigration{
+		ID:          "m-shut",
+		ProjectID:   proj.ID,
+		State:       store.WorkspaceMigrationStateCompleted,
+		Step:        store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &fixedNow,
+		UpdatedAt:   fixedNow,
+	}
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(rctx context.Context, _ store.Agent, _ string) ReincarnateResult {
+			close(started)
+			<-rctx.Done()
+			close(cancelled)
+			return ReincarnateResult{Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "cancelled"}
+		},
+	}
+
+	if _, err := svc.ReincarnateBatch(ctx, proj, "m-shut", ReincarnateRequest{Scope: ReincarnateScopeAll}); err != nil {
+		t.Fatalf("ReincarnateBatch: %v", err)
+	}
+	<-started
+
+	// Shutdown with a short deadline cancels the tracked batch worker cleanly.
+	shutCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := svc.Shutdown(shutCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown err = %v, want context.DeadlineExceeded", err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("batch reincarnation worker did not observe Shutdown cancellation")
+	}
+}

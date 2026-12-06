@@ -143,12 +143,14 @@ type WorkspaceMigrationCommitInput struct {
 // worker during a fenced state transition. It never writes lease_expires_at
 // from an in-memory snapshot; set ClearLease when leaving resumable states.
 type WorkspaceMigrationStateUpdate struct {
-	State       string
-	Step        string
-	ErrorCode   string
-	ErrorDetail string
-	CompletedAt *time.Time
-	ClearLease  bool
+	State             string
+	Step              string
+	ErrorCode         string
+	ErrorDetail       string
+	CompletedAt       *time.Time
+	ClearLease        bool
+	SetReincarnations bool
+	Reincarnations    []WorkspaceMigrationReincarnation
 }
 
 // ProjectWorkspaceMigrationStore defines persistence operations for
@@ -213,11 +215,12 @@ type ProjectWorkspaceMigrationStore interface {
 	CommitProjectWorkspaceMigration(ctx context.Context, in WorkspaceMigrationCommitInput) (*Project, *ProjectWorkspaceMigration, error)
 
 	// StartProjectWorkspaceMigrationReincarnation atomically transitions
-	// migrationID (belonging to projectID) into the "reincarnating" state when
-	// it is currently "completed" or "completed_with_warnings", or when it is
-	// in "reincarnating" with updated_at strictly before staleBefore (crash
-	// recovery for an abandoned batch). Returns ErrNotFound if no matching
-	// migration exists for projectID, or ErrVersionConflict if the CAS
-	// predicate did not match.
-	StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, staleBefore time.Time) (*ProjectWorkspaceMigration, error)
+	// migrationID (belonging to projectID) into the "reincarnating" state with
+	// a new worker lease (leaseOwner, leaseExpiresAt) when it is currently
+	// "completed" or "completed_with_warnings", or when it is in "reincarnating"
+	// with an expired lease (lease_expires_at <= now) or nil lease and
+	// updated_at strictly before staleBefore (crash recovery for an abandoned
+	// batch). Returns ErrNotFound if no matching migration exists for projectID,
+	// or ErrVersionConflict if the CAS predicate did not match.
+	StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, now, staleBefore time.Time, leaseOwner string, leaseExpiresAt time.Time) (*ProjectWorkspaceMigration, error)
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -372,6 +373,13 @@ func (s *ProjectWorkspaceMigrationStore) UpdateOwnedProjectWorkspaceMigration(ct
 	if upd.ClearLease {
 		q.SetLeaseOwner("").ClearLeaseExpiresAt()
 	}
+	if upd.SetReincarnations {
+		if len(upd.Reincarnations) > 0 {
+			q.SetReincarnations(marshalRawJSON(upd.Reincarnations))
+		} else {
+			q.SetReincarnations("")
+		}
+	}
 	n, err := q.Save(ctx)
 	if err != nil {
 		if ent.IsConstraintError(err) {
@@ -680,13 +688,17 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			}
 		}
 
-		// Transition migration row to FinalState, releasing the claim and lease atomically.
+		// Transition migration row to FinalState, releasing the claim atomically.
+		// When continuing directly into post-commit "reincarnating", preserve
+		// the worker's lease so batch reincarnation remains lease-fenced until
+		// it settles; otherwise clear the lease.
 		migUpd := client.ProjectWorkspaceMigration.UpdateOneID(migUID).
 			SetState(finalState).
 			SetStep(finalState).
-			SetLeaseOwner("").
-			ClearLeaseExpiresAt().
 			SetUpdatedAt(now)
+		if finalState != store.WorkspaceMigrationStateReincarnating {
+			migUpd.SetLeaseOwner("").ClearLeaseExpiresAt()
+		}
 		if in.CompletedAt != nil || finalState == store.WorkspaceMigrationStateCompleted || finalState == store.WorkspaceMigrationStateCompletedWithWarnings || finalState == store.WorkspaceMigrationStateReincarnating {
 			migUpd.SetCompletedAt(now)
 		}
@@ -718,10 +730,11 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 }
 
 // StartProjectWorkspaceMigrationReincarnation atomically transitions a
-// committed migration (or an abandoned reincarnating migration whose updated_at
-// predates staleBefore) into the "reincarnating" state via a single conditional
+// committed migration (or an abandoned reincarnating migration whose lease has
+// expired, or whose lease is nil and updated_at predates staleBefore) into the
+// "reincarnating" state with a fresh worker lease via a single conditional
 // UPDATE.
-func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, staleBefore time.Time) (*store.ProjectWorkspaceMigration, error) {
+func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, now, staleBefore time.Time, leaseOwner string, leaseExpiresAt time.Time) (*store.ProjectWorkspaceMigration, error) {
 	projUID, err := parseUUID(projectID)
 	if err != nil {
 		return nil, store.ErrNotFound
@@ -731,23 +744,32 @@ func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarna
 		return nil, store.ErrNotFound
 	}
 
-	statePred := projectworkspacemigration.StateIn(
-		store.WorkspaceMigrationStateCompleted,
-		store.WorkspaceMigrationStateCompletedWithWarnings,
-	)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	abandonedConds := []predicate.ProjectWorkspaceMigration{
+		projectworkspacemigration.LeaseExpiresAtLTE(now),
+	}
 	if !staleBefore.IsZero() {
 		cutoff := staleBefore.UTC().Truncate(time.Microsecond)
-		statePred = projectworkspacemigration.Or(
-			statePred,
-			projectworkspacemigration.And(
-				projectworkspacemigration.StateEQ(store.WorkspaceMigrationStateReincarnating),
-				projectworkspacemigration.UpdatedAtLT(cutoff),
-			),
-		)
+		abandonedConds = append(abandonedConds, projectworkspacemigration.And(
+			projectworkspacemigration.LeaseExpiresAtIsNil(),
+			projectworkspacemigration.UpdatedAtLT(cutoff),
+		))
 	}
+	statePred := projectworkspacemigration.Or(
+		projectworkspacemigration.StateIn(
+			store.WorkspaceMigrationStateCompleted,
+			store.WorkspaceMigrationStateCompletedWithWarnings,
+		),
+		projectworkspacemigration.And(
+			projectworkspacemigration.StateEQ(store.WorkspaceMigrationStateReincarnating),
+			projectworkspacemigration.Or(abandonedConds...),
+		),
+	)
 
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	affected, err := s.client.ProjectWorkspaceMigration.Update().
+	upd := s.client.ProjectWorkspaceMigration.Update().
 		Where(
 			projectworkspacemigration.IDEQ(migUID),
 			projectworkspacemigration.ProjectIDEQ(projUID),
@@ -758,8 +780,14 @@ func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarna
 		SetReincarnateScope(scope).
 		SetErrorCode("").
 		SetErrorDetail("").
-		SetUpdatedAt(now).
-		Save(ctx)
+		SetLeaseOwner(leaseOwner).
+		SetUpdatedAt(now)
+	if !leaseExpiresAt.IsZero() {
+		upd.SetLeaseExpiresAt(leaseExpiresAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearLeaseExpiresAt()
+	}
+	affected, err := upd.Save(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}

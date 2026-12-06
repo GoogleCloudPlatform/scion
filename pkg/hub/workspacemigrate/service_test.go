@@ -176,6 +176,9 @@ func (m *memMigrationStore) UpdateOwnedProjectWorkspaceMigration(_ context.Conte
 		mig.LeaseOwner = ""
 		mig.LeaseExpiresAt = nil
 	}
+	if upd.SetReincarnations {
+		mig.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), upd.Reincarnations...)
+	}
 	return true, nil
 }
 
@@ -281,16 +284,23 @@ func (m *memMigrationStore) TransitionNeedsAttentionWorkspaceMigration(_ context
 	return &cp, true, nil
 }
 
-func (m *memMigrationStore) StartProjectWorkspaceMigrationReincarnation(_ context.Context, projectID, migrationID, scope string, staleBefore time.Time) (*store.ProjectWorkspaceMigration, error) {
+func (m *memMigrationStore) StartProjectWorkspaceMigrationReincarnation(_ context.Context, projectID, migrationID, scope string, now, staleBefore time.Time, leaseOwner string, leaseExpiresAt time.Time) (*store.ProjectWorkspaceMigration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mig, ok := m.migrations[migrationID]
 	if !ok || mig.ProjectID != projectID {
 		return nil, store.ErrNotFound
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	abandoned := mig.State == store.WorkspaceMigrationStateReincarnating &&
+		((mig.LeaseExpiresAt != nil && !mig.LeaseExpiresAt.After(now)) ||
+			(mig.LeaseExpiresAt == nil && !staleBefore.IsZero() && mig.UpdatedAt.Before(staleBefore)))
 	allowed := mig.State == store.WorkspaceMigrationStateCompleted ||
 		mig.State == store.WorkspaceMigrationStateCompletedWithWarnings ||
-		(mig.State == store.WorkspaceMigrationStateReincarnating && !staleBefore.IsZero() && mig.UpdatedAt.Before(staleBefore))
+		abandoned
 	if !allowed {
 		return nil, store.ErrVersionConflict
 	}
@@ -299,7 +309,14 @@ func (m *memMigrationStore) StartProjectWorkspaceMigrationReincarnation(_ contex
 	mig.ReincarnateScope = scope
 	mig.ErrorCode = ""
 	mig.ErrorDetail = ""
-	mig.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	mig.LeaseOwner = leaseOwner
+	if !leaseExpiresAt.IsZero() {
+		t := leaseExpiresAt.UTC().Truncate(time.Microsecond)
+		mig.LeaseExpiresAt = &t
+	} else {
+		mig.LeaseExpiresAt = nil
+	}
+	mig.UpdatedAt = now
 	cp := *mig
 	cp.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), mig.Reincarnations...)
 	return &cp, nil
@@ -343,8 +360,10 @@ func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, i
 	}
 	mig.State = in.FinalState
 	mig.Step = in.FinalState
-	mig.LeaseOwner = ""
-	mig.LeaseExpiresAt = nil
+	if in.FinalState != store.WorkspaceMigrationStateReincarnating {
+		mig.LeaseOwner = ""
+		mig.LeaseExpiresAt = nil
+	}
 	mig.CompletedAt = in.CompletedAt
 	if m.commitThenErr != nil {
 		return nil, nil, m.commitThenErr

@@ -19,6 +19,7 @@ package entadapter_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -515,29 +516,37 @@ func TestProjectWorkspaceMigrationStore_StartReincarnationCASAndRecovery(t *test
 	}
 
 	// Wrong project returns ErrNotFound.
-	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, uuid.New().String(), mig.ID, "running", now.Add(-time.Hour)); !errors.Is(err, store.ErrNotFound) {
+	leaseExp := time.Now().UTC().Add(30 * time.Second)
+	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, uuid.New().String(), mig.ID, "running", now, now.Add(-time.Hour), "replica-a:1", leaseExp); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("wrong project err = %v, want ErrNotFound", err)
 	}
 
 	// 5 concurrent CAS attempts: exactly 1 must win and 4 must get ErrVersionConflict.
 	const callers = 5
 	var wins, conflicts atomic.Int32
+	var winnerOwner string
+	var winMu sync.Mutex
 	startCh := make(chan struct{})
 	var wg sync.WaitGroup
-	for range callers {
+	for i := range callers {
 		wg.Add(1)
-		go func() {
+		go func(idx int) {
 			defer wg.Done()
 			<-startCh
-			_, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", time.Now().UTC().Add(-11*time.Minute))
+			owner := fmt.Sprintf("replica-a:%d", idx)
+			callNow := time.Now().UTC()
+			res, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", callNow, callNow.Add(-11*time.Minute), owner, callNow.Add(30*time.Second))
 			if err == nil {
 				wins.Add(1)
+				winMu.Lock()
+				winnerOwner = res.LeaseOwner
+				winMu.Unlock()
 			} else if errors.Is(err, store.ErrVersionConflict) {
 				conflicts.Add(1)
 			} else {
 				t.Errorf("unexpected CAS error: %v", err)
 			}
-		}()
+		}(i)
 	}
 	close(startCh)
 	wg.Wait()
@@ -546,30 +555,60 @@ func TestProjectWorkspaceMigrationStore_StartReincarnationCASAndRecovery(t *test
 		t.Fatalf("concurrent CAS: wins=%d conflicts=%d, want 1 and %d", wins.Load(), conflicts.Load(), callers-1)
 	}
 
-	// Fresh reincarnating row must reject takeover with ErrVersionConflict.
-	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", time.Now().UTC().Add(-11*time.Minute)); !errors.Is(err, store.ErrVersionConflict) {
+	// Fresh reincarnating row with live lease must reject takeover with ErrVersionConflict.
+	checkNow := time.Now().UTC()
+	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", checkNow, checkNow.Add(-11*time.Minute), "replica-b:1", checkNow.Add(30*time.Second)); !errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("fresh reincarnating takeover err = %v, want ErrVersionConflict", err)
 	}
 
-	// Backdate updated_at directly to simulate a crashed/abandoned batch older than staleBefore.
+	// UpdateOwnedProjectWorkspaceMigration fences reincarnations writes on lease_owner.
+	recs := []store.WorkspaceMigrationReincarnation{{AgentID: "ag-1", ReincarnationID: "r-1", Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}}
+	if ok, err := cs.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, "wrong-owner", store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateReincarnating, Step: store.WorkspaceMigrationStateReincarnating,
+		CompletedAt: &now, SetReincarnations: true, Reincarnations: recs,
+	}); err != nil || ok {
+		t.Fatalf("UpdateOwned with wrong owner = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := cs.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, winnerOwner, store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateReincarnating, Step: store.WorkspaceMigrationStateReincarnating,
+		CompletedAt: &now, SetReincarnations: true, Reincarnations: recs,
+	}); err != nil || !ok {
+		t.Fatalf("UpdateOwned with winner owner = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Expire the lease directly to simulate a crashed worker; takeover must succeed.
 	migUID := uuid.MustParse(mig.ID)
+	expiredAt := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	if _, err := client.ProjectWorkspaceMigration.Update().
+		Where(projectworkspacemigration.IDEQ(migUID)).
+		SetLeaseExpiresAt(expiredAt).
+		Save(ctx); err != nil {
+		t.Fatalf("expire lease_expires_at: %v", err)
+	}
+	recNow := time.Now().UTC()
+	recovered, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", recNow, recNow.Add(-11*time.Minute), "replica-b:2", recNow.Add(30*time.Second))
+	if err != nil {
+		t.Fatalf("expired-lease reincarnating takeover err = %v, want nil", err)
+	}
+	if recovered.State != store.WorkspaceMigrationStateReincarnating || recovered.ReincarnateScope != "all" || recovered.LeaseOwner != "replica-b:2" {
+		t.Fatalf("recovered = %+v, want reincarnating/all/replica-b:2", recovered)
+	}
+
+	// Nil-lease abandoned row with backdated updated_at must also be taken over cleanly.
 	abandonedAt := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Microsecond)
 	if _, err := client.ProjectWorkspaceMigration.Update().
 		Where(projectworkspacemigration.IDEQ(migUID)).
+		ClearLeaseExpiresAt().
 		SetUpdatedAt(abandonedAt).
 		Save(ctx); err != nil {
 		t.Fatalf("backdate updated_at: %v", err)
 	}
-
-	// Abandoned reincarnating row must be taken over cleanly via the same CAS.
-	recovered, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", time.Now().UTC().Add(-11*time.Minute))
+	nilNow := time.Now().UTC()
+	recoveredNilLease, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", nilNow, nilNow.Add(-11*time.Minute), "replica-c:3", nilNow.Add(30*time.Second))
 	if err != nil {
-		t.Fatalf("abandoned reincarnating takeover err = %v, want nil", err)
+		t.Fatalf("nil-lease abandoned takeover err = %v, want nil", err)
 	}
-	if recovered.State != store.WorkspaceMigrationStateReincarnating || recovered.ReincarnateScope != "all" {
-		t.Fatalf("recovered = %+v, want reincarnating/all", recovered)
-	}
-	if !recovered.UpdatedAt.After(abandonedAt) {
-		t.Fatalf("recovered.UpdatedAt = %v, want > %v", recovered.UpdatedAt, abandonedAt)
+	if recoveredNilLease.LeaseOwner != "replica-c:3" || !recoveredNilLease.UpdatedAt.After(abandonedAt) {
+		t.Fatalf("recoveredNilLease = %+v, want replica-c:3 with refreshed UpdatedAt", recoveredNilLease)
 	}
 }
