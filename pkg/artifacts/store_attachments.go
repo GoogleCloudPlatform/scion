@@ -476,10 +476,10 @@ func (s *sqlStore) BackfillMessageAttachment(ctx context.Context, a *Artifact, v
 		msgProj = *a.MessageProjectID
 	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact
-		(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, expiry_source, created_at, updated_at, sponsor_ref, message_project_id, legacy_attachment_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, expiry_source, created_at, updated_at, message_project_id, legacy_attachment_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		a.ID, a.ScopeKind, a.ScopeRef, a.OwnerKind, a.OwnerRef, nullString(a.Key), a.Title, nullInt(v.Seq),
-		s.nullTimeArg(a.ExpiresAt), nil, s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt), nullString(a.SponsorRef),
+		s.nullTimeArg(a.ExpiresAt), nil, s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt),
 		msgProj, nullString(a.LegacyAttachmentID)); err != nil {
 		// Concurrent backfill retry hitting PRIMARY KEY or idx_artifact_legacy_attachment:
 		// verify existence outside tx and treat as idempotent already-present.
