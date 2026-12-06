@@ -31,7 +31,8 @@ import (
 )
 
 func TestNew_ImportFetchMaxConcurrentDefaultAndOverride(t *testing.T) {
-	s := newTestStore(t)
+	s, err := newTestStore(t, ":memory:")
+	require.NoError(t, err)
 	srvDefault, err := newTestHubServer(t, ServerConfig{}, s)
 	require.NoError(t, err)
 	assert.Equal(t, DefaultImportFetchMaxConcurrent, srvDefault.config.ImportFetchMaxConcurrent)
