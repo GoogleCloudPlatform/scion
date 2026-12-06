@@ -37,12 +37,11 @@ var ErrNoCommand = errors.New("no command specified")
 var ErrAlreadyStarted = errors.New("supervisor already started")
 
 // ErrPrivilegeDropRequired is returned by Run when Config.RequirePrivilegeDrop
-// is set but Config.UID/GID do not both pass the same UID>0 && GID>0
-// predicate the credential drop itself uses (see Run's Credential-setting
-// block): a "no drop" decision reaching this point in enforced mode must be
-// a hard, fail-closed error rather than a silent run-as-root — the same
-// fail-closed principle commands.requirePrivilegeDropOrFail already applies
-// one layer up, at RunInit's own call site. In practice, the equivalent
+// is set but Config.UID/GID do not both pass suppgroups.ShouldDropPrivileges
+// (UID>0 && GID>0): a "no drop" decision reaching this point in enforced mode
+// must be a hard, fail-closed error rather than a silent run-as-root — the
+// same fail-closed principle commands.requirePrivilegeDropOrFail already
+// applies one layer up, at RunInit's own call site. In practice, the equivalent
 // clamp on requirePrivilegeDropOrFail already makes this unreachable in
 // enforced mode (it refuses to reach Supervisor.Run at all unless UID>0 &&
 // GID>0), so this is belt-and-suspenders against a future caller that
@@ -216,7 +215,7 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (int, error) {
 
 	// Drop privileges if UID/GID specified (skip in rootless mode where
 	// UID 0 inside the container is already the unprivileged host user).
-	if s.config.UID > 0 && s.config.GID > 0 {
+	if suppgroups.ShouldDropPrivileges(s.config.UID, s.config.GID) {
 		// Keeps the runtime-granted nfs shared-dir groups (ptone/scion#3155).
 		s.cmd.SysProcAttr.Credential = suppgroups.Credential(uint32(s.config.UID), uint32(s.config.GID))
 		log.Debug("Child will run as UID=%d, GID=%d", s.config.UID, s.config.GID)
@@ -228,7 +227,7 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (int, error) {
 	// Pre-start hooks run as root and may create files (e.g. .claude/, agent-info.json)
 	// that the child process needs to write to. Without this, the child (running as
 	// UID/GID from the credential drop) gets permission denied on its own home.
-	if s.config.UID > 0 && s.config.GID > 0 && s.config.Username != "" {
+	if suppgroups.ShouldDropPrivileges(s.config.UID, s.config.GID) && s.config.Username != "" {
 		home := resolveSupervisorHomeDir(s.config.Username)
 		err := chownRecursive(home, s.config.UID, s.config.GID, s.config.RequirePrivilegeDrop)
 		if err != nil {
