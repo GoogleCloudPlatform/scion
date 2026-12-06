@@ -16,13 +16,13 @@ package templateimport
 
 import (
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -162,78 +162,104 @@ func ValidateScionTemplateConfig(dir, templateName string) []string {
 	return nil
 }
 
-// CopyScionTemplate copies a scion template directory tree to the destination.
+// CopyScionTemplate copies a scion template directory tree to the destination
+// through pkg/scionfs, refusing symlinks and hard-linked files and never
+// descending into symlinked destination directories on force overwrite.
 func CopyScionTemplate(srcDir, destDir string, force bool) (string, error) {
-	if !force {
-		if _, err := os.Stat(destDir); err == nil {
-			return "", fmt.Errorf("template '%s' already exists at %s (use --force to overwrite)", filepath.Base(destDir), destDir)
-		}
+	srcHandle, err := scionfs.Open(srcDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return "", fmt.Errorf("failed to open source template: %w", err)
+	}
+	defer func() { _ = srcHandle.Close() }()
+
+	cleanDest := filepath.Clean(destDir)
+	destBase := filepath.Base(cleanDest)
+	if destBase == "" || destBase == "." || destBase == ".." || destBase == string(filepath.Separator) {
+		return "", fmt.Errorf("invalid destination template path: %s", destDir)
 	}
 
-	if force {
+	destRoot, err := openCreateTemplatesRoot(filepath.Dir(cleanDest))
+	if err != nil {
+		return "", fmt.Errorf("failed to open destination templates directory: %w", err)
+	}
+	defer func() { _ = destRoot.Close() }()
+
+	exists, err := destRoot.Exists(destBase)
+	if err != nil {
+		return "", fmt.Errorf("failed to check destination template: %w", err)
+	}
+	if !force && exists {
+		return "", fmt.Errorf("template '%s' already exists at %s (use --force to overwrite)", destBase, destDir)
+	}
+
+	if force && exists {
 		// Check the source before removing the destination. Different path
 		// spellings or symlinked parents can refer to the same directory.
-		srcInfo, err := os.Stat(srcDir)
+		srcInfo, err := srcHandle.Lstat(".")
 		if err != nil {
 			return "", fmt.Errorf("failed to stat source template: %w", err)
 		}
-		if destInfo, err := os.Stat(destDir); err == nil && os.SameFile(srcInfo, destInfo) {
+		if destInfo, err := destRoot.Lstat(destBase); err == nil && scionfs.SameFile(srcInfo, destInfo) {
 			return "", fmt.Errorf("source and destination are the same template directory: %s", srcDir)
 		}
-		_ = os.RemoveAll(destDir)
+		if err := destRoot.RemoveAll(destBase); err != nil {
+			return "", fmt.Errorf("failed to remove existing template directory: %w", err)
+		}
 	}
 
-	if err := copyDir(srcDir, destDir); err != nil {
-		return "", fmt.Errorf("failed to copy template: %w", err)
+	if err := destRoot.MkdirAll(destBase, 0o755); err != nil {
+		return "", fmt.Errorf("failed to create template directory: %w", err)
+	}
+	destHandle, err := destRoot.OpenDir(destBase)
+	if err != nil {
+		_ = destRoot.RemoveAll(destBase)
+		return "", fmt.Errorf("failed to open template directory: %w", err)
+	}
+
+	copyErr := copyDir(srcHandle, destHandle)
+	closeErr := destHandle.Close()
+	if copyErr != nil {
+		_ = destRoot.RemoveAll(destBase)
+		return "", fmt.Errorf("failed to copy template: %w", copyErr)
+	}
+	if closeErr != nil {
+		_ = destRoot.RemoveAll(destBase)
+		return "", fmt.Errorf("failed to close template directory: %w", closeErr)
 	}
 
 	return destDir, nil
 }
 
-// copyDir recursively copies a directory tree.
-func copyDir(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+// copyDir recursively copies a directory tree through anchored scionfs handles,
+// refusing symlinks, non-regular files, and hard-linked files.
+func copyDir(src, dst *scionfs.Dir) error {
+	return src.WalkDir(".", scionfs.WalkOptions{RefuseSymlinks: true}, func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-
-		relPath, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
+		if rel == "." {
+			return nil
 		}
-		destPath := filepath.Join(dst, relPath)
-
 		if d.IsDir() {
-			return os.MkdirAll(destPath, 0755)
+			return dst.MkdirAll(rel, 0o755)
 		}
-
-		return copyFile(path, destPath)
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%w: %s", scionfs.ErrNotRegular, rel)
+		}
+		return copyFile(src, dst, rel, d)
 	})
 }
 
-// copyFile copies a single file, preserving permissions.
-func copyFile(src, dst string) error {
-	srcFile, err := os.Open(src)
+// copyFile copies a single regular file through anchored scionfs handles,
+// preserving file permissions.
+func copyFile(src, dst *scionfs.Dir, rel string, d fs.DirEntry) error {
+	data, err := src.ReadFile(rel)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = srcFile.Close() }()
-
-	srcInfo, err := srcFile.Stat()
-	if err != nil {
-		return err
+	perm := fs.FileMode(0o644)
+	if info, iErr := d.Info(); iErr == nil && info.Mode().Perm() != 0 {
+		perm = info.Mode().Perm()
 	}
-
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return err
-	}
-
-	dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, srcInfo.Mode())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dstFile.Close() }()
-
-	_, err = io.Copy(dstFile, srcFile)
-	return err
+	return dst.WriteFileAtomic(rel, data, perm)
 }

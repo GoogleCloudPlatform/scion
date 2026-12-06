@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -337,11 +338,14 @@ func OverlaySettings(auth *api.AuthConfig, h api.Harness, agentDir string) {
 	selectedType := ""
 
 	// Check scion-agent.json for top-level auth_selectedType
-	scionAgentPath := filepath.Join(agentDir, "scion-agent.json")
-	if data, err := os.ReadFile(scionAgentPath); err == nil {
-		var cfg api.ScionConfig
-		if err := json.Unmarshal(data, &cfg); err == nil {
-			selectedType = cfg.AuthSelectedType
+	if dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState}); err == nil {
+		data, rErr := dir.ReadFile("scion-agent.json")
+		_ = dir.Close()
+		if rErr == nil {
+			var cfg api.ScionConfig
+			if err := json.Unmarshal(data, &cfg); err == nil {
+				selectedType = cfg.AuthSelectedType
+			}
 		}
 	}
 

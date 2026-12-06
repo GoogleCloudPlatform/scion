@@ -18,8 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -219,7 +217,7 @@ func (s *Server) resolveHarvestTarget(
 // readHarnessFromAgentDir reads the canonical harness type (e.g. "claude") from
 // <agentDir>/scion-agent.json without creating or modifying any files.
 func readHarnessFromAgentDir(agentDir string) string {
-	data, err := os.ReadFile(filepath.Join(agentDir, "scion-agent.json"))
+	data, err := agent.ReadAgentConfigFile(agentDir)
 	if err != nil {
 		return ""
 	}

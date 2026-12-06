@@ -20,7 +20,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -63,7 +62,7 @@ func AddLegacyAgentPlacement(r *config.PlacementPreflightReport, projectPath, ag
 		r.AddIncomplete()
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(config.GetAgentDir(projectDir, agentName, sharedWorkspace), "scion-agent.json"))
+	data, err := ReadAgentConfigFile(config.GetAgentDir(projectDir, agentName, sharedWorkspace))
 	if err != nil {
 		r.AddIncomplete()
 		return
