@@ -144,7 +144,7 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 	}
 
 	celFenceRe := regexp.MustCompile("(?s)```(?:cel|text)\\n(.*?)\\n```")
-	whereFlagRe := regexp.MustCompile(`--where\s+'([^']+)'`)
+	whereFlagRe := regexp.MustCompile(`--where\s+(?:'([^']+)'|"([^"]+)")`)
 	inlineWhereRe := regexp.MustCompile("CEL `--where`: `([^`]+)`")
 
 	compiled := 0
@@ -170,7 +170,11 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			compiled++
 		}
 		for _, m := range whereFlagRe.FindAllStringSubmatch(content, -1) {
-			expr := strings.TrimSpace(m[1])
+			rawExpr := m[1]
+			if rawExpr == "" {
+				rawExpr = m[2]
+			}
+			expr := strings.TrimSpace(rawExpr)
 			if expr == "" {
 				continue
 			}
@@ -188,5 +192,5 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 			compiled++
 		}
 	}
-	require.GreaterOrEqual(t, compiled, 5, "expected at least 5 documented CEL examples to be verified under v3")
+	require.GreaterOrEqual(t, compiled, 7, "expected at least 7 documented CEL examples (including double-quoted --where) to be verified under v3")
 }

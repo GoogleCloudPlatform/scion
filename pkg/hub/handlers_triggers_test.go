@@ -4287,6 +4287,30 @@ func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	assert.NotContains(t, sbd.Details, "line")
 	assert.NotContains(t, sbd.Details, "column")
 
+	// 2c. Invalid match-rule dialect omits placeholder line/column position keys.
+	badMatchDialectRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "invalid-match-dialect",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Match: &TriggerMatchSpec{
+			Rules: []TriggerMatchRuleSpec{
+				{Dialect: "bad dialect!", Expr: `event.type == "webhook.received"`},
+			},
+		},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusBadRequest, badMatchDialectRec.Code, badMatchDialectRec.Body.String())
+	mbd := decodeTriggerRuleError(t, badMatchDialectRec)
+	assert.Equal(t, ErrCodeInvalidRule, mbd.Code)
+	mbdElems, ok := mbd.Details["elements"].([]any)
+	require.True(t, ok, "expected elements array in details: %+v", mbd.Details)
+	require.Len(t, mbdElems, 1)
+	mbd0, ok := mbdElems[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, float64(1), mbd0["element"])
+	assert.Equal(t, "dialect", mbd0["category"])
+	assert.NotContains(t, mbd0, "line")
+	assert.NotContains(t, mbd0, "column")
+
 	// 3. dyn() on declared object type returns HTTP 201 (advisory, NOT 400) with warnings[].
 	dynRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "dyn-advisory-create",
@@ -4308,6 +4332,13 @@ func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	assert.Equal(t, 1, created.Warnings[0].Line)
 	assert.GreaterOrEqual(t, created.Warnings[0].Column, 1)
 	assert.Contains(t, created.Warnings[0].Message, "static field checking is lost")
+
+	// 3b. GET /triggers/{id} on the saved dyn() trigger omits the warnings key (save-only).
+	getRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var rawGet map[string]any
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &rawGet))
+	assert.NotContains(t, rawGet, "warnings", "GET /triggers/{id} must not emit advisory warnings")
 
 	// 4. PATCH removing dyn() returns HTTP 200 with no warnings.
 	cleanRules := []TriggerMatchRuleSpec{

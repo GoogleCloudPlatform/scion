@@ -992,8 +992,6 @@ func (s *Server) writeAndValidateTriggerMatch(
 					"element":  elemNum,
 					"category": "dialect",
 					"message":  err.Error(),
-					"line":     1,
-					"column":   1,
 				},
 				summary: fmt.Sprintf("invalid match rule [element %d]: %s", elemNum, err.Error()),
 				kind:    ruleengine.KindFilter,

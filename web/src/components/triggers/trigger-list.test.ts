@@ -1739,4 +1739,98 @@ describe('scion-trigger-list', () => {
 
     el.remove();
   });
+
+  it('omits position badge on match-rule dialect 400 invalid_rule without line/column', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/triggers/dialects')) {
+        return Promise.resolve(jsonResponse({ dialects: [{ dialect: 'cel', admitted: true }] }));
+      }
+      if (method === 'GET' && url.includes('/triggers')) {
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      }
+      if (method === 'POST' && url.includes('/triggers')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 'invalid_rule',
+                message: 'invalid match rule [element 1]: invalid dialect',
+                details: {
+                  field: 'match',
+                  elements: [
+                    {
+                      element: 1,
+                      category: 'dialect',
+                      message: 'invalid dialect',
+                    },
+                  ],
+                },
+              },
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-v3';
+    el.endpoints = [
+      {
+        id: 'ep-1',
+        projectId: 'proj-v3',
+        name: 'deploys',
+        url: 'https://hub.example/api/v1/hooks/ep-1',
+        auth: 'hmac',
+        signatureMode: 'scion_v1',
+        maxBodyBytes: 65536,
+        replayWindowSeconds: 300,
+        secretVersion: 1,
+        configVersion: 1,
+        status: 'active',
+        receiveCount: 0,
+        rejectCount: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+    el.agents = [{ id: 'ag-1', name: 'lead' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const internal = el as unknown as {
+      openCreateDialog: () => void;
+      submitTriggerForm: () => Promise<void>;
+      formName: string;
+      formSourceId: string;
+      formRules: Array<{ dialect: string; expr: string }>;
+      whereRowErrors: Record<
+        number,
+        { line?: number; column?: number; category?: string; message: string }
+      >;
+    };
+    internal.openCreateDialog();
+    internal.formName = 'bad-match-dialect';
+    internal.formSourceId = 'ep-1';
+    internal.formRules = [{ dialect: 'bad dialect!', expr: 'event.type == "webhook.received"' }];
+    await el.updateComplete;
+
+    await internal.submitTriggerForm();
+    await el.updateComplete;
+
+    expect(internal.whereRowErrors[0]).toEqual({
+      category: 'dialect',
+      message: 'invalid dialect',
+    });
+    const whereEditor = el.shadowRoot?.querySelector('scion-trigger-where-editor');
+    const rowErr = whereEditor?.shadowRoot?.querySelector('[data-where-error="0"]');
+    expect(rowErr).not.toBeNull();
+    expect(rowErr?.querySelector('.row-error-pos')).toBeNull();
+    expect(rowErr?.textContent).toContain('[dialect] invalid dialect');
+
+    el.remove();
+  });
 });
