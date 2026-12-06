@@ -619,17 +619,54 @@ step_npm_global() {
   mkdir -p /usr/local/share/npm-global
 }
 
+# Pinned @playwright/cli version and the Playwright major.minor line it targets.
+# @playwright/cli uses its own 0.1.x release series (not Playwright's 1.x.y);
+# 0.1.17 is the latest release whose playwright/playwright-core dependency
+# tracks the 1.62 line pinned in web/package-lock.json (1.62.1).
+# Keep PLAYWRIGHT_CLI_PLAYWRIGHT_MINOR in sync with web/package-lock.json
+# (enforced by TestToolchainPlaywrightCLIPin in cmd/toolchain_script_contract_test.go).
+PLAYWRIGHT_CLI_VERSION="${PLAYWRIGHT_CLI_VERSION-0.1.17}"
+# shellcheck disable=SC2034 # verified against web/package-lock.json by TestToolchainPlaywrightCLIPin
+PLAYWRIGHT_CLI_PLAYWRIGHT_MINOR="${PLAYWRIGHT_CLI_PLAYWRIGHT_MINOR-1.62}"
+
+# resolve_playwright_cli_version [ver] — validate and print the pinned
+# @playwright/cli semver version. Fails clearly on empty, floating (e.g.
+# "latest", "next"), or non-semver values rather than falling back to @latest.
+resolve_playwright_cli_version() {
+  local ver
+  if [ "$#" -gt 0 ]; then
+    ver="$1"
+  else
+    ver="${PLAYWRIGHT_CLI_VERSION:-}"
+  fi
+  if [ -z "$ver" ]; then
+    echo "FAIL: @playwright/cli version is not set (set PLAYWRIGHT_CLI_VERSION to a concrete semver like 0.1.17)." >&2
+    return 1
+  fi
+  if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "FAIL: @playwright/cli version '${ver}' must be a concrete semver pin (not a floating tag like 'latest')." >&2
+    return 1
+  fi
+  printf '%s\n' "$ver"
+}
+
 # Global npm tooling. NPM_CONFIG_PREFIX must already be exported by the
 # Dockerfile (ENV cannot be set from here) or these land in the wrong place.
 step_npm_tools() {
-  log "installing global npm tooling"
-  npm install -g chrome-devtools-mcp @playwright/cli@latest
+  local pw_cli_ver
+  if [ "$#" -gt 0 ]; then
+    pw_cli_ver="$(resolve_playwright_cli_version "$1")" || return 1
+  else
+    pw_cli_ver="$(resolve_playwright_cli_version)" || return 1
+  fi
+  log "installing global npm tooling (@playwright/cli@${pw_cli_ver})"
+  npm install -g chrome-devtools-mcp "@playwright/cli@${pw_cli_ver}"
 }
 
 # Baseline Playwright ffmpeg registry revisions: covers Playwright 1.40 (1009)
 # through 1.66 (1013), including web/package-lock.json (1.62 -> 1011) and
-# @playwright/cli (1.66 -> 1013). step_playwright_ffmpeg also inspects the
-# installed @playwright/cli browsers.json so a newer @playwright/cli@latest
+# newer Playwright lines (1.66 -> 1013). step_playwright_ffmpeg also inspects
+# the installed @playwright/cli browsers.json so a bumped @playwright/cli
 # revision is wired automatically at image-build time.
 PLAYWRIGHT_FFMPEG_REVISIONS="1009 1010 1011 1012 1013"
 
