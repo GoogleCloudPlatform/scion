@@ -412,16 +412,19 @@ func TestOSMover_LocalCrashRecoveryAndIdempotency(t *testing.T) {
 			crash: func(t *testing.T, paths Paths) {},
 		},
 		{
-			name: "crash after recreating empty source dir",
+			name: "crash after recreating source dir with finalize marker",
 			crash: func(t *testing.T, paths Paths) {
-				if err := os.MkdirAll(paths.Source, 0o755); err != nil {
-					t.Fatalf("mkdir source: %v", err)
+				if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+					t.Fatalf("ensureLocalSourceWithMarker: %v", err)
 				}
 			},
 		},
 		{
 			name: "crash mid-copy of .scion (partial settings, no templates, no agents moved)",
 			crash: func(t *testing.T, paths Paths) {
+				if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+					t.Fatalf("ensureLocalSourceWithMarker: %v", err)
+				}
 				if err := os.MkdirAll(filepath.Join(paths.Source, ".scion"), 0o755); err != nil {
 					t.Fatalf("mkdir source/.scion: %v", err)
 				}
@@ -433,6 +436,9 @@ func TestOSMover_LocalCrashRecoveryAndIdempotency(t *testing.T) {
 		{
 			name: "crash mid-move of agents children (ag-1 moved, ag-2 still in dest)",
 			crash: func(t *testing.T, paths Paths) {
+				if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+					t.Fatalf("ensureLocalSourceWithMarker: %v", err)
+				}
 				if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents"), 0o755); err != nil {
 					t.Fatalf("mkdir source/.scion/agents: %v", err)
 				}
@@ -445,11 +451,14 @@ func TestOSMover_LocalCrashRecoveryAndIdempotency(t *testing.T) {
 			},
 		},
 		{
-			name: "re-run after completed Move (idempotency)",
+			name: "crash right before removing finalize marker (all files copied and agents moved)",
 			crash: func(t *testing.T, paths Paths) {
 				moved, err := (OSMover{}).Move(ctx, paths)
 				if err != nil || !moved {
 					t.Fatalf("initial Move = (%v, %v)", moved, err)
+				}
+				if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+					t.Fatalf("re-plant finalize marker: %v", err)
 				}
 			},
 		},
@@ -462,6 +471,9 @@ func TestOSMover_LocalCrashRecoveryAndIdempotency(t *testing.T) {
 			moved, err := (OSMover{}).Move(ctx, paths)
 			if err != nil || !moved {
 				t.Fatalf("re-run Move = (%v, %v), want (true, nil)", moved, err)
+			}
+			if _, statErr := os.Lstat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(statErr) {
+				t.Fatalf("finalize marker should be removed after Move completes, statErr=%v", statErr)
 			}
 			verifyCompleted(t, paths)
 		})
@@ -477,14 +489,200 @@ func TestOSMover_LocalCrashRecoveryAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestOSMover_LocalForeignDestConflict_EmptyOrMarkerOnlyProject(t *testing.T) {
+	ctx := context.Background()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		setupSrc  func(t *testing.T, src string)
+		setupDest func(t *testing.T, dst string)
+	}{
+		{
+			name:     "empty project + foreign dest without .scion",
+			setupSrc: func(t *testing.T, src string) {},
+			setupDest: func(t *testing.T, dst string) {
+				if err := os.WriteFile(filepath.Join(dst, "foreign.txt"), []byte("foreign"), 0o644); err != nil {
+					t.Fatalf("write foreign.txt: %v", err)
+				}
+			},
+		},
+		{
+			name: "marker-only project + foreign dest without .scion",
+			setupSrc: func(t *testing.T, src string) {
+				if err := os.WriteFile(filepath.Join(src, ".scion"), []byte("project_id: fresh\n"), 0o644); err != nil {
+					t.Fatalf("write src .scion: %v", err)
+				}
+			},
+			setupDest: func(t *testing.T, dst string) {
+				if err := os.WriteFile(filepath.Join(dst, "foreign.txt"), []byte("foreign"), 0o644); err != nil {
+					t.Fatalf("write foreign.txt: %v", err)
+				}
+			},
+		},
+		{
+			name: "marker-only project + foreign dest with .scion marker",
+			setupSrc: func(t *testing.T, src string) {
+				if err := os.WriteFile(filepath.Join(src, ".scion"), []byte("project_id: fresh\n"), 0o644); err != nil {
+					t.Fatalf("write src .scion: %v", err)
+				}
+			},
+			setupDest: func(t *testing.T, dst string) {
+				if err := os.WriteFile(filepath.Join(dst, "foreign.txt"), []byte("foreign"), 0o644); err != nil {
+					t.Fatalf("write foreign.txt: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dst, ".scion"), []byte("project_id: foreign\n"), 0o644); err != nil {
+					t.Fatalf("write dst .scion: %v", err)
+				}
+			},
+		},
+		{
+			name: "dir-only project + foreign dest with symlink .scion",
+			setupSrc: func(t *testing.T, src string) {
+				if err := os.MkdirAll(filepath.Join(src, ".scion"), 0o755); err != nil {
+					t.Fatalf("mkdir src .scion: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(src, ".scion", "settings.yaml"), []byte("src: true\n"), 0o644); err != nil {
+					t.Fatalf("write src settings: %v", err)
+				}
+			},
+			setupDest: func(t *testing.T, dst string) {
+				if err := os.WriteFile(filepath.Join(dst, "foreign.txt"), []byte("foreign"), 0o644); err != nil {
+					t.Fatalf("write foreign.txt: %v", err)
+				}
+				if err := os.Symlink(outside, filepath.Join(dst, ".scion")); err != nil {
+					t.Fatalf("symlink dst .scion: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := makeLocalPaths(t)
+			if err := os.MkdirAll(paths.Dest, 0o755); err != nil {
+				t.Fatalf("mkdir foreign dest: %v", err)
+			}
+			tc.setupSrc(t, paths.Source)
+			tc.setupDest(t, paths.Dest)
+
+			srcBefore := snapshotTree(t, paths.Source)
+			dstBefore := snapshotTree(t, paths.Dest)
+
+			moved, err := (OSMover{}).Move(ctx, paths)
+			if err == nil {
+				t.Fatalf("expected pre-rename conflict error, got nil (moved=%v)", moved)
+			}
+			if moved {
+				t.Fatalf("expected moved=false on pre-rename destination conflict, got true (err=%v)", err)
+			}
+			if !strings.Contains(err.Error(), "destination already exists") {
+				t.Fatalf("error = %q, want destination already exists", err.Error())
+			}
+			assertTreeEqual(t, snapshotTree(t, paths.Source), srcBefore)
+			assertTreeEqual(t, snapshotTree(t, paths.Dest), dstBefore)
+		})
+	}
+}
+
+func TestOSMover_LocalCrashRecovery_ReadOnlyFilesNonRoot(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("read-only files inside .scion dir (0400 and 0444)", func(t *testing.T) {
+		paths := makeLocalPaths(t)
+		if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "creds"), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		keyPath := filepath.Join(paths.Source, ".scion", "creds", "secret.key")
+		cfgPath := filepath.Join(paths.Source, ".scion", "readonly.yaml")
+		if err := os.WriteFile(keyPath, []byte("private-key-material"), 0o400); err != nil {
+			t.Fatalf("write key: %v", err)
+		}
+		if err := os.WriteFile(cfgPath, []byte("ro: true\n"), 0o444); err != nil {
+			t.Fatalf("write cfg: %v", err)
+		}
+
+		// Complete first Move, then simulate a crash right before marker removal
+		// so re-run must overwrite the already-copied 0400 and 0444 files.
+		moved, err := (OSMover{}).Move(ctx, paths)
+		if err != nil || !moved {
+			t.Fatalf("first Move = (%v, %v), want (true, nil)", moved, err)
+		}
+		if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+			t.Fatalf("plant marker: %v", err)
+		}
+
+		moved2, err := (OSMover{}).Move(ctx, paths)
+		if err != nil || !moved2 {
+			t.Fatalf("re-run Move with read-only files = (%v, %v), want (true, nil)", moved2, err)
+		}
+
+		for rel, want := range map[string]struct {
+			body string
+			perm os.FileMode
+		}{
+			".scion/creds/secret.key": {"private-key-material", 0o400},
+			".scion/readonly.yaml":    {"ro: true\n", 0o444},
+		} {
+			p := filepath.Join(paths.Source, rel)
+			info, err := os.Lstat(p)
+			if err != nil {
+				t.Fatalf("lstat %s: %v", rel, err)
+			}
+			if info.Mode().Perm() != want.perm {
+				t.Fatalf("%s perm = %o, want %o", rel, info.Mode().Perm(), want.perm)
+			}
+			data, err := os.ReadFile(p)
+			if err != nil || string(data) != want.body {
+				t.Fatalf("%s content = (%q, %v), want %q", rel, string(data), err, want.body)
+			}
+		}
+	})
+
+	t.Run("read-only .scion marker file (0444)", func(t *testing.T) {
+		paths := makeLocalPaths(t)
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion"), []byte("project_id: ro\n"), 0o444); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+		moved, err := (OSMover{}).Move(ctx, paths)
+		if err != nil || !moved {
+			t.Fatalf("first Move = (%v, %v)", moved, err)
+		}
+		// Make copied target marker 0444 and plant finalize marker to simulate re-run over read-only dst.
+		if err := os.Chmod(filepath.Join(paths.Source, ".scion"), 0o444); err != nil {
+			t.Fatalf("chmod target marker: %v", err)
+		}
+		if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+			t.Fatalf("plant marker: %v", err)
+		}
+		moved2, err := (OSMover{}).Move(ctx, paths)
+		if err != nil || !moved2 {
+			t.Fatalf("re-run Move over 0444 marker = (%v, %v), want (true, nil)", moved2, err)
+		}
+		data, err := os.ReadFile(filepath.Join(paths.Source, ".scion"))
+		if err != nil || string(data) != "project_id: ro\n" {
+			t.Fatalf("marker content = (%q, %v)", string(data), err)
+		}
+	})
+}
+
 func TestOSMover_LocalRollback_RefusesUnexpectedFileInSource(t *testing.T) {
 	ctx := context.Background()
 	paths := makeLocalPaths(t)
+	if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents", "ag-1"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(paths.Source, "hello.txt"), []byte("hi"), 0o644); err != nil {
 		t.Fatalf("write hello: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(paths.Source, ".scion"), []byte("id: 1\n"), 0o644); err != nil {
-		t.Fatalf("write .scion: %v", err)
+	if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "settings.yaml"), []byte("ok: true\n"), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "agents", "ag-1", "tok"), []byte("tok"), 0o644); err != nil {
+		t.Fatalf("write tok: %v", err)
 	}
 	if _, err := (OSMover{}).Move(ctx, paths); err != nil {
 		t.Fatalf("Move: %v", err)
@@ -493,11 +691,44 @@ func TestOSMover_LocalRollback_RefusesUnexpectedFileInSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(paths.Source, "stray.txt"), []byte("keep-me"), 0o644); err != nil {
 		t.Fatalf("write stray: %v", err)
 	}
+	srcBefore := snapshotTree(t, paths.Source)
+	dstBefore := snapshotTree(t, paths.Dest)
+
 	if err := (OSMover{}).Rollback(ctx, paths); err == nil {
 		t.Fatalf("expected Rollback to refuse non-empty source with unexpected file")
 	}
-	if _, err := os.Stat(filepath.Join(paths.Source, "stray.txt")); err != nil {
-		t.Fatalf("stray.txt must not be deleted by failed Rollback: %v", err)
+	// Refusal must not have partially mutated source/.scion or moved agents/* back.
+	assertTreeEqual(t, snapshotTree(t, paths.Source), srcBefore)
+	assertTreeEqual(t, snapshotTree(t, paths.Dest), dstBefore)
+}
+
+func TestOSMover_LocalRollback_RefusesSymlinkSourceScion(t *testing.T) {
+	ctx := context.Background()
+	paths := makeLocalPaths(t)
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "keep.txt")
+	if err := os.WriteFile(outsideFile, []byte("untouched"), 0o644); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Source, ".scion"), []byte("id: 1\n"), 0o644); err != nil {
+		t.Fatalf("write .scion: %v", err)
+	}
+	if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	// Replace copied source/.scion with a symlink to outsideDir.
+	if err := os.Remove(filepath.Join(paths.Source, ".scion")); err != nil {
+		t.Fatalf("remove source/.scion: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(paths.Source, ".scion")); err != nil {
+		t.Fatalf("symlink source/.scion: %v", err)
+	}
+	err := (OSMover{}).Rollback(ctx, paths)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("Rollback with symlink source/.scion = %v, want symlink refusal", err)
+	}
+	if data, rErr := os.ReadFile(outsideFile); rErr != nil || string(data) != "untouched" {
+		t.Fatalf("outside target was modified: (%q, %v)", string(data), rErr)
 	}
 }
 

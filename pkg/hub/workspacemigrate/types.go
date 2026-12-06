@@ -189,10 +189,10 @@ func DefaultSupportedRunningRuntimes() map[string]bool {
 //     classifyAgents; macOS/darwin and unknown/remote brokers fail closed).
 //   - nfs (with no legacy split flags, at least one valid share, and NFSv3
 //     positively identified by nfsMountOptionsAreV3):
-//     - allows "docker" and "podman" when MountRoot is non-empty (subject to
-//       BrokerOS == "linux" in classifyAgents);
-//     - allows "kubernetes" only when every share carries a non-empty PVName
-//       (claim-backed PVC subPath mount; unchanged from slice 1).
+//   - allows "docker" and "podman" when MountRoot is non-empty (subject to
+//     BrokerOS == "linux" in classifyAgents);
+//   - allows "kubernetes" only when every share carries a non-empty PVName
+//     (claim-backed PVC subPath mount; unchanged from slice 1).
 //
 // Config-trust boundary: the hub has no Kubernetes API client to inspect the
 // cluster PV's spec.mountOptions directly, so this gate trusts

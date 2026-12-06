@@ -31,7 +31,15 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 )
 
-const maxPermissionScanEntries = 10000
+const (
+	maxPermissionScanEntries = 10000
+	// localFinalizeMarker is written atomically into the recreated paths.Source
+	// directory during local-backend post-rename finalization and removed once
+	// finalization completes. Its presence positively identifies an interrupted
+	// Move so a pre-rename destination conflict on an empty/fresh local project
+	// (containing only .scion) is never misread as crash recovery.
+	localFinalizeMarker = ".scion-migration-in-progress"
+)
 
 // OSMover implements Mover using Unix filesystem syscalls.
 type OSMover struct{}
@@ -149,9 +157,15 @@ func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 		_ = unix.Chmod(paths.SharedDirsParent, 0o2755)
 	}
 
-	// Idempotency / crash-recovery check: if dest is present and source is
-	// absent (or, on the local backend, contains at most ".scion"), the rename
-	// already happened; re-run post-rename finalization idempotently.
+	// Idempotency / crash-recovery check:
+	// - If dest is present and source is absent, the rename already happened
+	//   before finalizeMovedDest created source; run finalizeMovedDest.
+	// - If both source and dest exist on the local backend, treat it as crash
+	//   recovery ONLY when source carries localFinalizeMarker (proving we
+	//   created source after renaming the original workspace) and contains no
+	//   other entries besides .scion and localFinalizeMarker. Otherwise it is a
+	//   pre-rename destination conflict and must fail closed without mutating
+	//   anything.
 	srcExists, err := (OSMover{}).DirExists(paths.Source)
 	if err != nil {
 		return false, fmt.Errorf("stat source: %w", err)
@@ -167,12 +181,14 @@ func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 		return true, nil
 	}
 	if dstExists && srcExists && paths.LocalBackend {
-		onlyScion, inspectErr := dirContainsAtMostScion(paths.Source)
-		if inspectErr == nil && onlyScion {
-			if err := finalizeMovedDest(paths); err != nil {
-				return true, err
+		if hasLocalFinalizeMarker(paths.Source) {
+			onlyAllowed, inspectErr := dirContainsAtMostScionOrMarker(paths.Source)
+			if inspectErr == nil && onlyAllowed {
+				if err := finalizeMovedDest(paths); err != nil {
+					return true, err
+				}
+				return true, nil
 			}
-			return true, nil
 		}
 	}
 	if !srcExists {
@@ -192,14 +208,25 @@ func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 	return true, nil
 }
 
-// dirContainsAtMostScion reports whether dir is a directory containing zero
-// entries other than ".scion".
-func dirContainsAtMostScion(dir string) (bool, error) {
+// hasLocalFinalizeMarker reports whether dir contains a regular (non-symlink)
+// localFinalizeMarker file proving that Move already renamed the original
+// source to dest and created dir for .scion finalization.
+func hasLocalFinalizeMarker(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, localFinalizeMarker))
+	if err != nil {
+		return false
+	}
+	return info.Mode().IsRegular()
+}
+
+// dirContainsAtMostScionOrMarker reports whether dir is a real directory
+// containing zero entries other than ".scion" and localFinalizeMarker.
+func dirContainsAtMostScionOrMarker(dir string) (bool, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return false, err
 	}
-	if !info.IsDir() {
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 		return false, nil
 	}
 	entries, err := os.ReadDir(dir)
@@ -207,11 +234,59 @@ func dirContainsAtMostScion(dir string) (bool, error) {
 		return false, err
 	}
 	for _, entry := range entries {
-		if entry.Name() != ".scion" {
+		if entry.Name() != ".scion" && entry.Name() != localFinalizeMarker {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// ensureLocalSourceWithMarker ensures paths.Source exists and contains
+// localFinalizeMarker. When paths.Source does not yet exist, it stages the
+// marker inside a sibling temp directory and renames it into place atomically
+// so paths.Source never exists without the marker during finalization.
+func ensureLocalSourceWithMarker(source string) error {
+	if _, err := os.Lstat(source); err == nil {
+		markerPath := filepath.Join(source, localFinalizeMarker)
+		fd, openErr := unix.Open(markerPath, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if openErr != nil {
+			return fmt.Errorf("write finalize marker: %w", openErr)
+		}
+		return unix.Close(fd)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("lstat %s: %w", source, err)
+	}
+
+	parent := filepath.Dir(source)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("ensure parent %s: %w", parent, err)
+	}
+	tmpDir, err := os.MkdirTemp(parent, ".scion-mig-src-*")
+	if err != nil {
+		return fmt.Errorf("create staging dir: %w", err)
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
+	if err := unix.Chmod(tmpDir, 0o755); err != nil {
+		return fmt.Errorf("chmod staging dir: %w", err)
+	}
+	markerPath := filepath.Join(tmpDir, localFinalizeMarker)
+	fd, err := unix.Open(markerPath, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create finalize marker: %w", err)
+	}
+	if err := unix.Close(fd); err != nil {
+		return fmt.Errorf("close finalize marker: %w", err)
+	}
+	if err := os.Rename(tmpDir, source); err != nil {
+		return fmt.Errorf("install local project dir for .scion: %w", err)
+	}
+	cleanupTmp = false
+	return nil
 }
 
 // finalizeMovedDest applies the idempotent post-rename backend contract:
@@ -240,7 +315,7 @@ func finalizeMovedDest(paths Paths) error {
 		return fmt.Errorf("refusing to copy symlink %s", movedScion)
 	}
 
-	if err := os.MkdirAll(paths.Source, 0o755); err != nil {
+	if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
 		return fmt.Errorf("recreate local project dir for .scion: %w", err)
 	}
 	targetScion := filepath.Join(paths.Source, ".scion")
@@ -256,6 +331,10 @@ func finalizeMovedDest(paths Paths) error {
 		}
 	default:
 		return fmt.Errorf("unsupported file type for %s: %s", movedScion, info.Mode())
+	}
+
+	if err := os.Remove(filepath.Join(paths.Source, localFinalizeMarker)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove finalize marker: %w", err)
 	}
 	return nil
 }
@@ -397,7 +476,9 @@ func copyFileMode(perm os.FileMode) os.FileMode {
 }
 
 // copyFileNoFollow copies a single regular file from src to dst using
-// O_NOFOLLOW on both ends so neither source nor destination can be a symlink.
+// O_NOFOLLOW on src and an atomic sibling temp file + rename into dst so
+// symlinks are refused on both ends and idempotent re-runs succeed even when
+// an existing dst file is read-only (0400/0444) under a non-root user.
 func copyFileNoFollow(src, dst string, mode os.FileMode) error {
 	srcFD, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -414,22 +495,59 @@ func copyFileNoFollow(src, dst string, mode os.FileMode) error {
 		return fmt.Errorf("source %s is not a regular file", src)
 	}
 
-	dstFD, err := unix.Open(dst, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode.Perm()))
-	if err != nil {
-		return fmt.Errorf("open destination %s: %w", dst, err)
+	if err := checkCopyFileDestination(dst); err != nil {
+		return err
 	}
-	dstFile := os.NewFile(uintptr(dstFD), dst)
 
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		_ = dstFile.Close()
+	tmpFile, err := os.CreateTemp(filepath.Dir(dst), ".scion-copy-*")
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", dst, err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmpFile, srcFile); err != nil {
+		_ = tmpFile.Close()
 		return fmt.Errorf("copy %s to %s: %w", src, dst, err)
 	}
-	if err := unix.Fchmod(dstFD, uint32(mode.Perm())); err != nil {
-		_ = dstFile.Close()
-		return fmt.Errorf("fchmod %s: %w", dst, err)
+	if err := unix.Fchmod(int(tmpFile.Fd()), uint32(mode.Perm())); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("fchmod %s: %w", tmpPath, err)
 	}
-	if err := dstFile.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", dst, err)
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmpPath, err)
+	}
+
+	if err := checkCopyFileDestination(dst); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return fmt.Errorf("rename %s to %s: %w", tmpPath, dst, err)
+	}
+	cleanupTmp = false
+	return nil
+}
+
+// checkCopyFileDestination refuses to overwrite an existing symlink, directory,
+// or special file at dst.
+func checkCopyFileDestination(dst string) error {
+	info, err := os.Lstat(dst)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("lstat destination %s: %w", dst, err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink %s", dst)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("destination %s exists and is not a regular file", dst)
 	}
 	return nil
 }
@@ -464,31 +582,58 @@ func (OSMover) Rollback(_ context.Context, paths Paths) error {
 	}
 
 	if paths.LocalBackend {
-		sourceScion := filepath.Join(paths.Source, ".scion")
-		if _, statErr := os.Lstat(sourceScion); statErr == nil {
-			destScion := filepath.Join(paths.Dest, ".scion")
-			if _, dstScionErr := os.Lstat(destScion); dstScionErr != nil {
-				return fmt.Errorf("stat dest .scion for rollback: %w", dstScionErr)
-			}
-			sourceAgents := filepath.Join(sourceScion, "agents")
-			if agInfo, agErr := os.Lstat(sourceAgents); agErr == nil && agInfo.IsDir() {
-				destAgents := filepath.Join(destScion, "agents")
-				if err := ensureRealDir(destAgents, 0o755); err != nil {
-					return fmt.Errorf("prepare dest .scion/agents for rollback: %w", err)
-				}
-				if err := moveDirChildren(sourceAgents, destAgents); err != nil {
-					return fmt.Errorf("move .scion/agents children back for rollback: %w", err)
-				}
-			}
-			// Safe to remove: sourceScion is a copy and agents/* children have
-			// been moved back into dest/.scion/agents.
-			if err := os.RemoveAll(sourceScion); err != nil {
-				return fmt.Errorf("remove copied .scion for rollback: %w", err)
-			}
+		srcExists, sErr := (OSMover{}).DirExists(paths.Source)
+		if sErr != nil {
+			return fmt.Errorf("stat source for rollback: %w", sErr)
 		}
-		// Remove the recreated empty source dir (refuses if unexpected files
-		// exist) so Rename(dest, source) succeeds.
-		if srcExists, sErr := (OSMover{}).DirExists(paths.Source); sErr == nil && srcExists {
+		if srcExists {
+			// Verify paths.Source contains no unexpected user files BEFORE
+			// mutating source/.scion or moving agents/* back.
+			onlyAllowed, inspectErr := dirContainsAtMostScionOrMarker(paths.Source)
+			if inspectErr != nil {
+				return fmt.Errorf("inspect local project dir for rollback: %w", inspectErr)
+			}
+			if !onlyAllowed {
+				return fmt.Errorf("refusing rollback: %s contains unexpected entries", paths.Source)
+			}
+
+			sourceScion := filepath.Join(paths.Source, ".scion")
+			if srcScionInfo, statErr := os.Lstat(sourceScion); statErr == nil {
+				if srcScionInfo.Mode()&fs.ModeSymlink != 0 {
+					return fmt.Errorf("refusing rollback: %s is a symlink", sourceScion)
+				}
+				destScion := filepath.Join(paths.Dest, ".scion")
+				if _, dstScionErr := os.Lstat(destScion); dstScionErr != nil {
+					return fmt.Errorf("stat dest .scion for rollback: %w", dstScionErr)
+				}
+				if srcScionInfo.IsDir() {
+					sourceAgents := filepath.Join(sourceScion, "agents")
+					if agInfo, agErr := os.Lstat(sourceAgents); agErr == nil {
+						if agInfo.Mode()&fs.ModeSymlink != 0 {
+							return fmt.Errorf("refusing rollback: %s is a symlink", sourceAgents)
+						}
+						if agInfo.IsDir() {
+							destAgents := filepath.Join(destScion, "agents")
+							if err := ensureRealDir(destAgents, 0o755); err != nil {
+								return fmt.Errorf("prepare dest .scion/agents for rollback: %w", err)
+							}
+							if err := moveDirChildren(sourceAgents, destAgents); err != nil {
+								return fmt.Errorf("move .scion/agents children back for rollback: %w", err)
+							}
+						}
+					}
+				}
+				// Safe to remove: sourceScion is a copy and agents/* children have
+				// been moved back into dest/.scion/agents.
+				if err := os.RemoveAll(sourceScion); err != nil {
+					return fmt.Errorf("remove copied .scion for rollback: %w", err)
+				}
+			} else if !errors.Is(statErr, fs.ErrNotExist) {
+				return fmt.Errorf("lstat %s for rollback: %w", sourceScion, statErr)
+			}
+
+			_ = os.Remove(filepath.Join(paths.Source, localFinalizeMarker))
+
 			if err := os.Remove(paths.Source); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("remove recreated local project dir for rollback: %w", err)
 			}
