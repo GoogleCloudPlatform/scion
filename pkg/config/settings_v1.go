@@ -7449,7 +7449,7 @@ func writeSettingsFileAtomic(lock *SettingsLock, path string, data []byte) error
 	}
 	dir := filepath.Dir(path)
 	if !isGlobalDirEntry(dir) {
-		d, err := openCreateScionDir(dir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		d, err := openCreateScionDir(dir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 		if err != nil {
 			return err
 		}

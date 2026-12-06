@@ -120,7 +120,7 @@ func refreshProvisionerScript(targetPath string, data []byte) (provisionerScript
 	case provisionerScriptCreated, provisionerScriptReplaced:
 		parentDir := filepath.Dir(targetPath)
 		leaf := filepath.Base(targetPath)
-		d, err := scionfs.OpenCreate(filepath.Dir(parentDir), filepath.Base(parentDir), 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		d, err := scionfs.OpenCreate(filepath.Dir(parentDir), filepath.Base(parentDir), 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 		if err != nil {
 			return 0, err
 		}

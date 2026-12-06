@@ -50,6 +50,7 @@ type Options struct {
 	Policy       TrustPolicy
 	MaxReadBytes int64                // default: DefaultMaxReadBytes (4 MiB)
 	Protection   privatefs.Protection // Inherit (default) or Private
+	ExplicitMode bool                 // Unix: apply exact perm in WriteFileAtomic instead of respecting process umask
 }
 
 // TrustPolicy defines the file-type, link-count, and ownership/permission
