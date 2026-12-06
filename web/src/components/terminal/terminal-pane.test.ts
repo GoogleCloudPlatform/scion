@@ -16,11 +16,35 @@ const zeroJitter = { random: () => 0 };
 const showToast = vi.fn();
 vi.mock('../../utils/toast.js', () => ({ showToast }));
 
+type MockBufferCell = {
+  getChars: () => string;
+  getFgColorMode: () => number;
+  getFgColor: () => number;
+  getBgColorMode: () => number;
+  getBgColor: () => number;
+  isBgDefault: () => boolean;
+  isInverse: () => number;
+};
 type MockTerminal = Record<'dispose' | 'reset' | 'focus' | 'blur', ReturnType<typeof vi.fn>> & {
+  cols: number;
+  rows: number;
   element: HTMLElement | undefined;
   input: Mock<(data: string) => void>;
   modes: { applicationCursorKeysMode: boolean; mouseTrackingMode: string };
   textarea: HTMLTextAreaElement | undefined;
+  buffer: {
+    active: {
+      type: 'normal' | 'alternate';
+      viewportY: number;
+      getLine: (y: number) => { getCell: (x: number) => MockBufferCell | undefined } | undefined;
+      getNullCell: () => MockBufferCell;
+    };
+  };
+  emitWriteParsed: () => void;
+  setRow0: (
+    text: string,
+    options?: { bufferType?: 'normal' | 'alternate'; styledAt?: number; bgColor?: number }
+  ) => void;
 };
 const terminal = vi.hoisted(() => ({
   instances: [] as MockTerminal[],
@@ -55,6 +79,69 @@ vi.mock('@xterm/xterm', () => ({
       for (const handler of this.dataHandlers) handler(data);
     });
     onBinary = vi.fn();
+    writeParsedHandlers: Array<() => void> = [];
+    onWriteParsed = vi.fn((handler: () => void) => {
+      this.writeParsedHandlers.push(handler);
+      return { dispose: vi.fn() };
+    });
+    emitWriteParsed = (): void => {
+      for (const handler of this.writeParsedHandlers) handler();
+    };
+    private row0Cells: MockBufferCell[] = [];
+    private bufferType: 'normal' | 'alternate' = 'alternate';
+    buffer = {
+      active: {
+        get type(): 'normal' | 'alternate' {
+          return this._owner.bufferType;
+        },
+        viewportY: 0,
+        _owner: this,
+        getLine: (y: number) =>
+          y === 0
+            ? {
+                getCell: (x: number) =>
+                  x >= 0 && x < this.cols
+                    ? (this.row0Cells[x] ?? this.makePlainCell(' '))
+                    : undefined,
+              }
+            : undefined,
+        getNullCell: () => this.makePlainCell(''),
+      },
+    };
+    private makePlainCell(ch: string): MockBufferCell {
+      return {
+        getChars: () => ch,
+        getFgColorMode: () => 0,
+        getFgColor: () => 0,
+        getBgColorMode: () => 0,
+        getBgColor: () => 0,
+        isBgDefault: () => true,
+        isInverse: () => 0,
+      };
+    }
+    setRow0 = (
+      text: string,
+      options?: { bufferType?: 'normal' | 'alternate'; styledAt?: number; bgColor?: number }
+    ): void => {
+      this.bufferType = options?.bufferType ?? 'alternate';
+      const styledAt = options?.styledAt;
+      const bgColor = options?.bgColor ?? 3;
+      this.row0Cells = Array.from({ length: this.cols }, (_, i) => {
+        const ch = i < text.length ? text[i] : ' ';
+        const styled = styledAt !== undefined && i >= styledAt;
+        return styled
+          ? {
+              getChars: () => ch,
+              getFgColorMode: () => 1,
+              getFgColor: () => 0,
+              getBgColorMode: () => 1,
+              getBgColor: () => bgColor,
+              isBgDefault: () => false,
+              isInverse: () => 0,
+            }
+          : this.makePlainCell(ch);
+      });
+    };
     attachCustomKeyEventHandler = vi.fn();
     constructor() {
       terminal.instances.push(this);
@@ -3412,5 +3499,107 @@ describe('Terminal help overlay (ptone/scion#383)', () => {
       internal.terminal = realTerminal;
       delete (page as unknown as { session?: unknown }).session;
     }
+  });
+});
+
+describe('tmux copy-mode jump-to-live affordance (ptone/scion#9407)', () => {
+  const jumpButton = (): HTMLButtonElement | null =>
+    page.shadowRoot?.querySelector<HTMLButtonElement>('[data-testid="terminal-jump-to-live"]') ??
+    null;
+
+  function setCopyModeBadge(term: MockTerminal, badge: string): void {
+    const start = term.cols - badge.length;
+    const padded = ' '.repeat(start) + badge;
+    term.setRow0(padded, { bufferType: 'alternate', styledAt: start });
+    term.emitWriteParsed();
+  }
+
+  it('is hidden in live mode and appears when tmux copy-mode is active', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    expect(jumpButton()).toBeNull();
+
+    setCopyModeBadge(term, '[5/22]');
+    await page.updateComplete;
+
+    const btn = jumpButton();
+    expect(btn).not.toBeNull();
+    expect(btn!.tagName).toBe('BUTTON');
+    expect(btn!.type).toBe('button');
+    // Accessible name starts with the visible text ("Jump to live")
+    expect(btn!.textContent?.trim()).toContain('Jump to live');
+    const ariaLabel = btn!.getAttribute('aria-label') ?? btn!.textContent?.trim() ?? '';
+    expect(ariaLabel.startsWith('Jump to live')).toBe(true);
+    // Decorative icon hidden from screen readers
+    expect(btn!.querySelector('sl-icon')?.getAttribute('aria-hidden')).toBe('true');
+    // Container is a polite status live region
+    const banner = btn!.closest('.copy-mode-banner');
+    expect(banner?.getAttribute('role')).toBe('status');
+    expect(banner?.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('does not show for plain unstyled [offset/total] text in normal output', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    const badge = '[5/22]';
+    term.setRow0(' '.repeat(term.cols - badge.length) + badge, { bufferType: 'alternate' });
+    term.emitWriteParsed();
+    await page.updateComplete;
+
+    expect(jumpButton()).toBeNull();
+  });
+
+  it('clicking Jump to live sends q to exit copy-mode, hides the affordance, and focuses the terminal', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    const socket = FakeSocket.instances[0];
+
+    setCopyModeBadge(term, '[12/40]');
+    await page.updateComplete;
+    const btn = jumpButton();
+    expect(btn).not.toBeNull();
+
+    socket.send.mockClear();
+    term.focus.mockClear();
+    btn!.click();
+    await page.updateComplete;
+
+    const sentPayloads = socket.send.mock.calls.map(
+      ([raw]) => JSON.parse(raw as string) as unknown
+    );
+    expect(sentPayloads).toContainEqual({ type: 'data', data: btoa('q') });
+    expect(jumpButton()).toBeNull();
+    expect(term.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides automatically when tmux exits copy-mode (e.g. q/Esc or message delivery)', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+
+    setCopyModeBadge(term, '[3/15]');
+    await page.updateComplete;
+    expect(jumpButton()).not.toBeNull();
+
+    // Tmux redraws live pane without the copy-mode badge
+    term.setRow0('user@host:~$ ', { bufferType: 'alternate' });
+    term.emitWriteParsed();
+    await page.updateComplete;
+
+    expect(jumpButton()).toBeNull();
+  });
+
+  it('hides when the terminal session disconnects', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    const socket = FakeSocket.instances[0];
+
+    setCopyModeBadge(term, '[2/10]');
+    await page.updateComplete;
+    expect(jumpButton()).not.toBeNull();
+
+    socket.onclose?.({ code: 1006 });
+    await page.updateComplete;
+
+    expect(jumpButton()).toBeNull();
   });
 });
