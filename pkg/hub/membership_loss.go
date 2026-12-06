@@ -763,8 +763,13 @@ func (s *Server) stopHeldAgent(ctx context.Context, agentID string, attempt int)
 		return nil
 	}
 	s.syncAgentAfterStopRecord(ctx, agent, newPhase, "")
-	s.releaseBrokerQuota(ctx, agent)
-	s.releaseProjectQuota(ctx, agent)
+	cond := store.AgentReleaseCond{
+		ExpectedRunID:    stopRunID,
+		NoStartKindClaim: true,
+		NotCounted:       true,
+	}
+	_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+	_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 	if s.events != nil {
 		s.events.PublishAgentStatus(ctx, agent)
 	}

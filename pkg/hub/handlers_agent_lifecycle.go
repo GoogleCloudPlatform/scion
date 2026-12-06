@@ -818,9 +818,17 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	// A suspended agent has no running container: release its
 	// max_agents_per_broker reservation so it stops consuming broker
 	// capacity until it is resumed (ptone/scion#1963), and its
-	// max_agents_per_project one (ptone/scion#6033).
-	s.releaseBrokerQuota(ctx, agent)
-	s.releaseProjectQuota(ctx, agent)
+	// max_agents_per_project one (ptone/scion#6033). Guarded on the
+	// suspended run, no start-kind claim, and a non-counted phase so a
+	// concurrent start keeps its slots (when supersedes != "", deferred
+	// releaseSupersededClaim frees the idle slots once the claim clears).
+	cond := store.AgentReleaseCond{
+		ExpectedRunID:    stopRunID,
+		NoStartKindClaim: true,
+		NotCounted:       true,
+	}
+	_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+	_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 	// Defensive guard: handleAgentLifecycle currently admits only running
 	// agents or an idle-suspend claim, so this is always true in production,
 	// but keeps the dedup invariant local. Synchronous resolution/persistence
@@ -1561,8 +1569,13 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 					// broker's), and the dispatcher keeps agent.RunID in
 					// step with it. A run from another caller still misses.
 					if restartStoppedRecordable(agent.RunID) && s.recordRestartStopped(ctx, agent.ID, agent.RunID) {
-						s.releaseBrokerQuota(ctx, agent)
-						s.releaseProjectQuota(ctx, agent)
+						cond := store.AgentReleaseCond{
+							ExpectedRunID:    agent.RunID,
+							NoStartKindClaim: true,
+							NotCounted:       true,
+						}
+						_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+						_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 					}
 				}
 			}
@@ -1708,9 +1721,17 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		}
 		// A stopped agent has no running container: release its
 		// max_agents_per_broker reservation (ptone/scion#1963) and its
-		// max_agents_per_project one (ptone/scion#6033).
-		s.releaseBrokerQuota(ctx, agent)
-		s.releaseProjectQuota(ctx, agent)
+		// max_agents_per_project one (ptone/scion#6033), guarded on the
+		// stopped run, no start-kind claim, and a non-counted phase (when
+		// stopSupersedes != "", deferred releaseSupersededClaim frees the
+		// idle slots once the claim clears).
+		cond := store.AgentReleaseCond{
+			ExpectedRunID:    stopRunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		}
+		_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+		_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 	} else if !startStatusWritten {
 		// A start or restart run by startAgentCore wrote its status while
 		// its claim was held.
@@ -2355,9 +2376,17 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 					// Release the per-broker and per-project reservations
 					// before settling the lifecycle write, matching single
 					// explicit stop (ptone/scion#1963, ptone/scion#6033,
-					// ptone/scion#8862).
-					s.releaseBrokerQuota(ctx, agent)
-					s.releaseProjectQuota(ctx, agent)
+					// ptone/scion#8862). Guarded conditionally so a racing
+					// start keeps its slots (when supersedes != "", deferred
+					// releaseSupersededClaim frees the idle slots once the
+					// claim clears).
+					cond := store.AgentReleaseCond{
+						ExpectedRunID:    stopRunID,
+						NoStartKindClaim: true,
+						NotCounted:       true,
+					}
+					_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+					_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 					// Clear a failed delete marker, as a single stop does,
 					// and publish the row as stored.
 					// Runs through runBestEffortCleanupStep inside

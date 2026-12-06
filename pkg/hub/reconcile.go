@@ -524,14 +524,25 @@ func (s *Server) execDispatchStop(ctx context.Context, d store.BrokerDispatch) (
 					"id", d.ID, "agent_id", agent.ID, "error", err)
 			}
 			if recorded {
-				s.releaseBrokerQuota(ctx, agent)
-				s.releaseProjectQuota(ctx, agent)
+				cond := store.AgentReleaseCond{
+					ExpectedRunID:    agent.RunID,
+					NoStartKindClaim: true,
+					NotCounted:       true,
+				}
+				_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+				_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 			}
 		} else if s.stopRunStillCurrent(ctx, agent.ID, agent.RunID, "queued stop") {
-			// A check, not a lock: a run minted between this read and the
-			// release loses its reservation until the backfill restores it.
-			s.releaseBrokerQuota(ctx, agent)
-			s.releaseProjectQuota(ctx, agent)
+			// Guarded on the locked row (same run, no start-kind claim,
+			// non-counted phase; StartClaimStop is permitted) so a racing
+			// start keeps its reservations.
+			cond := store.AgentReleaseCond{
+				ExpectedRunID:    agent.RunID,
+				NoStartKindClaim: true,
+				NotCounted:       true,
+			}
+			_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+			_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 		}
 		// The start claim held when the stop was recorded is superseded
 		// (compare-and-set on the stop's intent time, whatever the run). It

@@ -199,25 +199,33 @@ func (s *Server) releaseBrokerQuotaIf(ctx context.Context, agent *store.Agent, c
 	if s.quotaService == nil || agent == nil || agent.RuntimeBrokerID == "" {
 		return false, nil
 	}
-	def, err := s.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		s.agentLifecycleLog.Warn("quota: conditional release: limit lookup failed",
-			"agent_id", agent.ID, "error", err)
-		return false, err
-	}
-	released, err = s.store.ReleaseReservationIfAgent(ctx, def.ID, agent.ID, cond)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		s.agentLifecycleLog.Warn("quota: conditional release failed",
-			"agent_id", agent.ID, "error", err)
-		return false, err
-	}
-	return released, nil
+	logger := s.lifecycleLogger()
+	stepErr := runBestEffortCleanupStep(ctx, quotaReleaseTimeout, logger,
+		"quota_release", "recovered panic releasing quota reservation",
+		[]any{"limit", store.LimitMaxAgentsPerBroker, "resource_id", agent.ID},
+		func(releaseCtx context.Context) error {
+			def, lerr := s.store.GetLimitDefinitionByName(releaseCtx, store.LimitMaxAgentsPerBroker)
+			if lerr != nil {
+				if errors.Is(lerr, store.ErrNotFound) {
+					return nil
+				}
+				logger.Warn("quota: conditional release: limit lookup failed",
+					"agent_id", agent.ID, "error", lerr)
+				return lerr
+			}
+			rel, rerr := s.store.ReleaseReservationIfAgent(releaseCtx, def.ID, agent.ID, cond)
+			if rerr != nil {
+				if errors.Is(rerr, store.ErrNotFound) {
+					return nil
+				}
+				logger.Warn("quota: conditional release failed",
+					"agent_id", agent.ID, "error", rerr)
+				return rerr
+			}
+			released = rel
+			return nil
+		})
+	return released, stepErr
 }
 
 // releaseSlotIfIdle releases agentID's max_agents_per_broker reservation on
@@ -265,7 +273,7 @@ func (s *Server) readAgentForIdleRelease(ctx context.Context, agentID string) *s
 	row, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: release after the claim cleared: reading the agent failed",
+			s.lifecycleLogger().Warn("quota: release after the claim cleared: reading the agent failed",
 				"agent_id", agentID, "error", err)
 		}
 		return nil
@@ -288,7 +296,7 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 	def, err := s.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: release after the claim cleared: limit lookup failed",
+			s.lifecycleLogger().Warn("quota: release after the claim cleared: limit lookup failed",
 				"agent_id", row.ID, "error", err)
 		}
 		return
@@ -296,7 +304,7 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 	res, err := s.store.GetActiveReservation(ctx, def.ID, row.ID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: release after the claim cleared: reading the reservation failed",
+			s.lifecycleLogger().Warn("quota: release after the claim cleared: reading the reservation failed",
 				"agent_id", row.ID, "error", err)
 		}
 		return
@@ -312,13 +320,13 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 	})
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: release after the claim cleared failed",
+			s.lifecycleLogger().Warn("quota: release after the claim cleared failed",
 				"agent_id", row.ID, "reservation_id", res.ID, "error", err)
 		}
 		return
 	}
 	if released {
-		s.agentLifecycleLog.Info("quota: released the slot of an agent left idle when its claim cleared",
+		s.lifecycleLogger().Info("quota: released the slot of an agent left idle when its claim cleared",
 			"agent_id", row.ID, "runtime_broker_id", broker)
 	}
 }

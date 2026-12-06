@@ -188,6 +188,13 @@ func (w *suspendPathHardeningStore) ReleaseSupersededStart(ctx context.Context, 
 	if w.panicOnReleaseClaim.Load() {
 		w.firePanic("injected release superseded start panic")
 	}
+	// Disarm post-credential GetAgent panic once the superseded claim is
+	// being released (after syncAgentAfterStopRecord/getAgentBestEffort have
+	// already exercised the panic) so post-claim idle quota cleanup can read
+	// the agent row.
+	if w.armGetAgentPanicPostCred.Load() {
+		w.panicOnGetAgent.Store(false)
+	}
 	return w.Store.ReleaseSupersededStart(ctx, agentID, claimID, stopIntentAt)
 }
 
@@ -344,8 +351,10 @@ func seedActiveQuotaReservation(t *testing.T, s store.Store, limitName, scopeTyp
 func TestQuotaRelease_Hardening(t *testing.T) {
 	t.Run("panic_recovers_and_continues_suspend", func(t *testing.T) {
 		logs := captureSuspendHardeningLogs(t)
-		srv, s, _, _ := engineTestServer(t)
-		wrapped := &suspendPathHardeningStore{Store: s, fault: &storeFaultSwitch{}}
+		srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *suspendPathHardeningStore {
+			return &suspendPathHardeningStore{Store: inner, fault: f}
+		})
+		srv.SetDispatcher(&engineStubDispatcher{})
 		srv.quotaService = &QuotaService{store: wrapped, logger: slog.Default()}
 
 		ctx := context.Background()
@@ -358,7 +367,7 @@ func TestQuotaRelease_Hardening(t *testing.T) {
 		_ = seedActiveQuotaReservation(t, s, store.LimitMaxAgentsPerBroker, store.QuotaScopeBroker, agent.RuntimeBrokerID, agent.RuntimeBrokerID, agent.ID)
 
 		wrapped.panicLimitName.Store(store.LimitMaxAgentsPerBroker)
-		wrapped.fault.Arm()
+		fault.Arm()
 
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/suspend", nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

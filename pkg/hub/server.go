@@ -7539,9 +7539,17 @@ func (s *Server) completeAutoSuspendRecord(ctx context.Context, agent *store.Age
 	// A suspended agent has no running container: release its
 	// max_agents_per_broker reservation (ptone/scion#1963) and its
 	// max_agents_per_project one (ptone/scion#6033), mirroring
-	// suspendAgent's HTTP-path behavior.
-	s.releaseBrokerQuota(ctx, agent)
-	s.releaseProjectQuota(ctx, agent)
+	// suspendAgent's HTTP-path behavior. Guarded conditionally on the
+	// suspended run, no start-kind claim, and a non-counted phase (when a
+	// superseded start claim is held, the caller's releaseSupersededClaim
+	// frees the idle slots once the claim clears).
+	cond := store.AgentReleaseCond{
+		ExpectedRunID:    stopRunID,
+		NoStartKindClaim: true,
+		NotCounted:       true,
+	}
+	_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
+	_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 }
 
 // scheduledEventRetention is how long non-pending scheduled events are kept
