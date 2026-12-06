@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authorize
 
 import (
 	"context"
@@ -21,10 +21,13 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-var errNoOperationalSettings = errors.New("no operational settings")
+var ErrNoOperationalSettings = errors.New("no operational settings")
 
 type crossProjectAuthoritativeSetting struct {
 	enabled bool
@@ -67,7 +70,7 @@ const (
 )
 
 // Same-project messaging mode denial reason codes used by
-// evaluateSameProjectModes (and mapped by mapReasonToCode in messageability.go).
+// EvaluateSameProjectModes (and mapped by mapReasonToCode in messageability.go).
 const (
 	ReasonModeDirectNoEdge = "mode_direct_no_edge"
 	ReasonModeTreeOutside  = "mode_tree_outside"
@@ -75,7 +78,7 @@ const (
 )
 
 // MessageDecision captures the outcome of an agent message authorization
-// evaluation. It replaces the (bool, string) return of authorizeAgentMessage
+// evaluation. It replaces the (bool, string) return of AuthorizeAgentMessage
 // with a typed, machine-readable result per design Section 5.
 type MessageDecision struct {
 	Allowed               bool              `json:"allowed"`
@@ -140,14 +143,14 @@ func isBuiltInViewerRole(rd *store.RoleDefinition) bool {
 // IsMember=false with Err!=nil for infrastructure errors. Role reports the
 // highest built-in tier held and is "" when membership comes only from
 // custom roles.
-func (s *authorizeService) CheckEffectiveMembership(ctx context.Context, userID, projectID string) EffectiveMembershipResult {
-	return checkEffectiveMembershipWith(ctx, s.store(), s.clampBindingsForUser, userID, projectID)
+func (s *AuthorizeService) CheckEffectiveMembership(ctx context.Context, userID, projectID string) EffectiveMembershipResult {
+	return CheckEffectiveMembershipWith(ctx, s.store(), s.clampBindingsForUser, userID, projectID)
 }
 
-// checkEffectiveMembershipWith is CheckEffectiveMembership over an explicit
+// CheckEffectiveMembershipWith is CheckEffectiveMembership over an explicit
 // store and clamp callback, so the dispatcher's test-admin secret clamp uses
 // the same membership rule as the runtime material precheck.
-func checkEffectiveMembershipWith(
+func CheckEffectiveMembershipWith(
 	ctx context.Context,
 	st store.Store,
 	clampBindingsForUser func(context.Context, store.Store, string, []*store.RoleBinding) ([]*store.RoleBinding, error),
@@ -191,7 +194,7 @@ func checkEffectiveMembershipWith(
 		if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
 			continue
 		}
-		if !isBindingActive(rb, now) {
+		if !authz.IsBindingActive(rb, now) {
 			continue
 		}
 		if _, rdErr := getRoleDef(rb.RoleDefinitionID); rdErr != nil {
@@ -221,7 +224,7 @@ func checkEffectiveMembershipWith(
 			if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
 				continue
 			}
-			if !isBindingActive(rb, now) {
+			if !authz.IsBindingActive(rb, now) {
 				continue
 			}
 			if _, rdErr := getRoleDef(rb.RoleDefinitionID); rdErr != nil {
@@ -230,31 +233,31 @@ func checkEffectiveMembershipWith(
 		}
 	}
 
-	return evaluateEffectiveMembership(userID, projectID, now, directBindings, groupBindings, rdCache)
+	return EvaluateEffectiveMembership(userID, projectID, now, directBindings, groupBindings, rdCache)
 }
 
-// higherProjectRole returns the higher-authority project role of the two.
-func higherProjectRole(a, b string) string {
-	if projectRoleLevel(a) >= projectRoleLevel(b) {
+// HigherProjectRole returns the higher-authority project role of the two.
+func HigherProjectRole(a, b string) string {
+	if ProjectRoleLevel(a) >= ProjectRoleLevel(b) {
 		return a
 	}
 	return b
 }
 
-// builtInRoleName returns rd's name when rd is a built-in membership role
+// BuiltInRoleName returns rd's name when rd is a built-in membership role
 // (store.IsBuiltInProjectMembershipRoleDef), else "". Every governance and
 // role-tier decision takes its role name through it, so a custom role that
 // holds a built-in name never passes as built-in (ptone/scion#5519).
-func builtInRoleName(rd *store.RoleDefinition) string {
+func BuiltInRoleName(rd *store.RoleDefinition) string {
 	if store.IsBuiltInProjectMembershipRoleDef(rd) {
 		return rd.Name
 	}
 	return ""
 }
 
-// projectRoleLevel returns the authority level of a project role.
+// ProjectRoleLevel returns the authority level of a project role.
 // Higher values mean more authority.
-func projectRoleLevel(role string) int {
+func ProjectRoleLevel(role string) int {
 	switch role {
 	case store.ProjectRoleOwner:
 		return 4
@@ -269,12 +272,12 @@ func projectRoleLevel(role string) int {
 	}
 }
 
-// evaluateEffectiveMembership computes effective project membership from
+// EvaluateEffectiveMembership computes effective project membership from
 // already-loaded, already-clamped direct and group role bindings and their
 // role definitions. It is pure (no store I/O) and shared between
 // checkEffectiveMembership and the N-principal bell preload path so membership
 // semantics cannot drift.
-func evaluateEffectiveMembership(
+func EvaluateEffectiveMembership(
 	_ string,
 	projectID string,
 	now time.Time,
@@ -289,7 +292,7 @@ func evaluateEffectiveMembership(
 		if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
 			continue
 		}
-		if !isBindingActive(rb, now) {
+		if !authz.IsBindingActive(rb, now) {
 			continue
 		}
 		rd := roleDefs[rb.RoleDefinitionID]
@@ -308,7 +311,7 @@ func evaluateEffectiveMembership(
 			beyondViewer = true
 		}
 		if store.IsBuiltInProjectMembershipRoleDef(rd) {
-			bestRole = higherProjectRole(bestRole, rd.Name)
+			bestRole = HigherProjectRole(bestRole, rd.Name)
 		}
 	}
 
@@ -316,7 +319,7 @@ func evaluateEffectiveMembership(
 		if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
 			continue
 		}
-		if !isBindingActive(rb, now) {
+		if !authz.IsBindingActive(rb, now) {
 			continue
 		}
 		rd := roleDefs[rb.RoleDefinitionID]
@@ -328,7 +331,7 @@ func evaluateEffectiveMembership(
 		// check is defensive: the store binds such a role only to a user
 		// principal (CreateVisitorRoleBinding), so no group binding of
 		// one is written today.
-		if builtInRoleName(rd) == store.ProjectRoleOwner || !rd.ConfersProjectMembership() {
+		if BuiltInRoleName(rd) == store.ProjectRoleOwner || !rd.ConfersProjectMembership() {
 			continue
 		}
 		isMember = true
@@ -336,7 +339,7 @@ func evaluateEffectiveMembership(
 			beyondViewer = true
 		}
 		if store.IsBuiltInProjectMembershipRoleDef(rd) {
-			bestRole = higherProjectRole(bestRole, rd.Name)
+			bestRole = HigherProjectRole(bestRole, rd.Name)
 		}
 	}
 
@@ -346,12 +349,12 @@ func evaluateEffectiveMembership(
 	return EffectiveMembershipResult{IsMember: true, Role: bestRole, ViewerOnly: !beyondViewer}
 }
 
-// messageReasonSenderNotPermitted is the message denial reason for an agent
+// MessageReasonSenderNotPermitted is the message denial reason for an agent
 // sender that is held or not in good standing. It is the same reason
 // whatever the cause.
-const messageReasonSenderNotPermitted = "sender agent is not permitted to send messages"
+const MessageReasonSenderNotPermitted = "sender agent is not permitted to send messages"
 
-// authorizeAgentMessage is the single choke point for ALL messaging
+// AuthorizeAgentMessage is the single choke point for ALL messaging
 // authorization. It implements the decision logic from design doc Section 5
 // (D1-D10). Every ingress (direct API, chat v2, broker inbound)
 // must call this function before delivering a message.
@@ -385,9 +388,9 @@ const messageReasonSenderNotPermitted = "sender agent is not permitted to send m
 //
 // See docs/messaging-authorization.md for the full decision table and
 // piercing rules.
-func (s *authorizeService) authorizeAgentMessage(
+func (s *AuthorizeService) AuthorizeAgentMessage(
 	ctx context.Context,
-	senderIdentity Identity,
+	senderIdentity principal.Identity,
 	targetAgent *store.Agent,
 	isSystemPlane bool,
 ) (allowed bool, reason string, decision *MessageDecision) {
@@ -401,8 +404,8 @@ func (s *authorizeService) authorizeAgentMessage(
 	// An agent delegated credential is decided before every ancestor,
 	// owner or system-plane allow and pierces no message mode
 	// (.design/agent-delegation.md §12.3).
-	if isDelegatedAgentIdentity(senderIdentity) {
-		return s.authorizeDelegatedAgentMessage(ctx, senderIdentity, targetAgent)
+	if authz.IsDelegatedAgentIdentity(senderIdentity) {
+		return s.AuthorizeDelegatedAgentMessage(ctx, senderIdentity, targetAgent)
 	}
 
 	// ---- D8: system-plane messages bypass all mode checks ----
@@ -415,16 +418,16 @@ func (s *authorizeService) authorizeAgentMessage(
 	// integration (sciontool port-expose, etc.). The agent must still be in
 	// good standing (ptone/scion#3433); a lookup fault denies. Every other
 	// agent send is checked in EvaluateAgentMessage.
-	if agentIdent, ok := senderIdentity.(AgentIdentity); ok && agentIdent.ID() == targetAgent.ID {
+	if agentIdent, ok := senderIdentity.(principal.AgentIdentity); ok && agentIdent.ID() == targetAgent.ID {
 		if err := s.agentStanding(ctx, agentIdent.ID()); err != nil {
-			return false, messageReasonSenderNotPermitted, nil
+			return false, MessageReasonSenderNotPermitted, nil
 		}
 		return true, "agent self-message", nil
 	}
 
 	// ---- D6: super-admin user pierces everything, including none ----
-	if user, ok := senderIdentity.(UserIdentity); ok {
-		if IsUnscopedLocalPlatformAdmin(user) {
+	if user, ok := senderIdentity.(principal.UserIdentity); ok {
+		if principal.IsUnscopedLocalPlatformAdmin(user) {
 			return true, "super-admin bypass", nil
 		}
 	}
@@ -434,17 +437,17 @@ func (s *authorizeService) authorizeAgentMessage(
 	// carries agent.message, and the target's message mode applies.
 	switch senderIdentity.Type() {
 	case "user", "dev", "federated_user", "visitor":
-		allowed, reason := s.authorizeUserToAgent(ctx, senderIdentity, targetAgent)
+		allowed, reason := s.AuthorizeUserToAgent(ctx, senderIdentity, targetAgent)
 		return allowed, reason, nil
 	case "agent":
-		d := s.authorizeAgentToAgent(ctx, senderIdentity, targetAgent)
+		d := s.AuthorizeAgentToAgent(ctx, senderIdentity, targetAgent)
 		return d.Allowed, d.Reason, &d
 	default:
 		return false, fmt.Sprintf("identity type %q may not send messages", senderIdentity.Type()), nil
 	}
 }
 
-// authorizeDelegatedAgentMessage is the messaging decision for an agent
+// AuthorizeDelegatedAgentMessage is the messaging decision for an agent
 // delegated credential. The target must be the agent routeGuard admitted
 // for agent.action.message, so mention, group and other fan-out targets
 // are refused. Then two independent checks must both allow:
@@ -452,7 +455,7 @@ func (s *authorizeService) authorizeAgentMessage(
 //   - the delegated decision procedure decides agent.message on the target
 //     through Decide (the issuer's authority, bounded by the grant);
 //   - the actor agent's own send is evaluated exactly as an agent send
-//     (evaluateAgentMessageForSender over the actor's stored record): both
+//     (EvaluateAgentMessageForSender over the actor's stored record): both
 //     message modes, the same-project mode matrix or every cross-project
 //     gate (the hub setting, the sender's hub mode, the target's mode, the
 //     destination's inbound policy and the origin checks), and the actor's
@@ -463,49 +466,49 @@ func (s *authorizeService) authorizeAgentMessage(
 // reasons and never the delegated decision's reason (§11.4). The typed
 // decision of the agent-send evaluation is returned, so a refusal has the
 // same code and shape as for the agent's own send.
-func (s *authorizeService) authorizeDelegatedAgentMessage(ctx context.Context, sender Identity, target *store.Agent) (bool, string, *MessageDecision) {
+func (s *AuthorizeService) AuthorizeDelegatedAgentMessage(ctx context.Context, sender principal.Identity, target *store.Agent) (bool, string, *MessageDecision) {
 	if !s.delegatedRequestAdmittedFor(ctx, authzop.OperationID("agent.action.message"), target) {
-		return false, messageReasonSenderNotPermitted, nil
+		return false, MessageReasonSenderNotPermitted, nil
 	}
 	dec := s.authz()
 	if dec == nil {
-		return false, messageReasonSenderNotPermitted, nil
+		return false, MessageReasonSenderNotPermitted, nil
 	}
-	decision := dec.Decide(ctx, AuthzRequest{
+	decision := dec.Decide(ctx, authz.AuthzRequest{
 		Principal:  s.principalContext(sender),
 		Credential: s.credentialContext(sender),
-		Resource:   agentResource(target),
-		Action:     ActionMessage,
+		Resource:   authz.AgentResource(target),
+		Action:     authzkernel.ActionMessage,
 		Permission: "agent.message",
 	})
 	if !decision.Allowed {
-		return false, messageReasonSenderNotPermitted, nil
+		return false, MessageReasonSenderNotPermitted, nil
 	}
-	actor := s.delegatedActorAgent(ctx, sender)
+	actor := s.DelegatedActorAgent(ctx, sender)
 	if actor == nil {
-		return false, messageReasonSenderNotPermitted, nil
+		return false, MessageReasonSenderNotPermitted, nil
 	}
 	ids := s.identities()
 	if ids == nil {
-		return false, messageReasonSenderNotPermitted, nil
+		return false, MessageReasonSenderNotPermitted, nil
 	}
 	actorIdent := ids.StoredAgent(actor)
 	if actorIdent == nil {
-		return false, messageReasonSenderNotPermitted, nil
+		return false, MessageReasonSenderNotPermitted, nil
 	}
-	d := s.evaluateAgentMessageForSender(ctx, actorIdent, actor, target)
+	d := s.EvaluateAgentMessageForSender(ctx, actorIdent, actor, target)
 	return d.Allowed, d.Reason, &d
 }
 
-// delegatedActorAgent returns the stored record of a delegated sender's
+// DelegatedActorAgent returns the stored record of a delegated sender's
 // actor agent: the row the authentication middleware loaded for the
 // request, or a store read. It returns nil when the record cannot be read.
-func (s *authorizeService) delegatedActorAgent(ctx context.Context, sender Identity) *store.Agent {
-	d, ok := sender.(*DelegatedAgentIdentity)
+func (s *AuthorizeService) DelegatedActorAgent(ctx context.Context, sender principal.Identity) *store.Agent {
+	d, ok := sender.(*authz.DelegatedAgentIdentity)
 	if !ok || d == nil {
 		return nil
 	}
-	if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil && st.Agent().ID == d.ID() {
+	if st := authz.DelegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil && st.Agent().ID == d.ID() {
 		return st.Agent()
 	}
 	st := s.store()
@@ -519,15 +522,15 @@ func (s *authorizeService) delegatedActorAgent(ctx context.Context, sender Ident
 	return agent
 }
 
-// authorizeUserToAgent implements the user-sender path of the messaging
+// AuthorizeUserToAgent implements the user-sender path of the messaging
 // decision logic. Piercing lives here — user-identity only, never inherited
 // by an owner's agents (D6).
-func (s *authorizeService) authorizeUserToAgent(
+func (s *AuthorizeService) AuthorizeUserToAgent(
 	ctx context.Context,
-	senderIdentity Identity,
+	senderIdentity principal.Identity,
 	targetAgent *store.Agent,
 ) (bool, string) {
-	userIdent, ok := senderIdentity.(UserIdentity)
+	userIdent, ok := senderIdentity.(principal.UserIdentity)
 	if !ok {
 		return false, "invalid user identity"
 	}
@@ -537,7 +540,7 @@ func (s *authorizeService) authorizeUserToAgent(
 		return false, "target agent message_mode is none"
 	}
 
-	targetResource := agentResource(targetAgent)
+	targetResource := authz.AgentResource(targetAgent)
 	dec := s.authz()
 
 	// A UAT-backed sender is confined by its token before any allow below,
@@ -546,7 +549,7 @@ func (s *authorizeService) authorizeUserToAgent(
 	// agent.message, and the holder must currently have access to the
 	// target's project. The project and hub branch below applies the same
 	// gate again through CheckAccess.
-	if scoped, ok := userIdent.(*ScopedUserIdentity); ok {
+	if scoped, ok := userIdent.(*principal.ScopedUserIdentity); ok {
 		if dec == nil {
 			return false, "agent.message permission denied: authorization service unavailable"
 		}
@@ -558,7 +561,7 @@ func (s *authorizeService) authorizeUserToAgent(
 	// D6 UAT caveat: piercing applies only when the token carries agent:message.
 	// Full-session users (non-UAT) always have piercing ability.
 	uatDeniesMessage := false
-	if scoped, ok := userIdent.(*ScopedUserIdentity); ok {
+	if scoped, ok := userIdent.(*principal.ScopedUserIdentity); ok {
 		if !scoped.HasScope("agent:message") {
 			uatDeniesMessage = true
 		}
@@ -576,13 +579,13 @@ func (s *authorizeService) authorizeUserToAgent(
 	// the same refusal as any other unauthorized sender. A lookup fault
 	// denies.
 	if !uatDeniesMessage && s.attested(senderIdentity) {
-		if canAccessAsAncestor(userIdent.ID(), targetResource) {
+		if authz.CanAccessAsAncestor(userIdent.ID(), targetResource) {
 			if dec == nil {
-				return false, messageAncestorFaultReason(targetAgent.MessageMode)
+				return false, MessageAncestorFaultReason(targetAgent.MessageMode)
 			}
 			admitted, fault := dec.MessageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
 			if fault {
-				return false, messageAncestorFaultReason(targetAgent.MessageMode)
+				return false, MessageAncestorFaultReason(targetAgent.MessageMode)
 			}
 			if admitted {
 				return true, "user in target ancestry"
@@ -592,7 +595,7 @@ func (s *authorizeService) authorizeUserToAgent(
 
 	// Project owner pierces owner/direct/tree/project/hub (D6).
 	// Owner only — NOT admin. Admin piercing would let admins unseal agents.
-	if !uatDeniesMessage && s.isProjectOwner(ctx, userIdent.ID(), targetAgent.ProjectID) {
+	if !uatDeniesMessage && s.IsProjectOwner(ctx, userIdent.ID(), targetAgent.ProjectID) {
 		return true, "project owner piercing"
 	}
 
@@ -603,7 +606,7 @@ func (s *authorizeService) authorizeUserToAgent(
 		if dec == nil {
 			return false, "agent.message permission denied: authorization service unavailable"
 		}
-		decision := dec.CheckAccess(ctx, userIdent, targetResource, ActionMessage)
+		decision := dec.CheckAccess(ctx, userIdent, targetResource, authzkernel.ActionMessage)
 		if decision.Allowed {
 			return true, "agent.message permission granted"
 		}
@@ -615,15 +618,15 @@ func (s *authorizeService) authorizeUserToAgent(
 	return false, fmt.Sprintf("user not authorized for target agent with message_mode %q", targetAgent.MessageMode)
 }
 
-// authorizeAgentToAgent implements the agent-sender path of the messaging
+// AuthorizeAgentToAgent implements the agent-sender path of the messaging
 // decision logic. Agents NEVER pierce mode restrictions, even if their origin
 // user is a super-admin or project owner (D6 pinning rule).
 //
 // Returns a MessageDecision with typed denial codes, eliminating the need for
 // callers to re-evaluate via EvaluateAgentMessage.
-func (s *authorizeService) authorizeAgentToAgent(
+func (s *AuthorizeService) AuthorizeAgentToAgent(
 	ctx context.Context,
-	senderIdentity Identity,
+	senderIdentity principal.Identity,
 	targetAgent *store.Agent,
 ) MessageDecision {
 	return s.EvaluateAgentMessage(ctx, senderIdentity, targetAgent)
@@ -643,16 +646,16 @@ func (s *authorizeService) authorizeAgentToAgent(
 //     f. Root human principal is valid, not disabled/deleted
 //
 // Returns a MessageDecision with stable denial codes.
-func (s *authorizeService) EvaluateAgentMessage(
+func (s *AuthorizeService) EvaluateAgentMessage(
 	ctx context.Context,
-	senderIdentity Identity,
+	senderIdentity principal.Identity,
 	targetAgent *store.Agent,
 ) MessageDecision {
 	if targetAgent == nil {
 		return MessageDecision{Reason: "nil target agent"}
 	}
 
-	agentIdent, ok := senderIdentity.(AgentIdentity)
+	agentIdent, ok := senderIdentity.(principal.AgentIdentity)
 	if !ok {
 		return MessageDecision{Reason: "invalid agent identity"}
 	}
@@ -673,16 +676,16 @@ func (s *authorizeService) EvaluateAgentMessage(
 	if senderAgent == nil {
 		return MessageDecision{Reason: "sender agent record is nil"}
 	}
-	return s.evaluateAgentMessageForSender(ctx, agentIdent, senderAgent, targetAgent)
+	return s.EvaluateAgentMessageForSender(ctx, agentIdent, senderAgent, targetAgent)
 }
 
-// evaluateAgentMessageForSender is EvaluateAgentMessage after the sender
+// EvaluateAgentMessageForSender is EvaluateAgentMessage after the sender
 // row is read: the mode and project-policy evaluation, then the sender's
 // standing check for an allowed send. senderAgent must be agentIdent's row
 // as read from the store in the current request; standing re-reads it by
 // ID. A caller that evaluates one sender against many targets in a request
 // passes that one row for every target.
-func (s *authorizeService) evaluateAgentMessageForSender(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
+func (s *AuthorizeService) EvaluateAgentMessageForSender(ctx context.Context, agentIdent principal.AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
 	decision := s.evaluateAgentMessageModes(ctx, agentIdent, senderAgent, targetAgent)
 	if !decision.Allowed {
 		return decision
@@ -691,14 +694,14 @@ func (s *authorizeService) evaluateAgentMessageForSender(ctx context.Context, ag
 	// (ptone/scion#3433), on the same-project and cross-project paths
 	// alike. Lookup faults deny.
 	if err := s.agentStanding(ctx, senderAgent.ID); err != nil {
-		return MessageDecision{Reason: messageReasonSenderNotPermitted}
+		return MessageDecision{Reason: MessageReasonSenderNotPermitted}
 	}
 	return decision
 }
 
 // evaluateAgentMessageModes is EvaluateAgentMessage's mode and project-policy
 // evaluation, before the sender's standing check.
-func (s *authorizeService) evaluateAgentMessageModes(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
+func (s *AuthorizeService) evaluateAgentMessageModes(ctx context.Context, agentIdent principal.AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
 	// Either side mode == none → DENY
 	if senderAgent.MessageMode == store.MessageModeNone {
 		return MessageDecision{Reason: "sender agent message_mode is none"}
@@ -709,14 +712,14 @@ func (s *authorizeService) evaluateAgentMessageModes(ctx context.Context, agentI
 
 	// Same-project path: use existing mode matrix.
 	if senderAgent.ProjectID == targetAgent.ProjectID {
-		return s.evaluateSameProjectModes(senderAgent, targetAgent)
+		return s.EvaluateSameProjectModes(senderAgent, targetAgent)
 	}
 
 	// Cross-project path: evaluate all required gates.
 	return s.evaluateCrossProject(ctx, agentIdent, senderAgent, targetAgent)
 }
 
-// evaluateSameProjectModes implements the same-project mode compatibility
+// EvaluateSameProjectModes implements the same-project mode compatibility
 // matrix:
 //   - project/hub ↔ project/hub → ALLOW
 //   - direct ↔ direct → ALLOW iff direct parent/child, else DENY (mode_direct_no_edge)
@@ -724,7 +727,7 @@ func (s *authorizeService) evaluateAgentMessageModes(ctx context.Context, agentI
 //   - tree ↔ direct → ALLOW iff same creation tree AND direct parent/child, else DENY
 //     (mode_tree_outside if different tree, else mode_direct_no_edge)
 //   - all other combinations (owner, direct↔project/hub, unknown) → DENY (mode_incompatible)
-func (s *authorizeService) evaluateSameProjectModes(sender, target *store.Agent) MessageDecision {
+func (s *AuthorizeService) EvaluateSameProjectModes(sender, target *store.Agent) MessageDecision {
 	sMode := sender.MessageMode
 	tMode := target.MessageMode
 
@@ -786,9 +789,9 @@ func (s *authorizeService) evaluateSameProjectModes(sender, target *store.Agent)
 
 // evaluateCrossProject implements the cross-project authorization gates from
 // design Section 5. All gates must pass for the delivery to be authorized.
-func (s *authorizeService) evaluateCrossProject(
+func (s *AuthorizeService) evaluateCrossProject(
 	ctx context.Context,
-	agentIdent AgentIdentity,
+	agentIdent principal.AgentIdentity,
 	senderAgent, targetAgent *store.Agent,
 ) MessageDecision {
 	decision := MessageDecision{CrossProject: true}
@@ -800,7 +803,7 @@ func (s *authorizeService) evaluateCrossProject(
 	cpmEnabled, cpmRevision, cpmErr := s.crossProjectMessagingAuthoritative(ctx)
 	if cpmErr != nil {
 		decision.Code = MessageDenialCrossProjectDisabled
-		if errors.Is(cpmErr, errNoOperationalSettings) {
+		if errors.Is(cpmErr, ErrNoOperationalSettings) {
 			decision.Reason = "cross-project messaging is not enabled on this Hub (no operational settings)"
 		} else {
 			decision.Reason = "cross-project messaging setting read failed (failing closed)"
@@ -913,7 +916,7 @@ func (s *authorizeService) evaluateCrossProject(
 //
 // Returns (originUserID, nil) on success, or ("", *MessageDecision) with a
 // typed denial on failure.
-func (s *authorizeService) validateCrossProjectOrigin(ctx context.Context, agentIdent AgentIdentity) (string, *MessageDecision) {
+func (s *AuthorizeService) validateCrossProjectOrigin(ctx context.Context, agentIdent principal.AgentIdentity) (string, *MessageDecision) {
 	// Gate (e): Ancestry must be hub-attested (reject federated identities).
 	if !s.attested(agentIdent) {
 		return "", &MessageDecision{
@@ -959,7 +962,7 @@ func (s *authorizeService) validateCrossProjectOrigin(ctx context.Context, agent
 			Reason:       "origin user record is nil",
 		}
 	}
-	if !userAccountActive(originUser) {
+	if !authz.UserAccountActive(originUser) {
 		return "", &MessageDecision{
 			CrossProject: true,
 			Code:         MessageDenialCrossProjectUntrusted,
@@ -984,7 +987,7 @@ func (s *authorizeService) validateCrossProjectOrigin(ctx context.Context, agent
 // cross-project setting read so that callers who have already performed the
 // store read (e.g. EvaluateCrossProjectReadAccess) avoid redundant queries.
 // When nil, the method performs its own authoritative read.
-func (s *authorizeService) authorizeCrossProjectAgentMessage(
+func (s *AuthorizeService) authorizeCrossProjectAgentMessage(
 	ctx context.Context,
 	senderAgent, targetAgent *store.Agent,
 	sMode, tMode string,
@@ -1036,7 +1039,7 @@ func (s *authorizeService) authorizeCrossProjectAgentMessage(
 		if originUserID == "" {
 			return false, "cross_project_untrusted_origin"
 		}
-		if !s.isActiveMember(ctx, originUserID, targetAgent.ProjectID) {
+		if !s.IsActiveMember(ctx, originUserID, targetAgent.ProjectID) {
 			return false, "cross_project_origin_not_member"
 		}
 
@@ -1069,10 +1072,10 @@ func resolveOriginUserID(agent *store.Agent) string {
 	return agent.CreatedBy
 }
 
-// isActiveMember checks whether a user has active membership in the given project.
+// IsActiveMember checks whether a user has active membership in the given project.
 // Counts built-in member/admin/owner bindings. Does not count custom-only roles
 // or public visibility.
-func (s *authorizeService) isActiveMember(ctx context.Context, userID, projectID string) bool {
+func (s *AuthorizeService) IsActiveMember(ctx context.Context, userID, projectID string) bool {
 	if userID == "" || projectID == "" {
 		return false
 	}
@@ -1089,7 +1092,7 @@ func (s *authorizeService) isActiveMember(ctx context.Context, userID, projectID
 // EvaluateCrossProjectReadAccess checks whether an agent can read cross-project
 // conversation history. Requires canonical participation, Hub enabled, valid
 // endpoint/project records, and at least one currently permitted direction.
-func (s *authorizeService) EvaluateCrossProjectReadAccess(
+func (s *AuthorizeService) EvaluateCrossProjectReadAccess(
 	ctx context.Context,
 	readerAgent *store.Agent,
 	peerAgent *store.Agent,
@@ -1176,11 +1179,11 @@ func isDirectParentChild(a, b *store.Agent) bool {
 	return false
 }
 
-// isProjectOwner reports whether the user has the project-owner role (and ONLY
+// IsProjectOwner reports whether the user has the project-owner role (and ONLY
 // the owner role, not admin) in the given project. This is stricter than
 // isProjectOwnerOrAdmin: for messaging piercing (D6), only the owner role
 // confers the ability to message owner/direct/tree agents.
-func (s *authorizeService) isProjectOwner(ctx context.Context, userID, projectID string) bool {
+func (s *AuthorizeService) IsProjectOwner(ctx context.Context, userID, projectID string) bool {
 	if userID == "" || projectID == "" {
 		return false
 	}
@@ -1191,12 +1194,12 @@ func (s *authorizeService) isProjectOwner(ctx context.Context, userID, projectID
 	return roles[store.ProjectRoleOwner]
 }
 
-// messageAncestorFaultReason is the deny reason for a lookup fault in the
+// MessageAncestorFaultReason is the deny reason for a lookup fault in the
 // messaging ancestry admission. The text records the fault for logs, and
 // its prefix maps (mapReasonToCode) to the same public code the mode's
 // ordinary refusal produces, so the response does not reveal that the
 // sender is in the target's ancestry.
-func messageAncestorFaultReason(mode string) string {
+func MessageAncestorFaultReason(mode string) string {
 	if mode == store.MessageModeProject || mode == store.MessageModeHub {
 		return "agent.message permission denied: project access check failed (fail-closed)"
 	}

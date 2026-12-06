@@ -231,8 +231,8 @@ func TestTestAdminPolicy_LegacyRouteCensus(t *testing.T) {
 			}
 			key := file + ":" + fn.Name.Name
 			switch sel.Sel.Name {
-			case "requireAdminAt":
-				if key == "authorize.go:requireAdminFor" || key == "deps_authorize.go:requireAdminAt" {
+			case "requireAdminAt", "RequireAdminAt":
+				if key == "internal/authorize/authorize.go:RequireAdminFor" || key == "deps_authorize.go:requireAdminAt" {
 					return true
 				}
 				require.Len(t, call.Args, 4, key)
@@ -241,9 +241,9 @@ func TestTestAdminPolicy_LegacyRouteCensus(t *testing.T) {
 				site, err := strconv.Unquote(lit.Value)
 				require.NoError(t, err)
 				sites = append(sites, site)
-			case "requireAdminFor":
-				assert.Equal(t, "authorize.go:requireAdmin", key, "requireAdminFor is called only by requireAdmin; handlers use requireAdminAt")
-			case "requireAdmin":
+			case "requireAdminFor", "RequireAdminFor":
+				assert.Equal(t, "internal/authorize/authorize.go:RequireAdmin", key, "requireAdminFor is called only by requireAdmin; handlers use requireAdminAt")
+			case "requireAdmin", "RequireAdmin":
 				assert.Contains(t, []string{"route_metadata.go:routeGuard", "deps_authorize.go:requireAdmin"}, key, "requireAdmin is the route guard's fallback (and its Server forwarder) only")
 			}
 			return true

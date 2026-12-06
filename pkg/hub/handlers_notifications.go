@@ -970,7 +970,7 @@ func (s *Server) handleSubscriptionRoutes(w http.ResponseWriter, r *http.Request
 			if !caller.ownsSubscription(sub) {
 				continue
 			}
-			if rows != nil && !rows.allows(sub.ProjectID) {
+			if rows != nil && !rows.Allows(sub.ProjectID) {
 				continue
 			}
 			if err := s.store.DeleteNotificationSubscription(ctx, id); err != nil {
@@ -1172,7 +1172,7 @@ func (s *Server) readableSubscriptionTemplates(ctx context.Context, caller *noti
 	readable := map[string]bool{}
 	out := make([]store.SubscriptionTemplate, 0, len(templates))
 	for _, tmpl := range templates {
-		if rows != nil && !rows.allows(tmpl.ProjectID) {
+		if rows != nil && !rows.Allows(tmpl.ProjectID) {
 			continue
 		}
 		if tmpl.ProjectID != "" {

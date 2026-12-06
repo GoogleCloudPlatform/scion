@@ -697,7 +697,7 @@ func (s *Server) inboxWaitingCategory(ctx context.Context, v inboxViewer, previe
 		scopeCheck := s.newSelfScopeCheck(ctx, v.token, permInboxRead)
 		candidates = make([]store.Agent, 0, len(res.Items))
 		for _, a := range res.Items {
-			if scopeCheck.allows(a.ProjectID) {
+			if scopeCheck.Allows(a.ProjectID) {
 				candidates = append(candidates, a)
 			}
 		}

@@ -320,7 +320,7 @@ func (a *starredConversationAuthorizer) projectScopeAllowed(ctx context.Context,
 	if !a.readsProject(ctx, projectID) {
 		return false, nil
 	}
-	return a.check == nil || a.check.allows(projectID), nil
+	return a.check == nil || a.check.Allows(projectID), nil
 }
 
 // starDMPeerRef is the other participant of a DM key the caller is in.
@@ -420,7 +420,7 @@ func (a *starredConversationAuthorizer) threadRow(c StarredConversationCandidate
 	if project == nil || !a.projectRead[c.ProjectID] {
 		return nil
 	}
-	if a.check != nil && !a.check.allows(c.ProjectID) {
+	if a.check != nil && !a.check.Allows(c.ProjectID) {
 		return nil
 	}
 	return &starredConversationItem{
@@ -449,7 +449,7 @@ func (a *starredConversationAuthorizer) dmRow(ctx context.Context, c StarredConv
 		if agent != nil {
 			tokenProject = agent.ProjectID
 		}
-		if !a.check.allows(tokenProject) {
+		if !a.check.Allows(tokenProject) {
 			return nil
 		}
 		if agent != nil && !a.tokenReadsAgent(ctx, agent) {

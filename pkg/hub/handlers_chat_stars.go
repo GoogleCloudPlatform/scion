@@ -488,7 +488,7 @@ func (s *Server) handleStarDelete(w http.ResponseWriter, r *http.Request, call s
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to remove star", nil)
 			return
 		}
-		if rec == nil || !s.newSelfScopeCheck(ctx, call.token, permInboxWrite).allows(rec.ProjectID) {
+		if rec == nil || !s.newSelfScopeCheck(ctx, call.token, permInboxWrite).Allows(rec.ProjectID) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

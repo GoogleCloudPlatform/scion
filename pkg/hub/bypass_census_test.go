@@ -39,8 +39,8 @@ func TestBypassCensus(t *testing.T) {
 		regexp.MustCompile(`\.Role\(\)\s*!=\s*"admin"`),
 		// Category B: IsUnscopedLocalPlatformAdmin calls (outside authorized engine files)
 		regexp.MustCompile(`IsUnscopedLocalPlatformAdmin\(`),
-		// Category C: requireAdmin call sites
-		regexp.MustCompile(`requireAdmin\(`),
+		// Category C: requireAdmin / RequireAdmin call sites
+		regexp.MustCompile(`[rR]equireAdmin\(`),
 	}
 
 	// Authorized bypass locations. Each entry is "filename:lineContent" where
@@ -68,10 +68,10 @@ func TestBypassCensus(t *testing.T) {
 		{file: "internal/authz/authz_delegation_ceiling.go", lineSubstr: "IsSystemAdmin", description: "delegation ceiling system admin check (KEEP)"},
 
 		// ─── Authorization infrastructure (permanent or deprecating) ─────
-		{file: "authorize.go", lineSubstr: "func (s *authorizeService) requireAdmin(", description: "requireAdmin helper definition (DEPRECATED — fallback only)"},
-		{file: "authorize.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "requireAdmin implementation"},
+		{file: "internal/authorize/authorize.go", lineSubstr: "func (s *AuthorizeService) RequireAdmin(", description: "RequireAdmin helper definition (DEPRECATED — fallback only)"},
+		{file: "internal/authorize/authorize.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "RequireAdmin implementation"},
 		{file: "deps_authorize.go", lineSubstr: "func (s *Server) requireAdmin(", description: "requireAdmin Server forwarder (DEPRECATED — fallback only)"},
-		{file: "deps_authorize.go", lineSubstr: "return svc.requireAdmin(w, r)", description: "requireAdmin Server forwarder call (DEPRECATED — fallback only)"},
+		{file: "deps_authorize.go", lineSubstr: "return svc.RequireAdmin(w, r)", description: "requireAdmin Server forwarder call (DEPRECATED — fallback only)"},
 		{file: "admin_delegation_adoption.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "delegation-provenance adoption admin check: system admin only, no registered permission exists for it"},
 		{file: "handlers_env_secrets.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(userIdent)", description: "hub-scope env and secret access: session credential plus unscoped admin; no registered permission covers hub-level env and secret material"},
 		{file: "route_metadata.go", lineSubstr: "requireAdmin(w, r)", description: "routeGuard fallback for unconverted routes (temporary)"},
@@ -87,7 +87,7 @@ func TestBypassCensus(t *testing.T) {
 		{file: "view_as_member.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(realUser)", description: "AuthorizeViewAsMemberChange: entering view-as-member requires the real, unclamped admin predicate (same as admin-status isAdmin, design §4.3)"},
 
 		// ─── Messaging authorization engine (permanent, D6/D7) ─────────────
-		{file: "authorize_message.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "authorizeAgentMessage super-admin bypass (D6, KEEP)"},
+		{file: "internal/authorize/authorize_message.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(user)", description: "AuthorizeAgentMessage super-admin bypass (D6, KEEP)"},
 		{file: "handlers_agent_message_mode.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(userIdent)", description: "handleSetMessageMode project-admin exclusion (D7, KEEP — super-admins must not be blocked by the project-admin deny gate)"},
 		{file: "project_messaging_policy.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(userIdent)", description: "Messaging policy admin bypass (owner-or-admin check)"},
 		{file: "handlers_message_policies.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(userIdent)", description: "Message policy owner-or-admin governance rule (runs after Decide checks project.manage_message_policies)"},
@@ -130,7 +130,7 @@ func TestBypassCensus(t *testing.T) {
 	// pkg/hub/internal/principal, so that directory is scanned too, with its
 	// files named by path relative to pkg/hub.
 	var names []string
-	for _, dir := range []string{".", "internal/principal"} {
+	for _, dir := range []string{".", "internal/principal", "internal/authz", "internal/authorize"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatalf("failed to read %s: %v", dir, err)

@@ -46,8 +46,8 @@ func TestHarnessConfigResourceLiterals_AllUseCanonicalConstructor(t *testing.T) 
 	dir := findHubDir(t)
 
 	allowedFuncs := map[string]bool{
-		"harnessConfigResource":      true,
-		"harnessConfigScopeResource": true,
+		"HarnessConfigResource":      true,
+		"HarnessConfigScopeResource": true,
 	}
 
 	fset := token.NewFileSet()
@@ -84,8 +84,16 @@ func TestHarnessConfigResourceLiterals_AllUseCanonicalConstructor(t *testing.T) 
 			if !ok {
 				return true
 			}
-			ident, ok := lit.Type.(*ast.Ident)
-			if !ok || ident.Name != "Resource" {
+			switch t := lit.Type.(type) {
+			case *ast.Ident:
+				if t.Name != "Resource" {
+					return true
+				}
+			case *ast.SelectorExpr:
+				if t.Sel.Name != "Resource" {
+					return true
+				}
+			default:
 				return true
 			}
 			if !literalHasResourceType(lit, "harness_config") {

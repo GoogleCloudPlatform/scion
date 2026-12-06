@@ -143,7 +143,7 @@ func projectSystemOneUserCredentialAllowed(ctx context.Context, identity Identit
 	switch identity.Type() {
 	case "user", "dev":
 		_, ok := identity.(UserIdentity)
-		return ok && allowedMutationCredentials[kind]
+		return ok && allowedMutationCredential(kind)
 	default:
 		return false
 	}

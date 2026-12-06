@@ -76,7 +76,7 @@ func inboxCredentialOf(ctx context.Context) (inboxCredential, *ScopedUserIdentit
 	sessionAllowed := sessionCredentialAllowed(ctx)
 	if credential.Kind == "" {
 		credential = credentialContextForIdentity(identity)
-		sessionAllowed = allowedMutationCredentials[credential.Kind]
+		sessionAllowed = allowedMutationCredential(credential.Kind)
 	}
 	token, isToken := identity.(*ScopedUserIdentity)
 	switch {
@@ -160,7 +160,7 @@ func (s *Server) tokenMayUseConversation(ctx context.Context, token *ScopedUserI
 	if err != nil {
 		return false, err
 	}
-	if !check.allows(projectID) {
+	if !check.Allows(projectID) {
 		return false, nil
 	}
 	if peer != nil {

@@ -264,7 +264,7 @@ func (s *Server) canReadAttachment(ctx context.Context, user UserIdentity, meta 
 	if token != nil {
 		check = s.newSelfScopeCheck(ctx, token, permInboxRead)
 		if len(ids) == 0 {
-			return uploader && check.allows("")
+			return uploader && check.Allows("")
 		}
 	}
 	for _, id := range ids {

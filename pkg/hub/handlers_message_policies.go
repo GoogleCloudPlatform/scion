@@ -464,7 +464,7 @@ func messagePolicyManageCredentialAllowed(ctx context.Context, identity Identity
 	switch identity.Type() {
 	case "user", "dev":
 		_, ok := identity.(UserIdentity)
-		return ok && allowedMutationCredentials[kind]
+		return ok && allowedMutationCredential(kind)
 	default:
 		return false
 	}

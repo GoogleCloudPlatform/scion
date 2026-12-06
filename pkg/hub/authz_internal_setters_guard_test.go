@@ -219,6 +219,18 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/zz_alias_authz.go", fn: ""},
 		},
 	},
+	"NewAuthorizeService": {
+		declFile: "pkg/hub/internal/authorize/authorize.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/zz_alias_authorize.go", fn: "newAuthorizeService"},
+		},
+	},
+	"newAuthorizeService": {
+		declFile: "pkg/hub/zz_alias_authorize.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/deps_authorize.go", fn: "(*Server).authorizeSvc"},
+		},
+	},
 	"NewRealDeciderForTest": {
 		declFile: "pkg/hub/internal/authz/decider.go",
 		allowed: []authzSetterCaller{
@@ -430,6 +442,15 @@ func ReissueOverlayFrom(ctx any) any { _ = reissueOverlayKey{}; return nil }
 					"pkg/hub/agent_scope_reissue_bulk.go": `package hub
 func (s *Server) runScopeReissueBulk() { _ = WithReissueOverlay(nil, newReissueOverlay()) }
 `,
+					"pkg/hub/internal/authorize/authorize.go": `package authorize
+func NewAuthorizeService(deps any) any { return nil }
+`,
+					"pkg/hub/zz_alias_authorize.go": `package hub
+func newAuthorizeService(deps any) any { return authorize.NewAuthorizeService(deps) }
+`,
+					"pkg/hub/deps_authorize.go": `package hub
+func (s *Server) authorizeSvc() any { return newAuthorizeService(nil) }
+`,
 				},
 				wantErr: false,
 			},
@@ -564,6 +585,24 @@ func forged() { _ = workloadDelegationStateKey{} }
 				files: map[string]string{
 					"pkg/hub/other_handler.go": `package hub
 func forged() { _ = NewWorkloadDelegationState() }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_authorize_service",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = authorize.NewAuthorizeService(nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_authorize_service_alias",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = newAuthorizeService(nil) }
 `,
 				},
 				wantErr: true,

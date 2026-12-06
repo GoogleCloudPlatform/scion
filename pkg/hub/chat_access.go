@@ -245,7 +245,7 @@ func (s *Server) chatUserAccess(ctx context.Context, user UserIdentity, project 
 		access.postDenial = post
 	}
 	if token, isToken := user.(*ScopedUserIdentity); tokenScope && isToken && token != nil &&
-		!s.newSelfScopeCheck(ctx, token, permInboxWrite).allows(project.ID) {
+		!s.newSelfScopeCheck(ctx, token, permInboxWrite).Allows(project.ID) {
 		access.Actions = slices.DeleteFunc(access.Actions, func(a string) bool {
 			return slices.Contains(writes, a) || slices.Contains(tokenDropped, a)
 		})

@@ -986,7 +986,7 @@ func (h *artifactHost) PermitsMessageRead(ctx context.Context) bool {
 		if token == nil || h.server == nil {
 			return false
 		}
-		return h.server.newSelfScopeCheck(ctx, token, permInboxRead).allows(tokenBoundaryProject(token))
+		return h.server.newSelfScopeCheck(ctx, token, permInboxRead).Allows(tokenBoundaryProject(token))
 	default:
 		return false
 	}
@@ -1182,7 +1182,7 @@ func (s *Server) tokenMayReadAttachmentMessage(ctx context.Context, msg *store.M
 	if !s.canReadNativeMessage(ctx, token, msg) && !s.attachmentUserAddressee(ctx, msg.ID, token.ID()) {
 		return false
 	}
-	if messageProjectID == nil || !s.newSelfScopeCheck(ctx, token, permInboxRead).allows(*messageProjectID) {
+	if messageProjectID == nil || !s.newSelfScopeCheck(ctx, token, permInboxRead).Allows(*messageProjectID) {
 		return false
 	}
 	conv, err := s.attachmentMessageConversation(ctx, msg)
@@ -1234,7 +1234,7 @@ func (h *artifactHost) PermitsUploadRead(ctx context.Context) bool {
 		if token == nil || h.server == nil {
 			return false
 		}
-		return h.PermitsMessageRead(ctx) && h.server.newSelfScopeCheck(ctx, token, permInboxRead).allows("")
+		return h.PermitsMessageRead(ctx) && h.server.newSelfScopeCheck(ctx, token, permInboxRead).Allows("")
 	}
 	return false
 }

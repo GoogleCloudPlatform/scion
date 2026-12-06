@@ -611,7 +611,7 @@ func TestAgentAttachRegistry_EnforcementListsAuthorizeAgentKeys(t *testing.T) {
 			continue
 		}
 		for _, e := range p.Enforcement {
-			if e == "pkg/hub/authorize_agentkeys.go:authorizeAgentKeys" {
+			if e == "pkg/hub/internal/authorize/authorize_agentkeys.go:AuthorizeAgentKeys" {
 				return
 			}
 		}

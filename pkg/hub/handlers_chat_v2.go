@@ -117,7 +117,7 @@ func (s *Server) handleChatSpaces(w http.ResponseWriter, r *http.Request) {
 	// Get user prefs. They are the caller's own project-less record, so a
 	// token sees them only with inbox:read on a hub boundary.
 	prefs, _ := wcs.GetUserPrefs(ctx, user.ID())
-	if token := chatToken(ctx); token != nil && !s.newSelfScopeCheck(ctx, token, permInboxRead).allows("") {
+	if token := chatToken(ctx); token != nil && !s.newSelfScopeCheck(ctx, token, permInboxRead).Allows("") {
 		prefs = nil
 	}
 

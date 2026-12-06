@@ -167,12 +167,12 @@ func TestAuthorizeService_NilDepsFailClosed(t *testing.T) {
 		identities: baseDeps{},
 	})
 	wCtrl := httptest.NewRecorder()
-	require.True(t, ctrlSvc.authorize(wCtrl, allowReq, res, ActionRead), "positive control must pass")
-	require.True(t, ctrlSvc.scheduledTargetReadable(ctx, user, agent), "positive control must pass")
-	require.True(t, ctrlSvc.agentCreateDecision(ctx, user, "p-1").Allowed, "positive control must pass")
-	require.Nil(t, ctrlSvc.authorizeAgentTargetAction(ctx, user, agent, ActionAttach), "positive control must pass")
-	require.True(t, ctrlSvc.agentFullHistoryDecision(ctx, user, agent).Allowed, "positive control must pass")
-	require.True(t, ctrlSvc.hasCatalogWideListAccess(ctx, user, "template", "template.list"), "positive control must pass")
+	require.True(t, ctrlSvc.Authorize(wCtrl, allowReq, res, ActionRead), "positive control must pass")
+	require.True(t, ctrlSvc.ScheduledTargetReadable(ctx, user, agent), "positive control must pass")
+	require.True(t, ctrlSvc.AgentCreateDecision(ctx, user, "p-1").Allowed, "positive control must pass")
+	require.Nil(t, ctrlSvc.AuthorizeAgentTargetAction(ctx, user, agent, ActionAttach), "positive control must pass")
+	require.True(t, ctrlSvc.AgentFullHistoryDecision(ctx, user, agent).Allowed, "positive control must pass")
+	require.True(t, ctrlSvc.HasCatalogWideListAccess(ctx, user, "template", "template.list"), "positive control must pass")
 
 	// Now verify both nil receiver and nil Deps fail closed on every method.
 	nilDepsSvc := newAuthorizeService(nil)
@@ -185,45 +185,45 @@ func TestAuthorizeService_NilDepsFailClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			assert.False(t, tc.svc.authorize(w, allowReq, res, ActionRead))
+			assert.False(t, tc.svc.Authorize(w, allowReq, res, ActionRead))
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 			w = httptest.NewRecorder()
-			assert.False(t, tc.svc.authorizeWithEvidence(w, allowReq, res, ActionList, TargetScopeEvidence{}))
+			assert.False(t, tc.svc.AuthorizeWithEvidence(w, allowReq, res, ActionList, TargetScopeEvidence{}))
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 			w = httptest.NewRecorder()
-			assert.False(t, tc.svc.authorizeRead(w, allowReq, res, "agent"))
+			assert.False(t, tc.svc.AuthorizeRead(w, allowReq, res, "agent"))
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-			assert.False(t, tc.svc.scheduledTargetReadable(ctx, user, agent))
-			assert.False(t, tc.svc.brokerMayReadCatalogResource(ctx, broker, store.TemplateScopeProject, "p-1"))
-			assert.False(t, tc.svc.brokerMayReadUserTemplateForAgent(ctx, broker, tmpl, "a-1"))
+			assert.False(t, tc.svc.ScheduledTargetReadable(ctx, user, agent))
+			assert.False(t, tc.svc.BrokerMayReadCatalogResource(ctx, broker, store.TemplateScopeProject, "p-1"))
+			assert.False(t, tc.svc.BrokerMayReadUserTemplateForAgent(ctx, broker, tmpl, "a-1"))
 
-			createDec := tc.svc.agentCreateDecision(ctx, user, "p-1")
+			createDec := tc.svc.AgentCreateDecision(ctx, user, "p-1")
 			assert.False(t, createDec.Allowed)
 			assert.Equal(t, "authorization service unavailable", createDec.Reason)
 
-			targetDenial := tc.svc.authorizeAgentTargetAction(ctx, user, agent, ActionAttach)
+			targetDenial := tc.svc.AuthorizeAgentTargetAction(ctx, user, agent, ActionAttach)
 			require.NotNil(t, targetDenial)
 			assert.Equal(t, http.StatusForbidden, targetDenial.Status())
 			assert.Equal(t, "authorization service unavailable", targetDenial.Reason())
 
-			histDec := tc.svc.agentFullHistoryDecision(ctx, user, agent)
+			histDec := tc.svc.AgentFullHistoryDecision(ctx, user, agent)
 			assert.False(t, histDec.Allowed)
 			assert.Equal(t, "authorize service has nil deps", histDec.Reason)
 
 			w = httptest.NewRecorder()
-			gotUser, ok := tc.svc.requireAdmin(w, allowReq)
+			gotUser, ok := tc.svc.RequireAdmin(w, allowReq)
 			assert.False(t, ok)
 			assert.Nil(t, gotUser)
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 			w = httptest.NewRecorder()
-			assert.False(t, tc.svc.authorizeSelfScoped(w, allowReq, "inbox.read", ""))
+			assert.False(t, tc.svc.AuthorizeSelfScoped(w, allowReq, "inbox.read", ""))
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-			keysDec := tc.svc.authorizeAgentKeys(allowReq, agent)
+			keysDec := tc.svc.AuthorizeAgentKeys(allowReq, agent)
 			assert.False(t, keysDec.Allowed)
 			assert.Equal(t, agentkeys.OutcomeKeysDenied, keysDec.Outcome)
 
@@ -244,12 +244,12 @@ func TestAuthorizeService_NilDepsFailClosed(t *testing.T) {
 			assert.False(t, grantDec.Allowed)
 
 			w = httptest.NewRecorder()
-			assert.False(t, tc.svc.authorizeScheduledDispatchAgentAuthoring(w, allowReq))
+			assert.False(t, tc.svc.AuthorizeScheduledDispatchAgentAuthoring(w, allowReq))
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-			assert.False(t, tc.svc.hasCatalogWideListAccess(ctx, user, "template", "template.list"))
+			assert.False(t, tc.svc.HasCatalogWideListAccess(ctx, user, "template", "template.list"))
 
-			scope, err := tc.svc.resolveCatalogListScope(ctx, user, "template", "template.list", "template.read")
+			scope, err := tc.svc.ResolveCatalogListScope(ctx, user, "template", "template.list", "template.read")
 			require.NoError(t, err)
 			assert.Equal(t, &store.CatalogAccessScope{}, scope)
 		})
@@ -285,10 +285,10 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 			authztest.WithDeny(authztest.MatchResourceAction("agent", ActionDelete), "explicit delete deny"),
 		))
 		wAllow := httptest.NewRecorder()
-		assert.True(t, svc.authorize(wAllow, req, res, ActionRead), "positive control")
+		assert.True(t, svc.Authorize(wAllow, req, res, ActionRead), "positive control")
 
 		wDeny := httptest.NewRecorder()
-		assert.False(t, svc.authorize(wDeny, req, res, ActionDelete))
+		assert.False(t, svc.Authorize(wDeny, req, res, ActionDelete))
 		assert.Equal(t, http.StatusForbidden, wDeny.Code)
 	})
 
@@ -298,10 +298,10 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 			authztest.WithDeny(authztest.MatchResourceAction("agent", ActionRead), "explicit read deny"),
 		))
 		wAllow := httptest.NewRecorder()
-		assert.True(t, svc.authorizeRead(wAllow, req, Resource{Type: "template", ID: "t-1"}, "Template"), "positive control")
+		assert.True(t, svc.AuthorizeRead(wAllow, req, Resource{Type: "template", ID: "t-1"}, "Template"), "positive control")
 
 		wDeny := httptest.NewRecorder()
-		assert.False(t, svc.authorizeRead(wDeny, req, res, "Agent"))
+		assert.False(t, svc.AuthorizeRead(wDeny, req, res, "Agent"))
 		assert.Equal(t, http.StatusNotFound, wDeny.Code)
 	})
 
@@ -311,10 +311,10 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 			authztest.WithDeny(authztest.MatchResourceAction("agent", ActionList), "explicit list deny"),
 		))
 		wAllow := httptest.NewRecorder()
-		assert.True(t, svc.authorizeWithEvidence(wAllow, req, Resource{Type: "template"}, ActionList, TargetScopeEvidence{}), "positive control")
+		assert.True(t, svc.AuthorizeWithEvidence(wAllow, req, Resource{Type: "template"}, ActionList, TargetScopeEvidence{}), "positive control")
 
 		wDeny := httptest.NewRecorder()
-		assert.False(t, svc.authorizeWithEvidence(wDeny, req, Resource{Type: "agent"}, ActionList, TargetScopeEvidence{}))
+		assert.False(t, svc.AuthorizeWithEvidence(wDeny, req, Resource{Type: "agent"}, ActionList, TargetScopeEvidence{}))
 		assert.Equal(t, http.StatusForbidden, wDeny.Code)
 	})
 
@@ -322,12 +322,12 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 		allowSvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithAllow(authztest.MatchResourceAction("agent", ActionRead)),
 		))
-		assert.True(t, allowSvc.scheduledTargetReadable(ctx, user, agent), "positive control")
+		assert.True(t, allowSvc.ScheduledTargetReadable(ctx, user, agent), "positive control")
 
 		denySvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithDeny(authztest.MatchResourceAction("agent", ActionRead), "explicit target read deny"),
 		))
-		assert.False(t, denySvc.scheduledTargetReadable(ctx, user, agent))
+		assert.False(t, denySvc.ScheduledTargetReadable(ctx, user, agent))
 	})
 
 	t.Run("authorizeAgentCreate_allow_and_explicit_deny", func(t *testing.T) {
@@ -335,13 +335,13 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 			authztest.WithAllow(authztest.MatchPermission("agent.create")),
 		))
 		wAllow := httptest.NewRecorder()
-		assert.True(t, allowSvc.authorizeAgentCreate(wAllow, req, "p-1"), "positive control")
+		assert.True(t, allowSvc.AuthorizeAgentCreate(wAllow, req, "p-1"), "positive control")
 
 		denySvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithDeny(authztest.MatchPermission("agent.create"), "explicit create deny"),
 		))
 		wDeny := httptest.NewRecorder()
-		assert.False(t, denySvc.authorizeAgentCreate(wDeny, req, "p-1"))
+		assert.False(t, denySvc.AuthorizeAgentCreate(wDeny, req, "p-1"))
 		assert.Equal(t, http.StatusForbidden, wDeny.Code)
 	})
 
@@ -349,12 +349,12 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 		allowSvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithAllow(authztest.MatchPermission("agent.attach")),
 		))
-		assert.True(t, allowSvc.authorizeAgentKeys(req, agent).Allowed, "positive control")
+		assert.True(t, allowSvc.AuthorizeAgentKeys(req, agent).Allowed, "positive control")
 
 		denySvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithDeny(authztest.MatchPermission("agent.attach"), "explicit attach deny"),
 		))
-		dec := denySvc.authorizeAgentKeys(req, agent)
+		dec := denySvc.AuthorizeAgentKeys(req, agent)
 		assert.False(t, dec.Allowed)
 		assert.Equal(t, agentkeys.OutcomeKeysDenied, dec.Outcome)
 		assert.Contains(t, dec.Reason, "explicit attach deny")
@@ -364,13 +364,13 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 		allowSvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithAllow(authztest.MatchResourceAction("agent", ActionMessage)),
 		))
-		ok, _ := allowSvc.authorizeUserToAgent(ctx, user, agent)
+		ok, _ := allowSvc.AuthorizeUserToAgent(ctx, user, agent)
 		assert.True(t, ok, "positive control")
 
 		denySvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithDeny(authztest.MatchResourceAction("agent", ActionMessage), "explicit message deny"),
 		))
-		ok, reason := denySvc.authorizeUserToAgent(ctx, user, agent)
+		ok, reason := denySvc.AuthorizeUserToAgent(ctx, user, agent)
 		assert.False(t, ok)
 		assert.Equal(t, "agent.message permission denied: explicit message deny", reason)
 	})
@@ -379,12 +379,12 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 		allowSvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithAllow(authztest.MatchPermission("template.list")),
 		))
-		assert.True(t, allowSvc.hasCatalogWideListAccess(ctx, user, "template", "template.list"), "positive control")
+		assert.True(t, allowSvc.HasCatalogWideListAccess(ctx, user, "template", "template.list"), "positive control")
 
 		denySvc := mkSvc(authztest.NewFakeAuthorizer(
 			authztest.WithDeny(authztest.MatchPermission("template.list"), "explicit wide list deny"),
 		))
-		assert.False(t, denySvc.hasCatalogWideListAccess(ctx, user, "template", "template.list"))
+		assert.False(t, denySvc.HasCatalogWideListAccess(ctx, user, "template", "template.list"))
 	})
 }
 
@@ -532,7 +532,7 @@ func TestStoredAgentSeam_DelegatedMessageParity(t *testing.T) {
 		identities:     baseDeps{},
 		delegatedAdmit: true,
 	})
-	allowed, _, dec := ctrlSvc.authorizeDelegatedAgentMessage(ctx, delegated, target)
+	allowed, _, dec := ctrlSvc.AuthorizeDelegatedAgentMessage(ctx, delegated, target)
 	require.True(t, allowed, "positive control: authorizeDelegatedAgentMessage must allow when Identities seam is wired")
 	require.NotNil(t, dec)
 	assert.True(t, dec.Allowed)
@@ -543,7 +543,7 @@ func TestStoredAgentSeam_DelegatedMessageParity(t *testing.T) {
 		identities:     nil,
 		delegatedAdmit: true,
 	})
-	allowed, reason, dec := nilIDsSvc.authorizeDelegatedAgentMessage(ctx, delegated, target)
+	allowed, reason, dec := nilIDsSvc.AuthorizeDelegatedAgentMessage(ctx, delegated, target)
 	assert.False(t, allowed, "nil Identities seam must fail closed")
 	assert.Equal(t, messageReasonSenderNotPermitted, reason)
 	assert.Nil(t, dec)
@@ -556,7 +556,7 @@ func TestStoredAgentSeam_DelegatedMessageParity(t *testing.T) {
 		delegatedAdmit: true,
 		standingErr:    errors.New("agent held"),
 	})
-	allowed, reason, _ = standingErrSvc.authorizeDelegatedAgentMessage(ctx, delegated, target)
+	allowed, reason, _ = standingErrSvc.AuthorizeDelegatedAgentMessage(ctx, delegated, target)
 	assert.False(t, allowed)
 	assert.Equal(t, messageReasonSenderNotPermitted, reason)
 }

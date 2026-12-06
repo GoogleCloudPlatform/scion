@@ -148,7 +148,7 @@ type testAdminRoleGate struct {
 // them: the callers of IsUnscopedLocalPlatformAdmin, IsSystemAdmin and
 // IsHubAdmin, and the role gates of testAdminRoleAdminCensus).
 var testAdminRoleGatePolicy = map[string]testAdminRoleGate{
-	"authorize.go:requireAdminAt":                                               {Policy: testAdminPolicyAllow, Reason: "legacy admin routes: classified per route in testAdminLegacyRoutePolicy and enforced in requireAdminAt", ViewAsMember: vamEffective()},
+	"internal/authorize/authorize.go:RequireAdminAt":                            {Policy: testAdminPolicyAllow, Reason: "legacy admin routes: classified per route in testAdminLegacyRoutePolicy and enforced in requireAdminAt", ViewAsMember: vamEffective()},
 	"admin_delegation_adoption.go:isDelegationAdoptionAdmin":                    {Policy: testAdminPolicyDeny, Reason: "agent authority migration", ViewAsMember: vamEffective()},
 	"admin_delegation_adoption.go:recheckDelegationAdoptionAdmin":               {Policy: testAdminPolicyDeny, Reason: "agent authority migration", ViewAsMember: vamEffective()},
 	"admin_mode.go:adminModeMiddleware":                                         {Policy: testAdminPolicyAllow, Reason: "admins pass while admin mode is on (the mode itself is hub.admin_mode.update, deny)", ViewAsMember: vamRealByDesign("maintenance admission uses real stored admin status (D4) so an admin in view-as-member stays admitted and can exit")},
@@ -167,7 +167,7 @@ var testAdminRoleGatePolicy = map[string]testAdminRoleGate{
 	"project_messaging_policy.go:messagingPolicyOwnerRule":                      {Policy: testAdminPolicyAllow, Reason: "project messaging policy (project.set_messaging_policy is allow)", ViewAsMember: vamEffective()},
 	"handlers_message_policies.go:messagePolicyOwnerOrAdminRule":                {Policy: testAdminPolicyAllow, Reason: "project message policies (project.manage_message_policies is allow)", ViewAsMember: vamEffective()},
 	"handlers_project_system_one_instances.go:projectSystemOneOwnerOrAdminRule": {Policy: testAdminPolicyDeny, Reason: "project System One instance allowlist (project.manage_system_one_instances is deny, matching system_one_instance.* and hub.system_one)", ViewAsMember: vamEffective()},
-	"authorize_message.go:authorizeAgentMessage":                                {Policy: testAdminPolicyAllow, Reason: "messaging agents", ViewAsMember: vamEffective()},
+	"internal/authorize/authorize_message.go:AuthorizeAgentMessage":             {Policy: testAdminPolicyAllow, Reason: "messaging agents", ViewAsMember: vamEffective()},
 	"handlers_agent_message_mode.go:handleSetMessageMode":                       {Policy: testAdminPolicyAllow, Reason: "agent message mode", ViewAsMember: vamEffective()},
 	"deletion_redact.go:callerSeesDeletionDetail":                               {Policy: testAdminPolicyAllow, Reason: "deletion detail display", ViewAsMember: vamEffective()},
 	"internal/authz/authz_candelegate.go:CanDelegate":                           {Policy: testAdminPolicyAllow, Reason: "the role-claim shortcut runs after refuseTestAdminDeniedGrant, which refuses any grant by an admin kind holding a deny-classified permission (census-pinned), and refuseTestAdminUnshapedGrant; what remains is forced to expire with the identity by the store's grant shaping (A3)", ViewAsMember: vamEffective()},

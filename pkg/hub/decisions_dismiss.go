@@ -220,7 +220,7 @@ func (s *Server) handleDecisionPromptDismiss(w http.ResponseWriter, r *http.Requ
 	// Enforce UAT project boundary on DM prompts (topics are checked inside
 	// authorizeChatSend via loadAuthorizedDecisionPrompt).
 	if token != nil && strings.HasPrefix(chatKey, "dm:") {
-		if !s.newSelfScopeCheck(ctx, token, permInboxWrite).allows(ds[0].ProjectID) {
+		if !s.newSelfScopeCheck(ctx, token, permInboxWrite).Allows(ds[0].ProjectID) {
 			NotFound(w, "Decision prompt")
 			return
 		}

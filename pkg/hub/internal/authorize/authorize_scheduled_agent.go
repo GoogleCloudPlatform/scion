@@ -12,28 +12,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authorize
 
 import (
 	"net/http"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 )
 
-// scheduleAuthoringCredentialRefusedMessage is the message of the refusal
+// ScheduleAuthoringCredentialRefusedMessage is the message of the refusal
 // written by authorizeScheduleAuthoringCredential.
-const scheduleAuthoringCredentialRefusedMessage = "this credential kind cannot create, update or resume scheduled events or schedules"
+const ScheduleAuthoringCredentialRefusedMessage = "this credential kind cannot create, update or resume scheduled events or schedules"
 
-// triggerAuthoringCredentialRefusedMessage is the message of the refusal
+// TriggerAuthoringCredentialRefusedMessage is the message of the refusal
 // written by authorizeDeferredAuthoringCredential on trigger and webhook
 // endpoint authoring routes.
-const triggerAuthoringCredentialRefusedMessage = "this credential kind cannot create, update or resume triggers or webhook endpoints"
+const TriggerAuthoringCredentialRefusedMessage = "this credential kind cannot create, update or resume triggers or webhook endpoints"
 
-// allowedMutationCredentials is the closed set of credential kinds permitted
-// for user mutation endpoints.
-var allowedMutationCredentials = map[CredentialKind]bool{
-	CredentialKindInteractive: true,
-	CredentialKindDev:         true,
+// AllowedMutationCredential reports whether kind is in the closed set of
+// credential kinds permitted for user mutation endpoints.
+func AllowedMutationCredential(kind principal.CredentialKind) bool {
+	switch kind {
+	case principal.CredentialKindInteractive, principal.CredentialKindDev:
+		return true
+	default:
+		return false
+	}
 }
 
 // deferredAuthoringCredentialAllowed reports whether the request's
@@ -61,69 +68,69 @@ func deferredAuthoringCredentialAllowedWith(r *http.Request, callers hubdeps.Cal
 	}
 	ctx := r.Context()
 	identity := callers.Identity(ctx)
-	if isNilIdentity(identity) {
+	if principal.IsNilIdentity(identity) {
 		return false
 	}
-	credential := GetCredentialContextFromContext(ctx)
+	credential := principal.GetCredentialContextFromContext(ctx)
 	if credential.Kind == "" {
-		credential = ClassifyCredential(identity, cls)
+		credential = authz.ClassifyCredential(identity, cls)
 	}
-	if IsScopedUserIdentity(identity) {
-		return credential.Kind == CredentialKindUAT
+	if principal.IsScopedUserIdentity(identity) {
+		return credential.Kind == principal.CredentialKindUAT
 	}
 	switch identity.Type() {
 	case "agent":
-		return credential.Kind == CredentialKindAgentJWT
+		return credential.Kind == principal.CredentialKindAgentJWT
 	case "user", "dev":
-		if _, ok := identity.(UserIdentity); !ok {
+		if _, ok := identity.(principal.UserIdentity); !ok {
 			return false
 		}
-		return allowedMutationCredentials[credential.Kind] || credential.Kind == CredentialKindBroker
+		return AllowedMutationCredential(credential.Kind) || credential.Kind == principal.CredentialKindBroker
 	case "federated_user":
-		if _, ok := identity.(UserIdentity); !ok {
+		if _, ok := identity.(principal.UserIdentity); !ok {
 			return false
 		}
-		return credential.Kind == CredentialKindFederation
+		return credential.Kind == principal.CredentialKindFederation
 	default:
 		return false
 	}
 }
 
-func scheduleAuthoringCredentialAllowedWith(r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+func ScheduleAuthoringCredentialAllowedWith(r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
 	return deferredAuthoringCredentialAllowedWith(r, callers, cls)
 }
 
-// authorizeDeferredAuthoringCredentialWith is the credential gate of deferred
+// AuthorizeDeferredAuthoringCredentialWith is the credential gate of deferred
 // work authoring (deferredAuthoringCredentialAllowedWith). It runs before any
 // target lookup or body read. On a refusal it writes 401 for a request with
 // no identity, otherwise 403, and returns false.
-func authorizeDeferredAuthoringCredentialWith(w http.ResponseWriter, r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+func AuthorizeDeferredAuthoringCredentialWith(w http.ResponseWriter, r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
 	if callers == nil || callers.Identity(r.Context()) == nil {
-		Unauthorized(w)
+		apierr.Unauthorized(w)
 		return false
 	}
 	if !deferredAuthoringCredentialAllowedWith(r, callers, cls) {
-		writeForbidden(w, triggerAuthoringCredentialRefusedMessage)
+		WriteForbidden(w, TriggerAuthoringCredentialRefusedMessage)
 		return false
 	}
 	return true
 }
 
-// authorizeScheduleAuthoringCredentialWith enforces the authoring credential
+// AuthorizeScheduleAuthoringCredentialWith enforces the authoring credential
 // allowlist for scheduled event and schedule routes.
-func authorizeScheduleAuthoringCredentialWith(w http.ResponseWriter, r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+func AuthorizeScheduleAuthoringCredentialWith(w http.ResponseWriter, r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
 	if callers == nil || callers.Identity(r.Context()) == nil {
-		Unauthorized(w)
+		apierr.Unauthorized(w)
 		return false
 	}
-	if !scheduleAuthoringCredentialAllowedWith(r, callers, cls) {
-		writeForbidden(w, scheduleAuthoringCredentialRefusedMessage)
+	if !ScheduleAuthoringCredentialAllowedWith(r, callers, cls) {
+		WriteForbidden(w, ScheduleAuthoringCredentialRefusedMessage)
 		return false
 	}
 	return true
 }
 
-// authorizeScheduledDispatchAgentAuthoring is the authoring precondition of
+// AuthorizeScheduledDispatchAgentAuthoring is the authoring precondition of
 // a dispatch_agent scheduled event or schedule (create, any update, resume or
 // re-target that changes what a future dispatch does or who it runs as): the
 // request must carry an identity whose credential may author scheduled work
@@ -133,7 +140,7 @@ func authorizeScheduleAuthoringCredentialWith(w http.ResponseWriter, r *http.Req
 // attribution (revisionAuthorityCeiling), and each fire bounds the scheduled
 // child's delegation edge by that ceiling (resolveRecordedAuthority,
 // scheduledEffectCeiling). The caller's own authorization is checked
-// separately: create, update and resume also require authorizeAgentCreate.
-func (s *authorizeService) authorizeScheduledDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request) bool {
-	return authorizeScheduleAuthoringCredentialWith(w, r, s.callers(), s.classifier())
+// separately: create, update and resume also require AuthorizeAgentCreate.
+func (s *AuthorizeService) AuthorizeScheduledDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request) bool {
+	return AuthorizeScheduleAuthoringCredentialWith(w, r, s.callers(), s.classifier())
 }

@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authorize"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -107,7 +108,7 @@ func TestSelfScopedPermission_ProjectTokenSeesOnlyItsProject(t *testing.T) {
 	assert.Equal(t, 3, total)
 	assert.Empty(t, next, "no cursor after the last visible row")
 	_, _, _, err = pageSelfScopedRows(srv.newSelfScopeCheck(context.Background(), token, "inbox.read"), rows, selfRowProject, "9", 2)
-	assert.ErrorIs(t, err, errInvalidSelfScopedCursor)
+	assert.ErrorIs(t, err, authorize.ErrInvalidSelfScopedCursor)
 
 	hub := selfToken(t, selfUserID, hubBoundary(), "inbox:read")
 	assert.Len(t, filterSelfScopedRows(srv.newSelfScopeCheck(context.Background(), hub, "inbox.read"), rows, selfRowProject), len(rows))

@@ -262,7 +262,7 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			if !s.bearerStillValid(ctx) {
 				return false
 			}
-			allowed, _ := s.newSelfScopeCheck(ctx, identity, permInboxRead).decide(tokenBoundaryProject(token))
+			allowed, _ := s.newSelfScopeCheck(ctx, identity, permInboxRead).Decide(tokenBoundaryProject(token))
 			return allowed
 		}
 		if s.store != nil && userID != "" {
@@ -440,7 +440,7 @@ func (s *Server) tokenMayReceiveInboxMessage(ctx context.Context, token *ScopedU
 	}
 	// Legacy message without a conversation row: require inbox:read within the
 	// token boundary plus project:read / agent:read under the token itself.
-	allowed, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).decide(payload.ProjectID)
+	allowed, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).Decide(payload.ProjectID)
 	if !allowed {
 		return false
 	}

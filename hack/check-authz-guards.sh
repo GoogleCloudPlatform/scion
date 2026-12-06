@@ -14,7 +14,7 @@
 # agentIdentityWrapper implements AgentIdentity but not UserIdentity, and
 # brokerIdentityImpl implements neither, so GetUserIdentityFromContext returns
 # nil for both and the guard is skipped. Use s.authorize()/s.authorizeMsg()
-# (pkg/hub/authorize.go), which is fail-closed for every identity kind.
+# (pkg/hub/internal/authorize/authorize.go), which is fail-closed for every identity kind.
 #
 # WHAT THIS CHECKS, AND WHY NOT SOMETHING SIMPLER
 #
@@ -630,7 +630,7 @@ if [[ -n "$violations" ]]; then
   echo >&2
   echo "    if !s.authorize(w, r, agentResource(agent), ActionDelete) { return }" >&2
   echo >&2
-  echo "See pkg/hub/authorize.go. If a guard is genuinely safe in this shape, add" >&2
+  echo "See pkg/hub/internal/authorize/authorize.go. If a guard is genuinely safe in this shape, add" >&2
   echo "it to allowed_paths in this script with a comment explaining why." >&2
   exit 1
 fi
