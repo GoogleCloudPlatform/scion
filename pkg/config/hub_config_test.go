@@ -1895,7 +1895,9 @@ func TestLoadGlobalConfig_ListFieldNormalization(t *testing.T) {
 
 		// authorized_domains is Layer-1: SCION_SERVER_* is ignored (file stays).
 		{name: "domains env ignored", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": "a.com, b.com"},
-			get: domains, want: nil},
+			legacy: "auth:\n  authorizedDomains: [\"file.example\"]\n",
+			v1:     "  auth:\n    authorized_domains: [\"file.example\"]\n",
+			get:    domains, want: []string{"file.example"}},
 		{name: "domains env empty unset", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": ""},
 			legacy: "auth:\n  authorizedDomains: [\"file.example\"]\n",
 			v1:     "  auth:\n    authorized_domains: [\"file.example\"]\n",
