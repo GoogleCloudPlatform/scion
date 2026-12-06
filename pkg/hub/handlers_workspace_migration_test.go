@@ -1131,7 +1131,7 @@ func TestProjectWorkspaceMigration_StaleStartSnapshotRefreshesAcrossCommit(t *te
 
 	// Funnel 3: createUnderClaim (covers env-submit finalize, workspace sync-to-finalize, and create).
 	var seenInCreateClaim *store.AgentAppliedConfig
-	if _, err := rSrv.createUnderClaim(ctx, snapCreateClaim, func(_ context.Context) (*CreateDispatchResult, error) {
+	if _, err := rSrv.createUnderClaim(ctx, snapCreateClaim, createClaimOpts{}, func(_ context.Context) (*CreateDispatchResult, error) {
 		if snapCreateClaim.AppliedConfig != nil {
 			cp := *snapCreateClaim.AppliedConfig
 			if snapCreateClaim.AppliedConfig.GitClone != nil {
