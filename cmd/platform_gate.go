@@ -431,6 +431,11 @@ var windowsAllowed = map[string]bool{
 	"admin.pricing.export": true,
 	"admin.pricing.import": true,
 
+	// Hub legacy attachment backfill (ptone/scion#4600):
+	// pure Hub API call, no local file writes.
+	"admin.attachments":          true,
+	"admin.attachments.backfill": true,
+
 	"version":    true,
 	"help":       true,
 	"completion": true,

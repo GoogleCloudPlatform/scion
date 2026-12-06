@@ -47,9 +47,9 @@ func warnRemovedMode(source string) {
 // a container must not change. cmd/platform_gate.go keeps it off Windows.
 //
 // Deliberately absent: "admin", "admin.system-one.instance.*" (create,
-// list, delete, probe), and "admin.pricing.*" (export, import). Hub
-// administration (System One provider instances, pricing configuration) is
-// human-mode only.
+// list, delete, probe), "admin.pricing.*" (export, import), and
+// "admin.attachments.*" (backfill). Hub administration (System One provider
+// instances, pricing configuration, attachment backfill) is human-mode only.
 //
 // Deliberately absent: "project.system-one.*" (list, add, remove, set).
 // Per-project System One instance allowlists (ptone/scion#8045 D1) control
