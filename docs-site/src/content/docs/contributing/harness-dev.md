@@ -52,6 +52,14 @@ sciontool log info "Starting specialized task..."
 sciontool log debug "Internal state: $STATE"
 ```
 
+### Local Sandboxing
+
+When running `sciontool` locally for testing inside an agent container, set these opt-in environment variables so test runs stay isolated from the live agent's credentials and logs:
+
+- `SCION_TOKEN_HOME`: overrides the home directory used for `<dir>/.scion/scion-token` and sibling credential files (defaults to the `scion` user's home, falling back to `HOME`, then `/home/scion`).
+- `SCION_AUTH_TOKEN_PRECEDENCE`: overrides Hub auth token resolution order in `sciontool`. By default (`file` or unset), the token file takes precedence over `SCION_AUTH_TOKEN`. Set to `env` to prefer `SCION_AUTH_TOKEN` (falling back to the token file when empty), or `env-only` to use only `SCION_AUTH_TOKEN`.
+- `SCION_LOG_PATH`: overrides the default log file path (`/home/scion/agent.log` or `$HOME/agent.log`).
+
 ## Lifecycle Hooks
 
 Harnesses can implement lifecycle hooks defined in `scion-agent.yaml`. These hooks are executed by `sciontool` during the agent's initialization and shutdown phases.

@@ -71,6 +71,7 @@ With `SCION_LOG_GCP=true`, logs use GCP's expected format:
 | `SCION_GCP_PROJECT_ID` | GCP project ID (priority 1 for Cloud Logging) | auto-detect |
 | `GOOGLE_CLOUD_PROJECT` | GCP project ID (priority 2 for Cloud Logging) | - |
 | `SCION_SERVER_REQUEST_LOG_PATH` | Write HTTP request logs to a file at this path | (disabled) |
+| `SCION_LOG_PATH` | Override `sciontool`'s log file path for local sandboxing | `/home/scion/agent.log` (or `$HOME/agent.log`) |
 
 ## Sending Logs to GCP from Local Machine
 

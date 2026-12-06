@@ -80,6 +80,26 @@ const (
 	EnvLaunchID = "SCION_LAUNCH_ID"
 	// EnvAgentMode is the environment variable for the agent mode.
 	EnvAgentMode = "SCION_AGENT_MODE"
+	// EnvTokenHome overrides the home directory used to locate the token file
+	// (<dir>/.scion/scion-token) and sibling credential files. When unset,
+	// sciontool resolves the scion user's home directory (falling back to HOME,
+	// then /home/scion). Intended for sandboxing local tests so they do not
+	// read or overwrite a live agent's credentials.
+	EnvTokenHome = "SCION_TOKEN_HOME"
+	// EnvTokenPrecedence overrides token resolution order in NewClient.
+	// By default (unset, empty, "file", or any unrecognized value), the
+	// canonical token file takes precedence over SCION_AUTH_TOKEN. Set to
+	// "env" to prefer SCION_AUTH_TOKEN (falling back to the token file when
+	// SCION_AUTH_TOKEN is empty), or "env-only" to read only SCION_AUTH_TOKEN
+	// and never consult the token file.
+	EnvTokenPrecedence = "SCION_AUTH_TOKEN_PRECEDENCE"
+
+	// TokenPrecedenceFile is the default precedence: token file, then SCION_AUTH_TOKEN.
+	TokenPrecedenceFile = "file"
+	// TokenPrecedenceEnv prefers SCION_AUTH_TOKEN, falling back to the token file.
+	TokenPrecedenceEnv = "env"
+	// TokenPrecedenceEnvOnly reads only SCION_AUTH_TOKEN and ignores the token file.
+	TokenPrecedenceEnvOnly = "env-only"
 
 	// AgentModeHosted indicates the agent is running in hosted mode.
 	AgentModeHosted = "hosted"
@@ -267,11 +287,7 @@ func NewClient() *Client {
 		return nil
 	}
 
-	// Prefer the canonical token file; fall back to env var for bootstrap.
-	token := ReadTokenFile()
-	if token == "" {
-		token = os.Getenv(EnvHubToken)
-	}
+	token := resolveAuthToken()
 
 	if hubURL == "" || token == "" || agentID == "" {
 		return nil
@@ -292,6 +308,28 @@ func NewClient() *Client {
 	c.recordCredential(token)
 	c.configureOIDCTransport()
 	return c
+}
+
+// resolveAuthToken resolves the agent Hub auth token according to
+// EnvTokenPrecedence. Default (unset, empty, "file", or any unrecognized
+// value) preserves production precedence: canonical token file first, falling
+// back to SCION_AUTH_TOKEN for bootstrap.
+func resolveAuthToken() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvTokenPrecedence))) {
+	case TokenPrecedenceEnv:
+		if token := os.Getenv(EnvHubToken); token != "" {
+			return token
+		}
+		return ReadTokenFile()
+	case TokenPrecedenceEnvOnly:
+		return os.Getenv(EnvHubToken)
+	default:
+		// Prefer the canonical token file; fall back to env var for bootstrap.
+		if token := ReadTokenFile(); token != "" {
+			return token
+		}
+		return os.Getenv(EnvHubToken)
+	}
 }
 
 // NewClientWithConfig creates a new Hub client with explicit configuration.
@@ -2361,13 +2399,21 @@ var (
 	resolveTokenHomeOnce sync.Once
 )
 
-// resolveTokenHome returns the home directory to use for the token file.
-// Inside agent containers, sciontool init runs as root (HOME=/root) while
-// child processes run as the scion user (HOME=/home/scion). Both must
-// resolve to the same token file path — the scion user's home.
+// tokenHomeEnvOverride returns the cleaned SCION_TOKEN_HOME override if set,
+// or "" when unset or whitespace-only.
+func tokenHomeEnvOverride() string {
+	v := strings.TrimSpace(os.Getenv(EnvTokenHome))
+	if v == "" {
+		return ""
+	}
+	return filepath.Clean(v)
+}
+
+// defaultTokenHome returns the default home directory for the token file:
+// the scion user's home, falling back to HOME, then /home/scion.
 // The result is cached because user.Lookup is expensive and the home
 // directory does not change at runtime.
-func resolveTokenHome() string {
+func defaultTokenHome() string {
 	resolveTokenHomeOnce.Do(func() {
 		if u, err := user.Lookup("scion"); err == nil && u.HomeDir != "" {
 			resolvedTokenHome = u.HomeDir
@@ -2379,6 +2425,36 @@ func resolveTokenHome() string {
 		}
 	})
 	return resolvedTokenHome
+}
+
+// resolveTokenHome returns the home directory to use for the token file.
+// Inside agent containers, sciontool init runs as root (HOME=/root) while
+// child processes run as the scion user (HOME=/home/scion). Both must
+// resolve to the same token file path — the scion user's home — unless
+// SCION_TOKEN_HOME is explicitly set to sandbox a local run.
+func resolveTokenHome() string {
+	if dir := tokenHomeEnvOverride(); dir != "" {
+		return dir
+	}
+	return defaultTokenHome()
+}
+
+// isTokenHomeIsolated reports whether token storage has been explicitly
+// redirected away from the default token home (either via SetTokenHome or via
+// SCION_TOKEN_HOME resolving to a different directory than defaultTokenHome).
+func isTokenHomeIsolated() bool {
+	if tokenHomeOverridden {
+		return true
+	}
+	if dir := tokenHomeEnvOverride(); dir != "" {
+		resolved, err1 := filepath.Abs(tokenHomeResolver())
+		def, err2 := filepath.Abs(defaultTokenHome())
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		return filepath.Clean(resolved) != filepath.Clean(def)
+	}
+	return false
 }
 
 // hubTestSandboxed reports whether the calling test has explicitly declared
@@ -2436,12 +2512,13 @@ func SetTokenHome(dir string) func() {
 }
 
 // TokenHomeIsolated reports whether the token home is safe to write under
-// `go test`: outside tests always, and in a test only after SetTokenHome.
+// `go test`: outside tests always, and in a test only after SetTokenHome or
+// when SCION_TOKEN_HOME points away from the default token home.
 // Code that creates files next to the token file (for example the
 // delegation socket) checks it, so a test never touches a live agent's
 // ~/.scion.
 func TokenHomeIsolated() bool {
-	return !testing.Testing() || tokenHomeOverridden
+	return !testing.Testing() || isTokenHomeIsolated()
 }
 
 // TokenFilePath returns the path to the active agent token file.
@@ -2496,9 +2573,9 @@ func WriteTokenFile(token string, uid, gid int) error {
 	// that forgets to isolate would silently overwrite a running agent's token
 	// (seen in the wild: a refresh test persisted the literal "refreshed-token",
 	// 401-ing the agent). Fail loudly instead of corrupting live state.
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: WriteTokenFile called during a test without SetTokenHome(); " +
-			"call SetTokenHome(t.TempDir()) so tests never overwrite the real ~/.scion/scion-token")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: WriteTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME; " +
+			"call SetTokenHome(t.TempDir()) or set SCION_TOKEN_HOME so tests never overwrite the real ~/.scion/scion-token")
 	}
 
 	path := TokenFilePath()
@@ -2579,9 +2656,9 @@ func WriteTransportTokenFile(token string, uid, gid int) error {
 		return nil
 	}
 
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: WriteTransportTokenFile called during a test without SetTokenHome(); " +
-			"call SetTokenHome(t.TempDir()) so tests never overwrite the real ~/.scion/transport-token")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: WriteTransportTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME; " +
+			"call SetTokenHome(t.TempDir()) or set SCION_TOKEN_HOME so tests never overwrite the real ~/.scion/transport-token")
 	}
 
 	path := TransportTokenFilePath()
@@ -2735,8 +2812,8 @@ func RemoveTransportTokenFile() (bool, error) {
 	case TokenStoreRuntimeFile:
 		checkRuntimeStoreTestGuard(TransportTokenFilePath(), "RemoveTransportTokenFile")
 	default:
-		if testing.Testing() && !tokenHomeOverridden {
-			panic("scion/hub: RemoveTransportTokenFile called during a test without SetTokenHome()")
+		if testing.Testing() && !isTokenHomeIsolated() {
+			panic("scion/hub: RemoveTransportTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 		}
 	}
 	removed, err := removeFileNoFollow(TransportTokenFilePath())
@@ -2824,8 +2901,8 @@ func WriteTransportRefreshStatus(st TransportRefreshStatus, uid, gid int) error 
 	if mode == TokenStoreRuntimeFile {
 		checkRuntimeStoreTestGuard(path, "WriteTransportRefreshStatus")
 		uid, gid = 0, 0
-	} else if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: WriteTransportRefreshStatus called during a test without SetTokenHome()")
+	} else if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: WriteTransportRefreshStatus called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	data, err := json.Marshal(st)
 	if err != nil {
@@ -2877,8 +2954,8 @@ func ReadTransportTokenFileGuarded(path string) (string, error) {
 		}
 		return tok, nil
 	}
-	if testing.Testing() && !tokenHomeOverridden && path == HandoffTransportTokenFilePath() {
-		return "", fmt.Errorf("scion/hub: refusing to read %s during a test without SetTokenHome()", path)
+	if testing.Testing() && !isTokenHomeIsolated() && path == HandoffTransportTokenFilePath() {
+		return "", fmt.Errorf("scion/hub: refusing to read %s during a test without SetTokenHome() or SCION_TOKEN_HOME", path)
 	}
 	return readTokenFileGuarded(path)
 }

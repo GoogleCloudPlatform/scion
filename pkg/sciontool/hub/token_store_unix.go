@@ -161,8 +161,8 @@ func ensureRuntimeTokenDir(runtimePath string) error {
 //     succeeded: ("", readErr)
 //   - Regular file read and unlinked: (strings.TrimSpace(content), nil)
 func TakeHandoffToken() (string, error) {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: TakeHandoffToken called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: TakeHandoffToken called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	return takeHandoffFile(HandoffTokenFilePath())
 }
@@ -199,8 +199,8 @@ func takeHandoffFile(path string) (string, error) {
 // RemoveStaleHandoffTmpFile removes any leftover <scion home>/.scion/scion-token.tmp
 // without following symlinks. Missing parent or file is a no-op.
 func RemoveStaleHandoffTmpFile() error {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: RemoveStaleHandoffTmpFile called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: RemoveStaleHandoffTmpFile called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	return removeHandoffSiblingNoFollow(HandoffTokenTmpFilePath())
 }
@@ -225,8 +225,8 @@ func removeHandoffSiblingNoFollow(path string) error {
 // path does not exist (as any entry type: file, symlink, FIFO, or directory).
 // Returns nil when absent, or an error wrapping ErrHandoffUnlinkFailed.
 func VerifyHandoffTokenAbsent() error {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: VerifyHandoffTokenAbsent called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: VerifyHandoffTokenAbsent called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	return verifyHandoffAbsent(HandoffTokenFilePath())
 }
@@ -236,8 +236,8 @@ func VerifyHandoffTokenAbsent() error {
 // size-bounded, single-link regular-file reader as TakeHandoffToken and
 // unlinks it unconditionally.
 func TakeHandoffTransportToken() (string, error) {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: TakeHandoffTransportToken called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: TakeHandoffTransportToken called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	return takeHandoffFile(HandoffTransportTokenFilePath())
 }
@@ -245,8 +245,8 @@ func TakeHandoffTransportToken() (string, error) {
 // RemoveStaleHandoffTransportTmpFile removes any leftover
 // <scion home>/.scion/transport-token.tmp without following symlinks.
 func RemoveStaleHandoffTransportTmpFile() error {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: RemoveStaleHandoffTransportTmpFile called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: RemoveStaleHandoffTransportTmpFile called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	return removeHandoffSiblingNoFollow(HandoffTransportTokenTmpFilePath())
 }
@@ -254,8 +254,8 @@ func RemoveStaleHandoffTransportTmpFile() error {
 // VerifyHandoffTransportTokenAbsent asserts via dirfd no-follow that the
 // handoff transport token path does not exist.
 func VerifyHandoffTransportTokenAbsent() error {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: VerifyHandoffTransportTokenAbsent called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: VerifyHandoffTransportTokenAbsent called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	return verifyHandoffAbsent(HandoffTransportTokenFilePath())
 }

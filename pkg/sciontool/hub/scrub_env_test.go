@@ -35,6 +35,8 @@ var scrubbedClientEnv = map[string]string{
 	"EnvHubToken":                         EnvHubToken,
 	"EnvAgentID":                          EnvAgentID,
 	"EnvAgentMode":                        EnvAgentMode,
+	"EnvTokenHome":                        EnvTokenHome,
+	"EnvTokenPrecedence":                  EnvTokenPrecedence,
 	"EnvTransportToken":                   EnvTransportToken,
 	"transportauth.EnvTransportToken":     transportauth.EnvTransportToken,
 	"transportauth.EnvTransportTokenFile": transportauth.EnvTransportTokenFile,
