@@ -103,6 +103,7 @@ type HookStore struct {
 	OnGetDelegationEdgesForDelegate                    func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error)
 	OnGetEffectiveGroups                               func(ctx context.Context, userID string) ([]string, error)
 	OnGetEffectiveGroupsForAgent                       func(ctx context.Context, agentID string) ([]string, error)
+	OnGetEncryptionPolicy                              func(ctx context.Context) (*store.EncryptionPolicy, error)
 	OnGetEnvVar                                        func(ctx context.Context, key, scope, scopeID string) (*store.EnvVar, error)
 	OnGetGCPServiceAccount                             func(ctx context.Context, id string) (*store.GCPServiceAccount, error)
 	OnGetGroupBySlug                                   func(ctx context.Context, slug string) (*store.Group, error)
@@ -1261,4 +1262,11 @@ func (h *HookStore) GetChatTriggerBindingByConversation(ctx context.Context, con
 		return h.OnGetChatTriggerBindingByConversation(ctx, conversationID)
 	}
 	return h.Store.GetChatTriggerBindingByConversation(ctx, conversationID)
+}
+
+func (h *HookStore) GetEncryptionPolicy(ctx context.Context) (*store.EncryptionPolicy, error) {
+	if h.OnGetEncryptionPolicy != nil && h.Fault.Active() {
+		return h.OnGetEncryptionPolicy(ctx)
+	}
+	return h.Store.GetEncryptionPolicy(ctx)
 }

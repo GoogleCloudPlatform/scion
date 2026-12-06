@@ -118,6 +118,13 @@ func runServerKeysStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return keysFailed(err)
 	}
+	var guard hub.StoredValueMigrationGuard
+	if st != nil {
+		guard, err = hub.CheckStoredValueMigrationFromReport(ctx, st, c, report)
+		if err != nil {
+			return keysFailed(err)
+		}
+	}
 	out := cmd.OutOrStdout()
 	if outputFormat == "json" {
 		enc := json.NewEncoder(out)
@@ -125,9 +132,15 @@ func runServerKeysStatus(cmd *cobra.Command, _ []string) error {
 		if err := enc.Encode(report); err != nil {
 			return keysFailed(err)
 		}
+		if guard.Blocked {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", guard.Message())
+		}
 		return nil
 	}
 	printKeyStatus(out, report)
+	if guard.Blocked {
+		_, _ = fmt.Fprintf(out, "Warning: %s\n", guard.Message())
+	}
 	return nil
 }
 

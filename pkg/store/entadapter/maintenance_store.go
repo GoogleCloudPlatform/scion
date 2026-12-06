@@ -57,13 +57,23 @@ var abortTextJSON, _ = json.Marshal(abortText)
 // migration of secrets stored in the Hub database into GCP Secret Manager.
 const SecretHubIDMigrationKey = "secret-hub-id-migration"
 
-// secretHubIDMigrationPreDecodeDescription is the description the
+// SecretHubIDMigrationPreDecodeDescription is the description the
 // secret-hub-id-migration row was seeded with before the migration decoded
 // and verified values (ptone/scion#6989). A row that still carries it was
 // seeded by a release whose migration copied stored forms without
 // decoding them; reopenPreDecodeSecretMigration uses it as the one-time
 // marker.
-const secretHubIDMigrationPreDecodeDescription = `Migrates hub-scoped secrets from the legacy fixed "hub" scope ID to the per-instance hub ID. Required when upgrading a hub that was created before the hub ID namespacing feature. Only needed for GCP Secret Manager backend.`
+const SecretHubIDMigrationPreDecodeDescription = `Migrates hub-scoped secrets from the legacy fixed "hub" scope ID to the per-instance hub ID. Required when upgrading a hub that was created before the hub ID namespacing feature. Only needed for GCP Secret Manager backend.`
+
+// IsPreDecodeSecretMigration reports whether op is a secret-hub-id-migration
+// row still carrying the pre-decode description marker (ptone/scion#6989).
+// Such a row was seeded by a release whose migration copied stored forms
+// without decoding them and must not be treated as a completed decoding
+// migration until SeedMaintenanceOperations reopens it and the migration
+// completes again.
+func IsPreDecodeSecretMigration(op *store.MaintenanceOperation) bool {
+	return op != nil && op.Key == SecretHubIDMigrationKey && op.Description == SecretHubIDMigrationPreDecodeDescription
+}
 
 // AppliedConfigTZCleanupKey is the maintenance operation key of the
 // applied-config TZ cleanup.
@@ -331,7 +341,7 @@ func (s *MaintenanceStore) SeedMaintenanceOperations(ctx context.Context) error 
 
 // reopenPreDecodeSecretMigration runs once per database, the first time a
 // release with the decoding secret-hub-id-migration starts on it. A row
-// still carrying secretHubIDMigrationPreDecodeDescription gets the current
+// still carrying SecretHubIDMigrationPreDecodeDescription gets the current
 // description, and if that earlier migration had completed, the row is
 // also moved back to pending, without the earlier run's start, end,
 // starter and result: the earlier run may have left encoded values
@@ -346,13 +356,13 @@ func (s *MaintenanceStore) reopenPreDecodeSecretMigration(ctx context.Context) e
 			current = op.Description
 		}
 	}
-	if current == "" || current == secretHubIDMigrationPreDecodeDescription {
+	if current == "" || current == SecretHubIDMigrationPreDecodeDescription {
 		return nil
 	}
 	if _, err := s.client.MaintenanceOperation.Update().
 		Where(
 			maintenanceoperation.KeyEQ(SecretHubIDMigrationKey),
-			maintenanceoperation.DescriptionEQ(secretHubIDMigrationPreDecodeDescription),
+			maintenanceoperation.DescriptionEQ(SecretHubIDMigrationPreDecodeDescription),
 			maintenanceoperation.StatusEQ(store.MaintenanceStatusCompleted),
 		).
 		SetStatus(store.MaintenanceStatusPending).
@@ -367,7 +377,7 @@ func (s *MaintenanceStore) reopenPreDecodeSecretMigration(ctx context.Context) e
 	if _, err := s.client.MaintenanceOperation.Update().
 		Where(
 			maintenanceoperation.KeyEQ(SecretHubIDMigrationKey),
-			maintenanceoperation.DescriptionEQ(secretHubIDMigrationPreDecodeDescription),
+			maintenanceoperation.DescriptionEQ(SecretHubIDMigrationPreDecodeDescription),
 		).
 		SetDescription(current).
 		Save(ctx); err != nil {
