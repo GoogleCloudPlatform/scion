@@ -27,9 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
-	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
-	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
@@ -162,58 +160,6 @@ func isLsRemoteAuthOrPrivateRepoError(detail string) bool {
 		}
 	}
 	return false
-}
-
-// resolveProjectOnlyGitCredential resolves only project-scoped HTTPS git
-// credentials (GitHub App installation token or project-scoped secret), never
-// falling back to user-scoped secrets.
-func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *store.Project, cloneURL string) (scm.Provider, string, bool) {
-	if project == nil || !provision.CloneTokenBound(project.GitRemote, cloneURL) {
-		return "", "", false
-	}
-
-	if !s.experimentEnabled(experiments.SCMMultiProvider) {
-		if project.GitHubInstallationID != nil {
-			token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
-			if err == nil && token != "" {
-				return scm.GitHub, token, true
-			}
-		}
-		if personalTokenHostAllowed(project.GitRemote, s.personalTokenGitHubHost()) {
-			if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, "GITHUB_TOKEN"); val != "" {
-				return scm.GitHub, val, true
-			}
-		}
-		return "", "", false
-	}
-
-	ghHost := s.personalTokenGitHubHost()
-	repo, ok := parseProjectSCMRemote(project.GitRemote, ghHost)
-	if !ok {
-		return "", "", false
-	}
-	p := repo.Provider
-
-	if p == scm.GitHub && project.GitHubInstallationID != nil {
-		token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
-		if err == nil && token != "" {
-			return p, token, true
-		}
-	}
-
-	if val, _ := s.scmConventionCredential(ctx, secret.ScopeProject, project.ID, repo); val != "" {
-		return p, val, true
-	}
-
-	defaultKey := scmauth.DefaultKey(p)
-	if defaultKey == "" {
-		return p, "", false
-	}
-	if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, defaultKey); val != "" {
-		return p, val, true
-	}
-
-	return p, "", false
 }
 
 // hasUserScopeGitSecret reports whether a user-scoped git token secret exists
