@@ -17,7 +17,6 @@ package provision
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -102,7 +101,7 @@ func TestAppendGitExclude_RefusesNonRegularExclude(t *testing.T) {
 	ws := t.TempDir()
 	info := filepath.Join(ws, ".git", "info")
 	require.NoError(t, os.MkdirAll(info, 0o755))
-	require.NoError(t, syscall.Mkfifo(filepath.Join(info, "exclude"), 0o644))
+	createTestFIFO(t, filepath.Join(info, "exclude"), 0o644)
 	require.ErrorContains(t, appendGitExclude(ws, "/x"), "not a regular file")
 
 	ws2 := t.TempDir()

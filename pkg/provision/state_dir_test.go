@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -321,9 +320,7 @@ func TestPrepareStateDir(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o755), fi.Mode().Perm(), "unchanged without fixOwnership")
 
 		require.NoError(t, PrepareStateDir(dir, os.Getuid(), os.Getgid(), true))
-		var st syscall.Stat_t
-		require.NoError(t, syscall.Stat(dir, &st))
-		assert.Equal(t, uint32(stateDirMode), st.Mode&0o7777)
+		assertStateDirMode(t, dir)
 		fi, err = os.Stat(child)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "no recursion")
