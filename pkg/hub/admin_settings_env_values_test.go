@@ -553,7 +553,7 @@ func TestFileMode_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 		srv := &Server{maintenance: NewMaintenanceState(false, "")}
 		srv.config.StartupServerSettings = &config.V1ServerConfig{
 			Database: &config.V1DatabaseConfig{URL: guess},
-			Hub:      &config.V1HubConfig{Host: "0.0.0.0"},
+			Hub:      &config.V1ServerHubConfig{Host: "0.0.0.0"},
 		}
 		rr := httptest.NewRecorder()
 		srv.handleAdminServerConfig(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
@@ -602,7 +602,7 @@ func TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 		srv.config.StartupServerSettings = &config.V1ServerConfig{
 			Database: &config.V1DatabaseConfig{URL: guess},
-			Hub:      &config.V1HubConfig{Host: "0.0.0.0"},
+			Hub:      &config.V1ServerHubConfig{Host: "0.0.0.0"},
 		}
 		srv.SetOperationalSettings(ops)
 		rr := httptest.NewRecorder()
