@@ -667,7 +667,7 @@ func TestClaimMaintenanceOperationRunning(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, s.SeedMaintenanceOperations(ctx))
 
-	const key = "applied-config-env-cleanup"
+	const key = SecretHubIDMigrationKey
 	t1 := time.Now().UTC().Truncate(time.Microsecond)
 
 	// Missing key returns ErrNotFound.
@@ -709,7 +709,7 @@ func TestClaimMaintenanceOperationRunning_ConcurrentOnlyOneWins(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, s.SeedMaintenanceOperations(ctx))
 
-	const key = "applied-config-env-cleanup"
+	const key = SecretHubIDMigrationKey
 	const workers = 6
 	start := make(chan struct{})
 	errs := make([]error, workers)
@@ -745,7 +745,7 @@ func TestFinishMaintenanceOperation_FencedByOwner(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, s.SeedMaintenanceOperations(ctx))
 
-	const key = "applied-config-env-cleanup"
+	const key = SecretHubIDMigrationKey
 	t1 := time.Now().UTC().Truncate(time.Microsecond)
 	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, key, "admin@example.com", "hub-1", t1, false))
 
@@ -883,7 +883,7 @@ func TestAbortRunningMaintenanceOps_Liveness(t *testing.T) {
 
 	// Seed running migrations for each owner state:
 	// (a) live owner -> untouched
-	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, "applied-config-env-cleanup", "admin", "hub-live", now, false))
+	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, SecretHubIDMigrationKey, "admin", "hub-live", now, false))
 	// (b1) missing owner row -> aborted
 	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, AppliedConfigTZCleanupKey, "admin", "hub-missing", now, false))
 	// (b2) stopped owner -> aborted
@@ -918,7 +918,7 @@ func TestAbortRunningMaintenanceOps_Liveness(t *testing.T) {
 	assert.Equal(t, []string{"(legacy)", "hub-live"}, res.LiveOwners)
 
 	// (a) live owner untouched.
-	opLive, err := s.GetMaintenanceOperation(ctx, "applied-config-env-cleanup")
+	opLive, err := s.GetMaintenanceOperation(ctx, SecretHubIDMigrationKey)
 	require.NoError(t, err)
 	assert.Equal(t, store.MaintenanceStatusRunning, opLive.Status)
 	assert.Equal(t, "hub-live", opLive.ClaimedByInstance)
@@ -969,7 +969,7 @@ func TestAbortRunningMaintenanceOps_SkipsMigrationReclaimedMeanwhile(t *testing.
 	ctx := context.Background()
 	require.NoError(t, s.SeedMaintenanceOperations(ctx))
 
-	const key = "applied-config-env-cleanup"
+	const key = SecretHubIDMigrationKey
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, key, "admin", "hub-dead", now, false))
 
@@ -1053,7 +1053,7 @@ func TestAbortRunningMaintenanceOps_SelfOwnerAlwaysLive(t *testing.T) {
 	require.NoError(t, s.SeedMaintenanceOperations(ctx))
 
 	const staleAfter = 45 * time.Second
-	const key = "applied-config-env-cleanup"
+	const key = SecretHubIDMigrationKey
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, key, "admin", "hub-self", now, false))
@@ -1235,7 +1235,7 @@ func TestAbortRunningMaintenanceOps_EmptyOwnerCapabilityToken(t *testing.T) {
 			ID: "hub-new-2", Label: "new-2", Version: "v2", Status: "healthy", Stats: newStats,
 		}))
 
-		require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, "applied-config-env-cleanup", "admin", "", now, false))
+		require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, SecretHubIDMigrationKey, "admin", "", now, false))
 		run := &store.MaintenanceOperationRun{
 			OperationKey: "pull-images",
 			Status:       store.MaintenanceStatusRunning,
@@ -1250,7 +1250,7 @@ func TestAbortRunningMaintenanceOps_EmptyOwnerCapabilityToken(t *testing.T) {
 		assert.Equal(t, int64(0), res.SkippedMigrations)
 		assert.Equal(t, int64(0), res.SkippedRuns)
 
-		op, err := s.GetMaintenanceOperation(ctx, "applied-config-env-cleanup")
+		op, err := s.GetMaintenanceOperation(ctx, SecretHubIDMigrationKey)
 		require.NoError(t, err)
 		assert.Equal(t, store.MaintenanceStatusPending, op.Status)
 		gotRun, err := s.GetMaintenanceRun(ctx, run.ID)
@@ -1313,4 +1313,44 @@ func TestAbortRunningMaintenanceOps_EmptyOwnerCapabilityToken(t *testing.T) {
 		assert.Equal(t, int64(0), res3.SkippedMigrations)
 		assert.Equal(t, int64(0), res3.SkippedRuns)
 	})
+}
+
+func TestSeedMaintenanceOperations_PrunesRetiredKeysPreservesUnknownKeys(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+
+	// Simulate an upgraded hub that already has the retired
+	// "applied-config-env-cleanup" row as well as a custom/future-release row
+	// not present in defaultSeedOperations.
+	require.NoError(t, s.client.MaintenanceOperation.Create().
+		SetKey("applied-config-env-cleanup").
+		SetTitle("Applied Config Env Cleanup").
+		SetDescription("Legacy manual migration row").
+		SetCategory(store.MaintenanceCategoryMigration).
+		SetStatus(store.MaintenanceStatusCompleted).
+		Exec(ctx))
+	require.NoError(t, s.client.MaintenanceOperation.Create().
+		SetKey("future-release-migration").
+		SetTitle("Future Release Migration").
+		SetDescription("Row added by a newer replica during HA rolling upgrade").
+		SetCategory(store.MaintenanceCategoryMigration).
+		SetStatus(store.MaintenanceStatusPending).
+		Exec(ctx))
+
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	// Retired key must be deleted.
+	_, err := s.GetMaintenanceOperation(ctx, "applied-config-env-cleanup")
+	assert.ErrorIs(t, err, store.ErrNotFound, "retired key must be pruned by SeedMaintenanceOperations")
+
+	// Unknown / newer-release key not in defaultSeedOperations must be
+	// preserved (confirming explicit KeyIn pruning rather than KeyNotIn).
+	future, err := s.GetMaintenanceOperation(ctx, "future-release-migration")
+	require.NoError(t, err, "non-retired keys outside defaultSeedOperations must be preserved")
+	assert.Equal(t, "Future Release Migration", future.Title)
+
+	// Built-in non-retired keys must still be present.
+	seeded, err := s.GetMaintenanceOperation(ctx, SecretHubIDMigrationKey)
+	require.NoError(t, err)
+	assert.Equal(t, store.MaintenanceStatusPending, seeded.Status)
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
 
 // backdateHubInstanceLastSeen moves a hub_instances row's last_seen into the
@@ -68,7 +69,7 @@ func backdateHubInstanceLastSeen(t *testing.T, s store.Store, instanceID string,
 //     is rejected with ErrVersionConflict and does not overwrite the reclaimed row.
 func TestMaintenanceClaimLiveness_RollingRestartDoesNotResetLiveHub(t *testing.T) {
 	ctx := context.Background()
-	const migKey = "applied-config-env-cleanup"
+	const migKey = entadapter.ProjectStorageMigrateKey
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
@@ -88,20 +89,18 @@ func TestMaintenanceClaimLiveness_RollingRestartDoesNotResetLiveHub(t *testing.T
 	}
 	t.Cleanup(func() { _ = hub1.Shutdown(context.Background()) })
 
-	// Wrap hub 1's store so applied-config-env-cleanup blocks in ListAgents
-	// while holding the running claim, and signal when its fenced finish runs.
+	// Wrap hub 1's store so the migration blocks right before recording its
+	// terminal FinishMaintenanceOperation while holding the running claim,
+	// and signal when its fenced finish runs.
 	var finishErrMu sync.Mutex
 	var finishErr error
 	_, hub1Fault := installStoreFault(t, hub1, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
 			Store: inner,
 			Fault: f,
-			OnListAgents: func(callCtx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			OnFinishMaintenanceOperation: func(callCtx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error {
 				startOnce.Do(func() { close(started) })
 				<-release
-				return inner.ListAgents(callCtx, filter, opts)
-			},
-			OnFinishMaintenanceOperation: func(callCtx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error {
 				err := inner.FinishMaintenanceOperation(callCtx, op, ownerInstanceID)
 				finishErrMu.Lock()
 				finishErr = err
@@ -221,7 +220,7 @@ func TestMaintenanceClaimLiveness_RollingRestartDoesNotResetLiveHub(t *testing.T
 //     aborts once the crashed hub's row ages past hubInstanceStaleAfter.
 func TestMaintenanceClaimLiveness_WorkstationCleanStopAndCrash(t *testing.T) {
 	ctx := context.Background()
-	const migKey = "applied-config-env-cleanup"
+	const migKey = entadapter.ProjectStorageMigrateKey
 
 	t.Run("clean stop aborts at startup", func(t *testing.T) {
 		s, err := newTestStore(t, ":memory:")
@@ -357,7 +356,7 @@ func TestMaintenanceClaimReaper_RegisteredAsSingleton(t *testing.T) {
 
 func TestMaintenanceClaimLiveness_SelfClaimSurvivesMissingOrStaleRow(t *testing.T) {
 	ctx := context.Background()
-	const migKey = "applied-config-env-cleanup"
+	const migKey = entadapter.ProjectStorageMigrateKey
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
@@ -550,7 +549,7 @@ func TestMaintenanceClaimLiveness_MarkRunRestartingAfterReapDoesNotResurrect(t *
 
 func TestMaintenanceClaimLiveness_LegacyEmptyOwnerMultiHub(t *testing.T) {
 	ctx := context.Background()
-	const migKey = "applied-config-env-cleanup"
+	const migKey = entadapter.ProjectStorageMigrateKey
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {

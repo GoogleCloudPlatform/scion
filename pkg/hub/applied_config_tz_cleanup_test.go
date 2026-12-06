@@ -249,29 +249,22 @@ func TestAppliedConfigTZCleanupThenEnvCleanup(t *testing.T) {
 	assert.Equal(t, 0, again.AgentsAdopted)
 }
 
-// Env cleanup first, then TZ cleanup: a TZ with no live plain source is
-// stripped by the env cleanup and not adopted, so that agent follows the
-// resolver; a TZ that matches InlineConfig or a storage var is kept by the
-// env cleanup and adopted.
+// Env cleanup first, then TZ cleanup: env cleanup runs adoptLegacyTZ before
+// stripping env keys (ptone/scion#11174), so every saved TZ is already
+// promoted to a legacy pin and a subsequent TZ cleanup adopts 0.
 func TestAppliedConfigEnvCleanupThenTZCleanup(t *testing.T) {
 	s := createTestStore(t)
 	f := newTZCleanupFixture(t, s)
 
 	runEnvCleanup(t, s)
 	result, _ := runTZCleanup(t, s, nil)
-	assert.Equal(t, 3, result.AgentsAdopted, "inlineMatch, inlineOnly and storageMatch are adopted")
+	assert.Equal(t, 0, result.AgentsAdopted, "env cleanup already adopted all legacy TZ values before stripping")
 
-	envOnly := loadAppliedConfig(t, s, f.envOnly)
-	assert.Empty(t, envOnly.ExplicitTimezone, "a TZ with no live source is not pinned")
-	assert.False(t, envOnly.ExplicitTimezoneLegacy)
-	assert.False(t, appliedConfigHasEnvTZ(envOnly))
-	assert.Equal(t, TZSourceNone, chooseAgentTZ(envOnly, agentTZ{}, "", false).Source, "the agent follows the resolver")
-
+	assertLegacyPin(t, s, f.envOnly, "Asia/Kathmandu")
 	assertLegacyPin(t, s, f.inlineMatch, "Europe/Paris")
 	assertLegacyPin(t, s, f.inlineOnly, "Asia/Tokyo")
 	assertLegacyPin(t, s, f.storageMatch, "America/New_York")
-	assert.Empty(t, loadAppliedConfig(t, s, f.softDeleted).ExplicitTimezone,
-		"the env cleanup also sweeps soft-deleted rows, so their no-source TZ is not pinned")
+	assertLegacyPin(t, s, f.softDeleted, "Australia/Adelaide")
 	assert.Equal(t, "UTC", loadAppliedConfig(t, s, f.pinned).ExplicitTimezone)
 
 	again, _ := runTZCleanup(t, s, nil)

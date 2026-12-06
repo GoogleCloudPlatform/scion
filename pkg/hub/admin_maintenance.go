@@ -378,11 +378,6 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 			return nil, fmt.Errorf("no secret backend configured; cannot run secret migration")
 		}
 		return NewSecretMigrationExecutor(s.store, backend, s.cipher), nil
-	case "applied-config-env-cleanup":
-		return &AppliedConfigEnvCleanupExecutor{
-			Store:         s.store,
-			SecretBackend: s.GetSecretBackend(),
-		}, nil
 	case entadapter.AppliedConfigTZCleanupKey:
 		return &AppliedConfigTZCleanupExecutor{Store: s.store}, nil
 	case entadapter.AutoExposeEnvNormalizeKey:
