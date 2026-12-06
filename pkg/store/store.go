@@ -2522,8 +2522,9 @@ type BrokerDispatchStore interface {
 	MarkMessageUnconfirmed(ctx context.Context, id string, outcome string) (bool, error)
 
 	// MarkMessageFailed sets a message's dispatch_state to "failed" with a
-	// reason. A failed, delivered, or not_applicable row is left alone; a
-	// delivering row also gets the stored outcome DeliveryOutcomeUnknownPartial.
+	// reason. Terminal rows (failed, delivered, deferred, no_recipient,
+	// not_applicable) are left alone; a delivering row also gets the stored
+	// outcome DeliveryOutcomeUnknownPartial.
 	MarkMessageFailed(ctx context.Context, id string, reason string) error
 
 	// FailUndeliveredMessage is MarkMessageFailed for a broker's async
