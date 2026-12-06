@@ -29,6 +29,10 @@ const (
 	FieldAllowProgeny = "allow_progeny"
 	// FieldSortOrder holds the string denoting the sort_order field in the database.
 	FieldSortOrder = "sort_order"
+	// FieldManagedBy holds the string denoting the managed_by field in the database.
+	FieldManagedBy = "managed_by"
+	// FieldAppSlug holds the string denoting the app_slug field in the database.
+	FieldAppSlug = "app_slug"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
@@ -47,6 +51,8 @@ var Columns = []string{
 	FieldOptional,
 	FieldAllowProgeny,
 	FieldSortOrder,
+	FieldManagedBy,
+	FieldAppSlug,
 	FieldCreatedAt,
 	FieldCreatedBy,
 }
@@ -138,6 +144,16 @@ func ByAllowProgeny(opts ...sql.OrderTermOption) OrderOption {
 // BySortOrder orders the results by the sort_order field.
 func BySortOrder(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSortOrder, opts...).ToFunc()
+}
+
+// ByManagedBy orders the results by the managed_by field.
+func ByManagedBy(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldManagedBy, opts...).ToFunc()
+}
+
+// ByAppSlug orders the results by the app_slug field.
+func ByAppSlug(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAppSlug, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

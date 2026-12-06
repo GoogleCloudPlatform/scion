@@ -762,6 +762,14 @@ func (s *Server) createSkill(w http.ResponseWriter, r *http.Request) {
 
 	slug := api.Slugify(req.Name)
 
+	if scope == store.SkillScopeProject && req.ScopeID != "" {
+		if existing, err := s.store.GetSkillBySlug(ctx, slug, scope, req.ScopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
+	}
+
 	skill := &store.Skill{
 		ID:          api.NewUUID(),
 		Name:        req.Name,
@@ -859,6 +867,9 @@ func (s *Server) updateSkill(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to update this skill", nil)
 		return
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	var updates UpdateSkillRequest
 	if !readSkillWriteBody(w, r, &updates) {
@@ -910,6 +921,9 @@ func (s *Server) deleteSkill(w http.ResponseWriter, r *http.Request, id string) 
 	decision := s.authzService.CheckAccess(ctx, identity, skillResource(existing), catalogWriteAction(permissions.ResourceSkill, existing.Scope, ActionDelete))
 	if !decision.Allowed {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to delete this skill", nil)
+		return
+	}
+	if refuseAppManaged(w, existing.ManagedBy) {
 		return
 	}
 
@@ -1057,6 +1071,9 @@ func (s *Server) deprecateSkillVersion(w http.ResponseWriter, r *http.Request, s
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to deprecate versions of this skill", nil)
 		return
 	}
+	if refuseAppManaged(w, skill.ManagedBy) {
+		return
+	}
 
 	var req DeprecateVersionRequest
 	if err := readJSON(r, &req); err != nil {
@@ -1126,6 +1143,9 @@ func (s *Server) publishSkillVersion(w http.ResponseWriter, r *http.Request, ski
 		if s.agentStandingForbidden(ctx, w, agentIdent.ID()) {
 			return
 		}
+	}
+	if refuseAppManaged(w, skill.ManagedBy) {
+		return
 	}
 
 	// Dispatch based on content type: multipart uploads are handled inline,
@@ -1465,6 +1485,9 @@ func (s *Server) handleSkillUpload(w http.ResponseWriter, r *http.Request, skill
 			return
 		}
 	}
+	if refuseAppManaged(w, skill.ManagedBy) {
+		return
+	}
 
 	stor := s.GetStorage()
 	if stor == nil {
@@ -1546,6 +1569,9 @@ func (s *Server) handleSkillFinalize(w http.ResponseWriter, r *http.Request, ski
 			return
 		}
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to finalize versions for this skill", nil)
+		return
+	}
+	if refuseAppManaged(w, skill.ManagedBy) {
 		return
 	}
 

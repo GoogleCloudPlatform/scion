@@ -663,6 +663,13 @@ func (s *Server) setEnvVar(w http.ResponseWriter, r *http.Request, key string) {
 		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
+		if scope == store.ScopeProject {
+			if existing, err := s.store.GetEnvVar(ctx, key, scope, scopeID); err == nil && existing != nil {
+				if refuseAppManaged(w, existing.ManagedBy) {
+					return
+				}
+			}
+		}
 
 		input := &secret.SetSecretInput{
 			Name:          key,
@@ -767,6 +774,13 @@ func (s *Server) deleteEnvVar(w http.ResponseWriter, r *http.Request, key string
 	if isSystemOneReservedSecretKey(key) {
 		writeErrorFromErr(w, store.ErrNotFound, "")
 		return
+	}
+	if scope == store.ScopeProject {
+		if existing, err := s.store.GetEnvVar(ctx, key, scope, scopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
 	}
 
 	if err := s.store.DeleteEnvVar(ctx, key, scope, scopeID); err != nil {
@@ -2734,6 +2748,13 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 			if rejectJiraReservedSecretWrite(w, key) {
 				return
 			}
+			if scope == store.ScopeProject {
+				if existing, err := s.store.GetEnvVar(ctx, key, scope, scopeID); err == nil && existing != nil {
+					if refuseAppManaged(w, existing.ManagedBy) {
+						return
+					}
+				}
+			}
 			input := &secret.SetSecretInput{
 				Name:          key,
 				Value:         req.Value,
@@ -2804,6 +2825,13 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 		if isSystemOneReservedSecretKey(key) {
 			writeErrorFromErr(w, store.ErrNotFound, "")
 			return
+		}
+		if scope == store.ScopeProject {
+			if existing, err := s.store.GetEnvVar(ctx, key, scope, scopeID); err == nil && existing != nil {
+				if refuseAppManaged(w, existing.ManagedBy) {
+					return
+				}
+			}
 		}
 		if err := s.store.DeleteEnvVar(ctx, key, scope, scopeID); err != nil {
 			if errors.Is(err, store.ErrNotFound) && s.secretBackend != nil {

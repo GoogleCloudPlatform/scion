@@ -2050,11 +2050,11 @@ func init() {
 	// envvar.DefaultAllowProgeny holds the default value on creation for the allow_progeny field.
 	envvar.DefaultAllowProgeny = envvarDescAllowProgeny.Default.(bool)
 	// envvarDescCreated is the schema descriptor for created field.
-	envvarDescCreated := envvarFields[11].Descriptor()
+	envvarDescCreated := envvarFields[13].Descriptor()
 	// envvar.DefaultCreated holds the default value on creation for the created field.
 	envvar.DefaultCreated = envvarDescCreated.Default.(func() time.Time)
 	// envvarDescUpdated is the schema descriptor for updated field.
-	envvarDescUpdated := envvarFields[12].Descriptor()
+	envvarDescUpdated := envvarFields[14].Descriptor()
 	// envvar.DefaultUpdated holds the default value on creation for the updated field.
 	envvar.DefaultUpdated = envvarDescUpdated.Default.(func() time.Time)
 	// envvar.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -2290,11 +2290,11 @@ func init() {
 	// harnessconfig.DefaultBuiltImage holds the default value on creation for the built_image field.
 	harnessconfig.DefaultBuiltImage = harnessconfigDescBuiltImage.Default.(string)
 	// harnessconfigDescCreated is the schema descriptor for created field.
-	harnessconfigDescCreated := harnessconfigFields[24].Descriptor()
+	harnessconfigDescCreated := harnessconfigFields[26].Descriptor()
 	// harnessconfig.DefaultCreated holds the default value on creation for the created field.
 	harnessconfig.DefaultCreated = harnessconfigDescCreated.Default.(func() time.Time)
 	// harnessconfigDescUpdated is the schema descriptor for updated field.
-	harnessconfigDescUpdated := harnessconfigFields[25].Descriptor()
+	harnessconfigDescUpdated := harnessconfigFields[27].Descriptor()
 	// harnessconfig.DefaultUpdated holds the default value on creation for the updated field.
 	harnessconfig.DefaultUpdated = harnessconfigDescUpdated.Default.(func() time.Time)
 	// harnessconfig.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -3492,11 +3492,11 @@ func init() {
 	// projectprestarthook.ScriptValidator is a validator for the "script" field. It is called by the builders before save.
 	projectprestarthook.ScriptValidator = projectprestarthookDescScript.Validators[0].(func(string) error)
 	// projectprestarthookDescCreated is the schema descriptor for created field.
-	projectprestarthookDescCreated := projectprestarthookFields[10].Descriptor()
+	projectprestarthookDescCreated := projectprestarthookFields[12].Descriptor()
 	// projectprestarthook.DefaultCreated holds the default value on creation for the created field.
 	projectprestarthook.DefaultCreated = projectprestarthookDescCreated.Default.(func() time.Time)
 	// projectprestarthookDescUpdated is the schema descriptor for updated field.
-	projectprestarthookDescUpdated := projectprestarthookFields[11].Descriptor()
+	projectprestarthookDescUpdated := projectprestarthookFields[13].Descriptor()
 	// projectprestarthook.DefaultUpdated holds the default value on creation for the updated field.
 	projectprestarthook.DefaultUpdated = projectprestarthookDescUpdated.Default.(func() time.Time)
 	// projectprestarthook.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -4338,11 +4338,11 @@ func init() {
 	// skill.DefaultScope holds the default value on creation for the scope field.
 	skill.DefaultScope = skillDescScope.Default.(string)
 	// skillDescCreated is the schema descriptor for created field.
-	skillDescCreated := skillFields[14].Descriptor()
+	skillDescCreated := skillFields[16].Descriptor()
 	// skill.DefaultCreated holds the default value on creation for the created field.
 	skill.DefaultCreated = skillDescCreated.Default.(func() time.Time)
 	// skillDescUpdated is the schema descriptor for updated field.
-	skillDescUpdated := skillFields[15].Descriptor()
+	skillDescUpdated := skillFields[17].Descriptor()
 	// skill.DefaultUpdated holds the default value on creation for the updated field.
 	skill.DefaultUpdated = skillDescUpdated.Default.(func() time.Time)
 	// skill.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -4366,7 +4366,7 @@ func init() {
 	// skillinjection.DefaultSortOrder holds the default value on creation for the sort_order field.
 	skillinjection.DefaultSortOrder = skillinjectionDescSortOrder.Default.(int)
 	// skillinjectionDescCreatedAt is the schema descriptor for created_at field.
-	skillinjectionDescCreatedAt := skillinjectionFields[8].Descriptor()
+	skillinjectionDescCreatedAt := skillinjectionFields[10].Descriptor()
 	// skillinjection.DefaultCreatedAt holds the default value on creation for the created_at field.
 	skillinjection.DefaultCreatedAt = skillinjectionDescCreatedAt.Default.(func() time.Time)
 	// skillinjectionDescID is the schema descriptor for id field.

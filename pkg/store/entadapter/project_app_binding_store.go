@@ -21,7 +21,13 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	entenvvar "github.com/GoogleCloudPlatform/scion/pkg/ent/envvar"
+	entharnessconfig "github.com/GoogleCloudPlatform/scion/pkg/ent/harnessconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
+	entpsh "github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
+	entskill "github.com/GoogleCloudPlatform/scion/pkg/ent/skill"
+	entskillinjection "github.com/GoogleCloudPlatform/scion/pkg/ent/skillinjection"
+	enttemplate "github.com/GoogleCloudPlatform/scion/pkg/ent/template"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -156,6 +162,197 @@ func (s *ProjectAppBindingStore) ListProjectAppBindings(ctx context.Context) ([]
 		out = append(out, entProjectAppBindingToStore(r))
 	}
 	return out, nil
+}
+
+// UpdateProjectAppBindingCAS atomically updates the binding for
+// binding.ProjectID if its stored revision matches expectedRevision, bumping
+// revision by 1. Returns ErrNotFound if no binding exists, or
+// ErrRevisionConflict if expectedRevision does not match.
+func (s *ProjectAppBindingStore) UpdateProjectAppBindingCAS(ctx context.Context, binding *store.ProjectAppBinding, expectedRevision int64) (*store.ProjectAppBinding, error) {
+	if binding == nil {
+		return nil, fmt.Errorf("%w: binding is nil", store.ErrInvalidInput)
+	}
+	if expectedRevision <= 0 {
+		return nil, fmt.Errorf("%w: expectedRevision must be > 0", store.ErrInvalidInput)
+	}
+	projectUID, err := parseUUID(binding.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+
+	sourceKind := binding.SourceKind
+	if sourceKind == "" {
+		sourceKind = store.AppSourceKindSCM
+	}
+	applyState := binding.ApplyState
+	if applyState == "" {
+		applyState = store.AppApplyStateOK
+	}
+	historyJSON := "[]"
+	if len(binding.History) > 0 {
+		data, err := json.Marshal(binding.History)
+		if err != nil {
+			return nil, fmt.Errorf("marshal binding history: %w", err)
+		}
+		historyJSON = string(data)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	affected, err := s.client.ProjectAppBinding.Update().
+		Where(
+			projectappbinding.ProjectIDEQ(projectUID),
+			projectappbinding.RevisionEQ(expectedRevision),
+		).
+		SetSourceKind(projectappbinding.SourceKind(sourceKind)).
+		SetSourceURL(binding.SourceURL).
+		SetRef(binding.Ref).
+		SetCommit(binding.Commit).
+		SetDigest(binding.Digest).
+		SetName(binding.Name).
+		SetVersion(binding.Version).
+		SetMountName(binding.MountName).
+		SetPathOnPath(binding.PathOnPATH).
+		SetDefaultsDigest(binding.DefaultsDigest).
+		SetApplyState(projectappbinding.ApplyState(applyState)).
+		SetHistory(historyJSON).
+		SetRevision(expectedRevision + 1).
+		SetUpdatedAt(now).
+		SetUpdatedBy(binding.UpdatedBy).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		// Distinguish missing row from revision mismatch.
+		exists, existsErr := s.client.ProjectAppBinding.Query().
+			Where(projectappbinding.ProjectIDEQ(projectUID)).
+			Exist(ctx)
+		if existsErr != nil {
+			return nil, mapError(existsErr)
+		}
+		if !exists {
+			return nil, store.ErrNotFound
+		}
+		return nil, store.ErrRevisionConflict
+	}
+
+	return s.GetProjectAppBinding(ctx, binding.ProjectID)
+}
+
+// DetachProjectApp atomically clears managed_by and app_slug on all app-managed
+// rows for projectID and deletes the binding row (enforcing CAS when
+// expectedRevision > 0) in a single transaction.
+func (s *ProjectAppBindingStore) DetachProjectApp(ctx context.Context, projectID string, expectedRevision int64) error {
+	projectUID, err := parseGetID(projectID)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin detach transaction: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	existing, err := tx.ProjectAppBinding.Query().
+		Where(projectappbinding.ProjectIDEQ(projectUID)).
+		Only(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if expectedRevision > 0 && existing.Revision != expectedRevision {
+		return store.ErrRevisionConflict
+	}
+
+	delQ := tx.ProjectAppBinding.Delete().Where(projectappbinding.ProjectIDEQ(projectUID))
+	if expectedRevision > 0 {
+		delQ = delQ.Where(projectappbinding.RevisionEQ(expectedRevision))
+	}
+	n, err := delQ.Exec(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		return store.ErrRevisionConflict
+	}
+
+	if err := tx.Template.Update().
+		Where(
+			enttemplate.ScopeEQ(store.TemplateScopeProject),
+			enttemplate.ScopeIDEQ(projectID),
+			enttemplate.ManagedByEQ(store.ManagedByApp),
+		).
+		ClearManagedBy().
+		ClearAppSlug().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if err := tx.HarnessConfig.Update().
+		Where(
+			entharnessconfig.ScopeEQ(store.HarnessConfigScopeProject),
+			entharnessconfig.ScopeIDEQ(projectID),
+			entharnessconfig.ManagedByEQ(store.ManagedByApp),
+		).
+		ClearManagedBy().
+		ClearAppSlug().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if err := tx.Skill.Update().
+		Where(
+			entskill.ScopeEQ(store.SkillScopeProject),
+			entskill.ScopeIDEQ(projectID),
+			entskill.ManagedByEQ(store.ManagedByApp),
+		).
+		ClearManagedBy().
+		ClearAppSlug().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if err := tx.SkillInjection.Update().
+		Where(
+			entskillinjection.ScopeEQ(entskillinjection.ScopeProject),
+			entskillinjection.ScopeIDEQ(projectID),
+			entskillinjection.ManagedByEQ(store.ManagedByApp),
+		).
+		ClearManagedBy().
+		ClearAppSlug().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if err := tx.ProjectPreStartHook.Update().
+		Where(
+			entpsh.ScopeEQ(entpsh.ScopeProject),
+			entpsh.ProjectIDEQ(projectID),
+			entpsh.ManagedByEQ(store.ManagedByApp),
+		).
+		ClearManagedBy().
+		ClearAppSlug().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if err := tx.EnvVar.Update().
+		Where(
+			entenvvar.ScopeEQ(store.ScopeProject),
+			entenvvar.ScopeIDEQ(projectID),
+			entenvvar.ManagedByEQ(store.ManagedByApp),
+		).
+		ClearManagedBy().
+		ClearAppSlug().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit detach transaction: %w", err)
+	}
+	committed = true
+	return nil
 }
 
 // DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).

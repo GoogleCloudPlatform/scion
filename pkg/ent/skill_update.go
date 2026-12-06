@@ -264,6 +264,46 @@ func (_u *SkillUpdate) ClearUpdatedBy() *SkillUpdate {
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *SkillUpdate) SetManagedBy(v string) *SkillUpdate {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *SkillUpdate) SetNillableManagedBy(v *string) *SkillUpdate {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *SkillUpdate) ClearManagedBy() *SkillUpdate {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *SkillUpdate) SetAppSlug(v string) *SkillUpdate {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *SkillUpdate) SetNillableAppSlug(v *string) *SkillUpdate {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *SkillUpdate) ClearAppSlug() *SkillUpdate {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *SkillUpdate) SetUpdated(v time.Time) *SkillUpdate {
 	_u.mutation.SetUpdated(v)
@@ -408,6 +448,18 @@ func (_u *SkillUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.UpdatedByCleared() {
 		_spec.ClearField(skill.FieldUpdatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(skill.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(skill.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(skill.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(skill.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(skill.FieldUpdated, field.TypeTime, value)
@@ -668,6 +720,46 @@ func (_u *SkillUpdateOne) ClearUpdatedBy() *SkillUpdateOne {
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *SkillUpdateOne) SetManagedBy(v string) *SkillUpdateOne {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *SkillUpdateOne) SetNillableManagedBy(v *string) *SkillUpdateOne {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *SkillUpdateOne) ClearManagedBy() *SkillUpdateOne {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *SkillUpdateOne) SetAppSlug(v string) *SkillUpdateOne {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *SkillUpdateOne) SetNillableAppSlug(v *string) *SkillUpdateOne {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *SkillUpdateOne) ClearAppSlug() *SkillUpdateOne {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *SkillUpdateOne) SetUpdated(v time.Time) *SkillUpdateOne {
 	_u.mutation.SetUpdated(v)
@@ -842,6 +934,18 @@ func (_u *SkillUpdateOne) sqlSave(ctx context.Context) (_node *Skill, err error)
 	}
 	if _u.mutation.UpdatedByCleared() {
 		_spec.ClearField(skill.FieldUpdatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(skill.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(skill.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(skill.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(skill.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(skill.FieldUpdated, field.TypeTime, value)

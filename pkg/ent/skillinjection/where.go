@@ -85,6 +85,16 @@ func SortOrder(v int) predicate.SkillInjection {
 	return predicate.SkillInjection(sql.FieldEQ(FieldSortOrder, v))
 }
 
+// ManagedBy applies equality check predicate on the "managed_by" field. It's identical to ManagedByEQ.
+func ManagedBy(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldEQ(FieldManagedBy, v))
+}
+
+// AppSlug applies equality check predicate on the "app_slug" field. It's identical to AppSlugEQ.
+func AppSlug(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldEQ(FieldAppSlug, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.SkillInjection {
 	return predicate.SkillInjection(sql.FieldEQ(FieldCreatedAt, v))
@@ -378,6 +388,156 @@ func SortOrderLT(v int) predicate.SkillInjection {
 // SortOrderLTE applies the LTE predicate on the "sort_order" field.
 func SortOrderLTE(v int) predicate.SkillInjection {
 	return predicate.SkillInjection(sql.FieldLTE(FieldSortOrder, v))
+}
+
+// ManagedByEQ applies the EQ predicate on the "managed_by" field.
+func ManagedByEQ(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldEQ(FieldManagedBy, v))
+}
+
+// ManagedByNEQ applies the NEQ predicate on the "managed_by" field.
+func ManagedByNEQ(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldNEQ(FieldManagedBy, v))
+}
+
+// ManagedByIn applies the In predicate on the "managed_by" field.
+func ManagedByIn(vs ...string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldIn(FieldManagedBy, vs...))
+}
+
+// ManagedByNotIn applies the NotIn predicate on the "managed_by" field.
+func ManagedByNotIn(vs ...string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldNotIn(FieldManagedBy, vs...))
+}
+
+// ManagedByGT applies the GT predicate on the "managed_by" field.
+func ManagedByGT(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldGT(FieldManagedBy, v))
+}
+
+// ManagedByGTE applies the GTE predicate on the "managed_by" field.
+func ManagedByGTE(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldGTE(FieldManagedBy, v))
+}
+
+// ManagedByLT applies the LT predicate on the "managed_by" field.
+func ManagedByLT(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldLT(FieldManagedBy, v))
+}
+
+// ManagedByLTE applies the LTE predicate on the "managed_by" field.
+func ManagedByLTE(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldLTE(FieldManagedBy, v))
+}
+
+// ManagedByContains applies the Contains predicate on the "managed_by" field.
+func ManagedByContains(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldContains(FieldManagedBy, v))
+}
+
+// ManagedByHasPrefix applies the HasPrefix predicate on the "managed_by" field.
+func ManagedByHasPrefix(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldHasPrefix(FieldManagedBy, v))
+}
+
+// ManagedByHasSuffix applies the HasSuffix predicate on the "managed_by" field.
+func ManagedByHasSuffix(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldHasSuffix(FieldManagedBy, v))
+}
+
+// ManagedByIsNil applies the IsNil predicate on the "managed_by" field.
+func ManagedByIsNil() predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldIsNull(FieldManagedBy))
+}
+
+// ManagedByNotNil applies the NotNil predicate on the "managed_by" field.
+func ManagedByNotNil() predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldNotNull(FieldManagedBy))
+}
+
+// ManagedByEqualFold applies the EqualFold predicate on the "managed_by" field.
+func ManagedByEqualFold(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldEqualFold(FieldManagedBy, v))
+}
+
+// ManagedByContainsFold applies the ContainsFold predicate on the "managed_by" field.
+func ManagedByContainsFold(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldContainsFold(FieldManagedBy, v))
+}
+
+// AppSlugEQ applies the EQ predicate on the "app_slug" field.
+func AppSlugEQ(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldEQ(FieldAppSlug, v))
+}
+
+// AppSlugNEQ applies the NEQ predicate on the "app_slug" field.
+func AppSlugNEQ(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldNEQ(FieldAppSlug, v))
+}
+
+// AppSlugIn applies the In predicate on the "app_slug" field.
+func AppSlugIn(vs ...string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldIn(FieldAppSlug, vs...))
+}
+
+// AppSlugNotIn applies the NotIn predicate on the "app_slug" field.
+func AppSlugNotIn(vs ...string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldNotIn(FieldAppSlug, vs...))
+}
+
+// AppSlugGT applies the GT predicate on the "app_slug" field.
+func AppSlugGT(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldGT(FieldAppSlug, v))
+}
+
+// AppSlugGTE applies the GTE predicate on the "app_slug" field.
+func AppSlugGTE(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldGTE(FieldAppSlug, v))
+}
+
+// AppSlugLT applies the LT predicate on the "app_slug" field.
+func AppSlugLT(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldLT(FieldAppSlug, v))
+}
+
+// AppSlugLTE applies the LTE predicate on the "app_slug" field.
+func AppSlugLTE(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldLTE(FieldAppSlug, v))
+}
+
+// AppSlugContains applies the Contains predicate on the "app_slug" field.
+func AppSlugContains(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldContains(FieldAppSlug, v))
+}
+
+// AppSlugHasPrefix applies the HasPrefix predicate on the "app_slug" field.
+func AppSlugHasPrefix(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldHasPrefix(FieldAppSlug, v))
+}
+
+// AppSlugHasSuffix applies the HasSuffix predicate on the "app_slug" field.
+func AppSlugHasSuffix(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldHasSuffix(FieldAppSlug, v))
+}
+
+// AppSlugIsNil applies the IsNil predicate on the "app_slug" field.
+func AppSlugIsNil() predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldIsNull(FieldAppSlug))
+}
+
+// AppSlugNotNil applies the NotNil predicate on the "app_slug" field.
+func AppSlugNotNil() predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldNotNull(FieldAppSlug))
+}
+
+// AppSlugEqualFold applies the EqualFold predicate on the "app_slug" field.
+func AppSlugEqualFold(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldEqualFold(FieldAppSlug, v))
+}
+
+// AppSlugContainsFold applies the ContainsFold predicate on the "app_slug" field.
+func AppSlugContainsFold(v string) predicate.SkillInjection {
+	return predicate.SkillInjection(sql.FieldContainsFold(FieldAppSlug, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

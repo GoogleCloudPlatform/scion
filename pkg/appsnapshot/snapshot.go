@@ -28,6 +28,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -467,4 +468,55 @@ func LoadManifest(ctx context.Context, stor storage.Storage, hubID, digest strin
 		return nil, fmt.Errorf("snapshot manifest digest mismatch: got %s, want %s", got, digest)
 	}
 	return &m, nil
+}
+
+// ExtractToDir loads a verified snapshot manifest and all of its blobs from
+// stor, verifies each blob's SHA-256 digest, and writes the snapshot tree into
+// destDir (which must exist). Used for reading retained snapshots on upgrade
+// planning, compensation, and rollback without any network fetch.
+func ExtractToDir(ctx context.Context, stor storage.Storage, hubID, digest, destDir string) (*Manifest, error) {
+	if stor == nil {
+		return nil, fmt.Errorf("storage is nil")
+	}
+	m, err := LoadManifest(ctx, stor, hubID, digest)
+	if err != nil {
+		return nil, err
+	}
+	// Cache downloaded blobs in memory? No — stream each blob directly to disk
+	// while verifying its SHA-256 hash.
+	for _, entry := range m.Entries {
+		if err := ValidateEntryPath(entry.Path); err != nil {
+			return nil, err
+		}
+		target := filepath.Join(destDir, filepath.FromSlash(entry.Path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, fmt.Errorf("create parent dir for %q: %w", entry.Path, err)
+		}
+		rc, _, err := stor.Download(ctx, BlobStoragePath(hubID, entry.SHA256))
+		if err != nil {
+			return nil, fmt.Errorf("download blob %s for %q: %w", entry.SHA256, entry.Path, err)
+		}
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, entry.Mode)
+		if err != nil {
+			_ = rc.Close()
+			return nil, fmt.Errorf("create %q: %w", entry.Path, err)
+		}
+		h := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(f, h), rc)
+		closeErr := f.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return nil, fmt.Errorf("extract %q: %w", entry.Path, copyErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close %q: %w", entry.Path, closeErr)
+		}
+		if n != entry.Size {
+			return nil, fmt.Errorf("blob size mismatch for %q: got %d, want %d", entry.Path, n, entry.Size)
+		}
+		if gotHash := hex.EncodeToString(h.Sum(nil)); gotHash != entry.SHA256 {
+			return nil, fmt.Errorf("blob sha256 mismatch for %q: got %s, want %s", entry.Path, gotHash, entry.SHA256)
+		}
+	}
+	return m, nil
 }

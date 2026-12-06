@@ -152,7 +152,11 @@ type PlannedTemplate struct {
 // PlannedHarnessConfig is one harness config to be created by the import executor.
 type PlannedHarnessConfig struct {
 	Entry projectbundle.HarnessConfigEntry `json:"entry"`
-	Files []projectbundle.FileEntry        `json:"files"`
+	// OriginalSlug records the manifest's original harness config slug when a
+	// rename resolution changed Entry.Slug so app upgrades can still match
+	// the renamed row by its application slug.
+	OriginalSlug string                    `json:"originalSlug,omitempty"`
+	Files        []projectbundle.FileEntry `json:"files"`
 }
 
 // PlannedSkill is one project-scoped skill and its versions to be created.
@@ -534,6 +538,9 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 		phc := PlannedHarnessConfig{
 			Entry: resolvedEntry,
 			Files: hcFiles,
+		}
+		if resolvedEntry.Slug != hc.Slug {
+			phc.OriginalSlug = hc.Slug
 		}
 		plan.HarnessConfigs = append(plan.HarnessConfigs, phc)
 

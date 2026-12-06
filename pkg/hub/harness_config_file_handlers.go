@@ -225,6 +225,9 @@ func (s *Server) streamHarnessConfigObject(w http.ResponseWriter, r *http.Reques
 // ?uploadId= (the local-storage upload URLs), only stages it for a later
 // finalize.
 func (s *Server) handleHarnessConfigFileWrite(w http.ResponseWriter, r *http.Request, hc *store.HarnessConfig, filePath string) {
+	if refuseAppManaged(w, hc.ManagedBy) {
+		return
+	}
 	if err := validateWorkspaceFilePath(filePath); err != nil {
 		BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
 		return
@@ -312,6 +315,9 @@ func (s *Server) handleHarnessConfigFileWrite(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleHarnessConfigFileUpload(w http.ResponseWriter, r *http.Request, hc *store.HarnessConfig) {
+	if refuseAppManaged(w, hc.ManagedBy) {
+		return
+	}
 	ctx := r.Context()
 
 	// Apply total request body size limit
@@ -529,6 +535,9 @@ func readMultipartFile(fh *multipart.FileHeader) ([]byte, error) {
 }
 
 func (s *Server) handleHarnessConfigFileDelete(w http.ResponseWriter, r *http.Request, hc *store.HarnessConfig, filePath string) {
+	if refuseAppManaged(w, hc.ManagedBy) {
+		return
+	}
 	if err := validateWorkspaceFilePath(filePath); err != nil {
 		BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
 		return

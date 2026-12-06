@@ -598,6 +598,12 @@ func entHarnessConfigToStore(e *ent.HarnessConfig) *store.HarnessConfig {
 	}
 	unmarshalJSONString(e.Config, &hc.Config)
 	unmarshalJSONString(e.Files, &hc.Files)
+	if e.ManagedBy != nil {
+		hc.ManagedBy = *e.ManagedBy
+	}
+	if e.AppSlug != nil {
+		hc.AppSlug = *e.AppSlug
+	}
 	return hc
 }
 
@@ -648,6 +654,12 @@ func (s *TemplateStore) CreateHarnessConfig(ctx context.Context, hc *store.Harne
 		SetUpdatedBy(hc.UpdatedBy).
 		SetCreated(hc.Created).
 		SetUpdated(hc.Updated)
+	if hc.ManagedBy != "" {
+		create.SetManagedBy(hc.ManagedBy)
+	}
+	if hc.AppSlug != "" {
+		create.SetAppSlug(hc.AppSlug)
+	}
 
 	if _, err := create.Save(ctx); err != nil {
 		return mapError(err)

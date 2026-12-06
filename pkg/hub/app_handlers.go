@@ -109,15 +109,27 @@ type ProjectAppResponse struct {
 	Snapshot *store.AppSnapshot       `json:"snapshot,omitempty"`
 }
 
-// handleProjectApp serves /api/v1/projects/{id}/app (P8.1: GET only).
-// Requires project.applications && project.template_bundles, refuses non-user
-// identities with 403, and requires project read permission.
+// handleProjectApp serves /api/v1/projects/{id}/app and its sub-actions
+// (upgrade, rollback, detach). Requires project.applications &&
+// project.template_bundles and refuses non-user identities with 403.
 func (s *Server) handleProjectApp(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
 	if !s.applicationsEnabled() {
 		NotFound(w, "route")
 		return
 	}
-	if subPath != "" {
+	switch subPath {
+	case "":
+		// handled below (GET)
+	case "upgrade":
+		s.handleProjectAppUpgrade(w, r, projectID)
+		return
+	case "rollback":
+		s.handleProjectAppRollback(w, r, projectID)
+		return
+	case "detach":
+		s.handleProjectAppDetach(w, r, projectID)
+		return
+	default:
 		NotFound(w, "route")
 		return
 	}

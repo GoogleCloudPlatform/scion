@@ -77,6 +77,15 @@ func (ProjectPreStartHook) Fields() []ent.Field {
 			Optional(),
 		field.String("updated_by").
 			Optional(),
+		// managed_by marks rows owned by a bound Scion Application ("app") so
+		// user write handlers refuse edits with 409 app_managed (ptone/scion#11027).
+		field.String("managed_by").
+			Optional().
+			Nillable(),
+		// app_slug records the original application slug when renamed at install.
+		field.String("app_slug").
+			Optional().
+			Nillable(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),

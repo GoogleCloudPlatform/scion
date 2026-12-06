@@ -404,6 +404,14 @@ func (s *Server) createHarnessConfig(w http.ResponseWriter, r *http.Request) {
 		hc.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
 	}
 
+	if hc.Scope == store.HarnessConfigScopeProject && hc.ScopeID != "" {
+		if existing, err := s.store.GetHarnessConfigBySlug(ctx, hc.Slug, hc.Scope, hc.ScopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
+	}
+
 	if err := s.store.CreateHarnessConfig(ctx, hc); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -806,6 +814,9 @@ func (s *Server) updateHarnessConfig(w http.ResponseWriter, r *http.Request, exi
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required", nil)
 		return
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	var req UpdateHarnessConfigRequest
 	if err := readJSON(r, &req); err != nil {
@@ -852,6 +863,9 @@ func (s *Server) updateHarnessConfig(w http.ResponseWriter, r *http.Request, exi
 
 func (s *Server) patchHarnessConfig(w http.ResponseWriter, r *http.Request, existing *store.HarnessConfig) {
 	ctx := r.Context()
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	prevSlug, prevName := existing.Slug, existing.Name
 	if !applyResourceMetadataPatch(w, r, resourceMetadataFields{
@@ -946,6 +960,10 @@ func (s *Server) deleteHarnessConfig(w http.ResponseWriter, r *http.Request, exi
 		return
 	}
 
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
+
 	if deleteFiles && existing.StoragePath != "" {
 		if stor := s.GetStorage(); stor != nil {
 			_ = s.deleteHarnessConfigStorage(ctx, stor, existing)
@@ -968,6 +986,9 @@ func (s *Server) handleHarnessConfigUpload(w http.ResponseWriter, r *http.Reques
 	}
 
 	ctx := r.Context()
+	if refuseAppManaged(w, hc.ManagedBy) {
+		return
+	}
 
 	stor := s.GetStorage()
 	if stor == nil {
@@ -1085,6 +1106,9 @@ func (s *Server) handleHarnessConfigFinalize(w http.ResponseWriter, r *http.Requ
 	}
 
 	ctx := r.Context()
+	if refuseAppManaged(w, hc.ManagedBy) {
+		return
+	}
 
 	stor := s.GetStorage()
 	if stor == nil {
@@ -1464,6 +1488,11 @@ func (s *Server) handleHarnessConfigClone(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required", nil)
 			return
 		}
+		if existing, err := s.store.GetHarnessConfigBySlug(ctx, api.Slugify(req.Name), destScope, scopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
 	case store.HarnessConfigScopeUser:
 		// Mirrors handleTemplateClone's user-scope branch: scopeID must be
 		// the caller's own, never left empty (which would land the clone at
@@ -1630,6 +1659,9 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 		}
 	case store.HarnessConfigScopeProject:
 		if !s.authorizeProjectImport(ctx, w, hc.ScopeID, "harness-configs", "harness_config") {
+			return
+		}
+		if refuseAppManaged(w, hc.ManagedBy) {
 			return
 		}
 	case store.HarnessConfigScopeUser:

@@ -1,0 +1,260 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package projecttransfer
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+)
+
+func buildSourceAppFixture(t *testing.T, files map[string]string, modes map[string]os.FileMode) (*projectbundle.Bundle, projectbundle.Index) {
+	t.Helper()
+	dir := t.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o644)
+		if m, ok := modes[rel]; ok {
+			mode = m
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, idx, err := projectbundle.ReadSourceDir(dir, projectbundle.DefaultSourceLimits())
+	if err != nil {
+		t.Fatalf("ReadSourceDir: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return b, idx
+}
+
+func TestPlanUpgrade_ThreeWaySettingsAndEnvMerge_AC5(t *testing.T) {
+	oldBundle, oldIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: merge-app
+  version: 0.1.0
+application:
+  mountName: merge-app
+settings:
+  defaultModel: claude-sonnet-4
+  defaultMaxTurns: 10
+  maxAgentRole: baseline
+  defaultAgentRole: baseline
+envVars:
+  - key: APP_MODE
+    value: dev
+  - key: LOG_LEVEL
+    value: info
+  - key: REMOVED_DEFAULT
+    value: old
+  - key: REMOVED_OVERRIDDEN
+    value: old
+`,
+	}, nil)
+
+	newBundle, newIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: merge-app
+  version: 0.2.0
+application:
+  mountName: merge-app
+settings:
+  defaultModel: claude-opus-4
+  defaultMaxTurns: 25
+  maxAgentRole: full
+  defaultAgentRole: full
+envVars:
+  - key: APP_MODE
+    value: prod
+  - key: LOG_LEVEL
+    value: warn
+  - key: NEW_KEY
+    value: added
+`,
+	}, nil)
+
+	facts := UpgradeFacts{
+		From:       SnapshotRef{Digest: "sha256:old", Version: "0.1.0"},
+		To:         SnapshotRef{Digest: "sha256:new", Version: "0.2.0"},
+		HubMaxRole: "baseline", // Hub ceiling clamps full -> baseline
+		CurrentSettings: map[string]string{
+			"defaultModel":     "user-custom-model", // overridden by user -> keep-override
+			"defaultMaxTurns":  "10",                // matches old default -> follow 25
+			"maxAgentRole":     "baseline",          // matches old default -> follow full, clamped to baseline
+			"defaultAgentRole": "baseline",          // matches old default -> follow full, clamped to baseline
+		},
+		CurrentEnvVars: map[string]ExistingEnvVar{
+			"APP_MODE":           {Value: "staging", ManagedBy: "app"}, // overridden -> keep-override
+			"LOG_LEVEL":          {Value: "info", ManagedBy: "app"},    // matches old default -> follow warn
+			"REMOVED_DEFAULT":    {Value: "old", ManagedBy: "app"},     // un-overridden removed -> remove
+			"REMOVED_OVERRIDDEN": {Value: "custom", ManagedBy: "app"},  // overridden removed -> keep-override
+		},
+	}
+
+	plan, err := PlanUpgrade(oldBundle, oldIdx, newBundle, newIdx, facts)
+	if err != nil {
+		t.Fatalf("PlanUpgrade: %v", err)
+	}
+	if plan.HasBlockers() {
+		t.Fatalf("unexpected blockers: conflicts=%+v violations=%+v", plan.Conflicts, plan.Violations)
+	}
+
+	bySetting := make(map[string]SettingMerge)
+	for _, sm := range plan.Settings {
+		bySetting[sm.Key] = sm
+	}
+	if got := bySetting["defaultModel"]; got.Outcome != MergeOutcomeKeepOverride || got.Effective != "user-custom-model" {
+		t.Errorf("defaultModel = %+v, want keep-override / user-custom-model", got)
+	}
+	if got := bySetting["defaultMaxTurns"]; got.Outcome != MergeOutcomeFollow || got.Effective != "25" {
+		t.Errorf("defaultMaxTurns = %+v, want follow / 25", got)
+	}
+	if got := bySetting["maxAgentRole"]; got.Outcome != MergeOutcomeFollow || got.Effective != "baseline" {
+		t.Errorf("maxAgentRole = %+v, want follow / baseline (clamped)", got)
+	}
+	if got := bySetting["defaultAgentRole"]; got.Outcome != MergeOutcomeFollow || got.Effective != "baseline" {
+		t.Errorf("defaultAgentRole = %+v, want follow / baseline (clamped)", got)
+	}
+
+	byEnv := make(map[string]SettingMerge)
+	for _, em := range plan.EnvValues {
+		byEnv[em.Key] = em
+	}
+	if got := byEnv["APP_MODE"]; got.Outcome != MergeOutcomeKeepOverride || got.Effective != "staging" {
+		t.Errorf("APP_MODE = %+v, want keep-override / staging", got)
+	}
+	if got := byEnv["LOG_LEVEL"]; got.Outcome != MergeOutcomeFollow || got.Effective != "warn" {
+		t.Errorf("LOG_LEVEL = %+v, want follow / warn", got)
+	}
+	if got := byEnv["NEW_KEY"]; got.Outcome != MergeOutcomeFollow || got.Effective != "added" {
+		t.Errorf("NEW_KEY = %+v, want follow / added", got)
+	}
+	if got := byEnv["REMOVED_DEFAULT"]; got.Outcome != MergeOutcomeRemove {
+		t.Errorf("REMOVED_DEFAULT = %+v, want remove", got)
+	}
+	if got := byEnv["REMOVED_OVERRIDDEN"]; got.Outcome != MergeOutcomeKeepOverride || got.Effective != "custom" {
+		t.Errorf("REMOVED_OVERRIDDEN = %+v, want keep-override / custom", got)
+	}
+}
+
+func TestPlanUpgrade_ExecutableChangesConflictsAndViolations(t *testing.T) {
+	oldBundle, oldIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: exec-app
+  version: 0.1.0
+application:
+  mountName: exec-app
+templates:
+  - slug: removed-tmpl
+    path: templates/removed-tmpl
+preStartHook:
+  slug: init
+  path: hooks/pre-start/init.sh
+`,
+		"templates/removed-tmpl/scion-agent.yaml": "default_harness_config: claude\n",
+		"hooks/pre-start/init.sh":                 "#!/bin/sh\necho v1\n",
+		"bin/tool":                                "#!/bin/sh\necho v1\n",
+	}, map[string]os.FileMode{"bin/tool": 0o755})
+
+	newBundle, newIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: exec-app
+  version: 0.2.0
+application:
+  mountName: exec-app
+templates:
+  - slug: user-owned-tmpl
+    path: templates/user-owned-tmpl
+preStartHook:
+  slug: init
+  path: hooks/pre-start/init.sh
+`,
+		"templates/user-owned-tmpl/scion-agent.yaml": "default_harness_config: claude\n",
+		"hooks/pre-start/init.sh":                    "#!/bin/sh\necho v2\n",
+		"bin/tool":                                   "#!/bin/sh\necho v2\n",
+		"bin/git":                                    "#!/bin/sh\necho shadowed\n",
+	}, map[string]os.FileMode{"bin/tool": 0o755, "bin/git": 0o755})
+
+	facts := UpgradeFacts{
+		CurrentSettings: map[string]string{
+			"defaultTemplate": "removed-tmpl",
+		},
+		ExistingTemplates: []ExistingRow{
+			{Slug: "removed-tmpl", ManagedBy: "app"},
+			{Slug: "user-owned-tmpl", ManagedBy: ""}, // user-owned row collision
+		},
+		SharedDirNames: []string{"exec-app"}, // mountName collision
+		NewBinaryPaths: []string{"bin/tool"},
+	}
+
+	plan, err := PlanUpgrade(oldBundle, oldIdx, newBundle, newIdx, facts)
+	if err != nil {
+		t.Fatalf("PlanUpgrade: %v", err)
+	}
+	if !plan.RequiresAcknowledgement() {
+		t.Fatalf("expected RequiresAcknowledgement() == true")
+	}
+
+	// Verify hook + bin/tool + bin/git executable changes are reported.
+	var sawHook, sawTool, sawGit bool
+	for _, ec := range plan.ExecutableChanges {
+		switch {
+		case ec.Kind == "pre_start_hook" && ec.Op == ItemOpUpdate:
+			sawHook = true
+		case ec.Kind == "bin" && ec.Target == "bin/tool" && ec.Op == ItemOpUpdate && ec.HasBinary:
+			sawTool = true
+		case ec.Kind == "bin" && ec.Target == "bin/git" && ec.Op == ItemOpAdd:
+			sawGit = true
+		}
+	}
+	if !sawHook || !sawTool || !sawGit {
+		t.Errorf("missing expected exec changes: hook=%v tool=%v git=%v (all=%+v)", sawHook, sawTool, sawGit, plan.ExecutableChanges)
+	}
+
+	// Verify user-row conflict, removed defaultTemplate violation, mountName collision, and shadowed bin/git.
+	if len(plan.Conflicts) != 1 || plan.Conflicts[0].Slug != "user-owned-tmpl" {
+		t.Errorf("expected user-row conflict on user-owned-tmpl, got %+v", plan.Conflicts)
+	}
+	var sawRemovedDefault, sawMountConflict bool
+	for _, v := range plan.Violations {
+		if v.Code == "removed_default_template" {
+			sawRemovedDefault = true
+		}
+		if v.Code == "app_mount_name_conflict" {
+			sawMountConflict = true
+		}
+	}
+	if !sawRemovedDefault || !sawMountConflict {
+		t.Errorf("expected removed_default_template=%v and app_mount_name_conflict=%v (violations=%+v)",
+			sawRemovedDefault, sawMountConflict, plan.Violations)
+	}
+	if len(plan.Shadowed) != 1 || plan.Shadowed[0] != "git" {
+		t.Errorf("expected Shadowed=[git], got %+v", plan.Shadowed)
+	}
+}

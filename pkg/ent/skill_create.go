@@ -190,6 +190,34 @@ func (_c *SkillCreate) SetNillableUpdatedBy(v *string) *SkillCreate {
 	return _c
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_c *SkillCreate) SetManagedBy(v string) *SkillCreate {
+	_c.mutation.SetManagedBy(v)
+	return _c
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_c *SkillCreate) SetNillableManagedBy(v *string) *SkillCreate {
+	if v != nil {
+		_c.SetManagedBy(*v)
+	}
+	return _c
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_c *SkillCreate) SetAppSlug(v string) *SkillCreate {
+	_c.mutation.SetAppSlug(v)
+	return _c
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_c *SkillCreate) SetNillableAppSlug(v *string) *SkillCreate {
+	if v != nil {
+		_c.SetAppSlug(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *SkillCreate) SetCreated(v time.Time) *SkillCreate {
 	_c.mutation.SetCreated(v)
@@ -411,6 +439,14 @@ func (_c *SkillCreate) createSpec() (*Skill, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.UpdatedBy(); ok {
 		_spec.SetField(skill.FieldUpdatedBy, field.TypeString, value)
 		_node.UpdatedBy = value
+	}
+	if value, ok := _c.mutation.ManagedBy(); ok {
+		_spec.SetField(skill.FieldManagedBy, field.TypeString, value)
+		_node.ManagedBy = &value
+	}
+	if value, ok := _c.mutation.AppSlug(); ok {
+		_spec.SetField(skill.FieldAppSlug, field.TypeString, value)
+		_node.AppSlug = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(skill.FieldCreated, field.TypeTime, value)
@@ -679,6 +715,42 @@ func (u *SkillUpsert) UpdateUpdatedBy() *SkillUpsert {
 // ClearUpdatedBy clears the value of the "updated_by" field.
 func (u *SkillUpsert) ClearUpdatedBy() *SkillUpsert {
 	u.SetNull(skill.FieldUpdatedBy)
+	return u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *SkillUpsert) SetManagedBy(v string) *SkillUpsert {
+	u.Set(skill.FieldManagedBy, v)
+	return u
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *SkillUpsert) UpdateManagedBy() *SkillUpsert {
+	u.SetExcluded(skill.FieldManagedBy)
+	return u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *SkillUpsert) ClearManagedBy() *SkillUpsert {
+	u.SetNull(skill.FieldManagedBy)
+	return u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *SkillUpsert) SetAppSlug(v string) *SkillUpsert {
+	u.Set(skill.FieldAppSlug, v)
+	return u
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *SkillUpsert) UpdateAppSlug() *SkillUpsert {
+	u.SetExcluded(skill.FieldAppSlug)
+	return u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *SkillUpsert) ClearAppSlug() *SkillUpsert {
+	u.SetNull(skill.FieldAppSlug)
 	return u
 }
 
@@ -987,6 +1059,48 @@ func (u *SkillUpsertOne) UpdateUpdatedBy() *SkillUpsertOne {
 func (u *SkillUpsertOne) ClearUpdatedBy() *SkillUpsertOne {
 	return u.Update(func(s *SkillUpsert) {
 		s.ClearUpdatedBy()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *SkillUpsertOne) SetManagedBy(v string) *SkillUpsertOne {
+	return u.Update(func(s *SkillUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *SkillUpsertOne) UpdateManagedBy() *SkillUpsertOne {
+	return u.Update(func(s *SkillUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *SkillUpsertOne) ClearManagedBy() *SkillUpsertOne {
+	return u.Update(func(s *SkillUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *SkillUpsertOne) SetAppSlug(v string) *SkillUpsertOne {
+	return u.Update(func(s *SkillUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *SkillUpsertOne) UpdateAppSlug() *SkillUpsertOne {
+	return u.Update(func(s *SkillUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *SkillUpsertOne) ClearAppSlug() *SkillUpsertOne {
+	return u.Update(func(s *SkillUpsert) {
+		s.ClearAppSlug()
 	})
 }
 
@@ -1464,6 +1578,48 @@ func (u *SkillUpsertBulk) UpdateUpdatedBy() *SkillUpsertBulk {
 func (u *SkillUpsertBulk) ClearUpdatedBy() *SkillUpsertBulk {
 	return u.Update(func(s *SkillUpsert) {
 		s.ClearUpdatedBy()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *SkillUpsertBulk) SetManagedBy(v string) *SkillUpsertBulk {
+	return u.Update(func(s *SkillUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *SkillUpsertBulk) UpdateManagedBy() *SkillUpsertBulk {
+	return u.Update(func(s *SkillUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *SkillUpsertBulk) ClearManagedBy() *SkillUpsertBulk {
+	return u.Update(func(s *SkillUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *SkillUpsertBulk) SetAppSlug(v string) *SkillUpsertBulk {
+	return u.Update(func(s *SkillUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *SkillUpsertBulk) UpdateAppSlug() *SkillUpsertBulk {
+	return u.Update(func(s *SkillUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *SkillUpsertBulk) ClearAppSlug() *SkillUpsertBulk {
+	return u.Update(func(s *SkillUpsert) {
+		s.ClearAppSlug()
 	})
 }
 

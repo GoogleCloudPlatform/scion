@@ -612,7 +612,7 @@ func (s *SecretStore) GetSecretValue(ctx context.Context, key, scope, scopeID st
 
 // entEnvVarToStore converts an Ent EnvVar entity to a store.EnvVar model.
 func entEnvVarToStore(e *ent.EnvVar) store.EnvVar {
-	return store.EnvVar{
+	ev := store.EnvVar{
 		ID:            e.ID.String(),
 		Key:           e.Key,
 		Value:         e.Value,
@@ -627,6 +627,13 @@ func entEnvVarToStore(e *ent.EnvVar) store.EnvVar {
 		Updated:       e.Updated,
 		CreatedBy:     e.CreatedBy,
 	}
+	if e.ManagedBy != nil {
+		ev.ManagedBy = *e.ManagedBy
+	}
+	if e.AppSlug != nil {
+		ev.AppSlug = *e.AppSlug
+	}
+	return ev
 }
 
 // CreateEnvVar creates a new environment variable.
@@ -664,6 +671,12 @@ func (s *SecretStore) CreateEnvVar(ctx context.Context, envVar *store.EnvVar) er
 	}
 	if envVar.CreatedBy != "" {
 		create.SetCreatedBy(envVar.CreatedBy)
+	}
+	if envVar.ManagedBy != "" {
+		create.SetManagedBy(envVar.ManagedBy)
+	}
+	if envVar.AppSlug != "" {
+		create.SetAppSlug(envVar.AppSlug)
 	}
 
 	if _, err := create.Save(ctx); err != nil {

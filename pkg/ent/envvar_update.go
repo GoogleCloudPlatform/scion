@@ -180,6 +180,46 @@ func (_u *EnvVarUpdate) ClearCreatedBy() *EnvVarUpdate {
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *EnvVarUpdate) SetManagedBy(v string) *EnvVarUpdate {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *EnvVarUpdate) SetNillableManagedBy(v *string) *EnvVarUpdate {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *EnvVarUpdate) ClearManagedBy() *EnvVarUpdate {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *EnvVarUpdate) SetAppSlug(v string) *EnvVarUpdate {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *EnvVarUpdate) SetNillableAppSlug(v *string) *EnvVarUpdate {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *EnvVarUpdate) ClearAppSlug() *EnvVarUpdate {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *EnvVarUpdate) SetUpdated(v time.Time) *EnvVarUpdate {
 	_u.mutation.SetUpdated(v)
@@ -294,6 +334,18 @@ func (_u *EnvVarUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.CreatedByCleared() {
 		_spec.ClearField(envvar.FieldCreatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(envvar.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(envvar.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(envvar.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(envvar.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(envvar.FieldUpdated, field.TypeTime, value)
@@ -470,6 +522,46 @@ func (_u *EnvVarUpdateOne) ClearCreatedBy() *EnvVarUpdateOne {
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *EnvVarUpdateOne) SetManagedBy(v string) *EnvVarUpdateOne {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *EnvVarUpdateOne) SetNillableManagedBy(v *string) *EnvVarUpdateOne {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *EnvVarUpdateOne) ClearManagedBy() *EnvVarUpdateOne {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *EnvVarUpdateOne) SetAppSlug(v string) *EnvVarUpdateOne {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *EnvVarUpdateOne) SetNillableAppSlug(v *string) *EnvVarUpdateOne {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *EnvVarUpdateOne) ClearAppSlug() *EnvVarUpdateOne {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *EnvVarUpdateOne) SetUpdated(v time.Time) *EnvVarUpdateOne {
 	_u.mutation.SetUpdated(v)
@@ -614,6 +706,18 @@ func (_u *EnvVarUpdateOne) sqlSave(ctx context.Context) (_node *EnvVar, err erro
 	}
 	if _u.mutation.CreatedByCleared() {
 		_spec.ClearField(envvar.FieldCreatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(envvar.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(envvar.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(envvar.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(envvar.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(envvar.FieldUpdated, field.TypeTime, value)
