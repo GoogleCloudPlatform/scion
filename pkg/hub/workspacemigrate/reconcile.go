@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // launchWorker runs fn on a goroutine tracked by s.wg using s.baseCtx. If
@@ -275,7 +274,7 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 func resumeRawRemote(project *store.Project, mig *store.ProjectWorkspaceMigration) string {
 	if project != nil && project.Labels != nil {
 		if cloneURL := project.Labels[store.LabelCloneURL]; cloneURL != "" &&
-			util.NormalizeGitRemote(cloneURL) == util.NormalizeGitRemote(mig.GitRemote) {
+			normalizeRemoteForCompare(cloneURL) == normalizeRemoteForCompare(mig.GitRemote) {
 			return cloneURL
 		}
 	}
