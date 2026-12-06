@@ -489,11 +489,12 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			continue
 		}
 
-		// R4-1 (convtrig_agent_msgs = opt_in) + sec10048 L1: non-user-sent chat
-		// events (including empty/unknown Origin — fail closed) are excluded unless
-		// the trigger explicitly opted in via include_agent_messages. Decided
-		// strictly from principal-derived Origin (never from facts).
-		if baseEvent.SourceKind == store.TriggerSourceKindChat && baseEvent.Origin != "user" && !tr.IncludeAgentMessages {
+		// R4-1 (convtrig_agent_msgs = opt_in) + sec10048 L1 + R4-2 arch-go-v1 pin (c):
+		// user and hub-verified bridge chat events match by default; agent-origin
+		// and any empty/unknown Origin (fail closed) are excluded unless the trigger
+		// explicitly opted in via include_agent_messages. Decided strictly from
+		// principal-derived Origin (never from facts).
+		if baseEvent.SourceKind == store.TriggerSourceKindChat && baseEvent.Origin != "user" && baseEvent.Origin != "bridge" && !tr.IncludeAgentMessages {
 			cand.Outcome = CandidateOutcomeNoMatch
 			cand.Reason = CandidateReasonAgentMessagesExcluded
 			results = append(results, cand)

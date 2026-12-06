@@ -726,6 +726,39 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(req.Message.Sender, "user:") {
 				s.ensureGroupUserParticipant(r.Context(), effectiveConv.ConversationID, senderUserID)
 			}
+			if senderUser != nil && storeMsg.ConversationID != "" && agent.ProjectID != "" && !storeMsg.Broadcasted {
+				isMention := req.Message.Type == messages.TypeMention
+				delivSurface := "group_post"
+				delivVia := "explicit"
+				if isMention {
+					delivSurface = "mention_delivery"
+					delivVia = "body-mention"
+				}
+				s.emitChatTriggerEvent(r.Context(), chatTriggerEmitInput{
+					ProjectID:       agent.ProjectID,
+					ConversationID:  storeMsg.ConversationID,
+					MessageID:       storeMsg.ID,
+					CreatedAt:       storeMsg.CreatedAt,
+					MessageType:     storeMsg.Type,
+					Body:            storeMsg.Msg, // [D2]: persisted Msg
+					Urgent:          storeMsg.Urgent,
+					AttachmentCount: len(req.Message.Attachments),
+					ArtifactCount:   len(boundAttachments),
+					SenderKind:      "user",
+					SenderID:        senderUser.ID(),
+					SenderSlug:      senderUser.Email(),
+					SenderName:      senderUser.DisplayName(),
+					SenderProjectID: agent.ProjectID,
+					// Hub-verified broker HMAC identity only (v1 §3.3a, arch-go-v1 pin (c)).
+					IsBridgeSender:  broker != nil,
+					RecipientKind:   "agent",
+					RecipientID:     agent.ID,
+					RecipientAgent:  agent, // single-recipient broker-inbound delivery (arch-go-v1)
+					DeliverySurface: delivSurface,
+					DeliveryVia:     delivVia,
+					Copy:            isMention,
+				})
+			}
 		}
 	}
 

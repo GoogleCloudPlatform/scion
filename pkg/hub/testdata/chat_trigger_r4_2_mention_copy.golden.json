@@ -1,0 +1,86 @@
+{
+  "attributes": {
+    "conversation_id": "\u003cCONV_ID\u003e",
+    "conversation_kind": "group",
+    "has_attachments": "false",
+    "kind": "text",
+    "mention_agent_count": "0",
+    "mention_user_count": "0",
+    "origin": "agent",
+    "sender_kind": "agent",
+    "sender_slug": "alpha",
+    "type": "mention"
+  },
+  "facts": {
+    "actor": {
+      "attributes": {
+        "labels": {},
+        "name": "Alpha",
+        "template_lookup": "error"
+      },
+      "id": "\u003cAGENT1_ID\u003e",
+      "kind": "agent",
+      "project_id": "\u003cPROJECT_ID\u003e",
+      "slug": "alpha"
+    },
+    "message": {
+      "artifact_count": 0,
+      "attachment_count": 0,
+      "body": "@beta golden mention copy",
+      "body_source": "persisted",
+      "body_truncated": false,
+      "bytes": 25,
+      "context": {
+        "conversation": {
+          "agent_count": 1,
+          "agent_participant_ids": [
+            "\u003cAGENT1_ID\u003e"
+          ],
+          "id": "\u003cCONV_ID\u003e",
+          "kind": "group",
+          "project_id": "\u003cPROJECT_ID\u003e",
+          "ref": "conv:\u003cCONV_ID\u003e",
+          "surface": "native",
+          "thread_id": "",
+          "user_count": 0,
+          "user_participant_ids": []
+        },
+        "delivery": {
+          "copy": true,
+          "cross_project": false,
+          "delegated": false,
+          "surface": "mention_delivery",
+          "via": "body-mention"
+        },
+        "mentions": {
+          "agent_count": 0,
+          "agent_ids": [],
+          "user_count": 0,
+          "user_ids": []
+        }
+      },
+      "created_at": "\u003cCREATED_AT\u003e",
+      "has_choices": false,
+      "id": "\u003cMSG_ID\u003e",
+      "intent": "request",
+      "kind": "text",
+      "origin": "agent",
+      "type": "mention",
+      "urgent": false
+    },
+    "target": {
+      "attributes": {
+        "labels": {},
+        "name": "Beta",
+        "template_lookup": "error"
+      },
+      "id": "\u003cAGENT2_ID\u003e",
+      "kind": "agent",
+      "project_id": "\u003cPROJECT_ID\u003e",
+      "slug": "beta"
+    }
+  },
+  "origin": "agent",
+  "source_kind": "chat",
+  "type": "chat.message.text"
+}

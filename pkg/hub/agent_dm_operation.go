@@ -791,6 +791,42 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	s.logMessageEnteredPending(pendingPathAgentDM, storeMsg)
 	s.recordAdmittedH2PolicyDecisions(ctx, &dmPolicyRes, msgID)
 
+	// R4-2: post-persist & post-policy [D5] chat trigger emission for agent
+	// mention copy units (copyIntent=true). Direct agent DMs (copyIntent=false)
+	// target direct conversations (not bindable per A1.1) and never emit.
+	if input.copyIntent && storeMsg.ConversationID != "" && input.ProjectID != "" {
+		via := "body-mention"
+		if input.Metadata != nil && input.Metadata["mention_position"] == "default_agent" {
+			via = "default-agent"
+		}
+		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+			ProjectID:       input.ProjectID,
+			ConversationID:  storeMsg.ConversationID,
+			MessageID:       storeMsg.ID,
+			CreatedAt:       storeMsg.CreatedAt,
+			MessageType:     storeMsg.Type,
+			Body:            storeMsg.Msg, // [D2]: persisted Msg
+			Urgent:          storeMsg.Urgent,
+			AttachmentCount: len(input.Attachments),
+			ArtifactCount:   len(input.Deliveries),
+			SenderKind:      "agent", // arch-go-v1 pin (d): agent copies stay OriginAgent even when Delegated
+			SenderID:        input.SenderAgent.ID,
+			SenderSlug:      input.SenderAgent.Slug,
+			SenderName:      input.SenderAgent.Name,
+			SenderProjectID: input.SenderAgent.ProjectID,
+			SenderAgent:     input.SenderAgent,
+			RecipientKind:   "agent",
+			RecipientID:     input.TargetAgent.ID,
+			RecipientAgent:  input.TargetAgent, // arch-go-v1: ExecuteAgentDM copies set RecipientEnd
+			Delegated:       isDelegatedAgentIdentity(input.SenderIdentity),
+			DeliverySurface: "mention_delivery",
+			DeliveryVia:     via,
+			Copy:            true,
+			FanoutCopy:      storeMsg.FanoutCopy,
+			DedupKey:        storeMsg.FanoutPrimaryID,
+		})
+	}
+
 	// 8. (cont.) Link ingested legacy attachments to the persisted message
 	// before publishing SSE, matching the outbound and broker paths
 	// (ptone/scion#3672).
