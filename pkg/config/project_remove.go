@@ -15,10 +15,13 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // RemoveProjectConfig removes an external project config directory.
@@ -63,7 +66,15 @@ func RemoveProjectConfig(configPath string) error {
 		if filepath.Dir(resolved) != root {
 			return os.ErrPermission
 		}
-		return os.RemoveAll(resolved)
+		rootDir, err := scionfs.Open(root, scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		defer func() { _ = rootDir.Close() }()
+		return rootDir.RemoveAll(filepath.Base(resolved))
 	}
 
 	// parent is a symlink. What is safe to do with it is governed by where
@@ -84,12 +95,25 @@ func RemoveProjectConfig(configPath string) error {
 		// of its target: missing, outside ~/.scion, a sibling entry, or "."
 		// meaning root itself. Only the link goes; nothing it points at is
 		// ever touched.
-		return os.Remove(parent)
+		rootDir, err := scionfs.Open(root, scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rootDir.Close() }()
+		return rootDir.Remove(filepath.Base(parent))
 	case filepath.Dir(linkDir) == filepath.Dir(root) && filepath.Base(linkDir) == legacyProjectConfigsDirName:
 		resolved := projectkeys.ResolvePathForCompare(parent)
 		if filepath.Dir(resolved) == root && filepath.Base(resolved) == filepath.Base(parent) {
-			if err := os.RemoveAll(resolved); err != nil {
+			rootDir, err := scionfs.Open(root, scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
+			}
+			if rootDir != nil {
+				err = rootDir.RemoveAll(filepath.Base(resolved))
+				_ = rootDir.Close()
+				if err != nil {
+					return err
+				}
 			}
 			if err := os.Remove(parent); err != nil && !os.IsNotExist(err) {
 				return err

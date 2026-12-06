@@ -2045,14 +2045,14 @@ func CheckAgentDirContained(projectDir, agentName string, sharedWorkspace bool) 
 func ProvisionAgent(ctx context.Context, agentName string, templateName string, agentImage string, harnessConfig string, projectPath string, profileName string, optionalStatus string, branch string, workspace string, inlineConfig ...*api.ScionConfig) (_ string, _ string, _ *api.ScionConfig, retErr error) {
 	provisionStart := time.Now()
 	// 1. Prepare agent directories
-	projectDir, err := config.GetResolvedProjectDir(projectPath)
+	moveBundle := api.WorkspaceSourceFromContext(ctx) == api.WorkspaceSourceMoveBundle
+	ownWorkspace := api.GitCloneFromContext(ctx) != nil || api.IsEmptyPerAgentWorkspaceFromContext(ctx) || api.IsSharedWorkspaceFromContext(ctx) || moveBundle
+	projectDir, err := resolveExplicitProjectDir(projectPath, workspace, ownWorkspace)
 	if err != nil {
 		return "", "", nil, err
 	}
 	// A plain project's explicit path must hold its .scion entry, checked
 	// before anything is written under it (checkExplicitProjectPath).
-	moveBundle := api.WorkspaceSourceFromContext(ctx) == api.WorkspaceSourceMoveBundle
-	ownWorkspace := api.GitCloneFromContext(ctx) != nil || api.IsEmptyPerAgentWorkspaceFromContext(ctx) || api.IsSharedWorkspaceFromContext(ctx) || moveBundle
 	if err := checkExplicitProjectPath(projectPath, projectDir, workspace, ownWorkspace); err != nil {
 		return "", "", nil, err
 	}

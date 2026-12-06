@@ -15,13 +15,18 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // pluginNameRE limits the <name> of scion-plugin-<name> to a valid identifier
@@ -126,12 +131,21 @@ func resolvePluginPath(name, pluginType, explicitPath, pluginsDir string, logger
 		logger.Warn("Explicit plugin path not found", "path", explicitPath, "name", name)
 	}
 
-	// 2. Scan ~/.scion/plugins/<type>/ directory
+	// 2. Scan ~/.scion/plugins/<type>/ directory (symlink-safe via scionfs)
 	if pluginsDir != "" {
-		typeDir := filepath.Join(pluginsDir, pluginType)
-		candidate := filepath.Join(typeDir, binaryName)
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate, false
+		typeDir, err := scionfs.OpenBelow(pluginsDir, pluginType, pluginDirOptions())
+		if err == nil {
+			defer func() { _ = typeDir.Close() }()
+			if f, info, openErr := typeDir.OpenRead(binaryName); openErr == nil {
+				_ = f.Close()
+				if info.Mode().IsRegular() {
+					return filepath.Join(pluginsDir, pluginType, binaryName), false
+				}
+			} else if !errors.Is(openErr, fs.ErrNotExist) {
+				logger.Warn("Refusing unsafe plugin binary", "type", pluginType, "name", name, "error", openErr)
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			logger.Warn("Refusing unsafe plugin directory", "dir", filepath.Join(pluginsDir, pluginType), "error", err)
 		}
 	}
 
@@ -143,11 +157,27 @@ func resolvePluginPath(name, pluginType, explicitPath, pluginsDir string, logger
 	return "", false
 }
 
+func pluginDirOptions() scionfs.Options {
+	return scionfs.Options{
+		Policy:       scionfs.PolicyPrivateState,
+		MaxReadBytes: math.MaxInt64,
+	}
+}
+
 // scanPluginDir scans a directory for plugin binaries matching the naming convention.
 func scanPluginDir(dir, pluginType string, logger *slog.Logger) []DiscoveredPlugin {
-	entries, err := os.ReadDir(dir)
+	d, err := scionfs.Open(dir, pluginDirOptions())
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logger.Debug("Failed to open plugin directory", "dir", dir, "error", err)
+		}
+		return nil
+	}
+	defer func() { _ = d.Close() }()
+
+	entries, err := d.ReadDir(".")
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
 			logger.Debug("Failed to scan plugin directory", "dir", dir, "error", err)
 		}
 		return nil
@@ -155,7 +185,7 @@ func scanPluginDir(dir, pluginType string, logger *slog.Logger) []DiscoveredPlug
 
 	var discovered []DiscoveredPlugin
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || scionfs.IsSymlinkOrReparse(entry.Type()) {
 			continue
 		}
 		name := entry.Name()
@@ -169,11 +199,12 @@ func scanPluginDir(dir, pluginType string, logger *slog.Logger) []DiscoveredPlug
 		}
 
 		fullPath := filepath.Join(dir, name)
-		info, err := entry.Info()
+		f, info, err := d.OpenRead(name)
 		if err != nil {
-			logger.Debug("Failed to stat plugin file", "path", fullPath, "error", err)
+			logger.Warn("Refusing unsafe plugin file", "path", fullPath, "error", err)
 			continue
 		}
+		_ = f.Close()
 
 		// Check if executable
 		if info.Mode()&0111 == 0 {

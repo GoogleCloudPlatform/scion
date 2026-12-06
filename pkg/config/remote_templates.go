@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
@@ -89,8 +90,21 @@ func remoteCacheDir() (string, error) {
 }
 
 // removeAllCache removes a cache directory before a fetch refills it
-// (os.RemoveAll; replaced in tests to force a failure).
-var removeAllCache = os.RemoveAll
+// (scionfs-backed safe RemoveAll; replaced in tests to force a failure).
+var removeAllCache = removeRemoteCacheDirSafe
+
+func removeRemoteCacheDirSafe(targetPath string) error {
+	clean := filepath.Clean(targetPath)
+	parent, err := scionfs.Open(filepath.Dir(clean), scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+	if err != nil {
+		if errors.Is(err, iofs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	return parent.RemoveAll(filepath.Base(clean))
+}
 
 // NormalizeTemplateSourceURL normalizes a user-provided template source URL.
 // It handles two cases of user convenience:
@@ -460,9 +474,11 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 	if usePrivateStaging {
 		// Stage into a private directory of this fetch's own, so concurrent
 		// fetches of the same URI cannot remove or mix each other's trees.
-		if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		cacheRoot, err := openCreateScionDir(cacheDir, 0o755, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
 			return nil, fmt.Errorf("failed to create cache directory: %w", err)
 		}
+		_ = cacheRoot.Close()
 		if templateCachePath, err = os.MkdirTemp(cacheDir, cacheKey+"-*"); err != nil {
 			return nil, fmt.Errorf("failed to create cache directory: %w", err)
 		}
@@ -475,9 +491,11 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 			return nil, fmt.Errorf("failed to remove the old cache directory %s: %w", templateCachePath, err)
 		}
 
-		if err := os.MkdirAll(templateCachePath, 0755); err != nil {
+		tplCacheDir, err := openCreateScionDir(templateCachePath, 0o755, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
 			return nil, fmt.Errorf("failed to create cache directory: %w", err)
 		}
+		_ = tplCacheDir.Close()
 	}
 
 	cred := resolveFetchCredential(opts, remoteProvider)
@@ -489,7 +507,7 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 	}
 	if err := f.fetchInto(ctx, uri, templateCachePath, cred); err != nil {
 		if budget != nil || usePrivateStaging {
-			_ = os.RemoveAll(templateCachePath)
+			_ = removeRemoteCacheDirSafe(templateCachePath)
 		}
 		return nil, err
 	}
@@ -497,7 +515,7 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 	// Whatever the fetch path, a fetched template holds regular files and
 	// directories only; refuse it (and drop the cache) otherwise.
 	if err := checkRegularTree(templateCachePath); err != nil {
-		_ = os.RemoveAll(templateCachePath)
+		_ = removeRemoteCacheDirSafe(templateCachePath)
 		return nil, err
 	}
 
@@ -509,7 +527,7 @@ func FetchRemoteTemplateWithResult(ctx context.Context, uri string, opts FetchOp
 		// unbounded cache directories.
 		swapped, err := swapRemoteCacheDir(stableCachePath, templateCachePath)
 		if err != nil {
-			_ = os.RemoveAll(templateCachePath)
+			_ = removeRemoteCacheDirSafe(templateCachePath)
 			return nil, err
 		}
 		finalPath = swapped
@@ -542,18 +560,18 @@ func swapRemoteCacheDir(stablePath, stagingPath string) (string, error) {
 		// Another process may have already replaced stablePath; if it is a
 		// usable directory, drop our losing staging dir and use it.
 		if info, statErr := os.Stat(stablePath); statErr == nil && info.IsDir() {
-			_ = os.RemoveAll(stagingPath)
+			_ = removeRemoteCacheDirSafe(stagingPath)
 			return stablePath, nil
 		}
 		return "", fmt.Errorf("failed to rotate old cache directory %s: %w", stablePath, err)
 	}
 
 	if err := os.Rename(stagingPath, stablePath); err != nil {
-		_ = os.RemoveAll(stagingPath)
+		_ = removeRemoteCacheDirSafe(stagingPath)
 		// If a concurrent process placed stablePath in the window, keep it
 		// and clean up our rotated oldPath.
 		if info, statErr := os.Stat(stablePath); statErr == nil && info.IsDir() {
-			_ = os.RemoveAll(oldPath)
+			_ = removeRemoteCacheDirSafe(oldPath)
 			return stablePath, nil
 		}
 		// Best-effort restore of the previous cache directory.
@@ -561,7 +579,7 @@ func swapRemoteCacheDir(stablePath, stagingPath string) (string, error) {
 		return "", fmt.Errorf("failed to swap staged cache directory into %s: %w", stablePath, err)
 	}
 
-	_ = os.RemoveAll(oldPath)
+	_ = removeRemoteCacheDirSafe(oldPath)
 	return stablePath, nil
 }
 
@@ -1612,13 +1630,13 @@ func deleteRcloneStatsGroup(groupName string) {
 // rcloneStatsSeq numbers the rclone stats groups of limited fetches.
 var rcloneStatsSeq atomic.Uint64
 
-// CleanRemoteTemplateCache cleans up the remote template cache.
+// CleanRemoteTemplateCache cleans up the remote template cache safely.
 func CleanRemoteTemplateCache() error {
 	cacheDir, err := remoteCacheDir()
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(cacheDir)
+	return removeRemoteCacheDirSafe(cacheDir)
 }
 
 // TODO: Future enhancement - simple template names may resolve to remote storage when

@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	mapstructure "github.com/go-viper/mapstructure/v2"
 	"github.com/knadh/koanf/parsers/json"
 	"github.com/knadh/koanf/parsers/yaml"
@@ -281,7 +282,23 @@ func loadSettingsFileConverting(k *koanf.Koanf, dir string, legacy *legacyLayerS
 			}
 		}
 		if legacy != nil {
-			if err := loadLegacySettingsLayer(k, path, parser, legacy); err != nil {
+			if projectTier {
+				projectData, readErr := readProjectSettingsFileNoFollow(dir, filepath.Base(path))
+				if readErr != nil {
+					return false, readErr
+				}
+				if err := loadLegacySettingsLayerBytes(k, path, projectData, parser, legacy); err != nil {
+					return false, err
+				}
+			} else if err := loadLegacySettingsLayer(k, path, parser, legacy); err != nil {
+				return false, err
+			}
+		} else if projectTier {
+			projectData, readErr := readProjectSettingsFileNoFollow(dir, filepath.Base(path))
+			if readErr != nil {
+				return false, readErr
+			}
+			if err := k.Load(rawbytes.Provider(projectData), parser); err != nil {
 				return false, err
 			}
 		} else if err := k.Load(file.Provider(path), parser); err != nil {
@@ -305,6 +322,35 @@ func loadSettingsFileConverting(k *koanf.Koanf, dir string, legacy *legacyLayerS
 	}
 
 	// Try YAML first (.yaml then .yml)
+	if projectTier {
+		d, openErr := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, mapSettingsFileRefusal(openErr)
+		}
+		defer func() { _ = d.Close() }()
+
+		for _, candidate := range []struct {
+			name   string
+			path   string
+			parser koanf.Parser
+			isYAML bool
+		}{
+			{"settings.yaml", yamlPath, yaml.Parser(), true},
+			{"settings.yml", ymlPath, yaml.Parser(), true},
+			{"settings.json", jsonPath, json.Parser(), false},
+		} {
+			if _, statErr := d.Lstat(candidate.name); statErr == nil {
+				return load(candidate.path, candidate.parser, candidate.isYAML)
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return false, mapSettingsFileRefusal(statErr)
+			}
+		}
+		return false, nil
+	}
+
 	if _, err := os.Stat(yamlPath); err == nil {
 		return load(yamlPath, yaml.Parser(), true)
 	}
@@ -325,23 +371,50 @@ func loadSettingsFileConverting(k *koanf.Koanf, dir string, legacy *legacyLayerS
 // message never contains a host path.
 var ErrSettingsFileRefused = errors.New("settings file refused")
 
-// checkSettingsFileNoFollow is the entry gate of loadSettingsFileConverting
-// for a project settings layer (projectTier):
-// the settings file at path must be a regular file itself, not a symbolic
-// link (os.Lstat), before any of the loader's reads. It narrows, but does
-// not close, the window in which the file could be swapped for a link
-// between this check and the loader's own path-based reads.
-func checkSettingsFileNoFollow(path string) error {
-	info, err := os.Lstat(path)
+// readProjectSettingsFileNoFollow reads a project-tier settings file via an
+// anchored scionfs.Dir, refusing symlinks, hard links, non-regular files, and
+// oversized files with ErrSettingsFileRefused (never leaking host paths).
+func readProjectSettingsFileNoFollow(dir, leaf string) ([]byte, error) {
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
 	if err != nil {
+		return nil, mapSettingsFileRefusal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	data, err := d.ReadFile(leaf)
+	if err != nil {
+		return nil, mapSettingsFileRefusal(err)
+	}
+	return data, nil
+}
+
+func mapSettingsFileRefusal(err error) error {
+	switch {
+	case errors.Is(err, scionfs.ErrSymlink):
+		return fmt.Errorf("%w: the settings file is a symbolic link; replace it with the file itself", ErrSettingsFileRefused)
+	case errors.Is(err, scionfs.ErrNotRegular), errors.Is(err, scionfs.ErrHardLinked), errors.Is(err, scionfs.ErrTooLarge):
+		return fmt.Errorf("%w: the settings file is not a regular file", ErrSettingsFileRefused)
+	default:
 		return fmt.Errorf("%w: the settings file cannot be inspected", ErrSettingsFileRefused)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: the settings file is a symbolic link; replace it with the file itself", ErrSettingsFileRefused)
+}
+
+// checkSettingsFileNoFollow is the entry gate of loadSettingsFileConverting
+// for a project settings layer (projectTier): the settings file at path must
+// be a plain single-link regular file within size limits, not a symbolic link,
+// before any migration or load reads run.
+func checkSettingsFileNoFollow(path string) error {
+	d, err := scionfs.Open(filepath.Dir(path), scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return mapSettingsFileRefusal(err)
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: the settings file is not a regular file", ErrSettingsFileRefused)
+	defer func() { _ = d.Close() }()
+
+	f, _, err := d.OpenRead(filepath.Base(path))
+	if err != nil {
+		return mapSettingsFileRefusal(err)
 	}
+	_ = f.Close()
 	return nil
 }
 
@@ -495,18 +568,32 @@ const (
 
 // AgentConfigEntryState reports the state of dir's scion-agent config file:
 // the first of scion-agent.yaml, .yml and .json that has an entry decides
-// (the order Template.LoadConfig reads), examined with os.Lstat so a
-// symbolic link is never followed.
+// (the order Template.LoadConfig reads), examined via scionfs without
+// following symbolic links.
 func AgentConfigEntryState(dir string) AgentConfigEntry {
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		if errors.Is(err, scionfs.ErrSymlink) {
+			return AgentConfigRefused
+		}
+		return AgentConfigAbsent
+	}
+	defer func() { _ = d.Close() }()
+
 	for _, name := range agentConfigFileNames {
-		info, err := os.Lstat(filepath.Join(dir, name))
+		info, err := d.Lstat(name)
 		if err != nil {
 			continue
 		}
-		if info.Mode().IsRegular() && agentConfigSingleLink(info) {
-			return AgentConfigRegular
+		if scionfs.IsSymlinkOrReparse(info.Mode()) || !info.Mode().IsRegular() {
+			return AgentConfigRefused
 		}
-		return AgentConfigRefused
+		f, _, openErr := d.OpenRead(name)
+		if openErr != nil {
+			return AgentConfigRefused
+		}
+		_ = f.Close()
+		return AgentConfigRegular
 	}
 	return AgentConfigAbsent
 }
@@ -525,16 +612,26 @@ func AgentConfigEntryExists(dir string) bool {
 // Template.LoadConfig refuses), so this probe agrees with what is read. Use
 // AgentConfigEntryExists where a refused entry must not count as absent.
 func GetScionAgentConfigPath(dir string) string {
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = d.Close() }()
+
 	for _, name := range agentConfigFileNames {
-		p := filepath.Join(dir, name)
-		info, err := os.Lstat(p)
+		info, err := d.Lstat(name)
 		if err != nil {
 			continue
 		}
-		if info.Mode().IsRegular() && agentConfigSingleLink(info) {
-			return p
+		if scionfs.IsSymlinkOrReparse(info.Mode()) || !info.Mode().IsRegular() {
+			return ""
 		}
-		return ""
+		f, _, openErr := d.OpenRead(name)
+		if openErr != nil {
+			return ""
+		}
+		_ = f.Close()
+		return filepath.Join(dir, name)
 	}
 	return ""
 }

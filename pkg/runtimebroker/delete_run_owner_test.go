@@ -255,22 +255,29 @@ func TestSyncCreateFailure_FilesOwnerUnknown_KeepsFiles(t *testing.T) {
 			requestPath := projectPath
 			if tc.symlink {
 				linked := filepath.Join(t.TempDir(), "linked")
-				if err := os.MkdirAll(linked, 0o755); err != nil {
+				requestPath = filepath.Join(linked, ".scion")
+				if err := os.MkdirAll(requestPath, 0o755); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.MkdirAll(projectPath, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(projectPath, filepath.Join(linked, ".scion")); err != nil {
-					t.Fatal(err)
-				}
-				requestPath = filepath.Join(linked, ".scion")
 			}
 			var started atomic.Bool
 			mgr.starts <- func(ctx context.Context, opts api.StartOptions) (*api.AgentInfo, error) {
 				started.Store(true)
 				writeAgentFiles(t, agentDir, "provisioned")
-				if !tc.symlink {
+				if tc.symlink {
+					// Swap the project .scion dir to a symlink before failure
+					// cleanup runs so the broker cleanup path exercises an
+					// untrusted symlinked .scion root.
+					if err := os.RemoveAll(requestPath); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(projectPath, requestPath); err != nil {
+						t.Fatal(err)
+					}
+				} else {
 					plantHostState(t, projectPath, "same-name", `{"runId":`)
 				}
 				return nil, errors.New("container start failed")

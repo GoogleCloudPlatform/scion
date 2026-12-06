@@ -498,8 +498,13 @@ func TestMigrateLegacyYAMLKeys_ConflictWritesBackup(t *testing.T) {
 // the resolved target is rewritten in place and the symlink itself is left
 // untouched.
 func TestMigrateLegacyYAMLKeys_Symlink(t *testing.T) {
-	dir := t.TempDir()
-	real := filepath.Join(dir, "real-settings.yaml")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, GlobalDir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(t.TempDir(), "real-settings.yaml")
 	if err := os.WriteFile(real, []byte("hub:\n  grove_id: \"abc\"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}

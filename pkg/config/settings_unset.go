@@ -114,7 +114,7 @@ func UnsetSetting(projectPath, key string, global bool) (*UnsetResult, error) {
 		return res, nil
 	}
 	res.Path = settingsPath
-	data, err := os.ReadFile(settingsPath)
+	data, err := readSettingsFileSafe(dir, settingsPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", settingsPath, err)
 	}
@@ -134,7 +134,7 @@ func UnsetSetting(projectPath, key string, global bool) (*UnsetResult, error) {
 		res.MigrationWarnings = migration.Warnings
 		settingsPath = GetSettingsPath(dir)
 		res.Path = settingsPath
-		if data, err = os.ReadFile(settingsPath); err != nil {
+		if data, err = readSettingsFileSafe(dir, settingsPath); err != nil {
 			return nil, fmt.Errorf("failed to read %s: %w", settingsPath, err)
 		}
 	}
@@ -231,7 +231,7 @@ func unsetYAMLSettingLocked(lock *SettingsLock, dir, settingsPath string, data [
 	// path: rewrite the file from its data (comments are lost). Read it
 	// again first, still under the lock: the edit attempt may already have
 	// migrated a legacy key in it.
-	if data, err = os.ReadFile(settingsPath); err != nil {
+	if data, err = readSettingsFileSafe(dir, settingsPath); err != nil {
 		return false, fmt.Errorf("failed to read %s: %w", settingsPath, err)
 	}
 	var m map[string]interface{}

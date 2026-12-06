@@ -22,10 +22,10 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -114,7 +114,17 @@ func ApplyModelAliasThinkingLevelsSidecarError(entry *HarnessConfigEntry, err er
 // ModelAliasThinkingLevels nil.
 func ApplyModelAliasThinkingLevelsSidecarDir(entry *HarnessConfigEntry, dir string) {
 	p := filepath.Join(dir, ModelAliasThinkingLevelsSidecarFile)
-	data, err := os.ReadFile(p)
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		ApplyModelAliasThinkingLevelsSidecarError(entry, err, p)
+		return
+	}
+	defer func() { _ = d.Close() }()
+
+	data, err := d.ReadFile(ModelAliasThinkingLevelsSidecarFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}

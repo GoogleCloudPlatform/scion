@@ -21,9 +21,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 const (
@@ -39,41 +42,38 @@ type CacheEntry struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// getCacheDir returns the directory where agent name caches are stored.
-func getCacheDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".scion", cacheSubdir), nil
-}
-
 // GenerateCacheKey creates a unique, filesystem-safe key for a project path.
 func GenerateCacheKey(projectPath string) string {
 	hash := sha256.Sum256([]byte(projectPath))
 	return hex.EncodeToString(hash[:8]) // Use first 8 bytes for a shorter filename
 }
 
-// getCachePath returns the full path to a cache file for a given key.
-func getCachePath(cacheKey string) (string, error) {
-	cacheDir, err := getCacheDir()
-	if err != nil {
-		return "", err
+func cacheOptions() scionfs.Options {
+	return scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
 	}
-	return filepath.Join(cacheDir, cacheKey+".json"), nil
 }
 
 // ReadCache reads the cached agent names for a given cache key.
 // Returns nil and no error if the cache doesn't exist.
 func ReadCache(cacheKey string) ([]string, error) {
-	cachePath, err := getCachePath(cacheKey)
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(cachePath)
+	dir, err := scionfs.OpenBelow(home, ".scion/"+cacheSubdir, cacheOptions())
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil // Cache miss, not an error
+		}
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+
+	data, err := dir.ReadFile(cacheKey + ".json")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil // Cache miss, not an error
 		}
 		return nil, err
@@ -90,17 +90,16 @@ func ReadCache(cacheKey string) ([]string, error) {
 
 // WriteCache writes agent names to the cache for a given cache key.
 func WriteCache(cacheKey string, agents []string) error {
-	cacheDir, err := getCacheDir()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 
-	// Ensure cache directory exists
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+	dir, err := scionfs.OpenCreate(home, ".scion/"+cacheSubdir, 0o755, cacheOptions())
+	if err != nil {
 		return err
 	}
-
-	cachePath := filepath.Join(cacheDir, cacheKey+".json")
+	defer func() { _ = dir.Close() }()
 
 	entry := CacheEntry{
 		Agents:    agents,
@@ -112,14 +111,27 @@ func WriteCache(cacheKey string, agents []string) error {
 		return err
 	}
 
-	return os.WriteFile(cachePath, data, 0644)
+	return dir.WriteFileAtomic(cacheKey+".json", data, 0o644)
 }
 
-// ClearCache removes all agent name caches.
+// ClearCache removes all agent name caches without following symlinks.
 func ClearCache() error {
-	cacheDir, err := getCacheDir()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(cacheDir)
+
+	cacheRoot, err := scionfs.OpenBelow(home, ".scion/cache", cacheOptions())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = cacheRoot.Close() }()
+
+	if err := cacheRoot.RemoveAll("agent-names"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

@@ -79,6 +79,21 @@ func TestTree_RefusesSymlinkLeafUnix(t *testing.T) {
 	if _, err := tr.Create("link", false, Private); !errors.Is(err, ErrReparsePoint) {
 		t.Fatalf("Create through a symlink: %v, want ErrReparsePoint", err)
 	}
+	if err := tr.WriteFile("link", []byte("overwritten"), Private); !errors.Is(err, ErrReparsePoint) {
+		t.Fatalf("WriteFile through a symlink leaf: %v, want ErrReparsePoint", err)
+	}
+	gotOutside, err := os.ReadFile(outside)
+	if err != nil || string(gotOutside) != "x" {
+		t.Fatalf("outside target modified by WriteFile through symlink: %q, %v", gotOutside, err)
+	}
+	outsideDir := t.TempDir()
+	wintest.MustSymlink(t, outsideDir, filepath.Join(dir, "dirlink"))
+	if err := tr.WriteFile("dirlink/escaped", []byte("evil"), Private); !errors.Is(err, ErrReparsePoint) {
+		t.Fatalf("WriteFile through a symlinked parent dir: %v, want ErrReparsePoint", err)
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "escaped")); !os.IsNotExist(err) {
+		t.Fatalf("outside dir received escaped file: %v", err)
+	}
 	// Control: a regular file next to it reads.
 	if err := tr.WriteFile("real", []byte("x"), Private); err != nil {
 		t.Fatal(err)

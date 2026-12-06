@@ -15,13 +15,17 @@
 package templateimport
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -52,16 +56,26 @@ func WriteTemplate(agent *ImportedAgent, templatesDir string, force bool) (strin
 		return CopyScionTemplate(agent.SourcePath, templateDir, force)
 	}
 
-	// Check if template already exists
-	if !force {
-		if _, err := os.Stat(templateDir); err == nil {
-			return "", fmt.Errorf("template '%s' already exists at %s (use --force to overwrite)", agent.Name, templateDir)
-		}
+	rootDir, err := openCreateTemplatesRoot(templatesDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to open templates directory: %w", err)
+	}
+	defer func() { _ = rootDir.Close() }()
+
+	// Check if template already exists (without following symlinks)
+	exists, err := rootDir.Exists(agent.Name)
+	if err != nil {
+		return "", fmt.Errorf("failed to check template directory: %w", err)
+	}
+	if !force && exists {
+		return "", fmt.Errorf("template '%s' already exists at %s (use --force to overwrite)", agent.Name, templateDir)
 	}
 
-	// If force and exists, remove existing
-	if force {
-		_ = os.RemoveAll(templateDir)
+	// If force and exists, remove existing safely without descending into symlinks
+	if force && exists {
+		if err := rootDir.RemoveAll(agent.Name); err != nil {
+			return "", fmt.Errorf("failed to remove existing template directory: %w", err)
+		}
 	}
 
 	// Seed the base agnostic template
@@ -69,14 +83,20 @@ func WriteTemplate(agent *ImportedAgent, templatesDir string, force bool) (strin
 		return "", fmt.Errorf("failed to seed template directory: %w", err)
 	}
 
+	tplDir, err := rootDir.OpenDir(agent.Name)
+	if err != nil {
+		return "", fmt.Errorf("failed to open created template directory: %w", err)
+	}
+	defer func() { _ = tplDir.Close() }()
+
 	// Overwrite the instruction file with the imported system prompt
 	if agent.SystemPrompt != "" {
-		instructionPath := getInstructionFilePath(agent.Harness, templateDir)
-		if instructionPath != "" {
-			if err := os.MkdirAll(filepath.Dir(instructionPath), 0755); err != nil {
+		instructionRel := getInstructionFileRel(agent.Harness)
+		if instructionRel != "" {
+			if err := tplDir.MkdirAll(path.Dir(instructionRel), 0o755); err != nil {
 				return "", fmt.Errorf("failed to create instruction directory: %w", err)
 			}
-			if err := os.WriteFile(instructionPath, []byte(agent.SystemPrompt+"\n"), 0644); err != nil {
+			if err := tplDir.WriteFileAtomic(instructionRel, []byte(agent.SystemPrompt+"\n"), 0o644); err != nil {
 				return "", fmt.Errorf("failed to write instruction file: %w", err)
 			}
 		}
@@ -84,7 +104,7 @@ func WriteTemplate(agent *ImportedAgent, templatesDir string, force bool) (strin
 
 	// Update scion-agent.yaml with model and default_harness_config
 	if agent.Model != "" || agent.Harness != "" {
-		if err := updateScionAgentConfig(templateDir, agent); err != nil {
+		if err := updateScionAgentConfig(tplDir, agent); err != nil {
 			return "", fmt.Errorf("failed to update scion-agent.yaml: %w", err)
 		}
 	}
@@ -92,25 +112,58 @@ func WriteTemplate(agent *ImportedAgent, templatesDir string, force bool) (strin
 	return templateDir, nil
 }
 
-// getInstructionFilePath returns the path to the harness instruction file within a template.
-func getInstructionFilePath(harnessName, templateDir string) string {
-	homeDir := filepath.Join(templateDir, "home")
+func openCreateTemplatesRoot(dirPath string) (*scionfs.Dir, error) {
+	opts := scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}
+	clean := filepath.Clean(dirPath)
+	if d, err := scionfs.Open(clean, opts); err == nil {
+		return d, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var missing []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if parent == cur {
+			return nil, fmt.Errorf("cannot locate existing ancestor for %s", dirPath)
+		}
+		missing = append([]string{base}, missing...)
+		cur = parent
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if scionfs.IsSymlinkOrReparse(info.Mode()) {
+				return nil, fmt.Errorf("%w: %s", scionfs.ErrSymlink, cur)
+			}
+			if !info.IsDir() {
+				return nil, fmt.Errorf("%w: %s", scionfs.ErrNotDirectory, cur)
+			}
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return scionfs.OpenCreate(cur, path.Join(missing...), 0o755, opts)
+}
+
+// getInstructionFileRel returns the slash-separated relative path to the
+// harness instruction file within a template directory.
+func getInstructionFileRel(harnessName string) string {
 	switch harnessName {
 	case "claude":
-		return filepath.Join(homeDir, ".claude", "CLAUDE.md")
+		return "home/.claude/CLAUDE.md"
 	case "gemini":
-		return filepath.Join(homeDir, ".gemini", "GEMINI.md")
+		return "home/.gemini/GEMINI.md"
 	default:
 		return ""
 	}
 }
 
 // updateScionAgentConfig reads the existing scion-agent.yaml, updates the model
-// and default_harness_config fields, and writes it back.
-func updateScionAgentConfig(templateDir string, agent *ImportedAgent) error {
-	configPath := filepath.Join(templateDir, "scion-agent.yaml")
-
-	data, err := os.ReadFile(configPath)
+// and default_harness_config fields, and writes it back atomically.
+func updateScionAgentConfig(tplDir *scionfs.Dir, agent *ImportedAgent) error {
+	data, err := tplDir.ReadFile("scion-agent.yaml")
 	if err != nil {
 		return err
 	}
@@ -142,5 +195,5 @@ func updateScionAgentConfig(templateDir string, agent *ImportedAgent) error {
 		return err
 	}
 
-	return os.WriteFile(configPath, out, 0644)
+	return tplDir.WriteFileAtomic("scion-agent.yaml", out, 0o644)
 }

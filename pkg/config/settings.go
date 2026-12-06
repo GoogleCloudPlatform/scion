@@ -323,29 +323,34 @@ func UpdateSetting(projectPath string, key string, value string, global bool) er
 	}
 	defer lock.Unlock()
 
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
+
 	// Find existing settings file (YAML or JSON)
 	existingPath := GetSettingsPath(dir)
 
 	// Check if the existing file is in v1 versioned format
 	if existingPath != "" {
-		data, err := os.ReadFile(existingPath)
-		if err == nil {
-			if version, _ := DetectSettingsFormat(data); version != "" {
-				// Delegate to versioned handler to preserve v1 format
-				return updateVersionedSettingLocked(lock, dir, key, value)
-			}
-			// Legacy format detected — auto-migrate to v1 before updating
-			fmt.Fprintf(os.Stderr, "Warning: settings file %s uses legacy format. Auto-migrating to v1 schema.\n", existingPath)
-			fmt.Fprintf(os.Stderr, "  You can also run 'scion config migrate' to migrate manually.\n")
-			result, err := migrateSettingsFileLocked(lock, dir, false)
-			if err != nil {
-				return fmt.Errorf("auto-migration of legacy settings failed: %w\n  Run 'scion config migrate' to migrate manually", err)
-			}
-			for _, w := range result.Warnings {
-				fmt.Fprintf(os.Stderr, "  Migration warning: %s\n", w)
-			}
+		data, err := readSettingsFileSafe(dir, existingPath)
+		if err != nil {
+			return err
+		}
+		if version, _ := DetectSettingsFormat(data); version != "" {
+			// Delegate to versioned handler to preserve v1 format
 			return updateVersionedSettingLocked(lock, dir, key, value)
 		}
+		// Legacy format detected — auto-migrate to v1 before updating
+		fmt.Fprintf(os.Stderr, "Warning: settings file %s uses legacy format. Auto-migrating to v1 schema.\n", existingPath)
+		fmt.Fprintf(os.Stderr, "  You can also run 'scion config migrate' to migrate manually.\n")
+		result, err := migrateSettingsFileLocked(lock, dir, false)
+		if err != nil {
+			return fmt.Errorf("auto-migration of legacy settings failed: %w\n  Run 'scion config migrate' to migrate manually", err)
+		}
+		for _, w := range result.Warnings {
+			fmt.Fprintf(os.Stderr, "  Migration warning: %s\n", w)
+		}
+		return updateVersionedSettingLocked(lock, dir, key, value)
 	}
 
 	// No existing file — create a new v1 settings file via the versioned handler
@@ -375,8 +380,11 @@ func UpdateSettingInDir(dir string, key string, value string) error {
 		return err
 	}
 	defer lock.Unlock()
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
 	if existingPath := GetSettingsPath(dir); existingPath != "" {
-		data, err := os.ReadFile(existingPath)
+		data, err := readSettingsFileSafe(dir, existingPath)
 		if err != nil {
 			return err
 		}

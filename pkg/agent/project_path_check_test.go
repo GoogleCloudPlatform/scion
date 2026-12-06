@@ -84,9 +84,9 @@ func requireNotInitialized(t *testing.T, err error, configured string, mustNotNa
 
 func checkPath(t *testing.T, projectPath string) error {
 	t.Helper()
-	projectDir, err := config.GetResolvedProjectDir(projectPath)
+	projectDir, err := resolveExplicitProjectDir(projectPath, "", false)
 	if err != nil {
-		t.Fatalf("resolve %s: %v", projectPath, err)
+		return err
 	}
 	return checkExplicitProjectPath(projectPath, projectDir, "", false)
 }

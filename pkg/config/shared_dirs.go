@@ -15,12 +15,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // SharedDirsSubdir is the subdirectory name under project-configs for shared directories.
@@ -82,10 +84,15 @@ func EnsureSharedDirs(projectDir string, dirs []api.SharedDir) error {
 		return fmt.Errorf("failed to resolve shared dirs base path: %w", err)
 	}
 
+	baseDir, err := openCreateScionDir(basePath, 0o755, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if err != nil {
+		return fmt.Errorf("failed to create shared dirs base path %s: %w", basePath, err)
+	}
+	defer func() { _ = baseDir.Close() }()
+
 	for _, d := range dirs {
-		dirPath := filepath.Join(basePath, d.Name)
-		if err := os.MkdirAll(dirPath, 0755); err != nil {
-			return fmt.Errorf("failed to create shared dir %q at %s: %w", d.Name, dirPath, err)
+		if err := baseDir.MkdirAll(d.Name, 0o755); err != nil {
+			return fmt.Errorf("failed to create shared dir %q at %s: %w", d.Name, filepath.Join(basePath, d.Name), err)
 		}
 	}
 	return nil
@@ -123,13 +130,21 @@ func SharedDirsToVolumeMounts(projectDir string, dirs []api.SharedDir, container
 	return mounts, nil
 }
 
-// RemoveSharedDir removes the host-side directory for a shared dir.
+// RemoveSharedDir removes the host-side directory for a shared dir safely.
 func RemoveSharedDir(projectDir, name string) error {
 	dirPath, err := GetSharedDirPath(projectDir, name)
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(dirPath)
+	baseDir, err := scionfs.Open(filepath.Dir(dirPath), scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = baseDir.Close() }()
+	return baseDir.RemoveAll(filepath.Base(dirPath))
 }
 
 // ListSharedDirInfo returns information about each shared dir on disk.
@@ -150,8 +165,11 @@ func GetSharedDirInfos(projectDir string, dirs []api.SharedDir) ([]SharedDirInfo
 			return nil, err
 		}
 		exists := false
-		if _, statErr := os.Stat(hostPath); statErr == nil {
-			exists = true
+		if baseDir, openErr := scionfs.Open(filepath.Dir(hostPath), scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}); openErr == nil {
+			if info, statErr := baseDir.Lstat(filepath.Base(hostPath)); statErr == nil && !scionfs.IsSymlinkOrReparse(info.Mode()) && info.IsDir() {
+				exists = true
+			}
+			_ = baseDir.Close()
 		}
 		infos = append(infos, SharedDirInfo{
 			Name:        d.Name,

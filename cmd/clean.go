@@ -16,13 +16,16 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
 )
@@ -76,9 +79,9 @@ func runClean(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to resolve project path: %w", err)
 	}
 
-	// Check if .scion directory exists
-	if _, err := os.Stat(resolvedPath); os.IsNotExist(err) {
-		return fmt.Errorf("no scion project found at %s", resolvedPath)
+	// Check if .scion directory exists (without following symlinks)
+	if err := verifyScionDirForClean(resolvedPath); err != nil {
+		return err
 	}
 
 	// Get project name for display
@@ -170,8 +173,8 @@ func runClean(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("clean cancelled")
 	}
 
-	// Remove the .scion directory
-	if err := os.RemoveAll(resolvedPath); err != nil {
+	// Remove the .scion directory safely without following symlinks
+	if err := removeScionDirSafe(resolvedPath); err != nil {
 		return fmt.Errorf("failed to remove project directory: %w", err)
 	}
 
@@ -198,4 +201,64 @@ func runClean(cmd *cobra.Command, args []string) error {
 	fmt.Println("Run 'scion init' to create a new project.")
 
 	return nil
+}
+
+func verifyScionDirForClean(resolvedPath string) error {
+	cleanPath := filepath.Clean(resolvedPath)
+	parentPath := filepath.Dir(cleanPath)
+	baseName := filepath.Base(cleanPath)
+	if baseName == "." || baseName == string(filepath.Separator) || parentPath == cleanPath {
+		return fmt.Errorf("refusing to clean root path %s: %w", resolvedPath, scionfs.ErrEscape)
+	}
+
+	parent, err := scionfs.Open(parentPath, scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("no scion project found at %s", resolvedPath)
+		}
+		return fmt.Errorf("failed to open parent directory for %s: %w", resolvedPath, err)
+	}
+	defer func() { _ = parent.Close() }()
+
+	info, err := parent.Lstat(baseName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("no scion project found at %s", resolvedPath)
+		}
+		return fmt.Errorf("failed to inspect %s: %w", resolvedPath, err)
+	}
+	if scionfs.IsSymlinkOrReparse(info.Mode()) {
+		return fmt.Errorf("refusing to clean symbolic link at %s: %w", resolvedPath, scionfs.ErrSymlink)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to clean non-directory at %s: %w", resolvedPath, scionfs.ErrNotDirectory)
+	}
+	return nil
+}
+
+func removeScionDirSafe(resolvedPath string) error {
+	cleanPath := filepath.Clean(resolvedPath)
+	parentPath := filepath.Dir(cleanPath)
+	baseName := filepath.Base(cleanPath)
+	if baseName == "." || baseName == string(filepath.Separator) || parentPath == cleanPath {
+		return fmt.Errorf("refusing to remove root path %s: %w", resolvedPath, scionfs.ErrEscape)
+	}
+
+	parent, err := scionfs.Open(parentPath, scionfs.Options{Policy: scionfs.PolicyBrokerDelete})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+
+	info, err := parent.Lstat(baseName)
+	if err != nil {
+		return err
+	}
+	if scionfs.IsSymlinkOrReparse(info.Mode()) {
+		return fmt.Errorf("refusing to remove symbolic link at %s: %w", resolvedPath, scionfs.ErrSymlink)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing to remove non-directory at %s: %w", resolvedPath, scionfs.ErrNotDirectory)
+	}
+	return parent.RemoveAll(baseName)
 }

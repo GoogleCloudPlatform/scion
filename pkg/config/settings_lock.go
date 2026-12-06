@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/internal/settingslockhook"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/filelock"
 )
@@ -119,12 +120,28 @@ func LockSettingsDir(dir string) (*SettingsLock, error) {
 // lockSettingsDirFile takes the cross-process part of LockSettingsDir. The
 // caller holds settingsFileMu.
 func lockSettingsDirFile(dir string, deadline time.Time, wait time.Duration) (*SettingsLock, error) {
-	if err := os.MkdirAll(dir, 0755); err != nil && !isReadOnlyErr(err) {
-		return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)
-	}
 	lockDir := dir
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		lockDir = resolved
+	if !isGlobalDirEntry(dir) {
+		d, err := openCreateScionDir(dir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
+			if !isReadOnlyErr(err) {
+				return nil, fmt.Errorf("failed to open settings directory %s: %w", dir, err)
+			}
+			roDir, roErr := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+			if roErr != nil {
+				return nil, fmt.Errorf("failed to open settings directory %s: %w", dir, roErr)
+			}
+			_ = roDir.Close()
+		} else {
+			_ = d.Close()
+		}
+	} else {
+		if err := os.MkdirAll(dir, 0755); err != nil && !isReadOnlyErr(err) {
+			return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)
+		}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			lockDir = resolved
+		}
 	}
 	lockPath := filepath.Join(lockDir, settingsLockFileName)
 	fl, err := filelock.Acquire(lockPath, 0644, time.Until(deadline))
@@ -170,7 +187,14 @@ func tryLockSettingsDir(dir string) (lock *SettingsLock, ok bool) {
 		return nil, false
 	}
 	lockDir := dir
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+	if !isGlobalDirEntry(dir) {
+		d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
+			settingsFileMu.Unlock()
+			return nil, false
+		}
+		_ = d.Close()
+	} else if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		lockDir = resolved
 	}
 	lockPath := filepath.Join(lockDir, settingsLockFileName)
@@ -269,7 +293,7 @@ func RewriteSettingsFile(dir string, rewrite func(path string, data []byte) ([]b
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readSettingsFileSafe(filepath.Dir(path), path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -309,8 +333,11 @@ func CreateSettingsFileIfMissing(path string, data []byte) error {
 		return err
 	}
 	defer lock.Unlock()
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
 	// os.Stat, as the hub's own pre-check does: a dangling symlink counts as
-	// missing, and the write then creates its target (keeping the link).
+	// missing on the global tier (non-global symlinks are refused above).
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {

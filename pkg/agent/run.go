@@ -163,7 +163,8 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	}
 
 	// Resolve project name early so we can scope the container lookup below.
-	projectDir, err := config.GetResolvedProjectDir(opts.ProjectPath)
+	ownWorkspace := opts.GitClone != nil || isEmptyPerAgentStart(opts) || opts.SharedWorkspace
+	projectDir, err := resolveExplicitProjectDir(opts.ProjectPath, opts.Workspace, ownWorkspace)
 	if err != nil {
 		return nil, err
 	}

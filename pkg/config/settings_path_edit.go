@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -92,7 +91,7 @@ func readSettingsForEdit(dir string) (orig []byte, target string, err error) {
 	case filepath.Ext(settingsPath) == ".json":
 		return nil, "", fmt.Errorf("%w: %s is JSON", ErrSettingsPathEditUnsupported, settingsPath)
 	}
-	orig, err = os.ReadFile(settingsPath)
+	orig, err = readSettingsFileSafe(dir, settingsPath)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read %s: %w", settingsPath, err)
 	}

@@ -20,9 +20,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path"
 	"path/filepath"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // provisionerOwnedFiles are the bundled provisioner scripts that belong to the
@@ -72,8 +73,20 @@ const (
 // inspectProvisionerScript compares targetPath with the bundled data without
 // writing anything. Symlinks are never followed.
 func inspectProvisionerScript(targetPath string, data []byte) (provisionerScriptRefresh, error) {
-	info, err := os.Lstat(targetPath)
-	if os.IsNotExist(err) {
+	parentDir := filepath.Dir(targetPath)
+	leaf := filepath.Base(targetPath)
+
+	d, err := scionfs.Open(parentDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if errors.Is(err, fs.ErrNotExist) {
+		return provisionerScriptCreated, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("open %s: %w", parentDir, err)
+	}
+	defer func() { _ = d.Close() }()
+
+	info, err := d.Lstat(leaf)
+	if errors.Is(err, fs.ErrNotExist) {
 		return provisionerScriptCreated, nil
 	}
 	if err != nil {
@@ -82,8 +95,11 @@ func inspectProvisionerScript(targetPath string, data []byte) (provisionerScript
 	if !info.Mode().IsRegular() {
 		return provisionerScriptUserManaged, nil
 	}
-	current, err := os.ReadFile(targetPath)
+	current, err := d.ReadFile(leaf)
 	if err != nil {
+		if errors.Is(err, scionfs.ErrSymlink) || errors.Is(err, scionfs.ErrNotRegular) {
+			return provisionerScriptUserManaged, nil
+		}
 		return 0, fmt.Errorf("read %s: %w", targetPath, err)
 	}
 	if bytes.Equal(current, data) {
@@ -102,7 +118,18 @@ func refreshProvisionerScript(targetPath string, data []byte) (provisionerScript
 	}
 	switch result {
 	case provisionerScriptCreated, provisionerScriptReplaced:
-		if err := writeFileAtomic(targetPath, data); err != nil {
+		parentDir := filepath.Dir(targetPath)
+		leaf := filepath.Base(targetPath)
+		d, err := scionfs.OpenCreate(filepath.Dir(parentDir), filepath.Base(parentDir), 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = d.Close() }()
+		mode := fs.FileMode(0o644)
+		if info, statErr := d.Lstat(leaf); statErr == nil && info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		}
+		if err := d.WriteFileAtomic(leaf, data, mode); err != nil {
 			return 0, err
 		}
 	}

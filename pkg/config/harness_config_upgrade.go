@@ -18,7 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -143,13 +144,19 @@ func UpgradeHarnessConfig(targetDir string, h api.Harness, opts HarnessConfigUpg
 		return plan, nil
 	}
 
+	hcDir, err := scionfs.Open(absTarget, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("open harness-config directory: %w", err)
+	}
+	defer func() { _ = hcDir.Close() }()
+
 	configDir := h.DefaultConfigDir()
 	configPath := filepath.Join(absTarget, "config.yaml")
 	defaultConfigData, err := embedsFS.ReadFile(filepath.Join(basePath, "config.yaml"))
 	if err != nil {
 		return nil, fmt.Errorf("read embedded config.yaml: %w", err)
 	}
-	currentConfigData, err := os.ReadFile(configPath)
+	currentConfigData, err := hcDir.ReadFile("config.yaml")
 	if err != nil {
 		return nil, fmt.Errorf("read harness-config config.yaml: %w", err)
 	}
@@ -194,7 +201,7 @@ func UpgradeHarnessConfig(targetDir string, h api.Harness, opts HarnessConfigUpg
 				return plan, err
 			}
 			plan.Backups = append(plan.Backups, backupPath)
-			if err := os.WriteFile(configPath, mergedConfigData, 0644); err != nil {
+			if err := hcDir.WriteFileAtomic("config.yaml", mergedConfigData, 0o644); err != nil {
 				return plan, fmt.Errorf("write merged config.yaml: %w", err)
 			}
 		}
@@ -221,12 +228,18 @@ func upgradeFromHarnessesFS(absTarget string, plan *HarnessConfigUpgradePlan, ha
 	sourcePath := harnessName
 	configPath := filepath.Join(absTarget, "config.yaml")
 
+	hcDir, err := scionfs.Open(absTarget, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return plan, nil
+	}
+	defer func() { _ = hcDir.Close() }()
+
 	defaultConfigData, err := fs.ReadFile(opts.HarnessesFS, filepath.ToSlash(filepath.Join(sourcePath, "config.yaml")))
 	if err != nil {
 		return plan, nil
 	}
 
-	currentConfigData, err := os.ReadFile(configPath)
+	currentConfigData, err := hcDir.ReadFile("config.yaml")
 	if err != nil {
 		return plan, nil
 	}
@@ -277,7 +290,7 @@ func upgradeFromHarnessesFS(absTarget string, plan *HarnessConfigUpgradePlan, ha
 				return plan, err
 			}
 			plan.Backups = append(plan.Backups, backupPath)
-			if err := os.WriteFile(configPath, mergedConfigData, 0644); err != nil {
+			if err := hcDir.WriteFileAtomic("config.yaml", mergedConfigData, 0o644); err != nil {
 				return plan, fmt.Errorf("write merged config.yaml: %w", err)
 			}
 		}
@@ -409,15 +422,21 @@ func activateContainerScriptProvisioner(configData []byte) ([]byte, bool, error)
 // non-regular script is treated as user-managed and skipped. Other existing
 // files are preserved.
 func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir string, embedsFS fs.FS, basePath, configDir string, refreshScripts bool, opts HarnessConfigUpgradeOptions) error {
+	hcDir, err := scionfs.Open(targetDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = hcDir.Close() }()
+
 	homeDir := filepath.Join(targetDir, "home")
-	return fs.WalkDir(embedsFS, basePath, func(path string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(embedsFS, basePath, func(embedPath string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
 			return nil
 		}
-		relPath, err := filepath.Rel(basePath, path)
+		relPath, err := filepath.Rel(basePath, embedPath)
 		if err != nil {
 			return err
 		}
@@ -439,14 +458,18 @@ func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir str
 		targetRel = filepath.ToSlash(targetRel)
 
 		if refreshScripts && isProvisionerOwnedFile(targetRel) {
-			data, err := fs.ReadFile(embedsFS, path)
+			data, err := fs.ReadFile(embedsFS, embedPath)
 			if err != nil {
 				return err
 			}
 			return refreshUpgradeProvisionerScript(plan, targetPath, targetRel, data, opts)
 		}
 
-		if _, err := os.Lstat(targetPath); err == nil {
+		exists, err := hcDir.Exists(targetRel)
+		if err != nil {
+			return err
+		}
+		if exists {
 			return nil
 		}
 		plan.Changed = true
@@ -457,14 +480,16 @@ func syncHarnessConfigSupportFiles(plan *HarnessConfigUpgradePlan, targetDir str
 		if opts.DryRun {
 			return nil
 		}
-		data, err := fs.ReadFile(embedsFS, path)
+		data, err := fs.ReadFile(embedsFS, embedPath)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-			return err
+		if parentRel := path.Dir(targetRel); parentRel != "." {
+			if err := hcDir.MkdirAll(parentRel, 0o755); err != nil {
+				return err
+			}
 		}
-		return os.WriteFile(targetPath, data, 0644)
+		return hcDir.WriteFileAtomic(targetRel, data, 0o644)
 	})
 }
 
@@ -495,10 +520,18 @@ func refreshUpgradeProvisionerScript(plan *HarnessConfigUpgradePlan, targetPath,
 		if opts.DryRun {
 			return nil
 		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+		parentDir := filepath.Dir(targetPath)
+		leaf := filepath.Base(targetPath)
+		d, err := openCreateScionDir(parentDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
 			return err
 		}
-		return writeFileAtomic(targetPath, data)
+		defer func() { _ = d.Close() }()
+		mode := fs.FileMode(0o644)
+		if info, statErr := d.Lstat(leaf); statErr == nil && info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		}
+		return d.WriteFileAtomic(leaf, data, mode)
 	}
 
 	// provisionerScriptReplaced
@@ -519,19 +552,38 @@ func refreshUpgradeProvisionerScript(plan *HarnessConfigUpgradePlan, targetPath,
 	plan.Backups = append(plan.Backups, backupPath)
 	action.Detail += "; backup " + filepath.Base(backupPath)
 	plan.Actions = append(plan.Actions, action)
-	return writeFileAtomic(targetPath, data)
+	parentDir := filepath.Dir(targetPath)
+	leaf := filepath.Base(targetPath)
+	d, err := scionfs.Open(parentDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	mode := fs.FileMode(0o644)
+	if info, statErr := d.Lstat(leaf); statErr == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm()
+	}
+	return d.WriteFileAtomic(leaf, data, mode)
 }
 
-func backupFile(path string, now time.Time) (string, error) {
-	data, err := os.ReadFile(path)
+func backupFile(targetPath string, now time.Time) (string, error) {
+	parentDir := filepath.Dir(targetPath)
+	leaf := filepath.Base(targetPath)
+	d, err := scionfs.Open(parentDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return "", fmt.Errorf("open parent for backup: %w", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	data, err := d.ReadFile(leaf)
 	if err != nil {
 		return "", fmt.Errorf("read file for backup: %w", err)
 	}
-	backupPath := fmt.Sprintf("%s.bak.%s", path, now.UTC().Format("20060102T150405Z"))
-	if err := os.WriteFile(backupPath, data, 0644); err != nil {
-		return "", fmt.Errorf("write backup %s: %w", backupPath, err)
+	backupLeaf := fmt.Sprintf("%s.bak.%s", leaf, now.UTC().Format("20060102T150405Z"))
+	if err := d.WriteFileAtomic(backupLeaf, data, 0o644); err != nil {
+		return "", fmt.Errorf("write backup %s: %w", filepath.Join(parentDir, backupLeaf), err)
 	}
-	return backupPath, nil
+	return filepath.Join(parentDir, backupLeaf), nil
 }
 
 func embeddedFileExists(fsys fs.FS, basePath, relPath string) bool {
@@ -539,9 +591,14 @@ func embeddedFileExists(fsys fs.FS, basePath, relPath string) bool {
 	return err == nil
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+func fileExists(targetPath string) bool {
+	d, err := scionfs.Open(filepath.Dir(targetPath), scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return false
+	}
+	defer func() { _ = d.Close() }()
+	ok, err := d.Exists(filepath.Base(targetPath))
+	return err == nil && ok
 }
 
 func SummarizeHarnessConfigUpgradePlan(plan *HarnessConfigUpgradePlan) string {

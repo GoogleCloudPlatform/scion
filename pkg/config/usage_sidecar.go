@@ -19,11 +19,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path"
 	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"gopkg.in/yaml.v3"
 )
@@ -152,7 +152,17 @@ func ApplyUsageSidecarError(entry *HarnessConfigEntry, err error, where string) 
 // UsageSidecar nil.
 func ApplyUsageSidecarDir(entry *HarnessConfigEntry, dir string) {
 	p := filepath.Join(dir, UsageSidecarFile)
-	data, err := os.ReadFile(p)
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		ApplyUsageSidecarError(entry, err, p)
+		return
+	}
+	defer func() { _ = d.Close() }()
+
+	data, err := d.ReadFile(UsageSidecarFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}

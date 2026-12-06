@@ -17,6 +17,8 @@
 package privatefs
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +27,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // The unix implementation is the POSIX call sequence scion used before
@@ -217,14 +221,108 @@ func (t *Tree) ReadPrivate(rel string, max int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, max))
 }
 
-// WriteFile writes data to rel in place (os.WriteFile with mode 0600 for
-// Private): an existing file keeps its mode.
+// WriteFile replaces rel atomically without following symbolic links at any
+// component below the anchor: a temporary file created in the pinned parent
+// directory with p (mode 0600 for Private) is written, synced, and renamed
+// over rel. An existing symlink at rel or any intermediate directory is
+// refused with ErrReparsePoint.
 func (t *Tree) WriteFile(rel string, data []byte, p Protection) error {
-	path, err := t.path(rel)
+	comps, err := splitRel(rel)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, fileMode(p))
+	parentFD, err := unix.Open(t.anchor, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: t.anchor, Err: err}
+	}
+	defer func() { _ = unix.Close(parentFD) }()
+
+	curPath := t.anchor
+	for _, comp := range comps[:len(comps)-1] {
+		curPath = filepath.Join(curPath, comp)
+		nextFD, err := unix.Openat(parentFD, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+				var st unix.Stat_t
+				if serr := unix.Fstatat(parentFD, comp, &st, unix.AT_SYMLINK_NOFOLLOW); serr == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
+					return linkErr(curPath, syscall.ELOOP)
+				}
+			}
+			return linkErr(curPath, err)
+		}
+		_ = unix.Close(parentFD)
+		parentFD = nextFD
+	}
+
+	leaf := comps[len(comps)-1]
+	fullPath := filepath.Join(curPath, leaf)
+	var existing unix.Stat_t
+	if err := unix.Fstatat(parentFD, leaf, &existing, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		switch existing.Mode & unix.S_IFMT {
+		case unix.S_IFLNK:
+			return linkErr(fullPath, syscall.ELOOP)
+		case unix.S_IFDIR:
+			return &fs.PathError{Op: "write", Path: fullPath, Err: syscall.EISDIR}
+		}
+	} else if !errors.Is(err, syscall.ENOENT) {
+		return &fs.PathError{Op: "lstat", Path: fullPath, Err: err}
+	}
+
+	mode := uint32(fileMode(p))
+	var (
+		tmpFD   int
+		tmpName string
+	)
+	for range 32 {
+		var rnd [8]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return err
+		}
+		candidate := "." + leaf + "." + hex.EncodeToString(rnd[:]) + ".tmp"
+		fd, err := unix.Openat(parentFD, candidate, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
+		if err == nil {
+			tmpFD = fd
+			tmpName = candidate
+			break
+		}
+		if errors.Is(err, syscall.EEXIST) {
+			continue
+		}
+		return &fs.PathError{Op: "create", Path: filepath.Join(curPath, candidate), Err: err}
+	}
+	if tmpName == "" {
+		return &fs.PathError{Op: "create", Path: fullPath, Err: syscall.EEXIST}
+	}
+
+	tmpFile := os.NewFile(uintptr(tmpFD), filepath.Join(curPath, tmpName))
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmpFile.Close()
+			_ = unix.Unlinkat(parentFD, tmpName, 0)
+		}
+	}()
+
+	if p == Private {
+		if err := tmpFile.Chmod(0o600); err != nil {
+			return err
+		}
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := unix.Renameat(parentFD, tmpName, parentFD, leaf); err != nil {
+		_ = unix.Unlinkat(parentFD, tmpName, 0)
+		return &fs.PathError{Op: "rename", Path: fullPath, Err: err}
+	}
+	ok = true
+	return nil
 }
 
 // CreateTemp creates a new file in the directory relDir ("" for the

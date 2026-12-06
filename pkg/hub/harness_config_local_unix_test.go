@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -52,8 +53,9 @@ func localLinkedConfigYAMLTree(t *testing.T) string {
 	if err := os.Symlink(filepath.Join(outside, "config.yaml"), filepath.Join(parent, "claude-linked", "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	// The link target is valid: the unconfined loader accepts it.
-	if _, err := config.LoadHarnessConfigDir(filepath.Join(parent, "claude-linked")); err != nil {
+	// The link target itself is a valid harness-config, while loading through
+	// the symlinked config.yaml is refused by LoadHarnessConfigDir.
+	if _, err := config.LoadHarnessConfigDir(outside); err != nil {
 		t.Fatalf("fixture: the link target does not load: %v", err)
 	}
 	return parent
@@ -76,9 +78,16 @@ func localInRootLinkDir(t *testing.T) string {
 	if err := os.Symlink("home/side.yaml", filepath.Join(dir, config.AgentPluginsSidecarFile)); err != nil {
 		t.Fatal(err)
 	}
-	// The unconfined loader follows both links.
-	if hc, err := config.LoadHarnessConfigDir(dir); err != nil || hc.Name != "inroot-cfg" || hc.Config.AgentPluginsSidecar == nil {
-		t.Fatalf("fixture: the unconfined loader did not follow the in-root links (%+v, %v)", hc, err)
+	// Both targets exist through the symlinks, while LoadHarnessConfigDir
+	// refuses the symlinked config.yaml.
+	if _, err := os.ReadFile(filepath.Join(dir, "config.yaml")); err != nil {
+		t.Fatalf("fixture: config.yaml link target unreadable: %v", err)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, config.AgentPluginsSidecarFile)); err != nil {
+		t.Fatalf("fixture: sidecar link target unreadable: %v", err)
+	}
+	if _, err := config.LoadHarnessConfigDir(dir); !errors.Is(err, scionfs.ErrSymlink) {
+		t.Fatalf("fixture: LoadHarnessConfigDir(in-root symlink) = %v, want scionfs.ErrSymlink", err)
 	}
 	return dir
 }

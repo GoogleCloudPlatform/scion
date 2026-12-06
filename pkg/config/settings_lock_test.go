@@ -599,7 +599,14 @@ func TestMigrateSettingsFile_ReaderAlwaysFindsSettingsFile(t *testing.T) {
 		{"symlinked settings.yaml", "settings.yaml", legacyYAML, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "proj")
+			var dir string
+			if tc.symlink {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				dir = filepath.Join(home, GlobalDir)
+			} else {
+				dir = filepath.Join(t.TempDir(), "proj")
+			}
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -941,7 +948,12 @@ func TestCreateSettingsFileIfMissing(t *testing.T) {
 		}
 	})
 	t.Run("dangling symlink: target created, link kept", func(t *testing.T) {
-		dir := t.TempDir()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		dir := filepath.Join(home, GlobalDir)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
 		target := filepath.Join(t.TempDir(), "real-settings.yaml")
 		path := filepath.Join(dir, "settings.yaml")
 		if err := os.Symlink(target, path); err != nil {
