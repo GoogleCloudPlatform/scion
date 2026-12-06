@@ -79,11 +79,12 @@ func startOutcomeOf(err error) startOutcome {
 	// running.
 	var stillMissing *ErrEnvStillMissing
 	var quotaErr *startQuotaError
+	var homeFilesErr *homeFilesEnvGatherDeferredError
 	if errors.Is(err, errStartedStatusWrite) {
 		return startReleased // the start succeeded
 	}
 	switch {
-	case errors.As(err, &quotaErr):
+	case errors.As(err, &quotaErr), errors.As(err, &homeFilesErr):
 		return startReleased
 	case errors.Is(err, ErrLaunchInFlight), errors.As(err, &incomplete), errors.As(err, &stillMissing),
 		errors.Is(err, ErrLaunchInvalidPhase),
@@ -617,7 +618,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		// the registry is read only when the rest holds.
 		od, hasOptions := dispatcher.(startOptionsDispatcher)
 		async := opts.AcceptAsyncLaunch && hasOptions &&
-			(sd.wroteStarting() || opts.Kind == store.StartClaimRestart) &&
+			(sd.asyncStartEligible() || opts.Kind == store.StartClaimRestart) &&
 			s.asyncStartAllowed()
 		var res *StartDispatchResult
 		wakeForMessage := opts.Kind == store.StartClaimWake
@@ -625,6 +626,9 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		if wakeForMessage {
 			wakeReadyHoldTTL = s.messageReadyHoldTTL()
 		}
+		// Clear stale pre-dispatch ContainerStatus so only a fresh broker reply
+		// (local or cross-node) can report "created" (ptone/scion#2028 F1/CE-6).
+		agent.ContainerStatus = ""
 		dispatch := func(c context.Context) error {
 			if async {
 				kind := store.LaunchKindStart
@@ -658,11 +662,10 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			err = dispatch(dctx)
 		}
 		if err != nil {
-			if opts.Dispatch != nil && startOutcomeOf(err) == startUnconfirmed {
-				// The caller's hold (a restart's) outlives a start whose
-				// outcome is unknown (ptone/scion#5143): its reservation is
-				// kept, and the agent rests at stopped, until the start
-				// claim is settled.
+			if startOutcomeOf(err) == startUnconfirmed {
+				// Any start whose outcome is unknown keeps its reservations
+				// (and rests at stopped if beginStartDispatch wrote starting)
+				// until the start claim is settled (ptone/scion#5143, #2028 F3).
 				sd.keepForUnknownOutcome()
 			}
 			sd.rollback(ctx)
@@ -1060,13 +1063,30 @@ func (s *Server) publishAgentRow(ctx context.Context, agentID string) {
 // row reads starting.
 func (s *Server) writeStartedStatus(ctx context.Context, agent *store.Agent, clearRemnants bool) error {
 	phase := agent.Phase
-	switch state.Phase(phase) {
-	case "", state.PhaseCreated, state.PhaseProvisioning, state.PhaseStopped, state.PhaseSuspended, state.PhaseError, state.PhaseHalted, state.PhaseStarting:
-		phase = string(state.PhaseRunning)
+	freshBrokerCreated := agent.ContainerStatus == "created"
+	if freshBrokerCreated {
+		switch state.Phase(phase) {
+		case "", state.PhaseStopped, state.PhaseSuspended, state.PhaseError, state.PhaseHalted, state.PhaseStarting, state.PhaseRunning:
+			phase = string(state.PhaseCreated)
+		}
+	} else {
+		switch state.Phase(phase) {
+		case "", state.PhaseCreated, state.PhaseProvisioning, state.PhaseStopped, state.PhaseSuspended, state.PhaseError, state.PhaseHalted, state.PhaseStarting:
+			phase = string(state.PhaseRunning)
+		}
 	}
 	// StartWrite: a finalizing delete holds the row even with its lease
 	// expired, so a start that landed after it does not paint it running.
-	upd := store.AgentStatusUpdate{Phase: phase, ClearExit: true, ClearTerminalRemnants: clearRemnants, StartWrite: true}
+	// Restore: when the broker freshly echoed ContainerStatus=="created",
+	// allow stepping back from provisional PhaseStarting to created/provisioning
+	// past UpdateAgentStatus's pre-running monotonicity guard (ptone/scion#2028 CE-3).
+	upd := store.AgentStatusUpdate{
+		Phase:                 phase,
+		ClearExit:             true,
+		ClearTerminalRemnants: clearRemnants,
+		StartWrite:            true,
+		Restore:               freshBrokerCreated,
+	}
 	if agent.ContainerStatus != "" {
 		upd.ContainerStatus = agent.ContainerStatus
 	}

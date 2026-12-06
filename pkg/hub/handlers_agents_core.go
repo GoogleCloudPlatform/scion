@@ -4241,6 +4241,7 @@ func (s *Server) persistDispatchedStatus(ctx context.Context, agent *store.Agent
 		RuntimeState:       agent.RuntimeState,
 		Message:            agent.Message,
 		StartWrite:         true,
+		Restore:            agent.ContainerStatus == "created",
 		IfNotTerminalPhase: preserveTerminal,
 	}
 	if agent.Phase == string(state.PhaseRunning) {

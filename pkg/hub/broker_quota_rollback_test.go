@@ -187,14 +187,26 @@ func TestBrokerQuota_RollbackOnlyWhenCreated(t *testing.T) {
 	created, err := srv.checkAndReserveBrokerQuota(ctx, held)
 	require.NoError(t, err)
 	assert.False(t, created, "an existing reservation is not a new one")
-	srv.rollbackBrokerQuota(ctx, held, created)
+	if created {
+		_, _ = srv.releaseBrokerQuotaIf(ctx, held, store.AgentReleaseCond{
+			ExpectedRunID:    held.RunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		})
+	}
 	assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID))
 
 	created, err = srv.checkAndReserveBrokerQuota(ctx, fresh)
 	require.NoError(t, err)
 	assert.True(t, created)
 	require.EqualValues(t, 2, brokerReservationCount(t, s, broker.ID))
-	srv.rollbackBrokerQuota(ctx, fresh, created)
+	released, err := srv.releaseBrokerQuotaIf(ctx, fresh, store.AgentReleaseCond{
+		ExpectedRunID:    fresh.RunID,
+		NoStartKindClaim: true,
+		NotCounted:       true,
+	})
+	require.NoError(t, err)
+	assert.True(t, released)
 	assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID))
 }
 

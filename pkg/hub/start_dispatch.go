@@ -161,9 +161,15 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 	}
 	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
 	if err != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-		s.rollbackBrokerQuota(rctx, agent, reserved)
-		cancel()
+		if reserved {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			_, _ = s.releaseBrokerQuotaIf(rctx, agent, store.AgentReleaseCond{
+				ExpectedRunID:    agent.RunID,
+				NoStartKindClaim: true,
+				NotCounted:       true,
+			})
+			cancel()
+		}
 		return nil, err
 	}
 	d := &startDispatch{
@@ -175,16 +181,30 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 		reserved:          reserved,
 		projectReserved:   projectReserved,
 	}
-	if !isBrokerQuotaCountedPhase(agent.Phase) {
+	needsStarting := !isBrokerQuotaCountedPhase(agent.Phase) ||
+		agent.Phase == string(state.PhaseCreated) ||
+		agent.Phase == string(state.PhaseProvisioning) ||
+		(agent.Phase == string(state.PhaseRunning) && agent.ContainerStatus == "created" && agent.LastSeen.IsZero())
+	if needsStarting {
 		if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 			Phase:   string(state.PhaseStarting),
 			IfPhase: agent.Phase,
 		}); err != nil {
 			// ctx may be done (the caller's start abandoned, a client gone):
-			// release on a detached, bounded context, as rollback does.
+			// release conditionally on a detached, bounded context, as rollback
+			// does, so a racing start that reused the slot keeps it (N1).
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-			s.rollbackBrokerQuota(rctx, agent, reserved)
-			s.rollbackProjectQuota(rctx, agent, projectReserved)
+			cond := store.AgentReleaseCond{
+				ExpectedRunID:    agent.RunID,
+				NoStartKindClaim: true,
+				NotCounted:       true,
+			}
+			if reserved {
+				_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
+			}
+			if projectReserved {
+				_, _ = s.releaseProjectQuotaIf(rctx, agent, cond)
+			}
 			cancel()
 			if errors.Is(err, store.ErrPhaseMismatch) && s.deleteHoldsRow(ctx, agent.ID) {
 				// A delete claimed the row after it moved on from the
@@ -306,6 +326,7 @@ func (d *startDispatch) rollback(ctx context.Context) {
 	d.settled = true
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
 	defer cancel()
+	phaseRestored := true
 	if d.marked {
 		rctx := ctx
 		if d.unconfirmed {
@@ -325,15 +346,31 @@ func (d *startDispatch) rollback(ctx context.Context) {
 			su.Activity = d.priorActivity
 		}
 		err := d.s.store.UpdateAgentStatus(rctx, d.agent.ID, su)
-		if err != nil && !errors.Is(err, store.ErrPhaseMismatch) {
+		if errors.Is(err, store.ErrPhaseMismatch) {
+			// The row already moved off PhaseStarting (for example, a fast
+			// racing start wrote PhaseRunning): skip quota release altogether
+			// (ptone/scion#2028 F4).
+			phaseRestored = false
+		} else if err != nil {
 			d.s.agentLifecycleLog.Warn("start dispatch: failed to restore prior phase after failed dispatch",
 				"agent_id", d.agent.ID, "prior_phase", d.priorPhase, "error", err)
-		} else if err == nil && !heldMessageTargetPhaseEligible(d.priorPhase) {
+		} else if !heldMessageTargetPhaseEligible(d.priorPhase) {
 			d.s.expireHeldMessagesForAgent(rctx, d.agent.ID, holdFailReasonAgentStopped)
 		}
 	}
-	d.s.rollbackBrokerQuota(ctx, d.agent, d.reserved)
-	d.s.rollbackProjectQuota(ctx, d.agent, d.projectReserved)
+	if phaseRestored && (d.reserved || d.projectReserved) {
+		cond := store.AgentReleaseCond{
+			ExpectedRunID:    d.agent.RunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		}
+		if d.reserved {
+			_, _ = d.s.releaseBrokerQuotaIf(ctx, d.agent, cond)
+		}
+		if d.projectReserved {
+			_, _ = d.s.releaseProjectQuotaIf(ctx, d.agent, cond)
+		}
+	}
 }
 
 // reassertReservation re-records the agent's broker and project
@@ -356,10 +393,32 @@ func (d *startDispatch) reassertReservation(ctx context.Context) {
 }
 
 // wroteStarting reports whether beginStartDispatch attempted the
-// PhaseStarting write (the agent's phase was uncounted). The write may have
-// been dropped by the store's delete guard; see the contract, item 2.
+// PhaseStarting write (the agent's phase was uncounted, pre-dispatch, or
+// legacy running+created). The write may have been dropped by the store's
+// delete guard; see the contract, item 2.
 func (d *startDispatch) wroteStarting() bool {
 	return d != nil && d.marked
+}
+
+// isRestingPhase reports whether phase is a resting phase from which an
+// asynchronous start may begin (stopped, suspended, error, halted). Created
+// and provisioning are excluded so a first start of a provisioned agent stays
+// synchronous (ptone/scion#2028 CE-2).
+func isRestingPhase(phase string) bool {
+	switch state.Phase(phase) {
+	case state.PhaseStopped, state.PhaseSuspended, state.PhaseError, state.PhaseHalted:
+		return true
+	default:
+		return false
+	}
+}
+
+// asyncStartEligible reports whether this start began from a resting phase
+// and wrote PhaseStarting (decoupled from wroteStarting so writing
+// PhaseStarting for created/provisioning never opts them into async start,
+// ptone/scion#2028 CE-2).
+func (d *startDispatch) asyncStartEligible() bool {
+	return d != nil && d.marked && isRestingPhase(d.priorPhase)
 }
 
 // restingPhase returns the effective resting phase recorded when the

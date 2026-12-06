@@ -134,9 +134,20 @@ func TestCrossMemberAttach_HTTPRoutes(t *testing.T) {
 	bob := makeProjectMemberUser(t, s, project, tid("user-bob-xattach"), "Bob", store.GroupMemberRoleOwner)
 	createTestUserWithProjectRole(t, s, bob.ID, bob.Email, project.ID, store.ProjectRoleOwner)
 
+	broker := &store.RuntimeBroker{
+		ID: tid("broker-xattach"), Name: "XAttach Broker", Slug: "broker-xattach",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: store.BrokerStatusOnline,
+	}))
+	srv.SetDispatcher(&noopDispatcher{})
+
 	agent := &store.Agent{
 		ID: tid("alice-agent-xattach"), Slug: "alice-agent-xattach", Name: "Alice Agent",
-		ProjectID: project.ID, OwnerID: alice.ID, Phase: string(state.PhaseStopped),
+		ProjectID: project.ID, OwnerID: alice.ID, RuntimeBrokerID: broker.ID,
+		Phase: string(state.PhaseStopped),
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 

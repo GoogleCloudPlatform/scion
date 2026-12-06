@@ -78,15 +78,6 @@ func (s *Server) releaseProjectQuota(ctx context.Context, agent *store.Agent) {
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerProject, agent.ID)
 }
 
-// rollbackProjectQuota undoes a checkAndReserveProjectQuota reservation
-// after a failed admission, but only if that call created it.
-func (s *Server) rollbackProjectQuota(ctx context.Context, agent *store.Agent, created bool) {
-	if !created {
-		return
-	}
-	s.releaseProjectQuota(ctx, agent)
-}
-
 // releaseProjectQuotaIf releases agent's max_agents_per_project reservation
 // only if cond holds on the stored agent row, in one conditional store write
 // (store.ReleaseReservationIfAgent), as releaseBrokerQuotaIf does for the

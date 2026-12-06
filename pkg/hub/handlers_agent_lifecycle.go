@@ -1172,94 +1172,94 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 	switch action {
 	case api.AgentActionStart:
 		newPhase = string(state.PhaseRunning)
-		if dispatcher != nil && agent.RuntimeBrokerID != "" {
-			// Resume the harness session when the agent was suspended. An
-			// error-phase agent can also request a best-effort resume of its
-			// interrupted session by sending forceResume in the request body
-			// (mirrors resumeInPlaceDecision's forcedRecovery case for the
-			// create-agent resume path). This never applies to any other
-			// phase: a running agent must not be recreated out from under
-			// itself, and a stopped or halted agent restarts fresh even if
-			// asked to resume, matching the create-agent path's behavior.
-			var startReq AgentLifecycleStartRequest
-			if !decodeOptionalJSON(w, r, &startReq) {
-				return
-			}
-			if agent.IdleSuspendClaimActive {
-				s.waitForIdleSuspendBeforeUserStart(ctx, agent)
-			}
-			// rest is the effective resting phase (ptone/scion#4669): an error
-			// row that remembers the phase a failed asynchronous start began
-			// from resumes as that phase would (a suspended memory resumes
-			// its session). It is a local only; agent.Phase is not changed.
-			rest := store.EffectiveRestingPhase(agent)
-			forcedRecovery := agent.Phase == string(state.PhaseError) && rest == string(state.PhaseError) && startReq.ForceResume
-			if forcedRecovery {
-				s.agentLifecycleLog.Warn("Force-resuming agent from error phase via lifecycle start",
-					"agent_id", agent.ID, "agent", agent.Name, "container_status", agent.ContainerStatus)
-			}
-			resume := rest == string(state.PhaseSuspended) || forcedRecovery || agent.IdleSuspendClaimActive
-			// Flat placement pre-check: a stale pin is refused before the
-			// reservation, the run intent and any credential or run-ID
-			// write.
-			if err := s.checkPinnedPlacement(agent); err != nil {
-				if !writeRuntimeTargetRefusal(w, err) {
-					writeErrorFromErr(w, err, "")
-				}
-				return
-			}
-			if err := s.checkBrokerPolicyForStart(ctx, agent); err != nil {
-				if !writeBrokerPolicyError(w, r, err) {
-					writeErrorFromErr(w, err, "")
-				}
-				return
-			}
-			// Raw-token budget & unmeasured-harness admission gate (Tokenomics P3.2 B1)
-			// before acquiring start claims or capacity so a refused start leaves the agent untouched.
-			if err := s.checkTokenBudgetAdmission(ctx, agent, nil); err != nil {
-				if !writeTokenBudgetAdmissionError(w, err) {
-					writeErrorFromErr(w, err, "")
-				}
-				return
-			}
-			// From here the start no longer follows the client
-			// (ptone/scion#1961): a client that gives up must not cancel the
-			// broker launch, the rollback or the final status write. The
-			// dispatch is bounded by syncDispatch (SyncDispatchBound).
-			ctx = detachLaunchFromClient(ctx)
-			// The response waits on that dispatch for up to
-			// syncDispatchTimeout: extend this request's write deadline to
-			// cover it (ptone/scion#3890, as ptone/scion#3850 did for create).
-			extendWriteDeadlineForSyncDispatch(ctx, w, s.config.WriteTimeout)
-			// The start runs under a start claim, which records run intent
-			// running (it stays running if the dispatch fails: a failed
-			// start is still a start the user asked for). startAgentCore
-			// re-reserves the per-broker ceiling before dispatch, exactly
-			// as create does (ptone/scion#1963), marks an uncounted agent
-			// starting so the quota reconcile keeps the slot
-			// (ptone/scion#2014), rolls back the phase and a reservation it
-			// made when the start fails (ptone/scion#1978), and writes the
-			// started status while the claim is held.
-			startFromRest = !isBrokerQuotaCountedPhase(agent.Phase)
-			dispatchErr = s.startAgentCore(ctx, agent, StartOpts{Kind: store.StartClaimUser, Resume: resume, SyncDispatchBound: true,
-				BudgetChecked: true, AcceptAsyncLaunch: startReq.AcceptAsyncLaunch, OnLaunchAccepted: onLaunchAccepted})
-			if dispatchErr == nil && launchAccepted {
-				s.writeLaunchAccepted(ctx, w, agent, dispatchWarns.Warnings())
-				return
-			}
-			startDispatched = dispatchErr == nil || errors.Is(dispatchErr, errStartedStatusWrite)
-			if dispatchErr == nil {
-				startStatusWritten = true
-				newPhase = agent.Phase
-			} else if errors.Is(dispatchErr, errStartedStatusWrite) {
-				// The start succeeded; only its status write failed. The
-				// handler's own status write below runs and answers as
-				// before if it fails too.
-				dispatchErr = nil
-			}
-		} else if _, err := s.recordRunIntent(ctx, agent, store.RunIntentRunning); err != nil {
-			writeRunIntentError(w, err, agent.ID)
+		if dispatcher == nil || agent.RuntimeBrokerID == "" {
+			writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+				"cannot start agent: no runtime broker available", nil)
 			return
+		}
+		// Resume the harness session when the agent was suspended. An
+		// error-phase agent can also request a best-effort resume of its
+		// interrupted session by sending forceResume in the request body
+		// (mirrors resumeInPlaceDecision's forcedRecovery case for the
+		// create-agent resume path). This never applies to any other
+		// phase: a running agent must not be recreated out from under
+		// itself, and a stopped or halted agent restarts fresh even if
+		// asked to resume, matching the create-agent path's behavior.
+		var startReq AgentLifecycleStartRequest
+		if !decodeOptionalJSON(w, r, &startReq) {
+			return
+		}
+		if agent.IdleSuspendClaimActive {
+			s.waitForIdleSuspendBeforeUserStart(ctx, agent)
+		}
+		// rest is the effective resting phase (ptone/scion#4669): an error
+		// row that remembers the phase a failed asynchronous start began
+		// from resumes as that phase would (a suspended memory resumes
+		// its session). It is a local only; agent.Phase is not changed.
+		rest := store.EffectiveRestingPhase(agent)
+		forcedRecovery := agent.Phase == string(state.PhaseError) && rest == string(state.PhaseError) && startReq.ForceResume
+		if forcedRecovery {
+			s.agentLifecycleLog.Warn("Force-resuming agent from error phase via lifecycle start",
+				"agent_id", agent.ID, "agent", agent.Name, "container_status", agent.ContainerStatus)
+		}
+		resume := rest == string(state.PhaseSuspended) || forcedRecovery || agent.IdleSuspendClaimActive
+		// Flat placement pre-check: a stale pin is refused before the
+		// reservation, the run intent and any credential or run-ID
+		// write.
+		if err := s.checkPinnedPlacement(agent); err != nil {
+			if !writeRuntimeTargetRefusal(w, err) {
+				writeErrorFromErr(w, err, "")
+			}
+			return
+		}
+		if err := s.checkBrokerPolicyForStart(ctx, agent); err != nil {
+			if !writeBrokerPolicyError(w, r, err) {
+				writeErrorFromErr(w, err, "")
+			}
+			return
+		}
+		// Raw-token budget & unmeasured-harness admission gate (Tokenomics P3.2 B1)
+		// before acquiring start claims or capacity so a refused start leaves the agent untouched.
+		if err := s.checkTokenBudgetAdmission(ctx, agent, nil); err != nil {
+			if !writeTokenBudgetAdmissionError(w, err) {
+				writeErrorFromErr(w, err, "")
+			}
+			return
+		}
+		// From here the start no longer follows the client
+		// (ptone/scion#1961): a client that gives up must not cancel the
+		// broker launch, the rollback or the final status write. The
+		// dispatch is bounded by syncDispatch (SyncDispatchBound).
+		ctx = detachLaunchFromClient(ctx)
+		// The response waits on that dispatch for up to
+		// syncDispatchTimeout: extend this request's write deadline to
+		// cover it (ptone/scion#3890, as ptone/scion#3850 did for create).
+		extendWriteDeadlineForSyncDispatch(ctx, w, s.config.WriteTimeout)
+		// The start runs under a start claim, which records run intent
+		// running (it stays running if the dispatch fails: a failed
+		// start is still a start the user asked for). startAgentCore
+		// re-reserves the per-broker ceiling before dispatch, exactly
+		// as create does (ptone/scion#1963), marks an uncounted agent
+		// starting so the quota reconcile keeps the slot
+		// (ptone/scion#2014), rolls back the phase and a reservation it
+		// made when the start fails (ptone/scion#1978), and writes the
+		// started status while the claim is held.
+		startFromRest = !isBrokerQuotaCountedPhase(agent.Phase)
+		dispatchErr = s.startAgentCore(ctx, agent, StartOpts{Kind: store.StartClaimUser, Resume: resume, SyncDispatchBound: true,
+			BudgetChecked: true, AcceptAsyncLaunch: startReq.AcceptAsyncLaunch, OnLaunchAccepted: onLaunchAccepted})
+		if dispatchErr == nil && launchAccepted {
+			s.writeLaunchAccepted(ctx, w, agent, dispatchWarns.Warnings())
+			return
+		}
+		startDispatched = dispatchErr == nil || errors.Is(dispatchErr, errStartedStatusWrite)
+		if dispatchErr == nil {
+			startStatusWritten = true
+			newPhase = agent.Phase
+		} else if errors.Is(dispatchErr, errStartedStatusWrite) {
+			// The start succeeded; only its status write failed. The
+			// handler's own status write below runs and answers as
+			// before if it fails too.
+			dispatchErr = nil
 		}
 	case api.AgentActionStop:
 		newPhase = string(state.PhaseStopped)
@@ -1352,7 +1352,11 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		return
 	case api.AgentActionRestart:
 		newPhase = string(state.PhaseRunning)
-		hasBroker := dispatcher != nil && agent.RuntimeBrokerID != ""
+		if dispatcher == nil || agent.RuntimeBrokerID == "" {
+			writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+				"cannot restart agent: no runtime broker available", nil)
+			return
+		}
 		// The optional body's AcceptAsyncLaunch opts the start leg in to
 		// an asynchronous start (ptone/scion#4669). A restart never
 		// rejected a body, so one that cannot be decoded is ignored, as
@@ -1362,83 +1366,81 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			restartReq = AgentLifecycleStartRequest{}
 		}
 		var restartClaim *startClaimRun
-		if hasBroker {
-			// As for start: from here the restart no longer follows the
-			// client (ptone/scion#1961). Each leg is bounded by
-			// syncDispatch.
-			ctx = detachLaunchFromClient(ctx)
-			// The response waits on both legs: extend this request's write
-			// deadline to cover them (ptone/scion#3890).
-			extendWriteDeadline(ctx, w, s.config.WriteTimeout, restartWriteBudget())
-			// Refuse before the stop leg: otherwise a broker that cannot run
-			// the project's workspace sharing mode would have the agent
-			// stopped and then the start refused (design #2703 D3).
-			if !s.requireWorkspaceModeBrokerCapabilityForAgent(ctx, w, agent) {
-				return
+		// As for start: from here the restart no longer follows the
+		// client (ptone/scion#1961). Each leg is bounded by
+		// syncDispatch.
+		ctx = detachLaunchFromClient(ctx)
+		// The response waits on both legs: extend this request's write
+		// deadline to cover them (ptone/scion#3890).
+		extendWriteDeadline(ctx, w, s.config.WriteTimeout, restartWriteBudget())
+		// Refuse before the stop leg: otherwise a broker that cannot run
+		// the project's workspace sharing mode would have the agent
+		// stopped and then the start refused (design #2703 D3).
+		if !s.requireWorkspaceModeBrokerCapabilityForAgent(ctx, w, agent) {
+			return
+		}
+		// Flat placement pre-check, before the broker cap check, the
+		// start claim, the run intent and the stop leg: a refused
+		// restart never stops the agent.
+		if err := s.checkPinnedPlacement(agent); err != nil {
+			if !writeRuntimeTargetRefusal(w, err) {
+				writeErrorFromErr(w, err, "")
 			}
-			// Flat placement pre-check, before the broker cap check, the
-			// start claim, the run intent and the stop leg: a refused
-			// restart never stops the agent.
-			if err := s.checkPinnedPlacement(agent); err != nil {
-				if !writeRuntimeTargetRefusal(w, err) {
+			return
+		}
+		if err := s.checkBrokerPolicyForStart(ctx, agent); err != nil {
+			if !writeBrokerPolicyError(w, r, err) {
+				writeErrorFromErr(w, err, "")
+			}
+			return
+		}
+		// Raw-token budget & unmeasured-harness admission gate (Tokenomics P3.2 B1)
+		// before the stop leg so a refused restart leaves the running agent untouched.
+		if err := s.checkTokenBudgetAdmission(ctx, agent, nil); err != nil {
+			if !writeTokenBudgetAdmissionError(w, err) {
+				writeErrorFromErr(w, err, "")
+			}
+			return
+		}
+		// Check the broker cap before the start claim, the run intent
+		// write and the stop leg (ptone/scion#2010): a restart refused
+		// at the cap must leave the agent as it was, with its container
+		// up and its run intent untouched, not stopped and then
+		// answered with 429. The reservation is held across both legs
+		// (ptone/scion#1978): releasing it after the stop leg and
+		// re-reserving before the start leg would let another start
+		// take the slot in between. This reserve is a no-op for an
+		// agent that already holds one, and applies the cap to an
+		// agent that does not (for example, a stopped agent), which
+		// is also marked starting until the start leg settles, so the
+		// quota reconcile keeps the slot (ptone/scion#2014).
+		var err error
+		if sd, err = s.reserveStartCapacity(ctx, agent); err != nil {
+			if !s.writeStartClaimError(ctx, w, err, agent.ID) && !writeStartQuotaError(w, err) {
+				writeErrorFromErr(w, err, "")
+			}
+			return
+		}
+		// A restart leaves the agent running. Its start claim (which
+		// records that intent) is taken before the stop leg, so no
+		// other start runs between the stop and the start. A refused
+		// claim undoes the capacity hold.
+		if s.startClaimsEnabled() {
+			run, err := s.acquireStartClaim(ctx, agent, store.StartClaimRestart)
+			if err != nil {
+				sd.rollback(ctx)
+				if !s.writeStartClaimError(ctx, w, err, agent.ID) {
 					writeErrorFromErr(w, err, "")
 				}
 				return
 			}
-			if err := s.checkBrokerPolicyForStart(ctx, agent); err != nil {
-				if !writeBrokerPolicyError(w, r, err) {
-					writeErrorFromErr(w, err, "")
+			restartClaim = run
+			// Released on every return that does not reach the start leg.
+			defer func() {
+				if restartClaim != nil {
+					restartClaim.finish(startReleased)
 				}
-				return
-			}
-			// Raw-token budget & unmeasured-harness admission gate (Tokenomics P3.2 B1)
-			// before the stop leg so a refused restart leaves the running agent untouched.
-			if err := s.checkTokenBudgetAdmission(ctx, agent, nil); err != nil {
-				if !writeTokenBudgetAdmissionError(w, err) {
-					writeErrorFromErr(w, err, "")
-				}
-				return
-			}
-			// Check the broker cap before the start claim, the run intent
-			// write and the stop leg (ptone/scion#2010): a restart refused
-			// at the cap must leave the agent as it was, with its container
-			// up and its run intent untouched, not stopped and then
-			// answered with 429. The reservation is held across both legs
-			// (ptone/scion#1978): releasing it after the stop leg and
-			// re-reserving before the start leg would let another start
-			// take the slot in between. This reserve is a no-op for an
-			// agent that already holds one, and applies the cap to an
-			// agent that does not (for example, a stopped agent), which
-			// is also marked starting until the start leg settles, so the
-			// quota reconcile keeps the slot (ptone/scion#2014).
-			var err error
-			if sd, err = s.reserveStartCapacity(ctx, agent); err != nil {
-				if !s.writeStartClaimError(ctx, w, err, agent.ID) && !writeStartQuotaError(w, err) {
-					writeErrorFromErr(w, err, "")
-				}
-				return
-			}
-			// A restart leaves the agent running. Its start claim (which
-			// records that intent) is taken before the stop leg, so no
-			// other start runs between the stop and the start. A refused
-			// claim undoes the capacity hold.
-			if s.startClaimsEnabled() {
-				run, err := s.acquireStartClaim(ctx, agent, store.StartClaimRestart)
-				if err != nil {
-					sd.rollback(ctx)
-					if !s.writeStartClaimError(ctx, w, err, agent.ID) {
-						writeErrorFromErr(w, err, "")
-					}
-					return
-				}
-				restartClaim = run
-				// Released on every return that does not reach the start leg.
-				defer func() {
-					if restartClaim != nil {
-						restartClaim.finish(startReleased)
-					}
-				}()
-			}
+			}()
 		}
 		// A restart leaves the agent running: record that before the stop
 		// leg (with start claims, the restart's claim recorded it).
@@ -1449,7 +1451,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 				return
 			}
 		}
-		if hasBroker {
+		{
 			// Restart is implemented as stop + start so that env vars
 			// (API keys, secrets) are re-resolved from Hub storage.
 			// The broker already answers a stop of an exited or absent
@@ -1666,6 +1668,16 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 	// phase-transition clear in UpdateAgentStatus does not catch when the
 	// agent was already running (not stopped/error) at dispatch time.
 	if action == api.AgentActionStart || action == api.AgentActionRestart {
+		freshBrokerCreated := agent.ContainerStatus == "created"
+		if freshBrokerCreated {
+			if agent.Phase == string(state.PhaseProvisioning) {
+				statusUpdate.Phase = agent.Phase
+			} else {
+				statusUpdate.Phase = string(state.PhaseCreated)
+			}
+			newPhase = statusUpdate.Phase
+			statusUpdate.Restore = true
+		}
 		if agent.ContainerStatus != "" {
 			statusUpdate.ContainerStatus = agent.ContainerStatus
 		}
