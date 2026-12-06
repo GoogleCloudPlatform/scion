@@ -1211,8 +1211,6 @@ func (s *Server) writeAndValidateTriggerSubject(w http.ResponseWriter, ctx conte
 			"field":    "subject",
 			"category": "dialect",
 			"message":  err.Error(),
-			"line":     1,
-			"column":   1,
 		})
 		return "", "", "", 0, false
 	}

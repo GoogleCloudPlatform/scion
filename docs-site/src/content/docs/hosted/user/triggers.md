@@ -196,7 +196,7 @@ Guard optional fields with `has(...)` (for example `has(event.payload) && has(ev
 #### Typed facts
 
 - **Static field checking and scope errors:** Field selects on `event` (`trigger.Event`) and nested `trigger_chat.*` objects are checked at authoring time. Unknown fields and paths invisible in `trigger_chat` (such as content-only fields) return HTTP `400 invalid_rule` with line/column positions and the scope-naming reason.
-- **`dyn()` erasure:** Applying `dyn(...)` to a declared object type (such as `dyn(event)` or `dyn(event.message)`) produces an advisory authoring warning (`dyn_on_declared_object`) rather than a hard error because static field checking is lost; at runtime, `dyn` erasure fails closed (`missing_input` on unknown or absent fields, never a zero value).
+- **`dyn()` erasure:** Applying `dyn(...)` to a declared object type (such as `dyn(event)` or `dyn(event.message)`) produces an advisory authoring warning (`dyn_on_declared_object`), returned when a rule is saved (on create/update only, never on list/get), rather than a hard error because static field checking is lost; at runtime, `dyn` erasure fails closed (`missing_input` on unknown or absent fields, never a zero value).
 - **Fail-closed equality (`x != x` for undeclared objects):** Equality on typed objects compares declared fields only. If an object value's type is not declared in the environment, equality fails closed and returns `false` even for self-comparison, so `x != x` evaluates to `true` for undeclared objects.
 
 ### System One elements

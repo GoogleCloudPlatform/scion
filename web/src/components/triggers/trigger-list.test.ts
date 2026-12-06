@@ -1654,4 +1654,89 @@ describe('scion-trigger-list', () => {
 
     el.remove();
   });
+
+  it('omits position badge on subject dialect 400 invalid_rule without line/column', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/triggers/dialects')) {
+        return Promise.resolve(jsonResponse({ dialects: [{ dialect: 'cel', admitted: true }] }));
+      }
+      if (method === 'GET' && url.includes('/triggers')) {
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      }
+      if (method === 'POST' && url.includes('/triggers')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 'invalid_rule',
+                message: 'invalid subject dialect: unsupported dialect',
+                details: {
+                  field: 'subject',
+                  category: 'dialect',
+                  message: 'unsupported dialect',
+                },
+              },
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-v3';
+    el.endpoints = [
+      {
+        id: 'ep-1',
+        projectId: 'proj-v3',
+        name: 'deploys',
+        url: 'https://hub.example/api/v1/hooks/ep-1',
+        auth: 'hmac',
+        signatureMode: 'scion_v1',
+        maxBodyBytes: 65536,
+        replayWindowSeconds: 300,
+        secretVersion: 1,
+        configVersion: 1,
+        status: 'active',
+        receiveCount: 0,
+        rejectCount: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+    el.agents = [{ id: 'ag-1', name: 'lead' }];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const internal = el as unknown as {
+      openCreateDialog: () => void;
+      submitTriggerForm: () => Promise<void>;
+      formName: string;
+      formSourceId: string;
+      formSubjectExpr: string;
+      subjectError: { line?: number; column?: number; category?: string; message: string } | null;
+    };
+    internal.openCreateDialog();
+    internal.formName = 'bad-subject-dialect';
+    internal.formSourceId = 'ep-1';
+    internal.formSubjectExpr = 'event.subject';
+    await el.updateComplete;
+
+    await internal.submitTriggerForm();
+    await el.updateComplete;
+
+    expect(internal.subjectError).toEqual({
+      category: 'dialect',
+      message: 'unsupported dialect',
+    });
+    const subjErr = el.shadowRoot?.querySelector('[data-subject-error]');
+    expect(subjErr).not.toBeNull();
+    expect(subjErr?.querySelector('.inline-rule-error-pos')).toBeNull();
+    expect(subjErr?.textContent).toContain('[dialect] unsupported dialect');
+
+    el.remove();
+  });
 });

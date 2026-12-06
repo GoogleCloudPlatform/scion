@@ -4272,6 +4272,21 @@ func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	assert.Equal(t, "event.message.context.conversation.unmentioned_agent_slugs", sb.Details["path"])
 	assert.Contains(t, sb.Details["message"], "is not visible in trigger_chat")
 
+	// 2b. Invalid subject dialect omits placeholder line/column position keys.
+	badSubjDialectRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:    "invalid-subject-dialect",
+		Source:  TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Subject: &TriggerSubjectSpec{Dialect: "bad dialect!", Expr: `event.subject`},
+		Action:  TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusBadRequest, badSubjDialectRec.Code, badSubjDialectRec.Body.String())
+	sbd := decodeTriggerRuleError(t, badSubjDialectRec)
+	assert.Equal(t, ErrCodeInvalidRule, sbd.Code)
+	assert.Equal(t, "subject", sbd.Details["field"])
+	assert.Equal(t, "dialect", sbd.Details["category"])
+	assert.NotContains(t, sbd.Details, "line")
+	assert.NotContains(t, sbd.Details, "column")
+
 	// 3. dyn() on declared object type returns HTTP 201 (advisory, NOT 400) with warnings[].
 	dynRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "dyn-advisory-create",
