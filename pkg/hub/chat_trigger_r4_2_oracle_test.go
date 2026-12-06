@@ -591,8 +591,8 @@ func TestChatTriggerR4_2_BrokerInboundRouted_EmitsOnceNoDoubleEmit(t *testing.T)
 //     origin == "agent", event.target == agent2 (arch-go-v1).
 //   - Delegated agent copy stays origin == "agent" (arch-go-v1 pin (d)).
 //   - Dedup pins (arch-go-v1 pin (b)):
-//       * primary in group A + copy in group B => 2 events;
-//       * duplicate copy in group A (FanoutCopy=true or ErrAlreadyExists) => 1 event, 0 audits.
+//   - primary in group A + copy in group B => 2 events;
+//   - duplicate copy in group A (FanoutCopy=true or ErrAlreadyExists) => 1 event, 0 audits.
 //   - Non-copy direct agent DM (copyIntent=false) emits 0 events.
 func TestChatTriggerR4_2_MentionCopy_EmitsStandaloneAndNoDoubleEmit(t *testing.T) {
 	ctx := context.Background()
