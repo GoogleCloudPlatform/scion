@@ -78,7 +78,7 @@ var requestPathSites = []requestPathSite{
 	{"admin_settings.go", "Server.handlePutServerConfig", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url passed to validateContentURLRequest for host-conflict validation; never logged"},
 	{"admin_settings_db.go", "Server.handlePutServerConfigDB", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url passed to validateContentURLRequest for host-conflict validation; never logged"},
 	{"public_ingress.go", "Server.WarnPublicIngressNotInEffect", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url checked for non-emptiness; never logged"},
-	{"public_ingress.go", "Server.publicIngressRole", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url validated and parsed as a hostguard origin; never logged"},
+	{"public_ingress.go", "publicIngressURLInEffect", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url validated, conflict-checked, and parsed as a hostguard origin; never logged"},
 	{"public_ingress.go", "Server.writePublicIngressDenied", "URL.Path", 1, "sanitized and rendered into Option 4D click-through link (query dropped, fixed origin, html/template escaped); denied path logged via logging.RequestPath"},
 	{"public_ingress.go", "buildPublicIngressClickThroughLink", "URL(bare)", 1, "not a request URL: constructs fixed-origin url.URL for Option 4D click-through link; never logged"},
 	{"public_ingress.go", "parseValidPublicHubOrigin", "URL(bare)", 2, "not a request URL: parses server.hub.public_url origin for Option 4D click-through link; never logged"},

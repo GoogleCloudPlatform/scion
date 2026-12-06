@@ -373,8 +373,14 @@ func TestPublicIngress_AllowlistPositivePaths(t *testing.T) {
 		}
 
 		// Disabling the webhooks category causes HostRoleGuard to return 404.
+		srv.mu.Lock()
 		srv.config.PublicIngress.DisabledCategories = []string{config.PublicIngressCategoryWebhooks}
-		t.Cleanup(func() { srv.config.PublicIngress.DisabledCategories = nil })
+		srv.mu.Unlock()
+		t.Cleanup(func() {
+			srv.mu.Lock()
+			srv.config.PublicIngress.DisabledCategories = nil
+			srv.mu.Unlock()
+		})
 		reqDisabled := httptest.NewRequest(http.MethodPost, piTestPublicOrigin+"/api/v1/webhooks/jira", bytes.NewReader(jiraPayload))
 		reqDisabled.Host = piTestPublicHost
 		reqDisabled.Header.Set("Content-Type", "application/json")
