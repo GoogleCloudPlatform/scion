@@ -837,5 +837,297 @@ describe('scion-admin-chat-retention', () => {
         vi.useRealTimers();
       }
     });
+
+    it('stops polling preview with an error after 5 consecutive non-2xx responses', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-500', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-500')) {
+            pollCalls++;
+            return Promise.resolve(json({ error: 'internal' }, 500));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(16000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.preview-error')?.textContent).toContain(
+          'Failed to check preview status (HTTP 500).'
+        );
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops polling preview with an error after 5 consecutive network errors', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-net', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-net')) {
+            pollCalls++;
+            return Promise.reject(new TypeError('network down'));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(16000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.preview-error')?.textContent).toContain(
+          'Lost contact while checking preview status.'
+        );
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('resets preview consecutive error count on a successful poll between failures', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-reset', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-reset')) {
+            pollCalls++;
+            if (pollCalls <= 4) return Promise.resolve(json({ error: 'err' }, 502));
+            if (pollCalls === 5) return Promise.resolve(json({ status: 'running' }));
+            if (pollCalls <= 9) return Promise.resolve(json({ error: 'err' }, 502));
+            return Promise.resolve(json({ status: 'ok' }));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(24000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(10);
+        expect(q(el, '.preview-error')).toBeNull();
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers preview polling after a single transient failure', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-transient', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-transient')) {
+            pollCalls++;
+            if (pollCalls === 1) return Promise.resolve(json({ error: 'transient' }, 503));
+            return Promise.resolve(json({ status: 'ok' }));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(6000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(2);
+        expect(q(el, '.preview-error')).toBeNull();
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops polling manual run with an error after 5 consecutive non-2xx responses', async () => {
+      vi.useFakeTimers();
+      try {
+        current = settings({ enabled: true, messages_retention_days: 90 });
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-run/run')) {
+            return Promise.resolve(json({ runId: 'run-503', status: 'running' }));
+          }
+          if (path.includes('/runs/run-503')) {
+            pollCalls++;
+            return Promise.resolve(json({ error: 'unavailable' }, 503));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-manual')?.click();
+        await el.updateComplete;
+        q(el, '.manual-run-confirm')?.click();
+        await vi.advanceTimersByTimeAsync(16000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.manual-run-error')?.textContent).toContain(
+          'Failed to check chat retention run status (HTTP 503).'
+        );
+        expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops polling manual run with an error after 5 consecutive network errors', async () => {
+      vi.useFakeTimers();
+      try {
+        current = settings({ enabled: true, messages_retention_days: 90 });
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-run/run')) {
+            return Promise.resolve(json({ runId: 'run-net', status: 'running' }));
+          }
+          if (path.includes('/runs/run-net')) {
+            pollCalls++;
+            return Promise.reject(new TypeError('network down'));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-manual')?.click();
+        await el.updateComplete;
+        q(el, '.manual-run-confirm')?.click();
+        await vi.advanceTimersByTimeAsync(16000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.manual-run-error')?.textContent).toContain(
+          'Lost contact while checking chat retention run status.'
+        );
+        expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('resets manual run consecutive error count on a successful poll between failures', async () => {
+      vi.useFakeTimers();
+      try {
+        current = settings({ enabled: true, messages_retention_days: 90 });
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-run/run')) {
+            return Promise.resolve(json({ runId: 'run-reset', status: 'running' }));
+          }
+          if (path.includes('/runs/run-reset')) {
+            pollCalls++;
+            if (pollCalls <= 4) return Promise.resolve(json({ error: 'err' }, 500));
+            if (pollCalls === 5) return Promise.resolve(json({ status: 'running' }));
+            if (pollCalls <= 9) return Promise.resolve(json({ error: 'err' }, 500));
+            return Promise.resolve(json({ status: 'ok' }));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-manual')?.click();
+        await el.updateComplete;
+        q(el, '.manual-run-confirm')?.click();
+        await vi.advanceTimersByTimeAsync(24000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(10);
+        expect(q(el, '.manual-run-error')).toBeNull();
+        expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers manual run polling after a single transient failure', async () => {
+      vi.useFakeTimers();
+      try {
+        current = settings({ enabled: true, messages_retention_days: 90 });
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-run/run')) {
+            return Promise.resolve(json({ runId: 'run-transient', status: 'running' }));
+          }
+          if (path.includes('/runs/run-transient')) {
+            pollCalls++;
+            if (pollCalls === 1) return Promise.reject(new TypeError('transient'));
+            return Promise.resolve(json({ status: 'ok' }));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-manual')?.click();
+        await el.updateComplete;
+        q(el, '.manual-run-confirm')?.click();
+        await vi.advanceTimersByTimeAsync(6000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(2);
+        expect(q(el, '.manual-run-error')).toBeNull();
+        expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

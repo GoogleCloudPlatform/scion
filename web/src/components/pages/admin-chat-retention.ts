@@ -42,16 +42,13 @@ import {
 import { formatInstantWithZone } from '../../utils/time.js';
 import { formatNumber } from '../../utils/format-number.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
-import { maintenanceRunFailureMessage } from './admin-decision-retention.js';
+import { OP_POLL_MS, pollMaintenanceOperationStep } from './admin-decision-retention.js';
 
 const API_PATH = '/api/v1/admin/chat-retention';
 const PREVIEW_OP = 'chat-retention-preview';
 const MANUAL_RUN_OP = 'chat-retention-run';
 const PREVIEW_RUN_PATH = `/api/v1/admin/maintenance/operations/${PREVIEW_OP}/run`;
 const MANUAL_RUN_PATH = `/api/v1/admin/maintenance/operations/${MANUAL_RUN_OP}/run`;
-/** How often a started preview or manual run is checked, and for how long at most. */
-const PREVIEW_POLL_MS = 2000;
-const PREVIEW_POLL_MAX = 900;
 
 /** Sweep tuning, as pkg/hub/admin_chat_retention.go sends it. */
 export interface ChatRetentionSweep {
@@ -728,32 +725,30 @@ export class ScionAdminChatRetention extends LitElement {
     }
   }
 
-  private pollPreview(runId: string, attempt: number): void {
+  private pollPreview(runId: string, attempt: number, consecutiveErrors = 0): void {
     this.stopPreviewPoll();
     this.previewPoll = setTimeout(() => {
       this.previewPoll = null;
       void (async () => {
-        let running = attempt + 1 < PREVIEW_POLL_MAX;
-        try {
-          const res = await apiFetch(
-            `/api/v1/admin/maintenance/operations/${PREVIEW_OP}/runs/${encodeURIComponent(runId)}`
-          );
-          if (res.ok) {
-            const run = (await res.json()) as { status?: string };
-            running = running && run.status === 'running';
-          }
-        } catch {
-          // Try again on the next check.
-        }
+        const result = await pollMaintenanceOperationStep({
+          op: PREVIEW_OP,
+          runId,
+          attempt,
+          consecutiveErrors,
+          label: 'preview',
+        });
         if (!this.isConnected) return;
-        if (running) {
-          this.pollPreview(runId, attempt + 1);
+        if (result.error) {
+          this.previewError = result.error;
+        }
+        if (result.running) {
+          this.pollPreview(runId, attempt + 1, result.consecutiveErrors);
           return;
         }
         this.previewRunning = false;
         await this.loadHistory();
       })();
-    }, PREVIEW_POLL_MS);
+    }, OP_POLL_MS);
   }
 
   private async startManualRun(): Promise<void> {
@@ -783,42 +778,31 @@ export class ScionAdminChatRetention extends LitElement {
     }
   }
 
-  private pollManualRun(runId: string, attempt: number): void {
+  private pollManualRun(runId: string, attempt: number, consecutiveErrors = 0): void {
     this.stopManualRunPoll();
     this.manualRunPoll = setTimeout(() => {
       this.manualRunPoll = null;
       void (async () => {
-        let running = attempt + 1 < PREVIEW_POLL_MAX;
-        try {
-          const res = await apiFetch(
-            `/api/v1/admin/maintenance/operations/${MANUAL_RUN_OP}/runs/${encodeURIComponent(runId)}`
-          );
-          if (res.ok) {
-            const run = (await res.json().catch(() => null)) as {
-              status?: string;
-              result?: unknown;
-              error?: string;
-              log?: string;
-            } | null;
-            if (run?.status === 'failed') {
-              this.manualRunError = maintenanceRunFailureMessage(run, 'Chat retention run failed.');
-              running = false;
-            } else {
-              running = running && run?.status === 'running';
-            }
-          }
-        } catch {
-          // Try again on the next check.
-        }
+        const result = await pollMaintenanceOperationStep({
+          op: MANUAL_RUN_OP,
+          runId,
+          attempt,
+          consecutiveErrors,
+          label: 'chat retention run',
+          failedFallback: 'Chat retention run failed.',
+        });
         if (!this.isConnected) return;
-        if (running) {
-          this.pollManualRun(runId, attempt + 1);
+        if (result.error) {
+          this.manualRunError = result.error;
+        }
+        if (result.running) {
+          this.pollManualRun(runId, attempt + 1, result.consecutiveErrors);
           return;
         }
         this.manualRunRunning = false;
         await this.loadHistory();
       })();
-    }, PREVIEW_POLL_MS);
+    }, OP_POLL_MS);
   }
 
   private updateForm(patch: Partial<RetentionForm>): void {
