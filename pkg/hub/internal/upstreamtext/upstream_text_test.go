@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package upstreamtext
 
 import (
 	"strings"
@@ -22,7 +22,7 @@ import (
 
 func TestUpstreamText(t *testing.T) {
 	const ellipsis = "…"
-	long := strings.Repeat("x", 10*upstreamTextMaxBytes)
+	long := strings.Repeat("x", 10*UpstreamTextMaxBytes)
 	tests := []struct {
 		name string
 		in   string
@@ -30,9 +30,9 @@ func TestUpstreamText(t *testing.T) {
 	}{
 		{name: "empty", in: "", want: ""},
 		{name: "plain text unchanged", in: `{"error":"invalid_grant"}`, want: `{"error":"invalid_grant"}`},
-		{name: "at cap unchanged", in: long[:upstreamTextMaxBytes], want: long[:upstreamTextMaxBytes]},
-		{name: "over cap cut and marked", in: long[:upstreamTextMaxBytes+1], want: long[:upstreamTextMaxBytes] + ellipsis},
-		{name: "large body cut and marked", in: long, want: long[:upstreamTextMaxBytes] + ellipsis},
+		{name: "at cap unchanged", in: long[:UpstreamTextMaxBytes], want: long[:UpstreamTextMaxBytes]},
+		{name: "over cap cut and marked", in: long[:UpstreamTextMaxBytes+1], want: long[:UpstreamTextMaxBytes] + ellipsis},
+		{name: "large body cut and marked", in: long, want: long[:UpstreamTextMaxBytes] + ellipsis},
 		{name: "control chars replaced", in: "a\x1b[31mb\x00c\x07d", want: "a�[31mb�c�d"},
 		{name: "line breaks replaced", in: "a\r\nb\u2028c", want: "a��b�c"},
 		{name: "bidi override replaced", in: "a\u202eb", want: "a�b"},
@@ -41,8 +41,8 @@ func TestUpstreamText(t *testing.T) {
 		{
 			// A rune straddling the cap is dropped whole, never split.
 			name: "rune at cap not split",
-			in:   long[:upstreamTextMaxBytes-1] + "é" + long,
-			want: long[:upstreamTextMaxBytes-1] + ellipsis,
+			in:   long[:UpstreamTextMaxBytes-1] + "é" + long,
+			want: long[:UpstreamTextMaxBytes-1] + ellipsis,
 		},
 		{
 			// The cap applies to the rendered output, not the input: each
@@ -50,20 +50,20 @@ func TestUpstreamText(t *testing.T) {
 			// lands on a rune boundary at or before the cap.
 			name: "replaced runes capped on output",
 			in:   strings.Repeat("\x00", 600),
-			want: strings.Repeat("�", upstreamTextMaxBytes/utf8.RuneLen(utf8.RuneError)) + ellipsis,
+			want: strings.Repeat("�", UpstreamTextMaxBytes/utf8.RuneLen(utf8.RuneError)) + ellipsis,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := upstreamText(tc.in)
+			got := UpstreamText(tc.in)
 			if got != tc.want {
 				t.Errorf("upstreamText(%q) = %q, want %q", truncateForMessage(tc.in), truncateForMessage(got), truncateForMessage(tc.want))
 			}
 			if !utf8.ValidString(got) {
 				t.Errorf("upstreamText output is not valid UTF-8: %q", got)
 			}
-			if len(got) > upstreamTextMaxBytes+len(ellipsis) {
-				t.Errorf("upstreamText output is %d bytes, want at most %d", len(got), upstreamTextMaxBytes+len(ellipsis))
+			if len(got) > UpstreamTextMaxBytes+len(ellipsis) {
+				t.Errorf("upstreamText output is %d bytes, want at most %d", len(got), UpstreamTextMaxBytes+len(ellipsis))
 			}
 		})
 	}
