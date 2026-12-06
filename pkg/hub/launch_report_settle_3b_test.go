@@ -227,6 +227,12 @@ func TestLaunchReportSettle3b_Interleavings(t *testing.T) {
 			require.NoError(t, f.store.UpdateAgent(ctx, a))
 			require.Equal(t, s3bRunM, mustGetAgent(t, f.store, agentID).RunID)
 		}, s3bRunM},
+		{"a reincarnation claim lands", func(t *testing.T, f *settle3bFixture, ctx context.Context, agentID string) {
+			a := mustGetAgent(t, f.store, agentID)
+			_, err := f.store.ClaimAgentReincarnation(ctx, agentID, a.StateVersion, time.Now())
+			require.NoError(t, err)
+			require.Equal(t, store.ReincarnationStatePending, mustGetAgent(t, f.store, agentID).ReincarnationState)
+		}, s3bRunM},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newSettle3bFixture(t, "s3b-race", false)
@@ -431,6 +437,88 @@ func TestLifecycleEvents_AdoptionSourcePerCaller(t *testing.T) {
 		e := f.adoptionEvent(t)
 		assert.Equal(t, s3bRunM, e.AdoptedFromLaunchID)
 		assert.Equal(t, store.AdoptionSourceHeartbeat, e.AdoptionSource)
+	})
+}
+
+// TestLaunchReportSettle3b_ReincarnationAfterLinkedClaimRelease (ptone/scion#7200):
+// A succeeded launch report after running_observed releases the linked start
+// claim when ApplyLaunchReport commits, before handleAgentLaunchReport calls
+// settleLaunchedRun. If ClaimAgentReincarnation lands in that gap,
+// SettleLaunchedRun refuses the Rm -> Rb swap so the lifecycle observer does
+// not tag later events for the base run with the next generation.
+func TestLaunchReportSettle3b_ReincarnationAfterLinkedClaimRelease(t *testing.T) {
+	setupLinkedRunningObserved := func(t *testing.T, name string) *settle3bFixture {
+		t.Helper()
+		f := newSettle3bFixture(t, name, true)
+		ctx := context.Background()
+		claim, err := f.store.ClaimAgentStart(ctx, f.agent.ID, "hub-1", store.StartClaimCreate, "", 5*time.Minute)
+		require.NoError(t, err)
+		launchID, err := f.store.BeginLaunchWithOptions(ctx, f.agent.ID, store.LaunchKindCreate, 5*time.Minute, store.BeginLaunchOptions{RunID: s3bRunM})
+		require.NoError(t, err)
+		f.launchID = launchID
+		f.observeRunning(t)
+		got := mustGetAgent(t, f.store, f.agent.ID)
+		require.Equal(t, claim.ID, got.StartClaimID, "running_observed keeps the linked start claim")
+		require.Equal(t, launchID, got.StartClaimLaunchID)
+		return f
+	}
+
+	t.Run("reincarnation claim in gap refuses run swap and preserves generation tag", func(t *testing.T) {
+		f := setupLinkedRunningObserved(t, "s3b-reinc-gap")
+		ctx := context.Background()
+
+		// While the linked claim is held, ClaimAgentReincarnation is blocked.
+		var heldErr *store.ClaimHeldError
+		_, err := f.store.ClaimAgentReincarnation(ctx, f.agent.ID, mustGetAgent(t, f.store, f.agent.ID).StateVersion, time.Now())
+		require.ErrorAs(t, err, &heldErr)
+
+		// Land ClaimAgentReincarnation right after ApplyLaunchReport commits
+		// (releasing the linked claim) and before settleLaunchedRun runs.
+		f.afterReport(func(ctx context.Context, agentID string) {
+			row := mustGetAgent(t, f.store, agentID)
+			require.Empty(t, row.StartClaimID, "succeeded after running_observed released the linked start claim")
+			_, err := f.store.ClaimAgentReincarnation(ctx, agentID, row.StateVersion, time.Now())
+			require.NoError(t, err)
+		})
+
+		assert.Equal(t, store.LaunchReportResultCompleted, f.reportResult(t, store.LaunchReportStateSucceeded, s3bRunB))
+		got := mustGetAgent(t, f.store, f.agent.ID)
+		assert.Equal(t, s3bRunM, got.RunID, "SettleLaunchedRun refuses the swap while reincarnation is in flight")
+		assert.Equal(t, []string{s3bRunPrev}, got.PreviousRunIDs, "nothing settled")
+		assert.Equal(t, store.ReincarnationStatePending, got.ReincarnationState)
+		assert.Equal(t, 1, got.Generation)
+
+		// A later stop of the base run stays on generation 1 (never tagged as
+		// generation 2) and carries no adoption provenance.
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.agent.ID,
+			store.AgentStatusUpdate{Phase: string(state.PhaseStopped), IfRunID: got.RunID}))
+		evs := lcEvents(t, f.ls, f.sink, f.agent.ID)
+		assertDense(t, evs)
+		var stopped *tc.LifecycleEvent
+		for _, e := range evs {
+			assert.Equal(t, "1", e.IncarnationID, "no event may be tagged with the next generation: %s", lcSeqFull(evs))
+			assert.Empty(t, e.AdoptedFromLaunchID, "refused settle must not record adoption provenance")
+			if e.Transition == tc.TransitionStopped {
+				stopped = e
+			}
+		}
+		require.NotNil(t, stopped, "expected a stopped event: %s", lcSeqFull(evs))
+		assert.Equal(t, s3bRunM, stopped.LaunchID)
+		assert.Equal(t, "1", stopped.IncarnationID)
+	})
+
+	t.Run("without reincarnation claim, linked claim releases and settle adopts on generation 1", func(t *testing.T) {
+		f := setupLinkedRunningObserved(t, "s3b-reinc-none")
+		assert.Equal(t, store.LaunchReportResultCompleted, f.reportResult(t, store.LaunchReportStateSucceeded, s3bRunB))
+		got := mustGetAgent(t, f.store, f.agent.ID)
+		assert.Empty(t, got.StartClaimID, "linked start claim released")
+		f.assertSettledOnB(t)
+
+		e := f.adoptionEvent(t)
+		assert.Equal(t, s3bRunB, e.LaunchID)
+		assert.Equal(t, s3bRunM, e.AdoptedFromLaunchID)
+		assert.Equal(t, store.AdoptionSourceCAS, e.AdoptionSource)
+		assert.Equal(t, "1", e.IncarnationID)
 	})
 }
 

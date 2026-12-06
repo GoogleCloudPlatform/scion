@@ -329,9 +329,10 @@ type launchSettleReport struct {
 // An applied report swaps with store.AdoptAgentRunID. A completed report
 // swaps with store.SettleLaunchedRun, which also requires the row's
 // launch, launch_run_id, broker (the authenticated reporting broker,
-// rep.BrokerID) and generation to be unchanged. Both are observed as a
-// run_adopt with adoption_source cas: the Applied path through the
-// context annotation, set only on the context passed to that call.
+// rep.BrokerID) and generation to be unchanged and no reincarnation to be
+// in flight. Both are observed as a run_adopt with adoption_source cas:
+// the Applied path through the context annotation, set only on the
+// context passed to that call.
 //
 // The swap is checked in the same statement as the write. It never
 // overwrites a run recorded after the report was answered (keyed on
@@ -383,7 +384,7 @@ func (s *Server) settleLaunchedRun(ctx context.Context, row *store.Agent, info *
 		return
 	}
 	if !swapped {
-		s.agentLifecycleLog.Debug("Launch report: another run, launch or broker is recorded, or a delete holds the agent; not settling the launched run",
+		s.agentLifecycleLog.Debug("Launch report: another run, launch or broker is recorded, or a delete or reincarnation holds the agent; not settling the launched run",
 			"agent_id", row.ID, "run_id", row.RunID, "broker_run_id", info.RunID, "result", rep.Result)
 		return
 	}
