@@ -96,6 +96,7 @@ import {
   type Modifiers,
   type TerminalBarKey,
 } from './terminal-keys.js';
+import { detectTmuxCopyMode } from './tmux-copy-mode.js';
 
 /**
  * Reads the clipboard text for a paste, resolving `null` instead of throwing
@@ -344,6 +345,9 @@ export class ScionTerminalPane extends LitElement {
   @state() private uploadStatus = ''; // progress/error message in overlay
   private _uploadAbortController: AbortController | null = null;
 
+  /** True while tmux copy-mode is detected on the active terminal buffer. */
+  @state() private inCopyMode = false;
+
   // --- Touch key bar state ---
   /** The key bar shows only where the primary pointer is touch; see input-modality.ts. */
   private touchPrimary = new TouchPrimaryController(this);
@@ -387,6 +391,7 @@ export class ScionTerminalPane extends LitElement {
   private _windowDrop: ((e: DragEvent) => void) | null = null;
   /** Aborts the touch-scroll listeners installed on the xterm element. */
   private _touchScrollAbort: AbortController | null = null;
+  private _writeParsedDisposable: { dispose(): void } | null = null;
 
   // Theme: the pane chrome (toolbar, buttons, dialogs, loading/error states)
   // follows the app theme through --scion-* tokens. The terminal viewport and
@@ -1023,6 +1028,49 @@ export class ScionTerminalPane extends LitElement {
       pointer-events: auto;
     }
 
+    /* Floating jump-to-live pill shown while tmux copy-mode is active. */
+    .copy-mode-banner {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0.75rem;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    .jump-to-live-btn {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.375rem 0.75rem;
+      background: var(--scion-primary, #3b82f6);
+      color: var(--scion-primary-text, #ffffff);
+      border: 1px solid var(--scion-primary-hover, #2563eb);
+      border-radius: var(--scion-radius-full);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      line-height: 1.25;
+      cursor: pointer;
+      box-shadow: var(--scion-shadow-md, 0 4px 6px -1px rgb(0 0 0 / 0.1));
+      transition: background 0.15s;
+    }
+
+    .jump-to-live-btn:hover {
+      background: var(--scion-primary-hover, #2563eb);
+    }
+
+    .jump-to-live-btn:focus-visible {
+      outline: 2px solid var(--scion-primary-text, #ffffff);
+      outline-offset: 2px;
+    }
+
+    .jump-to-live-btn sl-icon {
+      font-size: 0.875rem;
+    }
+
     .loading-state,
     .error-state {
       display: flex;
@@ -1629,6 +1677,7 @@ export class ScionTerminalPane extends LitElement {
     if (this.disposed) return;
     const newlyConnected = !this.connected && state.connection === 'connected';
     this.connected = state.connection === 'connected';
+    if (!this.connected) this.inCopyMode = false;
     this.error = this.metadataError ?? state.error;
     this.disconnectReason = state.disconnectReason;
     this.reconnectInProgress = this.ownedSession?.reconnecting ?? false;
@@ -2043,9 +2092,18 @@ export class ScionTerminalPane extends LitElement {
       this.sendData(data);
     });
 
+    this._writeParsedDisposable?.dispose();
+    this._writeParsedDisposable = this.terminal.onWriteParsed(() => {
+      if (!this.connected || this.disposed || !this.terminal) return;
+      this.inCopyMode = detectTmuxCopyMode(this.terminal) !== null;
+    });
+
     return {
       write: (bytes) => terminal.write(bytes),
-      reset: () => terminal.reset(),
+      reset: () => {
+        this.inCopyMode = false;
+        terminal.reset();
+      },
       size: () => ({ cols: terminal.cols, rows: terminal.rows }),
       dispose: () => {
         xtermStyle.remove();
@@ -2641,6 +2699,9 @@ export class ScionTerminalPane extends LitElement {
   private disposeTerminal(): void {
     this._touchScrollAbort?.abort();
     this._touchScrollAbort = null;
+    this._writeParsedDisposable?.dispose();
+    this._writeParsedDisposable = null;
+    this.inCopyMode = false;
     this.terminalStyle?.remove();
     this.terminalStyle = null;
     if (this.terminal) {
@@ -2661,6 +2722,19 @@ export class ScionTerminalPane extends LitElement {
     }
     this.fitAddon = null;
     this.wasConnected = false;
+  }
+
+  /**
+   * Exits tmux copy-mode (`q`) and jumps back to live output.
+   */
+  private exitCopyMode(): void {
+    if (!this.connected || !this.terminal || !this.inCopyMode) return;
+    this.inCopyMode = false;
+    if (detectTmuxCopyMode(this.terminal) === null) return;
+    this.sendData('q');
+    if (!this.touchPrimary.isTouch || this.typingFocusIsElsewhere()) {
+      this.terminal.focus();
+    }
   }
 
   /**
@@ -3597,6 +3671,24 @@ export class ScionTerminalPane extends LitElement {
         @drop=${(e: DragEvent) => this._onDrop(e)}
       >
         <div class="terminal-container"></div>
+        <div class="copy-mode-banner" role="status" aria-live="polite">
+          ${this.connected && this.inCopyMode
+            ? html`
+                <button
+                  type="button"
+                  class="jump-to-live-btn"
+                  data-testid="terminal-jump-to-live"
+                  title="Exit tmux copy-mode and jump to live output (q)"
+                  aria-label="Jump to live — exit tmux copy-mode"
+                  @mousedown=${this.keepFocus}
+                  @click=${() => this.exitCopyMode()}
+                >
+                  <sl-icon name="arrow-down" aria-hidden="true"></sl-icon>
+                  <span>Jump to live</span>
+                </button>
+              `
+            : nothing}
+        </div>
         ${this.idle
           ? html`<div class="idle-overlay">
               <span class="overlay-title">Not connected.</span>
