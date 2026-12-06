@@ -1166,7 +1166,7 @@ func TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4B
 		Backend: config.WorkspaceStorageBackendLocal,
 	}
 	srv.workspaceMigrateSync = true
-	srv.workspaceMigrateTestProbe = stubReachableGitProbe{}
+	srv.workspaceMigrateTestProbe = stubWorkspaceMigrateProbe{}
 	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
 
 	proj := &store.Project{
