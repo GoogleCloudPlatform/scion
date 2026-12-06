@@ -24,6 +24,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -165,7 +167,193 @@ func writeForbiddenStructuredDenialCauseCode(w http.ResponseWriter, code, msg st
 //
 // It takes the *http.Request rather than a context.Context so that the denial
 // log can name the request path and so a future audit hook has the request.
-func (s *Server) authorize(w http.ResponseWriter, r *http.Request, resource Resource, action Action) bool {
+// authorizeServiceDeps supplies the live hub capabilities needed by
+// authorizeService. pkg/hub's authorizeDeps{s *Server} implements this
+// interface by reading *Server fields at call time (never snapshotting, never
+// returning a typed nil inside an interface, value receiver, zero alloc).
+type authorizeServiceDeps interface {
+	Store() store.Store
+	Authz() authz.Decider
+	Callers() hubdeps.Callers
+	Attestor() hubdeps.Attestor
+	Classifier() hubdeps.IdentityClassifier
+	Identities() hubdeps.AgentIdentities
+	Logger() *slog.Logger
+
+	AgentStanding(ctx context.Context, agentID string) error
+	StandingReason(err error) string
+	InstallationAgentCrossAgentDenied(ctx context.Context, identity Identity, target *store.Agent) (bool, bool, string)
+	TestAdminRouteRefused(ctx context.Context, site string) bool
+	WriteSessionOnlyDenial(w http.ResponseWriter, code, msg string, reason authzop.SessionOnlyReason)
+	DelegatedRequestAdmittedFor(ctx context.Context, op authzop.OperationID, agent *store.Agent) bool
+	ClampBindingsForUser(ctx context.Context, st store.Store, userID string, bindings []*store.RoleBinding) ([]*store.RoleBinding, error)
+	CrossProjectMessagingAuthoritative(ctx context.Context) (enabled bool, revision int64, err error)
+	ActiveDirectProjectRoles(ctx context.Context, userID, projectID string) (map[string]bool, error)
+}
+
+var errAuthorizeNilServer = errors.New("authorize service has nil deps")
+
+// authorizeService holds the hub's HTTP and domain authorization gates,
+// decoupled from *Server via authorizeServiceDeps. A nil receiver or nil deps
+// fails closed on every method.
+type authorizeService struct {
+	deps authorizeServiceDeps
+}
+
+func newAuthorizeService(deps authorizeServiceDeps) authorizeService {
+	return authorizeService{deps: deps}
+}
+
+func (s *authorizeService) store() store.Store {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Store()
+}
+
+func (s *authorizeService) authz() authz.Decider {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Authz()
+}
+
+func (s *authorizeService) callers() hubdeps.Callers {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Callers()
+}
+
+func (s *authorizeService) attestor() hubdeps.Attestor {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Attestor()
+}
+
+func (s *authorizeService) classifier() hubdeps.IdentityClassifier {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Classifier()
+}
+
+func (s *authorizeService) identities() hubdeps.AgentIdentities {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Identities()
+}
+
+func (s *authorizeService) logger() *slog.Logger {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.Logger()
+}
+
+func (s *authorizeService) identityFromContext(ctx context.Context) Identity {
+	c := s.callers()
+	if c == nil {
+		return nil
+	}
+	return c.Identity(ctx)
+}
+
+func (s *authorizeService) routeFromContext(ctx context.Context) string {
+	c := s.callers()
+	if c == nil {
+		return ""
+	}
+	return c.Route(ctx)
+}
+
+func (s *authorizeService) attested(id Identity) bool {
+	att := s.attestor()
+	if att == nil {
+		return false
+	}
+	return att.AncestryIsHubAttested(id)
+}
+
+func (s *authorizeService) principalContext(id Identity) PrincipalContext {
+	return ClassifyPrincipal(id, s.classifier())
+}
+
+func (s *authorizeService) credentialContext(id Identity) CredentialContext {
+	return ClassifyCredential(id, s.classifier())
+}
+
+func (s *authorizeService) logCheckFault(ctx context.Context, site, warnMsg string, err error, attrs ...any) {
+	logAuthzCheckFaultWith(ctx, s.callers(), s.logger(), site, warnMsg, err, attrs...)
+}
+
+func (s *authorizeService) agentStanding(ctx context.Context, agentID string) error {
+	if s == nil || s.deps == nil {
+		return errAuthorizeNilServer
+	}
+	return s.deps.AgentStanding(ctx, agentID)
+}
+
+func (s *authorizeService) standingReason(err error) string {
+	if s == nil || s.deps == nil {
+		return "unavailable"
+	}
+	return s.deps.StandingReason(err)
+}
+
+func (s *authorizeService) installationAgentCrossAgentDenied(ctx context.Context, identity Identity, target *store.Agent) (bool, bool, string) {
+	if s == nil || s.deps == nil {
+		return true, false, "authorize service has nil deps"
+	}
+	return s.deps.InstallationAgentCrossAgentDenied(ctx, identity, target)
+}
+
+func (s *authorizeService) testAdminRouteRefused(ctx context.Context, site string) bool {
+	if s == nil || s.deps == nil {
+		return true
+	}
+	return s.deps.TestAdminRouteRefused(ctx, site)
+}
+
+func (s *authorizeService) writeSessionOnlyDenial(w http.ResponseWriter, code, msg string, reason authzop.SessionOnlyReason) {
+	if s == nil || s.deps == nil {
+		Forbidden(w)
+		return
+	}
+	s.deps.WriteSessionOnlyDenial(w, code, msg, reason)
+}
+
+func (s *authorizeService) delegatedRequestAdmittedFor(ctx context.Context, op authzop.OperationID, agent *store.Agent) bool {
+	if s == nil || s.deps == nil {
+		return false
+	}
+	return s.deps.DelegatedRequestAdmittedFor(ctx, op, agent)
+}
+
+func (s *authorizeService) clampBindingsForUser(ctx context.Context, st store.Store, userID string, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
+	if s == nil || s.deps == nil {
+		return nil, errAuthorizeNilServer
+	}
+	return s.deps.ClampBindingsForUser(ctx, st, userID, bindings)
+}
+
+func (s *authorizeService) crossProjectMessagingAuthoritative(ctx context.Context) (bool, int64, error) {
+	if s == nil || s.deps == nil {
+		return false, 0, errNoOperationalSettings
+	}
+	return s.deps.CrossProjectMessagingAuthoritative(ctx)
+}
+
+func (s *authorizeService) activeDirectProjectRoles(ctx context.Context, userID, projectID string) (map[string]bool, error) {
+	if s == nil || s.deps == nil {
+		return nil, errAuthorizeNilServer
+	}
+	return s.deps.ActiveDirectProjectRoles(ctx, userID, projectID)
+}
+
+func (s *authorizeService) authorize(w http.ResponseWriter, r *http.Request, resource Resource, action Action) bool {
 	return s.authorizeWithMessage(w, r, resource, action, "")
 }
 
@@ -173,20 +361,26 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, resource Reso
 // sites whose existing denial text is real user-facing guidance rather than a
 // restatement of "denied". Prefer plain authorize: several of the pre-existing
 // messages were actively misleading about who may pass.
-func (s *Server) authorizeMsg(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
+func (s *authorizeService) authorizeMsg(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
 	return s.authorizeWithMessage(w, r, resource, action, msg)
 }
 
 // authorizeWithMessage is the single implementation behind authorize and
 // authorizeMsg. An empty msg yields the generic 403 body.
-func (s *Server) authorizeWithMessage(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
+func (s *authorizeService) authorizeWithMessage(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
 	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
+	identity := s.identityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
 		return false
 	}
-	decision := s.authzService.CheckAccess(ctx, identity, resource, action)
+	dec := s.authz()
+	if dec == nil {
+		logAuthzDenial(r, identity, resource, action, "authorization service unavailable")
+		writeForbiddenStructuredDenialCause(w, msg, resource.Type, action, "", "")
+		return false
+	}
+	decision := dec.CheckAccess(ctx, identity, resource, action)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, action, decision.Reason)
 		writeForbiddenStructuredDenialCause(w, msg, resource.Type, action, decision.DeniedBy, decision.AdoptionDetailsCause())
@@ -199,14 +393,20 @@ func (s *Server) authorizeWithMessage(w http.ResponseWriter, r *http.Request, re
 // a collection-level request (CheckAccessWithEvidence). evidence must come
 // from hubCollectionEvidence or projectCollectionEvidence in the handler
 // that knows which operation it runs, never from a request field.
-func (s *Server) authorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource Resource, action Action, evidence TargetScopeEvidence) bool {
+func (s *authorizeService) authorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource Resource, action Action, evidence TargetScopeEvidence) bool {
 	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
+	identity := s.identityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
 		return false
 	}
-	decision := s.authzService.CheckAccessWithEvidence(ctx, identity, resource, action, evidence)
+	dec := s.authz()
+	if dec == nil {
+		logAuthzDenial(r, identity, resource, action, "authorization service unavailable")
+		writeForbiddenStructuredDenial(w, "", resource.Type, action, "")
+		return false
+	}
+	decision := dec.CheckAccessWithEvidence(ctx, identity, resource, action, evidence)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, action, decision.Reason)
 		writeForbiddenStructuredDenial(w, "", resource.Type, action, decision.DeniedBy)
@@ -227,7 +427,7 @@ func (s *Server) authorizeWithEvidence(w http.ResponseWriter, r *http.Request, r
 // write denial should read as a permission problem, not "missing", and
 // authorizeRead always evaluates ActionRead regardless of what actually
 // happens next, so it must never guard a non-read operation.
-func (s *Server) authorizeRead(w http.ResponseWriter, r *http.Request, resource Resource, notFoundLabel string) bool {
+func (s *authorizeService) authorizeRead(w http.ResponseWriter, r *http.Request, resource Resource, notFoundLabel string) bool {
 	return s.authorizeReadAction(w, r, resource, ActionRead, notFoundLabel)
 }
 
@@ -235,24 +435,43 @@ func (s *Server) authorizeRead(w http.ResponseWriter, r *http.Request, resource 
 // permission action is not ActionRead (for example ActionList on
 // listProjectAgents). Only genuinely read-only actions should use this;
 // mutations must keep using authorize/authorizeMsg.
-func (s *Server) authorizeReadAction(w http.ResponseWriter, r *http.Request, resource Resource, action Action, notFoundLabel string) bool {
+func (s *authorizeService) authorizeReadAction(w http.ResponseWriter, r *http.Request, resource Resource, action Action, notFoundLabel string) bool {
 	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
+	identity := s.identityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
 		return false
 	}
-	if s.authzService == nil {
+	dec := s.authz()
+	if dec == nil {
 		NotFound(w, notFoundLabel)
 		return false
 	}
-	decision := s.authzService.CheckAccess(ctx, identity, resource, action)
+	decision := dec.CheckAccess(ctx, identity, resource, action)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, action, decision.Reason)
 		NotFound(w, notFoundLabel)
 		return false
 	}
 	return true
+}
+
+// scheduledTargetReadable reports whether identity may read the target
+// agent: an agent caller only within its own project, any other caller when
+// the authorization service allows agent read. A denied decision, for any
+// reason, counts as not readable.
+func (s *authorizeService) scheduledTargetReadable(ctx context.Context, identity Identity, agent *store.Agent) bool {
+	if agent == nil {
+		return false
+	}
+	if agentIdent, ok := identity.(AgentIdentity); ok {
+		return agentIdent.ProjectID() == agent.ProjectID
+	}
+	dec := s.authz()
+	if dec == nil {
+		return false
+	}
+	return dec.CheckAccess(ctx, identity, agentResource(agent), ActionRead).Allowed
 }
 
 // brokerMayReadCatalogResource reports whether an authenticated runtime
@@ -275,7 +494,7 @@ func (s *Server) authorizeReadAction(w http.ResponseWriter, r *http.Request, res
 //   - User scope, or any other/unrecognized scope value: never — a broker
 //     has no legitimate reason to read a user's private catalog entry, and
 //     an unrecognized scope must fail closed rather than default-allow.
-func (s *Server) brokerMayReadCatalogResource(ctx context.Context, broker BrokerIdentity, scope, scopeID string) bool {
+func (s *authorizeService) brokerMayReadCatalogResource(ctx context.Context, broker BrokerIdentity, scope, scopeID string) bool {
 	// isNilIdentity, not broker == nil: BrokerIdentity embeds Identity, so a
 	// typed-nil concrete broker identity (see isNilIdentity) is a non-nil
 	// interface value and would otherwise reach broker.BrokerID() below, or
@@ -287,10 +506,11 @@ func (s *Server) brokerMayReadCatalogResource(ctx context.Context, broker Broker
 	case store.TemplateScopeGlobal: // == store.HarnessConfigScopeGlobal ("global")
 		return true
 	case store.TemplateScopeProject: // == store.HarnessConfigScopeProject ("project")
-		if s.store == nil || scopeID == "" {
+		st := s.store()
+		if st == nil || scopeID == "" {
 			return false
 		}
-		_, err := s.store.GetProjectProvider(ctx, scopeID, broker.BrokerID())
+		_, err := st.GetProjectProvider(ctx, scopeID, broker.BrokerID())
 		return err == nil
 	default:
 		return false
@@ -303,14 +523,15 @@ func (s *Server) brokerMayReadCatalogResource(ctx context.Context, broker Broker
 // agent assigned to this exact broker whose Hub-recorded AppliedConfig.TemplateID
 // matches template.ID. Never matches by template slug, and never applies to
 // list or directory-listing endpoints.
-func (s *Server) brokerMayReadUserTemplateForAgent(ctx context.Context, broker BrokerIdentity, template *store.Template, agentID string) bool {
+func (s *authorizeService) brokerMayReadUserTemplateForAgent(ctx context.Context, broker BrokerIdentity, template *store.Template, agentID string) bool {
 	if isNilIdentity(broker) || template == nil || template.Scope != store.TemplateScopeUser || template.ID == "" {
 		return false
 	}
-	if s.store == nil || agentID == "" {
+	st := s.store()
+	if st == nil || agentID == "" {
 		return false
 	}
-	agent, err := s.store.GetAgent(ctx, agentID)
+	agent, err := st.GetAgent(ctx, agentID)
 	if err != nil || agent == nil {
 		return false
 	}
@@ -335,10 +556,14 @@ const agentCreateDenyMessage = "You don't have permission to create agents in th
 // collection through Decide, which applies the caller's roles, token
 // restrictions and, for an agent caller, the delegation ceiling of every
 // live ancestor.
-func (s *Server) agentCreateDecision(ctx context.Context, identity Identity, projectID string) Decision {
-	return s.authzService.Decide(ctx, AuthzRequest{
-		Principal:  principalContextForIdentity(identity),
-		Credential: credentialContextForIdentity(identity),
+func (s *authorizeService) agentCreateDecision(ctx context.Context, identity Identity, projectID string) Decision {
+	dec := s.authz()
+	if dec == nil {
+		return Decision{Allowed: false, Reason: "authorization service unavailable"}
+	}
+	return dec.Decide(ctx, AuthzRequest{
+		Principal:  s.principalContext(identity),
+		Credential: s.credentialContext(identity),
 		Resource:   agentCreateResource(projectID),
 		Action:     ActionCreate,
 		Permission: "agent.create",
@@ -418,7 +643,7 @@ func (d *agentCreateDenial) Cause() DenyCause {
 //   - An agent caller must be in good standing (ptone/scion#3433).
 //
 // Returns nil when allowed.
-func (s *Server) authorizeAgentCreateDecision(ctx context.Context, identity Identity, projectID string) *agentCreateDenial {
+func (s *authorizeService) authorizeAgentCreateDecision(ctx context.Context, identity Identity, projectID string) *agentCreateDenial {
 	if identity == nil {
 		return &agentCreateDenial{
 			status: http.StatusUnauthorized,
@@ -486,7 +711,7 @@ func (s *Server) authorizeAgentCreateDecision(ctx context.Context, identity Iden
 			return &agentCreateDenial{
 				status:   http.StatusForbidden,
 				message:  agentCreateDenyMessage,
-				reason:   "creating agent not in good standing: " + standingReason(err),
+				reason:   "creating agent not in good standing: " + s.standingReason(err),
 				deniedBy: DeniedByDelegationCeiling,
 			}
 		}
@@ -530,9 +755,9 @@ func preBodyAgentCreateProject(identity Identity) (projectID string, authorizeNo
 //   - An agent caller needs ScopeAgentCreate (template-administered) and must
 //     create within its own project (both project IDs non-empty).
 //   - Every caller then needs agentCreateDecision.
-func (s *Server) authorizeAgentCreate(w http.ResponseWriter, r *http.Request, projectID string) bool {
+func (s *authorizeService) authorizeAgentCreate(w http.ResponseWriter, r *http.Request, projectID string) bool {
 	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
+	identity := s.identityFromContext(ctx)
 	d := s.authorizeAgentCreateDecision(ctx, identity, projectID)
 	if d == nil {
 		return true
@@ -620,7 +845,7 @@ func (d *agentTargetDenial) Indeterminate() bool {
 //     every live ancestor.
 //
 // Unknown caller kinds and unmapped actions are denied.
-func (s *Server) authorizeAgentTargetAction(ctx context.Context, identity Identity, target *store.Agent, action Action) *agentTargetDenial {
+func (s *authorizeService) authorizeAgentTargetAction(ctx context.Context, identity Identity, target *store.Agent, action Action) *agentTargetDenial {
 	if identity == nil {
 		return &agentTargetDenial{status: http.StatusUnauthorized, reason: "unauthenticated"}
 	}
@@ -695,9 +920,17 @@ func (s *Server) authorizeAgentTargetAction(ctx context.Context, identity Identi
 		return &agentTargetDenial{status: http.StatusForbidden, reason: "identity type may not act on agents"}
 	}
 
-	decision := s.authzService.Decide(ctx, AuthzRequest{
-		Principal:  principalContextForIdentity(identity),
-		Credential: credentialContextForIdentity(identity),
+	dec := s.authz()
+	if dec == nil {
+		return &agentTargetDenial{
+			status:  http.StatusForbidden,
+			message: agentTargetDenyMessage,
+			reason:  "authorization service unavailable",
+		}
+	}
+	decision := dec.Decide(ctx, AuthzRequest{
+		Principal:  s.principalContext(identity),
+		Credential: s.credentialContext(identity),
 		Resource:   agentResource(target),
 		Action:     action,
 		Permission: permissionID,
@@ -777,8 +1010,8 @@ func writeForbiddenDenialCause(w http.ResponseWriter, message string, deniedBy D
 // An agent caller needs ScopeAgentLifecycle within its own project and the
 // exact permission on the target through Decide, which includes the
 // delegation ceiling of every live ancestor.
-func (s *Server) authorizeAgentLifecycle(w http.ResponseWriter, r *http.Request, agent *store.Agent, action Action) bool {
-	identity := GetIdentityFromContext(r.Context())
+func (s *authorizeService) authorizeAgentLifecycle(w http.ResponseWriter, r *http.Request, agent *store.Agent, action Action) bool {
+	identity := s.identityFromContext(r.Context())
 	if denial := s.authorizeAgentTargetAction(r.Context(), identity, agent, action); denial != nil {
 		writeAgentTargetDenial(w, r, identity, agent, action, denial)
 		return false
@@ -797,7 +1030,7 @@ func (s *Server) authorizeAgentLifecycle(w http.ResponseWriter, r *http.Request,
 // somebody else's): the caller folds a false result into a generic
 // name-conflict response instead, disclosing nothing about the agent it was
 // denied against.
-func (s *Server) agentLifecycleAllowed(ctx context.Context, identity Identity, target *store.Agent) bool {
+func (s *authorizeService) agentLifecycleAllowed(ctx context.Context, identity Identity, target *store.Agent) bool {
 	return s.authorizeAgentTargetAction(ctx, identity, target, ActionLifecycle) == nil
 }
 
@@ -805,25 +1038,29 @@ func (s *Server) agentLifecycleAllowed(ctx context.Context, identity Identity, t
 // message and log history: the exact agent.attach permission on the agent
 // through Decide. A caller without it sees only history it participates in,
 // subject to agent.read.
-func (s *Server) agentFullHistoryDecision(ctx context.Context, identity Identity, agent *store.Agent) Decision {
+func (s *authorizeService) agentFullHistoryDecision(ctx context.Context, identity Identity, agent *store.Agent) Decision {
 	if denied, _, reason := s.installationAgentCrossAgentDenied(ctx, identity, agent); denied {
 		return Decision{Allowed: false, Reason: reason}
 	}
-	return agentFullHistoryDecide(ctx, s.authzService, identity, agent)
+	return agentFullHistoryDecideWith(ctx, s.authz(), s.classifier(), identity, agent)
 }
 
-// agentFullHistoryDecide is agentFullHistoryDecision for callers that hold
-// an AuthzService but not a Server (the web events stream).
-func agentFullHistoryDecide(ctx context.Context, authz *AuthzService, identity Identity, agent *store.Agent) Decision {
+// agentFullHistoryDecideWith is agentFullHistoryDecision for callers that hold
+// an authz.Decider and IdentityClassifier but not an authorizeService (the web
+// events stream).
+func agentFullHistoryDecideWith(ctx context.Context, dec authz.Decider, cls hubdeps.IdentityClassifier, identity Identity, agent *store.Agent) Decision {
 	// Execution containers hold human CLI credentials (ptone/scion#8812
 	// §3.4 S1/I1): agent principals and delegated agent credentials never
 	// receive full message or log history on an execution container.
 	if isShellAgent(agent) && identity != nil && (isDelegatedAgentIdentity(identity) || identity.Type() == "agent") {
 		return Decision{Allowed: false, Reason: "execution container: human principals only"}
 	}
-	return authz.Decide(ctx, AuthzRequest{
-		Principal:  principalContextForIdentity(identity),
-		Credential: credentialContextForIdentity(identity),
+	if dec == nil {
+		return Decision{Allowed: false, Reason: "authorization service unavailable"}
+	}
+	return dec.Decide(ctx, AuthzRequest{
+		Principal:  ClassifyPrincipal(identity, cls),
+		Credential: ClassifyCredential(identity, cls),
 		Resource:   agentResource(agent),
 		Action:     ActionAttach,
 		Permission: "agent.attach",
@@ -880,7 +1117,7 @@ func agentActionPermission(action string) Action {
 // merely produced a wrong status code (an authenticated agent was told
 // "Authentication required"), but the distinction is worth keeping honest:
 // this helper gates the hub's admin endpoints.
-func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (UserIdentity, bool) {
+func (s *authorizeService) requireAdmin(w http.ResponseWriter, r *http.Request) (UserIdentity, bool) {
 	return s.requireAdminFor(w, r, "")
 }
 
@@ -888,8 +1125,8 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (UserIdent
 // scoped user access token is refused with the same 403 as requireAdmin,
 // plus the session-only reason details (session_only_gate.go). An empty
 // reason writes the plain 403.
-func (s *Server) requireAdminFor(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason) (UserIdentity, bool) {
-	return s.requireAdminAt(w, r, reason, routeFromContext(r.Context()))
+func (s *authorizeService) requireAdminFor(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason) (UserIdentity, bool) {
+	return s.requireAdminAt(w, r, reason, s.routeFromContext(r.Context()))
 }
 
 // requireAdminAt is requireAdminFor for the legacy admin route site named
@@ -897,14 +1134,14 @@ func (s *Server) requireAdminFor(w http.ResponseWriter, r *http.Request, reason 
 // requireAdmin, or the site name a handler passes. An admin-kind test
 // identity passes only a site the test-admin policy classifies allow
 // (testAdminLegacyRoutePolicy); an unknown or empty site refuses it.
-func (s *Server) requireAdminAt(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason, site string) (UserIdentity, bool) {
+func (s *authorizeService) requireAdminAt(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason, site string) (UserIdentity, bool) {
 	// Synthetic resource: requireAdmin is a role check on the hub itself
 	// rather than a policy check on an addressable resource.
 	// The path is only a label (it reaches the denial log), so it is the
 	// logged form.
 	resource := Resource{Type: "hub", ID: logging.RequestPath(r)}
 
-	identity := GetIdentityFromContext(r.Context())
+	identity := s.identityFromContext(r.Context())
 	if identity == nil {
 		Unauthorized(w)
 		return nil, false
@@ -930,7 +1167,7 @@ func (s *Server) requireAdminAt(w http.ResponseWriter, r *http.Request, reason a
 		}
 		logAuthzDenial(r, identity, resource, ActionManage, denial)
 		if scoped && reason != "" {
-			writeSessionOnlyDenial(w, ErrCodeForbidden, "Insufficient permissions", reason)
+			s.writeSessionOnlyDenial(w, ErrCodeForbidden, "Insufficient permissions", reason)
 		} else {
 			Forbidden(w)
 		}
@@ -974,17 +1211,12 @@ const (
 //   - every other credential is denied.
 //
 // ok is false with a stable reason on denial.
-func selfScopedDecision(identity Identity, permissionID, rowProjectID string) (ok bool, reason string) {
+func selfScopedDecisionWith(cls hubdeps.IdentityClassifier, identity Identity, permissionID, rowProjectID string) (ok bool, reason string) {
 	if !permissions.IsSelfPermission(permissionID) {
 		return false, selfScopeReasonNotSelfPermission
 	}
 	switch v := identity.(type) {
 	case *AuthenticatedUser:
-		if v == nil {
-			return false, selfScopeReasonCredential
-		}
-		return true, ""
-	case *DevUser:
 		if v == nil {
 			return false, selfScopeReasonCredential
 		}
@@ -1008,6 +1240,11 @@ func selfScopedDecision(identity Identity, permissionID, rowProjectID string) (o
 		}
 		return true, ""
 	default:
+		if cls != nil {
+			if pc, cc, classified := cls.Contexts(identity); classified && pc.Kind == PrincipalKindDev && cc.Kind == CredentialKindDev {
+				return true, ""
+			}
+		}
 		return false, selfScopeReasonCredential
 	}
 }
@@ -1024,20 +1261,21 @@ const selfScopeReasonProjectAccess = bearerReasonProjectAccessDenied
 // denies. The membership result is remembered per project for the request.
 type selfScopeCheck struct {
 	ctx          context.Context
-	authz        *AuthzService
+	authz        authz.Decider
+	cls          hubdeps.IdentityClassifier
 	identity     Identity
 	permissionID string
 	member       map[string]bool
 }
 
-func (s *Server) newSelfScopeCheck(ctx context.Context, identity Identity, permissionID string) *selfScopeCheck {
-	return &selfScopeCheck{ctx: ctx, authz: s.authzService, identity: identity, permissionID: permissionID, member: map[string]bool{}}
+func (s *authorizeService) newSelfScopeCheck(ctx context.Context, identity Identity, permissionID string) *selfScopeCheck {
+	return &selfScopeCheck{ctx: ctx, authz: s.authz(), cls: s.classifier(), identity: identity, permissionID: permissionID, member: map[string]bool{}}
 }
 
 // decide returns whether the caller may apply the permission to a record of
 // rowProjectID, with a stable reason on denial.
 func (c *selfScopeCheck) decide(rowProjectID string) (bool, string) {
-	ok, reason := selfScopedDecision(c.identity, c.permissionID, rowProjectID)
+	ok, reason := selfScopedDecisionWith(c.cls, c.identity, c.permissionID, rowProjectID)
 	if !ok {
 		return false, reason
 	}
@@ -1052,7 +1290,7 @@ func (c *selfScopeCheck) decide(rowProjectID string) (bool, string) {
 		member = false
 		if c.authz != nil {
 			var err error
-			member, _, err = c.authz.ProjectMembershipEvidence(c.ctx, principalContextForIdentity(token), rowProjectID)
+			member, _, err = c.authz.ProjectMembershipEvidence(c.ctx, ClassifyPrincipal(token, c.cls), rowProjectID)
 			if err != nil {
 				member = false
 			}
@@ -1078,8 +1316,8 @@ func (c *selfScopeCheck) allows(rowProjectID string) bool {
 // no identity is present and 403 on denial; see selfScopedDecision for the
 // static rule and selfScopeCheck for the live membership check that applies
 // to a project-boundary token.
-func (s *Server) authorizeSelfScoped(w http.ResponseWriter, r *http.Request, permissionID string, rowProjectID string) bool {
-	identity := GetIdentityFromContext(r.Context())
+func (s *authorizeService) authorizeSelfScoped(w http.ResponseWriter, r *http.Request, permissionID string, rowProjectID string) bool {
+	identity := s.identityFromContext(r.Context())
 	if identity == nil {
 		Unauthorized(w)
 		return false

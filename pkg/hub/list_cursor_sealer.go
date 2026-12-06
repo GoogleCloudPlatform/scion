@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -406,4 +407,121 @@ func (s *Server) initListCursorSealer(ctx context.Context) error {
 	}
 	s.listCursorSealer = sealer
 	return nil
+}
+
+// listScopedDirect executes a store list query whose authorization scope has
+// already been pushed into the store filter, while preserving opaque sealed
+// cursors (listCursorSealer) bound to the endpoint, query filter, and caller.
+func listScopedDirect[T any](
+	ctx context.Context,
+	requestCursor string,
+	pageLimit int,
+	cursorBinding string,
+	sealer *listCursorSealer,
+	list func(context.Context, store.ListOptions) (*store.ListResult[T], error),
+) (authorizedListResult[T], error) {
+	cursor, err := openAndValidateListCursor(sealer, requestCursor, cursorBinding)
+	if err != nil {
+		return authorizedListResult[T]{}, err
+	}
+	result, err := list(ctx, store.ListOptions{
+		Limit:         pageLimit,
+		Cursor:        cursor,
+		CursorBinding: cursorBinding,
+	})
+	if err != nil {
+		return authorizedListResult[T]{}, err
+	}
+	nextCursor := result.NextCursor
+	if nextCursor != "" {
+		sealed, err := sealer.Seal(nextCursor, cursorBinding)
+		if err != nil {
+			return authorizedListResult[T]{}, err
+		}
+		nextCursor = sealed
+	}
+	return authorizedListResult[T]{
+		Items:      result.Items,
+		NextCursor: nextCursor,
+		TotalCount: result.TotalCount,
+	}, nil
+}
+
+// listAuthorizedOrAll runs either the bounded per-resource authorization scan
+// or the direct store query selected by the caller's visibility decision.
+//
+// requestCursor is the raw, opaque cursor a client sent (or "" for a first
+// page); the returned NextCursor is opaque the same way. sealer opens
+// requestCursor and seals the result on BOTH paths below, so a list
+// endpoint's cursor format never depends on which path the caller's
+// authority happened to select that request -- an identity that gains or
+// loses wide access between page 1 and page 2 still gets a cursor the other
+// path accepts. See listCursorSealer's doc comment; a resumed cursor is
+// still only a position, never an access grant, on either path.
+func listAuthorizedOrAll[T any](
+	ctx context.Context,
+	identity Identity,
+	requestCursor string,
+	pageLimit int,
+	cursorBinding string,
+	sealer *listCursorSealer,
+	authorizeEach bool,
+	list func(context.Context, store.ListOptions) (*store.ListResult[T], error),
+	resource func(*T) Resource,
+	cursorFor func(*T) string,
+	read func(context.Context, Identity, []Resource) ([]bool, error),
+) (authorizedListResult[T], error) {
+	cursor, err := openAndValidateListCursor(sealer, requestCursor, cursorBinding)
+	if err != nil {
+		return authorizedListResult[T]{}, err
+	}
+
+	if !authorizeEach {
+		result, err := list(ctx, store.ListOptions{
+			Limit:         pageLimit,
+			Cursor:        cursor,
+			CursorBinding: cursorBinding,
+		})
+		if err != nil {
+			return authorizedListResult[T]{}, err
+		}
+		nextCursor := result.NextCursor
+		if nextCursor != "" {
+			sealed, err := sealer.Seal(nextCursor, cursorBinding)
+			if err != nil {
+				return authorizedListResult[T]{}, err
+			}
+			nextCursor = sealed
+		}
+		return authorizedListResult[T]{
+			Items:      result.Items,
+			NextCursor: nextCursor,
+			TotalCount: result.TotalCount,
+		}, nil
+	}
+
+	result, err := authorizedList(ctx, identity, cursor, pageLimit,
+		func(ctx context.Context, cursor string, limit int) (authorizedCandidatePage[T], error) {
+			page, err := list(ctx, store.ListOptions{
+				Limit:          limit,
+				Cursor:         cursor,
+				SkipTotalCount: true,
+				CursorBinding:  cursorBinding,
+			})
+			if err != nil {
+				return authorizedCandidatePage[T]{}, err
+			}
+			return authorizedCandidatePage[T]{Items: page.Items, NextCursor: page.NextCursor}, nil
+		}, resource, cursorFor, read)
+	if err != nil {
+		return authorizedListResult[T]{}, err
+	}
+	if result.NextCursor != "" {
+		sealed, err := sealer.Seal(result.NextCursor, cursorBinding)
+		if err != nil {
+			return authorizedListResult[T]{}, err
+		}
+		result.NextCursor = sealed
+	}
+	return result, nil
 }

@@ -41,6 +41,7 @@ var guardScanSubdirs = []string{
 	"authz/accessconstraint",
 	"internal/agentrole",
 	"internal/authz",
+	"internal/authz/authztest",
 	"internal/authzkernel",
 	"internal/hubdeps",
 	"internal/hubstorefakes",

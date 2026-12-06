@@ -163,7 +163,7 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	"agent.message": {
 		{"internal/authz/authz_message_gates.go", "AuthzService.UatMessageGate"},
 		{"internal/authz/authz_message_gates.go", "AuthzService.MessageAncestorProjectAccess"},
-		{"authorize_message.go", "Server.authorizeUserToAgent"},
+		{"authorize_message.go", "authorizeService.authorizeUserToAgent"},
 	},
 	"hub.auth_reset.execute": {{"agent_scope_reissue.go", "Server.authorizeScopeReissue"}},
 	"hub.admin_mode.update":  {{"admin_mode.go", "Server.handleAdminMaintenance"}},

@@ -219,6 +219,12 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/zz_alias_authz.go", fn: ""},
 		},
 	},
+	"NewRealDeciderForTest": {
+		declFile: "pkg/hub/internal/authz/decider.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/internal/authz/authztest/authztest.go", fn: "RealDecider"},
+		},
+	},
 	"NewWorkloadDelegationState": {
 		declFile: "pkg/hub/internal/authz/authz_offline_delegation.go",
 		allowed: []authzSetterCaller{
@@ -321,6 +327,12 @@ func TestAuthzInternalSetters_PinnedToCallers(t *testing.T) {
 				files: map[string]string{
 					"pkg/hub/internal/authz/authz.go": `package authz
 func (r AuthzRequest) WithUserSecretChain(c *PrecomputedUserSecretChain) AuthzRequest { return r }
+`,
+					"pkg/hub/internal/authz/decider.go": `package authz
+func NewRealDeciderForTest(s, l, c any) any { return nil }
+`,
+					"pkg/hub/internal/authz/authztest/authztest.go": `package authztest
+func RealDecider(st, l any) any { return authz.NewRealDeciderForTest(st, l, nil) }
 `,
 					"pkg/hub/internal/authz/authz_dev_local.go": `package authz
 func (a *AuthzService) setDevLocalAuthorityForCensus(enabled bool) {}
@@ -552,6 +564,15 @@ func forged() { _ = workloadDelegationStateKey{} }
 				files: map[string]string{
 					"pkg/hub/other_handler.go": `package hub
 func forged() { _ = NewWorkloadDelegationState() }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_real_decider_for_test",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = authz.NewRealDeciderForTest(nil, nil, nil) }
 `,
 				},
 				wantErr: true,

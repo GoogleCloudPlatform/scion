@@ -55,6 +55,7 @@ area        projecttransfer
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
 
+testsupport internal/authz/authztest internal/authz
 testsupport internal/hubstorefakes
 testsupport internal/hubtest
 testsupport internal/hubtestutil

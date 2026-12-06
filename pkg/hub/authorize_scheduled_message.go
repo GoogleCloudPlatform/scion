@@ -506,17 +506,6 @@ func dispatchToMessageAuthoringError(err error) *messageAuthoringError {
 	}
 }
 
-// scheduledTargetReadable reports whether identity may read the target
-// agent: an agent caller only within its own project, any other caller when
-// the authorization service allows agent read. A denied decision, for any
-// reason, counts as not readable.
-func (s *Server) scheduledTargetReadable(ctx context.Context, identity Identity, agent *store.Agent) bool {
-	if agentIdent, ok := identity.(AgentIdentity); ok {
-		return agentIdent.ProjectID() == agent.ProjectID
-	}
-	return s.authzService.CheckAccess(ctx, identity, agentResource(agent), ActionRead).Allowed
-}
-
 // scheduledMessagePermission is the permission a deferred message fire
 // exercises.
 const scheduledMessagePermission = "agent.message"

@@ -16,11 +16,20 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+var errNoOperationalSettings = errors.New("no operational settings")
+
+type crossProjectAuthoritativeSetting struct {
+	enabled bool
+	err     error
+}
 
 // ---------------------------------------------------------------------------
 // Phase 2: Cross-project messaging types and evaluator
@@ -131,14 +140,25 @@ func isBuiltInViewerRole(rd *store.RoleDefinition) bool {
 // IsMember=false with Err!=nil for infrastructure errors. Role reports the
 // highest built-in tier held and is "" when membership comes only from
 // custom roles.
-func (s *Server) CheckEffectiveMembership(ctx context.Context, userID, projectID string) EffectiveMembershipResult {
-	return checkEffectiveMembership(ctx, s.store, s.authzService, userID, projectID)
+func (s *authorizeService) CheckEffectiveMembership(ctx context.Context, userID, projectID string) EffectiveMembershipResult {
+	return checkEffectiveMembershipWith(ctx, s.store(), s.clampBindingsForUser, userID, projectID)
 }
 
-// checkEffectiveMembership is CheckEffectiveMembership over an explicit store
-// and authorization service, so the dispatcher's test-admin secret clamp
-// uses the same membership rule as the runtime material precheck.
-func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzService, userID, projectID string) EffectiveMembershipResult {
+// checkEffectiveMembershipWith is CheckEffectiveMembership over an explicit
+// store and clamp callback, so the dispatcher's test-admin secret clamp uses
+// the same membership rule as the runtime material precheck.
+func checkEffectiveMembershipWith(
+	ctx context.Context,
+	st store.Store,
+	clampBindingsForUser func(context.Context, store.Store, string, []*store.RoleBinding) ([]*store.RoleBinding, error),
+	userID, projectID string,
+) EffectiveMembershipResult {
+	if st == nil {
+		return EffectiveMembershipResult{Err: errors.New("store unavailable")}
+	}
+	if clampBindingsForUser == nil {
+		return EffectiveMembershipResult{Err: errors.New("test identity clamp unavailable")}
+	}
 	now := time.Now()
 
 	// 1. Direct user bindings.
@@ -147,7 +167,7 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 		return EffectiveMembershipResult{Err: fmt.Errorf("list direct bindings for user %s: %w", userID, err)}
 	}
 	// Unclamped read: apply the test identity clamps (fail closed).
-	if directBindings, err = hubClampBindingsForUser(ctx, st, authz, userID, directBindings); err != nil {
+	if directBindings, err = clampBindingsForUser(ctx, st, userID, directBindings); err != nil {
 		return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 	}
 
@@ -194,7 +214,7 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 		if err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("list group bindings: %w", err)}
 		}
-		if groupBindings, err = hubClampBindingsForUser(ctx, st, authz, userID, groupBindings); err != nil {
+		if groupBindings, err = clampBindingsForUser(ctx, st, userID, groupBindings); err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 		}
 		for _, rb := range groupBindings {
@@ -365,7 +385,7 @@ const messageReasonSenderNotPermitted = "sender agent is not permitted to send m
 //
 // See docs/messaging-authorization.md for the full decision table and
 // piercing rules.
-func (s *Server) authorizeAgentMessage(
+func (s *authorizeService) authorizeAgentMessage(
 	ctx context.Context,
 	senderIdentity Identity,
 	targetAgent *store.Agent,
@@ -443,13 +463,17 @@ func (s *Server) authorizeAgentMessage(
 // reasons and never the delegated decision's reason (§11.4). The typed
 // decision of the agent-send evaluation is returned, so a refusal has the
 // same code and shape as for the agent's own send.
-func (s *Server) authorizeDelegatedAgentMessage(ctx context.Context, sender Identity, target *store.Agent) (bool, string, *MessageDecision) {
-	if !delegatedRequestAdmittedFor(ctx, opAgentActionMessage, target) {
+func (s *authorizeService) authorizeDelegatedAgentMessage(ctx context.Context, sender Identity, target *store.Agent) (bool, string, *MessageDecision) {
+	if !s.delegatedRequestAdmittedFor(ctx, authzop.OperationID("agent.action.message"), target) {
 		return false, messageReasonSenderNotPermitted, nil
 	}
-	decision := s.authzService.Decide(ctx, AuthzRequest{
-		Principal:  principalContextForIdentity(sender),
-		Credential: credentialContextForIdentity(sender),
+	dec := s.authz()
+	if dec == nil {
+		return false, messageReasonSenderNotPermitted, nil
+	}
+	decision := dec.Decide(ctx, AuthzRequest{
+		Principal:  s.principalContext(sender),
+		Credential: s.credentialContext(sender),
 		Resource:   agentResource(target),
 		Action:     ActionMessage,
 		Permission: "agent.message",
@@ -461,14 +485,22 @@ func (s *Server) authorizeDelegatedAgentMessage(ctx context.Context, sender Iden
 	if actor == nil {
 		return false, messageReasonSenderNotPermitted, nil
 	}
-	d := s.evaluateAgentMessageForSender(ctx, &storedAgentIdentity{agent: actor}, actor, target)
+	ids := s.identities()
+	if ids == nil {
+		return false, messageReasonSenderNotPermitted, nil
+	}
+	actorIdent := ids.StoredAgent(actor)
+	if actorIdent == nil {
+		return false, messageReasonSenderNotPermitted, nil
+	}
+	d := s.evaluateAgentMessageForSender(ctx, actorIdent, actor, target)
 	return d.Allowed, d.Reason, &d
 }
 
 // delegatedActorAgent returns the stored record of a delegated sender's
 // actor agent: the row the authentication middleware loaded for the
 // request, or a store read. It returns nil when the record cannot be read.
-func (s *Server) delegatedActorAgent(ctx context.Context, sender Identity) *store.Agent {
+func (s *authorizeService) delegatedActorAgent(ctx context.Context, sender Identity) *store.Agent {
 	d, ok := sender.(*DelegatedAgentIdentity)
 	if !ok || d == nil {
 		return nil
@@ -476,7 +508,11 @@ func (s *Server) delegatedActorAgent(ctx context.Context, sender Identity) *stor
 	if st := delegatedStateFromContext(ctx); st != nil && st.Identity() == d && st.Agent() != nil && st.Agent().ID == d.ID() {
 		return st.Agent()
 	}
-	agent, err := s.store.GetAgent(ctx, d.ID())
+	st := s.store()
+	if st == nil {
+		return nil
+	}
+	agent, err := st.GetAgent(ctx, d.ID())
 	if err != nil || agent == nil || agent.ID != d.ID() {
 		return nil
 	}
@@ -486,7 +522,7 @@ func (s *Server) delegatedActorAgent(ctx context.Context, sender Identity) *stor
 // authorizeUserToAgent implements the user-sender path of the messaging
 // decision logic. Piercing lives here — user-identity only, never inherited
 // by an owner's agents (D6).
-func (s *Server) authorizeUserToAgent(
+func (s *authorizeService) authorizeUserToAgent(
 	ctx context.Context,
 	senderIdentity Identity,
 	targetAgent *store.Agent,
@@ -502,6 +538,7 @@ func (s *Server) authorizeUserToAgent(
 	}
 
 	targetResource := agentResource(targetAgent)
+	dec := s.authz()
 
 	// A UAT-backed sender is confined by its token before any allow below,
 	// including ancestry and project-owner piercing: the token boundary
@@ -510,7 +547,10 @@ func (s *Server) authorizeUserToAgent(
 	// target's project. The project and hub branch below applies the same
 	// gate again through CheckAccess.
 	if scoped, ok := userIdent.(*ScopedUserIdentity); ok {
-		if denied := s.authzService.UatMessageGate(ctx, scoped, targetResource); denied != nil {
+		if dec == nil {
+			return false, "agent.message permission denied: authorization service unavailable"
+		}
+		if denied := dec.UatMessageGate(ctx, scoped, targetResource); denied != nil {
 			return false, "agent.message permission denied: " + denied.Reason
 		}
 	}
@@ -535,9 +575,12 @@ func (s *Server) authorizeUserToAgent(
 	// fallback for the ancestry allow, and a sender that fails them gets
 	// the same refusal as any other unauthorized sender. A lookup fault
 	// denies.
-	if !uatDeniesMessage && AncestryIsHubAttested(senderIdentity) {
+	if !uatDeniesMessage && s.attested(senderIdentity) {
 		if canAccessAsAncestor(userIdent.ID(), targetResource) {
-			admitted, fault := s.authzService.MessageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
+			if dec == nil {
+				return false, messageAncestorFaultReason(targetAgent.MessageMode)
+			}
+			admitted, fault := dec.MessageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
 			if fault {
 				return false, messageAncestorFaultReason(targetAgent.MessageMode)
 			}
@@ -557,7 +600,10 @@ func (s *Server) authorizeUserToAgent(
 	// (evaluated via AK1 kernel including UAT credential caveat intersection).
 	// For user delivery, hub behaves like project under existing authorization.
 	if targetAgent.MessageMode == store.MessageModeProject || targetAgent.MessageMode == store.MessageModeHub {
-		decision := s.authzService.CheckAccess(ctx, userIdent, targetResource, ActionMessage)
+		if dec == nil {
+			return false, "agent.message permission denied: authorization service unavailable"
+		}
+		decision := dec.CheckAccess(ctx, userIdent, targetResource, ActionMessage)
 		if decision.Allowed {
 			return true, "agent.message permission granted"
 		}
@@ -575,7 +621,7 @@ func (s *Server) authorizeUserToAgent(
 //
 // Returns a MessageDecision with typed denial codes, eliminating the need for
 // callers to re-evaluate via EvaluateAgentMessage.
-func (s *Server) authorizeAgentToAgent(
+func (s *authorizeService) authorizeAgentToAgent(
 	ctx context.Context,
 	senderIdentity Identity,
 	targetAgent *store.Agent,
@@ -597,7 +643,7 @@ func (s *Server) authorizeAgentToAgent(
 //     f. Root human principal is valid, not disabled/deleted
 //
 // Returns a MessageDecision with stable denial codes.
-func (s *Server) EvaluateAgentMessage(
+func (s *authorizeService) EvaluateAgentMessage(
 	ctx context.Context,
 	senderIdentity Identity,
 	targetAgent *store.Agent,
@@ -611,10 +657,15 @@ func (s *Server) EvaluateAgentMessage(
 		return MessageDecision{Reason: "invalid agent identity"}
 	}
 
+	st := s.store()
+	if st == nil {
+		return MessageDecision{Reason: "failed to fetch sender agent record"}
+	}
+
 	// Fetch the sender agent's record for mode, project, ancestry.
-	senderAgent, err := s.store.GetAgent(ctx, agentIdent.ID())
+	senderAgent, err := st.GetAgent(ctx, agentIdent.ID())
 	if err != nil {
-		logAuthzCheckFault(ctx, nil, "message_sender_agent",
+		s.logCheckFault(ctx, "message_sender_agent",
 			"EvaluateAgentMessage: failed to fetch sender agent", err,
 			"sender_id", agentIdent.ID())
 		return MessageDecision{Reason: "failed to fetch sender agent record"}
@@ -631,7 +682,7 @@ func (s *Server) EvaluateAgentMessage(
 // as read from the store in the current request; standing re-reads it by
 // ID. A caller that evaluates one sender against many targets in a request
 // passes that one row for every target.
-func (s *Server) evaluateAgentMessageForSender(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
+func (s *authorizeService) evaluateAgentMessageForSender(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
 	decision := s.evaluateAgentMessageModes(ctx, agentIdent, senderAgent, targetAgent)
 	if !decision.Allowed {
 		return decision
@@ -647,7 +698,7 @@ func (s *Server) evaluateAgentMessageForSender(ctx context.Context, agentIdent A
 
 // evaluateAgentMessageModes is EvaluateAgentMessage's mode and project-policy
 // evaluation, before the sender's standing check.
-func (s *Server) evaluateAgentMessageModes(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
+func (s *authorizeService) evaluateAgentMessageModes(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
 	// Either side mode == none → DENY
 	if senderAgent.MessageMode == store.MessageModeNone {
 		return MessageDecision{Reason: "sender agent message_mode is none"}
@@ -673,7 +724,7 @@ func (s *Server) evaluateAgentMessageModes(ctx context.Context, agentIdent Agent
 //   - tree ↔ direct → ALLOW iff same creation tree AND direct parent/child, else DENY
 //     (mode_tree_outside if different tree, else mode_direct_no_edge)
 //   - all other combinations (owner, direct↔project/hub, unknown) → DENY (mode_incompatible)
-func (s *Server) evaluateSameProjectModes(sender, target *store.Agent) MessageDecision {
+func (s *authorizeService) evaluateSameProjectModes(sender, target *store.Agent) MessageDecision {
 	sMode := sender.MessageMode
 	tMode := target.MessageMode
 
@@ -735,7 +786,7 @@ func (s *Server) evaluateSameProjectModes(sender, target *store.Agent) MessageDe
 
 // evaluateCrossProject implements the cross-project authorization gates from
 // design Section 5. All gates must pass for the delivery to be authorized.
-func (s *Server) evaluateCrossProject(
+func (s *authorizeService) evaluateCrossProject(
 	ctx context.Context,
 	agentIdent AgentIdentity,
 	senderAgent, targetAgent *store.Agent,
@@ -746,20 +797,18 @@ func (s *Server) evaluateCrossProject(
 	// Authoritative store read — bypasses the replica-local cache so that the
 	// very next send after a policy change enforces the current setting,
 	// regardless of notification/poll propagation state (#1686).
-	ops := s.GetOperationalSettings()
-	if ops == nil {
+	cpmEnabled, cpmRevision, cpmErr := s.crossProjectMessagingAuthoritative(ctx)
+	if cpmErr != nil {
 		decision.Code = MessageDenialCrossProjectDisabled
-		decision.Reason = "cross-project messaging is not enabled on this Hub (no operational settings)"
+		if errors.Is(cpmErr, errNoOperationalSettings) {
+			decision.Reason = "cross-project messaging is not enabled on this Hub (no operational settings)"
+		} else {
+			decision.Reason = "cross-project messaging setting read failed (failing closed)"
+		}
 		return decision
 	}
-	cpmSetting := ops.ReadAuthoritativeCrossProjectEnabled(ctx)
-	if cpmSetting.Err != nil {
-		decision.Code = MessageDenialCrossProjectDisabled
-		decision.Reason = "cross-project messaging setting read failed (failing closed)"
-		return decision
-	}
-	decision.HubPolicyRevision = cpmSetting.Revision
-	if !cpmSetting.Enabled {
+	decision.HubPolicyRevision = cpmRevision
+	if !cpmEnabled {
 		decision.Code = MessageDenialCrossProjectDisabled
 		decision.Reason = "cross-project messaging is not enabled on this Hub"
 		return decision
@@ -780,9 +829,14 @@ func (s *Server) evaluateCrossProject(
 	}
 
 	// Gate (d): Destination project's crossProjectInbound policy.
-	destProject, err := s.store.GetProject(ctx, targetAgent.ProjectID)
+	st := s.store()
+	if st == nil {
+		decision.Reason = "failed to fetch destination project"
+		return decision
+	}
+	destProject, err := st.GetProject(ctx, targetAgent.ProjectID)
 	if err != nil {
-		logAuthzCheckFault(ctx, nil, "message_dest_project",
+		s.logCheckFault(ctx, "message_dest_project",
 			"EvaluateAgentMessage: failed to fetch destination project", err,
 			"project_id", targetAgent.ProjectID)
 		decision.Reason = "failed to fetch destination project"
@@ -829,7 +883,7 @@ func (s *Server) evaluateCrossProject(
 	if inboundPolicy == store.CrossProjectInboundMembers {
 		memberResult := s.CheckEffectiveMembership(ctx, originUserID, targetAgent.ProjectID)
 		if memberResult.Err != nil {
-			logAuthzCheckFault(ctx, nil, "message_membership",
+			s.logCheckFault(ctx, "message_membership",
 				"EvaluateAgentMessage: membership check failed", memberResult.Err,
 				"user_id", originUserID, "project_id", targetAgent.ProjectID)
 			// Infrastructure error → retryable denial, not a membership denial.
@@ -859,9 +913,9 @@ func (s *Server) evaluateCrossProject(
 //
 // Returns (originUserID, nil) on success, or ("", *MessageDecision) with a
 // typed denial on failure.
-func (s *Server) validateCrossProjectOrigin(ctx context.Context, agentIdent AgentIdentity) (string, *MessageDecision) {
+func (s *authorizeService) validateCrossProjectOrigin(ctx context.Context, agentIdent AgentIdentity) (string, *MessageDecision) {
 	// Gate (e): Ancestry must be hub-attested (reject federated identities).
-	if !AncestryIsHubAttested(agentIdent) {
+	if !s.attested(agentIdent) {
 		return "", &MessageDecision{
 			CrossProject: true,
 			Code:         MessageDenialCrossProjectUntrusted,
@@ -879,9 +933,17 @@ func (s *Server) validateCrossProjectOrigin(ctx context.Context, agentIdent Agen
 		}
 	}
 
-	originUser, err := s.store.GetUser(ctx, originUserID)
+	st := s.store()
+	if st == nil {
+		return "", &MessageDecision{
+			CrossProject: true,
+			Code:         MessageDenialCrossProjectUntrusted,
+			Reason:       "failed to fetch origin user",
+		}
+	}
+	originUser, err := st.GetUser(ctx, originUserID)
 	if err != nil {
-		logAuthzCheckFault(ctx, nil, "message_origin_user",
+		s.logCheckFault(ctx, "message_origin_user",
 			"validateCrossProjectOrigin: failed to fetch origin user", err,
 			"user_id", originUserID)
 		return "", &MessageDecision{
@@ -922,11 +984,11 @@ func (s *Server) validateCrossProjectOrigin(ctx context.Context, agentIdent Agen
 // cross-project setting read so that callers who have already performed the
 // store read (e.g. EvaluateCrossProjectReadAccess) avoid redundant queries.
 // When nil, the method performs its own authoritative read.
-func (s *Server) authorizeCrossProjectAgentMessage(
+func (s *authorizeService) authorizeCrossProjectAgentMessage(
 	ctx context.Context,
 	senderAgent, targetAgent *store.Agent,
 	sMode, tMode string,
-	prefetchedCPM *CrossProjectSettingResult,
+	prefetchedCPM *crossProjectAuthoritativeSetting,
 ) (bool, string) {
 	// 1. Sender must be hub mode — project-mode agents cannot send cross-project.
 	if sMode != store.MessageModeHub {
@@ -941,24 +1003,24 @@ func (s *Server) authorizeCrossProjectAgentMessage(
 
 	// 3. Hub-level kill switch — authoritative store read (#1686).
 	if prefetchedCPM != nil {
-		if prefetchedCPM.Err != nil || !prefetchedCPM.Enabled {
+		if prefetchedCPM.err != nil || !prefetchedCPM.enabled {
 			return false, "cross_project_disabled"
 		}
 	} else {
-		ops := s.GetOperationalSettings()
-		if ops == nil {
-			return false, "cross_project_disabled"
-		}
-		cpmSetting := ops.ReadAuthoritativeCrossProjectEnabled(ctx)
-		if cpmSetting.Err != nil || !cpmSetting.Enabled {
+		enabled, _, err := s.crossProjectMessagingAuthoritative(ctx)
+		if err != nil || !enabled {
 			return false, "cross_project_disabled"
 		}
 	}
 
 	// 4. Destination project's inbound policy.
-	targetProject, err := s.store.GetProject(ctx, targetAgent.ProjectID)
+	st := s.store()
+	if st == nil {
+		return false, "cross_project_target_project_unavailable"
+	}
+	targetProject, err := st.GetProject(ctx, targetAgent.ProjectID)
 	if err != nil || targetProject == nil {
-		logAuthzCheckFault(ctx, nil, "message_target_project",
+		s.logCheckFault(ctx, "message_target_project",
 			"authorizeCrossProjectAgentMessage: failed to fetch target project", err,
 			"project_id", targetAgent.ProjectID)
 		return false, "cross_project_target_project_unavailable"
@@ -986,7 +1048,7 @@ func (s *Server) authorizeCrossProjectAgentMessage(
 	}
 
 	// 5. Verify sender project is also valid.
-	senderProject, err := s.store.GetProject(ctx, senderAgent.ProjectID)
+	senderProject, err := st.GetProject(ctx, senderAgent.ProjectID)
 	if err != nil || senderProject == nil {
 		return false, "cross_project_sender_project_unavailable"
 	}
@@ -1010,13 +1072,13 @@ func resolveOriginUserID(agent *store.Agent) string {
 // isActiveMember checks whether a user has active membership in the given project.
 // Counts built-in member/admin/owner bindings. Does not count custom-only roles
 // or public visibility.
-func (s *Server) isActiveMember(ctx context.Context, userID, projectID string) bool {
+func (s *authorizeService) isActiveMember(ctx context.Context, userID, projectID string) bool {
 	if userID == "" || projectID == "" {
 		return false
 	}
 	// The user's active, direct project bindings, through the test
 	// identity clamps; a read or kind error denies.
-	roles, err := activeDirectProjectRoles(ctx, s.store, s.authzService, true, userID, projectID)
+	roles, err := s.activeDirectProjectRoles(ctx, userID, projectID)
 	if err != nil {
 		return false
 	}
@@ -1027,7 +1089,7 @@ func (s *Server) isActiveMember(ctx context.Context, userID, projectID string) b
 // EvaluateCrossProjectReadAccess checks whether an agent can read cross-project
 // conversation history. Requires canonical participation, Hub enabled, valid
 // endpoint/project records, and at least one currently permitted direction.
-func (s *Server) EvaluateCrossProjectReadAccess(
+func (s *authorizeService) EvaluateCrossProjectReadAccess(
 	ctx context.Context,
 	readerAgent *store.Agent,
 	peerAgent *store.Agent,
@@ -1052,14 +1114,11 @@ func (s *Server) EvaluateCrossProjectReadAccess(
 	}
 
 	// Hub switch must be enabled — authoritative store read (#1686).
-	ops := s.GetOperationalSettings()
-	if ops == nil {
+	cpmEnabled, _, cpmErr := s.crossProjectMessagingAuthoritative(ctx)
+	if cpmErr != nil || !cpmEnabled {
 		return false, "cross_project_disabled"
 	}
-	cpmSetting := ops.ReadAuthoritativeCrossProjectEnabled(ctx)
-	if cpmSetting.Err != nil || !cpmSetting.Enabled {
-		return false, "cross_project_disabled"
-	}
+	cpmSetting := crossProjectAuthoritativeSetting{enabled: cpmEnabled, err: cpmErr}
 
 	// Check at least one permitted direction. Pass the pre-fetched
 	// authoritative setting to avoid redundant store reads (#1686).
@@ -1121,11 +1180,11 @@ func isDirectParentChild(a, b *store.Agent) bool {
 // the owner role, not admin) in the given project. This is stricter than
 // isProjectOwnerOrAdmin: for messaging piercing (D6), only the owner role
 // confers the ability to message owner/direct/tree agents.
-func (s *Server) isProjectOwner(ctx context.Context, userID, projectID string) bool {
+func (s *authorizeService) isProjectOwner(ctx context.Context, userID, projectID string) bool {
 	if userID == "" || projectID == "" {
 		return false
 	}
-	roles, err := activeDirectProjectRoles(ctx, s.store, s.authzService, true, userID, projectID)
+	roles, err := s.activeDirectProjectRoles(ctx, userID, projectID)
 	if err != nil {
 		return false
 	}
