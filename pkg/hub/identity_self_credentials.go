@@ -154,7 +154,7 @@ func identityBindingCredentialAllowed(ctx context.Context, identity Identity) bo
 	if isNilIdentity(identity) || IsScopedUserIdentity(identity) {
 		return false
 	}
-	return allowedMutationCredentials[requestCredentialKind(ctx, identity)]
+	return allowedMutationCredential(requestCredentialKind(ctx, identity))
 }
 
 // requireIdentityBindingCredential writes a session-only refusal with the

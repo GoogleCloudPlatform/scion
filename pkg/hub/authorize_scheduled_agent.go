@@ -18,6 +18,7 @@ import (
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 )
 
 // scheduleAuthoringCredentialRefusedMessage is the message of the refusal
@@ -29,11 +30,15 @@ const scheduleAuthoringCredentialRefusedMessage = "this credential kind cannot c
 // endpoint authoring routes.
 const triggerAuthoringCredentialRefusedMessage = "this credential kind cannot create, update or resume triggers or webhook endpoints"
 
-// allowedMutationCredentials is the closed set of credential kinds permitted
-// for user mutation endpoints.
-var allowedMutationCredentials = map[CredentialKind]bool{
-	CredentialKindInteractive: true,
-	CredentialKindDev:         true,
+// allowedMutationCredential reports whether kind is in the closed set of
+// credential kinds permitted for user mutation endpoints.
+func allowedMutationCredential(kind principal.CredentialKind) bool {
+	switch kind {
+	case principal.CredentialKindInteractive, principal.CredentialKindDev:
+		return true
+	default:
+		return false
+	}
 }
 
 // deferredAuthoringCredentialAllowed reports whether the request's
@@ -78,7 +83,7 @@ func deferredAuthoringCredentialAllowedWith(r *http.Request, callers hubdeps.Cal
 		if _, ok := identity.(UserIdentity); !ok {
 			return false
 		}
-		return allowedMutationCredentials[credential.Kind] || credential.Kind == CredentialKindBroker
+		return allowedMutationCredential(credential.Kind) || credential.Kind == CredentialKindBroker
 	case "federated_user":
 		if _, ok := identity.(UserIdentity); !ok {
 			return false

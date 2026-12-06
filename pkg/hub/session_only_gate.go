@@ -79,7 +79,7 @@ func writeSessionOnlyDenial(w http.ResponseWriter, code, message string, reason 
 // a session-only operation accepts: an interactive session or a dev
 // credential. An empty or unknown credential kind is refused.
 func sessionCredentialAllowed(ctx context.Context) bool {
-	return allowedMutationCredentials[GetCredentialContextFromContext(ctx).Kind]
+	return allowedMutationCredential(GetCredentialContextFromContext(ctx).Kind)
 }
 
 // requireSessionCredentialFor admits only an interactive session or dev

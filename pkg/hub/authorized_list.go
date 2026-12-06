@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -320,13 +322,13 @@ func parseAuthorizedListLimit(raw string) (int, error) {
 // bounded scan cost.
 func authorizedList[T any](
 	ctx context.Context,
-	identity Identity,
+	identity principal.Identity,
 	requestCursor string,
 	pageLimit int,
 	fetch func(context.Context, string, int) (authorizedCandidatePage[T], error),
-	resource func(*T) Resource,
+	resource func(*T) authzkernel.Resource,
 	cursorFor func(*T) string,
-	read func(context.Context, Identity, []Resource) ([]bool, error),
+	read func(context.Context, principal.Identity, []authzkernel.Resource) ([]bool, error),
 ) (authorizedListResult[T], error) {
 	if err := ctx.Err(); err != nil {
 		return authorizedListResult[T]{}, err

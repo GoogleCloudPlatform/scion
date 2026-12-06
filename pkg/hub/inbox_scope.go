@@ -76,7 +76,7 @@ func inboxCredentialOf(ctx context.Context) (inboxCredential, *ScopedUserIdentit
 	sessionAllowed := sessionCredentialAllowed(ctx)
 	if credential.Kind == "" {
 		credential = credentialContextForIdentity(identity)
-		sessionAllowed = allowedMutationCredentials[credential.Kind]
+		sessionAllowed = allowedMutationCredential(credential.Kind)
 	}
 	token, isToken := identity.(*ScopedUserIdentity)
 	switch {
