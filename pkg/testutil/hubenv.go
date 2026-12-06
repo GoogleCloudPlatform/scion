@@ -32,6 +32,8 @@ var hubEnvKeys = []string{
 	"SCION_AGENT_MODE",
 	"SCION_TRANSPORT_TOKEN",
 	"SCION_TRANSPORT_TOKEN_FILE",
+	"SCION_TOKEN_HOME",
+	"SCION_AUTH_TOKEN_PRECEDENCE",
 }
 
 // HubEnvKeys returns a fresh copy of the Hub client environment variable

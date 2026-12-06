@@ -26,5 +26,6 @@ import (
 func TestMain(m *testing.M) {
 	_ = os.Unsetenv(loglevel.EnvLogLevel)
 	_ = os.Unsetenv(loglevel.EnvDebug)
+	_ = os.Unsetenv(EnvLogPath)
 	os.Exit(m.Run())
 }

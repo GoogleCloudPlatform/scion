@@ -171,7 +171,7 @@ func checkRuntimeStoreTestGuard(path, caller string) {
 	if isDefaultRuntimePath(path) && !overridden {
 		panic(fmt.Sprintf("scion/hub: %s called during a test targeting %s without SetRuntimeTokenStoreForTest()", caller, path))
 	}
-	if !tokenHomeOverridden && !overridden {
+	if !isTokenHomeIsolated() && !overridden {
 		panic(fmt.Sprintf("scion/hub: %s called during a test without SetTokenHome() or SetRuntimeTokenStoreForTest()", caller))
 	}
 }
