@@ -141,6 +141,10 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 			writeVisitorRefusal(w)
 			return
 		}
+		// An agent token without project:read is refused before any lookup.
+		if !checkAgentReadScope(w, r) {
+			return
+		}
 		if s.store == nil {
 			InternalError(w)
 			return

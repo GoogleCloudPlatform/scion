@@ -343,6 +343,29 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	assert.Zero(t, resolveCalls, "ResolveFields must not run on the agent 403 path")
 	assert.Zero(t, compileCalls, "Compile must not run on the agent 403 path")
 
+	// A same-project agent token WITHOUT project:read is refused before any
+	// project lookup (403, not the 404 an unreadable project gets).
+	srv.mu.RLock()
+	tokSvc := srv.agentTokenService
+	srv.mu.RUnlock()
+	noReadTok, noReadCred, err := tokSvc.SignAgentToken(AgentTokenGrant{
+		AgentID: agentID, ProjectID: projLinkedID, Scopes: []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "")
+	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, noReadCred))
+	resolveCalls, compileCalls = 0, 0
+	rawNR, err := json.Marshal(map[string]any{"preset": "jira.asa_mentioned", "project_id": projLinkedID})
+	require.NoError(t, err)
+	nrReq := httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", bytes.NewReader(rawNR))
+	nrReq.Header.Set("Content-Type", "application/json")
+	nrReq.Header.Set("X-Scion-Agent-Token", noReadTok)
+	nrRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(nrRR, nrReq)
+	assert.Equal(t, http.StatusForbidden, nrRR.Code, nrRR.Body.String())
+	assert.Contains(t, nrRR.Body.String(), "project:read")
+	assert.Zero(t, resolveCalls, "ResolveFields must not run without project:read")
+	assert.Zero(t, compileCalls, "Compile must not run without project:read")
+
 	// Nonexistent project ID from cross-project agent MUST return 403 (not 404), preventing existence probing.
 	rr = doCompileAsAgent(map[string]any{
 		"preset":     "jira.asa_mentioned",

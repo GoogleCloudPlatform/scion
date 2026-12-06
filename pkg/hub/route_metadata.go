@@ -631,8 +631,9 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/conduit/grant-keys", RouteID: "conduit.grant_keys",
 		Classification: RouteAuthenticated,
 	},
-	// Trigger rule preset schemas and stateless form compiler, behind
-	// hub.github_triggers. Reads no tenant rows and mutates no state.
+	// Trigger rule preset schemas and form compiler, open while any
+	// preset-providing source is enabled. Mutates no state; compile with a
+	// project_id authorizes project read in the handler.
 	"GET /api/v1/trigger-presets": {
 		Pattern: "GET /api/v1/trigger-presets", RouteID: "triggerPresets.list",
 		Classification: RouteAuthenticated,

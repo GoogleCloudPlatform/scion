@@ -1609,7 +1609,7 @@ var hubOperations = []OperationSpec{
 	{
 		ID:          "hub.triggerpresets.read",
 		Domain:      "hub",
-		Description: "List static trigger rule preset field schemas. Any signed-in user or agent identity reads them, and any token reads them; 404 while the hub.github_triggers experiment is off",
+		Description: "List static trigger rule preset field schemas. Any signed-in user or agent identity reads them, and any token reads them; 404 while no preset-providing trigger source is enabled",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/trigger-presets", Method: "GET"},
 		},
@@ -1635,7 +1635,7 @@ var hubOperations = []OperationSpec{
 	{
 		ID:          "hub.triggerpresets.compile",
 		Domain:      "hub",
-		Description: "Compile a trigger rule preset form into match types, ordered CEL rules, subject policy, and suggested action without persisting anything. Any signed-in user or agent identity calls it, and any token calls it; 404 while the hub.github_triggers experiment is off",
+		Description: "Compile a trigger rule preset form into match types, ordered CEL rules, subject policy, and suggested action without persisting anything. Any signed-in user or agent identity calls it, and any token calls it; 404 while no preset-providing trigger source is enabled. With an optional project_id it reads the project and requires project read access (an agent only for its own project and with the project read scope); an unreadable project answers 404 like a nonexistent one",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/trigger-presets/compile", Method: "POST"},
 		},
@@ -1652,8 +1652,8 @@ var hubOperations = []OperationSpec{
 		},
 		Exemptions: []Exemption{{
 			Kind:   ExemptionAuthenticationOnly,
-			Reason: "Pure stateless preset-to-CEL compiler; reads no tenant records, mutates no state, and exercises no authority",
-			Scope:  "stateless trigger preset compiler",
+			Reason: "Preset-to-CEL compiler that mutates no state; without project_id it reads no tenant records, and with project_id the handler itself authorizes project read (CheckAccess, agent same-project and project:read scope) before any provider hook",
+			Scope:  "trigger preset compiler",
 			Waives: []WaivedObligation{WaiveBasePermission},
 		}},
 		Bearer: BearerDisposition{Kind: BearerAdmitSelf, SelfFilter: BearerSelfFilterNone, Pin: "TestTriggerPresets_AnyTokenReadsAndCompiles"},
