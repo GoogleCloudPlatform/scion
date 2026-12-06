@@ -193,6 +193,7 @@ export function buildFixture() {
           'hub.artifacts_review_requests': false,
           'hub.attachment_artifacts': false,
           'hub.chat_retention': false,
+          'hub.chat_triggers': false,
           'hub.code_span_mentions': false,
           'hub.command_requests': false,
           'hub.conversation_lifecycle': false,

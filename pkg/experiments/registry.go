@@ -1690,9 +1690,9 @@ var compiled = []Experiment{
 	{
 		Name:        ChatTriggers,
 		Title:       "Conversation chat trigger source",
-		Description: "Enables binding group/topic conversations as trigger sources, authoring triggers with source.kind=chat, and emitting typed chat.message.* events on group conversation posts. Requires hub.triggers to be enabled as well: the hub checks both flags server-side. While off, binding routes answer 404, chat triggers cannot be authored, and the group post path performs zero binding store reads or emissions.",
+		Description: "Enables binding group/topic conversations as trigger sources, authoring triggers with source.kind=chat, and emitting typed chat.message.* events on group conversation posts. Requires hub.triggers to be enabled as well: the hub checks both flags server-side, while the web flag affects presentation only. While off, binding routes answer 404, chat triggers cannot be authored, the web editor hides the chat source kind and facts palette, and the group post path performs zero binding store reads or emissions.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10048",
 		Owner:       "triggers",

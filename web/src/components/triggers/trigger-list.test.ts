@@ -1517,7 +1517,7 @@ describe('scion-trigger-list', () => {
         return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
       }
       if (method === 'POST' && url.includes('/triggers')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
           subject?: { expr?: string };
         };
         if (body.subject?.expr) {
@@ -1574,7 +1574,25 @@ describe('scion-trigger-list', () => {
 
     const el = document.createElement('scion-trigger-list') as ScionTriggerList;
     el.projectId = 'proj-v3';
-    el.endpoints = [sampleEndpoint()];
+    el.endpoints = [
+      {
+        id: 'ep-1',
+        projectId: 'proj-v3',
+        name: 'deploys',
+        url: 'https://hub.example/api/v1/hooks/ep-1',
+        auth: 'hmac',
+        signatureMode: 'scion_v1',
+        maxBodyBytes: 65536,
+        replayWindowSeconds: 300,
+        secretVersion: 1,
+        configVersion: 1,
+        status: 'active',
+        receiveCount: 0,
+        rejectCount: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
     el.agents = [{ id: 'ag-1', name: 'lead' }];
     document.body.appendChild(el);
     await vi.waitFor(() => {
@@ -1585,7 +1603,7 @@ describe('scion-trigger-list', () => {
     // Open create dialog and submit a match rule that triggers a scope-naming 400.
     const internal = el as unknown as {
       openCreateDialog: () => void;
-      saveTrigger: () => Promise<void>;
+      submitTriggerForm: () => Promise<void>;
       formName: string;
       formSourceId: string;
       formRules: Array<{ dialect: string; expr: string }>;
@@ -1603,7 +1621,7 @@ describe('scion-trigger-list', () => {
     ];
     await el.updateComplete;
 
-    await internal.saveTrigger();
+    await internal.submitTriggerForm();
     await el.updateComplete;
 
     // Inline error rendered inside where-editor with line:column and scope-naming message.
@@ -1623,7 +1641,7 @@ describe('scion-trigger-list', () => {
     internal.formSubjectExpr = 'event.message.context.conversation.unmentioned_agent_slugs[0]';
     await el.updateComplete;
 
-    await internal.saveTrigger();
+    await internal.submitTriggerForm();
     await el.updateComplete;
 
     const subjErr = el.shadowRoot?.querySelector('[data-subject-error]');

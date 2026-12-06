@@ -726,9 +726,15 @@ export class ScionTriggerList extends LitElement {
   private renderFieldPalette(palette: SourceFieldPalette | undefined) {
     if (!palette) return nothing;
     const eventTypes = palette.eventTypes ?? [];
+    const facts = palette.facts ?? [];
     const attributes = palette.attributes ?? [];
     const lists = palette.lists ?? [];
-    if (eventTypes.length === 0 && attributes.length === 0 && lists.length === 0) {
+    if (
+      eventTypes.length === 0 &&
+      facts.length === 0 &&
+      attributes.length === 0 &&
+      lists.length === 0
+    ) {
       return nothing;
     }
 
@@ -756,6 +762,28 @@ export class ScionTriggerList extends LitElement {
                         @click=${() => this.addPaletteEventType(et)}
                       >
                         ${et}
+                      </button>
+                    `
+                  )}
+                </div>
+              </div>
+            `
+          : nothing}
+        ${facts.length > 0
+          ? html`
+              <div data-field-palette-group="facts">
+                <div class="palette-group-label">Typed Facts</div>
+                <div class="palette-chips">
+                  ${facts.map(
+                    (field) => html`
+                      <button
+                        type="button"
+                        class="palette-chip"
+                        title=${field.description ?? ''}
+                        data-palette-field-path=${field.path}
+                        @click=${() => this.insertPaletteFieldPath(field.path)}
+                      >
+                        ${field.path}
                       </button>
                     `
                   )}

@@ -50,6 +50,7 @@
         "experiments.hub.artifacts_review_requests:boolean",
         "experiments.hub.attachment_artifacts:boolean",
         "experiments.hub.chat_retention:boolean",
+        "experiments.hub.chat_triggers:boolean",
         "experiments.hub.code_span_mentions:boolean",
         "experiments.hub.command_requests:boolean",
         "experiments.hub.conversation_lifecycle:boolean",
