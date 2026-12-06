@@ -108,11 +108,22 @@ package version
 //     binaries read messages.thread_id for native history, stars, search, and
 //     SSE DM privacy and cannot read rows created after P5e.
 //
-// Current floor (nightly-20261205):
+// Earlier guarded migrations (nightly-20261205):
 //   - Destructive drop of messages.thread_id and its three indexes
 //     (message_thread_id_channel_created_id, message_thread_id_created_id,
 //     idx_messages_thread_id) via dropMessagesLegacyColumns in AutoMigrate
 //     (ptone/scion#9002, P6 of epic #8959). Pre-P6 binaries still define
 //     thread_id on the Ent Message schema and select/query messages.thread_id
 //     in Ent and raw SQL, failing once the column is physically dropped.
-const DowngradeFloor = "nightly-20261205"
+//
+// Current floor (nightly-20261207):
+//   - Runtime Broker layout migration (pkg/brokerlayout/apply_unix.go,
+//     ptone/scion#11151, ptone/scion#11165, decision D1) writes
+//     <globalDir>/broker-workspaces/<slug>, backs up the retired regular-file
+//     <globalDir>/projects/<slug>/.scion marker to
+//     <globalDir>/project-configs/<slug>__<id8>/.scion/retired-workspace-marker,
+//     and removes the retired marker file. Pre-649de09b binaries (including
+//     8e6056db) have zero ResolveBrokerWorkspaceConfigDir calls and resolve
+//     hub-managed projects solely via regular-file .scion markers, so
+//     binary-only downgrade without manual marker reversal breaks resolution.
+const DowngradeFloor = "nightly-20261207"

@@ -196,6 +196,7 @@ var (
 		regexp.MustCompile(`^pkg/artifacts/migrate_[^/]*\.go$`),
 		regexp.MustCompile(`^pkg/store/entadapter/premigrate[^/]*\.go$`),
 		regexp.MustCompile(`^cmd/([^/]*data_migration[^/]*|server_dm_migration)\.go$`),
+		regexp.MustCompile(`^pkg/brokerlayout/apply_unix\.go$`),
 	}
 	// notMigrationFiles match a migration file pattern but hold no
 	// migration: keep each entry's reason next to it. A file listed here
@@ -224,7 +225,7 @@ var (
 	addColumnRE    = regexp.MustCompile(`(?i)\badd\s+column\b`)
 	notNullRE      = regexp.MustCompile(`(?i)\bnot\s+null\b`)
 	defaultRE      = regexp.MustCompile(`(?i)\bdefault\b`)
-	migrationPaths = []string{"pkg/ent/entc", "pkg/artifacts", "pkg/store/entadapter", "pkg/hub", "cmd"}
+	migrationPaths = []string{"pkg/ent/entc", "pkg/artifacts", "pkg/store/entadapter", "pkg/hub", "cmd", "pkg/brokerlayout"}
 )
 
 func handWritten(base, head string) ([]string, error) {

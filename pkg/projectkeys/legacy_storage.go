@@ -33,4 +33,7 @@ const (
 	LegacyConfigProjectIDKey     = "grove_id"
 	LegacyConfigHubProjectIDKey  = "hub.grove_id"
 	LegacyConfigHubProjectIDJSON = "hub.groveId"
+	LegacyMarkerProjectIDKey     = "grove-id"
+	LegacyMarkerProjectSlugKey   = "grove-slug"
+	LegacyMarkerProjectNameKey   = "grove-name"
 )
