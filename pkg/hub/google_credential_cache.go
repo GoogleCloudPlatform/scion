@@ -66,6 +66,54 @@ const (
 	defaultGoogleCredentialCacheMaxEntries = 10000
 )
 
+// GoogleValidatorCacheResult is the "result" label on the
+// google_validator_cache counter, recorded by the caching decorator
+// (google_credential_cache.go) on every ValidateIDToken/ValidateAccessToken
+// call.
+type GoogleValidatorCacheResult string
+
+const (
+	// GoogleValidatorCacheHit is a live, successful cache entry.
+	GoogleValidatorCacheHit GoogleValidatorCacheResult = "hit"
+	// GoogleValidatorCacheMiss is a request not served from cache (the
+	// decorator found no live entry, cached or not, for this key), including
+	// a singleflight follower collapsed into another caller's in-flight
+	// upstream call. The count of actual upstream calls is therefore
+	// bounded above by, but not equal to, the miss count.
+	GoogleValidatorCacheMiss GoogleValidatorCacheResult = "miss"
+	// GoogleValidatorCacheNegativeHit is a live, negatively cached entry
+	// (one of the four errors allowed to be cached
+	// negatively).
+	GoogleValidatorCacheNegativeHit GoogleValidatorCacheResult = "negative_hit"
+)
+
+// googleValidatorCacheResults returns every valid GoogleValidatorCacheResult,
+// in a fixed order.
+func googleValidatorCacheResults() []GoogleValidatorCacheResult {
+	return []GoogleValidatorCacheResult{
+		GoogleValidatorCacheHit,
+		GoogleValidatorCacheMiss,
+		GoogleValidatorCacheNegativeHit,
+	}
+}
+
+// valid reports whether r is one of the named constants above. recordCache
+// (google_credential_cache.go) checks this before handing r to any recorder.
+func (r GoogleValidatorCacheResult) valid() bool {
+	switch r {
+	case GoogleValidatorCacheHit, GoogleValidatorCacheMiss, GoogleValidatorCacheNegativeHit:
+		return true
+	default:
+		return false
+	}
+}
+
+// GoogleValidatorCacheMetricsRecorder records a single cache lookup outcome.
+// Implementations must be safe for concurrent use.
+type GoogleValidatorCacheMetricsRecorder interface {
+	RecordGoogleValidatorCache(result GoogleValidatorCacheResult)
+}
+
 // CacheOption configures a NewCachingGoogleCredentialValidator instance.
 type CacheOption func(*cachingGoogleCredentialValidator)
 
@@ -138,6 +186,12 @@ type cachingGoogleCredentialValidator struct {
 // ValidateAccessToken.
 func (c *cachingGoogleCredentialValidator) SetMetrics(m GoogleValidatorCacheMetricsRecorder) {
 	c.metrics.Store(&m)
+}
+
+// BaseValidator returns the underlying GoogleCredentialValidator wrapped by
+// this caching decorator.
+func (c *cachingGoogleCredentialValidator) BaseValidator() GoogleCredentialValidator {
+	return c.base
 }
 
 // recordCache is nil-safe against SetMetrics/WithCacheMetrics never having

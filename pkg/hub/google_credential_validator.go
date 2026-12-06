@@ -166,6 +166,15 @@ func NewGoogleCredentialValidator(httpClient *http.Client) GoogleCredentialValid
 	}
 }
 
+// SetJWKSFetchedAtForTest overrides the JWKS cache's last-fetched timestamp so
+// tests can exercise force-refresh throttling without sleeping or exposing
+// cache internals.
+func (v *googleCredentialValidator) SetJWKSFetchedAtForTest(t time.Time) {
+	v.jwksCache.mu.Lock()
+	v.jwksCache.fetchedAt = t
+	v.jwksCache.mu.Unlock()
+}
+
 // ValidateIDToken performs cryptographic signature verification of a Google
 // ID token using Google's public JWKS keys. Verifies:
 //   - RSA/EC signature via Google's published JWKS

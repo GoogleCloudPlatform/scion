@@ -414,7 +414,7 @@ func TestGEExchange_Route_SharesValidatorAndResolverWithExternalBearer(t *testin
 	if !ok {
 		t.Fatalf("expected authConfig.GoogleValidator to be a *cachingGoogleCredentialValidator, got %T", srv.authConfig.GoogleValidator)
 	}
-	if cachingValidator.base != srv.geExchangeService.validator {
+	if cachingValidator.BaseValidator() != srv.geExchangeService.validator {
 		t.Error("the external-bearer path's caching decorator does not wrap the same base validator instance the GE exchange uses")
 	}
 }

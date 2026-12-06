@@ -1954,9 +1954,7 @@ func TestGEExchange_RealValidator_IDTokenForceRefreshFailure_ExactBytes(t *testi
 	// Age the cache past forceRefresh's own 30s throttle, exactly like the
 	// validator-level force-refresh tests do.
 	gcv := validator.(*googleCredentialValidator)
-	gcv.jwksCache.mu.Lock()
-	gcv.jwksCache.fetchedAt = time.Now().Add(-1 * time.Minute)
-	gcv.jwksCache.mu.Unlock()
+	gcv.SetJWKSFetchedAtForTest(time.Now().Add(-1 * time.Minute))
 
 	body := fmt.Sprintf(`{"credential":%q,"credentialType":"id_token"}`, signIDToken(rotatedKP, validIDTokenClaims()))
 	w := httptest.NewRecorder()

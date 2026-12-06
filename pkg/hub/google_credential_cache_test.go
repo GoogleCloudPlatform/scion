@@ -53,7 +53,7 @@ func TestGoogleCredentialCache_KeyIgnoresAudienceOrder(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGoogleCredentialCache_HitAvoidsUpstreamCall(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
@@ -76,7 +76,7 @@ func TestGoogleCredentialCache_HitAvoidsUpstreamCall(t *testing.T) {
 }
 
 func TestGoogleCredentialCache_DifferentTokensDoNotShareEntry(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		accessTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
@@ -112,7 +112,7 @@ func TestGoogleCredentialCache_TTLCappedByUpstreamExpiry(t *testing.T) {
 	clock := now
 	nowFunc := func() time.Time { return clock }
 
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			// Expires in 10s — far shorter than the 5-minute maxTTL default.
@@ -155,7 +155,7 @@ func TestGoogleCredentialCache_MaxTTLCapsLongLivedCredential(t *testing.T) {
 	clock := now
 	nowFunc := func() time.Time { return clock }
 
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			// Far outlives the configured 1-minute maxTTL.
@@ -183,7 +183,7 @@ func TestGoogleCredentialCache_MaxTTLCapsLongLivedCredential(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGoogleCredentialCache_UpstreamErrorNeverCached(t *testing.T) {
-	base := &countingBaseValidator{accessTokenErr: ErrGoogleUpstreamError}
+	base := &gidCountingBaseValidator{accessTokenErr: ErrGoogleUpstreamError}
 	cache := NewCachingGoogleCredentialValidator(base)
 
 	for i := 0; i < 3; i++ {
@@ -204,7 +204,7 @@ func TestGoogleCredentialCache_UpstreamErrorNeverCached(t *testing.T) {
 // not cache the result (there is no identity to serve from a hit), and the
 // decorator must return exactly what the base validator returned.
 func TestGoogleCredentialCache_NilIdentityNilErrorNeverCached(t *testing.T) {
-	base := &countingBaseValidator{} // zero value: (nil, nil) from both methods
+	base := &gidCountingBaseValidator{} // zero value: (nil, nil) from both methods
 	cache := NewCachingGoogleCredentialValidator(base)
 
 	for i := 0; i < 3; i++ {
@@ -236,7 +236,7 @@ func TestGoogleCredentialCache_NegativeCacheOnlyForFourListedErrors(t *testing.T
 	}
 	for _, wantErr := range cacheableErrs {
 		t.Run(wantErr.Error(), func(t *testing.T) {
-			base := &countingBaseValidator{idTokenErr: wantErr}
+			base := &gidCountingBaseValidator{idTokenErr: wantErr}
 			cache := NewCachingGoogleCredentialValidator(base)
 			for i := 0; i < 3; i++ {
 				if _, err := cache.ValidateIDToken(context.Background(), "token", []string{"aud"}); err == nil {
@@ -259,7 +259,7 @@ func TestGoogleCredentialCache_NegativeCacheOnlyForFourListedErrors(t *testing.T
 	}
 	for _, wantErr := range nonCacheableErrs {
 		t.Run(wantErr.Error(), func(t *testing.T) {
-			base := &countingBaseValidator{idTokenErr: wantErr}
+			base := &gidCountingBaseValidator{idTokenErr: wantErr}
 			cache := NewCachingGoogleCredentialValidator(base)
 			for i := 0; i < 3; i++ {
 				if _, err := cache.ValidateIDToken(context.Background(), "token", []string{"aud"}); err == nil {
@@ -280,7 +280,7 @@ func TestGoogleCredentialCache_NegativeEntryExpiresAfterNegTTL(t *testing.T) {
 	clock := now
 	nowFunc := func() time.Time { return clock }
 
-	base := &countingBaseValidator{idTokenErr: ErrGoogleUnverifiedEmail}
+	base := &gidCountingBaseValidator{idTokenErr: ErrGoogleUnverifiedEmail}
 	cache := NewCachingGoogleCredentialValidator(base, withCacheNowFunc(nowFunc), WithCacheNegativeTTL(30*time.Second))
 
 	if _, err := cache.ValidateIDToken(context.Background(), "token", []string{"aud"}); err == nil {
@@ -301,7 +301,7 @@ func TestGoogleCredentialCache_NegativeEntryExpiresAfterNegTTL(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGoogleCredentialCache_SingleflightCollapsesConcurrentMisses(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		delay: 20 * time.Millisecond,
 		accessTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
@@ -337,7 +337,7 @@ func TestGoogleCredentialCache_SingleflightCollapsesConcurrentMisses(t *testing.
 // ---------------------------------------------------------------------------
 
 func TestGoogleCredentialCache_CachedReportsHitsAndMisses(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
@@ -370,7 +370,7 @@ func TestGoogleCredentialCache_RefusesInsertWhenFullOfLiveEntries(t *testing.T) 
 	clock := now
 	nowFunc := func() time.Time { return clock }
 
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: now.Add(10 * time.Minute),
@@ -401,7 +401,7 @@ func TestGoogleCredentialCache_RefusesInsertWhenFullOfLiveEntries(t *testing.T) 
 
 // perTokenExpiryValidator is a GoogleCredentialValidator that returns a
 // distinct UpstreamExpiry per token, looked up from expiry (defaulting to one
-// hour out for any token not listed). Unlike countingBaseValidator, whose
+// hour out for any token not listed). Unlike gidCountingBaseValidator, whose
 // idTokenResult/accessTokenResult is one fixed value shared by every call, so
 // it can prove that different tokens are actually treated as expiring at
 // different times.
@@ -435,7 +435,7 @@ func TestGoogleCredentialCache_EvictsExpiredBeforeRefusing(t *testing.T) {
 	// token-1 is short-lived, so it expires quickly; token-2 is long-lived,
 	// so once inserted its own TTL isn't the constraint under test — only
 	// whether store() evicted token-1 to make room. A shared
-	// countingBaseValidator with one fixed UpstreamExpiry can't express this
+	// gidCountingBaseValidator with one fixed UpstreamExpiry can't express this
 	// (it doesn't look at which token was passed), so this test needs its own
 	// tiny per-token validator.
 	base := &perTokenExpiryValidator{expiry: map[string]time.Time{
@@ -570,13 +570,13 @@ func TestGoogleCredentialCache_LeaderCancellationDoesNotPoisonFollowers(t *testi
 // ---------------------------------------------------------------------------
 
 func TestGoogleCredentialCache_MetricsRecordsMissThenHit(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
 		},
 	}
-	fake := &fakeCacheMetrics{}
+	fake := &gidFakeCacheMetrics{}
 	cache := NewCachingGoogleCredentialValidator(base, WithCacheMetrics(fake))
 
 	if _, err := cache.ValidateIDToken(context.Background(), "token", []string{"aud"}); err != nil {
@@ -592,8 +592,8 @@ func TestGoogleCredentialCache_MetricsRecordsMissThenHit(t *testing.T) {
 }
 
 func TestGoogleCredentialCache_MetricsRecordsNegativeHit(t *testing.T) {
-	base := &countingBaseValidator{idTokenErr: ErrGoogleUnverifiedEmail}
-	fake := &fakeCacheMetrics{}
+	base := &gidCountingBaseValidator{idTokenErr: ErrGoogleUnverifiedEmail}
+	fake := &gidFakeCacheMetrics{}
 	cache := NewCachingGoogleCredentialValidator(base, WithCacheMetrics(fake))
 
 	if _, err := cache.ValidateIDToken(context.Background(), "token", []string{"aud"}); err == nil {
@@ -613,8 +613,8 @@ func TestGoogleCredentialCache_MetricsRecordsNegativeHit(t *testing.T) {
 // — is recorded as "miss" on every call, never "negative_hit": a
 // mutation that started treating it as cacheable would move this count.
 func TestGoogleCredentialCache_MetricsUpstreamErrorNeverCountsAsHitOrNegativeHit(t *testing.T) {
-	base := &countingBaseValidator{accessTokenErr: ErrGoogleUpstreamError}
-	fake := &fakeCacheMetrics{}
+	base := &gidCountingBaseValidator{accessTokenErr: ErrGoogleUpstreamError}
+	fake := &gidFakeCacheMetrics{}
 	cache := NewCachingGoogleCredentialValidator(base, WithCacheMetrics(fake))
 
 	for i := 0; i < 3; i++ {
@@ -636,7 +636,7 @@ func TestGoogleCredentialCache_MetricsUpstreamErrorNeverCountsAsHitOrNegativeHit
 // Server.SetGoogleValidatorCacheMetrics) behaves the same as wiring it via
 // WithCacheMetrics at construction.
 func TestGoogleCredentialCache_MetricsSetMetricsAfterConstruction(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
@@ -644,7 +644,7 @@ func TestGoogleCredentialCache_MetricsSetMetricsAfterConstruction(t *testing.T) 
 	}
 	cache := NewCachingGoogleCredentialValidator(base).(*cachingGoogleCredentialValidator)
 
-	fake := &fakeCacheMetrics{}
+	fake := &gidFakeCacheMetrics{}
 	cache.SetMetrics(fake)
 
 	if _, err := cache.ValidateIDToken(context.Background(), "token", []string{"aud"}); err != nil {
@@ -660,7 +660,7 @@ func TestGoogleCredentialCache_MetricsSetMetricsAfterConstruction(t *testing.T) 
 // "metrics disabled" case every other test in this file already exercises
 // implicitly, made explicit here.
 func TestGoogleCredentialCache_MetricsNilRecorder_NoPanic(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		idTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
@@ -679,14 +679,14 @@ func TestGoogleCredentialCache_MetricsNilRecorder_NoPanic(t *testing.T) {
 // every one of them — not just the leader — records "miss": none was served
 // from cache, even though only the leader actually dials upstream.
 func TestGoogleCredentialCache_MetricsSingleflightFollowersRecordMiss(t *testing.T) {
-	base := &countingBaseValidator{
+	base := &gidCountingBaseValidator{
 		delay: 20 * time.Millisecond,
 		accessTokenResult: &ValidatedGoogleIdentity{
 			Subject: "sub-1", Email: "user@gmail.com", EmailVerified: true,
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
 		},
 	}
-	fake := &fakeCacheMetrics{}
+	fake := &gidFakeCacheMetrics{}
 	cache := NewCachingGoogleCredentialValidator(base, WithCacheMetrics(fake))
 
 	const n = 6
