@@ -324,8 +324,8 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 // beginStartDispatch. Returns nil if the reservation
 // succeeded, was already held (idempotent), or no limit is configured;
 // returns store.ErrQuotaExceeded or ErrQuotaLockContention otherwise.
-// created reports whether this call made a new reservation; pass it to
-// rollbackBrokerQuota if dispatch then fails.
+// created reports whether this call made a new reservation; on a subsequent
+// pre-launch failure release it conditionally via releaseBrokerQuotaIf.
 func (s *Server) checkAndReserveBrokerQuota(ctx context.Context, agent *store.Agent) (created bool, err error) {
 	if s.quotaService == nil || agent == nil || agent.RuntimeBrokerID == "" {
 		return false, nil

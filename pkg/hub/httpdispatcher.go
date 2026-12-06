@@ -5905,8 +5905,12 @@ func (d *HTTPAgentDispatcher) deferredStop(ctx context.Context, agent *store.Age
 
 // deferredRestart handles a cross-node agent restart.
 func (d *HTTPAgentDispatcher) deferredRestart(ctx context.Context, agent *store.Agent, priorStatus *api.PriorStatus) error {
-	err := d.deferredLifecycle(ctx, agent, "restart", &RestartDispatchArgs{PriorStatus: priorStatus}, isStartTerminal)
-	return d.deferredLaunchGuardError(ctx, agent, "deferredRestart", err)
+	res, err := d.deferredLifecycleResult(ctx, agent, "restart", &RestartDispatchArgs{PriorStatus: priorStatus}, isStartTerminal)
+	if err := d.deferredLaunchGuardError(ctx, agent, "deferredRestart", err); err != nil {
+		return err
+	}
+	agent.ContainerStatus = res.ContainerStatus
+	return nil
 }
 
 // deferredDelete handles a cross-node agent delete: subscribe → write intent →

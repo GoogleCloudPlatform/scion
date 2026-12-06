@@ -730,7 +730,7 @@ func TestCreateAgent_BrokerStatusPreserved(t *testing.T) {
 		"persisted agent status should match broker response")
 }
 
-func TestCreateAgent_FallbackToProvisioningWhenNoBrokerStatus(t *testing.T) {
+func TestCreateAgent_NormalizesToRunningWhenNoBrokerStatus(t *testing.T) {
 	// Dispatcher that doesn't set a status (leaves it as "pending")
 	disp := &createAgentDispatcher{createPhase: ""}
 	srv, _, project := setupCreateAgentServer(t, disp)
@@ -1514,9 +1514,9 @@ func TestCreateProjectAgent_BrokerStatusPreserved(t *testing.T) {
 		"persisted agent status should match broker response")
 }
 
-// TestCreateProjectAgent_FallbackToProvisioningWhenNoBrokerStatus tests that the project-scoped
-// endpoint falls back to "provisioning" when the broker doesn't report a status.
-func TestCreateProjectAgent_FallbackToProvisioningWhenNoBrokerStatus(t *testing.T) {
+// TestCreateProjectAgent_NormalizesToRunningWhenNoBrokerStatus tests that the project-scoped
+// endpoint normalizes an empty broker phase to "running" (F1).
+func TestCreateProjectAgent_NormalizesToRunningWhenNoBrokerStatus(t *testing.T) {
 	// Dispatcher that doesn't set a status (leaves it as "pending")
 	disp := &createAgentDispatcher{createPhase: ""}
 	srv, _, project := setupCreateAgentServer(t, disp)
