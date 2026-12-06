@@ -342,6 +342,11 @@ type ServerConfig struct {
 	// https://github.com that template and harness-config imports may fetch
 	// on a hosted Hub.
 	AllowedImportSources []string
+	// ImportFetchMaxConcurrent caps concurrent remote import fetches hub-wide
+	// (server.hub.import_fetch_max_concurrent). Zero or negative uses
+	// DefaultImportFetchMaxConcurrent; values above MaxImportFetchMaxConcurrent
+	// are clamped to MaxImportFetchMaxConcurrent.
+	ImportFetchMaxConcurrent int
 	// SlowRequestThreshold is the duration after which an HTTP request is
 	// logged as slow. Zero uses logging.DefaultSlowRequestThreshold.
 	SlowRequestThreshold time.Duration
@@ -910,13 +915,14 @@ func DefaultServerConfig() ServerConfig {
 			"X-Scion-Broker-ID", "X-Scion-Timestamp", "X-Scion-Nonce",
 			"X-Scion-Signature", "X-Scion-Signed-Headers",
 		},
-		CORSMaxAge:             3600,
-		StalledThreshold:       5 * time.Minute,
-		IdleSuspendAfter:       DefaultIdleSuspendAfter,
-		BrokerAuthConfig:       DefaultBrokerAuthConfig(),
-		LaunchTimeout:          5 * time.Minute,
-		LaunchKeepaliveSeconds: 15,
-		MissingAgentGrace:      DefaultMissingAgentGrace,
+		CORSMaxAge:               3600,
+		StalledThreshold:         5 * time.Minute,
+		IdleSuspendAfter:         DefaultIdleSuspendAfter,
+		BrokerAuthConfig:         DefaultBrokerAuthConfig(),
+		LaunchTimeout:            5 * time.Minute,
+		LaunchKeepaliveSeconds:   15,
+		MissingAgentGrace:        DefaultMissingAgentGrace,
+		ImportFetchMaxConcurrent: DefaultImportFetchMaxConcurrent,
 	}
 }
 
@@ -2642,6 +2648,10 @@ type Server struct {
 	// built on first use from the config and the web chat store's backend.
 	chatSearchGateOnce sync.Once
 	chatSearchGate     *searchGate
+	// importFetchGate bounds concurrent remote import fetches hub-wide
+	// (import_fetch_bound.go), built on first use from ServerConfig.
+	importFetchGateOnce sync.Once
+	importFetchGate     *importFetchGate
 	// conduitBrokerRPCMetrics counts routed broker requests that fell back
 	// because of a hub-side fault (conduit_broker_routed_metrics.go); nil
 	// until SetConduitBrokerRPCMetrics.
@@ -3971,6 +3981,17 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	}
 	if cfg.LaunchKeepaliveSeconds <= 0 {
 		cfg.LaunchKeepaliveSeconds = defaults.LaunchKeepaliveSeconds
+	}
+	if cfg.ImportFetchMaxConcurrent <= 0 {
+		if cfg.ImportFetchMaxConcurrent < 0 {
+			slog.Warn("import_fetch_max_concurrent below minimum 1, using default",
+				"configured", cfg.ImportFetchMaxConcurrent, "default", defaults.ImportFetchMaxConcurrent)
+		}
+		cfg.ImportFetchMaxConcurrent = defaults.ImportFetchMaxConcurrent
+	} else if cfg.ImportFetchMaxConcurrent > MaxImportFetchMaxConcurrent {
+		slog.Warn("import_fetch_max_concurrent above maximum, clamping",
+			"configured", cfg.ImportFetchMaxConcurrent, "max", MaxImportFetchMaxConcurrent)
+		cfg.ImportFetchMaxConcurrent = MaxImportFetchMaxConcurrent
 	}
 	if cfg.MissingAgentGrace < MinMissingAgentGrace {
 		if cfg.MissingAgentGrace != 0 {

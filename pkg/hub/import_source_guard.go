@@ -257,6 +257,10 @@ func writeImportRateLimitError(w http.ResponseWriter, err error) bool {
 // importFetchErrorMessage returns the clean caller-safe fixed message when err
 // wraps a classified importFetchError, or err.Error() otherwise.
 func importFetchErrorMessage(err error) string {
+	var ibe *importFetchBusyError
+	if errors.As(err, &ibe) {
+		return ibe.Error()
+	}
 	var ife *importFetchError
 	if errors.As(err, &ife) {
 		return ife.Message
@@ -293,6 +297,12 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 			return nil, err
 		}
 	}
+
+	release, err := s.importFetchGateFor().tryAcquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	if s.isSCMImportURL(fetchURI) {
 		return s.fetchSCMForImport(ctx, scope, scopeID, fetchURI)

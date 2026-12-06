@@ -269,6 +269,7 @@
     "server.hub.internal_url",
     "server.hub.public_ingress",
     "server.hub.allowed_import_sources",
+    "server.hub.import_fetch_max_concurrent",
     "server.hub.class",
     "server.hub.test_identities",
     "server.log_level",

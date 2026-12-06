@@ -214,6 +214,9 @@ func (s *Server) handleProjectImportResources(
 		if writeImportRateLimitError(w, err) {
 			return
 		}
+		if writeImportBusyError(w, err) {
+			return
+		}
 		writeError(w, http.StatusBadRequest, "import_failed", importFetchErrorMessage(err), nil)
 		return
 	}
@@ -426,6 +429,9 @@ func (s *Server) handleResourcesImport(w http.ResponseWriter, r *http.Request) {
 		if writeImportRateLimitError(w, err) {
 			return
 		}
+		if writeImportBusyError(w, err) {
+			return
+		}
 		writeError(w, http.StatusBadRequest, "import_failed", importFetchErrorMessage(err), nil)
 		return
 	}
@@ -529,6 +535,15 @@ func importErrorEvent(err error) ResourceImportEvent {
 	var invalidCfg *invalidAgentConfigError
 	if errors.As(err, &invalidCfg) {
 		return ResourceImportEvent{Type: ImportEventError, Code: ErrCodeInvalidAgentConfig, Reason: invalidCfg.PublicMessage()}
+	}
+	var ibe *importFetchBusyError
+	if errors.As(err, &ibe) {
+		return ResourceImportEvent{
+			Type:              ImportEventError,
+			Code:              ErrCodeImportFetchBusy,
+			Reason:            ibe.Error(),
+			RetryAfterSeconds: importFetchBusyRetryAfterSecs(ibe.RetryAfter),
+		}
 	}
 	var ife *importFetchError
 	if errors.As(err, &ife) {
@@ -721,6 +736,9 @@ func (s *Server) handleProjectDiscoverResources(
 		if writeImportRateLimitError(w, err) {
 			return
 		}
+		if writeImportBusyError(w, err) {
+			return
+		}
 		writeError(w, http.StatusBadRequest, ErrCodeDiscoverFailed, importFetchErrorMessage(err), nil)
 		return
 	}
@@ -856,6 +874,9 @@ func (s *Server) handleResourcesDiscover(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if writeImportRateLimitError(w, err) {
+			return
+		}
+		if writeImportBusyError(w, err) {
 			return
 		}
 		writeError(w, http.StatusBadRequest, ErrCodeDiscoverFailed, importFetchErrorMessage(err), nil)

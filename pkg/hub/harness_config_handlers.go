@@ -1725,6 +1725,9 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 		if writeImportRateLimitError(w, err) {
 			return
 		}
+		if writeImportBusyError(w, err) {
+			return
+		}
 		writeError(w, http.StatusBadRequest, "reimport_failed", importFetchErrorMessage(err), nil)
 		return
 	}
