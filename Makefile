@@ -893,7 +893,8 @@ WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestTopicArchiveAndDelete_Postgres \
 	TestListMessageIDsForAttachment_Postgres \
 	TestListTopicsIncludingDeletedForProjects_Postgres \
-	TestMessageReactionStore_Postgres
+	TestMessageReactionStore_Postgres \
+	TestListAttachments_Postgres
 
 test-webchat-pkg-postgres:
 	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \

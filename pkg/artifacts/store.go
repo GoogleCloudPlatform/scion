@@ -779,16 +779,17 @@ type Store interface {
 	ListLiveScopeRefs(ctx context.Context, kind, after string, limit int) ([]string, error)
 
 	// HasBackfilledAttachment reports whether an artifact row (live or
-	// soft-deleted) already exists for artifactID or, when legacyAttachmentID
-	// is non-empty, for legacyAttachmentID. Used for idempotent backfill
-	// (ptone/scion#4600) so soft-deleted backfilled rows are not resurrected.
-	HasBackfilledAttachment(ctx context.Context, artifactID, legacyAttachmentID string) (bool, error)
+	// soft-deleted) already exists with the given deterministic artifactID.
+	// Used for per-(legacyID, messageID) idempotent backfill (ptone/scion#4600)
+	// so soft-deleted backfilled rows are not resurrected.
+	HasBackfilledAttachment(ctx context.Context, artifactID string) (bool, error)
 
 	// BackfillMessageAttachment atomically inserts a message-scoped attachment
 	// artifact (including message_project_id and optional legacy_attachment_id),
-	// its ready version, and its file row when no row already exists for a.ID
-	// (or a.LegacyAttachmentID when non-empty). It returns created=false, nil
-	// when the row already exists (idempotent).
+	// its ready version, and its file row when no row already exists for a.ID.
+	// If a.LegacyAttachmentID is already claimed by another row (live or
+	// soft-deleted), it clears legacy_attachment_id to NULL and still inserts
+	// a.ID. It returns created=false, nil when a.ID already exists (idempotent).
 	BackfillMessageAttachment(ctx context.Context, a *Artifact, v *Version, f File) (bool, error)
 
 	// TransferOwner atomically transfers ownership of artifactID to opts.To

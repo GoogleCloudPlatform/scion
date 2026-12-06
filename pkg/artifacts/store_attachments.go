@@ -424,26 +424,32 @@ func (s *sqlStore) SweepDeliveryRedemptions(ctx context.Context, before time.Tim
 }
 
 // HasBackfilledAttachment implements Store.
-func (s *sqlStore) HasBackfilledAttachment(ctx context.Context, artifactID, legacyAttachmentID string) (bool, error) {
-	if artifactID != "" {
-		var one int
-		err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM artifact WHERE id = ? LIMIT 1`), artifactID).Scan(&one)
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("artifacts: check backfilled artifact id: %w", err)
-		}
+func (s *sqlStore) HasBackfilledAttachment(ctx context.Context, artifactID string) (bool, error) {
+	if artifactID == "" {
+		return false, nil
 	}
-	if legacyAttachmentID != "" {
-		var one int
-		err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM artifact WHERE legacy_attachment_id = ? LIMIT 1`), legacyAttachmentID).Scan(&one)
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("artifacts: check backfilled legacy attachment id: %w", err)
-		}
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM artifact WHERE id = ? LIMIT 1`), artifactID).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("artifacts: check backfilled artifact id: %w", err)
+	}
+	return false, nil
+}
+
+func (s *sqlStore) hasLegacyAttachmentID(ctx context.Context, legacyAttachmentID string) (bool, error) {
+	if legacyAttachmentID == "" {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM artifact WHERE legacy_attachment_id = ? LIMIT 1`), legacyAttachmentID).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("artifacts: check backfilled legacy attachment id: %w", err)
 	}
 	return false, nil
 }
@@ -459,42 +465,77 @@ func (s *sqlStore) BackfillMessageAttachment(ctx context.Context, a *Artifact, v
 	if v.ArtifactID != a.ID || v.State != VersionStateReady {
 		return false, errors.New("artifacts: backfill requires a ready version belonging to the artifact")
 	}
-	if exists, err := s.HasBackfilledAttachment(ctx, a.ID, a.LegacyAttachmentID); err != nil {
+	if exists, err := s.HasBackfilledAttachment(ctx, a.ID); err != nil {
 		return false, err
 	} else if exists {
 		return false, nil
 	}
 
-	tx, err := txdiag.BeginTx(ctx, s.db, nil)
-	if err != nil {
-		return false, fmt.Errorf("artifacts: begin backfill: %w", err)
+	legacyCol := a.LegacyAttachmentID
+	if legacyCol != "" {
+		taken, err := s.hasLegacyAttachmentID(ctx, legacyCol)
+		if err != nil {
+			return false, err
+		}
+		if taken {
+			legacyCol = ""
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
 
-	var msgProj any
-	if a.MessageProjectID != nil {
-		msgProj = *a.MessageProjectID
+	insertOnce := func(legacy string) (bool, error) {
+		tx, err := txdiag.BeginTx(ctx, s.db, nil)
+		if err != nil {
+			return false, fmt.Errorf("artifacts: begin backfill: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		var msgProj any
+		if a.MessageProjectID != nil {
+			msgProj = *a.MessageProjectID
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact
+			(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, expiry_source, created_at, updated_at, message_project_id, legacy_attachment_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			a.ID, a.ScopeKind, a.ScopeRef, a.OwnerKind, a.OwnerRef, nullString(a.Key), a.Title, nullInt(v.Seq),
+			s.nullTimeArg(a.ExpiresAt), nil, s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt),
+			msgProj, nullString(legacy)); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+		if err := s.insertVersion(ctx, tx, v, []File{f}); err != nil {
+			return false, err
+		}
+		if err := commit(tx); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact
-		(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, expiry_source, created_at, updated_at, message_project_id, legacy_attachment_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		a.ID, a.ScopeKind, a.ScopeRef, a.OwnerKind, a.OwnerRef, nullString(a.Key), a.Title, nullInt(v.Seq),
-		s.nullTimeArg(a.ExpiresAt), nil, s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt),
-		msgProj, nullString(a.LegacyAttachmentID)); err != nil {
-		// Concurrent backfill retry hitting PRIMARY KEY or idx_artifact_legacy_attachment:
-		// verify existence outside tx and treat as idempotent already-present.
-		_ = tx.Rollback()
-		if exists, checkErr := s.HasBackfilledAttachment(ctx, a.ID, a.LegacyAttachmentID); checkErr == nil && exists {
+
+	created, err := insertOnce(legacyCol)
+	if err != nil {
+		// Concurrent backfill retry hitting PRIMARY KEY: treat as idempotent already-present.
+		if exists, checkErr := s.HasBackfilledAttachment(ctx, a.ID); checkErr == nil && exists {
 			return false, nil
 		}
-		return false, fmt.Errorf("artifacts: insert backfilled artifact: %w", err)
+		// Concurrent backfill retry hitting idx_artifact_legacy_attachment: another row
+		// claimed legacy_attachment_id, so retry inserting this artifact with NULL.
+		if legacyCol != "" {
+			if taken, checkErr := s.hasLegacyAttachmentID(ctx, legacyCol); checkErr == nil && taken {
+				legacyCol = ""
+				created, err = insertOnce("")
+				if err != nil {
+					if exists, checkErr := s.HasBackfilledAttachment(ctx, a.ID); checkErr == nil && exists {
+						return false, nil
+					}
+					return false, fmt.Errorf("artifacts: insert backfilled artifact: %w", err)
+				}
+			}
+		}
+		if err != nil {
+			return false, fmt.Errorf("artifacts: insert backfilled artifact: %w", err)
+		}
 	}
-	if err := s.insertVersion(ctx, tx, v, []File{f}); err != nil {
-		return false, err
-	}
-	if err := commit(tx); err != nil {
-		return false, err
-	}
+	a.LegacyAttachmentID = legacyCol
 	a.CurrentSeq = v.Seq
-	return true, nil
+	return created, nil
 }

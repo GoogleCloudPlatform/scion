@@ -511,3 +511,328 @@ func TestAttachmentsBackfill_AdminOnlyEnforcement(t *testing.T) {
 	adminRec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
 	assert.Equal(t, http.StatusOK, adminRec.Code, adminRec.Body.String())
 }
+
+func TestAttachmentsBackfill_MultiLinkedResumeAfterFirstMessageDeleted(t *testing.T) {
+	ctx := context.Background()
+	f := newBackfillTestFixture(t)
+	adminTok := f.userToken(t, f.admin)
+	memberTok := f.userToken(t, f.member)
+	outsiderTok := f.userToken(t, f.outsider)
+	now := time.Now().UTC()
+
+	m1 := f.createMessage(t, "multi-first")
+	m2 := f.createMessage(t, "multi-second")
+	if m1.ID > m2.ID {
+		m1, m2 = m2, m1
+	}
+
+	att := f.saveLegacyAttachment(t, "shared.txt", "text/plain", "shared payload", now.Add(-time.Hour))
+	require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, m1.ID, att.ID))
+	require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, m2.ID, att.ID))
+
+	// Simulate Pass 1 having backfilled m1 (holding legacy_attachment_id = att.ID)
+	// before stopping prior to m2.
+	svc := f.srv.attachmentService()
+	blob, err := svc.UploadBackfillAttachmentBlob(ctx, att.MimeType, strings.NewReader("shared payload"))
+	require.NoError(t, err)
+	created, _, err := svc.BackfillMessageAttachment(ctx, artifacts.BackfillAttachmentParams{
+		LegacyID:          att.ID,
+		SetLegacyIDColumn: true,
+		MessageID:         m1.ID,
+		MessageProjectID:  f.project.ID,
+		OwnerKind:         artifacts.PrincipalKindUser,
+		OwnerRef:          f.member.ID,
+		Name:              att.Filename,
+		MediaType:         att.MimeType,
+		Size:              blob.Size,
+		Digest:            blob.Digest,
+		CreatedAt:         att.CreatedAt,
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	// Before resume, m1 is soft-deleted and its artifact scope is retired.
+	require.NoError(t, f.wcs.SetMessageDeleted(ctx, m1.ID, now))
+	_, err = svc.RetireScope(ctx, artifacts.ScopeKindMessage, m1.ID)
+	require.NoError(t, err)
+
+	// Pass 2 resumes: m2 is promoted to targets[0] and must still be backfilled
+	// rather than silently skipped as AlreadyBackfilled.
+	rec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: false})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var res AttachmentsBackfillResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+
+	assert.Equal(t, 1, res.AttachmentsBackfilled)
+	assert.Equal(t, 1, res.ArtifactsCreated)
+	assert.Equal(t, 1, res.MessagesLinked)
+	assert.Equal(t, 0, res.AlreadyBackfilled)
+	assert.Equal(t, 0, res.Failed)
+
+	// m2's backfilled artifact is readable by member and hidden from outsider.
+	art2ID := artifacts.BackfillAttachmentArtifactID(att.ID, m2.ID)
+	dlRec := f.downloadAttachment(t, memberTok, art2ID)
+	require.Equal(t, http.StatusOK, dlRec.Code)
+	assert.Equal(t, "shared payload", dlRec.Body.String())
+	assert.Equal(t, http.StatusNotFound, f.downloadAttachment(t, outsiderTok, art2ID).Code)
+
+	// Subsequent run is a complete no-op.
+	secondRec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: false})
+	require.Equal(t, http.StatusOK, secondRec.Code, secondRec.Body.String())
+	var secondRes AttachmentsBackfillResult
+	require.NoError(t, json.Unmarshal(secondRec.Body.Bytes(), &secondRes))
+	assert.Equal(t, 0, secondRes.AttachmentsBackfilled)
+	assert.Equal(t, 0, secondRes.ArtifactsCreated)
+	assert.Equal(t, 1, secondRes.AlreadyBackfilled)
+	assert.Equal(t, 0, secondRes.Failed)
+}
+
+type blockingGetAttachmentStore struct {
+	AttachmentStore
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingGetAttachmentStore) Get(ctx context.Context, projectID, id string) (io.ReadCloser, AttachmentMeta, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return s.AttachmentStore.Get(ctx, projectID, id)
+}
+
+func TestAttachmentsBackfill_PreconditionAndConcurrencyGuards(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("experiment_disabled_409", func(t *testing.T) {
+		f := newBackfillTestFixture(t)
+		adminTok := f.userToken(t, f.admin)
+		storeAttachmentArtifactsOverride(t, f.srv, false)
+		require.False(t, f.srv.experimentEnabled(experiments.AttachmentArtifacts))
+
+		rec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "attachment_artifacts_not_ready")
+	})
+
+	t.Run("storage_unconfigured_409", func(t *testing.T) {
+		f := newBackfillTestFixture(t)
+		adminTok := f.userToken(t, f.admin)
+		f.srv.SetStorage(nil)
+
+		rec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "attachment_artifacts_not_ready")
+	})
+
+	t.Run("concurrent_backfill_409", func(t *testing.T) {
+		f := newBackfillTestFixture(t)
+		adminTok := f.userToken(t, f.admin)
+
+		msg := f.createMessage(t, "slow")
+		att := f.saveLegacyAttachment(t, "slow.txt", "text/plain", "slow bytes", time.Now().UTC())
+		require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, msg.ID, att.ID))
+
+		blocker := &blockingGetAttachmentStore{
+			AttachmentStore: f.as,
+			entered:         make(chan struct{}, 1),
+			release:         make(chan struct{}),
+		}
+		f.srv.SetAttachmentStore(blocker)
+
+		firstDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			firstDone <- f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
+		}()
+
+		<-blocker.entered
+
+		// Second concurrent request must be rejected with 409 backfill_in_progress.
+		secondRec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
+		require.Equal(t, http.StatusConflict, secondRec.Code, secondRec.Body.String())
+		assert.Contains(t, secondRec.Body.String(), "backfill_in_progress")
+
+		close(blocker.release)
+		firstRec := <-firstDone
+		require.Equal(t, http.StatusOK, firstRec.Code, firstRec.Body.String())
+
+		// After the first request finishes, a subsequent request succeeds.
+		f.srv.SetAttachmentStore(f.as)
+		thirdRec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, thirdRec.Code, thirdRec.Body.String())
+	})
+}
+
+func TestAttachmentsBackfill_OwnerKindUserAndAgent(t *testing.T) {
+	ctx := context.Background()
+	f := newBackfillTestFixture(t)
+	adminTok := f.userToken(t, f.admin)
+	now := time.Now().UTC()
+
+	// User-uploaded attachment.
+	mUser := f.createMessage(t, "from user")
+	attUser := f.saveLegacyAttachment(t, "user.txt", "text/plain", "user bytes", now)
+	require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, mUser.ID, attUser.ID))
+
+	// Agent-uploaded attachment (UploadedBy holds the agent's senderID, matching attachments_agent.go).
+	agentID := api.NewUUID()
+	mAgent := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		ConversationID: f.conv.ID,
+		Sender:         "agent:" + agentID,
+		SenderID:       agentID,
+		Recipient:      "thread:" + f.conv.ID,
+		RecipientID:    f.conv.ID,
+		Msg:            "from agent",
+		Type:           "response",
+	}
+	require.NoError(t, f.st.CreateMessage(ctx, mAgent))
+	attAgent, err := f.as.Save(ctx, f.project.ID, "agent.txt", strings.NewReader("agent bytes"), int64(len("agent bytes")), "text/plain")
+	require.NoError(t, err)
+	attAgent.UploadedBy = agentID
+	attAgent.CreatedAt = now
+	require.NoError(t, f.wcs.CreateAttachment(ctx, attAgent))
+	require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, mAgent.ID, attAgent.ID))
+
+	rec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: false})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	gotUser, err := f.artStore.GetAttachment(ctx, attUser.ID)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.PrincipalKindUser, gotUser.OwnerKind)
+	assert.Equal(t, f.member.ID, gotUser.OwnerRef)
+
+	gotAgent, err := f.artStore.GetAttachment(ctx, attAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.PrincipalKindAgent, gotAgent.OwnerKind)
+	assert.Equal(t, agentID, gotAgent.OwnerRef)
+}
+
+func TestAttachmentsBackfill_DotfileAndTraversalFilenameParity(t *testing.T) {
+	ctx := context.Background()
+	f := newBackfillTestFixture(t)
+	adminTok := f.userToken(t, f.admin)
+	memberTok := f.userToken(t, f.member)
+	now := time.Now().UTC()
+
+	mDot := f.createMessage(t, "dotfile")
+	dotMeta, err := f.as.Save(ctx, f.project.ID, "dot-payload.txt", strings.NewReader("dot bytes"), int64(len("dot bytes")), "text/plain")
+	require.NoError(t, err)
+	dotMeta.Filename = ".gitignore"
+	dotMeta.UploadedBy = f.member.ID
+	dotMeta.CreatedAt = now
+	require.NoError(t, f.wcs.CreateAttachment(ctx, dotMeta))
+	require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, mDot.ID, dotMeta.ID))
+
+	mTrav := f.createMessage(t, "traversal")
+	travMeta, err := f.as.Save(ctx, f.project.ID, "trav-payload.txt", strings.NewReader("trav bytes"), int64(len("trav bytes")), "text/plain")
+	require.NoError(t, err)
+	travMeta.Filename = "../etc/passwd"
+	travMeta.UploadedBy = f.member.ID
+	travMeta.CreatedAt = now
+	require.NoError(t, f.wcs.CreateAttachment(ctx, travMeta))
+	require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, mTrav.ID, travMeta.ID))
+
+	// Dry run counts must match real run counts.
+	dryRec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: true})
+	require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+	var dryRes AttachmentsBackfillResult
+	require.NoError(t, json.Unmarshal(dryRec.Body.Bytes(), &dryRes))
+	assert.Equal(t, 2, dryRes.AttachmentsBackfilled)
+	assert.Equal(t, 2, dryRes.ArtifactsCreated)
+	assert.Equal(t, 0, dryRes.Failed)
+
+	realRec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: false})
+	require.Equal(t, http.StatusOK, realRec.Code, realRec.Body.String())
+	var realRes AttachmentsBackfillResult
+	require.NoError(t, json.Unmarshal(realRec.Body.Bytes(), &realRes))
+	assert.Equal(t, dryRes.AttachmentsBackfilled, realRes.AttachmentsBackfilled)
+	assert.Equal(t, dryRes.ArtifactsCreated, realRes.ArtifactsCreated)
+	assert.Equal(t, 0, realRes.Failed)
+
+	gotDot, err := f.artStore.GetAttachment(ctx, dotMeta.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "gitignore", gotDot.Title)
+	dlDot := f.downloadAttachment(t, memberTok, dotMeta.ID)
+	require.Equal(t, http.StatusOK, dlDot.Code)
+	assert.Equal(t, "dot bytes", dlDot.Body.String())
+
+	gotTrav, err := f.artStore.GetAttachment(ctx, travMeta.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "passwd", gotTrav.Title)
+	dlTrav := f.downloadAttachment(t, memberTok, travMeta.ID)
+	require.Equal(t, http.StatusOK, dlTrav.Code)
+	assert.Equal(t, "trav bytes", dlTrav.Body.String())
+}
+
+type failingBackfillUploadStorage struct {
+	storage.Storage
+	err error
+}
+
+func (s *failingBackfillUploadStorage) Upload(_ context.Context, _ string, _ io.Reader, _ storage.UploadOptions) (*storage.Object, error) {
+	return nil, s.err
+}
+
+type failingBackfillArtifactStore struct {
+	artifacts.Store
+	err error
+}
+
+func (s *failingBackfillArtifactStore) BackfillMessageAttachment(_ context.Context, _ *artifacts.Artifact, _ *artifacts.Version, _ artifacts.File) (bool, error) {
+	return false, s.err
+}
+
+func TestAttachmentsBackfill_PerItemErrorsSanitized(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("blob_upload_error_sanitized", func(t *testing.T) {
+		f := newBackfillTestFixture(t)
+		adminTok := f.userToken(t, f.admin)
+
+		msg := f.createMessage(t, "upload fail")
+		att := f.saveLegacyAttachment(t, "fail-upload.txt", "text/plain", "payload", time.Now().UTC())
+		require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, msg.ID, att.ID))
+
+		f.srv.SetStorage(&failingBackfillUploadStorage{
+			Storage: f.srv.storage,
+			err:     errors.New("gs://internal-secret-bucket/blobs/abc: permission denied"),
+		})
+
+		rec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: false})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var res AttachmentsBackfillResult
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+		require.Equal(t, 1, res.Failed)
+		require.Len(t, res.Errors, 1)
+		assert.Equal(t, "failed to upload attachment bytes", res.Errors[0].Error)
+		assert.NotContains(t, rec.Body.String(), "internal-secret-bucket")
+		assert.NotContains(t, rec.Body.String(), "permission denied")
+	})
+
+	t.Run("artifact_create_error_sanitized", func(t *testing.T) {
+		f := newBackfillTestFixture(t)
+		adminTok := f.userToken(t, f.admin)
+
+		msg := f.createMessage(t, "db fail")
+		att := f.saveLegacyAttachment(t, "fail-db.txt", "text/plain", "payload", time.Now().UTC())
+		require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, msg.ID, att.ID))
+
+		f.srv.SetArtifactStore(&failingBackfillArtifactStore{
+			Store: f.artStore,
+			err:   errors.New("pq: duplicate key value violates unique constraint secret_internal_idx"),
+		})
+
+		rec := f.postBackfill(t, adminTok, AttachmentsBackfillRequest{DryRun: false})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var res AttachmentsBackfillResult
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+		require.Equal(t, 1, res.Failed)
+		require.Len(t, res.Errors, 1)
+		assert.Equal(t, "failed to create artifact record", res.Errors[0].Error)
+		assert.NotContains(t, rec.Body.String(), "secret_internal_idx")
+		assert.NotContains(t, rec.Body.String(), "pq:")
+	})
+}

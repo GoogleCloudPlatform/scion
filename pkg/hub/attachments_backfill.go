@@ -269,7 +269,7 @@ func (s *Server) backfillOneLegacyAttachment(
 
 	pendingCount := 0
 	for i := range targets {
-		exists, err := svc.HasBackfilledAttachment(ctx, meta.ID, targets[i].msg.ID, targets[i].setLegacyIDCol)
+		exists, err := svc.HasBackfilledAttachment(ctx, meta.ID, targets[i].msg.ID)
 		if err != nil {
 			slog.WarnContext(ctx, "attachments backfill: idempotency check failed", "attachment", meta.ID, "message", targets[i].msg.ID, "error", err)
 			res.recordError(meta.ID, targets[i].msg.ID, "failed to check backfill status")
@@ -308,6 +308,8 @@ func (s *Server) backfillOneLegacyAttachment(
 		mimeType = "application/octet-stream"
 	}
 
+	safeName := artifacts.NormalizeBackfillAttachmentName(meta.Filename)
+
 	if dryRun {
 		res.AttachmentsBackfilled++
 		res.MessagesLinked += pendingCount
@@ -319,7 +321,11 @@ func (s *Server) backfillOneLegacyAttachment(
 	blob, err := svc.UploadBackfillAttachmentBlob(ctx, mimeType, reader)
 	if err != nil {
 		slog.WarnContext(ctx, "attachments backfill: upload blob failed", "attachment", meta.ID, "error", err)
-		res.recordError(meta.ID, "", "failed to upload attachment bytes: "+err.Error())
+		msg := "failed to upload attachment bytes"
+		if errors.Is(err, artifacts.ErrAttachmentTooLarge) {
+			msg = "attachment exceeds maximum file size"
+		}
+		res.recordError(meta.ID, "", msg)
 		return
 	}
 
@@ -343,7 +349,7 @@ func (s *Server) backfillOneLegacyAttachment(
 			MessageProjectID:  projID,
 			OwnerKind:         ownerKind,
 			OwnerRef:          ownerRef,
-			Name:              meta.Filename,
+			Name:              safeName,
 			MediaType:         mimeType,
 			Size:              blob.Size,
 			Digest:            blob.Digest,
@@ -352,7 +358,11 @@ func (s *Server) backfillOneLegacyAttachment(
 		if err != nil {
 			slog.WarnContext(ctx, "attachments backfill: create artifact failed",
 				"attachment", meta.ID, "message", target.msg.ID, "error", err)
-			res.recordError(meta.ID, target.msg.ID, "failed to create artifact record: "+err.Error())
+			msg := "failed to create artifact record"
+			if errors.Is(err, artifacts.ErrAttachmentName) {
+				msg = "invalid attachment filename"
+			}
+			res.recordError(meta.ID, target.msg.ID, msg)
 			continue
 		}
 		if created {
@@ -381,6 +391,9 @@ func isLegacyAttachmentMissing(err error) bool {
 
 func backfillOwner(meta AttachmentMeta, msg *store.Message) (string, string) {
 	if meta.UploadedBy != "" {
+		if msg != nil && msg.SenderID == meta.UploadedBy && strings.HasPrefix(msg.Sender, "agent:") {
+			return artifacts.PrincipalKindAgent, meta.UploadedBy
+		}
 		return artifacts.PrincipalKindUser, meta.UploadedBy
 	}
 	if msg != nil && msg.SenderID != "" {

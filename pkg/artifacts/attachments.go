@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -840,21 +842,52 @@ type BackfillAttachmentParams struct {
 	CreatedAt         time.Time
 }
 
+const defaultBackfillAttachmentName = "attachment"
+
+// NormalizeBackfillAttachmentName validates a legacy attachment filename
+// against the same rules enforced by cleanFilePath (no path separators,
+// no leading dots, no control/format characters, not a reserved path) and
+// falls back to a safe name when a legacy filename would be rejected.
+func NormalizeBackfillAttachmentName(name string) string {
+	if clean, err := cleanFilePath(name); err == nil && !strings.Contains(clean, "/") && !isReservedPath(clean) {
+		return clean
+	}
+	candidate := strings.ReplaceAll(name, "\\", "/")
+	if idx := strings.LastIndex(candidate, "/"); idx >= 0 {
+		candidate = candidate[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range candidate {
+		if r == utf8.RuneError || r < 0x20 || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	candidate = strings.TrimLeft(b.String(), ".")
+	if len(candidate) > maxSegmentBytes {
+		var out strings.Builder
+		for _, r := range candidate {
+			if out.Len()+utf8.RuneLen(r) > maxSegmentBytes {
+				break
+			}
+			out.WriteRune(r)
+		}
+		candidate = out.String()
+	}
+	if clean, err := cleanFilePath(candidate); err == nil && !strings.Contains(clean, "/") && !isReservedPath(clean) {
+		return clean
+	}
+	return defaultBackfillAttachmentName
+}
+
 // HasBackfilledAttachment reports whether a backfilled artifact row (live or
-// soft-deleted) already exists for (legacyID, messageID). When checkLegacyID
-// is true, it also checks whether any row already holds legacy_attachment_id =
-// legacyID.
-func (s *Service) HasBackfilledAttachment(ctx context.Context, legacyID, messageID string, checkLegacyID bool) (bool, error) {
+// soft-deleted) already exists for (legacyID, messageID).
+func (s *Service) HasBackfilledAttachment(ctx context.Context, legacyID, messageID string) (bool, error) {
 	b, ok := s.backend()
 	if !ok {
 		return false, ErrUnavailable
 	}
-	artID := BackfillAttachmentArtifactID(legacyID, messageID)
-	legacyCol := ""
-	if checkLegacyID {
-		legacyCol = legacyID
-	}
-	return b.store.HasBackfilledAttachment(ctx, artID, legacyCol)
+	return b.store.HasBackfilledAttachment(ctx, BackfillAttachmentArtifactID(legacyID, messageID))
 }
 
 // BackfillMessageAttachment creates a message-scoped attachment artifact for a
