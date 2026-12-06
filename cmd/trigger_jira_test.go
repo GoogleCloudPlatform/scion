@@ -28,17 +28,17 @@ import (
 func resetTriggerJiraFlags(t *testing.T) {
 	t.Helper()
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origEnable := triggerJiraSettingsEnable
 	origDisable := triggerJiraSettingsDisable
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerJiraSettingsEnable = origEnable
 		triggerJiraSettingsDisable = origDisable
 	})
 	outputFormat = ""
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerJiraSettingsEnable = false
 	triggerJiraSettingsDisable = false
 }
@@ -98,7 +98,7 @@ func TestTriggerJiraStatus_TextAndJSON(t *testing.T) {
 	assert.Contains(t, stdout, "recompile preset")
 
 	// JSON output mode
-	triggerOutputJSON = true
+	outputJSONFlag = true
 	stdout = captureStdout(t, func() {
 		runErr = runTriggerJiraStatus(triggerJiraStatusCmd, nil)
 	})
@@ -209,7 +209,7 @@ func TestTriggerJiraSettings_ViewEnableDisableAndMutualExclusion(t *testing.T) {
 	// 4. --disable --json -> PUT triggers_enabled=false and emit JSON.
 	triggerJiraSettingsEnable = false
 	triggerJiraSettingsDisable = true
-	triggerOutputJSON = true
+	outputJSONFlag = true
 	stdout = captureStdout(t, func() {
 		err = runTriggerJiraSettings(triggerJiraSettingsCmd, nil)
 	})

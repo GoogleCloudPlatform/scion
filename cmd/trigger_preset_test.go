@@ -706,7 +706,7 @@ func TestTriggerPreset_JiraListShowAndApply(t *testing.T) {
 
 	// 3. apply jira.asa_mentioned --dry-run --json must not leak githubToken
 	triggerPresetApplyDryRun = true
-	triggerOutputJSON = true
+	outputJSONFlag = true
 	stdout = captureStdout(t, func() {
 		runErr = runTriggerPresetApply(triggerPresetApplyCmd, []string{"jira.asa_mentioned"})
 	})
@@ -715,7 +715,7 @@ func TestTriggerPreset_JiraListShowAndApply(t *testing.T) {
 
 	// 4. apply jira.asa_mentioned (message action) passes project_id in CompileTriggerPresetRequest
 	triggerPresetApplyDryRun = false
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerPresetApplyName = "jira-mention-msg"
 	triggerPresetApplyAction = "message"
 	triggerPresetApplyAgent = "lead"
