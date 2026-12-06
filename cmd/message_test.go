@@ -3361,3 +3361,256 @@ func TestSendGroupMessageViaHub_HumanMentionsSuppressed(t *testing.T) {
 	assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
 	assert.Equal(t, "Group send complete: 2/2 accepted.", lastLine(out))
 }
+
+func TestSendGroupMessageViaHub_CollisionAndTargetMixes(t *testing.T) {
+	countMentionsTo := func(sent []sentMessage, agentName string) int {
+		n := 0
+		for _, sm := range sent {
+			if sm.AgentName == agentName && sm.StructuredMsg != nil && sm.StructuredMsg.Type == messages.TypeMention {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("local_part_collides_with_agent_slug", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-collide-local"
+		agents := []hubclient.Agent{
+			{Name: "agent-a", Slug: "agent-a", Status: "running"},
+			{Name: "alice", Slug: "alice", Status: "running"},
+		}
+		server, sent := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientAgent, Name: "agent-a"},
+			{Kind: messages.RecipientUser, Name: "alice@example.com"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "please review @alice @alice@example.com @bob@example.com @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.Equal(t, 1, countMentionsTo(*sent, "alice"), "colliding agent slug 'alice' must receive TypeMention notification")
+		assert.NotContains(t, out, "Note: @alice is not an agent")
+		assert.NotContains(t, out, "Note: @alice@example.com is not an agent")
+		assert.NotContains(t, out, "Note: @bob@example.com is not an agent")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+
+	t.Run("full_email_collides_with_agent_slug", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-collide-email"
+		agents := []hubclient.Agent{
+			{Name: "agent-a", Slug: "agent-a", Status: "running"},
+			{Name: "alice@example.com", Slug: "alice@example.com", Status: "running"},
+		}
+		server, sent := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientAgent, Name: "agent-a"},
+			{Kind: messages.RecipientUser, Name: "alice@example.com"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @alice@example.com @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.Equal(t, 1, countMentionsTo(*sent, "alice@example.com"), "colliding agent slug equal to full email must receive TypeMention notification")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+
+	t.Run("two_users_same_local_part_no_colliding_agent", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-dup-local-none"
+		agents := []hubclient.Agent{
+			{Name: "agent-a", Slug: "agent-a", Status: "running"},
+		}
+		server, _ := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientAgent, Name: "agent-a"},
+			{Kind: messages.RecipientUser, Name: "sam@one.example"},
+			{Kind: messages.RecipientUser, Name: "sam@two.example"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @sam @sam@one.example @sam@two.example @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.NotContains(t, out, "Note: @sam is not an agent")
+		assert.NotContains(t, out, "Note: @sam@one.example is not an agent")
+		assert.NotContains(t, out, "Note: @sam@two.example is not an agent")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+
+	t.Run("two_users_same_local_part_collides_with_agent", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-dup-local-collide"
+		agents := []hubclient.Agent{
+			{Name: "agent-a", Slug: "agent-a", Status: "running"},
+			{Name: "sam", Slug: "sam", Status: "running"},
+		}
+		server, sent := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientAgent, Name: "agent-a"},
+			{Kind: messages.RecipientUser, Name: "sam@one.example"},
+			{Kind: messages.RecipientUser, Name: "sam@two.example"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @sam @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.Equal(t, 1, countMentionsTo(*sent, "sam"), "colliding agent slug 'sam' must still receive TypeMention notification")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+
+	t.Run("agent_only_group_targets", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-agent-only"
+		agents := []hubclient.Agent{
+			{Name: "agent-a", Slug: "agent-a", Status: "running"},
+			{Name: "agent-b", Slug: "agent-b", Status: "running"},
+			{Name: "agent-c", Slug: "agent-c", Status: "running"},
+		}
+		server, sent := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientAgent, Name: "agent-a"},
+			{Kind: messages.RecipientAgent, Name: "agent-b"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @agent-a @agent-b @agent-c @bob@example.com @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.Equal(t, 0, countMentionsTo(*sent, "agent-a"), "group agent recipient must not get duplicate TypeMention")
+		assert.Equal(t, 0, countMentionsTo(*sent, "agent-b"), "group agent recipient must not get duplicate TypeMention")
+		assert.Equal(t, 1, countMentionsTo(*sent, "agent-c"), "non-group mentioned agent must receive TypeMention")
+		assert.NotContains(t, out, "Note: @bob@example.com is not an agent")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+
+	t.Run("user_only_group_targets", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-user-only"
+		agents := []hubclient.Agent{
+			{Name: "agent-c", Slug: "agent-c", Status: "running"},
+		}
+		server, sent := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientUser, Name: "alice@example.com"},
+			{Kind: messages.RecipientUser, Name: "bob@example.com"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @alice @bob @alice@example.com @carol@example.com @agent-c @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.Equal(t, 1, countMentionsTo(*sent, "agent-c"), "mentioned agent must receive TypeMention on user-only group send")
+		assert.NotContains(t, out, "Note: @alice is not an agent")
+		assert.NotContains(t, out, "Note: @bob is not an agent")
+		assert.NotContains(t, out, "Note: @alice@example.com is not an agent")
+		assert.NotContains(t, out, "Note: @carol@example.com is not an agent")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+
+	t.Run("mixed_agent_and_user_non_colliding", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+		projectID := "project-msg-3343-mixed-non-collide"
+		agents := []hubclient.Agent{
+			{Name: "agent-a", Slug: "agent-a", Status: "running"},
+			{Name: "agent-b", Slug: "agent-b", Status: "running"},
+		}
+		server, sent := newMessageMockHubServer(t, projectID, agents)
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+		recipients := []messages.GroupRecipient{
+			{Kind: messages.RecipientAgent, Name: "agent-a"},
+			{Kind: messages.RecipientUser, Name: "carol@example.com"},
+		}
+
+		var sendErr error
+		out := captureCombinedOutput(t, func() {
+			sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @agent-a @agent-b @carol @carol@example.com @dave@example.com @totally-unknown", false)
+		})
+		require.NoError(t, sendErr)
+
+		assert.Equal(t, 0, countMentionsTo(*sent, "agent-a"), "group agent recipient must not get duplicate TypeMention")
+		assert.Equal(t, 1, countMentionsTo(*sent, "agent-b"), "non-group mentioned agent must receive TypeMention")
+		assert.NotContains(t, out, "Note: @carol is not an agent")
+		assert.NotContains(t, out, "Note: @carol@example.com is not an agent")
+		assert.NotContains(t, out, "Note: @dave@example.com is not an agent")
+		assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	})
+}

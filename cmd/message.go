@@ -1646,31 +1646,36 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 		// Build a mention source that reflects the group
 		mentionSource := "group[" + strings.Join(recipientStrs, ",") + "]"
 
-		// Collect group recipient slugs and user handles to exclude from mentions.
-		groupSlugs := make(map[string]bool)
+		// Collect group agent slugs (already receiving the group send) separately
+		// from group user handles. Only agent slugs are excluded pre-lookup;
+		// user handles are checked only when a mention does not match any
+		// project agent, so an agent always wins a handle collision (mirroring
+		// hub dropHumanMentionResults).
+		groupAgentSlugs := make(map[string]bool)
+		groupUserHandles := make(map[string]bool)
 		for _, r := range recipients {
 			switch r.Kind {
 			case messages.RecipientAgent:
-				groupSlugs[api.Slugify(r.Name)] = true
+				groupAgentSlugs[api.Slugify(r.Name)] = true
 			case messages.RecipientUser:
 				lower := strings.ToLower(r.Name)
-				groupSlugs[lower] = true
+				groupUserHandles[lower] = true
 				if at := strings.IndexByte(lower, '@'); at > 0 {
-					groupSlugs[lower[:at]] = true
+					groupUserHandles[lower[:at]] = true
 				}
 			}
 		}
 
-		// Filter out names already in the group
+		// Filter out agents already in the group
 		var filtered []string
 		for _, name := range mentionNames {
-			if !groupSlugs[api.Slugify(name)] && !groupSlugs[strings.ToLower(name)] {
+			if !groupAgentSlugs[api.Slugify(name)] {
 				filtered = append(filtered, name)
 			}
 		}
 
 		if len(filtered) > 0 {
-			sendMentionMessages(hubCtx, sender, mentionSource, message, filtered, agentSvc)
+			sendMentionMessages(hubCtx, sender, mentionSource, message, filtered, groupUserHandles, agentSvc)
 		}
 	}
 
@@ -2062,7 +2067,7 @@ func printAttachmentWarnings(warnings []hubclient.AttachmentWarning) {
 // and sends TypeMention messages to each resolved agent. The primary recipient
 // is excluded from mentions. Unresolved names produce a non-fatal stderr note
 // and do not fail the primary send.
-func sendMentionMessages(hubCtx *HubContext, sender, primaryRecipient, messageText string, mentionNames []string, agentSvc hubclient.AgentService) {
+func sendMentionMessages(hubCtx *HubContext, sender, primaryRecipient, messageText string, mentionNames []string, groupUserHandles map[string]bool, agentSvc hubclient.AgentService) {
 	if len(mentionNames) == 0 {
 		return
 	}
@@ -2110,9 +2115,10 @@ func sendMentionMessages(hubCtx *HubContext, sender, primaryRecipient, messageTe
 
 		slug, ok := knownAgents[lower]
 		if !ok {
-			// A raw-email @mention addresses a human rather than an agent
-			// (mirroring hub dropHumanMentionResults), so omit the note.
-			if strings.Contains(name, "@") {
+			// A raw-email @mention or a RecipientUser handle from group[...]
+			// addresses a human rather than an agent (mirroring hub
+			// dropHumanMentionResults), so omit the note.
+			if strings.Contains(name, "@") || groupUserHandles[lower] {
 				continue
 			}
 			fmt.Fprintf(os.Stderr, "Note: @%s is not an agent in this project; no agent was notified.\n", name)

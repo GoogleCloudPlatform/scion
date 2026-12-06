@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1448,6 +1449,8 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 	// Project human members:
 	// - Jane Doe with username-style email local part "jdoe" (distinct from slug "jane-doe")
 	addMember("amf-hm-jane", "jdoe@test.example", "Jane Doe")
+	// - Single-word display name distinct from email local part
+	addMember("amf-hm-mononym", "m@test.example", "Mononym")
 	// - Unicode display name
 	addMember("amf-hm-renee", "renee@test.example", "Renée Dupont")
 	// - Ambiguous handles: two members sharing display name and email local part
@@ -1491,7 +1494,7 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 	}))
 	require.NoError(t, s.RemoveParticipant(ctx, group.ID, "user", guestLeft.ID))
 
-	// Colliding agent slug with a project human's email local part ("jdoe").
+	// Colliding agent slug with a project human's email local part ("collide").
 	collidingAgent := &store.Agent{
 		ID: tid("amf-hm-colliding"), Name: "collide", Slug: "collide",
 		ProjectID: project.ID, Phase: "running", RuntimeBrokerID: target.RuntimeBrokerID,
@@ -1499,6 +1502,26 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 	}
 	require.NoError(t, s.CreateAgent(ctx, collidingAgent))
 	addMember("amf-hm-collide-human", "collide@test.example", "Collide Person")
+
+	// Colliding agent slug with an active non-member conversation participant's
+	// display-name slug and email local part ("guest-collide").
+	guestCollidingAgent := &store.Agent{
+		ID: tid("amf-hm-guest-colliding"), Name: "guest-collide", Slug: "guest-collide",
+		ProjectID: project.ID, Phase: "running", RuntimeBrokerID: target.RuntimeBrokerID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, guestCollidingAgent))
+	guestCollideUser := &store.User{
+		ID: tid("amf-hm-guest-collide-user"), Email: "guest-collide@ext.example", DisplayName: "Guest Collide",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, guestCollideUser))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    guestCollideUser.ID,
+		JoinedAt:       time.Now(),
+	}))
 
 	groupConvRes := &messaging.ConversationResult{
 		ConversationID: group.ID,
@@ -1518,6 +1541,10 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 		{
 			name: "direct_display_name_slug",
 			msg:  "cc @jane-doe",
+		},
+		{
+			name: "direct_single_word_display_name",
+			msg:  "cc @mononym",
 		},
 		{
 			name: "direct_email",
@@ -1589,6 +1616,13 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 			wantSlugs:          map[string]string{bystander.Slug: "delivered"},
 		},
 		{
+			name:               "group_verified_agent_collision_with_participant_still_delivers",
+			msg:                "cc @guest-collide and @guestuser",
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+			wantSlugs:          map[string]string{"guest-collide": "delivered"},
+		},
+		{
 			name:               "group_verified_left_participant_still_not_found",
 			msg:                "cc @departed and @departed-guest",
 			parentConv:         groupConvRes,
@@ -1625,15 +1659,27 @@ func TestMentionFanout_HumanMentionHandles(t *testing.T) {
 		})
 	}
 	require.NotEmpty(t, dispatchesTo(dispatcher, collidingAgent.ID))
+	require.NotEmpty(t, dispatchesTo(dispatcher, guestCollidingAgent.ID))
 }
 
 // TestProcessMentions_DropsHumanHandles verifies that the human/broker direct
 // send path (processMentions) suppresses "not_found" results for project human
 // members (display-name slug, email, @username) and active verified group
-// conversation human participants, while still reporting unknown handles and
-// delivering agent mentions.
+// conversation human participants, while still reporting unknown handles,
+// delivering agent mentions (including when an agent slug collides with a
+// participant handle), and dropping human handles on the listAllProjectAgents
+// error path.
 func TestProcessMentions_DropsHumanHandles(t *testing.T) {
 	srv, s, project, _, target, bystander, _, _ := mentionFanoutSetup(t)
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListAgents: func(_ context.Context, _ store.AgentFilter, _ store.ListOptions) (*store.ListResult[store.Agent], error) {
+				return nil, errors.New("injected list agents error")
+			},
+		}
+	})
 	ctx := context.Background()
 
 	rd, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
@@ -1659,6 +1705,19 @@ func TestProcessMentions_DropsHumanHandles(t *testing.T) {
 	}
 	require.NoError(t, s.CreateUser(ctx, guest))
 
+	// Agent whose slug collides with an active group participant's handle.
+	pmCollidingAgent := &store.Agent{
+		ID: tid("pm-hm-colliding"), Name: "pm-collide", Slug: "pm-collide",
+		ProjectID: project.ID, Phase: "running", RuntimeBrokerID: target.RuntimeBrokerID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, pmCollidingAgent))
+	pmCollideGuest := &store.User{
+		ID: tid("pm-hm-collide-guest"), Email: "pm-collide@ext.example", DisplayName: "PM Collide",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, pmCollideGuest))
+
 	group := &store.Conversation{
 		ID:          api.NewUUID(),
 		Kind:        "group",
@@ -1674,19 +1733,48 @@ func TestProcessMentions_DropsHumanHandles(t *testing.T) {
 		PrincipalID:    guest.ID,
 		JoinedAt:       time.Now(),
 	}))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    pmCollideGuest.ID,
+		JoinedAt:       time.Now(),
+	}))
 
 	admin := NewAuthenticatedUser(member.ID, member.Email, member.DisplayName, "admin", "dev")
 	authCtx := contextWithIdentity(ctx, admin)
 	orig := messages.NewInstruction("user:"+member.Email, "agent:"+target.Slug, "hello")
 	orig.SenderID = member.ID
 
-	res := srv.processMentions(authCtx, []string{"jane-doe", "jdoe", "jdoe@test.example", "guestuser", "guest-user", "unknown-handle", bystander.Slug}, target, orig, group.ID)
-	got := make(map[string]string, len(res))
-	for _, r := range res {
-		got[r.Slug] = r.Status
-	}
-	require.Equal(t, map[string]string{
-		"unknown-handle": "not_found",
-		bystander.Slug:   "delivered",
-	}, got)
+	t.Run("normal_path_drops_human_handles_and_agent_wins_collision", func(t *testing.T) {
+		res := srv.processMentions(authCtx, []string{"jane-doe", "jdoe", "jdoe@test.example", "guestuser", "guest-user", "pm-collide", "unknown-handle", bystander.Slug}, target, orig, group.ID)
+		got := make(map[string]string, len(res))
+		for _, r := range res {
+			got[r.Slug] = r.Status
+		}
+		require.Equal(t, map[string]string{
+			"pm-collide":     "delivered",
+			"unknown-handle": "not_found",
+			bystander.Slug:   "delivered",
+		}, got)
+	})
+
+	t.Run("list_agents_error_drops_human_handles", func(t *testing.T) {
+		fault.Arm()
+
+		res := srv.processMentions(authCtx, []string{"jane-doe", "jdoe", "jdoe@test.example", "guestuser", "guest-user", "unknown-handle", bystander.Slug}, target, orig, group.ID)
+		gotStatus := make(map[string]string, len(res))
+		gotErr := make(map[string]string, len(res))
+		for _, r := range res {
+			gotStatus[r.Slug] = r.Status
+			gotErr[r.Slug] = r.Error
+		}
+		require.Equal(t, map[string]string{
+			"unknown-handle": "error",
+			bystander.Slug:   "error",
+		}, gotStatus)
+		require.Equal(t, map[string]string{
+			"unknown-handle": "mention resolution unavailable",
+			bystander.Slug:   "mention resolution unavailable",
+		}, gotErr)
+	})
 }
