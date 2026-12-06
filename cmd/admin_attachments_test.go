@@ -45,12 +45,14 @@ func TestAdminAttachmentsBackfill_CLI(t *testing.T) {
 	origLoader := attachmentsBackfillClientLoader
 	origDryRun := adminAttachmentsBackfillDryRun
 	origBatch := adminAttachmentsBackfillBatchSize
-	origJSON := adminAttachmentsBackfillJSON
+	origFormat := outputFormat
+	origJSON := outputJSONFlag
 	t.Cleanup(func() {
 		attachmentsBackfillClientLoader = origLoader
 		adminAttachmentsBackfillDryRun = origDryRun
 		adminAttachmentsBackfillBatchSize = origBatch
-		adminAttachmentsBackfillJSON = origJSON
+		outputFormat = origFormat
+		outputJSONFlag = origJSON
 	})
 
 	t.Run("dry-run human output", func(t *testing.T) {
@@ -71,7 +73,8 @@ func TestAdminAttachmentsBackfill_CLI(t *testing.T) {
 		attachmentsBackfillClientLoader = func() (hubclient.ArtifactService, error) { return fake, nil }
 		adminAttachmentsBackfillDryRun = true
 		adminAttachmentsBackfillBatchSize = 25
-		adminAttachmentsBackfillJSON = false
+		outputFormat = ""
+		outputJSONFlag = false
 
 		var buf bytes.Buffer
 		adminAttachmentsBackfillCmd.SetOut(&buf)
@@ -87,6 +90,9 @@ func TestAdminAttachmentsBackfill_CLI(t *testing.T) {
 	})
 
 	t.Run("json output", func(t *testing.T) {
+		assert.Nil(t, adminAttachmentsBackfillCmd.LocalNonPersistentFlags().Lookup("json"), "must not shadow root --json flag")
+		assert.NotNil(t, adminAttachmentsBackfillCmd.InheritedFlags().Lookup("json"), "must inherit root --json flag")
+
 		fake := &fakeBackfillArtifactService{
 			res: &hubclient.AttachmentsBackfillResult{
 				DryRun:                false,
@@ -99,7 +105,8 @@ func TestAdminAttachmentsBackfill_CLI(t *testing.T) {
 		attachmentsBackfillClientLoader = func() (hubclient.ArtifactService, error) { return fake, nil }
 		adminAttachmentsBackfillDryRun = false
 		adminAttachmentsBackfillBatchSize = 100
-		adminAttachmentsBackfillJSON = true
+		outputFormat = ""
+		outputJSONFlag = true
 
 		var buf bytes.Buffer
 		adminAttachmentsBackfillCmd.SetOut(&buf)
@@ -117,7 +124,8 @@ func TestAdminAttachmentsBackfill_CLI(t *testing.T) {
 		attachmentsBackfillClientLoader = func() (hubclient.ArtifactService, error) { return fake, nil }
 		adminAttachmentsBackfillDryRun = false
 		adminAttachmentsBackfillBatchSize = 100
-		adminAttachmentsBackfillJSON = false
+		outputFormat = ""
+		outputJSONFlag = false
 
 		adminAttachmentsBackfillCmd.SetContext(context.Background())
 		err := runAdminAttachmentsBackfill(adminAttachmentsBackfillCmd, nil)

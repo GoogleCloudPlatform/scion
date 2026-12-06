@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"time"
@@ -39,7 +38,6 @@ var attachmentsBackfillClientLoader = func() (hubclient.ArtifactService, error) 
 var (
 	adminAttachmentsBackfillDryRun    bool
 	adminAttachmentsBackfillBatchSize int
-	adminAttachmentsBackfillJSON      bool
 )
 
 var adminAttachmentsCmd = &cobra.Command{
@@ -84,7 +82,6 @@ func init() {
 
 	adminAttachmentsBackfillCmd.Flags().BoolVar(&adminAttachmentsBackfillDryRun, "dry-run", false, "Report counts without uploading bytes or writing artifact rows")
 	adminAttachmentsBackfillCmd.Flags().IntVar(&adminAttachmentsBackfillBatchSize, "batch-size", 100, "Number of legacy attachments to scan per batch (1-500)")
-	adminAttachmentsBackfillCmd.Flags().BoolVar(&adminAttachmentsBackfillJSON, "json", false, "Output result as JSON")
 }
 
 func runAdminAttachmentsBackfill(cmd *cobra.Command, _ []string) error {
@@ -109,10 +106,8 @@ func runAdminAttachmentsBackfill(cmd *cobra.Command, _ []string) error {
 	}
 
 	out := cmd.OutOrStdout()
-	if adminAttachmentsBackfillJSON {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+	if isJSONOutput() {
+		return writeJSONTo(out, res)
 	}
 	renderAttachmentsBackfillResult(out, res)
 	return nil
