@@ -252,6 +252,7 @@ templates:
 	if err := st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
 		ID:     brokerID,
 		Name:   "broker-1",
+		Slug:   "broker-1",
 		Status: store.BrokerStatusOnline,
 	}); err != nil {
 		t.Fatalf("CreateRuntimeBroker: %v", err)
