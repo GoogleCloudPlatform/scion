@@ -46,6 +46,38 @@ layout; see
 [`deploy/terraform/configurations/hub-gke/README.md`](https://github.com/GoogleCloudPlatform/scion/blob/main/deploy/terraform/configurations/hub-gke/README.md)
 for the apply sequence.
 
+To expose non-IAP webhooks, OIDC discovery/JWKS, and health probes alongside an
+IAP-protected GKE hub, first enable the `hub.public_ingress` experiment on the
+Hub (`scion hub experiments enable hub.public_ingress`, or
+`SCION_SEED_SERVER_HUB_EXPERIMENTS=hub.public_ingress=true` on a fresh
+database), and then set the optional `public_ingress_hostname` variable
+(distinct from `hostname`) on `configurations/hub-gke` or `modules/hub-lb`.
+When set, `modules/hub-lb` creates a second backend service with IAP disabled
+targeting the same Hub NEG (`:8080`) and health check, routes
+`public_ingress_hostname` in the URL map with `host_rewrite` pinned to that
+hostname, and adds it as a SAN on the managed SSL certificate. `hub-gke` passes
+the resulting `https://<public_ingress_hostname>` into the Helm chart's
+`hub.publicIngress.url` value and exports `public_ingress_url` and
+`public_ingress_dns_record` (create the external DNS `A` record pointing to the
+same ALB IP). When deploying the Helm chart directly behind `modules/hub-lb`,
+also list Google's ALB ranges (`130.211.0.0/22`, `35.191.0.0/16`) in
+`hub.trustedProxies` (`configurations/hub-gke` does not currently expose a
+`trusted_proxies` input).
+
+:::caution[Enable `hub.public_ingress` before exposing the non-IAP backend]
+Enable the `hub.public_ingress` experiment on the Hub **before** applying
+`public_ingress_hostname` and publishing its DNS record. Because the ALB's
+public-ingress backend disables IAP and does not strip credentials at the edge,
+routing `public_ingress_hostname` while `hub.public_ingress` is off passes
+requests straight to `:8080` unconfined. After enabling, confirm confinement
+before sending production traffic (`curl -sI https://<public-ingress-host>/api/v1/agents | head -n 1`
+must return `404`). When turning the feature off, unset
+`public_ingress_hostname` (and remove the DNS record) **before** disabling
+`hub.public_ingress`.
+:::
+
+See [Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes).
+
 ## When to choose it
 
 Choose this over the manual GCP setup guide when you want:

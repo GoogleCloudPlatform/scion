@@ -48,6 +48,31 @@ The default user access mode is `open`. Once OAuth is configured, any account th
 These set `server.auth.authorized_domains` and `server.auth.user_access_mode`. See [Who can sign in](/scion/hosted/single-node/auth/#who-can-sign-in-user-access-mode).
 :::
 
+### Public unauthenticated ingress (optional)
+
+When fronting a GCE starter Hub with IAP (for example via `extras/cloudrun-iap-proxy/`), you can expose session-less webhooks, OIDC discovery/JWKS, and health probes on a separate non-IAP hostname without opening another port on the VM. Export these variables on the deploy workstation before running `gce-start-hub.sh --full`:
+
+```bash
+export HUB_PUBLIC_INGRESS_URL=https://public.example.com
+export HUB_TRUSTED_PROXIES=10.128.0.0/20          # Cloud Run Direct VPC Egress subnet (comma-separated)
+# Optional narrowing (health, oidc, webhooks):
+# export HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES=oidc
+```
+
+Enable the `hub.public_ingress` experiment (`SCION_SEED_SERVER_HUB_EXPERIMENTS=hub.public_ingress=true` in `hub.env` for a fresh database, or `scion hub experiments enable hub.public_ingress` on an existing Hub) and restart the Hub **before** deploying the companion Cloud Run public proxy (which immediately exposes a public `--no-iap --allow-unauthenticated` `*.run.app` URL targeting the Hub's internal `:8080` address):
+
+```bash
+TARGET_URL="http://<HUB_INTERNAL_IP>:8080" \
+PUBLIC_HOST="public.example.com" \
+PROJECT_ID="<PROJECT_ID>" \
+REGION="<REGION>" \
+./extras/cloudrun-iap-proxy/deploy-public.sh
+```
+
+After deploying, verify confinement (`curl -sI https://public.example.com/api/v1/agents | head -n 1` must return `404`). When turning public ingress off, delete or disable the public proxy service and DNS record **before** disabling `hub.public_ingress` or clearing `server.hub.public_ingress.url`.
+
+See [Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) for the allowlist, security model, and `server.oidc.issuer_url` guidance.
+
 ## Deploy
 
 Run all scripts from the repository root.

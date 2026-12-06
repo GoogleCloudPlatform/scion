@@ -411,7 +411,39 @@ The Hub does not refuse share links on its own origin when `content_url` is set:
 
 **Changing the content host.** A change applies without a restart. When `content_url` changes from one host to another, or is cleared, the previous host is no longer confined: the Hub serves it like any other host name that reaches it. Remove the previous host's DNS record or proxy route when you change the setting. The Hub's cookies stay host-only, so no credential reaches that host.
 
-**Who can set it.** `content_url` decides where users open shared content, so only a Hub administrator can set it, through the [server-config API](/scion/reference/admin-settings/#serverhubcontent_url-the-content-host); user access tokens cannot write it or reset its section. Every change is recorded in the mutation audit with its old and new value. A value on the Hub's own host name or on the host name of `server.hub.agent_endpoint` (at any scheme or port), or one with a path, query, fragment or user info, is refused: on the agent endpoint's host, the confinement would answer `404` to every agent. A stored value that is invalid, on either host name, or on the Hub's registrable domain while `server.hub.content_url_allow_same_site` is not set, is ignored at runtime the same way, with a logged warning or error, and links stay on the Hub origin. On a database-backed Hub, the server config response (`GET /api/v1/admin/server-config`) and the **Admin > Server Config > General** page (Hub API Server card) report `content_url_status` (`state`: `unset`, `in_effect`, `ignored_invalid`, `refused_same_host`, `ignored_same_site`, or `ignored_agent_endpoint_host`).
+**Who can set it.** `content_url` decides where users open shared content, so only a Hub administrator can set it, through the [server-config API](/scion/reference/admin-settings/#serverhubcontent_url-the-content-host); user access tokens cannot write it or reset its section. Every change is recorded in the mutation audit with its old and new value. A value on the Hub's own host name, on the host name of `server.hub.agent_endpoint`, or on the host name of `server.hub.public_ingress.url` (at any scheme or port), or one with a path, query, fragment or user info, is refused: on the agent endpoint's host, the confinement would answer `404` to every agent, and on the public-ingress host it would collide with the `public_ingress` role in the shared host-role guard. A stored value that is invalid, on any conflicting host name, or on the Hub's registrable domain while `server.hub.content_url_allow_same_site` is not set, is ignored at runtime the same way, with a logged warning or error, and links stay on the Hub origin. On a database-backed Hub, the server config response (`GET /api/v1/admin/server-config`) and the **Admin > Server Config > General** page (Hub API Server card) report `content_url_status` (`state`: `unset`, `in_effect`, `ignored_invalid`, `refused_same_host`, `ignored_same_site`, `ignored_agent_endpoint_host`, or `ignored_public_ingress_host`).
+
+### 6.4 Public Unauthenticated Ingress and the Three-Origin Model
+
+Deployments running behind an authenticating proxy (such as Google IAP or Cloudflare Access) can optionally configure a third origin, `server.hub.public_ingress.url` (gated by the `hub.public_ingress` experiment), for session-less machine endpoints that cannot traverse interactive sign-in: health probes, OIDC discovery/JWKS, and signature-verified inbound webhooks.
+
+The Hub's three origin roles share the single `:8080` listener, with `content_url` and `public_ingress.url` enforced by one shared **host-role guard** (`pkg/hub/hostguard`):
+
+| Origin role | Setting key | Behind IAP? | Domain rule | Serves | Security posture |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1. Authenticated Hub** | `server.hub.public_url` | Yes (in proxy mode) | Primary domain | Web UI, authenticated APIs, CLI/agent/broker APIs, `/github-app/setup`, `hub_token` trigger webhooks | Full authentication middleware; holds session/IAP cookies. |
+| **2. Public Ingress** | `server.hub.public_ingress.url` | No | Distinct host from `public_url`, `content_url`, and `agent_endpoint`; may share the registrable domain with `public_url` | Compiled allowlist only: `/healthz`, `/readyz`, OIDC discovery/JWKS, and signed webhooks (`/api/v1/hooks/{id}`, `/api/v1/webhooks/github`, `/api/v1/webhooks/jira`) | Never serves untrusted user/agent HTML/JS; exact canonical path matching; strips all credentials/identity headers; auth-middleware hard-stops; `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. |
+| **3. Content Host** | `server.hub.content_url` | No | Separate registrable domain from `public_url` (unless `content_url_allow_same_site` is set); distinct from `public_ingress.url` | Shared artifact links (`/api/v1/artifacts/shared/`, `/api/v1/artifacts/view/`) | Full origin and cookie isolation for untrusted active HTML/JS; `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`. |
+
+**Why `public_ingress.url` and `content_url` stay separate roles:**
+
+- `content_url` serves untrusted agent-generated HTML and JavaScript, so it requires a separate registrable domain and forces `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`.
+- `public_ingress.url` serves only protocol and machine endpoints (JSON, OIDC discovery/JWKS, signed webhooks) with no untrusted active HTML/JS, so operators who only need webhooks or OIDC behind IAP do not need a second registrable domain, and OIDC discovery responses remain cacheable without wildcard CORS.
+- Both roles can share the same non-IAP proxy transport (for example `extras/cloudrun-iap-proxy` in `PROXY_MODE=public` with both `PUBLIC_HOST` and `CONTENT_HOST` set), because the Hub's shared host-role guard maps each configured hostname to at most one role and rejects colliding hostnames at startup and on live `content_url` updates.
+
+**Controls enforced on `public_ingress.url`:**
+
+- **Exact canonical allowlist:** Only compiled `(method, path)` entries match (`r.URL.Path` and `r.URL.EscapedPath()` must both match verbatim). Unmatched routes return `404 Not Found` (static HTML click-through page with hardened CSP and a single sanitized link to `public_url` + path with query dropped for browser `GET`/`HEAD` requests preferring `text/html`; JSON `{"error":"not_found"}` for all other requests).
+- **Zero identity establishment:** Before authentication runs, the guard strips `Cookie`, `Authorization`, front-proxy identity headers (IAP, generic JWT, and `Cf-Access-*`), `X-Forwarded-User-*`, and `X-Scion-*` headers (except `X-Scion-{Signature,Delivery,Event,Subject}` on `POST /api/v1/hooks/{id}`). `UnifiedAuthMiddleware`, `proxyAuthMiddleware`, and `BrokerAuthMiddleware` also check the `public_ingress` context marker and refuse to authenticate any request carrying it.
+- **Operator-only configuration:** `server.hub.public_ingress.*` is read once at startup from the settings file or environment (`SCION_SERVER_HUB_PUBLICINGRESS_URL` for `url`; `disabled_categories` is set in `settings.yaml`); `PUT /api/v1/admin/server-config` refuses it in every mode, and `GET` omits it.
+
+**Enabling, changing, and disabling public ingress.** Because `hub.public_ingress` defaults to off and is evaluated live on every request, configure `server.hub.public_ingress.url` and enable `hub.public_ingress` on the Hub **before** deploying or routing a non-IAP front door, and remove the front door's route and DNS record **before** disabling `hub.public_ingress` or changing/clearing `server.hub.public_ingress.url`. When the experiment is off or the host no longer matches, the Hub stops confining that hostname and serves it like any other host reaching `:8080`. After enabling, verify confinement before sending production traffic:
+
+```bash
+curl -sI https://<public-ingress-host>/api/v1/agents | head -n 1   # must return 404
+```
+
+See [Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) for setup and deployment details.
 
 ## 7. Admin-Managed Runtime Brokers
 
