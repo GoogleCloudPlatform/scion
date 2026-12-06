@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
 	"context"
@@ -25,11 +25,11 @@ import (
 
 // googleValidatorAnswering returns a validator whose every upstream call is
 // answered with status and body.
-func googleValidatorAnswering(status int, body string) *googleCredentialValidator {
+func googleValidatorAnswering(status int, body string) *HTTPGoogleCredentialValidator {
 	client := &http.Client{Transport: gidRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return gidHTTPJSONResponse(status, body), nil
 	})}
-	return NewGoogleCredentialValidator(client).(*googleCredentialValidator)
+	return NewGoogleCredentialValidator(client).(*HTTPGoogleCredentialValidator)
 }
 
 // A tokeninfo or userinfo answer that fails to decode carries the upstream
@@ -45,13 +45,13 @@ func TestGoogleValidatorDecodeErrorRendered(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
-		call func(v *googleCredentialValidator) error
+		call func(v *HTTPGoogleCredentialValidator) error
 	}{
-		{name: "tokeninfo", body: `{"expires_in":"` + value + `"}`, call: func(v *googleCredentialValidator) error {
+		{name: "tokeninfo", body: `{"expires_in":"` + value + `"}`, call: func(v *HTTPGoogleCredentialValidator) error {
 			_, err := v.getTokenInfo(ctx, "token")
 			return err
 		}},
-		{name: "userinfo", body: `{"email_verified":"` + value + `"}`, call: func(v *googleCredentialValidator) error {
+		{name: "userinfo", body: `{"email_verified":"` + value + `"}`, call: func(v *HTTPGoogleCredentialValidator) error {
 			_, err := v.getUserInfo(ctx, "token")
 			return err
 		}},

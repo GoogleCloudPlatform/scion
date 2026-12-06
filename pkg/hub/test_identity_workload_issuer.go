@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/credentialmeta"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -517,7 +518,7 @@ func (a *workloadIssuerAuthenticator) verifyWorkloadToken(ctx context.Context, t
 	}
 	ident, err := a.validator.ValidateIDToken(ctx, token, []string{a.audience})
 	if err != nil {
-		if errors.Is(err, ErrGoogleUpstreamError) {
+		if errors.Is(err, googleid.ErrGoogleUpstreamError) {
 			return "", time.Time{}, &workloadDelegationRefusal{status: http.StatusServiceUnavailable, reason: "workload token verification unavailable"}
 		}
 		return "", time.Time{}, refuse401("workload token verification failed")

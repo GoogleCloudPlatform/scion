@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
 	"context"
@@ -343,7 +343,7 @@ func TestGoogleCredentialCache_CachedReportsHitsAndMisses(t *testing.T) {
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
 		},
 	}
-	cache := NewCachingGoogleCredentialValidator(base).(*cachingGoogleCredentialValidator)
+	cache := NewCachingGoogleCredentialValidator(base).(*CachingGoogleCredentialValidator)
 
 	if cache.Cached("token", []string{"aud"}) {
 		t.Error("Cached() = true before any validation; want false")
@@ -376,7 +376,7 @@ func TestGoogleCredentialCache_RefusesInsertWhenFullOfLiveEntries(t *testing.T) 
 			UpstreamExpiry: now.Add(10 * time.Minute),
 		},
 	}
-	cache := NewCachingGoogleCredentialValidator(base, withCacheNowFunc(nowFunc), WithCacheMaxEntries(2)).(*cachingGoogleCredentialValidator)
+	cache := NewCachingGoogleCredentialValidator(base, withCacheNowFunc(nowFunc), WithCacheMaxEntries(2)).(*CachingGoogleCredentialValidator)
 
 	for _, tok := range []string{"token-1", "token-2"} {
 		if _, err := cache.ValidateIDToken(context.Background(), tok, []string{"aud"}); err != nil {
@@ -442,7 +442,7 @@ func TestGoogleCredentialCache_EvictsExpiredBeforeRefusing(t *testing.T) {
 		"token-1": now.Add(5 * time.Second),
 		"token-2": now.Add(time.Hour),
 	}}
-	cache := NewCachingGoogleCredentialValidator(base, withCacheNowFunc(nowFunc), WithCacheMaxEntries(1)).(*cachingGoogleCredentialValidator)
+	cache := NewCachingGoogleCredentialValidator(base, withCacheNowFunc(nowFunc), WithCacheMaxEntries(1)).(*CachingGoogleCredentialValidator)
 
 	if _, err := cache.ValidateIDToken(context.Background(), "token-1", []string{"aud"}); err != nil {
 		t.Fatalf("token-1: %v", err)
@@ -525,7 +525,7 @@ func TestGoogleCredentialCache_LeaderCancellationDoesNotPoisonFollowers(t *testi
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
 		},
 	}
-	cache := NewCachingGoogleCredentialValidator(base).(*cachingGoogleCredentialValidator)
+	cache := NewCachingGoogleCredentialValidator(base).(*CachingGoogleCredentialValidator)
 
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
 	leaderDone := make(chan error, 1)
@@ -642,7 +642,7 @@ func TestGoogleCredentialCache_MetricsSetMetricsAfterConstruction(t *testing.T) 
 			UpstreamExpiry: time.Now().Add(10 * time.Minute),
 		},
 	}
-	cache := NewCachingGoogleCredentialValidator(base).(*cachingGoogleCredentialValidator)
+	cache := NewCachingGoogleCredentialValidator(base).(*CachingGoogleCredentialValidator)
 
 	fake := &gidFakeCacheMetrics{}
 	cache.SetMetrics(fake)

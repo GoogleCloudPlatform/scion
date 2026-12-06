@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
 	"context"
@@ -174,7 +174,7 @@ func gidSignIDToken(kp *gidTestKeyPair, claims map[string]interface{}) string {
 func gidValidIDTokenClaims() map[string]interface{} {
 	now := time.Now()
 	return map[string]interface{}{
-		"iss":            googleIssuerHTTPS,
+		"iss":            GoogleIssuerHTTPS,
 		"sub":            "google-sub-test-123",
 		"aud":            "test-client-id.apps.googleusercontent.com",
 		"email":          "user@gmail.com",
@@ -232,17 +232,17 @@ type gidURLRewriter struct {
 func (r *gidURLRewriter) RoundTrip(req *http.Request) (*http.Response, error) {
 	url := req.URL.String()
 	switch {
-	case strings.HasPrefix(url, googleJWKSURL):
+	case strings.HasPrefix(url, GoogleJWKSURL):
 		req = req.Clone(req.Context())
 		req.URL.Scheme = "http"
 		req.URL.Host = strings.TrimPrefix(r.jwksURL, "http://")
 		req.URL.Path = "/"
-	case strings.HasPrefix(url, googleTokenInfoURL):
+	case strings.HasPrefix(url, GoogleTokenInfoURL):
 		req = req.Clone(req.Context())
 		req.URL.Scheme = "http"
 		req.URL.Host = strings.TrimPrefix(r.tokenInfoURL, "http://")
 		req.URL.Path = "/"
-	case strings.HasPrefix(url, googleUserInfoURL):
+	case strings.HasPrefix(url, GoogleUserInfoURL):
 		req = req.Clone(req.Context())
 		req.URL.Scheme = "http"
 		req.URL.Host = strings.TrimPrefix(r.userInfoURL, "http://")

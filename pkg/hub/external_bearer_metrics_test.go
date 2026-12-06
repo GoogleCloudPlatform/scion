@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -278,7 +279,7 @@ func TestExternalBearerMetrics_RateLimited(t *testing.T) {
 	limiter := newExternalBearerRateLimiter(nil)
 	limiter.buckets.burst = 1
 
-	counting := &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{accessTokenErr: ErrGoogleInvalidCredential}}
+	counting := &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{accessTokenErr: googleid.ErrGoogleInvalidCredential}}
 	userStore := newFakeUserStore()
 	extStore := newMemExtIDStore()
 	resolver := NewGoogleIdentityResolver(userStore, extStore, alwaysAuthorized, nil, slog.Default())
@@ -628,9 +629,9 @@ func TestExternalBearerMetrics_LabelValidMethods(t *testing.T) {
 		want := map[GoogleValidatorCacheResult]bool{
 			GoogleValidatorCacheHit: true, GoogleValidatorCacheMiss: true, GoogleValidatorCacheNegativeHit: true,
 		}
-		checkValidCrossCheck(t, want, googleValidatorCacheResults(), GoogleValidatorCacheResult.valid)
+		checkValidCrossCheck(t, want, googleValidatorCacheResults(), GoogleValidatorCacheResult.Valid)
 		for _, v := range []GoogleValidatorCacheResult{"", "HIT", "oops"} {
-			if v.valid() {
+			if v.Valid() {
 				t.Errorf("%q.valid() = true, want false", v)
 			}
 		}
@@ -722,7 +723,7 @@ func TestRecordCache_DropsInvalidLabel(t *testing.T) {
 	fake := &fakeCacheMetrics{}
 	cache := NewCachingGoogleCredentialValidator(base, WithCacheMetrics(fake)).(*cachingGoogleCredentialValidator)
 
-	cache.recordCache(GoogleValidatorCacheResult("oops"))
+	cache.RecordCache(GoogleValidatorCacheResult("oops"))
 
 	if got := len(fake.all()); got != 0 {
 		t.Errorf("RecordGoogleValidatorCache called %d time(s), want 0 (invalid label must be dropped)", got)

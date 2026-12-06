@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
 	"encoding/json"
@@ -77,8 +77,8 @@ func TestProductionValidator_IDToken_ValidSignature(t *testing.T) {
 	if identity.DisplayName != "Test User" {
 		t.Errorf("displayName = %q, want %q", identity.DisplayName, "Test User")
 	}
-	if identity.Issuer != googleCanonicalIssuer {
-		t.Errorf("issuer = %q, want %q", identity.Issuer, googleCanonicalIssuer)
+	if identity.Issuer != GoogleCanonicalIssuer {
+		t.Errorf("issuer = %q, want %q", identity.Issuer, GoogleCanonicalIssuer)
 	}
 	if identity.UpstreamExpiry.IsZero() {
 		t.Error("expected non-zero upstream expiry")
@@ -384,7 +384,7 @@ func TestProductionValidator_IDToken_ServiceAccountEmail_BadSignature_NeverReach
 // not claim shape": a USER (non-SA) email with an SA-shaped azp==sub and an
 // aud that disagrees with azp must still be rejected under the user rule.
 // If the SA/user branches were ever selected by shape instead of by
-// isGoogleServiceAccount(email), this token would incorrectly validate (the
+// IsGoogleServiceAccount(email), this token would incorrectly validate (the
 // SA rule only checks azp==sub, and aud is separately allowed).
 func TestProductionValidator_IDToken_UserToken_SAShapedAzpSub_StillRejected(t *testing.T) {
 	kp := newGIDTestKeyPair("test-kid-1")
@@ -484,7 +484,7 @@ func TestProductionValidator_IDToken_JWKSForceRefresh(t *testing.T) {
 
 	// Push the cache timestamp back beyond the 30-second force-refresh rate limit
 	// so that the rotation test can actually trigger a refetch.
-	if gcv, ok := validator.(*googleCredentialValidator); ok {
+	if gcv, ok := validator.(*HTTPGoogleCredentialValidator); ok {
 		gcv.jwksCache.mu.Lock()
 		gcv.jwksCache.fetchedAt = time.Now().Add(-1 * time.Minute)
 		gcv.jwksCache.mu.Unlock()
@@ -543,7 +543,7 @@ func TestProductionValidator_AccessToken_TokenInfo400_InvalidCredential(t *testi
 // TestProductionValidator_AccessToken_TokenInfo200WithErrorBody_InvalidCredential
 // covers the case where a 200 response can still carry a
 // body-level credential rejection via the tokeninfo response's
-// error_description field (googleTokenInfoResponse.Error's actual json tag —
+// error_description field (GoogleTokenInfoResponse.Error's actual json tag —
 // not "error", which the 400-status test above uses only incidentally,
 // since a 400 is rejected on status alone before the body is ever parsed).
 // This is the one branch that is otherwise unreachable by any other test:
@@ -664,7 +664,7 @@ func TestProductionValidator_IDToken_ForceRefreshFailure_UpstreamError(t *testin
 	// TestProductionValidator_IDToken_JWKSForceRefresh does, so the next
 	// verification failure actually attempts a network fetch instead of
 	// silently reusing the stale (already known not to verify) keys.
-	gcv := validator.(*googleCredentialValidator)
+	gcv := validator.(*HTTPGoogleCredentialValidator)
 	gcv.jwksCache.mu.Lock()
 	gcv.jwksCache.fetchedAt = time.Now().Add(-1 * time.Minute)
 	gcv.jwksCache.mu.Unlock()
@@ -723,7 +723,7 @@ func TestProductionValidator_IDToken_BareIssuerAccepted(t *testing.T) {
 
 	validator := newGIDTestValidator(endpoints)
 	claims := gidValidIDTokenClaims()
-	claims["iss"] = googleIssuerBare // "accounts.google.com" (bare form)
+	claims["iss"] = GoogleIssuerBare // "accounts.google.com" (bare form)
 	token := gidSignIDToken(kp, claims)
 
 	identity, err := validator.ValidateIDToken(t.Context(), token,
@@ -732,8 +732,8 @@ func TestProductionValidator_IDToken_BareIssuerAccepted(t *testing.T) {
 		t.Fatalf("bare issuer should be accepted: %v", err)
 	}
 	// Canonical issuer should be used in the result.
-	if identity.Issuer != googleCanonicalIssuer {
-		t.Errorf("issuer = %q, want canonical %q", identity.Issuer, googleCanonicalIssuer)
+	if identity.Issuer != GoogleCanonicalIssuer {
+		t.Errorf("issuer = %q, want canonical %q", identity.Issuer, GoogleCanonicalIssuer)
 	}
 }
 
@@ -787,7 +787,7 @@ func TestProductionValidator_AccessToken_ValidExchange(t *testing.T) {
 				"aud":            "test-client-id.apps.googleusercontent.com",
 				"sub":            "google-sub-access-456",
 				"email":          "user@gmail.com",
-				"email_verified": "true", // String form — tests flexBool
+				"email_verified": "true", // String form — tests FlexBool
 				"expires_in":     3600,
 				"scope":          "openid email profile",
 				"access_type":    "online",
@@ -1105,8 +1105,8 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 
 	t.Run("email_verified_as_string", func(t *testing.T) {
 		// Google's tokeninfo endpoint sometimes returns email_verified as a
-		// string rather than a native boolean. Verify flexBool handles this.
-		var resp googleTokenInfoResponse
+		// string rather than a native boolean. Verify FlexBool handles this.
+		var resp GoogleTokenInfoResponse
 		body := `{"azp":"client","aud":"client","sub":"s","email":"a@gmail.com","email_verified":"true","expires_in":3600}`
 		if err := json.Unmarshal([]byte(body), &resp); err != nil {
 			t.Fatalf("unmarshal tokeninfo: %v", err)
@@ -1123,7 +1123,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 	})
 
 	t.Run("email_verified_as_bool", func(t *testing.T) {
-		var resp googleTokenInfoResponse
+		var resp GoogleTokenInfoResponse
 		body := `{"azp":"client","aud":"client","sub":"s","email":"a@gmail.com","email_verified":true,"expires_in":3600}`
 		if err := json.Unmarshal([]byte(body), &resp); err != nil {
 			t.Fatalf("unmarshal tokeninfo: %v", err)
@@ -1135,7 +1135,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// flexInt64 — expires_in as string through production validator.
+// FlexInt64 — expires_in as string through production validator.
 // ---------------------------------------------------------------------------
 
 func TestProductionValidator_AccessToken_ExpiresInAsString(t *testing.T) {

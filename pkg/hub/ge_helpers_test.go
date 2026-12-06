@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -50,8 +51,8 @@ type countingGoogleValidator struct {
 // methods a default error means that mutation fails loudly and locally.
 func newRejectingCountingValidator() *countingGoogleValidator {
 	return &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{
-		idTokenErr:     ErrGoogleInvalidCredential,
-		accessTokenErr: ErrGoogleInvalidCredential,
+		idTokenErr:     googleid.ErrGoogleInvalidCredential,
+		accessTokenErr: googleid.ErrGoogleInvalidCredential,
 	}}
 }
 

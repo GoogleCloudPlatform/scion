@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import "strings"
 
 // ---------------------------------------------------------------------------
 // Service-account project parsing.
 //
-// googleSAProject parses the GCP project ID out of a Google service-account
+// GoogleSAProject parses the GCP project ID out of a Google service-account
 // email, for the external-bearer path's allowed_gcp_projects check:
 // a service-account ID token is admitted only when its project is explicitly
-// listed. This is deliberately narrower than isGoogleServiceAccount
+// listed. This is deliberately narrower than IsGoogleServiceAccount
 // (google_credential_validator.go), which classifies IsServiceAccount for
 // every *.gserviceaccount.com shape: a compute default SA or a Google-owned
 // service agent IS a service account, but neither carries a project ID this
@@ -30,7 +30,7 @@ import "strings"
 // here explicitly rather than silently matching no configured project.
 // ---------------------------------------------------------------------------
 
-// googleSAProject returns the GCP project ID encoded in a Google
+// GoogleSAProject returns the GCP project ID encoded in a Google
 // service-account email, and whether one could be parsed. The input is
 // lower-cased before matching, so callers need not normalize case first.
 //
@@ -43,7 +43,7 @@ import "strings"
 //
 // There is no wildcard support: the returned project ID is matched against
 // allowed_gcp_projects by exact, case-insensitive string comparison.
-func googleSAProject(email string) (projectID string, ok bool) {
+func GoogleSAProject(email string) (projectID string, ok bool) {
 	email = strings.ToLower(email)
 
 	at := strings.LastIndex(email, "@")

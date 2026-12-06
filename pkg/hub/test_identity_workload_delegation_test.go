@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -69,11 +70,11 @@ func (f *x2FakeGoogle) ValidateIDToken(_ context.Context, token string, allowed 
 	f.calls.Add(1)
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || parts[2] != x2GoodSig {
-		return nil, ErrGoogleInvalidCredential
+		return nil, googleid.ErrGoogleInvalidCredential
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, ErrGoogleInvalidCredential
+		return nil, googleid.ErrGoogleInvalidCredential
 	}
 	var c struct {
 		Iss   string          `json:"iss"`
@@ -83,17 +84,17 @@ func (f *x2FakeGoogle) ValidateIDToken(_ context.Context, token string, allowed 
 		Exp   int64           `json:"exp"`
 	}
 	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, ErrGoogleInvalidCredential
+		return nil, googleid.ErrGoogleInvalidCredential
 	}
 	if c.Iss != googleIssuerHTTPS {
-		return nil, ErrGoogleUntrustedIssuer
+		return nil, googleid.ErrGoogleUntrustedIssuer
 	}
 	var auds []string
 	var one string
 	if json.Unmarshal(c.Aud, &one) == nil {
 		auds = []string{one}
 	} else if json.Unmarshal(c.Aud, &auds) != nil {
-		return nil, ErrGoogleInvalidCredential
+		return nil, googleid.ErrGoogleInvalidCredential
 	}
 	matched := ""
 	for _, a := range auds {
@@ -104,14 +105,14 @@ func (f *x2FakeGoogle) ValidateIDToken(_ context.Context, token string, allowed 
 		}
 	}
 	if matched == "" {
-		return nil, ErrGoogleUntrustedAudience
+		return nil, googleid.ErrGoogleUntrustedAudience
 	}
 	now := time.Now()
 	if f.now != nil {
 		now = f.now()
 	}
 	if !now.Before(time.Unix(c.Exp, 0)) {
-		return nil, ErrGoogleExpiredCredential
+		return nil, googleid.ErrGoogleExpiredCredential
 	}
 	return &ValidatedGoogleIdentity{
 		Subject: c.Sub, Email: c.Email, EmailVerified: true, Issuer: googleCanonicalIssuer,
@@ -122,7 +123,7 @@ func (f *x2FakeGoogle) ValidateIDToken(_ context.Context, token string, allowed 
 
 func (f *x2FakeGoogle) ValidateAccessToken(context.Context, string, []string) (*ValidatedGoogleIdentity, error) {
 	f.calls.Add(1)
-	return nil, ErrGoogleInvalidCredential
+	return nil, googleid.ErrGoogleInvalidCredential
 }
 
 // x2TokenOpts shape a test workload token.
@@ -816,7 +817,7 @@ func TestWorkloadDelegation_NeverReachesExternalBearerOrResolver(t *testing.T) {
 	// user, so reaching it at all would provision a user.
 	user := &ValidatedGoogleIdentity{Subject: "x2-google-user-sub", Email: "user@gmail.com", EmailVerified: true, Issuer: googleCanonicalIssuer,
 		Audience: externalBearerTestAudience, UpstreamExpiry: time.Now().Add(time.Hour)}
-	external := &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{idTokenResult: user, accessTokenErr: ErrGoogleInvalidCredential}}
+	external := &countingGoogleValidator{fakeGoogleValidator: fakeGoogleValidator{idTokenResult: user, accessTokenErr: googleid.ErrGoogleInvalidCredential}}
 	userStore := newFakeUserStore()
 	resolver := NewGoogleIdentityResolver(userStore, newMemExtIDStore(), alwaysAuthorized, nil, slog.Default())
 	cfg := newExternalBearerConfig(t, external, resolver)

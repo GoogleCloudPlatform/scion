@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
 	"context"
@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/upstreamtext"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
@@ -41,20 +42,20 @@ import (
 
 // Pinned Google OIDC constants.
 const (
-	// googleIssuerHTTPS is the canonical HTTPS issuer for Google OIDC.
-	googleIssuerHTTPS = "https://accounts.google.com"
-	// googleIssuerBare is the bare variant Google sometimes uses.
-	googleIssuerBare = "accounts.google.com"
-	// googleJWKSURL is the JWKS endpoint for Google's public signing keys.
-	googleJWKSURL = "https://www.googleapis.com/oauth2/v3/certs"
-	// googleTokenInfoURL is the Google token info endpoint for access tokens.
+	// GoogleIssuerHTTPS is the canonical HTTPS issuer for Google OIDC.
+	GoogleIssuerHTTPS = "https://accounts.google.com"
+	// GoogleIssuerBare is the bare variant Google sometimes uses.
+	GoogleIssuerBare = "accounts.google.com"
+	// GoogleJWKSURL is the JWKS endpoint for Google's public signing keys.
+	GoogleJWKSURL = "https://www.googleapis.com/oauth2/v3/certs"
+	// GoogleTokenInfoURL is the Google token info endpoint for access tokens.
 	// Per https://googleapis.dev/nodejs/google-auth-library/latest/classes/OAuth2Client.html
 	// this endpoint returns audience, issued_to, scope, expires_in, access_type.
-	googleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
-	// googleUserInfoURL is the Google userinfo endpoint for profile/email.
-	googleUserInfoURL = "https://www.googleapis.com/oauth2/v3/userinfo"
-	// googleCanonicalIssuer is the canonical issuer form used for persistence.
-	googleCanonicalIssuer = googleIssuerHTTPS
+	GoogleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
+	// GoogleUserInfoURL is the Google userinfo endpoint for profile/email.
+	GoogleUserInfoURL = "https://www.googleapis.com/oauth2/v3/userinfo"
+	// GoogleCanonicalIssuer is the canonical issuer form used for persistence.
+	GoogleCanonicalIssuer = GoogleIssuerHTTPS
 )
 
 // Maximum allowed clock skew when validating Google token timestamps.
@@ -140,9 +141,9 @@ var (
 // Production implementation
 // ---------------------------------------------------------------------------
 
-// googleCredentialValidator implements GoogleCredentialValidator using real
+// HTTPGoogleCredentialValidator implements GoogleCredentialValidator using real
 // Google endpoints for production use.
-type googleCredentialValidator struct {
+type HTTPGoogleCredentialValidator struct {
 	httpClient *http.Client
 	jwksCache  *googleJWKSCache
 }
@@ -160,7 +161,7 @@ func NewGoogleCredentialValidator(httpClient *http.Client) GoogleCredentialValid
 			},
 		}
 	}
-	return &googleCredentialValidator{
+	return &HTTPGoogleCredentialValidator{
 		httpClient: httpClient,
 		jwksCache:  newGoogleJWKSCache(httpClient),
 	}
@@ -169,7 +170,7 @@ func NewGoogleCredentialValidator(httpClient *http.Client) GoogleCredentialValid
 // SetJWKSFetchedAtForTest overrides the JWKS cache's last-fetched timestamp so
 // tests can exercise force-refresh throttling without sleeping or exposing
 // cache internals.
-func (v *googleCredentialValidator) SetJWKSFetchedAtForTest(t time.Time) {
+func (v *HTTPGoogleCredentialValidator) SetJWKSFetchedAtForTest(t time.Time) {
 	v.jwksCache.mu.Lock()
 	v.jwksCache.fetchedAt = t
 	v.jwksCache.mu.Unlock()
@@ -184,7 +185,7 @@ func (v *googleCredentialValidator) SetJWKSFetchedAtForTest(t time.Time) {
 //   - Non-empty stable sub
 //   - email_verified == true
 //   - Classifies (does not reject) service accounts; see IsServiceAccount
-func (v *googleCredentialValidator) ValidateIDToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
+func (v *HTTPGoogleCredentialValidator) ValidateIDToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
 	if len(allowedClientIDs) == 0 {
 		return nil, fmt.Errorf("%w: no allowed client IDs configured", ErrGENotConfigured)
 	}
@@ -239,7 +240,7 @@ func (v *googleCredentialValidator) ValidateIDToken(ctx context.Context, token s
 	}
 
 	// Validate issuer — accept both Google issuer forms.
-	if claims.Issuer != googleIssuerHTTPS && claims.Issuer != googleIssuerBare {
+	if claims.Issuer != GoogleIssuerHTTPS && claims.Issuer != GoogleIssuerBare {
 		return nil, fmt.Errorf("%w: got %q", ErrGoogleUntrustedIssuer, claims.Issuer)
 	}
 
@@ -292,7 +293,7 @@ func (v *googleCredentialValidator) ValidateIDToken(ctx context.Context, token s
 	// caller's responsibility: GEExchangeService rejects SA identities
 	// immediately after validation, while other callers (e.g. the
 	// external-bearer path) may admit them under their own policy.
-	isServiceAccount := isGoogleServiceAccount(claims.Email)
+	isServiceAccount := IsGoogleServiceAccount(claims.Email)
 
 	expiry := claims.Expiry.Time()
 
@@ -346,7 +347,7 @@ func (v *googleCredentialValidator) ValidateIDToken(ctx context.Context, token s
 		EmailVerified:    bool(claims.EmailVerified),
 		DisplayName:      claims.Name,
 		AvatarURL:        claims.Picture,
-		Issuer:           googleCanonicalIssuer,
+		Issuer:           GoogleCanonicalIssuer,
 		Audience:         audience,
 		UpstreamExpiry:   expiry,
 		HostedDomain:     claims.HD,
@@ -372,7 +373,7 @@ func (v *googleCredentialValidator) ValidateIDToken(ctx context.Context, token s
 // The authoritative issued-client field is `azp` (authorized party).
 // If `aud` is also present and differs from `azp`, both must be in
 // allowedClientIDs or the request fails closed.
-func (v *googleCredentialValidator) ValidateAccessToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
+func (v *HTTPGoogleCredentialValidator) ValidateAccessToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
 	if len(allowedClientIDs) == 0 {
 		return nil, fmt.Errorf("%w: no allowed client IDs configured", ErrGENotConfigured)
 	}
@@ -455,13 +456,13 @@ func (v *googleCredentialValidator) ValidateAccessToken(ctx context.Context, tok
 		EmailVerified:  bool(userInfo.EmailVerified),
 		DisplayName:    userInfo.Name,
 		AvatarURL:      userInfo.Picture,
-		Issuer:         googleCanonicalIssuer,
+		Issuer:         GoogleCanonicalIssuer,
 		Audience:       tokenInfo.AZP,
 		UpstreamExpiry: upstreamExpiry,
 		HostedDomain:   userInfo.HD,
 		// Classify service accounts by the verified email claim. Rejection is
 		// the caller's responsibility; see ValidateIDToken.
-		IsServiceAccount: isGoogleServiceAccount(userInfo.Email),
+		IsServiceAccount: IsGoogleServiceAccount(userInfo.Email),
 	}, nil
 }
 
@@ -473,20 +474,20 @@ func (v *googleCredentialValidator) ValidateAccessToken(ctx context.Context, tok
 type googleIDTokenClaims struct {
 	jwt.Claims
 	Email         string   `json:"email"`
-	EmailVerified flexBool `json:"email_verified"`
+	EmailVerified FlexBool `json:"email_verified"`
 	Name          string   `json:"name"`
 	Picture       string   `json:"picture"`
 	HD            string   `json:"hd"`  // Hosted domain for Workspace accounts
 	AZP           string   `json:"azp"` // Authorized party (may differ from aud in some flows)
 }
 
-// googleTokenInfoResponse is the response from Google's tokeninfo endpoint.
+// GoogleTokenInfoResponse is the response from Google's tokeninfo endpoint.
 // Documented at https://googleapis.dev/nodejs/google-auth-library/latest/classes/OAuth2Client.html
 // and https://developers.google.com/resources/api-libraries/documentation/oauth2/v2/java/latest/com/google/api/services/oauth2/model/Tokeninfo.html
 //
 // Per contract-review: azp is the authoritative issued-client field.
 // aud and azp are distinct documented fields and are not interchangeable.
-type googleTokenInfoResponse struct {
+type GoogleTokenInfoResponse struct {
 	// AZP is the authorized party — the client that obtained the token.
 	// This is the authoritative issued-to client field.
 	AZP string `json:"azp"`
@@ -498,10 +499,10 @@ type googleTokenInfoResponse struct {
 	Email string `json:"email"`
 	// EmailVerified decodes from either boolean or string ("true"/"false")
 	// because Google's tokeninfo endpoint may return either form.
-	EmailVerified *flexBool `json:"email_verified,omitempty"`
+	EmailVerified *FlexBool `json:"email_verified,omitempty"`
 	// ExpiresIn is the remaining lifetime in seconds.
 	// Google's tokeninfo endpoint may return this as a JSON number or string.
-	ExpiresIn flexInt64 `json:"expires_in"`
+	ExpiresIn FlexInt64 `json:"expires_in"`
 	// Scope is the granted OAuth scopes.
 	Scope string `json:"scope"`
 	// AccessType is "online" or "offline".
@@ -510,12 +511,12 @@ type googleTokenInfoResponse struct {
 	Error string `json:"error_description"`
 }
 
-// flexBool decodes JSON values that may be boolean (true/false) or string
+// FlexBool decodes JSON values that may be boolean (true/false) or string
 // ("true"/"false"). Google's tokeninfo endpoint sometimes returns
 // email_verified as a string rather than a native boolean.
-type flexBool bool
+type FlexBool bool
 
-func (b *flexBool) UnmarshalJSON(data []byte) error {
+func (b *FlexBool) UnmarshalJSON(data []byte) error {
 	s := strings.Trim(string(data), `"`)
 	switch s {
 	case "true":
@@ -528,18 +529,18 @@ func (b *flexBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// flexInt64 decodes JSON values that may be a number (3600) or a string
+// FlexInt64 decodes JSON values that may be a number (3600) or a string
 // ("3600"). Google's tokeninfo endpoint sometimes returns expires_in as
 // a string rather than a native JSON number.
-type flexInt64 int64
+type FlexInt64 int64
 
-func (i *flexInt64) UnmarshalJSON(data []byte) error {
+func (i *FlexInt64) UnmarshalJSON(data []byte) error {
 	s := strings.Trim(string(data), `"`)
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return fmt.Errorf("flexInt64: cannot decode %s: %w", string(data), err)
 	}
-	*i = flexInt64(n)
+	*i = FlexInt64(n)
 	return nil
 }
 
@@ -547,7 +548,7 @@ func (i *flexInt64) UnmarshalJSON(data []byte) error {
 type googleUserInfoResponse struct {
 	Sub           string   `json:"sub"`
 	Email         string   `json:"email"`
-	EmailVerified flexBool `json:"email_verified"`
+	EmailVerified FlexBool `json:"email_verified"`
 	Name          string   `json:"name"`
 	Picture       string   `json:"picture"`
 	HD            string   `json:"hd"` // Hosted domain
@@ -568,12 +569,12 @@ func isGoogleClientErrorStatus(status int) bool {
 	return status == http.StatusBadRequest || status == http.StatusUnauthorized
 }
 
-func (v *googleCredentialValidator) getTokenInfo(ctx context.Context, token string) (*googleTokenInfoResponse, error) {
+func (v *HTTPGoogleCredentialValidator) getTokenInfo(ctx context.Context, token string) (*GoogleTokenInfoResponse, error) {
 	// POST to tokeninfo endpoint with access_token in the body.
 	// Do NOT pass the token as a query parameter to avoid logging exposure.
 	// Use proper URL encoding for the form body value.
 	formData := url.Values{"access_token": {token}}
-	req, err := http.NewRequestWithContext(ctx, "POST", googleTokenInfoURL,
+	req, err := http.NewRequestWithContext(ctx, "POST", GoogleTokenInfoURL,
 		strings.NewReader(formData.Encode()))
 	if err != nil {
 		return nil, err
@@ -603,23 +604,23 @@ func (v *googleCredentialValidator) getTokenInfo(ctx context.Context, token stri
 		return nil, fmt.Errorf("%w: tokeninfo returned %d", ErrGoogleUpstreamError, resp.StatusCode)
 	}
 
-	var info googleTokenInfoResponse
+	var info GoogleTokenInfoResponse
 	if err := json.Unmarshal(body, &info); err != nil {
-		return nil, fmt.Errorf("%w: tokeninfo decode failed: %s", ErrGoogleUpstreamError, upstreamText(err.Error()))
+		return nil, fmt.Errorf("%w: tokeninfo decode failed: %s", ErrGoogleUpstreamError, upstreamtext.UpstreamText(err.Error()))
 	}
 
 	if info.Error != "" {
 		// A 200 response can still carry a body-level error field for an
 		// invalid credential — also a credential verdict, not an upstream
 		// fault.
-		return nil, fmt.Errorf("%w: tokeninfo error: %s", ErrGoogleInvalidCredential, upstreamText(info.Error))
+		return nil, fmt.Errorf("%w: tokeninfo error: %s", ErrGoogleInvalidCredential, upstreamtext.UpstreamText(info.Error))
 	}
 
 	return &info, nil
 }
 
-func (v *googleCredentialValidator) getUserInfo(ctx context.Context, token string) (*googleUserInfoResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", googleUserInfoURL, nil)
+func (v *HTTPGoogleCredentialValidator) getUserInfo(ctx context.Context, token string) (*googleUserInfoResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", GoogleUserInfoURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -645,7 +646,7 @@ func (v *googleCredentialValidator) getUserInfo(ctx context.Context, token strin
 
 	var info googleUserInfoResponse
 	if err := json.Unmarshal(body, &info); err != nil {
-		return nil, fmt.Errorf("%w: userinfo decode failed: %s", ErrGoogleUpstreamError, upstreamText(err.Error()))
+		return nil, fmt.Errorf("%w: userinfo decode failed: %s", ErrGoogleUpstreamError, upstreamtext.UpstreamText(err.Error()))
 	}
 
 	return &info, nil
@@ -728,7 +729,7 @@ func (c *googleJWKSCache) refresh(ctx context.Context, staleKeys *jose.JSONWebKe
 
 // fetchLocked fetches JWKS from Google. Must be called with mu held.
 func (c *googleJWKSCache) fetchLocked(ctx context.Context) (*jose.JSONWebKeySet, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", googleJWKSURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", GoogleJWKSURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -750,7 +751,7 @@ func (c *googleJWKSCache) fetchLocked(ctx context.Context) (*jose.JSONWebKeySet,
 
 	var jwks jose.JSONWebKeySet
 	if err := json.Unmarshal(body, &jwks); err != nil {
-		return nil, fmt.Errorf("JWKS decode failed: %s", upstreamText(err.Error()))
+		return nil, fmt.Errorf("JWKS decode failed: %s", upstreamtext.UpstreamText(err.Error()))
 	}
 
 	c.keys = &jwks
@@ -762,12 +763,12 @@ func (c *googleJWKSCache) fetchLocked(ctx context.Context) (*jose.JSONWebKeySet,
 // Helpers
 // ---------------------------------------------------------------------------
 
-// canonicalizeGoogleIssuer normalizes both known Google issuer forms to the
+// CanonicalizeGoogleIssuer normalizes both known Google issuer forms to the
 // canonical HTTPS form for persistence. This prevents one Google account from
 // acquiring two external identity rows via different issuer spellings.
-func canonicalizeGoogleIssuer(issuer string) string {
-	if issuer == googleIssuerBare || issuer == googleIssuerHTTPS {
-		return googleCanonicalIssuer
+func CanonicalizeGoogleIssuer(issuer string) string {
+	if issuer == GoogleIssuerBare || issuer == GoogleIssuerHTTPS {
+		return GoogleCanonicalIssuer
 	}
 	return issuer
 }
@@ -797,9 +798,9 @@ func matchedAudience(aud jwt.Audience, allowed []string) string {
 	return ""
 }
 
-// isGoogleServiceAccount detects Google service account emails by their
+// IsGoogleServiceAccount detects Google service account emails by their
 // characteristic suffixes.
-func isGoogleServiceAccount(email string) bool {
+func IsGoogleServiceAccount(email string) bool {
 	email = strings.ToLower(email)
 	return strings.HasSuffix(email, ".iam.gserviceaccount.com") ||
 		strings.HasSuffix(email, "@appspot.gserviceaccount.com") ||
@@ -807,14 +808,14 @@ func isGoogleServiceAccount(email string) bool {
 		strings.HasSuffix(email, "@system.gserviceaccount.com")
 }
 
-// isAuthoritativeEmailDomain checks if the email domain is authoritative per
+// IsAuthoritativeEmailDomain checks if the email domain is authoritative per
 // contract-review point 1: only Gmail or verified Google Workspace (hd claim)
 // emails are authoritative for automatic first-time user bootstrap.
 //
 // Third-party email domains (e.g. a custom domain on a personal Google account
 // without Workspace) are NOT authoritative because email_verified can remain
 // true even after the mailbox ownership changes.
-func isAuthoritativeEmailDomain(email, hostedDomain string) bool {
+func IsAuthoritativeEmailDomain(email, hostedDomain string) bool {
 	email = strings.ToLower(email)
 
 	// Gmail addresses are authoritative — Google controls the domain.
