@@ -1950,47 +1950,79 @@ func TestOIDCKeyManager_StartupLoadErrorPreservesStoredKeyset(t *testing.T) {
 	t.Run("unparseable key record in stored keyset is preserved without overwrite", func(t *testing.T) {
 		s := createOIDCTestStore(t)
 		hubID := "test-hub-load-err-unparseable"
-		cipher := secret.NewLegacyValueCipher("")
+		c1 := oidcCASV2Cipher(t, "k1", "k1")
 
-		_, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
-			ValueCipher: cipher,
+		mgr1, err := NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
+			ValueCipher: c1,
 			Store:       s,
 			HubID:       hubID,
 			IssuerURL:   "https://hub.example.com",
 		})
 		require.NoError(t, err)
+		require.NoError(t, mgr1.RotateKey(ctx))
+
+		// Age the rotated key past the overlap window so startup pruning
+		// would otherwise change the keyset and trigger a rewrite.
+		mgr1.mu.Lock()
+		for _, k := range mgr1.allKeys {
+			if !k.Active {
+				k.DeactivatedAt = time.Now().Add(-25 * time.Hour)
+			}
+		}
+		mgr1.mu.Unlock()
+		require.NoError(t, mgr1.saveKeysetToDB(ctx))
 
 		sec, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
 		require.NoError(t, err)
+		plaintext, err := c1.Decrypt(sec.EncryptedValue)
+		require.NoError(t, err)
 		var records []OIDCKeyRecord
-		require.NoError(t, json.Unmarshal([]byte(sec.EncryptedValue), &records))
+		require.NoError(t, json.Unmarshal([]byte(plaintext), &records))
+		const unparseableKID = "scion-oidc-future000001"
 		records = append(records, OIDCKeyRecord{
-			KID:           "scion-oidc-future000001",
+			KID:           unparseableKID,
 			PrivateKeyPEM: "not-a-valid-pem",
 			Active:        false,
 			CreatedAt:     time.Now(),
 		})
 		data, err := json.Marshal(records)
 		require.NoError(t, err)
-		sec.EncryptedValue = string(data)
+		sealed, err := c1.Encrypt(string(data))
+		require.NoError(t, err)
+		sec.EncryptedValue = sealed
 		require.NoError(t, s.UpdateSecret(ctx, sec))
 		before, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
 		require.NoError(t, err)
 
+		// Restart with both a cipher writer rotation (k1 -> k2, making
+		// sealedByWriter=false) and an expired rotated key (making
+		// keysetsEqual=false). Only the skippedUnparseable > 0 guard prevents
+		// saveKeysetToDB from overwriting and dropping the unparseable record.
+		c2 := oidcCASV2Cipher(t, "k2", "k1", "k2")
 		wrapped := &failingKeysetReadStore{Store: s}
 		_, err = NewOIDCKeyManager(ctx, OIDCKeyManagerConfig{
-			ValueCipher: cipher,
+			ValueCipher: c2,
 			Store:       wrapped,
 			HubID:       hubID,
 			IssuerURL:   "https://hub.example.com",
 		})
 		require.NoError(t, err)
-		assert.False(t, wrapped.upsertCalled, "startup must not drop unparseable key entries")
+		assert.False(t, wrapped.upsertCalled, "startup must not drop unparseable key entries even when rewrite triggers apply")
 
 		after, err := s.GetSecret(ctx, SecretKeyOIDCKeyset, store.ScopeHub, hubID)
 		require.NoError(t, err)
 		assert.Equal(t, before.Version, after.Version)
 		assert.True(t, before.EncryptedValue == after.EncryptedValue)
+
+		afterPlain, err := c2.Decrypt(after.EncryptedValue)
+		require.NoError(t, err)
+		var afterRecords []OIDCKeyRecord
+		require.NoError(t, json.Unmarshal([]byte(afterPlain), &afterRecords))
+		kids := make([]string, 0, len(afterRecords))
+		for _, rec := range afterRecords {
+			kids = append(kids, rec.KID)
+		}
+		assert.Contains(t, kids, unparseableKID, "unparseable key record must remain in stored keyset")
 	})
 }
 
