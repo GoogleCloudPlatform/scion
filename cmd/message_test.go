@@ -632,13 +632,15 @@ func TestAttachFlagValidation_NonExistentFile(t *testing.T) {
 	orig := saveMessageTestState()
 	defer orig.restore()
 
-	msgAttach = []string{"/workspace/this-file-does-not-exist-xyz.go"}
+	work, _ := withTempAttachmentDirs(t)
+	msgAttach = []string{filepath.Join(work, "this-file-does-not-exist-xyz.go")}
 	defer func() { msgAttach = nil }()
 
 	// Today's path checks run once the hub's probe answers "legacy"
 	// (or refuses it); they are tested directly.
 	err := validateStagedAttachmentPaths(msgAttach)
 	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 	assert.Contains(t, err.Error(), "this-file-does-not-exist-xyz.go")
 	assert.Contains(t, err.Error(), "attachment")
 }
@@ -647,7 +649,11 @@ func TestAttachFlagValidation_OutsideAllowedRoots(t *testing.T) {
 	orig := saveMessageTestState()
 	defer orig.restore()
 
-	msgAttach = []string{"/etc/passwd"}
+	work, _ := withTempAttachmentDirs(t)
+	outside := filepath.Join(filepath.Dir(work), "outside.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0644))
+
+	msgAttach = []string{outside}
 	defer func() { msgAttach = nil }()
 
 	err := validateStagedAttachmentPaths(msgAttach)
@@ -900,64 +906,68 @@ func TestBareEmailRecipientAutoPrefix(t *testing.T) {
 }
 
 func TestResolveAttachmentPath(t *testing.T) {
+	work, scratchpad := withTempAttachmentDirs(t)
+	volumes := filepath.Dir(scratchpad)
+	base := filepath.Dir(work)
+
 	tests := []struct {
 		name string
 		path string
 		want string
 	}{
 		{
-			name: "relative path resolves to /workspace",
-			path: "src/main.go",
-			want: "/workspace/src/main.go",
+			name: "relative path resolves to workspace root",
+			path: filepath.Join("src", "main.go"),
+			want: filepath.Join(work, "src", "main.go"),
 		},
 		{
-			name: "bare filename resolves to /workspace",
+			name: "bare filename resolves to workspace root",
 			path: "file.txt",
-			want: "/workspace/file.txt",
+			want: filepath.Join(work, "file.txt"),
 		},
 		{
-			name: "absolute path under /workspace is accepted",
-			path: "/workspace/pkg/api/types.go",
-			want: "/workspace/pkg/api/types.go",
+			name: "absolute path under workspace root is accepted",
+			path: filepath.Join(work, "pkg", "api", "types.go"),
+			want: filepath.Join(work, "pkg", "api", "types.go"),
 		},
 		{
-			name: "absolute path under /scion-volumes is accepted",
-			path: "/scion-volumes/scratchpad/notes.md",
-			want: "/scion-volumes/scratchpad/notes.md",
+			name: "absolute path under volumes root is accepted",
+			path: filepath.Join(scratchpad, "notes.md"),
+			want: filepath.Join(scratchpad, "notes.md"),
 		},
 		{
 			name: "absolute path outside allowed roots is filtered",
-			path: "/etc/shadow",
+			path: filepath.Join(base, "etc", "shadow"),
 			want: "",
 		},
 		{
 			name: "absolute path outside allowed roots - tmp",
-			path: "/tmp/secret.txt",
+			path: filepath.Join(base, "tmp", "secret.txt"),
 			want: "",
 		},
 		{
 			name: "path with dot-dot traversal outside workspace is filtered",
-			path: "/workspace/../etc/passwd",
+			path: work + filepath.FromSlash("/../etc/passwd"),
 			want: "",
 		},
 		{
 			name: "relative path with dot-dot staying inside workspace",
-			path: "pkg/../cmd/message.go",
-			want: "/workspace/cmd/message.go",
+			path: filepath.FromSlash("pkg/../cmd/message.go"),
+			want: filepath.Join(work, "cmd", "message.go"),
 		},
 		{
 			name: "path with workspace prefix but different directory is filtered",
-			path: "/workspace-evil/secret.txt",
+			path: filepath.Join(work+"-evil", "secret.txt"),
 			want: "",
 		},
 		{
-			name: "path with scion-volumes prefix but different directory is filtered",
-			path: "/scion-volumes-other/data.txt",
+			name: "path with volumes prefix but different directory is filtered",
+			path: filepath.Join(volumes+"-other", "data.txt"),
 			want: "",
 		},
 		{
 			name: "path with workspace prefix no separator is filtered",
-			path: "/workspacefoo",
+			path: work + "foo",
 			want: "",
 		},
 	}
