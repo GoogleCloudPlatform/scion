@@ -29,6 +29,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -290,6 +291,15 @@ func TestReconcile_CrashAtEachStep_SharedAndLocal(t *testing.T) {
 		updatedProj, _ := ms.GetProject(ctx, proj.ID)
 		if updatedProj.SharingMode() != store.SharingModeClonePerAgent {
 			t.Fatalf("project mode = %q, want clone-per-agent", updatedProj.SharingMode())
+		}
+		// Verify finalizeMovedDest applied the top-level 02775 setgid leaf contract.
+		info, statErr := os.Stat(paths.Dest)
+		if statErr != nil {
+			t.Fatalf("stat Dest: %v", statErr)
+		}
+		wantMode := os.ModeSetgid | 0o775
+		if gotMode := info.Mode() & (os.ModeSetgid | 0o777); gotMode != wantMode {
+			t.Fatalf("Dest mode after shared roll-forward = %#o, want %#o", gotMode, wantMode)
 		}
 	})
 
@@ -857,7 +867,7 @@ func TestLeaseFencing_StaleWorkerRejectedAndDoesNotRollback(t *testing.T) {
 		staleCopy := cloneMigration(row)
 		staleCopy.State = store.WorkspaceMigrationStateCommitting
 		staleCopy.LeaseOwner = "replica-a"
-		svcA.commitAndPublish(ctx, proj, staleCopy, paths)
+		svcA.commitAndPublish(ctx, proj, staleCopy, paths, staleCopy.GitRemote)
 
 		if rollbackCalls != 0 {
 			t.Fatalf("stale Replica A called Rollback %d times, want 0", rollbackCalls)
@@ -1069,4 +1079,108 @@ func TestLeaseFencing_SameReplicaTakeoverFencesStalledWorker(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(paths.Dest, "hello.txt")); err != nil {
 		t.Fatalf("Dest disturbed by stalled same-replica worker: %v", err)
 	}
+}
+
+// TestCommitAndPublish_GitSharedProjectRemoteAndBranchPreserved verifies that
+// slice 2's rawRemote/SSH clone-URL and defaultBranch handling survive both
+// Start -> execute -> commitAndPublish and crash-resume Reconcile -> resume ->
+// commitAndPublish.
+func TestCommitAndPublish_GitSharedProjectRemoteAndBranchPreserved(t *testing.T) {
+	ctx := context.Background()
+	sshRaw := "git@github.com:org/repo.git"
+	normRemote := "github.com/org/repo"
+	branch := "develop"
+
+	deriveSSH := func(raw, br string) (string, map[string]string, *api.GitCloneConfig) {
+		cloneURL := "https://" + normRemote + ".git"
+		if strings.HasPrefix(raw, "git@") || strings.HasPrefix(raw, "ssh://") {
+			cloneURL = raw
+		}
+		depth := 1
+		return normRemote, map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      cloneURL,
+			store.LabelDefaultBranch: br,
+		}, &api.GitCloneConfig{URL: cloneURL, Branch: br, Depth: &depth}
+	}
+
+	t.Run("Start execute preserves SSH rawRemote and branch through commitAndPublish", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		proj.GitRemote = normRemote
+		proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+		proj.Labels[store.LabelCloneURL] = sshRaw
+		proj.Labels[store.LabelDefaultBranch] = branch
+
+		svc := newTestService(ms, paths, nil)
+		svc.deps.DeriveGitConfig = deriveSSH
+
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     sshRaw,
+			DefaultBranch: branch,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q, want completed (err=%s)", res.Migration.State, res.Migration.ErrorDetail)
+		}
+		gotProj, _ := ms.GetProject(ctx, proj.ID)
+		if gotProj.GitRemote != normRemote {
+			t.Fatalf("GitRemote = %q, want %q", gotProj.GitRemote, normRemote)
+		}
+		if gotProj.Labels[store.LabelCloneURL] != sshRaw {
+			t.Fatalf("LabelCloneURL = %q, want %q", gotProj.Labels[store.LabelCloneURL], sshRaw)
+		}
+		if gotProj.Labels[store.LabelDefaultBranch] != branch {
+			t.Fatalf("LabelDefaultBranch = %q, want %q", gotProj.Labels[store.LabelDefaultBranch], branch)
+		}
+	})
+
+	t.Run("Reconcile resume preserves SSH clone URL and branch for git shared project", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		proj.GitRemote = normRemote
+		proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+		proj.Labels[store.LabelCloneURL] = sshRaw
+		proj.Labels[store.LabelDefaultBranch] = branch
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+
+		expiredAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+		mig := &store.ProjectWorkspaceMigration{
+			ID:             uuid.New().String(),
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      normRemote,
+			DefaultBranch:  branch,
+			PreserveAs:     DefaultPreserveAs,
+			State:          store.WorkspaceMigrationStateCommitting,
+			Step:           store.WorkspaceMigrationStateCommitting,
+			LeaseOwner:     "dead-replica:1",
+			LeaseExpiresAt: &expiredAt,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatal(err)
+		}
+
+		svc := newTestService(ms, paths, nil)
+		svc.deps.DeriveGitConfig = deriveSSH
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		gotProj, _ := ms.GetProject(ctx, proj.ID)
+		if gotProj.GitRemote != normRemote {
+			t.Fatalf("GitRemote = %q, want %q", gotProj.GitRemote, normRemote)
+		}
+		if gotProj.Labels[store.LabelCloneURL] != sshRaw {
+			t.Fatalf("LabelCloneURL = %q, want %q", gotProj.Labels[store.LabelCloneURL], sshRaw)
+		}
+		if gotProj.Labels[store.LabelDefaultBranch] != branch {
+			t.Fatalf("LabelDefaultBranch = %q, want %q", gotProj.Labels[store.LabelDefaultBranch], branch)
+		}
+	})
 }
