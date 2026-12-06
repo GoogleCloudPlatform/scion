@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcpclient
 
 import (
 	"context"
@@ -54,8 +54,8 @@ const (
 	SAAssignCheckOff = "off"
 )
 
-// saAssignHubModeRemedy names who lifts the hub-scoped check-mode refusal.
-const saAssignHubModeRemedy = "A hub admin must set gcpIamCheckMode to enforce in the hub settings."
+// SAAssignHubModeRemedy names who lifts the hub-scoped check-mode refusal.
+const SAAssignHubModeRemedy = "A hub admin must set gcpIamCheckMode to enforce in the hub settings."
 
 // PTClient is the subset of the Policy Troubleshooter v3 client that the
 // checker actually calls. Exists for testability — the production

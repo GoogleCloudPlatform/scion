@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcpclient
 
 import (
 	"context"
@@ -115,7 +115,7 @@ func (c *IAMAdminClient) AddRoleMembers(ctx context.Context, saEmail, role strin
 		return fmt.Errorf("getting IAM policy for %s: %w", saEmail, err)
 	}
 
-	if !addPolicyRoleMembers(policy, role, members) {
+	if !AddPolicyRoleMembers(policy, role, members) {
 		return nil
 	}
 
@@ -136,12 +136,12 @@ func (c *IAMAdminClient) RoleMembers(ctx context.Context, saEmail, role string) 
 	if err != nil {
 		return nil, fmt.Errorf("getting IAM policy for %s: %w", saEmail, err)
 	}
-	return policyRoleMembers(policy, role), nil
+	return PolicyRoleMembers(policy, role), nil
 }
 
-// policyRoleMembers returns the members on unconditional bindings of role in
-// policy. Conditional bindings are ignored, matching addPolicyRoleMembers.
-func policyRoleMembers(policy *iam.Policy, role string) []string {
+// PolicyRoleMembers returns the members on unconditional bindings of role in
+// policy. Conditional bindings are ignored, matching AddPolicyRoleMembers.
+func PolicyRoleMembers(policy *iam.Policy, role string) []string {
 	if policy == nil {
 		return nil
 	}
@@ -154,11 +154,11 @@ func policyRoleMembers(policy *iam.Policy, role string) []string {
 	return out
 }
 
-// addPolicyRoleMembers adds each of members to the unconditional binding of
+// AddPolicyRoleMembers adds each of members to the unconditional binding of
 // role in policy, creating the binding when there is none, and reports
 // whether the policy changed. A conditional binding of the same role is
 // never extended.
-func addPolicyRoleMembers(policy *iam.Policy, role string, members []string) bool {
+func AddPolicyRoleMembers(policy *iam.Policy, role string, members []string) bool {
 	var binding *iam.Binding
 	for _, b := range policy.Bindings {
 		if b.Role == role && b.Condition == nil {
@@ -181,10 +181,10 @@ func addPolicyRoleMembers(policy *iam.Policy, role string, members []string) boo
 	return changed
 }
 
-// retryIAMGrant retries an IAM operation with exponential backoff to handle
+// RetryIAMGrant retries an IAM operation with exponential backoff to handle
 // GCP eventual consistency after SA creation. Retries only on "does not exist"
 // errors (400 badRequest), which indicate the SA has not propagated yet.
-func retryIAMGrant(ctx context.Context, op func() error) error {
+func RetryIAMGrant(ctx context.Context, op func() error) error {
 	delays := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second}
 	var lastErr error
 	// Try once without delay first.
@@ -195,7 +195,7 @@ func retryIAMGrant(ctx context.Context, op func() error) error {
 	}
 	for _, delay := range delays {
 		// Only retry on "does not exist" / badRequest errors.
-		if !isEventualConsistencyError(lastErr) {
+		if !IsEventualConsistencyError(lastErr) {
 			return lastErr
 		}
 		slog.Warn("IAM grant hit eventual consistency delay, retrying",
@@ -214,26 +214,26 @@ func retryIAMGrant(ctx context.Context, op func() error) error {
 	return lastErr
 }
 
-// isEventualConsistencyError checks if the error is a GCP eventual consistency
+// IsEventualConsistencyError checks if the error is a GCP eventual consistency
 // error (400 badRequest with "does not exist" message).
-func isEventualConsistencyError(err error) bool {
+func IsEventualConsistencyError(err error) bool {
 	if err == nil {
 		return false
 	}
 	errStr := err.Error()
 	// A Workload Identity pool that does not exist is a permanent error
 	// with the same status and wording; retrying it only adds delay.
-	if isWorkloadIdentityPoolNotFoundError(err) {
+	if IsWorkloadIdentityPoolNotFoundError(err) {
 		return false
 	}
 	return strings.Contains(errStr, "does not exist") &&
 		strings.Contains(errStr, "400")
 }
 
-// isWorkloadIdentityPoolNotFoundError reports whether err is IAM's refusal
+// IsWorkloadIdentityPoolNotFoundError reports whether err is IAM's refusal
 // of a member whose Workload Identity pool does not exist ("Identity Pool
 // does not exist (<pool>)", HTTP 400).
-func isWorkloadIdentityPoolNotFoundError(err error) bool {
+func IsWorkloadIdentityPoolNotFoundError(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "identity pool does not exist")
 }
 
