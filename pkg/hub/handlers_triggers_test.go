@@ -4226,7 +4226,7 @@ func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
 
 func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	epRec := f.doEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "v3-ux"})
+	epRec := f.doWebhookEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "v3-ux"})
 	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
 	var ep WebhookEndpointCreatedResponse
 	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
@@ -4289,19 +4289,17 @@ func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	require.Len(t, created.Warnings, 1)
 	assert.Equal(t, "match", created.Warnings[0].Slot)
 	assert.Equal(t, 1, created.Warnings[0].Element)
-	assert.Equal(t, celengine.LintCodeDynOnDeclaredObject, created.Warnings[0].Code)
+	assert.Equal(t, "dyn_on_declared_object", created.Warnings[0].Code)
 	assert.Equal(t, 1, created.Warnings[0].Line)
 	assert.GreaterOrEqual(t, created.Warnings[0].Column, 1)
 	assert.Contains(t, created.Warnings[0].Message, "static field checking is lost")
 
 	// 4. PATCH removing dyn() returns HTTP 200 with no warnings.
-	cleanMatch := TriggerMatchSpec{
-		Rules: []TriggerMatchRuleSpec{
-			{Dialect: ruleengine.DialectCEL, Expr: `event.message.kind == "text"`},
-		},
+	cleanRules := []TriggerMatchRuleSpec{
+		{Dialect: ruleengine.DialectCEL, Expr: `event.message.kind == "text"`},
 	}
 	patchRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
-		Match: &cleanMatch,
+		Match: &TriggerMatchPatchSpec{Rules: &cleanRules},
 	})
 	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
 	var patched TriggerResponse
