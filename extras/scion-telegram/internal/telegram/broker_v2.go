@@ -104,6 +104,9 @@ type TelegramBrokerV2 struct {
 
 	agentCacheTTL  time.Duration
 	projectSlugMap map[string]string // injected by hub: projectID → slug
+	// notifyFilter limits, per project, the notification statuses sent to
+	// Telegram (project_notify_statuses). Nil sends every status.
+	notifyFilter projectNotifyFilter
 
 	// Webhook mode fields.
 	inboundMode   string // "poll" (default) or "webhook"
@@ -415,6 +418,15 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		}
 	}
 
+	notifyFilter, err := parseProjectNotifyFilter(config[configKeyProjectNotifyStatuses])
+	if err != nil {
+		return nil, err
+	}
+	if unknown := notifyFilter.unknownStatuses(); len(unknown) > 0 {
+		b.log.Warn("Unrecognized status in "+configKeyProjectNotifyStatuses+": notifications with it are sent only if the Hub uses this exact status",
+			"statuses", strings.Join(unknown, ","))
+	}
+
 	webhookURL := config["webhook_url"]
 	webhookSecret := config["webhook_secret"]
 	if inboundMode == "webhook" {
@@ -550,6 +562,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.store = store
 	b.botInfo = bot
 	b.agentCacheTTL = agentCacheTTL
+	b.notifyFilter = notifyFilter
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -988,6 +1001,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	store := b.store
 	hubClient := b.hubClient
 	sq := b.sendQueue
+	notifyFilter := b.notifyFilter
 	g, release := b.acquireGenLocked()
 	if g != nil {
 		api = g.api
@@ -1019,6 +1033,12 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// Determine the project and agent from the topic.
 	projectID, agentSlug := parseTopicComponents(topic)
+
+	// Notification statuses the project does not send to Telegram
+	// (project_notify_statuses) stay in the Hub's web inbox only.
+	if b.notifySuppressed(ctx, store, notifyFilter, msg, projectID, agentSlug) {
+		return nil
+	}
 
 	// Route system messages to linked groups (similar to state-change
 	// with notify_in_group). System messages are operational notices and
@@ -1880,7 +1900,10 @@ func (b *TelegramBrokerV2) resolveProjectSlug(ctx context.Context, store Store, 
 		}
 	}
 	if slug == "" && projectID != "" {
+		// Configure replaces projectSlugMap under b.mu; callers run without it.
+		b.mu.RLock()
 		slug = b.projectSlugMap[projectID]
+		b.mu.RUnlock()
 	}
 	return slug
 }

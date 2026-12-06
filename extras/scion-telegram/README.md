@@ -78,6 +78,11 @@ plugins:
         # send_queue_size: 100     # max queued messages per chat
         # send_min_delay: 50ms     # minimum delay between sends (rate limiting)
         # agent_cache_ttl: 5m      # how long to cache agent lists from hub
+
+        # Optional: per project, the notification statuses sent to Telegram
+        # (JSON object, project slug or ID → statuses). Unlisted projects get
+        # every status. See "Per-Project Notification Filter" below.
+        # project_notify_statuses: '{"my-project": ["COMPLETED", "WAITING_FOR_INPUT", "ERROR"]}'
 ```
 
 V2 is the default broker. To fall back to the legacy V1 broker, set:
@@ -216,6 +221,29 @@ Use `/settings` in a linked group to toggle:
 
 Use `/notifications` in a DM with the bot to subscribe to per-agent state change alerts. Subscriptions are per-user and per-agent — you choose which agents you want to monitor.
 
+### Per-Project Notification Filter
+
+By default every notification status of a subscription (for example `COMPLETED`, `WAITING_FOR_INPUT`, `ERROR`, `STALLED`, `LIMITS_EXCEEDED`) is posted to Telegram. For busy projects you can limit Telegram to the statuses that need attention with the `project_notify_statuses` config key: a JSON object that maps a project slug or ID to the list of statuses to send.
+
+```yaml
+plugins:
+  broker:
+    telegram:
+      config:
+        project_notify_statuses: '{"my-project": ["COMPLETED", "WAITING_FOR_INPUT", "ERROR"]}'
+```
+
+- Only notification cards (state changes and input-needed questions that carry a status) are filtered, both the DM to the subscriber and the group card of a linked group with **Notify in group**. Agent messages, replies and system messages are not affected.
+- The Hub still records every notification and shows it in the web inbox; only the Telegram card is skipped. Subscriptions and their Hub-side deduplication are unchanged.
+- A project that is not listed keeps the default (every status). A project listed with an empty list (`[]`) gets no notification cards in Telegram.
+- Project keys and statuses are matched case-insensitively.
+- The statuses the Hub notifies about today are `COMPLETED`, `IDLE`, `WAITING_FOR_INPUT`, `LIMITS_EXCEEDED`, `STALLED`, `ERROR`, `HARNESS_ERROR`, `HALTED`, `SUSPENDED`, `STOPPED` and `DELETED`. Any other status is accepted, so that new Hub statuses keep working, but logged as a warning at startup, since a typo (for example `COMPLETE`) would otherwise mute that status.
+- The filter applies to the default broker (V2), not to the legacy broker enabled with `SCION_TELEGRAM_V1=1`.
+- Each skipped card is logged at INFO level (`Notification not sent to Telegram`) with the project, agent and status.
+- An invalid value makes the plugin refuse the configuration, like other malformed settings. This includes `null` instead of a list, an empty status string, and the same project listed twice with different case.
+
+In standalone mode the same setting is read from `TELEGRAM_PROJECT_NOTIFY_STATUSES`.
+
 ## Troubleshooting
 
 ### Messages not delivered to agents
@@ -291,6 +319,7 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `send_queue_size` | No | `100` | Max queued outbound messages per chat |
 | `send_min_delay` | No | `50ms` | Minimum delay between sends (rate-limit protection) |
 | `agent_cache_ttl` | No | `5m` | TTL for cached agent lists from the hub |
+| `project_notify_statuses` | No | — | JSON object mapping a project slug or ID to the notification statuses sent to Telegram for it, e.g. `{"my-project": ["COMPLETED", "WAITING_FOR_INPUT"]}`. Unlisted projects get every status. See [Per-Project Notification Filter](#per-project-notification-filter) |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
@@ -347,6 +376,7 @@ Standalone mode runs the Telegram broker as an independent service with Postgres
 | `TELEGRAM_HUB_URL` | No | — | Hub API URL for inbound message delivery |
 | `TELEGRAM_HMAC_KEY` | No | — | HMAC key for hub authentication |
 | `TELEGRAM_BROKER_ID` | No | — | Broker identifier for HMAC signing |
+| `TELEGRAM_PROJECT_NOTIFY_STATUSES` | No | — | Per-project notification status filter (same format as `project_notify_statuses`) |
 | `GRPC_PORT` | No | `50051` | gRPC server listen port |
 
 ### Running Standalone
