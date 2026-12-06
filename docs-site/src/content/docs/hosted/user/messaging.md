@@ -329,10 +329,12 @@ When combining `--wait` with `--format json` on `scion message`, stdout always c
 
 | `deliveryStatus` | Stored `dispatchState` | Meaning |
 | :--- | :--- | :--- |
-| `accepted` | `pending`, `dispatched`, `delivering`, `awaiting_session`, `deferred` | The Hub accepted the message and is delivering or holding it until the agent is ready. |
+| `accepted` | `pending`, `dispatched`, `delivering`, `awaiting_session` | The Hub accepted the message and is delivering or holding it until the agent is ready. |
 | `delivered` | `delivered` | The message was delivered to the agent. Check `verified` alongside it: `true` means the harness fired a prompt-submit or model-start hook after the paste; `false` means it was delivered without hook confirmation (for example a busy target or a legacy container image); omitted (`unverified (legacy)`) means an older row or broker with no outcome metadata. |
 | `unconfirmed` | `partial` | The runtime pasted the message (and retried up to `delivery.retries` times — default `1`, configurable `0–3` — if the harness stayed idle), but no confirmation hook fired. Check the conversation or agent before resending. |
 | `failed` | `failed`, `no_recipient` | Delivery failed permanently (see `failureReason`, for example `agent did not become ready`). |
+| `deferred` | `deferred` | The recipient was mid-`scion reincarnate`. The message is saved to history for catch-up and is never pushed into the session; do not resend. |
+| `not_applicable` | `not_applicable` | Recorded without live delivery (for example a comment-free decision confirmation where the agent already acted on the answer). |
 
 **Exit codes with `--wait`:**
 
@@ -343,6 +345,7 @@ When combining `--wait` with `--format json` on `scion message`, stdout always c
 | `2` | `failed` |
 | `3` | `unconfirmed` (`partial`) |
 | `4` | Timed out while still `accepted` |
+| `5` | Settled without live delivery (`deferred` to catch-up, or `not_applicable`) |
 
 ### Decisions (Experimental)
 

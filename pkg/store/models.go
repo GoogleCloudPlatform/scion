@@ -2883,6 +2883,11 @@ const (
 	// @mention). It is saved to the thread but no agent was given it, so it
 	// must not read as "dispatched". Terminal: nothing retries it.
 	MessageDispatchNoRecipient = "no_recipient"
+	// MessageDispatchNotApplicable marks a message row recorded in conversation
+	// history that was intentionally never meant for live agent delivery (for
+	// example a comment-free decision confirmation where the agent has already
+	// acted on the answer). Terminal: nothing dispatches, delivers, or fails it.
+	MessageDispatchNotApplicable = "not_applicable"
 	// MessageDispatchDelivering marks a row bound to one deliver-message
 	// flush over the recipient's conduit session (delivery_id), between
 	// the hub's bind and the agent's answer (design
@@ -2976,20 +2981,23 @@ type DeliveryOutcome struct {
 	Attempts int    `json:"attempts,omitempty"`
 }
 
-// Derived coarse delivery status values (design §3.7).
+// Derived coarse delivery status values (design §3.7, ptone/scion#10525).
 const (
-	DeliveryStatusAccepted    = "accepted"
-	DeliveryStatusDelivered   = "delivered"
-	DeliveryStatusUnconfirmed = "unconfirmed"
-	DeliveryStatusFailed      = "failed"
+	DeliveryStatusAccepted      = "accepted"
+	DeliveryStatusDelivered     = "delivered"
+	DeliveryStatusUnconfirmed   = "unconfirmed"
+	DeliveryStatusFailed        = "failed"
+	DeliveryStatusDeferred      = "deferred"
+	DeliveryStatusNotApplicable = "not_applicable"
 )
 
 // DeriveDeliveryStatus maps a stored dispatch_state to the coarse
-// deliveryStatus vocabulary (design §3.7). Returns "" for empty dispatch_state.
+// deliveryStatus vocabulary (design §3.7, ptone/scion#10525). Returns "" for
+// empty or unknown dispatch_state.
 func DeriveDeliveryStatus(dispatchState string) string {
 	switch dispatchState {
 	case MessageDispatchPending, MessageDispatchDispatched, MessageDispatchDelivering,
-		MessageDispatchAwaitingSession, MessageDispatchDeferred:
+		MessageDispatchAwaitingSession:
 		return DeliveryStatusAccepted
 	case MessageDispatchDelivered:
 		return DeliveryStatusDelivered
@@ -2997,6 +3005,10 @@ func DeriveDeliveryStatus(dispatchState string) string {
 		return DeliveryStatusUnconfirmed
 	case MessageDispatchFailed, MessageDispatchNoRecipient:
 		return DeliveryStatusFailed
+	case MessageDispatchDeferred:
+		return DeliveryStatusDeferred
+	case MessageDispatchNotApplicable:
+		return DeliveryStatusNotApplicable
 	default:
 		return ""
 	}

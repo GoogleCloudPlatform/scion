@@ -20,6 +20,30 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
+func TestDeriveDeliveryStatus(t *testing.T) {
+	cases := []struct {
+		state, want string
+	}{
+		{MessageDispatchPending, DeliveryStatusAccepted},
+		{MessageDispatchDispatched, DeliveryStatusAccepted},
+		{MessageDispatchDelivering, DeliveryStatusAccepted},
+		{MessageDispatchAwaitingSession, DeliveryStatusAccepted},
+		{MessageDispatchDelivered, DeliveryStatusDelivered},
+		{MessageDispatchPartial, DeliveryStatusUnconfirmed},
+		{MessageDispatchFailed, DeliveryStatusFailed},
+		{MessageDispatchNoRecipient, DeliveryStatusFailed},
+		{MessageDispatchDeferred, DeliveryStatusDeferred},
+		{MessageDispatchNotApplicable, DeliveryStatusNotApplicable},
+		{"", ""},
+		{"unknown_state", ""},
+	}
+	for _, c := range cases {
+		if got := DeriveDeliveryStatus(c.state); got != c.want {
+			t.Errorf("DeriveDeliveryStatus(%q) = %q, want %q", c.state, got, c.want)
+		}
+	}
+}
+
 func TestDeriveMessageDeliveryStatus(t *testing.T) {
 	cases := []struct {
 		msgType, state, want string
@@ -28,6 +52,8 @@ func TestDeriveMessageDeliveryStatus(t *testing.T) {
 		{messages.TypeChat, MessageDispatchNoRecipient, DeliveryStatusFailed},
 		{messages.TypeReaction, MessageDispatchFailed, DeliveryStatusFailed},
 		{messages.TypeReactionNotice, MessageDispatchDelivered, DeliveryStatusDelivered},
+		{messages.TypeInstruction, MessageDispatchDeferred, DeliveryStatusDeferred},
+		{messages.TypeDecisionResponse, MessageDispatchNotApplicable, DeliveryStatusNotApplicable},
 	}
 	for _, c := range cases {
 		if got := DeriveMessageDeliveryStatus(c.msgType, c.state); got != c.want {

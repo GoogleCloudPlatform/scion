@@ -106,8 +106,8 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			RecipientID:    callerID,
 			Msg:            "CALLER_DEFERRED_BODY",
 			DispatchState:  store.MessageDispatchDeferred,
-			DeliveryStatus: store.DeliveryStatusAccepted,
-			CreatedAt:      base.Add(90 * time.Second),
+			// DeliveryStatus intentionally empty to verify derivation produces "deferred".
+			CreatedAt: base.Add(90 * time.Second),
 		},
 		{
 			ID:             "msg-caller-decision-confirm",
@@ -223,7 +223,7 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-pending"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-accepted"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-held-derived"].DeliveryStatus)
-		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-deferred"].DeliveryStatus)
+		assert.Equal(t, store.DeliveryStatusDeferred, byID["msg-caller-deferred"].DeliveryStatus)
 		assert.Equal(t, store.MessageDispatchDeferred, byID["msg-caller-deferred"].DispatchState)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-decision-confirm"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusDelivered, byID["msg-caller-delivered"].DeliveryStatus)
