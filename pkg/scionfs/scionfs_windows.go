@@ -756,6 +756,21 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, _ fs.FileMode) error {
 	return nil
 }
 
+// WriteFileNoReplace is unsupported on Windows.
+func (d *Dir) WriteFileNoReplace(_ string, _ []byte, _ fs.FileMode) error {
+	return fmt.Errorf("scionfs WriteFileNoReplace: %w on this platform", errors.ErrUnsupported)
+}
+
+// SetDirMode is unsupported on Windows.
+func (d *Dir) SetDirMode(_ uint32) error {
+	return fmt.Errorf("scionfs SetDirMode: %w on this platform", errors.ErrUnsupported)
+}
+
+// RemoveRegularFile is unsupported on Windows.
+func (d *Dir) RemoveRegularFile(_ string) error {
+	return fmt.Errorf("scionfs RemoveRegularFile: %w on this platform", errors.ErrUnsupported)
+}
+
 // CreateExclusive creates rel below d exclusively without following reparse
 // points.
 func (d *Dir) CreateExclusive(rel string, data []byte, _ fs.FileMode) error {

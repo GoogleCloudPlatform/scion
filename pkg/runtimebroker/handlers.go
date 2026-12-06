@@ -172,6 +172,13 @@ func (s *Server) healthInfo(_ context.Context, conns []*HubConnection) *HealthRe
 		status = degradeHealthStatus(status)
 	}
 
+	if rep := s.layoutReport.Load(); rep != nil {
+		checks[healthCheckLayout] = rep.HealthSummary()
+		if s.layoutDegraded.Load() {
+			status = degradeHealthStatus(status)
+		}
+	}
+
 	if addCommandPathChecks(checks, conns) {
 		status = degradeHealthStatus(status)
 	}

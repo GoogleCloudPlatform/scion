@@ -143,7 +143,11 @@ func TestCheckExplicitProjectPath(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(marked, config.DotScion), []byte("project-id: 550e8400-e29b-41d4-a716-446655440000\nproject-slug: marked\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		requireNotInitialized(t, checkPath(t, marked), marked)
+		err := checkPath(t, marked)
+		requireNotInitialized(t, err, marked)
+		if !errors.Is(err, config.ErrRetiredProjectMarker) {
+			t.Errorf("expected config.ErrRetiredProjectMarker in error chain, got %v", err)
+		}
 	})
 	t.Run("not checked without an explicit path, with a workspace or an own workspace", func(t *testing.T) {
 		bare := filepath.Join(base, "bare-exempt")

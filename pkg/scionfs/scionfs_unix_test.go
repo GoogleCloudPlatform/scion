@@ -307,3 +307,114 @@ func TestCheckRegularFilePolicyLinkCount(t *testing.T) {
 		t.Fatalf("ReadFile(hard-linked) = %v, want ErrHardLinked", err)
 	}
 }
+
+func TestUnixWriteFileNoReplace(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(root, Options{Policy: PolicyPrivateState})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	// Happy path: creates file with requested mode and Nlink == 1.
+	if err := d.WriteFileNoReplace("record", []byte("proj-123"), 0o600); err != nil {
+		t.Fatalf("WriteFileNoReplace happy path: %v", err)
+	}
+	got, err := d.ReadFile("record")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != "proj-123" {
+		t.Fatalf("content = %q, want %q", string(got), "proj-123")
+	}
+	info, err := d.Lstat("record")
+	if err != nil {
+		t.Fatalf("Lstat: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %04o, want 0600", info.Mode().Perm())
+	}
+	st, ok := info.Sys().(*unix.Stat_t)
+	if !ok || st.Nlink != 1 {
+		t.Fatalf("Nlink = %v, want 1", st)
+	}
+
+	// Second call fails with EEXIST / fs.ErrExist and preserves original content.
+	err = d.WriteFileNoReplace("record", []byte("proj-999"), 0o600)
+	if !errors.Is(err, unix.EEXIST) || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("WriteFileNoReplace existing = %v, want EEXIST / ErrExist", err)
+	}
+	got, err = d.ReadFile("record")
+	if err != nil {
+		t.Fatalf("ReadFile after EEXIST: %v", err)
+	}
+	if string(got) != "proj-123" {
+		t.Fatalf("content overwritten on EEXIST: got %q, want %q", string(got), "proj-123")
+	}
+
+	// Verify no temp files were left behind.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "record" {
+		t.Fatalf("unexpected entries in root after WriteFileNoReplace: %v", entries)
+	}
+
+	// Existing symlink is also refused with EEXIST without following.
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFileNoReplace("link", []byte("evil"), 0o600); !errors.Is(err, unix.EEXIST) {
+		t.Fatalf("WriteFileNoReplace over symlink = %v, want EEXIST", err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("symlink target should not have been created: %v", err)
+	}
+}
+
+func TestUnixRemoveRegularFileAndSetDirMode(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(root, Options{Policy: PolicyBrokerDelete})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if err := os.WriteFile(filepath.Join(root, "reg"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RemoveRegularFile("reg"); err != nil {
+		t.Fatalf("RemoveRegularFile(reg): %v", err)
+	}
+
+	// Refuses symlink without unlinking it.
+	if err := os.Symlink("/nonexistent", filepath.Join(root, "sym")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RemoveRegularFile("sym"); !errors.Is(err, ErrSymlink) {
+		t.Fatalf("RemoveRegularFile(sym) = %v, want ErrSymlink", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "sym")); err != nil {
+		t.Fatalf("symlink should remain after RemoveRegularFile refusal: %v", err)
+	}
+
+	// SetDirMode updates directory mode via fd.
+	if err := d.SetDirMode(0o700); err != nil {
+		t.Fatalf("SetDirMode: %v", err)
+	}
+	info, err := d.Lstat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("mode after SetDirMode = %04o, want 0700", info.Mode().Perm())
+	}
+}

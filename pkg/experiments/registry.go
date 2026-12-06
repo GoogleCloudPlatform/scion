@@ -135,6 +135,15 @@ const CloudRunNativeIdentity = "hub.cloudrun_native_identity"
 // start while it is off. Persistent agents are unchanged either way.
 const CloudRunEphemeralAgents = "hub.cloudrun_ephemeral_agents"
 
+// BrokerLayoutRepair gates automatic launch-time repair of Runtime Broker
+// on-disk layout state (ptone/scion#11151, ptone/scion#11152): tightening
+// proven user-private group-writable private-state directories (g-w) and
+// migrating retired regular-file .scion project markers to broker-workspaces
+// records. Default on; the hub includes it in HubAgentDefaults.Experiments
+// when enabled. While off, brokers remain read-only and refuse launches on
+// affected projects with a message naming this experiment.
+const BrokerLayoutRepair = "broker.layout_repair"
+
 // K8sWorkloadIdentitySetup gates the hub's Workload Identity setup for the
 // GCP service accounts it mints (ptone/scion#3329 phase 5): at mint, the hub
 // grants roles/iam.workloadIdentityUser on the new account to the
@@ -1967,6 +1976,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10857",
 		Owner:       "workspace",
 		ReviewBy:    "2027-03-04",
+	},
+	{
+		Name:        BrokerLayoutRepair,
+		Title:       "Broker layout auto-repair",
+		Description: "Allows Runtime Brokers to automatically repair proven user-private group-writable private-state directories and migrate retired regular-file .scion project markers at launch time (ptone/scion#11165). While off, brokers never mutate layout state and refuse affected launches.",
+		Default:     true,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageBeta,
+		Issue:       "ptone/scion#11165",
+		Owner:       "runtime-broker",
+		ReviewBy:    "2027-06-01",
 	},
 }
 

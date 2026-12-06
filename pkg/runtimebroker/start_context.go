@@ -336,6 +336,21 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	if sce := ephemeralPersistenceRefusal(ctx, in); sce != nil {
 		return nil, sce
 	}
+	// Re-check broker on-disk layout (private-state permissions and retired
+	// project markers) before any directory or file side effect; when
+	// repairable findings exist and the dispatch carries broker.layout_repair,
+	// repair once under lock before resolving the project path.
+	var hubDefaults *api.HubAgentDefaults
+	if in.Config != nil {
+		hubDefaults = in.Config.HubAgentDefaults
+	}
+	layoutAgentName := in.Slug
+	if layoutAgentName == "" {
+		layoutAgentName = api.Slugify(in.Name)
+	}
+	if sce := s.checkAndRepairBrokerLayout(ctx, layoutProjectSlug(in.ProjectSlug, in.ProjectPath), layoutAgentName, hubDefaults); sce != nil {
+		return nil, sce
+	}
 
 	ctx, span := tracer.Start(ctx, "broker.agent.provision")
 	defer span.End()
