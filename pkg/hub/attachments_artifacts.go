@@ -292,6 +292,29 @@ func (s *Server) mergeArtifactAttachments(ctx context.Context, msgIDs []string, 
 		if byMessage == nil {
 			byMessage = make(map[string][]AttachmentRef, len(found))
 		}
+		// Deduplicate legacy attachment refs that have already been backfilled
+		// into the artifact service for this message (ptone/scion#4600).
+		if existing := byMessage[msgID]; len(existing) > 0 {
+			artIDs := make(map[string]struct{}, len(list))
+			legacyIDs := make(map[string]struct{}, len(list))
+			for _, a := range list {
+				artIDs[a.ID] = struct{}{}
+				if a.LegacyAttachmentID != "" {
+					legacyIDs[a.LegacyAttachmentID] = struct{}{}
+				}
+			}
+			filtered := existing[:0]
+			for _, ref := range existing {
+				if _, dup := legacyIDs[ref.ID]; dup {
+					continue
+				}
+				if _, dup := artIDs[artifacts.BackfillAttachmentArtifactID(ref.ID, msgID)]; dup {
+					continue
+				}
+				filtered = append(filtered, ref)
+			}
+			byMessage[msgID] = filtered
+		}
 		for _, a := range list {
 			byMessage[msgID] = append(byMessage[msgID], AttachmentRef{
 				ID: a.ID, Name: a.Name, MimeType: a.MediaType, Size: a.Size,

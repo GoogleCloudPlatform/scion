@@ -203,6 +203,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/maintenance/operations":       "admin", // Maintenance operations
 	"/api/v1/admin/maintenance/operations/":      "admin", // Maintenance operation by ID
 	"/api/v1/admin/maintenance/migrations/":      "admin", // Maintenance migrations
+	"/api/v1/admin/attachments/backfill":         "admin", // Legacy attachment backfill into artifact service
 	"/api/v1/admin/maintenance/check-updates":    "admin", // Check for updates
 	"/api/v1/admin/maintenance/update-available": "admin", // Update availability status
 	"/api/v1/admin/maintenance/restart":          "admin", // Restart hub

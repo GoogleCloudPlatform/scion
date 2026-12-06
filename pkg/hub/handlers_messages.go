@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -299,6 +300,9 @@ func (s *Server) appendLegacyMessageAttachments(ctx context.Context, items []sto
 		}
 		for _, a := range atts {
 			if _, dup := seen[a.ID]; dup {
+				continue
+			}
+			if _, dup := seen[artifacts.BackfillAttachmentArtifactID(a.ID, items[i].ID)]; dup {
 				continue
 			}
 			items[i].Attachments = append(items[i].Attachments, store.MessageAttachment{
