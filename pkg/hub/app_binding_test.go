@@ -161,7 +161,7 @@ templates:
 		ProjectID:   proj.ID,
 		Status:      store.TemplateStatusActive,
 		Layout:      store.TemplateLayoutBlobs,
-		StoragePath: "templates/groves/" + proj.ID + "/app-worker",
+		StoragePath: "templates/projects/" + proj.ID + "/app-worker",
 		ManagedBy:   store.ManagedByApp,
 		CreatedBy:   DevUserID,
 	}
@@ -375,7 +375,7 @@ func TestProjectApp_AuthzBeforeAppManaged(t *testing.T) {
 		ProjectID:   proj.ID,
 		Status:      store.TemplateStatusActive,
 		Layout:      store.TemplateLayoutBlobs,
-		StoragePath: "templates/groves/" + proj.ID + "/app-worker",
+		StoragePath: "templates/projects/" + proj.ID + "/app-worker",
 		ManagedBy:   store.ManagedByApp,
 		CreatedBy:   DevUserID,
 	}
