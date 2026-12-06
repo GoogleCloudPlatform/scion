@@ -144,7 +144,9 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 				s.events.PublishProjectUpdated(ctx, p)
 			}
 		},
-		SupportedRunningRuntimes: workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig),
+		SupportedRunningRuntimesFn: func() map[string]bool {
+			return workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig)
+		},
 		BrokerOS: func(brokerID string) string {
 			// The hub does not yet receive broker host OS in registration or
 			// heartbeat data; fail closed for remote brokers and report the

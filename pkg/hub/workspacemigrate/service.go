@@ -131,6 +131,9 @@ func (s *Service) now() time.Time {
 }
 
 func (s *Service) supportedRunningRuntimes() map[string]bool {
+	if s.deps.SupportedRunningRuntimesFn != nil {
+		return s.deps.SupportedRunningRuntimesFn()
+	}
 	if s.deps.SupportedRunningRuntimes != nil {
 		return s.deps.SupportedRunningRuntimes
 	}

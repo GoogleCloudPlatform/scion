@@ -246,6 +246,10 @@ type Deps struct {
 	// host OS rename/mount semantics (docker, podman) fail closed unless
 	// BrokerOS returns "linux".
 	BrokerOS func(brokerID string) string
+	// SupportedRunningRuntimesFn optionally resolves the allowlist dynamically
+	// on each evaluation (e.g. when ProjectStorageConfig changes at runtime or
+	// in tests).
+	SupportedRunningRuntimesFn func() map[string]bool
 	// Now returns the current UTC time; defaults to time.Now.
 	Now func() time.Time
 	// LeaseOwner identifies this hub replica when recording and renewing
