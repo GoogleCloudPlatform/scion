@@ -187,12 +187,21 @@ func TestWindowsResolveAttachmentPath(t *testing.T) {
 		assert.Equal(t, "", resolveAttachmentPath(dotDotEscape))
 	})
 
-	t.Run("rejects junction escape and junction dot-dot escape", func(t *testing.T) {
+	t.Run("rejects junction escape and collapses junction dot-dot lexically inside root", func(t *testing.T) {
+		outSubFile := filepath.Join(outSubDir, "inside.txt")
+		require.NoError(t, os.WriteFile(outSubFile, []byte("secret-sub"), 0o644))
+
 		juncOutSub := filepath.Join(work, "junc-out-sub")
 		wintest.MustJunction(t, outSubDir, juncOutSub)
+		assert.Equal(t, "", resolveAttachmentPath(filepath.Join(juncOutSub, "inside.txt")))
 		assert.Equal(t, "", resolveAttachmentPath(filepath.Join(juncOutSub, "nonexistent.txt")))
 
-		dotDotEscape := juncOutSub + `\..\secret.txt`
-		assert.Equal(t, "", resolveAttachmentPath(dotDotEscape))
+		// On Windows, Win32 path normalization collapses ".." lexically before
+		// traversing reparse points, and Go 1.23+ reports junctions as
+		// fs.ModeIrregular so EvalSymlinks falls back to filepath.Clean. The
+		// path therefore collapses to <work>\secret.txt inside work rather than
+		// escaping through the junction to <outside>\secret.txt.
+		dotDot := juncOutSub + `\..\secret.txt`
+		assert.Equal(t, filepath.Join(work, "secret.txt"), resolveAttachmentPath(dotDot))
 	})
 }
