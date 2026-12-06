@@ -1193,6 +1193,7 @@ func entTriggerToStore(e *ent.Trigger) *store.Trigger {
 		CoalesceWindowSeconds:   e.CoalesceWindowSeconds,
 		MaxFiresPerMinute:       e.MaxFiresPerMinute,
 		MaxConcurrentDispatches: e.MaxConcurrentDispatches,
+		IncludeAgentMessages:    e.IncludeAgentMessages,
 		Notify:                  unmarshalTriggerNotify(e.Notify),
 		Status:                  e.Status,
 		StatusReason:            e.StatusReason,
@@ -1456,6 +1457,7 @@ func (s *TriggerStore) CreateTrigger(ctx context.Context, tr *store.Trigger) err
 		SetCoalesceWindowSeconds(tr.CoalesceWindowSeconds).
 		SetMaxFiresPerMinute(tr.MaxFiresPerMinute).
 		SetMaxConcurrentDispatches(tr.MaxConcurrentDispatches).
+		SetIncludeAgentMessages(tr.IncludeAgentMessages).
 		SetStatus(status).
 		SetFireCount(tr.FireCount).
 		SetErrorCount(tr.ErrorCount).
@@ -1752,6 +1754,9 @@ func (s *TriggerStore) UpdateTrigger(
 	}
 	if fields.MaxConcurrentDispatches {
 		update = update.SetMaxConcurrentDispatches(tr.MaxConcurrentDispatches)
+	}
+	if fields.IncludeAgentMessages {
+		update = update.SetIncludeAgentMessages(tr.IncludeAgentMessages)
 	}
 	if fields.Notify {
 		notifyJSON, mErr := marshalTriggerNotify(tr.Notify)
@@ -2178,6 +2183,8 @@ func entTriggerEventToStore(e *ent.TriggerEvent) *store.TriggerEvent {
 		Payload:      e.Payload,
 		PayloadRef:   e.PayloadRef,
 		PayloadBytes: e.PayloadBytes,
+		Facts:        e.Facts,
+		Origin:       e.Origin,
 		Status:       e.Status,
 		MatchCount:   e.MatchCount,
 		FireCount:    e.FireCount,
@@ -2199,6 +2206,9 @@ func (s *TriggerStore) CreateTriggerEvent(ctx context.Context, evt *store.Trigge
 	pid, err := parseUUID(evt.ProjectID)
 	if err != nil {
 		return err
+	}
+	if len(evt.Facts) > store.MaxTriggerEventFactsBytes {
+		return store.ErrInvalidInput
 	}
 	attrsJSON, err := marshalStringMap(evt.Attributes)
 	if err != nil {
@@ -2251,6 +2261,8 @@ func (s *TriggerStore) CreateTriggerEvent(ctx context.Context, evt *store.Trigge
 		SetPayload(evt.Payload).
 		SetPayloadRef(evt.PayloadRef).
 		SetPayloadBytes(payloadBytes).
+		SetFacts(evt.Facts).
+		SetOrigin(evt.Origin).
 		SetStatus(status).
 		SetMatchCount(evt.MatchCount).
 		SetFireCount(evt.FireCount).

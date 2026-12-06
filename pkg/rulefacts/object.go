@@ -32,6 +32,12 @@ func ScopedTypeName(scope Scope, objectName string) string {
 	return string(scope) + "." + objectName
 }
 
+// EnvTypeName returns the canonical environment-namespaced CEL object type name
+// "<envNamespace>.<Object>" (R4 Amendment A2 §A2.2).
+func EnvTypeName(envNamespace, objectName string) string {
+	return envNamespace + "." + objectName
+}
+
 // Object is the immutable runtime value for a declared CEL object type: a
 // typed, closed field set where ONLY present fields are stored. Absent fields
 // are omitted so CEL has() evaluates to false and direct field reads fail with

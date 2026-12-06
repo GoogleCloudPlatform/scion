@@ -690,6 +690,11 @@ func (c *CompositeStore) DeleteProject(ctx context.Context, id string) error {
 	if err := deleteProjectRuleProposals(ctx, c.client, uid); err != nil {
 		return err
 	}
+	// Chat trigger bindings and chat trigger_events/trigger_fires carry
+	// project_id with no DB-level FK edge; delete them in the same tx (R4-1 [D4]).
+	if err := deleteProjectChatTriggerData(ctx, c.client, uid); err != nil {
+		return err
+	}
 	// Prune any per-project decision_retention override in the same transaction
 	// right before removing the project row (shortening any settings-revision
 	// lock hold) so re-creating a project with the same UUID starts clean

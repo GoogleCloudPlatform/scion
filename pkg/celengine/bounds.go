@@ -2490,6 +2490,28 @@ func measureContainerCost(v ref.Val, remElems *int64, depth int) uint64 {
 		return byteScanCost(len(c))
 	case types.Bytes:
 		return byteScanCost(len(c))
+	case *celObjectVal:
+		if c.declared == nil {
+			return 0
+		}
+		var total uint64
+		for _, fn := range c.declared.fieldNames {
+			raw, present := c.obj.ObjectField(fn)
+			if !present || isAbsentRawValue(raw) {
+				continue
+			}
+			*remElems--
+			total = cost.SafeAdd(total, 1)
+			total = cost.SafeAdd(total, byteScanCost(len(fn)))
+			if *remElems < 0 {
+				break
+			}
+			total = cost.SafeAdd(total, measureContainerCost(c.adapter.NativeToValue(raw), remElems, depth+1))
+			if *remElems < 0 {
+				break
+			}
+		}
+		return total
 	case traits.Lister:
 		szVal, ok := c.Size().(types.Int)
 		if !ok || szVal < 0 {
@@ -2508,7 +2530,7 @@ func measureContainerCost(v ref.Val, remElems *int64, depth int) uint64 {
 				total = cost.SafeAdd(total, byteScanCost(len(s)))
 			case types.Bytes:
 				total = cost.SafeAdd(total, byteScanCost(len(s)))
-			case traits.Lister, traits.Mapper:
+			case traits.Lister, traits.Mapper, *celObjectVal:
 				total = cost.SafeAdd(total, measureContainerCost(elem, remElems, depth+1))
 			}
 			if *remElems < 0 {

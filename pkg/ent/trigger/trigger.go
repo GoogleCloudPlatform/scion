@@ -82,6 +82,8 @@ const (
 	FieldMaxFiresPerMinute = "max_fires_per_minute"
 	// FieldMaxConcurrentDispatches holds the string denoting the max_concurrent_dispatches field in the database.
 	FieldMaxConcurrentDispatches = "max_concurrent_dispatches"
+	// FieldIncludeAgentMessages holds the string denoting the include_agent_messages field in the database.
+	FieldIncludeAgentMessages = "include_agent_messages"
 	// FieldNotify holds the string denoting the notify field in the database.
 	FieldNotify = "notify"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -145,6 +147,7 @@ var Columns = []string{
 	FieldCoalesceWindowSeconds,
 	FieldMaxFiresPerMinute,
 	FieldMaxConcurrentDispatches,
+	FieldIncludeAgentMessages,
 	FieldNotify,
 	FieldStatus,
 	FieldStatusReason,
@@ -209,6 +212,8 @@ var (
 	DefaultMaxFiresPerMinute int
 	// DefaultMaxConcurrentDispatches holds the default value on creation for the "max_concurrent_dispatches" field.
 	DefaultMaxConcurrentDispatches int
+	// DefaultIncludeAgentMessages holds the default value on creation for the "include_agent_messages" field.
+	DefaultIncludeAgentMessages bool
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// DefaultFireCount holds the default value on creation for the "fire_count" field.
@@ -401,6 +406,11 @@ func ByMaxFiresPerMinute(opts ...sql.OrderTermOption) OrderOption {
 // ByMaxConcurrentDispatches orders the results by the max_concurrent_dispatches field.
 func ByMaxConcurrentDispatches(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMaxConcurrentDispatches, opts...).ToFunc()
+}
+
+// ByIncludeAgentMessages orders the results by the include_agent_messages field.
+func ByIncludeAgentMessages(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIncludeAgentMessages, opts...).ToFunc()
 }
 
 // ByNotify orders the results by the notify field.

@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -194,6 +195,7 @@ const (
 	TypeChatLinkCode                  = "ChatLinkCode"
 	TypeChatRetentionCursor           = "ChatRetentionCursor"
 	TypeChatRetentionRun              = "ChatRetentionRun"
+	TypeChatTriggerBinding            = "ChatTriggerBinding"
 	TypeCommandRequest                = "CommandRequest"
 	TypeCommandRun                    = "CommandRun"
 	TypeConduitPrincipalEpoch         = "ConduitPrincipalEpoch"
@@ -36784,6 +36786,500 @@ func (m *ChatRetentionRunMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ChatRetentionRunMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ChatRetentionRun edge %s", name)
+}
+
+// ChatTriggerBindingMutation represents an operation that mutates the ChatTriggerBinding nodes in the graph.
+type ChatTriggerBindingMutation struct {
+	config
+	op              Op
+	typ             string
+	id              *uuid.UUID
+	project_id      *uuid.UUID
+	conversation_id *uuid.UUID
+	bound_by        *string
+	created_at      *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*ChatTriggerBinding, error)
+	predicates      []predicate.ChatTriggerBinding
+}
+
+var _ ent.Mutation = (*ChatTriggerBindingMutation)(nil)
+
+// chattriggerbindingOption allows management of the mutation configuration using functional options.
+type chattriggerbindingOption func(*ChatTriggerBindingMutation)
+
+// newChatTriggerBindingMutation creates new mutation for the ChatTriggerBinding entity.
+func newChatTriggerBindingMutation(c config, op Op, opts ...chattriggerbindingOption) *ChatTriggerBindingMutation {
+	m := &ChatTriggerBindingMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeChatTriggerBinding,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withChatTriggerBindingID sets the ID field of the mutation.
+func withChatTriggerBindingID(id uuid.UUID) chattriggerbindingOption {
+	return func(m *ChatTriggerBindingMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ChatTriggerBinding
+		)
+		m.oldValue = func(ctx context.Context) (*ChatTriggerBinding, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ChatTriggerBinding.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withChatTriggerBinding sets the old ChatTriggerBinding of the mutation.
+func withChatTriggerBinding(node *ChatTriggerBinding) chattriggerbindingOption {
+	return func(m *ChatTriggerBindingMutation) {
+		m.oldValue = func(context.Context) (*ChatTriggerBinding, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ChatTriggerBindingMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ChatTriggerBindingMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of ChatTriggerBinding entities.
+func (m *ChatTriggerBindingMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ChatTriggerBindingMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ChatTriggerBindingMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ChatTriggerBinding.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ChatTriggerBindingMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ChatTriggerBindingMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ChatTriggerBinding entity.
+// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChatTriggerBindingMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ChatTriggerBindingMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetConversationID sets the "conversation_id" field.
+func (m *ChatTriggerBindingMutation) SetConversationID(u uuid.UUID) {
+	m.conversation_id = &u
+}
+
+// ConversationID returns the value of the "conversation_id" field in the mutation.
+func (m *ChatTriggerBindingMutation) ConversationID() (r uuid.UUID, exists bool) {
+	v := m.conversation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConversationID returns the old "conversation_id" field's value of the ChatTriggerBinding entity.
+// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChatTriggerBindingMutation) OldConversationID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConversationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConversationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConversationID: %w", err)
+	}
+	return oldValue.ConversationID, nil
+}
+
+// ResetConversationID resets all changes to the "conversation_id" field.
+func (m *ChatTriggerBindingMutation) ResetConversationID() {
+	m.conversation_id = nil
+}
+
+// SetBoundBy sets the "bound_by" field.
+func (m *ChatTriggerBindingMutation) SetBoundBy(s string) {
+	m.bound_by = &s
+}
+
+// BoundBy returns the value of the "bound_by" field in the mutation.
+func (m *ChatTriggerBindingMutation) BoundBy() (r string, exists bool) {
+	v := m.bound_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBoundBy returns the old "bound_by" field's value of the ChatTriggerBinding entity.
+// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChatTriggerBindingMutation) OldBoundBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBoundBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBoundBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBoundBy: %w", err)
+	}
+	return oldValue.BoundBy, nil
+}
+
+// ResetBoundBy resets all changes to the "bound_by" field.
+func (m *ChatTriggerBindingMutation) ResetBoundBy() {
+	m.bound_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *ChatTriggerBindingMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *ChatTriggerBindingMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ChatTriggerBinding entity.
+// If the ChatTriggerBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ChatTriggerBindingMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *ChatTriggerBindingMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the ChatTriggerBindingMutation builder.
+func (m *ChatTriggerBindingMutation) Where(ps ...predicate.ChatTriggerBinding) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ChatTriggerBindingMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ChatTriggerBindingMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ChatTriggerBinding, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ChatTriggerBindingMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ChatTriggerBindingMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ChatTriggerBinding).
+func (m *ChatTriggerBindingMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ChatTriggerBindingMutation) Fields() []string {
+	fields := make([]string, 0, 4)
+	if m.project_id != nil {
+		fields = append(fields, chattriggerbinding.FieldProjectID)
+	}
+	if m.conversation_id != nil {
+		fields = append(fields, chattriggerbinding.FieldConversationID)
+	}
+	if m.bound_by != nil {
+		fields = append(fields, chattriggerbinding.FieldBoundBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, chattriggerbinding.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ChatTriggerBindingMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case chattriggerbinding.FieldProjectID:
+		return m.ProjectID()
+	case chattriggerbinding.FieldConversationID:
+		return m.ConversationID()
+	case chattriggerbinding.FieldBoundBy:
+		return m.BoundBy()
+	case chattriggerbinding.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ChatTriggerBindingMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case chattriggerbinding.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case chattriggerbinding.FieldConversationID:
+		return m.OldConversationID(ctx)
+	case chattriggerbinding.FieldBoundBy:
+		return m.OldBoundBy(ctx)
+	case chattriggerbinding.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown ChatTriggerBinding field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ChatTriggerBindingMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case chattriggerbinding.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case chattriggerbinding.FieldConversationID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConversationID(v)
+		return nil
+	case chattriggerbinding.FieldBoundBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBoundBy(v)
+		return nil
+	case chattriggerbinding.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ChatTriggerBinding field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ChatTriggerBindingMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ChatTriggerBindingMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ChatTriggerBindingMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown ChatTriggerBinding numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ChatTriggerBindingMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ChatTriggerBindingMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ChatTriggerBindingMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown ChatTriggerBinding nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ChatTriggerBindingMutation) ResetField(name string) error {
+	switch name {
+	case chattriggerbinding.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case chattriggerbinding.FieldConversationID:
+		m.ResetConversationID()
+		return nil
+	case chattriggerbinding.FieldBoundBy:
+		m.ResetBoundBy()
+		return nil
+	case chattriggerbinding.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ChatTriggerBinding field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ChatTriggerBindingMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ChatTriggerBindingMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ChatTriggerBindingMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ChatTriggerBindingMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ChatTriggerBindingMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ChatTriggerBindingMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ChatTriggerBindingMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown ChatTriggerBinding unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ChatTriggerBindingMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown ChatTriggerBinding edge %s", name)
 }
 
 // CommandRequestMutation represents an operation that mutates the CommandRequest nodes in the graph.
@@ -143061,6 +143557,7 @@ type TriggerMutation struct {
 	addmax_fires_per_minute               *int
 	max_concurrent_dispatches             *int
 	addmax_concurrent_dispatches          *int
+	include_agent_messages                *bool
 	notify                                *string
 	status                                *string
 	status_reason                         *string
@@ -144699,6 +145196,42 @@ func (m *TriggerMutation) ResetMaxConcurrentDispatches() {
 	m.addmax_concurrent_dispatches = nil
 }
 
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (m *TriggerMutation) SetIncludeAgentMessages(b bool) {
+	m.include_agent_messages = &b
+}
+
+// IncludeAgentMessages returns the value of the "include_agent_messages" field in the mutation.
+func (m *TriggerMutation) IncludeAgentMessages() (r bool, exists bool) {
+	v := m.include_agent_messages
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIncludeAgentMessages returns the old "include_agent_messages" field's value of the Trigger entity.
+// If the Trigger object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerMutation) OldIncludeAgentMessages(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIncludeAgentMessages is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIncludeAgentMessages requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIncludeAgentMessages: %w", err)
+	}
+	return oldValue.IncludeAgentMessages, nil
+}
+
+// ResetIncludeAgentMessages resets all changes to the "include_agent_messages" field.
+func (m *TriggerMutation) ResetIncludeAgentMessages() {
+	m.include_agent_messages = nil
+}
+
 // SetNotify sets the "notify" field.
 func (m *TriggerMutation) SetNotify(s string) {
 	m.notify = &s
@@ -145247,7 +145780,7 @@ func (m *TriggerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerMutation) Fields() []string {
-	fields := make([]string, 0, 45)
+	fields := make([]string, 0, 46)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, trigger.FieldInitiatorPrincipalKind)
 	}
@@ -145349,6 +145882,9 @@ func (m *TriggerMutation) Fields() []string {
 	}
 	if m.max_concurrent_dispatches != nil {
 		fields = append(fields, trigger.FieldMaxConcurrentDispatches)
+	}
+	if m.include_agent_messages != nil {
+		fields = append(fields, trigger.FieldIncludeAgentMessages)
 	}
 	if m.notify != nil {
 		fields = append(fields, trigger.FieldNotify)
@@ -145459,6 +145995,8 @@ func (m *TriggerMutation) Field(name string) (ent.Value, bool) {
 		return m.MaxFiresPerMinute()
 	case trigger.FieldMaxConcurrentDispatches:
 		return m.MaxConcurrentDispatches()
+	case trigger.FieldIncludeAgentMessages:
+		return m.IncludeAgentMessages()
 	case trigger.FieldNotify:
 		return m.Notify()
 	case trigger.FieldStatus:
@@ -145558,6 +146096,8 @@ func (m *TriggerMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldMaxFiresPerMinute(ctx)
 	case trigger.FieldMaxConcurrentDispatches:
 		return m.OldMaxConcurrentDispatches(ctx)
+	case trigger.FieldIncludeAgentMessages:
+		return m.OldIncludeAgentMessages(ctx)
 	case trigger.FieldNotify:
 		return m.OldNotify(ctx)
 	case trigger.FieldStatus:
@@ -145826,6 +146366,13 @@ func (m *TriggerMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetMaxConcurrentDispatches(v)
+		return nil
+	case trigger.FieldIncludeAgentMessages:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIncludeAgentMessages(v)
 		return nil
 	case trigger.FieldNotify:
 		v, ok := value.(string)
@@ -146271,6 +146818,9 @@ func (m *TriggerMutation) ResetField(name string) error {
 	case trigger.FieldMaxConcurrentDispatches:
 		m.ResetMaxConcurrentDispatches()
 		return nil
+	case trigger.FieldIncludeAgentMessages:
+		m.ResetIncludeAgentMessages()
+		return nil
 	case trigger.FieldNotify:
 		m.ResetNotify()
 		return nil
@@ -146378,6 +146928,8 @@ type TriggerEventMutation struct {
 	payload_ref      *string
 	payload_bytes    *int
 	addpayload_bytes *int
+	facts            *string
+	origin           *string
 	status           *string
 	match_count      *int
 	addmatch_count   *int
@@ -147056,6 +147608,78 @@ func (m *TriggerEventMutation) ResetPayloadBytes() {
 	m.addpayload_bytes = nil
 }
 
+// SetFacts sets the "facts" field.
+func (m *TriggerEventMutation) SetFacts(s string) {
+	m.facts = &s
+}
+
+// Facts returns the value of the "facts" field in the mutation.
+func (m *TriggerEventMutation) Facts() (r string, exists bool) {
+	v := m.facts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFacts returns the old "facts" field's value of the TriggerEvent entity.
+// If the TriggerEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerEventMutation) OldFacts(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFacts is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFacts requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFacts: %w", err)
+	}
+	return oldValue.Facts, nil
+}
+
+// ResetFacts resets all changes to the "facts" field.
+func (m *TriggerEventMutation) ResetFacts() {
+	m.facts = nil
+}
+
+// SetOrigin sets the "origin" field.
+func (m *TriggerEventMutation) SetOrigin(s string) {
+	m.origin = &s
+}
+
+// Origin returns the value of the "origin" field in the mutation.
+func (m *TriggerEventMutation) Origin() (r string, exists bool) {
+	v := m.origin
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOrigin returns the old "origin" field's value of the TriggerEvent entity.
+// If the TriggerEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerEventMutation) OldOrigin(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOrigin is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOrigin requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOrigin: %w", err)
+	}
+	return oldValue.Origin, nil
+}
+
+// ResetOrigin resets all changes to the "origin" field.
+func (m *TriggerEventMutation) ResetOrigin() {
+	m.origin = nil
+}
+
 // SetStatus sets the "status" field.
 func (m *TriggerEventMutation) SetStatus(s string) {
 	m.status = &s
@@ -147372,7 +147996,7 @@ func (m *TriggerEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerEventMutation) Fields() []string {
-	fields := make([]string, 0, 21)
+	fields := make([]string, 0, 23)
 	if m.project_id != nil {
 		fields = append(fields, triggerevent.FieldProjectID)
 	}
@@ -147417,6 +148041,12 @@ func (m *TriggerEventMutation) Fields() []string {
 	}
 	if m.payload_bytes != nil {
 		fields = append(fields, triggerevent.FieldPayloadBytes)
+	}
+	if m.facts != nil {
+		fields = append(fields, triggerevent.FieldFacts)
+	}
+	if m.origin != nil {
+		fields = append(fields, triggerevent.FieldOrigin)
 	}
 	if m.status != nil {
 		fields = append(fields, triggerevent.FieldStatus)
@@ -147474,6 +148104,10 @@ func (m *TriggerEventMutation) Field(name string) (ent.Value, bool) {
 		return m.PayloadRef()
 	case triggerevent.FieldPayloadBytes:
 		return m.PayloadBytes()
+	case triggerevent.FieldFacts:
+		return m.Facts()
+	case triggerevent.FieldOrigin:
+		return m.Origin()
 	case triggerevent.FieldStatus:
 		return m.Status()
 	case triggerevent.FieldMatchCount:
@@ -147525,6 +148159,10 @@ func (m *TriggerEventMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldPayloadRef(ctx)
 	case triggerevent.FieldPayloadBytes:
 		return m.OldPayloadBytes(ctx)
+	case triggerevent.FieldFacts:
+		return m.OldFacts(ctx)
+	case triggerevent.FieldOrigin:
+		return m.OldOrigin(ctx)
 	case triggerevent.FieldStatus:
 		return m.OldStatus(ctx)
 	case triggerevent.FieldMatchCount:
@@ -147650,6 +148288,20 @@ func (m *TriggerEventMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPayloadBytes(v)
+		return nil
+	case triggerevent.FieldFacts:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFacts(v)
+		return nil
+	case triggerevent.FieldOrigin:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOrigin(v)
 		return nil
 	case triggerevent.FieldStatus:
 		v, ok := value.(string)
@@ -147840,6 +148492,12 @@ func (m *TriggerEventMutation) ResetField(name string) error {
 		return nil
 	case triggerevent.FieldPayloadBytes:
 		m.ResetPayloadBytes()
+		return nil
+	case triggerevent.FieldFacts:
+		m.ResetFacts()
+		return nil
+	case triggerevent.FieldOrigin:
+		m.ResetOrigin()
 		return nil
 	case triggerevent.FieldStatus:
 		m.ResetStatus()

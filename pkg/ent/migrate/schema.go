@@ -1174,6 +1174,32 @@ var (
 			},
 		},
 	}
+	// ChatTriggerBindingsColumns holds the columns for the "chat_trigger_bindings" table.
+	ChatTriggerBindingsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "conversation_id", Type: field.TypeUUID},
+		{Name: "bound_by", Type: field.TypeString},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// ChatTriggerBindingsTable holds the schema information for the "chat_trigger_bindings" table.
+	ChatTriggerBindingsTable = &schema.Table{
+		Name:       "chat_trigger_bindings",
+		Columns:    ChatTriggerBindingsColumns,
+		PrimaryKey: []*schema.Column{ChatTriggerBindingsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "chattriggerbinding_project_id_conversation_id",
+				Unique:  true,
+				Columns: []*schema.Column{ChatTriggerBindingsColumns[1], ChatTriggerBindingsColumns[2]},
+			},
+			{
+				Name:    "chattriggerbinding_conversation_id",
+				Unique:  false,
+				Columns: []*schema.Column{ChatTriggerBindingsColumns[2]},
+			},
+		},
+	}
 	// CommandRequestsColumns holds the columns for the "command_requests" table.
 	CommandRequestsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -4865,6 +4891,7 @@ var (
 		{Name: "coalesce_window_seconds", Type: field.TypeInt, Default: 0},
 		{Name: "max_fires_per_minute", Type: field.TypeInt, Default: 0},
 		{Name: "max_concurrent_dispatches", Type: field.TypeInt, Default: 0},
+		{Name: "include_agent_messages", Type: field.TypeBool, Default: false},
 		{Name: "notify", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "status", Type: field.TypeString, Default: "active"},
 		{Name: "status_reason", Type: field.TypeString, Nullable: true},
@@ -4901,7 +4928,7 @@ var (
 			{
 				Name:    "trigger_project_id_source_kind_source_id_status",
 				Unique:  false,
-				Columns: []*schema.Column{TriggersColumns[16], TriggersColumns[19], TriggersColumns[20], TriggersColumns[36]},
+				Columns: []*schema.Column{TriggersColumns[16], TriggersColumns[19], TriggersColumns[20], TriggersColumns[37]},
 			},
 			{
 				Name:    "trigger_initiator_principal_id",
@@ -4928,6 +4955,8 @@ var (
 		{Name: "payload", Type: field.TypeString, Size: 2147483647, Default: ""},
 		{Name: "payload_ref", Type: field.TypeString, Default: ""},
 		{Name: "payload_bytes", Type: field.TypeInt, Default: 0},
+		{Name: "facts", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "origin", Type: field.TypeString, Default: ""},
 		{Name: "status", Type: field.TypeString, Default: "pending"},
 		{Name: "match_count", Type: field.TypeInt, Default: 0},
 		{Name: "fire_count", Type: field.TypeInt, Default: 0},
@@ -4962,7 +4991,7 @@ var (
 			{
 				Name:    "triggerevent_status_created",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerEventsColumns[16], TriggerEventsColumns[21]},
+				Columns: []*schema.Column{TriggerEventsColumns[18], TriggerEventsColumns[23]},
 			},
 			{
 				Name:    "triggerevent_project_id_payload_ref",
@@ -5912,6 +5941,7 @@ var (
 		ChatLinkCodesTable,
 		ChatRetentionCursorsTable,
 		ChatRetentionRunsTable,
+		ChatTriggerBindingsTable,
 		CommandRequestsTable,
 		CommandRunsTable,
 		ConduitPrincipalEpochsTable,
@@ -6093,6 +6123,9 @@ func init() {
 	}
 	ChatRetentionRunsTable.Annotation = &entsql.Annotation{
 		Table: "chat_retention_runs",
+	}
+	ChatTriggerBindingsTable.Annotation = &entsql.Annotation{
+		Table: "chat_trigger_bindings",
 	}
 	CommandRequestsTable.Annotation = &entsql.Annotation{
 		Table: "command_requests",

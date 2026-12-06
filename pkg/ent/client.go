@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -217,6 +218,8 @@ type Client struct {
 	ChatRetentionCursor *ChatRetentionCursorClient
 	// ChatRetentionRun is the client for interacting with the ChatRetentionRun builders.
 	ChatRetentionRun *ChatRetentionRunClient
+	// ChatTriggerBinding is the client for interacting with the ChatTriggerBinding builders.
+	ChatTriggerBinding *ChatTriggerBindingClient
 	// CommandRequest is the client for interacting with the CommandRequest builders.
 	CommandRequest *CommandRequestClient
 	// CommandRun is the client for interacting with the CommandRun builders.
@@ -476,6 +479,7 @@ func (c *Client) init() {
 	c.ChatLinkCode = NewChatLinkCodeClient(c.config)
 	c.ChatRetentionCursor = NewChatRetentionCursorClient(c.config)
 	c.ChatRetentionRun = NewChatRetentionRunClient(c.config)
+	c.ChatTriggerBinding = NewChatTriggerBindingClient(c.config)
 	c.CommandRequest = NewCommandRequestClient(c.config)
 	c.CommandRun = NewCommandRunClient(c.config)
 	c.ConduitPrincipalEpoch = NewConduitPrincipalEpochClient(c.config)
@@ -706,6 +710,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ChatLinkCode:                  NewChatLinkCodeClient(cfg),
 		ChatRetentionCursor:           NewChatRetentionCursorClient(cfg),
 		ChatRetentionRun:              NewChatRetentionRunClient(cfg),
+		ChatTriggerBinding:            NewChatTriggerBindingClient(cfg),
 		CommandRequest:                NewCommandRequestClient(cfg),
 		CommandRun:                    NewCommandRunClient(cfg),
 		ConduitPrincipalEpoch:         NewConduitPrincipalEpochClient(cfg),
@@ -863,6 +868,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ChatLinkCode:                  NewChatLinkCodeClient(cfg),
 		ChatRetentionCursor:           NewChatRetentionCursorClient(cfg),
 		ChatRetentionRun:              NewChatRetentionRunClient(cfg),
+		ChatTriggerBinding:            NewChatTriggerBindingClient(cfg),
 		CommandRequest:                NewCommandRequestClient(cfg),
 		CommandRun:                    NewCommandRunClient(cfg),
 		ConduitPrincipalEpoch:         NewConduitPrincipalEpochClient(cfg),
@@ -1009,36 +1015,36 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AgentServiceAccountAssignment, c.AgentSessionMetrics, c.AgentSuspendScreen,
 		c.AllowListEntry, c.ApiKey, c.BrokerDispatch, c.BrokerJoinToken,
 		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
-		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun, c.CommandRequest,
-		c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
-		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
-		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegationAdoption,
-		c.DelegationEdge, c.DurableQueueItem, c.EntitlementBinding, c.EnvVar,
-		c.ExecRunOutput, c.ExternalIdentity, c.GCPServiceAccount,
-		c.GitHubResolutionCache, c.GithubInstallation, c.Group, c.GroupMembership,
-		c.HarnessConfig, c.HubEncryptionMigration, c.HubEncryptionPolicy,
-		c.HubInstance, c.HubSetting, c.IntegrationConfig, c.IntegrationUpdate,
-		c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink, c.JiraServiceAccount,
-		c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
-		c.LimitDefinition, c.MaintenanceOperation, c.MaintenanceOperationRun,
-		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
-		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
-		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
-		c.PricingAlias, c.PricingConfigRevision, c.PricingOverride, c.Project,
-		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
-		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
-		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
+		c.ChatTriggerBinding, c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch,
+		c.ConduitSession, c.Conversation, c.ConversationParticipant, c.Decision,
+		c.DecisionAnswer, c.DecisionFacetEntry, c.DecisionKeyCounter,
+		c.DecisionRetentionRun, c.DelegationAdoption, c.DelegationEdge,
+		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
+		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
+		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
+		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
+		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
+		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
+		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
+		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
+		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
+		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
+		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
+		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
+		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1056,36 +1062,36 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AgentServiceAccountAssignment, c.AgentSessionMetrics, c.AgentSuspendScreen,
 		c.AllowListEntry, c.ApiKey, c.BrokerDispatch, c.BrokerJoinToken,
 		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
-		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun, c.CommandRequest,
-		c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
-		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
-		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegationAdoption,
-		c.DelegationEdge, c.DurableQueueItem, c.EntitlementBinding, c.EnvVar,
-		c.ExecRunOutput, c.ExternalIdentity, c.GCPServiceAccount,
-		c.GitHubResolutionCache, c.GithubInstallation, c.Group, c.GroupMembership,
-		c.HarnessConfig, c.HubEncryptionMigration, c.HubEncryptionPolicy,
-		c.HubInstance, c.HubSetting, c.IntegrationConfig, c.IntegrationUpdate,
-		c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink, c.JiraServiceAccount,
-		c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
-		c.LimitDefinition, c.MaintenanceOperation, c.MaintenanceOperationRun,
-		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
-		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
-		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
-		c.PricingAlias, c.PricingConfigRevision, c.PricingOverride, c.Project,
-		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
-		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
-		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
+		c.ChatTriggerBinding, c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch,
+		c.ConduitSession, c.Conversation, c.ConversationParticipant, c.Decision,
+		c.DecisionAnswer, c.DecisionFacetEntry, c.DecisionKeyCounter,
+		c.DecisionRetentionRun, c.DelegationAdoption, c.DelegationEdge,
+		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
+		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
+		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
+		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
+		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
+		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
+		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
+		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
+		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
+		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
+		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
+		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
+		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1151,6 +1157,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ChatRetentionCursor.mutate(ctx, m)
 	case *ChatRetentionRunMutation:
 		return c.ChatRetentionRun.mutate(ctx, m)
+	case *ChatTriggerBindingMutation:
+		return c.ChatTriggerBinding.mutate(ctx, m)
 	case *CommandRequestMutation:
 		return c.CommandRequest.mutate(ctx, m)
 	case *CommandRunMutation:
@@ -5289,6 +5297,139 @@ func (c *ChatRetentionRunClient) mutate(ctx context.Context, m *ChatRetentionRun
 		return (&ChatRetentionRunDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ChatRetentionRun mutation op: %q", m.Op())
+	}
+}
+
+// ChatTriggerBindingClient is a client for the ChatTriggerBinding schema.
+type ChatTriggerBindingClient struct {
+	config
+}
+
+// NewChatTriggerBindingClient returns a client for the ChatTriggerBinding from the given config.
+func NewChatTriggerBindingClient(c config) *ChatTriggerBindingClient {
+	return &ChatTriggerBindingClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `chattriggerbinding.Hooks(f(g(h())))`.
+func (c *ChatTriggerBindingClient) Use(hooks ...Hook) {
+	c.hooks.ChatTriggerBinding = append(c.hooks.ChatTriggerBinding, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `chattriggerbinding.Intercept(f(g(h())))`.
+func (c *ChatTriggerBindingClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ChatTriggerBinding = append(c.inters.ChatTriggerBinding, interceptors...)
+}
+
+// Create returns a builder for creating a ChatTriggerBinding entity.
+func (c *ChatTriggerBindingClient) Create() *ChatTriggerBindingCreate {
+	mutation := newChatTriggerBindingMutation(c.config, OpCreate)
+	return &ChatTriggerBindingCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ChatTriggerBinding entities.
+func (c *ChatTriggerBindingClient) CreateBulk(builders ...*ChatTriggerBindingCreate) *ChatTriggerBindingCreateBulk {
+	return &ChatTriggerBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ChatTriggerBindingClient) MapCreateBulk(slice any, setFunc func(*ChatTriggerBindingCreate, int)) *ChatTriggerBindingCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ChatTriggerBindingCreateBulk{err: fmt.Errorf("calling to ChatTriggerBindingClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ChatTriggerBindingCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ChatTriggerBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ChatTriggerBinding.
+func (c *ChatTriggerBindingClient) Update() *ChatTriggerBindingUpdate {
+	mutation := newChatTriggerBindingMutation(c.config, OpUpdate)
+	return &ChatTriggerBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ChatTriggerBindingClient) UpdateOne(_m *ChatTriggerBinding) *ChatTriggerBindingUpdateOne {
+	mutation := newChatTriggerBindingMutation(c.config, OpUpdateOne, withChatTriggerBinding(_m))
+	return &ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ChatTriggerBindingClient) UpdateOneID(id uuid.UUID) *ChatTriggerBindingUpdateOne {
+	mutation := newChatTriggerBindingMutation(c.config, OpUpdateOne, withChatTriggerBindingID(id))
+	return &ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ChatTriggerBinding.
+func (c *ChatTriggerBindingClient) Delete() *ChatTriggerBindingDelete {
+	mutation := newChatTriggerBindingMutation(c.config, OpDelete)
+	return &ChatTriggerBindingDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ChatTriggerBindingClient) DeleteOne(_m *ChatTriggerBinding) *ChatTriggerBindingDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ChatTriggerBindingClient) DeleteOneID(id uuid.UUID) *ChatTriggerBindingDeleteOne {
+	builder := c.Delete().Where(chattriggerbinding.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ChatTriggerBindingDeleteOne{builder}
+}
+
+// Query returns a query builder for ChatTriggerBinding.
+func (c *ChatTriggerBindingClient) Query() *ChatTriggerBindingQuery {
+	return &ChatTriggerBindingQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeChatTriggerBinding},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ChatTriggerBinding entity by its id.
+func (c *ChatTriggerBindingClient) Get(ctx context.Context, id uuid.UUID) (*ChatTriggerBinding, error) {
+	return c.Query().Where(chattriggerbinding.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ChatTriggerBindingClient) GetX(ctx context.Context, id uuid.UUID) *ChatTriggerBinding {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ChatTriggerBindingClient) Hooks() []Hook {
+	return c.hooks.ChatTriggerBinding
+}
+
+// Interceptors returns the client interceptors.
+func (c *ChatTriggerBindingClient) Interceptors() []Interceptor {
+	return c.inters.ChatTriggerBinding
+}
+
+func (c *ChatTriggerBindingClient) mutate(ctx context.Context, m *ChatTriggerBindingMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ChatTriggerBindingCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ChatTriggerBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ChatTriggerBindingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ChatTriggerBinding mutation op: %q", m.Op())
 	}
 }
 
@@ -20699,14 +20840,15 @@ type (
 		AgentReincarnation, AgentServiceAccountAssignment, AgentSessionMetrics,
 		AgentSuspendScreen, AllowListEntry, ApiKey, BrokerDispatch, BrokerJoinToken,
 		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, CommandRequest,
-		CommandRun, ConduitPrincipalEpoch, ConduitSession, Conversation,
-		ConversationParticipant, Decision, DecisionAnswer, DecisionFacetEntry,
-		DecisionKeyCounter, DecisionRetentionRun, DelegationAdoption, DelegationEdge,
-		DurableQueueItem, EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity,
-		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
-		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
-		HubInstance, HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
+		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
+		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
+		Conversation, ConversationParticipant, Decision, DecisionAnswer,
+		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
+		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
+		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
+		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
+		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
 		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
 		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
@@ -20734,14 +20876,15 @@ type (
 		AgentReincarnation, AgentServiceAccountAssignment, AgentSessionMetrics,
 		AgentSuspendScreen, AllowListEntry, ApiKey, BrokerDispatch, BrokerJoinToken,
 		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, CommandRequest,
-		CommandRun, ConduitPrincipalEpoch, ConduitSession, Conversation,
-		ConversationParticipant, Decision, DecisionAnswer, DecisionFacetEntry,
-		DecisionKeyCounter, DecisionRetentionRun, DelegationAdoption, DelegationEdge,
-		DurableQueueItem, EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity,
-		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
-		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
-		HubInstance, HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
+		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
+		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
+		Conversation, ConversationParticipant, Decision, DecisionAnswer,
+		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
+		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
+		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
+		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
+		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
 		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
 		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,

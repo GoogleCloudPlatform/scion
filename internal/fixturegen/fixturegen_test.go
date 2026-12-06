@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 139
+const expectedTableCount = 140
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -344,6 +344,13 @@ func TestFixtureLoadable(t *testing.T) {
 	)
 	require.NoError(t, err, "usage_group_rollups_daily fixture row must be readable via UsageBudgetStore")
 	assert.Equal(t, int64(185), groupRollupSum.TokensSummable)
+
+	// The chat_trigger_bindings row must be readable through the real store
+	// adapter (field.UUID id, project_id, and conversation_id columns).
+	chatBinding, err := entadapter.NewTriggerStore(client).GetChatTriggerBinding(ctx, projectID, chatTriggerBindingID)
+	require.NoError(t, err, "chat_trigger_bindings fixture row must be readable via TriggerStore")
+	assert.Equal(t, groupConversationID, chatBinding.ConversationID)
+	assert.Equal(t, userID, chatBinding.BoundBy)
 }
 
 // TestFixtureDeterministic verifies the spec produces a stable set of row

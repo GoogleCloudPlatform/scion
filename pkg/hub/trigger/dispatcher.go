@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2008,6 +2009,9 @@ type MaintenanceResult struct {
 	ClaimsReleased        int
 	ClaimsPurged          int
 	RotatedSecretsPurged  int
+	ChatBindingsPurged    int
+	ChatSweepSkipped      bool
+	ChatSweepSkipReason   string
 }
 
 // MaintenanceOptions configures optional overflow-object maintenance behaviour.
@@ -2126,5 +2130,70 @@ func RunMaintenanceWithStorage(ctx context.Context, ts store.TriggerStore, stor 
 		errs = append(errs, fmt.Errorf("purge expired rotated webhook secrets: %w", err))
 	}
 
+	// triggers-arch H2 ruling: backstop sweep for chat trigger bindings whose
+	// conversation is missing or soft-deleted. Uses explicit capability probing
+	// (preferring store.ChatTriggerBindingStoreProvider) with an observable skip
+	// when no chat-binding backing store is available; never swallows panics.
+	bDel, eDel, fDel, chatSkipped, chatSkipReason, chatErr := sweepOrphanChatTriggerBindings(ctx, ts, logger)
+	out.ChatBindingsPurged += bDel
+	out.EventsPurged += eDel
+	out.FiresPurged += fDel
+	out.ChatSweepSkipped = chatSkipped
+	out.ChatSweepSkipReason = chatSkipReason
+	if chatErr != nil {
+		errs = append(errs, chatErr)
+	}
+
 	return out, errors.Join(errs...)
+}
+
+func resolveChatTriggerBindingStore(ts store.TriggerStore) (store.ChatTriggerBindingStore, string) {
+	if p, ok := ts.(store.ChatTriggerBindingStoreProvider); ok && p != nil && !isNilReflectValue(reflect.ValueOf(p)) {
+		cb := p.ChatTriggerBindingStore()
+		if cb == nil || isNilReflectValue(reflect.ValueOf(cb)) {
+			return nil, "chat_trigger_binding_store_provider_nil"
+		}
+		return cb, ""
+	}
+	cb, ok := ts.(store.ChatTriggerBindingStore)
+	if !ok || cb == nil || isNilReflectValue(reflect.ValueOf(cb)) {
+		return nil, "chat_trigger_binding_store_unsupported"
+	}
+	return cb, ""
+}
+
+func sweepOrphanChatTriggerBindings(ctx context.Context, ts store.TriggerStore, logger *slog.Logger) (bindingsPurged, eventsPurged, firesPurged int, skipped bool, skipReason string, err error) {
+	cbStore, reason := resolveChatTriggerBindingStore(ts)
+	if cbStore == nil {
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("trigger maintenance: skipping orphan chat trigger binding sweep", "reason", reason)
+		return 0, 0, 0, true, reason, nil
+	}
+
+	orphanConvIDs, oErr := cbStore.ListOrphanChatTriggerBindingConversationIDs(ctx)
+	if oErr != nil {
+		return 0, 0, 0, false, "", fmt.Errorf("list orphan chat trigger bindings: %w", oErr)
+	}
+	var errs []error
+	for _, convID := range orphanConvIDs {
+		bDel, eDel, fDel, dErr := cbStore.DeleteChatTriggerDataForConversation(ctx, convID)
+		bindingsPurged += bDel
+		eventsPurged += eDel
+		firesPurged += fDel
+		if dErr != nil {
+			errs = append(errs, fmt.Errorf("delete orphan chat trigger data for conversation %s: %w", convID, dErr))
+		}
+	}
+	return bindingsPurged, eventsPurged, firesPurged, false, "", errors.Join(errs...)
+}
+
+func isNilReflectValue(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

@@ -330,6 +330,11 @@ var agentAllowed = map[string]bool{
 	"trigger.preset.list":           true,
 	"trigger.preset.show":           true,
 	"trigger.preset.apply":          true,
+	// R4-1 chat trigger bindings (ptone/scion#10048, decision card r4_1_cli_modes):
+	// trigger.chat and trigger.chat.bindings are agent-allowed (read-only);
+	// trigger.chat.bind and trigger.chat.unbind are human-only (API refuses agents 403).
+	"trigger.chat":          true,
+	"trigger.chat.bindings": true,
 	// trigger.github (status, settings, primary.*) are deliberately absent
 	// (ptone/scion#8092, Stage 3 rev 1.11 §9.5): human-mode only, as the
 	// project GitHub trigger settings route denies agent identities.

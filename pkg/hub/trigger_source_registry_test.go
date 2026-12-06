@@ -109,9 +109,13 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 		policy.ExperimentDisabledMessage(store.TriggerSourceKindGitHub),
 	)
 
-	// Authoring order includes webhook, github, and jira.
+	// Authoring order is deterministic registration order: built-in "webhook",
+	// followed by package init order ("chat" in chat_source_registration.go,
+	// "github" in github_source_registration.go, then "jira" in
+	// jira_source_registration.go). Chat registration does not alter GitHub's
+	// policy, ordering relative to webhook, or hooks.
 	assert.Equal(t,
-		[]string{store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub, store.TriggerSourceKindJira},
+		[]string{store.TriggerSourceKindWebhook, store.TriggerSourceKindChat, store.TriggerSourceKindGitHub, store.TriggerSourceKindJira},
 		trigger.SupportedAuthoringSourceKinds(),
 	)
 
