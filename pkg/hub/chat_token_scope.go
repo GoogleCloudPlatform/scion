@@ -145,7 +145,7 @@ func (s *Server) chatTokenMaySend(ctx context.Context, token *ScopedUserIdentity
 	if err != nil {
 		return false, err
 	}
-	return s.newSelfScopeCheck(ctx, token, permInboxWrite).allows(projectID), nil
+	return s.newSelfScopeCheck(ctx, token, permInboxWrite).Allows(projectID), nil
 }
 
 // chatTokenRefusal selects how a chat route answers a token refused for a
@@ -202,7 +202,7 @@ func (s *Server) authorizeChatTokenProject(w http.ResponseWriter, r *http.Reques
 	if token == nil {
 		return true
 	}
-	if s.newSelfScopeCheck(r.Context(), token, permissionID).allows(projectID) {
+	if s.newSelfScopeCheck(r.Context(), token, permissionID).Allows(projectID) {
 		return true
 	}
 	writeChatTokenRefusal(w, r, token, permissionID, refusal)

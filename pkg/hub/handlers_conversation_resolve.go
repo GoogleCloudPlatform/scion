@@ -207,7 +207,7 @@ func (s *Server) resolveAgentConversation(
 	// containment below.
 	if _, isAgent := identity.(AgentIdentity); !isAgent {
 		if !s.authzService.CheckAccess(ctx, identity, agentResource(targetAgent), ActionRead).Allowed ||
-			(token != nil && !s.newSelfScopeCheck(ctx, token, permInboxRead).allows(targetAgent.ProjectID)) {
+			(token != nil && !s.newSelfScopeCheck(ctx, token, permInboxRead).Allows(targetAgent.ProjectID)) {
 			writeJSON(w, http.StatusOK, conversationResolveResponse{Exists: false})
 			return
 		}

@@ -1,4 +1,4 @@
-package hub
+package authorize
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,17 +23,17 @@ func makeAllowed(n int) []bool {
 }
 
 // TestAuthorizedListDegradesOnCandidateCap is the ptone/scion#1916
-// follow-up (C3) regression: crossing authorizedListMaxCandidates must
+// follow-up (C3) regression: crossing AuthorizedListMaxCandidates must
 // degrade the response (an approximate total), never fail the whole
 // request. Every item here is allowed, so the page-fill pass fills its
 // (small) page well before the cap and returns a full, exact page; only the
 // count pass's total is expected to come back approximate.
 func TestAuthorizedListDegradesOnCandidateCap(t *testing.T) {
-	items := make([]authorizedListTestItem, authorizedListMaxCandidates+1)
+	items := make([]authorizedListTestItem, AuthorizedListMaxCandidates+1)
 	for i := range items {
 		items[i] = authorizedListTestItem{id: fmt.Sprint(i)}
 	}
-	fetch := func(_ context.Context, cursor string, limit int) (authorizedCandidatePage[authorizedListTestItem], error) {
+	fetch := func(_ context.Context, cursor string, limit int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
 		start := 0
 		if cursor != "" {
 			_, _ = fmt.Sscan(cursor, &start)
@@ -45,16 +47,16 @@ func TestAuthorizedListDegradesOnCandidateCap(t *testing.T) {
 		if end < len(items) {
 			next = items[end-1].id
 		}
-		return authorizedCandidatePage[authorizedListTestItem]{Items: items[start:end], NextCursor: next}, nil
+		return AuthorizedCandidatePage[authorizedListTestItem]{Items: items[start:end], NextCursor: next}, nil
 	}
-	result, err := authorizedList(context.Background(), nil, "", 1, fetch,
-		func(*authorizedListTestItem) Resource { return Resource{} }, func(item *authorizedListTestItem) string { return item.id },
-		func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
+	result, err := AuthorizedList(context.Background(), nil, "", 1, fetch,
+		func(*authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{} }, func(item *authorizedListTestItem) string { return item.id },
+		func(_ context.Context, _ principal.Identity, resources []authzkernel.Resource) ([]bool, error) {
 			return makeAllowed(len(resources)), nil
 		})
 	require.NoError(t, err, "crossing the candidate cap must not fail the request")
 	assert.True(t, result.TotalCountApproximate, "the total must be flagged approximate once the cap is crossed")
-	assert.GreaterOrEqual(t, result.TotalCount, authorizedListMaxCandidates, "the approximate total must be at least the scanned candidate count")
+	assert.GreaterOrEqual(t, result.TotalCount, AuthorizedListMaxCandidates, "the approximate total must be at least the scanned candidate count")
 	require.Len(t, result.Items, 1, "the page-fill pass must still return a full page well ahead of the cap")
 	assert.Equal(t, items[0].id, result.Items[0].id)
 	assert.NotEmpty(t, result.NextCursor)
@@ -65,11 +67,11 @@ func TestAuthorizedListDegradesOnCandidateCap(t *testing.T) {
 // scan budget with a short (here: empty) page and a resume cursor, rather
 // than scanning the full candidate pool in one request.
 func TestAuthorizedListPageFillDegradesOnCandidateCap(t *testing.T) {
-	items := make([]authorizedListTestItem, authorizedListMaxCandidates+1)
+	items := make([]authorizedListTestItem, AuthorizedListMaxCandidates+1)
 	for i := range items {
 		items[i] = authorizedListTestItem{id: fmt.Sprint(i)}
 	}
-	fetch := func(_ context.Context, cursor string, limit int) (authorizedCandidatePage[authorizedListTestItem], error) {
+	fetch := func(_ context.Context, cursor string, limit int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
 		start := 0
 		if cursor != "" {
 			_, _ = fmt.Sscan(cursor, &start)
@@ -83,13 +85,13 @@ func TestAuthorizedListPageFillDegradesOnCandidateCap(t *testing.T) {
 		if end < len(items) {
 			next = items[end-1].id
 		}
-		return authorizedCandidatePage[authorizedListTestItem]{Items: items[start:end], NextCursor: next}, nil
+		return AuthorizedCandidatePage[authorizedListTestItem]{Items: items[start:end], NextCursor: next}, nil
 	}
-	denyAll := func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
+	denyAll := func(_ context.Context, _ principal.Identity, resources []authzkernel.Resource) ([]bool, error) {
 		return make([]bool, len(resources)), nil // all false
 	}
-	result, err := authorizedList(context.Background(), nil, "", 10, fetch,
-		func(*authorizedListTestItem) Resource { return Resource{} }, func(item *authorizedListTestItem) string { return item.id },
+	result, err := AuthorizedList(context.Background(), nil, "", 10, fetch,
+		func(*authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{} }, func(item *authorizedListTestItem) string { return item.id },
 		denyAll)
 	require.NoError(t, err, "an exhausted scan budget must not fail the request")
 	assert.Empty(t, result.Items, "no candidate was allowed, so the page must be empty, not a leaked denied item")
@@ -101,13 +103,15 @@ func TestAuthorizedListReturnsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	called := false
-	_, err := authorizedList(ctx, nil, "", 1,
-		func(context.Context, string, int) (authorizedCandidatePage[authorizedListTestItem], error) {
+	_, err := AuthorizedList(ctx, nil, "", 1,
+		func(context.Context, string, int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
 			called = true
-			return authorizedCandidatePage[authorizedListTestItem]{}, nil
+			return AuthorizedCandidatePage[authorizedListTestItem]{}, nil
 		},
-		func(*authorizedListTestItem) Resource { return Resource{} }, func(*authorizedListTestItem) string { return "" },
-		func(context.Context, Identity, []Resource) ([]bool, error) { return nil, errors.New("unexpected") })
+		func(*authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{} }, func(*authorizedListTestItem) string { return "" },
+		func(context.Context, principal.Identity, []authzkernel.Resource) ([]bool, error) {
+			return nil, errors.New("unexpected")
+		})
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.False(t, called)
 }
@@ -115,34 +119,34 @@ func TestAuthorizedListReturnsCanceledContext(t *testing.T) {
 func TestAuthorizedListFailsClosedOnLaterFetchOrAuthorizationError(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		fetch func(context.Context, string, int) (authorizedCandidatePage[authorizedListTestItem], error)
-		read  func(context.Context, Identity, []Resource) ([]bool, error)
+		fetch func(context.Context, string, int) (AuthorizedCandidatePage[authorizedListTestItem], error)
+		read  func(context.Context, principal.Identity, []authzkernel.Resource) ([]bool, error)
 	}{
 		{
 			name: "later fetch error",
-			fetch: func(_ context.Context, cursor string, _ int) (authorizedCandidatePage[authorizedListTestItem], error) {
+			fetch: func(_ context.Context, cursor string, _ int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
 				if cursor != "" {
-					return authorizedCandidatePage[authorizedListTestItem]{}, errors.New("store unavailable")
+					return AuthorizedCandidatePage[authorizedListTestItem]{}, errors.New("store unavailable")
 				}
-				return authorizedCandidatePage[authorizedListTestItem]{Items: []authorizedListTestItem{{id: "one"}}, NextCursor: "next"}, nil
+				return AuthorizedCandidatePage[authorizedListTestItem]{Items: []authorizedListTestItem{{id: "one"}}, NextCursor: "next"}, nil
 			},
-			read: func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
+			read: func(_ context.Context, _ principal.Identity, resources []authzkernel.Resource) ([]bool, error) {
 				return makeAllowed(len(resources)), nil
 			},
 		},
 		{
 			name: "authorization error",
-			fetch: func(_ context.Context, _ string, _ int) (authorizedCandidatePage[authorizedListTestItem], error) {
-				return authorizedCandidatePage[authorizedListTestItem]{Items: []authorizedListTestItem{{id: "one"}}}, nil
+			fetch: func(_ context.Context, _ string, _ int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
+				return AuthorizedCandidatePage[authorizedListTestItem]{Items: []authorizedListTestItem{{id: "one"}}}, nil
 			},
-			read: func(context.Context, Identity, []Resource) ([]bool, error) {
+			read: func(context.Context, principal.Identity, []authzkernel.Resource) ([]bool, error) {
 				return nil, errors.New("authorization unavailable")
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := authorizedList(context.Background(), nil, "", 1, tc.fetch,
-				func(*authorizedListTestItem) Resource { return Resource{} }, func(item *authorizedListTestItem) string { return item.id }, tc.read)
+			result, err := AuthorizedList(context.Background(), nil, "", 1, tc.fetch,
+				func(*authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{} }, func(item *authorizedListTestItem) string { return item.id }, tc.read)
 			require.Error(t, err)
 			assert.Empty(t, result.Items)
 			assert.Zero(t, result.TotalCount)
@@ -151,11 +155,11 @@ func TestAuthorizedListFailsClosedOnLaterFetchOrAuthorizationError(t *testing.T)
 }
 
 // authorizedListBoundaryFetch serves items (in the order supplied) in
-// authorizedListBatchSize-sized batches, using each item's id (its index, as
+// AuthorizedListBatchSize-sized batches, using each item's id (its index, as
 // a string) as the resume cursor — the same cursor-is-an-opaque-index
-// convention the other authorizedList tests in this file use.
-func authorizedListBoundaryFetch(items []authorizedListTestItem) func(context.Context, string, int) (authorizedCandidatePage[authorizedListTestItem], error) {
-	return func(_ context.Context, cursor string, limit int) (authorizedCandidatePage[authorizedListTestItem], error) {
+// convention the other AuthorizedList tests in this file use.
+func authorizedListBoundaryFetch(items []authorizedListTestItem) func(context.Context, string, int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
+	return func(_ context.Context, cursor string, limit int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
 		start := 0
 		if cursor != "" {
 			_, _ = fmt.Sscan(cursor, &start)
@@ -169,7 +173,7 @@ func authorizedListBoundaryFetch(items []authorizedListTestItem) func(context.Co
 		if end < len(items) {
 			next = items[end-1].id
 		}
-		return authorizedCandidatePage[authorizedListTestItem]{Items: items[start:end], NextCursor: next}, nil
+		return AuthorizedCandidatePage[authorizedListTestItem]{Items: items[start:end], NextCursor: next}, nil
 	}
 }
 
@@ -193,27 +197,27 @@ func buildAuthorizedListBoundaryItems(visibleCount int) (items []authorizedListT
 	return items, visible
 }
 
-// walkAuthorizedListPages drives authorizedList to exhaustion, following
+// walkAuthorizedListPages drives AuthorizedList to exhaustion, following
 // NextCursor from a fresh call each time (mirroring how each HTTP request
-// re-runs authorizedList from the caller's cursor). It fails the test if any
+// re-runs AuthorizedList from the caller's cursor). It fails the test if any
 // item is returned on more than one page.
 func walkAuthorizedListPages(t *testing.T, items []authorizedListTestItem, visible map[string]bool, limit int) (pages [][]string) {
 	t.Helper()
 	fetch := authorizedListBoundaryFetch(items)
-	read := func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
+	read := func(_ context.Context, _ principal.Identity, resources []authzkernel.Resource) ([]bool, error) {
 		allowed := make([]bool, len(resources))
 		for i, r := range resources {
 			allowed[i] = visible[r.ID]
 		}
 		return allowed, nil
 	}
-	resource := func(item *authorizedListTestItem) Resource { return Resource{ID: item.id} }
+	resource := func(item *authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{ID: item.id} }
 	cursorFor := func(item *authorizedListTestItem) string { return item.id }
 
 	seen := map[string]bool{}
 	cursor := ""
 	for {
-		result, err := authorizedList(context.Background(), nil, cursor, limit, fetch, resource, cursorFor, read)
+		result, err := AuthorizedList(context.Background(), nil, cursor, limit, fetch, resource, cursorFor, read)
 		require.NoError(t, err)
 		ids := make([]string, len(result.Items))
 		for i, it := range result.Items {
@@ -242,7 +246,7 @@ func walkAuthorizedListPages(t *testing.T, items []authorizedListTestItem, visib
 // ceil(visible/limit), and that two independent walks agree (cursor
 // stability).
 func TestAuthorizedListPageFillKeepsLastIncludedCursor(t *testing.T) {
-	for _, limit := range []int{1, 10, 25, authorizedListBatchSize} {
+	for _, limit := range []int{1, 10, 25, AuthorizedListBatchSize} {
 		for _, extra := range []int{0, 1} { // exact multiple of limit, then one past it
 			visibleCount := 2*limit + extra
 			t.Run(fmt.Sprintf("limit=%d/visible=%d", limit, visibleCount), func(t *testing.T) {
@@ -281,24 +285,24 @@ func TestAuthorizedListPageFillAdvancesCursorPastScannedItems(t *testing.T) {
 	items := []authorizedListTestItem{{id: "0"}, {id: "1"}, {id: "2"}, {id: "3"}, {id: "4"}}
 	allowedIDs := map[string]bool{"0": true, "1": true, "4": true}
 	fetch := authorizedListBoundaryFetch(items)
-	read := func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
+	read := func(_ context.Context, _ principal.Identity, resources []authzkernel.Resource) ([]bool, error) {
 		allowed := make([]bool, len(resources))
 		for i, r := range resources {
 			allowed[i] = allowedIDs[r.ID]
 		}
 		return allowed, nil
 	}
-	resource := func(item *authorizedListTestItem) Resource { return Resource{ID: item.id} }
+	resource := func(item *authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{ID: item.id} }
 	cursorFor := func(item *authorizedListTestItem) string { return item.id }
 
-	result, err := authorizedList(context.Background(), nil, "", 2, fetch, resource, cursorFor, read)
+	result, err := AuthorizedList(context.Background(), nil, "", 2, fetch, resource, cursorFor, read)
 	require.NoError(t, err)
 	require.Len(t, result.Items, 2)
 	assert.Equal(t, "0", result.Items[0].id)
 	assert.Equal(t, "1", result.Items[1].id)
 	assert.Equal(t, "3", result.NextCursor, "resume cursor must skip past items already examined in this batch")
 
-	next, err := authorizedList(context.Background(), nil, result.NextCursor, 2, fetch, resource, cursorFor, read)
+	next, err := AuthorizedList(context.Background(), nil, result.NextCursor, 2, fetch, resource, cursorFor, read)
 	require.NoError(t, err)
 	require.NotEmpty(t, next.Items)
 	assert.Equal(t, "4", next.Items[0].id, "the follow-up page must start at the overflowing item, not re-return a denied one")
@@ -308,15 +312,15 @@ func TestAuthorizedListStopsAfterInFlightCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	fetches := 0
 	reads := 0
-	_, err := authorizedList(ctx, nil, "", 1,
-		func(_ context.Context, cursor string, _ int) (authorizedCandidatePage[authorizedListTestItem], error) {
+	_, err := AuthorizedList(ctx, nil, "", 1,
+		func(_ context.Context, cursor string, _ int) (AuthorizedCandidatePage[authorizedListTestItem], error) {
 			fetches++
 			if cursor == "" {
-				return authorizedCandidatePage[authorizedListTestItem]{Items: []authorizedListTestItem{{id: "one"}}, NextCursor: "next"}, nil
+				return AuthorizedCandidatePage[authorizedListTestItem]{Items: []authorizedListTestItem{{id: "one"}}, NextCursor: "next"}, nil
 			}
-			return authorizedCandidatePage[authorizedListTestItem]{}, nil
-		}, func(*authorizedListTestItem) Resource { return Resource{} }, func(item *authorizedListTestItem) string { return item.id },
-		func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
+			return AuthorizedCandidatePage[authorizedListTestItem]{}, nil
+		}, func(*authorizedListTestItem) authzkernel.Resource { return authzkernel.Resource{} }, func(item *authorizedListTestItem) string { return item.id },
+		func(_ context.Context, _ principal.Identity, resources []authzkernel.Resource) ([]bool, error) {
 			reads++
 			cancel()
 			return makeAllowed(len(resources)), nil

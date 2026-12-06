@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authorize
 
 import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 )
 
 // TestAgentActionPermission_KeysMapsToAttach pins the agent-keys contract's
@@ -25,7 +26,7 @@ import (
 // route action must map to the existing ActionAttach permission.
 //
 // This test pins that mapped value, not the presence of the explicit case in
-// agentActionPermission's switch: today's case returns exactly what the
+// AgentActionPermission's switch: today's case returns exactly what the
 // default branch also returns, so deleting the explicit case (leaving
 // api.AgentActionKeys to fall through to default) would not fail this test —
 // confirmed by a mutation check before this comment was written. Detecting
@@ -35,7 +36,7 @@ import (
 // explicit case's target or the default branch's return value ever changed
 // so that api.AgentActionKeys stopped mapping to ActionAttach, this fails.
 func TestAgentActionPermission_KeysMapsToAttach(t *testing.T) {
-	if got := agentActionPermission(api.AgentActionKeys); got != ActionAttach {
-		t.Fatalf("agentActionPermission(%q) = %v, want %v", api.AgentActionKeys, got, ActionAttach)
+	if got := AgentActionPermission(api.AgentActionKeys); got != authzkernel.ActionAttach {
+		t.Fatalf("agentActionPermission(%q) = %v, want %v", api.AgentActionKeys, got, authzkernel.ActionAttach)
 	}
 }

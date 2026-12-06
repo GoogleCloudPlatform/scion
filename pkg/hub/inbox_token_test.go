@@ -284,7 +284,7 @@ func TestInboxToken_ProjectMembershipRecheckedOnEveryRequest(t *testing.T) {
 	scoped, err := f.srv.uatService.ValidateToken(ctx, tok)
 	require.NoError(t, err)
 	check := f.srv.newSelfScopeCheck(ctx, scoped, permInboxRead)
-	ok, reason := check.decide(f.projA)
+	ok, reason := check.Decide(f.projA)
 	assert.False(t, ok)
 	assert.Equal(t, selfScopeReasonProjectAccess, reason)
 }

@@ -365,7 +365,7 @@ func (s *Server) validateMessageAttachments(ctx context.Context, target *store.A
 	}
 	if token := chatToken(ctx); token != nil {
 		check := s.newSelfScopeCheck(ctx, token, permInboxWrite)
-		if target == nil || !check.allows(tokenBoundaryProject(token)) || !check.allows(target.ProjectID) {
+		if target == nil || !check.Allows(tokenBoundaryProject(token)) || !check.Allows(target.ProjectID) {
 			logReferenceRefused(ctx, route, "token may not send attachments to this agent's project", token)
 			return nil, "", false
 		}

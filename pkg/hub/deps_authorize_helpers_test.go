@@ -27,42 +27,42 @@ import (
 
 func (s *Server) authorizeWithMessage(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
 	svc := s.authorizeSvc()
-	return svc.authorizeWithMessage(w, r, resource, action, msg)
+	return svc.AuthorizeWithMessage(w, r, resource, action, msg)
 }
 
 func (s *Server) requireAdminFor(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason) (UserIdentity, bool) {
 	svc := s.authorizeSvc()
-	return svc.requireAdminFor(w, r, reason)
+	return svc.RequireAdminFor(w, r, reason)
 }
 
 func (s *Server) authorizeDelegatedAgentMessage(ctx context.Context, sender Identity, target *store.Agent) (bool, string, *MessageDecision) {
 	svc := s.authorizeSvc()
-	return svc.authorizeDelegatedAgentMessage(ctx, sender, target)
+	return svc.AuthorizeDelegatedAgentMessage(ctx, sender, target)
 }
 
 func (s *Server) authorizeUserToAgent(ctx context.Context, senderIdentity Identity, targetAgent *store.Agent) (bool, string) {
 	svc := s.authorizeSvc()
-	return svc.authorizeUserToAgent(ctx, senderIdentity, targetAgent)
+	return svc.AuthorizeUserToAgent(ctx, senderIdentity, targetAgent)
 }
 
 func (s *Server) authorizeAgentToAgent(ctx context.Context, senderIdentity Identity, targetAgent *store.Agent) MessageDecision {
 	svc := s.authorizeSvc()
-	return svc.authorizeAgentToAgent(ctx, senderIdentity, targetAgent)
+	return svc.AuthorizeAgentToAgent(ctx, senderIdentity, targetAgent)
 }
 
 func (s *Server) evaluateSameProjectModes(sender, target *store.Agent) MessageDecision {
 	svc := s.authorizeSvc()
-	return svc.evaluateSameProjectModes(sender, target)
+	return svc.EvaluateSameProjectModes(sender, target)
 }
 
 func (s *Server) isActiveMember(ctx context.Context, userID, projectID string) bool {
 	svc := s.authorizeSvc()
-	return svc.isActiveMember(ctx, userID, projectID)
+	return svc.IsActiveMember(ctx, userID, projectID)
 }
 
 func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity, resourceType, permissionID string) bool {
 	svc := s.authorizeSvc()
-	return svc.hasCatalogWideListAccess(ctx, identity, resourceType, permissionID)
+	return svc.HasCatalogWideListAccess(ctx, identity, resourceType, permissionID)
 }
 
 func scheduleAuthoringCredentialAllowed(r *http.Request) bool {

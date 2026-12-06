@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authorize
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -52,10 +54,10 @@ type MessageModeGrantDecision struct {
 // adds the hub-specific non-escalation ceiling on top of existing authorization.
 //
 // A no-op (target already has hub and mode is not changing) is not a new grant.
-// Callers must check isNewHubGrant before calling this function.
-func (s *authorizeService) AuthorizeMessageModeGrant(
+// Callers must check IsNewHubGrant before calling this function.
+func (s *AuthorizeService) AuthorizeMessageModeGrant(
 	ctx context.Context,
-	actor Identity,
+	actor principal.Identity,
 	targetProjectID string,
 	resolvedMode string,
 ) MessageModeGrantDecision {
@@ -73,8 +75,8 @@ func (s *authorizeService) AuthorizeMessageModeGrant(
 		// A user access token grants hub mode only on a hub boundary: hub
 		// mode reaches agents in every project, beyond a project boundary.
 		// A boundary that is not the hub, or not known, denies.
-		if scoped, ok := actor.(*ScopedUserIdentity); ok {
-			if scoped.Boundary().Kind != BoundaryKindHub {
+		if scoped, ok := actor.(*principal.ScopedUserIdentity); ok {
+			if scoped.Boundary().Kind != principal.BoundaryKindHub {
 				return MessageModeGrantDecision{Allowed: false, Reason: "a user access token grants hub mode only on a hub boundary"}
 			}
 		}
@@ -98,12 +100,12 @@ func (s *authorizeService) AuthorizeMessageModeGrant(
 // grant guard. An agent may grant hub only when it is currently full-role
 // and already hub-mode, with the required authenticated action scopes
 // and same-project target.
-func (s *authorizeService) authorizeAgentHubGrant(
+func (s *AuthorizeService) authorizeAgentHubGrant(
 	ctx context.Context,
-	actor Identity,
+	actor principal.Identity,
 	targetProjectID string,
 ) MessageModeGrantDecision {
-	agentIdent, ok := actor.(AgentIdentity)
+	agentIdent, ok := actor.(principal.AgentIdentity)
 	if !ok {
 		return MessageModeGrantDecision{
 			Allowed: false,
@@ -131,11 +133,11 @@ func (s *authorizeService) authorizeAgentHubGrant(
 	}
 
 	// Require caller's stored role == full.
-	callerRole, _ := agentRoleAndScopes(callerAgent)
-	if callerRole != AgentRoleFull {
+	callerRole, _ := agentrole.AgentRoleAndScopes(callerAgent)
+	if callerRole != agentrole.AgentRoleFull {
 		return MessageModeGrantDecision{
 			Allowed: false,
-			Reason:  fmt.Sprintf("agent caller role is %q, must be %q to grant hub mode", callerRole, AgentRoleFull),
+			Reason:  fmt.Sprintf("agent caller role is %q, must be %q to grant hub mode", callerRole, agentrole.AgentRoleFull),
 		}
 	}
 
@@ -150,7 +152,7 @@ func (s *authorizeService) authorizeAgentHubGrant(
 	}
 
 	// Intersect with authenticated action scopes: require set_message_mode.
-	if !agentIdent.HasScope(ScopeAgentSetMessageMode) {
+	if !agentIdent.HasScope(principal.ScopeAgentSetMessageMode) {
 		return MessageModeGrantDecision{
 			Allowed: false,
 			Reason:  "agent lacks project:agent:set_message_mode scope",
@@ -168,10 +170,10 @@ func (s *authorizeService) authorizeAgentHubGrant(
 	return MessageModeGrantDecision{Allowed: true, Reason: "full/hub agent authorized"}
 }
 
-// isNewHubGrant returns true if setting resolvedMode on an agent with
+// IsNewHubGrant returns true if setting resolvedMode on an agent with
 // currentMode constitutes a new hub grant (requiring the grant guard).
 // Restart or unrelated update retaining hub is NOT a new grant.
-func isNewHubGrant(currentMode, resolvedMode string) bool {
+func IsNewHubGrant(currentMode, resolvedMode string) bool {
 	if resolvedMode != store.MessageModeHub {
 		return false
 	}

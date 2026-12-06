@@ -425,7 +425,7 @@ func (s *Server) canReadMessageDelivery(ctx context.Context, identity Identity, 
 
 	if isParticipant {
 		if token != nil {
-			ok, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).decide(msg.ProjectID)
+			ok, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).Decide(msg.ProjectID)
 			return ok
 		}
 		return true
