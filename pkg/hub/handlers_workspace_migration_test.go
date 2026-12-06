@@ -2294,8 +2294,25 @@ func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
 		t.Fatalf("non-admin owner POST resolve: status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
 	}
 
+	// Scoped hub-admin (UserRoleMember + SystemRoleHubAdmin) lacks
+	// hub.maintenance.execute -> 403.
+	hubAdminID := tid("wm-res-hubadmin")
+	createTestUserWithRole(t, s, hubAdminID, hubAdminID+"@test.com", store.UserRoleMember, store.SystemRoleHubAdmin)
+	hubAdminSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(hubAdminID, hubAdminID+"@test.com", "HubAdmin", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(hub-admin): %v", err)
+	}
+	rec = doRequestWithToken(t, srv, hubAdminSessionTok, http.MethodPost, resolveURL, map[string]any{"action": "retry"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("scoped hub-admin session POST resolve: status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
 	adminID := tid("wm-res-admin")
-	createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleHubAdmin)
+	createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+	adminSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(adminID, adminID+"@test.com", "SuperAdmin", store.UserRoleAdmin, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(super-admin): %v", err)
+	}
 	adminUAT, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminID), CreateTokenParams{
 		UserID: adminID, Name: "wm-res-uat", Boundary: hubBoundary(), Scopes: []string{"project:update"},
 	})
@@ -2338,7 +2355,7 @@ func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
 		t.Fatalf("resolve outside needs_attention: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
 	}
 
-	// Admin session with abandon on a second needs_attention row -> 200, transitions to failed, releases claim.
+	// Real UserRoleAdmin session JWT with abandon on a second needs_attention row -> 200, transitions to failed, releases claim.
 	attnRow2 := &store.ProjectWorkspaceMigration{
 		ProjectID:     projAttn.ID,
 		FromMode:      string(store.SharingModeSharedPlain),
@@ -2354,7 +2371,7 @@ func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
 	if err := s.CreateProjectWorkspaceMigration(ctx, attnRow2); err != nil {
 		t.Fatalf("seed attnRow2: %v", err)
 	}
-	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projAttn.ID+"/workspace-migrations/"+attnRow2.ID+"/resolve", map[string]any{
+	rec = doRequestWithToken(t, srv, adminSessionTok, http.MethodPost, "/api/v1/projects/"+projAttn.ID+"/workspace-migrations/"+attnRow2.ID+"/resolve", map[string]any{
 		"action": "abandon",
 	})
 	if rec.Code != http.StatusOK {

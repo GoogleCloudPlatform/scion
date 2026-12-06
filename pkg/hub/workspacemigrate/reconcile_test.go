@@ -1380,3 +1380,63 @@ func TestCrashResume_PreservesSSHRemoteParityWithStraightThrough(t *testing.T) {
 		}
 	})
 }
+
+// TestReconcile_MovingRollbackBeforeLockEntryDoesNotFreshRename verifies that
+// if disk is rolled back (Dest -> Source) between resume's outer
+// InspectMoveState and acquiring WithProvisionLock, resume fails closed
+// without performing a fresh os.Rename(Source, Dest).
+func TestReconcile_MovingRollbackBeforeLockEntryDoesNotFreshRename(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+	if err := os.MkdirAll(paths.SharedDirsParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Start with Dest present and Source absent (MoveStateCompleted).
+	if err := os.Rename(paths.Source, paths.Dest); err != nil {
+		t.Fatal(err)
+	}
+
+	expiredAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	mig := &store.ProjectWorkspaceMigration{
+		ID:             uuid.New().String(),
+		ProjectID:      proj.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo",
+		DefaultBranch:  "main",
+		PreserveAs:     DefaultPreserveAs,
+		State:          store.WorkspaceMigrationStateMoving,
+		Step:           store.WorkspaceMigrationStateMoving,
+		LeaseOwner:     "crashed-hub:1",
+		LeaseExpiresAt: &expiredAt,
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := newTestService(ms, paths, nil)
+	svc.deps.WithProvisionLock = func(lockCtx context.Context, _ *store.Project, fn func(context.Context) error) error {
+		// Simulate another replica rolling back Dest -> Source while this
+		// reconciler was waiting for the provision lock.
+		if err := (OSMover{}).Rollback(lockCtx, paths); err != nil {
+			t.Fatalf("simulated concurrent rollback: %v", err)
+		}
+		return fn(lockCtx)
+	}
+
+	if _, err := svc.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	// Source must NOT have been freshly renamed to Dest.
+	if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+		t.Fatalf("Source was unexpectedly renamed after concurrent rollback: %v", err)
+	}
+	if _, err := os.Stat(paths.Dest); !os.IsNotExist(err) {
+		t.Fatalf("Dest should not exist after aborting resume, stat err=%v", err)
+	}
+	gotMig, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+	if gotMig.State == store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("migration must not commit after concurrent rollback; state=%q", gotMig.State)
+	}
+}

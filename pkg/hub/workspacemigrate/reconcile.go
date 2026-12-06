@@ -189,9 +189,19 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			// Move did not start before crash: roll back (no rename needed).
 			s.markFailed(ctx, mig, "lease_expired", "worker lease expired before workspace move started")
 		case MoveStateCompleted:
-			// Move finished on disk: ensure post-rename contract (leaf ACL or
-			// local .scion restore) is complete, then roll forward to commit.
+			// Move finished on disk: under the provision lock, re-verify that
+			// disk is still MoveStateCompleted before calling Move so a
+			// concurrent rollback between the outer inspect and lock entry
+			// never triggers a fresh rename without Step 1 rechecks.
+			errMoveStateChanged := errors.New("workspace move state changed before provision lock acquired")
 			finalizeFn := func(lockCtx context.Context) error {
+				rechecked, rErr := s.mover().InspectMoveState(lockCtx, paths)
+				if rErr != nil {
+					return rErr
+				}
+				if rechecked != MoveStateCompleted {
+					return errMoveStateChanged
+				}
 				_, mErr := s.mover().Move(lockCtx, paths)
 				return mErr
 			}
@@ -200,6 +210,11 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 				finErr = s.deps.WithProvisionLock(ctx, project, finalizeFn)
 			} else {
 				finErr = finalizeFn(ctx)
+			}
+			if errors.Is(finErr, errMoveStateChanged) {
+				slog.Warn("workspace migration reconciler: disk state changed before provision lock entry; aborting resume",
+					"migration_id", mig.ID, "project_id", mig.ProjectID)
+				return
 			}
 			if finErr != nil {
 				if ctx.Err() != nil {
