@@ -953,7 +953,7 @@ func validateImportedEnvVarKey(key string) string {
 	return ""
 }
 
-func (s *Server) validatePlannedPreStartHook(ctx context.Context, plan *projecttransfer.ImportPlan) {
+func (s *Server) validatePlannedPreStartHookContent(plan *projecttransfer.ImportPlan) {
 	if plan.PreStartHook == nil {
 		return
 	}
@@ -974,6 +974,14 @@ func (s *Server) validatePlannedPreStartHook(ctx context.Context, plan *projectt
 			Message: fmt.Sprintf("pre-start hook exceeds %d byte limit", maxHookBytes),
 		})
 	}
+}
+
+func (s *Server) validatePlannedPreStartHook(ctx context.Context, plan *projecttransfer.ImportPlan) {
+	if plan.PreStartHook == nil {
+		return
+	}
+	s.validatePlannedPreStartHookContent(plan)
+	itemID := "hook/" + plan.PreStartHook.Entry.Slug
 	// Mirror authorizePreStartHookWrite in dry run so preview matches real import (C1).
 	if !sessionCredentialAllowed(ctx) {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{

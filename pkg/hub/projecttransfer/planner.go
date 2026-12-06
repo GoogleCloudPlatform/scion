@@ -1181,6 +1181,7 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 					Kind:        "mcp_servers",
 					Title:       fmt.Sprintf("Template %q declares %d MCP server(s): %s", pt.Entry.Slug, len(names), strings.Join(names, ", ")),
 					Description: "MCP servers execute commands or connect to endpoints when agents run.",
+					Files:       []string{fe.Path},
 				})
 			}
 			if len(cfg.Services) > 0 {
@@ -1196,6 +1197,7 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 					Kind:        "services",
 					Title:       fmt.Sprintf("Template %q declares %d sidecar service(s)", pt.Entry.Slug, len(cfg.Services)),
 					Description: strings.Join(names, ", "),
+					Files:       []string{fe.Path},
 				})
 			}
 			if strings.TrimSpace(cfg.Image) != "" {
@@ -1204,6 +1206,7 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 					Kind:        "image",
 					Title:       fmt.Sprintf("Template %q overrides container image: %s", pt.Entry.Slug, cfg.Image),
 					Description: "Agents created from this template run code from the specified container image.",
+					Files:       []string{fe.Path},
 				})
 			}
 			if len(cfg.CommandArgs) > 0 {
@@ -1212,6 +1215,7 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 					Kind:        "command_args",
 					Title:       fmt.Sprintf("Template %q specifies custom command args", pt.Entry.Slug),
 					Description: strings.Join(cfg.CommandArgs, " "),
+					Files:       []string{fe.Path},
 				})
 			}
 			if len(cfg.AgentPlugins) > 0 {
@@ -1606,6 +1610,7 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 			Kind:        "command_args",
 			Title:       fmt.Sprintf("Harness config %q overrides command or args", label),
 			Description: "Custom harness command or arguments execute inside agent containers.",
+			Files:       []string{filePath},
 		})
 	}
 	if strings.TrimSpace(hc.Image) != "" {
@@ -1614,6 +1619,7 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 			Kind:        "image",
 			Title:       fmt.Sprintf("Harness config %q overrides container image: %s", label, hc.Image),
 			Description: "Agents using this harness config run code from the specified container image.",
+			Files:       []string{filePath},
 		})
 	}
 	if len(hc.Volumes) > 0 {
@@ -1646,6 +1652,7 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 			Kind:        "env_template",
 			Title:       fmt.Sprintf("Harness config %q defines env_template (%s)", label, strings.Join(keys, ", ")),
 			Description: "Environment templates inject runtime variables into agent containers.",
+			Files:       []string{filePath},
 		})
 	}
 	if extraFields := nonExemptConfigFields(hc, harnessConfigAckExemptFields); len(extraFields) > 0 {

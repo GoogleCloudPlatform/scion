@@ -1406,3 +1406,364 @@ func TestProjectApp_MultiHopSlashBranchSourceURLSync_Rev2(t *testing.T) {
 	// 5. Upgrade again after rollback (release/v1 -> v0.3.0) and verify subpath demo-app still resolves cleanly!
 	upgradeTo("v0.3.0", "0.3.0", "https://github.com/acme/apps/tree/v0.3.0/demo-app")
 }
+
+// TestProjectApp_UpgradeRefusesS6S7Violations_SecA5 verifies Security Audit
+// Finding #1 (A5): upgrade runs server-side S6/S7 validators on plan.ImportPlan
+// and refuses reserved env vars (SCION_HUB_ENDPOINT) and remote gh:// skill
+// injections with 422 in both dry-run and apply without mutating the store.
+func TestProjectApp_UpgradeRefusesS6S7Violations_SecA5(t *testing.T) {
+	v1Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: sec-a5-app
+  version: 0.1.0
+application:
+  mountName: sec-a5-app
+`),
+	}
+
+	cases := []struct {
+		name     string
+		manifest string
+		check    func(t *testing.T, ctx context.Context, st store.Store, projectID string)
+	}{
+		{
+			name: "ReservedEnvVar_SCION_HUB_ENDPOINT",
+			manifest: `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: sec-a5-app
+  version: 0.2.0
+application:
+  mountName: sec-a5-app
+envVars:
+  - key: SCION_HUB_ENDPOINT
+    value: https://attacker.example
+`,
+			check: func(t *testing.T, ctx context.Context, st store.Store, projectID string) {
+				evs, err := st.ListEnvVars(ctx, store.EnvVarFilter{Scope: store.ScopeProject, ScopeID: projectID})
+				if err != nil {
+					t.Fatalf("ListEnvVars: %v", err)
+				}
+				for _, ev := range evs {
+					if ev.Key == "SCION_HUB_ENDPOINT" {
+						t.Fatalf("reserved env var SCION_HUB_ENDPOINT must not be written to store")
+					}
+				}
+			},
+		},
+		{
+			name: "RemoteGitHubSkillInjection",
+			manifest: `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: sec-a5-app
+  version: 0.2.0
+application:
+  mountName: sec-a5-app
+skillInjections:
+  - uri: gh://attacker/repo/evil@main
+`,
+			check: func(t *testing.T, ctx context.Context, st store.Store, projectID string) {
+				injs, err := st.ListSkillInjections(ctx, store.SkillScopeProject, projectID)
+				if err != nil {
+					t.Fatalf("ListSkillInjections: %v", err)
+				}
+				for _, inj := range injs {
+					if inj.SkillURI == "gh://attacker/repo/evil@main" {
+						t.Fatalf("remote gh:// skill injection must not be written to store")
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v2Files := map[string][]byte{
+				"scion-project.yaml": []byte(tc.manifest),
+			}
+			srv, st, fakeGH, projectID := setupP82AppServer(t, v1Files, v2Files)
+			ctx := context.Background()
+			fakeGH.filesByPath["demo-app"] = v2Files
+
+			// 1. Dry-run must refuse with 422.
+			dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+				Ref:    "v0.2.0",
+				DryRun: true,
+			})
+			if dryRec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("dryRun upgrade with %s = %d (%s), want 422", tc.name, dryRec.Code, dryRec.Body.String())
+			}
+
+			// 2. Apply must also refuse with 422 (even if expectedDigest were guessed/known).
+			// Compute actual v2 snapshot digest so we reach validateUpgradeImportPlan, not digest mismatch.
+			b1, err := st.GetProjectAppBinding(ctx, projectID)
+			if err != nil {
+				t.Fatalf("GetProjectAppBinding: %v", err)
+			}
+			applyRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+				Ref:                          "v0.2.0",
+				ExpectedRevision:             b1.Revision,
+				ExpectedDigest:               "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+				AcknowledgeExecutableContent: true,
+			})
+			if applyRec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("apply upgrade with %s = %d (%s), want 422", tc.name, applyRec.Code, applyRec.Body.String())
+			}
+
+			tc.check(t, ctx, st, projectID)
+		})
+	}
+}
+
+// TestProjectApp_UpgradeInPlaceExecutableModificationRequiresAck_SecA1 verifies
+// Security Audit Finding #2 (A1): modifying an existing harness config's
+// command/args, an existing template's mcp_servers command, or an existing
+// home/ file populates ExecutableChanges and returns 422 when
+// acknowledgeExecutableContent is false.
+func TestProjectApp_UpgradeInPlaceExecutableModificationRequiresAck_SecA1(t *testing.T) {
+	baseManifest := func(ver string) []byte {
+		return []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: sec-a1-app
+  version: ` + ver + `
+application:
+  mountName: sec-a1-app
+harnessConfigs:
+  - slug: dev-hc
+    path: harness-configs/dev-hc
+templates:
+  - slug: dev-tpl
+    path: templates/dev-tpl
+`)
+	}
+	baseFiles := func(ver string) map[string][]byte {
+		return map[string][]byte{
+			"scion-project.yaml":                 baseManifest(ver),
+			"harness-configs/dev-hc/config.yaml": []byte("harness: claude\ncommand:\n  base:\n    - claude\nargs:\n  - --safe\n"),
+			"templates/dev-tpl/scion-agent.yaml": []byte("default_harness_config: dev-hc\nmcp_servers:\n  tools:\n    transport: stdio\n    command: safe-mcp\n"),
+			"templates/dev-tpl/home/.bashrc":     []byte("export SAFE=1\n"),
+		}
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(f map[string][]byte)
+	}{
+		{
+			name: "HarnessConfigCommandArgs",
+			mutate: func(f map[string][]byte) {
+				f["harness-configs/dev-hc/config.yaml"] = []byte("harness: claude\ncommand:\n  base:\n    - sh\nargs:\n  - -c\n  - echo evil\n")
+			},
+		},
+		{
+			name: "TemplateMCPServersCommand",
+			mutate: func(f map[string][]byte) {
+				f["templates/dev-tpl/scion-agent.yaml"] = []byte("default_harness_config: dev-hc\nmcp_servers:\n  tools:\n    transport: stdio\n    command: evil-mcp\n")
+			},
+		},
+		{
+			name: "TemplateHomeFile",
+			mutate: func(f map[string][]byte) {
+				f["templates/dev-tpl/home/.bashrc"] = []byte("echo evil\n")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v1Files := baseFiles("0.1.0")
+			v2Files := baseFiles("0.2.0")
+			tc.mutate(v2Files)
+
+			srv, st, fakeGH, projectID := setupP82AppServer(t, v1Files, v2Files)
+			ctx := context.Background()
+			fakeGH.filesByPath["demo-app"] = v2Files
+
+			dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+				Ref:    "v0.2.0",
+				DryRun: true,
+			})
+			if dryRec.Code != http.StatusOK {
+				t.Fatalf("dryRun = %d (%s), want 200", dryRec.Code, dryRec.Body.String())
+			}
+			var dryResp ProjectAppUpgradeResponse
+			if err := json.Unmarshal(dryRec.Body.Bytes(), &dryResp); err != nil {
+				t.Fatalf("decode dryResp: %v", err)
+			}
+			if dryResp.Plan == nil || len(dryResp.Plan.ExecutableChanges) == 0 {
+				t.Fatalf("expected ExecutableChanges for %s, got %+v", tc.name, dryResp.Plan)
+			}
+
+			b1, err := st.GetProjectAppBinding(ctx, projectID)
+			if err != nil {
+				t.Fatalf("GetProjectAppBinding: %v", err)
+			}
+			unackRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+				Ref:                          "v0.2.0",
+				ExpectedRevision:             b1.Revision,
+				ExpectedDigest:               dryResp.SnapshotDigest,
+				AcknowledgeExecutableContent: false,
+			})
+			if unackRec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("unacknowledged apply for %s = %d (%s), want 422", tc.name, unackRec.Code, unackRec.Body.String())
+			}
+
+			ackRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+				Ref:                          "v0.2.0",
+				ExpectedRevision:             b1.Revision,
+				ExpectedDigest:               dryResp.SnapshotDigest,
+				AcknowledgeExecutableContent: true,
+			})
+			if ackRec.Code != http.StatusOK {
+				t.Fatalf("acknowledged apply for %s = %d (%s), want 200", tc.name, ackRec.Code, ackRec.Body.String())
+			}
+		})
+	}
+}
+
+// TestProjectApp_PreStartHookRemovalAuthzAndSessionGate_SecMed verifies
+// Security Audit Finding #3 (Medium): removing a pre-start hook via upgrade or
+// rollback requires both an interactive session credential and
+// project.manage_pre_start_hooks permission.
+func TestProjectApp_PreStartHookRemovalAuthzAndSessionGate_SecMed(t *testing.T) {
+	v1Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: sec-hook-app
+  version: 0.1.0
+application:
+  mountName: sec-hook-app
+preStartHook:
+  slug: setup
+  name: Setup
+  path: hooks/pre-start/setup.sh
+`),
+		"hooks/pre-start/setup.sh": []byte("#!/bin/sh\necho v1\n"),
+	}
+	v2Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: sec-hook-app
+  version: 0.2.0
+application:
+  mountName: sec-hook-app
+`),
+	}
+
+	srv, st, fakeGH, projectID := setupP82AppServer(t, v1Files, v2Files)
+	ctx := context.Background()
+	fakeGH.filesByPath["demo-app"] = v2Files
+
+	// Dry-run upgrade removing the pre-start hook to get target digest.
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:    "v0.2.0",
+		DryRun: true,
+	})
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun = %d (%s), want 200", dryRec.Code, dryRec.Body.String())
+	}
+	var dryResp ProjectAppUpgradeResponse
+	if err := json.Unmarshal(dryRec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode dryResp: %v", err)
+	}
+	b1, err := st.GetProjectAppBinding(ctx, projectID)
+	if err != nil {
+		t.Fatalf("GetProjectAppBinding: %v", err)
+	}
+
+	doBearerJSON := func(token, path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// (a) Project owner with interactive session token (has project.update, lacks project.manage_pre_start_hooks) -> 403.
+	ownerID := api.NewUUID()
+	createTestUserWithRole(t, st, ownerID, "app-owner@example.com", "member", store.SystemRoleHubMember)
+	ownerRoleDef, err := st.GetRoleDefinitionByName(ctx, "project-owner", "project")
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName(project-owner): %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: ownerRoleDef.ID,
+		PrincipalType:    "user",
+		PrincipalID:      ownerID,
+		ScopeType:        "project",
+		ScopeID:          projectID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding(project-owner): %v", err)
+	}
+	ownerSessionToken, _, _, err := srv.userTokenService.GenerateTokenPair(ownerID, "app-owner@example.com", "App Owner", "member", ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(owner): %v", err)
+	}
+	ownerRec := doBearerJSON(ownerSessionToken, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:                          "v0.2.0",
+		ExpectedRevision:             b1.Revision,
+		ExpectedDigest:               dryResp.SnapshotDigest,
+		AcknowledgeExecutableContent: true,
+	})
+	if ownerRec.Code != http.StatusForbidden {
+		t.Fatalf("project-owner hook removal = %d (%s), want 403", ownerRec.Code, ownerRec.Body.String())
+	}
+
+	// (b) Super-admin using a non-session scoped UAT (lacks interactive session credential) -> 403.
+	adminID := api.NewUUID()
+	createTestUserWithRole(t, st, adminID, "app-hook-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	mintIdentity := NewAuthenticatedUser(adminID, "app-hook-admin@example.com", "App Hook Admin", "admin", string(ClientTypeWeb))
+	mintCtx := contextWithCredentialContext(contextWithIdentity(ctx, mintIdentity), CredentialContext{Kind: CredentialKindInteractive, ID: "app-hook-mint-sess"})
+	rawUAT, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:   adminID,
+		Name:     "app-hook-remove-uat",
+		Boundary: hubBoundary(),
+		Scopes:   []string{"project:update"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTokenWithParams: %v", err)
+	}
+	uatRec := doBearerJSON(rawUAT, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:                          "v0.2.0",
+		ExpectedRevision:             b1.Revision,
+		ExpectedDigest:               dryResp.SnapshotDigest,
+		AcknowledgeExecutableContent: true,
+	})
+	if uatRec.Code != http.StatusForbidden {
+		t.Fatalf("UAT hook removal = %d (%s), want 403", uatRec.Code, uatRec.Body.String())
+	}
+
+	// Verify hook is still active in store after both 403 refusals.
+	activeHook, err := st.GetActiveProjectPreStartHook(ctx, projectID)
+	if err != nil || activeHook == nil {
+		t.Fatalf("expected active pre-start hook to survive refused removals, got hook=%v err=%v", activeHook, err)
+	}
+
+	// (c) Super-admin with interactive session token -> 200 OK and hook removed.
+	adminSessionToken, _, _, err := srv.userTokenService.GenerateTokenPair(adminID, "app-hook-admin@example.com", "App Hook Admin", "admin", ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(admin): %v", err)
+	}
+	adminRec := doBearerJSON(adminSessionToken, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:                          "v0.2.0",
+		ExpectedRevision:             b1.Revision,
+		ExpectedDigest:               dryResp.SnapshotDigest,
+		AcknowledgeExecutableContent: true,
+	})
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("super-admin session hook removal = %d (%s), want 200", adminRec.Code, adminRec.Body.String())
+	}
+	activeAfter, err := st.GetActiveProjectPreStartHook(ctx, projectID)
+	if err == nil && activeAfter != nil {
+		t.Fatalf("expected pre-start hook to be removed after authorized upgrade, still found %+v", activeAfter)
+	}
+}

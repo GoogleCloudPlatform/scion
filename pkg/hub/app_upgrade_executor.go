@@ -277,6 +277,10 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	s.validateUpgradeImportPlan(ctx, newBundle, plan)
+	if writeUpgradePlanViolations(w, plan) {
+		return
+	}
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
@@ -427,6 +431,10 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	s.validateUpgradeImportPlan(ctx, targetBundle, plan)
+	if writeUpgradePlanViolations(w, plan) {
+		return
+	}
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
@@ -513,6 +521,51 @@ func (s *Server) handleProjectAppDetach(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
+// validateUpgradeImportPlan runs the server-side S6/S7 Hub validators on
+// plan.ImportPlan (matching install-time validateImportPlan, A5) and appends
+// any newly recorded violations onto plan.Violations. Project-scope
+// manage_pre_start_hooks authz stays in validateUpgradeApplyPreconditions so
+// upgrades that leave an existing hook unchanged are not blocked.
+func (s *Server) validateUpgradeImportPlan(
+	ctx context.Context,
+	targetBundle *projectbundle.Bundle,
+	plan *projecttransfer.UpgradePlan,
+) {
+	if plan == nil || plan.ImportPlan == nil {
+		return
+	}
+	ip := plan.ImportPlan
+	before := len(ip.Violations)
+	s.validatePlannedTemplates(ctx, targetBundle, ip)
+	s.validatePlannedHarnessConfigs(ctx, targetBundle, ip)
+	s.validatePlannedSkills(ip)
+	s.validatePlannedSkillInjections(ip)
+	s.validatePlannedEnvAndSecrets(ip)
+	s.validatePlannedPreStartHookContent(ip)
+	s.validateAndPrepareImportedSettings(ip)
+	if len(ip.Violations) > before {
+		plan.Violations = append(plan.Violations, ip.Violations[before:]...)
+	}
+}
+
+func writeUpgradePlanViolations(w http.ResponseWriter, plan *projecttransfer.UpgradePlan) bool {
+	if plan == nil || len(plan.Violations) == 0 {
+		return false
+	}
+	// Surface mount-name collision with its dedicated 409 error code.
+	for _, v := range plan.Violations {
+		if v.Code == ErrCodeAppMountNameConflict {
+			writeError(w, http.StatusConflict, ErrCodeAppMountNameConflict, v.Message,
+				map[string]interface{}{"violations": plan.Violations})
+			return true
+		}
+	}
+	writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+		"Upgrade plan failed validation checks",
+		map[string]interface{}{"violations": plan.Violations})
+	return true
+}
+
 func (s *Server) validateUpgradeApplyPreconditions(
 	w http.ResponseWriter,
 	ctx context.Context,
@@ -526,18 +579,7 @@ func (s *Server) validateUpgradeApplyPreconditions(
 			map[string]interface{}{"conflicts": plan.Conflicts})
 		return false
 	}
-	if len(plan.Violations) > 0 {
-		// Surface mount-name collision with its dedicated 409 error code.
-		for _, v := range plan.Violations {
-			if v.Code == ErrCodeAppMountNameConflict {
-				writeError(w, http.StatusConflict, ErrCodeAppMountNameConflict, v.Message,
-					map[string]interface{}{"violations": plan.Violations})
-				return false
-			}
-		}
-		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
-			"Upgrade plan failed validation checks",
-			map[string]interface{}{"violations": plan.Violations})
+	if writeUpgradePlanViolations(w, plan) {
 		return false
 	}
 	if plan.RequiresAcknowledgement() && !ackExec {
@@ -546,11 +588,11 @@ func (s *Server) validateUpgradeApplyPreconditions(
 			map[string]interface{}{"executableChanges": plan.ExecutableChanges})
 		return false
 	}
-	// If the upgrade adds or modifies a pre-start hook, require the same
+	// Any pre-start hook change (add, update, or remove) requires the same
 	// interactive session + project.manage_pre_start_hooks permission as direct
-	// hook creation (bypassing refuseAppManaged since upgrade owns app hooks).
+	// hook writes (bypassing refuseAppManaged since upgrade owns app hooks).
 	for _, ec := range plan.ExecutableChanges {
-		if ec.Kind == "pre_start_hook" && (ec.Op == projecttransfer.ItemOpAdd || ec.Op == projecttransfer.ItemOpUpdate) {
+		if ec.Kind == "pre_start_hook" {
 			userIdent, ok := s.requireSessionCredentialFor(w, ctx, authzop.ReasonGovernancePending)
 			if !ok {
 				return false

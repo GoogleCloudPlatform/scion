@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -232,11 +233,13 @@ func PlanUpgrade(
 		return nil, fmt.Errorf("plan target bundle: %w", err)
 	}
 
-	// Also build an ImportPlan for oldBundle (best-effort) so we can diff
-	// executable acknowledgements accurately.
+	// Also build an ImportPlan for oldBundle (best-effort) using the same
+	// mergedResolutions so renamed app templates/harness configs compare
+	// cleanly across upgrades.
 	var oldPlan *ImportPlan
 	if oldBundle != nil && oldBundle.Manifest != nil {
 		oldPlan, _ = Plan(oldBundle, ImportRequest{
+			Resolutions: mergedResolutions,
 			Application: &ApplicationImportOptions{Bind: true},
 		}, TargetFacts{})
 	}
@@ -876,10 +879,12 @@ func computeExecutableChanges(
 		})
 	}
 
-	// 2. Harness-config and template executable acknowledgements diff
-	oldAcks := ackSignatureMap(oldPlan)
-	newAcks := ackSignatureMap(newPlan)
-	ackKeys := unionKeys(oldAcks, newAcks)
+	// 2. Harness-config, template, and skill executable acknowledgements diff
+	oldAll := fileMapByPath(oldIdx.All)
+	newAll := fileMapByPath(newIdx.All)
+	oldAcks := ackSignatureMap(oldPlan, oldAll)
+	newAcks := ackSignatureMap(newPlan, newAll)
+	ackKeys := unionSliceKeys(oldAcks, newAcks)
 	for _, key := range ackKeys {
 		// Skip pre_start_hook and app_executables (handled specifically above/below),
 		// and skip plain project env_vars (handled by three-way EnvValues merge,
@@ -889,14 +894,16 @@ func computeExecutableChanges(
 			strings.HasPrefix(key, "env_vars:") {
 			continue
 		}
-		oSig, inOld := oldAcks[key]
-		nSig, inNew := newAcks[key]
-		if inOld && inNew && oSig == nSig {
+		oSigs, inOld := oldAcks[key]
+		nSigs, inNew := newAcks[key]
+		if inOld && inNew && slices.Equal(oSigs, nSigs) {
 			continue
 		}
 		kind := "template"
 		if strings.Contains(key, "harness-config/") {
 			kind = "harness_config"
+		} else if strings.Contains(key, "skill/") {
+			kind = "skill"
 		}
 		op := ItemOpUpdate
 		if !inOld {
@@ -955,8 +962,6 @@ func computeExecutableChanges(
 	}
 
 	// 4. New or changed binaries outside bin/ and scripts/ (design §4.4.1).
-	oldAll := fileMapByPath(oldIdx.All)
-	newAll := fileMapByPath(newIdx.All)
 	sortedBinaries := append([]string(nil), newBinaryPaths...)
 	sort.Strings(sortedBinaries)
 	for _, bp := range sortedBinaries {
@@ -991,15 +996,28 @@ func computeExecutableChanges(
 	return changes
 }
 
-func ackSignatureMap(p *ImportPlan) map[string]string {
-	m := make(map[string]string)
+func ackSignatureMap(p *ImportPlan, filesByPath map[string]projectbundle.FileEntry) map[string][]string {
+	m := make(map[string][]string)
 	if p == nil {
 		return m
 	}
 	for _, a := range p.Acknowledgements {
 		key := a.Kind + ":" + a.ItemID
-		sig := fmt.Sprintf("%s|%s|%s|%s", a.Title, a.Description, a.SHA256, strings.Join(a.Files, ","))
-		m[key] = sig
+		sortedFiles := append([]string(nil), a.Files...)
+		sort.Strings(sortedFiles)
+		fileSigs := make([]string, 0, len(sortedFiles))
+		for _, fp := range sortedFiles {
+			if fe, ok := filesByPath[fp]; ok {
+				fileSigs = append(fileSigs, fmt.Sprintf("%s:%s:%s", fp, fe.Mode, fe.SHA256))
+			} else {
+				fileSigs = append(fileSigs, fp)
+			}
+		}
+		sig := fmt.Sprintf("%s|%s|%s|%s", a.Title, a.Description, a.SHA256, strings.Join(fileSigs, ","))
+		m[key] = append(m[key], sig)
+	}
+	for k := range m {
+		sort.Strings(m[k])
 	}
 	return m
 }
@@ -1014,7 +1032,7 @@ func dataPlaneExecFiles(files []projectbundle.FileEntry) map[string]projectbundl
 	return m
 }
 
-func unionKeys(a, b map[string]string) []string {
+func unionSliceKeys(a, b map[string][]string) []string {
 	set := make(map[string]bool, len(a)+len(b))
 	for k := range a {
 		set[k] = true
