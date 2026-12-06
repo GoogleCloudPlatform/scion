@@ -2969,13 +2969,17 @@ func (m serverEndpointMode) hubListenPort(cfg *config.GlobalConfig) int {
 // fallbacks. cfg.Hub.Endpoint holds SCION_SERVER_HUB_ENDPOINT when it is set
 // (applied over the file value when the config loads), so the environment
 // check reads the variable and takes the value from cfg. A server that runs
-// only the Runtime Broker takes cfg.Hub.Endpoint, then legacyEndpoint.
+// only the Runtime Broker takes SCION_SERVER_HUB_ENDPOINT, then
+// cfg.Hub.Endpoint, then legacyEndpoint.
 func resolveHubEndpointFrom(cfg *config.GlobalConfig, m serverEndpointMode, legacyEndpoint string, logf func(string, ...any)) (string, hubEndpointSource) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 
 	if !m.hubEnabled {
+		if ep := os.Getenv(hubEndpointEnvVar); ep != "" {
+			return ep, hubEndpointSourceConfig
+		}
 		if cfg.Hub.Endpoint != "" {
 			return cfg.Hub.Endpoint, hubEndpointSourceConfig
 		}
