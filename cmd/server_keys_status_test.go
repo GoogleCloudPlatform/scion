@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -362,6 +363,79 @@ func TestServerKeysCheck_MigrationReaderKeyGuard(t *testing.T) {
 		assert.Equal(t, keysExitFailure, code)
 		_, statErr := os.Stat(absentDB)
 		assert.True(t, os.IsNotExist(statErr))
+	})
+
+	t.Run("treats pre-decode completed secret-hub-id-migration row as incomplete until reopened and completed", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		dbPath := filepath.Join(home, ".scion", "guard-predecode.db")
+
+		client, err := entc.OpenSQLite("file:"+dbPath+"?cache=shared", entc.PoolConfig{})
+		require.NoError(t, err)
+		cs := entadapter.NewCompositeStore(client)
+		t.Cleanup(func() { _ = cs.Close() })
+		require.NoError(t, migrateHubStore(ctx, cs, false))
+
+		// Overwrite the secret-hub-id-migration row to match a pre-decode
+		// completed row (simulating an upgraded host before the new Hub starts
+		// and runs SeedMaintenanceOperations to reopen it).
+		now := time.Now().UTC()
+		n, err := client.MaintenanceOperation.Update().
+			Where(maintenanceoperation.KeyEQ(entadapter.SecretHubIDMigrationKey)).
+			SetDescription(entadapter.SecretHubIDMigrationPreDecodeDescription).
+			SetStatus(store.MaintenanceStatusCompleted).
+			SetStartedAt(now).
+			SetCompletedAt(now).
+			SetStartedBy("admin@example.com").
+			Save(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		foreign, err := secret.NewLegacyValueCipher("test-only-predecode-dropped-key").Encrypt("predecode-secret-payload")
+		require.NoError(t, err)
+		_, err = cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000c005",
+			Key:            "GUARD_PREDECODE",
+			Scope:          store.ScopeUser,
+			ScopeID:        "guard-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: foreign,
+		})
+		require.NoError(t, err)
+
+		// Read-only check must fail closed (exit 2).
+		out, code, err := runKeys(t, "check", "--keyring-file", path, "--db", dbPath)
+		require.Error(t, err)
+		assert.Equal(t, keysExitInvalid, code)
+		assert.Contains(t, err.Error(), entadapter.SecretHubIDMigrationKey)
+		assert.Contains(t, err.Error(), "completed (pre-decode)")
+		assert.Contains(t, err.Error(), "decrypt_failed=1")
+		assertNoCmdKRSecret(t, out+err.Error())
+
+		// Read-only status must emit a warning.
+		out, code, err = runKeys(t, "status", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "Warning:")
+		assert.Contains(t, out, entadapter.SecretHubIDMigrationKey)
+		assert.Contains(t, out, "completed (pre-decode)")
+		assertNoCmdKRSecret(t, out)
+
+		// Once the upgraded Hub runs SeedMaintenanceOperations (replacing the
+		// pre-decode marker and reopening the row) and the decoding migration
+		// completes, both check and status pass cleanly.
+		require.NoError(t, cs.SeedMaintenanceOperations(ctx))
+		setSecretMigrationStatus(t, cs, store.MaintenanceStatusCompleted)
+
+		out, code, err = runKeys(t, "check", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "Keyring file is valid")
+
+		out, code, err = runKeys(t, "status", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.NotContains(t, out, "Warning:")
 	})
 }
 

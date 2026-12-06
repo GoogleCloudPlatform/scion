@@ -568,7 +568,7 @@ func seedPreDecodeSecretMigration(t *testing.T, s *MaintenanceStore, status stri
 	c := s.client.MaintenanceOperation.Create().
 		SetKey(SecretHubIDMigrationKey).
 		SetTitle("Secret Hub ID Namespace Migration").
-		SetDescription(secretHubIDMigrationPreDecodeDescription).
+		SetDescription(SecretHubIDMigrationPreDecodeDescription).
 		SetCategory(store.MaintenanceCategoryMigration).
 		SetStatus(status)
 	if status == store.MaintenanceStatusCompleted {
@@ -596,7 +596,7 @@ func TestSeedMaintenanceOperations_ReopensPreDecodeSecretMigrationOnce(t *testin
 	assert.Nil(t, op.CompletedAt)
 	assert.Empty(t, op.StartedBy, "the earlier run's starter must be cleared")
 	assert.Empty(t, op.Result, "the earlier run's result must be cleared")
-	assert.NotEqual(t, secretHubIDMigrationPreDecodeDescription, op.Description, "the one-time marker must be replaced")
+	assert.NotEqual(t, SecretHubIDMigrationPreDecodeDescription, op.Description, "the one-time marker must be replaced")
 
 	// It completes again under this release; a later start leaves it alone.
 	now := time.Now().UTC()
@@ -607,6 +607,22 @@ func TestSeedMaintenanceOperations_ReopensPreDecodeSecretMigrationOnce(t *testin
 	op, err = s.GetMaintenanceOperation(ctx, SecretHubIDMigrationKey)
 	require.NoError(t, err)
 	assert.Equal(t, store.MaintenanceStatusCompleted, op.Status, "a second start must not reopen it")
+}
+
+func TestIsPreDecodeSecretMigration(t *testing.T) {
+	assert.False(t, IsPreDecodeSecretMigration(nil))
+	assert.False(t, IsPreDecodeSecretMigration(&store.MaintenanceOperation{
+		Key:         "other-migration",
+		Description: SecretHubIDMigrationPreDecodeDescription,
+	}))
+	assert.True(t, IsPreDecodeSecretMigration(&store.MaintenanceOperation{
+		Key:         SecretHubIDMigrationKey,
+		Description: SecretHubIDMigrationPreDecodeDescription,
+	}))
+	assert.False(t, IsPreDecodeSecretMigration(&store.MaintenanceOperation{
+		Key:         SecretHubIDMigrationKey,
+		Description: "current post-decode description",
+	}))
 }
 
 // TestSeedMaintenanceOperations_PreDecodeSecretMigrationNotCompleted: a
@@ -623,7 +639,7 @@ func TestSeedMaintenanceOperations_PreDecodeSecretMigrationNotCompleted(t *testi
 			op, err := s.GetMaintenanceOperation(ctx, SecretHubIDMigrationKey)
 			require.NoError(t, err)
 			assert.Equal(t, status, op.Status)
-			assert.NotEqual(t, secretHubIDMigrationPreDecodeDescription, op.Description)
+			assert.NotEqual(t, SecretHubIDMigrationPreDecodeDescription, op.Description)
 		})
 	}
 }

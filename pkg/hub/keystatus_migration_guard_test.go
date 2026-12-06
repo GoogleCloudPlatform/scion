@@ -15,12 +15,14 @@
 package hub
 
 import (
+	"context"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEvaluateStoredValueMigrationGuard(t *testing.T) {
@@ -94,4 +96,67 @@ func TestEvaluateStoredValueMigrationGuard(t *testing.T) {
 		assert.Contains(t, msg, "missing from the keyring")
 		assert.Contains(t, msg, "legacy")
 	})
+}
+
+type stubMaintenanceStore struct {
+	store.MaintenanceStore
+	op  *store.MaintenanceOperation
+	err error
+}
+
+func (s stubMaintenanceStore) GetMaintenanceOperation(_ context.Context, _ string) (*store.MaintenanceOperation, error) {
+	return s.op, s.err
+}
+
+func TestStoredValueMigrationStatus(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("not found fails closed", func(t *testing.T) {
+		status, completed, err := storedValueMigrationStatus(ctx, stubMaintenanceStore{err: store.ErrNotFound})
+		require.NoError(t, err)
+		assert.Equal(t, "not_found", status)
+		assert.False(t, completed)
+	})
+
+	t.Run("pre-decode completed row is treated as incomplete", func(t *testing.T) {
+		status, completed, err := storedValueMigrationStatus(ctx, stubMaintenanceStore{
+			op: &store.MaintenanceOperation{
+				Key:         entadapter.SecretHubIDMigrationKey,
+				Status:      store.MaintenanceStatusCompleted,
+				Description: entadapter.SecretHubIDMigrationPreDecodeDescription,
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "completed (pre-decode)", status)
+		assert.False(t, completed)
+	})
+
+	t.Run("post-decode completed row is complete", func(t *testing.T) {
+		status, completed, err := storedValueMigrationStatus(ctx, stubMaintenanceStore{
+			op: &store.MaintenanceOperation{
+				Key:         entadapter.SecretHubIDMigrationKey,
+				Status:      store.MaintenanceStatusCompleted,
+				Description: "Migrates hub-scoped secrets and decodes values.",
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.MaintenanceStatusCompleted, status)
+		assert.True(t, completed)
+	})
+}
+
+func TestCheckStoredValueMigrationFromReport_RequiresAudit(t *testing.T) {
+	_, err := CheckStoredValueMigrationFromReport(
+		context.Background(),
+		stubMaintenanceStore{
+			op: &store.MaintenanceOperation{
+				Key:    entadapter.SecretHubIDMigrationKey,
+				Status: store.MaintenanceStatusPending,
+			},
+		},
+		nil,
+		KeyStatusReport{Audit: KeyStatusAudit{Ran: false}},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "audit")
 }

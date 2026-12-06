@@ -41,7 +41,8 @@ type StoredValueMigrationGuard struct {
 	Blocked bool
 	// MigrationStatus is the status of the secret-hub-id-migration
 	// maintenance operation ("pending", "running", "failed", "completed",
-	// or "not_found" when the row has not been seeded).
+	// "completed (pre-decode)" for a pre-decode row awaiting reopen, or
+	// "not_found" when the row has not been seeded).
 	MigrationStatus string
 	// UnreadablePayloads is the count of stored secret payloads that failed
 	// decryption because a needed reader key is absent or mismatched
@@ -88,8 +89,10 @@ func isMissingReaderFailureKind(kind string) bool {
 
 // storedValueMigrationStatus reads the status of the Hub's stored-value
 // backend migration (secret-hub-id-migration) from st. A missing row is
-// reported as ("not_found", false, nil) so the guard fails closed until the
-// migration is explicitly marked completed.
+// reported as ("not_found", false, nil), and a completed row still carrying
+// the pre-decode marker (awaiting SeedMaintenanceOperations on Hub startup)
+// is reported as ("completed (pre-decode)", false, nil), so the guard fails
+// closed until the decoding migration is explicitly marked completed.
 func storedValueMigrationStatus(ctx context.Context, st store.MaintenanceStore) (status string, completed bool, err error) {
 	op, err := st.GetMaintenanceOperation(ctx, entadapter.SecretHubIDMigrationKey)
 	if errors.Is(err, store.ErrNotFound) {
@@ -97,6 +100,9 @@ func storedValueMigrationStatus(ctx context.Context, st store.MaintenanceStore) 
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("reading %s maintenance status: %w", entadapter.SecretHubIDMigrationKey, err)
+	}
+	if op.Status == store.MaintenanceStatusCompleted && entadapter.IsPreDecodeSecretMigration(op) {
+		return "completed (pre-decode)", false, nil
 	}
 	return op.Status, op.Status == store.MaintenanceStatusCompleted, nil
 }
@@ -141,9 +147,13 @@ func CheckStoredValueMigrationReaderKeys(ctx context.Context, st store.Store, c 
 // CheckStoredValueMigrationFromReport evaluates the same reader-key guard as
 // CheckStoredValueMigrationReaderKeys using an already-computed KeyStatusReport
 // (avoiding a second full payload scan in `scion server keys status`).
+// report.Audit.Ran must be true when st is non-nil.
 func CheckStoredValueMigrationFromReport(ctx context.Context, st store.MaintenanceStore, c *secret.ValueCipher, report KeyStatusReport) (StoredValueMigrationGuard, error) {
 	if st == nil {
 		return StoredValueMigrationGuard{}, nil
+	}
+	if !report.Audit.Ran {
+		return StoredValueMigrationGuard{}, errors.New("key status report has no encryption audit")
 	}
 	status, completed, err := storedValueMigrationStatus(ctx, st)
 	if err != nil {
