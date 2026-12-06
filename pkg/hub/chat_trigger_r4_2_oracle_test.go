@@ -439,6 +439,33 @@ func TestChatTriggerR4_2_BrokerInbound_EmitsOnceWhenBound(t *testing.T) {
 	}
 	require.NotNil(t, nativeEv)
 	assert.Equal(t, "user", nativeEv.Origin, "non-broker/native emit must stay origin=user, never bridge")
+
+	// 6b. rev10049 O1: IsBridgeSender=true on a native conversation surface MUST
+	// still derive origin="user" (pins convSurface != "native" guard at chat_trigger_emit.go:428).
+	nativeBridgeMsgID := uuid.NewString()
+	env.srv.emitChatTriggerEvent(context.Background(), chatTriggerEmitInput{
+		ProjectID:      env.project.ID,
+		ConversationID: nativeConv.ID,
+		MessageID:      nativeBridgeMsgID,
+		Body:           "bridge flag on native surface",
+		SenderKind:     "user",
+		SenderID:       env.owner.ID,
+		SenderSlug:     env.owner.Email,
+		SenderName:     env.owner.DisplayName,
+		IsBridgeSender: true,
+	})
+	evs = env.listChatEvents(t)
+	require.Len(t, evs, 3)
+	var nativeBridgeEv *store.TriggerEvent
+	for i := range evs {
+		if evs[i].DedupKey == nativeBridgeMsgID {
+			nativeBridgeEv = &evs[i]
+			break
+		}
+	}
+	require.NotNil(t, nativeBridgeEv)
+	assert.Equal(t, "user", nativeBridgeEv.Origin, "IsBridgeSender=true on native surface must stay origin=user, never bridge")
+	assert.Equal(t, "user", nativeBridgeEv.Attributes["origin"])
 }
 
 // TestChatTriggerR4_2_BrokerInboundRouted_EmitsOnceNoDoubleEmit is the R4-2
