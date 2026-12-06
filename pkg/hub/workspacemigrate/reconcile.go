@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // launchWorker runs fn on a goroutine tracked by s.wg using s.baseCtx. If
@@ -86,7 +87,7 @@ func (s *Service) withLeaseRenewal(parent context.Context, migID, leaseToken str
 	return workCtx, stop
 }
 
-func (s *Service) escalateNeedsAttention(ctx context.Context, mig *store.ProjectWorkspaceMigration, _ Paths, errCode, detail string) {
+func (s *Service) escalateNeedsAttention(ctx context.Context, mig *store.ProjectWorkspaceMigration, errCode, detail string) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -170,13 +171,13 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 	}
 	paths, err := s.deps.ResolvePaths(ctx, project, mig.PreserveAs)
 	if err != nil {
-		s.escalateNeedsAttention(ctx, mig, Paths{}, "resume_resolve_paths_failed", fmt.Sprintf("resolve paths on resume: %v", err))
+		s.escalateNeedsAttention(ctx, mig, "resume_resolve_paths_failed", fmt.Sprintf("resolve paths on resume: %v", err))
 		return
 	}
 
 	moveState, err := s.mover().InspectMoveState(ctx, paths)
 	if err != nil {
-		s.escalateNeedsAttention(ctx, mig, paths, "resume_inspect_failed",
+		s.escalateNeedsAttention(ctx, mig, "resume_inspect_failed",
 			fmt.Sprintf("inspect disk state on resume (source=%s, dest=%s): %v", paths.Source, paths.Dest, err))
 		return
 	}
@@ -221,7 +222,7 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			}
 			s.commitAndPublish(ctx, project, mig, paths, resumeRawRemote(project, mig))
 		default:
-			s.escalateNeedsAttention(ctx, mig, paths, "resume_ambiguous_state",
+			s.escalateNeedsAttention(ctx, mig, "resume_ambiguous_state",
 				fmt.Sprintf("ambiguous workspace state on resume from moving (source=%s, dest=%s)", paths.Source, paths.Dest))
 		}
 
@@ -233,7 +234,7 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 		case MoveStateNotStarted:
 			s.markFailed(ctx, mig, "lease_expired", "worker lease expired and workspace is still at source")
 		default:
-			s.escalateNeedsAttention(ctx, mig, paths, "resume_ambiguous_state",
+			s.escalateNeedsAttention(ctx, mig, "resume_ambiguous_state",
 				fmt.Sprintf("ambiguous workspace state on resume from committing (source=%s, dest=%s)", paths.Source, paths.Dest))
 		}
 
@@ -261,24 +262,30 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			}
 			s.rollback(ctx, project, mig, paths, errCode, cause)
 		default:
-			s.escalateNeedsAttention(ctx, mig, paths, "resume_ambiguous_state",
+			s.escalateNeedsAttention(ctx, mig, "resume_ambiguous_state",
 				fmt.Sprintf("ambiguous workspace state on resume from rolling_back (source=%s, dest=%s)", paths.Source, paths.Dest))
 		}
 	}
 }
 
-// resumeRawRemote returns the best raw remote input for DeriveGitConfig when
-// resuming a migration after a crash. For a git shared project whose existing
-// clone-url label already carries an SSH scheme matching mig.GitRemote, it
-// preserves that raw remote so SSH clone URLs survive crash recovery.
+// resumeRawRemote returns the best credential-stripped raw remote input for
+// DeriveGitConfig when resuming a migration after a crash. It prefers
+// mig.GitRemote whenever it carries a scheme or SCP syntax (preserving SSH/SCP
+// remotes for non-git projects and explicit SSH overrides), and falls back to
+// project.Labels[store.LabelCloneURL] only when mig.GitRemote is a schemeless
+// canonical value (rows written before raw remote persistence).
 func resumeRawRemote(project *store.Project, mig *store.ProjectWorkspaceMigration) string {
+	stored := strings.TrimSpace(mig.GitRemote)
+	if stored != "" && !isSchemelessCanonicalRemote(stored) {
+		return util.StripGitURLCredentials(stored)
+	}
 	if project != nil && project.Labels != nil {
-		if cloneURL := project.Labels[store.LabelCloneURL]; cloneURL != "" &&
-			normalizeRemoteForCompare(cloneURL) == normalizeRemoteForCompare(mig.GitRemote) {
-			return cloneURL
+		if cloneURL := strings.TrimSpace(project.Labels[store.LabelCloneURL]); cloneURL != "" &&
+			normalizeRemoteForCompare(cloneURL) == normalizeRemoteForCompare(stored) {
+			return util.StripGitURLCredentials(cloneURL)
 		}
 	}
-	return mig.GitRemote
+	return stored
 }
 
 // Resolve handles an admin's resolution of a migration stuck in needs_attention:
@@ -352,7 +359,7 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 
 	paths, err := s.deps.ResolvePaths(rbBaseCtx, project, acquired.PreserveAs)
 	if err != nil {
-		s.escalateNeedsAttention(rbBaseCtx, acquired, Paths{}, "rollback_failed",
+		s.escalateNeedsAttention(rbBaseCtx, acquired, "rollback_failed",
 			fmt.Sprintf("retry resolve paths failed: %v", err))
 		return acquired, nil
 	}

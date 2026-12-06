@@ -1184,3 +1184,199 @@ func TestCommitAndPublish_GitSharedProjectRemoteAndBranchPreserved(t *testing.T)
 		}
 	})
 }
+
+// TestCrashResume_PreservesSSHRemoteParityWithStraightThrough verifies that
+// crashing after os.Rename and resuming via Reconcile commits the exact same
+// project.GitRemote, clone-url label, and agent GitClone.URL as a
+// straight-through Start for:
+//  1. non-git shared-plain projects started with git@ or ssh:// remotes;
+//  2. git shared-plain projects with absent or https clone-url labels started
+//     with an explicit git@ or ssh:// remote.
+//
+// It also verifies that embedded URL credentials are never persisted in
+// mig.GitRemote.
+func TestCrashResume_PreservesSSHRemoteParityWithStraightThrough(t *testing.T) {
+	ctx := context.Background()
+	normRemote := "github.com/org/repo"
+	branch := "main"
+
+	deriveSSH := func(raw, br string) (string, map[string]string, *api.GitCloneConfig) {
+		stripped := strings.TrimSpace(raw)
+		cloneURL := "https://" + normRemote + ".git"
+		if strings.HasPrefix(stripped, "git@") || strings.HasPrefix(stripped, "ssh://") {
+			cloneURL = stripped
+		}
+		depth := 1
+		return normRemote, map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      cloneURL,
+			store.LabelDefaultBranch: br,
+		}, &api.GitCloneConfig{URL: cloneURL, Branch: br, Depth: &depth}
+	}
+
+	type scenario struct {
+		name           string
+		projGitRemote  string
+		projCloneLabel string
+		reqRemote      string
+		wantCloneURL   string
+	}
+	scenarios := []scenario{
+		{
+			name:         "non-git project with scp git@ remote",
+			reqRemote:    "git@github.com:org/repo.git",
+			wantCloneURL: "git@github.com:org/repo.git",
+		},
+		{
+			name:         "non-git project with ssh:// remote",
+			reqRemote:    "ssh://git@github.com/org/repo.git",
+			wantCloneURL: "ssh://git@github.com/org/repo.git",
+		},
+		{
+			name:          "git project without clone-url label and explicit scp git@ remote",
+			projGitRemote: normRemote,
+			reqRemote:     "git@github.com:org/repo.git",
+			wantCloneURL:  "git@github.com:org/repo.git",
+		},
+		{
+			name:           "git project with https clone-url label and explicit ssh:// remote",
+			projGitRemote:  normRemote,
+			projCloneLabel: "https://github.com/org/repo.git",
+			reqRemote:      "ssh://git@github.com/org/repo.git",
+			wantCloneURL:   "ssh://git@github.com/org/repo.git",
+		},
+	}
+
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			// 1. Straight-through Start baseline.
+			msBase, projBase, pathsBase := setupFixture(t, false)
+			if sc.projGitRemote != "" {
+				projBase.GitRemote = sc.projGitRemote
+				projBase.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+			}
+			if sc.projCloneLabel != "" {
+				projBase.Labels[store.LabelCloneURL] = sc.projCloneLabel
+			}
+			agBase := &store.Agent{
+				ID:            uuid.New().String(),
+				ProjectID:     projBase.ID,
+				Slug:          "ag-1",
+				Name:          "ag-1",
+				AppliedConfig: &store.AgentAppliedConfig{Workspace: pathsBase.Source},
+			}
+			msBase.agents[agBase.ID] = agBase
+			svcBase := newTestService(msBase, pathsBase, nil)
+			svcBase.deps.DeriveGitConfig = deriveSSH
+			resBase, err := svcBase.Start(ctx, projBase, "user-1", Request{
+				TargetMode:    string(store.SharingModeClonePerAgent),
+				GitRemote:     sc.reqRemote,
+				DefaultBranch: branch,
+			})
+			if err != nil || resBase.Migration.State != store.WorkspaceMigrationStateCompleted {
+				t.Fatalf("straight-through Start: res=%+v err=%v", resBase, err)
+			}
+			gotBaseProj, _ := msBase.GetProject(ctx, projBase.ID)
+
+			// 2. Crash-resume path: Start persists the migration row, rename
+			// finishes on disk, and the worker dies before commit (simulated by
+			// failing commit after cancelling/expiring lease and leaving row in
+			// moving/committing).
+			msCrash, projCrash, pathsCrash := setupFixture(t, false)
+			if sc.projGitRemote != "" {
+				projCrash.GitRemote = sc.projGitRemote
+				projCrash.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+			}
+			if sc.projCloneLabel != "" {
+				projCrash.Labels[store.LabelCloneURL] = sc.projCloneLabel
+			}
+			agCrash := &store.Agent{
+				ID:            uuid.New().String(),
+				ProjectID:     projCrash.ID,
+				Slug:          "ag-1",
+				Name:          "ag-1",
+				AppliedConfig: &store.AgentAppliedConfig{Workspace: pathsCrash.Source},
+			}
+			msCrash.agents[agCrash.ID] = agCrash
+
+			// Start with an async service whose Shutdown cancels immediately
+			// after Move completes (before commit), simulating a hub crash
+			// post-rename while preserving the exact row Start persisted.
+			movedCh := make(chan struct{})
+			crashCtx, cancelCrash := context.WithCancel(ctx)
+			hm := &hookMoveMover{
+				onMove: func(mctx context.Context, p Paths) (bool, error) {
+					moved, err := (OSMover{}).Move(mctx, p)
+					cancelCrash()
+					close(movedCh)
+					return moved, err
+				},
+			}
+			svcStart := NewService(Deps{
+				Projects:   msCrash,
+				Agents:     msCrash,
+				Migrations: msCrash,
+				ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+					return pathsCrash, nil
+				},
+				DeriveGitConfig: deriveSSH,
+				Mover:           hm,
+				SyncExecution:   true,
+			})
+			startRes, err := svcStart.Start(crashCtx, projCrash, "user-1", Request{
+				TargetMode:    string(store.SharingModeClonePerAgent),
+				GitRemote:     sc.reqRemote,
+				DefaultBranch: branch,
+			})
+			if err != nil {
+				t.Fatalf("crash Start: %v", err)
+			}
+			<-movedCh
+			if startRes.Migration.State != store.WorkspaceMigrationStateMoving {
+				t.Fatalf("expected row stranded in moving after simulated crash, got %q", startRes.Migration.State)
+			}
+
+			// Reconcile on a fresh Service after lease expiry.
+			svcResume := newTestService(msCrash, pathsCrash, nil)
+			svcResume.deps.DeriveGitConfig = deriveSSH
+			svcResume.deps.Now = func() time.Time { return time.Now().UTC().Add(time.Minute) }
+			n, err := svcResume.Reconcile(ctx)
+			if err != nil || n != 1 {
+				t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+			}
+			gotCrashProj, _ := msCrash.GetProject(ctx, projCrash.ID)
+
+			// Assert exact parity with straight-through Start.
+			if gotCrashProj.GitRemote != gotBaseProj.GitRemote || gotCrashProj.GitRemote != normRemote {
+				t.Fatalf("GitRemote mismatch: resume=%q straight=%q want=%q", gotCrashProj.GitRemote, gotBaseProj.GitRemote, normRemote)
+			}
+			if gotCrashProj.Labels[store.LabelCloneURL] != gotBaseProj.Labels[store.LabelCloneURL] || gotCrashProj.Labels[store.LabelCloneURL] != sc.wantCloneURL {
+				t.Fatalf("clone-url mismatch: resume=%q straight=%q want=%q", gotCrashProj.Labels[store.LabelCloneURL], gotBaseProj.Labels[store.LabelCloneURL], sc.wantCloneURL)
+			}
+			if agCrash.AppliedConfig.GitClone == nil || agBase.AppliedConfig.GitClone == nil ||
+				agCrash.AppliedConfig.GitClone.URL != agBase.AppliedConfig.GitClone.URL || agCrash.AppliedConfig.GitClone.URL != sc.wantCloneURL {
+				t.Fatalf("agent GitClone.URL mismatch: resume=%+v straight=%+v want=%q", agCrash.AppliedConfig.GitClone, agBase.AppliedConfig.GitClone, sc.wantCloneURL)
+			}
+		})
+	}
+
+	t.Run("credentials are stripped before persisting mig.GitRemote", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		svc := newTestService(ms, paths, nil)
+		svc.deps.DeriveGitConfig = deriveSSH
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:    string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://user:tok@github.com/org/repo.git",
+			DefaultBranch: branch,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if strings.Contains(res.Migration.GitRemote, "user") || strings.Contains(res.Migration.GitRemote, "tok") || strings.Contains(res.Migration.GitRemote, "@") {
+			t.Fatalf("persisted mig.GitRemote leaked credentials: %q", res.Migration.GitRemote)
+		}
+		if res.Migration.GitRemote != "https://github.com/org/repo.git" {
+			t.Fatalf("persisted mig.GitRemote = %q, want %q", res.Migration.GitRemote, "https://github.com/org/repo.git")
+		}
+	})
+}

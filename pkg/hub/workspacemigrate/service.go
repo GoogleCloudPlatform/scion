@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // Service orchestrates preflight, claim, move, commit, rollback, resume, and
@@ -227,11 +228,15 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 
 	now := s.now()
 	leaseExp := now.Add(s.leaseTTL())
+	storedRemote := util.StripGitURLCredentials(strings.TrimSpace(rawRemote))
+	if storedRemote == "" {
+		storedRemote = normRemote
+	}
 	mig := &store.ProjectWorkspaceMigration{
 		ProjectID:        project.ID,
 		FromMode:         string(project.SharingMode()),
 		ToMode:           req.TargetMode,
-		GitRemote:        normRemote,
+		GitRemote:        storedRemote,
 		DefaultBranch:    resolvedBranch,
 		PreserveAs:       req.PreserveAs,
 		State:            store.WorkspaceMigrationStateClaimed,
@@ -590,7 +595,7 @@ func (s *Service) rollback(ctx context.Context, project *store.Project, mig *sto
 
 	if rbErr != nil {
 		// Rollback failed: keep the claim held in needs_attention with both paths.
-		s.escalateNeedsAttention(ctx, mig, paths, "rollback_failed",
+		s.escalateNeedsAttention(ctx, mig, "rollback_failed",
 			fmt.Sprintf("original error (%s): %v; rollback failed (source=%s, dest=%s): %v",
 				errCode, cause, paths.Source, paths.Dest, rbErr))
 		return
