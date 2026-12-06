@@ -27,12 +27,24 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	smpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// ErrSecretLockBusy is returned when a secret mutation (Set, Delete, or
+// migration) cannot acquire the per-secret mutation lock before the wait
+// timeout expires. It never contains secret values.
+var ErrSecretLockBusy = errors.New("secret is busy with another write or migration; retry")
+
+const (
+	secretLockStripes          = 256
+	defaultSecretLockTimeout   = 10 * time.Second
+	defaultSecretLockPollDelay = 25 * time.Millisecond
 )
 
 // GCPBackend implements SecretBackend using a hybrid approach:
@@ -45,6 +57,11 @@ type GCPBackend struct {
 	replicationLocations []string
 	mu                   sync.RWMutex
 	hubName              string
+
+	secretLocksOnce  sync.Once
+	secretLocks      [secretLockStripes]chan struct{}
+	lockWaitTimeout  time.Duration // zero uses defaultSecretLockTimeout (overridable in tests)
+	lockPollInterval time.Duration // zero uses defaultSecretLockPollDelay (overridable in tests)
 }
 
 // NewGCPBackend creates a GCPBackend with a real GCP Secret Manager client.
@@ -325,7 +342,110 @@ func (b *GCPBackend) buildReplication() *smpb.Replication {
 	}
 }
 
+// secretSemaphore returns the in-process semaphore stripe for objID, lazily
+// initializing the stripe array so zero-value or test-constructed GCPBackend
+// structs never panic.
+func (b *GCPBackend) secretSemaphore(objID int32) chan struct{} {
+	b.secretLocksOnce.Do(func() {
+		for i := range b.secretLocks {
+			b.secretLocks[i] = make(chan struct{}, 1)
+		}
+	})
+	return b.secretLocks[uint32(objID)%uint32(len(b.secretLocks))]
+}
+
+// acquireSecretLock serializes Secret Manager and DB mutations for a single
+// secret across both concurrent goroutines in this Hub process (including
+// SQLite) and multiple Hub replicas on PostgreSQL via store.LockSecretMutation.
+// Both the in-process semaphore wait and the cross-replica advisory lock wait
+// share ctx cancellation and a bounded wait timeout, returning
+// ErrSecretLockBusy on timeout.
+func (b *GCPBackend) acquireSecretLock(ctx context.Context, name, scope, scopeID string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	smName := b.gcpSecretName(name, scope, scopeID)
+	objID := store.StableProjectHash(smName)
+	sem := b.secretSemaphore(objID)
+
+	waitTimeout := b.lockWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultSecretLockTimeout
+	}
+	pollInterval := b.lockPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultSecretLockPollDelay
+	}
+
+	deadline := time.NewTimer(waitTimeout)
+	defer deadline.Stop()
+
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-deadline.C:
+		return nil, ErrSecretLockBusy
+	}
+
+	releaseLocal := func() { <-sem }
+
+	locker, ok := b.store.(store.AdvisoryLocker)
+	if !ok {
+		return releaseLocal, nil
+	}
+
+	pollTimer := time.NewTimer(pollInterval)
+	if !pollTimer.Stop() {
+		select {
+		case <-pollTimer.C:
+		default:
+		}
+	}
+	defer pollTimer.Stop()
+
+	for {
+		acquired, releaseAdvisory, err := locker.TryAdvisoryLockObject(ctx, store.LockSecretMutation, objID)
+		if err != nil {
+			releaseLocal()
+			return nil, fmt.Errorf("acquire secret mutation advisory lock: %w", err)
+		}
+		if acquired {
+			return func() {
+				if releaseAdvisory != nil {
+					if releaseErr := releaseAdvisory(); releaseErr != nil {
+						slog.Warn("Failed to release secret mutation advisory lock",
+							"name", name, "scope", scope, "error", releaseErr)
+					}
+				}
+				releaseLocal()
+			}, nil
+		}
+		if releaseAdvisory != nil {
+			_ = releaseAdvisory()
+		}
+
+		pollTimer.Reset(pollInterval)
+		select {
+		case <-ctx.Done():
+			releaseLocal()
+			return nil, ctx.Err()
+		case <-deadline.C:
+			releaseLocal()
+			return nil, ErrSecretLockBusy
+		case <-pollTimer.C:
+		}
+	}
+}
+
 func (b *GCPBackend) Set(ctx context.Context, input *SetSecretInput) (bool, *SecretMeta, error) {
+	release, err := b.acquireSecretLock(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return false, nil, err
+	}
+	defer release()
+
 	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
 	fullName := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
 
@@ -379,6 +499,19 @@ var errSecretMetadataStore = errors.New("failed to store secret metadata")
 // on a store error during the switch. No error it returns carries a value,
 // reference, or version name.
 func (b *GCPBackend) SetVerifiedIfMatches(ctx context.Context, input *SetSecretInput, expected store.SecretRefCondition) (bool, error) {
+	release, err := b.acquireSecretLock(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return b.setVerifiedIfMatchesLocked(ctx, input, expected)
+}
+
+// setVerifiedIfMatchesLocked is the lock-held implementation of
+// SetVerifiedIfMatches, called by MigrateLocalToGCP while already holding the
+// per-secret mutation lock across its read -> decode -> SM write -> verify ->
+// DB CAS critical section.
+func (b *GCPBackend) setVerifiedIfMatchesLocked(ctx context.Context, input *SetSecretInput, expected store.SecretRefCondition) (bool, error) {
 	fullName, err := b.writeAndVerifySM(ctx, input)
 	if err != nil {
 		return false, err
@@ -627,6 +760,12 @@ func (b *GCPBackend) UpdateMeta(ctx context.Context, input *UpdateMetaInput) (*S
 }
 
 func (b *GCPBackend) Delete(ctx context.Context, name, scope, scopeID string) error {
+	release, err := b.acquireSecretLock(ctx, name, scope, scopeID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	// Delete the current hub-prefixed name. A failure here (other than
 	// NotFound) is always fatal: this is the name new writes actually use.
 	prefixedName := b.gcpSecretName(name, scope, scopeID)
