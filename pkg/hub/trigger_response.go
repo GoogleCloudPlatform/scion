@@ -189,33 +189,46 @@ type TriggerNotifySpec struct {
 	AgentName  string   `json:"agentName,omitempty"`
 }
 
+// TriggerLintWarning is an advisory (non-blocking) authoring warning returned
+// on trigger create/update responses (e.g. dyn() on a declared object type,
+// ptone/scion#10022). It never prevents a trigger from being saved or run.
+type TriggerLintWarning struct {
+	Slot    string `json:"slot"`
+	Element int    `json:"element,omitempty"`
+	Code    string `json:"code"`
+	Line    int    `json:"line,omitempty"`
+	Column  int    `json:"column,omitempty"`
+	Message string `json:"message"`
+}
+
 // TriggerResponse is the API representation of a trigger definition.
 type TriggerResponse struct {
-	ID                      string              `json:"id"`
-	ProjectID               string              `json:"projectId"`
-	Name                    string              `json:"name"`
-	Description             string              `json:"description,omitempty"`
-	Source                  TriggerSourceSpec   `json:"source"`
-	Match                   TriggerMatchSpec    `json:"match"`
-	Action                  TriggerActionSpec   `json:"action,omitzero"`
-	Actions                 []TriggerActionSpec `json:"actions"`
-	ActionsBroken           bool                `json:"actionsBroken,omitempty"`
-	Subject                 TriggerSubjectSpec  `json:"subject"`
-	MaxFiresPerMinute       int                 `json:"maxFiresPerMinute,omitempty"`
-	MaxConcurrentDispatches int                 `json:"maxConcurrentDispatches,omitempty"`
-	IncludeAgentMessages    bool                `json:"includeAgentMessages,omitempty"`
-	Notify                  *TriggerNotifySpec  `json:"notify,omitempty"`
-	Status                  string              `json:"status"`
-	StatusReason            string              `json:"statusReason,omitempty"`
-	AuthorizationRevision   int                 `json:"authorizationRevision"`
-	LastFireAt              *time.Time          `json:"lastFireAt,omitempty"`
-	LastFireStatus          string              `json:"lastFireStatus,omitempty"`
-	LastFireError           string              `json:"lastFireError,omitempty"`
-	FireCount               int                 `json:"fireCount"`
-	ErrorCount              int                 `json:"errorCount"`
-	CreatedBy               string              `json:"createdBy,omitempty"`
-	CreatedAt               time.Time           `json:"createdAt"`
-	UpdatedAt               time.Time           `json:"updatedAt"`
+	ID                      string               `json:"id"`
+	ProjectID               string               `json:"projectId"`
+	Name                    string               `json:"name"`
+	Description             string               `json:"description,omitempty"`
+	Source                  TriggerSourceSpec    `json:"source"`
+	Match                   TriggerMatchSpec     `json:"match"`
+	Action                  TriggerActionSpec    `json:"action,omitzero"`
+	Actions                 []TriggerActionSpec  `json:"actions"`
+	ActionsBroken           bool                 `json:"actionsBroken,omitempty"`
+	Subject                 TriggerSubjectSpec   `json:"subject"`
+	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute,omitempty"`
+	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches,omitempty"`
+	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
+	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
+	Status                  string               `json:"status"`
+	StatusReason            string               `json:"statusReason,omitempty"`
+	AuthorizationRevision   int                  `json:"authorizationRevision"`
+	LastFireAt              *time.Time           `json:"lastFireAt,omitempty"`
+	LastFireStatus          string               `json:"lastFireStatus,omitempty"`
+	LastFireError           string               `json:"lastFireError,omitempty"`
+	FireCount               int                  `json:"fireCount"`
+	ErrorCount              int                  `json:"errorCount"`
+	Warnings                []TriggerLintWarning `json:"warnings,omitempty"`
+	CreatedBy               string               `json:"createdBy,omitempty"`
+	CreatedAt               time.Time            `json:"createdAt"`
+	UpdatedAt               time.Time            `json:"updatedAt"`
 }
 
 // ListTriggersResponse is the paginated response of GET /triggers.

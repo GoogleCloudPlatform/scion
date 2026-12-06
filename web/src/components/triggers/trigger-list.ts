@@ -36,6 +36,7 @@ import {
   hasNonCelTriggerRules,
   parseTriggerDialectCapabilities,
   parseTriggerRuleRowErrors,
+  parseTriggerSubjectError,
   type ListTriggerEventsResponse,
   type ListTriggersResponse,
   type ProjectAgentOption,
@@ -111,6 +112,7 @@ export class ScionTriggerList extends LitElement {
   @state() private saving = false;
   @state() private formError: string | null = null;
   @state() private whereRowErrors: Record<number, TriggerRuleRowError> = {};
+  @state() private subjectError: TriggerRuleRowError | null = null;
 
   @state() private formName = '';
   @state() private formDescription = '';
@@ -327,6 +329,27 @@ export class ScionTriggerList extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 0.625rem;
+      }
+
+      .inline-rule-error {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.375rem;
+        font-size: 0.75rem;
+        color: var(--sl-color-danger-700);
+        background: var(--sl-color-danger-50);
+        border: 1px solid var(--sl-color-danger-200);
+        border-radius: var(--scion-radius-sm);
+        padding: 0.375rem 0.5rem;
+        margin-top: 0.375rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .inline-rule-error-pos {
+        font-family: var(--scion-font-mono);
+        font-weight: 600;
+        flex-shrink: 0;
       }
 
       .palette-group-label {
@@ -548,6 +571,7 @@ export class ScionTriggerList extends LitElement {
     this.createRedirectBypassed = false;
     this.formError = null;
     this.whereRowErrors = {};
+    this.subjectError = null;
     this.formAuthoringValid = true;
     this.formAuthoringErrors = [];
 
@@ -595,6 +619,7 @@ export class ScionTriggerList extends LitElement {
     this.formPresetId = '';
     this.formError = null;
     this.whereRowErrors = {};
+    this.subjectError = null;
     this.formAuthoringValid = true;
     this.formAuthoringErrors = [];
 
@@ -1024,6 +1049,7 @@ export class ScionTriggerList extends LitElement {
     this.saving = true;
     this.formError = null;
     this.whereRowErrors = {};
+    this.subjectError = null;
     try {
       const basePath = `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers`;
       const res = await apiFetch(
@@ -1045,6 +1071,7 @@ export class ScionTriggerList extends LitElement {
           if (Object.keys(rowErrors).length > 0) {
             this.whereRowErrors = rowErrors;
           }
+          this.subjectError = parseTriggerSubjectError(parsedBody);
         } catch {
           // Non-JSON error body
         }
@@ -1821,15 +1848,37 @@ export class ScionTriggerList extends LitElement {
                     <sl-option value="skip">Skip if subject active</sl-option>
                     <sl-option value="reuse">Reuse live agent</sl-option>
                   </sl-select>
-                  <sl-input
-                    label="Subject CEL expression (optional)"
-                    size="small"
-                    placeholder="event.subject"
-                    .value=${this.formSubjectExpr}
-                    @sl-input=${(e: Event) => {
-                      this.formSubjectExpr = (e.target as HTMLInputElement).value;
-                    }}
-                  ></sl-input>
+                  <div>
+                    <sl-input
+                      label="Subject CEL expression (optional)"
+                      size="small"
+                      placeholder="event.subject"
+                      .value=${this.formSubjectExpr}
+                      data-subject-expr
+                      @sl-input=${(e: Event) => {
+                        this.formSubjectExpr = (e.target as HTMLInputElement).value;
+                        this.subjectError = null;
+                      }}
+                    ></sl-input>
+                    ${this.subjectError
+                      ? html`
+                          <div class="inline-rule-error" role="alert" data-subject-error>
+                            ${this.subjectError.line !== undefined
+                              ? html`<span class="inline-rule-error-pos"
+                                  >${this.subjectError.line}${this.subjectError.column !== undefined
+                                    ? `:${this.subjectError.column}`
+                                    : ''}</span
+                                >`
+                              : nothing}
+                            <span
+                              >${this.subjectError.category
+                                ? `[${this.subjectError.category}] `
+                                : ''}${this.subjectError.message}</span
+                            >
+                          </div>
+                        `
+                      : nothing}
+                  </div>
                 </div>
 
                 ${this.formSubjectMode === 'reuse'

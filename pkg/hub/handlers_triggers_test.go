@@ -4223,3 +4223,88 @@ func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
 		{Dialect: systemone.DialectName, Admitted: true},
 	}, capsAdmitted)
 }
+
+func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	epRec := f.doEndpoint(t, f.ownerAuth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: "v3-ux"})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+	// 1. Scope-naming 400 invalid_rule with line/column/path for match rule.
+	badMatchRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "scope-invisible-match",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Match: &TriggerMatchSpec{
+			Rules: []TriggerMatchRuleSpec{
+				{Dialect: ruleengine.DialectCEL, Expr: `"alice" in event.message.context.conversation.unmentioned_agent_slugs`},
+			},
+		},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusBadRequest, badMatchRec.Code, badMatchRec.Body.String())
+	eb := decodeTriggerRuleError(t, badMatchRec)
+	assert.Equal(t, ErrCodeInvalidRule, eb.Code)
+	elems, ok := eb.Details["elements"].([]any)
+	require.True(t, ok, "expected elements array in details: %+v", eb.Details)
+	require.Len(t, elems, 1)
+	el0, ok := elems[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, float64(1), el0["element"])
+	assert.Equal(t, float64(1), el0["line"])
+	assert.Greater(t, el0["column"], float64(1))
+	assert.Equal(t, "event.message.context.conversation.unmentioned_agent_slugs", el0["path"])
+	assert.Equal(t, "event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)", el0["message"])
+
+	// 2. Scope-naming 400 invalid_rule with line/column/path for subject rule.
+	badSubjRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:    "scope-invisible-subject",
+		Source:  TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Subject: &TriggerSubjectSpec{Dialect: ruleengine.DialectCEL, Expr: `event.message.context.conversation.unmentioned_agent_slugs[0]`},
+		Action:  TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusBadRequest, badSubjRec.Code, badSubjRec.Body.String())
+	sb := decodeTriggerRuleError(t, badSubjRec)
+	assert.Equal(t, ErrCodeInvalidRule, sb.Code)
+	assert.Equal(t, "subject", sb.Details["field"])
+	assert.Equal(t, float64(1), sb.Details["line"])
+	assert.Greater(t, sb.Details["column"], float64(1))
+	assert.Equal(t, "event.message.context.conversation.unmentioned_agent_slugs", sb.Details["path"])
+	assert.Contains(t, sb.Details["message"], "is not visible in trigger_chat")
+
+	// 3. dyn() on declared object type returns HTTP 201 (advisory, NOT 400) with warnings[].
+	dynRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "dyn-advisory-create",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Match: &TriggerMatchSpec{
+			Rules: []TriggerMatchRuleSpec{
+				{Dialect: ruleengine.DialectCEL, Expr: `dyn(event.message).kind == "text"`},
+			},
+		},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, dynRec.Code, dynRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(dynRec.Body.Bytes(), &created))
+	require.Len(t, created.Warnings, 1)
+	assert.Equal(t, "match", created.Warnings[0].Slot)
+	assert.Equal(t, 1, created.Warnings[0].Element)
+	assert.Equal(t, celengine.LintCodeDynOnDeclaredObject, created.Warnings[0].Code)
+	assert.Equal(t, 1, created.Warnings[0].Line)
+	assert.GreaterOrEqual(t, created.Warnings[0].Column, 1)
+	assert.Contains(t, created.Warnings[0].Message, "static field checking is lost")
+
+	// 4. PATCH removing dyn() returns HTTP 200 with no warnings.
+	cleanMatch := TriggerMatchSpec{
+		Rules: []TriggerMatchRuleSpec{
+			{Dialect: ruleengine.DialectCEL, Expr: `event.message.kind == "text"`},
+		},
+	}
+	patchRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Match: &cleanMatch,
+	})
+	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+	var patched TriggerResponse
+	require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
+	assert.Empty(t, patched.Warnings)
+}

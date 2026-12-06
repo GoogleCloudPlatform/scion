@@ -338,6 +338,53 @@ func (s *Server) compileTriggerSubjectRule(ctx context.Context, dialect, expr st
 	return errTriggerRuleEngineNotInitialized
 }
 
+// lintStoredTriggerRules runs non-blocking advisory lint checks (such as dyn()
+// on declared object types, ptone/scion#10022) across a trigger's match rules
+// and subject expression. It never fails authoring or returns an error.
+func (s *Server) lintStoredTriggerRules(ctx context.Context, tr store.Trigger) []TriggerLintWarning {
+	if s == nil || s.triggerRules == nil {
+		return nil
+	}
+	var out []TriggerLintWarning
+	rules, err := triggerMatchRules(tr)
+	if err == nil {
+		for i, elem := range rules {
+			warns, lErr := s.triggerRules.LintMatch(ctx, elem)
+			if lErr != nil {
+				continue
+			}
+			for _, w := range warns {
+				out = append(out, TriggerLintWarning{
+					Slot:    "match",
+					Element: i + 1,
+					Code:    w.Code,
+					Line:    w.Line,
+					Column:  w.Column,
+					Message: w.Message,
+				})
+			}
+		}
+	}
+	if tr.SubjectRule != "" {
+		warns, lErr := s.triggerRules.LintSubject(ctx, triggerrule.Rule{
+			Dialect: tr.SubjectDialect,
+			Expr:    tr.SubjectRule,
+		})
+		if lErr == nil {
+			for _, w := range warns {
+				out = append(out, TriggerLintWarning{
+					Slot:    "subject",
+					Code:    w.Code,
+					Line:    w.Line,
+					Column:  w.Column,
+					Message: w.Message,
+				})
+			}
+		}
+	}
+	return out
+}
+
 func isDisallowedTriggerRuleExprRune(r rune) bool {
 	if r == '\n' || r == '\t' {
 		return false
@@ -1049,14 +1096,18 @@ func (s *Server) writeAndValidateTriggerMatch(
 			}
 			var ce *celengine.CompileError
 			if errors.As(err, &ce) {
+				entry := map[string]any{
+					"element":  elemNum,
+					"category": ce.Category,
+					"message":  ce.Message,
+					"line":     ce.Line,
+					"column":   ce.Column,
+				}
+				if ce.Path != "" {
+					entry["path"] = ce.Path
+				}
 				failures = append(failures, triggerElementFailure{
-					entry: map[string]any{
-						"element":  elemNum,
-						"category": ce.Category,
-						"message":  ce.Message,
-						"line":     ce.Line,
-						"column":   ce.Column,
-					},
+					entry: entry,
 					summary: fmt.Sprintf("invalid match rule [element %d] at line %d, column %d (%s): %s",
 						elemNum, ce.Line, ce.Column, ce.Category, ce.Message),
 					kind: ruleengine.Kind(ce.Kind),
@@ -1201,6 +1252,9 @@ func writeTriggerRuleError(w http.ResponseWriter, slot string, err error) {
 			"message":  ce.Message,
 			"line":     ce.Line,
 			"column":   ce.Column,
+		}
+		if ce.Path != "" {
+			details["path"] = ce.Path
 		}
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, msg, details)
 		return

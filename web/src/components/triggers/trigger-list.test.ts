@@ -1505,4 +1505,135 @@ describe('scion-trigger-list', () => {
       unregister();
     }
   });
+
+  it('displays server scope-naming 400 invalid_rule inline with line:column at match rule and subject expression', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/triggers/dialects')) {
+        return Promise.resolve(jsonResponse({ dialects: [{ dialect: 'cel', admitted: true }] }));
+      }
+      if (method === 'GET' && url.includes('/triggers')) {
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      }
+      if (method === 'POST' && url.includes('/triggers')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          subject?: { expr?: string };
+        };
+        if (body.subject?.expr) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: 'invalid_rule',
+                  message:
+                    'invalid subject rule at line 1, column 7 (type): event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)',
+                  details: {
+                    field: 'subject',
+                    category: 'type',
+                    line: 1,
+                    column: 7,
+                    path: 'event.message.context.conversation.unmentioned_agent_slugs',
+                    message:
+                      'event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)',
+                  },
+                },
+              }),
+              { status: 400, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 'invalid_rule',
+                message: 'invalid match rule',
+                details: {
+                  field: 'match',
+                  elements: [
+                    {
+                      element: 1,
+                      category: 'type',
+                      line: 2,
+                      column: 14,
+                      path: 'event.message.context.conversation.unmentioned_agent_slugs',
+                      message:
+                        'event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)',
+                    },
+                  ],
+                },
+              },
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    const el = document.createElement('scion-trigger-list') as ScionTriggerList;
+    el.projectId = 'proj-v3';
+    el.endpoints = [sampleEndpoint()];
+    el.agents = [{ id: 'ag-1', name: 'lead' }];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
+    await el.updateComplete;
+
+    // Open create dialog and submit a match rule that triggers a scope-naming 400.
+    const internal = el as unknown as {
+      openCreateDialog: () => void;
+      saveTrigger: () => Promise<void>;
+      formName: string;
+      formSourceId: string;
+      formRules: Array<{ dialect: string; expr: string }>;
+      formSubjectExpr: string;
+      whereRowErrors: Record<number, { line?: number; column?: number; message: string }>;
+    };
+    internal.openCreateDialog();
+    internal.formName = 'scope-err-test';
+    internal.formSourceId = 'ep-1';
+    internal.formRules = [
+      {
+        dialect: 'cel',
+        expr: '"alice" in event.message.context.conversation.unmentioned_agent_slugs',
+      },
+    ];
+    await el.updateComplete;
+
+    await internal.saveTrigger();
+    await el.updateComplete;
+
+    // Inline error rendered inside where-editor with line:column and scope-naming message.
+    const whereEditor = el.shadowRoot?.querySelector('scion-trigger-where-editor');
+    expect(whereEditor).not.toBeNull();
+    const rowErr = whereEditor?.shadowRoot?.querySelector('[data-where-error="0"]');
+    expect(rowErr).not.toBeNull();
+    expect(rowErr?.querySelector('.row-error-pos')?.textContent?.trim()).toBe('2:14');
+    expect(rowErr?.textContent).toContain(
+      'event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)'
+    );
+    expect(el.shadowRoot?.querySelector('[data-subject-error]')).toBeNull();
+
+    // Now test a subject CEL scope-naming 400: renders inline at [data-subject-error]
+    // with line:column and does NOT leak into whereRowErrors[0].
+    internal.formRules = [];
+    internal.formSubjectExpr = 'event.message.context.conversation.unmentioned_agent_slugs[0]';
+    await el.updateComplete;
+
+    await internal.saveTrigger();
+    await el.updateComplete;
+
+    const subjErr = el.shadowRoot?.querySelector('[data-subject-error]');
+    expect(subjErr).not.toBeNull();
+    expect(subjErr?.querySelector('.inline-rule-error-pos')?.textContent?.trim()).toBe('1:7');
+    expect(subjErr?.textContent).toContain(
+      'event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)'
+    );
+    expect(Object.keys(internal.whereRowErrors)).toHaveLength(0);
+
+    el.remove();
+  });
 });

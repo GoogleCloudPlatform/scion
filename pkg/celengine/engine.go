@@ -426,15 +426,16 @@ func (e *Engine) compileInternal(expr string, kind Kind, maxBytes int) (Program,
 		}
 	}
 	return Program{
-		celEnv:      e.celEnv,
-		rawFormat:   e.rawFormat,
-		tzCache:     e.tzCache,
-		regexes:     regexes,
-		checked:     checked,
-		celProg:     celProg,
-		kind:        kind,
-		limits:      e.limits,
-		objectRoots: objectRoots,
+		celEnv:        e.celEnv,
+		rawFormat:     e.rawFormat,
+		tzCache:       e.tzCache,
+		regexes:       regexes,
+		checked:       checked,
+		celProg:       celProg,
+		kind:          kind,
+		limits:        e.limits,
+		objectRoots:   objectRoots,
+		declaredTypes: e.declaredTypes,
 	}, nil
 }
 
@@ -672,15 +673,71 @@ func rootLocation(checked *cel.Ast) (int, int) {
 // Program is an immutable compiled CEL expression bound to its Engine's
 // Environment, Kind, and ceiling Limits.
 type Program struct {
-	celEnv      *cel.Env
-	rawFormat   cel.Program
-	tzCache     *tzLRUCache
-	regexes     map[string]precompiledRegex
-	checked     *cel.Ast
-	celProg     cel.Program
-	kind        Kind
-	limits      Limits
-	objectRoots map[string]string
+	celEnv        *cel.Env
+	rawFormat     cel.Program
+	tzCache       *tzLRUCache
+	regexes       map[string]precompiledRegex
+	checked       *cel.Ast
+	celProg       cel.Program
+	kind          Kind
+	limits        Limits
+	objectRoots   map[string]string
+	declaredTypes map[string]struct{}
+}
+
+// LintDynOnDeclaredObject inspects p's checked AST and returns a non-blocking
+// advisory LintWarning for every dyn(...) call whose operand's static type is
+// a declared object type in p's environment (ptone/scion#10022, R3 design §1
+// G1). It never returns an error and never prevents compilation or evaluation.
+func (p Program) LintDynOnDeclaredObject() []LintWarning {
+	if p.checked == nil || len(p.declaredTypes) == 0 {
+		return nil
+	}
+	rep := p.checked.NativeRep()
+	if rep == nil || rep.Expr() == nil {
+		return nil
+	}
+	typeMap := rep.TypeMap()
+	if len(typeMap) == 0 {
+		return nil
+	}
+	srcInfo := rep.SourceInfo()
+	nav := celast.NavigateAST(rep)
+	var warnings []LintWarning
+	celast.MatchDescendants(nav, func(n celast.NavigableExpr) bool {
+		if n.Kind() != celast.CallKind {
+			return false
+		}
+		call := n.AsCall()
+		if call.IsMemberFunction() || call.FunctionName() != "dyn" || len(call.Args()) != 1 {
+			return false
+		}
+		arg := call.Args()[0]
+		if arg == nil {
+			return false
+		}
+		argType, ok := typeMap[arg.ID()]
+		if !ok || argType == nil {
+			return false
+		}
+		typeName := argType.TypeName()
+		if _, declared := p.declaredTypes[typeName]; !declared {
+			return false
+		}
+		line, col := 1, 1
+		if srcInfo != nil {
+			line, col = oneBasedPos(srcInfo.GetStartLocation(n.ID()))
+		}
+		warnings = append(warnings, LintWarning{
+			Code:    LintCodeDynOnDeclaredObject,
+			Line:    line,
+			Column:  col,
+			Type:    typeName,
+			Message: fmt.Sprintf("dyn() applied to declared object type %s: static field checking is lost here; unknown fields fail at runtime", typeName),
+		})
+		return false
+	})
+	return warnings
 }
 
 // IsZero reports whether p is an uninitialized Program value.
