@@ -69,7 +69,7 @@ REGION="<REGION>" \
 ./extras/cloudrun-iap-proxy/deploy-public.sh
 ```
 
-After deploying, verify confinement (`curl -sI https://public.example.com/api/v1/agents | head -1` must return `404`). When turning public ingress off, delete or disable the public proxy service and DNS record **before** disabling `hub.public_ingress` or clearing `server.hub.public_ingress.url`.
+After deploying, verify confinement (`curl -sI https://public.example.com/api/v1/agents | head -n 1` must return `404`). When turning public ingress off, delete or disable the public proxy service and DNS record **before** disabling `hub.public_ingress` or clearing `server.hub.public_ingress.url`.
 
 See [Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) for the allowlist, security model, and `server.oidc.issuer_url` guidance.
 

@@ -70,7 +70,7 @@ Enable the `hub.public_ingress` experiment on the Hub **before** applying
 public-ingress backend disables IAP and does not strip credentials at the edge,
 routing `public_ingress_hostname` while `hub.public_ingress` is off passes
 requests straight to `:8080` unconfined. After enabling, confirm confinement
-before sending production traffic (`curl -sI https://<public-ingress-host>/api/v1/agents | head -1`
+before sending production traffic (`curl -sI https://<public-ingress-host>/api/v1/agents | head -n 1`
 must return `404`). When turning the feature off, unset
 `public_ingress_hostname` (and remove the DNS record) **before** disabling
 `hub.public_ingress`.

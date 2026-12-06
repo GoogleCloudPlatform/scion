@@ -440,7 +440,7 @@ The Hub's three origin roles share the single `:8080` listener, with `content_ur
 **Enabling, changing, and disabling public ingress.** Because `hub.public_ingress` defaults to off and is evaluated live on every request, configure `server.hub.public_ingress.url` and enable `hub.public_ingress` on the Hub **before** deploying or routing a non-IAP front door, and remove the front door's route and DNS record **before** disabling `hub.public_ingress` or changing/clearing `server.hub.public_ingress.url`. When the experiment is off or the host no longer matches, the Hub stops confining that hostname and serves it like any other host reaching `:8080`. After enabling, verify confinement before sending production traffic:
 
 ```bash
-curl -sI https://<public-ingress-host>/api/v1/agents | head -1   # must return 404
+curl -sI https://<public-ingress-host>/api/v1/agents | head -n 1   # must return 404
 ```
 
 See [Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) for setup and deployment details.
