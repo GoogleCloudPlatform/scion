@@ -155,12 +155,57 @@ require_non_service_ssh_user
 # IMAGE_REGISTRY (hub-config.sh) is written into settings.yaml (--full) as a
 # quoted YAML string, so it must be a plain registry path. With ENABLE_GKE=true
 # the registry that takes effect must not be a loopback address.
+TRUSTED_PROXIES_LIST=()
+PUBLIC_INGRESS_DISABLED_LIST=()
 if $FULL_DEPLOY; then
     if ! registry_is_valid "${IMAGE_REGISTRY}"; then
         echo "Error: IMAGE_REGISTRY '${IMAGE_REGISTRY}' is not a registry path (for example localhost/scion or us-docker.pkg.dev/<project>/<repo>)." >&2
         exit 1
     fi
     require_gke_reachable_registry
+
+    if [[ -n "${HUB_PUBLIC_INGRESS_URL}" ]]; then
+        if ! public_ingress_url_is_valid "${HUB_PUBLIC_INGRESS_URL}"; then
+            echo "Error: HUB_PUBLIC_INGRESS_URL '${HUB_PUBLIC_INGRESS_URL}' must be an origin-only https:// URL (e.g., https://public.example.com) with no path, query, or whitespace." >&2
+            exit 1
+        fi
+    fi
+
+    if [[ -n "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}" ]]; then
+        if [[ "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}" == *$'\n'* || "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}" == *$'\r'* ]]; then
+            echo "Error: HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES must be a single comma-separated line (newlines are not allowed)." >&2
+            exit 1
+        fi
+        IFS=',' read -r -a _raw_cats <<< "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}"
+        for _cat in "${_raw_cats[@]}"; do
+            _cat="${_cat#"${_cat%%[![:space:]]*}"}"
+            _cat="${_cat%"${_cat##*[![:space:]]}"}"
+            [[ -z "${_cat}" ]] && continue
+            if ! public_ingress_category_is_valid "${_cat}"; then
+                echo "Error: HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES contains invalid category '${_cat}' (expected lowercase identifier such as 'oidc')." >&2
+                exit 1
+            fi
+            PUBLIC_INGRESS_DISABLED_LIST+=("${_cat}")
+        done
+    fi
+
+    if [[ -n "${HUB_TRUSTED_PROXIES}" ]]; then
+        if [[ "${HUB_TRUSTED_PROXIES}" == *$'\n'* || "${HUB_TRUSTED_PROXIES}" == *$'\r'* ]]; then
+            echo "Error: HUB_TRUSTED_PROXIES must be a single comma-separated line (newlines are not allowed)." >&2
+            exit 1
+        fi
+        IFS=',' read -r -a _raw_proxies <<< "${HUB_TRUSTED_PROXIES}"
+        for _proxy in "${_raw_proxies[@]}"; do
+            _proxy="${_proxy#"${_proxy%%[![:space:]]*}"}"
+            _proxy="${_proxy%"${_proxy##*[![:space:]]}"}"
+            [[ -z "${_proxy}" ]] && continue
+            if ! trusted_proxy_entry_is_valid "${_proxy}"; then
+                echo "Error: HUB_TRUSTED_PROXIES contains invalid entry '${_proxy}' (expected IP or CIDR such as '10.128.0.0/20')." >&2
+                exit 1
+            fi
+            TRUSTED_PROXIES_LIST+=("${_proxy}")
+        done
+    fi
 fi
 
 # Compute total steps based on mode
@@ -195,6 +240,27 @@ if $FULL_DEPLOY; then
     else
         ACTIVE_PROFILE="local"
     fi
+    SERVER_EXTRA_YAML=""
+    if (( ${#TRUSTED_PROXIES_LIST[@]} > 0 )); then
+        SERVER_EXTRA_YAML+=$'  trusted_proxies:\n'
+        for _proxy in "${TRUSTED_PROXIES_LIST[@]}"; do
+            SERVER_EXTRA_YAML+="    - \"${_proxy}\""$'\n'
+        done
+    fi
+    if [[ -n "${HUB_PUBLIC_INGRESS_URL}" ]] || (( ${#PUBLIC_INGRESS_DISABLED_LIST[@]} > 0 )); then
+        SERVER_EXTRA_YAML+=$'  hub:\n'
+        SERVER_EXTRA_YAML+=$'    public_ingress:\n'
+        if [[ -n "${HUB_PUBLIC_INGRESS_URL}" ]]; then
+            SERVER_EXTRA_YAML+="      url: \"${HUB_PUBLIC_INGRESS_URL}\""$'\n'
+        fi
+        if (( ${#PUBLIC_INGRESS_DISABLED_LIST[@]} > 0 )); then
+            SERVER_EXTRA_YAML+=$'      disabled_categories:\n'
+            for _cat in "${PUBLIC_INGRESS_DISABLED_LIST[@]}"; do
+                SERVER_EXTRA_YAML+="        - \"${_cat}\""$'\n'
+            done
+        fi
+    fi
+
     cat <<SETTINGS_EOF > "$UPLOAD_DIR/scion-settings.yaml"
 schema_version: "1"
 active_profile: ${ACTIVE_PROFILE}
@@ -203,7 +269,7 @@ active_profile: ${ACTIVE_PROFILE}
 image_registry: "${IMAGE_REGISTRY}"
 server:
   mode: production
-telemetry:
+${SERVER_EXTRA_YAML}telemetry:
   enabled: true
   cloud:
     enabled: true
