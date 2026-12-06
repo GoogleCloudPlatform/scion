@@ -397,10 +397,13 @@ on `ask_user` status notifications to deliver the request.
 
 - `--body-file <path>` reads the message body from a file; `--body-file -` reads stdin.
 - `--attach <file>` attaches a file; repeat it for multiple files.
-- `--wake` resumes a suspended target before delivery. It needs lifecycle permission on the
-  target, which its creator has and a sibling agent does not. Without `--wake`, a message to
-  an agent its creator or a user suspended is recorded as failed and not delivered; an agent
-  Scion suspended on its own (as idle or stalled) wakes for new messages without it.
+- `--wake` resumes a suspended target immediately before delivery. It needs lifecycle
+  permission on the target, which its creator has and a sibling agent does not. Without
+  `--wake`, a message to an agent its creator or a user suspended is durably queued on the
+  Hub (up to 100 messages per agent, 24h TTL by default) and delivered when the agent
+  resumes; the Hub returns `409` (`agent_message_queue_full`) only when the queue is full.
+  An agent Scion suspended on its own (as idle or stalled) wakes automatically for new
+  messages without `--wake`.
 - `--interrupt` interrupts an active target turn before delivery (ordinary messages
   queue until the current turn ends); use for mid-turn stop or scope-change corrections,
   and omit on routine messages.
