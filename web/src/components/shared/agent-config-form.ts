@@ -1702,7 +1702,13 @@ export class ScionAgentConfigForm extends LitElement {
         control = this.renderText(f, off, d, id);
     }
     return html`
-      <div class="field" data-key=${f.key} data-disposition=${st.disposition} data-tier=${st.tier}>
+      <div
+        class="field"
+        data-key=${f.key}
+        data-control=${f.control}
+        data-disposition=${st.disposition}
+        data-tier=${st.tier}
+      >
         ${this.renderLabel(f, st, id)} ${control} ${this.renderOverrideNote(f)}
         ${this.renderStatus(f, st, d)}
       </div>
@@ -1778,6 +1784,7 @@ export class ScionAgentConfigForm extends LitElement {
         <scion-timezone-picker
           id=${id}
           label=""
+          size=${this.mode === 'edit' ? 'small' : 'medium'}
           .value=${text}
           placeholder=${d?.cleared ? `Unpinned — ${unpinned}` : text ? text : unpinned}
           ?disabled=${off}
@@ -1807,6 +1814,7 @@ export class ScionAgentConfigForm extends LitElement {
       <sl-checkbox
         id=${id}
         data-testid="suspend-policy-toggle"
+        size=${this.mode === 'edit' ? 'small' : 'medium'}
         ?checked=${checked}
         ?disabled=${off}
         @sl-change=${(e: Event) => {
@@ -2315,6 +2323,7 @@ export class ScionAgentConfigForm extends LitElement {
         ${this.renderLabel(f, st, 'input-gcp_identity')}
         <sl-select
           id="input-gcp_identity"
+          size=${this.mode === 'edit' ? 'small' : 'medium'}
           placeholder=${placeholder}
           .value=${g.pickerBlank ? '' : g.gcpMetadataMode}
           ?disabled=${off}
@@ -2341,6 +2350,7 @@ export class ScionAgentConfigForm extends LitElement {
                 ? html`
                     <sl-select
                       placeholder="Select a service account..."
+                      size=${this.mode === 'edit' ? 'small' : 'medium'}
                       .value=${g.gcpServiceAccountId}
                       ?disabled=${off}
                       @sl-change=${(e: Event) => {
@@ -2546,20 +2556,24 @@ export class ScionAgentConfigForm extends LitElement {
       `;
     }
     const tier = this.grouping === 'tier';
+    // Edit mode: each section is a card, as on the agent and project
+    // settings pages, with its fields on a responsive grid (.fields).
     return html`
       ${this.showTierSummary ? this.renderSummary() : nothing}
       ${this.sections.map(
         (g) => html`
           <section
-            class="group"
+            class="group card"
             data-grouping=${this.grouping}
             data-section=${g.id}
             data-tab=${tier ? nothing : g.id}
           >
             <h3>${g.title}</h3>
-            ${tier && g.id === 'reincarnate'
-              ? this.renderReincarnateSection(g.fields)
-              : g.fields.map((f) => this.renderField(f))}
+            <div class="fields">
+              ${tier && g.id === 'reincarnate'
+                ? this.renderReincarnateSection(g.fields)
+                : g.fields.map((f) => this.renderField(f))}
+            </div>
           </section>
         `
       )}
@@ -2784,6 +2798,77 @@ export class ScionAgentConfigForm extends LitElement {
       display: flex;
       align-items: center;
       gap: 0.75rem;
+    }
+
+    /* ---- Edit mode: card sections, as on the agent and project settings pages ---- */
+    .group.card {
+      background: var(--scion-surface, #ffffff);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius-lg, 0.75rem);
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    .group.card h3 {
+      font-size: 1.125rem;
+      font-weight: 600;
+      color: var(--scion-text, #1e293b);
+      margin: 0 0 1.25rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--scion-border, #e2e8f0);
+    }
+    /* Short fields pair up on wide screens; long ones take the full row;
+       narrow screens get one column. Each column's minimum is half the row
+       less 1.5rem: with the 2rem gap, three columns can never fit, and the
+       0.5rem left over keeps two columns from dropping to one when the
+       width rounds by a subpixel (fractional widths, 125%/150% scaling). */
+    .group.card .fields {
+      display: grid;
+      grid-template-columns: repeat(
+        auto-fit,
+        minmax(max(min(100%, 22rem), calc(50% - 1.5rem)), 1fr)
+      );
+      gap: 1.25rem 2rem;
+      align-items: start;
+    }
+    .group.card .field {
+      margin-bottom: 0;
+      min-width: 0;
+    }
+    .group.card .field[data-control='textarea'],
+    .group.card .field[data-control='env'],
+    .group.card .field[data-control='labels'],
+    .group.card .field[data-control='resources'],
+    .group.card .field[data-control='suspend-policy'],
+    .group.card .field[data-key^='gcp_identity'],
+    .group.card .subhead {
+      grid-column: 1 / -1;
+    }
+    .group.card .subhead {
+      margin: 0.25rem 0 0;
+    }
+    .group.card .label {
+      font-size: 0.875rem;
+      color: var(--scion-text, #1e293b);
+    }
+    .group.card .row sl-input,
+    .group.card .row sl-select:not(.alias),
+    .group.card .row sl-textarea,
+    .group.card .row sl-range,
+    .group.card scion-timezone-picker {
+      max-width: none;
+    }
+    .group.card .field[data-control='textarea'] .row {
+      align-items: flex-start;
+    }
+    .group.card .grid {
+      max-width: none;
+    }
+    .group.card .status,
+    .group.card .hint,
+    .group.card .inherited,
+    .group.card .sub-label,
+    .group.card .env-readonly {
+      color: var(--scion-text-muted, #64748b);
     }
   `;
 }

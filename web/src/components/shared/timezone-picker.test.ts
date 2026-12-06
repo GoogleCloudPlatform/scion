@@ -473,3 +473,13 @@ describe('scion-timezone-picker', () => {
     expect(input?.hasAttribute('disabled')).toBe(true);
   });
 });
+
+describe('scion-timezone-picker size', () => {
+  it('renders a medium input by default and passes size through', async () => {
+    const el = await createElement();
+    expect(el.shadowRoot?.querySelector('sl-input')?.getAttribute('size')).toBe('medium');
+    el.size = 'small';
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('sl-input')?.getAttribute('size')).toBe('small');
+  });
+});
