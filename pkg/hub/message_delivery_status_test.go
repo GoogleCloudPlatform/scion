@@ -356,3 +356,71 @@ func TestBrokerMessageDeliveryOutcomeMapping_AndUnknownFields(t *testing.T) {
 		assert.Nil(t, got.DeliveredAt)
 	})
 }
+
+func TestMessageDeliveryStatus_DeferredAndNotApplicable(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	projID := api.NewUUID()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projID, Name: "Deferred Delivery", Slug: "def-del-" + projID[:8]}))
+
+	senderID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, senderID, "sender-def@example.com", projID, store.ProjectRoleOwner)
+	ensureHubMembership(ctx, s, senderID)
+	senderUser, err := s.GetUser(ctx, senderID)
+	require.NoError(t, err)
+
+	recipAgent := setupBrokerTestAgent(t, s, projID, "reinc-agent", "running")
+	setExperimentOverrides(t, srv, map[string]bool{experiments.MessageDeliveryStatus: true})
+
+	for _, tc := range []struct {
+		name          string
+		msgType       string
+		dispatchState string
+		wantStatus    string
+	}{
+		{
+			name:          "deferred",
+			msgType:       messages.TypeInstruction,
+			dispatchState: store.MessageDispatchDeferred,
+			wantStatus:    store.DeliveryStatusDeferred,
+		},
+		{
+			name:          "not_applicable",
+			msgType:       messages.TypeDecisionResponse,
+			dispatchState: store.MessageDispatchNotApplicable,
+			wantStatus:    store.DeliveryStatusNotApplicable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msgID := api.NewUUID()
+			require.NoError(t, s.CreateMessage(ctx, &store.Message{
+				ID:            msgID,
+				ProjectID:     projID,
+				Sender:        "user:" + senderUser.Email,
+				SenderID:      senderUser.ID,
+				Recipient:     "agent:" + recipAgent.Slug,
+				RecipientID:   recipAgent.ID,
+				Msg:           "body-" + tc.name,
+				Type:          tc.msgType,
+				AgentID:       recipAgent.ID,
+				CreatedAt:     time.Now().UTC(),
+				DispatchState: tc.dispatchState,
+			}))
+
+			// Store GetMessage derives deliveryStatus directly.
+			stored, err := s.GetMessage(ctx, msgID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, stored.DeliveryStatus)
+
+			// GET /api/v1/messages/{id}/delivery returns the derived deliveryStatus.
+			rr := doRequestAsUser(t, srv, senderUser, http.MethodGet, "/api/v1/messages/"+msgID+"/delivery", nil)
+			require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+			var got messageDeliveryStatusResponse
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
+			assert.Equal(t, tc.wantStatus, got.DeliveryStatus)
+			assert.Equal(t, tc.dispatchState, got.DispatchState)
+			assert.False(t, got.Held)
+		})
+	}
+}

@@ -46,11 +46,12 @@ const (
 	messageWaitMaxInterval      = 5 * time.Second
 	messageWaitFinalPollTimeout = 1 * time.Second
 
-	exitCodeDeliveryDelivered   = 0
-	exitCodeDeliveryError       = 1
-	exitCodeDeliveryFailed      = 2
-	exitCodeDeliveryUnconfirmed = 3
-	exitCodeDeliveryTimeout     = 4
+	exitCodeDeliveryDelivered    = 0
+	exitCodeDeliveryError        = 1
+	exitCodeDeliveryFailed       = 2
+	exitCodeDeliveryUnconfirmed  = 3
+	exitCodeDeliveryTimeout      = 4
+	exitCodeDeliveryNotDelivered = 5
 )
 
 var (
@@ -76,9 +77,10 @@ func messageWaitSleepWithContext(ctx context.Context, d time.Duration) error {
 }
 
 // deliveryWaitExitError carries the non-zero exit code for --wait outcomes
-// (2=failed, 3=unconfirmed, 4=timed out while still accepted). When reported
-// is true (JSON mode), Unwrap exposes jsonReportedError so Execute suppresses
-// the duplicate stderr banner while preserving the exit code.
+// (2=failed, 3=unconfirmed, 4=timed out while still accepted, 5=settled
+// without live delivery: deferred or not_applicable). When reported is true
+// (JSON mode), Unwrap exposes jsonReportedError so Execute suppresses the
+// duplicate stderr banner while preserving the exit code.
 type deliveryWaitExitError struct {
 	code     int
 	msg      string
@@ -108,7 +110,8 @@ Exit codes (with --wait):
   1  Error (network, auth, invalid flag, or experiment disabled)
   2  Failed
   3  Unconfirmed (partial)
-  4  Timed out while still accepted`,
+  4  Timed out while still accepted
+  5  Settled without live delivery (deferred to catch-up, or not_applicable)`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if err := checkSpaceSeparatedWaitArg(cmd, args, false); err != nil {
 			return err
@@ -357,6 +360,18 @@ func deliveryWaitResultError(st *hubclient.MessageDeliveryStatus, timedOut bool,
 		return &deliveryWaitExitError{
 			code:     exitCodeDeliveryUnconfirmed,
 			msg:      fmt.Sprintf("message %s delivery unconfirmed", st.ID),
+			reported: reportedInJSON,
+		}
+	case store.DeliveryStatusDeferred:
+		return &deliveryWaitExitError{
+			code:     exitCodeDeliveryNotDelivered,
+			msg:      fmt.Sprintf("message %s was deferred for catch-up (recipient is reincarnating)", st.ID),
+			reported: reportedInJSON,
+		}
+	case store.DeliveryStatusNotApplicable:
+		return &deliveryWaitExitError{
+			code:     exitCodeDeliveryNotDelivered,
+			msg:      fmt.Sprintf("message %s has no live delivery (status: not_applicable)", st.ID),
 			reported: reportedInJSON,
 		}
 	default:

@@ -38,7 +38,9 @@ type MessageChannel struct {
 }
 
 // MessageDeliveryStatus is the body-free delivery projection returned by
-// GET /api/v1/messages/{id}/delivery (design §3.7).
+// GET /api/v1/messages/{id}/delivery (design §3.7, ptone/scion#10525).
+// DeliveryStatus is one of: "accepted", "delivered", "unconfirmed", "failed",
+// "deferred", or "not_applicable".
 type MessageDeliveryStatus struct {
 	ID             string                 `json:"id"`
 	ConversationID string                 `json:"conversationId,omitempty"`
