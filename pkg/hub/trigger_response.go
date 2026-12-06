@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
-	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
@@ -797,6 +796,7 @@ func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.Tr
 	}
 	out := make([]TriggerFireResponse, len(fires))
 	eventsByID := make(map[string]*store.TriggerEvent)
+	warnedInvalidFacts := false
 	for i := range fires {
 		var runPtr *store.ScheduledExecRun
 		if r, ok := runs[fires[i].ID]; ok {
@@ -815,7 +815,10 @@ func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.Tr
 			if ev != nil && ev.ProjectID == fires[i].ProjectID &&
 				ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
 				s.triggerEventAccessDecision(ctx, fires[i].ProjectID, ActionRead, ev).allowed {
-				resp.Facts = validatedTriggerChatFactsJSON(*ev)
+				resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
+				if resp.Facts == nil {
+					warnedInvalidFacts = true
+				}
 			}
 		}
 		out[i] = resp
@@ -889,15 +892,11 @@ func buildTriggerEventSummaryResponses(events []store.TriggerEvent) []TriggerEve
 	return out
 }
 
-func validatedTriggerChatFactsJSON(ev store.TriggerEvent) json.RawMessage {
+func validatedTriggerChatFactsJSON(ev store.TriggerEvent, warn bool) json.RawMessage {
 	if ev.SourceKind != store.TriggerSourceKindChat || ev.Facts == "" {
 		return nil
 	}
-	validated, err := rulefacts.ValidateTriggerChatSnapshot([]byte(ev.Facts), store.MaxTriggerEventFactsBytes)
-	if err != nil {
-		return nil
-	}
-	return json.RawMessage(validated)
+	return validateTriggerChatFactsForDisplay([]byte(ev.Facts), store.MaxTriggerEventFactsBytes, ev.ID, warn)
 }
 
 func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailResponse {
@@ -913,6 +912,6 @@ func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailRe
 		TriggerEventSummaryResponse: buildTriggerEventSummaryResponse(ev),
 		Headers:                     copyTriggerStringMap(ev.Headers),
 		Payload:                     rawPayload,
-		Facts:                       validatedTriggerChatFactsJSON(ev),
+		Facts:                       validatedTriggerChatFactsJSON(ev, true),
 	}
 }

@@ -17,9 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -772,4 +774,268 @@ func TestR44Oracle_ChatEventMetricClosedCardinality(t *testing.T) {
 		assert.True(t, allowedOrigins[parts[0]], "unexpected unbounded origin label %q", parts[0])
 		assert.True(t, allowedKinds[parts[1]], "unexpected unbounded kind label %q", parts[1])
 	}
+}
+
+// TestR44Oracle_C1_SnapshotValidationFailureLogsContentFreeWarn proves C1:
+// when ValidateTriggerChatSnapshot fails (invalid JSON mutated in DB, or
+// oversize > MaxTriggerEventFactsBytes), the envelope omits facts AND emits a
+// content-free WARN trigger.chat.facts_unavailable with reason_class, event_id,
+// snapshot_bytes, and snapshot_cap (never body text). History logs once per
+// request, not per fire. (Kills mutant C1.)
+func TestR44Oracle_C1_SnapshotValidationFailureLogsContentFreeWarn(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	captureLogs := func(t *testing.T, fn func()) []map[string]any {
+		t.Helper()
+		var buf bytes.Buffer
+		orig := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		defer slog.SetDefault(orig)
+		fn()
+		var records []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &rec), "log line must be valid JSON: %s", line)
+			if rec["msg"] == "trigger.chat.facts_unavailable" {
+				records = append(records, rec)
+			}
+		}
+		return records
+	}
+
+	t.Run("mutated invalid JSON in DB omits facts and logs content-free WARN", func(t *testing.T) {
+		convID := uuid.NewString()
+		msgID := uuid.NewString()
+		evID := uuid.NewString()
+		initialSnap := buildSampleTriggerChatSnapshot(t, convID, projA.ID, msgID, "alice", "hello")
+		require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+			ID:         evID,
+			ProjectID:  projA.ID,
+			SourceKind: store.TriggerSourceKindChat,
+			SourceID:   convID,
+			Type:       "chat.message.text",
+			Subject:    "chat:" + convID,
+			DedupKey:   msgID,
+			OccurredAt: now,
+			ReceivedAt: now,
+			Payload:    `{"body":"hello"}`,
+			Facts:      string(initialSnap),
+			Origin:     "user",
+			Status:     store.TriggerEventStatusPending,
+			CreatedAt:  now,
+		}))
+
+		// Mutate the stored DB row directly to invalid JSON containing a sentinel secret body.
+		const secretSentinel = "SECRET_BODY_MUST_NEVER_BE_LOGGED_999"
+		corruptRaw := `{not-valid-json "` + secretSentinel + `"`
+		dbProvider, ok := s.(interface{ DB() *sql.DB })
+		require.True(t, ok)
+		_, err := dbProvider.DB().ExecContext(ctx, `UPDATE trigger_events SET facts = ? WHERE id = ?`, corruptRaw, evID)
+		require.NoError(t, err)
+
+		reloaded, err := s.GetTriggerEvent(ctx, evID)
+		require.NoError(t, err)
+		fe := trigger.FireEventFromStored(reloaded, &hubfire.FireTriggerRef{ID: "tr-c1", Name: "c1"})
+
+		var body messaging.EventBody
+		recs := captureLogs(t, func() {
+			body = buildDispatchedEventBody(fe)
+		})
+
+		assert.Empty(t, body.Facts, "invalid DB snapshot must omit event.facts")
+		require.Len(t, recs, 1, "expected exactly 1 WARN trigger.chat.facts_unavailable")
+		assert.Equal(t, "WARN", recs[0]["level"])
+		assert.Equal(t, "snapshot_invalid", recs[0]["reason_class"])
+		assert.Equal(t, evID, recs[0]["event_id"])
+		assert.Equal(t, float64(len(corruptRaw)), recs[0]["snapshot_bytes"])
+		assert.Equal(t, float64(store.MaxTriggerEventFactsBytes), recs[0]["snapshot_cap"])
+		rawRec, _ := json.Marshal(recs[0])
+		assert.NotContains(t, string(rawRec), secretSentinel, "WARN log must never contain body/raw snapshot text")
+	})
+
+	t.Run("oversize snapshot omits facts and logs snapshot_too_large WARN", func(t *testing.T) {
+		evID := uuid.NewString()
+		const secretSentinel = "OVERSIZE_SECRET_BODY_NEVER_LOGGED"
+		oversize := []byte(`{"message":{"kind":"text","body":"` + secretSentinel + strings.Repeat("x", store.MaxTriggerEventFactsBytes+64) + `"}}`)
+		fe := &hubfire.FireEvent{
+			ID:            evID,
+			ProjectID:     projA.ID,
+			SourceKind:    store.TriggerSourceKindChat,
+			SourceID:      uuid.NewString(),
+			Type:          "chat.message.text",
+			Subject:       "chat:oversize",
+			OccurredAt:    now,
+			ReceivedAt:    now,
+			FactsJSON:     oversize,
+			MaxFactsBytes: store.MaxTriggerEventFactsBytes,
+			Trigger:       &hubfire.FireTriggerRef{ID: "tr-c1-big", Name: "c1-big"},
+		}
+
+		var body messaging.EventBody
+		recs := captureLogs(t, func() {
+			body = buildDispatchedEventBody(fe)
+		})
+
+		assert.Empty(t, body.Facts, "oversize snapshot must omit event.facts")
+		require.Len(t, recs, 1, "expected exactly 1 WARN trigger.chat.facts_unavailable")
+		assert.Equal(t, "WARN", recs[0]["level"])
+		assert.Equal(t, "snapshot_too_large", recs[0]["reason_class"])
+		assert.Equal(t, evID, recs[0]["event_id"])
+		assert.Equal(t, float64(len(oversize)), recs[0]["snapshot_bytes"])
+		assert.Equal(t, float64(store.MaxTriggerEventFactsBytes), recs[0]["snapshot_cap"])
+		rawRec, _ := json.Marshal(recs[0])
+		assert.NotContains(t, string(rawRec), secretSentinel, "WARN log must never contain body/raw snapshot text")
+	})
+
+	t.Run("fire history logs once per request not per fire", func(t *testing.T) {
+		convID := uuid.NewString()
+		evID := uuid.NewString()
+		initialSnap := buildSampleTriggerChatSnapshot(t, convID, projA.ID, uuid.NewString(), "alice", "hi")
+		require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+			ID:         evID,
+			ProjectID:  projA.ID,
+			SourceKind: store.TriggerSourceKindChat,
+			SourceID:   convID,
+			Type:       "chat.message.text",
+			Subject:    "chat:" + convID,
+			DedupKey:   uuid.NewString(),
+			OccurredAt: now,
+			ReceivedAt: now,
+			Payload:    `{"body":"hi"}`,
+			Facts:      string(initialSnap),
+			Origin:     "user",
+			Status:     store.TriggerEventStatusProcessed,
+			CreatedAt:  now,
+		}))
+		dbProvider, ok := s.(interface{ DB() *sql.DB })
+		require.True(t, ok)
+		_, err := dbProvider.DB().ExecContext(ctx, `UPDATE trigger_events SET facts = ? WHERE id = ?`, `{corrupt`, evID)
+		require.NoError(t, err)
+
+		ident := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")
+		authCtx := contextWithIdentity(ctx, ident)
+		authCtx = contextWithCredentialContext(authCtx, credentialContextForIdentity(ident))
+
+		fires := []store.TriggerFire{
+			{ID: uuid.NewString(), TriggerID: "tr-1", EventID: evID, ProjectID: projA.ID, ActionType: store.TriggerActionMessage, Status: store.TriggerFireStatusFired, StartedAt: now},
+			{ID: uuid.NewString(), TriggerID: "tr-1", EventID: evID, ProjectID: projA.ID, ActionType: store.TriggerActionMessage, Status: store.TriggerFireStatusFired, StartedAt: now},
+			{ID: uuid.NewString(), TriggerID: "tr-1", EventID: evID, ProjectID: projA.ID, ActionType: store.TriggerActionMessage, Status: store.TriggerFireStatusFired, StartedAt: now},
+		}
+
+		var resps []TriggerFireResponse
+		recs := captureLogs(t, func() {
+			resps = srv.buildTriggerFireResponses(authCtx, fires)
+		})
+		require.Len(t, resps, 3)
+		for _, r := range resps {
+			assert.Empty(t, r.Facts)
+		}
+		assert.Len(t, recs, 1, "fire history must log trigger.chat.facts_unavailable once per request, not once per fire")
+	})
+}
+
+// TestR44Oracle_C2_ScheduleAndNonTriggerFiredEnvelopesHaveNoFacts proves C2:
+// envelopes built on the scheduled-message path (DefinitionKindSchedule /
+// schedule.fired) and any event with type != trigger.fired carry NO facts key
+// and NO facts framing intro (kills mutant C2).
+func TestR44Oracle_C2_ScheduleAndNonTriggerFiredEnvelopesHaveNoFacts(t *testing.T) {
+	ts := time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC)
+	validChatSnap := buildSampleTriggerChatSnapshot(t, "conv-1", "proj-1", "msg-1", "alice", "hello")
+
+	t.Run("scheduled-message path (DefinitionKindSchedule) has no facts key", func(t *testing.T) {
+		sm := &messages.StructuredMessage{
+			Version:     1,
+			Timestamp:   ts.Format(time.RFC3339),
+			Sender:      "scheduler",
+			SenderID:    "SCHEDULER",
+			Recipient:   "agent:builder",
+			RecipientID: "agent-1",
+			Msg:         "Hourly tick",
+			Type:        messages.TypeSystem,
+			Metadata:    map[string]string{"system_category": messages.SystemCategoryScheduler},
+		}
+		req := hubfire.FireRequest{
+			ProjectID: "proj-1",
+			Authority: hubfire.RecordedAuthority{
+				DefinitionKind: hubfire.DefinitionKindSchedule,
+				DefinitionID:   "sched-1",
+				FireID:         "fire-sched-1",
+			},
+			Event: &hubfire.FireEvent{
+				ID:         "evt-sched-1",
+				ProjectID:  "proj-1",
+				SourceKind: store.TriggerSourceKindChat, // defensive probe: even if chat+FactsJSON were somehow present
+				SourceID:   "sched-1",
+				Type:       string(messaging.EventScheduleFired),
+				Subject:    "schedule:sched-1",
+				OccurredAt: ts,
+				ReceivedAt: ts,
+				FactsJSON:  validChatSnap,
+				Schedule: &hubfire.FireScheduleRef{
+					ID:      "sched-1",
+					Name:    "hourly-sync",
+					EventID: "evt-sched-1",
+					FireAt:  ts,
+				},
+			},
+		}
+		require.NoError(t, ApplyDispatchedEventEnvelope(sm, req))
+		assert.NotContains(t, string(sm.Event), `"facts"`, "schedule.fired StructuredMessage.Event must carry no facts key")
+
+		mapped, addrs, err := messaging.EnvelopeFromStructured(sm, messaging.PersistedIdentity{MessageID: "msg-sched-1"})
+		require.NoError(t, err)
+		rendered := messaging.FormatNewDelivery(mapped, addrs, nil, messaging.DeliveryOptions{}, false, false)
+		assert.NotContains(t, rendered, `"facts"`, "schedule.fired rendered envelope must carry no facts key")
+		assert.NotContains(t, rendered, "`facts`", "schedule.fired rendered envelope must carry no facts framing intro")
+	})
+
+	t.Run("EnvelopeFromStructured rejects smuggled facts on scheduler sender", func(t *testing.T) {
+		sm := &messages.StructuredMessage{
+			Version:     1,
+			Timestamp:   ts.Format(time.RFC3339),
+			Sender:      "scheduler",
+			SenderID:    "SCHEDULER",
+			Recipient:   "agent:builder",
+			RecipientID: "agent-1",
+			Msg:         "Smuggled facts probe",
+			Type:        messages.TypeSystem,
+			Metadata:    map[string]string{"system_category": messages.SystemCategoryScheduler},
+			Event:       []byte(`{"type":"schedule.fired","event_id":"evt-1","facts":{"message":{"kind":"text"}}}`),
+		}
+		mapped, _, err := messaging.EnvelopeFromStructured(sm, messaging.PersistedIdentity{MessageID: "msg-sched-2"})
+		require.NoError(t, err)
+		require.NotNil(t, mapped.Event)
+		assert.Equal(t, messaging.EventScheduleFired, mapped.Event.Type)
+		assert.Empty(t, mapped.Event.Facts, "scheduler sender must reject smuggled facts in StructuredMessage.Event")
+	})
+
+	t.Run("non-trigger.fired event types carry no facts key", func(t *testing.T) {
+		for _, evType := range []messaging.EventType{
+			messaging.EventWebhookReceived,
+			messaging.EventScheduleFired,
+			messaging.EventAgentStateChanged,
+			messaging.EventDeliveryFailed,
+		} {
+			body := buildDispatchedEventBody(&hubfire.FireEvent{
+				ID:            "evt-" + string(evType),
+				ProjectID:     "proj-1",
+				SourceKind:    store.TriggerSourceKindChat,
+				SourceID:      "conv-1",
+				Type:          string(evType),
+				Subject:       "sub-1",
+				OccurredAt:    ts,
+				ReceivedAt:    ts,
+				FactsJSON:     validChatSnap,
+				MaxFactsBytes: store.MaxTriggerEventFactsBytes,
+			})
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), `"facts"`, "event type %s (!= trigger.fired) must carry no facts key", evType)
+		}
+	})
 }
