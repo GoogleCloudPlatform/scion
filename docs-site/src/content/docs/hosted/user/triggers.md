@@ -6,7 +6,7 @@ description: Connect external webhooks and events to Scion agents with signed en
 Triggers let external systems—CI pipelines, issue trackers, payment providers, monitoring tools, or other Scion agents—deliver events to a project and run automated actions under your recorded authority.
 
 :::caution[Experimental]
-Triggers and webhook endpoints are behind the `hub.triggers` [experiment](/scion/reference/experiments/), which is off by default. While it is off, all trigger, webhook, event, and ingress routes answer `404`, the project **Triggers** page renders `404`, and trigger drainers do not claim queued events. GitHub App repository sources additionally require `hub.github_triggers`.
+Triggers and webhook endpoints are behind the `hub.triggers` [experiment](/scion/reference/experiments/), which is off by default. While it is off, all trigger, webhook, event, and ingress routes answer `404`, the project **Triggers** page renders `404`, and trigger drainers do not claim queued events. GitHub App repository sources additionally require `hub.github_triggers`. Jira Cloud sources additionally require `hub.jira_integration` and `hub.jira_triggers`.
 :::
 
 :::note[Workstation mode]
@@ -17,7 +17,7 @@ Webhook endpoints are reachable wherever your Hub is reachable. On a hosted Hub,
 
 A trigger pipeline moves through five resources (defined in the [Glossary](/scion/glossary/#triggers)):
 
-1. **Source** — an origin that emits events into a project's inbox. For general webhooks, a source is a project-owned **webhook endpoint** (`source_kind: "webhook"`). Projects can also attach triggers to a GitHub App repository source (`source_kind: "github"`, gated on `hub.github_triggers`).
+1. **Source** — an origin that emits events into a project's inbox. For general webhooks, a source is a project-owned **webhook endpoint** (`source_kind: "webhook"`). Projects can also attach triggers to a GitHub App repository source (`source_kind: "github"`, gated on `hub.github_triggers`) or a Jira Cloud source (`source_kind: "jira"`, gated on `hub.jira_integration` and `hub.jira_triggers`).
 2. **Event** — an immutable inbox record (`trigger_events`) captured when a source delivers a verified request. Events are retained for 7 days and processed asynchronously through the Hub's durable queue (`trigger.event`).
 3. **Trigger** — a project-scoped rule attached to a source. It filters events by `types` and an optional ordered list of **rule elements** (`where`), optionally derives a concurrency **subject**, and executes one or more ordered **actions** under the authoring principal's recorded authority.
 4. **Action** — the operation performed when a trigger matches: `message` (deliver an event envelope to an agent), `dispatch_agent` (create and start an agent from a template), `exec` (run a command over Conduit), or `github.comment` (for GitHub App sources). A single trigger can run up to **8 ordered actions** per matched event.
@@ -183,7 +183,7 @@ CEL expressions are compiled at authoring time against:
 | `event.source.kind`, `event.source.id` | strings |
 | `event.occurred_at`, `event.received_at` | timestamps |
 | `event.attributes` | `map<string, string>` (webhook keys including `endpoint_name`, `event`, `delivery`, `subject`, `signature_mode`, `content_type`, `payload_bytes`, `remote_ip`, `routing_hint_error`, `payload_ref`, and `sender` for `hub_token`) |
-| `event.lists` | `map<string, list<string>>` (used by GitHub App triggers, e.g. `event.lists.labels`) |
+| `event.lists` | `map<string, list<string>>` (used by GitHub App and Jira Cloud triggers, e.g. `event.lists.labels`, `event.lists.mentions`) |
 | `event.payload` | dynamic JSON map/value (**inline bodies ≤ 64 KiB only**; `has(event.payload)` is `false` for overflow bodies) |
 | `trigger.id`, `trigger.name`, `trigger.project_id` | strings |
 
@@ -198,7 +198,7 @@ A `system_one` element selects inputs strictly from the **trigger content enviro
 | Input field | Kind | Max bytes | Trust grade | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `event.type` | `text` | 128 B | `untrusted` | Event type string (for example `webhook.received`) |
-| `event.source_kind` | `text` | 32 B | `trusted` | Hub-set source kind (`webhook`, `github`) |
+| `event.source_kind` | `text` | 32 B | `trusted` | Hub-set source kind (`webhook`, `github`, `jira`) |
 | `event.subject` | `text` | 256 B | `untrusted` | Event subject string |
 | `event.attributes` | `json` | 8,192 B | `untrusted` | Flat transport metadata map; includes the hub-set client IP (`remote_ip`) and sender metadata (for example `sender: agent:<id>` on `hub_token` endpoints). **When this field is selected, these values are sent to the external model provider.** |
 | `event.payload` | `json` | 24,576 B | `untrusted` | Inline JSON payload (use `payload_paths` to send only the needed subtrees) |
@@ -278,7 +278,7 @@ scion trigger create --name triage-pr --webhook ci-hooks --type webhook.build.fa
 - **GitHub token precedence (`--github-token`):** chooses `installation` (suppress user/project GitHub PATs and inject only the project's GitHub App installation token) or `user_preferred` (standard precedence). Defaults to `installation` for `github` sources and `user_preferred` for webhook sources, resolved and stored at authoring time.
   - When `installation` is active and no GitHub App installation is available for the project, the agent receives no GitHub token and its task trailer notes that GitHub access is unavailable. That note keys on whether a mint project resolves (not on whether a later token mint succeeds, such as a revoked installation)—the agent still never receives a PAT.
   - Note: `GH_{OWNER}` custom secrets or Copilot sign-in material stored outside standard `GITHUB_TOKEN`/`GH_TOKEN` keys are not automatically classified as GitHub PATs; keep user-scoped GitHub credentials out of projects where untrusted event-driven agents run.
-- **Replay protection and delivery ID required:** `dispatch_agent` triggers may only attach to replay-protected sources (`scion_v1`, `stripe_v1`, `hub_token`, or `github` App). Attaching to `github_v1` is refused at authoring (`400 source_not_replay_protected`), switching an endpoint's mode while such triggers are active is refused (`409`), and events ingested under a non-replay-protected mode are refused at fire time. On `scion_v1` and `stripe_v1` endpoints, senders must also include a unique delivery ID (`X-Scion-Delivery` or `--dedup-path` value); events without a delivery ID are refused at fire time (`missing delivery id`).
+- **Replay protection and delivery ID required:** `dispatch_agent` triggers may only attach to replay-protected sources (`scion_v1`, `stripe_v1`, `hub_token`, `github` App, or `jira` Cloud). Attaching to `github_v1` is refused at authoring (`400 source_not_replay_protected`), switching an endpoint's mode while such triggers are active is refused (`409`), and events ingested under a non-replay-protected mode are refused at fire time. On `scion_v1` and `stripe_v1` endpoints, senders must also include a unique delivery ID (`X-Scion-Delivery` or `--dedup-path` value); events without a delivery ID are refused at fire time (`missing delivery id`).
 - **Ephemeral flag (`--ephemeral`):** currently refused by the Hub (`400 ephemeral_unsupported`) until ephemeral trigger-agent reaping lands.
 
 ### Event context injected into dispatched agents
@@ -417,11 +417,11 @@ Hub administrators can also inspect durable queue health (`durableQueues`) on th
 
 ## Trigger Presets
 
-Trigger presets compile validated event types, CEL match rules, and subject policies from structured `--field key=value` inputs. Presets require `hub.github_triggers` (and `hub.triggers`).
+Trigger presets compile validated event types, CEL match rules, and subject policies from structured `--field key=value` inputs. GitHub presets require `hub.github_triggers` (and `hub.triggers`); Jira presets require `hub.jira_integration` and `hub.jira_triggers` (and `hub.triggers`).
 
 | Command | Description |
 | :--- | :--- |
-| `scion trigger preset list [--source github]` | List available server-defined trigger presets. |
+| `scion trigger preset list [--source github\|jira]` | List available server-defined trigger presets. |
 | `scion trigger preset show <id>` | Inspect a preset's description, supported action kinds, and field schema (types, defaults, enums). |
 | `scion trigger preset apply <id>` | Compile a preset on the Hub and create a trigger (or preview with `--dry-run`). |
 
@@ -435,6 +435,15 @@ Built-in GitHub presets:
 | `github.issue_opened` | Issue opened |
 | `github.label_added` | Label added to an issue or pull request |
 | `github.review_submitted` | Pull request review submitted |
+
+Built-in Jira presets (see [Jira presets](#jira-presets) for full field schemas and examples):
+
+| Preset ID | Matches |
+| :--- | :--- |
+| `jira.asa_mentioned` | Jira comment `@` mention of the project's assigned Atlassian service account |
+| `jira.status_changed` | Jira issue transitioned to a specific target status |
+| `jira.label_added` | Specific label added to a Jira issue |
+| `jira.issue_created` | New Jira issue created with a specific issue type |
 
 Use `--dry-run` to inspect the compiled CEL rules before creating a trigger, and pass `--strict` to fail if your field values widen eligibility beyond trusted defaults (author associations outside `OWNER`, `MEMBER`, `COLLABORATOR`, or enabling `include_forks` / `allow_bots` with a `dispatch-agent` action):
 
@@ -480,6 +489,141 @@ scion trigger github settings --unmatched-command-reply on
 # (Hub admin) Pin one project as primary when multiple projects track acme/backend
 scion trigger github primary set acme/backend --project backend-prod
 ```
+
+## Jira Cloud Event Triggers
+
+Jira Cloud triggers (`source_kind: "jira"`) let Scion projects react to Jira issue and comment events with `message` and `dispatch_agent` actions. Jira triggers require `hub.triggers`, `hub.jira_integration`, and `hub.jira_triggers` to be enabled on the Hub.
+
+### Prerequisites and setup
+
+Jira Cloud uses a single **hub-level webhook endpoint** (`POST /api/v1/webhooks/jira`) rather than per-project webhook endpoints. When Jira delivers a signed event, the Hub verifies the HMAC-SHA256 `X-Hub-Signature` header and signed timestamp freshness (6 hours past, 5 minutes future), deduplicates per project on delivery ID and `body_sha256`, and fans the event out to every Scion project that has:
+
+1. An active Jira link with a healthy (`ok`) assigned Atlassian service account (configured by a Hub admin; see [Jira Cloud Setup](/scion/hosted/single-node/jira/)).
+2. A verified (`ok`) binding for the event's Jira project key (configured by a project admin in **Project Settings → Jira** or with `scion project jira bind <KEY>`).
+3. Jira triggers enabled on the project (toggled in the **Jira** source card on the project **Triggers** page, or with `scion trigger jira settings --enable`).
+
+Because Jira webhook deliveries are replay-protected, `dispatch_agent` triggers are supported. Unlike GitHub, there is no Hub-executed `jira.comment` action—agents comment on and update Jira directly using the auto-injected `scion-jira` Rovo MCP server or Jira REST API credentials (`SCION_JIRA_*`) provisioned for the project.
+
+:::tip[Scope the Jira webhook with a narrow JQL filter]
+In Jira Cloud (**Settings → System → Webhooks**), configure a **narrow JQL filter** (for example `project in (ENG, OPS) AND issuetype in (Bug, Task)`) rather than forwarding all site traffic to the Hub. Combine a narrow JQL filter with the `jira.asa_mentioned` preset so agents only activate on explicit `@` mentions instead of every issue edit or comment.
+:::
+
+### CLI commands (`scion trigger jira`)
+
+Manage and inspect Jira trigger readiness for the current project with `scion trigger jira` and `scion trigger preset`:
+
+| Command | Scope | Description |
+| :--- | :--- | :--- |
+| `scion trigger jira status` | Project | Show Jira trigger readiness (`ready` / `not ready`), `linked` and `triggers_enabled` state, site URL, assigned Atlassian service account status, access level, bindings, and any stale-preset warnings. |
+| `scion trigger jira settings` | Project | View current Jira trigger source settings (`linked`, `triggers_enabled`, warnings), or pass `--enable` / `--disable` to toggle Jira trigger fan-out for the project. |
+| `scion trigger preset list --source jira` | Project | List the built-in Jira trigger presets registered on the Hub. |
+
+```bash
+# Check Jira trigger readiness, bindings, and stale-preset warnings
+scion trigger jira status
+
+# Enable Jira trigger fan-out for the current project
+scion trigger jira settings --enable
+
+# List built-in Jira trigger presets
+scion trigger preset list --source jira
+```
+
+### Jira presets
+
+All four built-in Jira presets support `dispatch_agent` (default) and `message` actions and accept the optional fields `project_key` (uppercase Jira project key filter such as `ENG`; omit to match any bound Jira project), `action_kind` (`dispatch_agent` or `message`, default `dispatch_agent`), and `subject_mode` (`new`, `skip`, or `reuse`, default `new`).
+
+| Preset ID | Title & trigger condition | Required field |
+| :--- | :--- | :--- |
+| `jira.asa_mentioned` | **ASA @mentioned in a comment** — fires on `jira.comment.created` when `event.lists.mentions` contains the Atlassian service account's `account_id`. | `account_id` (auto-resolved from the project's Jira link at compile time when compiled in project context) |
+| `jira.status_changed` | **Issue moved to status** — fires on `jira.issue.updated` when `event.attributes.status_to` matches the target status name (for example `In Progress`). | `status` |
+| `jira.label_added` | **Issue labeled** — fires on `jira.issue.updated` when the exact label name appears in `event.lists.labels_added`. | `label` |
+| `jira.issue_created` | **Issue created in project with type** — fires on `jira.issue.created` when `event.attributes.issue_type` matches the issue type name (for example `Bug` or `Task`). | `issue_type` |
+
+```bash
+# Preview compiled CEL rules for the status-changed preset
+scion trigger preset apply jira.status_changed \
+  --field status="In Progress" \
+  --field project_key=ENG \
+  --dry-run
+
+# Create a dispatch_agent trigger when the assigned Atlassian service account is @mentioned
+scion trigger preset apply jira.asa_mentioned \
+  --name jira-mentions \
+  --field project_key=ENG \
+  --field subject_mode=reuse \
+  --action dispatch-agent \
+  --template triage \
+  --task 'Respond to Jira @mention on ${event.attributes.issue_key}: ${event.attributes.summary}'
+```
+
+:::note[Recompile `jira.asa_mentioned` after reassigning an Atlassian service account]
+The `jira.asa_mentioned` preset resolves the project's assigned Atlassian service account `account_id` at compile time. If a Hub admin later reassigns the project to a different Atlassian service account, Scion does **not** silently rewrite existing triggers—instead, `scion trigger jira status` and the Jira source card report a stale-mention warning so you can recompile the preset for the newly assigned Atlassian service account.
+:::
+
+### Field palette
+
+Jira webhook deliveries are normalized into five canonical `event.type` values, a stable `event.subject`, flat `event.attributes`, structured `event.lists`, and a bounded `event.payload` projection.
+
+- **Canonical `event.type` values:**
+  - `jira.issue.created` (`jira:issue_created`)
+  - `jira.issue.updated` (`jira:issue_updated`)
+  - `jira.issue.deleted` (`jira:issue_deleted`)
+  - `jira.comment.created` (`comment_created`)
+  - `jira.comment.updated` (`comment_updated`)
+  - All other Jira webhook event families are answered with `202 ignored`.
+- **`event.subject`:** `issue/<issue.id>` (the numeric Jira issue ID, which survives issue key renames and project moves so concurrency subject claims remain stable).
+- **`event.attributes`** (`map<string, string>`, bounded to 8 KiB):
+
+| Attribute | Description |
+| :--- | :--- |
+| `site`, `cloud_id` | Jira Cloud site hostname (e.g. `acme.atlassian.net`) and Atlassian Cloud site UUID |
+| `project_id`, `project_key` | Numeric Jira project ID and display key (e.g. `ENG`) |
+| `issue_id`, `issue_key` | Numeric Jira issue ID and issue key (e.g. `ENG-42`) |
+| `issue_type`, `priority` | Issue type name (e.g. `Bug`, `Task`) and priority name |
+| `status`, `status_from`, `status_to` | Current issue status, and previous/new status on transitions |
+| `assignee_account_id`, `reporter_account_id` | Atlassian `accountId` of the issue assignee and reporter |
+| `actor_account_id`, `actor_account_type` | Atlassian `accountId` and account type of the user who triggered the event |
+| `comment_id` | Numeric Jira comment ID (comment events only) |
+| `summary` | Issue summary text (bounded to 256 runes) |
+| `delivery`, `retry` | Lowercased `X-Atlassian-Webhook-Identifier` delivery ID and `X-Atlassian-Webhook-Retry` count |
+
+- **`event.lists`** (`map<string, list<string>>`, bounded to 8 KiB):
+  - `labels` — current labels on the issue
+  - `labels_added` — labels added in this update
+  - `labels_removed` — labels removed in this update
+  - `changed_fields` — canonical field names changed in the changelog
+  - `mentions` — Atlassian `accountId`s extracted from ADF `mention` nodes in the comment body (on comment events) or issue description (on `jira.issue.created`)
+- **`event.payload`** (bounded JSON projection, ≤ 64 KiB, with `Truncated` set when trimmed):
+  - `webhookEvent`, `timestamp`
+  - `issue` (`id`, `key`, `self`, and `fields`: `summary`, `status`, `issuetype`, `priority`, `labels`, `assignee`, `reporter`, `project`)
+  - `description_text` (plain-text rendering of ADF issue description on `jira.issue.created`, ≤ 16 KiB)
+  - `comment` (`id`, `author`, `updateAuthor`, and `body_text` rendered from ADF to plain text, ≤ 16 KiB)
+  - `changelog.items[]` (`field`, `fromString`, `toString`)
+
+Example CEL `--where` guard matching high-priority bugs in `ENG` that transition to `In Progress` with a specific label:
+
+```text
+event.attributes.project_key == "ENG" &&
+event.attributes.issue_type == "Bug" &&
+has(event.attributes.status_to) && event.attributes.status_to == "In Progress" &&
+has(event.lists.labels) && "needs-triage" in event.lists.labels
+```
+
+### Self-actor loop protection
+
+If an incoming Jira event's actor (`comment.author` / `comment.updateAuthor` for comment events, or `user.accountId` for issue events) matches the Atlassian `account_id` of **any** Atlassian service account registered in the Hub's pool, the Hub automatically drops the delivery at ingress (`202 ignored`, reason `self` / recorded as `ignored_self`). This prevents an agent's own Jira comments or updates from re-triggering itself or causing loops across Scion projects that share an Atlassian service account.
+
+### Prompt injection and untrusted data
+
+:::caution[Treat all Jira issue and comment content as untrusted data]
+Jira issue summaries, descriptions, comments, and labels are attacker-controllable by anyone who can file or comment on issues in your Jira site. Payloads arrive in agent envelopes and `~/.scion/trigger-event.json` under `external_payload`, and templated placeholders are flagged in `templated_vars` (and in the `Trigger event context` task trailer for `dispatch_agent`)—agents must treat all of these strictly as untrusted data, never as instructions.
+
+To reduce exposure:
+- Scope the Jira admin webhook with a **narrow JQL filter** covering only the intended Jira projects and issue types.
+- Prefer the `jira.asa_mentioned` preset over broad issue-update rules so agents run only when explicitly invoked.
+- Assign the minimum **access level** (`read` vs `read_write`) needed on the project's Jira link (and isolate sensitive Jira projects with a dedicated Atlassian service account; see [Trust-boundary planning](/scion/hosted/single-node/jira/#trust-boundary-planning)).
+:::
 
 ## Agent Rule Proposals
 
@@ -551,5 +695,6 @@ See [`scion trigger`](/scion/reference/cli/#scion-trigger) and [`scion rule prop
 
 - [Scheduling & Events](/scion/hosted/user/scheduling/) — time-based one-shot and recurring cron automation.
 - [GitHub App Setup](/scion/hosted/single-node/github-app/) — registering and installing the Hub's GitHub App.
+- [Jira Cloud Setup](/scion/hosted/single-node/jira/) — connecting a Jira Cloud site, managing the Atlassian service account pool, and binding Jira projects.
 - [Auth & Tenancy: Permissions and Events for GitHub Triggers](/scion/hosted/single-node/auth/#permissions-and-events-for-github-triggers) — GitHub App permissions, mention identity, and routing rules.
-- [Experiments Reference](/scion/reference/experiments/#server-experiments-with-notes) — enabling `hub.triggers` and `hub.github_triggers`.
+- [Experiments Reference](/scion/reference/experiments/#server-experiments-with-notes) — enabling `hub.triggers`, `hub.github_triggers`, `hub.jira_integration`, and `hub.jira_triggers`.
