@@ -68,6 +68,7 @@ vi.mock('@xterm/xterm', () => ({
     });
     onData = vi.fn();
     onBinary = vi.fn();
+    onWriteParsed = vi.fn(() => ({ dispose: vi.fn() }));
     attachCustomKeyEventHandler = vi.fn();
   },
 }));
