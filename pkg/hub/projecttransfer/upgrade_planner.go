@@ -272,7 +272,7 @@ func PlanUpgrade(
 	newFilesByPath := fileMapByPath(newIdx.All)
 
 	// 1a. Harness configs
-	diffResourceKind(
+	removedHCSlugs := diffResourceKind(
 		plan, "harness-config",
 		facts.ExistingHarnessConfigs,
 		oldHarnessConfigHashes(oldBundle, oldFilesByPath),
@@ -308,6 +308,15 @@ func PlanUpgrade(
 				ItemID:  "setting/defaultTemplate",
 				Code:    "removed_default_template",
 				Message: fmt.Sprintf("project setting defaultTemplate references app template %q which is removed by this upgrade", curDefaultTmpl),
+			})
+		}
+	}
+	if curDefaultHC := facts.CurrentSettings["defaultHarnessConfig"]; curDefaultHC != "" {
+		if removedHCSlugs[curDefaultHC] {
+			plan.Violations = append(plan.Violations, PlanViolation{
+				ItemID:  "setting/defaultHarnessConfig",
+				Code:    "removed_default_harness_config",
+				Message: fmt.Sprintf("project setting defaultHarnessConfig references app harness config %q which is removed by this upgrade", curDefaultHC),
 			})
 		}
 	}

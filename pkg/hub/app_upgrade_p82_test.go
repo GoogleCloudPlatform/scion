@@ -486,6 +486,18 @@ templates:
 		if cloneRec.Code != http.StatusConflict || !bytes.Contains(cloneRec.Body.Bytes(), []byte(ErrCodeAppApplyIncomplete)) {
 			t.Fatalf("clone while failed = %d (%s), want 409 %s", cloneRec.Code, cloneRec.Body.String(), ErrCodeAppApplyIncomplete)
 		}
+
+		// Optional #3: Rollback repairs a failed first upgrade even when History is empty.
+		repairRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/rollback", ProjectAppRollbackRequest{
+			ExpectedRevision: bFailed.Revision,
+		})
+		if repairRec.Code != http.StatusOK {
+			t.Fatalf("rollback repair on failed first upgrade = %d (%s), want 200", repairRec.Code, repairRec.Body.String())
+		}
+		bRepaired, _ := st.GetProjectAppBinding(ctx, projectID)
+		if bRepaired.Digest != v1Digest || bRepaired.ApplyState != store.AppApplyStateOK {
+			t.Fatalf("after rollback repair: digest=%s state=%s, want %s / ok", bRepaired.Digest, bRepaired.ApplyState, v1Digest)
+		}
 	})
 }
 
@@ -845,5 +857,435 @@ envVars:
 	clonedEnv, err := st.GetEnvVar(ctx, "CLONE_KEY", store.ScopeProject, cloned.ID)
 	if err != nil || clonedEnv.ManagedBy != store.ManagedByApp {
 		t.Fatalf("cloned env = %+v (err=%v), want managedBy=app", clonedEnv, err)
+	}
+}
+
+func TestProjectApp_RefValidationAndSlashBranch_Rev1(t *testing.T) {
+	// Unit tests for validateAppRef / withSourceURLRef.
+	const baseURL = "https://github.com/acme/apps/tree/v0.1.0/demo-app"
+	for _, badRef := range []string{
+		"../../other-org/evil/tree/main",
+		"v0.2.0?foo=bar",
+		"v0.2.0#frag",
+		"v0.2.0 white",
+		"v0.2.0\x00bad",
+		"/leading",
+		"trailing/",
+		"a//b",
+		"a/./b",
+		"a/../b",
+		"v0.2.0%2fother",
+	} {
+		if _, err := withSourceURLRef(baseURL, "v0.1.0", badRef); err == nil {
+			t.Errorf("withSourceURLRef(%q) = nil, want error", badRef)
+		}
+	}
+
+	// Slash-containing ref rewrite preserves exact subpath.
+	slashURL := "https://github.com/acme/apps/tree/release/v1/demo-app"
+	got, err := withSourceURLRef(slashURL, "release/v1", "release/v2")
+	if err != nil || got != "https://github.com/acme/apps/tree/release/v2/demo-app" {
+		t.Fatalf("withSourceURLRef slash->slash = (%q, %v), want .../tree/release/v2/demo-app", got, err)
+	}
+	got, err = withSourceURLRef(slashURL, "release/v1", "v0.2.0")
+	if err != nil || got != "https://github.com/acme/apps/tree/v0.2.0/demo-app" {
+		t.Fatalf("withSourceURLRef slash->tag = (%q, %v), want .../tree/v0.2.0/demo-app", got, err)
+	}
+
+	// End-to-end handler tests: traversal, query injection, subpath injection, and slash-containing branch ref.
+	v1Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: demo-app
+  version: 0.1.0
+application:
+  mountName: demo-app
+`),
+	}
+	v2Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: demo-app
+  version: 0.2.0
+application:
+  mountName: demo-app
+`),
+	}
+	srv, st, fakeGH, projectID := setupP82AppServer(t, v1Files, v2Files)
+	ctx := context.Background()
+
+	// Add a slash-containing branch ref and a decoy subpath for subpath-injection testing.
+	fakeGH.refs["refs/heads/release/v1"] = "3333333333333333333333333333333333333333"
+	fakeGH.filesByPath["other-subpath/demo-app"] = v2Files
+
+	// Traversal & query injection rejected at handler boundary with 400/422.
+	for _, badRef := range []string{"../../other-org/evil/tree/main", "v0.2.0?foo=bar"} {
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref:    badRef,
+			DryRun: true,
+		})
+		if rec.Code != http.StatusBadRequest && rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("upgrade with bad ref %q = %d (%s), want 400 or 422", badRef, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Subpath injection: ref="v0.2.0/other-subpath" must NOT resolve v0.2.0 + other-subpath/demo-app!
+	subRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:    "v0.2.0/other-subpath",
+		DryRun: true,
+	})
+	if subRec.Code == http.StatusOK {
+		t.Fatalf("subpath injection ref='v0.2.0/other-subpath' unexpectedly succeeded: %s", subRec.Body.String())
+	}
+
+	// Benign slash-containing branch ref "release/v1" succeeds and preserves demo-app subpath!
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:    "release/v1",
+		DryRun: true,
+	})
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun upgrade to slash branch release/v1 = %d (%s), want 200", dryRec.Code, dryRec.Body.String())
+	}
+	var dryResp ProjectAppUpgradeResponse
+	_ = json.Unmarshal(dryRec.Body.Bytes(), &dryResp)
+	b1, _ := st.GetProjectAppBinding(ctx, projectID)
+	upgRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:              "release/v1",
+		ExpectedRevision: b1.Revision,
+		ExpectedDigest:   dryResp.SnapshotDigest,
+	})
+	if upgRec.Code != http.StatusOK {
+		t.Fatalf("apply upgrade to slash branch release/v1 = %d (%s), want 200", upgRec.Code, upgRec.Body.String())
+	}
+	b2, _ := st.GetProjectAppBinding(ctx, projectID)
+	if b2.Ref != "release/v1" || b2.Commit != "3333333333333333333333333333333333333333" {
+		t.Fatalf("binding after slash branch upgrade = %+v", b2)
+	}
+}
+
+func TestProjectApp_SkillVersionRollbackAndCompensation_Rev1(t *testing.T) {
+	v1Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: skill-app
+  version: 0.1.0
+application:
+  mountName: skill-app
+skills:
+  - slug: helper
+`),
+		"skills/helper/SKILL.md": []byte("---\nname: helper\nversion: 0.1.0\ndescription: v1\n---\n# helper v1\n"),
+	}
+	v2Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: skill-app
+  version: 0.2.0
+application:
+  mountName: skill-app
+skills:
+  - slug: helper
+`),
+		"skills/helper/SKILL.md": []byte("---\nname: helper\nversion: 0.2.0\ndescription: v2\n---\n# helper v2\n"),
+	}
+
+	// Part 1: Upgrade 0.1.0 -> 0.2.0 then rollback to 0.1.0; ResolveSkillVersion must return 0.1.0.
+	t.Run("RollbackRemovesNewerSkillVersion", func(t *testing.T) {
+		srv, st, _, projectID := setupP82AppServer(t, v1Files, v2Files)
+		ctx := context.Background()
+
+		sk, err := st.GetSkillBySlug(ctx, "helper", store.SkillScopeProject, projectID)
+		if err != nil {
+			t.Fatalf("GetSkillBySlug: %v", err)
+		}
+		sv1, err := st.ResolveSkillVersion(ctx, sk.ID, "")
+		if err != nil || sv1.Version != "0.1.0" {
+			t.Fatalf("initial ResolveSkillVersion = (%+v, %v), want 0.1.0", sv1, err)
+		}
+
+		// Upgrade to 0.2.0.
+		dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref: "v0.2.0", DryRun: true,
+		})
+		var dryResp ProjectAppUpgradeResponse
+		_ = json.Unmarshal(dryRec.Body.Bytes(), &dryResp)
+		b1, _ := st.GetProjectAppBinding(ctx, projectID)
+		upgRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref:                          "v0.2.0",
+			ExpectedRevision:             b1.Revision,
+			ExpectedDigest:               dryResp.SnapshotDigest,
+			AcknowledgeExecutableContent: true,
+		})
+		if upgRec.Code != http.StatusOK {
+			t.Fatalf("upgrade 0.2.0 = %d (%s)", upgRec.Code, upgRec.Body.String())
+		}
+		sv2, err := st.ResolveSkillVersion(ctx, sk.ID, "")
+		if err != nil || sv2.Version != "0.2.0" {
+			t.Fatalf("after upgrade ResolveSkillVersion = (%+v, %v), want 0.2.0", sv2, err)
+		}
+
+		// Rollback to 0.1.0 -> 0.2.0 must be deleted so ResolveSkillVersion returns 0.1.0!
+		b2, _ := st.GetProjectAppBinding(ctx, projectID)
+		rbRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/rollback", ProjectAppRollbackRequest{
+			ExpectedRevision:             b2.Revision,
+			AcknowledgeExecutableContent: true,
+		})
+		if rbRec.Code != http.StatusOK {
+			t.Fatalf("rollback = %d (%s)", rbRec.Code, rbRec.Body.String())
+		}
+		svAfterRB, err := st.ResolveSkillVersion(ctx, sk.ID, "")
+		if err != nil || svAfterRB.Version != "0.1.0" {
+			t.Fatalf("after rollback ResolveSkillVersion = (%+v, %v), want 0.1.0", svAfterRB, err)
+		}
+		vers, _ := st.ListSkillVersions(ctx, sk.ID, store.SkillVersionFilter{}, store.ListOptions{Limit: 10})
+		if len(vers.Items) != 1 || vers.Items[0].Version != "0.1.0" {
+			t.Fatalf("remaining skill versions after rollback = %+v, want only [0.1.0]", vers.Items)
+		}
+	})
+
+	// Part 2: Mid-apply fault after step 3 (skills) triggers compensation which removes 0.2.0.
+	t.Run("CompensationRemovesNewerSkillVersion", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		var failRemaining atomic.Int32
+		srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			hs := &hubstorefakes.HookStore{Store: inner}
+			hs.OnSetSkillInjections = func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error {
+				if sw.Active() && failRemaining.Add(-1) >= 0 {
+					return errors.New("injected post-skill fault")
+				}
+				return inner.SetSkillInjections(ctx, scope, scopeID, injections, actorID)
+			}
+			return hs
+		})
+		ctx := context.Background()
+		stor, _ := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+		srv.SetStorage(stor)
+		setExperimentOverrides(t, srv, map[string]bool{
+			experiments.ProjectTemplateBundles: true,
+			experiments.ProjectApplications:    true,
+		})
+		fakeGH := &fakeRemoteBundleGitHub{
+			refs: map[string]string{
+				"refs/tags/v0.1.0": "1111111111111111111111111111111111111111",
+				"refs/tags/v0.2.0": "2222222222222222222222222222222222222222",
+			},
+			filesByPath: map[string]map[string][]byte{"demo-app": v1Files},
+		}
+		srv.templateGitHubClient = fakeGH.client(t)
+
+		dryInst := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+			DryRun: true, SourceURL: "https://github.com/acme/apps/tree/v0.1.0/demo-app",
+			Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+		})
+		var dp projecttransfer.ImportPlan
+		_ = json.Unmarshal(dryInst.Body.Bytes(), &dp)
+		instRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+			SourceURL:      "https://github.com/acme/apps/tree/v0.1.0/demo-app",
+			ExpectedDigest: dp.SnapshotDigest, ExpectedSourceCommit: dp.SourceCommit,
+			AcknowledgeExecutableContent: true,
+			Application:                  &projecttransfer.ApplicationImportOptions{Bind: true},
+		})
+		var ir ProjectImportResponse
+		_ = json.Unmarshal(instRec.Body.Bytes(), &ir)
+		projectID := ir.Project.ID
+
+		fakeGH.filesByPath["demo-app"] = v2Files
+		dryUpg := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref: "v0.2.0", DryRun: true,
+		})
+		var dr ProjectAppUpgradeResponse
+		_ = json.Unmarshal(dryUpg.Body.Bytes(), &dr)
+
+		b1, _ := st.GetProjectAppBinding(ctx, projectID)
+		failRemaining.Store(1)
+		fault.Arm()
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref:                          "v0.2.0",
+			ExpectedRevision:             b1.Revision,
+			ExpectedDigest:               dr.SnapshotDigest,
+			AcknowledgeExecutableContent: true,
+		})
+		failRemaining.Store(0)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on injected fault, got %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		sk, _ := st.GetSkillBySlug(ctx, "helper", store.SkillScopeProject, projectID)
+		svAfterComp, err := st.ResolveSkillVersion(ctx, sk.ID, "")
+		if err != nil || svAfterComp.Version != "0.1.0" {
+			t.Fatalf("after compensation ResolveSkillVersion = (%+v, %v), want 0.1.0", svAfterComp, err)
+		}
+	})
+}
+
+func TestProjectApp_ConcurrentProjectMutationSurvivesUpgrade_Rev1(t *testing.T) {
+	v1Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: demo-app
+  version: 0.1.0
+application:
+  mountName: demo-app
+settings:
+  defaultMaxTurns: 10
+`),
+	}
+	v2Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: demo-app
+  version: 0.2.0
+application:
+  mountName: demo-app
+settings:
+  defaultMaxTurns: 30
+`),
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	var (
+		mutated   atomic.Bool
+		projectID string
+	)
+	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		hs := &hubstorefakes.HookStore{Store: inner}
+		// Fire right before upgradeProjectSettings runs (after authorizeProjectAppWrite
+		// already loaded the stale pre-fetch project struct).
+		hs.OnSetSkillInjections = func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error {
+			if sw.Active() && projectID != "" && mutated.CompareAndSwap(false, true) {
+				p, err := inner.GetProject(ctx, projectID)
+				if err == nil {
+					if p.Labels == nil {
+						p.Labels = make(map[string]string)
+					}
+					p.Labels["team"] = "platform"
+					if p.Annotations == nil {
+						p.Annotations = make(map[string]string)
+					}
+					p.Annotations["custom.io/note"] = "keep-me"
+					_ = inner.UpdateProject(ctx, p)
+				}
+			}
+			return inner.SetSkillInjections(ctx, scope, scopeID, injections, actorID)
+		}
+		return hs
+	})
+	ctx := context.Background()
+	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	srv.SetStorage(stor)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ProjectTemplateBundles: true,
+		experiments.ProjectApplications:    true,
+	})
+	fakeGH := &fakeRemoteBundleGitHub{
+		refs: map[string]string{
+			"refs/tags/v0.1.0": "1111111111111111111111111111111111111111",
+			"refs/tags/v0.2.0": "2222222222222222222222222222222222222222",
+		},
+		filesByPath: map[string]map[string][]byte{"demo-app": v1Files},
+	}
+	srv.templateGitHubClient = fakeGH.client(t)
+
+	dryInst := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		DryRun: true, SourceURL: "https://github.com/acme/apps/tree/v0.1.0/demo-app",
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	var dp projecttransfer.ImportPlan
+	_ = json.Unmarshal(dryInst.Body.Bytes(), &dp)
+	instRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		SourceURL:      "https://github.com/acme/apps/tree/v0.1.0/demo-app",
+		ExpectedDigest: dp.SnapshotDigest, ExpectedSourceCommit: dp.SourceCommit,
+		AcknowledgeExecutableContent: true,
+		Application:                  &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	var ir ProjectImportResponse
+	_ = json.Unmarshal(instRec.Body.Bytes(), &ir)
+	projectID = ir.Project.ID
+
+	fakeGH.filesByPath["demo-app"] = v2Files
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref: "v0.2.0", DryRun: true,
+	})
+	var dryResp ProjectAppUpgradeResponse
+	_ = json.Unmarshal(dryRec.Body.Bytes(), &dryResp)
+
+	b1, _ := st.GetProjectAppBinding(ctx, projectID)
+	fault.Arm()
+	upgRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+		Ref:              "v0.2.0",
+		ExpectedRevision: b1.Revision,
+		ExpectedDigest:   dryResp.SnapshotDigest,
+	})
+	if upgRec.Code != http.StatusOK {
+		t.Fatalf("upgrade = %d (%s), want 200", upgRec.Code, upgRec.Body.String())
+	}
+	if !mutated.Load() {
+		t.Fatal("expected concurrent mutation hook to fire during upgrade")
+	}
+
+	after, err := st.GetProject(ctx, projectID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if after.Labels["team"] != "platform" {
+		t.Errorf("concurrent Label mutation lost: Labels=%+v", after.Labels)
+	}
+	if after.Annotations["custom.io/note"] != "keep-me" {
+		t.Errorf("concurrent non-portable annotation lost: Annotations=%+v", after.Annotations)
+	}
+	if after.Annotations["scion.io/default-max-turns"] != "30" {
+		t.Errorf("portable setting defaultMaxTurns = %q, want 30", after.Annotations["scion.io/default-max-turns"])
+	}
+}
+
+func TestProjectApp_DetachRequiresExpectedRevision_Rev1(t *testing.T) {
+	v1Files := map[string][]byte{
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: detach-cas-app
+  version: 0.1.0
+application:
+  mountName: detach-cas-app
+`),
+	}
+	srv, st, _, projectID := setupP82AppServer(t, v1Files, nil)
+	ctx := context.Background()
+
+	// Omitted / zero expectedRevision must be refused with 400 or 422.
+	zeroRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/detach", map[string]any{})
+	if zeroRec.Code != http.StatusBadRequest && zeroRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("detach with expectedRevision=0 = %d (%s), want 400 or 422", zeroRec.Code, zeroRec.Body.String())
+	}
+
+	// Stale expectedRevision must return 409 revision_conflict.
+	staleRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/detach", ProjectAppDetachRequest{
+		ExpectedRevision: 999,
+	})
+	if staleRec.Code != http.StatusConflict || !bytes.Contains(staleRec.Body.Bytes(), []byte(ErrCodeRevisionConflict)) {
+		t.Fatalf("detach with stale expectedRevision = %d (%s), want 409 %s", staleRec.Code, staleRec.Body.String(), ErrCodeRevisionConflict)
+	}
+
+	// Binding must still exist.
+	b, err := st.GetProjectAppBinding(ctx, projectID)
+	if err != nil {
+		t.Fatalf("expected binding intact after refused detach calls, got %v", err)
+	}
+
+	// Matching expectedRevision succeeds.
+	okRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/detach", ProjectAppDetachRequest{
+		ExpectedRevision: b.Revision,
+	})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("detach with matching expectedRevision = %d (%s), want 200", okRec.Code, okRec.Body.String())
 	}
 }

@@ -27,8 +27,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
@@ -182,10 +184,20 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 	}
 
 	targetRef := strings.TrimSpace(req.Ref)
+	if req.Ref != "" {
+		if err := validateAppRef(req.Ref); err != nil {
+			ValidationError(w, err.Error(), map[string]interface{}{"field": "ref"})
+			return
+		}
+	}
 	if targetRef == "" {
 		targetRef = binding.Ref
 	}
-	sourceURL := withSourceURLRef(binding.SourceURL, targetRef)
+	sourceURL, urlErr := withSourceURLRef(binding.SourceURL, binding.Ref, targetRef)
+	if urlErr != nil {
+		ValidationError(w, urlErr.Error(), map[string]interface{}{"field": "ref"})
+		return
+	}
 	if s.workstation {
 		if !config.IsRemoteURI(sourceURL) {
 			BadRequest(w, "sourceUrl must be a remote URI")
@@ -196,7 +208,7 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 	}
 
 	ctx := r.Context()
-	fetched, fetchErr := s.fetchRemoteForImportWithResult(ctx, store.TemplateScopeProject, project.ID, sourceURL)
+	fetched, fetchErr := s.fetchSCMForAppUpgrade(ctx, store.TemplateScopeProject, project.ID, binding.SourceURL, binding.Ref, targetRef, sourceURL)
 	if fetchErr != nil {
 		s.writeRemoteProjectImportFetchError(w, fetchErr)
 		return
@@ -334,19 +346,28 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if len(binding.History) == 0 {
+	var targetHist *store.AppBindingHistoryEntry
+	wantDigest := strings.TrimSpace(req.ToDigest)
+	switch {
+	case binding.ApplyState != store.AppApplyStateOK && (len(binding.History) == 0 || wantDigest == binding.Digest):
+		// Allow repairing a failed/incomplete first upgrade (or explicitly
+		// re-applying binding.Digest) per design-app.md §4.4.2.
+		targetHist = &store.AppBindingHistoryEntry{
+			Digest:  binding.Digest,
+			Commit:  binding.Commit,
+			Ref:     binding.Ref,
+			Version: binding.Version,
+		}
+	case len(binding.History) == 0:
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
 			"No rollback history is available for this project application", nil)
 		return
-	}
-
-	var targetHist *store.AppBindingHistoryEntry
-	if strings.TrimSpace(req.ToDigest) == "" {
+	case wantDigest == "":
 		e := binding.History[0]
 		targetHist = &e
-	} else {
+	default:
 		for i := range binding.History {
-			if binding.History[i].Digest == req.ToDigest {
+			if binding.History[i].Digest == wantDigest {
 				e := binding.History[i]
 				targetHist = &e
 				break
@@ -449,6 +470,10 @@ func (s *Server) handleProjectAppDetach(w http.ResponseWriter, r *http.Request, 
 
 	var req ProjectAppDetachRequest
 	if !decodeStrictJSONBody(w, r, true, &req) {
+		return
+	}
+	if req.ExpectedRevision <= 0 {
+		ValidationError(w, "expectedRevision is required for detach", map[string]interface{}{"field": "expectedRevision"})
 		return
 	}
 
@@ -767,7 +792,7 @@ func (s *Server) executeAppUpgrade(
 		By:      callerID,
 	})
 
-	finalBinding, commitErr := s.store.UpdateProjectAppBindingCAS(ctx, nextBinding, currentRev)
+	finalBinding, commitErr := s.store.UpdateProjectAppBindingCAS(context.WithoutCancel(ctx), nextBinding, currentRev)
 	if commitErr != nil {
 		if errors.Is(commitErr, store.ErrRevisionConflict) {
 			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
@@ -1213,7 +1238,9 @@ func (s *Server) upgradeProjectSkills(
 			}
 		}
 
+		targetVersions := make(map[string]bool, len(ps.Versions))
 		for _, pv := range ps.Versions {
+			targetVersions[pv.Entry.Version] = true
 			if _, err := semver.NewVersion(pv.Entry.Version); err != nil {
 				return fmt.Errorf("skill %q version %q is not valid semver: %w", ps.Entry.Slug, pv.Entry.Version, err)
 			}
@@ -1259,6 +1286,27 @@ func (s *Server) upgradeProjectSkills(
 			existingVer.ContentHash = computeSkillContentHash(manifest)
 			if err := s.store.UpdateSkillVersion(ctx, existingVer); err != nil {
 				return fmt.Errorf("publish skill %q version %q: %w", ps.Entry.Slug, pv.Entry.Version, err)
+			}
+		}
+
+		// Remove any existing SkillVersion rows absent from the target snapshot
+		// so rollback and compensation never leave newer versions published (AC-4).
+		existingVersions, listErr := s.store.ListSkillVersions(ctx, skill.ID, store.SkillVersionFilter{}, store.ListOptions{Limit: 1000})
+		if listErr != nil {
+			return fmt.Errorf("list skill %q versions: %w", ps.Entry.Slug, listErr)
+		}
+		for i := range existingVersions.Items {
+			v := existingVersions.Items[i]
+			if !targetVersions[v.Version] {
+				if v.Status != store.SkillVersionStatusDraft {
+					v.Status = store.SkillVersionStatusDraft
+					if updErr := s.store.UpdateSkillVersion(ctx, &v); updErr != nil && !errors.Is(updErr, store.ErrNotFound) {
+						return fmt.Errorf("demote stale skill %q version %q: %w", ps.Entry.Slug, v.Version, updErr)
+					}
+				}
+				if delErr := s.store.DeleteSkillVersion(ctx, v.ID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+					return fmt.Errorf("delete stale skill %q version %q: %w", ps.Entry.Slug, v.Version, delErr)
+				}
 			}
 		}
 	}
@@ -1379,7 +1427,9 @@ func (s *Server) upgradeProjectPreStartHook(
 	if created != nil && created.ID != "" {
 		hookID = created.ID
 	}
-	_, _ = s.store.ActivateProjectPreStartHook(ctx, hookID, projectID)
+	if _, err := s.store.ActivateProjectPreStartHook(ctx, hookID, projectID); err != nil {
+		return fmt.Errorf("activate pre-start hook %q: %w", hookID, err)
+	}
 	return nil
 }
 
@@ -1463,9 +1513,16 @@ func (s *Server) upgradeProjectSettings(
 	if len(merges) == 0 {
 		return nil
 	}
+	// Re-fetch project after CAS #1 is held so unrelated concurrent updates
+	// (Labels, SharedDirs, non-portable annotations) that committed during the
+	// remote fetch are never overwritten by a stale pre-fetch struct.
+	fresh, err := s.store.GetProject(ctx, project.ID)
+	if err != nil {
+		return err
+	}
 	changed := false
-	if project.Annotations == nil {
-		project.Annotations = make(map[string]string)
+	if fresh.Annotations == nil {
+		fresh.Annotations = make(map[string]string)
 	}
 	for _, sm := range merges {
 		if sm.Outcome != projecttransfer.MergeOutcomeFollow {
@@ -1476,19 +1533,19 @@ func (s *Server) upgradeProjectSettings(
 			continue
 		}
 		if sm.Effective == "" {
-			if _, exists := project.Annotations[sp.AnnotationKey]; exists {
-				delete(project.Annotations, sp.AnnotationKey)
+			if _, exists := fresh.Annotations[sp.AnnotationKey]; exists {
+				delete(fresh.Annotations, sp.AnnotationKey)
 				changed = true
 			}
-		} else if project.Annotations[sp.AnnotationKey] != sm.Effective {
-			project.Annotations[sp.AnnotationKey] = sm.Effective
+		} else if fresh.Annotations[sp.AnnotationKey] != sm.Effective {
+			fresh.Annotations[sp.AnnotationKey] = sm.Effective
 			changed = true
 		}
 	}
 	if !changed {
 		return nil
 	}
-	return s.store.UpdateProject(ctx, project)
+	return s.store.UpdateProject(ctx, fresh)
 }
 
 func appendBindingHistory(existing []store.AppBindingHistoryEntry, entry store.AppBindingHistoryEntry) []store.AppBindingHistoryEntry {
@@ -1521,30 +1578,120 @@ func execChangeFlags(changes []projecttransfer.ExecChange) (hookChanged, binChan
 	return hookChanged, binChanged
 }
 
-// withSourceURLRef returns rawURL updated to point at ref (if ref != "").
-func withSourceURLRef(rawURL, ref string) string {
-	ref = strings.TrimSpace(ref)
+// validateAppRef validates a user-supplied git ref (branch, tag, or commit SHA)
+// for POST /api/v1/projects/{id}/app/upgrade, rejecting path traversal, query
+// or fragment injection, whitespace, control characters, percent-encoding, and
+// malformed slash segments while allowing slash-containing branch names such as
+// "release/v1".
+func validateAppRef(ref string) error {
 	if ref == "" {
-		return rawURL
+		return fmt.Errorf("ref must not be empty")
 	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return rawURL
+	if strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") {
+		return fmt.Errorf("ref must not start or end with '/'")
 	}
-	// Replace /tree/<oldRef> segment if present.
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	for i := 0; i+1 < len(parts); i++ {
-		if parts[i] == "tree" || parts[i] == "blob" {
-			parts[i+1] = ref
-			u.Path = "/" + strings.Join(parts, "/")
-			q := u.Query()
-			q.Del("ref")
-			u.RawQuery = q.Encode()
-			return u.String()
+	if strings.Contains(ref, "..") {
+		return fmt.Errorf("ref must not contain '..'")
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return fmt.Errorf("ref must not contain control characters")
+		}
+		if unicode.IsSpace(r) {
+			return fmt.Errorf("ref must not contain whitespace")
+		}
+		switch r {
+		case '?', '#', '\\', '%', ':', '@':
+			return fmt.Errorf("ref contains forbidden character %q", r)
 		}
 	}
-	q := u.Query()
-	q.Set("ref", ref)
-	u.RawQuery = q.Encode()
-	return u.String()
+	for _, seg := range strings.Split(ref, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("ref contains invalid path segment %q", seg)
+		}
+	}
+	return nil
+}
+
+// withSourceURLRef rewrites rawURL to point at newRef while preserving the
+// exact scheme, host, owner, repo, and application subpath. oldRef is used to
+// locate the end of a slash-containing ref in /tree/<ref>/<subpath> URLs.
+func withSourceURLRef(rawURL, oldRef, newRef string) (string, error) {
+	newRef = strings.TrimSpace(newRef)
+	orig, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || orig.Scheme == "" || orig.Host == "" {
+		return "", fmt.Errorf("invalid bound source URL")
+	}
+	if orig.User != nil {
+		return "", fmt.Errorf("bound source URL must not contain userinfo")
+	}
+	if newRef == "" {
+		return orig.String(), nil
+	}
+	if err := validateAppRef(newRef); err != nil {
+		return "", err
+	}
+
+	u := *orig
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	treeIdx := -1
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "tree" || parts[i] == "blob" {
+			treeIdx = i
+			break
+		}
+	}
+
+	var (
+		prefixParts  []string
+		subpathParts []string
+		newRefSegs   = strings.Split(newRef, "/")
+	)
+	if treeIdx >= 0 {
+		prefixParts = append([]string(nil), parts[:treeIdx+1]...)
+		afterTree := parts[treeIdx+1:]
+		oldSegs := []string(nil)
+		if tr := strings.Trim(strings.TrimSpace(oldRef), "/"); tr != "" {
+			oldSegs = strings.Split(tr, "/")
+		}
+		switch {
+		case len(oldSegs) > 0 && len(afterTree) >= len(oldSegs) && slices.Equal(afterTree[:len(oldSegs)], oldSegs):
+			subpathParts = append([]string(nil), afterTree[len(oldSegs):]...)
+		case len(afterTree) > 1:
+			subpathParts = append([]string(nil), afterTree[1:]...)
+		}
+
+		newParts := make([]string, 0, len(prefixParts)+len(newRefSegs)+len(subpathParts))
+		newParts = append(newParts, prefixParts...)
+		newParts = append(newParts, newRefSegs...)
+		newParts = append(newParts, subpathParts...)
+		u.Path = "/" + strings.Join(newParts, "/")
+		q := u.Query()
+		q.Del("ref")
+		u.RawQuery = q.Encode()
+	} else {
+		q := u.Query()
+		q.Set("ref", newRef)
+		u.RawQuery = q.Encode()
+	}
+
+	rewritten := u.String()
+	parsed, err := url.Parse(rewritten)
+	if err != nil {
+		return "", fmt.Errorf("failed to re-parse rewritten source URL: %w", err)
+	}
+	if parsed.Scheme != orig.Scheme || parsed.Host != orig.Host || parsed.User != nil || parsed.Fragment != orig.Fragment {
+		return "", fmt.Errorf("rewritten source URL altered scheme, host, userinfo, or fragment")
+	}
+	if treeIdx >= 0 {
+		parsedParts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		wantLen := len(prefixParts) + len(newRefSegs) + len(subpathParts)
+		if len(parsedParts) != wantLen ||
+			!slices.Equal(parsedParts[:len(prefixParts)], prefixParts) ||
+			!slices.Equal(parsedParts[len(prefixParts):len(prefixParts)+len(newRefSegs)], newRefSegs) ||
+			!slices.Equal(parsedParts[len(prefixParts)+len(newRefSegs):], subpathParts) {
+			return "", fmt.Errorf("rewritten source URL altered repository or application subpath")
+		}
+	}
+	return rewritten, nil
 }

@@ -203,11 +203,15 @@ preStartHook:
 
 	facts := UpgradeFacts{
 		CurrentSettings: map[string]string{
-			"defaultTemplate": "removed-tmpl",
+			"defaultTemplate":      "removed-tmpl",
+			"defaultHarnessConfig": "removed-hc",
 		},
 		ExistingTemplates: []ExistingRow{
 			{Slug: "removed-tmpl", ManagedBy: "app"},
 			{Slug: "user-owned-tmpl", ManagedBy: ""}, // user-owned row collision
+		},
+		ExistingHarnessConfigs: []ExistingRow{
+			{Slug: "removed-hc", ManagedBy: "app"},
 		},
 		SharedDirNames: []string{"exec-app"}, // mountName collision
 		NewBinaryPaths: []string{"bin/tool"},
@@ -241,18 +245,21 @@ preStartHook:
 	if len(plan.Conflicts) != 1 || plan.Conflicts[0].Slug != "user-owned-tmpl" {
 		t.Errorf("expected user-row conflict on user-owned-tmpl, got %+v", plan.Conflicts)
 	}
-	var sawRemovedDefault, sawMountConflict bool
+	var sawRemovedDefault, sawRemovedHC, sawMountConflict bool
 	for _, v := range plan.Violations {
 		if v.Code == "removed_default_template" {
 			sawRemovedDefault = true
+		}
+		if v.Code == "removed_default_harness_config" {
+			sawRemovedHC = true
 		}
 		if v.Code == "app_mount_name_conflict" {
 			sawMountConflict = true
 		}
 	}
-	if !sawRemovedDefault || !sawMountConflict {
-		t.Errorf("expected removed_default_template=%v and app_mount_name_conflict=%v (violations=%+v)",
-			sawRemovedDefault, sawMountConflict, plan.Violations)
+	if !sawRemovedDefault || !sawRemovedHC || !sawMountConflict {
+		t.Errorf("expected removed_default_template=%v removed_default_harness_config=%v app_mount_name_conflict=%v (violations=%+v)",
+			sawRemovedDefault, sawRemovedHC, sawMountConflict, plan.Violations)
 	}
 	if len(plan.Shadowed) != 1 || plan.Shadowed[0] != "git" {
 		t.Errorf("expected Shadowed=[git], got %+v", plan.Shadowed)
