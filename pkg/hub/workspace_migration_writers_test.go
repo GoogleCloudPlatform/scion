@@ -77,6 +77,7 @@ var hubAppliedConfigWriters = map[string]hubMigrationSafetyClass{
 	// Protected by state_version CAS (single write or re-read preserving migrated fields):
 	"agent_pending_config.go:discardAgentPendingConfig":                  hubSafetyStateVersionCAS,
 	"agent_scope_reissue.go:commitScopeReissue":                          hubSafetyStateVersionCAS,
+	"app_dispatch.go:resolveAppSnapshotForDispatch":                      hubSafetyStateVersionCAS,
 	"applied_config_auto_expose_normalize.go:normalizeWithRetry":         hubSafetyStateVersionCAS,
 	"applied_config_env_cleanup.go:stripKeysWithRetry":                   hubSafetyStateVersionCAS,
 	"applied_config_tz_cleanup.go:adoptWithRetry":                        hubSafetyStateVersionCAS,
