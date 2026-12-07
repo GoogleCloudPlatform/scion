@@ -210,6 +210,7 @@ var agentAllowed = map[string]bool{
 	"conversation.messages":     true,
 	"conversation.get":          true,
 	"conversation.get-message":  true,
+	"conversation.link":         true,
 	"conversation.create":       true,
 	"conversation.set-default":  true,
 	"conversation.participants": true,

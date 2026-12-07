@@ -323,6 +323,9 @@ scion conversation messages "conv:<conversation-id>" --before "<RFC3339-time>" -
 # Read a cited message.
 scion conversation get-message "conv:<conversation-id>" "<message-id>" --json
 
+# Print a clickable web permalink for a conversation or cited message.
+scion conversation link "conv:<conversation-id>" "<message-id>"
+
 # Inspect conversation details and participants.
 scion conversation get "conv:<conversation-id>"
 ```
