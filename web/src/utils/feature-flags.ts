@@ -54,6 +54,7 @@ const DEFAULT_ON_FLAGS = new Set([
   'web.artifact_manage_access',
   'web.artifact_review_editor',
   'web.native_chat',
+  'web.profile_display_name',
   'web.sse_hidden_tab_close',
 ]);
 
@@ -595,6 +596,20 @@ export const NEVER_SUSPEND_FLAG = 'lifecycle.never_suspend';
 /** Whether Never-suspend UI surfaces are enabled in this session. */
 export function neverSuspendEnabled(): boolean {
   return isFeatureEnabled(NEVER_SUSPEND_FLAG);
+}
+
+/**
+ * Editable profile display name (web.profile_display_name, ptone/scion#11176):
+ * shows the Profile section and Display name field in Profile > Settings and
+ * updates the Profile nav label to "Profile & Settings". Presentation only:
+ * Hub validation, auditing, and live-row freshness apply unconditionally.
+ * Default ON.
+ */
+export const PROFILE_DISPLAY_NAME_FLAG = 'web.profile_display_name';
+
+/** Whether the Profile > Settings display name editor is enabled in this session. */
+export function profileDisplayNameEnabled(): boolean {
+  return isFeatureEnabled(PROFILE_DISPLAY_NAME_FLAG);
 }
 
 /**

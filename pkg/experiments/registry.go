@@ -448,6 +448,11 @@ const MessageDeliveryStatus = "hub.message_delivery_status"
 // harnessVendor and modelSize fields whether or not it is on.
 const AgentBadges = "web.agent_badges"
 
+// ProfileDisplayName gates the Display name field in Profile > Settings
+// (ptone/scion#11176). It is web-only and presentation-only: Hub validation,
+// auditing, and live-row freshness apply unconditionally.
+const ProfileDisplayName = "web.profile_display_name"
+
 // SSEHiddenTabClose gates closing the web UI's events streams in a tab that
 // has been hidden for 60 s (ptone/scion#5235). It is web-only: the hub
 // serves streams the same way whether or not it is on.
@@ -1424,6 +1429,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#5503",
 		Owner:       "web",
 		ReviewBy:    "2027-01-19",
+	},
+	{
+		Name:        ProfileDisplayName,
+		Title:       "Editable profile display name",
+		Description: "Shows the Display name field in Profile > Settings so users can edit their own display name. Web only; Hub validation, auditing, and live-row freshness apply unconditionally.",
+		Default:     true,
+		Layers:      []Layer{LayerWeb},
+		Stage:       StageBeta,
+		Issue:       "ptone/scion#11176",
+		Owner:       "web",
+		ReviewBy:    "2027-03-07",
 	},
 	{
 		Name:        SSEHiddenTabClose,

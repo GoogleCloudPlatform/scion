@@ -89,6 +89,7 @@
         "experiments.web.chat_reactions:boolean",
         "experiments.web.decisions:boolean",
         "experiments.web.inbox_dashboard:boolean",
+        "experiments.web.profile_display_name:boolean",
         "experiments.web.sse_hidden_tab_close:boolean",
         "experiments.web.terminal_key_bar:boolean",
         "experiments:object"

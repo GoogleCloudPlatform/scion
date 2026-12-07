@@ -853,6 +853,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				// (cmd) and TestNew_WiresAuthUserStoreFromStore (pkg/hub).
 				var rowGen int64
 				haveRowGen := false
+				displayName := claims.DisplayName
 				if cfg.UserStore != nil {
 					// The account must be active (checkUserAccount, the rule
 					// decide applies): a suspended account, an account with no
@@ -882,6 +883,11 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 							"reason", accountRefusalReason(refusal))
 						writeAccountRefusal(w, refusal)
 						return
+					}
+					if u != nil {
+						// Prefer the live users-row DisplayName over the login-time
+						// JWT claim so renames take effect without re-login.
+						displayName = u.DisplayName
 					}
 					// The token's session generation must equal the users
 					// row's: any difference refuses (a missing claim reads
@@ -957,7 +963,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				user := NewAuthenticatedUser(
 					claims.UserID,
 					claims.Email,
-					claims.DisplayName,
+					displayName,
 					claims.Role,
 					string(claims.ClientType),
 				)

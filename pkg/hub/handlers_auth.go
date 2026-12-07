@@ -640,11 +640,14 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Prefer the freshly-read user's ID: on delete-and-recreate of the same
-	// email, the token's ID refers to the dead record.
+	// Prefer the freshly-read user's ID and DisplayName: on delete-and-recreate
+	// of the same email, the token's ID refers to the dead record, and on a
+	// display-name rename, the refresh token's claim may be stale.
 	userID := claims.UserID
+	displayName := claims.DisplayName
 	if user != nil {
 		userID = user.ID
+		displayName = user.DisplayName
 	}
 
 	// The new pair carries the presented refresh token's own session
@@ -653,7 +656,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	accessToken, refreshToken, expiresIn, err := s.userTokenService.MintTokenPair(UserTokenSubject{
 		UserID:            userID,
 		Email:             claims.Email,
-		DisplayName:       claims.DisplayName,
+		DisplayName:       displayName,
 		Role:              role,
 		SessionGeneration: claims.SessionGeneration,
 		ClientType:        claims.ClientType,
@@ -849,14 +852,21 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	displayName := user.DisplayName()
+	var prefs *store.UserPreferences
+	if profile, ok := loadUserProfile(r.Context(), s.store, user.ID()); ok {
+		displayName = profile.DisplayName
+		prefs = profile.Preferences
+	}
+
 	writeJSON(w, http.StatusOK, UserResponse{
 		ID:              user.ID(),
 		Email:           user.Email(),
-		DisplayName:     user.DisplayName(),
+		DisplayName:     displayName,
 		Role:            user.Role(),
 		ViewAsMember:    authUserViewAsMember(user),
 		PrincipalKind:   identity.Type(),
-		Preferences:     loadUserPreferences(r.Context(), s.store, user.ID()),
+		Preferences:     prefs,
 		CredentialKind:  credKind,
 		CredentialScope: credScope,
 	})

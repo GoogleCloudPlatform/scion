@@ -98,9 +98,12 @@ const webLogSubsystem = "hub.web"
 
 // Session key constants for storing values in the gorilla session map.
 const (
-	sessKeyUserID            = "uid"
-	sessKeyUserEmail         = "email"
-	sessKeyUserName          = "name"
+	sessKeyUserID = "uid"
+	sessKeyUserEmail = "email"
+	// sessKeyUserName is a login-time display-name hint stored in the session
+	// cookie. It is not rewritten on PATCH /api/v1/users/{id}; readers (/auth/me,
+	// prefetchPageData, JWT middleware) prefer the authoritative users row.
+	sessKeyUserName = "name"
 	sessKeyUserAvatar        = "avatar"
 	sessKeyUserRole          = "role"
 	sessKeyReturnTo          = "returnTo"
@@ -134,6 +137,11 @@ type webSessionUser struct {
 	// never cached on the session. It is nil wherever webSessionUser is
 	// built or read for purposes other than that response.
 	Preferences *store.UserPreferences `json:"preferences,omitempty"`
+
+	// SCIMManaged is populated only by handleAuthMe, from a live store read,
+	// so the profile settings UI can render display name read-only for
+	// SCIM-managed accounts without waiting for a 409 Conflict.
+	SCIMManaged bool `json:"scimManaged,omitempty"`
 
 	// TestIdentity is set only by handleAuthMe, for a valid test identity
 	// web session (ptone/scion#4240, WS1).
@@ -2162,20 +2170,28 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 		Branding: resolvedBranding.Public(),
 	}
 
-	// Populate user from session context.
+	// Populate user from session context, preferring the live users row for
+	// Name so renames take effect without re-login.
 	if u := getWebSessionUser(r.Context()); u != nil {
+		liveName := u.Name
+		dbRow, hasDBRow := r.Context().Value(dbUserContextKey{}).(*store.User)
+		if hasDBRow && dbRow != nil && dbRow.ID == u.UserID {
+			liveName = dbRow.DisplayName
+		} else if profile, ok := loadUserProfile(r.Context(), ws.store, u.UserID); ok {
+			liveName = profile.DisplayName
+		}
 		envelope.User = &pageUser{
 			ID:           u.UserID,
 			Email:        u.Email,
-			Name:         u.Name,
+			Name:         liveName,
 			AvatarURL:    u.AvatarURL,
 			Role:         u.Role,
 			ViewAsMember: u.ViewAsMember,
 		}
 		// The session middleware admitted this request; a test identity
 		// row here means a valid test identity web session.
-		if row, ok := r.Context().Value(dbUserContextKey{}).(*store.User); ok && row != nil && testIdentityRowByKind(row) && row.ID == u.UserID {
-			if m, _ := ws.readTestIdentityMarker(r); m != nil && m.UserID == row.ID {
+		if hasDBRow && dbRow != nil && testIdentityRowByKind(dbRow) && dbRow.ID == u.UserID {
+			if m, _ := ws.readTestIdentityMarker(r); m != nil && m.UserID == dbRow.ID {
 				envelope.User.TestIdentity = &webTestIdentityInfo{ExpiresAt: time.UnixMilli(m.Expiry).UTC()}
 			}
 		}
@@ -4960,6 +4976,7 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			case tiSessionValid:
 				resp := *testIdentityWebSessionUser(res.row)
 				resp.Preferences = res.row.Preferences
+				resp.SCIMManaged = res.row.SCIMManaged
 				resp.TestIdentity = &webTestIdentityInfo{ExpiresAt: time.UnixMilli(res.marker.Expiry).UTC()}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", "no-store")
@@ -4972,7 +4989,11 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	// Check context first (set by devAuthMiddleware or sessionAuthMiddleware)
 	if sessUser := getWebSessionUser(r.Context()); sessUser != nil {
 		resp := *sessUser
-		resp.Preferences = loadUserPreferences(r.Context(), ws.store, sessUser.UserID)
+		if profile, ok := loadUserProfile(r.Context(), ws.store, sessUser.UserID); ok {
+			resp.Name = profile.DisplayName
+			resp.Preferences = profile.Preferences
+			resp.SCIMManaged = profile.SCIMManaged
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 		return
@@ -4996,7 +5017,11 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := ws.webSessionUserFromCookie(session, uid, "")
-	user.Preferences = loadUserPreferences(r.Context(), ws.store, uid)
+	if profile, ok := loadUserProfile(r.Context(), ws.store, uid); ok {
+		user.Name = profile.DisplayName
+		user.Preferences = profile.Preferences
+		user.SCIMManaged = profile.SCIMManaged
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(user)
