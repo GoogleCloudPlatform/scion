@@ -35,6 +35,7 @@ import (
 // docs-site/src/content/docs/contributing/harness-cli-version-bump.md.
 var VerifiedVersions = []string{
 	"1.5.18",
+	"1.5.20",
 }
 
 // semverRe matches a canonical 3-part semver (optional leading 'v' and optional

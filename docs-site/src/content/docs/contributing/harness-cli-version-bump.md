@@ -16,7 +16,7 @@ Three harness CLIs — **Antigravity (`agy`)**, **Grok Build (`grok`)**, and **M
 
 | Harness | CLI | Image Policy | Verified Version | Go Verified-Version Record | Fixtures & Tests | Image Recipe |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `antigravity` | `agy` | Floating + runtime `StatusUnverified` gate | `1.5.18` | `pkg/trajectory/agydecode/version.go` (`VerifiedVersions`) | `pkg/trajectory/agydecode/testdata/` (`decoder_test.go`, `fixture_test.go`) | `harnesses/antigravity/Dockerfile` |
+| `antigravity` | `agy` | Floating + runtime `StatusUnverified` gate | `1.5.18`, `1.5.20` | `pkg/trajectory/agydecode/version.go` (`VerifiedVersions`) | `pkg/trajectory/agydecode/testdata/` (`decoder_test.go`, `fixture_test.go`) | `harnesses/antigravity/Dockerfile` |
 | `grok-build` | `grok` | Pinned (`ARG GROK_VERSION`) + runtime warning | `1.0.92` | `pkg/sciontool/telemetry/usage.go` (`GrokBuildVerifiedVersions`) | `pkg/sciontool/telemetry/testdata/usage/grok-build-1.0.92.pb.json` (`usage_grok_test.go`) | `harnesses/grok-build/Dockerfile` |
 | `muse-code` | `muse` | Floating + runtime one-time warning | `1.4.25` (`1.4.25-R9361.1`) | `pkg/sciontool/hooks/handlers/muse_turn_delta.go` (`MuseCodeVerifiedVersions`) | `pkg/sciontool/hooks/dialects/testdata/muse-code/session-usage-1.4.25.jsonl` (`muse_dialect_test.go`) | `harnesses/muse-code/Dockerfile` |
 
