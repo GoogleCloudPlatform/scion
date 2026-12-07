@@ -866,9 +866,6 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 					rawMsg := ""
 					if flags.Changed("history") {
 						rawMsg = strings.TrimSpace(triggerUpdateHistory)
-						if rawMsg == "" {
-							curMsg = 0
-						}
 					} else if curMsg > 0 {
 						rawMsg = strconv.Itoa(curMsg)
 					}

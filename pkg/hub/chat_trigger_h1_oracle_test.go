@@ -29,6 +29,7 @@ import (
 	"log/slog"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
@@ -1153,4 +1154,200 @@ func TestH1Oracle_StoreErrorOmitsHistoryAndProceeds(t *testing.T) {
 	require.NotEmpty(t, auditRecs, "expected trigger.chat.history_denied WARN on store error")
 	assert.Equal(t, "store_error", auditRecs[0]["reason_class"])
 	assert.Equal(t, evID, auditRecs[0]["event_id"])
+}
+
+// TestH1Oracle_SecurityLow_DeletedTarget pins security finding L2:
+// a soft-deleted target agent receives 0 history + a read_denied audit even if
+// still listed as a participant.
+func TestH1Oracle_SecurityLow_DeletedTarget(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	deletedAt := now.Add(-time.Minute)
+	targetAgent := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "h1-deleted-target",
+		Name:            "H1 Deleted Target",
+		ProjectID:       projA.ID,
+		Phase:           "stopped",
+		RuntimeBrokerID: "broker-h1",
+		DeletedAt:       deletedAt,
+		Created:         now.Add(-10 * time.Minute),
+		Updated:         now,
+	}
+	require.NoError(t, s.CreateAgent(ctx, targetAgent))
+
+	conv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "native",
+		ExternalRef: "thread:" + projA.ID + ":h1-del-group", ProjectID: &projA.ID, DriftState: "active", CreatedAt: now.Add(-10 * time.Minute),
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now.Add(-10 * time.Minute),
+	}))
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID,
+		Sender: "user:alice", SenderID: owner.ID, Recipient: "conversation:" + conv.ID, RecipientID: conv.ID,
+		Msg: "should-not-leak-to-deleted", Type: messages.TypeChat, DispatchState: store.MessageDispatchNoRecipient, CreatedAt: now.Add(-2 * time.Minute),
+	}))
+
+	evID := uuid.NewString()
+	req := hubfire.FireRequest{
+		ProjectID: projA.ID,
+		Authority: hubfire.RecordedAuthority{DefinitionKind: hubfire.DefinitionKindTrigger, FireID: uuid.NewString()},
+		Event: &hubfire.FireEvent{
+			ID: evID, ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv.ID,
+			Type: "chat.message.text", OccurredAt: now, Payload: []byte(`{"body":"hi"}`),
+		},
+	}
+	sm := messages.NewSystemMessage("trigger", "agent:"+targetAgent.Slug, "hi", messages.SystemCategoryTrigger)
+	require.NoError(t, ApplyDispatchedEventEnvelope(sm, req))
+
+	var inc, hBytes int
+	var trunc bool
+	auditRecs := h1CaptureSlogRecords(t, "trigger.chat.history_denied", func() {
+		inc, hBytes, trunc = attachDispatchedChatHistory(ctx, srv, targetAgent, MessageEventPayload{
+			AgentID: targetAgent.ID, Message: "hi", History: &MessageHistorySpec{Messages: 5},
+		}, req, sm)
+	})
+	assert.Equal(t, 0, inc)
+	assert.Equal(t, 0, hBytes)
+	assert.False(t, trunc)
+	assert.NotContains(t, string(sm.Event), "should-not-leak-to-deleted")
+	require.NotEmpty(t, auditRecs)
+	assert.Equal(t, "read_denied", auditRecs[0]["reason_class"])
+}
+
+// TestH1Oracle_SecurityLow_InvalidStoredSince pins security finding L3:
+// a corrupt stored history.since fails closed (0 history + store_error audit)
+// with no fallback to maxCount.
+func TestH1Oracle_SecurityLow_InvalidStoredSince(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	targetAgent := &store.Agent{
+		ID: uuid.NewString(), Slug: "h1-since-target", Name: "H1 Since Target",
+		ProjectID: projA.ID, Phase: "running", Activity: "idle", RuntimeBrokerID: "broker-h1", Created: now, Updated: now,
+	}
+	require.NoError(t, s.CreateAgent(ctx, targetAgent))
+
+	conv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "native",
+		ExternalRef: "thread:" + projA.ID + ":h1-since-err-group", ProjectID: &projA.ID, DriftState: "active", CreatedAt: now.Add(-10 * time.Minute),
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now.Add(-10 * time.Minute),
+	}))
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID,
+		Sender: "user:alice", SenderID: owner.ID, Recipient: "conversation:" + conv.ID, RecipientID: conv.ID,
+		Msg: "should-not-fallback-to-maxcount", Type: messages.TypeChat, DispatchState: store.MessageDispatchNoRecipient, CreatedAt: now.Add(-2 * time.Minute),
+	}))
+
+	evID := uuid.NewString()
+	req := hubfire.FireRequest{
+		ProjectID: projA.ID,
+		Authority: hubfire.RecordedAuthority{DefinitionKind: hubfire.DefinitionKindTrigger, FireID: uuid.NewString()},
+		Event: &hubfire.FireEvent{
+			ID: evID, ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv.ID,
+			Type: "chat.message.text", OccurredAt: now, Payload: []byte(`{"body":"hi"}`),
+		},
+	}
+	sm := messages.NewSystemMessage("trigger", "agent:"+targetAgent.Slug, "hi", messages.SystemCategoryTrigger)
+	require.NoError(t, ApplyDispatchedEventEnvelope(sm, req))
+
+	var inc int
+	auditRecs := h1CaptureSlogRecords(t, "trigger.chat.history_denied", func() {
+		inc, _, _ = attachDispatchedChatHistory(ctx, srv, targetAgent, MessageEventPayload{
+			AgentID: targetAgent.ID, Message: "hi", History: &MessageHistorySpec{Since: "corrupt-duration"},
+		}, req, sm)
+	})
+	assert.Equal(t, 0, inc, "corrupt stored since must fail closed with 0 history")
+	assert.NotContains(t, string(sm.Event), "should-not-fallback-to-maxcount")
+	require.NotEmpty(t, auditRecs)
+	assert.Equal(t, "store_error", auditRecs[0]["reason_class"])
+}
+
+// TestH1Oracle_SecurityLow_RedriveNormalizedPayload pins security finding L1:
+// enrichHeldTriggerMessage uses the normalized payload from trigger.Actions(*tr)
+// (including legacy scalar-action rows where tr.Actions is empty) and emits a
+// store_error audit if GetAgent fails.
+func TestH1Oracle_SecurityLow_RedriveNormalizedPayload(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	targetAgent := &store.Agent{
+		ID: uuid.NewString(), Slug: "h1-redrive-target", Name: "H1 Redrive Target",
+		ProjectID: projA.ID, Phase: "running", Activity: "idle", RuntimeBrokerID: "broker-h1", Created: now, Updated: now,
+	}
+	require.NoError(t, s.CreateAgent(ctx, targetAgent))
+
+	conv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "native",
+		ExternalRef: "thread:" + projA.ID + ":h1-redrive-group", ProjectID: &projA.ID, DriftState: "active", CreatedAt: now.Add(-10 * time.Minute),
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now.Add(-10 * time.Minute),
+	}))
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID,
+		Sender: "user:alice", SenderID: owner.ID, Recipient: "conversation:" + conv.ID, RecipientID: conv.ID,
+		Msg: "redrive-normalized-history-msg", Type: messages.TypeChat, DispatchState: store.MessageDispatchNoRecipient, CreatedAt: now.Add(-2 * time.Minute),
+	}))
+
+	// Seed a legacy scalar-action trigger (Actions == nil, ActionPayload carries history).
+	payloadBytes, err := json.Marshal(MessageEventPayload{
+		AgentID: targetAgent.ID, AgentName: targetAgent.Slug, Message: "redriven",
+		History: &MessageHistorySpec{Messages: 5},
+	})
+	require.NoError(t, err)
+	tr := &store.Trigger{
+		ID: uuid.NewString(), ProjectID: projA.ID, Name: "h1-legacy-scalar-redrive",
+		SourceKind: store.TriggerSourceKindChat, SourceID: conv.ID,
+		MatchTypes: []string{"chat.message.text"},
+		ActionType: store.TriggerActionMessage, ActionPayload: string(payloadBytes),
+		SubjectDialect: "cel", SubjectMode: store.TriggerSubjectModeNew,
+		Status: store.TriggerStatusActive, CreatedAt: now, UpdatedAt: now,
+		InitiatorAttribution: store.InitiatorAttribution{AuthorizationRevision: 1},
+	}
+	require.NoError(t, s.CreateTrigger(ctx, tr))
+
+	trigMsgID := uuid.NewString()
+	snap := buildSampleTriggerChatSnapshot(t, conv.ID, projA.ID, trigMsgID, "alice", "redrive-trigger")
+	evID := uuid.NewString()
+	require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+		ID: evID, ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv.ID,
+		Type: "chat.message.text", Subject: "chat:" + conv.ID, DedupKey: trigMsgID,
+		OccurredAt: now, ReceivedAt: now, Payload: `{"body":"redrive-trigger"}`, Facts: string(snap),
+		Origin: "user", Status: store.TriggerEventStatusProcessed, CreatedAt: now,
+	}))
+	fire := &store.TriggerFire{
+		ID: uuid.NewString(), ProjectID: projA.ID, TriggerID: tr.ID, EventID: evID,
+		Subject: "chat:" + conv.ID, ActionType: store.TriggerActionMessage, ActionIndex: 0,
+		Status: store.TriggerFireStatusFired, LeaseUntil: now.Add(time.Minute), StartedAt: now, CreatedAt: now,
+		InitiatorAttribution: store.InitiatorAttribution{AuthorizationRevision: 1},
+	}
+	_, _, err = s.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+
+	// Force legacy empty Actions column in SQLite so tr.Actions is empty and only trigger.Actions(*tr) sees ActionPayload.
+	dbProvider, ok := s.(interface{ DB() *sql.DB })
+	require.True(t, ok)
+	_, err = dbProvider.DB().ExecContext(ctx, `UPDATE triggers SET actions = '' WHERE id = ?`, tr.ID)
+	require.NoError(t, err)
+
+	sm := messages.NewSystemMessage("trigger", "agent:"+targetAgent.Slug, "redriven", messages.SystemCategoryTrigger)
+	sm.RecipientID = targetAgent.ID
+	failReason, enrichErr := srv.enrichHeldTriggerMessage(ctx, &store.Message{
+		ID: uuid.NewString(), ProjectID: projA.ID, TriggerFireID: fire.ID, RecipientID: targetAgent.ID,
+	}, sm)
+	require.NoError(t, enrichErr)
+	require.Empty(t, failReason)
+	assert.Contains(t, string(sm.Event), "redrive-normalized-history-msg",
+		"enrichHeldTriggerMessage must use trigger.Actions(*tr) normalized payload so legacy scalar triggers attach history")
 }

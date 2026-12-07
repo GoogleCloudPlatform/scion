@@ -223,13 +223,13 @@ func (s *SlogAuditSink) FailureWindowLen() int {
 // outcome (mixed-rule-arrays §5). It never carries rule expression text or
 // event payload data.
 type FireAuditRecord struct {
-	ProjectID      string
-	TriggerID      string
-	EventID        string
-	FireID         string
-	ActionIndex    int
-	ActionType     string
-	Status         string // "fired" | "skipped" | "refused" | "failed"
+	ProjectID        string
+	TriggerID        string
+	EventID          string
+	FireID           string
+	ActionIndex      int
+	ActionType       string
+	Status           string // "fired" | "skipped" | "refused" | "failed"
 	MatchedThrough   string
 	DecidedDialect   string
 	DeliveredVia     string // optional: "message" | "dispatch_agent"

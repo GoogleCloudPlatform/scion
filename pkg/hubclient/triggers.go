@@ -537,31 +537,31 @@ type TriggerRuleTrace struct {
 
 // TriggerFire represents a trigger fire history record returned by GET /triggers/{id}/history.
 type TriggerFire struct {
-	ID             string            `json:"id"`
-	TriggerID      string            `json:"triggerId"`
-	EventID        string            `json:"eventId"`
-	ProjectID      string            `json:"projectId"`
-	ActionIndex    int               `json:"actionIndex"`
-	ActionType     string            `json:"actionType,omitempty"`
-	Subject        string            `json:"subject,omitempty"`
-	Status         string            `json:"status"`
-	ResultRef      string            `json:"resultRef,omitempty"`
-	DeliveredVia   string            `json:"deliveredVia,omitempty"`
-	TargetAgentID  string            `json:"targetAgentId,omitempty"`
-	WaitUntil      *time.Time        `json:"waitUntil,omitempty"`
-	Attempts       int               `json:"attempts,omitempty"`
-	Error          string            `json:"error,omitempty"`
-	MatchedThrough string            `json:"matchedThrough,omitempty"`
-	DecidedDialect string            `json:"decidedDialect,omitempty"`
-	RuleTrace      *TriggerRuleTrace `json:"ruleTrace,omitempty"`
-	NotBefore      *time.Time        `json:"notBefore,omitempty"`
-	ExecSummary      *ExecSummary    `json:"execSummary,omitempty"`
-	Facts            json.RawMessage `json:"facts,omitempty"`
-	HistoryIncluded  int             `json:"historyIncluded,omitempty"`
-	HistoryBytes     int             `json:"historyBytes,omitempty"`
-	HistoryTruncated bool            `json:"historyTruncated,omitempty"`
-	StartedAt        time.Time       `json:"startedAt"`
-	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
+	ID               string            `json:"id"`
+	TriggerID        string            `json:"triggerId"`
+	EventID          string            `json:"eventId"`
+	ProjectID        string            `json:"projectId"`
+	ActionIndex      int               `json:"actionIndex"`
+	ActionType       string            `json:"actionType,omitempty"`
+	Subject          string            `json:"subject,omitempty"`
+	Status           string            `json:"status"`
+	ResultRef        string            `json:"resultRef,omitempty"`
+	DeliveredVia     string            `json:"deliveredVia,omitempty"`
+	TargetAgentID    string            `json:"targetAgentId,omitempty"`
+	WaitUntil        *time.Time        `json:"waitUntil,omitempty"`
+	Attempts         int               `json:"attempts,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	MatchedThrough   string            `json:"matchedThrough,omitempty"`
+	DecidedDialect   string            `json:"decidedDialect,omitempty"`
+	RuleTrace        *TriggerRuleTrace `json:"ruleTrace,omitempty"`
+	NotBefore        *time.Time        `json:"notBefore,omitempty"`
+	ExecSummary      *ExecSummary      `json:"execSummary,omitempty"`
+	Facts            json.RawMessage   `json:"facts,omitempty"`
+	HistoryIncluded  int               `json:"historyIncluded,omitempty"`
+	HistoryBytes     int               `json:"historyBytes,omitempty"`
+	HistoryTruncated bool              `json:"historyTruncated,omitempty"`
+	StartedAt        time.Time         `json:"startedAt"`
+	FinishedAt       *time.Time        `json:"finishedAt,omitempty"`
 }
 
 // ListTriggerFiresOptions configures trigger fire history listing.

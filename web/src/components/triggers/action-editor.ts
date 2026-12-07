@@ -485,7 +485,6 @@ export class ScionTriggerActionEditor extends LitElement {
             ></sl-input>
           `
         : nothing}
-
       ${getSourceKind(this.sourceKind)?.supportsMessageHistory || action.history
         ? html`
             <div class="field-row">

@@ -263,32 +263,32 @@ type TriggerRuleTrace struct {
 
 // TriggerFireResponse is the API representation of a trigger fire record.
 type TriggerFireResponse struct {
-	ID             string            `json:"id"`
-	TriggerID      string            `json:"triggerId"`
-	EventID        string            `json:"eventId"`
-	ProjectID      string            `json:"projectId"`
-	ActionIndex    int               `json:"actionIndex"`
-	Subject        string            `json:"subject,omitempty"`
-	ActionType     string            `json:"actionType,omitempty"`
-	Status         string            `json:"status"`
-	ResultRef      string            `json:"resultRef,omitempty"`
-	DeliveredVia   string            `json:"deliveredVia,omitempty"`
-	TargetAgentID  string            `json:"targetAgentId,omitempty"`
-	WaitUntil      *time.Time        `json:"waitUntil,omitempty"`
-	Attempts       int               `json:"attempts,omitempty"`
-	Error          string            `json:"error,omitempty"`
-	MatchedThrough string            `json:"matchedThrough,omitempty"`
-	DecidedDialect string            `json:"decidedDialect,omitempty"`
-	RuleTrace      *TriggerRuleTrace `json:"ruleTrace,omitempty"`
-	NotBefore      *time.Time        `json:"notBefore,omitempty"`
-	DeferredAt     *time.Time        `json:"deferredAt,omitempty"`
-	ExecSummary      *ExecSummary    `json:"execSummary,omitempty"`
-	Facts            json.RawMessage `json:"facts,omitempty"`
-	HistoryIncluded  int             `json:"historyIncluded,omitempty"`
-	HistoryBytes     int             `json:"historyBytes,omitempty"`
-	HistoryTruncated bool            `json:"historyTruncated,omitempty"`
-	StartedAt        time.Time       `json:"startedAt"`
-	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
+	ID               string            `json:"id"`
+	TriggerID        string            `json:"triggerId"`
+	EventID          string            `json:"eventId"`
+	ProjectID        string            `json:"projectId"`
+	ActionIndex      int               `json:"actionIndex"`
+	Subject          string            `json:"subject,omitempty"`
+	ActionType       string            `json:"actionType,omitempty"`
+	Status           string            `json:"status"`
+	ResultRef        string            `json:"resultRef,omitempty"`
+	DeliveredVia     string            `json:"deliveredVia,omitempty"`
+	TargetAgentID    string            `json:"targetAgentId,omitempty"`
+	WaitUntil        *time.Time        `json:"waitUntil,omitempty"`
+	Attempts         int               `json:"attempts,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	MatchedThrough   string            `json:"matchedThrough,omitempty"`
+	DecidedDialect   string            `json:"decidedDialect,omitempty"`
+	RuleTrace        *TriggerRuleTrace `json:"ruleTrace,omitempty"`
+	NotBefore        *time.Time        `json:"notBefore,omitempty"`
+	DeferredAt       *time.Time        `json:"deferredAt,omitempty"`
+	ExecSummary      *ExecSummary      `json:"execSummary,omitempty"`
+	Facts            json.RawMessage   `json:"facts,omitempty"`
+	HistoryIncluded  int               `json:"historyIncluded,omitempty"`
+	HistoryBytes     int               `json:"historyBytes,omitempty"`
+	HistoryTruncated bool              `json:"historyTruncated,omitempty"`
+	StartedAt        time.Time         `json:"startedAt"`
+	FinishedAt       *time.Time        `json:"finishedAt,omitempty"`
 }
 
 // ListTriggerFiresResponse is the paginated response of GET /triggers/{id}/history
@@ -773,30 +773,30 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 		decidedDialect = triggerrule.SafeDialectName(tf.DecidedDialect)
 	}
 	resp := TriggerFireResponse{
-		ID:             tf.ID,
-		TriggerID:      tf.TriggerID,
-		EventID:        tf.EventID,
-		ProjectID:      tf.ProjectID,
-		ActionIndex:    tf.ActionIndex,
-		Subject:        tf.Subject,
-		ActionType:     tf.ActionType,
-		Status:         tf.Status,
-		ResultRef:      tf.ResultRef,
-		DeliveredVia:   tf.DeliveredVia,
-		TargetAgentID:  tf.TargetAgentID,
-		WaitUntil:      tf.WaitUntil,
-		Attempts:       tf.Attempts,
-		Error:          tf.Error,
-		MatchedThrough: tf.MatchedThrough,
-		DecidedDialect: decidedDialect,
-		RuleTrace:      decodeTriggerFireRuleTrace(tf.RuleTrace),
+		ID:               tf.ID,
+		TriggerID:        tf.TriggerID,
+		EventID:          tf.EventID,
+		ProjectID:        tf.ProjectID,
+		ActionIndex:      tf.ActionIndex,
+		Subject:          tf.Subject,
+		ActionType:       tf.ActionType,
+		Status:           tf.Status,
+		ResultRef:        tf.ResultRef,
+		DeliveredVia:     tf.DeliveredVia,
+		TargetAgentID:    tf.TargetAgentID,
+		WaitUntil:        tf.WaitUntil,
+		Attempts:         tf.Attempts,
+		Error:            tf.Error,
+		MatchedThrough:   tf.MatchedThrough,
+		DecidedDialect:   decidedDialect,
+		RuleTrace:        decodeTriggerFireRuleTrace(tf.RuleTrace),
 		NotBefore:        tf.NotBefore,
 		DeferredAt:       tf.DeferredAt,
 		HistoryIncluded:  tf.HistoryIncluded,
 		HistoryBytes:     tf.HistoryBytes,
 		HistoryTruncated: tf.HistoryTruncated,
 		StartedAt:        tf.StartedAt,
-		FinishedAt:     tf.FinishedAt,
+		FinishedAt:       tf.FinishedAt,
 	}
 	if run != nil && tf.ActionType == store.TriggerActionExec {
 		resp.ExecSummary = &ExecSummary{

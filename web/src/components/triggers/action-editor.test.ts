@@ -22,7 +22,7 @@ import {
   stripOfflineStartFields,
   type TriggerActionSpec,
 } from './types.js';
-import { registerSourceKind, resetSourceExtensionsForTests } from './source-extensions.js';
+import { clearSourceExtensionsForTests, registerSourceKind } from './source-extensions.js';
 
 describe('scion-trigger-action-editor', () => {
   afterEach(() => {
@@ -454,7 +454,7 @@ describe('scion-trigger-action-editor', () => {
       await el.updateComplete;
       expect(latest[0].history).toEqual({ messages: 15, since: '2h' });
     } finally {
-      resetSourceExtensionsForTests();
+      clearSourceExtensionsForTests();
     }
   });
 });

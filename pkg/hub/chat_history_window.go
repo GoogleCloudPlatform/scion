@@ -195,14 +195,20 @@ func attachDispatchedChatHistory(
 		return 0, 0, false
 	}
 
-	// 2. Construct target agent's Identity from the persisted agent record
-	//    (never from request context) and check BOTH read authorization and
-	//    conversation participation (§6.11 Ruling 1(a)).
+	// 2. Guard deleted target, strip any caller authz memo from ctx
+	//    (maskAllAuthzMemo), construct target agent's Identity from the
+	//    persisted agent record (never from request context), and check BOTH
+	//    read authorization and conversation participation (§6.11 Ruling 1(a)).
+	if !target.DeletedAt.IsZero() {
+		emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedReadDenied, ev.ID, fireID, convID, target.ID)
+		return 0, 0, false
+	}
 	if s.authzService == nil {
 		emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedReadDenied, ev.ID, fireID, convID, target.ID)
 		return 0, 0, false
 	}
-	scopes, scopeErr := s.authzService.CeilingFilteredAgentScopes(ctx, target, s.authzService.MintCandidateScopes(target))
+	cleanCtx := maskAllAuthzMemo(ctx)
+	scopes, scopeErr := s.authzService.CeilingFilteredAgentScopes(cleanCtx, target, s.authzService.MintCandidateScopes(target))
 	if scopeErr != nil {
 		if _, structural := ceilingDenyCauseForError(scopeErr); structural {
 			emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedReadDenied, ev.ID, fireID, convID, target.ID)
@@ -219,7 +225,7 @@ func attachDispatchedChatHistory(
 		Scopes:    scopes,
 		Ancestry:  ancestry,
 	}}
-	targetCtx := contextWithIdentity(ctx, targetIdent)
+	targetCtx := contextWithIdentity(cleanCtx, targetIdent)
 
 	if authErr := s.authorizeConversationReadChecked(targetCtx, targetIdent, inboxCredentialAgent, nil, conv); authErr != nil {
 		var denial *convReadDenial
@@ -267,12 +273,13 @@ func attachDispatchedChatHistory(
 		Before:              cutoff.Add(time.Microsecond),
 	}
 	if payload.History.Since != "" {
-		if d, dErr := time.ParseDuration(payload.History.Since); dErr == nil && d > 0 {
-			if d > MaxTriggerChatHistorySince {
-				d = MaxTriggerChatHistorySince
-			}
-			filter.After = cutoff.Add(-d)
+		d, dErr := time.ParseDuration(payload.History.Since)
+		if dErr != nil || d <= 0 || d > MaxTriggerChatHistorySince {
+			// Fail closed on corrupt/out-of-range stored history.since; never fall back to maxCount (sec L3).
+			emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedStoreError, ev.ID, fireID, convID, target.ID)
+			return 0, 0, false
 		}
+		filter.After = cutoff.Add(-d)
 	}
 
 	// Fetch a small buffer above maxCount in ONE read to absorb up to a few
