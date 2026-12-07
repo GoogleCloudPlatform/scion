@@ -67,6 +67,21 @@ func cleanEnvForFreshHome(overrides map[string]string) []string {
 	return env
 }
 
+func assertDirEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", dir, err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("scion --version created unexpected entries under fresh HOME: %v", names)
+	}
+}
+
 func TestStartup_FreshHomeDoesNotCreateRcloneConfigDir(t *testing.T) {
 	binPath := buildScionBinary(t)
 
@@ -87,17 +102,7 @@ func TestStartup_FreshHomeDoesNotCreateRcloneConfigDir(t *testing.T) {
 			t.Fatalf("scion --version failed: %v\n%s", err, out)
 		}
 
-		entries, err := os.ReadDir(tmpHome)
-		if err != nil {
-			t.Fatalf("ReadDir(%q): %v", tmpHome, err)
-		}
-		if len(entries) != 0 {
-			names := make([]string, 0, len(entries))
-			for _, e := range entries {
-				names = append(names, e.Name())
-			}
-			t.Fatalf("scion --version created unexpected entries under fresh HOME: %v", names)
-		}
+		assertDirEmpty(t, tmpHome)
 	})
 
 	t.Run("explicit XDG_CONFIG_HOME", func(t *testing.T) {
@@ -119,6 +124,7 @@ func TestStartup_FreshHomeDoesNotCreateRcloneConfigDir(t *testing.T) {
 			t.Fatalf("scion --version failed: %v\n%s", err, out)
 		}
 
+		assertDirEmpty(t, tmpHome)
 		if _, err := os.Stat(tmpXDG); !os.IsNotExist(err) {
 			t.Fatalf("scion --version created unexpected XDG_CONFIG_HOME dir %q (err=%v)", tmpXDG, err)
 		}
