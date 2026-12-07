@@ -251,9 +251,18 @@ func attachDispatchedChatHistory(
 		cutoff = time.Now().UTC()
 	}
 
+	// Message-list parity notes (994-rescope §6.12 N1):
+	//   - Policy-rejected messages are refused pre-persist (422) and never stored.
+	//   - store.Message has no soft-deletion marker; deleted messages are hard-deleted.
+	//   - Held rows (HoldKind) are real messages in conversation listings; we drop
+	//     awaiting_session rows in-memory below so undelivered session-holds do not
+	//     appear prematurely, making this exclusion set a superset of both
+	//     handleConvListMessages and chat-v2 handleConversationHistory.
+	//   - Reaction (TypeReaction), reaction-notice (TypeReactionNotice), system
+	//     (TypeSystem), and fanout-copy rows are excluded.
 	filter := store.MessageFilter{
 		ConversationID:      conv.ID,
-		ExcludeTypes:        []string{messages.TypeReactionNotice, messages.TypeSystem},
+		ExcludeTypes:        []string{messages.TypeReaction, messages.TypeReactionNotice, messages.TypeSystem},
 		ExcludeFanoutCopies: true,
 		Before:              cutoff.Add(time.Microsecond),
 	}
@@ -287,7 +296,7 @@ func attachDispatchedChatHistory(
 		if !cutoff.IsZero() && m.CreatedAt.After(cutoff) {
 			continue
 		}
-		if m.Type == messages.TypeSystem || m.Type == messages.TypeReactionNotice || m.FanoutCopy {
+		if m.Type == messages.TypeSystem || m.Type == messages.TypeReaction || m.Type == messages.TypeReactionNotice || m.FanoutCopy {
 			continue
 		}
 		if m.DispatchState == store.MessageDispatchAwaitingSession {

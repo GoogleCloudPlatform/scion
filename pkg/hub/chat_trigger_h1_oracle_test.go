@@ -475,6 +475,7 @@ func TestH1Oracle_ParticipantReceivesBoundedHistoryAndExclusions(t *testing.T) {
 
 	mkMsg(m1ID, "user:alice", owner.ID, "first-history-msg", messages.TypeChat, store.MessageDispatchNoRecipient, false, now.Add(-10*time.Minute))
 	mkMsg(uuid.NewString(), "system:hub", "SYSTEM", "excluded-system-msg", messages.TypeSystem, store.MessageDispatchNoRecipient, false, now.Add(-9*time.Minute))
+	mkMsg(uuid.NewString(), "user:alice", owner.ID, "excluded-reaction-row", messages.TypeReaction, store.MessageDispatchNoRecipient, false, now.Add(-8*time.Minute-30*time.Second))
 	mkMsg(uuid.NewString(), "user:alice", owner.ID, "excluded-reaction-notice", messages.TypeReactionNotice, store.MessageDispatchDelivered, false, now.Add(-8*time.Minute))
 	mkMsg(uuid.NewString(), "user:alice", owner.ID, "excluded-fanout-copy", messages.TypeMention, store.MessageDispatchDelivered, true, now.Add(-7*time.Minute))
 	mkMsg(uuid.NewString(), "user:alice", owner.ID, "excluded-held-msg", messages.TypeChat, store.MessageDispatchAwaitingSession, false, now.Add(-6*time.Minute))
