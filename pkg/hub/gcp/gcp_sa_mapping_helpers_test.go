@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"time"
@@ -25,26 +25,31 @@ import (
 // them in a _test.go file prevents production callers from accidentally
 // bypassing allowCreate / hub.k8s_workload_identity_setup.
 
+//nolint:unused // used by upcoming T2–T4 test waves migrated into pkg/hub/gcp
 func profileSAMappingDecision(broker *store.RuntimeBroker, profileName, account string, now time.Time) SAMappingDecision {
-	return profileSAMappingDecisionWithCreate(broker, profileName, account, false, now)
+	return ProfileSAMappingDecisionWithCreate(broker, profileName, account, false, now)
 }
 
+//nolint:unused // used by upcoming T2–T4 test waves migrated into pkg/hub/gcp
 func profileSAMappingDecisionOn(brokerName string, profile *store.BrokerProfile, account string, now time.Time) SAMappingDecision {
-	return profileSAMappingDecisionOnWithCreate(brokerName, profile, account, false, false, "", now)
+	return ProfileSAMappingDecisionOnWithCreate(brokerName, profile, account, false, false, "", now)
 }
 
-func kubernetesIdentityNotMapped(broker *store.RuntimeBroker, profileName string, gcpID *store.GCPIdentityConfig, now time.Time) *identityNotMappedPrecheck {
-	return kubernetesIdentityNotMappedWithCreate(broker, profileName, gcpID, false, now)
+//nolint:unused // used by upcoming T2–T4 test waves migrated into pkg/hub/gcp
+func kubernetesIdentityNotMapped(broker *store.RuntimeBroker, profileName string, gcpID *store.GCPIdentityConfig, now time.Time) *IdentityNotMappedPrecheck {
+	return KubernetesIdentityNotMappedWithCreate(broker, profileName, gcpID, false, now)
 }
 
-func kubernetesProfileMappingDecision(p kubernetesProfileMappings, account string, now time.Time) SAMappingDecision {
+//nolint:unused // used by upcoming T2–T4 test waves migrated into pkg/hub/gcp
+func kubernetesProfileMappingDecision(p KubernetesProfileMappings, account string, now time.Time) SAMappingDecision {
 	return p.DecisionFor(account, false, now)
 }
 
-func mappingViewWarningsAt(v projectSAMappingView, sas []*store.GCPServiceAccount, now time.Time) []string {
+//nolint:unused // used by upcoming T2–T4 test waves migrated into pkg/hub/gcp
+func mappingViewWarningsAt(v ProjectSAMappingView, sas []*store.GCPServiceAccount, now time.Time) []string {
 	return v.WarningsAtWithExperiment(sas, false, now)
 }
 
-func gcpSAProfileMappings(email string, profiles []kubernetesProfileMappings, now time.Time) []GCPServiceAccountProfileMapping {
-	return gcpSAProfileMappingsFor(email, false, profiles, now)
+func gcpSAProfileMappings(email string, profiles []KubernetesProfileMappings, now time.Time) []GCPServiceAccountProfileMapping {
+	return GcpSAProfileMappingsFor(email, false, profiles, now)
 }

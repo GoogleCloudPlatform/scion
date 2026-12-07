@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -20,17 +20,17 @@ import (
 )
 
 func TestLogGCPTokenGeneration_Success(t *testing.T) {
-	mock := &mockAuditLogger{}
+	mock := &recordingGCPAuditSink{}
 	ctx := context.Background()
 
 	LogGCPTokenGeneration(ctx, mock, GCPTokenEventAccessToken,
 		"agent-123", "project-456", "sa@project.iam.gserviceaccount.com", "sa-789", true, "")
 
-	if len(mock.gcpEvents) != 1 {
-		t.Fatalf("expected 1 GCP event, got %d", len(mock.gcpEvents))
+	if len(mock.tokenEvents) != 1 {
+		t.Fatalf("expected 1 GCP event, got %d", len(mock.tokenEvents))
 	}
 
-	event := mock.gcpEvents[0]
+	event := mock.tokenEvents[0]
 	if event.EventType != GCPTokenEventAccessToken {
 		t.Errorf("expected event type %q, got %q", GCPTokenEventAccessToken, event.EventType)
 	}
@@ -58,17 +58,17 @@ func TestLogGCPTokenGeneration_Success(t *testing.T) {
 }
 
 func TestLogGCPTokenGeneration_Failure(t *testing.T) {
-	mock := &mockAuditLogger{}
+	mock := &recordingGCPAuditSink{}
 	ctx := context.Background()
 
 	LogGCPTokenGeneration(ctx, mock, GCPTokenEventIdentityToken,
 		"agent-123", "project-456", "sa@project.iam.gserviceaccount.com", "sa-789", false, "impersonation denied")
 
-	if len(mock.gcpEvents) != 1 {
-		t.Fatalf("expected 1 GCP event, got %d", len(mock.gcpEvents))
+	if len(mock.tokenEvents) != 1 {
+		t.Fatalf("expected 1 GCP event, got %d", len(mock.tokenEvents))
 	}
 
-	event := mock.gcpEvents[0]
+	event := mock.tokenEvents[0]
 	if event.EventType != GCPTokenEventIdentityToken {
 		t.Errorf("expected event type %q, got %q", GCPTokenEventIdentityToken, event.EventType)
 	}
@@ -87,18 +87,18 @@ func TestLogGCPTokenGeneration_NilLogger(t *testing.T) {
 }
 
 func TestLogGCPIdentityTokenGeneration(t *testing.T) {
-	mock := &mockAuditLogger{}
+	mock := &recordingGCPAuditSink{}
 	ctx := context.Background()
 
 	LogGCPIdentityTokenGeneration(ctx, mock,
 		"agent-123", "project-456", "sa@project.iam.gserviceaccount.com", "sa-789",
 		"https://target.example.com", true, "")
 
-	if len(mock.gcpEvents) != 1 {
-		t.Fatalf("expected 1 GCP event, got %d", len(mock.gcpEvents))
+	if len(mock.tokenEvents) != 1 {
+		t.Fatalf("expected 1 GCP event, got %d", len(mock.tokenEvents))
 	}
 
-	event := mock.gcpEvents[0]
+	event := mock.tokenEvents[0]
 	if event.EventType != GCPTokenEventIdentityToken {
 		t.Errorf("expected event type %q, got %q", GCPTokenEventIdentityToken, event.EventType)
 	}
@@ -116,33 +116,4 @@ func TestLogGCPIdentityTokenGeneration(t *testing.T) {
 	LogGCPIdentityTokenGeneration(ctx, nil,
 		"agent-123", "project-456", "sa@project.iam.gserviceaccount.com", "sa-789",
 		"https://target.example.com", false, "failed")
-}
-
-func TestLogAuditLogger_LogGCPTokenEvent(t *testing.T) {
-	logger := NewLogAuditLogger("[Test]", false)
-
-	// Should not error for success event
-	err := logger.LogGCPTokenEvent(context.Background(), &GCPTokenEvent{
-		EventType:           GCPTokenEventAccessToken,
-		AgentID:             tid("agent-1"),
-		ProjectID:           tid("project-1"),
-		ServiceAccountEmail: "sa@proj.iam.gserviceaccount.com",
-		Success:             true,
-	})
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
-	}
-
-	// Should not error for failure event
-	err = logger.LogGCPTokenEvent(context.Background(), &GCPTokenEvent{
-		EventType:           GCPTokenEventIdentityToken,
-		AgentID:             tid("agent-1"),
-		ProjectID:           tid("project-1"),
-		ServiceAccountEmail: "sa@proj.iam.gserviceaccount.com",
-		Success:             false,
-		FailReason:          "permission denied",
-	})
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
-	}
 }

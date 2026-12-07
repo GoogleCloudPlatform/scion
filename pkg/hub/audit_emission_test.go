@@ -718,3 +718,32 @@ func TestSAAssignment_NilEventDoesNotPanic(t *testing.T) {
 		t.Errorf("unexpected error from nil receiver: %v", err)
 	}
 }
+
+func TestLogAuditLogger_LogGCPTokenEvent(t *testing.T) {
+	logger := NewLogAuditLogger("[Test]", false)
+
+	// Should not error for success event
+	err := logger.LogGCPTokenEvent(context.Background(), &GCPTokenEvent{
+		EventType:           GCPTokenEventAccessToken,
+		AgentID:             tid("agent-1"),
+		ProjectID:           tid("project-1"),
+		ServiceAccountEmail: "sa@proj.iam.gserviceaccount.com",
+		Success:             true,
+	})
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+
+	// Should not error for failure event
+	err = logger.LogGCPTokenEvent(context.Background(), &GCPTokenEvent{
+		EventType:           GCPTokenEventIdentityToken,
+		AgentID:             tid("agent-1"),
+		ProjectID:           tid("project-1"),
+		ServiceAccountEmail: "sa@proj.iam.gserviceaccount.com",
+		Success:             false,
+		FailReason:          "permission denied",
+	})
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

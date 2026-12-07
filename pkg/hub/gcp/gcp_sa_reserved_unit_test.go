@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -25,12 +26,12 @@ type stubHubEmailGenerator struct {
 	email string
 }
 
-func (g *stubHubEmailGenerator) GenerateAccessToken(_ context.Context, _ string, _ []string) (*GCPAccessToken, error) {
-	return &GCPAccessToken{AccessToken: "tok", ExpiresIn: 3600, TokenType: "Bearer"}, nil
+func (g *stubHubEmailGenerator) GenerateAccessToken(_ context.Context, _ string, _ []string) (*gcpclient.GCPAccessToken, error) {
+	return &gcpclient.GCPAccessToken{AccessToken: "tok", ExpiresIn: 3600, TokenType: "Bearer"}, nil
 }
 
-func (g *stubHubEmailGenerator) GenerateIDToken(_ context.Context, _, _ string) (*GCPIDToken, error) {
-	return &GCPIDToken{Token: "id-tok"}, nil
+func (g *stubHubEmailGenerator) GenerateIDToken(_ context.Context, _, _ string) (*gcpclient.GCPIDToken, error) {
+	return &gcpclient.GCPIDToken{Token: "id-tok"}, nil
 }
 
 func (g *stubHubEmailGenerator) VerifyImpersonation(_ context.Context, _ string) error {
@@ -62,7 +63,7 @@ func TestIsValidGCPServiceAccountEmail(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, isValidGCPServiceAccountEmail(tc.in))
+			assert.Equal(t, tc.want, IsValidGCPServiceAccountEmail(tc.in))
 		})
 	}
 }
@@ -86,7 +87,7 @@ func TestGCPServiceAccountEmailsEqual(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, gcpServiceAccountEmailsEqual(tc.a, tc.b))
+			assert.Equal(t, tc.want, GcpServiceAccountEmailsEqual(tc.a, tc.b))
 		})
 	}
 }
@@ -95,10 +96,10 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	ctx := context.Background()
 	// When no GCP token generator is configured (e.g. non-GCP deployment),
 	// the Hub identity is unknown; the helper returns false without erroring.
-	srvNoGen := &Server{}
-	svcNoGen := srvNoGen.gcpSvc()
-	assert.False(t, srvNoGen.isHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
-	assert.False(t, srvNoGen.isHubOwnServiceAccountEmail(""))
+	depsNoGen := newUnitDeps()
+	svcNoGen := New(depsNoGen)
+	assert.False(t, svcNoGen.IsHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
+	assert.False(t, svcNoGen.IsHubOwnServiceAccountEmail(""))
 	_, _, refused, err := svcNoGen.GcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
 	assert.NoError(t, err)
 	assert.False(t, refused)
@@ -106,21 +107,23 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	// When a GCP token generator is configured but its email is empty
 	// (e.g. running outside GCE/Cloud Run without a metadata server),
 	// the Hub identity is unknown; the helper returns false without erroring.
-	srvEmptyEmail := &Server{gcpTokenGenerator: &stubHubEmailGenerator{email: ""}}
-	svcEmptyEmail := srvEmptyEmail.gcpSvc()
-	assert.False(t, srvEmptyEmail.isHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
-	assert.False(t, srvEmptyEmail.isHubOwnServiceAccountEmail(""))
+	depsEmptyEmail := newUnitDeps()
+	depsEmptyEmail.tokenGenerator = &stubHubEmailGenerator{email: ""}
+	svcEmptyEmail := New(depsEmptyEmail)
+	assert.False(t, svcEmptyEmail.IsHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
+	assert.False(t, svcEmptyEmail.IsHubOwnServiceAccountEmail(""))
 	_, _, refused, err = svcEmptyEmail.GcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
 	assert.NoError(t, err)
 	assert.False(t, refused)
 
 	// When the Hub identity is known, matching emails (including mixed-case
 	// and surrounding whitespace) are refused with ErrCodeIdentityReserved.
-	srvKnown := &Server{gcpTokenGenerator: &stubHubEmailGenerator{email: "hub-sa@my-proj.iam.gserviceaccount.com"}}
-	svcKnown := srvKnown.gcpSvc()
-	assert.True(t, srvKnown.isHubOwnServiceAccountEmail("hub-sa@my-proj.iam.gserviceaccount.com"))
-	assert.True(t, srvKnown.isHubOwnServiceAccountEmail("  Hub-SA@My-Proj.IAM.GServiceAccount.COM "))
-	assert.False(t, srvKnown.isHubOwnServiceAccountEmail("worker@my-proj.iam.gserviceaccount.com"))
+	depsKnown := newUnitDeps()
+	depsKnown.tokenGenerator = &stubHubEmailGenerator{email: "hub-sa@my-proj.iam.gserviceaccount.com"}
+	svcKnown := New(depsKnown)
+	assert.True(t, svcKnown.IsHubOwnServiceAccountEmail("hub-sa@my-proj.iam.gserviceaccount.com"))
+	assert.True(t, svcKnown.IsHubOwnServiceAccountEmail("  Hub-SA@My-Proj.IAM.GServiceAccount.COM "))
+	assert.False(t, svcKnown.IsHubOwnServiceAccountEmail("worker@my-proj.iam.gserviceaccount.com"))
 
 	code, msg, refused, err := svcKnown.GcpServiceAccountEmailRefusal(ctx, "HUB-SA@MY-PROJ.IAM.GSERVICEACCOUNT.COM")
 	assert.NoError(t, err)

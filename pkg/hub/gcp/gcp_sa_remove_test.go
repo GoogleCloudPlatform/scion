@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -27,6 +27,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,32 +41,7 @@ import (
 // Removing a GCP service account: impact report, in-use refusal, ?force=true
 // and audit events (ptone/scion#4022).
 
-// recordingSAAuditLogger records registry audit events. It embeds the plain
-// logger so the base AuditLogger interface is satisfied unchanged.
-type recordingSAAuditLogger struct {
-	plainAuditLogger
-	mu     sync.Mutex
-	events []*GCPServiceAccountAuditEvent
-}
-
-func (l *recordingSAAuditLogger) LogGCPServiceAccountEvent(_ context.Context, e *GCPServiceAccountAuditEvent) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.events = append(l.events, e)
-	return nil
-}
-
-func (l *recordingSAAuditLogger) ofType(t GCPServiceAccountAuditEventType) []*GCPServiceAccountAuditEvent {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var out []*GCPServiceAccountAuditEvent
-	for _, e := range l.events {
-		if e.EventType == t {
-			out = append(out, e)
-		}
-	}
-	return out
-}
+const testProjectSettingDefaultTemplate = "scion.io/default-template"
 
 func saRemovePath(projectID, saID string) string {
 	return fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", projectID, saID)
@@ -96,18 +77,22 @@ func decodeInUseImpact(t *testing.T, body []byte) (string, string, GCPServiceAcc
 }
 
 func TestGCPSARemove_RefusedWhileProjectDefaultsReferenceIt(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
-	audit := &recordingSAAuditLogger{}
-	srv.SetAuditLogger(audit)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
+	audit := &recordingGCPAuditSink{}
+	deps.audit = audit
+
 	sa := mkSA(t, s, "sa-rm-refused", "rm-refused@example.com", store.ScopeProject, project.ID, owner.ID)
 	setSARemoveProjectAnnotations(t, s, project.ID, map[string]string{
-		projectSettingDefaultGCPIdentityMode:          store.GCPMetadataModeAssign,
-		projectSettingDefaultGCPIdentitySAID:          sa.ID,
-		projectSettingDefaultGCPIdentitySAIDByBroker:  fmt.Sprintf(`{"broker-1":%q}`, sa.ID),
-		projectSettingDefaultGCPIdentitySAIDByProfile: fmt.Sprintf(`{"k8s":%q}`, sa.ID),
+		GcpAnnotationDefaultIdentityMode:          store.GCPMetadataModeAssign,
+		GcpAnnotationDefaultIdentitySAID:          sa.ID,
+		GcpAnnotationDefaultIdentitySAIDByBroker:  fmt.Sprintf(`{"broker-1":%q}`, sa.ID),
+		GcpAnnotationDefaultIdentitySAIDByProfile: fmt.Sprintf(`{"k8s":%q}`, sa.ID),
 	})
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 
 	code, msg, impact := decodeInUseImpact(t, rec.Body.Bytes())
@@ -123,31 +108,43 @@ func TestGCPSARemove_RefusedWhileProjectDefaultsReferenceIt(t *testing.T) {
 
 	assert.True(t, saExists(t, s, sa.ID), "a refused delete must leave the account registered")
 
-	events := audit.ofType(GCPSAAuditDelete)
+	events := audit.saOfType(GCPSAAuditDelete)
 	require.Len(t, events, 1)
 	assert.False(t, events[0].Success)
-	assert.Equal(t, gcpSAAuditOutcomeRefusedInUse, events[0].Outcome)
+	assert.Equal(t, GcpSAAuditOutcomeRefusedInUse, events[0].Outcome)
 }
 
 func TestGCPSARemove_ForceClearsDefaultsThenDeletes(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
-	audit := &recordingSAAuditLogger{}
-	srv.SetAuditLogger(audit)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
+	audit := &recordingGCPAuditSink{}
+	deps.audit = audit
+
 	sa := mkSA(t, s, "sa-rm-force", "rm-force@example.com", store.ScopeProject, project.ID, owner.ID)
 	other := mkSA(t, s, "sa-rm-force-other", "rm-force-other@example.com", store.ScopeProject, project.ID, owner.ID)
 	setSARemoveProjectAnnotations(t, s, project.ID, map[string]string{
-		projectSettingDefaultGCPIdentityMode:          store.GCPMetadataModeAssign,
-		projectSettingDefaultGCPIdentitySAID:          sa.ID,
-		projectSettingDefaultGCPIdentitySAIDByBroker:  fmt.Sprintf(`{"broker-1":%q,"broker-2":%q}`, sa.ID, other.ID),
-		projectSettingDefaultGCPIdentitySAIDByProfile: fmt.Sprintf(`{"k8s":%q,"gke":%q}`, sa.ID, other.ID),
-		projectSettingDefaultTemplate:                 "unrelated-template",
+		GcpAnnotationDefaultIdentityMode:          store.GCPMetadataModeAssign,
+		GcpAnnotationDefaultIdentitySAID:          sa.ID,
+		GcpAnnotationDefaultIdentitySAIDByBroker:  fmt.Sprintf(`{"broker-1":%q,"broker-2":%q}`, sa.ID, other.ID),
+		GcpAnnotationDefaultIdentitySAIDByProfile: fmt.Sprintf(`{"k8s":%q,"gke":%q}`, sa.ID, other.ID),
+		testProjectSettingDefaultTemplate:         "unrelated-template",
 	})
 	before, err := s.GetProject(context.Background(), project.ID)
 	require.NoError(t, err)
-	evSpy := &projectUpdatedSpy{}
-	srv.SetEventPublisher(evSpy)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID)+"?force=true", nil)
+	var (
+		mu         sync.Mutex
+		updatedIDs []string
+	)
+	deps.onPublishProjectUpdated = func(_ context.Context, p *store.Project) {
+		mu.Lock()
+		defer mu.Unlock()
+		updatedIDs = append(updatedIDs, p.ID)
+	}
+
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, saRemovePath(project.ID, sa.ID)+"?force=true", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	var resp DeleteGCPServiceAccountResponse
@@ -162,19 +159,22 @@ func TestGCPSARemove_ForceClearsDefaultsThenDeletes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.SettingsRevision+1, p.SettingsRevision,
 		"a forced clear bumps settings_revision so stale settings clients detect the change")
-	_, hasSA := p.Annotations[projectSettingDefaultGCPIdentitySAID]
+	_, hasSA := p.Annotations[GcpAnnotationDefaultIdentitySAID]
 	assert.False(t, hasSA, "the project default must no longer name the account")
-	assert.Equal(t, store.GCPMetadataModeBlock, p.Annotations[projectSettingDefaultGCPIdentityMode],
+	assert.Equal(t, store.GCPMetadataModeBlock, p.Annotations[GcpAnnotationDefaultIdentityMode],
 		"a cleared assign default becomes block, never unset (which could fall through to a broader default)")
-	assert.Equal(t, map[string]string{"broker-2": other.ID}, brokerDefaultSAIDsFromAnnotations(p.Annotations),
+	assert.Equal(t, map[string]string{"broker-2": other.ID}, BrokerDefaultSAIDsFromAnnotations(p.Annotations),
 		"only the per-broker entries naming the account are removed")
-	assert.Equal(t, map[string]string{"gke": other.ID}, profileDefaultSAIDsFromAnnotations(p.Annotations),
+	assert.Equal(t, map[string]string{"gke": other.ID}, ProfileDefaultSAIDsFromAnnotations(p.Annotations),
 		"only the per-profile entries naming the account are removed")
-	assert.Equal(t, "unrelated-template", p.Annotations[projectSettingDefaultTemplate],
+	assert.Equal(t, "unrelated-template", p.Annotations[testProjectSettingDefaultTemplate],
 		"a forced clear keeps every unrelated project setting (#3942)")
-	assert.Equal(t, []string{project.ID}, evSpy.updated(), "a forced clear publishes the project-updated event")
+	mu.Lock()
+	gotUpdated := append([]string(nil), updatedIDs...)
+	mu.Unlock()
+	assert.Equal(t, []string{project.ID}, gotUpdated, "a forced clear publishes the project-updated event")
 
-	events := audit.ofType(GCPSAAuditDelete)
+	events := audit.saOfType(GCPSAAuditDelete)
 	require.Len(t, events, 1)
 	assert.True(t, events[0].Success)
 	assert.Equal(t, "true", events[0].Details["force"])
@@ -182,11 +182,14 @@ func TestGCPSARemove_ForceClearsDefaultsThenDeletes(t *testing.T) {
 }
 
 func TestGCPSARemove_AgentsDoNotBlock(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	ctx := context.Background()
 	sa := mkSA(t, s, "sa-rm-agents", "rm-agents@example.com", store.ScopeProject, project.ID, owner.ID)
 	agent := &store.Agent{
-		ID: tid("agent-rm-ref"), Slug: "agent-rm-ref", Name: "agent-rm-ref",
+		ID: hubtestutil.TID("agent-rm-ref"), Slug: "agent-rm-ref", Name: "agent-rm-ref",
 		ProjectID: project.ID, CreatedBy: owner.ID, OwnerID: owner.ID,
 		AppliedConfig: &store.AgentAppliedConfig{GCPIdentity: &store.GCPIdentityConfig{
 			MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID, ServiceAccountEmail: sa.Email,
@@ -194,11 +197,11 @@ func TestGCPSARemove_AgentsDoNotBlock(t *testing.T) {
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
-		ID: tid("agent-rm-unrelated"), Slug: "agent-rm-unrelated", Name: "agent-rm-unrelated",
+		ID: hubtestutil.TID("agent-rm-unrelated"), Slug: "agent-rm-unrelated", Name: "agent-rm-unrelated",
 		ProjectID: project.ID, CreatedBy: owner.ID, OwnerID: owner.ID,
 	}))
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, "agents referencing the account must not block removal: %s", rec.Body.String())
 
 	var resp DeleteGCPServiceAccountResponse
@@ -219,18 +222,19 @@ func TestGCPSARemove_AgentsDoNotBlock(t *testing.T) {
 func TestGCPSARemove_HubDefaultBlocksEvenWithForce(t *testing.T) {
 	// The caller is the project owner and the account's creator, so the
 	// project default is clearable and visible; only the hub default blocks.
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	sa := mkSA(t, s, "sa-rm-hubdef", "rm-hubdef@example.com", store.ScopeHub, "hub-instance-1", owner.ID)
 	setSARemoveProjectAnnotations(t, s, project.ID, map[string]string{
-		projectSettingDefaultGCPIdentityMode: store.GCPMetadataModeAssign,
-		projectSettingDefaultGCPIdentitySAID: sa.ID,
+		GcpAnnotationDefaultIdentityMode: store.GCPMetadataModeAssign,
+		GcpAnnotationDefaultIdentitySAID: sa.ID,
 	})
-	srv.mu.Lock()
-	srv.config.AgentDefaults.DefaultGCPIdentityMode = store.GCPMetadataModeAssign
-	srv.config.AgentDefaults.DefaultGCPIdentityServiceAccountID = sa.ID
-	srv.mu.Unlock()
+	deps.hubAgentDefaults.DefaultGCPIdentityMode = store.GCPMetadataModeAssign
+	deps.hubAgentDefaults.DefaultGCPIdentityServiceAccountID = sa.ID
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, flatSAPath+sa.ID+"?force=true", nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, flatSAPath+sa.ID+"?force=true", nil)
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 
 	code, msg, impact := decodeInUseImpact(t, rec.Body.Bytes())
@@ -245,19 +249,22 @@ func TestGCPSARemove_HubDefaultBlocksEvenWithForce(t *testing.T) {
 	assert.True(t, saExists(t, s, sa.ID))
 	p, err := s.GetProject(context.Background(), project.ID)
 	require.NoError(t, err)
-	assert.Equal(t, sa.ID, p.Annotations[projectSettingDefaultGCPIdentitySAID],
+	assert.Equal(t, sa.ID, p.Annotations[GcpAnnotationDefaultIdentitySAID],
 		"a refused forced delete clears nothing")
 }
 
 func TestGCPSARemove_ReportsBrokerMappingsAndManagedRetention(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	ctx := context.Background()
 	sa := mkSA(t, s, "sa-rm-mapped", "rm-mapped@example.com", store.ScopeProject, project.ID, owner.ID)
 	sa.Managed = true
 	require.NoError(t, s.UpdateGCPServiceAccount(ctx, sa))
 
 	broker := &store.RuntimeBroker{
-		ID: tid("broker-rm-mapped"), Name: "rm-broker", Slug: "rm-broker", Status: store.BrokerStatusOnline,
+		ID: hubtestutil.TID("broker-rm-mapped"), Name: "rm-broker", Slug: "rm-broker", Status: store.BrokerStatusOnline,
 		Profiles: []store.BrokerProfile{
 			{Name: "k8s", Type: "kubernetes", MappingsReported: true,
 				ServiceAccountMappings: []store.BrokerProfileSAMapping{{GSA: strings.ToUpper(sa.Email)}}},
@@ -269,7 +276,7 @@ func TestGCPSARemove_ReportsBrokerMappingsAndManagedRetention(t *testing.T) {
 		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: "online",
 	}))
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, saRemovePath(project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	var resp DeleteGCPServiceAccountResponse
@@ -287,46 +294,52 @@ func TestGCPSARemove_ReportsBrokerMappingsAndManagedRetention(t *testing.T) {
 }
 
 func TestGCPSARemove_InvalidForceRejected(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	sa := mkSA(t, s, "sa-rm-badforce", "rm-badforce@example.com", store.ScopeProject, project.ID, owner.ID)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID)+"?force=maybe", nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, saRemovePath(project.ID, sa.ID)+"?force=maybe", nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.True(t, saExists(t, s, sa.ID))
 }
 
 func TestClearProjectDefaultsReferencing_NilProjectIsANoop(t *testing.T) {
-	assert.NotPanics(t, func() { clearProjectDefaultsReferencing(nil, "sa-1") })
-	assert.NotPanics(t, func() { clearProjectDefaultsReferencing(&store.Project{ID: "p1"}, "sa-1") })
+	assert.NotPanics(t, func() { ClearProjectDefaultsReferencing(nil, "sa-1") })
+	assert.NotPanics(t, func() { ClearProjectDefaultsReferencing(&store.Project{ID: "p1"}, "sa-1") })
 }
 
 func TestClearProjectDefaultsReferencing_NonAssignModeKept(t *testing.T) {
 	p := &store.Project{ID: "p1", Annotations: map[string]string{
-		projectSettingDefaultGCPIdentityMode: store.GCPMetadataModePassthrough,
-		projectSettingDefaultGCPIdentitySAID: "sa-1",
+		GcpAnnotationDefaultIdentityMode: store.GCPMetadataModePassthrough,
+		GcpAnnotationDefaultIdentitySAID: "sa-1",
 	}}
-	clearProjectDefaultsReferencing(p, "sa-1")
-	assert.Equal(t, store.GCPMetadataModePassthrough, p.Annotations[projectSettingDefaultGCPIdentityMode],
+	ClearProjectDefaultsReferencing(p, "sa-1")
+	assert.Equal(t, store.GCPMetadataModePassthrough, p.Annotations[GcpAnnotationDefaultIdentityMode],
 		"a stale account ID under a non-assign mode is removed without changing the mode")
-	_, has := p.Annotations[projectSettingDefaultGCPIdentitySAID]
+	_, has := p.Annotations[GcpAnnotationDefaultIdentitySAID]
 	assert.False(t, has)
 }
 
 func TestGCPSAAudit_RegisterAndVerifyCarryNoEmail(t *testing.T) {
-	srv, _, owner, _, _, project := setupGCPAuthzTest(t)
-	audit := &recordingSAAuditLogger{}
-	srv.SetAuditLogger(audit)
-	srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub@example.com"})
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
+	audit := &recordingGCPAuditSink{}
+	deps.audit = audit
+	deps.tokenGenerator = &mockGCPTokenGenerator{email: "hub@example.com"}
 
 	const email = "audit-register@example.com"
-	rec := doRequestAsUser(t, srv, owner, http.MethodPost,
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", project.ID),
 		map[string]string{"email": email, "projectId": "gcp-proj"})
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var created store.GCPServiceAccount
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
 
-	reg := audit.ofType(GCPSAAuditRegister)
+	reg := audit.saOfType(GCPSAAuditRegister)
 	require.Len(t, reg, 1)
 	assert.Equal(t, created.ID, reg[0].ServiceAccountID)
 	assert.Equal(t, store.ScopeProject, reg[0].Scope)
@@ -334,23 +347,23 @@ func TestGCPSAAudit_RegisterAndVerifyCarryNoEmail(t *testing.T) {
 	assert.Equal(t, owner.ID, reg[0].ActorID)
 	assert.Equal(t, store.GCPVerificationVerified, reg[0].Details["verification"])
 
-	rec = doRequestAsUser(t, srv, owner, http.MethodPost, saRemovePath(project.ID, created.ID)+"/verify", nil)
+	rec = doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodPost, saRemovePath(project.ID, created.ID)+"/verify", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	ver := audit.ofType(GCPSAAuditVerify)
+	ver := audit.saOfType(GCPSAAuditVerify)
 	require.Len(t, ver, 1)
 	assert.True(t, ver[0].Success)
-	assert.Equal(t, gcpSAAuditOutcomeVerified, ver[0].Outcome)
+	assert.Equal(t, GcpSAAuditOutcomeVerified, ver[0].Outcome)
 	assert.Equal(t, owner.ID, ver[0].ActorID)
 
-	srv.SetGCPTokenGenerator(&mockGCPTokenGeneratorVerifyFail{email: "hub@example.com", verifyErr: errors.New("denied for " + email)})
-	rec = doRequestAsUser(t, srv, owner, http.MethodPost, saRemovePath(project.ID, created.ID)+"/verify", nil)
+	deps.tokenGenerator = &mockGCPTokenGeneratorVerifyFail{email: "hub@example.com", verifyErr: errors.New("denied for " + email)}
+	rec = doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodPost, saRemovePath(project.ID, created.ID)+"/verify", nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	ver = audit.ofType(GCPSAAuditVerify)
+	ver = audit.saOfType(GCPSAAuditVerify)
 	require.Len(t, ver, 2)
 	assert.False(t, ver[1].Success)
-	assert.Equal(t, gcpSAAuditOutcomeVerifyFailed, ver[1].Outcome)
+	assert.Equal(t, GcpSAAuditOutcomeVerifyFailed, ver[1].Outcome)
 
-	for _, e := range audit.events {
+	for _, e := range audit.saEvents {
 		b, err := json.Marshal(e)
 		require.NoError(t, err)
 		assert.NotContains(t, string(b), email, "audit events must not carry the account email")
@@ -363,14 +376,17 @@ func TestGCPSAAudit_RegisterAndVerifyCarryNoEmail(t *testing.T) {
 // agent names or ids, no project id, no profile name. A default there is not
 // clearable by this caller, so even a forced delete stays a 409.
 func TestGCPSARemove_ReportRedactsWhatTheCallerCannotSee(t *testing.T) {
-	srv, s, owner, _, outsider, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, outsider, project := setupGCPAuthzFixture(t, s)
 	ctx := context.Background()
 	sa := mkSA(t, s, "sa-rm-redact", "rm-redact@example.com", store.ScopeHub, "hub-instance-1", outsider.ID)
 	setSARemoveProjectAnnotations(t, s, project.ID, map[string]string{
-		projectSettingDefaultGCPIdentitySAIDByProfile: fmt.Sprintf(`{"secret-profile":%q}`, sa.ID),
+		GcpAnnotationDefaultIdentitySAIDByProfile: fmt.Sprintf(`{"secret-profile":%q}`, sa.ID),
 	})
 	hidden := &store.Agent{
-		ID: tid("agent-rm-hidden"), Slug: "agent-rm-hidden-slug", Name: "agent-rm-hidden-name",
+		ID: hubtestutil.TID("agent-rm-hidden"), Slug: "agent-rm-hidden-slug", Name: "agent-rm-hidden-name",
 		ProjectID: project.ID, CreatedBy: owner.ID, OwnerID: owner.ID,
 		AppliedConfig: &store.AgentAppliedConfig{GCPIdentity: &store.GCPIdentityConfig{
 			MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID,
@@ -378,13 +394,13 @@ func TestGCPSARemove_ReportRedactsWhatTheCallerCannotSee(t *testing.T) {
 	}
 	require.NoError(t, s.CreateAgent(ctx, hidden))
 
-	// Precondition: the outsider cannot read the agent through the API.
-	get := doRequestAsUser(t, srv, outsider, http.MethodGet,
-		fmt.Sprintf("/api/v1/projects/%s/agents/%s", project.ID, hidden.ID), nil)
-	require.NotEqual(t, http.StatusOK, get.Code, "fixture: the outsider must not be able to read the agent")
+	// Precondition: the outsider cannot read the agent through real AuthzService.
+	outsiderIdent := userIdentityFor(outsider)
+	require.False(t, deps.authz.CheckAccess(ctx, outsiderIdent, authz.AgentResource(hidden), authzkernel.ActionRead).Allowed,
+		"fixture: the outsider must not be able to read the agent")
 
 	for _, path := range []string{flatSAPath + sa.ID, flatSAPath + sa.ID + "?force=true"} {
-		rec := doRequestAsUser(t, srv, outsider, http.MethodDelete, path, nil)
+		rec := doGCPRequest(t, deps, &svc, outsiderIdent, http.MethodDelete, path, nil)
 		require.Equal(t, http.StatusConflict, rec.Code, "%s: %s", path, rec.Body.String())
 		body := rec.Body.String()
 		for _, secret := range []string{project.ID, hidden.ID, hidden.Name, hidden.Slug, "secret-profile"} {
@@ -408,58 +424,31 @@ func TestGCPSARemove_ReportRedactsWhatTheCallerCannotSee(t *testing.T) {
 	assert.True(t, saExists(t, s, sa.ID))
 	p, err := s.GetProject(ctx, project.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"secret-profile": sa.ID}, profileDefaultSAIDsFromAnnotations(p.Annotations),
+	assert.Equal(t, map[string]string{"secret-profile": sa.ID}, ProfileDefaultSAIDsFromAnnotations(p.Annotations),
 		"a default the caller may not change is never cleared")
-}
-
-// projectUpdatedSpy records PublishProjectUpdated calls.
-type projectUpdatedSpy struct {
-	noopEventPublisher
-	mu  sync.Mutex
-	ids []string
-}
-
-func (e *projectUpdatedSpy) PublishProjectUpdated(_ context.Context, p *store.Project) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.ids = append(e.ids, p.ID)
-}
-
-func (e *projectUpdatedSpy) updated() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]string(nil), e.ids...)
-}
-
-// failingSADeleteStore fails service account deletes once its switch is
-// armed (installStoreFault).
-type failingSADeleteStore struct {
-	store.Store
-	fault *storeFaultSwitch
-}
-
-func (f *failingSADeleteStore) DeleteGCPServiceAccount(ctx context.Context, id string) error {
-	if !f.fault.Active() {
-		return f.Store.DeleteGCPServiceAccount(ctx, id)
-	}
-	return errors.New("injected delete failure")
 }
 
 // Clearing and deleting are not atomic: when the delete fails after a forced
 // clear, the caller is told which defaults are already cleared.
 func TestGCPSARemove_ForceThenDeleteFailsReportsClearedDefaults(t *testing.T) {
-	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *failingSADeleteStore {
-		return &failingSADeleteStore{Store: inner, fault: f}
-	})
-	owner, _, _, project := setupGCPAuthzFixture(t, srv, s)
+	fault := &hubtestutil.StoreFaultSwitch{}
+	deps := newTestDeps(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		h.Fault = fault
+		h.OnDeleteGCPServiceAccount = func(context.Context, string) error {
+			return errors.New("injected delete failure")
+		}
+	}))
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	sa := mkSA(t, s, "sa-rm-delfail", "rm-delfail@example.com", store.ScopeProject, project.ID, owner.ID)
 	setSARemoveProjectAnnotations(t, s, project.ID, map[string]string{
-		projectSettingDefaultGCPIdentityMode: store.GCPMetadataModeAssign,
-		projectSettingDefaultGCPIdentitySAID: sa.ID,
+		GcpAnnotationDefaultIdentityMode: store.GCPMetadataModeAssign,
+		GcpAnnotationDefaultIdentitySAID: sa.ID,
 	})
 	fault.Arm()
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, saRemovePath(project.ID, sa.ID)+"?force=true", nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodDelete, saRemovePath(project.ID, sa.ID)+"?force=true", nil)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 
 	var resp struct {
@@ -479,7 +468,7 @@ func TestGCPSARemove_ForceThenDeleteFailsReportsClearedDefaults(t *testing.T) {
 	assert.True(t, saExists(t, s, sa.ID), "the account is still registered")
 	p, err := s.GetProject(context.Background(), project.ID)
 	require.NoError(t, err)
-	assert.Equal(t, store.GCPMetadataModeBlock, p.Annotations[projectSettingDefaultGCPIdentityMode],
+	assert.Equal(t, store.GCPMetadataModeBlock, p.Annotations[GcpAnnotationDefaultIdentityMode],
 		"the default cleared before the failure stays cleared")
 }
 
@@ -487,11 +476,14 @@ func TestGCPSARemove_ForceThenDeleteFailsReportsClearedDefaults(t *testing.T) {
 // agent identity (which readableAgentRows would pass every row for) gets
 // counts only.
 func TestGCPSAImpact_AgentCallerGetsNoAgentNames(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	ctx := context.Background()
 	sa := mkSA(t, s, "sa-rm-agentcaller", "rm-agentcaller@example.com", store.ScopeProject, project.ID, owner.ID)
 	ref := &store.Agent{
-		ID: tid("agent-rm-agentcaller"), Slug: "agent-rm-agentcaller", Name: "agent-rm-agentcaller",
+		ID: hubtestutil.TID("agent-rm-agentcaller"), Slug: "agent-rm-agentcaller", Name: "agent-rm-agentcaller",
 		ProjectID: project.ID, CreatedBy: owner.ID, OwnerID: owner.ID,
 		AppliedConfig: &store.AgentAppliedConfig{GCPIdentity: &store.GCPIdentityConfig{
 			MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID,
@@ -499,8 +491,10 @@ func TestGCPSAImpact_AgentCallerGetsNoAgentNames(t *testing.T) {
 	}
 	require.NoError(t, s.CreateAgent(ctx, ref))
 
-	svc := srv.gcpSvc()
-	agentCtx := contextWithIdentity(ctx, newAgentIdentityFromStore(ref))
+	agentCtx := deps.env.Callers.WithContext(ctx, &fakeAgentIdentity{
+		id:        ref.ID,
+		projectID: ref.ProjectID,
+	})
 	impact, err := svc.GcpServiceAccountImpact(agentCtx, sa)
 	require.NoError(t, err)
 	assert.Empty(t, impact.Agents)
@@ -508,7 +502,7 @@ func TestGCPSAImpact_AgentCallerGetsNoAgentNames(t *testing.T) {
 	assert.Zero(t, impact.VisibleAgentCount)
 	assert.Equal(t, []int{1}, impact.HiddenAgentCounts)
 
-	userCtx := contextWithIdentity(ctx, NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, string(ClientTypeWeb)))
+	userCtx := deps.env.Callers.WithContext(ctx, principal.NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "web"))
 	impact, err = svc.GcpServiceAccountImpact(userCtx, sa)
 	require.NoError(t, err)
 	require.Len(t, impact.Agents, 1, "the project owner, a user who may read the agent, sees its name")

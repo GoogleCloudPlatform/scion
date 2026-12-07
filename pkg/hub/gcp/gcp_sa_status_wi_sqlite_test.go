@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -29,13 +29,38 @@ import (
 	"google.golang.org/api/googleapi"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+type wiMintResponse struct {
+	store.GCPServiceAccount
+	Warnings                 []string                      `json:"warnings"`
+	WorkloadIdentityBindings []api.WorkloadIdentityBinding `json:"workloadIdentityBindings"`
+}
+
+func setupWIMintEnv(t *testing.T) (*fakeDeps, *Service, store.Store, *mockGCPServiceAccountAdmin, *store.User, *principal.AuthenticatedUser) {
+	t.Helper()
+	deps := newTestDeps(t)
+	mock := &mockGCPServiceAccountAdmin{}
+	deps.iamAdmin = mock
+	deps.config.GCPProjectID = "test-hub-project"
+	deps.tokenGenerator = &mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"}
+	adminUser, adminIdent := seedGCPAdminUser(t, deps.Store())
+	svc := New(deps)
+	return deps, &svc, deps.Store(), mock, adminUser, adminIdent
+}
+
+func setWorkloadIdentitySetupExperiment(deps *fakeDeps, on bool) {
+	deps.experiments[experiments.K8sWorkloadIdentitySetup] = on
+}
 
 func createStatusTestSA(t *testing.T, s store.Store, scope, scopeID, email string, managed bool) *store.GCPServiceAccount {
 	t.Helper()
 	sa := &store.GCPServiceAccount{
-		ID:                 tid("wi-status-sa-" + scope + "-" + email + "-" + t.Name()),
+		ID:                 hubtestutil.TID("wi-status-sa-" + scope + "-" + email + "-" + t.Name()),
 		Scope:              scope,
 		ScopeID:            scopeID,
 		Email:              email,
@@ -50,13 +75,35 @@ func createStatusTestSA(t *testing.T, s store.Store, scope, scopeID, email strin
 	return sa
 }
 
+func mintForWI(t *testing.T, deps *fakeDeps, svc *Service, as principal.Identity, projectID string) (wiMintResponse, string) {
+	t.Helper()
+	rec := doGCPRequest(t, deps, svc, as, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/mint", projectID),
+		map[string]string{"account_id": "wi-test"})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var resp wiMintResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	return resp, rec.Body.String()
+}
+
+func mintHubForWI(t *testing.T, deps *fakeDeps, svc *Service, as principal.Identity) (wiMintResponse, string) {
+	t.Helper()
+	rec := doGCPRequest(t, deps, svc, as, http.MethodPost,
+		"/api/v1/gcp-service-accounts/mint?scope=hub",
+		map[string]string{"account_id": "wi-hub"})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var resp wiMintResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	return resp, rec.Body.String()
+}
+
 // AC 1: With hub.k8s_workload_identity_setup off, the status view behaves
 // exactly as on main for both minted and bring-your-own GSAs, with no IAM
 // policy read.
 func TestGCPSAStatus_WIBinding_ExperimentOff(t *testing.T) {
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, false)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, false)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-off"), "test-project-sa", "test-project-sa", admin.ID).ID
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke",
 		"scion-minted@test-hub-project.iam.gserviceaccount.com",
 		"byo@other-project.iam.gserviceaccount.com",
@@ -69,7 +116,7 @@ func TestGCPSAStatus_WIBinding_ExperimentOff(t *testing.T) {
 	byo := createStatusTestSA(t, s, store.ScopeProject, projectID, "byo@other-project.iam.gserviceaccount.com", false)
 
 	for _, sa := range []*store.GCPServiceAccount{minted, byo} {
-		rec := doRequest(t, srv, http.MethodGet, statusPath(projectID, sa.ID), nil)
+		rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, statusPath(projectID, sa.ID), nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var st GCPServiceAccountStatus
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
@@ -85,16 +132,16 @@ func TestGCPSAStatus_WIBinding_ExperimentOff(t *testing.T) {
 // AC 9 & §3.7: Bring-your-own GSAs stay unknown with reason "not minted by
 // this hub", and never trigger getIamPolicy.
 func TestGCPSAStatus_WIBinding_BYOSAStaysUnknown(t *testing.T) {
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-byo"), "test-project-sa", "test-project-sa", admin.ID).ID
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", "byo@other-project.iam.gserviceaccount.com"))
 	setWorkloadIdentityTargets(t, s, b.ID, true, []store.WorkloadIdentityTarget{
 		{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
 	})
 	byo := createStatusTestSA(t, s, store.ScopeProject, projectID, "byo@other-project.iam.gserviceaccount.com", false)
 
-	st := getSAStatus(t, srv, projectID, byo.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, byo.ID)
 	assert.Equal(t, GCPServiceAccountBinding{
 		State:  GCPSABindingUnknown,
 		Reason: "not minted by this hub",
@@ -112,9 +159,9 @@ func TestGCPSAStatus_WIBinding_BYOSAStaysUnknown(t *testing.T) {
 // computation across legacy and flat rows), and caches the result for 60s.
 func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	now := withWIBindingClock(t, time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-minted"), "test-project-sa", "test-project-sa", admin.ID).ID
 	ctx := context.Background()
 
 	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
@@ -131,7 +178,7 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 
 	// A flat provider sharing (pool-a.svc.id.goog, agents) merges into the same target.
 	flat := &store.RuntimeBroker{
-		ID: tid("wi-status-flat-" + t.Name()), Name: "flat-a", Slug: "flat-a-" + tidSlugSafe(t.Name()),
+		ID: hubtestutil.TID("wi-status-flat-" + t.Name()), Name: "flat-a", Slug: "flat-a-" + hubtestutil.TIDSlugSafe(t.Name()),
 		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
 		LastHeartbeat:           *now,
 		Capabilities:            &store.BrokerCapabilities{WITargetsV1: true},
@@ -144,13 +191,13 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	}))
 
 	sa := createStatusTestSA(t, s, store.ScopeProject, projectID, email, true)
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:pool-a.svc.id.goog[agents/scion-worker]",
 	})
 
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	require.Len(t, mock.roleMembersCalls, 1)
-	assert.Equal(t, mockRoleMembersCall{SAEmail: email, Role: roleWorkloadIdentityUser}, mock.roleMembersCalls[0])
+	assert.Equal(t, mockRoleMembersCall{SAEmail: email, Role: RoleWorkloadIdentityUser}, mock.roleMembersCalls[0])
 
 	assert.Equal(t, GCPSABindingNotBound, st.WorkloadIdentityBinding.State)
 	assert.Contains(t, st.WorkloadIdentityBinding.Reason, "1 of 2 targets bound")
@@ -159,7 +206,7 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	// R1: NextStep has code "not_bound" and points at the unbound target's manual gcloud step.
 	assert.Equal(t, "not_bound", st.NextStep.Code)
 	assert.Contains(t, st.NextStep.Message, "a/gke-unbound")
-	assert.Contains(t, st.NextStep.Message, workloadIdentityManualStep(email, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]"))
+	assert.Contains(t, st.NextStep.Message, WorkloadIdentityManualStep(email, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]"))
 
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.Targets[0].State)
 	assert.Equal(t, "pool-a.svc.id.goog", st.WorkloadIdentityBinding.Targets[0].Pool)
@@ -172,7 +219,7 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	assert.Equal(t, GCPSABindingNotBound, st.WorkloadIdentityBinding.Targets[1].State)
 	assert.Equal(t, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]", st.WorkloadIdentityBinding.Targets[1].Member)
 	assert.Equal(t, []string{"a/gke-unbound"}, st.WorkloadIdentityBinding.Targets[1].Profiles)
-	assert.Equal(t, workloadIdentityManualStep(email, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]"),
+	assert.Equal(t, WorkloadIdentityManualStep(email, "serviceAccount:pool-b.svc.id.goog[team/scion-worker]"),
 		st.WorkloadIdentityBinding.Targets[1].ManualStep)
 
 	assert.Equal(t, GCPSABindingUnknown, st.WorkloadIdentityBinding.Targets[2].State)
@@ -192,12 +239,12 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	assert.Equal(t, api.WorkloadIdentityReasonNoPool, byProfile["gke-nopool"].Reason)
 
 	// Grant the second member on IAM: within 60s the cached answer stays as-is.
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:pool-a.svc.id.goog[agents/scion-worker]",
 		"serviceAccount:pool-b.svc.id.goog[team/scion-worker]",
 	})
 	*now = now.Add(30 * time.Second)
-	stCached := getSAStatus(t, srv, projectID, sa.ID)
+	stCached := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	assert.Equal(t, GCPSABindingNotBound, stCached.WorkloadIdentityBinding.State)
 	assert.Len(t, mock.roleMembersCalls, 1, "60s cache avoids a second getIamPolicy")
 
@@ -205,7 +252,7 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 	// because a/gke-nopool still reports no pool (O2), overall state is unknown
 	// rather than bound and NextStep does not claim "Nothing missing".
 	*now = now.Add(31 * time.Second)
-	stFresh := getSAStatus(t, srv, projectID, sa.ID)
+	stFresh := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	assert.Len(t, mock.roleMembersCalls, 2)
 	assert.Equal(t, GCPSABindingUnknown, stFresh.WorkloadIdentityBinding.State)
 	assert.Contains(t, stFresh.WorkloadIdentityBinding.Reason, "2 reported targets bound")
@@ -220,17 +267,17 @@ func TestGCPSAStatus_WIBinding_MintedPerTargetAndCache(t *testing.T) {
 // per-account status view reports bound. Also covers a hub-scoped minted GSA
 // viewed from a project.
 func TestGCPSAStatus_WIBinding_EndToEndFromMintAndHubScope(t *testing.T) {
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-e2e"), "test-project-sa", "test-project-sa", admin.ID).ID
 	a := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", "scion-wi-test@test-hub-project.iam.gserviceaccount.com"))
 	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(context.Background(), a.ID, store.BrokerStatusOnline))
 	setWorkloadIdentityTargets(t, s, a.ID, true, []store.WorkloadIdentityTarget{
 		{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
 	})
 
-	minted, _ := mintForWI(t, srv, projectID)
-	st := getSAStatus(t, srv, projectID, minted.ID)
+	minted, _ := mintForWI(t, deps, svc, adminIdent, projectID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, minted.ID)
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.State)
 	assert.Empty(t, st.WorkloadIdentityBinding.Reason)
 	require.Len(t, st.WorkloadIdentityBinding.Targets, 1)
@@ -244,10 +291,10 @@ func TestGCPSAStatus_WIBinding_EndToEndFromMintAndHubScope(t *testing.T) {
 	// Hub-scoped minted account viewed in this project checks the same project targets.
 	const hubEmail = "scion-shared@test-hub-project.iam.gserviceaccount.com"
 	hubSA := createStatusTestSA(t, s, store.ScopeHub, "hub", hubEmail, true)
-	mock.setRoleMembers(hubEmail, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(hubEmail, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:cluster-project.svc.id.goog[agents/scion-shared]",
 	})
-	hubSt := getSAStatus(t, srv, projectID, hubSA.ID)
+	hubSt := getSAStatus(t, deps, svc, adminIdent, projectID, hubSA.ID)
 	assert.Equal(t, GCPSABindingBound, hubSt.WorkloadIdentityBinding.State)
 }
 
@@ -256,9 +303,9 @@ func TestGCPSAStatus_WIBinding_EndToEndFromMintAndHubScope(t *testing.T) {
 // the conventional KSA's member.
 func TestGCPSAStatus_WIBinding_ProfileUsesMappedKSA(t *testing.T) {
 	now := withWIBindingClock(t, time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-ksa"), "test-project-sa", "test-project-sa", admin.ID).ID
 
 	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
 	reportedAt := now.Add(-time.Minute)
@@ -280,12 +327,12 @@ func TestGCPSAStatus_WIBinding_ProfileUsesMappedKSA(t *testing.T) {
 	// Direction 1: Conventional KSA is bound, mapped custom-ksa is NOT bound.
 	// Both the profile row, the dispatch target, the summary state, and nextStep
 	// must report not_bound for custom-ksa (never "bound / Nothing missing").
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:cluster-project.svc.id.goog[agents/scion-worker]",
 	})
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	customMember := "serviceAccount:cluster-project.svc.id.goog[agents/custom-ksa]"
-	customManual := workloadIdentityManualStep(email, customMember)
+	customManual := WorkloadIdentityManualStep(email, customMember)
 	require.Len(t, st.Mappings, 1)
 	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
 	assert.Equal(t, GCPSABindingNotBound, st.Mappings[0].WorkloadIdentityBinding.State)
@@ -305,11 +352,11 @@ func TestGCPSAStatus_WIBinding_ProfileUsesMappedKSA(t *testing.T) {
 	// conventional KSA member is NOT bound. Because custom-ksa is the only
 	// dispatch identity in this project, the summary is bound and nextStep
 	// does not ask for an unneeded grant on scion-worker.
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		customMember,
 	})
-	*now = now.Add(gcpSAWIBindingCacheTTL + time.Second)
-	st = getSAStatus(t, srv, projectID, sa.ID)
+	*now = now.Add(GcpSAWIBindingCacheTTL + time.Second)
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	require.NotNil(t, st.Mappings[0].WorkloadIdentityBinding)
 	assert.Equal(t, GCPSABindingBound, st.Mappings[0].WorkloadIdentityBinding.State)
 	assert.Empty(t, st.Mappings[0].WorkloadIdentityBinding.ManualStep)
@@ -326,9 +373,9 @@ func TestGCPSAStatus_WIBinding_ProfileUsesMappedKSA(t *testing.T) {
 // §3.7: The list view never reads IAM policies, even with assignStatus=true
 // and the experiment enabled.
 func TestGCPSAStatus_WIBinding_ListRoutesDoNotReadPolicy(t *testing.T) {
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-list"), "test-project-sa", "test-project-sa", admin.ID).ID
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", "scion-worker@test-hub-project.iam.gserviceaccount.com"))
 	setWorkloadIdentityTargets(t, s, b.ID, true, []store.WorkloadIdentityTarget{
 		{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"},
@@ -341,16 +388,16 @@ func TestGCPSAStatus_WIBinding_ListRoutesDoNotReadPolicy(t *testing.T) {
 		fmt.Sprintf("/api/v1/gcp-service-accounts?scope=project&scopeId=%s", projectID),
 		"/api/v1/gcp-service-accounts?scope=hub",
 	} {
-		rec := doRequest(t, srv, http.MethodGet, path, nil)
+		rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, path, nil)
 		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
 	}
 	assert.Empty(t, mock.roleMembersCalls, "list endpoints never call getIamPolicy")
 }
 
 func TestGCPSAStatus_WIBinding_IAMReadErrorIsUnknownAndNotCached(t *testing.T) {
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-err"), "test-project-sa", "test-project-sa", admin.ID).ID
 	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", email))
 	setWorkloadIdentityTargets(t, s, b.ID, true, []store.WorkloadIdentityTarget{
@@ -361,7 +408,7 @@ func TestGCPSAStatus_WIBinding_IAMReadErrorIsUnknownAndNotCached(t *testing.T) {
 	mock.roleMembersErr = func(int, string, string) error {
 		return &googleapi.Error{Code: http.StatusForbidden, Message: "denied"}
 	}
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	assert.Equal(t, GCPSABindingUnknown, st.WorkloadIdentityBinding.State)
 	assert.Contains(t, st.WorkloadIdentityBinding.Reason, "permission denied")
 	assert.Equal(t, GCPSANextStepNone, st.NextStep.Code)
@@ -373,45 +420,46 @@ func TestGCPSAStatus_WIBinding_IAMReadErrorIsUnknownAndNotCached(t *testing.T) {
 
 	// Clear the error: the next request succeeds without waiting 60s.
 	mock.roleMembersErr = nil
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:cluster-project.svc.id.goog[agents/scion-worker]",
 	})
-	st = getSAStatus(t, srv, projectID, sa.ID)
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.State)
 	assert.Len(t, mock.roleMembersCalls, 2)
 }
 
-// End-to-end FYI-4 through heartbeat downgrade: a broker reports a pool with
+// End-to-end FYI-4 through broker downgrade: a broker reports a pool with
 // wiTargetsV1, then downgrades and heartbeats without wiTargetsV1. The hub
 // keeps the stored target and checks the binding, flagging the target as stale.
 func TestGCPSAStatus_WIBinding_DowngradedBrokerHeartbeatMarksStale(t *testing.T) {
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-downgrade"), "test-project-sa", "test-project-sa", admin.ID).ID
+	ctx := context.Background()
 	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", email))
 	sa := createStatusTestSA(t, s, store.ScopeProject, projectID, email, true)
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:cluster-project.svc.id.goog[agents/scion-worker]",
 	})
 
 	targets := []store.WorkloadIdentityTarget{{Profile: "gke", Pool: "cluster-project.svc.id.goog", Namespace: "agents"}}
-	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{
-		Status:                  "online",
-		Capabilities:            &store.BrokerCapabilities{WITargetsV1: true},
-		WorkloadIdentityTargets: &targets,
-	})
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(ctx, b.ID, store.BrokerStatusOnline))
+	setWorkloadIdentityTargets(t, s, b.ID, true, targets)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	require.Len(t, st.WorkloadIdentityBinding.Targets, 1)
 	assert.False(t, st.WorkloadIdentityBinding.Targets[0].Stale)
 	assert.NotNil(t, st.WorkloadIdentityBinding.Targets[0].LastHeartbeat)
 
-	// Downgraded broker sends Capabilities without WITargetsV1 and omits WorkloadIdentityTargets.
-	wiHeartbeatAsBroker(t, srv, b.ID, brokerHeartbeatRequest{
-		Status:       "online",
-		Capabilities: &store.BrokerCapabilities{WITargetsV1: false},
-	})
-	st = getSAStatus(t, srv, projectID, sa.ID)
+	// Downgraded broker sends Capabilities without WITargetsV1 and omits
+	// WorkloadIdentityTargets (stored targets remain preserved on the row).
+	cur, err := s.GetRuntimeBroker(ctx, b.ID)
+	require.NoError(t, err)
+	cur.Capabilities = &store.BrokerCapabilities{WITargetsV1: false}
+	cur.LastHeartbeat = time.Now().UTC()
+	require.NoError(t, s.UpdateRuntimeBroker(ctx, cur))
+
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.State)
 	assert.Equal(t, "1 target from stale broker report", st.WorkloadIdentityBinding.Reason)
 	assert.NotContains(t, st.NextStep.Message, "Nothing missing")
@@ -430,9 +478,9 @@ func TestGCPSAStatus_WIBinding_DowngradedBrokerHeartbeatMarksStale(t *testing.T)
 // within 60s re-reads IAM immediately.
 func TestGCPSAStatus_WIBinding_DeleteSAInvalidatesCache(t *testing.T) {
 	withWIBindingClock(t, time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	srv, s, mock := testServerWithMinting(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
-	projectID := createTestProjectForSA(t, srv, nil)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-del"), "test-project-sa", "test-project-sa", admin.ID).ID
 	const email = "scion-worker@test-hub-project.iam.gserviceaccount.com"
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", email))
 	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(context.Background(), b.ID, store.BrokerStatusOnline))
@@ -441,22 +489,22 @@ func TestGCPSAStatus_WIBinding_DeleteSAInvalidatesCache(t *testing.T) {
 	})
 
 	sa := createStatusTestSA(t, s, store.ScopeProject, projectID, email, true)
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, []string{
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, []string{
 		"serviceAccount:cluster-project.svc.id.goog[agents/scion-worker]",
 	})
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	assert.Equal(t, GCPSABindingBound, st.WorkloadIdentityBinding.State)
 	require.Len(t, mock.roleMembersCalls, 1)
 
 	// Delete the GSA registration through the HTTP handler and clear IAM bindings.
-	rec := doRequest(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", projectID, sa.ID), nil)
+	rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodDelete, fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", projectID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	mock.setRoleMembers(email, roleWorkloadIdentityUser, nil)
+	mock.setRoleMembers(email, RoleWorkloadIdentityUser, nil)
 
 	// Re-create a minted GSA with the same email within the 60s window: status
 	// must NOT serve the deleted account's cached "bound" set.
 	reminted := &store.GCPServiceAccount{
-		ID:                 tid("wi-status-sa-reminted-" + t.Name()),
+		ID:                 hubtestutil.TID("wi-status-sa-reminted-" + t.Name()),
 		Scope:              store.ScopeProject,
 		ScopeID:            projectID,
 		Email:              email,
@@ -469,7 +517,7 @@ func TestGCPSAStatus_WIBinding_DeleteSAInvalidatesCache(t *testing.T) {
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(context.Background(), reminted))
 
-	stAfter := getSAStatus(t, srv, projectID, reminted.ID)
+	stAfter := getSAStatus(t, deps, svc, adminIdent, projectID, reminted.ID)
 	assert.Len(t, mock.roleMembersCalls, 2, "delete invalidated the cached entry")
 	assert.Equal(t, GCPSABindingNotBound, stAfter.WorkloadIdentityBinding.State)
 	assert.Equal(t, "not_bound", stAfter.NextStep.Code)
@@ -481,17 +529,11 @@ func TestGCPSAStatus_WIBinding_DeleteSAInvalidatesCache(t *testing.T) {
 // or failure), and hub-scoped deletion.
 func TestGCPSAStatus_WIBinding_HubScopedMintAndDeleteInvalidatesCache(t *testing.T) {
 	now := withWIBindingClock(t, time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC))
-	srv, s, mock, admin, _ := setupHubMintTest(t)
-	setWorkloadIdentitySetupExperiment(t, srv, true)
+	deps, svc, s, mock, admin, adminIdent := setupWIMintEnv(t)
+	setWorkloadIdentitySetupExperiment(deps, true)
 
 	const hubEmail = "scion-wi-hub@test-hub-project.iam.gserviceaccount.com"
-	recProj := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects", CreateProjectRequest{
-		Name: "WI Hub Mint Status " + t.Name(),
-	})
-	require.Equal(t, http.StatusCreated, recProj.Code, recProj.Body.String())
-	var createdProj store.Project
-	require.NoError(t, json.Unmarshal(recProj.Body.Bytes(), &createdProj))
-	projectID := createdProj.ID
+	projectID := seedGCPProject(t, s, hubtestutil.TID("proj-wi-hub-mint"), "WI Hub Mint Status "+t.Name(), "wi-hub-mint-"+hubtestutil.TIDSlugSafe(t.Name()), admin.ID).ID
 
 	b := addProviderBroker(t, s, projectID, "a", authoritativeProfile("gke", hubEmail))
 	require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(context.Background(), b.ID, store.BrokerStatusOnline))
@@ -501,17 +543,13 @@ func TestGCPSAStatus_WIBinding_HubScopedMintAndDeleteInvalidatesCache(t *testing
 
 	// Seed a stale empty entry for hubEmail before minting: hubWorkloadIdentityBindings
 	// and addWorkloadIdentityMembers must invalidate it.
-	srv.wiRoleMembersCache.Put(hubEmail, map[string]bool{}, *now)
+	deps.wiRoleMembers.Put(hubEmail, map[string]bool{}, *now)
 
-	minted, _ := mintHubForWI(t, srv, admin)
+	minted, _ := mintHubForWI(t, deps, svc, adminIdent)
 	require.Equal(t, hubEmail, minted.Email)
 
 	getAsAdmin := func(saID string) GCPServiceAccountStatus {
-		rec := doRequestAsUser(t, srv, admin, http.MethodGet, statusPath(projectID, saID), nil)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var st GCPServiceAccountStatus
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
-		return st
+		return getSAStatus(t, deps, svc, adminIdent, projectID, saID)
 	}
 
 	st := getAsAdmin(minted.ID)
@@ -522,14 +560,14 @@ func TestGCPSAStatus_WIBinding_HubScopedMintAndDeleteInvalidatesCache(t *testing
 	// Delete the hub-scoped registration via the flat DELETE route, simulate
 	// out-of-band GCP SA deletion (clear stored IAM members), and re-mint the
 	// same account ID within the 60s window while IAM grant fails (403).
-	delRec := doRequestAsUser(t, srv, admin, http.MethodDelete, "/api/v1/gcp-service-accounts/"+minted.ID, nil)
+	delRec := doGCPRequest(t, deps, svc, adminIdent, http.MethodDelete, "/api/v1/gcp-service-accounts/"+minted.ID, nil)
 	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
-	mock.setRoleMembers(hubEmail, roleWorkloadIdentityUser, nil)
+	mock.setRoleMembers(hubEmail, RoleWorkloadIdentityUser, nil)
 	mock.addMembersErr = func(int, []string) error {
 		return &googleapi.Error{Code: http.StatusForbidden, Message: "denied"}
 	}
 
-	reminted, _ := mintHubForWI(t, srv, admin)
+	reminted, _ := mintHubForWI(t, deps, svc, adminIdent)
 	stAfter := getAsAdmin(reminted.ID)
 	assert.Len(t, mock.roleMembersCalls, 2, "hub-scoped delete and failed grant invalidated the cached bound set")
 	assert.Equal(t, GCPSABindingNotBound, stAfter.WorkloadIdentityBinding.State)
