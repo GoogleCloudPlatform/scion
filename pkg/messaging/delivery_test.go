@@ -965,6 +965,66 @@ func TestFormatNewDelivery_FirstDeliveryPreamble(t *testing.T) {
 	}
 }
 
+func TestFormatNewDelivery_EventReplyToFramingAndOmitEmptyThreadID(t *testing.T) {
+	ts := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+
+	t.Run("with thread_id", func(t *testing.T) {
+		msg := &Message{
+			ID:   "msg-reply-to-1",
+			From: PrincipalRef("system:TRIGGER"),
+			Kind: KindEvent,
+			Event: &EventBody{
+				Type:  EventTriggerFired,
+				Facts: json.RawMessage(`{"message":{"id":"m-1"}}`),
+				ReplyTo: &EventReplyTo{
+					ConversationID: "conv-1",
+					ThreadID:       "thread-9",
+					MessageID:      "m-1",
+				},
+			},
+			Body:      "Chat trigger fired",
+			CreatedAt: ts,
+		}
+		rendered := FormatNewDelivery(msg, nil, nil, DeliveryOptions{}, false, false)
+		wantHeader := messages.DeliveryIntro + "\n" + factsIntro + "\n" + replyToIntro + "\n\n" + beginDelimiter
+		if !strings.HasPrefix(rendered, wantHeader) {
+			t.Fatalf("reply_to delivery header mismatch:\ngot:\n%s\nwant prefix:\n%s", rendered, wantHeader)
+		}
+		env := extractEnvelope(t, rendered)
+		if env.Event == nil || env.Event.ReplyTo == nil {
+			t.Fatalf("expected event.reply_to in envelope, got %+v", env.Event)
+		}
+		if env.Event.ReplyTo.ConversationID != "conv-1" || env.Event.ReplyTo.ThreadID != "thread-9" || env.Event.ReplyTo.MessageID != "m-1" {
+			t.Fatalf("unexpected reply_to: %+v", env.Event.ReplyTo)
+		}
+	})
+
+	t.Run("without thread_id omits thread_id key", func(t *testing.T) {
+		msg := &Message{
+			ID:   "msg-reply-to-2",
+			From: PrincipalRef("system:TRIGGER"),
+			Kind: KindEvent,
+			Event: &EventBody{
+				Type: EventTriggerFired,
+				ReplyTo: &EventReplyTo{
+					ConversationID: "conv-2",
+					MessageID:      "m-2",
+				},
+			},
+			Body:      "Chat trigger fired",
+			CreatedAt: ts,
+		}
+		rendered := FormatNewDelivery(msg, nil, nil, DeliveryOptions{}, false, false)
+		if !strings.Contains(rendered, replyToIntro) {
+			t.Fatalf("expected replyToIntro in rendered delivery:\n%s", rendered)
+		}
+		jsonStr := extractJSON(t, rendered)
+		if strings.Contains(jsonStr, `"thread_id"`) {
+			t.Fatalf("empty thread_id must be omitted from JSON:\n%s", jsonStr)
+		}
+	})
+}
+
 // ---------- Helpers ----------
 
 // extractJSON pulls the JSON content from between the delimiters.

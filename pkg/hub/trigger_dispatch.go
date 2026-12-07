@@ -1231,8 +1231,44 @@ func buildDispatchedEventBody(ev *hubfire.FireEvent) messaging.EventBody {
 	}
 	if body.Type == messaging.EventTriggerFired && ev.SourceKind == store.TriggerSourceKindChat && len(ev.FactsJSON) > 0 {
 		body.Facts = validateTriggerChatFactsForDisplay(ev.FactsJSON, ev.MaxFactsBytes, ev.ID, true)
+		if len(body.Facts) > 0 {
+			body.ReplyTo = projectChatReplyToFromValidatedFacts(body.Facts)
+		}
 	}
 	return body
+}
+
+// projectChatReplyToFromValidatedFacts projects reply_to from an already
+// display-validated ScopeTriggerChat snapshot (T1, #10796). Returns nil when
+// either conversation_id or message_id is absent.
+func projectChatReplyToFromValidatedFacts(validatedFacts json.RawMessage) *messaging.EventReplyTo {
+	if len(validatedFacts) == 0 {
+		return nil
+	}
+	var snap struct {
+		Message struct {
+			ID      string `json:"id"`
+			Context struct {
+				Conversation struct {
+					ID       string `json:"id"`
+					ThreadID string `json:"thread_id"`
+				} `json:"conversation"`
+			} `json:"context"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(validatedFacts, &snap); err != nil {
+		return nil
+	}
+	convID := snap.Message.Context.Conversation.ID
+	msgID := snap.Message.ID
+	if convID == "" || msgID == "" {
+		return nil
+	}
+	return &messaging.EventReplyTo{
+		ConversationID: convID,
+		ThreadID:       snap.Message.Context.Conversation.ThreadID,
+		MessageID:      msgID,
+	}
 }
 
 // validateTriggerChatFactsForDisplay validates a stored trigger_events.facts
