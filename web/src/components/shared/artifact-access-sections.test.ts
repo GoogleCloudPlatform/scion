@@ -27,6 +27,7 @@ import {
   MODE_PRESETS,
   NO_SECTIONS,
   STEWARD_CREATE_LINK,
+  canRequestArtifactReview,
   capabilitiesFrom,
   needsAccessData,
   sectionStates,
@@ -207,5 +208,20 @@ describe('artifact access sections', () => {
     });
     expect(needsAccessData(MODE_PRESETS.share)).toBe(true);
     expect(needsAccessData(MODE_PRESETS.retention)).toBe(true);
+  });
+
+  describe('canRequestArtifactReview (shared gate, ptone/scion#11304)', () => {
+    it('is true only when reviewRequestsEnabled, canPublish, and currentSeq > 0 all hold', () => {
+      for (const reviewRequestsEnabled of BOOLS) {
+        for (const canPublish of BOOLS) {
+          for (const currentSeq of [undefined, 0, -1, 1, 2]) {
+            const want = reviewRequestsEnabled && canPublish && (currentSeq ?? 0) > 0;
+            expect(canRequestArtifactReview(reviewRequestsEnabled, canPublish, currentSeq)).toBe(
+              want
+            );
+          }
+        }
+      }
+    });
   });
 });

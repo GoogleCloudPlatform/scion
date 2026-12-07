@@ -83,6 +83,7 @@ function mockFetch(m: ArtifactResponse): string[] {
         Promise.resolve(new Response(JSON.stringify(body), { status }));
       if (url.endsWith('/links')) return json({ links: [] });
       if (url.endsWith('/grants')) return json({ grants: [], crossProjectSharing: true });
+      if (url.endsWith('/review-requests')) return json({ requests: [] });
       if (/\/versions(\?|$)/.test(url)) {
         return json({ versions: [{ ...m.version, files: [] }], discarded: [] });
       }
@@ -102,10 +103,11 @@ async function settle(el: ScionPageArtifactDetail): Promise<void> {
   }
 }
 
-async function mount(flagOn: boolean): Promise<ScionPageArtifactDetail> {
+async function mount(flagOn: boolean, reviewRequestsOn = false): Promise<ScionPageArtifactDetail> {
   window.__SCION_FEATURES__ = {
     'hub.artifacts': true,
     'web.artifact_manage_access': flagOn,
+    'hub.artifacts_review_requests': reviewRequestsOn,
   };
   const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
   el.pageData = { path: `/projects/p-1/artifacts/${ID}` } as ScionPageArtifactDetail['pageData'];
@@ -256,5 +258,75 @@ describe('artifact page: Manage access (web.artifact_manage_access)', () => {
     const el = await mount(false);
     expect(accessButtons(el)).toEqual(['Share', 'Move…', 'Delete…']);
     expect(dialogs(el).map((d) => d.mode)).toEqual(['share']);
+  });
+
+  describe('canRequestReview gate passed to Manage access dialog (ptone/scion#11304)', () => {
+    for (const tc of [
+      {
+        name: 'open when experiment on, canPublish true, and currentSeq > 0',
+        reviewRequestsOn: true,
+        canPublish: true,
+        currentSeq: 1,
+        want: true,
+      },
+      {
+        name: 'closed when review-requests experiment is off',
+        reviewRequestsOn: false,
+        canPublish: true,
+        currentSeq: 1,
+        want: false,
+      },
+      {
+        name: 'closed when caller cannot publish',
+        reviewRequestsOn: true,
+        canPublish: false,
+        currentSeq: 1,
+        want: false,
+      },
+      {
+        name: 'closed when currentSeq is 0',
+        reviewRequestsOn: true,
+        canPublish: true,
+        currentSeq: 0,
+        want: false,
+      },
+    ]) {
+      it(`matches Request review button: ${tc.name}`, async () => {
+        mockFetch(
+          meta(
+            {
+              canShare: true,
+              shareAuthority: 'project_owner',
+              canPublish: tc.canPublish,
+            },
+            { currentSeq: tc.currentSeq }
+          )
+        );
+        const el = await mount(true, tc.reviewRequestsOn);
+        const [d] = dialogs(el);
+        expect(d!.canRequestReview).toBe(tc.want);
+        const requestBtn = buttons(el).includes('Request review');
+        expect(requestBtn).toBe(tc.want);
+      });
+    }
+
+    it('reloads review requests when the Manage access dialog dispatches artifact-review-requested', async () => {
+      const urls = mockFetch(
+        meta({ canShare: true, shareAuthority: 'project_owner', canPublish: true })
+      );
+      const el = await mount(true, true);
+      const before = urls.filter((u) => u.endsWith('/review-requests')).length;
+      const [d] = dialogs(el);
+      d!.dispatchEvent(
+        new CustomEvent('artifact-review-requested', {
+          detail: { requests: [] },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await settle(el);
+      const after = urls.filter((u) => u.endsWith('/review-requests')).length;
+      expect(after).toBe(before + 1);
+    });
   });
 });

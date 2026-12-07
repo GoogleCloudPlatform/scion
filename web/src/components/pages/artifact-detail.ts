@@ -157,7 +157,11 @@ import '../shared/artifact-move-dialog.js';
 import '../shared/artifact-transfer-dialog.js';
 import '../shared/artifact-share-dialog.js';
 import '../shared/artifact-request-review-dialog.js';
-import { capabilitiesFrom, showManageAccess } from '../shared/artifact-access-sections.js';
+import {
+  canRequestArtifactReview,
+  capabilitiesFrom,
+  showManageAccess,
+} from '../shared/artifact-access-sections.js';
 import type { AccessCapabilities } from '../shared/artifact-access-sections.js';
 import '../shared/artifact-delete-dialog.js';
 import { ownerDeletedBadge, ownerDeletedStyles } from '../shared/artifact-owner-deleted.js';
@@ -2282,8 +2286,10 @@ export class ScionPageArtifactDetail extends LitElement {
 
   /** Whether the viewer may open the Request review dialog on this artifact. */
   private get canRequestReview(): boolean {
-    return (
-      this.reviewRequestsEnabled && this.canPublish && (this.data?.artifact.currentSeq ?? 0) > 0
+    return canRequestArtifactReview(
+      this.reviewRequestsEnabled,
+      this.canPublish,
+      this.data?.artifact.currentSeq
     );
   }
 
@@ -3518,9 +3524,13 @@ export class ScionPageArtifactDetail extends LitElement {
             .currentUserId=${this.pageData?.user?.id ?? ''}
             .mode=${'manage'}
             .capabilities=${this.accessCaps}
+            ?canRequestReview=${this.canRequestReview}
             ?open=${this.accessOpen}
             @artifact-changed=${(e: CustomEvent<Artifact>): void => {
               if (this.data) this.data = { ...this.data, artifact: e.detail };
+            }}
+            @artifact-review-requested=${(): void => {
+              void this.loadReviewRequests();
             }}
             @artifact-share-closed=${(): void => {
               this.accessOpen = false;
@@ -3532,9 +3542,13 @@ export class ScionPageArtifactDetail extends LitElement {
             .artifact=${this.data.artifact}
             .currentUserId=${this.pageData?.user?.id ?? ''}
             .mode=${'share'}
+            ?canRequestReview=${this.canRequestReview}
             ?open=${this.shareOpen}
             @artifact-changed=${(e: CustomEvent<Artifact>): void => {
               if (this.data) this.data = { ...this.data, artifact: e.detail };
+            }}
+            @artifact-review-requested=${(): void => {
+              void this.loadReviewRequests();
             }}
             @artifact-share-closed=${(): void => {
               this.shareOpen = false;

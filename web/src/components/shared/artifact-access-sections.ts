@@ -80,6 +80,23 @@ export function showManageAccess(c: AccessCapabilities): boolean {
   return c.canShare;
 }
 
+/**
+ * Whether the viewer may request reviews on this artifact: the
+ * hub.artifacts_review_requests experiment is on, the caller may publish,
+ * and the artifact has at least one published version.
+ *
+ * Shared by the Request review button and Manage access's post-grant
+ * review-request offer (ptone/scion#11304) so the prompt is never offered
+ * when the request would be refused.
+ */
+export function canRequestArtifactReview(
+  reviewRequestsEnabled: boolean,
+  canPublish: boolean,
+  currentSeq: number | undefined
+): boolean {
+  return reviewRequestsEnabled && canPublish && (currentSeq ?? 0) > 0;
+}
+
 /** Each section's state for a caller with these capabilities. */
 export function sectionStates(c: AccessCapabilities, o: AccessOptions): SectionStates {
   let people: PeopleState = 'hidden';
