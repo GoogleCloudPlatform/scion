@@ -15,10 +15,9 @@
  */
 
 /**
- * Environment-override badges for the admin settings pages that read the
- * server-config GET (env_overrides and env_values). Server Config and
- * Federation use these templates, so one key reads the same on both
- * pages. Pages include `envBadgeStyles` in their static styles.
+ * Environment-override badges for Layer-0 settings keys on the Server Config
+ * page (from server-config GET's env_overrides and env_values). Pages include
+ * `envBadgeStyles` in their static styles.
  */
 
 import { html, css, nothing } from 'lit';
@@ -33,13 +32,6 @@ import {
   formatEnvValue,
   hasInEffect,
 } from '../pages/admin-server-config-env-values.js';
-
-/**
- * What wins over an environment value that is not in effect: 'saved', a
- * saved setting (a Layer-1 key on a DB-backed hub), or 'startup', a
- * start-up default or command-line flag.
- */
-export type EnvNotInEffectCause = 'saved' | 'startup';
 
 export const envBadgeStyles = css`
   .env-badge {
@@ -118,33 +110,28 @@ export function renderEnvLockBadge(): HtmlResult {
 }
 
 /**
- * The env-override badge. inEffect false (the server reports that another
- * value wins over the environment value) says so instead of claiming an
- * override.
+ * The env-override badge for a Layer-0 key. inEffect false (the server
+ * reports that a start-up default or command-line flag wins over the
+ * environment value) says so instead of claiming an override.
  */
-export function renderEnvBadge(inEffect = true, cause: EnvNotInEffectCause = 'saved'): HtmlResult {
-  const notInEffect =
-    cause === 'startup'
-      ? 'Environment value not in effect on this node'
-      : 'Environment value superseded by the saved setting';
+export function renderEnvBadge(inEffect = true): HtmlResult {
   return html`
     <span class="env-badge">
       <sl-icon name="exclamation-triangle"></sl-icon>
-      ${inEffect ? 'Overridden by environment on this node' : notInEffect}
+      ${inEffect
+        ? 'Overridden by environment on this node'
+        : 'Environment value not in effect on this node'}
     </span>
   `;
 }
 
 /**
- * The environment value of an editable field. In effect: the primary
+ * The environment value of an editable Layer-0 field. In effect: the primary
  * "In effect on this node" line, and the control below holds the saved
- * value, which is not in effect here. Not in effect: a secondary line, the
- * saved value (or a start-up default) winning.
+ * settings.yaml value, which is not in effect here. Not in effect: a secondary
+ * line noting that a start-up default or flag wins.
  */
-export function renderEnvValueLine(
-  ev: EnvKeyValue,
-  cause: EnvNotInEffectCause = 'saved'
-): HtmlResult {
+export function renderEnvValueLine(ev: EnvKeyValue): HtmlResult {
   const text = formatEnvValue(ev) || '—';
   if (ev.in_effect) {
     // The control below holds the stored value; label it only when a
@@ -158,13 +145,13 @@ export function renderEnvValueLine(
           >`
         : nothing}`;
   }
-  const why = cause === 'startup' ? 'a start-up default or flag wins' : 'the saved value wins';
+  const why = 'a start-up default or flag wins';
   return html`<span class="hint env-value-not-in-effect"
     >Environment value on this node, not in effect: <code>${text}</code> (${why})</span
   >`;
 }
 
-/** The section badge and the list of env_values entries of a map section. */
+/** The section badge and the list of env_values entries of a Layer-0 map section. */
 export function renderEnvValuesList(entries: Array<{ key: string; ev: EnvKeyValue }>): HtmlResult {
   // Entries without an in-effect state (masked) make no claim; the badge
   // says "not in effect" only when every reported state is false.
@@ -179,7 +166,7 @@ export function renderEnvValuesList(entries: Array<{ key: string; ev: EnvKeyValu
               ? 'masked: whether it is in effect is not reported'
               : e.ev.in_effect
                 ? 'in effect on this node'
-                : 'not in effect: the saved value wins'})
+                : 'not in effect: a start-up default or flag wins'})
           </li>`
       )}
     </ul>`;

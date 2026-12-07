@@ -994,25 +994,13 @@ describe('scion-page-admin-operations-settings', () => {
     expect(telemetry.cloud).toHaveProperty('gcp_project_id', null);
   });
 
-  it('O5: scopes env-override, superseded, and deprecated-env banners to keys owned by the active page', async () => {
+  it('O5: scopes env-override and superseded banners to keys owned by the active page (and renders no deprecated-env banner)', async () => {
     const cfg = makeConfig({
       env_overrides: ['server.hub.public_url', 'server.hub.soft_delete_retention'],
       superseded_keys: {
         endpoints: [{ key: 'server.hub.public_url', source: 'yaml' }],
         lifecycle: [{ key: 'server.hub.soft_delete_retention', source: 'seed_env' }],
       },
-      deprecated_env_keys: [
-        {
-          env_var: 'SCION_SERVER_HUB_PUBLICURL',
-          koanf_key: 'server.hub.public_url',
-          seed_equivalent: 'SCION_SEED_SERVER_HUB_PUBLICURL',
-        },
-        {
-          env_var: 'SCION_SERVER_HUB_SOFTDELETERETENTION',
-          koanf_key: 'server.hub.soft_delete_retention',
-          seed_equivalent: 'SCION_SEED_SERVER_HUB_SOFTDELETERETENTION',
-        },
-      ],
     });
 
     const ops = await mountOps(cfg);
@@ -1023,11 +1011,7 @@ describe('scion-page-admin-operations-settings', () => {
     const opsSupersededText = ops.shadowRoot!.querySelector('.superseded-panel')?.textContent ?? '';
     expect(opsSupersededText).toContain('Soft Delete Retention');
     expect(opsSupersededText).not.toContain('Public URL');
-
-    const opsDeprecatedText =
-      ops.shadowRoot!.querySelector('.deprecated-notice')?.textContent ?? '';
-    expect(opsDeprecatedText).toContain('SCION_SERVER_HUB_SOFTDELETERETENTION');
-    expect(opsDeprecatedText).not.toContain('SCION_SERVER_HUB_PUBLICURL');
+    expect(ops.shadowRoot!.querySelector('.deprecated-notice')).toBeNull();
 
     const sc = await mountServerConfig(cfg);
     const scBannerText = sc.shadowRoot!.querySelector('.env-override-banner')?.textContent ?? '';
@@ -1037,10 +1021,7 @@ describe('scion-page-admin-operations-settings', () => {
     const scSupersededText = sc.shadowRoot!.querySelector('.superseded-panel')?.textContent ?? '';
     expect(scSupersededText).toContain('Public URL');
     expect(scSupersededText).not.toContain('Soft Delete Retention');
-
-    const scDeprecatedText = sc.shadowRoot!.querySelector('.deprecated-notice')?.textContent ?? '';
-    expect(scDeprecatedText).toContain('SCION_SERVER_HUB_PUBLICURL');
-    expect(scDeprecatedText).not.toContain('SCION_SERVER_HUB_SOFTDELETERETENTION');
+    expect(sc.shadowRoot!.querySelector('.deprecated-notice')).toBeNull();
   });
 
   it('O2: claims unowned banner keys (e.g. telemetry.filter.enabled) on Server Config so they appear in exactly one page banner', async () => {
@@ -1082,17 +1063,8 @@ describe('scion-page-admin-operations-settings', () => {
         ?.textContent?.includes('telemetry.filter.enabled') ?? false;
     expect(opsHasSuperseded).toBe(false);
     expect(scHasSuperseded).toBe(true);
-
-    const opsHasDeprecated =
-      ops
-        .shadowRoot!.querySelector('.deprecated-notice')
-        ?.textContent?.includes('SCION_TELEMETRY_FILTER_ENABLED') ?? false;
-    const scHasDeprecated =
-      sc
-        .shadowRoot!.querySelector('.deprecated-notice')
-        ?.textContent?.includes('SCION_TELEMETRY_FILTER_ENABLED') ?? false;
-    expect(opsHasDeprecated).toBe(false);
-    expect(scHasDeprecated).toBe(true);
+    expect(ops.shadowRoot!.querySelector('.deprecated-notice')).toBeNull();
+    expect(sc.shadowRoot!.querySelector('.deprecated-notice')).toBeNull();
   });
 
   it('O3: every leaf emitted by buildFilePayload, buildLayer1Payload, and buildLayer0Candidate matches some scope payloadKeys', async () => {

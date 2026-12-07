@@ -42,15 +42,12 @@ function textOf(t: TemplateResult | typeof nothing): string {
 }
 
 describe('shared env badge views', () => {
-  it('renderEnvBadge says override, superseded, or not in effect', () => {
+  it('renderEnvBadge says override or not in effect', () => {
     expect(textOf(renderEnvBadge())).toBe('Overridden by environment on this node');
-    expect(textOf(renderEnvBadge(false))).toBe('Environment value superseded by the saved setting');
-    expect(textOf(renderEnvBadge(false, 'startup'))).toBe(
-      'Environment value not in effect on this node'
-    );
+    expect(textOf(renderEnvBadge(false))).toBe('Environment value not in effect on this node');
   });
 
-  it('renderEnvLockBadge is the one lock badge both pages use', () => {
+  it('renderEnvLockBadge is the one lock badge', () => {
     expect(ENV_LOCK_BADGE_TEXT).toBe('🔒 Set via environment variable');
     expect(textOf(renderEnvLockBadge())).toBe(ENV_LOCK_BADGE_TEXT);
   });
@@ -62,10 +59,7 @@ describe('shared env badge views', () => {
     expect(textOf(renderEnvValueLine({ value: '2h', in_effect: true, saved_differs: true }))).toBe(
       'In effect on this node: 2h (environment variable)Saved value below, not in effect on this node:'
     );
-    expect(textOf(renderEnvValueLine({ value: ['RS256'], in_effect: false }))).toBe(
-      'Environment value on this node, not in effect: RS256 (the saved value wins)'
-    );
-    expect(textOf(renderEnvValueLine({ value: 'x', in_effect: false }, 'startup'))).toBe(
+    expect(textOf(renderEnvValueLine({ value: 'x', in_effect: false }))).toBe(
       'Environment value on this node, not in effect: x (a start-up default or flag wins)'
     );
   });
@@ -92,8 +86,8 @@ describe('shared env badge views', () => {
     expect(
       textOf(renderKeysEnvBadge(['a.b'], { 'a.b': { value: 'v', in_effect: false } }, ['a.b']))
     ).toBe(
-      'Environment value superseded by the saved setting' +
-        ' Environment value on this node, not in effect: v (the saved value wins)'
+      'Environment value not in effect on this node' +
+        ' Environment value on this node, not in effect: v (a start-up default or flag wins)'
     );
   });
 
@@ -212,7 +206,7 @@ describe('Server Config env badges and Agent Defaults tabs', () => {
     vi.restoreAllMocks();
   });
 
-  it('Harness Configs shows an env badge for a key under harness_configs', async () => {
+  it('Harness Configs shows no env badge (Layer-1)', async () => {
     const el = await createPage(
       makeConfig({
         env_overrides: ['harness_configs.claude.image'],
@@ -221,20 +215,10 @@ describe('Server Config env badges and Agent Defaults tabs', () => {
     );
     const section = harnessSection(el);
     expect(section, 'Harness Configs section').toBeDefined();
-    expect(norm(section!.querySelector('.env-badge')?.textContent)).toBe(
-      'Overridden by environment on this node'
-    );
-    expect(norm(section!.querySelector('.env-values-under')?.textContent)).toContain(
-      'harness_configs.claude.image'
-    );
+    expect(section!.querySelector('.env-badge')).toBeNull();
   });
 
-  it('Harness Configs shows no env badge without a harness_configs key (control)', async () => {
-    const el = await createPage(makeConfig({ env_overrides: ['runtimes.docker.type'] }));
-    expect(harnessSection(el)!.querySelector('.env-badge')).toBeNull();
-  });
-
-  it('the scratchpad toggle shows the env value the saved setting supersedes', async () => {
+  it('the scratchpad toggle shows no env badge and stays editable (Layer-1)', async () => {
     const el = await createPage(
       makeConfig({
         settings_tier: 'db',
@@ -246,19 +230,8 @@ describe('Server Config env badges and Agent Defaults tabs', () => {
     );
     const card = projectDefaultsSection(el);
     expect(card, 'Project Default Settings card').toBeDefined();
-    expect(norm(card!.querySelector('.env-badge')?.textContent)).toBe(
-      'Environment value superseded by the saved setting'
-    );
-    expect(norm(card!.querySelector('.env-value-not-in-effect')?.textContent)).toBe(
-      'Environment value on this node, not in effect: false (the saved value wins)'
-    );
-    // The toggle stays editable: the saved value is the one in effect.
+    expect(card!.querySelector('.env-badge')).toBeNull();
     expect(card!.querySelector('sl-switch')).not.toBeNull();
-  });
-
-  it('the scratchpad toggle has no env badge when the key is not env-set (control)', async () => {
-    const el = await createPage(makeConfig({ settings_tier: 'db' }));
-    expect(projectDefaultsSection(el)!.querySelector('.env-badge')).toBeNull();
   });
 
   it('no Agent Defaults panel shares a name with a top-level panel', async () => {

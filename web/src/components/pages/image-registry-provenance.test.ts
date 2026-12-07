@@ -15,82 +15,34 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import {
-  hasOtherProfileEnvOverrides,
-  imageRegistryBadgeLines,
-  profileImageRegistryEnvLine,
-  profileInheritedHint,
-} from './image-registry-provenance.js';
+import { imageRegistryBadgeLines, profileInheritedHint } from './image-registry-provenance.js';
 
 describe('image_registry badge lines', () => {
-  it('flags nothing for a file value with no env', () => {
-    expect(imageRegistryBadgeLines({ source: 'file', value: 'f.example' }, [])).toEqual([]);
-    expect(imageRegistryBadgeLines(null, [])).toEqual([]);
-  });
-
-  it('names the startup env when it sets the value', () => {
-    const lines = imageRegistryBadgeLines({ source: 'file', value: 's.example' }, [
-      'image_registry',
-    ]);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('SCION_SERVER_IMAGEREGISTRY at startup');
-  });
-
-  it('says a saved value supersedes the startup env', () => {
-    const lines = imageRegistryBadgeLines({ source: 'hub_db', value: 'db.example' }, [
-      'image_registry',
-    ]);
-    expect(lines).toEqual([
-      'A startup environment value (SCION_SERVER_IMAGEREGISTRY) is superseded by the saved value.',
-    ]);
+  it('flags nothing for a file value with no node env', () => {
+    expect(imageRegistryBadgeLines({ source: 'file', value: 'f.example' })).toEqual([]);
+    expect(imageRegistryBadgeLines(null)).toEqual([]);
   });
 
   it('names the hub node env, which is never saved', () => {
-    const lines = imageRegistryBadgeLines({ source: 'node_env', value: 'n.example' }, []);
+    const lines = imageRegistryBadgeLines({ source: 'node_env', value: 'n.example' });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('SCION_IMAGE_REGISTRY on the hub');
     expect(lines[0]).toContain('never saved');
   });
 
-  it('also explains the startup value the field shows when the node env wins', () => {
-    const lines = imageRegistryBadgeLines({ source: 'node_env', value: 'n.example' }, [
-      'image_registry',
-    ]);
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain('SCION_SERVER_IMAGEREGISTRY');
-  });
-
   it('lists every broker node env, marking the ones that differ', () => {
-    const lines = imageRegistryBadgeLines(
-      {
-        source: 'hub_db',
-        value: 'db.example',
-        node_env_overrides: [
-          { broker_id: 'b1', broker_name: 'gpu-pool', value: 'n.example', differs: true },
-          { broker_id: 'b2', value: 'db.example', differs: false },
-        ],
-      },
-      []
-    );
+    const lines = imageRegistryBadgeLines({
+      source: 'hub_db',
+      value: 'db.example',
+      node_env_overrides: [
+        { broker_id: 'b1', broker_name: 'gpu-pool', value: 'n.example', differs: true },
+        { broker_id: 'b2', value: 'db.example', differs: false },
+      ],
+    });
     expect(lines).toEqual([
       'Runtime Broker gpu-pool sets SCION_IMAGE_REGISTRY=n.example for its agents (differs from the hub value).',
       'Runtime Broker b2 sets SCION_IMAGE_REGISTRY=db.example for its agents.',
     ]);
-  });
-});
-
-describe('profiles section env line', () => {
-  it('describes profile image_registry env values as startup values', () => {
-    const env = ['profiles.k8s.image_registry', 'profiles.gke.image_registry'];
-    expect(profileImageRegistryEnvLine(env)).toContain('k8s, gke');
-    expect(profileImageRegistryEnvLine(env)).toContain('a saved profile value replaces it');
-    expect(hasOtherProfileEnvOverrides(env)).toBe(false);
-  });
-
-  it('keeps the generic badge for other profile env keys', () => {
-    const env = ['profiles.k8s.runtime', 'profiles.k8s.image_registry'];
-    expect(hasOtherProfileEnvOverrides(env)).toBe(true);
-    expect(profileImageRegistryEnvLine(['profiles.k8s.runtime'])).toBeNull();
   });
 });
 

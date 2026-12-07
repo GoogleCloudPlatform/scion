@@ -21,7 +21,6 @@
  */
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import type { ScionPageAdminFederation } from './admin-federation.js';
-import { ENV_VALUE_NOT_REPORTED } from './admin-federation.js';
 import settingsSchema from '../../../../pkg/config/schemas/settings-v1.schema.json';
 
 const FED = 'server.federation';
@@ -127,31 +126,25 @@ describe('Federation page env overrides (ptone/scion#3837)', () => {
     expect(field(el, 'Refresh Interval').querySelector('sl-input')).not.toBeNull();
   });
 
-  it('DB tier: a superseded env value keeps the field editable and says the saved value wins', async () => {
+  it('DB tier: ignores env_overrides/env_values for Layer-1 federation fields', async () => {
     const el = await createComponent(
       createHandler(
         makeConfig({
           settings_tier: 'db',
-          env_overrides: [`${FED}.refresh_interval`],
+          env_overrides: [`${FED}.refresh_interval`, `${FED}.trusted_issuers`],
           env_values: { [`${FED}.refresh_interval`]: { value: '2h', in_effect: false } },
         })
       )
     );
     const f = field(el, 'Refresh Interval');
-    expect(norm(f.querySelector('.env-badge')?.textContent)).toBe(
-      'Environment value superseded by the saved setting'
-    );
-    expect(norm(f.querySelector('.env-value-not-in-effect')?.textContent)).toBe(
-      'Environment value on this node, not in effect: 2h (the saved value wins)'
-    );
-    const input = f.querySelector('sl-input') as HTMLInputElement | null;
-    expect(input).not.toBeNull();
+    expect(f.querySelector('.env-badge')).toBeNull();
+    expect(f.querySelector('.env-value-not-in-effect')).toBeNull();
+    expect(f.querySelector('sl-input')).not.toBeNull();
     expect(f.querySelector('.read-only-value')).toBeNull();
-    // Other fields carry no badge.
-    expect(field(el, 'Debounce Interval').querySelector('.env-badge')).toBeNull();
+    expect(el.shadowRoot!.querySelectorAll('.env-badge').length).toBe(0);
   });
 
-  it('DB tier: an edit to a superseded key is still saved', async () => {
+  it('DB tier: edits to federation fields are saved normally', async () => {
     const handler = createHandler(
       makeConfig({
         settings_tier: 'db',
@@ -162,125 +155,32 @@ describe('Federation page env overrides (ptone/scion#3837)', () => {
     const el = await createComponent(handler);
     (el as unknown as { refreshInterval: string }).refreshInterval = '3h';
     await save(el);
-    // A DB-tier save carries the federation revision read at load
-    // (ptone/scion#3922): 0 when the GET reports no stored row.
     expect(handler.puts).toEqual([
       { federation: { refresh_interval: '3h' }, expected_revisions: { federation: 0 } },
     ]);
   });
 
-  it('file tier: an env value in effect is shown read-only, with the differing settings.yaml value', async () => {
-    const el = await createComponent(
-      createHandler(
-        makeConfig({
-          settings_tier: 'file',
-          env_overrides: [`${FED}.algorithms`],
-          env_values: {
-            [`${FED}.algorithms`]: { value: ['ES256'], in_effect: true, saved_differs: true },
-          },
-        })
-      )
-    );
-    const f = field(el, 'Algorithms');
-    expect(f.querySelector('sl-select')).toBeNull();
-    expect(norm(f.querySelector('.read-only-badge')?.textContent)).toBe(
-      '🔒 Set via environment variable'
-    );
-    expect(norm(f.querySelector('.env-badge')?.textContent)).toBe(
-      'Overridden by environment on this node'
-    );
-    expect(norm(f.querySelector('.env-value-primary')?.textContent)).toBe('ES256');
-    expect(norm(f.querySelector('.env-value-saved')?.textContent)).toBe(
-      'settings.yaml value, not in effect on this node: RS256'
-    );
-  });
-
-  it('file tier: no saved-value line when the stored value does not differ', async () => {
-    const el = await createComponent(
-      createHandler(
-        makeConfig({
-          settings_tier: 'file',
-          env_overrides: [`${FED}.enabled`],
-          env_values: { [`${FED}.enabled`]: { value: true, in_effect: true } },
-        })
-      )
-    );
-    const f = field(el, 'Enabled');
-    expect(f.querySelector('sl-switch')).toBeNull();
-    expect(norm(f.querySelector('.env-value-primary')?.textContent)).toBe('true');
-    expect(f.querySelector('.env-value-saved')).toBeNull();
-  });
-
-  it('file tier: a locked key is never sent, even if its state changes', async () => {
+  it('file tier: federation fields stay editable even if env_overrides lists them', async () => {
     const handler = createHandler(
       makeConfig({
         settings_tier: 'file',
-        env_overrides: [`${FED}.debounce_interval`],
-        env_values: { [`${FED}.debounce_interval`]: { value: '9s', in_effect: true } },
+        env_overrides: [`${FED}.algorithms`, `${FED}.debounce_interval`],
+        env_values: {
+          [`${FED}.algorithms`]: { value: ['ES256'], in_effect: true, saved_differs: true },
+          [`${FED}.debounce_interval`]: { value: '9s', in_effect: true },
+        },
       })
     );
     const el = await createComponent(handler);
+    expect(field(el, 'Algorithms').querySelector('sl-select')).not.toBeNull();
+    expect(field(el, 'Algorithms').querySelector('.read-only-badge')).toBeNull();
     const page = el as unknown as { debounceInterval: string; refreshInterval: string };
     page.debounceInterval = '7s';
     page.refreshInterval = '2h';
     await save(el);
-    expect(handler.puts).toEqual([{ federation: { refresh_interval: '2h' } }]);
-  });
-
-  it('an entry with no reported state locks on a file tier but not on a DB tier', async () => {
-    const env = {
-      env_overrides: [`${FED}.refresh_interval`],
-      env_values: { [`${FED}.refresh_interval`]: { value: '********', masked: true } },
-    };
-    const file = await createComponent(
-      createHandler(makeConfig({ settings_tier: 'file', ...env }))
-    );
-    const ff = field(file, 'Refresh Interval');
-    expect(ff.querySelector('sl-input')).toBeNull();
-    expect(norm(ff.querySelector('.env-value-primary')?.textContent)).toBe('********');
-    file.remove();
-
-    const db = await createComponent(createHandler(makeConfig({ settings_tier: 'db', ...env })));
-    const df = field(db, 'Refresh Interval');
-    expect(df.querySelector('sl-input')).not.toBeNull();
-    expect(norm(df.querySelector('.env-badge')?.textContent)).toBe(
-      'Overridden by environment on this node'
-    );
-  });
-
-  it('file tier: a locked key with no env_values entry shows "not reported", never the stored value', async () => {
-    const el = await createComponent(
-      createHandler(
-        makeConfig({
-          settings_tier: 'file',
-          env_overrides: [`${FED}.refresh_interval`],
-        })
-      )
-    );
-    const f = field(el, 'Refresh Interval');
-    expect(f.querySelector('sl-input')).toBeNull();
-    expect(norm(f.querySelector('.env-value-primary')?.textContent)).toBe(ENV_VALUE_NOT_REPORTED);
-    // The stored value (1h) is not presented as the environment value.
-    expect(norm(f.querySelector('.env-value-primary')?.textContent)).not.toContain('1h');
-    expect(f.querySelector('.env-value-saved')).toBeNull();
-  });
-
-  it('Trusted Issuers shows a badge for an env key under trusted_issuers', async () => {
-    const el = await createComponent(
-      createHandler(
-        makeConfig({
-          settings_tier: 'db',
-          env_overrides: [`${FED}.trusted_issuers`],
-        })
-      )
-    );
-    const sections = Array.from(el.shadowRoot!.querySelectorAll('.section'));
-    const issuers = sections.find(
-      (s) => norm(s.querySelector('.section-title')?.textContent) === 'Trusted Issuers'
-    )!;
-    expect(norm(issuers.querySelector('.env-badge')?.textContent)).toBe(
-      'Overridden by environment on this node'
-    );
+    expect(handler.puts).toEqual([
+      { federation: { debounce_interval: '7s', refresh_interval: '2h' } },
+    ]);
   });
 
   it('the settings schema names the env var of every global federation key', () => {

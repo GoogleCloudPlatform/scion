@@ -33,19 +33,10 @@ import { live } from 'lit/directives/live.js';
 
 import { renderFieldErrorMessages, settingsErrorStyles } from '../shared/settings-error-views.js';
 import {
-  envBadgeStyles,
-  readOnlyFieldStyles,
-  renderEnvBadge,
-  renderEnvLockBadge,
-  renderKeysEnvBadge,
-} from '../shared/env-badge-views.js';
-import { type EnvKeyValue, envValueFor, formatEnvValue } from './admin-server-config-env-values.js';
-import {
   BRANDING_KOANF_PREFIX,
   HEX_COLOR_RE,
   countPaletteOverrides,
   defaultPaletteFormState,
-  isPaletteRelPathLocked,
   type PaletteFormState,
 } from './admin-branding-state.js';
 import {
@@ -62,8 +53,6 @@ import {
   type ScaleStep,
   type SemanticTokenKey,
 } from './admin-branding-contrast.js';
-
-const ENV_VALUE_NOT_REPORTED = 'Environment value not reported';
 
 export interface SemanticTokenMeta {
   readonly key: SemanticTokenKey;
@@ -324,25 +313,11 @@ export class ScionBrandingPaletteEditor extends LitElement {
   @property({ attribute: false })
   clientErrors: Readonly<Record<string, string>> = {};
 
-  @property({ attribute: false })
-  envLockedKeys: ReadonlySet<string> = new Set();
-
-  @property({ attribute: false })
-  envOverrides: readonly string[] = [];
-
-  @property({ attribute: false })
-  envValues: Readonly<Record<string, EnvKeyValue>> = {};
-
-  @property({ type: String })
-  settingsTier: 'db' | 'file' | undefined = undefined;
-
   @state()
   private openScales: ReadonlySet<ScaleName> = new Set();
 
   static override styles = css`
     ${settingsErrorStyles}
-    ${envBadgeStyles}
-    ${readOnlyFieldStyles}
 
     :host {
       display: block;
@@ -686,10 +661,6 @@ export class ScionBrandingPaletteEditor extends LitElement {
     }
   }
 
-  private isRelPathLocked(relPath: string): boolean {
-    return isPaletteRelPathLocked(this.envLockedKeys, relPath);
-  }
-
   private countPaletteErrors(): number {
     let count = 0;
     for (const key of Object.keys(this.clientErrors)) {
@@ -798,27 +769,8 @@ export class ScionBrandingPaletteEditor extends LitElement {
     `;
   }
 
-  private renderEnvLockedValue(relPath: string, storedDisplay: string): TemplateResult {
-    const fullKey = `${BRANDING_KOANF_PREFIX}.${relPath}`;
-    const found = envValueFor(this.envValues, [fullKey]);
-    const ev = found?.ev;
-    return html`
-      <div>${renderEnvLockBadge()} ${renderEnvBadge()}</div>
-      <span class="read-only-value env-value-primary"
-        >${ev ? formatEnvValue(ev) || '—' : ENV_VALUE_NOT_REPORTED}</span
-      >
-      ${ev?.saved_differs
-        ? html`<span class="scale-hint env-value-saved"
-            >${this.settingsTier === 'db' ? 'Saved value' : 'settings.yaml value'}, not in effect on
-            this node: <code>${storedDisplay || '—'}</code></span
-          >`
-        : nothing}
-    `;
-  }
-
   private renderSemanticCell(mode: 'light' | 'dark', meta: SemanticTokenMeta): TemplateResult {
     const relPath = `palette.${mode}.${meta.key}`;
-    const fullKey = `${BRANDING_KOANF_PREFIX}.${relPath}`;
     const modeLabel = mode === 'light' ? 'Light' : 'Dark';
     const controlLabel = `${modeLabel} ${meta.label}`;
     const overrideVal = this.palette[mode][meta.key];
@@ -826,8 +778,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const pickerVal = HEX_COLOR_RE.test(overrideVal.trim())
       ? overrideVal.trim().toLowerCase()
       : resolvedHex;
-    const locked = this.isRelPathLocked(relPath);
-    const cellDisabled = this.disabled || locked;
+    const cellDisabled = this.disabled;
     const badge = evaluateSemanticTokenBadge(mode, meta.key, this.resolved);
     const clientErr = this.clientErrors[relPath];
     const serverErrs = this.serverFieldErrors[relPath] ?? [];
@@ -857,35 +808,30 @@ export class ScionBrandingPaletteEditor extends LitElement {
           </span>
         </div>
 
-        ${locked
-          ? this.renderEnvLockedValue(relPath, overrideVal)
-          : html`
-              ${renderKeysEnvBadge(this.envOverrides, this.envValues, [fullKey])}
-              <div class="color-row">
-                <input
-                  type="color"
-                  class="color-picker-native"
-                  aria-label="${controlLabel} color picker"
-                  data-palette-picker="${mode}.${meta.key}"
-                  .value=${pickerVal}
-                  ?disabled=${cellDisabled}
-                  @input=${(e: Event) =>
-                    this.emitSemanticChange(mode, meta.key, (e.target as HTMLInputElement).value)}
-                />
-                <sl-input
-                  class="sr-control-label"
-                  size="small"
-                  label=${controlLabel}
-                  data-palette-field="${mode}.${meta.key}"
-                  .value=${overrideVal}
-                  placeholder=${resolvedHex}
-                  maxlength="7"
-                  ?disabled=${cellDisabled}
-                  @sl-input=${(e: Event) =>
-                    this.emitSemanticChange(mode, meta.key, (e.target as HTMLInputElement).value)}
-                ></sl-input>
-              </div>
-            `}
+        <div class="color-row">
+          <input
+            type="color"
+            class="color-picker-native"
+            aria-label="${controlLabel} color picker"
+            data-palette-picker="${mode}.${meta.key}"
+            .value=${pickerVal}
+            ?disabled=${cellDisabled}
+            @input=${(e: Event) =>
+              this.emitSemanticChange(mode, meta.key, (e.target as HTMLInputElement).value)}
+          />
+          <sl-input
+            class="sr-control-label"
+            size="small"
+            label=${controlLabel}
+            data-palette-field="${mode}.${meta.key}"
+            .value=${overrideVal}
+            placeholder=${resolvedHex}
+            maxlength="7"
+            ?disabled=${cellDisabled}
+            @sl-input=${(e: Event) =>
+              this.emitSemanticChange(mode, meta.key, (e.target as HTMLInputElement).value)}
+          ></sl-input>
+        </div>
 
         <div class="badge-row">
           <span>${badge.pairLabel}</span>
@@ -905,7 +851,6 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const scaleForm = this.palette[scale];
     const resolvedScale = this.resolved.scales[scale];
     const overrideCount = SCALE_STEPS.filter((st) => scaleForm[st].trim() !== '').length;
-    const scaleLocked = this.isRelPathLocked(`palette.${scale}`);
     const scaleErrCount = this.countScaleErrors(scale);
     const scaleLevelErrs = this.serverFieldErrors[`palette.${scale}`] ?? [];
     const isOpen = this.openScales.has(scale);
@@ -963,7 +908,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
             size="small"
             variant="default"
             data-clear-scale=${scale}
-            ?disabled=${this.disabled || scaleLocked || overrideCount === 0}
+            ?disabled=${this.disabled || overrideCount === 0}
             @click=${() => this.emitScaleClear(scale)}
           >
             <sl-icon slot="prefix" name="arrow-counterclockwise"></sl-icon>
@@ -971,14 +916,10 @@ export class ScionBrandingPaletteEditor extends LitElement {
           </sl-button>
         </div>
 
-        ${scaleLocked
-          ? this.renderEnvLockedValue(`palette.${scale}`, `${overrideCount} steps`)
-          : html`
-              ${renderFieldErrorMessages(scaleLevelErrs, `palette.${scale}`)}
-              <div class="scale-grid">
-                ${SCALE_STEPS.map((step) => this.renderScaleStepCard(scale, step))}
-              </div>
-            `}
+        ${renderFieldErrorMessages(scaleLevelErrs, `palette.${scale}`)}
+        <div class="scale-grid">
+          ${SCALE_STEPS.map((step) => this.renderScaleStepCard(scale, step))}
+        </div>
       </sl-details>
     `;
   }
@@ -992,8 +933,7 @@ export class ScionBrandingPaletteEditor extends LitElement {
     const pickerVal = HEX_COLOR_RE.test(overrideVal.trim())
       ? overrideVal.trim().toLowerCase()
       : resolvedHex;
-    const locked = this.isRelPathLocked(relPath);
-    const stepDisabled = this.disabled || locked;
+    const stepDisabled = this.disabled;
     const badge = evaluateScaleStepBadge(scale, step, this.resolved);
     const clientErr = this.clientErrors[relPath];
     const serverErrs = this.serverFieldErrors[relPath] ?? [];
@@ -1017,34 +957,30 @@ export class ScionBrandingPaletteEditor extends LitElement {
             : nothing}
         </div>
 
-        ${locked
-          ? this.renderEnvLockedValue(relPath, overrideVal)
-          : html`
-              <div class="color-row">
-                <input
-                  type="color"
-                  class="color-picker-native"
-                  aria-label="${controlLabel} color picker"
-                  data-scale-picker="${scale}.${step}"
-                  .value=${pickerVal}
-                  ?disabled=${stepDisabled}
-                  @input=${(e: Event) =>
-                    this.emitScaleChange(scale, step, (e.target as HTMLInputElement).value)}
-                />
-                <sl-input
-                  class="sr-control-label"
-                  size="small"
-                  label=${controlLabel}
-                  data-palette-scale="${scale}.${step}"
-                  .value=${overrideVal}
-                  placeholder=${resolvedHex}
-                  maxlength="7"
-                  ?disabled=${stepDisabled}
-                  @sl-input=${(e: Event) =>
-                    this.emitScaleChange(scale, step, (e.target as HTMLInputElement).value)}
-                ></sl-input>
-              </div>
-            `}
+        <div class="color-row">
+          <input
+            type="color"
+            class="color-picker-native"
+            aria-label="${controlLabel} color picker"
+            data-scale-picker="${scale}.${step}"
+            .value=${pickerVal}
+            ?disabled=${stepDisabled}
+            @input=${(e: Event) =>
+              this.emitScaleChange(scale, step, (e.target as HTMLInputElement).value)}
+          />
+          <sl-input
+            class="sr-control-label"
+            size="small"
+            label=${controlLabel}
+            data-palette-scale="${scale}.${step}"
+            .value=${overrideVal}
+            placeholder=${resolvedHex}
+            maxlength="7"
+            ?disabled=${stepDisabled}
+            @sl-input=${(e: Event) =>
+              this.emitScaleChange(scale, step, (e.target as HTMLInputElement).value)}
+          ></sl-input>
+        </div>
         ${badge
           ? html`<div class="badge-row">
               ${this.renderContrastBadge(badge, `${scale}.${step}`)}

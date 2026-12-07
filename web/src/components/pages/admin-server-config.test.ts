@@ -1616,7 +1616,7 @@ describe('scion-page-admin-server-config', () => {
       expect(capturedPayload!.default_timezone).toBe('Asia/Kathmandu');
     });
 
-    it('an env-overridden default_timezone renders read-only with the env badge, in file mode', async () => {
+    it('default_timezone stays editable even if env_overrides lists it (Layer-1)', async () => {
       const config = makeBaseConfig({
         settings_tier: 'file',
         default_timezone: 'Asia/Tokyo',
@@ -1624,10 +1624,7 @@ describe('scion-page-admin-server-config', () => {
       });
       element = await createComponent(createFetchHandler(config));
 
-      expect(timezonePicker(element)).toBeNull();
-      const readOnlyValues = queryAll(element, '.read-only-value');
-      const values = readOnlyValues.map((el) => el.textContent?.trim());
-      expect(values).toContain('Asia/Tokyo');
+      expect(timezonePicker(element)).not.toBeNull();
     });
 
     it('shows an inline error for a name isValidTimeZone rejects, without blocking the field', async () => {
@@ -3126,7 +3123,7 @@ describe('scion-page-admin-server-config', () => {
       }
     );
 
-    it('env-overridden agent_secrets.user_scope_only renders read-only with env badge', async () => {
+    it('agent_secrets.user_scope_only stays editable even if env_overrides lists it (Layer-1)', async () => {
       const config = makeBaseConfig({
         settings_tier: 'file',
         agent_secrets: { user_scope_only: true },
@@ -3136,10 +3133,8 @@ describe('scion-page-admin-server-config', () => {
 
       const badges = queryAll(element, '.read-only-badge');
       const badgeTexts = badges.map((b) => b.textContent ?? '');
-      expect(badgeTexts.some((t) => t.includes('environment variable'))).toBe(true);
-
-      // The switch itself must not render while the field is env-pinned.
-      expect(agentSecretsSwitch(element)).toBeUndefined();
+      expect(badgeTexts.some((t) => t.includes('environment variable'))).toBe(false);
+      expect(agentSecretsSwitch(element)).toBeDefined();
     });
   });
 
@@ -3222,7 +3217,7 @@ describe('scion-page-admin-server-config', () => {
       }
     });
 
-    it('env-overridden broker_policy.admin_managed_only renders read-only with env badge', async () => {
+    it('broker_policy.admin_managed_only stays editable even if env_overrides lists it (Layer-1)', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
       const config = makeBaseConfig({
         settings_tier: 'file',
@@ -3233,8 +3228,8 @@ describe('scion-page-admin-server-config', () => {
 
       const badges = queryAll(element, '.read-only-badge');
       const badgeTexts = badges.map((b) => b.textContent ?? '');
-      expect(badgeTexts.some((t) => t.includes('environment variable'))).toBe(true);
-      expect(brokerPolicySwitch(element)).toBeUndefined();
+      expect(badgeTexts.some((t) => t.includes('environment variable'))).toBe(false);
+      expect(brokerPolicySwitch(element)).toBeDefined();
     });
   });
 
@@ -3250,7 +3245,7 @@ describe('scion-page-admin-server-config', () => {
       expect(envBadgeCount(element)).toBe(0);
     });
 
-    it('badges the runtimes and profiles sections from leaf env keys under them', async () => {
+    it('does not badge Layer-1 runtimes and profiles sections from leaf env keys', async () => {
       element = await createComponent(
         createFetchHandler(
           makeBaseConfig({
@@ -3259,7 +3254,7 @@ describe('scion-page-admin-server-config', () => {
           })
         )
       );
-      expect(envBadgeCount(element)).toBe(2);
+      expect(envBadgeCount(element)).toBe(0);
     });
 
     it('does not badge a section from a key that only shares its name prefix', async () => {
@@ -3285,7 +3280,7 @@ describe('scion-page-admin-server-config', () => {
       expect(panel?.querySelectorAll('.read-only-badge').length).toBe(0);
     });
 
-    it('shows the GCP IAM fields as env-pinned on a file-tier hub', async () => {
+    it('keeps Layer-1 GCP IAM fields editable on a file-tier hub even if env_overrides lists them', async () => {
       element = await createAccessComponent(
         createFetchHandler(makeBaseConfig({ env_overrides: gcpIamEnv }))
       );
@@ -3293,7 +3288,8 @@ describe('scion-page-admin-server-config', () => {
       const pinned = Array.from(panel?.querySelectorAll('.read-only-badge') ?? []).filter((b) =>
         (b.textContent ?? '').includes('environment variable')
       );
-      expect(pinned.length).toBe(2);
+      expect(pinned.length).toBe(0);
+      expect(panel?.querySelectorAll('sl-select').length).toBe(2);
     });
   });
 
@@ -3305,19 +3301,17 @@ describe('scion-page-admin-server-config', () => {
       return queryAll(el, sel).map((b) => (b.textContent ?? '').replace(/\s+/g, ' ').trim());
     }
 
-    it('names the startup env instead of the generic badge', async () => {
+    it('ignores env_overrides for Layer-1 image_registry and profiles', async () => {
       element = await createComponent(
         createFetchHandler(
           makeBaseConfig({
             settings_tier: 'db',
-            env_overrides: ['image_registry'],
+            env_overrides: ['image_registry', 'profiles.k8s.image_registry'],
             image_registry_provenance: { source: 'file', value: 's.example' },
           })
         )
       );
-      const badges = texts(element, '.image-registry-badge');
-      expect(badges).toHaveLength(1);
-      expect(badges[0]).toContain('SCION_SERVER_IMAGEREGISTRY at startup');
+      expect(texts(element, '.image-registry-badge')).toEqual([]);
       expect(texts(element, '.env-badge').some((t) => t.includes(generic))).toBe(false);
     });
 
@@ -3339,18 +3333,6 @@ describe('scion-page-admin-server-config', () => {
       const badges = texts(element, '.image-registry-badge');
       expect(badges).toHaveLength(1);
       expect(badges[0]).toContain('Runtime Broker gpu-pool sets SCION_IMAGE_REGISTRY=n.example');
-    });
-
-    it('describes a profile image_registry env value as a startup value', async () => {
-      element = await createComponent(
-        createFetchHandler(
-          makeBaseConfig({ settings_tier: 'db', env_overrides: ['profiles.k8s.image_registry'] })
-        )
-      );
-      const badges = texts(element, '.image-registry-badge');
-      expect(badges).toHaveLength(1);
-      expect(badges[0]).toContain('a saved profile value replaces it');
-      expect(texts(element, '.env-badge').some((t) => t.includes(generic))).toBe(false);
     });
 
     it('shows what a profile without a saved registry inherits', async () => {
@@ -5447,56 +5429,22 @@ describe('scion-page-admin-server-config', () => {
       return makeBaseConfig({ settings_tier: tier, public_url_status: status });
     }
 
-    it.each([
-      ['db', 'SCION_SERVER_HUB_ENDPOINT'],
-      ['db', '--base-url'],
-      ['db', 'SCION_SERVER_BASE_URL'],
-    ])('is read-only and names the pinning setting (%s mode, %s)', async (tier, pin) => {
-      element = await createComponent(
-        createFetchHandler(
-          withStatus(tier, { effective: 'https://env.example.com', source: 'env', pinned_by: pin })
-        )
-      );
-      const f = field(element);
-      expect(f.querySelector('sl-input')).toBeNull();
-      expect(f.querySelector('.read-only-badge')?.textContent).toContain(`Set by ${pin}`);
-      expect(f.querySelector('.read-only-value')?.textContent).toContain('https://env.example.com');
-      expect(f.querySelector('.public-url-in-effect')).toBeNull();
-    });
-
-    it('a pinned public URL is not sent on save', async () => {
-      let captured: Record<string, unknown> | null = null;
+    it('stays editable even if public_url_status has legacy pinned_by or env_overrides lists it (Layer-1)', async () => {
       element = await createComponent(
         createFetchHandler(
           withStatus('db', {
             effective: 'https://env.example.com',
             source: 'env',
             pinned_by: 'SCION_SERVER_HUB_ENDPOINT',
-          }),
-          {
-            putHandler: (body) => {
-              captured = body;
-              return { status: 200, body: { reload: { applied: [] } } };
-            },
-          }
+          })
         )
       );
-      (element as any).hubPublicUrl = 'https://other.example.com';
-      (element as any).hubMonitoringDashboardUrl = 'https://dash.example.com/d';
-      await (element as any).updateComplete;
-      await markDirty(element);
-      const saveBtn = queryAll(element, 'sl-button[variant="primary"]').find(
-        (b) => b.textContent?.trim() === 'Save & Reload'
+      const f = field(element);
+      expect(f.querySelector('sl-input')).not.toBeNull();
+      expect(f.querySelector('.read-only-badge')).toBeNull();
+      expect(f.querySelector('.public-url-in-effect')?.textContent).toContain(
+        'https://env.example.com'
       );
-      (saveBtn as HTMLElement).click();
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const body = captured as Record<string, unknown> | null;
-      expect(body).not.toBeNull();
-      const hub = ((body!.server as Record<string, unknown> | undefined)?.hub ?? {}) as Record<
-        string,
-        unknown
-      >;
-      expect(hub).not.toHaveProperty('public_url');
     });
 
     it('is editable when not pinned and shows the value in effect and its source', async () => {
@@ -5513,15 +5461,13 @@ describe('scion-page-admin-server-config', () => {
       expect(hint).toContain('from database');
     });
 
-    it('is read-only in file mode when SCION_SERVER_HUB_ENDPOINT sets it', async () => {
+    it('stays editable in file mode even if env_overrides lists server.hub.public_url (Layer-1)', async () => {
       element = await createComponent(
         createFetchHandler(makeBaseConfig({ env_overrides: ['server.hub.public_url'] }))
       );
       const f = field(element);
-      expect(f.querySelector('sl-input')).toBeNull();
-      expect(f.querySelector('.read-only-badge')?.textContent).toContain(
-        'Set via environment variable'
-      );
+      expect(f.querySelector('sl-input')).not.toBeNull();
+      expect(f.querySelector('.read-only-badge')).toBeNull();
     });
 
     it('is editable when the hub reports no status', async () => {
@@ -7280,7 +7226,7 @@ describe('env values in effect (env_values)', () => {
     expect(field.querySelector('.superseded-badge')).toBeNull();
   });
 
-  it('says when the saved value wins over the environment value', async () => {
+  it('says when an environment value is not in effect', async () => {
     element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
@@ -7297,7 +7243,7 @@ describe('env values in effect (env_values)', () => {
     );
     expect(field.querySelector('.env-value-in-effect')).toBeNull();
     const badge = field.querySelector('.env-badge')?.textContent ?? '';
-    expect(badge).toContain('superseded by the saved setting');
+    expect(badge).toContain('Environment value not in effect on this node');
     expect(badge).not.toContain('Overridden by environment');
     expect(field.querySelector('sl-input')?.getAttribute('value')).toBe('db@example.com');
   });
@@ -7420,26 +7366,18 @@ describe('env values in effect (env_values)', () => {
     expect(field.querySelector('.env-value-configured-label')).toBeNull();
   });
 
-  it('the profiles section badge reflects env_values', async () => {
+  it('the profiles section shows no env badge (Layer-1)', async () => {
     element = await createComponent(
       createFetchHandler(
         dbConfig({
           env_overrides: ['profiles.local.runtime'],
           env_values: {
-            // Profile keys are always masked, so the server reports no
-            // in-effect state for them.
             'profiles.local.runtime': { value: '********', masked: true },
           },
         })
       )
     );
-    const items = queryAll(element, '.env-values-under li').map((li) => li.textContent ?? '');
-    const item = items.find((t) => t.includes('profiles.local.runtime'));
-    expect(item).toBeDefined();
-    expect(item).toContain('masked: whether it is in effect is not reported');
-    const badges = queryAll(element, '.env-badge').map((b) => b.textContent ?? '');
-    expect(badges.some((t) => t.includes('Overridden by environment on this node'))).toBe(true);
-    expect(badges.some((t) => t.includes('superseded by the saved setting'))).toBe(false);
+    expect(queryAll(element, '.env-values-under')).toHaveLength(0);
   });
 
   it('without env_values the field renders as before', async () => {
