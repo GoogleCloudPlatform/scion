@@ -274,17 +274,16 @@ func TestInitOperationalSettings_SeedEnvReachesHubOnSQLite(t *testing.T) {
 	}
 }
 
-// TestInitOperationalSettings_MaintenanceBreakGlassByMode: a workstation hub
-// started in admin mode (SCION_SERVER_ADMIN_MODE=true / settings.yaml
-// admin_mode) stays in maintenance over a DB maintenance row that says
-// otherwise; a hosted hub follows the row (ptone/scion#1091 option C).
+// TestInitOperationalSettings_MaintenanceBreakGlassByMode: on DB tier (both
+// workstation and hosted hubs), the stored DB maintenance row wins over
+// startup config (no workstation maintenance break-glass override).
 func TestInitOperationalSettings_MaintenanceBreakGlassByMode(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		workstation bool
 		want        bool
 	}{
-		{"workstation", true, true},
+		{"workstation", true, false},
 		{"hosted", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
