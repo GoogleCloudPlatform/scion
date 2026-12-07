@@ -387,7 +387,8 @@ func TestFlatCloudRunNativeIdentity_TokensWithheldAndMintRefused(t *testing.T) {
 				}
 				assert.Zero(t, gen.calls, "no GCP token may be generated")
 
-				sa, reason := f.Server.resolveCurrentSA(ctx, f.getAgent(t))
+				svc := f.Server.gcpSvc()
+				sa, reason := svc.resolveCurrentSA(ctx, f.getAgent(t))
 				assert.Nil(t, sa)
 				assert.Equal(t, GCSLinkReasonNativeIdentity, reason)
 			})
@@ -405,7 +406,8 @@ func TestFlatCloudRunNativeIdentity_TokensWithheldAndMintRefused(t *testing.T) {
 			})
 			assert.True(t, grantHasGCPScope(t, f), "flat %s broker must keep Hub GCP token scope", nonCRType)
 			assertMintAllowed(t, f)
-			sa, reason := f.Server.resolveCurrentSA(ctx, f.getAgent(t))
+			svc := f.Server.gcpSvc()
+			sa, reason := svc.resolveCurrentSA(ctx, f.getAgent(t))
 			require.NotNil(t, sa)
 			assert.Empty(t, reason)
 		})
