@@ -1801,8 +1801,10 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	} else if projectID != "" {
 		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
 	}
+	var projectAgentSlugs []string
 	if len(humanMembers) > 0 {
-		agentContent = translateMentionsOutbound(content, humanMembers)
+		projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
+		agentContent = translateMentionsOutboundWithAgents(content, humanMembers, projectAgentSlugs)
 	}
 
 	// Build the structured message for the primary agent.
@@ -1978,7 +1980,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// agentContent untouched for agent dispatch — ptone/scion#8133).
 	displayContent := content
 	if len(humanMembers) > 0 {
-		displayContent = translateMentionsInboundWithOptions(content, humanMembers, s.mentionOptions())
+		displayContent = translateMentionsInboundWithAgents(content, humanMembers, projectAgentSlugs, s.mentionOptions())
 	}
 	storeMsg := &store.Message{
 		ID:            api.NewUUID(),
@@ -2309,7 +2311,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		humanNames = unresolvedMentionNames(mentionResults)
 	}
 	if len(humanNames) > 0 {
-		mentionedHumans = mentionedHumanIDs(humanMembers, humanNames, user.ID())
+		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, projectAgentSlugs, humanNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
 	}
 
@@ -3173,8 +3175,10 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		}
 	}
 	displayContent := content
+	var h2hAgentSlugs []string
 	if len(humanMembers) > 0 {
-		displayContent = translateMentionsInboundWithOptions(content, humanMembers, s.mentionOptions())
+		h2hAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
+		displayContent = translateMentionsInboundWithAgents(content, humanMembers, h2hAgentSlugs, s.mentionOptions())
 	}
 
 	storeMsg := &store.Message{
@@ -3304,7 +3308,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	// mention dots) on this event. Thread membership reuses the result.
 	var mentionedHumans []string
 	if len(mentionNames) > 0 && projectID != "" {
-		mentionedHumans = mentionedHumanIDs(humanMembers, mentionNames, user.ID())
+		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, h2hAgentSlugs, mentionNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
 	}
 	if !isDM && projectID != "" && storeMsg.ConversationID != "" {
@@ -3500,7 +3504,7 @@ func (s *Server) handleMessageEdit(w http.ResponseWriter, r *http.Request, key, 
 	}
 	if projectID != "" && strings.Contains(content, "@") {
 		if editHumanMembers := s.resolveProjectHumanMembers(ctx, projectID); len(editHumanMembers) > 0 {
-			content = translateMentionsInboundWithOptions(content, editHumanMembers, s.mentionOptions())
+			content = translateMentionsInboundWithAgents(content, editHumanMembers, s.resolveProjectAgentSlugs(ctx, projectID), s.mentionOptions())
 		}
 	}
 
@@ -6933,31 +6937,54 @@ func (s *Server) recordThreadMembers(ctx context.Context, m threadMembership) {
 
 // mentionedHumanIDs matches @mention names against humanMembers by display
 // name, hyphenated display-name slug, email, and email local part, all
-// case-insensitively. It returns the matched user IDs in mention order,
-// deduplicated, with senderUserID excluded.
+// case-insensitively, skipping any handle that is ambiguous across distinct
+// principals. It returns the matched user IDs in mention order, deduplicated,
+// with senderUserID excluded.
 func mentionedHumanIDs(humanMembers []chatMemberEntry, mentionNames []string, senderUserID string) []string {
+	return mentionedHumanIDsWithAgents(humanMembers, nil, mentionNames, senderUserID)
+}
+
+// mentionedHumanIDsWithAgents is mentionedHumanIDs with explicit project agent
+// slugs in scope so a human handle colliding with an agent slug is treated as
+// ambiguous and skipped for human resolution.
+func mentionedHumanIDsWithAgents(humanMembers []chatMemberEntry, agentSlugs []string, mentionNames []string, senderUserID string) []string {
 	if len(humanMembers) == 0 || len(mentionNames) == 0 {
 		return nil
 	}
-	lookup := make(map[string]string, len(humanMembers)*4)
-	for _, m := range humanMembers {
-		for _, h := range humanMentionHandles(m) {
-			lookup[h] = m.ID
-		}
-	}
+	index := buildHumanHandleIndex(humanMembers, agentSlugs)
 
 	var ids []string
 	seen := make(map[string]bool)
 	for _, name := range mentionNames {
-		id, ok := lookup[strings.ToLower(name)]
-		// Skip unknown names, the sender, and repeats.
-		if !ok || id == senderUserID || seen[id] {
+		target, ok := index[strings.ToLower(name)]
+		// Skip unknown names, ambiguous handles, the sender, and repeats.
+		if !ok || target.ambiguous || target.userID == "" || target.userID == senderUserID || seen[target.userID] {
 			continue
 		}
-		seen[id] = true
-		ids = append(ids, id)
+		seen[target.userID] = true
+		ids = append(ids, target.userID)
 	}
 	return ids
+}
+
+// resolveProjectAgentSlugs returns the slugs of all agents in projectID for
+// mention handle disambiguation. Best-effort: returns nil on store error or
+// empty projectID.
+func (s *Server) resolveProjectAgentSlugs(ctx context.Context, projectID string) []string {
+	if s.store == nil || projectID == "" {
+		return nil
+	}
+	agents, err := listAllProjectAgents(ctx, s.store, projectID)
+	if err != nil || len(agents) == 0 {
+		return nil
+	}
+	slugs := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if a.Slug != "" {
+			slugs = append(slugs, a.Slug)
+		}
+	}
+	return slugs
 }
 
 // unresolvedMentionNames returns the mention names the routing plan found

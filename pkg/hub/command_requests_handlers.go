@@ -1111,6 +1111,9 @@ func (s *Server) isSingleAddressedHumanForMarkdownExecute(ctx context.Context, u
 			return false
 		}
 	}
+	// Resolve unambiguous human mentions via mentionedHumanIDs (backed by
+	// buildHumanHandleIndex); the humanMentionHandles loop above is an
+	// "is a human" ambiguity/fail-closed check, not identity resolution.
 	for _, uid := range mentionedHumanIDs(humanMembers, mentions, "") {
 		addressedHumans[uid] = struct{}{}
 	}

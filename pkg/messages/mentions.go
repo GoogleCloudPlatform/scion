@@ -561,6 +561,33 @@ func isASCIIWordOrUnderscore(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
+// IsMentionableHandle reports whether handle matches the ASCII mention token
+// grammar ([a-zA-Z0-9_](?:[\w.+-]*[a-zA-Z0-9_-])?) and is not a bare numeric
+// or hex ID token that ExtractMentions ignores. Mirrors TS isMentionableHandle
+// (web/src/components/shared/chat/prose-mentions.ts).
+func IsMentionableHandle(handle string) bool {
+	if len(handle) == 0 || isNumericOrHexToken(handle) {
+		return false
+	}
+	if !isASCIIWordOrUnderscore(handle[0]) {
+		return false
+	}
+	if len(handle) == 1 {
+		return true
+	}
+	last := handle[len(handle)-1]
+	if !isASCIIWordOrUnderscore(last) && last != '-' {
+		return false
+	}
+	for i := 1; i < len(handle)-1; i++ {
+		b := handle[i]
+		if !isASCIIWordOrUnderscore(b) && b != '.' && b != '+' && b != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func isValidCodeSpanSlug(s string) bool {
 	if len(s) == 0 || !isASCIIWordOrUnderscore(s[0]) || s[len(s)-1] == '.' {
 		return false

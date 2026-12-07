@@ -1437,12 +1437,14 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// per member, so resolving it twice on the same request would double that
 	// cost for no benefit.
 	humanMembers := h2PolicyRes.humanMembers
+	var projectAgentSlugs []string
 	if agent.ProjectID != "" {
 		if !h2PolicyRes.humanMembersLoaded {
 			humanMembers = s.resolveProjectHumanMembers(ctx, agent.ProjectID)
 		}
 		if len(humanMembers) > 0 {
-			req.Msg = translateMentionsInboundWithOptions(req.Msg, humanMembers, s.mentionOptions())
+			projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, agent.ProjectID)
+			req.Msg = translateMentionsInboundWithAgents(req.Msg, humanMembers, projectAgentSlugs, s.mentionOptions())
 		}
 	}
 
@@ -1537,7 +1539,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	var mentionedHumans []string
 	if outboundThreadKey != "" && !strings.HasPrefix(outboundThreadKey, "dm:") && !strings.HasPrefix(outboundThreadKey, "agent:") {
 		if names := messages.ExtractProseWrappedMentionsWithOptions(req.Msg, s.mentionOptions()); len(names) > 0 {
-			mentionedHumans = mentionedHumanIDs(humanMembers, names, "")
+			mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, projectAgentSlugs, names, "")
 		}
 	}
 
