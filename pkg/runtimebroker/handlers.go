@@ -866,6 +866,10 @@ type skillResolverInputs struct {
 	// ProjectID and UserID scope resolution of project/user-scope skill URIs.
 	ProjectID string
 	UserID    string
+	// GitHubInstallationID identifies the GitHub App installation behind
+	// ResolvedEnv["GITHUB_TOKEN"] when the Hub minted an installation token,
+	// so broker-side skill cooldowns carry across per-create mints (#2664).
+	GitHubInstallationID int64
 }
 
 // attachSkillResolver builds the hub/GitHub/GCP skill resolver router
@@ -885,6 +889,9 @@ func (s *Server) attachSkillResolver(ctx context.Context, r *http.Request, in sk
 		hubResolver := agent.NewHubSkillResolver(conn.HubClient.Skills())
 		defaultGHToken := in.ResolvedEnv["GITHUB_TOKEN"]
 		ghResolver := agent.NewGitHubSkillResolverWithCredentials(defaultGHToken, in.ProvisionCredentials, s.ghResolutionCache)
+		if defaultGHToken != "" && in.GitHubInstallationID > 0 {
+			ghResolver.SetInstallationID(in.GitHubInstallationID)
+		}
 
 		// GCP resolver uses Hub API for registry alias lookup.
 		registrySvc := conn.HubClient.SkillRegistries()
@@ -2026,6 +2033,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		PreResolvedSkills:    req.PreResolvedSkills,
 		ProjectID:            req.ProjectID,
 		UserID:               req.UserID,
+		GitHubInstallationID: req.GitHubInstallationID,
 	})
 
 	// Carry the hub's operational agent_defaults into provisioning. No-op when
@@ -4251,6 +4259,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
 		GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+		// GitHubInstallationID mirrors CreateAgentRequest.GitHubInstallationID.
+		GitHubInstallationID int64 `json:"githubInstallationId,omitempty"`
 		// GitSSH mirrors CreateAgentRequest.GitSSH.
 		GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 		// AsyncLaunch, LaunchID, LaunchTimeoutSeconds and
@@ -4353,6 +4363,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		PreResolvedSkills:    startReq.PreResolvedSkills,
 		ProjectID:            projectID,
 		UserID:               startReq.UserID,
+		GitHubInstallationID: startReq.GitHubInstallationID,
 	})
 	ctx = withStartHubAgentDefaults(ctx, startReq.HubAgentDefaults)
 
@@ -5457,6 +5468,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
 		GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+		// GitHubInstallationID mirrors CreateAgentRequest.GitHubInstallationID.
+		GitHubInstallationID int64 `json:"githubInstallationId,omitempty"`
 		// GitSSH mirrors CreateAgentRequest.GitSSH.
 		GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 		// TemplateName mirrors the same field on the start path.
@@ -5555,6 +5568,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		PreResolvedSkills:    restartReq.PreResolvedSkills,
 		ProjectID:            projectID,
 		UserID:               restartReq.UserID,
+		GitHubInstallationID: restartReq.GitHubInstallationID,
 	})
 	ctx = withStartHubAgentDefaults(ctx, restartReq.HubAgentDefaults)
 

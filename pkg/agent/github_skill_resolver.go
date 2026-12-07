@@ -70,6 +70,7 @@ type GitHubSkillResolver struct {
 	doer                 githubfetch.Doer  // Optional override for tests; nil uses remotefetch NetworkSystem (or httpClient if set)
 	httpClient           *http.Client      // Optional test seam; adapted to githubfetch.Doer when doer is nil
 	token                string            // Default GITHUB_TOKEN for authenticated requests
+	installationID       int64             // Optional GitHub App installation ID backing token; keys rate-limit cooldown across mints
 	provisionCredentials map[string]string // Per-URI named credentials from ProvisionCredentials
 	apiBase              string            // Empty uses githubfetch.DefaultEndpoint(); override in tests
 	rawBase              string            // Empty uses githubfetch.DefaultEndpoint(); override in tests
@@ -406,6 +407,20 @@ func NewGitHubSkillResolverWithCredentials(defaultToken string, provisionCredent
 	return r
 }
 
+// SetInstallationID associates the resolver's default token (r.token) with a
+// GitHub App installation ID so rate-limit cooldowns are keyed by installation
+// ("app:<id>") rather than by per-mint token fingerprint, allowing cooldowns to
+// carry across agent creates for the same installation (ptone/scion#2664).
+// Non-positive IDs clear the association. Named credentials (?token= and GH_*
+// convention keys) are unaffected and remain keyed by their own fingerprint.
+func (r *GitHubSkillResolver) SetInstallationID(installationID int64) {
+	if installationID <= 0 {
+		r.installationID = 0
+		return
+	}
+	r.installationID = installationID
+}
+
 // brokerCredential constructs a githubfetch.Credential for a broker/CLI token
 // with scope "env:<sha256(token)[:32]>" (16 bytes hex, matching
 // githubfetch.Credential.EffectiveScope and CLI credentials), or anonymous
@@ -494,6 +509,13 @@ func (r *GitHubSkillResolver) lookupToken(ref *GitHubSkillRef) (githubfetch.Cred
 
 	// Priority 4: Default GITHUB_TOKEN cascade.
 	if r.token != "" {
+		if r.installationID > 0 {
+			return githubfetch.Credential{
+				Token: r.token,
+				Scope: "app:" + strconv.FormatInt(r.installationID, 10),
+				Kind:  githubfetch.CredAppInstallation,
+			}, tokenSourceDefault, nil
+		}
 		return brokerCredential(r.token), tokenSourceDefault, nil
 	}
 
@@ -775,7 +797,12 @@ func (r *GitHubSkillResolver) resolveOne(ctx context.Context, ghRef *GitHubSkill
 		return nil, err
 	}
 
-	cacheKey := r.cacheKey(ghRef, cred)
+	// Isolate broker-side cache entries by token fingerprint even when the
+	// default token's cooldown scope is installation-wide ("app:<id>"): two
+	// repository-scoped installation tokens for the same installation must not
+	// share cached private-repo entries, while still sharing the installation's
+	// rate-limit cooldown.
+	cacheKey := r.cacheKey(ghRef, brokerCredential(cred.Token))
 	cooldownScope := cred.EffectiveScope()
 
 	fetch := func(fctx context.Context) (ResolvedSkill, error) {

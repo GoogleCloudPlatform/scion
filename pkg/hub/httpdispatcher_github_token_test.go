@@ -158,3 +158,57 @@ func TestInjectLifecycleGitHubTokenPreservesUserToken(t *testing.T) {
 	assert.Equal(t, api.EnvKindPlain, classifications["SCION_USER_GITHUB_TOKEN"])
 	assert.Equal(t, api.EnvKindPlain, classifications["SCION_GITHUB_APP_ENABLED"])
 }
+
+func TestGitHubInstallationIDFromInjection(t *testing.T) {
+	ctx := t.Context()
+	st := createTestStore(t)
+	installID := int64(54321)
+	require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: installID,
+		AccountLogin:   "test-org",
+		AccountType:    "Organization",
+		AppID:          1,
+		Status:         store.GitHubInstallationStatusActive,
+	}))
+	project := &store.Project{
+		ID:                   tid("github-inst-id-proj"),
+		Name:                 "inst-id-proj",
+		Slug:                 "inst-id-proj",
+		GitHubInstallationID: &installID,
+	}
+	require.NoError(t, st.CreateProject(ctx, project))
+
+	minter := &recordingGitHubAppMinter{}
+	dispatcher := NewHTTPAgentDispatcherWithClient(st, &mockRuntimeBrokerClient{}, false, slog.Default())
+	dispatcher.SetGitHubAppMinter(minter)
+
+	// App token minted -> installation ID is surfaced via TokenScope.
+	injReq := CredentialInjectionRequest{
+		Agent:       &store.Agent{ProjectID: project.ID},
+		Operation:   "buildCreateRequest",
+		ResolvedEnv: make(map[string]string),
+	}
+	res := dispatcher.runCredentialInjectors(ctx, &injReq)
+	assert.Equal(t, installID, githubInstallationIDFromInjection(res))
+
+	// User PAT takes precedence -> installation ID is 0 (cooldown must not be
+	// keyed to the installation when GITHUB_TOKEN is a user PAT).
+	patReq := CredentialInjectionRequest{
+		Agent:       &store.Agent{ProjectID: project.ID},
+		Operation:   "buildCreateRequest",
+		ResolvedEnv: map[string]string{"GITHUB_TOKEN": "ghp_user_pat"},
+	}
+	patRes := dispatcher.runCredentialInjectors(ctx, &patReq)
+	assert.Equal(t, int64(0), githubInstallationIDFromInjection(patRes))
+}
+
+func TestApplyStartExtras_GitHubInstallationID(t *testing.T) {
+	withID := make(map[string]interface{})
+	applyStartExtras(withID, StartExtras{GitHubInstallationID: 98765})
+	assert.Equal(t, int64(98765), withID["githubInstallationId"])
+
+	withoutID := make(map[string]interface{})
+	applyStartExtras(withoutID, StartExtras{})
+	_, present := withoutID["githubInstallationId"]
+	assert.False(t, present, "zero GitHubInstallationID must be omitted from wire payload")
+}

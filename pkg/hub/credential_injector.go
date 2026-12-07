@@ -72,6 +72,9 @@ type CredentialInjectionRunResult struct {
 	// projectBoundTokens holds all non-empty OwnProjectToken values in
 	// deterministic injector registration order.
 	projectBoundTokens []string
+	// tokenScopes maps injected environment variable names to non-secret
+	// principal scopes reported by succeeding injectors.
+	tokenScopes map[string]string
 }
 
 // ProjectBoundTokens returns all non-empty own-project tokens reported by
@@ -82,6 +85,15 @@ func (r CredentialInjectionRunResult) ProjectBoundTokens() []string {
 		return nil
 	}
 	return append([]string(nil), r.projectBoundTokens...)
+}
+
+// TokenScope returns the principal scope reported for the given injected
+// environment variable name, or "" when none was recorded.
+func (r CredentialInjectionRunResult) TokenScope(envKey string) string {
+	if len(r.tokenScopes) == 0 {
+		return ""
+	}
+	return r.tokenScopes[envKey]
 }
 
 // CredentialInjector injects provider-specific credentials, environment
@@ -617,6 +629,15 @@ func (r *credentialInjectorRegistry) Run(ctx context.Context, d *HTTPAgentDispat
 		}
 		if res.OwnProjectToken != "" {
 			result.projectBoundTokens = append(result.projectBoundTokens, res.OwnProjectToken)
+		}
+		for k, v := range res.TokenScopes {
+			if k == "" || v == "" {
+				continue
+			}
+			if result.tokenScopes == nil {
+				result.tokenScopes = make(map[string]string, len(res.TokenScopes))
+			}
+			result.tokenScopes[k] = v
 		}
 	}
 	return result

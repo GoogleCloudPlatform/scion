@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -61,7 +63,58 @@ func (githubCredentialInjector) Inject(
 	)
 	req.ResolvedSecrets = filteredSecrets
 	req.AvailableAsNeededKeys = filteredAsNeeded
-	return source.CredentialInjectionResult{OwnProjectToken: ownAppToken}, nil
+	res := source.CredentialInjectionResult{OwnProjectToken: ownAppToken}
+	if instID := d.injectedGitHubInstallationID(ctx, req.Agent, req.ResolvedEnv); instID > 0 {
+		res.TokenScopes = map[string]string{
+			"GITHUB_TOKEN": "app:" + strconv.FormatInt(instID, 10),
+		}
+	}
+	return res, nil
+}
+
+// injectedGitHubInstallationID returns the GitHub App installation ID behind
+// resolvedEnv["GITHUB_TOKEN"] when deliverGitHubToken minted and injected an
+// installation token (never when a user PAT took precedence, minting failed, or
+// no installation is bound). Used to key broker-side skill rate-limit cooldowns
+// by installation across per-create token mints (ptone/scion#2664).
+func (d *HTTPAgentDispatcher) injectedGitHubInstallationID(
+	ctx context.Context,
+	agent *store.Agent,
+	resolvedEnv map[string]string,
+) int64 {
+	if resolvedEnv == nil ||
+		resolvedEnv["GITHUB_TOKEN"] == "" ||
+		resolvedEnv["SCION_GITHUB_APP_ENABLED"] != "true" ||
+		resolvedEnv["SCION_USER_GITHUB_TOKEN"] == "true" {
+		return 0
+	}
+	if isShellAgent(agent) || !isGitHubAppMinterConfigured(d.githubAppMinter) || agent == nil || agent.ProjectID == "" {
+		return 0
+	}
+	project, err := d.store.GetProject(ctx, agent.ProjectID)
+	if err != nil {
+		return 0
+	}
+	mintProject := d.githubMintProject(ctx, agent, project)
+	if mintProject == nil || mintProject.GitHubInstallationID == nil || *mintProject.GitHubInstallationID <= 0 {
+		return 0
+	}
+	return *mintProject.GitHubInstallationID
+}
+
+// githubInstallationIDFromInjection extracts the GitHub App installation ID
+// reported by githubCredentialInjector via CredentialInjectionRunResult.
+func githubInstallationIDFromInjection(res CredentialInjectionRunResult) int64 {
+	scope := res.TokenScope("GITHUB_TOKEN")
+	idStr, ok := strings.CutPrefix(scope, "app:")
+	if !ok || idStr == "" {
+		return 0
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 // GitHub token delivery policy (Stage 2 design §5.1a).

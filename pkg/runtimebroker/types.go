@@ -563,6 +563,11 @@ type CreateAgentRequest struct {
 	// (Stage 2 §5.1a, ptone/scion#8058).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
 
+	// GitHubInstallationID identifies the GitHub App installation that minted
+	// ResolvedEnv["GITHUB_TOKEN"], so the broker can key skill rate-limit
+	// cooldowns by installation across per-create token mints (ptone/scion#2664).
+	GitHubInstallationID int64 `json:"githubInstallationId,omitempty"`
+
 	// GitSSH carries the project's verified SSH private key and pinned
 	// known_hosts lines for an SSH project remote (design §3.9.3, P7b).
 	// Held in memory only and never logged.

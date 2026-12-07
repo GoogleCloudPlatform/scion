@@ -1549,6 +1549,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	req.AvailableAsNeededKeys = injReq.AvailableAsNeededKeys
 	req.InlineConfig = injReq.InlineConfig
 	req.projectBoundTokens = injRes.ProjectBoundTokens()
+	req.GitHubInstallationID = githubInstallationIDFromInjection(injRes)
 
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go). This runs after secret resolution and
@@ -4035,14 +4036,15 @@ func setStartEnvToken(env map[string]string, classifications *map[string]api.Env
 // secrets for the broker call, projectInfo for projectPath/projectSlug/
 // sharedDirs/sharedWorkspace, and workspace for the workspace extras.
 type startEnvResult struct {
-	env             map[string]string
-	classifications map[string]api.EnvKind
-	secrets         []ResolvedSecret
-	inlineConfig    *api.ScionConfig
-	storageEnvCount int
-	projectInfo     projectDispatchInfo
-	workspace       WorkspaceDispatchSpec
-	gitSSH          *api.ProvisionGitSSH
+	env                  map[string]string
+	classifications      map[string]api.EnvKind
+	secrets              []ResolvedSecret
+	inlineConfig         *api.ScionConfig
+	storageEnvCount      int
+	projectInfo          projectDispatchInfo
+	workspace            WorkspaceDispatchSpec
+	gitSSH               *api.ProvisionGitSSH
+	githubInstallationID int64
 	// tokenGrant is the authorized Hub auth token for this start, not yet
 	// signed; nil when no generator is configured. A denial never reaches
 	// this struct: buildStartEnv returns the error instead. The caller
@@ -4436,16 +4438,17 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 	return startEnvResult{
-		env:             resolvedEnv,
-		classifications: envClassifications,
-		secrets:         resolvedSecrets,
-		inlineConfig:    inlineConfig,
-		storageEnvCount: len(envFromStorage),
-		projectInfo:     projectInfo,
-		workspace:       wsSpec,
-		gitSSH:          gitSSH,
-		tokenGrant:      tokenGrant,
-		experiments:     experiments,
+		env:                  resolvedEnv,
+		classifications:      envClassifications,
+		secrets:              resolvedSecrets,
+		inlineConfig:         inlineConfig,
+		storageEnvCount:      len(envFromStorage),
+		projectInfo:          projectInfo,
+		workspace:            wsSpec,
+		gitSSH:               gitSSH,
+		githubInstallationID: githubInstallationIDFromInjection(injRes),
+		tokenGrant:           tokenGrant,
+		experiments:          experiments,
 		// The warning's audience is this request's: the agent's owner
 		// sees user-scope names, requesters who can edit the agent see
 		// agent-scope names, and everyone else sees counts.
@@ -4761,6 +4764,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		WakeForMessage:              opts.WakeForMessage,
 		WakeReadyHoldSeconds:        wakeReadyHoldSeconds(opts.WakeForMessage, opts.WakeReadyHoldTTL),
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubInstallationID:        startEnv.githubInstallationID,
 		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
@@ -5116,6 +5120,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubInstallationID:        startEnv.githubInstallationID,
 		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
