@@ -43,10 +43,17 @@ func doChatOracleAgentReq(t *testing.T, srv *Server, agent *store.Agent, method,
 	}
 	req := httptest.NewRequest(method, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	ident := NewAgentIdentity(agent.ID, agent.ProjectID, []AgentTokenScope{
-		ScopeAgentStatusUpdate,
-		ScopeProjectRead,
-	}, nil)
+	ident := &agentIdentityWrapper{
+		AgentTokenClaims: &AgentTokenClaims{
+			ProjectID: agent.ProjectID,
+			Scopes: []AgentTokenScope{
+				ScopeAgentStatusUpdate,
+				ScopeAgentNotify,
+				ScopeProjectRead,
+			},
+		},
+	}
+	ident.Subject = agent.ID
 	ctx := contextWithIdentity(req.Context(), ident)
 	ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(ident))
 	req = req.WithContext(ctx)
@@ -76,15 +83,16 @@ func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.
 
 	// Group conversation in projA where owner is an active participant (unbound).
 	groupConv := &store.Conversation{
-		ID:        uuid.NewString(),
-		ProjectID: &projA.ID,
-		Kind:      "group",
-		Title:     "ops-room",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          uuid.NewString(),
+		ProjectID:   &projA.ID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + projA.ID + ":ops-room",
+		DriftState:  "active",
 	}
 	require.NoError(t, s.CreateConversation(ctx, groupConv))
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
 		ConversationID: groupConv.ID,
 		PrincipalKind:  "user",
 		PrincipalID:    owner.ID,
@@ -94,15 +102,16 @@ func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.
 
 	// Direct (1:1) conversation in projA where owner is an active participant.
 	dmConv := &store.Conversation{
-		ID:        uuid.NewString(),
-		ProjectID: &projA.ID,
-		Kind:      "direct",
-		Title:     "dm",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          uuid.NewString(),
+		ProjectID:   &projA.ID,
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:user:" + owner.ID + ":user:" + uuid.NewString(),
+		DriftState:  "active",
 	}
 	require.NoError(t, s.CreateConversation(ctx, dmConv))
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
 		ConversationID: dmConv.ID,
 		PrincipalKind:  "user",
 		PrincipalID:    owner.ID,
@@ -112,15 +121,16 @@ func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.
 
 	// Group conversation in projB where owner is an active participant.
 	projBConv := &store.Conversation{
-		ID:        uuid.NewString(),
-		ProjectID: &projB.ID,
-		Kind:      "group",
-		Title:     "other-project-room",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          uuid.NewString(),
+		ProjectID:   &projB.ID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + projB.ID + ":other-project-room",
+		DriftState:  "active",
 	}
 	require.NoError(t, s.CreateConversation(ctx, projBConv))
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
 		ConversationID: projBConv.ID,
 		PrincipalKind:  "user",
 		PrincipalID:    owner.ID,
@@ -128,14 +138,13 @@ func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.
 		JoinedAt:       now,
 	}))
 
-	// Target agent in projA with baseline role (can create triggers to self).
+	// Target agent in projA (created by owner; can create triggers to self).
 	agent := &store.Agent{
 		ID:        uuid.NewString(),
 		Slug:      "watcher",
 		Name:      "Watcher",
 		ProjectID: projA.ID,
 		Phase:     "running",
-		Role:      store.AgentRoleBaseline,
 		CreatedBy: owner.ID,
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
@@ -229,16 +238,26 @@ func TestChatContentRouter_Oracle_B_ExistingBindingFiresEndToEnd(t *testing.T) {
 
 	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
 
+	topicID := "topic:" + uuid.NewString()
 	groupConv := &store.Conversation{
-		ID:        uuid.NewString(),
-		ProjectID: &projA.ID,
-		Kind:      "group",
-		Title:     "releases",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          uuid.NewString(),
+		ProjectID:   &projA.ID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + projA.ID + ":" + topicID,
+		DriftState:  "active",
 	}
 	require.NoError(t, s.CreateConversation(ctx, groupConv))
+	require.NoError(t, srv.webChatStore.CreateTopic(ctx, WebChatTopic{
+		ID:             topicID,
+		ProjectID:      projA.ID,
+		Name:           "releases",
+		ConversationID: groupConv.ID,
+		CreatedBy:      owner.ID,
+		CreatedAt:      now,
+	}))
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
 		ConversationID: groupConv.ID,
 		PrincipalKind:  "user",
 		PrincipalID:    owner.ID,
@@ -317,7 +336,7 @@ func TestChatContentRouter_Oracle_B_ExistingBindingFiresEndToEnd(t *testing.T) {
 	require.NoError(t, json.Unmarshal(createRR.Body.Bytes(), &createdTr))
 
 	// Post a matching group message.
-	sendPath := "/api/v1/conversations/" + groupConv.ID + "/messages"
+	sendPath := "/api/v1/chat/conversations/" + topicID + "/messages"
 	sendRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, sendPath, map[string]any{
 		"content": "Please deploy prod now",
 	})
@@ -346,8 +365,8 @@ func TestChatContentRouter_Oracle_B_ExistingBindingFiresEndToEnd(t *testing.T) {
 		DedupKey:  evs.Items[0].ID,
 		ProjectID: projA.ID,
 		Payload:   evPayload,
-	})
-	require.Equal(t, durablequeue.OutcomeAck, res.Outcome)
+	}, nil)
+	require.True(t, res.Done, "HandleItem must succeed; err=%v", res.Err)
 
 	fires, err := s.ListTriggerFires(ctx, store.TriggerFireFilter{
 		ProjectID: projA.ID,
@@ -441,28 +460,35 @@ func TestChatContentRouter_Oracle_D_ListTriggersSourceChat(t *testing.T) {
 	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
 
 	// Create one webhook trigger and one chat trigger in projA.
+	actionPayload := `{"agentId":"` + uuid.NewString() + `","message":"ping"}`
 	require.NoError(t, s.CreateTrigger(ctx, &store.Trigger{
-		ID:         uuid.NewString(),
-		ProjectID:  projA.ID,
-		Name:       "wh-trigger",
-		SourceKind: store.TriggerSourceKindWebhook,
-		SourceID:   uuid.NewString(),
-		Status:     store.TriggerStatusActive,
-		MatchTypes: []string{"webhook.received"},
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:            uuid.NewString(),
+		ProjectID:     projA.ID,
+		Name:          "wh-trigger",
+		SourceKind:    store.TriggerSourceKindWebhook,
+		SourceID:      uuid.NewString(),
+		Status:        store.TriggerStatusActive,
+		MatchTypes:    []string{"webhook.received"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: actionPayload,
+		CreatedBy:     owner.ID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}))
 	chatTrID := uuid.NewString()
 	require.NoError(t, s.CreateTrigger(ctx, &store.Trigger{
-		ID:         chatTrID,
-		ProjectID:  projA.ID,
-		Name:       "chat-router-trigger",
-		SourceKind: store.TriggerSourceKindChat,
-		SourceID:   uuid.NewString(),
-		Status:     store.TriggerStatusActive,
-		MatchTypes: []string{"chat.message.text"},
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:            chatTrID,
+		ProjectID:     projA.ID,
+		Name:          "chat-router-trigger",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      uuid.NewString(),
+		Status:        store.TriggerStatusActive,
+		MatchTypes:    []string{"chat.message.text"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: actionPayload,
+		CreatedBy:     owner.ID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}))
 
 	rr := doChatTriggerOracleReq(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projA.ID+"/triggers?source=chat", nil)

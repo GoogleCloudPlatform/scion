@@ -386,6 +386,48 @@ func TestTriggerEnvV3_CompatGuard_AllRepoPresetsAndFixtures(t *testing.T) {
 	}
 	require.Greater(t, compiledRules, 20, "expected >20 shipped preset rules compiled")
 	require.Greater(t, evaluatedPairs, 500, "expected >500 (preset x event golden) pairs verified")
+
+	// Chat presets target env v3 typed facts (event.message.*) directly: compile
+	// and lint every shipped chat preset golden under v3 with zero advisory warnings.
+	chatPresetFiles, err := filepath.Glob(filepath.Join("..", "hub", "trigger", "chat", "testdata", "presets", "*.golden.json"))
+	require.NoError(t, err)
+	require.NotEmpty(t, chatPresetFiles, "expected shipped chat preset goldens in pkg/hub/trigger/chat/testdata/presets")
+	chatCompiled := 0
+	for _, pf := range chatPresetFiles {
+		raw, rErr := os.ReadFile(pf)
+		require.NoError(t, rErr, "read %s", pf)
+		var pg struct {
+			Match struct {
+				Types []string     `json:"types"`
+				Rules []goldenRule `json:"rules"`
+			} `json:"match"`
+			Subject struct {
+				Expr string `json:"expr"`
+			} `json:"subject"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &pg), "unmarshal %s", pf)
+		require.NotEmpty(t, pg.Match.Rules, "chat preset %s must emit at least one match rule", filepath.Base(pf))
+		for _, r := range pg.Match.Rules {
+			dialect := strings.TrimSpace(r.Dialect)
+			if dialect == "" {
+				dialect = ruleengine.DialectCEL
+			}
+			rule := triggerrule.Rule{Dialect: dialect, Expr: r.Expr}
+			require.NoError(t, v3Rules.CompileMatch(context.Background(), rule), "chat preset %s rule failed v3 compile: %s", filepath.Base(pf), r.Expr)
+			warns, lErr := v3Rules.LintMatch(context.Background(), rule)
+			require.NoError(t, lErr, "chat preset %s rule failed v3 lint: %s", filepath.Base(pf), r.Expr)
+			assert.Empty(t, warns, "chat preset %s rule must emit zero v3 advisory lint warnings: %s", filepath.Base(pf), r.Expr)
+			assert.NotContains(t, r.Expr, "event.payload", "chat preset %s must use typed v3 event.message.*, never map-root event.payload", filepath.Base(pf))
+			chatCompiled++
+		}
+		if strings.TrimSpace(pg.Subject.Expr) != "" {
+			require.NoError(t, v3Rules.CompileSubject(context.Background(), triggerrule.Rule{
+				Dialect: ruleengine.DialectCEL,
+				Expr:    pg.Subject.Expr,
+			}), "chat preset %s subject failed v3 compile: %s", filepath.Base(pf), pg.Subject.Expr)
+		}
+	}
+	require.GreaterOrEqual(t, chatCompiled, 2, "expected chat preset goldens verified under v3")
 }
 
 // TestTriggerEnvV3_ReactionEvent_A4 is the R4-1 oracle test for Amendment A4:

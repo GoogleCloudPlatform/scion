@@ -134,20 +134,86 @@ func (s *Server) listChatTriggerBindings(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) createChatTriggerBinding(w http.ResponseWriter, r *http.Request, projectID string) {
+// validateChatTriggerBindPrincipal enforces the principal boundary for binding
+// a conversation as a chat trigger source: agents and non-user principals are
+// refused with 403. Shared by createChatTriggerBinding and unbound-conversation
+// refusal in authorizeChatTriggerSource so both return the identical status and
+// error body for every principal without writing any binding row.
+func validateChatTriggerBindPrincipal(w http.ResponseWriter, r *http.Request) (UserIdentity, bool) {
 	identity := GetIdentityFromContext(r.Context())
 	if identity == nil {
 		Unauthorized(w)
-		return
+		return nil, false
 	}
 	// triggers-arch GO #3: bind/unbind refuses agent principals with 403.
 	if identity.Type() == "agent" {
 		writeForbidden(w, "Agents cannot bind conversations as trigger sources")
-		return
+		return nil, false
 	}
 	userIdent, ok := identity.(UserIdentity)
 	if !ok {
 		writeForbidden(w, "Only authenticated users can bind conversations as trigger sources")
+		return nil, false
+	}
+	return userIdent, true
+}
+
+// validateChatTriggerBindConversation verifies the read-only conversation
+// preconditions for binding convID in projectID (active user participation
+// before existence/kind checks, group kind, and project ownership). Shared by
+// createChatTriggerBinding and authorizeChatTriggerSource (unbound refusal).
+func (s *Server) validateChatTriggerBindConversation(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID, convID string,
+	userIdent UserIdentity,
+) (*store.Conversation, bool) {
+	// sec10048 M1 + triggers-arch ruling: check conversation participation BEFORE
+	// revealing conversation kind (direct 409) or project membership (400), and
+	// answer 404 for both missing and unauthorized-on-existing conversations so
+	// POST is never an existence or kind oracle.
+	isParticipant, err := s.isActiveUserConversationParticipant(r.Context(), convID, userIdent.ID())
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return nil, false
+	}
+	if !isParticipant {
+		NotFound(w, "Conversation")
+		return nil, false
+	}
+
+	conv, err := s.store.GetConversation(r.Context(), convID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			NotFound(w, "Conversation")
+			return nil, false
+		}
+		writeErrorFromErr(w, err, "")
+		return nil, false
+	}
+	if conv.DeletedAt != nil {
+		NotFound(w, "Conversation")
+		return nil, false
+	}
+	// Amendment A1.1 + rev10048 O2: only group/topic conversations can be bound
+	// in R4 (refuse direct, dm, or any non-group kind with 409).
+	if mapHubConversationKind(conv.Kind) != "group" {
+		writeError(w, http.StatusConflict, "conversation_not_bindable",
+			"only group conversations can be bound as trigger sources", nil)
+		return nil, false
+	}
+	// [D3]: binding project must equal conversation.project_id from the conversation row.
+	if conv.ProjectID == nil || *conv.ProjectID != projectID {
+		writeError(w, http.StatusBadRequest, "conversation_project_mismatch",
+			"conversation does not belong to this project", nil)
+		return nil, false
+	}
+	return conv, true
+}
+
+func (s *Server) createChatTriggerBinding(w http.ResponseWriter, r *http.Request, projectID string) {
+	userIdent, ok := validateChatTriggerBindPrincipal(w, r)
+	if !ok {
 		return
 	}
 	if !s.authorizeTriggerAccess(w, r, projectID, ActionCreate) {
@@ -165,44 +231,8 @@ func (s *Server) createChatTriggerBinding(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// sec10048 M1 + triggers-arch ruling: check conversation participation BEFORE
-	// revealing conversation kind (direct 409) or project membership (400), and
-	// answer 404 for both missing and unauthorized-on-existing conversations so
-	// POST is never an existence or kind oracle.
-	isParticipant, err := s.isActiveUserConversationParticipant(r.Context(), convID, userIdent.ID())
-	if err != nil {
-		writeErrorFromErr(w, err, "")
-		return
-	}
-	if !isParticipant {
-		NotFound(w, "Conversation")
-		return
-	}
-
-	conv, err := s.store.GetConversation(r.Context(), convID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			NotFound(w, "Conversation")
-			return
-		}
-		writeErrorFromErr(w, err, "")
-		return
-	}
-	if conv.DeletedAt != nil {
-		NotFound(w, "Conversation")
-		return
-	}
-	// Amendment A1.1 + rev10048 O2: only group/topic conversations can be bound
-	// in R4 (refuse direct, dm, or any non-group kind with 409).
-	if mapHubConversationKind(conv.Kind) != "group" {
-		writeError(w, http.StatusConflict, "conversation_not_bindable",
-			"only group conversations can be bound as trigger sources", nil)
-		return
-	}
-	// [D3]: binding project must equal conversation.project_id from the conversation row.
-	if conv.ProjectID == nil || *conv.ProjectID != projectID {
-		writeError(w, http.StatusBadRequest, "conversation_project_mismatch",
-			"conversation does not belong to this project", nil)
+	conv, ok := s.validateChatTriggerBindConversation(w, r, projectID, convID, userIdent)
+	if !ok {
 		return
 	}
 

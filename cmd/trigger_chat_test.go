@@ -25,20 +25,24 @@ func TestTriggerCreate_ChatSourceFlags(t *testing.T) {
 	origName := triggerName
 	origWebhook := triggerWebhookRef
 	origGitHub := triggerGitHubSource
-	origChat := triggerChatSource
-	origConv := triggerChatConversation
+	origChat := triggerChatRef
 	origIncAgent := triggerIncludeAgentMsgs
 	origTypes := triggerMatchTypes
+	origWhere := triggerWhereRules
+	origSubject := triggerSubjectExpr
+	origOnSubject := triggerOnSubject
 	origAgent := triggerAgent
 	origMsg := triggerMessage
 	defer func() {
 		triggerName = origName
 		triggerWebhookRef = origWebhook
 		triggerGitHubSource = origGitHub
-		triggerChatSource = origChat
-		triggerChatConversation = origConv
+		triggerChatRef = origChat
 		triggerIncludeAgentMsgs = origIncAgent
 		triggerMatchTypes = origTypes
+		triggerWhereRules = origWhere
+		triggerSubjectExpr = origSubject
+		triggerOnSubject = origOnSubject
 		triggerAgent = origAgent
 		triggerMessage = origMsg
 	}()
@@ -46,10 +50,12 @@ func TestTriggerCreate_ChatSourceFlags(t *testing.T) {
 	triggerName = "chat-ops"
 	triggerWebhookRef = ""
 	triggerGitHubSource = false
-	triggerChatSource = true
-	triggerChatConversation = "conv:11111111-1111-1111-1111-111111111111"
+	triggerChatRef = "conv:11111111-1111-1111-1111-111111111111"
 	triggerIncludeAgentMsgs = true
-	triggerMatchTypes = []string{"chat.message.text"}
+	triggerMatchTypes = nil
+	triggerWhereRules = []string{`event.message.body.matches("(?i)deploy")`}
+	triggerSubjectExpr = "event.subject"
+	triggerOnSubject = "reuse"
 	triggerAgent = "lead"
 	triggerMessage = "check chat message"
 
@@ -58,6 +64,14 @@ func TestTriggerCreate_ChatSourceFlags(t *testing.T) {
 	assert.Equal(t, "chat", req.Source.Kind)
 	assert.Equal(t, "11111111-1111-1111-1111-111111111111", req.Source.ID)
 	assert.True(t, req.IncludeAgentMessages)
+	require.NotNil(t, req.Match)
+	assert.Equal(t, []string{"chat.message.text"}, req.Match.Types, "--chat defaults match.types to chat.message.text when --type is omitted")
+	require.Len(t, req.Match.Rules, 1)
+	assert.Equal(t, "cel", req.Match.Rules[0].Dialect)
+	assert.Equal(t, `event.message.body.matches("(?i)deploy")`, req.Match.Rules[0].Expr)
+	require.NotNil(t, req.Subject)
+	assert.Equal(t, "event.subject", req.Subject.Expr)
+	assert.Equal(t, "reuse", req.Subject.Mode)
 
 	// Mutually exclusive check.
 	triggerGitHubSource = true
