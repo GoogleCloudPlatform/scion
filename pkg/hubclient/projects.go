@@ -204,6 +204,22 @@ type ProjectService interface {
 	// ScanGitSSHKnownHosts scans a remote SSH host for its host keys without persisting them
 	// (POST /api/v1/projects/{id}/git/ssh-known-hosts/scan).
 	ScanGitSSHKnownHosts(ctx context.Context, projectID string, req *ScanProjectGitSSHKnownHostsRequest) (*ScanProjectGitSSHKnownHostsResponse, error)
+
+	// StartWorkspaceMigration runs preflight (when DryRun is true) or starts an
+	// in-place workspace mode migration for a project
+	// (POST /api/v1/projects/{id}/workspace-migrations).
+	// When preflight blocks on a non-dry-run request (HTTP 409), it returns
+	// *WorkspaceMigrationPreflightError.
+	StartWorkspaceMigration(ctx context.Context, projectID string, req *StartWorkspaceMigrationRequest) (*WorkspaceMigrationResponse, error)
+
+	// GetLatestWorkspaceMigration returns the most recent workspace migration
+	// record for a project (GET /api/v1/projects/{id}/workspace-migrations/latest).
+	GetLatestWorkspaceMigration(ctx context.Context, projectID string) (*WorkspaceMigration, error)
+
+	// ReincarnateWorkspaceMigration starts a post-commit batch reincarnation for
+	// an existing workspace migration
+	// (POST /api/v1/projects/{id}/workspace-migrations/{mid}/reincarnate).
+	ReincarnateWorkspaceMigration(ctx context.Context, projectID, migrationID string, req *ReincarnateWorkspaceMigrationRequest) (*WorkspaceMigration, error)
 }
 
 // projectService is the implementation of ProjectService.
