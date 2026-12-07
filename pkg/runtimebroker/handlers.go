@@ -3306,23 +3306,20 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getAgent(w http.ResponseWriter, r *http.Request, id, projectID string) {
 	ctx := r.Context()
 
-	// Resolve the correct manager (checks auxiliary runtimes if needed)
-	mgr := s.resolveManagerForAgent(ctx, id, projectID)
-
-	agents, err := mgr.List(ctx, map[string]string{"scion.agent": "true"})
-	if err != nil {
-		s.writeRuntimeOpError(w, ctx, "list agents", err, "agent_id", id)
+	m, err := s.lookupAgentMatch(ctx, id, projectID)
+	if m.matched {
+		writeJSON(w, http.StatusOK, AgentInfoToResponse(m.entry))
 		return
 	}
-
-	for _, agent := range agents {
-		if matchesAgent(agent, id, projectID) {
-			writeJSON(w, http.StatusOK, AgentInfoToResponse(agent))
-			return
-		}
+	if errors.Is(err, ErrAgentNotFound) {
+		NotFound(w, "Agent")
+		return
 	}
-
-	NotFound(w, "Agent")
+	if errors.Is(err, ErrAgentListUnavailable) {
+		AgentLookupUnavailable(w, err, id, "get", "")
+		return
+	}
+	s.writeRuntimeOpError(w, ctx, "list agents", err, "agent_id", id)
 }
 
 // deleteAgent deletes the agent, parsing the delete's deadline itself. For
@@ -5109,8 +5106,9 @@ func legacyAgentsInProject(agents []api.AgentInfo, projectID string) []api.Agent
 // project" rather than falling back to the bare slug, which would risk
 // acting on a same-slug agent in a different project. Only when no
 // projectID is supplied and the lookup genuinely found nothing does it
-// degrade to the original id (and the manager resolveManagerForAgent
-// picks) for backward compatibility (solo/CLI mode, unlabeled containers).
+// degrade to the original id (using the matched manager when an entry matched
+// without a container ID, or the fallback manager otherwise) for backward
+// compatibility (solo/CLI mode, unlabeled containers).
 //
 // With or without a projectID, a lookup failure other than a genuine
 // ErrAgentNotFound (a runtime listing error — including an auxiliary
@@ -5136,7 +5134,11 @@ func (s *Server) projectScopedTargetFrom(ctx context.Context, id, projectID stri
 	if projectID != "" || s.isFlat() {
 		return "", nil, nil
 	}
-	return id, s.resolveManagerForAgent(ctx, id, projectID), nil
+	if m.matched && m.manager != nil {
+		return id, m.manager, nil
+	}
+	mgr, _ := s.fallbackAgentRuntimeTarget(ctx)
+	return id, mgr, nil
 }
 
 // managerSupportsAsyncLaunch reports whether the runtime behind mgr can
@@ -6124,25 +6126,52 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		deliveryText = req.Message
 	}
 
+	msgProjectID := projectID
+	if msgProjectID == "" {
+		msgProjectID = req.ProjectID
+	}
+
 	// Refuse message injection/inbox exec while the agent's container is held
 	// unverified due to a missing host bind mount source (ptone/scion#7171).
 	if s.unverifiedMountTracker().HasAny() {
-		msgProjectID := projectID
-		if msgProjectID == "" {
-			msgProjectID = req.ProjectID
-		}
 		if s.refuseIfMountsUnverified(w, "message", id, msgProjectID) {
 			return
 		}
-		if target, _, rt, lookupErr := s.lookupAgentTarget(ctx, id, msgProjectID); lookupErr == nil && rt != nil && target != "" {
+	}
+
+	// Resolve the correct manager for this agent through the matched lookup
+	// (may be on an auxiliary runtime like K8s). On a genuine ErrAgentNotFound
+	// we fall back to the default/allowed manager so conduit delivery or
+	// manager-side awaiting-session / not-found handling still runs.
+	m, lookupErr := s.lookupAgentMatch(ctx, id, projectID)
+	if lookupErr != nil && !errors.Is(lookupErr, ErrAgentNotFound) {
+		if errors.Is(lookupErr, ErrAgentListUnavailable) {
+			AgentLookupUnavailable(w, lookupErr, id, "message", "")
+			return
+		}
+		s.writeRuntimeOpError(w, ctx, "send message to agent", lookupErr, "agent_id", id, "project_id", projectID)
+		return
+	}
+	if s.unverifiedMountTracker().HasAny() {
+		rt, target := m.runtime, m.containerID
+		if !m.matched && msgProjectID != projectID {
+			if t, _, r, err := s.lookupAgentTarget(ctx, id, msgProjectID); err == nil {
+				target, rt = t, r
+			}
+		}
+		if rt != nil && target != "" {
 			if s.refuseIfContainerMountsUnverified(w, "message", rt.Name(), target, id, msgProjectID) {
 				return
 			}
 		}
 	}
 
-	// Resolve the correct manager for this agent (may be on an auxiliary runtime like K8s)
-	mgr := s.resolveManagerForAgent(ctx, id, projectID)
+	var mgr agent.Manager
+	if m.matched && m.manager != nil {
+		mgr = m.manager
+	} else {
+		mgr, _ = s.fallbackAgentRuntimeTarget(ctx)
+	}
 	s.enableConduitDelivery(mgr)
 
 	msgCtx := agent.WithDeliveryMessageID(ctx, req.MessageID)
@@ -6990,29 +7019,22 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 
 	ctx := r.Context()
 
-	// Resolve the correct manager for this agent (may be on an auxiliary runtime like K8s)
-	mgr := s.resolveManagerForAgent(ctx, id, projectID)
-
-	// Try to read agent.log from the filesystem first (preferred source).
-	agents, err := mgr.List(ctx, map[string]string{"scion.agent": "true"})
-	if err != nil {
+	m, err := s.lookupAgentMatch(ctx, id, projectID)
+	if !m.matched {
+		if errors.Is(err, ErrAgentNotFound) {
+			NotFound(w, "Agent")
+			return
+		}
+		if errors.Is(err, ErrAgentListUnavailable) {
+			AgentLookupUnavailable(w, err, id, "logs", "")
+			return
+		}
 		s.writeRuntimeOpError(w, ctx, "list agents", err, "agent_id", id)
 		return
 	}
 
-	var found *api.AgentInfo
-	for i := range agents {
-		if matchesAgent(agents[i], id, projectID) {
-			found = &agents[i]
-			break
-		}
-	}
-
-	if found == nil {
-		NotFound(w, "Agent")
-		return
-	}
-
+	// Try to read agent.log from the filesystem first (preferred source).
+	found := &m.entry
 	if found.ProjectPath != "" {
 		agentSlug := found.Slug
 		if agentSlug == "" {
@@ -7041,9 +7063,13 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 		// Fall through to container logs if agent.log does not exist.
 	}
 
-	// Fallback: read container stdout logs (resolve runtime for auxiliary runtimes)
-	rt := s.resolveRuntimeForAgent(ctx, id, projectID)
-	containerID := found.ContainerID
+	// Fallback: read container stdout logs from the matched runtime.
+	rt := m.runtime
+	if rt == nil {
+		RuntimeUnavailable(w, "Agent runtime unavailable")
+		return
+	}
+	containerID := m.containerID
 	if containerID == "" {
 		if s.isFlat() {
 			// A flat instance never passes an unresolved name to its
@@ -7088,27 +7114,21 @@ type HasPromptResponse struct {
 func (s *Server) checkAgentPrompt(w http.ResponseWriter, r *http.Request, id, projectID string) {
 	ctx := r.Context()
 
-	// Find the agent to get its project path. resolveManagerForAgent keeps
-	// the search within a recorded runtime type (ptone/scion#2748) and is the
-	// default manager otherwise.
-	agents, err := s.resolveManagerForAgent(ctx, id, projectID).List(ctx, map[string]string{"scion.agent": "true"})
-	if err != nil {
+	m, err := s.lookupAgentMatch(ctx, id, projectID)
+	if !m.matched {
+		if errors.Is(err, ErrAgentNotFound) {
+			NotFound(w, "Agent")
+			return
+		}
+		if errors.Is(err, ErrAgentListUnavailable) {
+			AgentLookupUnavailable(w, err, id, "has_prompt", "")
+			return
+		}
 		s.writeRuntimeOpError(w, ctx, "list agents", err, "agent_id", id)
 		return
 	}
 
-	var agent *api.AgentInfo
-	for i := range agents {
-		if matchesAgent(agents[i], id, projectID) {
-			agent = &agents[i]
-			break
-		}
-	}
-
-	if agent == nil {
-		NotFound(w, "Agent")
-		return
-	}
+	agent := &m.entry
 
 	if agent.ProjectPath == "" {
 		// No project path means we can't check prompt.md
@@ -7969,7 +7989,14 @@ func (s *Server) resolveAgentRuntimeTarget(ctx context.Context, id, projectID st
 	if mgr, rt, found := s.findAgentRuntimeTarget(ctx, id, projectID); found {
 		return mgr, rt
 	}
+	return s.fallbackAgentRuntimeTarget(ctx)
+}
 
+// fallbackAgentRuntimeTarget returns the manager/runtime pair to use when an
+// agent lookup found no matching container: the agent's own runtime when known,
+// else the first allowed auxiliary runtime when a recorded runtime type
+// excludes the default, else the default pair.
+func (s *Server) fallbackAgentRuntimeTarget(ctx context.Context) (agent.Manager, scionrt.Runtime) {
 	// The agent's own runtime, when known, is the fallback too: the agent
 	// is gone from it (or it could not be listed), and the operation
 	// reports that from there rather than from an unrelated runtime.
@@ -8005,7 +8032,7 @@ func (s *Server) findAgentRuntimeTarget(ctx context.Context, id, projectID strin
 	// The agent's own runtime, when known, is the only one searched.
 	if own := s.ownRuntimeFor(ctx); own != nil {
 		agents, err := own.mgr.List(ctx, filter)
-		if err == nil && len(agents) > 0 {
+		if err == nil && len(agentsForProject(agents, projectID)) > 0 {
 			return own.mgr, own.rt, true
 		}
 		if projectID != "" {
@@ -8025,7 +8052,7 @@ func (s *Server) findAgentRuntimeTarget(ctx context.Context, id, projectID strin
 	// Try the default runtime first.
 	if useDefault && defMgr != nil {
 		agents, err := defMgr.List(ctx, filter)
-		if err == nil && len(agents) > 0 {
+		if err == nil && len(agentsForProject(agents, projectID)) > 0 {
 			return defMgr, defRT, true
 		}
 	}
@@ -8037,7 +8064,7 @@ func (s *Server) findAgentRuntimeTarget(ctx context.Context, id, projectID strin
 
 	for _, aux := range auxRuntimes {
 		auxAgents, auxErr := aux.Manager.List(ctx, filter)
-		if auxErr == nil && len(auxAgents) > 0 {
+		if auxErr == nil && len(agentsForProject(auxAgents, projectID)) > 0 {
 			return aux.Manager, aux.Runtime, true
 		}
 	}
