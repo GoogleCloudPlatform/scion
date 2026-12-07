@@ -60,15 +60,7 @@ func (f *failingReactionDetailWebChatStore) GetMessageReactionDetail(_ context.C
 	return store.MessageReactions{}, f.err
 }
 
-// reactionHookStore embeds HookStore alongside the inner store.ReactionWriter
-// so reactionWriterFrom(srv.store) succeeds when injecting store faults into
-// handleConversationMessageReaction.
-type reactionHookStore struct {
-	*hubstorefakes.HookStore
-	store.ReactionWriter
-}
-
-func enableTestExperiments(t *testing.T, srv *Server, overrides map[string]bool) {
+func enableStoreErrExperiments(t *testing.T, srv *Server, overrides map[string]bool) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"overrides": overrides})
 	require.NoError(t, err)
@@ -80,7 +72,7 @@ func enableTestExperiments(t *testing.T, srv *Server, overrides map[string]bool)
 	srv.SetOperationalSettings(ops)
 }
 
-func attachTestWebChatStore(t *testing.T, srv *Server, s store.Store) WebChatStore {
+func attachStoreErrWebChatStore(t *testing.T, srv *Server, s store.Store) WebChatStore {
 	t.Helper()
 	type dbProvider interface {
 		DB() *sql.DB
@@ -199,7 +191,7 @@ func TestAgentHoldLift_StoreErrorShape(t *testing.T) {
 func TestChatPrefs_StoreErrorShape(t *testing.T) {
 	t.Run("agent_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		attachTestWebChatStore(t, srv, s)
+		attachStoreErrWebChatStore(t, srv, s)
 		_, adminIdent := createStoreErrTestAdmin(t, s, "chatprefs-notfound")
 		missingID := api.NewUUID()
 
@@ -221,7 +213,7 @@ func TestChatPrefs_StoreErrorShape(t *testing.T) {
 				},
 			}
 		})
-		attachTestWebChatStore(t, srv, s)
+		attachStoreErrWebChatStore(t, srv, s)
 		_, adminIdent := createStoreErrTestAdmin(t, s, "chatprefs-err")
 		agentID := api.NewUUID()
 
@@ -283,7 +275,7 @@ func TestChatV2Interagent_StoreErrorShape(t *testing.T) {
 func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 	t.Run("project_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-proj-notfound")
 		missingProjectID := api.NewUUID()
 
@@ -297,7 +289,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 
 	t.Run("get_policy_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-get-notfound")
 		project, _, _ := setupConvTestData(t, s)
 		missingPolicy := api.NewUUID()
@@ -312,7 +304,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 
 	t.Run("patch_policy_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-patch-notfound")
 		project, _, _ := setupConvTestData(t, s)
 		missingPolicy := api.NewUUID()
@@ -327,7 +319,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 
 	t.Run("delete_policy_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-delete-notfound")
 		project, _, _ := setupConvTestData(t, s)
 		missingPolicy := api.NewUUID()
@@ -342,7 +334,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 
 	t.Run("test_policy_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-test-notfound")
 		project, _, _ := setupConvTestData(t, s)
 		missingPolicy := api.NewUUID()
@@ -357,7 +349,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 
 	t.Run("decisions_policy_path_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-dec-path-notfound")
 		project, _, _ := setupConvTestData(t, s)
 		missingPolicy := api.NewUUID()
@@ -372,7 +364,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 
 	t.Run("decisions_policy_query_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-dec-query-notfound")
 		project, _, _ := setupConvTestData(t, s)
 
@@ -394,7 +386,7 @@ func TestMessagePolicies_StoreErrorShape(t *testing.T) {
 				},
 			}
 		})
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessagePolicies: true})
 		_, adminIdent := createStoreErrTestAdmin(t, s, "mp-list-err")
 		project, _, _ := setupConvTestData(t, s)
 
@@ -447,7 +439,7 @@ func TestMessages_StoreErrorShape(t *testing.T) {
 				},
 			}
 		})
-		enableTestExperiments(t, srv, map[string]bool{experiments.MessageDeliveryStatus: true})
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.MessageDeliveryStatus: true})
 		_, userIdent := createStoreErrTestAdmin(t, s, "msg-delivery-err")
 		msgID := api.NewUUID()
 
@@ -521,39 +513,33 @@ func TestNotifications_StoreErrorShape(t *testing.T) {
 // TestReactions_StoreErrorShape verifies reaction handlers map store errors
 // via writeStoreErr (ptone/scion#11267).
 func TestReactions_StoreErrorShape(t *testing.T) {
-	t.Run("write_reaction_conversation_internal_error", func(t *testing.T) {
-		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *reactionHookStore {
-			rw, ok := inner.(store.ReactionWriter)
-			require.True(t, ok, "inner store must implement store.ReactionWriter")
-			return &reactionHookStore{
-				HookStore: &hubstorefakes.HookStore{
-					Store: inner,
-					Fault: f,
-					OnGetConversation: func(_ context.Context, _ string) (*store.Conversation, error) {
-						return nil, errors.New("injected store failure")
-					},
+	t.Run("write_reaction_agent_internal_error", func(t *testing.T) {
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnGetAgent: func(_ context.Context, _ string) (*store.Agent, error) {
+					return nil, errors.New("injected store failure")
 				},
-				ReactionWriter: rw,
 			}
 		})
-		enableTestExperiments(t, srv, map[string]bool{experiments.ChatReactions: true})
-		_, userIdent := createStoreErrTestAdmin(t, s, "react-conv-err")
-		convID := api.NewUUID()
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.ChatReactions: true})
+		project, agent, conv := setupConvTestData(t, s)
 		msgID := api.NewUUID()
 
 		fault.Arm()
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/conversations/"+convID+"/messages/"+msgID+"/reactions/thumbs_up", nil)
-		req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/conversations/"+conv.ID+"/messages/"+msgID+"/reactions/thumbs_up", nil)
+		req = req.WithContext(agentContext(agent.ID, project.ID))
 		rr := httptest.NewRecorder()
-		srv.handleConversationMessageReaction(rr, req, convID, msgID, "thumbs_up")
+		srv.handleConversationMessageReaction(rr, req, conv.ID, msgID, "thumbs_up")
 
 		assertStoreErrorResponse(t, rr, http.StatusInternalServerError, ErrCodeInternalError, "Internal server error")
 	})
 
 	t.Run("get_reactions_detail_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
-		enableTestExperiments(t, srv, map[string]bool{experiments.ChatReactions: true})
-		wcs := attachTestWebChatStore(t, srv, s)
+		enableStoreErrExperiments(t, srv, map[string]bool{experiments.ChatReactions: true})
+		wcs := attachStoreErrWebChatStore(t, srv, s)
 		rs := messageReactionStoreFrom(wcs)
 		require.NotNil(t, rs, "sqlite webchat store must implement MessageReactionStore")
 		srv.SetWebChatStore(&failingReactionDetailWebChatStore{
