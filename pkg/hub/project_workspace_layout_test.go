@@ -1063,7 +1063,7 @@ func TestCreateSharedWorkspaceProject_SharedBackend_SSHRefused(t *testing.T) {
 			before := len(*seen)
 			code, body := create(name, "github.com/team/s", lc.label)
 			require.Equal(t, http.StatusUnprocessableEntity, code, "%s: %s", name, body)
-			assert.Equal(t, want, decodeErrorMessage(t, body), name)
+			assert.Equal(t, want, decodeAPIError(t, body).Error.Message, name)
 			assert.Len(t, *seen, before, "%s: nothing is provisioned", name)
 			assert.Empty(t, projectRoots(), "%s: no project root or state directory is left", name)
 		}
@@ -1092,7 +1092,7 @@ func TestCreateSharedWorkspaceProject_SharedBackend_SSHRefused(t *testing.T) {
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
 		map[string]string{"name": "SCP Clone With Credential"})
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	assert.Equal(t, sshSecretHTTPSOnlyText, decodeErrorMessage(t, rec.Body.Bytes()))
+	assert.Equal(t, sshSecretHTTPSOnlyText, decodeAPIError(t, rec.Body.Bytes()).Error.Message)
 	assert.Len(t, *seen, before, "the clone provisions nothing")
 	assert.Equal(t, []string{src.ID}, projectRoots(), "the refused clone leaves no project root")
 	assert.False(t, sshRan(t, record), "git must not reach ssh")

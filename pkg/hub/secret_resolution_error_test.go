@@ -251,7 +251,7 @@ func TestCrossNodeHandler_SecretResolutionErrorIs503(t *testing.T) {
 	srv, agent := crossNodeHandlerServer(t, fakeSecretResolutionErr("started"), state.PhaseStopped)
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+string(api.AgentActionStart), nil)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-	code, _ := errorBody(t, rec)
+	code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 	assert.Equal(t, ErrCodeUnavailable, code)
 	assert.Contains(t, rec.Body.String(), "agent secrets could not be resolved; the agent was not started")
 	assertNoSecretResolutionDetail(t, rec.Body.String(), "the API body")

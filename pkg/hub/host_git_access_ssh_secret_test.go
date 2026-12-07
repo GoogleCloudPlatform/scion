@@ -123,7 +123,7 @@ func TestProjectCreateAndClone_LocalSSHRefused(t *testing.T) {
 					Labels:        map[string]string{store.LabelCloneURL: lc.label},
 				})
 				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, "create: %s", rec.Body.String())
-				assert.Equal(t, want, decodeErrorMessage(t, rec.Body.Bytes()), "create")
+				assert.Equal(t, want, decodeAPIError(t, rec.Body.Bytes()).Error.Message, "create")
 
 				src := &store.Project{
 					ID:        tid(fmt.Sprintf("ssh-clone-src-%d-%t", i, withSecret)),
@@ -141,7 +141,7 @@ func TestProjectCreateAndClone_LocalSSHRefused(t *testing.T) {
 				rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
 					map[string]string{"name": fmt.Sprintf("SSH Clone %d %t", i, withSecret)})
 				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, "clone: %s", rec.Body.String())
-				assert.Equal(t, want, decodeErrorMessage(t, rec.Body.Bytes()), "clone")
+				assert.Equal(t, want, decodeAPIError(t, rec.Body.Bytes()).Error.Message, "clone")
 
 				assert.False(t, sshRan(t, record), "git must not reach ssh")
 				assert.Empty(t, hostGitInvocations(t, gitLog), "git must not run")
@@ -163,7 +163,7 @@ func TestDispatchCreateErrorResponse_SSHRefusals(t *testing.T) {
 		rec := httptest.NewRecorder()
 		dispatchCreateErrorResponse(rec, fmt.Errorf("dispatch: %w", tc.err), "agent-ssh-refusal")
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, tc.want)
-		assert.Equal(t, tc.want, decodeErrorMessage(t, rec.Body.Bytes()))
+		assert.Equal(t, tc.want, decodeAPIError(t, rec.Body.Bytes()).Error.Message)
 		assert.Equal(t, ErrCodeInvalidRequest, decodeErrorCode(t, rec.Body.Bytes()))
 	}
 }

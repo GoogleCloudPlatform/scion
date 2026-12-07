@@ -138,7 +138,7 @@ func TestAgentDeleteEngine_DeferredFailedIntentRollsBack(t *testing.T) {
 
 	r := f.del(t, "")
 	require.Equal(t, http.StatusBadGateway, r.rec.Code, r.rec.Body.String())
-	_, details := errorBody(t, r.rec)
+	details := decodeAPIError(t, r.rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeRuntimeError, details["deletionCode"])
 	got := mustGetAgent(t, f.store, f.agent.ID)
 	assert.Equal(t, store.DeletionCodeRuntimeError, got.DeletionCode)
@@ -207,7 +207,7 @@ func TestAgentDeleteEngine_RevokeFailure(t *testing.T) {
 
 	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	_, details := errorBody(t, rec)
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeRevokeFailed, details["deletionCode"])
 
 	got := mustGetAgent(t, s, agent.ID)

@@ -600,7 +600,7 @@ func TestInDoubtDelete_EngineRecheckClassifiesFromFreshStart(t *testing.T) {
 	r := f.del(t, "")
 	require.True(t, fired.Load(), "the in_doubt write ran the seam")
 	require.Equal(t, http.StatusBadGateway, r.rec.Code, r.rec.Body.String())
-	_, details := errorBody(t, r.rec)
+	details := decodeAPIError(t, r.rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeRuntimeError, details["deletionCode"])
 	got := mustGetAgent(t, f.store, f.agent.ID)
 	assert.Equal(t, store.DeletionStateFailed, got.DeletionState)

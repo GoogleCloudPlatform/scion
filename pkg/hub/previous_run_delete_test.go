@@ -311,7 +311,7 @@ func TestPreviousRunDelete_PreviousRunDeleteFails_FailsDelete(t *testing.T) {
 		minted = runID
 		rec := doRequest(t, f.srv, http.MethodDelete, "/api/v1/agents/"+f.agent.ID, nil)
 		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-		code, _ := errorBody(t, rec)
+		code := decodeAPIError(t, rec.Body.Bytes()).Error.Code
 		assert.NotEmpty(t, code)
 		return nil, errors.New("connection reset by peer")
 	}

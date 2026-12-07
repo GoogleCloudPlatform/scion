@@ -46,46 +46,22 @@ func DecodeItems(t *testing.T, raw json.RawMessage) []map[string]json.RawMessage
 	return items
 }
 
-// ErrorBody decodes the standard error envelope.
-func ErrorBody(t *testing.T, rec *httptest.ResponseRecorder) (string, map[string]interface{}) {
-	t.Helper()
-	var body struct {
-		Error struct {
-			Code    string                 `json:"code"`
-			Details map[string]interface{} `json:"details"`
-		} `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
-	return body.Error.Code, body.Error.Details
-}
-
-// DecodeErrorMessage returns the message of the standard error envelope in
-// body.
-func DecodeErrorMessage(t *testing.T, body []byte) string {
-	t.Helper()
-	var e struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal(body, &e))
-	return e.Error.Message
-}
-
-// DecodeAPIError unmarshals body as an APIErrorBody.
+// DecodeAPIError unmarshals body as an APIErrorBody, failing the test on a
+// decode error.
 func DecodeAPIError(t *testing.T, body []byte) APIErrorBody {
 	t.Helper()
 	var resp APIErrorBody
-	require.NoError(t, json.Unmarshal(body, &resp))
+	require.NoError(t, json.Unmarshal(body, &resp), string(body))
 	return resp
 }
 
 // APIErrorBody mirrors the JSON shape written by pkg/hub's writeError, for assertions
-// on the error code and message returned to the client.
+// on the error code, message, and details returned to the client.
 type APIErrorBody struct {
 	Error struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
+		Code    string                 `json:"code"`
+		Message string                 `json:"message"`
+		Details map[string]interface{} `json:"details"`
 	} `json:"error"`
 }
 

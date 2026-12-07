@@ -167,7 +167,7 @@ func TestAgentDeleteEngine_FinalizeSeamErrorRollsBack(t *testing.T) {
 
 			rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
 			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-			_, details := errorBody(t, rec)
+			details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 			assert.Equal(t, store.DeletionCodeFinalizeFailed, details["deletionCode"])
 			require.NotEmpty(t, modes)
 			assert.Equal(t, tc.wantMode, modes[0])
@@ -325,7 +325,7 @@ func TestAgentDeleteEngine_SoftFinishClearsFailedMarker(t *testing.T) {
 func requireAbandoned(t *testing.T, s store.Store, agentID string, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	_, details := errorBody(t, rec)
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeAbandoned, details["deletionCode"])
 	got := mustGetAgent(t, s, agentID)
 	assert.False(t, got.DeletionActive(time.Now()), "not live: lease_at = now")

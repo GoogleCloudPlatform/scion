@@ -495,7 +495,7 @@ func TestHostGitAccess_SSHTornRotationRefuses(t *testing.T) {
 	// Pull returns 409 with the fixed rotation error and offers nothing.
 	code, body := sshE2EPull(t, srv, p.ID)
 	require.Equal(t, http.StatusConflict, code, "pull body: %s", body)
-	assert.Equal(t, ErrProjectSSHKeyRotating.Error(), decodeErrorMessage(t, []byte(body)))
+	assert.Equal(t, ErrProjectSSHKeyRotating.Error(), decodeAPIError(t, []byte(body)).Error.Message)
 	assert.Empty(t, sshSrv.OfferedKeys())
 	assert.NotContains(t, body, keyBodyLine)
 	assert.NotContains(t, logBuf.String(), keyBodyLine)

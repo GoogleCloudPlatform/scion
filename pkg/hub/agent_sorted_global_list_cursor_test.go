@@ -263,11 +263,11 @@ func TestListAgentsSorted_ShortCircuitsValidateSortAndDir(t *testing.T) {
 	} {
 		rec := doRequestAsUser(t, srv, user, http.MethodGet, "/api/v1/agents?"+tc.query, nil)
 		require.Equal(t, http.StatusBadRequest, rec.Code, "none-scope query=%q body=%s", tc.query, rec.Body.String())
-		assert.Equal(t, tc.msg, decodeErrorMessage(t, rec.Body.Bytes()))
+		assert.Equal(t, tc.msg, decodeAPIError(t, rec.Body.Bytes()).Error.Message)
 
 		rec = listAgentsUnauthenticated(srv, tc.query)
 		require.Equal(t, http.StatusBadRequest, rec.Code, "unauthenticated query=%q body=%s", tc.query, rec.Body.String())
-		assert.Equal(t, tc.msg, decodeErrorMessage(t, rec.Body.Bytes()))
+		assert.Equal(t, tc.msg, decodeAPIError(t, rec.Body.Bytes()).Error.Message)
 	}
 }
 

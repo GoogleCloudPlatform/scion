@@ -116,7 +116,8 @@ func TestControlChannelBrokerClient_DeleteRunMismatch(t *testing.T) {
 func requireNotFinalized(t *testing.T, s store.Store, agentID string, r deleteResult, wantPhase state.Phase) {
 	t.Helper()
 	require.Equal(t, http.StatusConflict, r.rec.Code, r.rec.Body.String())
-	code, details := errorBody(t, r.rec)
+	apiErr := decodeAPIError(t, r.rec.Body.Bytes()).Error
+	code, details := apiErr.Code, apiErr.Details
 	assert.Equal(t, ErrCodeConflict, code)
 	assert.Equal(t, store.DeletionCodeConflict, details["deletionCode"])
 	assert.Contains(t, r.rec.Body.String(), "holds run run-b of this agent, not run run-a")

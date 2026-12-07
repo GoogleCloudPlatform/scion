@@ -911,7 +911,7 @@ func endIntent(t *testing.T, s store.Store, id string, ok bool) {
 func requireInDoubt(t *testing.T, f *deferredDeleteFixture, r *deleteResult) {
 	t.Helper()
 	require.Equal(t, http.StatusBadGateway, r.rec.Code, r.rec.Body.String())
-	_, details := errorBody(t, r.rec)
+	details := decodeAPIError(t, r.rec.Body.Bytes()).Error.Details
 	assert.Equal(t, store.DeletionCodeInDoubt, details["deletionCode"])
 	got := mustGetAgent(t, f.store, f.agent.ID)
 	assert.Equal(t, store.DeletionStateFailed, got.DeletionState)
