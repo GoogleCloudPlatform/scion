@@ -851,7 +851,10 @@ function mentionSpan(slug: string): HTMLSpanElement {
 
 /**
  * Wrap @mentions in one text node in styled, clickable spans (ptone/scion#8133):
- * - Non-email `@<slug>` tokens at a valid mention boundary render as `@<slug>` mentions.
+ * - Non-email `@<slug>` tokens at a valid mention boundary render as `@<slug>`
+ *   mentions. When a roster is present (`knownMentionSlugs.size > 0`), only
+ *   unambiguous known handles (plus special `@all`) are wrapped; ambiguous or
+ *   stale/unknown slugs remain plain text.
  * - `@<email>` tokens render as that user's canonical mention only when `<email>`
  *   resolves to a known Scion user in `knownUsersByEmail`; unknown `@<email>` tokens
  *   are left as literal plain text.
@@ -863,7 +866,8 @@ function mentionSpan(slug: string): HTMLSpanElement {
  */
 function styleMentionsInText(
   text: string,
-  knownUsersByEmail: ReadonlyMap<string, string>
+  knownUsersByEmail: ReadonlyMap<string, string>,
+  knownMentionSlugs?: ReadonlySet<string>
 ): LinkPiece[] | null {
   if (!text.includes('@')) return null;
 
@@ -948,6 +952,13 @@ function styleMentionsInText(
     }
 
     const slug = text.slice(tokenStart, trimmedSlugEnd);
+    if (knownMentionSlugs && knownMentionSlugs.size > 0) {
+      const lowerSlug = slug.toLowerCase();
+      if (lowerSlug !== 'all' && !knownMentionSlugs.has(lowerSlug)) {
+        cursor = slugEnd;
+        continue;
+      }
+    }
     matched = true;
     pieces.push(text.slice(lastEmitted, atIndex), mentionSpan(slug));
     lastEmitted = trimmedSlugEnd;
@@ -1329,7 +1340,7 @@ function linkifyRenderedFragment(
   linkifyTextNodes(
     root,
     (el) => isCode(el) || protectedLinks.has(el) || isMailtoLink(el),
-    (text) => styleMentionsInText(text, opts.knownUsersByEmail)
+    (text) => styleMentionsInText(text, opts.knownUsersByEmail, opts.knownMentionSlugs)
   );
   if (opts.codeSpanMentions) {
     promoteCodeSpanMentions(root, opts.knownUsersByEmail, opts.knownMentionSlugs);
@@ -3473,9 +3484,7 @@ export class ScionChatMessage extends LitElement {
     if (codeSpans !== this.renderedCodeSpanMentions || cardMode !== this.renderedCardMode) {
       this.renderedCodeSpanMentions = codeSpans;
       this.renderedCardMode = cardMode;
-      this.renderedKnownMentionSlugsKey = codeSpans
-        ? knownMentionSlugsKey(this.effectiveKnownMentionSlugs())
-        : '';
+      this.renderedKnownMentionSlugsKey = knownMentionSlugsKey(this.effectiveKnownMentionSlugs());
       void this.renderContent();
     }
     this.refreshAllShellBlockToolbars();
@@ -3503,9 +3512,7 @@ export class ScionChatMessage extends LitElement {
     this.renderedCodeSpanMentions = codeSpanMentionsEnabled();
     this.renderedChatReactions = chatReactionsEnabled();
     this.renderedKnownUsersKey = knownUsersByEmailKey(this.effectiveKnownUsersByEmail());
-    this.renderedKnownMentionSlugsKey = this.renderedCodeSpanMentions
-      ? knownMentionSlugsKey(this.effectiveKnownMentionSlugs())
-      : '';
+    this.renderedKnownMentionSlugsKey = knownMentionSlugsKey(this.effectiveKnownMentionSlugs());
     this.syncSecretRequestCard();
     this.syncCommandRequestCard();
     void this.renderContent();
@@ -3674,9 +3681,7 @@ export class ScionChatMessage extends LitElement {
       this.showsDecisionCard || this.showsSecretRequestCard || this.showsCommandRequestCard;
     const codeSpans = codeSpanMentionsEnabled();
     const knownUsersKey = knownUsersByEmailKey(this.effectiveKnownUsersByEmail());
-    const knownMentionSlugsKeyNow = codeSpans
-      ? knownMentionSlugsKey(this.effectiveKnownMentionSlugs())
-      : '';
+    const knownMentionSlugsKeyNow = knownMentionSlugsKey(this.effectiveKnownMentionSlugs());
     if (
       changed.has('body') ||
       changed.has('decisionIntro') ||
@@ -4424,9 +4429,7 @@ export class ScionChatMessage extends LitElement {
         gcs: this.senderIsAgent,
         knownUsersByEmail: this.effectiveKnownUsersByEmail(),
         codeSpanMentions: codeSpans,
-        knownMentionSlugs: codeSpans
-          ? this.effectiveKnownMentionSlugs()
-          : EMPTY_KNOWN_MENTION_SLUGS,
+        knownMentionSlugs: this.effectiveKnownMentionSlugs(),
       });
       this.renderedContent = fragment.hasChildNodes() ? this.contentElement(fragment) : null;
     } catch {

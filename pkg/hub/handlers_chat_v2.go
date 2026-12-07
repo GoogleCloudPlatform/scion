@@ -1802,9 +1802,16 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
 	}
 	var projectAgentSlugs []string
-	if len(humanMembers) > 0 {
-		projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
-		agentContent = translateMentionsOutboundWithAgents(content, humanMembers, projectAgentSlugs)
+	var projectAgentSlugsLoaded bool
+	resolveAgentSlugs := func() []string {
+		if !projectAgentSlugsLoaded {
+			projectAgentSlugsLoaded = true
+			projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
+		}
+		return projectAgentSlugs
+	}
+	if len(humanMembers) > 0 && strings.Contains(content, "@") {
+		agentContent = translateMentionsOutboundWithAgents(content, humanMembers, resolveAgentSlugs())
 	}
 
 	// Build the structured message for the primary agent.
@@ -1979,8 +1986,8 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// the project into @<display-slug> for human-facing display while keeping
 	// agentContent untouched for agent dispatch — ptone/scion#8133).
 	displayContent := content
-	if len(humanMembers) > 0 {
-		displayContent = translateMentionsInboundWithAgents(content, humanMembers, projectAgentSlugs, s.mentionOptions())
+	if len(humanMembers) > 0 && strings.Contains(content, "@") {
+		displayContent = translateMentionsInboundWithAgents(content, humanMembers, resolveAgentSlugs(), s.mentionOptions())
 	}
 	storeMsg := &store.Message{
 		ID:            api.NewUUID(),
@@ -2311,7 +2318,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		humanNames = unresolvedMentionNames(mentionResults)
 	}
 	if len(humanNames) > 0 {
-		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, projectAgentSlugs, humanNames, user.ID())
+		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, resolveAgentSlugs(), humanNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
 	}
 
@@ -3176,9 +3183,16 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	}
 	displayContent := content
 	var h2hAgentSlugs []string
-	if len(humanMembers) > 0 {
-		h2hAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
-		displayContent = translateMentionsInboundWithAgents(content, humanMembers, h2hAgentSlugs, s.mentionOptions())
+	var h2hAgentSlugsLoaded bool
+	resolveH2HAgentSlugs := func() []string {
+		if !h2hAgentSlugsLoaded {
+			h2hAgentSlugsLoaded = true
+			h2hAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
+		}
+		return h2hAgentSlugs
+	}
+	if len(humanMembers) > 0 && strings.Contains(content, "@") {
+		displayContent = translateMentionsInboundWithAgents(content, humanMembers, resolveH2HAgentSlugs(), s.mentionOptions())
 	}
 
 	storeMsg := &store.Message{
@@ -3308,7 +3322,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	// mention dots) on this event. Thread membership reuses the result.
 	var mentionedHumans []string
 	if len(mentionNames) > 0 && projectID != "" {
-		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, h2hAgentSlugs, mentionNames, user.ID())
+		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, resolveH2HAgentSlugs(), mentionNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
 	}
 	if !isDM && projectID != "" && storeMsg.ConversationID != "" {

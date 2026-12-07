@@ -5762,6 +5762,11 @@ export class ScionPageChat extends LitElement {
         h.id === userId ? { ...h, displayName } : h
       );
     }
+    if (this.v2Members.some((m) => m.kind !== 'agent' && m.id === userId)) {
+      this.v2Members = this.v2Members.map((m) =>
+        m.kind !== 'agent' && m.id === userId ? { ...m, name: displayName } : m
+      );
+    }
     if (this._hubRecentUsers.some((u) => u.id === userId)) {
       this._hubRecentUsers = this._hubRecentUsers.map((u) =>
         u.id === userId ? { ...u, displayName } : u

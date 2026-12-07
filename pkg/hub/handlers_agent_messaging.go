@@ -1438,13 +1438,20 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// cost for no benefit.
 	humanMembers := h2PolicyRes.humanMembers
 	var projectAgentSlugs []string
+	var projectAgentSlugsLoaded bool
+	resolveAgentSlugs := func() []string {
+		if !projectAgentSlugsLoaded {
+			projectAgentSlugsLoaded = true
+			projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, agent.ProjectID)
+		}
+		return projectAgentSlugs
+	}
 	if agent.ProjectID != "" {
 		if !h2PolicyRes.humanMembersLoaded {
 			humanMembers = s.resolveProjectHumanMembers(ctx, agent.ProjectID)
 		}
-		if len(humanMembers) > 0 {
-			projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, agent.ProjectID)
-			req.Msg = translateMentionsInboundWithAgents(req.Msg, humanMembers, projectAgentSlugs, s.mentionOptions())
+		if len(humanMembers) > 0 && strings.Contains(req.Msg, "@") {
+			req.Msg = translateMentionsInboundWithAgents(req.Msg, humanMembers, resolveAgentSlugs(), s.mentionOptions())
 		}
 	}
 
@@ -1539,7 +1546,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	var mentionedHumans []string
 	if outboundThreadKey != "" && !strings.HasPrefix(outboundThreadKey, "dm:") && !strings.HasPrefix(outboundThreadKey, "agent:") {
 		if names := messages.ExtractProseWrappedMentionsWithOptions(req.Msg, s.mentionOptions()); len(names) > 0 {
-			mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, projectAgentSlugs, names, "")
+			mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, resolveAgentSlugs(), names, "")
 		}
 	}
 

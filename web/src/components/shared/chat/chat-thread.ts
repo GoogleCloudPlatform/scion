@@ -982,9 +982,13 @@ export class ScionChatThread extends LitElement {
       this._senderCache = new WeakMap();
     }
     // Memoize the human email -> mention-slug map on its contents so agent-only
-    // roster snapshots (e.g. `_rebuildHubRoster()` in hub-view DMs) keep the
-    // same Map identity and do not re-render every bubble's markdown.
-    if (changedProperties.has('members') || changedProperties.has('currentUserId')) {
+    // roster snapshots without handle collisions keep the same Map identity and
+    // do not re-render every bubble's markdown.
+    if (
+      changedProperties.has('members') ||
+      changedProperties.has('agentMembers') ||
+      changedProperties.has('currentUserId')
+    ) {
       const next = buildKnownUsersByEmail(this.members, this.currentUserId, this.agentMembers);
       const nextKey = knownUsersByEmailKey(next);
       if (nextKey !== this._knownUsersByEmailKey) {

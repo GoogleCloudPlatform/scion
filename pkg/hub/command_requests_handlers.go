@@ -1082,7 +1082,7 @@ func (s *Server) isSingleAddressedHumanForMarkdownExecute(ctx context.Context, u
 		if m.DisplayName != "" {
 			lower := strings.ToLower(m.DisplayName)
 			recordKey(lower, m.ID)
-			if slug := strings.ToLower(strings.ReplaceAll(m.DisplayName, " ", "-")); slug != "" {
+			if slug := humanDisplaySlug(m.DisplayName); slug != "" {
 				recordKey(slug, m.ID)
 			}
 		}
@@ -1111,10 +1111,11 @@ func (s *Server) isSingleAddressedHumanForMarkdownExecute(ctx context.Context, u
 			return false
 		}
 	}
-	// Resolve unambiguous human mentions via mentionedHumanIDs (backed by
-	// buildHumanHandleIndex); the humanMentionHandles loop above is an
+	// Resolve unambiguous human mentions via mentionedHumanIDsWithAgents (backed
+	// by buildHumanHandleIndex); the humanMentionHandles loop above is an
 	// "is a human" ambiguity/fail-closed check, not identity resolution.
-	for _, uid := range mentionedHumanIDs(humanMembers, mentions, "") {
+	agentSlugs := s.resolveProjectAgentSlugs(ctx, msg.ProjectID)
+	for _, uid := range mentionedHumanIDsWithAgents(humanMembers, agentSlugs, mentions, "") {
 		addressedHumans[uid] = struct{}{}
 	}
 
