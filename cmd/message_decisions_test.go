@@ -17,6 +17,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -557,6 +559,273 @@ func TestMessageCommand_DecisionsHelpDocumentsSoftLimits(t *testing.T) {
 	assert.Contains(t, messageCmd.Long, "200 characters")
 	assert.Contains(t, messageCmd.Long, "40 characters")
 	assert.Contains(t, messageCmd.Long, "message body")
+}
+
+func TestMessageCommand_DecisionsHelpDocumentsSchemaAndHardLimits(t *testing.T) {
+	long := messageCmd.Long
+	// Schema fields and example.
+	for _, field := range []string{`"id"`, `"question"`, `"choices"`, `"label"`, `"description"`, `"default"`, `"allow_other"`} {
+		assert.Contains(t, long, field, "messageCmd.Long must document decision schema field %s", field)
+	}
+	// Hard limits sourced from pkg/messages constants.
+	assert.Contains(t, long, fmt.Sprintf("1-%d decisions", messages.MaxDecisionsPerMessage))
+	assert.Contains(t, long, fmt.Sprintf("%d-%d choices/decision", messages.MinChoicesPerDecision, messages.MaxChoicesPerDecision))
+	assert.Contains(t, long, fmt.Sprintf("id <= %d chars", messages.MaxDecisionKeyLen))
+	assert.Contains(t, long, fmt.Sprintf("question <= %d chars", messages.MaxDecisionQuestionLen))
+	assert.Contains(t, long, fmt.Sprintf("choice label <= %d chars", messages.MaxChoiceLabelLen))
+	assert.Contains(t, long, fmt.Sprintf("choice description <= %d chars", messages.MaxChoiceDescriptionLen))
+	assert.Contains(t, long, fmt.Sprintf("allow_other placeholder <= %d chars", messages.MaxOtherPlaceholderLen))
+	assert.Contains(t, long, fmt.Sprintf("normalized payload <= %d KiB", messages.MaxDecisionsPayloadBytes/1024))
+	assert.Contains(t, long, fmt.Sprintf("--attach (at most %d files)", messages.MaxAttachments))
+
+	decisionsFlag := messageCmd.Flags().Lookup("decisions")
+	require.NotNil(t, decisionsFlag)
+	assert.Contains(t, decisionsFlag.Usage, "question")
+	assert.Contains(t, decisionsFlag.Usage, "choices")
+
+	attachFlag := messageCmd.Flags().Lookup("attach")
+	require.NotNil(t, attachFlag)
+	assert.Contains(t, attachFlag.Usage, fmt.Sprintf("at most %d", messages.MaxAttachments))
+}
+
+func TestValidateDecisionLimits(t *testing.T) {
+	t.Run("at_exact_limits_accepted", func(t *testing.T) {
+		exactID := "d-" + strings.Repeat("a", messages.MaxDecisionKeyLen-2)
+		exactChoiceID := "c-" + strings.Repeat("b", messages.MaxDecisionKeyLen-2)
+		exactQ := strings.Repeat("é", messages.MaxDecisionQuestionLen)
+		exactLabel := strings.Repeat("é", messages.MaxChoiceLabelLen)
+		exactDesc := strings.Repeat("é", messages.MaxChoiceDescriptionLen)
+		exactPlaceholder := strings.Repeat("é", messages.MaxOtherPlaceholderLen)
+
+		choices := make([]interface{}, messages.MaxChoicesPerDecision)
+		choices[0] = map[string]string{
+			"id":          "  " + exactChoiceID + "  ",
+			"label":       "  " + exactLabel + "  ",
+			"description": "  " + exactDesc + "  ",
+		}
+		for i := 1; i < len(choices); i++ {
+			choices[i] = fmt.Sprintf("Option %d", i+1)
+		}
+
+		decs := make([]map[string]interface{}, messages.MaxDecisionsPerMessage)
+		decs[0] = map[string]interface{}{
+			"id":       "  " + exactID + "  ",
+			"question": "  " + exactQ + "  ",
+			"choices":  choices,
+			"allow_other": map[string]string{
+				"label":       exactLabel,
+				"description": exactDesc,
+				"placeholder": exactPlaceholder,
+			},
+		}
+		for i := 1; i < len(decs); i++ {
+			decs[i] = map[string]interface{}{
+				"id":       fmt.Sprintf("dec-%d", i+1),
+				"question": "Pick one?",
+				"choices":  []string{"Yes", "No"},
+			}
+		}
+
+		raw, err := json.Marshal(decs)
+		require.NoError(t, err)
+		require.NoError(t, validateDecisionLimits(raw))
+	})
+
+	t.Run("over_limit_cases_rejected_with_usage_error", func(t *testing.T) {
+		overID := "d-" + strings.Repeat("x", messages.MaxDecisionKeyLen-1) // MaxDecisionKeyLen + 1
+		tooManyDecs := make([]map[string]interface{}, messages.MaxDecisionsPerMessage+1)
+		for i := range tooManyDecs {
+			tooManyDecs[i] = map[string]interface{}{"question": "Q?", "choices": []string{"A"}}
+		}
+		tooManyChoices := make([]string, messages.MaxChoicesPerDecision+1)
+		for i := range tooManyChoices {
+			tooManyChoices[i] = fmt.Sprintf("Choice %d", i+1)
+		}
+
+		cases := []struct {
+			name         string
+			payload      interface{}
+			wantContains []string
+		}{
+			{
+				name: "over_limit_decision_id",
+				payload: []map[string]interface{}{
+					{"id": overID, "question": "Proceed?", "choices": []string{"Yes", "No"}},
+				},
+				wantContains: []string{overID, fmt.Sprintf("max %d", messages.MaxDecisionKeyLen)},
+			},
+			{
+				name:         "too_many_decisions",
+				payload:      tooManyDecs,
+				wantContains: []string{"too many decisions", fmt.Sprintf("max %d", messages.MaxDecisionsPerMessage)},
+			},
+			{
+				name: "over_limit_question_unnamed_decision",
+				payload: []map[string]interface{}{
+					{"question": "Short?", "choices": []string{"A"}},
+					{"question": strings.Repeat("q", messages.MaxDecisionQuestionLen+1), "choices": []string{"A"}},
+				},
+				wantContains: []string{"decision #2", "question", fmt.Sprintf("max %d", messages.MaxDecisionQuestionLen)},
+			},
+			{
+				name: "too_many_choices",
+				payload: []map[string]interface{}{
+					{"id": "pick-one", "question": "Pick?", "choices": tooManyChoices},
+				},
+				wantContains: []string{"decision pick-one", "choices", fmt.Sprintf("max %d", messages.MaxChoicesPerDecision)},
+			},
+			{
+				name: "over_limit_choice_id",
+				payload: []map[string]interface{}{
+					{
+						"id":       "pick-one",
+						"question": "Pick?",
+						"choices":  []interface{}{map[string]string{"id": strings.Repeat("c", messages.MaxDecisionKeyLen+1), "label": "Yes"}},
+					},
+				},
+				wantContains: []string{"decision pick-one", "choice 1 id", fmt.Sprintf("max %d", messages.MaxDecisionKeyLen)},
+			},
+			{
+				name: "over_limit_choice_label",
+				payload: []map[string]interface{}{
+					{
+						"id":       "pick-one",
+						"question": "Pick?",
+						"choices":  []interface{}{"Ok", strings.Repeat("l", messages.MaxChoiceLabelLen+1)},
+					},
+				},
+				wantContains: []string{"decision pick-one", "choice 2 label", fmt.Sprintf("max %d", messages.MaxChoiceLabelLen)},
+			},
+			{
+				name: "over_limit_choice_description",
+				payload: []map[string]interface{}{
+					{
+						"id":       "pick-one",
+						"question": "Pick?",
+						"choices":  []interface{}{map[string]string{"label": "Ok", "description": strings.Repeat("d", messages.MaxChoiceDescriptionLen+1)}},
+					},
+				},
+				wantContains: []string{"decision pick-one", "choice 1 description", fmt.Sprintf("max %d", messages.MaxChoiceDescriptionLen)},
+			},
+			{
+				name: "over_limit_allow_other_label",
+				payload: []map[string]interface{}{
+					{
+						"id":          "pick-one",
+						"question":    "Pick?",
+						"choices":     []string{"Ok"},
+						"allow_other": map[string]string{"label": strings.Repeat("l", messages.MaxChoiceLabelLen+1)},
+					},
+				},
+				wantContains: []string{"decision pick-one", "allow_other label", fmt.Sprintf("max %d", messages.MaxChoiceLabelLen)},
+			},
+			{
+				name: "over_limit_allow_other_description",
+				payload: []map[string]interface{}{
+					{
+						"id":          "pick-one",
+						"question":    "Pick?",
+						"choices":     []string{"Ok"},
+						"allow_other": map[string]string{"description": strings.Repeat("d", messages.MaxChoiceDescriptionLen+1)},
+					},
+				},
+				wantContains: []string{"decision pick-one", "allow_other description", fmt.Sprintf("max %d", messages.MaxChoiceDescriptionLen)},
+			},
+			{
+				name: "over_limit_allow_other_placeholder",
+				payload: []map[string]interface{}{
+					{
+						"id":          "pick-one",
+						"question":    "Pick?",
+						"choices":     []string{"Ok"},
+						"allow_other": map[string]string{"placeholder": strings.Repeat("p", messages.MaxOtherPlaceholderLen+1)},
+					},
+				},
+				wantContains: []string{"decision pick-one", "allow_other placeholder", fmt.Sprintf("max %d", messages.MaxOtherPlaceholderLen)},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw, err := json.Marshal(tc.payload)
+				require.NoError(t, err)
+				err = validateDecisionLimits(raw)
+				require.Error(t, err)
+				assert.True(t, isUsageError(err), "expected usage error, got: %v", err)
+				for _, want := range tc.wantContains {
+					assert.Contains(t, err.Error(), want)
+				}
+			})
+		}
+	})
+
+	t.Run("malformed_elements_left_to_hub", func(t *testing.T) {
+		require.NoError(t, validateDecisionLimits(json.RawMessage(`["not-an-object"]`)))
+	})
+}
+
+func TestMessageCommand_DecisionsIDLengthValidationBeforeSend(t *testing.T) {
+	t.Run("over_limit_id_rejected_locally_without_hub_call", func(t *testing.T) {
+		asked := decisionsState(t, "asker")
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv.Close)
+
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("SCION_HUB_ENDPOINT", srv.URL)
+		t.Setenv("SCION_HUB_TOKEN", "test-agent-token")
+		t.Setenv("SCION_PROJECT_ID", decisionsTestProject)
+		t.Cleanup(func() { rootCmd.SetArgs(nil) })
+
+		overID := "id-" + strings.Repeat("x", messages.MaxDecisionKeyLen-2) // MaxDecisionKeyLen + 1
+		payload, err := json.Marshal([]map[string]interface{}{
+			{"id": overID, "question": "Proceed?", "choices": []string{"Yes", "No"}},
+		})
+		require.NoError(t, err)
+
+		var execErr error
+		_, _ = captureStdoutStderr(t, func() {
+			rootCmd.SetArgs([]string{"message", "user:alice@example.com", "--decisions", string(payload)})
+			execErr = rootCmd.Execute()
+		})
+		require.Error(t, execErr)
+		assert.True(t, isUsageError(execErr), "expected usage error, got: %v", execErr)
+		assert.Contains(t, execErr.Error(), overID)
+		assert.Contains(t, execErr.Error(), fmt.Sprintf("max %d", messages.MaxDecisionKeyLen))
+		assert.Equal(t, 0, requests, "over-limit decision id must fail before calling the hub")
+		assert.Empty(t, *asked)
+	})
+
+	t.Run("at_limit_id_accepted_and_sent", func(t *testing.T) {
+		asked := decisionsState(t, "asker")
+		var got map[string]interface{}
+		hubCtx := newDecisionsHub(t, http.StatusOK, decisionsSentBody(), &got)
+
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("SCION_HUB_ENDPOINT", hubCtx.Endpoint)
+		t.Setenv("SCION_HUB_TOKEN", "test-agent-token")
+		t.Setenv("SCION_PROJECT_ID", decisionsTestProject)
+		t.Cleanup(func() { rootCmd.SetArgs(nil) })
+
+		atLimitID := "id-" + strings.Repeat("a", messages.MaxDecisionKeyLen-3) // exact MaxDecisionKeyLen
+		payload, err := json.Marshal([]map[string]interface{}{
+			{"id": atLimitID, "question": "Proceed?", "choices": []string{"Yes", "No"}},
+		})
+		require.NoError(t, err)
+
+		var execErr error
+		_, _ = captureStdoutStderr(t, func() {
+			rootCmd.SetArgs([]string{"message", "user:alice@example.com", "--decisions", string(payload)})
+			execErr = rootCmd.Execute()
+		})
+		require.NoError(t, execErr)
+		require.NotNil(t, got)
+		assert.Contains(t, got, "decisions")
+		assert.Len(t, *asked, 1)
+	})
 }
 
 // TestMessageCommand_DecisionsFileWithAttach verifies that --decisions-file

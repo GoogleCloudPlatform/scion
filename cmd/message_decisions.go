@@ -154,8 +154,62 @@ func decisionsSenderIsAgent() bool {
 	return resolveMode() == ModeAgent && os.Getenv("SCION_AGENT_NAME") != ""
 }
 
-// loadDecisionsPayload reads the decisions JSON and checks only that it is a
-// JSON array; every rule is the hub's to enforce.
+// validateDecisionLimits enforces the hub's hard decision prompt limits
+// (shared from pkg/messages/decisions.go) client-side before sending, returning
+// a usage error naming the offending decision. Malformed decision elements are
+// left to the hub, which remains the authority on full schema validation.
+func validateDecisionLimits(payload json.RawMessage) error {
+	var decisions []messages.DecisionInput
+	if err := json.Unmarshal(payload, &decisions); err != nil {
+		return nil
+	}
+	if len(decisions) > messages.MaxDecisionsPerMessage {
+		return newUsageError("too many decisions: %d (max %d)", len(decisions), messages.MaxDecisionsPerMessage)
+	}
+	for i, d := range decisions {
+		id := strings.TrimSpace(d.ID)
+		ref := id
+		if ref == "" {
+			ref = fmt.Sprintf("#%d", i+1)
+		}
+		if idLen := utf8.RuneCountInString(id); idLen > messages.MaxDecisionKeyLen {
+			return newUsageError("decision %s id is %d characters (max %d)", ref, idLen, messages.MaxDecisionKeyLen)
+		}
+		if qLen := utf8.RuneCountInString(strings.TrimSpace(d.Question)); qLen > messages.MaxDecisionQuestionLen {
+			return newUsageError("decision %s question is %d characters (max %d)", ref, qLen, messages.MaxDecisionQuestionLen)
+		}
+		if len(d.Choices) > messages.MaxChoicesPerDecision {
+			return newUsageError("decision %s has %d choices (max %d)", ref, len(d.Choices), messages.MaxChoicesPerDecision)
+		}
+		for j, ch := range d.Choices {
+			if cidLen := utf8.RuneCountInString(strings.TrimSpace(ch.ID)); cidLen > messages.MaxDecisionKeyLen {
+				return newUsageError("decision %s choice %d id is %d characters (max %d)", ref, j+1, cidLen, messages.MaxDecisionKeyLen)
+			}
+			if lLen := utf8.RuneCountInString(strings.TrimSpace(ch.Label)); lLen > messages.MaxChoiceLabelLen {
+				return newUsageError("decision %s choice %d label is %d characters (max %d)", ref, j+1, lLen, messages.MaxChoiceLabelLen)
+			}
+			if descLen := utf8.RuneCountInString(strings.TrimSpace(ch.Description)); descLen > messages.MaxChoiceDescriptionLen {
+				return newUsageError("decision %s choice %d description is %d characters (max %d)", ref, j+1, descLen, messages.MaxChoiceDescriptionLen)
+			}
+		}
+		if d.AllowOther != nil && d.AllowOther.Enabled {
+			if olLen := utf8.RuneCountInString(strings.TrimSpace(d.AllowOther.Label)); olLen > messages.MaxChoiceLabelLen {
+				return newUsageError("decision %s allow_other label is %d characters (max %d)", ref, olLen, messages.MaxChoiceLabelLen)
+			}
+			if odLen := utf8.RuneCountInString(strings.TrimSpace(d.AllowOther.Description)); odLen > messages.MaxChoiceDescriptionLen {
+				return newUsageError("decision %s allow_other description is %d characters (max %d)", ref, odLen, messages.MaxChoiceDescriptionLen)
+			}
+			if opLen := utf8.RuneCountInString(strings.TrimSpace(d.AllowOther.Placeholder)); opLen > messages.MaxOtherPlaceholderLen {
+				return newUsageError("decision %s allow_other placeholder is %d characters (max %d)", ref, opLen, messages.MaxOtherPlaceholderLen)
+			}
+		}
+	}
+	return nil
+}
+
+// loadDecisionsPayload reads the decisions JSON, checks that it is a non-empty
+// JSON array, and validates the hub's hard limits client-side before sending.
+// The hub remains the authority on full schema validation.
 func loadDecisionsPayload() (json.RawMessage, error) {
 	var raw []byte
 	switch {
@@ -182,7 +236,11 @@ func loadDecisionsPayload() (json.RawMessage, error) {
 	if len(probe) == 0 {
 		return nil, errors.New("--decisions must hold at least one decision")
 	}
-	return json.RawMessage(raw), nil
+	payload := json.RawMessage(raw)
+	if err := validateDecisionLimits(payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 var (
