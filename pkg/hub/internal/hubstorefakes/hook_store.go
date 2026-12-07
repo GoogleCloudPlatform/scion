@@ -195,6 +195,7 @@ type HookStore struct {
 	OnUpdateNotificationStateIfAcknowledged            func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
 	OnUpdateProject                                    func(ctx context.Context, project *store.Project) error
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
+	OnUpdateSkill                                      func(ctx context.Context, skill *store.Skill) error
 	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
 	OnUpdateUser                                       func(ctx context.Context, user *store.User) error
 	OnUpdateUserLastLogin                              func(ctx context.Context, id string, t time.Time) error
@@ -1076,6 +1077,13 @@ func (h *HookStore) UpsertConversationByExternalRef(ctx context.Context, conv *s
 		return h.OnUpsertConversationByExternalRef(ctx, conv)
 	}
 	return h.Store.UpsertConversationByExternalRef(ctx, conv)
+}
+
+func (h *HookStore) UpdateSkill(ctx context.Context, skill *store.Skill) error {
+	if h.OnUpdateSkill != nil && h.Fault.Active() {
+		return h.OnUpdateSkill(ctx, skill)
+	}
+	return h.Store.UpdateSkill(ctx, skill)
 }
 
 func (h *HookStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
