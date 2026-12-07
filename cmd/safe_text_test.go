@@ -52,6 +52,10 @@ func TestSafeText(t *testing.T) {
 func TestSafeMultilineText(t *testing.T) {
 	for in, want := range map[string]string{
 		"line1\nline2":                  "line1\nline2",
+		"line1\r\nline2\r\n":            "line1\nline2\n",
+		"a\r\r\nb":                      "a\uFFFD\nb",
+		"a\n\rb":                        "a\n\uFFFDb",
+		"spoof\rhidden\r\nnext":         "spoof\uFFFDhidden\nnext",
 		"Bericht über Größe — 日本\nnext": "Bericht über Größe — 日本\nnext",
 		"a\x1b]52;c;aGk=\x07b\nc":       "a\uFFFD]52;c;aGk=\uFFFDb\nc",
 		"row\nfake\trow\r":              "row\nfake\uFFFDrow\uFFFD",
