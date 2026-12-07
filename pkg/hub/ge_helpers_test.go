@@ -97,6 +97,9 @@ func (s *fakeUserStore) asStore() store.Store {
 		OnWithTx: func(_ context.Context, fn func(tx store.Store) error) error {
 			return fn(h)
 		},
+		OnLockUserRow: func(context.Context, string, bool) error {
+			return nil
+		},
 	}
 	return h
 }

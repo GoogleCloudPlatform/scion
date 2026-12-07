@@ -4238,17 +4238,52 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 					}
 				}
 			}
-			if err := ws.store.UpdateUser(ctx, user); err != nil {
+			patch := signInUserPatch{
+				activating:     activating,
+				status:         user.Status,
+				roleChanged:    roleChanged,
+				role:           user.Role,
+				idpDisplayName: proxyUser.DisplayName,
+				lastLogin:      user.LastLogin,
+			}
+			var freshUser *store.User
+			txErr := ws.store.WithTx(ctx, func(tx store.Store) error {
+				if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
+					return err
+				}
+				fresh, err := tx.GetUser(ctx, user.ID)
+				if err != nil {
+					return err
+				}
+				if fresh.Status == store.UserStatusSuspended {
+					return ErrUserSuspended
+				}
+				applySignInUserPatch(fresh, patch)
+				if err := tx.UpdateUser(ctx, fresh); err != nil {
+					return err
+				}
+				freshUser = fresh
+				return nil
+			})
+			if errors.Is(txErr, ErrUserSuspended) {
+				ws.logger().Warn("Proxy auth: user is suspended", "email", proxyUser.Email, "user_id", user.ID)
+				ws.serveSuspendedResponse(w, r, proxyUser.Email)
+				return
+			}
+			if txErr != nil {
 				if activating {
 					// The stored row is still invited: issue no token or
 					// session for it (mirrors provisionUser).
-					ws.logger().Error("Proxy auth: failed to activate invited user", "email", proxyUser.Email, "user_id", user.ID, "error", err)
+					ws.logger().Error("Proxy auth: failed to activate invited user", "email", proxyUser.Email, "user_id", user.ID, "error", txErr)
 					http.Error(w, "internal server error", http.StatusInternalServerError)
 					return
 				}
-				ws.logger().Warn("Failed to update user via proxy auth", "email", proxyUser.Email, "error", err)
+				ws.logger().Warn("Failed to update user via proxy auth", "email", proxyUser.Email, "error", txErr)
 				syncGrants = false
 			} else {
+				if freshUser != nil {
+					user = freshUser
+				}
 				if activating {
 					LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, proxyUser.Email, "", user.ID, proxyUser.Email, nil)
 				}
@@ -4752,17 +4787,53 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
-		if err := ws.store.UpdateUser(ctx, user); err != nil {
+		patch := signInUserPatch{
+			activating:     activating,
+			status:         user.Status,
+			roleChanged:    roleChanged,
+			role:           user.Role,
+			idpDisplayName: userInfo.DisplayName,
+			idpAvatarURL:   userInfo.AvatarURL,
+			lastLogin:      user.LastLogin,
+		}
+		var freshUser *store.User
+		txErr := ws.store.WithTx(ctx, func(tx store.Store) error {
+			if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
+				return err
+			}
+			fresh, err := tx.GetUser(ctx, user.ID)
+			if err != nil {
+				return err
+			}
+			if fresh.Status == store.UserStatusSuspended {
+				return ErrUserSuspended
+			}
+			applySignInUserPatch(fresh, patch)
+			if err := tx.UpdateUser(ctx, fresh); err != nil {
+				return err
+			}
+			freshUser = fresh
+			return nil
+		})
+		if errors.Is(txErr, ErrUserSuspended) {
+			ws.logger().Warn("login rejected: user is suspended", "email", userInfo.Email)
+			http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+			return
+		}
+		if txErr != nil {
 			if activating {
 				// The stored row is still invited: issue no token or
 				// session for it (mirrors provisionUser).
-				ws.logger().Error("Failed to activate invited user on login", "error", err)
+				ws.logger().Error("Failed to activate invited user on login", "error", txErr)
 				http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 				return
 			}
-			ws.logger().Warn("Failed to update user on login", "email", userInfo.Email, "error", err)
+			ws.logger().Warn("Failed to update user on login", "email", userInfo.Email, "error", txErr)
 			syncGrants = false
 		} else {
+			if freshUser != nil {
+				user = freshUser
+			}
 			if activating {
 				LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, userInfo.Email, "", user.ID, userInfo.Email, nil)
 			}

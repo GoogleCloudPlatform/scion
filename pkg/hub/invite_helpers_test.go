@@ -24,6 +24,7 @@ import (
 func newInviteFlowStore() *inviteFlowStore {
 	s := &inviteFlowStore{users: make(map[string]*store.User)}
 	s.hook = &hubstorefakes.HookStore{
+		OnGetUser:                      s.GetUser,
 		OnGetUserByEmail:               s.GetUserByEmail,
 		OnCreateUser:                   s.CreateUser,
 		OnUpdateUser:                   s.UpdateUser,
@@ -47,6 +48,13 @@ type inviteFlowStore struct {
 }
 
 func (s *inviteFlowStore) asStore() store.Store { return s.hook }
+
+func (s *inviteFlowStore) GetUser(_ context.Context, id string) (*store.User, error) {
+	if u, ok := s.users[id]; ok {
+		return u, nil
+	}
+	return nil, store.ErrNotFound
+}
 
 func (s *inviteFlowStore) GetUserByEmail(_ context.Context, email string) (*store.User, error) {
 	for _, u := range s.users {

@@ -160,6 +160,17 @@ func newTestLoginStore() *testLoginStore {
 		OnCreateMutationAudit: func(context.Context, *store.MutationAuditRecord) error {
 			return nil
 		},
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			if s.errOnLookup != nil {
+				return nil, s.errOnLookup
+			}
+			for _, u := range s.users {
+				if u.ID == id {
+					return u, nil
+				}
+			}
+			return nil, store.ErrNotFound
+		},
 		OnGetUserByEmail: func(_ context.Context, email string) (*store.User, error) {
 			if s.errOnLookup != nil {
 				return nil, s.errOnLookup

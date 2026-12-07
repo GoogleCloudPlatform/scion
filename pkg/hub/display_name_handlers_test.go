@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -272,6 +273,28 @@ func TestDisplayName_LiveRowFreshness(t *testing.T) {
 		alice.DisplayName = "Fresh Row Name"
 		require.NoError(t, s.UpdateUser(ctx, alice))
 
+		// Direct UnifiedAuthMiddleware check (P1-Opt-1): a handler reading
+		// GetUserIdentityFromContext(r.Context()).DisplayName() directly
+		// (without calling loadUserProfile) sees the live row name even when
+		// authenticated with the stale JWT.
+		var middlewareDisplayName string
+		mw := UnifiedAuthMiddleware(AuthConfig{
+			UserTokenSvc: srv.userTokenService,
+			UserStore:    s,
+		})
+		mwHandler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := GetUserIdentityFromContext(r.Context())
+			require.NotNil(t, u)
+			middlewareDisplayName = u.DisplayName()
+			w.WriteHeader(http.StatusOK)
+		}))
+		reqMW := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+		reqMW.Header.Set("Authorization", "Bearer "+accessToken)
+		recMW := httptest.NewRecorder()
+		mwHandler.ServeHTTP(recMW, reqMW)
+		require.Equal(t, http.StatusOK, recMW.Code, recMW.Body.String())
+		assert.Equal(t, "Fresh Row Name", middlewareDisplayName)
+
 		// GET /api/v1/auth/me with the old access token returns the fresh row name.
 		recMe := doRequestWithToken(t, srv, accessToken, http.MethodGet, "/api/v1/auth/me", nil)
 		require.Equal(t, http.StatusOK, recMe.Code, recMe.Body.String())
@@ -355,5 +378,405 @@ func TestDisplayName_LiveRowFreshness(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(rawJS2), &env2))
 		require.NotNil(t, env2.User)
 		assert.Equal(t, "Context Row Name", env2.User.Name)
+	})
+}
+
+// wrapStoreBeforeSignInTx wraps base so that beforeWithTx fires once right
+// before the first WithTx call (simulating a concurrent mutation landing
+// between the initial GetUserByEmail read and the transactional persist), and
+// records whether LockUserRow(id, exclusive=true) was called inside the tx.
+func wrapStoreBeforeSignInTx(base store.Store, beforeWithTx func()) (store.Store, *bool) {
+	var fired bool
+	var lockedExclusive bool
+	var wrapTx func(tx store.Store) store.Store
+	wrapTx = func(tx store.Store) store.Store {
+		return &hubstorefakes.HookStore{
+			Store: tx,
+			OnLockUserRow: func(ctx context.Context, id string, exclusive bool) error {
+				if exclusive {
+					lockedExclusive = true
+				}
+				return tx.LockUserRow(ctx, id, exclusive)
+			},
+		}
+	}
+	wrapped := &hubstorefakes.HookStore{
+		Store: base,
+		OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+			if !fired && beforeWithTx != nil {
+				fired = true
+				beforeWithTx()
+			}
+			return base.WithTx(ctx, func(tx store.Store) error {
+				return fn(wrapTx(tx))
+			})
+		},
+	}
+	return wrapped, &lockedExclusive
+}
+
+func TestSignInDisplayName_LostUpdateAndBackfill(t *testing.T) {
+	t.Run("W5 applyLiveSignInPolicy: concurrent PATCH rename wins over active sign-in", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		alice := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000001",
+			Email:       "w5-race@example.com",
+			DisplayName: "Old Name",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, alice))
+
+		// Initial read before sign-in policy runs (stale snapshot).
+		staleRead, err := s.GetUserByEmail(ctx, alice.Email)
+		require.NoError(t, err)
+
+		// Hook fires a real PATCH /api/v1/users/{id} rename right before
+		// applyLiveSignInPolicy enters its WithTx persist.
+		hookedStore, lockedExclusive := wrapStoreBeforeSignInTx(s, func() {
+			rec := doRequestAsUser(t, srv, alice, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+				"displayName": "Renamed By User",
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
+		deps := srv.signInPolicyDeps()
+		deps.withTx = hookedStore.WithTx
+
+		got, err := applyLiveSignInPolicy(ctx, deps, staleRead, "IdP Stale Name", "", true, signInPolicyPersistOpts{AlwaysPersist: true})
+		require.NoError(t, err)
+		assert.True(t, *lockedExclusive, "expected LockUserRow(id, exclusive=true) inside WithTx")
+		assert.Equal(t, "Renamed By User", got.DisplayName)
+		assert.False(t, got.LastLogin.IsZero())
+
+		persisted, err := s.GetUser(ctx, alice.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Renamed By User", persisted.DisplayName)
+	})
+
+	t.Run("W5 applyLiveSignInPolicy: concurrent PATCH rename beats empty-name IdP backfill", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		alice := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000002",
+			Email:       "w5-race-empty@example.com",
+			DisplayName: "",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, alice))
+
+		staleRead, err := s.GetUserByEmail(ctx, alice.Email)
+		require.NoError(t, err)
+
+		hookedStore, lockedExclusive := wrapStoreBeforeSignInTx(s, func() {
+			rec := doRequestAsUser(t, srv, alice, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+				"displayName": "User Beat Backfill",
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
+		deps := srv.signInPolicyDeps()
+		deps.withTx = hookedStore.WithTx
+
+		got, err := applyLiveSignInPolicy(ctx, deps, staleRead, "IdP Backfill", "", true, signInPolicyPersistOpts{AlwaysPersist: true})
+		require.NoError(t, err)
+		assert.True(t, *lockedExclusive)
+		assert.Equal(t, "User Beat Backfill", got.DisplayName)
+
+		persisted, err := s.GetUser(ctx, alice.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "User Beat Backfill", persisted.DisplayName)
+	})
+
+	t.Run("W5 applyLiveSignInPolicy: empty name still backfilled from IdP", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		alice := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000003",
+			Email:       "w5-backfill@example.com",
+			DisplayName: "",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, alice))
+
+		readRow, err := s.GetUserByEmail(ctx, alice.Email)
+		require.NoError(t, err)
+
+		got, err := applyLiveSignInPolicy(ctx, srv.signInPolicyDeps(), readRow, "IdP Backfill Name", "https://example.com/a.png", true, signInPolicyPersistOpts{AlwaysPersist: true})
+		require.NoError(t, err)
+		assert.Equal(t, "IdP Backfill Name", got.DisplayName)
+		assert.Equal(t, "https://example.com/a.png", got.AvatarURL)
+
+		persisted, err := s.GetUser(ctx, alice.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "IdP Backfill Name", persisted.DisplayName)
+		assert.Equal(t, "https://example.com/a.png", persisted.AvatarURL)
+	})
+
+	t.Run("W5 applyLiveSignInPolicy: invited to active gets IdP name", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		invited := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000004",
+			Email:       "w5-invited@example.com",
+			DisplayName: "Admin Invite Name",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusInvited,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, invited))
+
+		readRow, err := s.GetUserByEmail(ctx, invited.Email)
+		require.NoError(t, err)
+
+		got, err := applyLiveSignInPolicy(ctx, srv.signInPolicyDeps(), readRow, "IdP Real Name", "", true, signInPolicyPersistOpts{AlwaysPersist: true})
+		require.NoError(t, err)
+		assert.Equal(t, store.UserStatusActive, got.Status)
+		assert.Equal(t, "IdP Real Name", got.DisplayName)
+
+		persisted, err := s.GetUser(ctx, invited.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.UserStatusActive, persisted.Status)
+		assert.Equal(t, "IdP Real Name", persisted.DisplayName)
+	})
+
+	t.Run("W5 applyLiveSignInPolicy: concurrent suspension is rejected and preserved", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		alice := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000005",
+			Email:       "w5-suspend-race@example.com",
+			DisplayName: "Alice",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, alice))
+
+		staleRead, err := s.GetUserByEmail(ctx, alice.Email)
+		require.NoError(t, err)
+
+		hookedStore, _ := wrapStoreBeforeSignInTx(s, func() {
+			u, err := s.GetUser(ctx, alice.ID)
+			require.NoError(t, err)
+			u.Status = store.UserStatusSuspended
+			require.NoError(t, s.UpdateUser(ctx, u))
+		})
+
+		deps := srv.signInPolicyDeps()
+		deps.withTx = hookedStore.WithTx
+
+		_, err = applyLiveSignInPolicy(ctx, deps, staleRead, "Alice", "", true, signInPolicyPersistOpts{AlwaysPersist: true})
+		assert.ErrorIs(t, err, ErrUserSuspended)
+
+		persisted, err := s.GetUser(ctx, alice.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.UserStatusSuspended, persisted.Status)
+	})
+
+	t.Run("W3 proxyAuthMiddleware: concurrent rename wins, empty backfills, invited gets IdP name", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		// 1. Concurrent rename during active proxy login.
+		alice := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000006",
+			Email:       "w3-proxy-race@example.com",
+			DisplayName: "Old Proxy Name",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, alice))
+
+		hookedStore, lockedExclusive := wrapStoreBeforeSignInTx(s, func() {
+			rec := doRequestAsUser(t, srv, alice, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+				"displayName": "Renamed During Proxy Login",
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
+		ws := newTestWebServer(t, WebServerConfig{
+			AuthMode: "proxy",
+			ProxyAuthenticator: &mockProxyAuthenticator{
+				user: &ProxyUserInfo{Subject: "sub-w3-1", Email: alice.Email, DisplayName: "IdP Proxy Name"},
+			},
+		})
+		ws.SetStore(hookedStore)
+		ws.SetAccessSettingsProvider(srv)
+
+		req := httptest.NewRequest(http.MethodGet, "/projects", nil)
+		rec := httptest.NewRecorder()
+		ws.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.True(t, *lockedExclusive, "proxyAuthMiddleware must call LockUserRow(id, exclusive=true)")
+
+		persisted, err := s.GetUser(ctx, alice.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Renamed During Proxy Login", persisted.DisplayName)
+
+		// 2. Empty name backfills from IdP.
+		emptyUser := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000007",
+			Email:       "w3-proxy-empty@example.com",
+			DisplayName: "",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, emptyUser))
+
+		wsEmpty := newTestWebServer(t, WebServerConfig{
+			AuthMode: "proxy",
+			ProxyAuthenticator: &mockProxyAuthenticator{
+				user: &ProxyUserInfo{Subject: "sub-w3-2", Email: emptyUser.Email, DisplayName: "Proxy Backfill Name"},
+			},
+		})
+		wsEmpty.SetStore(s)
+		wsEmpty.SetAccessSettingsProvider(srv)
+		recEmpty := httptest.NewRecorder()
+		wsEmpty.Handler().ServeHTTP(recEmpty, httptest.NewRequest(http.MethodGet, "/projects", nil))
+		require.Equal(t, http.StatusOK, recEmpty.Code)
+
+		persistedEmpty, err := s.GetUser(ctx, emptyUser.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Proxy Backfill Name", persistedEmpty.DisplayName)
+
+		// 3. Invited -> active gets IdP name.
+		invitedUser := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000008",
+			Email:       "w3-proxy-invited@example.com",
+			DisplayName: "Proxy Invite Placeholder",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusInvited,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, invitedUser))
+
+		wsInv := newTestWebServer(t, WebServerConfig{
+			AuthMode: "proxy",
+			ProxyAuthenticator: &mockProxyAuthenticator{
+				user: &ProxyUserInfo{Subject: "sub-w3-3", Email: invitedUser.Email, DisplayName: "Proxy IdP Real Name"},
+			},
+		})
+		wsInv.SetStore(s)
+		wsInv.SetAccessSettingsProvider(srv)
+		recInv := httptest.NewRecorder()
+		wsInv.Handler().ServeHTTP(recInv, httptest.NewRequest(http.MethodGet, "/projects", nil))
+		require.Equal(t, http.StatusOK, recInv.Code)
+
+		persistedInv, err := s.GetUser(ctx, invitedUser.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.UserStatusActive, persistedInv.Status)
+		assert.Equal(t, "Proxy IdP Real Name", persistedInv.DisplayName)
+	})
+
+	t.Run("W4 handleOAuthCallback: concurrent rename wins, empty backfills, invited gets IdP name", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		runOAuth := func(t *testing.T, st store.Store, sub, email, idpName string) {
+			t.Helper()
+			ws := newTestWebServer(t, WebServerConfig{BaseURL: "http://localhost:8080"})
+			ws.SetStore(st)
+			ws.SetAccessSettingsProvider(srv)
+			ws.SetOAuthService(NewOAuthService(OAuthConfig{
+				Web: OAuthClientConfig{
+					Google: OAuthProviderConfig{ClientID: "test-client-id", ClientSecret: "test-client-secret"},
+				},
+			}, nil))
+			ws.oauthService.httpClient = &http.Client{
+				Transport: &mockOAuthTransport{
+					tokenJSON:    `{"access_token":"mock-token","token_type":"Bearer","expires_in":3600}`,
+					userinfoJSON: `{"id":"` + sub + `","email":"` + email + `","verified_email":true,"name":"` + idpName + `"}`,
+				},
+			}
+
+			reqSetup := httptest.NewRequest(http.MethodGet, "/auth/login/google", nil)
+			recSetup := httptest.NewRecorder()
+			sess, err := ws.sessionStore.Get(reqSetup, webSessionName)
+			require.NoError(t, err)
+			state := "state-" + sub
+			sess.Values[sessKeyOAuthState] = state
+			require.NoError(t, sess.Save(reqSetup, recSetup))
+
+			reqCB := httptest.NewRequest(http.MethodGet, "/auth/callback/google?code=test-code&state="+state, nil)
+			for _, c := range recSetup.Result().Cookies() {
+				reqCB.AddCookie(c)
+			}
+			recCB := httptest.NewRecorder()
+			ws.Handler().ServeHTTP(recCB, reqCB)
+			require.Equal(t, http.StatusFound, recCB.Code)
+			require.Equal(t, "/", recCB.Result().Header.Get("Location"))
+		}
+
+		// 1. Concurrent rename during active OAuth callback.
+		alice := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000009",
+			Email:       "w4-oauth-race@example.com",
+			DisplayName: "Old OAuth Name",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, alice))
+
+		hookedStore, lockedExclusive := wrapStoreBeforeSignInTx(s, func() {
+			rec := doRequestAsUser(t, srv, alice, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+				"displayName": "Renamed During OAuth Login",
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
+		runOAuth(t, hookedStore, "sub-w4-1", alice.Email, "IdP OAuth Name")
+		assert.True(t, *lockedExclusive, "handleOAuthCallback must call LockUserRow(id, exclusive=true)")
+
+		persisted, err := s.GetUser(ctx, alice.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Renamed During OAuth Login", persisted.DisplayName)
+
+		// 2. Empty name backfills from IdP.
+		emptyUser := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000010",
+			Email:       "w4-oauth-empty@example.com",
+			DisplayName: "",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, emptyUser))
+
+		runOAuth(t, s, "sub-w4-2", emptyUser.Email, "OAuth Backfill Name")
+		persistedEmpty, err := s.GetUser(ctx, emptyUser.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "OAuth Backfill Name", persistedEmpty.DisplayName)
+
+		// 3. Invited -> active gets IdP name.
+		invitedUser := &store.User{
+			ID:          "22222222-0000-4000-8000-000000000011",
+			Email:       "w4-oauth-invited@example.com",
+			DisplayName: "OAuth Invite Placeholder",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusInvited,
+			Created:     time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, invitedUser))
+
+		runOAuth(t, s, "sub-w4-3", invitedUser.Email, "OAuth IdP Real Name")
+		persistedInv, err := s.GetUser(ctx, invitedUser.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.UserStatusActive, persistedInv.Status)
+		assert.Equal(t, "OAuth IdP Real Name", persistedInv.DisplayName)
 	})
 }

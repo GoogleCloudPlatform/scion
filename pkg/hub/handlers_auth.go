@@ -1865,6 +1865,7 @@ func (s *Server) signInPolicyDeps() signInPolicyDeps {
 			// demote when AdminEmails is nil/empty.
 			return s.getUserRole(ctx, email, currentRole, userID)
 		},
+		withTx:                  s.store.WithTx,
 		UpdateUser:              s.store.UpdateUser,
 		ensureSuperAdminBinding: s.ensureSuperAdminBinding,
 		deleteSuperAdminBinding: s.deleteSuperAdminBinding,
