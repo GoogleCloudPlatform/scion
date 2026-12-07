@@ -532,7 +532,7 @@ func (s *Server) handleWaitForMessages(ctx context.Context, req *mcp.CallToolReq
 
 	wRes, err := s.backend.Watch(watchCtx, auth.Credential, in.ConversationID, watchOpts)
 	if err != nil {
-		if shutdownTriggered.Load() || (s.shuttingDown.Load() && watchCtx.Err() != nil) {
+		if shutdownTriggered.Load() || (s.shuttingDown.Load() && watchCtx.Err() != nil) || isHubShuttingDownError(err) {
 			out := WaitForMessagesOutput{
 				Messages:   []MessageDTO{},
 				NextCursor: cursor,
@@ -642,6 +642,25 @@ func isUnsupportedTailError(err error) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(apiErr.Message), "invalid 'start' parameter")
+}
+
+// hubShuttingDownMessage is the error message emitted by the Hub's
+// refuseDuringShutdown middleware (pkg/hub/shutdown_state.go,
+// writeShuttingDownWithMessageID) on HTTP 503 with code "unavailable".
+const hubShuttingDownMessage = "the server is shutting down; retry shortly"
+
+// isHubShuttingDownError reports whether err is the Hub's structured HTTP 503
+// shutdown refusal. Non-shutdown 503 responses (e.g., proxy/LB errors or
+// unavailable backends) return false so they still surface as tool errors.
+func isHubShuttingDownError(err error) bool {
+	var apiErr *apiclient.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusServiceUnavailable &&
+		!apiErr.NonJSONBody &&
+		apiErr.Code == apiclient.ErrCodeUnavailable &&
+		apiErr.Message == hubShuttingDownMessage
 }
 
 func toolErrorResult(msg string) *mcp.CallToolResult {

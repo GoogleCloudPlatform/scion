@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1007,6 +1008,177 @@ func runP2ShutdownWithoutCursor(t *testing.T, mode mcpMode) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("mode=%s: cursorless wait_for_messages did not end on shutdown", mode)
+	}
+}
+
+// TestIntegration_P2_HubBeginShutdownBetweenWatchCalls deterministically
+// reproduces the interleaving where hubSrv.BeginShutdown() fires after the
+// call-start head-capture /watch completes and before the blocking /watch
+// reaches the Hub (without mcpSrv.BeginShutdown() having run yet). This tests
+// the real pkg/hub refuseDuringShutdown 503 contract end-to-end.
+func TestIntegration_P2_HubBeginShutdownBetweenWatchCalls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	hubSrv, st, ops := newIntegrationHub(t)
+	setMCPServerExperiment(t, ctx, st, ops, true)
+
+	user := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "hub-shut-between@example.com",
+		DisplayName: "Hub Shut Between",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	hubMemberRole, err := st.GetRoleDefinitionByName(ctx, "hub-member", store.RoleScopeSystem)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName: %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    "user",
+		PrincipalID:      user.ID,
+		RoleDefinitionID: hubMemberRole.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        user.ID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding: %v", err)
+	}
+
+	userJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      user.ID,
+		Email:       user.Email,
+		DisplayName: user.DisplayName,
+		Role:        user.Role,
+		ClientType:  hub.ClientTypeCLI,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+
+	hubHandler := hubSrv.Handler()
+	inProcHub := &http.Client{Transport: &mcpserver.InProcessTransport{Handler: hubHandler}}
+	userHub, err := hubclient.New("http://in-process",
+		hubclient.WithHTTPClient(inProcHub),
+		hubclient.WithBearerToken(userJWT),
+		hubclient.WithTransportAuth(nil, 0),
+	)
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+	proj, err := userHub.Projects().Create(ctx, &hubclient.CreateProjectRequest{Name: "Hub Shut Between Proj", Slug: "hub-shut-between-proj"})
+	if err != nil {
+		t.Fatalf("Projects.Create: %v", err)
+	}
+	agent := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "hub-shut-between-agent",
+		Name:            "hub-shut-between-agent",
+		ProjectID:       proj.ID,
+		OwnerID:         user.ID,
+		CreatedBy:       user.ID,
+		RuntimeBrokerID: uuid.NewString(),
+		Phase:           "running",
+		MessageMode:     "project",
+		RunID:           "run-hub-shut-between-1",
+	}
+	if err := st.CreateAgent(ctx, agent); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	sendResp, err := userHub.ProjectAgents(proj.ID).SendStructuredMessageWithOptions(ctx, agent.Slug, &messages.StructuredMessage{
+		Version: messages.Version,
+		Msg:     "initial message before hub shutdown race",
+		Type:    messages.TypeInstruction,
+	}, hubclient.SendMessageOptions{})
+	if err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+	headWatch, err := userHub.Conversations().Watch(ctx, sendResp.ConversationID, hubclient.WatchOptions{
+		Filter:    "others",
+		Immediate: true,
+	})
+	if err != nil || headWatch.NextCursor == "" {
+		t.Fatalf("initial head Watch: res=%+v err=%v", headWatch, err)
+	}
+	wantHeadCursor := headWatch.NextCursor
+
+	var shutdownInjected atomic.Int32
+	interceptingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/watch") {
+			waitParam := r.URL.Query().Get("wait")
+			if waitParam != "0" && waitParam != "0s" {
+				if shutdownInjected.Add(1) == 1 {
+					hubSrv.BeginShutdown()
+				}
+			}
+		}
+		hubHandler.ServeHTTP(w, r)
+	})
+
+	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		HubBaseURL: "http://in-process",
+		Transport:  &mcpserver.InProcessTransport{Handler: interceptingHandler},
+		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, name string) (bool, error) {
+			return hubSrv.ExperimentEnabled(name), nil
+		},
+		DisableTransportAuth: true,
+	})
+	mcpSrv, err := mcpserver.New(mcpserver.Options{
+		Backend:                backend,
+		MaxStreamsPerPrincipal: 2,
+	})
+	if err != nil {
+		t.Fatalf("mcpserver.New: %v", err)
+	}
+	ts := httptest.NewServer(mcpSrv.Handler())
+	defer ts.Close()
+
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "p2-hub-shut-between-client", Version: "1.0"}, nil)
+	sess, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: ts.URL + "/mcp",
+		HTTPClient: &http.Client{
+			Transport: &headerRoundTripper{
+				base:    &http.Transport{DisableKeepAlives: true},
+				headers: map[string]string{"Authorization": "Bearer " + userJWT},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "wait_for_messages",
+		Arguments: map[string]any{
+			"conversation_id": sendResp.ConversationID,
+			"timeout_seconds": 30,
+		},
+	})
+	if err != nil {
+		t.Fatalf("wait_for_messages returned transport error: %v", err)
+	}
+	if res == nil || res.IsError {
+		t.Fatalf("wait_for_messages returned tool error when Hub began shutdown between /watch calls: %+v", res)
+	}
+	if shutdownInjected.Load() != 1 {
+		t.Fatalf("expected hubSrv.BeginShutdown to be injected once on blocking /watch, got %d", shutdownInjected.Load())
+	}
+	var out mcpserver.WaitForMessagesOutput
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+		t.Fatalf("unmarshal WaitForMessagesOutput: %v", err)
+	}
+	if len(out.Messages) != 0 {
+		t.Fatalf("expected empty Messages, got %+v", out.Messages)
+	}
+	if out.NextCursor != wantHeadCursor {
+		t.Fatalf("NextCursor = %q, want call-start head %q", out.NextCursor, wantHeadCursor)
+	}
+	if !out.TimedOut || out.Truncated {
+		t.Fatalf("got TimedOut=%v Truncated=%v, want TimedOut=true Truncated=false", out.TimedOut, out.Truncated)
 	}
 }
 
