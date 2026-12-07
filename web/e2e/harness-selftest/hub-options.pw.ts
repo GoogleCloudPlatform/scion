@@ -21,6 +21,9 @@
  * hub.
  *
  * Checked:
+ * - every startHub mode (default and testIdentities) runs both `test-infra
+ *   mark` and `server start` in a fresh temporary HOME with caller SCION_*
+ *   variables scrubbed;
  * - with testIdentities and runtimeBroker, the test infrastructure marker
  *   is written to the same database before the server starts, and the
  *   server runs the co-located broker on loopback with --auto-provide
@@ -61,8 +64,10 @@ import {
 
 interface Invocation {
   pid: number;
+  cwd: string;
   argv: string[];
   env: Record<string, string | undefined>;
+  scionKeys: string[];
 }
 
 /** Environment keys the stand-in records. */
@@ -84,7 +89,13 @@ import * as http from 'node:http';
 const argv = process.argv.slice(2);
 const env = {};
 for (const key of ${JSON.stringify(RECORDED_ENV)}) env[key] = process.env[key];
-fs.appendFileSync(process.env.HARNESS_SELFTEST_LOG, JSON.stringify({ pid: process.pid, argv, env }) + '\\n');
+const scionKeys = Object.keys(process.env)
+  .filter((key) => key.toUpperCase().startsWith('SCION_'))
+  .sort();
+fs.appendFileSync(
+  process.env.HARNESS_SELFTEST_LOG,
+  JSON.stringify({ pid: process.pid, cwd: process.cwd(), argv, env, scionKeys }) + '\\n'
+);
 if (argv[0] === 'server' && argv[1] === 'test-infra') {
   console.log('marked');
   process.exit(0);
@@ -242,7 +253,7 @@ test('runtimeBroker with testIdentities marks the database before the server sta
   expect(start.env.SCION_CLI_MODE).toBe('human');
 });
 
-test('a default hub is a member-level test hub, marked before it starts, on the caller HOME', async () => {
+test('a default hub is a member-level test hub, marked before it starts, with an isolated HOME', async () => {
   const state = await startHub({ build: false, binary, stateFile });
   const calls = invocations();
   expect(calls.map((c) => c.argv.slice(0, 3).join(' '))).toEqual([
@@ -258,9 +269,70 @@ test('a default hub is a member-level test hub, marked before it starts, on the 
   expect(start.argv).toContain(`--test-mode=member:${String(state.hubId)}`);
   expect(start.env.SCION_SERVER_HUB_HUBID).toBe(state.hubId);
   expect(start.env.SCION_SERVER_HUB_CLASS).toBe('test');
-  expect(state.homeDir).toBeUndefined();
-  expect(start.env.HOME).toBe(process.env.HOME);
+  expect(state.homeDir).toBe(path.join(state.dbDir, 'home'));
+  expect(mark.env.HOME).toBe(state.homeDir);
+  expect(start.env.HOME).toBe(state.homeDir);
+  expect(start.env.HOME).not.toBe(process.env.HOME);
+  expect(fs.realpathSync(mark.cwd)).toBe(fs.realpathSync(state.homeDir!));
+  expect(fs.realpathSync(start.cwd)).toBe(fs.realpathSync(state.homeDir!));
 });
+
+for (const mode of [
+  { name: 'default mode', options: {} },
+  { name: 'testIdentities mode', options: { testLogin: false, testIdentities: true } },
+] as const) {
+  test(`isolates HOME and scrubs caller SCION_* env in ${mode.name}`, async () => {
+    const callerHome = path.join(dir, 'caller-home');
+    const callerScionDir = path.join(callerHome, '.scion');
+    fs.mkdirSync(callerScionDir, { recursive: true });
+    fs.writeFileSync(path.join(callerScionDir, 'settings.json'), '{"sentinel":true}\n');
+
+    const prevHome = process.env.HOME;
+    const prevHubEndpoint = process.env.SCION_HUB_ENDPOINT;
+    const prevLeak = process.env.SCION_SELFTEST_CALLER_LEAK;
+    const prevLowerLeak = process.env.scion_selftest_lower_leak;
+    try {
+      process.env.HOME = callerHome;
+      process.env.SCION_HUB_ENDPOINT = 'https://caller.invalid';
+      process.env.SCION_SELFTEST_CALLER_LEAK = 'should-not-reach-hub';
+      process.env.scion_selftest_lower_leak = 'should-not-reach-hub';
+
+      const state = await startHub({
+        ...mode.options,
+        build: false,
+        binary,
+        stateFile,
+      });
+
+      const calls = invocations();
+      expect(calls).toHaveLength(2);
+      expect(state.homeDir).toBe(path.join(state.dbDir, 'home'));
+      expect(state.homeDir).not.toBe(callerHome);
+      expect(fs.existsSync(path.join(state.homeDir!, '.scion', 'settings.json'))).toBe(false);
+
+      for (const call of calls) {
+        expect(call.env.HOME).toBe(state.homeDir);
+        expect(call.env.HOME).not.toBe(callerHome);
+        expect(fs.realpathSync(call.cwd)).toBe(fs.realpathSync(state.homeDir!));
+        expect(call.scionKeys).toEqual([
+          'SCION_CLI_MODE',
+          'SCION_SERVER_HUB_CLASS',
+          'SCION_SERVER_HUB_HUBID',
+        ]);
+      }
+      expect(fs.readdirSync(callerHome)).toEqual(['.scion']);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevHubEndpoint === undefined) delete process.env.SCION_HUB_ENDPOINT;
+      else process.env.SCION_HUB_ENDPOINT = prevHubEndpoint;
+      if (prevLeak === undefined) delete process.env.SCION_SELFTEST_CALLER_LEAK;
+      else process.env.SCION_SELFTEST_CALLER_LEAK = prevLeak;
+      if (prevLowerLeak === undefined) delete process.env.scion_selftest_lower_leak;
+      else process.env.scion_selftest_lower_leak = prevLowerLeak;
+    }
+  });
+}
 
 test('without runtimeBroker the server runs no broker', async () => {
   const state = await startHub({
