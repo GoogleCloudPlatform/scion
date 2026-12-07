@@ -1693,6 +1693,119 @@ for sig_case in "INT:130" "TERM:143"; do
   check_eq "step-log cleanup on SIG${sig_name}: no temp file left behind" "" "${leftover}"
 done
 
+# ---------------------------------------------------------------------------
+# cloud-build unlisted-images warning (ptone/scion#4565)
+# ---------------------------------------------------------------------------
+
+# Separate stdout/stderr helper to verify the warning goes to stderr only.
+OUT_STDOUT=""
+OUT_STDERR=""
+run_bi_split() {
+  local repo="$1"
+  shift
+  : > "${TMP}/ctr.log"
+  : > "${TMP}/env.log"
+  touch "${TMP}/present"
+  set +e
+  (
+    cd "${TMP}" && env -i PATH="${RUN_PATH:-${STUBBIN}}:${TOOLBIN}" HOME="${TMP}/home" TMPDIR="${TMP}" \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GCLOUD_PROJECT=p \
+      STUB_CTR_LOG="${TMP}/ctr.log" STUB_PRESENT="${TMP}/present" STUB_ENV_LOG="${TMP}/env.log" \
+      ${RUN_ENV[@]+"${RUN_ENV[@]}"} \
+      bash "${repo}/image-build/scripts/build-images.sh" "$@"
+  ) >"${TMP}/split.out" 2>"${TMP}/split.err"
+  RC=$?
+  set -e
+  OUT_STDOUT="$(cat "${TMP}/split.out")"
+  OUT_STDERR="$(cat "${TMP}/split.err")"
+}
+
+# 1. Extra images in config warn on stderr (non-fatal, stdout unchanged).
+present
+run_bi_split "${OFF}" --builder cloud-build --target thick-prep --registry reg.example/p --dry-run
+check_rc "unlisted-images: cloud-build thick-prep exit 0" 0 "${RC}"
+check_contains "unlisted-images: thick-prep warns on stderr" "Warning: image-build/cloudbuild-thick.yaml for --target thick-prep also builds image(s) not in the per-image step list:" "${OUT_STDERR}"
+check_contains "unlisted-images: thick-prep names scion-base" "scion-base" "${OUT_STDERR}"
+check_contains "unlisted-images: thick-prep names scion-hub-dev" "scion-hub-dev" "${OUT_STDERR}"
+check_not_contains "unlisted-images: thick-prep warning not on stdout" "also builds image(s) not in the per-image step list" "${OUT_STDOUT}"
+
+run_bi_split "${OFF}" --builder cloud-build --target omni --registry reg.example/p --dry-run
+check_rc "unlisted-images: cloud-build omni exit 0" 0 "${RC}"
+check_contains "unlisted-images: omni warns naming thick-prep and scion-base" "Warning: image-build/cloudbuild-omni.yaml for --target omni also builds image(s) not in the per-image step list: thick-prep scion-base" "${OUT_STDERR}"
+check_not_contains "unlisted-images: omni warning not on stdout" "also builds image(s) not in the per-image step list" "${OUT_STDOUT}"
+
+run_bi_split "${OFF}" --builder cloud-build --target all --registry reg.example/p --dry-run
+check_rc "unlisted-images: cloud-build all exit 0" 0 "${RC}"
+check_contains "unlisted-images: all warns naming scion-trajectory-converter" "scion-trajectory-converter" "${OUT_STDERR}"
+check_not_contains "unlisted-images: all warning not on stdout" "also builds image(s) not in the per-image step list" "${OUT_STDOUT}"
+
+# 2. Matching lists do NOT warn.
+for cb_match_target in core-base scion-base hub trajectory-converter scion-claude; do
+  run_bi_split "${OFF}" --builder cloud-build --target "${cb_match_target}" --registry reg.example/p --dry-run --allow-stale-base
+  check_rc "unlisted-images: cloud-build ${cb_match_target} exit 0" 0 "${RC}"
+  check_not_contains "unlisted-images: cloud-build ${cb_match_target} no unlisted warning" "also builds image(s) not in the per-image step list" "${OUT_STDERR}"
+done
+
+# 3. Non-cloud-build builders are unaffected.
+run_bi_split "${OFF}" --builder local-docker --target thick-prep --dry-run
+check_rc "unlisted-images: local-docker thick-prep exit 0" 0 "${RC}"
+check_not_contains "unlisted-images: local-docker thick-prep no unlisted warning" "also builds image(s) not in the per-image step list" "${OUT_STDERR}"
+
+run_bi_split "${OFF}" --builder local-podman --target thick-prep --dry-run
+check_rc "unlisted-images: local-podman thick-prep exit 0" 0 "${RC}"
+check_not_contains "unlisted-images: local-podman thick-prep no unlisted warning" "also builds image(s) not in the per-image step list" "${OUT_STDERR}"
+
+# 4. Robust YAML parsing: handles zero-indented steps, double/unquoted scalars,
+#    block and multi-line flow args, --tag= form, comments, non-build -t, and
+#    BASE_IMAGE reads without false positives.
+CB_FMT="${TMP}/cb-fmt"
+cp -R "${OFF}" "${CB_FMT}"
+cat > "${CB_FMT}/image-build/cloudbuild-core-base.yaml" <<'YAML'
+steps:
+- name: "gcr.io/cloud-builders/gcloud"
+  id: verify-registry # unquoted id with comment
+  args: ["compute", "instances", "list", "-t", "not-an-image"]
+
+- name: "gcr.io/cloud-builders/docker"
+  id: "build-core-base"
+  args:
+    - "buildx"
+    - "build"
+    - "--build-arg"
+    - "BASE_IMAGE=$_REGISTRY/read-only-base:$_TAG"
+    # - '-t'
+    # - '$_REGISTRY/commented-out:$_TAG'
+    - '-t' # inline comment
+    - '$_REGISTRY/core-base:$_TAG'
+    - '.'
+
+- name: gcr.io/cloud-builders/docker
+  id: prep-step # id does not start with build-
+  args:
+    - build
+    - --tag=$_REGISTRY/prep-extra:$_TAG
+    - .
+
+- name: 'gcr.io/cloud-builders/docker'
+  id: 'flow-step'
+  args: [
+    'buildx', 'build', # comment in flow args
+    '-t', "$_REGISTRY/extra-flow:$_SHORT_SHA",
+    '-t', "$_REGISTRY/extra-flow:$_TAG",
+    '.'
+  ]
+
+substitutions:
+  _REGISTRY: 'us-central1-docker.pkg.dev/${PROJECT_ID}/public-docker'
+  _TAG: 'latest'
+YAML
+run_bi_split "${CB_FMT}" --builder cloud-build --target core-base --registry reg.example/p --dry-run
+check_rc "unlisted-images: formatted YAML exit 0" 0 "${RC}"
+check_contains "unlisted-images: formatted YAML warns with exact extra images" "Warning: image-build/cloudbuild-core-base.yaml for --target core-base also builds image(s) not in the per-image step list: prep-extra extra-flow" "${OUT_STDERR}"
+check_not_contains "unlisted-images: formatted YAML ignores BASE_IMAGE read" "read-only-base" "${OUT_STDERR}"
+check_not_contains "unlisted-images: formatted YAML ignores commented-out tag" "commented-out" "${OUT_STDERR}"
+check_not_contains "unlisted-images: formatted YAML ignores non-build -t" "not-an-image" "${OUT_STDERR}"
+
 echo ""
 echo "${PASSES} passed, ${FAILS} failed"
 [ "${FAILS}" -eq 0 ]
