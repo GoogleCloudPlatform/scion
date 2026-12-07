@@ -341,7 +341,7 @@ func TestNewBinaryUpdateExecutor_DefaultsCurrentToRunningReleaseName(t *testing.
 	}{
 		{"release build", "nightly-20261023", testCommit, "", "nightly-20261023"},
 		{"git build", "", testCommit, "", "git-0123456789ab"},
-		{"unidentified build", "", "", "", ""},
+		{"unidentified build", "", "unknown", "", ""},
 		{"explicit option overrides package globals", "", testCommit, "v0.4.0", "v0.4.0"},
 	}
 	for _, tc := range cases {
