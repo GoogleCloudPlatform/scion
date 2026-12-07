@@ -1262,6 +1262,13 @@ export class ScionPageChat extends LitElement {
   private _routeOpenPending = true;
   /** The space whose mobile rail view this page last opened from the URL. */
   private _spaceOpenedSlug: string | null = null;
+  /**
+   * The project ID of the space expanded on mobile via `/chat/<slug>` (where
+   * no thread is opened into `v2Conversation`). Drives the rail's
+   * `selectedProjectId` so the expanded space follows the routed space on cold
+   * load and space switches instead of racing rail mount/load.
+   */
+  @state() private v2ExpandedSpaceId = '';
   private _touchStartX = 0;
   private _touchStartY = 0;
   private _touchStartTime = 0;
@@ -2304,6 +2311,9 @@ export class ScionPageChat extends LitElement {
       const filter = this.urlMessageFilter();
       if (this.centerMessageFilter !== filter) this.centerMessageFilter = filter;
     }
+    if (changedProperties.has('v2Conversation') && this.v2Conversation) {
+      this.v2ExpandedSpaceId = '';
+    }
     const pending = this._pendingScrollRestore;
     if (
       pending &&
@@ -2994,6 +3004,7 @@ export class ScionPageChat extends LitElement {
     this.clearRouteOpenPanel();
     if (this.v2Conversation) this.mobilePanel = 'left';
     this.v2Conversation = null;
+    this.v2ExpandedSpaceId = '';
     this.v2MembersExpanded = true; // Always show tray in base view (no header toggle available)
     void this.loadHubMembers({ sameView: true });
   }
@@ -3092,16 +3103,21 @@ export class ScionPageChat extends LitElement {
       | import('../shared/chat/chat-space-rail.js').ScionChatSpaceRail
       | null;
 
-    if (!rail) {
-      // Rail not mounted yet — the rail-loaded handler will re-parse the route
-      return;
-    }
-
     // On mobile the rail is a screen of its own, so opening a space expands it
     // in place. Dropping the user into #general would slide the rail — and the
     // thread list they came to choose from — off-screen.
     if (this.isMobileViewport()) {
-      rail.expandSpace(projectId);
+      this.v2ExpandedSpaceId = projectId;
+      // Clear any conversation from another space (or DM) so the rail's
+      // selectedProjectId/selectedKey follow the routed space instead of
+      // keeping a previous space expanded.
+      if (
+        this.v2Conversation &&
+        (this.v2Conversation.isDM || this.v2Conversation.projectId !== projectId)
+      ) {
+        this.v2Conversation = null;
+      }
+      rail?.expandSpace(projectId);
       // Once per space: this runs again on every rail reload, which must not
       // pull the view back from a panel the user has moved to since.
       if (this._spaceOpenedSlug !== slug) {
@@ -3110,6 +3126,11 @@ export class ScionPageChat extends LitElement {
       }
       void this.loadV2Members(projectId);
       dispatchPageTitle(this, slug, 'Chat');
+      return;
+    }
+
+    if (!rail) {
+      // Rail not mounted yet — the rail-loaded handler will re-parse the route
       return;
     }
 
@@ -4155,6 +4176,7 @@ export class ScionPageChat extends LitElement {
   private handleResetView(opts?: Event | { replace?: boolean }): void {
     ++this._userNavSeq;
     this.v2Conversation = null;
+    this.v2ExpandedSpaceId = '';
     this.v2MembersExpanded = true; // Always show tray in base view
     // No conversation to show — put the mobile view back on the rail.
     this.mobilePanel = 'left';
@@ -7513,15 +7535,21 @@ export class ScionPageChat extends LitElement {
     this._paletteFooterPointerType = '';
   }
 
+  /** Project ID the space rail should treat as selected/expanded. */
+  private selectedRailProjectId(): string {
+    if (this.v2Conversation && !this.v2Conversation.isDM) {
+      return this.v2Conversation.projectId;
+    }
+    return this.v2ExpandedSpaceId;
+  }
+
   /** The left rail: the space rail once loaded, else a spinner or a load error. */
   private renderV2Rail(): TemplateResult {
     if (this.v2SpaceRailLoaded) {
       return html`
         <scion-chat-space-rail
           selectedKey=${this.v2Conversation?.conversationKey || ''}
-          selectedProjectId=${this.v2Conversation && !this.v2Conversation.isDM
-            ? this.v2Conversation.projectId
-            : ''}
+          selectedProjectId=${this.selectedRailProjectId()}
           currentUserId=${this.pageData?.user?.id || ''}
           .dms=${this.v2DMList}
           .centerFilter=${this.v2Conversation ? this.centerMessageFilter : ''}
