@@ -135,6 +135,216 @@ func TestRequireImageRegistryForBroker_Settings(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestRuntimeTypeRequiresImageRegistry(t *testing.T) {
+	tests := []struct {
+		runtimeType string
+		want        bool
+	}{
+		// Runtimes where registry rewriting does not apply.
+		{runtimeType: "substrate", want: false},
+		{runtimeType: "SUBSTRATE", want: false},
+		{runtimeType: "  substrate  ", want: false},
+		{runtimeType: "cloudrun-sandbox", want: false},
+		{runtimeType: "CloudRun-Sandbox", want: false},
+
+		// Runtimes that pull short-form images rewritten via RewriteImageRegistry.
+		{runtimeType: "docker", want: true},
+		{runtimeType: "podman", want: true},
+		{runtimeType: "container", want: true},
+		{runtimeType: "kubernetes", want: true},
+		{runtimeType: "k8s", want: true},
+		{runtimeType: "remote", want: true},
+		{runtimeType: "cloudrun", want: true},
+		{runtimeType: "cloudrun-instances", want: true},
+
+		// Unresolved or unknown runtime types fail closed.
+		{runtimeType: "auto", want: true},
+		{runtimeType: "local", want: true},
+		{runtimeType: "", want: true},
+		{runtimeType: "unknown-runtime", want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%q", tt.runtimeType), func(t *testing.T) {
+			assert.Equal(t, tt.want, runtimeTypeRequiresImageRegistry(tt.runtimeType))
+		})
+	}
+}
+
+func TestRequireImageRegistryForBroker_RuntimeAware(t *testing.T) {
+	unsetRegistryEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("SCION_IMAGE_REGISTRY", "")
+		t.Setenv("SCION_MAINTENANCE_IMAGE_REGISTRY", "")
+		require.NoError(t, os.Unsetenv("SCION_IMAGE_REGISTRY"))
+		require.NoError(t, os.Unsetenv("SCION_MAINTENANCE_IMAGE_REGISTRY"))
+	}
+
+	tests := []struct {
+		name         string
+		settingsYAML string
+		wantErr      bool
+	}{
+		{
+			name: "substrate runtime skips image_registry requirement",
+			settingsYAML: `schema_version: "1"
+active_profile: substrate
+runtimes:
+  substrate-prod:
+    type: substrate
+    substrate:
+      api_endpoint: api.ate-system.svc:443
+      router_endpoint: https://atenet-router.ate-system.svc
+profiles:
+  substrate:
+    runtime: substrate-prod
+`,
+			wantErr: false,
+		},
+		{
+			name: "cloudrun-sandbox runtime skips image_registry requirement",
+			settingsYAML: `schema_version: "1"
+active_profile: default
+runtimes:
+  cloudrun-sandbox:
+    type: cloudrun-sandbox
+profiles:
+  default:
+    runtime: cloudrun-sandbox
+`,
+			wantErr: false,
+		},
+		{
+			name: "docker runtime requires image_registry",
+			settingsYAML: `schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+profiles:
+  local:
+    runtime: docker
+`,
+			wantErr: true,
+		},
+		{
+			name: "podman runtime requires image_registry",
+			settingsYAML: `schema_version: "1"
+active_profile: local
+runtimes:
+  podman:
+    type: podman
+profiles:
+  local:
+    runtime: podman
+`,
+			wantErr: true,
+		},
+		{
+			name: "kubernetes runtime requires image_registry",
+			settingsYAML: `schema_version: "1"
+active_profile: k8s
+runtimes:
+  k8s:
+    type: kubernetes
+profiles:
+  k8s:
+    runtime: k8s
+`,
+			wantErr: true,
+		},
+		{
+			name: "cloudrun runtime requires image_registry",
+			settingsYAML: `schema_version: "1"
+active_profile: cr
+runtimes:
+  cr:
+    type: cloudrun
+profiles:
+  cr:
+    runtime: cr
+`,
+			wantErr: true,
+		},
+		{
+			name: "cloudrun-instances runtime requires image_registry",
+			settingsYAML: `schema_version: "1"
+active_profile: cri
+runtimes:
+  cri:
+    type: cloudrun-instances
+profiles:
+  cri:
+    runtime: cri
+`,
+			wantErr: true,
+		},
+		{
+			name: "flat broker instances all substrate or sandbox skips image_registry",
+			settingsYAML: `schema_version: "1"
+server:
+  broker:
+    instances:
+      - key: sub-1
+        name: sub-1
+        runtime_target:
+          type: substrate
+      - key: crs-1
+        name: crs-1
+        runtime_target:
+          type: cloudrun-sandbox
+`,
+			wantErr: false,
+		},
+		{
+			name: "flat broker instances with docker requires image_registry",
+			settingsYAML: `schema_version: "1"
+server:
+  broker:
+    instances:
+      - key: sub-1
+        name: sub-1
+        runtime_target:
+          type: substrate
+      - key: doc-1
+        name: doc-1
+        runtime_target:
+          type: docker
+`,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unsetRegistryEnv(t)
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			globalDir := filepath.Join(tmpHome, ".scion")
+			require.NoError(t, os.MkdirAll(globalDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(tt.settingsYAML), 0o644))
+			t.Chdir(tmpHome)
+
+			err := requireImageRegistryForBroker()
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "image_registry is not configured")
+			} else {
+				assert.NoError(t, err)
+			}
+
+			// Server startup calls requireImageRegistryForBrokerAt(globalDir) directly.
+			errAt := requireImageRegistryForBrokerAt(globalDir)
+			if tt.wantErr {
+				require.Error(t, errAt)
+				assert.Contains(t, errAt.Error(), "image_registry is not configured")
+			} else {
+				assert.NoError(t, errAt)
+			}
+		})
+	}
+}
+
 func TestCloudRunLogicalBrokerIDIsDeterministic(t *testing.T) {
 	settings := &config.VersionedSettings{
 		ActiveProfile: "default",
