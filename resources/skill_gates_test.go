@@ -19,8 +19,11 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"gopkg.in/yaml.v3"
@@ -471,4 +474,1030 @@ func TestPlatformSkillsFS_ScionMessagingEvents(t *testing.T) {
 			t.Errorf("embedded scion-messaging/SKILL.md does not contain %q", want)
 		}
 	}
+}
+
+// Cross-experiment reference checks (ptone/scion#11243): detect prose or
+// commands inside one experiment's gated block that point at headings, files,
+// skills, or commands gated by a different experiment.
+
+var (
+	mdHeadingRe = regexp.MustCompile(`^#{1,6}\s+(.+)$`)
+	mdLinkRe    = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+	cliCmdRe    = regexp.MustCompile(`\b(scion|sciontool)\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?`)
+)
+
+// crossExperimentAllowKey identifies an intentionally allowed cross-experiment
+// reference. Line numbers are omitted so unrelated edits do not churn the
+// allow-list.
+type crossExperimentAllowKey struct {
+	file   string // embedded platform skill path, e.g. "scion-messaging/SKILL.md"
+	gate   string // experiment gating the referencing line
+	kind   string // "heading-link", "heading", "file-link", "skill", "ref-file", "command"
+	target string // normalized target (slug, heading, path, skill name, or command)
+}
+
+// crossExperimentRef is one detected cross-experiment reference inside a gated
+// block.
+type crossExperimentRef struct {
+	file       string
+	line       int
+	gate       string
+	targetGate string
+	kind       string
+	target     string
+	text       string
+}
+
+func (r crossExperimentRef) allowKey() crossExperimentAllowKey {
+	return crossExperimentAllowKey{
+		file:   r.file,
+		gate:   r.gate,
+		kind:   r.kind,
+		target: r.target,
+	}
+}
+
+// crossExperimentAllowlist records intentional cross-experiment references in
+// embedded platform skills (key -> rationale). Entries that no longer match
+// anything fail TestPlatformSkillGates_NoCrossExperimentRefs so the list stays
+// clean.
+var crossExperimentAllowlist = map[crossExperimentAllowKey]string{}
+
+// isExperimentGuaranteed reports whether exp is guaranteed to be enabled
+// whenever line l of file sm is rendered. A file-level frontmatter gate
+// encloses every inner block in that file.
+func isExperimentGuaranteed(sm skillMarkdown, l gatedLine, exp string) bool {
+	return exp == "" || exp == l.gate || (sm.fileGate != "" && exp == sm.fileGate)
+}
+
+// annotateFences returns a slice aligned with lines where each element is true
+// when that line is part of a fenced code block (opening fence, body, or
+// closing fence).
+func annotateFences(lines []gatedLine) []bool {
+	inFence := make([]bool, len(lines))
+	var fenceChar byte
+	fenceLen := 0
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l.text)
+		if fenceChar == 0 {
+			if ch, n, rest, ok := parseFenceRun(trimmed); ok && (ch == '~' || !strings.ContainsRune(rest, '`')) {
+				fenceChar, fenceLen = ch, n
+				inFence[i] = true
+			}
+			continue
+		}
+		inFence[i] = true
+		if ch, n, rest, ok := parseFenceRun(trimmed); ok && ch == fenceChar && n >= fenceLen && rest == "" {
+			fenceChar, fenceLen = 0, 0
+		}
+	}
+	return inFence
+}
+
+func parseFenceRun(trimmed string) (ch byte, n int, rest string, ok bool) {
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, "", false
+	}
+	ch = trimmed[0]
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, "", false
+	}
+	return ch, n, strings.TrimSpace(trimmed[n:]), true
+}
+
+// extractCodeSpans returns the contents of all CommonMark inline code spans in
+// line, matching equal-length backtick delimiters.
+func extractCodeSpans(line string) []string {
+	var spans []string
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(line) && line[i+n] == '`' {
+			n++
+		}
+		start := i + n
+		j := start
+		closed := false
+		for j < len(line) {
+			if line[j] != '`' {
+				j++
+				continue
+			}
+			m := 0
+			for j+m < len(line) && line[j+m] == '`' {
+				m++
+			}
+			if m == n {
+				spans = append(spans, strings.TrimSpace(line[start:j]))
+				i = j + m
+				closed = true
+				break
+			}
+			j += m
+		}
+		if !closed {
+			i = start
+		}
+	}
+	return spans
+}
+
+// stripCodeSpans replaces inline code spans with spaces so link and heading
+// matchers do not fire on literal code examples.
+func stripCodeSpans(line string) string {
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(line) && line[i+n] == '`' {
+			n++
+		}
+		start := i + n
+		j := start
+		closed := false
+		for j < len(line) {
+			if line[j] != '`' {
+				j++
+				continue
+			}
+			m := 0
+			for j+m < len(line) && line[j+m] == '`' {
+				m++
+			}
+			if m == n {
+				b.WriteByte(' ')
+				i = j + m
+				closed = true
+				break
+			}
+			j += m
+		}
+		if !closed {
+			b.WriteString(line[i:start])
+			i = start
+		}
+	}
+	return b.String()
+}
+
+// markdownHeadingSlug computes the GitHub-style anchor slug for a Markdown
+// heading title.
+func markdownHeadingSlug(title string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(title)) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+// containsWordPhrase reports whether needle appears in haystack bounded by
+// non-word characters (letters, digits, '_', and '-').
+func containsWordPhrase(haystack, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	for offset := 0; offset <= len(haystack)-len(needle); {
+		idx := strings.Index(haystack[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+		leftOK := start == 0
+		if !leftOK {
+			r, _ := utf8.DecodeLastRuneInString(haystack[:start])
+			leftOK = !isWordRune(r)
+		}
+		rightOK := end == len(haystack)
+		if !rightOK {
+			r, _ := utf8.DecodeRuneInString(haystack[end:])
+			rightOK = !isWordRune(r)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+// containsPathToken reports whether relPath appears in text bounded on the
+// right by a non-path-word character and on the left by either a '/' (allowing
+// full embedded paths) or a non-word character.
+func containsPathToken(text, relPath string) bool {
+	if relPath == "" {
+		return false
+	}
+	for offset := 0; offset <= len(text)-len(relPath); {
+		idx := strings.Index(text[offset:], relPath)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(relPath)
+		leftOK := start == 0
+		if !leftOK {
+			r, _ := utf8.DecodeLastRuneInString(text[:start])
+			leftOK = r == '/' || !isWordRune(r)
+		}
+		rightOK := end == len(text)
+		if !rightOK {
+			r, _ := utf8.DecodeRuneInString(text[end:])
+			rightOK = !isWordRune(r) && r != '.' && r != '/'
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+type headingDef struct {
+	title string
+	slug  string
+	gate  string
+}
+
+type cmdOccurrence struct {
+	sm   skillMarkdown
+	line gatedLine
+}
+
+// commonCommandOwner returns the unique experiment that is guaranteed enabled
+// at every occurrence in occs AND directly gates at least one occurrence. It
+// returns ("", false) when occurrences span incompatible experiments, or when
+// any occurrence is ungated.
+func commonCommandOwner(occs []cmdOccurrence) (string, bool) {
+	if len(occs) == 0 {
+		return "", false
+	}
+	directGates := map[string]bool{}
+	var candidates []string
+	for i, occ := range occs {
+		if occ.line.gate == "" {
+			return "", false
+		}
+		directGates[occ.line.gate] = true
+		if i == 0 {
+			candidates = append(candidates, occ.line.gate)
+			if occ.sm.fileGate != "" && occ.sm.fileGate != occ.line.gate {
+				candidates = append(candidates, occ.sm.fileGate)
+			}
+			continue
+		}
+		kept := candidates[:0]
+		for _, c := range candidates {
+			if isExperimentGuaranteed(occ.sm, occ.line, c) {
+				kept = append(kept, c)
+			}
+		}
+		candidates = kept
+	}
+	var owners []string
+	for _, c := range candidates {
+		if directGates[c] {
+			owners = append(owners, c)
+		}
+	}
+	if len(owners) == 1 {
+		return owners[0], true
+	}
+	return "", false
+}
+
+// findCrossExperimentRefs scans parsed platform skills for references inside
+// gated blocks (inline experiment blocks or frontmatter-gated files) that
+// point at headings, files, skills, or CLI commands gated by a different
+// experiment. It returns all non-allow-listed findings and any allow-list keys
+// that did not match a finding.
+func findCrossExperimentRefs(
+	files []skillMarkdown,
+	allowlist map[crossExperimentAllowKey]string,
+) (findings []crossExperimentRef, unusedAllow []crossExperimentAllowKey) {
+	fencesByFile := make(map[string][]bool, len(files))
+	filesByName := make(map[string]skillMarkdown, len(files))
+	headingsByFile := make(map[string]map[string][]headingDef, len(files))
+	gatedSkills := make(map[string]string) // skill dir -> fileGate
+	gatedRefFiles := make(map[string]struct {
+		relInSkill string
+		gate       string
+	})
+	cmdOccs := make(map[string][]cmdOccurrence)
+	ungatedCmds := make(map[string]bool)
+
+	for _, sm := range files {
+		filesByName[sm.name] = sm
+		inFence := annotateFences(sm.lines)
+		fencesByFile[sm.name] = inFence
+		if sm.fileGate != "" {
+			if path.Base(sm.name) == "SKILL.md" {
+				if dir := path.Dir(sm.name); dir != "." && dir != "" {
+					gatedSkills[dir] = sm.fileGate
+				}
+			} else {
+				_, rel, ok := strings.Cut(sm.name, "/")
+				if !ok {
+					rel = sm.name
+				}
+				gatedRefFiles[sm.name] = struct {
+					relInSkill string
+					gate       string
+				}{relInSkill: rel, gate: sm.fileGate}
+			}
+		}
+
+		hmap := make(map[string][]headingDef)
+		for i, l := range sm.lines {
+			if !inFence[i] {
+				if m := mdHeadingRe.FindStringSubmatch(strings.TrimSpace(l.text)); m != nil {
+					title := strings.TrimSpace(m[1])
+					slug := markdownHeadingSlug(title)
+					if slug != "" {
+						hmap[slug] = append(hmap[slug], headingDef{
+							title: title,
+							slug:  slug,
+							gate:  l.gate,
+						})
+					}
+				}
+			}
+
+			var segments []string
+			if inFence[i] {
+				segments = []string{l.text}
+			} else {
+				segments = extractCodeSpans(l.text)
+			}
+			for _, seg := range segments {
+				for _, m := range cliCmdRe.FindAllStringSubmatch(seg, -1) {
+					c1 := m[1] + " " + m[2]
+					if l.gate == "" {
+						ungatedCmds[c1] = true
+					} else {
+						cmdOccs[c1] = append(cmdOccs[c1], cmdOccurrence{sm: sm, line: l})
+					}
+					if m[3] != "" {
+						c2 := c1 + " " + m[3]
+						if l.gate == "" {
+							ungatedCmds[c2] = true
+						} else {
+							cmdOccs[c2] = append(cmdOccs[c2], cmdOccurrence{sm: sm, line: l})
+						}
+					}
+				}
+			}
+		}
+		headingsByFile[sm.name] = hmap
+	}
+
+	usedAllow := make(map[crossExperimentAllowKey]bool, len(allowlist))
+	seen := make(map[string]bool)
+	record := func(ref crossExperimentRef) {
+		dedup := fmt.Sprintf("%s:%d:%s:%s", ref.file, ref.line, ref.kind, ref.target)
+		if seen[dedup] {
+			return
+		}
+		seen[dedup] = true
+		key := ref.allowKey()
+		if _, ok := allowlist[key]; ok {
+			usedAllow[key] = true
+			return
+		}
+		findings = append(findings, ref)
+	}
+
+	// 1. Markdown links, same-file prose heading references, and gated
+	// skill / reference-file mentions inside gated lines.
+	for _, sm := range files {
+		inFence := fencesByFile[sm.name]
+		// Collect multi-word headings in this file that are exclusively gated
+		// by a single experiment.
+		type gatedHeading struct {
+			clean string
+			lower string
+			gate  string
+		}
+		var fileGatedHeadings []gatedHeading
+		for _, defs := range headingsByFile[sm.name] {
+			gates := map[string]bool{}
+			ungated := false
+			for _, d := range defs {
+				if d.gate == "" {
+					ungated = true
+					break
+				}
+				gates[d.gate] = true
+			}
+			if ungated || len(gates) != 1 {
+				continue
+			}
+			for _, d := range defs {
+				clean := strings.TrimSpace(strings.ReplaceAll(d.title, "`", ""))
+				if len(strings.Fields(clean)) >= 2 {
+					fileGatedHeadings = append(fileGatedHeadings, gatedHeading{
+						clean: clean,
+						lower: strings.ToLower(clean),
+						gate:  d.gate,
+					})
+				}
+			}
+		}
+
+		for i, l := range sm.lines {
+			if l.gate == "" {
+				continue
+			}
+			if !inFence[i] {
+				noCode := stripCodeSpans(l.text)
+				// 1a. Markdown links: [text](#slug) or [text](path.md[#slug]).
+				for _, m := range mdLinkRe.FindAllStringSubmatch(noCode, -1) {
+					target := strings.TrimSpace(m[1])
+					if strings.HasPrefix(target, "http://") ||
+						strings.HasPrefix(target, "https://") ||
+						strings.HasPrefix(target, "mailto:") {
+						continue
+					}
+					if strings.HasPrefix(target, "#") {
+						slug := strings.ToLower(target[1:])
+						defs := headingsByFile[sm.name][slug]
+						if len(defs) > 0 && !headingAccessible(sm, l, defs) {
+							record(crossExperimentRef{
+								file:       sm.name,
+								line:       l.n,
+								gate:       l.gate,
+								targetGate: defs[0].gate,
+								kind:       "heading-link",
+								target:     "#" + slug,
+								text:       l.text,
+							})
+						}
+						continue
+					}
+					fpath, frag, hasFrag := strings.Cut(target, "#")
+					resolved := path.Clean(path.Join(path.Dir(sm.name), fpath))
+					if targetFile, ok := filesByName[resolved]; ok &&
+						targetFile.fileGate != "" &&
+						!isExperimentGuaranteed(sm, l, targetFile.fileGate) {
+						record(crossExperimentRef{
+							file:       sm.name,
+							line:       l.n,
+							gate:       l.gate,
+							targetGate: targetFile.fileGate,
+							kind:       "file-link",
+							target:     resolved,
+							text:       l.text,
+						})
+						continue
+					}
+					if hasFrag && frag != "" {
+						slug := strings.ToLower(frag)
+						defs := headingsByFile[resolved][slug]
+						if len(defs) > 0 && !headingAccessible(sm, l, defs) {
+							record(crossExperimentRef{
+								file:       sm.name,
+								line:       l.n,
+								gate:       l.gate,
+								targetGate: defs[0].gate,
+								kind:       "heading-link",
+								target:     resolved + "#" + slug,
+								text:       l.text,
+							})
+						}
+					}
+				}
+
+				// 1b. Same-file prose mentions of multi-word gated headings
+				// (strip link syntax first so [Title](#slug) is not double-reported).
+				proseLower := strings.ToLower(mdLinkRe.ReplaceAllString(l.text, " "))
+				for _, gh := range fileGatedHeadings {
+					if isExperimentGuaranteed(sm, l, gh.gate) {
+						continue
+					}
+					if containsWordPhrase(proseLower, gh.lower) {
+						record(crossExperimentRef{
+							file:       sm.name,
+							line:       l.n,
+							gate:       l.gate,
+							targetGate: gh.gate,
+							kind:       "heading",
+							target:     gh.clean,
+							text:       l.text,
+						})
+					}
+				}
+			}
+
+			// 1c. Mentions of file-gated skills.
+			for skill, owner := range gatedSkills {
+				if isExperimentGuaranteed(sm, l, owner) {
+					continue
+				}
+				matched := false
+				if strings.HasPrefix(skill, "scion-") {
+					matched = containsWordPhrase(l.text, skill)
+				} else {
+					matched = strings.Contains(l.text, "`"+skill+"` skill") ||
+						containsPathToken(l.text, skill+"/SKILL.md")
+				}
+				if matched {
+					record(crossExperimentRef{
+						file:       sm.name,
+						line:       l.n,
+						gate:       l.gate,
+						targetGate: owner,
+						kind:       "skill",
+						target:     skill,
+						text:       l.text,
+					})
+				}
+			}
+
+			// 1d. Mentions of file-gated reference documents.
+			for _, refDoc := range gatedRefFiles {
+				if isExperimentGuaranteed(sm, l, refDoc.gate) {
+					continue
+				}
+				if containsPathToken(l.text, refDoc.relInSkill) {
+					record(crossExperimentRef{
+						file:       sm.name,
+						line:       l.n,
+						gate:       l.gate,
+						targetGate: refDoc.gate,
+						kind:       "ref-file",
+						target:     refDoc.relInSkill,
+						text:       l.text,
+					})
+				}
+			}
+		}
+	}
+
+	// 2. Gated CLI commands: process shorter commands before longer ones so
+	// that if "scion artifact" already triggers on a line, "scion artifact get"
+	// on the same line is not double-reported.
+	allCmds := make([]string, 0, len(cmdOccs))
+	for cmd := range cmdOccs {
+		if !ungatedCmds[cmd] {
+			allCmds = append(allCmds, cmd)
+		}
+	}
+	slices.SortFunc(allCmds, func(a, b string) int {
+		wa, wb := strings.Count(a, " "), strings.Count(b, " ")
+		if wa != wb {
+			return wa - wb
+		}
+		return strings.Compare(a, b)
+	})
+
+	cmdFlaggedAt := make(map[string]map[string]bool) // "file:line" -> set of flagged command prefixes
+	singleOwnerCmds := make(map[string]string)       // cmd -> single owner experiment
+
+	for _, cmd := range allCmds {
+		occs := cmdOccs[cmd]
+		parentCmd := ""
+		if parts := strings.Fields(cmd); len(parts) == 3 {
+			parentCmd = parts[0] + " " + parts[1]
+		}
+		// Filter out occurrences explicitly allow-listed (either exact command
+		// or its 2-word parent command) so an intentional cross-experiment
+		// mention leaves the defining experiment intact.
+		var remaining []cmdOccurrence
+		for _, occ := range occs {
+			key := crossExperimentAllowKey{
+				file:   occ.sm.name,
+				gate:   occ.line.gate,
+				kind:   "command",
+				target: cmd,
+			}
+			if _, ok := allowlist[key]; ok {
+				usedAllow[key] = true
+				continue
+			}
+			if parentCmd != "" {
+				parentKey := crossExperimentAllowKey{
+					file:   occ.sm.name,
+					gate:   occ.line.gate,
+					kind:   "command",
+					target: parentCmd,
+				}
+				if _, ok := allowlist[parentKey]; ok {
+					usedAllow[parentKey] = true
+					continue
+				}
+			}
+			remaining = append(remaining, occ)
+		}
+		if len(remaining) == 0 {
+			continue
+		}
+		if owner, ok := commonCommandOwner(remaining); ok {
+			singleOwnerCmds[cmd] = owner
+			continue
+		}
+
+		// Occurrences span incompatible experiments. If one gate holds a
+		// strict majority of occurrences, treat it as the owner and report the
+		// minority occurrences; on a tie, report all occurrences so the author
+		// sees both sides.
+		counts := map[string]int{}
+		for _, occ := range remaining {
+			counts[occ.line.gate]++
+		}
+		majorityGate, maxCount, tied := "", 0, false
+		for g, c := range counts {
+			switch {
+			case c > maxCount:
+				majorityGate, maxCount, tied = g, c, false
+			case c == maxCount:
+				tied = true
+			}
+		}
+		otherGate := func(g string) string {
+			if !tied && majorityGate != "" && majorityGate != g {
+				return majorityGate
+			}
+			gates := make([]string, 0, len(counts))
+			for og := range counts {
+				if og != g {
+					gates = append(gates, og)
+				}
+			}
+			slices.Sort(gates)
+			return strings.Join(gates, ", ")
+		}
+
+		for _, occ := range remaining {
+			if !tied && occ.line.gate == majorityGate {
+				continue
+			}
+			loc := fmt.Sprintf("%s:%d", occ.sm.name, occ.line.n)
+			if parentCmd != "" && cmdFlaggedAt[loc][parentCmd] {
+				continue
+			}
+			if cmdFlaggedAt[loc] == nil {
+				cmdFlaggedAt[loc] = map[string]bool{}
+			}
+			cmdFlaggedAt[loc][cmd] = true
+			record(crossExperimentRef{
+				file:       occ.sm.name,
+				line:       occ.line.n,
+				gate:       occ.line.gate,
+				targetGate: otherGate(occ.line.gate),
+				kind:       "command",
+				target:     cmd,
+				text:       occ.line.text,
+			})
+		}
+	}
+
+	// 2b. Plain-prose mentions (outside code spans/blocks) of single-owner
+	// gated commands inside another experiment's gated block.
+	ownedCmdList := make([]string, 0, len(singleOwnerCmds))
+	for cmd := range singleOwnerCmds {
+		ownedCmdList = append(ownedCmdList, cmd)
+	}
+	slices.SortFunc(ownedCmdList, func(a, b string) int {
+		wa, wb := strings.Count(a, " "), strings.Count(b, " ")
+		if wa != wb {
+			return wa - wb
+		}
+		return strings.Compare(a, b)
+	})
+	for _, sm := range files {
+		inFence := fencesByFile[sm.name]
+		for i, l := range sm.lines {
+			if l.gate == "" || inFence[i] {
+				continue
+			}
+			prose := stripCodeSpans(l.text)
+			loc := fmt.Sprintf("%s:%d", sm.name, l.n)
+			for _, cmd := range ownedCmdList {
+				owner := singleOwnerCmds[cmd]
+				if isExperimentGuaranteed(sm, l, owner) {
+					continue
+				}
+				if parts := strings.Fields(cmd); len(parts) == 3 {
+					if cmdFlaggedAt[loc][parts[0]+" "+parts[1]] {
+						continue
+					}
+				}
+				if containsWordPhrase(prose, cmd) {
+					if cmdFlaggedAt[loc] == nil {
+						cmdFlaggedAt[loc] = map[string]bool{}
+					}
+					cmdFlaggedAt[loc][cmd] = true
+					record(crossExperimentRef{
+						file:       sm.name,
+						line:       l.n,
+						gate:       l.gate,
+						targetGate: owner,
+						kind:       "command",
+						target:     cmd,
+						text:       l.text,
+					})
+				}
+			}
+		}
+	}
+
+	for key := range allowlist {
+		if !usedAllow[key] {
+			unusedAllow = append(unusedAllow, key)
+		}
+	}
+	slices.SortFunc(findings, func(a, b crossExperimentRef) int {
+		if a.file != b.file {
+			return strings.Compare(a.file, b.file)
+		}
+		if a.line != b.line {
+			return a.line - b.line
+		}
+		if a.kind != b.kind {
+			return strings.Compare(a.kind, b.kind)
+		}
+		return strings.Compare(a.target, b.target)
+	})
+	slices.SortFunc(unusedAllow, func(a, b crossExperimentAllowKey) int {
+		if a.file != b.file {
+			return strings.Compare(a.file, b.file)
+		}
+		if a.gate != b.gate {
+			return strings.Compare(a.gate, b.gate)
+		}
+		if a.kind != b.kind {
+			return strings.Compare(a.kind, b.kind)
+		}
+		return strings.Compare(a.target, b.target)
+	})
+	return findings, unusedAllow
+}
+
+func headingAccessible(sm skillMarkdown, l gatedLine, defs []headingDef) bool {
+	for _, d := range defs {
+		if isExperimentGuaranteed(sm, l, d.gate) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPlatformSkillGates_NoCrossExperimentRefs checks that prose and commands
+// inside one experiment's gated block do not reference headings, files, skills,
+// or commands gated by a different experiment (ptone/scion#11243).
+func TestPlatformSkillGates_NoCrossExperimentRefs(t *testing.T) {
+	findings, unusedAllow := findCrossExperimentRefs(platformSkillMarkdown(t), crossExperimentAllowlist)
+	for _, f := range findings {
+		t.Errorf("%s:%d [%s] references %s %q gated by %s: %q",
+			f.file, f.line, f.gate, f.kind, f.target, f.targetGate, strings.TrimSpace(f.text))
+	}
+	for _, k := range unusedAllow {
+		t.Errorf("stale crossExperimentAllowlist entry (%s [%s] %s %q) no longer matches any cross-experiment reference",
+			k.file, k.gate, k.kind, k.target)
+	}
+}
+
+func TestFindCrossExperimentRefs(t *testing.T) {
+	t.Run("same-file heading anchor link across experiments", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
+				"<!-- scion:experiment web.decisions -->",
+				"See [Checking delivery status](#checking-delivery-status).",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment hub.message_delivery_status -->",
+				"## Checking delivery status",
+				"Details.",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+		}
+		findings, unused := findCrossExperimentRefs(files, nil)
+		if len(unused) != 0 {
+			t.Fatalf("unexpected unused allowlist entries: %+v", unused)
+		}
+		if len(findings) != 1 {
+			t.Fatalf("got %d findings, want 1: %+v", len(findings), findings)
+		}
+		f := findings[0]
+		if f.kind != "heading-link" || f.target != "#checking-delivery-status" || f.gate != "web.decisions" || f.targetGate != "hub.message_delivery_status" {
+			t.Errorf("unexpected finding: %+v", f)
+		}
+	})
+
+	t.Run("cross-file link to gated file and gated heading", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
+				"<!-- scion:experiment hub.agent_secrets -->",
+				"See [decisions](references/decisions.md) and [other](../other/SKILL.md#secret-section).",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+			parseSkillMarkdown("scion-messaging/references/decisions.md", "---\nexperiment: web.decisions\n---\n# Decisions\n"),
+			parseSkillMarkdown("other/SKILL.md", strings.Join([]string{
+				"# Other",
+				"<!-- scion:experiment hub.rule_proposals -->",
+				"## Secret section",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+		}
+		findings, _ := findCrossExperimentRefs(files, nil)
+		var kinds []string
+		for _, f := range findings {
+			kinds = append(kinds, f.kind+":"+f.target)
+		}
+		for _, want := range []string{
+			"file-link:scion-messaging/references/decisions.md",
+			"heading-link:other/SKILL.md#secret-section",
+		} {
+			if !slices.Contains(kinds, want) {
+				t.Errorf("missing expected finding %q in %v", want, kinds)
+			}
+		}
+	})
+
+	t.Run("same-file prose heading mention skips single-word headings", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-triggers/SKILL.md", strings.Join([]string{
+				"---",
+				"experiment: hub.triggers",
+				"---",
+				"<!-- scion:experiment hub.rule_proposals -->",
+				"## Rule proposals",
+				"## Limits",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment hub.github_triggers -->",
+				"Check the limits here; see Rule proposals for approvals.",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+		}
+		findings, _ := findCrossExperimentRefs(files, nil)
+		if len(findings) != 1 {
+			t.Fatalf("got %d findings, want 1: %+v", len(findings), findings)
+		}
+		if findings[0].kind != "heading" || findings[0].target != "Rule proposals" || findings[0].targetGate != "hub.rule_proposals" {
+			t.Errorf("unexpected finding: %+v", findings[0])
+		}
+	})
+
+	t.Run("gated skill and reference file mentions", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
+				"<!-- scion:experiment web.decisions -->",
+				"See `scion-artifacts` and `references/secret-requests.md` and `jira` skill.",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+			parseSkillMarkdown("scion-artifacts/SKILL.md", "---\nexperiment: hub.artifacts\n---\n# Artifacts\n"),
+			parseSkillMarkdown("scion-messaging/references/secret-requests.md", "---\nexperiment: hub.agent_secrets\n---\n# Secrets\n"),
+			parseSkillMarkdown("jira/SKILL.md", "---\nexperiment: hub.jira_integration\n---\n# Jira\n"),
+		}
+		findings, _ := findCrossExperimentRefs(files, nil)
+		if len(findings) != 3 {
+			t.Fatalf("got %d findings, want 3: %+v", len(findings), findings)
+		}
+		got := map[string]string{}
+		for _, f := range findings {
+			got[f.kind+":"+f.target] = f.targetGate
+		}
+		for k, wantGate := range map[string]string{
+			"skill:scion-artifacts":                  "hub.artifacts",
+			"skill:jira":                             "hub.jira_integration",
+			"ref-file:references/secret-requests.md": "hub.agent_secrets",
+		} {
+			if got[k] != wantGate {
+				t.Errorf("finding %q targetGate = %q, want %q (all: %+v)", k, got[k], wantGate, got)
+			}
+		}
+	})
+
+	t.Run("cross-experiment CLI commands in code and prose", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
+				"Use `scion message` for normal messaging.",
+				"<!-- scion:experiment hub.message_delivery_status -->",
+				"Run `scion message status <id>` or `scion message status <id> --wait`.",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment hub.message_policies -->",
+				"Inspect rules with `scion message-policy list` and `scion message-policy get <name>`.",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment web.decisions -->",
+				"Check `scion message status <id>` and run scion message-policy list.",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+		}
+		findings, _ := findCrossExperimentRefs(files, nil)
+		if len(findings) != 2 {
+			t.Fatalf("got %d findings, want 2: %+v", len(findings), findings)
+		}
+		got := map[string]string{}
+		for _, f := range findings {
+			got[f.target] = f.gate + "->" + f.targetGate
+		}
+		if got["scion message status"] != "web.decisions->hub.message_delivery_status" {
+			t.Errorf("unexpected scion message status finding: %+v", got)
+		}
+		if got["scion message-policy"] != "web.decisions->hub.message_policies" {
+			t.Errorf("unexpected scion message-policy finding: %+v", got)
+		}
+	})
+
+	t.Run("sibling inner blocks inside shared fileGate flag sub-experiment commands", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-triggers/SKILL.md", strings.Join([]string{
+				"---",
+				"experiment: hub.triggers",
+				"---",
+				"## Gotchas",
+				"Run `scion trigger update`.",
+				"<!-- scion:experiment hub.github_triggers -->",
+				"Run `scion trigger preset list` and `scion trigger preset show`.",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment hub.rule_proposals -->",
+				"Applies to `scion trigger update`, [Gotchas](#gotchas), and `scion trigger preset list`.",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+		}
+		findings, _ := findCrossExperimentRefs(files, nil)
+		if len(findings) != 1 {
+			t.Fatalf("got %d findings, want 1 (only scion trigger preset): %+v", len(findings), findings)
+		}
+		if findings[0].kind != "command" || findings[0].target != "scion trigger preset" || findings[0].gate != "hub.rule_proposals" || findings[0].targetGate != "hub.github_triggers" {
+			t.Errorf("unexpected finding: %+v", findings[0])
+		}
+	})
+
+	t.Run("no false positives on ungated commands, fences, inline code, or word boundaries", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
+				"Run `scion message @a hi` and `scion secret get KEY`.",
+				"<!-- scion:experiment web.decisions -->",
+				"Example literal link `[not a link](#delivery-status)` and `scion message @a hi`.",
+				"```bash",
+				"# Delivery status comment is not a heading",
+				"scion secret get KEY",
+				"```",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment hub.message_delivery_status -->",
+				"## Delivery status",
+				"Run `scion message @a hi`.",
+				"<!-- scion:end-experiment -->",
+				"Ungated line mentioning `scion message status` or [Delivery status](#delivery-status) is out of scope.",
+			}, "\n")),
+		}
+		findings, unused := findCrossExperimentRefs(files, nil)
+		if len(findings) != 0 || len(unused) != 0 {
+			t.Errorf("expected zero findings and zero unused allowlist entries; got findings=%+v unused=%+v", findings, unused)
+		}
+	})
+
+	t.Run("allowlist suppresses intentional reference and flags stale entries", func(t *testing.T) {
+		files := []skillMarkdown{
+			parseSkillMarkdown("scion-messaging/SKILL.md", strings.Join([]string{
+				"<!-- scion:experiment hub.message_policies -->",
+				"Run `scion message-policy list`.",
+				"<!-- scion:end-experiment -->",
+				"<!-- scion:experiment web.decisions -->",
+				"Also see `scion message-policy list`.",
+				"<!-- scion:end-experiment -->",
+			}, "\n")),
+		}
+		allow := map[crossExperimentAllowKey]string{
+			{
+				file:   "scion-messaging/SKILL.md",
+				gate:   "web.decisions",
+				kind:   "command",
+				target: "scion message-policy",
+			}: "intentional cross-reference for remediation",
+			{
+				file:   "scion-messaging/SKILL.md",
+				gate:   "web.decisions",
+				kind:   "heading-link",
+				target: "#does-not-exist",
+			}: "stale entry",
+		}
+		findings, unused := findCrossExperimentRefs(files, allow)
+		if len(findings) != 0 {
+			t.Errorf("expected allowlisted reference to be suppressed, got findings: %+v", findings)
+		}
+		if len(unused) != 1 || unused[0].target != "#does-not-exist" {
+			t.Errorf("expected 1 stale allowlist entry (#does-not-exist), got: %+v", unused)
+		}
+	})
 }
