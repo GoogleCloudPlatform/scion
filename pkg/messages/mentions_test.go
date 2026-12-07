@@ -558,3 +558,54 @@ func TestExtractMentions_IgnoreNumericAndHexTokens(t *testing.T) {
 		assert.True(t, IsLeadingMention("@e2e hello", "e2e"))
 	})
 }
+
+func TestExtractMentions_IgnoreHyphenPrefixedTokens(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			name: "prose hyphenated @-mentioning ignored",
+			text: "thanks for @-mentioning the team",
+			want: nil,
+		},
+		{
+			name: "bare hyphen and double-hyphen tokens ignored",
+			text: "try @- @-- @--flag @-a @-mentioning's @-mentioning.",
+			want: nil,
+		},
+		{
+			name: "mixed hyphen-prefixed prose with valid mentions",
+			text: "avoid @-mentioning @-all when pinging @alice and @my-agent",
+			want: []string{"alice", "my-agent"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ExtractMentions(tc.text), "ExtractMentions")
+			assert.Equal(t, tc.want, ExtractProseMentions(tc.text), "ExtractProseMentions")
+		})
+	}
+
+	t.Run("ExtractWrappedMentions ignores hyphen-prefixed tokens", func(t *testing.T) {
+		text := "about @-mentioning and (@-mentioning) and **@--flag** cc (@alice) and **@my-agent**"
+		assert.Equal(t, []string{"alice", "my-agent"}, ExtractWrappedMentions(text))
+	})
+
+	t.Run("CodeSpanMentions does not promote hyphen-prefixed code spans", func(t *testing.T) {
+		opts := MentionOptions{CodeSpanMentions: true}
+		text := "see `@-mentioning` and `@--flag` cc `@alice`"
+		assert.Equal(t, []string{"alice"}, ExtractProseMentionsWithOptions(text, opts))
+		assert.Equal(t, []string{"alice"}, ExtractMentionsWithOptions(text, opts))
+		assert.False(t, IsLeadingMentionWithOptions("`@-mentioning` hello", "-mentioning", opts))
+	})
+
+	t.Run("IsLeadingMention ignores hyphen-prefixed tokens", func(t *testing.T) {
+		assert.False(t, IsLeadingMention("@-mentioning hello", "-mentioning"))
+		assert.False(t, IsLeadingMention("@--flag hello", "--flag"))
+		assert.False(t, IsLeadingMention("@- hello", "-"))
+		assert.True(t, IsLeadingMention("@my-agent hello", "my-agent"))
+	})
+}

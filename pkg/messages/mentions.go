@@ -97,9 +97,10 @@ type MentionOptions struct {
 //
 // An @ preceded by a non-whitespace character (e.g. inside an email address like
 // user@example.com) is not treated as a mention trigger. Tokens starting with
-// "@." or "@/" (relative or absolute paths such as @./foo or @/etc/hosts) and
-// bare numeric or hexadecimal ID tokens (such as @10, @5aaf533a, or a 40-char
-// commit SHA) are ignored.
+// "@.", "@/" (relative or absolute paths such as @./foo or @/etc/hosts), or
+// "@-" (prose hyphenations such as @-mentioning) and bare numeric or
+// hexadecimal ID tokens (such as @10, @5aaf533a, or a 40-char commit SHA) are
+// ignored.
 func ExtractMentions(text string) []string {
 	var mentions []string
 	seen := make(map[string]bool)
@@ -108,11 +109,11 @@ func ExtractMentions(text string) []string {
 			continue
 		}
 		raw := strings.TrimPrefix(word, "@")
-		if strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "/") {
+		if hasIgnoredMentionPrefix(raw) {
 			continue
 		}
 		name := trimMentionPunct(raw)
-		if name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "/") || isNumericOrHexToken(name) {
+		if name == "" || hasIgnoredMentionPrefix(name) || isNumericOrHexToken(name) {
 			continue
 		}
 		lower := strings.ToLower(name)
@@ -122,6 +123,13 @@ func ExtractMentions(text string) []string {
 		}
 	}
 	return mentions
+}
+
+// hasIgnoredMentionPrefix reports whether a post-'@' token starts with a
+// prefix that cannot begin an agent slug: path prefixes ("." or "/") or a
+// leading hyphen ("-", as in prose like "@-mentioning").
+func hasIgnoredMentionPrefix(s string) bool {
+	return strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "-")
 }
 
 // minHexIDLength is the minimum length of a bare hexadecimal token (such as a
@@ -215,7 +223,7 @@ func ExtractWrappedMentions(text string) []string {
 			name = strings.TrimSuffix(name, "_")
 		}
 		name = trimMentionPunct(name)
-		if name != "" && !isNumericOrHexToken(name) {
+		if name != "" && !hasIgnoredMentionPrefix(name) && !isNumericOrHexToken(name) {
 			lower := strings.ToLower(name)
 			if !seen[lower] {
 				seen[lower] = true
@@ -722,11 +730,11 @@ func IsLeadingMentionWithOptions(text, firstMentionName string, opts MentionOpti
 	}
 	if strings.HasPrefix(fields[0], "@") {
 		raw := strings.TrimPrefix(fields[0], "@")
-		if strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "/") {
+		if hasIgnoredMentionPrefix(raw) {
 			return false
 		}
 		name := trimMentionPunct(raw)
-		return name != "" && !isNumericOrHexToken(name) && strings.EqualFold(name, firstMentionName)
+		return name != "" && !hasIgnoredMentionPrefix(name) && !isNumericOrHexToken(name) && strings.EqualFold(name, firstMentionName)
 	}
 	if !opts.CodeSpanMentions {
 		return false

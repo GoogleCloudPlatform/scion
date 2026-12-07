@@ -1461,6 +1461,37 @@ func TestSendMessageViaHub_NumericAndHexTokensNotReportedAsMissingAgents(t *test
 	require.Equal(t, []string{"alice"}, (*sent)[0].Mentions)
 }
 
+// TestSendMessageViaHub_HyphenPrefixedTokensNotReportedAsMissingAgents reproduces
+// ptone/scion#11240: prose such as "@-mentioning" must not be parsed as an agent
+// mention or trigger "is not an agent in this project" notes, while valid agent
+// mentions in the same message still resolve.
+func TestSendMessageViaHub_HyphenPrefixedTokensNotReportedAsMissingAgents(t *testing.T) {
+	orig := saveMessageTestState()
+	defer orig.restore()
+
+	projectID := "project-msg-hyphen-mentions"
+	agents := []hubclient.Agent{
+		{Name: "primary-agent", Slug: "primary-agent", Status: "running"},
+		{Name: "alice", Slug: "alice", Status: "running"},
+	}
+	server, sent := newMessageMockHubServer(t, projectID, agents)
+	defer server.Close()
+
+	client, err := hubclient.New(server.URL)
+	require.NoError(t, err)
+	hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+	body := "avoid @-mentioning or @--flag when pinging @alice."
+	stderr := captureStderr(t, func() {
+		err = sendMessageViaHub(hubCtx, "primary-agent", body, false, false)
+	})
+	require.NoError(t, err)
+	require.Contains(t, stderr, "Mention notification sent to @alice.")
+	require.NotContains(t, stderr, "is not an agent in this project; no agent was notified.")
+	require.Len(t, *sent, 1)
+	require.Equal(t, []string{"alice"}, (*sent)[0].Mentions)
+}
+
 // TestSendMessageViaConversation_OutboundConvRef_PrintsMentionWarning covers
 // the outbound-endpoint branch of sendMessageViaConversation (conv:/#thread/
 // @email): the server resolves mentions itself on this path, and whatever it
