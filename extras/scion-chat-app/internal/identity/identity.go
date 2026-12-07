@@ -16,6 +16,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -54,6 +55,9 @@ type TokenMinter struct {
 
 // NewTokenMinter creates a minter from a raw signing key (32 bytes, HS256).
 func NewTokenMinter(signingKey []byte) (*TokenMinter, error) {
+	if len(signingKey) == 0 {
+		return nil, errors.New("signing key must not be empty")
+	}
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.HS256, Key: signingKey},
 		(&jose.SignerOptions{}).WithType("JWT"),
