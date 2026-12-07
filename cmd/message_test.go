@@ -966,8 +966,23 @@ func TestResolveAttachmentPath(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "exact workspace root is accepted",
+			path: work,
+			want: work,
+		},
+		{
+			name: "exact volumes root is accepted",
+			path: volumes,
+			want: volumes,
+		},
+		{
 			name: "path with workspace prefix no separator is filtered",
 			path: work + "foo",
+			want: "",
+		},
+		{
+			name: "root-relative slash path outside allowed roots is filtered",
+			path: "/pkg/api/types.go",
 			want: "",
 		},
 	}
@@ -978,6 +993,38 @@ func TestResolveAttachmentPath(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestResolveAttachmentPath_Symlinks(t *testing.T) {
+	work, _ := withTempAttachmentDirs(t)
+	base := filepath.Dir(work)
+
+	inFile := filepath.Join(work, "real.txt")
+	require.NoError(t, os.WriteFile(inFile, []byte("ok"), 0o644))
+	outDir := filepath.Join(base, "outside")
+	outSubDir := filepath.Join(outDir, "sub")
+	require.NoError(t, os.MkdirAll(outSubDir, 0o755))
+	outFile := filepath.Join(outDir, "secret.txt")
+	require.NoError(t, os.WriteFile(outFile, []byte("secret"), 0o644))
+
+	linkIn := filepath.Join(work, "link-in.txt")
+	require.NoError(t, os.Symlink(inFile, linkIn))
+	linkOut := filepath.Join(work, "link-out.txt")
+	require.NoError(t, os.Symlink(outFile, linkOut))
+	dangling := filepath.Join(work, "dangling.txt")
+	require.NoError(t, os.Symlink(filepath.Join(outDir, "missing.txt"), dangling))
+	linkOutDir := filepath.Join(work, "link-out-dir")
+	require.NoError(t, os.Symlink(outDir, linkOutDir))
+	linkOutSub := filepath.Join(work, "link-out-sub")
+	require.NoError(t, os.Symlink(outSubDir, linkOutSub))
+
+	assert.Equal(t, inFile, resolveAttachmentPath(linkIn))
+	assert.Equal(t, "", resolveAttachmentPath(linkOut))
+	assert.Equal(t, "", resolveAttachmentPath(dangling))
+	assert.Equal(t, "", resolveAttachmentPath(filepath.Join(linkOutDir, "nonexistent.txt")))
+	// Construct without filepath.Join/filepath.Clean so ".." is preserved across the symlink.
+	dotDotEscape := linkOutSub + string(filepath.Separator) + ".." + string(filepath.Separator) + "secret.txt"
+	assert.Equal(t, "", resolveAttachmentPath(dotDotEscape))
 }
 
 func TestCopyFile(t *testing.T) {
