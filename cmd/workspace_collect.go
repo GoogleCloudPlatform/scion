@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
@@ -69,10 +70,16 @@ func collectWorkspaceFiles(root string, extra []string) ([]transfer.FileInfo, er
 // marker file that resolves to resolvedPath, or the .scion directory
 // resolvedPath names.
 func bootstrapWorkspaceDir(resolvedPath, explicitPath string) string {
+	// A Hub project reference (--project <slug|uuid|name|git-url>) targets a
+	// remote Hub project, not a local checkout; never collect a local
+	// workspace from the fallback settings path (matches cmd/create.go).
+	if explicitPath != "" && hubsync.IsHubProjectRef(explicitPath) {
+		return ""
+	}
 	// The global project directory (~/.scion) has no local workspace root;
-	// guard here even when HubContext.IsGlobal is false (e.g. a --project
-	// <slug> hub reference whose fallback ProjectPath is ~/.scion).
-	if config.IsGlobalProjectDir(resolvedPath) {
+	// compare using the same canonical path helper as workspaceRootFrom and
+	// fail closed if GetGlobalDir returns an error.
+	if globalDir, err := config.GetGlobalDir(); err != nil || sameLocalPath(resolvedPath, globalDir) {
 		return ""
 	}
 	var starts []string
