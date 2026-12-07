@@ -425,8 +425,9 @@ var windowsAllowed = map[string]bool{
 
 	// Hub System One provider instance administration: pure Hub API calls and
 	// read-only user-supplied input files (--key-file, --spec-file,
-	// --text-file), with no local file writes. admin.promote opens the local
-	// Hub database directly and deliberately stays gated off Windows.
+	// --text-file), with no local file writes. admin.promote and
+	// admin.settings.reset open the local Hub database directly and
+	// deliberately stay gated off Windows.
 	"admin":                            true,
 	"admin.system-one":                 true,
 	"admin.system-one.instance":        true,

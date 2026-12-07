@@ -46,10 +46,11 @@ func warnRemovedMode(source string) {
 // host's Runtime Broker identity, settings and Hub rows, which an agent in
 // a container must not change. cmd/platform_gate.go keeps it off Windows.
 //
-// Deliberately absent: "admin", "admin.system-one.instance.*" (create,
-// list, delete, probe), "admin.pricing.*" (export, import), and
-// "admin.attachments.*" (backfill). Hub administration (System One provider
-// instances, pricing configuration, attachment backfill) is human-mode only.
+// Deliberately absent: "admin", "admin.promote", "admin.settings.reset",
+// "admin.system-one.instance.*" (create, list, delete, probe),
+// "admin.pricing.*" (export, import), and "admin.attachments.*" (backfill).
+// Hub administration (break-glass DB recovery, System One provider instances,
+// pricing configuration, attachment backfill) is human-mode only.
 //
 // Deliberately absent: "project.system-one.*" (list, add, remove, set).
 // Per-project System One instance allowlists (ptone/scion#8045 D1) control

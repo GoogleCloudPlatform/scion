@@ -92,41 +92,52 @@ func runAdminPromote(cmd *cobra.Command, _ []string) error {
 		return newUsageError("--email is required")
 	}
 
-	// Load config to find database
-	cfg, err := config.LoadGlobalConfig(adminPromoteConfig)
+	s, err := openAdminRecoveryStore(ctx, adminPromoteConfig, adminPromoteDB, out)
 	if err != nil {
-		return fmt.Errorf("failed to load configuration: %w", err)
-	}
-
-	// Override database URL if provided
-	if adminPromoteDB != "" {
-		if strings.HasPrefix(adminPromoteDB, "postgres://") || strings.HasPrefix(adminPromoteDB, "postgresql://") || strings.Contains(adminPromoteDB, "host=") {
-			cfg.Database.Driver = "postgres"
-		} else {
-			cfg.Database.Driver = "sqlite"
-		}
-		cfg.Database.URL = adminPromoteDB
-	}
-
-	if cfg.Database.URL == "" {
-		return fmt.Errorf("no database URL configured; provide --db flag or ensure server config exists")
-	}
-
-	_, _ = fmt.Fprintf(out, "Database: %s (%s)\n", cfg.Database.Driver, config.RedactDatabaseURL(cfg.Database.Driver, cfg.Database.URL))
-
-	// Open the database
-	s, err := openRecoveryStore(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("failed to open database: %w", err)
+		return err
 	}
 	defer func() { _ = s.Close() }()
 
 	return promoteUserToAdmin(ctx, s, email, out)
 }
 
+// openAdminRecoveryStore loads server config, applies any --db override, logs
+// the redacted database target, and opens a direct store connection for
+// break-glass admin recovery commands.
+func openAdminRecoveryStore(ctx context.Context, configPath, dbOverride string, out io.Writer) (store.Store, error) {
+	cfg, err := config.LoadGlobalConfig(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load configuration: %w", err)
+	}
+
+	if dbOverride != "" {
+		if strings.HasPrefix(dbOverride, "postgres://") || strings.HasPrefix(dbOverride, "postgresql://") || strings.Contains(dbOverride, "host=") {
+			cfg.Database.Driver = "postgres"
+		} else {
+			cfg.Database.Driver = "sqlite"
+		}
+		cfg.Database.URL = dbOverride
+	}
+
+	if cfg.Database.URL == "" {
+		return nil, fmt.Errorf("no database URL configured; provide --db flag or ensure server config exists")
+	}
+
+	_, _ = fmt.Fprintf(out, "Database: %s (%s)\n", cfg.Database.Driver, config.RedactDatabaseURL(cfg.Database.Driver, cfg.Database.URL))
+
+	s, err := openRecoveryStore(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+	return s, nil
+}
+
 // promoteUserToAdmin promotes the existing user with email to admin: it sets
-// the role and creates the system super-admin role binding in one
-// transaction. A hub test identity is refused.
+// the role and creates a protected (admin-api) system super-admin role binding
+// in one transaction. When the user is already an admin without a protected
+// admin-api binding (e.g. only a system-reconcile binding from admin_emails),
+// it replaces that binding with a protected admin-api binding so future
+// restarts will not demote them. A hub test identity is refused.
 func promoteUserToAdmin(ctx context.Context, s store.Store, email string, out io.Writer) error {
 	// Look up the user by email
 	user, err := s.GetUserByEmail(ctx, email)
@@ -147,20 +158,17 @@ func promoteUserToAdmin(ctx context.Context, s store.Store, email string, out io
 		return fmt.Errorf("user %q has not signed in yet; hub roles are assigned when the user first signs in", email)
 	}
 
-	// Check if already admin
-	if user.Role == store.UserRoleAdmin {
-		_, _ = fmt.Fprintf(out, "User %q (%s) is already an admin. No action taken.\n", email, user.ID)
-		return nil
-	}
-
 	// Get super-admin role definition
 	rd, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve super-admin role definition: %w", err)
 	}
 
-	// Promote to admin: update role + create binding atomically
+	// Promote to admin (or upgrade an unprotected admin binding to a protected
+	// admin-api binding) atomically in one transaction.
 	previousRole := user.Role
+	alreadyProtected := false
+	convertedProtected := false
 	err = s.WithTx(ctx, func(tx store.Store) error {
 		txUser, err := tx.GetUser(ctx, user.ID)
 		if err != nil {
@@ -175,21 +183,55 @@ func promoteUserToAdmin(ctx context.Context, s store.Store, email string, out io
 		if txUser.Status == store.UserStatusInvited {
 			return fmt.Errorf("user %q has not signed in yet; hub roles are assigned when the user first signs in", email)
 		}
-		previousRole = txUser.Role
-		txUser.Role = store.UserRoleAdmin
-		if err := tx.UpdateUser(ctx, txUser); err != nil {
-			return fmt.Errorf("failed to update user role: %w", err)
+
+		bindings, err := tx.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, txUser.ID)
+		if err != nil {
+			return fmt.Errorf("failed to list user role bindings: %w", err)
 		}
-		_, err = tx.CreateRoleBinding(ctx, &store.RoleBinding{
-			RoleDefinitionID: rd.ID,
-			PrincipalType:    store.RoleBindingPrincipalUser,
-			PrincipalID:      txUser.ID,
-			ScopeType:        store.RoleScopeSystem,
-			ScopeID:          "",
-			CreatedBy:        store.AdminAPICreatedBy,
-		})
-		if err != nil && !errors.Is(err, store.ErrAlreadyExists) {
-			return fmt.Errorf("failed to create super-admin role binding: %w", err)
+		hasProtected := false
+		var unprotectedIDs []string
+		for _, rb := range bindings {
+			if rb.RoleDefinitionID == rd.ID && rb.ScopeType == store.RoleScopeSystem && rb.ScopeID == "" {
+				if rb.CreatedBy == store.AdminAPICreatedBy {
+					hasProtected = true
+				} else {
+					unprotectedIDs = append(unprotectedIDs, rb.ID)
+				}
+			}
+		}
+
+		previousRole = txUser.Role
+		if txUser.Role == store.UserRoleAdmin && hasProtected {
+			alreadyProtected = true
+			return nil
+		}
+
+		if txUser.Role != store.UserRoleAdmin {
+			txUser.Role = store.UserRoleAdmin
+			if err := tx.UpdateUser(ctx, txUser); err != nil {
+				return fmt.Errorf("failed to update user role: %w", err)
+			}
+		} else {
+			convertedProtected = true
+		}
+
+		for _, rbID := range unprotectedIDs {
+			if err := tx.DeleteRoleBinding(ctx, rbID); err != nil {
+				return fmt.Errorf("failed to replace existing super-admin role binding: %w", err)
+			}
+		}
+		if !hasProtected {
+			_, err = tx.CreateRoleBinding(ctx, &store.RoleBinding{
+				RoleDefinitionID: rd.ID,
+				PrincipalType:    store.RoleBindingPrincipalUser,
+				PrincipalID:      txUser.ID,
+				ScopeType:        store.RoleScopeSystem,
+				ScopeID:          "",
+				CreatedBy:        store.AdminAPICreatedBy,
+			})
+			if err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+				return fmt.Errorf("failed to create super-admin role binding: %w", err)
+			}
 		}
 		return nil
 	})
@@ -197,6 +239,13 @@ func promoteUserToAdmin(ctx context.Context, s store.Store, email string, out io
 		return err
 	}
 
-	_, _ = fmt.Fprintf(out, "Successfully promoted user %q (%s) from %q to %q.\n", email, user.ID, previousRole, store.UserRoleAdmin)
+	switch {
+	case alreadyProtected:
+		_, _ = fmt.Fprintf(out, "User %q (%s) is already an admin with a protected binding. No action taken.\n", email, user.ID)
+	case convertedProtected:
+		_, _ = fmt.Fprintf(out, "User %q (%s) is already an admin; converted to a protected admin binding.\n", email, user.ID)
+	default:
+		_, _ = fmt.Fprintf(out, "Successfully promoted user %q (%s) from %q to %q.\n", email, user.ID, previousRole, store.UserRoleAdmin)
+	}
 	return nil
 }
