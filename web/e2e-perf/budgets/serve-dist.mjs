@@ -27,7 +27,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join, normalize, resolve } from 'node:path';
+import path, { extname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const WEB_DIR = resolve(fileURLToPath(new URL('../../', import.meta.url)));
@@ -129,77 +129,98 @@ function buildSpaShellHtml() {
   return html;
 }
 
-function resolveStaticFile(pathname) {
+export function resolveStaticCandidate(pathname, distDir = DIST_DIR, pathImpl = path) {
   let decoded;
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
     return null;
   }
-  if (decoded.includes('\0')) return null;
-  const rel = normalize(decoded).replace(/^\/+/, '');
+  if (decoded.includes('\0') || decoded.includes('\\')) return null;
+  if (decoded.split('/').some((seg) => seg === '..')) return null;
+  const rel = posix.normalize(decoded).replace(/^\/+/, '');
   if (!rel || rel === '.' || rel.startsWith('..')) return null;
   // Never serve dot-files or dot-directories (e.g. /.vite/manifest.json).
   if (rel.split('/').some((seg) => seg.startsWith('.'))) return null;
-  const full = resolve(DIST_DIR, rel);
-  if (!full.startsWith(DIST_DIR + '/')) return null;
+  const full = pathImpl.resolve(distDir, ...rel.split('/'));
+  const relPath = pathImpl.relative(distDir, full);
+  if (
+    !relPath ||
+    relPath === '..' ||
+    relPath.startsWith(`..${pathImpl.sep}`) ||
+    pathImpl.isAbsolute(relPath)
+  ) {
+    return null;
+  }
+  return full;
+}
+
+function resolveStaticFile(pathname) {
+  const full = resolveStaticCandidate(pathname);
+  if (!full) return null;
   if (!existsSync(full)) return null;
   const st = statSync(full);
   if (!st.isFile()) return null;
   return full;
 }
 
-const { host, port } = parseArgs(process.argv.slice(2));
-const spaHtml = buildSpaShellHtml();
+function main() {
+  const { host, port } = parseArgs(process.argv.slice(2));
+  const spaHtml = buildSpaShellHtml();
 
-const server = createServer((req, res) => {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Method Not Allowed');
-    return;
-  }
-  const url = new URL(req.url ?? '/', `http://${host}:${port}`);
-  const pathname = url.pathname;
+  const server = createServer((req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed');
+      return;
+    }
+    const url = new URL(req.url ?? '/', `http://${host}:${port}`);
+    const pathname = url.pathname;
 
-  const filePath = resolveStaticFile(pathname);
-  if (filePath) {
-    const contentType = MIME_TYPES[extname(filePath)] ?? 'application/octet-stream';
-    const body = readFileSync(filePath);
+    const filePath = resolveStaticFile(pathname);
+    if (filePath) {
+      const contentType = MIME_TYPES[extname(filePath)] ?? 'application/octet-stream';
+      const body = readFileSync(filePath);
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': body.byteLength,
+        'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000' : 'no-cache',
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+      return;
+    }
+
+    // Missing asset paths return 404 rather than silently serving the SPA shell.
+    if (
+      pathname.startsWith('/assets/') ||
+      pathname.startsWith('/shoelace/') ||
+      extname(pathname) !== ''
+    ) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+
+    const body = Buffer.from(spaHtml, 'utf8');
     res.writeHead(200, {
-      'Content-Type': contentType,
+      'Content-Type': 'text/html; charset=utf-8',
       'Content-Length': body.byteLength,
-      'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000' : 'no-cache',
+      'Cache-Control': 'no-cache',
     });
     res.end(req.method === 'HEAD' ? undefined : body);
-    return;
-  }
-
-  // Missing asset paths return 404 rather than silently serving the SPA shell.
-  if (
-    pathname.startsWith('/assets/') ||
-    pathname.startsWith('/shoelace/') ||
-    extname(pathname) !== ''
-  ) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
-    return;
-  }
-
-  const body = Buffer.from(spaHtml, 'utf8');
-  res.writeHead(200, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Content-Length': body.byteLength,
-    'Cache-Control': 'no-cache',
   });
-  res.end(req.method === 'HEAD' ? undefined : body);
-});
 
-server.listen(port, host, () => {
-  console.log(`perf-budgets static server listening on http://${host}:${port} (dist/client)`);
-});
-
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
-    server.close(() => process.exit(0));
+  server.listen(port, host, () => {
+    console.log(`perf-budgets static server listening on http://${host}:${port} (dist/client)`);
   });
+
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      server.close(() => process.exit(0));
+    });
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
 }
