@@ -673,7 +673,9 @@ describe('scion-trigger-fire-list', () => {
       vi.fn().mockImplementation(() => {
         fetchCount++;
         if (failNext) {
-          return Promise.resolve(jsonResponse({ error: { message: 'filtered fetch failed' } }, 500));
+          return Promise.resolve(
+            jsonResponse({ error: { message: 'filtered fetch failed' } }, 500)
+          );
         }
         return Promise.resolve(
           jsonResponse({
