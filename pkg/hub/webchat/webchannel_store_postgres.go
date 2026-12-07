@@ -1860,7 +1860,7 @@ func (s *PgWebChatStore) SearchChatMessages(ctx context.Context, filter ChatSear
 		return nil, "", err
 	}
 	query := fmt.Sprintf(`
-SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.external_ref ELSE '' END, ''), m.sender, m.msg, m.created
+SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.external_ref ELSE '' END, ''), COALESCE(m.sender_id, ''), m.sender, m.msg, m.created
   FROM %s m
   LEFT JOIN %s x ON x.message_id = m.id::text
   LEFT JOIN %s c ON c.id = m.conversation_id
@@ -1894,7 +1894,7 @@ SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.ext
 	for rows.Next() {
 		var r ChatSearchResult
 		var createdAt *time.Time
-		if err := rows.Scan(&r.MessageID, &r.ProjectID, &r.ConversationKey, &r.SenderName, &r.Content, &createdAt); err != nil {
+		if err := rows.Scan(&r.MessageID, &r.ProjectID, &r.ConversationKey, &r.SenderID, &r.SenderName, &r.Content, &createdAt); err != nil {
 			return nil, "", fmt.Errorf("webchat store: scan search result: %w", err)
 		}
 		if createdAt != nil {

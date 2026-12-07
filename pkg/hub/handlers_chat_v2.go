@@ -7078,17 +7078,28 @@ func (s *Server) resolveProjectHumanMembers(ctx context.Context, projectID strin
 func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, results []ChatSearchResult) {
 	// Collect unique conversation keys and user sender identifiers.
 	seen := make(map[string]bool, len(results))
-	senderLookups := make(map[string]string)
+	var senderIDs []string
+	emailLookups := make(map[string]string)
 	for _, r := range results {
 		seen[r.ConversationKey] = true
-		if strings.HasPrefix(r.SenderName, "user:") {
-			raw := strings.TrimSpace(strings.TrimPrefix(r.SenderName, "user:"))
-			if raw != "" {
-				key := strings.ToLower(raw)
-				if _, exists := senderLookups[key]; !exists {
-					senderLookups[key] = raw
-				}
-			}
+		if !strings.HasPrefix(r.SenderName, "user:") {
+			continue
+		}
+		if sid := strings.TrimSpace(r.SenderID); sid != "" {
+			senderIDs = append(senderIDs, sid)
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(r.SenderName, "user:"))
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "@") {
+			senderIDs = append(senderIDs, raw)
+			continue
+		}
+		key := strings.ToLower(raw)
+		if _, exists := emailLookups[key]; !exists {
+			emailLookups[key] = raw
 		}
 	}
 
@@ -7128,25 +7139,23 @@ func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, resu
 		}
 	}
 
-	// Resolve live user display names for user:<email> (or user:<id>) senders.
-	senderNames := make(map[string]string, len(senderLookups))
-	if s.store != nil && len(senderLookups) > 0 {
-		for key, raw := range senderLookups {
+	// Resolve live user display names in one batched GetUsersByIDs call for
+	// all rows with SenderID (and user:<id> rows without "@"). Only fall back
+	// to GetUserByEmail for legacy rows where SenderID is empty.
+	var liveByID map[string]string
+	if ctx.Err() == nil && len(senderIDs) > 0 {
+		liveByID = s.liveUserDisplayNames(ctx, senderIDs)
+	}
+	senderNamesByEmail := make(map[string]string, len(emailLookups))
+	if s.store != nil && len(emailLookups) > 0 {
+		for key, email := range emailLookups {
 			if ctx.Err() != nil {
 				break
 			}
-			var (
-				u   *store.User
-				err error
-			)
-			if strings.Contains(raw, "@") {
-				u, err = s.store.GetUserByEmail(ctx, raw)
-			} else {
-				u, err = s.store.GetUser(ctx, raw)
-			}
+			u, err := s.store.GetUserByEmail(ctx, email)
 			if err == nil && u != nil {
 				if name := strings.TrimSpace(u.DisplayName); name != "" {
-					senderNames[key] = name
+					senderNamesByEmail[key] = name
 				}
 			}
 		}
@@ -7157,11 +7166,25 @@ func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, resu
 		if name, ok := names[results[i].ConversationKey]; ok {
 			results[i].ThreadName = name
 		}
-		if strings.HasPrefix(results[i].SenderName, "user:") {
-			raw := strings.TrimSpace(strings.TrimPrefix(results[i].SenderName, "user:"))
-			if name, ok := senderNames[strings.ToLower(raw)]; ok {
+		if !strings.HasPrefix(results[i].SenderName, "user:") {
+			continue
+		}
+		if sid := strings.TrimSpace(results[i].SenderID); sid != "" {
+			if name, ok := liveByID[sid]; ok {
 				results[i].SenderName = name
 			}
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(results[i].SenderName, "user:"))
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "@") {
+			if name, ok := liveByID[raw]; ok {
+				results[i].SenderName = name
+			}
+		} else if name, ok := senderNamesByEmail[strings.ToLower(raw)]; ok {
+			results[i].SenderName = name
 		}
 	}
 }

@@ -376,7 +376,13 @@ func (s *Server) decisionSuggestionsCore(
 	sq decisionSuggestionsQuery,
 	profile bool,
 ) (DecisionSuggestionsResponse, error) {
-	bundle, err := s.buildDecisionFacets(ctx, set, decisionFacetKind(sq.key), false, false)
+	facetKind := decisionFacetKind(sq.key)
+	if facetKind == decisionFacetAnswerer {
+		// Suggestions for key=by only read bundle.rawAnswerers; skip building
+		// answerer facet views and querying live user display names.
+		facetKind = decisionFacetRawOnly
+	}
+	bundle, err := s.buildDecisionFacets(ctx, set, facetKind, false, false)
 	if err != nil {
 		return DecisionSuggestionsResponse{}, err
 	}

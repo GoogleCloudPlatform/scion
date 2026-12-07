@@ -254,11 +254,6 @@ func collectAnswerUserIDs(as ...*store.DecisionAnswer) []string {
 	return ids
 }
 
-// answerView converts a stored answer.
-func answerView(a *store.DecisionAnswer) *AnswerView {
-	return answerViewWithLive(a, nil)
-}
-
 // answerViewWithLive converts a stored answer, preferring a live display name
 // from liveNames when present for a.AnsweredByUserID and falling back to the
 // stored snapshot otherwise.
@@ -302,14 +297,10 @@ func cloneOtherOption(o *messages.OtherOption) *messages.OtherOption {
 	return &cp
 }
 
-// decisionView converts a stored decision. replacedBy, when the decision is
-// replaced, is the row that replaced it (nil when it could not be read).
-// minAge is the hub's effective dismiss minimum age (<= 0 defaults to
+// decisionViewWithLive converts a stored decision. replacedBy, when the
+// decision is replaced, is the row that replaced it (nil when it could not be
+// read). minAge is the hub's effective dismiss minimum age (<= 0 defaults to
 // store.DecisionDismissMinAge).
-func decisionView(d *store.Decision, replacedBy *store.Decision, minAge time.Duration) DecisionView {
-	return decisionViewWithLive(d, replacedBy, minAge, nil)
-}
-
 func decisionViewWithLive(d *store.Decision, replacedBy *store.Decision, minAge time.Duration, liveNames map[string]string) DecisionView {
 	if minAge <= 0 {
 		minAge = store.DecisionDismissMinAge
@@ -365,11 +356,7 @@ func decisionWithdrawnView(d *store.Decision) *DecisionWithdrawn {
 	}
 }
 
-// decisionDismissedView returns the dismissed metadata of d when status is dismissed.
-func decisionDismissedView(d *store.Decision) *DecisionDismissed {
-	return decisionDismissedViewWithLive(d, nil)
-}
-
+// decisionDismissedViewWithLive returns the dismissed metadata of d when status is dismissed.
 func decisionDismissedViewWithLive(d *store.Decision, liveNames map[string]string) *DecisionDismissed {
 	if d == nil || d.Status != store.DecisionStatusDismissed {
 		return nil

@@ -394,16 +394,12 @@ func sortedMapKeys(m map[string]bool) []string {
 	return out
 }
 
-// decisionAnswererFacetViews builds the answerers facet sorted by display name
-// (case-insensitive, tie-breaking by user ID) and optionally capped at
-// maxProjectDecisionFacetOptions (design-8985 §3.3).
-func decisionAnswererFacetViews(answerers []store.ProjectDecisionActor, capped bool) ([]ProjectDecisionActorView, bool) {
-	return decisionAnswererFacetViewsWithLiveNames(answerers, nil, capped)
-}
-
-// decisionAnswererFacetViewsWithLiveNames overlays live user display names by
-// actor ID onto the stored facet rows, falling back to the stored snapshot when
-// a user is deleted, missing, or has an empty live display name.
+// decisionAnswererFacetViewsWithLiveNames builds the answerers facet sorted by
+// display name (case-insensitive, tie-breaking by user ID) and optionally
+// capped at maxProjectDecisionFacetOptions (design-8985 §3.3), overlaying live
+// user display names by actor ID onto the stored facet rows and falling back to
+// the stored snapshot when a user is deleted, missing, or has an empty live
+// display name.
 func decisionAnswererFacetViewsWithLiveNames(answerers []store.ProjectDecisionActor, liveNames map[string]string, capped bool) ([]ProjectDecisionActorView, bool) {
 	out := make([]ProjectDecisionActorView, 0, len(answerers))
 	for _, a := range answerers {

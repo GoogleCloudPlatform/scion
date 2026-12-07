@@ -524,6 +524,7 @@ type ChatSearchResult struct {
 	MessageID       string    `json:"messageId"`
 	ConversationKey string    `json:"conversationKey"`
 	ThreadName      string    `json:"threadName"`
+	SenderID        string    `json:"-"`
 	SenderName      string    `json:"senderName"`
 	Content         string    `json:"content"`
 	Snippet         string    `json:"snippet"`
@@ -2318,7 +2319,7 @@ func (s *SqliteWebChatStore) SearchChatMessages(ctx context.Context, filter Chat
 	}
 
 	query := fmt.Sprintf(`
-SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.external_ref ELSE '' END, ''), m.sender, m.msg, m.created
+SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.external_ref ELSE '' END, ''), COALESCE(m.sender_id, ''), m.sender, m.msg, m.created
   FROM messages m
   LEFT JOIN webchat_message_ext x ON x.message_id = m.id
   LEFT JOIN conversations c ON c.id = m.conversation_id
@@ -2342,7 +2343,7 @@ SELECT m.id, m.project_id, COALESCE(t.id, CASE WHEN c.kind = 'direct' THEN c.ext
 	for rows.Next() {
 		var r ChatSearchResult
 		var createdStr string
-		if err := rows.Scan(&r.MessageID, &r.ProjectID, &r.ConversationKey, &r.SenderName, &r.Content, &createdStr); err != nil {
+		if err := rows.Scan(&r.MessageID, &r.ProjectID, &r.ConversationKey, &r.SenderID, &r.SenderName, &r.Content, &createdStr); err != nil {
 			return nil, "", fmt.Errorf("webchat store: scan search result: %w", err)
 		}
 		r.Timestamp = parseSQLiteTime(createdStr)
