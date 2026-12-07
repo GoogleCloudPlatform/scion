@@ -89,13 +89,23 @@ func (s *Server) flatTargetType() string {
 }
 
 // ownedFilesProof is the instance's files proof (ownershipFilesProof).
-func (s *Server) ownedFilesProof(projectID, agentName, projectPath, hubProjectID string) agent.FilesPresence {
-	return ownershipFilesProof(s.flatTargetType(), projectID, agentName, projectPath, hubProjectID)
+// Agent files live under agents/<name> while ownership records are keyed
+// by slug, so when name differs from slug the proof cannot verify absence
+// and returns agent.FilesUnknown (ptone/scion#5958).
+func (s *Server) ownedFilesProof(projectID, slug, name, projectPath, hubProjectID string) agent.FilesPresence {
+	if name != slug {
+		return agent.FilesUnknown
+	}
+	return ownershipFilesProof(s.flatTargetType(), projectID, slug, projectPath, hubProjectID)
 }
 
 // OwnershipFilesProof returns the files proof the start-up retire
 // (OwnershipStore.RetireAbandonedRecords) uses for the instance whose
 // runtime target type is targetType.
+//
+// Limitation (ptone/scion#5958): OwnershipRecord stores only AgentSlug,
+// not the create request's name, so start-up retire checks agents/<slug>.
+// The Hub always sends name == slug today.
 func OwnershipFilesProof(targetType string) func(OwnershipRecord) agent.FilesPresence {
 	return func(r OwnershipRecord) agent.FilesPresence {
 		return ownershipFilesProof(targetType, r.ProjectID, r.AgentSlug, "", r.ProjectID)
@@ -118,7 +128,8 @@ func OwnershipFilesProof(targetType string) func(OwnershipRecord) agent.FilesPre
 //   - when agent.AgentFilesPresence cannot establish absence.
 //
 // agentName is the agent's slug: the Hub sends the same value as the
-// agent's name, which is what its files are keyed by.
+// agent's name, which is what its files are keyed by. Server-side
+// callers (ownedFilesProof) enforce name == slug directly.
 func ownershipFilesProof(targetType, projectID, agentName, projectPath, hubProjectID string) agent.FilesPresence {
 	if targetType != config.RuntimeTargetTypeDocker || projectID == "" || agentName == "" {
 		return agent.FilesUnknown
@@ -262,13 +273,16 @@ func (a *ownedCreateAbandon) releaseHold() {
 // only when it created the record and wrote no agent file; otherwise by
 // ownedFilesProof, computed under the agent's files lock before the
 // host-wide reservation lock is taken. The record revision read before the
-// proof must still hold at the commit.
+// proof must still hold at the commit. When the create's name differs from
+// its slug, the release is refused so the record and slug stay reserved
+// (ptone/scion#5958).
 func (s *Server) abandonOwnedCreate(ctx context.Context, a *ownedCreateAbandon) {
 	if s.ownership == nil || a == nil || !a.armed {
 		return
 	}
 	a.armed = false
-	wroteNothing := a.began.created && !a.mayHaveWrittenFiles
+	nameDiffers := a.name != a.slug
+	wroteNothing := !nameDiffers && a.began.created && !a.mayHaveWrittenFiles
 	expect := a.began.revision
 	if wroteNothing {
 		// Another request of the agent may have written the record (and
@@ -279,7 +293,7 @@ func (s *Server) abandonOwnedCreate(ctx context.Context, a *ownedCreateAbandon) 
 		}
 	}
 	files := agent.FilesUnknown
-	if !wroteNothing {
+	if !wroteNothing && !nameDiffers {
 		lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		unlock, err := s.lockAgentFiles(lockCtx, a.projectPath, a.name)
 		cancel()
@@ -287,7 +301,7 @@ func (s *Server) abandonOwnedCreate(ctx context.Context, a *ownedCreateAbandon) 
 			defer unlock()
 			if rec, ok, gerr := s.ownership.Get(a.key.projectID, a.key.agentID); gerr == nil && ok {
 				expect = rec.Revision
-				files = s.ownedFilesProof(a.key.projectID, a.slug, a.projectPath, a.hubProjectID)
+				files = s.ownedFilesProof(a.key.projectID, a.slug, a.name, a.projectPath, a.hubProjectID)
 			}
 		}
 	}
@@ -302,6 +316,9 @@ func (s *Server) abandonOwnedCreate(ctx context.Context, a *ownedCreateAbandon) 
 	case outcome == abandonRecordDeleted:
 		s.agentLifecycleLog.Info("Failed create: slug reservation released",
 			"agent_id", a.key.agentID, "project_id", a.key.projectID, "run_id", a.key.runID, "slug", a.slug)
+	case outcome == abandonRunRemoved && nameDiffers:
+		s.agentLifecycleLog.Warn("Failed create: run removed; refusing to release slug because create name differs from slug",
+			"agent_id", a.key.agentID, "project_id", a.key.projectID, "run_id", a.key.runID, "slug", a.slug, "name", a.name)
 	case outcome == abandonRunRemoved:
 		s.agentLifecycleLog.Info("Failed create: run removed; the slug stays reserved until the agent's files are removed by its delete",
 			"agent_id", a.key.agentID, "project_id", a.key.projectID, "run_id", a.key.runID, "slug", a.slug, "files", files.String())
@@ -336,9 +353,15 @@ func (s *Server) retireEndedCreate(k ownedRunKey, removed bool, hold *ownedHold)
 // filesRemovedAfterCleanup reports whether a failed create's agent files
 // are proven gone right after its cleanup removed them (removal returned no
 // error): deleteAgentFiles also returns nil when it skipped something. The
-// caller holds the agent's files lock.
-func (s *Server) filesRemovedAfterCleanup(projectID, slug, projectPath, hubProjectID string) bool {
-	return s.ownedFilesProof(projectID, slug, projectPath, hubProjectID) == agent.FilesAbsent
+// caller holds the agent's files lock. When name differs from slug, it logs
+// and returns false so the ownership record stays reserved (ptone/scion#5958).
+func (s *Server) filesRemovedAfterCleanup(projectID, slug, name, projectPath, hubProjectID string) bool {
+	if name != slug {
+		s.agentLifecycleLog.Warn("Failed create: refusing to retire ownership record because create name differs from slug",
+			"project_id", projectID, "slug", slug, "name", name)
+		return false
+	}
+	return s.ownedFilesProof(projectID, slug, name, projectPath, hubProjectID) == agent.FilesAbsent
 }
 
 // abandonOnErrorWriter runs onError before the first error status

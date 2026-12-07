@@ -2507,7 +2507,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 					// once its run ended and its files are proven gone
 					// (ptone/scion#5768).
 					if ownedAbandon != nil && cleanupErr == nil {
-						removed := s.filesRemovedAfterCleanup(ownedAbandon.key.projectID, ownedAbandon.slug, opts.ProjectPath, opts.HubProjectID)
+						removed := s.filesRemovedAfterCleanup(ownedAbandon.key.projectID, ownedAbandon.slug, opts.Name, opts.ProjectPath, opts.HubProjectID)
 						s.retireEndedCreate(ownedAbandon.key, removed, ownedAbandon.hold)
 					}
 				}
