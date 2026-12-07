@@ -258,6 +258,18 @@ type autoWakeRuns struct {
 	runs map[string]*autoWakeRun
 }
 
+// hasActiveAutoWake reports whether a background auto-wake run is currently
+// in flight for agentID (either waking the agent or draining its queued items).
+func (s *Server) hasActiveAutoWake(agentID string) bool {
+	if s == nil || agentID == "" {
+		return false
+	}
+	s.autoWakes.mu.Lock()
+	defer s.autoWakes.mu.Unlock()
+	_, ok := s.autoWakes.runs[agentID]
+	return ok
+}
+
 // queueAutoWake queues item behind a background wake of agent, starting
 // the wake unless one is already in flight for it. Every queued item runs:
 // deliver after the wake succeeds, fail if it does not. It returns false,

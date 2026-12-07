@@ -6697,6 +6697,7 @@ func (s *Server) StartNotificationDispatcher() {
 	nd.channelRegistryFn = s.currentChannelRegistry
 	nd.webChatStoreFn = s.currentWebChatStore
 	nd.autoWakeFn = s.autoWakeNotificationSubscriber
+	nd.hasActiveAutoWakeFn = s.hasActiveAutoWake
 	nd.idleSuspendGateFn = s.idleSuspendDeliveryGateActive
 	nd.autoSuspendThresholdFn = s.autoSuspendThreshold
 	s.notificationDispatcher = nd
