@@ -17,6 +17,7 @@ package hubsync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -416,6 +417,151 @@ func TestResolveHubProjectRef_IsGlobal(t *testing.T) {
 			require.NotNil(t, hubCtx)
 			assert.Equal(t, tc.wantID, hubCtx.ProjectID)
 			assert.Equal(t, tc.wantGlobal, hubCtx.IsGlobal)
+		})
+	}
+}
+
+func TestProjectNotFoundError_RedactsGitURLCredentials(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       *ProjectNotFoundError
+		want      string
+		forbidden []string
+	}{
+		{
+			name:      "user and password",
+			err:       &ProjectNotFoundError{Ref: "https://user:s3cr3tpass@example.com/org/repo.git", GitURL: true},
+			want:      "no project found for git URL 'https://user:xxxxx@example.com/org/repo.git'",
+			forbidden: []string{"s3cr3tpass"},
+		},
+		{
+			name:      "user-only token",
+			err:       &ProjectNotFoundError{Ref: "https://ghp_secrettoken123@example.com/org/repo.git", GitURL: true},
+			want:      "no project found for git URL 'https://xxxxx@example.com/org/repo.git'",
+			forbidden: []string{"ghp_secrettoken123"},
+		},
+		{
+			name:      "credential query parameter token",
+			err:       &ProjectNotFoundError{Ref: "https://example.com/org/repo.git?token=qsecret99", GitURL: true},
+			want:      "no project found for git URL 'https://example.com/org/repo.git?token=xxxxx'",
+			forbidden: []string{"qsecret99"},
+		},
+		{
+			name:      "credential query parameter access_token",
+			err:       &ProjectNotFoundError{Ref: "https://example.com/org/repo.git?access_token=atok88&ref=main", GitURL: true},
+			want:      "no project found for git URL 'https://example.com/org/repo.git?access_token=xxxxx&ref=main'",
+			forbidden: []string{"atok88"},
+		},
+		{
+			name: "clean git URL unchanged",
+			err:  &ProjectNotFoundError{Ref: "https://example.com/org/repo.git", GitURL: true},
+			want: "no project found for git URL 'https://example.com/org/repo.git'",
+		},
+		{
+			name: "non-git ref unchanged",
+			err:  &ProjectNotFoundError{Ref: "my-project", GitURL: false},
+			want: "project 'my-project' not found on hub",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.err.Error()
+			assert.Equal(t, tc.want, got)
+			for _, secret := range tc.forbidden {
+				assert.NotContains(t, got, secret)
+			}
+		})
+	}
+}
+
+func TestResolveProjectOnHub_GitURLErrorsRedactCredentials(t *testing.T) {
+	urls := []struct {
+		name   string
+		raw    string
+		secret string
+	}{
+		{"user+pass", "https://alice:hunter2secret@example.com/org/repo.git", "hunter2secret"},
+		{"user-only", "https://tok_only_secret@example.com/org/repo.git", "tok_only_secret"},
+		{"query-token", "https://example.com/org/repo.git?token=query_secret_val", "query_secret_val"},
+		{"query-access-token", "https://example.com/org/repo.git?access_token=access_secret_val", "access_secret_val"},
+	}
+
+	t.Run("not found", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects":   []hubclient.Project{},
+				"totalCount": 0,
+			})
+		}))
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+
+		for _, u := range urls {
+			t.Run(u.name, func(t *testing.T) {
+				_, err := resolveProjectOnHub(context.Background(), client, u.raw)
+				require.Error(t, err)
+				var notFound *ProjectNotFoundError
+				require.ErrorAs(t, err, &notFound)
+				assert.True(t, notFound.GitURL)
+				assert.NotContains(t, notFound.Ref, u.secret)
+				assert.NotContains(t, err.Error(), u.secret)
+				assert.Contains(t, err.Error(), "example.com/org/repo.git")
+			})
+		}
+	})
+
+	t.Run("multiple projects", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects": []hubclient.Project{
+					{ID: "p-1", Name: "repo-1", Slug: "repo-1"},
+					{ID: "p-2", Name: "repo-2", Slug: "repo-2"},
+				},
+				"totalCount": 2,
+			})
+		}))
+		defer server.Close()
+
+		client, err := hubclient.New(server.URL)
+		require.NoError(t, err)
+
+		for _, u := range urls {
+			t.Run(u.name, func(t *testing.T) {
+				_, err := resolveProjectOnHub(context.Background(), client, u.raw)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "multiple projects found for git URL")
+				assert.NotContains(t, err.Error(), u.secret)
+				assert.Contains(t, err.Error(), "example.com/org/repo.git")
+			})
+		}
+	})
+}
+
+func TestResolveHubProjectRef_ScopedTokenRedactsGitURLCredentials(t *testing.T) {
+	var lists int
+	server := emptyProjectListHub(t, &lists)
+	setupGlobalHubProject(t, "11111111-2222-3333-4444-555555555555", server.URL)
+	t.Setenv("SCION_HUB_TOKEN", "scion_pat_testtoken")
+
+	cases := []struct {
+		name   string
+		raw    string
+		secret string
+	}{
+		{"user+pass", "https://user:topsecret99@example.com/org/repo.git", "topsecret99"},
+		{"user-only", "https://onlytoken99@example.com/org/repo.git", "onlytoken99"},
+		{"query-token", "https://example.com/org/repo.git?access_token=qtoken99", "qtoken99"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EnsureHubReady(tc.raw, EnsureHubReadyOptions{EndpointOverride: server.URL})
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrScopedTokenProjectNotFound))
+			assert.NotContains(t, err.Error(), tc.secret)
+			assert.Contains(t, err.Error(), "example.com/org/repo.git")
 		})
 	}
 }
