@@ -682,29 +682,29 @@ func TestParentSourceActAsPrincipal(t *testing.T) {
 	ctx := context.Background()
 	svc := f.Server.gcpSvc()
 
-	p, err := svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
+	p, err := svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
 	require.NoError(t, err)
 	assert.Equal(t, store.Principal{Kind: store.PrincipalUser, ID: f.UserID, Email: "source-principal@test.com"}, p)
 
-	p, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	p, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	require.NoError(t, err)
 	assert.Equal(t, store.PrincipalAgent, p.Kind)
 	assert.Equal(t, f.SA.Email, p.ServiceAccountEmail, "an assign-mode agent acts as its own account")
 
 	f.mutateAgent(t, func(a *store.Agent) { a.AppliedConfig.GCPIdentity.MetadataMode = store.GCPMetadataModePassthrough })
-	p, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	p, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	require.NoError(t, err)
 	assert.Empty(t, p.ServiceAccountEmail, "a passthrough agent has no account of its own")
 
 	f.softDeleteAgent(t)
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	assert.Error(t, err)
 
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
 	assert.Error(t, err)
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
 	assert.Error(t, err)
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
 	assert.Error(t, err)
 }
 

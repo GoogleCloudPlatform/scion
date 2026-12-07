@@ -1526,7 +1526,7 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			if heartbeat.WorkloadIdentityTargets != nil {
 				var dropped workloadIdentityTargetDrops
 				wiTargets, dropped = normalizeWorkloadIdentityTargets(*heartbeat.WorkloadIdentityTargets, broker.IsFlat())
-				droppedProfiles, droppedInvalid, droppedOverCap := dropped.counts()
+				droppedProfiles, droppedInvalid, droppedOverCap := dropped.Counts()
 				if droppedProfiles > 0 {
 					s.agentLifecycleLog.Warn("heartbeat: ignoring the profile of Workload Identity targets reported for a flat Runtime Broker",
 						"broker_id", id)

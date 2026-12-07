@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -22,32 +22,33 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
 
-// gcpSACandidate is one account in an identity_ambiguous response: enough
+// GcpSACandidate is one account in an identity_ambiguous response: enough
 // for the caller to retry with an unambiguous reference (the id), and the
 // scope that explains why more than one account matched.
-type gcpSACandidate struct {
+type GcpSACandidate struct {
 	ID    string `json:"id"`
 	Scope string `json:"scope"`
 }
 
-// errGCPSAAmbiguous reports a service-account reference that matched more
+// ErrGCPSAAmbiguous reports a service-account reference that matched more
 // than one registered account. Every candidate is reachable from the
 // project the reference was resolved in.
-type errGCPSAAmbiguous struct {
+type ErrGCPSAAmbiguous struct {
 	ref        string
-	candidates []gcpSACandidate
+	candidates []GcpSACandidate
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (e *errGCPSAAmbiguous) candidateList() []gcpSACandidate {
+func (e *ErrGCPSAAmbiguous) CandidateList() []GcpSACandidate {
 	return e.candidates
 }
 
-func (e *errGCPSAAmbiguous) Error() string {
+func (e *ErrGCPSAAmbiguous) Error() string {
 	parts := make([]string, 0, len(e.candidates))
 	for _, c := range e.candidates {
 		parts = append(parts, c.ID+" ("+c.Scope+")")
@@ -58,15 +59,15 @@ func (e *errGCPSAAmbiguous) Error() string {
 
 // write renders the ambiguity as 400 identity_ambiguous, listing the
 // candidates both in the message (what the CLI prints) and in details.
-func (e *errGCPSAAmbiguous) write(w http.ResponseWriter) {
-	writeError(w, http.StatusBadRequest, ErrCodeIdentityAmbiguous, e.Error(),
+func (e *ErrGCPSAAmbiguous) write(w http.ResponseWriter) {
+	apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeIdentityAmbiguous, e.Error(),
 		map[string]interface{}{"reference": e.ref, "candidates": e.candidates})
 }
 
-// writeGCPSAAmbiguous writes the identity_ambiguous response when err is an
-// ambiguity from resolveGCPServiceAccountRef and reports whether it did.
-func writeGCPSAAmbiguous(w http.ResponseWriter, err error) bool {
-	var amb *errGCPSAAmbiguous
+// WriteGCPSAAmbiguous writes the identity_ambiguous response when err is an
+// ambiguity from ResolveGCPServiceAccountRef and reports whether it did.
+func WriteGCPSAAmbiguous(w http.ResponseWriter, err error) bool {
+	var amb *ErrGCPSAAmbiguous
 	if errors.As(err, &amb) {
 		amb.write(w)
 		return true
@@ -74,7 +75,7 @@ func writeGCPSAAmbiguous(w http.ResponseWriter, err error) bool {
 	return false
 }
 
-// resolveGCPServiceAccountRef resolves a caller-supplied service-account
+// ResolveGCPServiceAccountRef resolves a caller-supplied service-account
 // reference, as given to --service-account or a GCP identity default, in the
 // context of projectID. It is the one resolver every assign site uses, so the
 // forms a user may type are the same everywhere.
@@ -91,13 +92,13 @@ func writeGCPSAAmbiguous(w http.ResponseWriter, err error) bool {
 //
 // No match returns store.ErrNotFound, so callers keep answering with the
 // single not-available message that does not reveal whether the account
-// exists. More than one match returns *errGCPSAAmbiguous. Name and email
+// exists. More than one match returns *ErrGCPSAAmbiguous. Name and email
 // lookups only ever see accounts reachable from projectID (the project's own
 // and hub-scoped ones), so neither result discloses another project's
 // accounts.
-func (s *gcpService) resolveGCPServiceAccountRef(ctx context.Context, projectID, ref string) (*store.GCPServiceAccount, error) {
+func (s *Service) ResolveGCPServiceAccountRef(ctx context.Context, projectID, ref string) (*store.GCPServiceAccount, error) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, ErrGCPServiceUnavailable
 	}
 	st := s.d.Store()
 	ref = strings.TrimSpace(ref)
@@ -156,9 +157,9 @@ func (s *gcpService) resolveGCPServiceAccountRef(ctx context.Context, projectID,
 		sa := matches[0]
 		return &sa, nil
 	default:
-		cands := make([]gcpSACandidate, 0, len(matches))
+		cands := make([]GcpSACandidate, 0, len(matches))
 		for _, sa := range matches {
-			cands = append(cands, gcpSACandidate{ID: sa.ID, Scope: sa.Scope})
+			cands = append(cands, GcpSACandidate{ID: sa.ID, Scope: sa.Scope})
 		}
 		sort.Slice(cands, func(i, j int) bool {
 			if cands[i].Scope != cands[j].Scope {
@@ -167,6 +168,6 @@ func (s *gcpService) resolveGCPServiceAccountRef(ctx context.Context, projectID,
 			}
 			return cands[i].ID < cands[j].ID
 		})
-		return nil, &errGCPSAAmbiguous{ref: ref, candidates: cands}
+		return nil, &ErrGCPSAAmbiguous{ref: ref, candidates: cands}
 	}
 }

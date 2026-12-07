@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -455,7 +456,7 @@ func (d *HTTPAgentDispatcher) effectiveDispatchGCPMetadataMode(ctx context.Conte
 		}
 		return store.GCPMetadataModeBlock
 	}
-	if mode == store.GCPMetadataModePassthrough && requireLocal && runtimeType != "" && !localOnlyProfileTypes[runtimeType] {
+	if mode == store.GCPMetadataModePassthrough && requireLocal && runtimeType != "" && !gcp.LocalOnlyProfileTypes[runtimeType] {
 		return store.GCPMetadataModeBlock
 	}
 	return mode

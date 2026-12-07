@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -274,21 +275,21 @@ func TestSAAssignGate_DefaultLadderBeforeAfterTable(t *testing.T) {
 	require.NoError(t, s.UpdateGCPServiceAccount(context.Background(), unverified))
 	hubSA := mkHubScopedSA(t, s, tid("gate-ladder-stranger"))
 
-	_, err := f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID, otherProjectSA.ID, SurfaceProjectDefault, defaultTierProject)
+	_, err := f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID, otherProjectSA.ID, SurfaceProjectDefault, gcp.DefaultTierProject)
 	require.Error(t, err)
 	const projectDefaultFix = "defaultGCPIdentityServiceAccountID in the project settings " +
 		"(PUT /api/v1/projects/<project>/settings, or the project's settings page)"
 	assert.Equal(t, "project default GCP service account is not available in this project; "+
 		"update the project's default GCP identity setting: a project admin must change or clear "+projectDefaultFix+".", err.Error())
 
-	_, err = f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID, unverified.ID, SurfaceProjectDefault, defaultTierProject)
+	_, err = f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID, unverified.ID, SurfaceProjectDefault, gcp.DefaultTierProject)
 	require.Error(t, err)
 	assert.Equal(t, "project default GCP service account is not verified: the hub cannot obtain tokens for "+
 		"gate-ladder-unverified@proj.iam.gserviceaccount.com. A project admin must grant the hub's service account "+
 		"roles/iam.serviceAccountTokenCreator on it, then verify it (scion service-accounts verify <id>). "+
 		"Or a project admin can point "+projectDefaultFix+" at a verified account.", err.Error())
 
-	_, err = f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID, hubSA.ID, SurfaceHubDefault, defaultTierHub)
+	_, err = f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID, hubSA.ID, SurfaceHubDefault, gcp.DefaultTierHub)
 	require.Error(t, err)
 	var denial *saAssignDenial
 	require.ErrorAs(t, err, &denial)
@@ -299,7 +300,7 @@ func TestSAAssignGate_DefaultLadderBeforeAfterTable(t *testing.T) {
 
 	cfg, err := f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.project.ID,
 		wiringSA(t, s, store.ScopeProject, f.project.ID, "gate-ladder-ok@proj.iam.gserviceaccount.com").ID,
-		SurfaceProjectDefault, defaultTierProject)
+		SurfaceProjectDefault, gcp.DefaultTierProject)
 	require.NoError(t, err)
 	assert.Equal(t, store.GCPMetadataModeAssign, cfg.MetadataMode)
 }

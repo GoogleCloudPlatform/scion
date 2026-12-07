@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -45,11 +45,11 @@ const (
 // Outcomes recorded on GCPServiceAccountAuditEvent.Outcome.
 const (
 	gcpSAAuditOutcomeRegistered    = "registered"
-	gcpSAAuditOutcomeVerified      = "verified"
-	gcpSAAuditOutcomeVerifyFailed  = "verification_failed"
+	GcpSAAuditOutcomeVerified      = "verified"
+	GcpSAAuditOutcomeVerifyFailed  = "verification_failed"
 	gcpSAAuditOutcomePersistFailed = "persist_failed"
 	gcpSAAuditOutcomeDeleted       = "deleted"
-	gcpSAAuditOutcomeRefusedInUse  = "refused_in_use"
+	GcpSAAuditOutcomeRefusedInUse  = "refused_in_use"
 	gcpSAAuditOutcomeDeleteFailed  = "delete_failed"
 )
 
@@ -74,16 +74,16 @@ type GCPServiceAccountAuditEvent struct {
 	Timestamp time.Time         `json:"timestamp"`
 }
 
-// gcpServiceAccountAuditor is declared here (same package) so the
+// GcpServiceAccountAuditor is declared here (same package) so the
 // AuditLogger interface, and every test double implementing it, stays
 // unchanged; the production logger implements it and other loggers fall
 // back to slog via (*Server).logGCPServiceAccountAudit. Same pattern as
 // materialSelectionAuditor.
-type gcpServiceAccountAuditor interface {
+type GcpServiceAccountAuditor interface {
 	LogGCPServiceAccountEvent(ctx context.Context, e *GCPServiceAccountAuditEvent) error
 }
 
-func gcpServiceAccountAuditAttrs(e *GCPServiceAccountAuditEvent) []slog.Attr {
+func GcpServiceAccountAuditAttrs(e *GCPServiceAccountAuditEvent) []slog.Attr {
 	attrs := []slog.Attr{
 		slog.String("event_type", string(e.EventType)),
 		slog.String("actor_kind", e.ActorKind),
@@ -110,7 +110,7 @@ func gcpServiceAccountAuditAttrs(e *GCPServiceAccountAuditEvent) []slog.Attr {
 	return attrs
 }
 
-func gcpServiceAccountAuditLevel(e *GCPServiceAccountAuditEvent) slog.Level {
+func GcpServiceAccountAuditLevel(e *GCPServiceAccountAuditEvent) slog.Level {
 	if e.Success {
 		return slog.LevelInfo
 	}
@@ -120,7 +120,7 @@ func gcpServiceAccountAuditLevel(e *GCPServiceAccountAuditEvent) slog.Level {
 // logGCPServiceAccountAudit records one registry operation on sa by the
 // caller in ctx. Best effort: an audit sink error is logged, never returned,
 // matching the other log-based audit events.
-func (s *gcpService) logGCPServiceAccountAudit(ctx context.Context, eventType GCPServiceAccountAuditEventType, sa *store.GCPServiceAccount, success bool, outcome string, details map[string]string) {
+func (s *Service) logGCPServiceAccountAudit(ctx context.Context, eventType GCPServiceAccountAuditEventType, sa *store.GCPServiceAccount, success bool, outcome string, details map[string]string) {
 	if sa == nil {
 		return
 	}
@@ -151,13 +151,13 @@ func (s *gcpService) logGCPServiceAccountAudit(ctx context.Context, eventType GC
 			return
 		}
 	}
-	slog.Default().LogAttrs(ctx, gcpServiceAccountAuditLevel(e), "GCP service account audit event", gcpServiceAccountAuditAttrs(e)...)
+	slog.Default().LogAttrs(ctx, GcpServiceAccountAuditLevel(e), "GCP service account audit event", GcpServiceAccountAuditAttrs(e)...)
 }
 
 // logGCPServiceAccountRegisterAudit records a successful registration (BYO
 // or mint). The verification state the registration ended in is recorded as
 // a detail, since registration auto-verifies.
-func (s *gcpService) logGCPServiceAccountRegisterAudit(ctx context.Context, sa *store.GCPServiceAccount) {
+func (s *Service) logGCPServiceAccountRegisterAudit(ctx context.Context, sa *store.GCPServiceAccount) {
 	if sa == nil {
 		return
 	}

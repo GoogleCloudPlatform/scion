@@ -99,12 +99,12 @@ func (s *Server) profileDefaultSAWarnings(ctx context.Context, projectID string,
 		}
 		var profileRows []kubernetesProfileMappings
 		for _, row := range rows {
-			if row.profileName() == profile {
+			if row.ProfileName() == profile {
 				profileRows = append(profileRows, row)
 			}
 		}
-		c := projectSAMappingViewFrom(profileRows).checkFor(sa.Email, expOn && sa.Managed, now)
-		if !c.warns() {
+		c := projectSAMappingViewFrom(profileRows).CheckFor(sa.Email, expOn && sa.Managed, now)
+		if !c.Warns() {
 			continue
 		}
 		// c.context() lists the profiles that decided not_mapped and counts
@@ -114,7 +114,7 @@ func (s *Server) profileDefaultSAWarnings(ctx context.Context, projectID string,
 		out = append(out, fmt.Sprintf(
 			"defaultGCPIdentityServiceAccountIDByProfile[%s]: GCP service account %s is not mapped to a Kubernetes ServiceAccount on profile %q%s; "+
 				"agents that get this default on that profile fail to start until a broker operator adds it to kubernetes_service_account_mappings",
-			profile, strings.ToLower(sa.Email), profile, c.context()))
+			profile, strings.ToLower(sa.Email), profile, c.Context()))
 	}
 	return out
 }

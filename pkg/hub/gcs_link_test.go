@@ -562,7 +562,7 @@ func TestGCSLink_RealSource_MintFailureSurfacesEagerly(t *testing.T) {
 	srv := &Server{gcpTokenGenerator: gen}
 
 	svc := srv.gcpSvc()
-	_, release, err := svc.gcsObjectSourceFor(context.Background(), "sa@test.iam.gserviceaccount.com")
+	_, release, err := svc.GcsObjectSourceFor(context.Background(), "sa@test.iam.gserviceaccount.com")
 	release()
 	require.Error(t, err)
 	require.Equal(t, 1, gen.mintCount())
@@ -665,7 +665,7 @@ func gcsConcurrentSourceCalls(t *testing.T, srv *Server, email string, n int, ct
 			ctx, cancel := context.WithTimeout(context.Background(), ctxTimeout)
 			defer cancel()
 			svc := srv.gcpSvc()
-			_, release, err := svc.gcsObjectSourceFor(ctx, email)
+			_, release, err := svc.GcsObjectSourceFor(ctx, email)
 			release()
 			results[i] = err
 		}(i)

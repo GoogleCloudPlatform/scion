@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -23,33 +23,36 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // Default GCP identity project setting annotation keys (mirrored from
 // project_settings_handlers.go and pinned by TestGCPDefaultIdentityAnnotationKeysMatchRegistry).
 const (
-	gcpAnnotationDefaultIdentityMode = "scion.io/default-gcp-identity-mode"
-	gcpAnnotationDefaultIdentitySAID = "scion.io/default-gcp-identity-service-account-id"
+	GcpAnnotationDefaultIdentityMode = "scion.io/default-gcp-identity-mode"
+	GcpAnnotationDefaultIdentitySAID = "scion.io/default-gcp-identity-service-account-id"
 	// JSON object: broker profile name -> registered SA ID.
-	gcpAnnotationDefaultIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
+	GcpAnnotationDefaultIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
 	// JSON object: flat Runtime Broker ID -> registered SA ID.
-	gcpAnnotationDefaultIdentitySAIDByBroker = "scion.io/default-gcp-identity-service-account-id-by-broker"
+	GcpAnnotationDefaultIdentitySAIDByBroker = "scion.io/default-gcp-identity-service-account-id-by-broker"
 )
 
-// profileDefaultSAIDsFromAnnotations decodes the per-profile default service
+// ProfileDefaultSAIDsFromAnnotations decodes the per-profile default service
 // account annotation. A missing, empty or malformed value yields nil (the
-// annotation is written only by setProfileDefaultSAIDsAnnotation, so a
+// annotation is written only by SetProfileDefaultSAIDsAnnotation, so a
 // malformed value means a hand edit; it is logged and ignored).
-func profileDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
-	raw := annotations[gcpAnnotationDefaultIdentitySAIDByProfile]
+func ProfileDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
+	raw := annotations[GcpAnnotationDefaultIdentitySAIDByProfile]
 	if raw == "" {
 		return nil
 	}
 	var m map[string]string
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		slog.Warn("ignoring malformed per-profile default GCP service account annotation",
-			"annotation", gcpAnnotationDefaultIdentitySAIDByProfile, "error", err)
+			"annotation", GcpAnnotationDefaultIdentitySAIDByProfile, "error", err)
 		return nil
 	}
 	if len(m) == 0 {
@@ -58,15 +61,15 @@ func profileDefaultSAIDsFromAnnotations(annotations map[string]string) map[strin
 	return m
 }
 
-// setProfileDefaultSAIDsAnnotation stores m as the per-profile default
+// SetProfileDefaultSAIDsAnnotation stores m as the per-profile default
 // service account annotation, or deletes the annotation when m is empty.
-func setProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
+func SetProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
 	if annotations == nil {
 		// Callers initialize the map; nothing can be stored without one.
 		return
 	}
 	if len(m) == 0 {
-		delete(annotations, gcpAnnotationDefaultIdentitySAIDByProfile)
+		delete(annotations, GcpAnnotationDefaultIdentitySAIDByProfile)
 		return
 	}
 	// encoding/json sorts map keys, so the stored value is stable.
@@ -76,20 +79,20 @@ func setProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[strin
 		// than writing a partial one.
 		return
 	}
-	annotations[gcpAnnotationDefaultIdentitySAIDByProfile] = string(b)
+	annotations[GcpAnnotationDefaultIdentitySAIDByProfile] = string(b)
 }
 
-// brokerDefaultSAIDsFromAnnotations decodes the per-broker default service
+// BrokerDefaultSAIDsFromAnnotations decodes the per-broker default service
 // account annotation. A missing, empty or malformed value yields nil.
-func brokerDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
-	raw := annotations[gcpAnnotationDefaultIdentitySAIDByBroker]
+func BrokerDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
+	raw := annotations[GcpAnnotationDefaultIdentitySAIDByBroker]
 	if raw == "" {
 		return nil
 	}
 	var m map[string]string
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		slog.Warn("ignoring malformed per-broker default GCP service account annotation",
-			"annotation", gcpAnnotationDefaultIdentitySAIDByBroker, "error", err)
+			"annotation", GcpAnnotationDefaultIdentitySAIDByBroker, "error", err)
 		return nil
 	}
 	if len(m) == 0 {
@@ -98,24 +101,24 @@ func brokerDefaultSAIDsFromAnnotations(annotations map[string]string) map[string
 	return m
 }
 
-// setBrokerDefaultSAIDsAnnotation stores m as the per-broker default service
+// SetBrokerDefaultSAIDsAnnotation stores m as the per-broker default service
 // account annotation, or deletes the annotation when m is empty.
-func setBrokerDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
+func SetBrokerDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
 	if annotations == nil {
 		return
 	}
 	if len(m) == 0 {
-		delete(annotations, gcpAnnotationDefaultIdentitySAIDByBroker)
+		delete(annotations, GcpAnnotationDefaultIdentitySAIDByBroker)
 		return
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return
 	}
-	annotations[gcpAnnotationDefaultIdentitySAIDByBroker] = string(b)
+	annotations[GcpAnnotationDefaultIdentitySAIDByBroker] = string(b)
 }
 
-// isKubernetesRuntimeType reports whether a BrokerProfile.Type names the
+// IsKubernetesRuntimeType reports whether a BrokerProfile.Type names the
 // Kubernetes runtime, under any spelling the runtime factory accepts
 // (pkg/runtime/factory.go): "kubernetes" itself, the "k8s" alias, and
 // "remote" (normalized to "kubernetes" before dispatch). Phase 1
@@ -134,7 +137,7 @@ func setBrokerDefaultSAIDsAnnotation(annotations map[string]string, m map[string
 // by an older broker, or by a broker that could not load its settings,
 // still carries the runtime key as Type and is classified by that key, as
 // before, until the broker registers again.
-func isKubernetesRuntimeType(t string) bool {
+func IsKubernetesRuntimeType(t string) bool {
 	switch t {
 	case "kubernetes", "k8s", "remote":
 		return true
@@ -149,10 +152,10 @@ func isKubernetesRuntimeType(t string) bool {
 // tier in log lines and in the user-facing error text, so an operator can tell
 // which setting to fix.
 //
-// A defaultTier is a struct rather than a string so the per-broker and
+// A DefaultTier is a struct rather than a string so the per-broker and
 // per-profile rungs can name the broker or profile their entry belongs to in
 // the user-facing error text.
-type defaultTier struct {
+type DefaultTier struct {
 	// name labels the tier in log lines ("project", "hub", "project profile", "project broker").
 	name string
 	// profile is the broker profile of a per-profile default, "" otherwise.
@@ -163,33 +166,33 @@ type defaultTier struct {
 }
 
 var (
-	defaultTierProject = defaultTier{name: "project"}
-	defaultTierHub     = defaultTier{name: "hub"}
+	DefaultTierProject = DefaultTier{name: "project"}
+	DefaultTierHub     = DefaultTier{name: "hub"}
 )
 
-// profileDefaultTier is the tier of the per-profile default for profile.
-func profileDefaultTier(profile string) defaultTier {
-	return defaultTier{name: "project profile", profile: profile}
+// ProfileDefaultTier is the tier of the per-profile default for profile.
+func ProfileDefaultTier(profile string) DefaultTier {
+	return DefaultTier{name: "project profile", profile: profile}
 }
 
-// brokerDefaultTier is the tier of the per-broker default for a flat Runtime Broker.
-func brokerDefaultTier(brokerID, brokerName string) defaultTier {
-	return defaultTier{name: "project broker", brokerID: brokerID, brokerName: brokerName}
+// BrokerDefaultTier is the tier of the per-broker default for a flat Runtime Broker.
+func BrokerDefaultTier(brokerID, brokerName string) DefaultTier {
+	return DefaultTier{name: "project broker", brokerID: brokerID, brokerName: brokerName}
 }
 
-func (t defaultTier) brokerLabel() string {
+func (t DefaultTier) BrokerLabel() string {
 	if t.brokerName != "" {
 		return t.brokerName
 	}
 	return t.brokerID
 }
 
-// subject names the setting at fault in an error, e.g. "project default",
+// Subject names the setting at fault in an error, e.g. "project default",
 // `project default for Runtime Broker "cr-east"`, or `project default for profile "remote"`.
-func (t defaultTier) subject() string {
+func (t DefaultTier) Subject() string {
 	switch {
 	case t.brokerID != "" || t.brokerName != "":
-		return fmt.Sprintf("project default for Runtime Broker %q", t.brokerLabel())
+		return fmt.Sprintf("project default for Runtime Broker %q", t.BrokerLabel())
 	case t.profile != "":
 		return fmt.Sprintf("project default for profile %q", t.profile)
 	default:
@@ -198,10 +201,10 @@ func (t defaultTier) subject() string {
 }
 
 // setting names what the operator should update.
-func (t defaultTier) setting() string {
+func (t DefaultTier) setting() string {
 	switch {
 	case t.brokerID != "" || t.brokerName != "":
-		return fmt.Sprintf("the project's per-broker default service account for Runtime Broker %q", t.brokerLabel())
+		return fmt.Sprintf("the project's per-broker default service account for Runtime Broker %q", t.BrokerLabel())
 	case t.profile != "":
 		return fmt.Sprintf("the project's per-profile default service account for profile %q", t.profile)
 	default:
@@ -211,14 +214,14 @@ func (t defaultTier) setting() string {
 
 // fixer and fix name who changes the default and where (ptone/scion#4019):
 // the settings field to update and the API route or page that carries it.
-func (t defaultTier) fixer() string {
-	if t == defaultTierHub {
+func (t DefaultTier) fixer() string {
+	if t == DefaultTierHub {
 		return "a hub admin"
 	}
 	return "a project admin"
 }
 
-func (t defaultTier) fix() string {
+func (t DefaultTier) fix() string {
 	switch {
 	case t.brokerID != "" || t.brokerName != "":
 		if t.brokerName != "" && t.brokerID != "" && t.brokerName != t.brokerID {
@@ -236,7 +239,7 @@ func (t defaultTier) fix() string {
 	case t.profile != "":
 		return fmt.Sprintf("the %q entry of defaultGCPIdentityServiceAccountIDByProfile in the project settings "+
 			"(PUT /api/v1/projects/<project>/settings, or the project's settings page)", t.profile)
-	case t == defaultTierHub:
+	case t == DefaultTierHub:
 		return "agent_defaults.default_gcp_identity_service_account_id in the hub's server config " +
 			"(PUT /api/v1/admin/server-config, or the admin server-config page)"
 	default:
@@ -245,13 +248,13 @@ func (t defaultTier) fix() string {
 	}
 }
 
-func (t defaultTier) fixForMode(mode string) string {
+func (t DefaultTier) fixForMode(mode string) string {
 	if mode != "" && mode != store.GCPMetadataModeAssign {
 		switch t {
-		case defaultTierHub:
+		case DefaultTierHub:
 			return "agent_defaults.default_gcp_identity_mode in the hub's server config " +
 				"(PUT /api/v1/admin/server-config, or the admin server-config page)"
-		case defaultTierProject:
+		case DefaultTierProject:
 			return "defaultGCPIdentityMode in the project settings " +
 				"(PUT /api/v1/projects/<project>/settings, or scion project identity default set|unset)"
 		}
@@ -259,20 +262,20 @@ func (t defaultTier) fixForMode(mode string) string {
 	return t.fix()
 }
 
-// brokerRejectionSuffix formats the attribution appended when a Runtime Broker
+// BrokerRejectionSuffix formats the attribution appended when a Runtime Broker
 // 400 rejects a GCP identity on agent create that came from this default rung
 // rather than an explicit request GCP identity.
-func (t defaultTier) brokerRejectionSuffix(mode string) string {
+func (t DefaultTier) BrokerRejectionSuffix(mode string) string {
 	return fmt.Sprintf(" (GCP identity was set by the %s; %s can change or clear %s, or pass an explicit GCP identity on the request)",
-		t.subject(), t.fixer(), t.fixForMode(mode))
+		t.Subject(), t.fixer(), t.fixForMode(mode))
 }
 
-// isBrokerGCPIdentityError reports whether a Runtime Broker 400 validation
+// IsBrokerGCPIdentityError reports whether a Runtime Broker 400 validation
 // error message rejects an agent's GCP identity configuration. Generic
 // "service account" / "serviceaccount" substrings are intentionally omitted so
 // Kubernetes pod-spec ServiceAccount validation 400s are not misattributed to a
 // default GCP identity rung.
-func isBrokerGCPIdentityError(msg string) bool {
+func IsBrokerGCPIdentityError(msg string) bool {
 	lower := strings.ToLower(msg)
 	for _, marker := range []string{
 		"gcp identit",
@@ -290,7 +293,7 @@ func isBrokerGCPIdentityError(msg string) bool {
 	return false
 }
 
-// projectProfileDefaultSA returns the per-profile default GCP service
+// ProjectProfileDefaultSA returns the per-profile default GCP service
 // account ID (ProjectSettings.DefaultGCPIdentityServiceAccountIDByProfile)
 // for the profile the agent runs under, and that profile's name. Both are
 // empty when the project sets no per-profile default or has no entry for
@@ -299,27 +302,27 @@ func isBrokerGCPIdentityError(msg string) bool {
 //
 // The profile is resolved with the same helpers the hub-default passthrough
 // rung uses, so both rungs agree on which profile an agent dispatches under:
-// effectiveRuntimeProfileName (request profile, then the project's active
-// profile), then resolveAgentRuntimeProfileType against the broker record
+// EffectiveRuntimeProfileName (request profile, then the project's active
+// profile), then ResolveAgentRuntimeProfileType against the broker record
 // (falling back to the broker's default profile, or its single profile).
 // When the broker record is unavailable or does not list a named profile,
 // the named profile itself is used: the agent is dispatched under that name
 // either way. The caller pins the returned profile onto the agent (see
-// pinResolvedProfile) so the broker cannot dispatch it under another one.
-func (s *gcpService) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
+// PinResolvedProfile) so the broker cannot dispatch it under another one.
+func (s *Service) ProjectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
 	if s == nil || s.d == nil || project == nil {
 		return "", ""
 	}
-	byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations)
+	byProfile := ProfileDefaultSAIDsFromAnnotations(project.Annotations)
 	if len(byProfile) == 0 {
 		return "", ""
 	}
-	profile = effectiveRuntimeProfileName(requestProfile, project)
+	profile = EffectiveRuntimeProfileName(requestProfile, project)
 	if runtimeBrokerID != "" {
 		if st := s.d.Store(); st != nil {
 			broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
 			if err == nil && broker != nil {
-				if resolved, _, ok := resolveAgentRuntimeProfileType(broker, profile); ok {
+				if resolved, _, ok := ResolveAgentRuntimeProfileType(broker, profile); ok {
 					profile = resolved
 				}
 			} else {
@@ -338,12 +341,12 @@ func (s *gcpService) projectProfileDefaultSA(ctx context.Context, runtimeBrokerI
 	return profile, saID
 }
 
-// pinResolvedProfile pins profile onto the agent's applied config and its
+// PinResolvedProfile pins profile onto the agent's applied config and its
 // CreateInputs (what reincarnate replays) when they name none yet, so the
 // agent dispatches under the profile a profile-scoped default, or the
 // passthrough mode decision (translatePassthroughForSandbox), was made for.
 // An explicit profile already set is never overwritten.
-func pinResolvedProfile(ac *store.AgentAppliedConfig, profile string) {
+func PinResolvedProfile(ac *store.AgentAppliedConfig, profile string) {
 	if ac == nil || profile == "" {
 		return
 	}
@@ -355,10 +358,10 @@ func pinResolvedProfile(ac *store.AgentAppliedConfig, profile string) {
 	}
 }
 
-// resolveDefaultSAAssignmentCore is the transport-independent body shared by
+// ResolveDefaultSAAssignmentCore is the transport-independent body shared by
 // every default-tier assign rung of the GCP identity ladder: the HTTP
 // project-default and hub-default rungs in the interactive/API create path
-// (via resolveDefaultSAAssignment below), and both rungs on the scheduled
+// (via ResolveDefaultSAAssignment below), and both rungs on the scheduled
 // dispatch path (applyScheduledProjectDefaultGCPIdentity, server.go), which
 // has no http.ResponseWriter to write to. Routing all four call sites through
 // one function is what keeps them from drifting apart (#1927).
@@ -371,18 +374,18 @@ func pinResolvedProfile(ac *store.AgentAppliedConfig, profile string) {
 // A default that names an unavailable, unverified, or unauthorized account
 // fails resolution rather than silently falling back to block (P10): the
 // operator set the default, so the operator needs to hear that it is broken.
-// The returned error is a *defaultSAUnusableError (not available / not
-// verified), a *SAAssignOutcome (authorization gate), an *errGCPSAAmbiguous
+// The returned error is a *DefaultSAUnusableError (not available / not
+// verified), a *SAAssignOutcome (authorization gate), an *ErrGCPSAAmbiguous
 // (the reference matched more than one account), or any other error, which
 // is an internal failure (for example the store) and not a statement about
 // the default. A caller with an HTTP response renders them the way
-// resolveDefaultSAAssignment does.
-func (s *gcpService) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, error) {
+// ResolveDefaultSAAssignment does.
+func (s *Service) ResolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier DefaultTier) (*store.GCPIdentityConfig, error) {
 	if s == nil || s.d == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, ErrGCPServiceUnavailable
 	}
-	sa, err := s.resolveGCPServiceAccountRef(ctx, projectID, saID)
-	var amb *errGCPSAAmbiguous
+	sa, err := s.ResolveGCPServiceAccountRef(ctx, projectID, saID)
+	var amb *ErrGCPSAAmbiguous
 	if errors.As(err, &amb) {
 		slog.Warn(tier.name+"-default SA assignment failed: service account reference is ambiguous",
 			"surface", surface,
@@ -407,10 +410,10 @@ func (s *gcpService) resolveDefaultSAAssignmentCore(ctx context.Context, r *http
 			"project_id", projectID,
 			"sa_id", saID,
 			"err", err)
-		return nil, &defaultSAUnusableError{msg: fmt.Sprintf("%s GCP service account is not available in this project; "+
-			"update %s: %s must change or clear %s.", tier.subject(), tier.setting(), tier.fixer(), tier.fix())}
+		return nil, &DefaultSAUnusableError{msg: fmt.Sprintf("%s GCP service account is not available in this project; "+
+			"update %s: %s must change or clear %s.", tier.Subject(), tier.setting(), tier.fixer(), tier.fix())}
 	}
-	if !gcpServiceAccountVerified(sa) {
+	if !authz.GcpServiceAccountVerified(sa) {
 		slog.Warn(tier.name+"-default SA assignment failed: service account not verified",
 			"surface", surface,
 			"project_id", projectID,
@@ -418,9 +421,9 @@ func (s *gcpService) resolveDefaultSAAssignmentCore(ctx context.Context, r *http
 		// Naming the account follows the spec §9 Q1 rule: the caller is
 		// creating an agent in this project, and the account is reachable
 		// from it.
-		return nil, &defaultSAUnusableError{msg: fmt.Sprintf("%s GCP service account is not verified: "+
+		return nil, &DefaultSAUnusableError{msg: fmt.Sprintf("%s GCP service account is not verified: "+
 			"the hub cannot obtain tokens for %s. %s Or %s can point %s at a verified account.",
-			tier.subject(), sa.Email, identityVerifyRemedy(sa.Scope), tier.fixer(), tier.fix())}
+			tier.Subject(), sa.Email, IdentityVerifyRemedy(sa.Scope), tier.fixer(), tier.fix())}
 	}
 
 	// P10: Authorization gate for default SA assignment.
@@ -462,27 +465,27 @@ func (s *gcpService) resolveDefaultSAAssignmentCore(ctx context.Context, r *http
 	}, nil
 }
 
-// defaultSAUnusableError is resolveDefaultSAAssignmentCore's refusal of a
+// DefaultSAUnusableError is ResolveDefaultSAAssignmentCore's refusal of a
 // configured default that is not available or not verified: a 400 the
 // operator fixes by updating the default. It is a type rather than a plain
 // error so callers can tell it from an internal failure without matching
 // message text.
-type defaultSAUnusableError struct{ msg string }
+type DefaultSAUnusableError struct{ msg string }
 
-func (e *defaultSAUnusableError) Error() string { return e.msg }
+func (e *DefaultSAUnusableError) Error() string { return e.msg }
 
-// resolveDefaultSAAssignment is the HTTP-transport wrapper around
-// resolveDefaultSAAssignmentCore for the interactive/API create path: on
-// failure it writes the appropriate HTTP error (a *defaultSAUnusableError as
-// a 400 validation error, a *SAAssignOutcome and an *errGCPSAAmbiguous through
+// ResolveDefaultSAAssignment is the HTTP-transport wrapper around
+// ResolveDefaultSAAssignmentCore for the interactive/API create path: on
+// failure it writes the appropriate HTTP error (a *DefaultSAUnusableError as
+// a 400 validation error, a *SAAssignOutcome and an *ErrGCPSAAmbiguous through
 // their own writers, anything else as a plain 500 that does not echo the
 // error) and returns ok=false.
-func (s *gcpService) resolveDefaultSAAssignment(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, bool) {
+func (s *Service) ResolveDefaultSAAssignment(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, saID, surface string, tier DefaultTier) (*store.GCPIdentityConfig, bool) {
 	if s == nil || s.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, errGCPServiceUnavailable.Error(), nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, ErrGCPServiceUnavailable.Error(), nil)
 		return nil, false
 	}
-	cfg, err := s.resolveDefaultSAAssignmentCore(ctx, r, projectID, saID, surface, tier)
+	cfg, err := s.ResolveDefaultSAAssignmentCore(ctx, r, projectID, saID, surface, tier)
 	if err == nil {
 		return cfg, true
 	}
@@ -491,12 +494,12 @@ func (s *gcpService) resolveDefaultSAAssignment(ctx context.Context, w http.Resp
 		outcome.Write(w)
 		return nil, false
 	}
-	if writeGCPSAAmbiguous(w, err) {
+	if WriteGCPSAAmbiguous(w, err) {
 		return nil, false
 	}
-	var unusable *defaultSAUnusableError
+	var unusable *DefaultSAUnusableError
 	if errors.As(err, &unusable) {
-		writeError(w, http.StatusBadRequest, ErrCodeIdentityDefaultInvalid, unusable.Error(), nil)
+		apierr.WriteError(w, http.StatusBadRequest, ErrCodeIdentityDefaultInvalid, unusable.Error(), nil)
 		return nil, false
 	}
 	// An internal failure. Always a plain 500, never mapped through
@@ -504,15 +507,15 @@ func (s *gcpService) resolveDefaultSAAssignment(ctx context.Context, w http.Resp
 	// 409, which would read as a statement about the default.
 	slog.ErrorContext(ctx, tier.name+"-default SA assignment failed: internal error",
 		"surface", surface, "project_id", projectID, "error", err)
-	InternalError(w)
+	apierr.InternalError(w)
 	return nil, false
 }
 
-// hubDefaultPassthroughAllowed reports whether a hub-default "passthrough"
+// HubDefaultPassthroughAllowed reports whether a hub-default "passthrough"
 // may be applied to an agent named agentName, dispatched to runtimeBrokerID
-// under the given profileName — the effective profile for this dispatch
+// under the given ProfileName — the effective profile for this dispatch
 // (request profile, else the project's active profile; see
-// effectiveRuntimeProfileName), which may still be empty when neither the
+// EffectiveRuntimeProfileName), which may still be empty when neither the
 // request nor the project named one. When allowed, the second return value
 // is the specific profile name that was checked; callers should pin
 // AppliedConfig.Profile to it before dispatch so the broker cannot resolve a
@@ -550,48 +553,48 @@ func (s *gcpService) resolveDefaultSAAssignment(ctx context.Context, w http.Resp
 // Being the embedded broker is necessary but no longer sufficient: the
 // embedded broker can itself run more than one runtime profile (for example
 // a local container runtime alongside a kubernetes-type one), so this also
-// calls hubDefaultRuntimeAllowed to resolve which profile this agent's
+// calls HubDefaultRuntimeAllowed to resolve which profile this agent's
 // dispatch actually uses and confine the default to the runtimes it was
 // designed for. See that function's doc comment for the runtime rule.
-func (s *gcpService) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+func (s *Service) HubDefaultPassthroughAllowed(ctx context.Context, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
 	if s == nil || s.d == nil {
 		return false, ""
 	}
 	if runtimeBrokerID == "" {
 		slog.Info("hub-default GCP passthrough denied: no runtime broker resolved",
-			"surface", SurfaceHubDefault, "project_id", projectID)
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID)
 		return false, ""
 	}
 	state := s.d.WaitForEmbeddedBroker(ctx)
 	if state.Has(runtimeBrokerID) {
-		return s.hubDefaultRuntimeAllowed(ctx, runtimeBrokerID, profileName, agentName, projectID)
+		return s.HubDefaultRuntimeAllowed(ctx, runtimeBrokerID, profileName, agentName, projectID)
 	}
 	switch {
 	case state.RegErr != "":
 		slog.Warn("hub-default GCP passthrough denied: co-located broker registration failed at startup, so the hub has no embedded broker",
-			"surface", SurfaceHubDefault, "project_id", projectID,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID,
 			"broker", runtimeBrokerID, "registration_error", state.RegErr)
 	case state.Pending:
 		slog.Warn("hub-default GCP passthrough denied: co-located broker registration still pending",
-			"surface", SurfaceHubDefault, "project_id", projectID,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID,
 			"broker", runtimeBrokerID, "waited", state.WaitTimeout)
 	case len(state.IDs) == 0:
 		slog.Info("hub-default GCP passthrough denied: hub has no embedded broker registered",
-			"surface", SurfaceHubDefault, "project_id", projectID,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID,
 			"broker", runtimeBrokerID)
 	default:
 		slog.Info("hub-default GCP passthrough denied: broker is not the hub's embedded broker",
-			"surface", SurfaceHubDefault, "project_id", projectID,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID,
 			"broker", runtimeBrokerID, "embedded_brokers", state.IDs)
 	}
 	return false, ""
 }
 
-// projectDefaultPassthroughAllowed reports whether a project-default
+// ProjectDefaultPassthroughAllowed reports whether a project-default
 // "passthrough" may be applied to an agent named agentName, dispatched to
-// runtimeBrokerID under profileName (the effective profile; see
-// effectiveRuntimeProfileName). It applies the hub-default confinement
-// unchanged (hubDefaultPassthroughAllowed: the embedded broker, on a local
+// runtimeBrokerID under ProfileName (the effective profile; see
+// EffectiveRuntimeProfileName). It applies the hub-default confinement
+// unchanged (HubDefaultPassthroughAllowed: the embedded broker, on a local
 // container runtime), then the passthrough authority
 // (evaluatePassthroughIdentity) for the identity on ctx: the requesting user
 // on agent create, the schedule's principal on scheduled dispatch. Both must
@@ -604,34 +607,34 @@ func (s *gcpService) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBr
 // caller without the authority. On denial the caller leaves
 // AppliedConfig.GCPIdentity unset, as the hub-default rung does. On a grant
 // the second return value is the profile to pin, as for the hub default.
-func (s *gcpService) projectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+func (s *Service) ProjectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
 	if s == nil || s.d == nil {
 		return false, ""
 	}
-	allowed, resolvedProfile := s.hubDefaultPassthroughAllowed(ctx, runtimeBrokerID, projectID, agentName, profileName)
+	allowed, resolvedProfile := s.HubDefaultPassthroughAllowed(ctx, runtimeBrokerID, projectID, agentName, profileName)
 	if !allowed {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: outside the passthrough default confinement",
-			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID)
 		return false, ""
 	}
 	st := s.d.Store()
 	if st == nil {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: runtime broker unavailable",
-			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID)
 		return false, ""
 	}
 	broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
 	if err != nil || broker == nil {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: runtime broker unavailable",
-			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "error", err)
 		return false, ""
 	}
-	if ok, denialMsg := s.d.EvaluatePassthroughIdentity(ctx, r, broker, projectID, SurfacePassthroughProjectDefault); !ok {
+	if ok, denialMsg := s.d.EvaluatePassthroughIdentity(ctx, r, broker, projectID, gcpclient.SurfacePassthroughProjectDefault); !ok {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: caller lacks passthrough authority",
-			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "reason", denialMsg)
 		return false, ""
 	}
@@ -656,7 +659,7 @@ var hubDefaultPassthroughRuntimeTypes = map[string]bool{
 	"podman": true,
 }
 
-// hubDefaultRuntimeAllowed reports whether the runtime profile an agent's
+// HubDefaultRuntimeAllowed reports whether the runtime profile an agent's
 // dispatch resolves to on runtimeBrokerID is one the hub-default passthrough
 // rung may apply to: a local container runtime that shares its host's
 // metadata server (hubDefaultPassthroughRuntimeTypes, above). A
@@ -667,25 +670,25 @@ var hubDefaultPassthroughRuntimeTypes = map[string]bool{
 //
 // Like resolvePassthroughProfile (handlers_agents_core.go), this resolves
 // the single profile this agent's dispatch will actually use
-// (resolveAgentRuntimeProfileType), because one broker can run more than one
+// (ResolveAgentRuntimeProfileType), because one broker can run more than one
 // runtime profile and only one of them applies to a given agent. On a grant
 // it returns that profile's name so the caller can pin AppliedConfig.Profile
 // to it.
-func (s *gcpService) hubDefaultRuntimeAllowed(ctx context.Context, runtimeBrokerID, profileName, agentName, projectID string) (bool, string) {
+func (s *Service) HubDefaultRuntimeAllowed(ctx context.Context, runtimeBrokerID, profileName, agentName, projectID string) (bool, string) {
 	if s == nil || s.d == nil {
 		return false, ""
 	}
 	st := s.d.Store()
 	if st == nil {
 		slog.Info("hub-default GCP passthrough denied: runtime broker unavailable",
-			"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "profile", profileName)
 		return false, ""
 	}
 	broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
 	if err != nil || broker == nil {
 		slog.Info("hub-default GCP passthrough denied: runtime broker unavailable",
-			"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "profile", profileName, "error", err)
 		return false, ""
 	}
@@ -694,31 +697,31 @@ func (s *gcpService) hubDefaultRuntimeAllowed(ctx context.Context, runtimeBroker
 	if broker.IsFlat() {
 		if !hubDefaultPassthroughRuntimeTypes[broker.RuntimeTarget.Type] {
 			slog.Info("hub-default GCP passthrough denied: flat Runtime Broker target is not a local container runtime",
-				"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+				"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
 				"broker", runtimeBrokerID, "runtime_target_type", broker.RuntimeTarget.Type)
 			return false, ""
 		}
 		return true, ""
 	}
-	resolvedProfile, runtimeType, ok := resolveAgentRuntimeProfileType(broker, profileName)
+	resolvedProfile, runtimeType, ok := ResolveAgentRuntimeProfileType(broker, profileName)
 	if !ok {
 		slog.Info("hub-default GCP passthrough denied: runtime profile could not be resolved",
-			"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "profile", profileName)
 		return false, ""
 	}
 	if !hubDefaultPassthroughRuntimeTypes[runtimeType] {
 		slog.Info("hub-default GCP passthrough denied: runtime is not a local-container runtime",
-			"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+			"surface", gcpclient.SurfaceHubDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "profile", resolvedProfile, "runtime_type", runtimeType)
 		return false, ""
 	}
 	return true, resolvedProfile
 }
 
-// resolveAgentRuntimeProfileType resolves the profile name and BrokerProfile
+// ResolveAgentRuntimeProfileType resolves the profile name and BrokerProfile
 // type the hub believes an agent's dispatch will run under: the profile
-// named profileName when the caller supplied one (the effective profile —
+// named ProfileName when the caller supplied one (the effective profile —
 // request, else project active profile), else the broker's own default
 // profile (DefaultProfile, recorded at registration from the broker's local
 // active_profile setting — see registerGlobalProjectAndBroker). A named
@@ -730,10 +733,10 @@ func (s *gcpService) hubDefaultRuntimeAllowed(ctx context.Context, runtimeBroker
 // itself resolves for the same profile name at dispatch time against its
 // own, current project-effective settings (an in-repo override, a DB
 // settings overlay, or just registration drift) — this function approximates
-// the broker's resolution, it does not guarantee it. hubDefaultRuntimeAllowed
+// the broker's resolution, it does not guarantee it. HubDefaultRuntimeAllowed
 // marks its grant accordingly (RequireLocalRuntime) so the broker can
 // re-verify the resolved runtime itself before honoring passthrough.
-func resolveAgentRuntimeProfileType(broker *store.RuntimeBroker, profileName string) (resolvedProfile, runtimeType string, ok bool) {
+func ResolveAgentRuntimeProfileType(broker *store.RuntimeBroker, profileName string) (resolvedProfile, runtimeType string, ok bool) {
 	if profileName == "" {
 		profileName = broker.DefaultProfile
 	}
@@ -755,21 +758,21 @@ func resolveAgentRuntimeProfileType(broker *store.RuntimeBroker, profileName str
 	return "", "", false
 }
 
-// effectiveRuntimeProfileName resolves the profile name the hub-default
+// EffectiveRuntimeProfileName resolves the profile name the hub-default
 // passthrough gate should evaluate, at the same precedence
 // applyProjectDefaults (project_settings_handlers.go) later applies to
 // AppliedConfig.Profile: the request's explicit profile first, else the
 // project's active-profile setting. It deliberately does not fall further to
 // the broker's own default profile — that step happens once inside
-// resolveAgentRuntimeProfileType, which needs the broker record.
+// ResolveAgentRuntimeProfileType, which needs the broker record.
 //
 // Both the create path (handlers_agents_core.go) and the scheduled dispatch
-// path (server.go) call this before hubDefaultPassthroughAllowed, which runs
+// path (server.go) call this before HubDefaultPassthroughAllowed, which runs
 // before deriveAgentConfig/applyProjectDefaults would otherwise stamp
 // AppliedConfig.Profile from the project setting. Without this, the gate
 // would evaluate a different, less specific profile (or none) than the one
 // the agent actually dispatches under.
-func effectiveRuntimeProfileName(requestProfile string, project *store.Project) string {
+func EffectiveRuntimeProfileName(requestProfile string, project *store.Project) string {
 	if requestProfile != "" {
 		return requestProfile
 	}

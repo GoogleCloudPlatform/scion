@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -30,6 +30,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/api/googleapi"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -40,23 +42,23 @@ import (
 // only for a URI that literally appears in that message's body.
 
 const (
-	// gcsLinkMaxBytes is the object size cap ("Size > 10 MiB -> 413"),
+	// GcsLinkMaxBytes is the object size cap ("Size > 10 MiB -> 413"),
 	// checked from Attrs before the reader ever opens.
-	gcsLinkMaxBytes = 10 * 1024 * 1024
+	GcsLinkMaxBytes = 10 * 1024 * 1024
 
-	// gcsLinkRequestDeadline bounds every request from the moment its
+	// GcsLinkRequestDeadline bounds every request from the moment its
 	// concurrency slot is acquired, including the token mint (step 10) and
-	// the response write (step 13): see handleGCSObject's use of
+	// the response write (step 13): see HandleGCSObject's use of
 	// context.WithTimeout and http.NewResponseController.SetWriteDeadline.
 	// There is no separate mint-specific timeout: the mint uses this same
 	// request-scoped ctx directly.
-	gcsLinkRequestDeadline = 60 * time.Second
+	GcsLinkRequestDeadline = 60 * time.Second
 
-	// gcsLinkGlobalConcurrency is the process-wide in-flight fetch limit.
-	gcsLinkGlobalConcurrency = 16
+	// GcsLinkGlobalConcurrency is the process-wide in-flight fetch limit.
+	GcsLinkGlobalConcurrency = 16
 
-	// gcsLinkRateLimitPerMinute is the per-viewer rate limit.
-	gcsLinkRateLimitPerMinute = 60
+	// GcsLinkRateLimitPerMinute is the per-viewer rate limit.
+	GcsLinkRateLimitPerMinute = 60
 
 	// gcsLinkSniffBytes is how much of the object is inspected to decide
 	// text vs. octet-stream, mirroring the conventional content-sniffing
@@ -64,9 +66,9 @@ const (
 	gcsLinkSniffBytes = 512
 
 	// Error codes not already defined among the shared ErrCode* constants.
-	gcsErrCodeTooLarge    = "too_large"
+	GcsErrCodeTooLarge    = "too_large"
 	gcsErrCodeUpstream    = "upstream_error"
-	gcsObjectNotFoundBody = "Object not found"
+	GcsObjectNotFoundBody = "Object not found"
 )
 
 // gcsBucketPattern and gcsObjectPattern mirror the web client's
@@ -79,12 +81,12 @@ var (
 	gcsObjectPattern = regexp.MustCompile(`^[A-Za-z0-9._~+=,@%:!$*()/-]*[A-Za-z0-9_~+=@%]$`)
 )
 
-// parseGCSObjectQuery extracts message/bucket/object from the query string,
+// ParseGCSObjectQuery extracts message/bucket/object from the query string,
 // requiring exactly those three keys, each present exactly once. Any extra
 // key (including a client-supplied agent/sa/email) or a duplicated key fails
 // closed with ok=false — this is what keeps the endpoint from ever accepting
 // a client-asserted identity.
-func parseGCSObjectQuery(r *http.Request) (messageID, bucket, object string, ok bool) {
+func ParseGCSObjectQuery(r *http.Request) (messageID, bucket, object string, ok bool) {
 	q := r.URL.Query()
 	if len(q) != 3 {
 		return "", "", "", false
@@ -100,11 +102,11 @@ func parseGCSObjectQuery(r *http.Request) (messageID, bucket, object string, ok 
 			// reaches this branch has exactly 3 distinct keys with at least
 			// one not named message/bucket/object — which means at least one
 			// of message/bucket/object is absent, so q.Get on it returns "".
-			// validateGCSObjectParams already rejects an empty messageID
+			// ValidateGCSObjectParams already rejects an empty messageID
 			// (fails uuid.Parse), an empty bucket (fails the length-3
 			// minimum) and an empty object (the pattern requires >= 1 char)
 			// alike, so this explicit reject is unreachable-in-practice
-			// given that caller; it is kept because parseGCSObjectQuery must
+			// given that caller; it is kept because ParseGCSObjectQuery must
 			// stay correct on its own, independent of what its one caller
 			// happens to check afterward.
 			return "", "", "", false
@@ -113,10 +115,10 @@ func parseGCSObjectQuery(r *http.Request) (messageID, bucket, object string, ok 
 	return q.Get("message"), q.Get("bucket"), q.Get("object"), true
 }
 
-// validateGCSObjectParams checks the syntax of already-extracted params
+// ValidateGCSObjectParams checks the syntax of already-extracted params
 // (step 3: input validation, before any lookup). It performs no store or
 // network lookup.
-func validateGCSObjectParams(messageID, bucket, object string) bool {
+func ValidateGCSObjectParams(messageID, bucket, object string) bool {
 	if _, err := uuid.Parse(messageID); err != nil {
 		return false
 	}
@@ -284,7 +286,7 @@ func gcsOccurrenceAt(body string, pos int) (bucket, object string, ok bool, next
 	return body[start:bucketEnd], object, ok, rawEnd
 }
 
-// bodyReferencesGCSURI reports whether body contains a `gs://<bucket>/`
+// BodyReferencesGCSURI reports whether body contains a `gs://<bucket>/`
 // occurrence whose (bucket, extractGCSObjectAt-result) equals
 // (bucket, object) exactly — exact extraction equality, not a
 // boundary-scan on the requested object's own literal text, and scanned
@@ -297,7 +299,7 @@ func gcsOccurrenceAt(body string, pos int) (bucket, object string, ok bool, next
 // outer, pub-bucket candidate; the scan never re-starts partway through an
 // already-consumed run, so the nested sec occurrence is never a candidate
 // on its own — see gcsOccurrenceAt/extractGCSObjectAt).
-func bodyReferencesGCSURI(body, bucket, object string) bool {
+func BodyReferencesGCSURI(body, bucket, object string) bool {
 	i := 0
 	for i < len(body) {
 		idx := strings.Index(body[i:], "gs://")
@@ -328,7 +330,7 @@ func bodyReferencesGCSURI(body, bucket, object string) bool {
 	return false
 }
 
-// resolveSenderAgent requires the message's Sender/SenderID to name an
+// ResolveSenderAgent requires the message's Sender/SenderID to name an
 // existing agent whose slug matches Sender exactly. A broker-inbound row
 // claiming "agent:x" with an empty or user SenderID fails the prefix/lookup
 // check; a SenderID that resolves to a different agent (slug mismatch)
@@ -342,7 +344,7 @@ func bodyReferencesGCSURI(body, bucket, object string) bool {
 // own regardless of whether it is also caught here first. This early guard
 // exists to skip the store round-trip for a message that plainly cannot be
 // agent-sent, not to add an independent security boundary.
-func (s *gcpService) resolveSenderAgent(ctx context.Context, msg *store.Message) *store.Agent {
+func (s *Service) ResolveSenderAgent(ctx context.Context, msg *store.Message) *store.Agent {
 	if s == nil || s.d == nil || msg == nil {
 		return nil
 	}
@@ -363,11 +365,11 @@ func (s *gcpService) resolveSenderAgent(ctx context.Context, msg *store.Message)
 	return agent
 }
 
-// resolveCurrentSA returns agent's current assigned service account, or nil
+// ResolveCurrentSA returns agent's current assigned service account, or nil
 // and the audit reason when the agent has no usable one right now. The
 // current assignment is resolved at request time, with no send-time
 // snapshot, and the account must pass the same admissibility rule as token
-// mint (admissibleGCPServiceAccount): verified, reachable from the agent's
+// mint (AdmissibleGCPServiceAccount): verified, reachable from the agent's
 // project, same email as the assignment and, for a hub-scoped account, the
 // enforce check mode.
 //
@@ -379,7 +381,7 @@ func (s *gcpService) resolveSenderAgent(ctx context.Context, msg *store.Message)
 // (agentCloudRunNativelyAssigned) answers GCSLinkReasonNativeIdentity: the
 // hub mints nothing with its account. The caller answers every one of them
 // with the same not-found response.
-func (s *gcpService) resolveCurrentSA(ctx context.Context, agent *store.Agent) (*store.GCPServiceAccount, GCSLinkFetchReason) {
+func (s *Service) ResolveCurrentSA(ctx context.Context, agent *store.Agent) (*store.GCPServiceAccount, GCSLinkFetchReason) {
 	if s == nil || s.d == nil {
 		return nil, GCSLinkReasonSALookupFailed
 	}
@@ -399,11 +401,11 @@ func (s *gcpService) resolveCurrentSA(ctx context.Context, agent *store.Agent) (
 	if native {
 		return nil, GCSLinkReasonNativeIdentity
 	}
-	sa, err := s.admissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
+	sa, err := s.AdmissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
 	switch {
 	case err == nil:
 		return sa, ""
-	case errors.Is(err, errGCPSANotVerified), errors.Is(err, errGCPSAHubModeOff):
+	case errors.Is(err, ErrGCPSANotVerified), errors.Is(err, ErrGCPSAHubModeOff):
 		return nil, GCSLinkReasonSANotAdmissible
 	case isGCPAssignmentInadmissible(err):
 		return nil, GCSLinkReasonNoSA
@@ -414,10 +416,10 @@ func (s *gcpService) resolveCurrentSA(ctx context.Context, agent *store.Agent) (
 	}
 }
 
-// classifyGCSError maps a GCS Attrs/read error to an audit reason. Only
+// ClassifyGCSError maps a GCS Attrs/read error to an audit reason. Only
 // 404/403/401 get a specific reason; everything else (5xx, timeouts,
 // network errors) is an upstream error.
-func classifyGCSError(err error) GCSLinkFetchReason {
+func ClassifyGCSError(err error) GCSLinkFetchReason {
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return GCSLinkReasonGCSNotFound
 	}
@@ -433,9 +435,9 @@ func classifyGCSError(err error) GCSLinkFetchReason {
 	return GCSLinkReasonUpstreamError
 }
 
-// gcsObjectBasename returns the last '/'-separated segment of object, used
+// GcsObjectBasename returns the last '/'-separated segment of object, used
 // only for the Content-Disposition filename — never for authorization.
-func gcsObjectBasename(object string) string {
+func GcsObjectBasename(object string) string {
 	if idx := strings.LastIndexByte(object, '/'); idx >= 0 {
 		return object[idx+1:]
 	}
@@ -457,12 +459,12 @@ func isRFC5987AttrChar(b byte) bool {
 	return false
 }
 
-// gcsContentDisposition always returns the RFC 5987 extended-parameter form
+// GcsContentDisposition always returns the RFC 5987 extended-parameter form
 // (filename*=UTF-8, two single quotes, then the percent-encoded name), never
 // a plain quoted filename — unlike project_workspace_handlers.go's
 // contentDisposition, which lets mime.FormatMediaType choose the plain form
 // when it can.
-func gcsContentDisposition(filename string) string {
+func GcsContentDisposition(filename string) string {
 	var b strings.Builder
 	b.WriteString("attachment; filename*=UTF-8''")
 	for i := 0; i < len(filename); i++ {
@@ -548,21 +550,21 @@ func gcsContentType(contentEncoding string, sniffedPrefix []byte, truncated bool
 func gcsWriteDeny(w http.ResponseWriter, status int) {
 	switch status {
 	case http.StatusNotFound:
-		writeError(w, http.StatusNotFound, ErrCodeNotFound, gcsObjectNotFoundBody, nil)
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeNotFound, GcsObjectNotFoundBody, nil)
 	case http.StatusBadRequest:
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid gs:// object request", nil)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "invalid gs:// object request", nil)
 	case http.StatusTooManyRequests:
-		writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit exceeded", nil)
+		apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited, "rate limit exceeded", nil)
 	case http.StatusBadGateway:
-		writeError(w, http.StatusBadGateway, gcsErrCodeUpstream, "could not fetch the object", nil)
+		apierr.WriteError(w, http.StatusBadGateway, gcsErrCodeUpstream, "could not fetch the object", nil)
 	default:
-		InternalError(w)
+		apierr.InternalError(w)
 	}
 }
 
-// handleGCSObject handles GET /api/v1/gcs/object. See the package-level
+// HandleGCSObject handles GET /api/v1/gcs/object. See the package-level
 // doc comment above for the step numbering this function follows.
-func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
+func (s *Service) HandleGCSObject(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	reqCtx := r.Context()
 
@@ -595,7 +597,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		event.Decision = "deny"
 		event.Reason = GCSLinkReasonBadRequest
-		MethodNotAllowed(w, http.MethodGet)
+		apierr.MethodNotAllowed(w, http.MethodGet)
 		status = http.StatusMethodNotAllowed
 		emitAudit()
 		return
@@ -611,7 +613,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// Step 2: caller must be a user identity — never an agent token, and
 	// never unauthenticated.
 	callers := s.d.Callers()
-	var user UserIdentity
+	var user principal.UserIdentity
 	if callers != nil {
 		user = callers.User(reqCtx)
 	}
@@ -624,8 +626,8 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// Step 3: syntax validation, no lookups yet. Any extra, missing or
 	// duplicated query key — including a client-supplied agent/sa/email —
 	// is rejected here.
-	messageID, bucket, object, ok := parseGCSObjectQuery(r)
-	if !ok || !validateGCSObjectParams(messageID, bucket, object) {
+	messageID, bucket, object, ok := ParseGCSObjectQuery(r)
+	if !ok || !ValidateGCSObjectParams(messageID, bucket, object) {
 		deny(GCSLinkReasonBadRequest, http.StatusBadRequest)
 		return
 	}
@@ -649,7 +651,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(reqCtx, gcsLinkEffectiveRequestDeadline(rt))
+	ctx, cancel := context.WithTimeout(reqCtx, GcsLinkEffectiveRequestDeadline(rt))
 	defer cancel()
 
 	// Step 5: message lookup.
@@ -672,13 +674,13 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Step 7: the URI must appear in the message's current stored body.
-	if !bodyReferencesGCSURI(msg.Msg, bucket, object) {
+	if !BodyReferencesGCSURI(msg.Msg, bucket, object) {
 		deny(GCSLinkReasonURINotInBody, http.StatusNotFound)
 		return
 	}
 
 	// Step 8: sender must be a resolvable agent.
-	sender := s.resolveSenderAgent(ctx, msg)
+	sender := s.ResolveSenderAgent(ctx, msg)
 	if sender == nil {
 		deny(GCSLinkReasonSenderNotAgent, http.StatusNotFound)
 		return
@@ -689,7 +691,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// rule as token mint.
 	// Every reason answers the same not-found response; only the audit
 	// event records which one applied.
-	sa, saReason := s.resolveCurrentSA(ctx, sender)
+	sa, saReason := s.ResolveCurrentSA(ctx, sender)
 	if sa == nil {
 		deny(saReason, http.StatusNotFound)
 		return
@@ -699,9 +701,9 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// GCP token mint decides it: the sender's standing (a held agent, a
 	// held chain or an inactive root refuses), then the use decision with
 	// the account's parent ceiling for the stored sender, then actAs on the
-	// recorded source in enforce mode (authorizeGCSLinkServiceAccountUse).
+	// recorded source in enforce mode (AuthorizeGCSLinkServiceAccountUse).
 	// A refusal answers the same not-found response.
-	if !s.authorizeGCSLinkServiceAccountUse(ctx, sender, sa) {
+	if !s.AuthorizeGCSLinkServiceAccountUse(ctx, sender, sa) {
 		deny(GCSLinkReasonSAUseNotAuthorized, http.StatusNotFound)
 		return
 	}
@@ -711,7 +713,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// GCP at all — every check above it is a store lookup or pure function.
 	factory := s.d.GCSLink().SourceFactory
 	if factory == nil {
-		factory = s.gcsObjectSourceFor
+		factory = s.GcsObjectSourceFor
 	}
 	source, releaseSource, err := factory(ctx, sa.Email)
 	if err != nil {
@@ -724,7 +726,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// body; only the audit reason distinguishes them.
 	attrs, err := source.Attrs(ctx, bucket, object)
 	if err != nil {
-		reason := classifyGCSError(err)
+		reason := ClassifyGCSError(err)
 		if reason == GCSLinkReasonGCSNotFound || reason == GCSLinkReasonGCSDenied {
 			deny(reason, http.StatusNotFound)
 		} else {
@@ -734,14 +736,14 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Step 12: size cap, before the reader ever opens.
-	if attrs.Size > gcsLinkMaxBytes {
+	if attrs.Size > GcsLinkMaxBytes {
 		event.Generation = attrs.Generation
 		event.Decision = "deny"
 		event.Reason = GCSLinkReasonTooLarge
 		status = http.StatusRequestEntityTooLarge
-		writeError(w, http.StatusRequestEntityTooLarge, gcsErrCodeTooLarge, "object exceeds the size limit", map[string]interface{}{
+		apierr.WriteError(w, http.StatusRequestEntityTooLarge, GcsErrCodeTooLarge, "object exceeds the size limit", map[string]interface{}{
 			"size":  attrs.Size,
-			"limit": int64(gcsLinkMaxBytes),
+			"limit": int64(GcsLinkMaxBytes),
 		})
 		emitAudit()
 		return
@@ -749,7 +751,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 
 	// Step 13: stream with safe headers, generation pinned. A precondition
 	// failure from a concurrent overwrite (or any other read error) is a 502,
-	// never a partial or substituted body — see gcsClientSource.Open.
+	// never a partial or substituted body — see GcsClientSource.Open.
 	reader, err := source.Open(ctx, bucket, object, attrs.Generation)
 	if err != nil {
 		deny(GCSLinkReasonUpstreamError, http.StatusBadGateway)
@@ -772,7 +774,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", gcsContentType(attrs.ContentEncoding, peek, truncated))
 	w.Header().Set("Content-Length", strconv.FormatInt(attrs.Size, 10))
-	w.Header().Set("Content-Disposition", gcsContentDisposition(gcsObjectBasename(object)))
+	w.Header().Set("Content-Disposition", GcsContentDisposition(GcsObjectBasename(object)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	s.d.SetUntrustedContentHeaders(w)
 	w.Header().Set("Cache-Control", "private, no-store")

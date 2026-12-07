@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -23,6 +23,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -149,11 +152,11 @@ type DeleteGCPServiceAccountResponse struct {
 	Impact          GCPServiceAccountImpact          `json:"impact"`
 }
 
-// removeGCPServiceAccount is the delete body shared by the nested and flat
+// RemoveGCPServiceAccount is the delete body shared by the nested and flat
 // routes. The caller has located the account and authorized ActionDelete.
-func (s *gcpService) removeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount) {
+func (s *Service) RemoveGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Service unavailable", nil)
 		return
 	}
 	ctx := r.Context()
@@ -162,23 +165,23 @@ func (s *gcpService) removeGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 	if raw := r.URL.Query().Get("force"); raw != "" {
 		v, err := strconv.ParseBool(raw)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest,
 				"invalid force parameter: expected true or false", nil)
 			return
 		}
 		force = v
 	}
 
-	impact, err := s.gcpServiceAccountImpact(ctx, sa)
+	impact, err := s.GcpServiceAccountImpact(ctx, sa)
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	if len(impact.Defaults) > 0 && (!force || !allDefaultsClearable(impact.Defaults)) {
-		s.logGCPServiceAccountAudit(ctx, GCPSAAuditDelete, sa, false, gcpSAAuditOutcomeRefusedInUse,
+		s.logGCPServiceAccountAudit(ctx, GCPSAAuditDelete, sa, false, GcpSAAuditOutcomeRefusedInUse,
 			map[string]string{"force": strconv.FormatBool(force), "defaults": strconv.Itoa(len(impact.Defaults))})
-		writeError(w, http.StatusConflict, ErrCodeSAInUse, gcpSAInUseMessage(impact, force),
+		apierr.WriteError(w, http.StatusConflict, ErrCodeSAInUse, gcpSAInUseMessage(impact, force),
 			map[string]interface{}{"impact": impact})
 		return
 	}
@@ -213,7 +216,7 @@ func (s *gcpService) removeGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 		"broker_mappings":  strconv.Itoa(len(impact.BrokerMappings)),
 	})
 
-	writeJSON(w, http.StatusOK, DeleteGCPServiceAccountResponse{
+	apierr.WriteJSON(w, http.StatusOK, DeleteGCPServiceAccountResponse{
 		Deleted:         true,
 		ClearedDefaults: cleared,
 		Impact:          impact,
@@ -229,10 +232,10 @@ func (s *gcpService) removeGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 // With nothing cleared the error is written as before.
 func writeGCPSARemoveFailure(w http.ResponseWriter, err error, cleared []GCPServiceAccountImpactDefault) {
 	if len(cleared) == 0 {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
-	writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+	apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
 		fmt.Sprintf("removing the service account failed after %d default(s) were cleared; they stay cleared. Retry the delete.", len(cleared)),
 		map[string]interface{}{"clearedDefaults": cleared})
 }
@@ -306,7 +309,7 @@ func allDefaultsBlocked(defaults []GCPServiceAccountImpactDefault) bool {
 	return true
 }
 
-// gcpServiceAccountImpact computes the impact report for removing sa.
+// GcpServiceAccountImpact computes the impact report for removing sa.
 //
 // A project-scoped account is reachable only from its own project, so only
 // that project's agents, defaults and provider brokers are scanned. Any other
@@ -314,7 +317,7 @@ func allDefaultsBlocked(defaults []GCPServiceAccountImpactDefault) bool {
 //
 // Agents are found with the store's AgentFilter.GCPServiceAccountID filter
 // (the applied identity naming the account).
-func (s *gcpService) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServiceAccount) (GCPServiceAccountImpact, error) {
+func (s *Service) GcpServiceAccountImpact(ctx context.Context, sa *store.GCPServiceAccount) (GCPServiceAccountImpact, error) {
 	impact := GCPServiceAccountImpact{
 		ServiceAccountID:  sa.ID,
 		Agents:            []GCPServiceAccountImpactAgent{},
@@ -324,13 +327,13 @@ func (s *gcpService) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPS
 		Managed:           sa.Managed,
 	}
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		return impact, errGCPServiceUnavailable
+		return impact, ErrGCPServiceUnavailable
 	}
 	st := s.d.Store()
 	projectScoped := sa.Scope == store.ScopeProject
 
 	// Agents. Names are listed only for agents the caller may read.
-	var identity Identity
+	var identity principal.Identity
 	if callers := s.d.Callers(); callers != nil {
 		identity = callers.Identity(ctx)
 	}
@@ -365,7 +368,7 @@ func (s *gcpService) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPS
 			// caller (its sibling-listing behaviour), which must not
 			// turn into hub-wide agent names here.
 			readable := map[string]bool{}
-			if _, isUser := identity.(UserIdentity); isUser {
+			if _, isUser := identity.(principal.UserIdentity); isUser {
 				rows, err := s.d.ReadableAgentRows(ctx, identity, matched)
 				if err != nil {
 					return impact, fmt.Errorf("authorizing agents for the impact report: %w", err)
@@ -445,7 +448,7 @@ func (s *gcpService) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPS
 		for _, p := range b.Profiles {
 			// A Cloud Run profile's entries are the accounts its broker may
 			// run instances as, not Kubernetes mappings.
-			if isCloudRunProfileType(p.Type) {
+			if IsCloudRunProfileType(p.Type) {
 				continue
 			}
 			for _, m := range p.ServiceAccountMappings {
@@ -472,9 +475,9 @@ func (s *gcpService) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPS
 
 // gcpSAImpactBrokers returns the brokers whose profiles could map sa: the
 // project's providers for a project-scoped account, every broker otherwise.
-func (s *gcpService) gcpSAImpactBrokers(ctx context.Context, sa *store.GCPServiceAccount) ([]store.RuntimeBroker, error) {
+func (s *Service) gcpSAImpactBrokers(ctx context.Context, sa *store.GCPServiceAccount) ([]store.RuntimeBroker, error) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, ErrGCPServiceUnavailable
 	}
 	st := s.d.Store()
 	if sa.Scope == store.ScopeProject {
@@ -522,12 +525,12 @@ func projectDefaultsReferencing(project *store.Project, saID string) []GCPServic
 		return nil
 	}
 	var out []GCPServiceAccountImpactDefault
-	if project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
+	if project.Annotations[GcpAnnotationDefaultIdentitySAID] == saID {
 		out = append(out, GCPServiceAccountImpactDefault{
 			Tier: GCPSADefaultTierProject, ProjectID: project.ID, project: project.ID,
 		})
 	}
-	byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations)
+	byProfile := ProfileDefaultSAIDsFromAnnotations(project.Annotations)
 	profiles := make([]string, 0, len(byProfile))
 	for profile, id := range byProfile {
 		if id == saID {
@@ -540,7 +543,7 @@ func projectDefaultsReferencing(project *store.Project, saID string) []GCPServic
 			Tier: GCPSADefaultTierProfile, ProjectID: project.ID, Profile: profile, project: project.ID,
 		})
 	}
-	byBroker := brokerDefaultSAIDsFromAnnotations(project.Annotations)
+	byBroker := BrokerDefaultSAIDsFromAnnotations(project.Annotations)
 	brokerIDs := make([]string, 0, len(byBroker))
 	for brokerID, id := range byBroker {
 		if id == saID {
@@ -562,9 +565,9 @@ func projectDefaultsReferencing(project *store.Project, saID string) []GCPServic
 // permission the project settings PUT requires) and redacted when the caller
 // may not read its project. The hub default is never clearable. Only a user
 // caller is granted either. It returns the number of redacted entries.
-func (s *gcpService) applyCallerViewToDefaults(ctx context.Context, defaults []GCPServiceAccountImpactDefault) int {
-	var user UserIdentity
-	var authzSvc gcpAuthz
+func (s *Service) applyCallerViewToDefaults(ctx context.Context, defaults []GCPServiceAccountImpactDefault) int {
+	var user principal.UserIdentity
+	var authzSvc GcpAuthz
 	var st store.Store
 	if s != nil && s.d != nil {
 		if callers := s.d.Callers(); callers != nil {
@@ -581,14 +584,14 @@ func (s *gcpService) applyCallerViewToDefaults(ctx context.Context, defaults []G
 		}
 		var a access
 		if user != nil && authzSvc != nil {
-			res := Resource{Type: "project", ID: projectID}
+			res := authzkernel.Resource{Type: "project", ID: projectID}
 			if st != nil {
 				if p, err := st.GetProject(ctx, projectID); err == nil && p != nil {
 					res.OwnerID = p.OwnerID
 				}
 			}
-			a.update = authzSvc.CheckAccess(ctx, user, res, ActionUpdate).Allowed
-			a.read = a.update || authzSvc.CheckAccess(ctx, user, res, ActionRead).Allowed
+			a.update = authzSvc.CheckAccess(ctx, user, res, authzkernel.ActionUpdate).Allowed
+			a.read = a.update || authzSvc.CheckAccess(ctx, user, res, authzkernel.ActionRead).Allowed
 		}
 		cache[projectID] = a
 		return a
@@ -618,9 +621,9 @@ func (s *gcpService) applyCallerViewToDefaults(ctx context.Context, defaults []G
 // that still name saID, re-reading each project so a concurrent settings
 // change is not overwritten. It returns the defaults it actually cleared.
 // The hub default is never touched (see the file comment).
-func (s *gcpService) clearGCPServiceAccountDefaults(ctx context.Context, saID string, defaults []GCPServiceAccountImpactDefault) ([]GCPServiceAccountImpactDefault, error) {
+func (s *Service) clearGCPServiceAccountDefaults(ctx context.Context, saID string, defaults []GCPServiceAccountImpactDefault) ([]GCPServiceAccountImpactDefault, error) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, ErrGCPServiceUnavailable
 	}
 	st := s.d.Store()
 	var projectIDs []string
@@ -658,7 +661,7 @@ func (s *gcpService) clearGCPServiceAccountDefaults(ctx context.Context, saID st
 		// account just before it is deleted. Either way the outcome is the
 		// existing "no longer available" error at the next agent start, so
 		// force does not guarantee zero dangling defaults.
-		clearProjectDefaultsReferencing(project, saID)
+		ClearProjectDefaultsReferencing(project, saID)
 		updated, err := st.UpdateProjectSettings(ctx, project.ID, project.Annotations, nil)
 		if err != nil {
 			return cleared, fmt.Errorf("clearing defaults of project %s: %w", projectID, err)
@@ -674,20 +677,20 @@ func (s *gcpService) clearGCPServiceAccountDefaults(ctx context.Context, saID st
 	return cleared, nil
 }
 
-// clearProjectDefaultsReferencing removes saID from project's defaults in
+// ClearProjectDefaultsReferencing removes saID from project's defaults in
 // place. A project default in mode "assign" becomes "block" (least
 // privilege; agent creation already treats assign-without-account as block).
-func clearProjectDefaultsReferencing(project *store.Project, saID string) {
+func ClearProjectDefaultsReferencing(project *store.Project, saID string) {
 	if project == nil || project.Annotations == nil {
 		return
 	}
-	if project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
-		delete(project.Annotations, gcpAnnotationDefaultIdentitySAID)
-		if project.Annotations[gcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign {
-			project.Annotations[gcpAnnotationDefaultIdentityMode] = store.GCPMetadataModeBlock
+	if project.Annotations[GcpAnnotationDefaultIdentitySAID] == saID {
+		delete(project.Annotations, GcpAnnotationDefaultIdentitySAID)
+		if project.Annotations[GcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign {
+			project.Annotations[GcpAnnotationDefaultIdentityMode] = store.GCPMetadataModeBlock
 		}
 	}
-	if byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations); byProfile != nil {
+	if byProfile := ProfileDefaultSAIDsFromAnnotations(project.Annotations); byProfile != nil {
 		kept := make(map[string]string, len(byProfile))
 		for profile, id := range byProfile {
 			if id != saID {
@@ -695,10 +698,10 @@ func clearProjectDefaultsReferencing(project *store.Project, saID string) {
 			}
 		}
 		if len(kept) != len(byProfile) {
-			setProfileDefaultSAIDsAnnotation(project.Annotations, kept)
+			SetProfileDefaultSAIDsAnnotation(project.Annotations, kept)
 		}
 	}
-	if byBroker := brokerDefaultSAIDsFromAnnotations(project.Annotations); byBroker != nil {
+	if byBroker := BrokerDefaultSAIDsFromAnnotations(project.Annotations); byBroker != nil {
 		kept := make(map[string]string, len(byBroker))
 		for brokerID, id := range byBroker {
 			if id != saID {
@@ -706,7 +709,7 @@ func clearProjectDefaultsReferencing(project *store.Project, saID string) {
 			}
 		}
 		if len(kept) != len(byBroker) {
-			setBrokerDefaultSAIDsAnnotation(project.Annotations, kept)
+			SetBrokerDefaultSAIDsAnnotation(project.Annotations, kept)
 		}
 	}
 }

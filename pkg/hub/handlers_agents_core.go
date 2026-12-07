@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -3006,7 +3007,7 @@ func (s *Server) createAgentInProject(
 		defaultIdentityTier = &tier
 		defaultIdentityMode = cfg.MetadataMode
 		slog.Debug("GCP identity chosen by default", "source", "project-broker-default",
-			"project_id", projectID, "agent", agent.Name, "broker_id", runtimeBrokerID, "broker", tier.brokerLabel(), "sa_id", cfg.ServiceAccountID)
+			"project_id", projectID, "agent", agent.Name, "broker_id", runtimeBrokerID, "broker", tier.BrokerLabel(), "sa_id", cfg.ServiceAccountID)
 	} else if profileName, profileSAID := s.profileDefaultSAUnlessPinned(ctx, agent, runtimeBrokerID, project); profileSAID != "" {
 		// No explicit GCP identity, and the project sets a default service
 		// account for the profile this agent runs under. It is more specific
@@ -3049,20 +3050,20 @@ func (s *Server) createAgentInProject(
 					MetadataMode:        store.GCPMetadataModePassthrough,
 					RequireLocalRuntime: true,
 				}
-				tier := defaultTierProject
+				tier := gcp.DefaultTierProject
 				defaultIdentityTier = &tier
 				defaultIdentityMode = store.GCPMetadataModePassthrough
 			}
 		case store.GCPMetadataModeAssign:
 			if projectSettings.DefaultGCPIdentityServiceAccountID != "" {
 				cfg, ok := s.resolveDefaultSAAssignment(ctx, w, r, projectID,
-					projectSettings.DefaultGCPIdentityServiceAccountID, SurfaceProjectDefault, defaultTierProject)
+					projectSettings.DefaultGCPIdentityServiceAccountID, SurfaceProjectDefault, gcp.DefaultTierProject)
 				if !ok {
 					return
 				}
 				agent.AppliedConfig.GCPIdentity = cfg
 				saOrigin = store.SAAssignmentOriginCreateProjectDefault
-				tier := defaultTierProject
+				tier := gcp.DefaultTierProject
 				defaultIdentityTier = &tier
 				defaultIdentityMode = cfg.MetadataMode
 				slog.Debug("GCP identity chosen by default", "source", "project-default",
@@ -3071,7 +3072,7 @@ func (s *Server) createAgentInProject(
 				agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
 					MetadataMode: store.GCPMetadataModeBlock,
 				}
-				tier := defaultTierProject
+				tier := gcp.DefaultTierProject
 				defaultIdentityTier = &tier
 				defaultIdentityMode = store.GCPMetadataModeBlock
 			}
@@ -3084,7 +3085,7 @@ func (s *Server) createAgentInProject(
 			agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
 				MetadataMode: store.GCPMetadataModeBlock,
 			}
-			tier := defaultTierProject
+			tier := gcp.DefaultTierProject
 			defaultIdentityTier = &tier
 			defaultIdentityMode = store.GCPMetadataModeBlock
 		default:
@@ -3157,20 +3158,20 @@ func (s *Server) createAgentInProject(
 						// arm above sets it the same way.
 						RequireLocalRuntime: true,
 					}
-					tier := defaultTierHub
+					tier := gcp.DefaultTierHub
 					defaultIdentityTier = &tier
 					defaultIdentityMode = store.GCPMetadataModePassthrough
 				}
 			case store.GCPMetadataModeAssign:
 				if hubDefaults.DefaultGCPIdentityServiceAccountID != "" {
 					cfg, ok := s.resolveDefaultSAAssignment(ctx, w, r, projectID,
-						hubDefaults.DefaultGCPIdentityServiceAccountID, SurfaceHubDefault, defaultTierHub)
+						hubDefaults.DefaultGCPIdentityServiceAccountID, SurfaceHubDefault, gcp.DefaultTierHub)
 					if !ok {
 						return
 					}
 					agent.AppliedConfig.GCPIdentity = cfg
 					saOrigin = store.SAAssignmentOriginCreateHubDefault
-					tier := defaultTierHub
+					tier := gcp.DefaultTierHub
 					defaultIdentityTier = &tier
 					defaultIdentityMode = cfg.MetadataMode
 					slog.Debug("GCP identity chosen by default", "source", "hub-default",
@@ -3179,7 +3180,7 @@ func (s *Server) createAgentInProject(
 					agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
 						MetadataMode: store.GCPMetadataModeBlock,
 					}
-					tier := defaultTierHub
+					tier := gcp.DefaultTierHub
 					defaultIdentityTier = &tier
 					defaultIdentityMode = store.GCPMetadataModeBlock
 				}
@@ -3192,7 +3193,7 @@ func (s *Server) createAgentInProject(
 				agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
 					MetadataMode: store.GCPMetadataModeBlock,
 				}
-				tier := defaultTierHub
+				tier := gcp.DefaultTierHub
 				defaultIdentityTier = &tier
 				defaultIdentityMode = store.GCPMetadataModeBlock
 			default:
@@ -7932,7 +7933,7 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 	}
 	msg := se.brokerErrorMessage()
 	if tier != nil && se.StatusCode == http.StatusBadRequest && code == ErrCodeValidationError && isBrokerGCPIdentityError(msg) {
-		msg += tier.brokerRejectionSuffix(mode)
+		msg += tier.BrokerRejectionSuffix(mode)
 	}
 	writeError(w, se.StatusCode, code, msg, nil)
 	return true

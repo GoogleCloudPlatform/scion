@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerownership"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1075,12 +1076,12 @@ func TestGCPTokenMintPaths_RefuseBrokerHostIdentityAndPreserveTranslationRecord(
 			ProjectID:           "host-proj",
 		}
 		svc := srv.gcpSvc()
-		got, err := svc.admissibleGCPServiceAccount(ctx, gcpID, projectID, broker.ID)
+		got, err := svc.AdmissibleGCPServiceAccount(ctx, gcpID, projectID, broker.ID)
 		require.NoError(t, err)
 		assert.Equal(t, transSA.ID, got.ID)
 
-		_, err = svc.admissibleGCPServiceAccount(ctx, gcpID, projectID, "other-broker")
-		assert.ErrorIs(t, err, errGCPSABrokerMismatch)
+		_, err = svc.AdmissibleGCPServiceAccount(ctx, gcpID, projectID, "other-broker")
+		assert.ErrorIs(t, err, gcp.ErrGCPSABrokerMismatch)
 
 		// Row-aware refusal skips the broker-host match for translation records
 		// so direct-reference surfaces emit their own dedicated refusal, while
@@ -1359,7 +1360,7 @@ func TestGCPServiceAccount_BrokerHostCheck_NoNPlusOneAndFailsClosed(t *testing.T
 	// Arm fault: refusal must fail closed (never silently allow on store error).
 	fault.Arm()
 	svc := srv.gcpSvc()
-	_, _, refused, err := svc.gcpServiceAccountEmailRefusal(ctx, "worker@host-proj.iam.gserviceaccount.com")
+	_, _, refused, err := svc.GcpServiceAccountEmailRefusal(ctx, "worker@host-proj.iam.gserviceaccount.com")
 	require.Error(t, err)
 	assert.False(t, refused)
 
@@ -1540,7 +1541,7 @@ func TestGCPServiceAccount_BrokerHostAuthorityBacked_OffMode(t *testing.T) {
 	} {
 		t.Run("reserved_"+tc.name, func(t *testing.T) {
 			svc := srv.gcpSvc()
-			code, _, isRefused, err := svc.gcpServiceAccountEmailRefusal(ctx, tc.email)
+			code, _, isRefused, err := svc.GcpServiceAccountEmailRefusal(ctx, tc.email)
 			require.NoError(t, err)
 			assert.True(t, isRefused, "expected %s to be reserved in off mode", tc.name)
 			assert.Equal(t, ErrCodeIdentityReserved, code)
@@ -1609,10 +1610,10 @@ func TestGCPServiceAccount_BrokerHostAuthorityBacked_EnforceMode(t *testing.T) {
 	assert.Equal(t, ErrCodeIdentityReserved, denial.code)
 
 	svc := srv.gcpSvc()
-	_, err := svc.admissibleGCPServiceAccount(ctx, &store.GCPIdentityConfig{
+	_, err := svc.AdmissibleGCPServiceAccount(ctx, &store.GCPIdentityConfig{
 		MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID, ServiceAccountEmail: sa.Email,
 	}, projectID, "")
-	assert.ErrorIs(t, err, errGCPSAReserved)
+	assert.ErrorIs(t, err, gcp.ErrGCPSAReserved)
 
 	flagged, err := srv.ScanReservedGCPServiceAccounts(ctx)
 	require.NoError(t, err)

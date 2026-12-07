@@ -325,7 +325,7 @@ func TestListGCPServiceAccounts_AssignStatusReadGate(t *testing.T) {
 		req = req.WithContext(contextWithIdentity(req.Context(), identity))
 		rec := httptest.NewRecorder()
 		svc := srv.gcpSvc()
-		ok := svc.authorizeAssignStatus(rec, req, projectID)
+		ok := svc.AuthorizeAssignStatus(rec, req, projectID)
 		return ok, rec.Code
 	}
 	ok, _ := gate(NewAuthenticatedUser(owner.ID, owner.Email, "Owner", "member", "cli"), project.ID)

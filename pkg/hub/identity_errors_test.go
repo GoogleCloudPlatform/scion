@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -118,13 +119,13 @@ func TestIdentityDefaultInvalid_NamesTheDefault(t *testing.T) {
 		tier defaultTier
 		want []string
 	}{
-		{defaultTierProject, []string{"project default GCP service account", "a project admin", "defaultGCPIdentityServiceAccountID in the project settings"}},
+		{gcp.DefaultTierProject, []string{"project default GCP service account", "a project admin", "defaultGCPIdentityServiceAccountID in the project settings"}},
 		{brokerDefaultTier("b-1", "cr-east"), []string{`project default for Runtime Broker "cr-east"`, "a project admin", `the "b-1" (cr-east) entry of defaultGCPIdentityServiceAccountIDByBroker`, "scion project identity default set|unset --broker b-1"}},
 		{profileDefaultTier("remote"), []string{`project default for profile "remote"`, "a project admin", `the "remote" entry of defaultGCPIdentityServiceAccountIDByProfile`}},
-		{defaultTierHub, []string{"hub default GCP service account", "a hub admin", "agent_defaults.default_gcp_identity_service_account_id"}},
+		{gcp.DefaultTierHub, []string{"hub default GCP service account", "a hub admin", "agent_defaults.default_gcp_identity_service_account_id"}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.tier.subject(), func(t *testing.T) {
+		t.Run(tc.tier.Subject(), func(t *testing.T) {
 			_, err := f.srv.resolveDefaultSAAssignmentCore(ctx, nil, f.proj.ID, uuid.New().String(), SurfaceProjectDefault, tc.tier)
 			var unusable *defaultSAUnusableError
 			require.True(t, errors.As(err, &unusable), "want a default-invalid refusal, got %v", err)
@@ -208,7 +209,7 @@ func TestIdentityAssignDenied_HubScopedWithCheckModeOff(t *testing.T) {
 // --- start refusal ---
 
 func TestGCPIdentityStartRefusalText(t *testing.T) {
-	status, code, msg := gcpIdentityStartRefusalText("start", errGCPSANotVerified)
+	status, code, msg := gcpIdentityStartRefusalText("start", gcp.ErrGCPSANotVerified)
 	assert.Equal(t, http.StatusBadRequest, status)
 	assert.Equal(t, ErrCodeIdentityNotVerified, code)
 	assert.Contains(t, msg, "Cannot start agent")
@@ -216,7 +217,7 @@ func TestGCPIdentityStartRefusalText(t *testing.T) {
 	assert.Contains(t, msg, "roles/iam.serviceAccountTokenCreator")
 
 	// identity_assign_denied is a 403 on every path, start included.
-	status, code, msg = gcpIdentityStartRefusalText("restart", errGCPSAHubModeOff)
+	status, code, msg = gcpIdentityStartRefusalText("restart", gcp.ErrGCPSAHubModeOff)
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, ErrCodeIdentityAssignDenied, code)
 	assert.Contains(t, msg, "gcpIamCheckMode=enforce")
@@ -224,10 +225,10 @@ func TestGCPIdentityStartRefusalText(t *testing.T) {
 
 	// A vanished account reads as before: 400, no identity code, no remedy
 	// that would reveal more than the not-available text.
-	status, code, msg = gcpIdentityStartRefusalText("start", errGCPSANotAvailable)
+	status, code, msg = gcpIdentityStartRefusalText("start", gcp.ErrGCPSANotAvailable)
 	assert.Equal(t, http.StatusBadRequest, status)
 	assert.Equal(t, ErrCodeValidationError, code)
-	assert.Contains(t, msg, errGCPSANotAvailable.Error())
+	assert.Contains(t, msg, gcp.ErrGCPSANotAvailable.Error())
 }
 
 // --- broker 400 GCP identity error classification (reviews/i3-rev-2.md O1) ---

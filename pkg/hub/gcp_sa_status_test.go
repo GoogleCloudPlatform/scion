@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -458,7 +459,7 @@ func TestGCPSAStatus_AgentRequiresProjectReadScope(t *testing.T) {
 	require.NoError(t, err)
 	ctx := contextWithIdentity(context.Background(), &agentIdentityWrapper{claims})
 	svc := srv.gcpSvc()
-	got := svc.gcpServiceAccountAgents(ctx, projectID, sa.ID)
+	got := svc.GcpServiceAccountAgents(ctx, projectID, sa.ID)
 	assert.Equal(t, GCPServiceAccountAgents{Names: []string{}}, got)
 
 	// Route level: agent token without project:read is refused with 403.
@@ -563,9 +564,9 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 		AmbiguousGSAs: []string{"now-explicit-amb@p.iam.gserviceaccount.com"},
 	})
 	srv.SetEmbeddedBrokerID(b.ID)
-	prev := loadEmbeddedBrokerMappingSettings
-	t.Cleanup(func() { loadEmbeddedBrokerMappingSettings = prev })
-	loadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
+	prev := gcp.LoadEmbeddedBrokerMappingSettings
+	t.Cleanup(func() { gcp.LoadEmbeddedBrokerMappingSettings = prev })
+	gcp.LoadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
 		return &config.VersionedSettings{
 			Profiles: map[string]config.V1ProfileConfig{"gke": {Runtime: "kubernetes"}},
 			Runtimes: map[string]config.V1RuntimeConfig{

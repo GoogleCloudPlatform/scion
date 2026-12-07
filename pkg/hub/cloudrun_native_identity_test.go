@@ -244,7 +244,7 @@ func TestCloudRunIdentityRefusal_RelayNamesNoAccount(t *testing.T) {
 	}
 	// An unset mode names itself rather than an explicit block.
 	pre := &identityNotMappedPrecheck{Profile: "cr", Broker: "broker-cr", CloudRun: cloudRunRefusalNoBlockAccount, Agent: "agent-x"}
-	assert.Contains(t, pre.translate().Message, "an unset GCP identity")
+	assert.Contains(t, pre.Translate().Message, "an unset GCP identity")
 }
 
 // A Cloud Run refusal raised on the executing node is carried on the
@@ -1142,18 +1142,18 @@ func TestResolveCurrentSA_CloudRunNativeIdentity(t *testing.T) {
 	svc := f.Server.gcpSvc()
 
 	setCloudRunNativeIdentity(t, f.Server, false)
-	sa, reason := svc.resolveCurrentSA(ctx, f.getAgent(t))
+	sa, reason := svc.ResolveCurrentSA(ctx, f.getAgent(t))
 	require.NotNil(t, sa, "baseline: the account resolves")
 	assert.Empty(t, reason)
 
 	setCloudRunNativeIdentity(t, f.Server, true)
-	sa, reason = svc.resolveCurrentSA(ctx, f.getAgent(t))
+	sa, reason = svc.ResolveCurrentSA(ctx, f.getAgent(t))
 	assert.Nil(t, sa)
 	assert.Equal(t, GCSLinkReasonNativeIdentity, reason)
 
 	setCloudRunNativeIdentity(t, f.Server, false)
 	require.NoError(t, f.Store.SetAgentNativeCloudRun(ctx, f.AgentID, true))
-	sa, reason = svc.resolveCurrentSA(ctx, f.getAgent(t))
+	sa, reason = svc.ResolveCurrentSA(ctx, f.getAgent(t))
 	assert.Nil(t, sa)
 	assert.Equal(t, GCSLinkReasonNativeIdentity, reason, "the recorded decision alone gates it")
 }
@@ -1168,7 +1168,7 @@ func TestResolveCurrentSA_CloudRunLookupError(t *testing.T) {
 	setCloudRunNativeIdentity(t, srv, true)
 	fault.Arm()
 	svc := srv.gcpSvc()
-	sa, reason := svc.resolveCurrentSA(context.Background(), f.getAgent(t))
+	sa, reason := svc.ResolveCurrentSA(context.Background(), f.getAgent(t))
 	assert.Nil(t, sa)
 	assert.Equal(t, GCSLinkReasonSALookupFailed, reason)
 }

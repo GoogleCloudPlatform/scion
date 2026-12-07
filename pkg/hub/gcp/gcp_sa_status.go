@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -26,6 +26,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -186,16 +190,16 @@ type GCPServiceAccountNextStep struct {
 	Message    string `json:"message"`
 }
 
-// getGCPServiceAccountStatus handles
+// GetGCPServiceAccountStatus handles
 // GET /api/v1/projects/{projectID}/gcp-service-accounts/{ref}/status. ref is
 // an id, an email or a display name, resolved the same way as on assign.
 //
 // Authorization is the same as reading the account on the nested GET, plus:
 // an agent requires project:read and may read only from its own project, and a
 // user must be able to read the project.
-func (s *gcpService) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.Request, projectID, ref string) {
+func (s *Service) GetGCPServiceAccountStatus(w http.ResponseWriter, r *http.Request, projectID, ref string) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Service unavailable", nil)
 		return
 	}
 	if !s.checkAgentReadScope(w, r) {
@@ -205,70 +209,70 @@ func (s *gcpService) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.R
 	ctx := r.Context()
 
 	if agent := s.agentIdentityFromContext(ctx); agent != nil && agent.ProjectID() != projectID {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return
 	}
 
 	project, err := s.d.Store().GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	// Project read for user callers. Agent callers are gated by project:read
 	// and own-project isolation above.
 	if s.agentIdentityFromContext(ctx) == nil {
-		if !s.d.Authorize(w, r, projectResource(project), ActionRead) {
+		if !s.d.Authorize(w, r, authz.ProjectResource(project), authzkernel.ActionRead) {
 			return
 		}
 	}
 
-	sa, err := s.resolveGCPServiceAccountRef(ctx, projectID, ref)
+	sa, err := s.ResolveGCPServiceAccountRef(ctx, projectID, ref)
 	if err != nil {
-		if writeGCPSAAmbiguous(w, err) {
+		if WriteGCPSAAmbiguous(w, err) {
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "GCP Service Account")
+			apierr.NotFound(w, "GCP Service Account")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if !sa.ReachableFromProject(projectID) {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return
 	}
 	// Hub-scoped accounts additionally run authorizeGCPServiceAccount.
 	if sa.Scope == store.ScopeHub {
-		if !s.authorizeGCPServiceAccount(w, r, sa, ActionRead) {
+		if !s.authorizeGCPServiceAccount(w, r, sa, authzkernel.ActionRead) {
 			return
 		}
 	}
 
-	brokers, _ := s.projectProviderBrokers(ctx, projectID)
+	brokers, _ := s.ProjectProviderBrokers(ctx, projectID)
 	status := s.buildGCPServiceAccountStatus(ctx, project, sa, brokers)
-	status.Agents = s.gcpServiceAccountAgents(ctx, projectID, sa.ID)
-	writeJSON(w, http.StatusOK, status)
+	status.Agents = s.GcpServiceAccountAgents(ctx, projectID, sa.ID)
+	apierr.WriteJSON(w, http.StatusOK, status)
 }
 
 // buildGCPServiceAccountStatus assembles every section except agents, which
 // needs the caller's identity.
-func (s *gcpService) buildGCPServiceAccountStatus(ctx context.Context, project *store.Project, sa *store.GCPServiceAccount, brokers []*store.RuntimeBroker) GCPServiceAccountStatus {
-	now := gcpSAWIBindingNow()
+func (s *Service) buildGCPServiceAccountStatus(ctx context.Context, project *store.Project, sa *store.GCPServiceAccount, brokers []*store.RuntimeBroker) GCPServiceAccountStatus {
+	now := GcpSAWIBindingNow()
 	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	allowCreate := expOn && sa.Managed
-	profiles := s.brokerKubernetesProfileMappings(brokers)
-	mappings := gcpSAProfileMappingsFor(sa.Email, allowCreate, profiles, now)
+	profiles := s.BrokerKubernetesProfileMappings(brokers)
+	mappings := GcpSAProfileMappingsFor(sa.Email, allowCreate, profiles, now)
 	binding := GCPServiceAccountBinding{
 		State:  GCPSABindingUnknown,
 		Reason: GCPSABindingReasonNotChecked,
 	}
 	if expOn {
-		binding = s.evaluateWorkloadIdentityStatus(ctx, sa, brokers, mappings, now)
+		binding = s.EvaluateWorkloadIdentityStatus(ctx, sa, brokers, mappings, now)
 	}
 	st := GCPServiceAccountStatus{
 		Account: GCPServiceAccountStatusIdentity{
@@ -280,12 +284,12 @@ func (s *gcpService) buildGCPServiceAccountStatus(ctx context.Context, project *
 		DefaultFor:              s.gcpSADefaultsFor(project, sa.ID),
 		Agents:                  GCPServiceAccountAgents{Names: []string{}},
 	}
-	st.NextStep = gcpSANextStepForBinding(st.Verification.Verified, st.Mappings, st.DefaultFor, st.WorkloadIdentityBinding)
-	if s.isHubOwnServiceAccountEmail(sa.Email) {
+	st.NextStep = GcpSANextStepForBinding(st.Verification.Verified, st.Mappings, st.DefaultFor, st.WorkloadIdentityBinding)
+	if s.IsHubOwnServiceAccountEmail(sa.Email) {
 		st.Verification.Verified = false
 		st.Verification.Status = store.GCPVerificationFailed
 		if st.Verification.Error == "" {
-			st.Verification.Error = gcpSAHubIdentityFlagError
+			st.Verification.Error = GcpSAHubIdentityFlagError
 		}
 		st.NextStep = GCPServiceAccountNextStep{
 			Code: GCPSANextStepNotVerified,
@@ -297,7 +301,7 @@ func (s *gcpService) buildGCPServiceAccountStatus(ctx context.Context, project *
 			st.Verification.Verified = false
 			st.Verification.Status = store.GCPVerificationFailed
 			if st.Verification.Error == "" {
-				st.Verification.Error = gcpSABrokerHostIdentityFlagError
+				st.Verification.Error = GcpSABrokerHostIdentityFlagError
 			}
 			st.NextStep = GCPServiceAccountNextStep{
 				Code: GCPSANextStepNotVerified,
@@ -312,7 +316,7 @@ func (s *gcpService) buildGCPServiceAccountStatus(ctx context.Context, project *
 func gcpSAVerificationOf(sa *store.GCPServiceAccount) GCPServiceAccountVerification {
 	v := GCPServiceAccountVerification{
 		Status:   sa.VerificationStatus,
-		Verified: gcpServiceAccountVerified(sa),
+		Verified: authz.GcpServiceAccountVerified(sa),
 		Error:    sa.VerificationError,
 	}
 	if v.Status == "" {
@@ -328,12 +332,12 @@ func gcpSAVerificationOf(sa *store.GCPServiceAccount) GCPServiceAccountVerificat
 	return v
 }
 
-// gcpSAProfileMappingsFor maps each Kubernetes profile to a state for email,
+// GcpSAProfileMappingsFor maps each Kubernetes profile to a state for email,
 // sorted by broker then profile name. The state is the shared decision's
-// (kubernetesProfileMappings.decisionFor, the dispatch refusal's rule), so the
+// (KubernetesProfileMappings.DecisionFor, the dispatch refusal's rule), so the
 // view, the warnings and the refusal agree. A profile with no report at all
 // is "not_reported"; one whose decision is not_required is left out.
-func gcpSAProfileMappingsFor(email string, allowCreate bool, profiles []kubernetesProfileMappings, now time.Time) []GCPServiceAccountProfileMapping {
+func GcpSAProfileMappingsFor(email string, allowCreate bool, profiles []KubernetesProfileMappings, now time.Time) []GCPServiceAccountProfileMapping {
 	out := make([]GCPServiceAccountProfileMapping, 0, len(profiles))
 	key := strings.ToLower(email)
 	for _, p := range profiles {
@@ -341,7 +345,7 @@ func gcpSAProfileMappingsFor(email string, allowCreate bool, profiles []kubernet
 			BrokerID: p.brokerID, BrokerName: p.brokerName, Profile: p.profile, State: GCPSAMappingNotReported,
 		}
 		if p.reported {
-			d := p.decisionFor(email, allowCreate, now)
+			d := p.DecisionFor(email, allowCreate, now)
 			if d.State == SAMappingStateNotRequired {
 				continue
 			}
@@ -375,18 +379,18 @@ func gcpSAProfileMappingsFor(email string, allowCreate bool, profiles []kubernet
 	return out
 }
 
-// gcpSAMappedCountFor counts, with the shared decision at now
-// (kubernetesProfileMappings.decisionFor), the profiles whose decision for
+// GcpSAMappedCountFor counts, with the shared decision at now
+// (KubernetesProfileMappings.DecisionFor), the profiles whose decision for
 // email is mapped (or creatable, when allowCreate is true) and the profiles
 // that reported. A profile whose decision is not_required is counted in
 // neither (the status view does not list it); notRequired counts those so the
 // summary can leave them out of the unreported count too.
-func gcpSAMappedCountFor(email string, allowCreate bool, profiles []kubernetesProfileMappings, now time.Time) (mapped, reported, notRequired int) {
+func GcpSAMappedCountFor(email string, allowCreate bool, profiles []KubernetesProfileMappings, now time.Time) (mapped, reported, notRequired int) {
 	for _, p := range profiles {
 		if !p.reported {
 			continue
 		}
-		switch p.decisionFor(email, allowCreate, now).State {
+		switch p.DecisionFor(email, allowCreate, now).State {
 		case SAMappingStateNotRequired:
 			notRequired++
 			continue
@@ -401,13 +405,13 @@ func gcpSAMappedCountFor(email string, allowCreate bool, profiles []kubernetesPr
 // gcpSADefaultsFor lists the defaults that name saID: the project default
 // (when its mode is assign), each per-profile project default, and the hub
 // default (when its mode is assign).
-func (s *gcpService) gcpSADefaultsFor(project *store.Project, saID string) []GCPServiceAccountDefault {
+func (s *Service) gcpSADefaultsFor(project *store.Project, saID string) []GCPServiceAccountDefault {
 	out := []GCPServiceAccountDefault{}
-	if project.Annotations[gcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign &&
-		project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
+	if project.Annotations[GcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign &&
+		project.Annotations[GcpAnnotationDefaultIdentitySAID] == saID {
 		out = append(out, GCPServiceAccountDefault{Kind: GCPSADefaultProject})
 	}
-	byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations)
+	byProfile := ProfileDefaultSAIDsFromAnnotations(project.Annotations)
 	profiles := make([]string, 0, len(byProfile))
 	for profile, id := range byProfile {
 		if id == saID {
@@ -427,7 +431,7 @@ func (s *gcpService) gcpSADefaultsFor(project *store.Project, saID string) []GCP
 	return out
 }
 
-// gcpSANextStepForBinding derives the first missing link. Verification comes
+// GcpSANextStepForBinding derives the first missing link. Verification comes
 // first. Then mapping: a profile whose project default is this account but
 // which does not map it, or else, when Kubernetes profiles reported and none
 // maps it, the first of them. A profile that did not report, or whose state is
@@ -435,7 +439,7 @@ func (s *gcpService) gcpSADefaultsFor(project *store.Project, saID string) []GCP
 // current, complete report (the broker refuses it, and an operator can fix
 // it). Finally, when the Workload Identity binding is not_bound, it returns
 // GCPSANextStepNotBound.
-func gcpSANextStepForBinding(verified bool, mappings []GCPServiceAccountProfileMapping, defaults []GCPServiceAccountDefault, binding GCPServiceAccountBinding) GCPServiceAccountNextStep {
+func GcpSANextStepForBinding(verified bool, mappings []GCPServiceAccountProfileMapping, defaults []GCPServiceAccountDefault, binding GCPServiceAccountBinding) GCPServiceAccountNextStep {
 	if !verified {
 		return GCPServiceAccountNextStep{
 			Code: GCPSANextStepNotVerified,
@@ -511,7 +515,7 @@ func gcpSANotBoundStep(binding GCPServiceAccountBinding) GCPServiceAccountNextSt
 		return GCPServiceAccountNextStep{
 			Code: GCPSANextStepNotBound,
 			Message: fmt.Sprintf("Workload Identity role %s is not granted on this account for one or more targets; "+
-				"run each unbound target's manualStep gcloud command.", roleWorkloadIdentityUser),
+				"run each unbound target's manualStep gcloud command.", RoleWorkloadIdentityUser),
 		}
 	}
 	where := strings.Join(first.Profiles, ", ")
@@ -523,11 +527,11 @@ func gcpSANotBoundStep(binding GCPServiceAccountBinding) GCPServiceAccountNextSt
 	}
 	msg := fmt.Sprintf("Workload Identity role %s is not granted on this account for %s. "+
 		"Run the per-target manualStep gcloud command to grant it: %s",
-		roleWorkloadIdentityUser, target, first.ManualStep)
+		RoleWorkloadIdentityUser, target, first.ManualStep)
 	if notBoundCount > 1 {
 		msg = fmt.Sprintf("Workload Identity role %s is not granted on this account for %d targets (first: %s). "+
 			"Run each unbound target's manualStep gcloud command, starting with: %s",
-			roleWorkloadIdentityUser, notBoundCount, target, first.ManualStep)
+			RoleWorkloadIdentityUser, notBoundCount, target, first.ManualStep)
 	}
 	return GCPServiceAccountNextStep{
 		Code:    GCPSANextStepNotBound,
@@ -566,11 +570,11 @@ func gcpSANotMappedStep(m *GCPServiceAccountProfileMapping) GCPServiceAccountNex
 	}
 }
 
-// gcpServiceAccountAgents returns the agents of projectID whose applied GCP
+// GcpServiceAccountAgents returns the agents of projectID whose applied GCP
 // identity is saID, limited to the agents the caller may list. A failure to
 // resolve the caller's scope yields an empty result: this section is
 // informational and must not disclose agents on an authorization error.
-func (s *gcpService) gcpServiceAccountAgents(ctx context.Context, projectID, saID string) GCPServiceAccountAgents {
+func (s *Service) GcpServiceAccountAgents(ctx context.Context, projectID, saID string) GCPServiceAccountAgents {
 	out := GCPServiceAccountAgents{Names: []string{}}
 	if s == nil || s.d == nil {
 		return out
@@ -589,12 +593,12 @@ func (s *gcpService) gcpServiceAccountAgents(ctx context.Context, projectID, saI
 	// route refuses agent tokens lacking project:read before calling this
 	// helper, and the helper itself returns an empty section for any agent
 	// context without project:read.
-	if agent := s.agentIdentityFromContext(ctx); agent != nil && !agent.HasScope(ScopeProjectRead) {
+	if agent := s.agentIdentityFromContext(ctx); agent != nil && !agent.HasScope(principal.ScopeProjectRead) {
 		return out
 	}
 	scopeResult, err := authzSvc.ResolveListScopes(ctx, identity, "agent.list")
 	if err != nil {
-		logAuthzCheckFaultWith(ctx, callers, nil, "gcp_sa_agents_scope",
+		authz.LogAuthzCheckFaultWith(ctx, callers, nil, "gcp_sa_agents_scope",
 			"GCP SA status: agent scope resolution failed", err)
 		return out
 	}
@@ -636,16 +640,16 @@ type GCPServiceAccountMappingSummary struct {
 }
 
 // annotateGCPSAMappings sets the mapping summary on every listed account.
-func (s *gcpService) annotateGCPSAMappings(items []GCPServiceAccountWithCapabilities, profiles []kubernetesProfileMappings) {
+func (s *Service) annotateGCPSAMappings(items []GCPServiceAccountWithCapabilities, profiles []KubernetesProfileMappings) {
 	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	annotateGCPSAMappingsWithExperiment(items, profiles, expOn)
 }
 
-func annotateGCPSAMappingsWithExperiment(items []GCPServiceAccountWithCapabilities, profiles []kubernetesProfileMappings, expOn bool) {
+func annotateGCPSAMappingsWithExperiment(items []GCPServiceAccountWithCapabilities, profiles []KubernetesProfileMappings, expOn bool) {
 	now := time.Now()
 	for i := range items {
 		allowCreate := expOn && items[i].Managed
-		mapped, reported, notRequired := gcpSAMappedCountFor(items[i].Email, allowCreate, profiles, now)
+		mapped, reported, notRequired := GcpSAMappedCountFor(items[i].Email, allowCreate, profiles, now)
 		items[i].Mapping = &GCPServiceAccountMappingSummary{
 			MappedProfiles:     mapped,
 			ReportedProfiles:   reported,

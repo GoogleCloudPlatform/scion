@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -34,26 +34,29 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/google/uuid"
 	"google.golang.org/api/googleapi"
 )
 
-// handleProjectGCPServiceAccounts handles /api/v1/projects/{projectId}/gcp-service-accounts
-func (svc *gcpService) handleProjectGCPServiceAccounts(w http.ResponseWriter, r *http.Request, projectID string) {
+// HandleProjectGCPServiceAccounts handles /api/v1/projects/{projectId}/gcp-service-accounts
+func (svc *Service) HandleProjectGCPServiceAccounts(w http.ResponseWriter, r *http.Request, projectID string) {
 	switch r.Method {
 	case http.MethodGet:
 		svc.listGCPServiceAccounts(w, r, projectID)
 	case http.MethodPost:
 		svc.createGCPServiceAccount(w, r, projectID)
 	default:
-		MethodNotAllowed(w, http.MethodGet, http.MethodPost)
+		apierr.MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 	}
 }
 
-// handleProjectGCPServiceAccountByID handles /api/v1/projects/{projectId}/gcp-service-accounts/{id}[/action]
-func (svc *gcpService) handleProjectGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, projectID, saPath string) {
+// HandleProjectGCPServiceAccountByID handles /api/v1/projects/{projectId}/gcp-service-accounts/{id}[/action]
+func (svc *Service) HandleProjectGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, projectID, saPath string) {
 	// Handle collection-level actions first
 	if saPath == "mint" && r.Method == http.MethodPost {
 		svc.mintGCPServiceAccount(w, r, projectID)
@@ -73,12 +76,12 @@ func (svc *gcpService) handleProjectGCPServiceAccountByID(w http.ResponseWriter,
 	}
 
 	if action == "status" && r.Method == http.MethodGet {
-		svc.getGCPServiceAccountStatus(w, r, projectID, saID)
+		svc.GetGCPServiceAccountStatus(w, r, projectID, saID)
 		return
 	}
 
 	if action != "" {
-		NotFound(w, "GCP Service Account action")
+		apierr.NotFound(w, "GCP Service Account action")
 		return
 	}
 
@@ -88,7 +91,7 @@ func (svc *gcpService) handleProjectGCPServiceAccountByID(w http.ResponseWriter,
 	case http.MethodDelete:
 		svc.deleteGCPServiceAccount(w, r, projectID, saID)
 	default:
-		MethodNotAllowed(w, http.MethodGet, http.MethodDelete)
+		apierr.MethodNotAllowed(w, http.MethodGet, http.MethodDelete)
 	}
 }
 
@@ -161,9 +164,9 @@ type gcpSAVerdict struct {
 // outside every project-scoped policy's reach — the #595 fix, without which a
 // project-scoped policy would match a hub-scoped SA and this branch would not
 // hold.
-func (svc *gcpService) gcpServiceAccountVerdict(ctx context.Context, sa *store.GCPServiceAccount, action Action) (gcpSAVerdict, error) {
+func (svc *Service) gcpServiceAccountVerdict(ctx context.Context, sa *store.GCPServiceAccount, action authzkernel.Action) (gcpSAVerdict, error) {
 	if svc == nil || svc.d == nil {
-		return gcpSAVerdict{}, errGCPServiceUnavailable
+		return gcpSAVerdict{}, ErrGCPServiceUnavailable
 	}
 	callers := svc.d.Callers()
 	if callers == nil {
@@ -182,7 +185,7 @@ func (svc *gcpService) gcpServiceAccountVerdict(ctx context.Context, sa *store.G
 				reason: "You don't have permission to manage hub-scoped GCP service accounts",
 			}, nil
 		}
-		decision := authzSvc.CheckAccess(ctx, user, gcpServiceAccountResource(sa), action)
+		decision := authzSvc.CheckAccess(ctx, user, authz.GcpServiceAccountResource(sa), action)
 		if !decision.Allowed {
 			return gcpSAVerdict{
 				reason: "You don't have permission to manage hub-scoped GCP service accounts",
@@ -194,7 +197,7 @@ func (svc *gcpService) gcpServiceAccountVerdict(ctx context.Context, sa *store.G
 		// hub scope, it does not retune who may manage a project's own SAs.
 		st := svc.d.Store()
 		if st == nil {
-			return gcpSAVerdict{}, errGCPServiceUnavailable
+			return gcpSAVerdict{}, ErrGCPServiceUnavailable
 		}
 		project, err := st.GetProject(ctx, sa.ScopeID)
 		if err != nil {
@@ -232,19 +235,19 @@ func (svc *gcpService) gcpServiceAccountVerdict(ctx context.Context, sa *store.G
 // and mint handlers, the project arm of gcpServiceAccountVerdict, and the
 // capability report (projectGCPServiceAccountCapabilities) all call it, so
 // the actions the UI offers are the actions the handlers allow.
-func (svc *gcpService) projectGCPServiceAccountManageDecision(ctx context.Context, user UserIdentity, project *store.Project) Decision {
+func (svc *Service) projectGCPServiceAccountManageDecision(ctx context.Context, user principal.UserIdentity, project *store.Project) authz.Decision {
 	if svc == nil || svc.d == nil {
-		return Decision{Allowed: false}
+		return authz.Decision{Allowed: false}
 	}
 	authzSvc := svc.d.Authz()
 	if authzSvc == nil {
-		return Decision{Allowed: false}
+		return authz.Decision{Allowed: false}
 	}
-	return authzSvc.CheckAccess(ctx, user, Resource{
+	return authzSvc.CheckAccess(ctx, user, authzkernel.Resource{
 		Type:    "project",
 		ID:      project.ID,
 		OwnerID: project.OwnerID,
-	}, ActionManage)
+	}, authzkernel.ActionManage)
 }
 
 // projectGCPServiceAccountCapabilities makes the capabilities a list reports
@@ -266,7 +269,7 @@ func (svc *gcpService) projectGCPServiceAccountManageDecision(ctx context.Contex
 //
 // scopeProject is the project ID when the collection is a project's, or ""
 // when it is not (in which case scopeCap is left untouched).
-func (svc *gcpService) projectGCPServiceAccountCapabilities(ctx context.Context, items []GCPServiceAccountWithCapabilities, scopeCap *Capabilities, scopeProject string) {
+func (svc *Service) projectGCPServiceAccountCapabilities(ctx context.Context, items []GCPServiceAccountWithCapabilities, scopeCap *authz.Capabilities, scopeProject string) {
 	if svc == nil || svc.d == nil {
 		return
 	}
@@ -275,8 +278,8 @@ func (svc *gcpService) projectGCPServiceAccountCapabilities(ctx context.Context,
 		if sa.Scope != store.ScopeProject || items[i].Cap == nil {
 			continue
 		}
-		items[i].Cap = overrideCapabilities(authz.ResourceActions["gcp_service_account"], items[i].Cap, func(action Action) (bool, bool) {
-			if action != ActionDelete && action != ActionVerify {
+		items[i].Cap = overrideCapabilities(authz.ResourceActions["gcp_service_account"], items[i].Cap, func(action authzkernel.Action) (bool, bool) {
+			if action != authzkernel.ActionDelete && action != authzkernel.ActionVerify {
 				return false, false
 			}
 			verdict, err := svc.gcpServiceAccountVerdict(ctx, sa, action)
@@ -287,7 +290,7 @@ func (svc *gcpService) projectGCPServiceAccountCapabilities(ctx context.Context,
 	if scopeCap == nil || scopeProject == "" {
 		return
 	}
-	var user UserIdentity
+	var user principal.UserIdentity
 	if callers := svc.d.Callers(); callers != nil {
 		user = callers.User(ctx)
 	}
@@ -301,11 +304,11 @@ func (svc *gcpService) projectGCPServiceAccountCapabilities(ctx context.Context,
 	}
 	cfg := svc.d.Config()
 	mintConfigured := svc.d.IAMAdmin() != nil && cfg.GCPProjectID != ""
-	*scopeCap = *overrideCapabilities(authz.ScopeActions["gcp_service_account"], scopeCap, func(action Action) (bool, bool) {
+	*scopeCap = *overrideCapabilities(authz.ScopeActions["gcp_service_account"], scopeCap, func(action authzkernel.Action) (bool, bool) {
 		switch action {
-		case ActionCreate:
+		case authzkernel.ActionCreate:
 			return manage, true
-		case ActionMint:
+		case authzkernel.ActionMint:
 			return manage && mintConfigured, true
 		}
 		return false, false
@@ -315,18 +318,18 @@ func (svc *gcpService) projectGCPServiceAccountCapabilities(ctx context.Context,
 // overrideCapabilities rebuilds cap in the canonical order of actions. For
 // each action, decide returns (allowed, true) to set the value, or
 // (_, false) to keep whatever cap already reported.
-func overrideCapabilities(actions []Action, cap *Capabilities, decide func(Action) (bool, bool)) *Capabilities {
+func overrideCapabilities(actions []authzkernel.Action, cap *authz.Capabilities, decide func(authzkernel.Action) (bool, bool)) *authz.Capabilities {
 	out := make([]string, 0, len(actions))
 	for _, action := range actions {
 		allowed, decided := decide(action)
 		if !decided {
-			allowed = capabilityAllows(cap, action)
+			allowed = authz.CapabilityAllows(cap, action)
 		}
 		if allowed {
 			out = append(out, string(action))
 		}
 	}
-	return &Capabilities{Actions: out}
+	return &authz.Capabilities{Actions: out}
 }
 
 // authorizeGCPServiceAccount renders a verdict for the PROJECT-NESTED routes:
@@ -371,36 +374,36 @@ func overrideCapabilities(actions []Action, cap *Capabilities, decide func(Actio
 // GetUserIdentityFromContext returns nil, so anyone with a user identity
 // leaves through the scope arms below with their reason string intact. The
 // callers inside this arm are agents, which authenticate but carry no user.
-func (svc *gcpService) authorizeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, action Action) bool {
+func (svc *Service) authorizeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, action authzkernel.Action) bool {
 	verdict, err := svc.gcpServiceAccountVerdict(r.Context(), sa, action)
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return false
 	}
 	if verdict.allowed {
 		return true
 	}
 	if verdict.noIdentity {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return false
 	}
-	writeError(w, http.StatusForbidden, ErrCodeForbidden, verdict.reason, nil)
+	apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, verdict.reason, nil)
 	return false
 }
 
-type createGCPServiceAccountResponse struct {
+type CreateGCPServiceAccountResponse struct {
 	store.GCPServiceAccount
 	VerificationFailed  bool                       `json:"verificationFailed,omitempty"`
 	VerificationDetails *verificationFailedDetails `json:"verificationDetails,omitempty"`
-	// Warnings are advisory only (see projectSAMappingWarnings,
-	// hubSAMappingWarnings and saProjectAccessWarning).
+	// Warnings are advisory only (see ProjectSAMappingWarnings,
+	// HubSAMappingWarnings and saProjectAccessWarning).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// gcpServiceAccountWithWarnings is a service account response plus advisory
+// GcpServiceAccountWithWarnings is a service account response plus advisory
 // warnings. Embedding keeps the JSON identical to a bare
 // store.GCPServiceAccount when there are no warnings.
-type gcpServiceAccountWithWarnings struct {
+type GcpServiceAccountWithWarnings struct {
 	store.GCPServiceAccount
 	Warnings []string `json:"warnings,omitempty"`
 	// WorkloadIdentityBindings reports the Workload Identity grants a mint
@@ -410,25 +413,25 @@ type gcpServiceAccountWithWarnings struct {
 	WorkloadIdentityBindings []api.WorkloadIdentityBinding `json:"workloadIdentityBindings,omitempty"`
 }
 
-func (svc *gcpService) createGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc *Service) createGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	callers := svc.d.Callers()
 	if callers == nil {
-		Forbidden(w)
+		apierr.Forbidden(w)
 		return
 	}
 	user := callers.User(r.Context())
 	if user == nil {
-		Forbidden(w)
+		apierr.Forbidden(w)
 		return
 	}
 
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
@@ -436,45 +439,45 @@ func (svc *gcpService) createGCPServiceAccount(w http.ResponseWriter, r *http.Re
 	project, err := st.GetProject(r.Context(), projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	// Authorization: project owners and admins can manage GCP service accounts
 	decision := svc.projectGCPServiceAccountManageDecision(r.Context(), user, project)
 	if !decision.Allowed {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
 			"You don't have permission to manage GCP service accounts in this project", nil)
 		return
 	}
 
 	var req createGCPServiceAccountRequest
-	if err := readJSON(r, &req); err != nil {
+	if err := apierr.ReadJSON(r, &req); err != nil {
 		slog.Debug("GCP SA create: failed to parse request body",
 			"project_id", projectID,
 			"error", err,
 			"content_type", r.Header.Get("Content-Type"),
 		)
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
 		return
 	}
 
 	req.Email = strings.TrimSpace(req.Email)
 	if req.Email == "" {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "missing required field(s): email", nil)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "missing required field(s): email", nil)
 		return
 	}
-	if !isValidGCPServiceAccountEmail(req.Email) {
-		writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+	if !IsValidGCPServiceAccountEmail(req.Email) {
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeValidationError,
 			"invalid service account email: must be an email address", nil)
 		return
 	}
 
 	if req.ProjectID == "" {
-		req.ProjectID = projectIDFromServiceAccountEmail(req.Email)
+		req.ProjectID = ProjectIDFromServiceAccountEmail(req.Email)
 	}
 
 	if req.ProjectID == "" {
@@ -483,18 +486,18 @@ func (svc *gcpService) createGCPServiceAccount(w http.ResponseWriter, r *http.Re
 			"has_email", req.Email != "",
 			"has_project_id", req.ProjectID != "",
 		)
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest,
 			"could not infer projectId from email; please provide it explicitly", nil)
 		return
 	}
 
-	code, msg, refused, err := svc.gcpServiceAccountEmailRefusal(r.Context(), req.Email)
+	code, msg, refused, err := svc.GcpServiceAccountEmailRefusal(r.Context(), req.Email)
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if refused {
-		writeError(w, http.StatusBadRequest, code, msg, nil)
+		apierr.WriteError(w, http.StatusBadRequest, code, msg, nil)
 		return
 	}
 
@@ -516,16 +519,16 @@ func (svc *gcpService) createGCPServiceAccount(w http.ResponseWriter, r *http.Re
 
 	if err := st.CreateGCPServiceAccount(r.Context(), sa); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
-			writeError(w, http.StatusConflict, ErrCodeConflict,
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict,
 				"a service account with this email already exists for this project", nil)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	// Auto-verify impersonation after registration
-	resp := createGCPServiceAccountResponse{GCPServiceAccount: *sa}
+	resp := CreateGCPServiceAccountResponse{GCPServiceAccount: *sa}
 	if tokenGen := svc.d.TokenGenerator(); tokenGen != nil {
 		verifyErr := tokenGen.VerifyImpersonation(r.Context(), sa.Email)
 		if err := svc.applyGCPVerificationResult(r.Context(), sa, verifyErr); err != nil {
@@ -543,17 +546,17 @@ func (svc *gcpService) createGCPServiceAccount(w http.ResponseWriter, r *http.Re
 			}
 		}
 	}
-	resp.Warnings = svc.projectSAMappingWarnings(r.Context(), projectID, sa)
+	resp.Warnings = svc.ProjectSAMappingWarnings(r.Context(), projectID, sa)
 	resp.Warnings = svc.d.WithSAProjectAccessWarning(r.Context(), resp.Warnings, sa)
 	svc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
 
-	writeJSON(w, http.StatusCreated, resp)
+	apierr.WriteJSON(w, http.StatusCreated, resp)
 }
 
 // GCPServiceAccountWithCapabilities wraps a service account with its per-item capabilities.
 type GCPServiceAccountWithCapabilities struct {
 	store.GCPServiceAccount
-	Cap *Capabilities `json:"_capabilities,omitempty"`
+	Cap *authz.Capabilities `json:"_capabilities,omitempty"`
 	// Mapping summarizes the listed project's Kubernetes broker profiles
 	// that map this account. Set on project-scope lists only.
 	Mapping *GCPServiceAccountMappingSummary `json:"mapping,omitempty"`
@@ -576,12 +579,12 @@ type GCPMintQuotaInfo struct {
 // ListGCPServiceAccountsResponse is the response for listing GCP service accounts.
 type ListGCPServiceAccountsResponse struct {
 	Items        []GCPServiceAccountWithCapabilities `json:"items"`
-	Capabilities *Capabilities                       `json:"_capabilities,omitempty"`
+	Capabilities *authz.Capabilities                 `json:"_capabilities,omitempty"`
 	MintQuota    *GCPMintQuotaInfo                   `json:"mint_quota,omitempty"`
 	// Warnings are advisory only: one per listed account no Kubernetes
 	// broker profile maps -- the project's profiles for a project list, every
-	// profile on the hub for the hub-scope list (see projectSAMappingWarnings
-	// and hubSAMappingWarnings).
+	// profile on the hub for the hub-scope list (see ProjectSAMappingWarnings
+	// and HubSAMappingWarnings).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -599,26 +602,26 @@ type ListGCPServiceAccountsResponse struct {
 // enforce it.
 //
 // The project is loaded first, so an unknown project stays a 404 as it was.
-func (svc *gcpService) authorizeProjectGCPServiceAccountList(w http.ResponseWriter, r *http.Request, projectID string) bool {
+func (svc *Service) authorizeProjectGCPServiceAccountList(w http.ResponseWriter, r *http.Request, projectID string) bool {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return false
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return false
 	}
 	project, err := st.GetProject(r.Context(), projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return false
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return false
 	}
-	return svc.d.Authorize(w, r, projectResource(project), ActionRead)
+	return svc.d.Authorize(w, r, authz.ProjectResource(project), authzkernel.ActionRead)
 }
 
 // authorizeHubGCPServiceAccountList is the read check for the list of
@@ -627,23 +630,23 @@ func (svc *gcpService) authorizeProjectGCPServiceAccountList(w http.ResponseWrit
 // hub-viewer roles carry. A user who is not a hub member, and an agent, is
 // refused; an agent reaches the hub-scoped accounts it may use through its
 // own project's list with includeHubScoped.
-func (svc *gcpService) authorizeHubGCPServiceAccountList(w http.ResponseWriter, r *http.Request) bool {
+func (svc *Service) authorizeHubGCPServiceAccountList(w http.ResponseWriter, r *http.Request) bool {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return false
 	}
-	return svc.d.AuthorizeWithEvidence(w, r, Resource{Type: "gcp_service_account"}, ActionList,
-		hubCollectionEvidence("gcp_service_account.list"))
+	return svc.d.AuthorizeWithEvidence(w, r, authzkernel.Resource{Type: "gcp_service_account"}, authzkernel.ActionList,
+		authz.HubCollectionEvidence("gcp_service_account.list"))
 }
 
-func (svc *gcpService) listGCPServiceAccounts(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc *Service) listGCPServiceAccounts(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	ctx := r.Context()
@@ -667,7 +670,7 @@ func (svc *gcpService) listGCPServiceAccounts(w http.ResponseWriter, r *http.Req
 
 	// The assign status is opt-in and gated like the status view.
 	assignReq := parseAssignStatusRequest(r)
-	if assignReq != nil && !svc.authorizeAssignStatus(w, r, projectID) {
+	if assignReq != nil && !svc.AuthorizeAssignStatus(w, r, projectID) {
 		return
 	}
 
@@ -677,14 +680,14 @@ func (svc *gcpService) listGCPServiceAccounts(w http.ResponseWriter, r *http.Req
 		IncludeHubScoped: includeHubScoped,
 	})
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if sas == nil {
 		sas = []store.GCPServiceAccount{}
 	}
 
-	var identity Identity
+	var identity principal.Identity
 	if callers := svc.d.Callers(); callers != nil {
 		identity = callers.Identity(ctx)
 	}
@@ -692,9 +695,9 @@ func (svc *gcpService) listGCPServiceAccounts(w http.ResponseWriter, r *http.Req
 
 	items := make([]GCPServiceAccountWithCapabilities, len(sas))
 	if identity != nil && authzSvc != nil {
-		resources := make([]Resource, len(sas))
+		resources := make([]authzkernel.Resource, len(sas))
 		for i := range sas {
-			resources[i] = gcpServiceAccountResource(&sas[i])
+			resources[i] = authz.GcpServiceAccountResource(&sas[i])
 		}
 		caps := authzSvc.ComputeCapabilitiesBatch(ctx, identity, resources, "gcp_service_account")
 		for i := range sas {
@@ -706,7 +709,7 @@ func (svc *gcpService) listGCPServiceAccounts(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	var scopeCap *Capabilities
+	var scopeCap *authz.Capabilities
 	if identity != nil && authzSvc != nil {
 		scopeCap = authzSvc.ComputeScopeCapabilities(ctx, identity, "project", projectID, "gcp_service_account")
 		svc.projectGCPServiceAccountCapabilities(ctx, items, scopeCap, projectID)
@@ -744,25 +747,25 @@ func (svc *gcpService) listGCPServiceAccounts(w http.ResponseWriter, r *http.Req
 	}
 
 	// Brokers are read only when there is an account to describe.
-	var profiles []kubernetesProfileMappings
+	var profiles []KubernetesProfileMappings
 	if len(items) > 0 {
-		profiles = svc.projectKubernetesProfileMappings(ctx, projectID)
+		profiles = svc.ProjectKubernetesProfileMappings(ctx, projectID)
 	}
 	svc.annotateGCPSAMappings(items, profiles)
 	svc.annotateGCPSAAssignStatus(ctx, items, projectID, assignReq)
 
-	writeJSON(w, http.StatusOK, ListGCPServiceAccountsResponse{
+	apierr.WriteJSON(w, http.StatusOK, ListGCPServiceAccountsResponse{
 		Items:        items,
 		Capabilities: scopeCap,
 		MintQuota:    mintQuota,
 		Warnings: svc.projectSAMappingWarningsFrom(projectID,
-			func() projectSAMappingView { return projectSAMappingViewFrom(profiles) }, saPtrs...),
+			func() ProjectSAMappingView { return ProjectSAMappingViewFrom(profiles) }, saPtrs...),
 	})
 }
 
-func (svc *gcpService) getGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
+func (svc *Service) getGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	if !svc.checkAgentReadScope(w, r) {
@@ -770,101 +773,101 @@ func (svc *gcpService) getGCPServiceAccount(w http.ResponseWriter, r *http.Reque
 	}
 
 	if agent := svc.agentIdentityFromContext(r.Context()); agent != nil && agent.ProjectID() != projectID {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return
 	}
 
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	sa, err := st.GetGCPServiceAccount(r.Context(), saID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "GCP Service Account")
+			apierr.NotFound(w, "GCP Service Account")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	if !sa.ReachableFromProject(projectID) {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return
 	}
 
 	// Agent callers require project:read and own-project scoping above.
 	// Hub-scoped SAs additionally run authorizeGCPServiceAccount.
 	if sa.Scope == store.ScopeHub {
-		if !svc.authorizeGCPServiceAccount(w, r, sa, ActionRead) {
+		if !svc.authorizeGCPServiceAccount(w, r, sa, authzkernel.ActionRead) {
 			return
 		}
 	}
 
-	writeJSON(w, http.StatusOK, sa)
+	apierr.WriteJSON(w, http.StatusOK, sa)
 }
 
-func (svc *gcpService) deleteGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
+func (svc *Service) deleteGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	sa, err := st.GetGCPServiceAccount(r.Context(), saID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "GCP Service Account")
+			apierr.NotFound(w, "GCP Service Account")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	if !sa.ReachableFromProject(projectID) {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return
 	}
 
-	if !svc.authorizeGCPServiceAccount(w, r, sa, ActionDelete) {
+	if !svc.authorizeGCPServiceAccount(w, r, sa, authzkernel.ActionDelete) {
 		return
 	}
 
 	// Impact report, the in-use refusal, ?force=true and the audit event
 	// live in the body shared with the flat route (gcp_sa_remove.go).
-	svc.removeGCPServiceAccount(w, r, sa)
+	svc.RemoveGCPServiceAccount(w, r, sa)
 }
 
-func (svc *gcpService) verifyGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
+func (svc *Service) verifyGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	sa, err := st.GetGCPServiceAccount(r.Context(), saID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "GCP Service Account")
+			apierr.NotFound(w, "GCP Service Account")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	if !sa.ReachableFromProject(projectID) {
-		NotFound(w, "GCP Service Account")
+		apierr.NotFound(w, "GCP Service Account")
 		return
 	}
 
-	if !svc.authorizeGCPServiceAccount(w, r, sa, ActionVerify) {
+	if !svc.authorizeGCPServiceAccount(w, r, sa, authzkernel.ActionVerify) {
 		return
 	}
 
@@ -884,28 +887,28 @@ func (svc *gcpService) verifyGCPServiceAccount(w http.ResponseWriter, r *http.Re
 // verified after a verification that did not pass.
 //
 // warnProjectID is the project whose Kubernetes broker profiles a successful
-// response warns about (projectSAMappingWarnings), or "" on the parentless
+// response warns about (ProjectSAMappingWarnings), or "" on the parentless
 // route, where a hub-scoped account is checked against every broker on the
-// hub (hubSAMappingWarnings) and other scopes get no warning.
-func (svc *gcpService) runGCPServiceAccountVerification(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, warnProjectID string) {
+// hub (HubSAMappingWarnings) and other scopes get no warning.
+func (svc *Service) runGCPServiceAccountVerification(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, warnProjectID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
-	code, msg, refused, err := svc.gcpServiceAccountRefusal(r.Context(), sa)
+	code, msg, refused, err := svc.GcpServiceAccountRefusal(r.Context(), sa)
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if refused {
-		writeError(w, http.StatusBadRequest, code, msg, nil)
+		apierr.WriteError(w, http.StatusBadRequest, code, msg, nil)
 		return
 	}
 
 	// Fail-closed: if no token generator is configured, we cannot verify.
 	tokenGen := svc.d.TokenGenerator()
 	if tokenGen == nil {
-		writeError(w, http.StatusServiceUnavailable, "gcp_not_configured",
+		apierr.WriteError(w, http.StatusServiceUnavailable, "gcp_not_configured",
 			"GCP token generation is not configured on this Hub", nil)
 		return
 	}
@@ -922,19 +925,19 @@ func (svc *gcpService) runGCPServiceAccountVerification(w http.ResponseWriter, r
 	}
 
 	if verifyErr != nil {
-		svc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, false, gcpSAAuditOutcomeVerifyFailed, nil)
+		svc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, false, GcpSAAuditOutcomeVerifyFailed, nil)
 		details := map[string]interface{}{
 			"hubServiceAccountEmail": tokenGen.ServiceAccountEmail(),
 			"targetEmail":            sa.Email,
 		}
-		writeError(w, http.StatusBadGateway, "gcp_verification_failed",
+		apierr.WriteError(w, http.StatusBadGateway, "gcp_verification_failed",
 			"Failed to verify impersonation: "+verifyErr.Error(), details)
 		return
 	}
 
-	svc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, true, gcpSAAuditOutcomeVerified, nil)
+	svc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, true, GcpSAAuditOutcomeVerified, nil)
 
-	writeJSON(w, http.StatusOK, gcpServiceAccountWithWarnings{
+	apierr.WriteJSON(w, http.StatusOK, GcpServiceAccountWithWarnings{
 		GCPServiceAccount: *sa,
 		Warnings: svc.d.WithSAProjectAccessWarning(r.Context(),
 			svc.verificationWarnings(r.Context(), warnProjectID, sa), sa),
@@ -950,13 +953,13 @@ func (svc *gcpService) runGCPServiceAccountVerification(w http.ResponseWriter, r
 // report the verification outcome when it is non-nil, because the stored
 // row -- which the assign, start and token-mint checks read -- would not
 // match it.
-func (svc *gcpService) applyGCPVerificationResult(ctx context.Context, sa *store.GCPServiceAccount, verifyErr error) error {
+func (svc *Service) applyGCPVerificationResult(ctx context.Context, sa *store.GCPServiceAccount, verifyErr error) error {
 	if svc == nil || svc.d == nil {
-		return errGCPServiceUnavailable
+		return ErrGCPServiceUnavailable
 	}
 	st := svc.d.Store()
 	if st == nil {
-		return errGCPServiceUnavailable
+		return ErrGCPServiceUnavailable
 	}
 	if verifyErr != nil {
 		sa.Verified = false
@@ -984,7 +987,7 @@ func (svc *gcpService) applyGCPVerificationResult(ctx context.Context, sa *store
 // retried create would conflict on the email. The message and details
 // therefore point at re-verifying the existing account by ID.
 func writeGCPVerificationPersistError(w http.ResponseWriter, saID string) {
-	writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+	apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
 		fmt.Sprintf("failed to record the verification result for service account %s; "+
 			"re-run verification on the existing account (POST .../gcp-service-accounts/%s/verify)", saID, saID),
 		map[string]interface{}{"serviceAccountId": saID})
@@ -1023,9 +1026,9 @@ func slugifyAccountID(s string) string {
 	return result
 }
 
-// projectIDFromServiceAccountEmail extracts the GCP project ID from a
+// ProjectIDFromServiceAccountEmail extracts the GCP project ID from a
 // service account email of the form <name>@<project>.iam.gserviceaccount.com.
-func projectIDFromServiceAccountEmail(email string) string {
+func ProjectIDFromServiceAccountEmail(email string) string {
 	email = strings.TrimSpace(email)
 	at := strings.IndexByte(email, '@')
 	if at < 0 {
@@ -1048,26 +1051,26 @@ func generateRandomAccountID() (string, error) {
 	return "scion-" + hex.EncodeToString(b), nil
 }
 
-func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc *Service) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID string) {
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	callers := svc.d.Callers()
 	if callers == nil {
-		Forbidden(w)
+		apierr.Forbidden(w)
 		return
 	}
 	user := callers.User(r.Context())
 	if user == nil {
-		Forbidden(w)
+		apierr.Forbidden(w)
 		return
 	}
 
 	// Check that minting is configured
 	iamAdmin := svc.d.IAMAdmin()
 	if iamAdmin == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable,
 			"GCP service account minting is not configured on this Hub", nil)
 		return
 	}
@@ -1075,14 +1078,14 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 	cfg := svc.d.Config()
 	hubGCPProjectID := cfg.GCPProjectID
 	if hubGCPProjectID == "" {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable,
 			"GCP project ID is not configured for service account minting", nil)
 		return
 	}
 
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
@@ -1090,25 +1093,25 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 	project, err := st.GetProject(r.Context(), projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
 	// Authorization: project owners and admins can mint GCP service accounts
 	decision := svc.projectGCPServiceAccountManageDecision(r.Context(), user, project)
 	if !decision.Allowed {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
 			"You don't have permission to manage GCP service accounts in this project", nil)
 		return
 	}
 
 	var req mintGCPServiceAccountRequest
 	if r.Body != nil {
-		if err := readJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
+		if err := apierr.ReadJSON(r, &req); err != nil {
+			apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
 			return
 		}
 	}
@@ -1121,11 +1124,11 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 		Managed: &managed,
 	})
 	if err != nil {
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	if cfg.GCPMintCapPerProject > 0 && projectCount >= cfg.GCPMintCapPerProject {
-		writeError(w, http.StatusConflict, ErrCodeConflict,
+		apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict,
 			fmt.Sprintf("per-project mint limit reached (%d/%d)", projectCount, cfg.GCPMintCapPerProject), nil)
 		return
 	}
@@ -1136,11 +1139,11 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 			Managed: &managed,
 		})
 		if err != nil {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
 		if globalCount >= cfg.GCPMintCapGlobal {
-			writeError(w, http.StatusConflict, ErrCodeConflict,
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict,
 				fmt.Sprintf("global mint limit reached (%d/%d)", globalCount, cfg.GCPMintCapGlobal), nil)
 			return
 		}
@@ -1156,19 +1159,19 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 		// Auto-generate
 		accountID, err = generateRandomAccountID()
 		if err != nil {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
 	}
 
 	// Validate against GCP rules: 6-30 chars, [a-z][a-z0-9-]*[a-z0-9]
 	if len(accountID) < 6 || len(accountID) > 30 {
-		writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeValidationError,
 			fmt.Sprintf("account ID %q must be 6-30 characters (got %d)", accountID, len(accountID)), nil)
 		return
 	}
 	if !gcpSAAccountIDRegexp.MatchString(accountID) {
-		writeError(w, http.StatusBadRequest, ErrCodeValidationError,
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeValidationError,
 			fmt.Sprintf("account ID %q must match [a-z][a-z0-9-]*[a-z0-9]", accountID), nil)
 		return
 	}
@@ -1188,14 +1191,14 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		errStr := err.Error()
 		if strings.Contains(errStr, "409") || strings.Contains(errStr, "alreadyExists") {
-			writeError(w, http.StatusConflict, ErrCodeConflict,
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict,
 				fmt.Sprintf("service account %s already exists in project %s", accountID, hubGCPProjectID), nil)
 			return
 		}
 		slog.Error("GCP SA mint: failed to create service account",
 			"hub_gcp_project_id", hubGCPProjectID, "account_id", accountID, "error", err)
-		writeError(w, http.StatusBadGateway, ErrCodeRuntimeError,
-			mintCreateErrorMessage(err, hubGCPProjectID), nil)
+		apierr.WriteError(w, http.StatusBadGateway, apierr.ErrCodeRuntimeError,
+			MintCreateErrorMessage(err, hubGCPProjectID), nil)
 		return
 	}
 
@@ -1213,7 +1216,7 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 			slog.Error("GCP SA mint: best-effort cleanup of orphaned SA failed",
 				"sa_email", saEmail, "error", delErr)
 		}
-		writeError(w, http.StatusBadGateway, ErrCodeRuntimeError,
+		apierr.WriteError(w, http.StatusBadGateway, apierr.ErrCodeRuntimeError,
 			"service account was created but required IAM grants failed; the account is not usable. Contact your administrator.", nil)
 	}
 
@@ -1226,7 +1229,7 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 			slog.Error("GCP SA mint: best-effort cleanup failed after missing token generator",
 				"sa_email", saEmail, "error", delErr)
 		}
-		writeError(w, http.StatusBadGateway, ErrCodeRuntimeError,
+		apierr.WriteError(w, http.StatusBadGateway, apierr.ErrCodeRuntimeError,
 			"service account was created but the Hub has no token generator configured; the account is not usable and has been removed", nil)
 		return
 	}
@@ -1239,14 +1242,14 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 			slog.Error("GCP SA mint: best-effort cleanup failed after empty hub email",
 				"sa_email", saEmail, "error", delErr)
 		}
-		writeError(w, http.StatusBadGateway, ErrCodeRuntimeError,
+		apierr.WriteError(w, http.StatusBadGateway, apierr.ErrCodeRuntimeError,
 			"service account was created but the Hub service account email is not configured; the account is not usable and has been removed", nil)
 		return
 	}
 
 	// Grant Hub SA tokenCreator on the minted SA.
 	hubMember := "serviceAccount:" + hubEmail
-	if err := retryIAMGrant(r.Context(), func() error {
+	if err := gcpclient.RetryIAMGrant(r.Context(), func() error {
 		return iamAdmin.SetIAMPolicy(r.Context(), saEmail, hubMember, "roles/iam.serviceAccountTokenCreator")
 	}); err != nil {
 		cleanupAndFail("tokenCreator grant on minted SA", err)
@@ -1259,7 +1262,7 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 	allowSelfActAs := req.AllowSelfActAs == nil || *req.AllowSelfActAs
 	if allowSelfActAs {
 		saMember := "serviceAccount:" + saEmail
-		if err := retryIAMGrant(r.Context(), func() error {
+		if err := gcpclient.RetryIAMGrant(r.Context(), func() error {
 			return iamAdmin.SetIAMPolicy(r.Context(), saEmail, saMember, "roles/iam.serviceAccountUser")
 		}); err != nil {
 			cleanupAndFail("self serviceAccountUser grant on minted SA", err)
@@ -1304,11 +1307,11 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 				"project_id", projectID, "sa_email", saEmail, "error", delErr)
 		}
 		if errors.Is(err, store.ErrAlreadyExists) {
-			writeError(w, http.StatusConflict, ErrCodeConflict,
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict,
 				"a service account with this email already exists for this project", nil)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
@@ -1316,14 +1319,14 @@ func (svc *gcpService) mintGCPServiceAccount(w http.ResponseWriter, r *http.Requ
 	LogGCPTokenGeneration(r.Context(), svc.d.Audit(), GCPTokenEventMintSA,
 		"", projectID, saEmail, sa.ID, true, "")
 	svc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
-	svc.logWorkloadIdentityBindingsAudit(r.Context(), projectID, sa, wiBindings)
+	svc.LogWorkloadIdentityBindingsAudit(r.Context(), projectID, sa, wiBindings)
 
 	slog.Info("GCP SA minted",
 		"project_id", projectID, "sa_id", sa.ID, "email", saEmail,
 		"account_id", accountID, "project", projectID, "user", user.ID(),
 		"self_act_as", allowSelfActAs)
 
-	writeJSON(w, http.StatusCreated, gcpServiceAccountWithWarnings{
+	apierr.WriteJSON(w, http.StatusCreated, GcpServiceAccountWithWarnings{
 		GCPServiceAccount:        *sa,
 		Warnings:                 svc.projectSAMappingWarningsFrom(projectID, warningView, sa),
 		WorkloadIdentityBindings: wiBindings,
@@ -1347,20 +1350,20 @@ type GCPQuotaResponse struct {
 	Projects          []GCPQuotaProjectInfo `json:"projects,omitempty"`
 }
 
-// handleAdminGCPQuota handles GET /api/v1/admin/gcp-quota.
-func (svc *gcpService) handleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
+// HandleAdminGCPQuota handles GET /api/v1/admin/gcp-quota.
+func (svc *Service) HandleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
 	// Route guard enforces hub.health.read permission.
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 	if r.Method != http.MethodGet {
-		MethodNotAllowed(w, http.MethodGet)
+		apierr.MethodNotAllowed(w, http.MethodGet)
 		return
 	}
 
@@ -1378,7 +1381,7 @@ func (svc *gcpService) handleAdminGCPQuota(w http.ResponseWriter, r *http.Reques
 			Managed: &managed,
 		})
 		if err != nil {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
 		resp.GlobalMinted = globalCount
@@ -1388,7 +1391,7 @@ func (svc *gcpService) handleAdminGCPQuota(w http.ResponseWriter, r *http.Reques
 			Managed: &managed,
 		})
 		if err != nil {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 			return
 		}
 
@@ -1410,7 +1413,7 @@ func (svc *gcpService) handleAdminGCPQuota(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	apierr.WriteJSON(w, http.StatusOK, resp)
 }
 
 // resolveAgentGCPAssignment rechecks the agent-side half of a token-mint
@@ -1420,7 +1423,7 @@ func (svc *gcpService) handleAdminGCPQuota(w http.ResponseWriter, r *http.Reques
 // returned config before paying for that lookup, so that a denial from a
 // mismatched scope never depends on, and so never reveals, the assigned
 // account's current row state.
-func (svc *gcpService) resolveAgentGCPAssignment(agentRecord *store.Agent) (*store.GCPIdentityConfig, bool) {
+func (svc *Service) resolveAgentGCPAssignment(agentRecord *store.Agent) (*store.GCPIdentityConfig, bool) {
 	if agentRecord == nil || !agentRecord.DeletedAt.IsZero() {
 		return nil, false
 	}
@@ -1434,26 +1437,26 @@ func (svc *gcpService) resolveAgentGCPAssignment(agentRecord *store.Agent) (*sto
 // Reasons checkGCPAssignmentAdmissible refuses an agent's GCP identity
 // assignment. Each is phrased so it can be shown to the user as is.
 var (
-	errGCPSANotAvailable = errors.New("the assigned GCP service account is no longer available in this project")
-	errGCPSANotVerified  = errors.New("the assigned GCP service account is not verified")
+	ErrGCPSANotAvailable = errors.New("the assigned GCP service account is no longer available in this project")
+	ErrGCPSANotVerified  = errors.New("the assigned GCP service account is not verified")
 	errGCPSAEmailChanged = errors.New("the assigned GCP service account's email no longer matches the agent's assignment")
-	errGCPSAHubModeOff   = errors.New("hub-scoped GCP service account assignment requires gcpIamCheckMode=enforce")
-	// errGCPSABrokerMismatch: the account is a broker host service account
+	ErrGCPSAHubModeOff   = errors.New("hub-scoped GCP service account assignment requires gcpIamCheckMode=enforce")
+	// ErrGCPSABrokerMismatch: the account is a broker host service account
 	// record that is not bound to the broker the agent runs on (bound to
 	// another broker, or carrying no broker binding).
-	errGCPSABrokerMismatch = errors.New("the assigned GCP service account is a broker host service account that is not bound to this agent's broker")
-	// errGCPSAReserved: the assigned service account matches a reserved
+	ErrGCPSABrokerMismatch = errors.New("the assigned GCP service account is a broker host service account that is not bound to this agent's broker")
+	// ErrGCPSAReserved: the assigned service account matches a reserved
 	// platform identity (the Hub's own GCP service account or a Runtime
 	// Broker's host service account).
-	errGCPSAReserved = errors.New("the assigned GCP service account matches a reserved platform identity and cannot be used by agents")
+	ErrGCPSAReserved = errors.New("the assigned GCP service account matches a reserved platform identity and cannot be used by agents")
 )
 
 // isGCPAssignmentInadmissible reports whether err is one of the refusal
 // reasons above, as opposed to a store failure while checking.
 func isGCPAssignmentInadmissible(err error) bool {
-	return errors.Is(err, errGCPSANotAvailable) || errors.Is(err, errGCPSANotVerified) ||
-		errors.Is(err, errGCPSAEmailChanged) || errors.Is(err, errGCPSAHubModeOff) ||
-		errors.Is(err, errGCPSABrokerMismatch) || errors.Is(err, errGCPSAReserved)
+	return errors.Is(err, ErrGCPSANotAvailable) || errors.Is(err, ErrGCPSANotVerified) ||
+		errors.Is(err, errGCPSAEmailChanged) || errors.Is(err, ErrGCPSAHubModeOff) ||
+		errors.Is(err, ErrGCPSABrokerMismatch) || errors.Is(err, ErrGCPSAReserved)
 }
 
 // checkGCPAssignmentAdmissible is the admissibility rule for an agent's
@@ -1464,76 +1467,76 @@ func isGCPAssignmentInadmissible(err error) bool {
 //
 // It returns nil when the assignment is admissible, one of the errGCPSA*
 // reasons when it is not, and a wrapped store error when the check itself
-// could not be completed. The token-mint gate (resolveAgentGCPMintFacts)
-// and the start/restart gate (gcpIdentityStartRefusal) both apply it, so an
+// could not be completed. The token-mint gate (ResolveAgentGCPMintFacts)
+// and the start/restart gate (GcpIdentityStartRefusal) both apply it, so an
 // agent that would be refused a token is refused at start instead.
-func (svc *gcpService) checkGCPAssignmentAdmissible(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) error {
-	_, err := svc.admissibleGCPServiceAccount(ctx, gcpID, agentProjectID, agentBrokerID)
+func (svc *Service) checkGCPAssignmentAdmissible(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) error {
+	_, err := svc.AdmissibleGCPServiceAccount(ctx, gcpID, agentProjectID, agentBrokerID)
 	return err
 }
 
-// admissibleGCPServiceAccount loads the service account an applied
+// AdmissibleGCPServiceAccount loads the service account an applied
 // assignment names and applies the admissibility rule described on
 // checkGCPAssignmentAdmissible. It returns the account on success, one of
 // the errGCPSA* reasons when the assignment is not admissible, or a wrapped
 // store error when the check could not be completed. Besides the token-mint
-// and start gates, the gs:// link fetch (resolveCurrentSA) uses it, so a
+// and start gates, the gs:// link fetch (ResolveCurrentSA) uses it, so a
 // link opens only through an account the agent could mint a token for.
 //
 // agentBrokerID is the RuntimeBrokerID of the agent's stored row. A broker
 // host service account record is admissible only for an agent on the broker
 // it is bound to (its ScopeID); a record with no binding is admissible for no
 // agent.
-func (svc *gcpService) admissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error) {
+func (svc *Service) AdmissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error) {
 	if svc == nil || svc.d == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, ErrGCPServiceUnavailable
 	}
 	st := svc.d.Store()
 	if st == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, ErrGCPServiceUnavailable
 	}
 	if gcpID == nil {
-		return nil, errGCPSANotAvailable
+		return nil, ErrGCPSANotAvailable
 	}
-	if svc.isHubOwnServiceAccountEmail(gcpID.ServiceAccountEmail) {
-		return nil, errGCPSAReserved
+	if svc.IsHubOwnServiceAccountEmail(gcpID.ServiceAccountEmail) {
+		return nil, ErrGCPSAReserved
 	}
 	sa, err := st.GetGCPServiceAccount(ctx, gcpID.ServiceAccountID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, errGCPSANotAvailable
+			return nil, ErrGCPSANotAvailable
 		}
 		return nil, fmt.Errorf("load assigned GCP service account: %w", err)
 	}
 	if sa == nil {
-		return nil, errGCPSANotAvailable
+		return nil, ErrGCPSANotAvailable
 	}
-	if _, _, refused, err := svc.gcpServiceAccountRefusal(ctx, sa); err != nil {
+	if _, _, refused, err := svc.GcpServiceAccountRefusal(ctx, sa); err != nil {
 		return nil, fmt.Errorf("check reserved GCP service account: %w", err)
 	} else if refused {
-		return nil, errGCPSAReserved
+		return nil, ErrGCPSAReserved
 	}
-	if !gcpServiceAccountVerified(sa) {
-		return nil, errGCPSANotVerified
+	if !authz.GcpServiceAccountVerified(sa) {
+		return nil, ErrGCPSANotVerified
 	}
 	if sa.Email != gcpID.ServiceAccountEmail {
 		return nil, errGCPSAEmailChanged
 	}
 	if !sa.ReachableFromProject(agentProjectID) {
-		return nil, errGCPSANotAvailable
+		return nil, ErrGCPSANotAvailable
 	}
 	if store.HostSATranslationRecordNotBoundTo(sa, agentBrokerID) {
-		return nil, errGCPSABrokerMismatch
+		return nil, ErrGCPSABrokerMismatch
 	}
 	if sa.Scope == store.ScopeHub {
-		if svc.d.SAAssignCheckMode() != SAAssignCheckEnforce {
-			return nil, errGCPSAHubModeOff
+		if svc.d.SAAssignCheckMode() != authz.SAAssignCheckEnforce {
+			return nil, ErrGCPSAHubModeOff
 		}
 	}
 	return sa, nil
 }
 
-// resolveAgentGCPMintFacts rechecks, for one token-mint request and after the
+// ResolveAgentGCPMintFacts rechecks, for one token-mint request and after the
 // token-scope compare has already passed, that the agent's assignment is
 // still admissible (checkGCPAssignmentAdmissible). Every fresh mint is a new
 // authorization event, so none of these facts is read once and trusted for
@@ -1544,14 +1547,14 @@ func (svc *gcpService) admissibleGCPServiceAccount(ctx context.Context, gcpID *s
 // lookup error, so the caller renders the same "no GCP identity assigned" denial
 // it uses when no GCP identity is assigned -- a refusal here discloses nothing
 // beyond what that denial discloses.
-func (svc *gcpService) resolveAgentGCPMintFacts(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) bool {
+func (svc *Service) ResolveAgentGCPMintFacts(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) bool {
 	if gcpID == nil {
 		return false
 	}
 	return svc.checkGCPAssignmentAdmissible(ctx, gcpID, agentProjectID, agentBrokerID) == nil
 }
 
-// gcpIdentityStartRefusal applies the token-mint admissibility rule at
+// GcpIdentityStartRefusal applies the token-mint admissibility rule at
 // start and restart, so an agent whose assigned GCP service account would be
 // refused a token fails fast with an actionable message instead of starting
 // and failing later inside the container. It runs on the lifecycle
@@ -1563,7 +1566,7 @@ func (svc *gcpService) resolveAgentGCPMintFacts(ctx context.Context, gcpID *stor
 // It writes the response and returns true when the start must not proceed:
 // 400 for an inadmissible assignment (403 for a hub-scoped account the check
 // mode no longer allows), 500 when the check could not be made.
-func (svc *gcpService) gcpIdentityStartRefusal(ctx context.Context, w http.ResponseWriter, agent *store.Agent, action string) bool {
+func (svc *Service) GcpIdentityStartRefusal(ctx context.Context, w http.ResponseWriter, agent *store.Agent, action string) bool {
 	gcpID, ok := svc.resolveAgentGCPAssignment(agent)
 	if !ok {
 		return false
@@ -1575,58 +1578,58 @@ func (svc *gcpService) gcpIdentityStartRefusal(ctx context.Context, w http.Respo
 	if !isGCPAssignmentInadmissible(err) {
 		slog.Error("GCP identity admissibility check failed at agent start",
 			"agent_id", agent.ID, "action", action, "error", err)
-		InternalError(w)
+		apierr.InternalError(w)
 		return true
 	}
 	slog.Info("agent start refused: GCP identity assignment is not admissible",
 		"agent_id", agent.ID, "action", action, "sa_id", gcpID.ServiceAccountID, "reason", err)
-	status, code, msg := gcpIdentityStartRefusalText(action, err)
-	writeError(w, status, code, msg, nil)
+	status, code, msg := GcpIdentityStartRefusalText(action, err)
+	apierr.WriteError(w, status, code, msg, nil)
 	return true
 }
 
-// gcpIdentityStartRefusalText is the status, code and message for an
+// GcpIdentityStartRefusalText is the status, code and message for an
 // inadmissible assignment at start. A not-verified account and a hub-scoped
 // account the check mode no longer allows get their identity codes and a
 // remedy naming who acts. identity_assign_denied is a 403 on every path,
 // here included. The other reasons keep 400 and the validation code: a
 // vanished or unreachable account must read the same as before, and the
 // changed-email case is fixed the same way.
-func gcpIdentityStartRefusalText(action string, err error) (int, string, string) {
+func GcpIdentityStartRefusalText(action string, err error) (int, string, string) {
 	switch {
-	case errors.Is(err, errGCPSAReserved):
+	case errors.Is(err, ErrGCPSAReserved):
 		return http.StatusBadRequest, ErrCodeIdentityReserved, fmt.Sprintf(
 			"Cannot %s agent: %s. Assign the agent a dedicated GCP service account, then retry.",
 			action, err.Error())
-	case errors.Is(err, errGCPSANotVerified):
+	case errors.Is(err, ErrGCPSANotVerified):
 		return http.StatusBadRequest, ErrCodeIdentityNotVerified, fmt.Sprintf(
 			"Cannot %s agent: %s: the hub cannot obtain tokens for it. %s "+
 				"Or assign the agent a different GCP identity, then retry.",
-			action, err.Error(), identityVerifyRemedy(""))
-	case errors.Is(err, errGCPSABrokerMismatch):
-		return http.StatusBadRequest, ErrCodeValidationError, fmt.Sprintf(
+			action, err.Error(), IdentityVerifyRemedy(""))
+	case errors.Is(err, ErrGCPSABrokerMismatch):
+		return http.StatusBadRequest, apierr.ErrCodeValidationError, fmt.Sprintf(
 			"Cannot %s agent: %s. Recreate the agent with GCP identity passthrough on its broker, "+
 				"or assign it a different GCP identity, then retry.", action, err.Error())
-	case errors.Is(err, errGCPSAHubModeOff):
+	case errors.Is(err, ErrGCPSAHubModeOff):
 		return http.StatusForbidden, ErrCodeIdentityAssignDenied, fmt.Sprintf(
 			"Cannot %s agent: %s. %s Or assign the agent a project-scoped GCP identity, then retry.",
-			action, err.Error(), saAssignHubModeRemedy)
+			action, err.Error(), gcpclient.SAAssignHubModeRemedy)
 	default:
-		return http.StatusBadRequest, ErrCodeValidationError, fmt.Sprintf(
+		return http.StatusBadRequest, apierr.ErrCodeValidationError, fmt.Sprintf(
 			"Cannot %s agent: %s. Verify the service account, or assign the agent a different GCP identity, then retry.",
 			action, err.Error())
 	}
 }
 
-// handleAgentGCPToken handles POST /api/v1/agent/gcp-token.
+// HandleAgentGCPToken handles POST /api/v1/agent/gcp-token.
 // Called by the metadata sidecar to obtain a GCP access token for the agent's assigned SA.
-func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Request) {
+func (svc *Service) HandleAgentGCPToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		MethodNotAllowed(w, http.MethodPost)
+		apierr.MethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
@@ -1634,7 +1637,7 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 
 	agent, ok := svc.d.AgentClaims(r.Context())
 	if !ok {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "agent authentication required", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "agent authentication required", nil)
 		return
 	}
 	logging.SetRequestAgentID(r.Context(), agent.Subject)
@@ -1650,21 +1653,21 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 			slog.WarnContext(r.Context(), "GCP access token request rate limited",
 				"agent_id", agent.Subject,
 				"retry_after_seconds", retryAfterSecs)
-			writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit exceeded for GCP token requests", nil)
+			apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited, "rate limit exceeded for GCP token requests", nil)
 			return
 		}
 	}
 
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
 	// Look up agent's GCP identity assignment
 	agentRecord, err := st.GetAgent(r.Context(), agent.Subject)
 	if err != nil {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "agent not found", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "agent not found", nil)
 		return
 	}
 	// No external token for an agent that is not in good standing
@@ -1684,28 +1687,28 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 	// row's current state.
 	gcpID, ok := svc.resolveAgentGCPAssignment(agentRecord)
 	if !ok {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "no GCP identity assigned", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "no GCP identity assigned", nil)
 		return
 	}
 
 	// Verify the agent's JWT has the correct scope
-	requiredScope := GCPTokenScopeForSA(gcpID.ServiceAccountID)
+	requiredScope := principal.GCPTokenScopeForSA(gcpID.ServiceAccountID)
 	if !agent.HasScope(requiredScope) {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "missing required GCP token scope", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "missing required GCP token scope", nil)
 		return
 	}
 
 	// Recheck the service account row's verification, reachability and mode
 	// facts from the store on every mint request.
-	if !svc.resolveAgentGCPMintFacts(r.Context(), gcpID, agentRecord.ProjectID, agentRecord.RuntimeBrokerID) {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "no GCP identity assigned", nil)
+	if !svc.ResolveAgentGCPMintFacts(r.Context(), gcpID, agentRecord.ProjectID, agentRecord.RuntimeBrokerID) {
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "no GCP identity assigned", nil)
 		return
 	}
 
 	// The use decision with the account's parent ceiling, then actAs on
-	// the recorded source in enforce mode (authorizeAgentGCPMint).
-	if !svc.authorizeAgentGCPMint(r.Context(), agentRecord, gcpID) {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, msgGCPMintNotAuthorized, nil)
+	// the recorded source in enforce mode (AuthorizeAgentGCPMint).
+	if !svc.AuthorizeAgentGCPMint(r.Context(), agentRecord, gcpID) {
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, MsgGCPMintNotAuthorized, nil)
 		return
 	}
 
@@ -1714,7 +1717,7 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, apierr.DefaultMaxJSONBodyBytes)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && apierr.IsMaxBytesError(err) {
-			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
+			apierr.WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size", nil)
 			return
 		}
 	}
@@ -1725,7 +1728,7 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 
 	tokenGen := svc.d.TokenGenerator()
 	if tokenGen == nil {
-		writeError(w, http.StatusServiceUnavailable, "gcp_not_configured",
+		apierr.WriteError(w, http.StatusServiceUnavailable, "gcp_not_configured",
 			"GCP token generation is not configured on this Hub", nil)
 		return
 	}
@@ -1737,7 +1740,7 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 		}
 		LogGCPTokenGeneration(r.Context(), svc.d.Audit(), GCPTokenEventAccessToken,
 			agent.Subject, agentRecord.ProjectID, gcpID.ServiceAccountEmail, gcpID.ServiceAccountID, false, err.Error())
-		writeError(w, http.StatusBadGateway, "gcp_token_failed",
+		apierr.WriteError(w, http.StatusBadGateway, "gcp_token_failed",
 			"token generation failed: "+err.Error(), nil)
 		return
 	}
@@ -1747,18 +1750,18 @@ func (svc *gcpService) handleAgentGCPToken(w http.ResponseWriter, r *http.Reques
 	}
 	LogGCPTokenGeneration(r.Context(), svc.d.Audit(), GCPTokenEventAccessToken,
 		agent.Subject, agentRecord.ProjectID, gcpID.ServiceAccountEmail, gcpID.ServiceAccountID, true, "")
-	writeJSON(w, http.StatusOK, token)
+	apierr.WriteJSON(w, http.StatusOK, token)
 }
 
-// handleAgentGCPIdentityToken handles POST /api/v1/agent/gcp-identity-token.
+// HandleAgentGCPIdentityToken handles POST /api/v1/agent/gcp-identity-token.
 // Called by the metadata sidecar to obtain a GCP OIDC identity token.
-func (svc *gcpService) handleAgentGCPIdentityToken(w http.ResponseWriter, r *http.Request) {
+func (svc *Service) HandleAgentGCPIdentityToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		MethodNotAllowed(w, http.MethodPost)
+		apierr.MethodNotAllowed(w, http.MethodPost)
 		return
 	}
 	if svc == nil || svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
@@ -1766,7 +1769,7 @@ func (svc *gcpService) handleAgentGCPIdentityToken(w http.ResponseWriter, r *htt
 
 	agent, ok := svc.d.AgentClaims(r.Context())
 	if !ok {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "agent authentication required", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "agent authentication required", nil)
 		return
 	}
 	logging.SetRequestAgentID(r.Context(), agent.Subject)
@@ -1784,20 +1787,20 @@ func (svc *gcpService) handleAgentGCPIdentityToken(w http.ResponseWriter, r *htt
 				"agent_id", agent.Subject,
 				"audience", audience,
 				"retry_after_seconds", retryAfterSecs)
-			writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit exceeded for GCP token requests", nil)
+			apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeRateLimited, "rate limit exceeded for GCP token requests", nil)
 			return
 		}
 	}
 
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
 	agentRecord, err := st.GetAgent(r.Context(), agent.Subject)
 	if err != nil {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "agent not found", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "agent not found", nil)
 		return
 	}
 	// No external token for an agent that is not in good standing
@@ -1817,42 +1820,42 @@ func (svc *gcpService) handleAgentGCPIdentityToken(w http.ResponseWriter, r *htt
 	// row's current state.
 	gcpID, ok := svc.resolveAgentGCPAssignment(agentRecord)
 	if !ok {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "no GCP identity assigned", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "no GCP identity assigned", nil)
 		return
 	}
-	requiredScope := GCPTokenScopeForSA(gcpID.ServiceAccountID)
+	requiredScope := principal.GCPTokenScopeForSA(gcpID.ServiceAccountID)
 	if !agent.HasScope(requiredScope) {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "missing required GCP token scope", nil)
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "missing required GCP token scope", nil)
 		return
 	}
 
 	// Recheck the service account row's verification, reachability and mode
 	// facts from the store on every mint request.
-	if !svc.resolveAgentGCPMintFacts(r.Context(), gcpID, agentRecord.ProjectID, agentRecord.RuntimeBrokerID) {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "no GCP identity assigned", nil)
+	if !svc.ResolveAgentGCPMintFacts(r.Context(), gcpID, agentRecord.ProjectID, agentRecord.RuntimeBrokerID) {
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, "no GCP identity assigned", nil)
 		return
 	}
 
 	// The use decision with the account's parent ceiling, then actAs on
-	// the recorded source in enforce mode (authorizeAgentGCPMint).
-	if !svc.authorizeAgentGCPMint(r.Context(), agentRecord, gcpID) {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, msgGCPMintNotAuthorized, nil)
+	// the recorded source in enforce mode (AuthorizeAgentGCPMint).
+	if !svc.AuthorizeAgentGCPMint(r.Context(), agentRecord, gcpID) {
+		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden, MsgGCPMintNotAuthorized, nil)
 		return
 	}
 
 	var req gcpIdentityTokenRequest
-	if err := readJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
+	if err := apierr.ReadJSON(r, &req); err != nil {
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "invalid request body: "+err.Error(), nil)
 		return
 	}
 	if req.Audience == "" {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "audience is required", nil)
+		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "audience is required", nil)
 		return
 	}
 
 	tokenGen := svc.d.TokenGenerator()
 	if tokenGen == nil {
-		writeError(w, http.StatusServiceUnavailable, "gcp_not_configured",
+		apierr.WriteError(w, http.StatusServiceUnavailable, "gcp_not_configured",
 			"GCP token generation is not configured on this Hub", nil)
 		return
 	}
@@ -1864,7 +1867,7 @@ func (svc *gcpService) handleAgentGCPIdentityToken(w http.ResponseWriter, r *htt
 		}
 		LogGCPIdentityTokenGeneration(r.Context(), svc.d.Audit(),
 			agent.Subject, agentRecord.ProjectID, gcpID.ServiceAccountEmail, gcpID.ServiceAccountID, truncateLoggedAudience(req.Audience), false, err.Error())
-		writeError(w, http.StatusBadGateway, "gcp_token_failed",
+		apierr.WriteError(w, http.StatusBadGateway, "gcp_token_failed",
 			"identity token generation failed: "+err.Error(), nil)
 		return
 	}
@@ -1874,7 +1877,7 @@ func (svc *gcpService) handleAgentGCPIdentityToken(w http.ResponseWriter, r *htt
 	}
 	LogGCPIdentityTokenGeneration(r.Context(), svc.d.Audit(),
 		agent.Subject, agentRecord.ProjectID, gcpID.ServiceAccountEmail, gcpID.ServiceAccountID, truncateLoggedAudience(req.Audience), true, "")
-	writeJSON(w, http.StatusOK, token)
+	apierr.WriteJSON(w, http.StatusOK, token)
 }
 
 type gcpTokenRequest struct {
@@ -1890,19 +1893,19 @@ const (
 	// inspect for attribution logging so rejected callers cannot force unbounded
 	// reads or JSON decoding.
 	maxRateLimitedBodyRead = 4096
-	maxLoggedAudienceLen   = 512
+	MaxLoggedAudienceLen   = 512
 )
 
 // truncateLoggedAudience bounds an audience string to at most
-// maxLoggedAudienceLen bytes on a UTF-8 rune boundary before writing it to
+// MaxLoggedAudienceLen bytes on a UTF-8 rune boundary before writing it to
 // warning or audit logs so oversized caller-supplied audiences cannot bloat
 // log records or produce invalid UTF-8. The full audience is still passed to
 // GCP.
 func truncateLoggedAudience(audience string) string {
-	if len(audience) <= maxLoggedAudienceLen {
+	if len(audience) <= MaxLoggedAudienceLen {
 		return audience
 	}
-	cut := maxLoggedAudienceLen
+	cut := MaxLoggedAudienceLen
 	for cut > 0 && !utf8.RuneStart(audience[cut]) {
 		cut--
 	}
@@ -1927,14 +1930,14 @@ func extractRateLimitedAudience(r *http.Request) string {
 	return truncateLoggedAudience(req.Audience)
 }
 
-// mintCreateErrorMessage renders the error body for a failed
+// MintCreateErrorMessage renders the error body for a failed
 // CreateServiceAccount call during minting. When GCP refused the call for
 // lack of IAM permission, it adds which identity needs which role: the hub
 // creates the account with its own credentials, not the signed-in user's,
 // so the usual fix is a grant to the hub's service account. A 403 for a
 // disabled API or insufficient access scopes gets no hint, because the role
 // would not fix it.
-func mintCreateErrorMessage(err error, hubGCPProjectID string) string {
+func MintCreateErrorMessage(err error, hubGCPProjectID string) string {
 	msg := "failed to create GCP service account: " + err.Error()
 	var gerr *googleapi.Error
 	if !errors.As(err, &gerr) || gerr.Code != http.StatusForbidden {

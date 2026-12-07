@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -20,33 +20,36 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // SurfaceAgentGCPTokenMint names the GCP token mint endpoints
-// (handleAgentGCPToken, handleAgentGCPIdentityToken) in the actAs audit
-// records authorizeAgentGCPMint emits. Both endpoints use the one label:
+// (HandleAgentGCPToken, HandleAgentGCPIdentityToken) in the actAs audit
+// records AuthorizeAgentGCPMint emits. Both endpoints use the one label:
 // they apply the same rule to the same account.
 const SurfaceAgentGCPTokenMint = "agent-gcp-token-mint"
 
 // SurfaceGCSLinkFetch names the GCS link proxy (GET /api/v1/gcs/object) in
-// the actAs audit records authorizeGCSLinkServiceAccountUse emits.
+// the actAs audit records AuthorizeGCSLinkServiceAccountUse emits.
 const SurfaceGCSLinkFetch = "gcs-link-fetch"
 
-// msgGCPMintNotAuthorized is the 403 body for a mint refused by
-// authorizeAgentGCPMint. It is neutral: it does not say which layer refused
+// MsgGCPMintNotAuthorized is the 403 body for a mint refused by
+// AuthorizeAgentGCPMint. It is neutral: it does not say which layer refused
 // or anything about the recorded source.
-const msgGCPMintNotAuthorized = "GCP service account use is not authorized"
+const MsgGCPMintNotAuthorized = "GCP service account use is not authorized"
 
 // errParentSourceUnresolved marks a recorded source that cannot be turned
 // into an actAs caller.
 var errParentSourceUnresolved = errors.New("recorded source cannot be resolved")
 
-// authorizeAgentGCPMint is the authorization event for one GCP token mint,
+// AuthorizeAgentGCPMint is the authorization event for one GCP token mint,
 // shared by both mint endpoints. It runs after the live record checks
 // (resolveAgentGCPAssignment, the exact GCPTokenScopeForSA check and
-// resolveAgentGCPMintFacts), which stay first, and returns true only when
+// ResolveAgentGCPMintFacts), which stay first, and returns true only when
 // every layer allows:
 //
 //  1. Decide(gcp_service_account.use) on the freshly loaded service account
@@ -59,12 +62,12 @@ var errParentSourceUnresolved = errors.New("recorded source cannot be resolved")
 //     in authz_resource_parent_ceiling.go). Configured defaults, passthrough
 //     translation and past assignments grant nothing by themselves.
 //  2. With gcpIamCheckMode enforce, store.EvaluateActAs for that recorded
-//     source on the account (parentSourceActAsAllows); anything but an
+//     source on the account (ParentSourceActAsAllows); anything but an
 //     allow, Indeterminate included, denies. With mode off the Hub policy
 //     layer of step 1 alone applies, as at assignment.
 //
 // Every lookup error denies. It writes no response; the caller writes 403.
-func (svc *gcpService) authorizeAgentGCPMint(ctx context.Context, agentRecord *store.Agent, gcpID *store.GCPIdentityConfig) bool {
+func (svc *Service) AuthorizeAgentGCPMint(ctx context.Context, agentRecord *store.Agent, gcpID *store.GCPIdentityConfig) bool {
 	if svc == nil || svc.d == nil || agentRecord == nil || gcpID == nil || gcpID.ServiceAccountID == "" {
 		return false
 	}
@@ -75,7 +78,7 @@ func (svc *gcpService) authorizeAgentGCPMint(ctx context.Context, agentRecord *s
 	if authzSvc == nil || st == nil || callers == nil || classifier == nil {
 		return false
 	}
-	ident, ok := callers.Identity(ctx).(AgentIdentity)
+	ident, ok := callers.Identity(ctx).(principal.AgentIdentity)
 	if !ok || ident == nil || ident.ID() != agentRecord.ID {
 		return false
 	}
@@ -84,11 +87,11 @@ func (svc *gcpService) authorizeAgentGCPMint(ctx context.Context, agentRecord *s
 		return false
 	}
 
-	d := authzSvc.Decide(ctx, AuthzRequest{
-		Principal:  ClassifyPrincipal(ident, classifier),
-		Credential: ClassifyCredential(ident, classifier),
-		Resource:   gcpServiceAccountResource(sa),
-		Action:     ActionUse,
+	d := authzSvc.Decide(ctx, authz.AuthzRequest{
+		Principal:  authz.ClassifyPrincipal(ident, classifier),
+		Credential: authz.ClassifyCredential(ident, classifier),
+		Resource:   authz.GcpServiceAccountResource(sa),
+		Action:     authzkernel.ActionUse,
 		Permission: permissions.PermissionGCPServiceAccountUse,
 	})
 	if !d.Allowed {
@@ -97,10 +100,10 @@ func (svc *gcpService) authorizeAgentGCPMint(ctx context.Context, agentRecord *s
 		return false
 	}
 
-	return svc.parentSourceActAsAllows(ctx, d, agentRecord.ID, sa, SurfaceAgentGCPTokenMint)
+	return svc.ParentSourceActAsAllows(ctx, d, agentRecord.ID, sa, SurfaceAgentGCPTokenMint)
 }
 
-// authorizeGCSLinkServiceAccountUse is the same authorization event for the
+// AuthorizeGCSLinkServiceAccountUse is the same authorization event for the
 // GCS link proxy, which mints a read-only token for the sending agent's
 // account to fetch an object the agent named in a message. As the token
 // handlers do before the mint (agentStandingForbidden), it first refuses a
@@ -111,10 +114,10 @@ func (svc *gcpService) authorizeAgentGCPMint(ctx context.Context, agentRecord *s
 // agent's, so the use decision is then made for the stored agent record
 // (AuthzService.decideStoredAgentServiceAccountUse, with the same step 10
 // as the token mint), then the same actAs check on the recorded source
-// runs in enforce mode. sa must already have passed resolveCurrentSA for
+// runs in enforce mode. sa must already have passed ResolveCurrentSA for
 // sender. Every lookup error denies. The caller answers every refusal with
 // the proxy's uniform not-found response, never the token handlers' 403.
-func (svc *gcpService) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
+func (svc *Service) AuthorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
 	if svc == nil || svc.d == nil || sender == nil || sa == nil {
 		return false
 	}
@@ -133,22 +136,22 @@ func (svc *gcpService) authorizeGCSLinkServiceAccountUse(ctx context.Context, se
 			"agent_id", sender.ID, "sa_id", sa.ID, "deny_cause", string(d.DenyCause), "reason", d.Reason)
 		return false
 	}
-	return svc.parentSourceActAsAllows(ctx, d, sender.ID, sa, SurfaceGCSLinkFetch)
+	return svc.ParentSourceActAsAllows(ctx, d, sender.ID, sa, SurfaceGCSLinkFetch)
 }
 
-// parentSourceActAsAllows is the actAs layer shared by authorizeAgentGCPMint
-// and authorizeGCSLinkServiceAccountUse, run after an allowed use decision
+// ParentSourceActAsAllows is the actAs layer shared by AuthorizeAgentGCPMint
+// and AuthorizeGCSLinkServiceAccountUse, run after an allowed use decision
 // d. With gcpIamCheckMode enforce it runs store.EvaluateActAs for the
 // source recorded on d's parent proof, on sa, under surface; anything but
 // an allow, Indeterminate included, denies. Any other mode returns true:
 // the Hub policy layer of d alone applies, as at assignment. The actAs
 // check writes its own audit record, separate from the decision audit
 // record of d.
-func (svc *gcpService) parentSourceActAsAllows(ctx context.Context, d Decision, agentID string, sa *store.GCPServiceAccount, surface string) bool {
+func (svc *Service) ParentSourceActAsAllows(ctx context.Context, d authz.Decision, agentID string, sa *store.GCPServiceAccount, surface string) bool {
 	if svc == nil || svc.d == nil || !d.Allowed {
 		return false
 	}
-	if svc.d.SAAssignCheckMode() != SAAssignCheckEnforce {
+	if svc.d.SAAssignCheckMode() != authz.SAAssignCheckEnforce {
 		return true
 	}
 	proof := d.ParentProof()
@@ -159,7 +162,7 @@ func (svc *gcpService) parentSourceActAsAllows(ctx context.Context, d Decision, 
 			"agent_id", agentID, "sa_id", sa.ID, "surface", surface)
 		return false
 	}
-	caller, err := svc.parentSourceActAsPrincipal(ctx, proof.SourcePrincipal)
+	caller, err := svc.ParentSourceActAsPrincipal(ctx, proof.SourcePrincipal)
 	if err != nil {
 		slog.Warn("service account use refused: recorded source cannot be checked for actAs",
 			"agent_id", agentID, "sa_id", sa.ID, "surface", surface, "error", err)
@@ -185,18 +188,18 @@ func (svc *gcpService) parentSourceActAsAllows(ctx context.Context, d Decision, 
 	return true
 }
 
-// parentSourceActAsPrincipal builds the actAs caller for a recorded
+// ParentSourceActAsPrincipal builds the actAs caller for a recorded
 // assignment source, the way callerPrincipal builds it for a live caller: a
 // user with its email, an agent with its own assign-mode account email (a
 // passthrough or block agent has none). A lookup error or a deleted source
 // returns an error, which the caller treats as a deny.
-func (svc *gcpService) parentSourceActAsPrincipal(ctx context.Context, src ProvenancePrincipal) (store.Principal, error) {
+func (svc *Service) ParentSourceActAsPrincipal(ctx context.Context, src authz.ProvenancePrincipal) (store.Principal, error) {
 	if svc == nil || svc.d == nil {
-		return store.Principal{}, errGCPServiceUnavailable
+		return store.Principal{}, ErrGCPServiceUnavailable
 	}
 	st := svc.d.Store()
 	if st == nil {
-		return store.Principal{}, errGCPServiceUnavailable
+		return store.Principal{}, ErrGCPServiceUnavailable
 	}
 	if src.ID == "" {
 		return store.Principal{}, errParentSourceUnresolved

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -23,6 +23,9 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -74,22 +77,22 @@ func parseAssignStatusRequest(r *http.Request) *assignStatusRequest {
 	return req
 }
 
-// authorizeAssignStatus applies the per-account status view's read gate
-// (getGCPServiceAccountStatus) to a list that asked for the assign status,
+// AuthorizeAssignStatus applies the per-account status view's read gate
+// (GetGCPServiceAccountStatus) to a list that asked for the assign status,
 // because the status exposes provider broker and profile names and the
 // report's namespace. An agent may ask only from its own project; a user
 // must be able to read the project. On denial it writes 403 and returns
 // false. Called only when the caller asked for the assign status, so a list
 // without the parameters is unchanged.
-func (s *gcpService) authorizeAssignStatus(w http.ResponseWriter, r *http.Request, projectID string) bool {
+func (s *Service) AuthorizeAssignStatus(w http.ResponseWriter, r *http.Request, projectID string) bool {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Service unavailable", nil)
 		return false
 	}
 	ctx := r.Context()
 	if agent := s.agentIdentityFromContext(ctx); agent != nil {
 		if agent.ProjectID() != projectID {
-			Forbidden(w)
+			apierr.Forbidden(w)
 			return false
 		}
 		return true
@@ -97,25 +100,25 @@ func (s *gcpService) authorizeAssignStatus(w http.ResponseWriter, r *http.Reques
 	project, err := s.d.Store().GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
+			apierr.NotFound(w, "Project")
 			return false
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return false
 	}
-	return s.d.Authorize(w, r, projectResource(project), ActionRead)
+	return s.d.Authorize(w, r, authz.ProjectResource(project), authzkernel.ActionRead)
 }
 
-// assignStatusBroker is the broker the picker's status is decided against.
+// AssignStatusBroker is the broker the picker's status is decided against.
 // broker is nil when none is known; missingMessage then says why.
-type assignStatusBroker struct {
+type AssignStatusBroker struct {
 	broker         *store.RuntimeBroker
 	missingMessage string
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func assignStatusBrokerFor(b *store.RuntimeBroker) assignStatusBroker {
-	return assignStatusBroker{broker: b}
+func AssignStatusBrokerFor(b *store.RuntimeBroker) AssignStatusBroker {
+	return AssignStatusBroker{broker: b}
 }
 
 // resolveAssignStatusBroker picks the broker the status is decided against,
@@ -133,42 +136,42 @@ func assignStatusBrokerFor(b *store.RuntimeBroker) assignStatusBroker {
 // It never fails the request: no broker gives unknown/no_broker. Only
 // providers are considered, so a broker that does not serve the project is
 // never described.
-func (s *gcpService) resolveAssignStatusBroker(ctx context.Context, projectID, requested string) assignStatusBroker {
+func (s *Service) resolveAssignStatusBroker(ctx context.Context, projectID, requested string) AssignStatusBroker {
 	if s == nil || s.d == nil || s.d.Store() == nil {
-		return assignStatusBroker{missingMessage: "The project's brokers could not be read."}
+		return AssignStatusBroker{missingMessage: "The project's brokers could not be read."}
 	}
 	st := s.d.Store()
 	providers, err := st.GetProjectProviders(ctx, projectID)
 	if err != nil {
 		slog.Debug("assign status: listing project providers failed", "project_id", projectID, "error", err)
-		return assignStatusBroker{missingMessage: "The project's brokers could not be read."}
+		return AssignStatusBroker{missingMessage: "The project's brokers could not be read."}
 	}
-	load := func(id string) assignStatusBroker {
+	load := func(id string) AssignStatusBroker {
 		b, err := st.GetRuntimeBroker(ctx, id)
 		if err != nil || b == nil {
 			slog.Debug("assign status: broker unavailable", "broker", id, "error", err)
-			return assignStatusBroker{missingMessage: "The broker could not be read."}
+			return AssignStatusBroker{missingMessage: "The broker could not be read."}
 		}
-		return assignStatusBroker{broker: b}
+		return AssignStatusBroker{broker: b}
 	}
 	// findProvider matches ref against the providers by exact id, then by the
 	// live broker record's name and slug (ptone/scion#10491).
-	findProvider := func(ref string) (assignStatusBroker, bool) {
+	findProvider := func(ref string) (AssignStatusBroker, bool) {
 		id, b, err, ok := s.d.MatchProjectProviderBroker(ctx, providers, ref)
 		if !ok {
-			return assignStatusBroker{}, false
+			return AssignStatusBroker{}, false
 		}
 		if err != nil || b == nil {
 			slog.Debug("assign status: broker unavailable", "broker", id, "error", err)
-			return assignStatusBroker{missingMessage: "The broker could not be read."}, true
+			return AssignStatusBroker{missingMessage: "The broker could not be read."}, true
 		}
-		return assignStatusBroker{broker: b}, true
+		return AssignStatusBroker{broker: b}, true
 	}
 	if requested != "" {
 		if b, ok := findProvider(requested); ok {
 			return b
 		}
-		return assignStatusBroker{missingMessage: "The requested broker is not a provider for this project."}
+		return AssignStatusBroker{missingMessage: "The requested broker is not a provider for this project."}
 	}
 	project, err := st.GetProject(ctx, projectID)
 	if err == nil && project != nil && project.DefaultRuntimeBrokerID != "" {
@@ -177,7 +180,7 @@ func (s *gcpService) resolveAssignStatusBroker(ctx context.Context, projectID, r
 				return load(p.BrokerID)
 			}
 		}
-		return assignStatusBroker{missingMessage: "The project's default broker is not one of its providers."}
+		return AssignStatusBroker{missingMessage: "The project's default broker is not one of its providers."}
 	}
 	if hubDefault := s.d.HubAgentDefaults().DefaultRuntimeBroker; hubDefault != "" {
 		if b, ok := findProvider(hubDefault); ok {
@@ -187,7 +190,7 @@ func (s *gcpService) resolveAssignStatusBroker(ctx context.Context, projectID, r
 	if len(providers) == 1 {
 		return load(providers[0].BrokerID)
 	}
-	return assignStatusBroker{missingMessage: "No broker chosen, and the project has no default broker and more than one provider (or none)."}
+	return AssignStatusBroker{missingMessage: "No broker chosen, and the project has no default broker and more than one provider (or none)."}
 }
 
 // assignStatusMessages holds the fixed message for each state and reason.
@@ -210,9 +213,9 @@ var assignStatusMessages = map[string]string{
 	SAMappingReasonAmbiguousMapping:    "Unknown: more than one Kubernetes service account is annotated for it; the broker decides.",
 }
 
-// assignStatusForWithCreate builds the status for one account.
-func assignStatusForWithCreate(b assignStatusBroker, profile, email string, allowCreate bool, now time.Time) *GCPServiceAccountAssignStatus {
-	d := profileSAMappingDecisionWithCreate(b.broker, profile, email, allowCreate, now)
+// AssignStatusForWithCreate builds the status for one account.
+func AssignStatusForWithCreate(b AssignStatusBroker, profile, email string, allowCreate bool, now time.Time) *GCPServiceAccountAssignStatus {
+	d := ProfileSAMappingDecisionWithCreate(b.broker, profile, email, allowCreate, now)
 	st := &GCPServiceAccountAssignStatus{
 		State:      d.State,
 		Reason:     d.Reason,
@@ -236,7 +239,7 @@ func assignStatusForWithCreate(b assignStatusBroker, profile, email string, allo
 
 // annotateGCPSAAssignStatus sets the assign status on every listed account
 // when req is non-nil. The broker and its profiles are read once.
-func (s *gcpService) annotateGCPSAAssignStatus(ctx context.Context, items []GCPServiceAccountWithCapabilities, projectID string, req *assignStatusRequest) {
+func (s *Service) annotateGCPSAAssignStatus(ctx context.Context, items []GCPServiceAccountWithCapabilities, projectID string, req *assignStatusRequest) {
 	if s == nil || s.d == nil || req == nil || len(items) == 0 {
 		return
 	}
@@ -245,6 +248,6 @@ func (s *gcpService) annotateGCPSAAssignStatus(ctx context.Context, items []GCPS
 	now := time.Now()
 	for i := range items {
 		allowCreate := expOn && items[i].Managed
-		items[i].AssignStatus = assignStatusForWithCreate(b, req.profile, items[i].Email, allowCreate, now)
+		items[i].AssignStatus = AssignStatusForWithCreate(b, req.profile, items[i].Email, allowCreate, now)
 	}
 }

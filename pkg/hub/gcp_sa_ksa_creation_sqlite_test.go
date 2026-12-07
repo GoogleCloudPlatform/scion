@@ -293,7 +293,7 @@ func TestHandleListAndStatusGCPServiceAccounts_CreatableHTTP(t *testing.T) {
 	// Once roles/iam.workloadIdentityUser is granted to the conventional KSA
 	// member, the status view reports bound and nextStep becomes none.
 	gcpSvc := srv.gcpSvc()
-	require.NoError(t, gcpSvc.addWorkloadIdentityMembers(ctx, minted.Email, []string{expectedMember}))
+	require.NoError(t, gcpSvc.AddWorkloadIdentityMembers(ctx, minted.Email, []string{expectedMember}))
 	statusRec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projectID+"/gcp-service-accounts/"+mintedID+"/status", nil)
 	require.Equal(t, http.StatusOK, statusRec.Code, statusRec.Body.String())
 	st = GCPServiceAccountStatus{}

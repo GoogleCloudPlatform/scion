@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -52,51 +53,51 @@ import (
 // hub never calls a project-level IAM API and never calls Kubernetes: the
 // only IAM write is on the minted GSA's own policy.
 
-// roleWorkloadIdentityUser is the role a Workload Identity member needs on
+// RoleWorkloadIdentityUser is the role a Workload Identity member needs on
 // a GSA to act as it.
-const roleWorkloadIdentityUser = "roles/iam.workloadIdentityUser"
+const RoleWorkloadIdentityUser = "roles/iam.workloadIdentityUser"
 
-// maxWorkloadIdentityTargets caps the Workload Identity targets stored for
+// MaxWorkloadIdentityTargets caps the Workload Identity targets stored for
 // one broker. A legacy broker reports one per Kubernetes profile and a flat
 // instance at most one, so the cap only bounds a broken or hostile report.
-const maxWorkloadIdentityTargets = 64
+const MaxWorkloadIdentityTargets = 64
 
 // maxWorkloadIdentityProfileLen bounds a reported profile name, which is
 // shown in the mint response and the CLI.
 const maxWorkloadIdentityProfileLen = 253
 
-// workloadIdentityTargetDrops counts what normalizeWorkloadIdentityTargets
+// WorkloadIdentityTargetDrops counts what NormalizeWorkloadIdentityTargets
 // left out or changed.
-type workloadIdentityTargetDrops struct {
+type WorkloadIdentityTargetDrops struct {
 	// profiles: profiles cleared on a flat row.
 	profiles int
 	// invalid: entries dropped for a malformed pool, namespace or profile.
 	invalid int
-	// overCap: valid entries dropped past maxWorkloadIdentityTargets.
+	// overCap: valid entries dropped past MaxWorkloadIdentityTargets.
 	overCap int
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func newWorkloadIdentityTargetDrops(profiles, invalid, overCap int) workloadIdentityTargetDrops {
-	return workloadIdentityTargetDrops{profiles: profiles, invalid: invalid, overCap: overCap}
+func NewWorkloadIdentityTargetDrops(profiles, invalid, overCap int) WorkloadIdentityTargetDrops {
+	return WorkloadIdentityTargetDrops{profiles: profiles, invalid: invalid, overCap: overCap}
 }
 
-func (d workloadIdentityTargetDrops) counts() (profiles, invalid, overCap int) {
+func (d WorkloadIdentityTargetDrops) Counts() (profiles, invalid, overCap int) {
 	return d.profiles, d.invalid, d.overCap
 }
 
-// normalizeWorkloadIdentityTargets returns the targets to store from a
+// NormalizeWorkloadIdentityTargets returns the targets to store from a
 // heartbeat's reported list. The hub does not trust what a broker sends:
 // the pool and namespace end up in an IAM member and in the gcloud command
 // a person is told to run, so an entry is kept only when its pool passes
 // config.ValidateWorkloadIdentityPool, its namespace is a DNS-1123 label,
 // and its profile has no control characters and a bounded length. Values
-// are trimmed, at most maxWorkloadIdentityTargets entries are kept, and on
+// are trimmed, at most MaxWorkloadIdentityTargets entries are kept, and on
 // a flat row (which has no profiles) each profile is cleared. The result is
 // never nil.
-func normalizeWorkloadIdentityTargets(reported []store.WorkloadIdentityTarget, flat bool) ([]store.WorkloadIdentityTarget, workloadIdentityTargetDrops) {
-	out := make([]store.WorkloadIdentityTarget, 0, min(len(reported), maxWorkloadIdentityTargets))
-	var drops workloadIdentityTargetDrops
+func NormalizeWorkloadIdentityTargets(reported []store.WorkloadIdentityTarget, flat bool) ([]store.WorkloadIdentityTarget, WorkloadIdentityTargetDrops) {
+	out := make([]store.WorkloadIdentityTarget, 0, min(len(reported), MaxWorkloadIdentityTargets))
+	var drops WorkloadIdentityTargetDrops
 	for _, t := range reported {
 		t.Profile = strings.TrimSpace(t.Profile)
 		t.Pool = strings.TrimSpace(t.Pool)
@@ -114,7 +115,7 @@ func normalizeWorkloadIdentityTargets(reported []store.WorkloadIdentityTarget, f
 			t.Profile = ""
 			drops.profiles++
 		}
-		if len(out) == maxWorkloadIdentityTargets {
+		if len(out) == MaxWorkloadIdentityTargets {
 			drops.overCap++
 			continue
 		}
@@ -138,96 +139,96 @@ func validWorkloadIdentityProfile(p string) bool {
 	return true
 }
 
-// workloadIdentityMintTarget is one (pool, namespace) a mint binds, with the
+// WorkloadIdentityMintTarget is one (pool, namespace) a mint binds, with the
 // runtime targets that report it.
-type workloadIdentityMintTarget struct {
+type WorkloadIdentityMintTarget struct {
 	pool      string
 	namespace string
 	profiles  []string
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func newWorkloadIdentityMintTarget(pool, namespace string, profiles []string) workloadIdentityMintTarget {
-	return workloadIdentityMintTarget{pool: pool, namespace: namespace, profiles: profiles}
+func NewWorkloadIdentityMintTarget(pool, namespace string, profiles []string) WorkloadIdentityMintTarget {
+	return WorkloadIdentityMintTarget{pool: pool, namespace: namespace, profiles: profiles}
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (t workloadIdentityMintTarget) profileNames() []string {
+func (t WorkloadIdentityMintTarget) ProfileNames() []string {
 	return t.profiles
 }
 
-// workloadIdentityMissing is one broker whose Kubernetes runtime targets
+// WorkloadIdentityMissing is one broker whose Kubernetes runtime targets
 // report no Workload Identity pool.
-type workloadIdentityMissing struct {
+type WorkloadIdentityMissing struct {
 	profiles []string
 	// why says why no pool is reported.
-	why workloadIdentityMissingReason
+	why WorkloadIdentityMissingReason
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func newWorkloadIdentityMissing(profiles []string, why workloadIdentityMissingReason) workloadIdentityMissing {
-	return workloadIdentityMissing{profiles: profiles, why: why}
+func NewWorkloadIdentityMissing(profiles []string, why WorkloadIdentityMissingReason) WorkloadIdentityMissing {
+	return WorkloadIdentityMissing{profiles: profiles, why: why}
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (m workloadIdentityMissing) profileNames() []string {
+func (m WorkloadIdentityMissing) ProfileNames() []string {
 	return m.profiles
 }
 
-// workloadIdentityMissingReason is why a broker's Kubernetes targets report
+// WorkloadIdentityMissingReason is why a broker's Kubernetes targets report
 // no Workload Identity pool.
-type workloadIdentityMissingReason int
+type WorkloadIdentityMissingReason int
 
 const (
-	// wiMissingNotConfigured: the broker reports targets
+	// WiMissingNotConfigured: the broker reports targets
 	// (wi_targets_v1), and these have no workload_identity_pool.
-	wiMissingNotConfigured workloadIdentityMissingReason = iota
-	// wiMissingTooOld: a broker without wi_targets_v1, too old to report a
+	WiMissingNotConfigured WorkloadIdentityMissingReason = iota
+	// WiMissingTooOld: a broker without wi_targets_v1, too old to report a
 	// pool.
-	wiMissingTooOld
+	WiMissingTooOld
 )
 
-// workloadIdentityMintPlan is what a mint binds: the (pool, namespace)
+// WorkloadIdentityMintPlan is what a mint binds: the (pool, namespace)
 // targets, sorted, and the brokers whose Kubernetes targets report no pool.
-type workloadIdentityMintPlan struct {
-	targets []workloadIdentityMintTarget
-	missing []workloadIdentityMissing
+type WorkloadIdentityMintPlan struct {
+	targets []WorkloadIdentityMintTarget
+	missing []WorkloadIdentityMissing
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func newWorkloadIdentityMintPlan(targets []workloadIdentityMintTarget, missing []workloadIdentityMissing) workloadIdentityMintPlan {
-	return workloadIdentityMintPlan{targets: targets, missing: missing}
+func NewWorkloadIdentityMintPlan(targets []WorkloadIdentityMintTarget, missing []WorkloadIdentityMissing) WorkloadIdentityMintPlan {
+	return WorkloadIdentityMintPlan{targets: targets, missing: missing}
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (p workloadIdentityMintPlan) planTargets() []workloadIdentityMintTarget {
+func (p WorkloadIdentityMintPlan) PlanTargets() []WorkloadIdentityMintTarget {
 	return p.targets
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (p workloadIdentityMintPlan) planMissing() []workloadIdentityMissing {
+func (p WorkloadIdentityMintPlan) PlanMissing() []WorkloadIdentityMissing {
 	return p.missing
 }
 
-// empty reports whether the plan has nothing to report (no Kubernetes
+// Empty reports whether the plan has nothing to report (no Kubernetes
 // target at all).
-func (p workloadIdentityMintPlan) empty() bool {
+func (p WorkloadIdentityMintPlan) Empty() bool {
 	return len(p.targets) == 0 && len(p.missing) == 0
 }
 
-// workloadIdentityMintPlanFor computes the plan over brokers (design §3.4).
+// WorkloadIdentityMintPlanFor computes the plan over brokers (design §3.4).
 // It works the same on legacy and flat Runtime Broker rows:
 //
 //   - every stored Workload Identity target is a binding target; equal
 //     (pool, namespace) pairs are merged, keeping every runtime target that
 //     reports them;
-//   - a legacy broker's Kubernetes profile (isKubernetesBrokerProfile) with
+//   - a legacy broker's Kubernetes profile (IsKubernetesBrokerProfile) with
 //     no stored target, and a flat Kubernetes instance with none, is
 //     missing: no pool configured, or a broker too old to report one.
 //
 // Non-Kubernetes profiles and instances are never part of the plan.
-func workloadIdentityMintPlanFor(brokers []*store.RuntimeBroker) workloadIdentityMintPlan {
-	var plan workloadIdentityMintPlan
+func WorkloadIdentityMintPlanFor(brokers []*store.RuntimeBroker) WorkloadIdentityMintPlan {
+	var plan WorkloadIdentityMintPlan
 	byKey := map[string]int{}
 	for _, b := range brokers {
 		if b == nil {
@@ -250,30 +251,30 @@ func workloadIdentityMintPlanFor(brokers []*store.RuntimeBroker) workloadIdentit
 			if !ok {
 				i = len(plan.targets)
 				byKey[key] = i
-				plan.targets = append(plan.targets, workloadIdentityMintTarget{pool: t.Pool, namespace: t.Namespace})
+				plan.targets = append(plan.targets, WorkloadIdentityMintTarget{pool: t.Pool, namespace: t.Namespace})
 			}
 			plan.targets[i].profiles = append(plan.targets[i].profiles, label(t.Profile))
 			covered[t.Profile] = true
 		}
 		var missing []string
 		if flat {
-			if b.RuntimeTarget != nil && isKubernetesRuntimeType(b.RuntimeTarget.Type) && len(covered) == 0 {
+			if b.RuntimeTarget != nil && IsKubernetesRuntimeType(b.RuntimeTarget.Type) && len(covered) == 0 {
 				missing = append(missing, label(""))
 			}
 		} else {
 			for _, p := range b.Profiles {
-				if isKubernetesBrokerProfile(p) && !covered[p.Name] {
+				if IsKubernetesBrokerProfile(p) && !covered[p.Name] {
 					missing = append(missing, label(p.Name))
 				}
 			}
 		}
 		if len(missing) > 0 {
 			sort.Strings(missing)
-			why := wiMissingNotConfigured
+			why := WiMissingNotConfigured
 			if b.Capabilities == nil || !b.Capabilities.WITargetsV1 {
-				why = wiMissingTooOld
+				why = WiMissingTooOld
 			}
-			plan.missing = append(plan.missing, workloadIdentityMissing{profiles: missing, why: why})
+			plan.missing = append(plan.missing, WorkloadIdentityMissing{profiles: missing, why: why})
 		}
 	}
 	for i := range plan.targets {
@@ -297,19 +298,19 @@ func workloadIdentityMember(pool, namespace, ksa string) string {
 	return fmt.Sprintf("serviceAccount:%s[%s/%s]", pool, namespace, ksa)
 }
 
-// workloadIdentityManualStep is the gcloud command that grants member the
+// WorkloadIdentityManualStep is the gcloud command that grants member the
 // Workload Identity role on saEmail by hand.
-func workloadIdentityManualStep(saEmail, member string) string {
+func WorkloadIdentityManualStep(saEmail, member string) string {
 	return fmt.Sprintf("gcloud iam service-accounts add-iam-policy-binding %s --role %s --member %s",
-		shellSingleQuote(saEmail), roleWorkloadIdentityUser, shellSingleQuote(member))
+		ShellSingleQuote(saEmail), RoleWorkloadIdentityUser, ShellSingleQuote(member))
 }
 
-// shellSingleQuote quotes s for a POSIX shell: inside single quotes nothing
+// ShellSingleQuote quotes s for a POSIX shell: inside single quotes nothing
 // is expanded, and an embedded single quote is closed, escaped and reopened.
 // The member and email are validated before they get here, so this is
 // defence in depth: no reported value can turn the manual step into
 // another command.
-func shellSingleQuote(s string) string {
+func ShellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
@@ -320,7 +321,7 @@ func gcpAccountID(saEmail string) string {
 	return id
 }
 
-// grantWorkloadIdentityBestEffort grants roles/iam.workloadIdentityUser on
+// GrantWorkloadIdentityBestEffort grants roles/iam.workloadIdentityUser on
 // saEmail to the conventional KSA of every target in plan, in one
 // get-modify-set of the account's policy, and returns one entry per target
 // and per broker with no pool. It never returns an error: a failed grant is
@@ -332,7 +333,7 @@ func gcpAccountID(saEmail string) string {
 // one member was in it, each member is granted on its own, so one bad
 // target (for example a pool that does not exist) does not block the
 // others.
-func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmail string, plan workloadIdentityMintPlan) []api.WorkloadIdentityBinding {
+func (s *Service) GrantWorkloadIdentityBestEffort(ctx context.Context, saEmail string, plan WorkloadIdentityMintPlan) []api.WorkloadIdentityBinding {
 	ksa := gcpAccountID(saEmail)
 	out := make([]api.WorkloadIdentityBinding, 0, len(plan.targets)+len(plan.missing))
 	members := make([]string, 0, len(plan.targets))
@@ -345,7 +346,7 @@ func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmai
 		})
 	}
 	if len(members) > 0 {
-		err := s.addWorkloadIdentityMembers(ctx, saEmail, members)
+		err := s.AddWorkloadIdentityMembers(ctx, saEmail, members)
 		switch {
 		case err == nil:
 		case len(members) == 1 || workloadIdentityErrorReason(err) == api.WorkloadIdentityReasonPermissionDenied:
@@ -356,7 +357,7 @@ func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmai
 			slog.Warn("GCP SA mint: batched Workload Identity grant failed; granting each member on its own",
 				"sa_email", saEmail, "members", len(members), "error", err)
 			for i := range out {
-				if err := s.addWorkloadIdentityMembers(ctx, saEmail, []string{out[i].Member}); err != nil {
+				if err := s.AddWorkloadIdentityMembers(ctx, saEmail, []string{out[i].Member}); err != nil {
 					setWorkloadIdentityFailure(&out[i], saEmail, err)
 				}
 			}
@@ -365,7 +366,7 @@ func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmai
 	placeholder := workloadIdentityMember("<CLUSTER_PROJECT>.svc.id.goog", "<NAMESPACE>", ksa)
 	for _, m := range plan.missing {
 		detail := "no workload_identity_pool is configured for these Kubernetes runtime targets on the Runtime Broker"
-		if m.why == wiMissingTooOld {
+		if m.why == WiMissingTooOld {
 			detail = "the Runtime Broker does not report a Workload Identity pool (upgrade it and set workload_identity_pool)"
 		}
 		out = append(out, api.WorkloadIdentityBinding{
@@ -373,7 +374,7 @@ func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmai
 			State:      api.WorkloadIdentityBindingSkipped,
 			Reason:     api.WorkloadIdentityReasonNoPool,
 			Detail:     detail,
-			ManualStep: workloadIdentityManualStep(saEmail, placeholder),
+			ManualStep: WorkloadIdentityManualStep(saEmail, placeholder),
 		})
 	}
 	for _, b := range out {
@@ -390,22 +391,22 @@ func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmai
 	return out
 }
 
-// addWorkloadIdentityMembers makes the batched grant with its retries.
+// AddWorkloadIdentityMembers makes the batched grant with its retries.
 // Any write attempt (success or failure) invalidates saEmail's cached
 // Workload Identity role-members entry so a partial write cannot leave a
 // stale set cached.
-func (s *gcpService) addWorkloadIdentityMembers(ctx context.Context, saEmail string, members []string) error {
+func (s *Service) AddWorkloadIdentityMembers(ctx context.Context, saEmail string, members []string) error {
 	if s == nil || s.d == nil || s.d.IAMAdmin() == nil {
-		return errGCPServiceUnavailable
+		return ErrGCPServiceUnavailable
 	}
-	defer s.d.WIRoleMembers().invalidate(saEmail)
+	defer s.d.WIRoleMembers().Invalidate(saEmail)
 	admin := s.d.IAMAdmin()
 	op := func() error {
-		return admin.AddRoleMembers(ctx, saEmail, roleWorkloadIdentityUser, members)
+		return admin.AddRoleMembers(ctx, saEmail, RoleWorkloadIdentityUser, members)
 	}
-	err := retryIAMGrant(ctx, op)
+	err := gcpclient.RetryIAMGrant(ctx, op)
 	if err != nil && isIAMPolicyConflict(err) {
-		err = retryIAMGrant(ctx, op)
+		err = gcpclient.RetryIAMGrant(ctx, op)
 	}
 	return err
 }
@@ -423,16 +424,16 @@ func setWorkloadIdentityFailure(b *api.WorkloadIdentityBinding, saEmail string, 
 		b.State = api.WorkloadIdentityBindingFailed
 		b.Detail = "the IAM policy update failed: " + sanitizeWorkloadIdentityDetail(err.Error())
 	}
-	b.ManualStep = workloadIdentityManualStep(saEmail, b.Member)
+	b.ManualStep = WorkloadIdentityManualStep(saEmail, b.Member)
 }
 
-// maxWorkloadIdentityDetailLen bounds the IAM error text echoed in a
+// MaxWorkloadIdentityDetailLen bounds the IAM error text echoed in a
 // failed entry's detail.
-const maxWorkloadIdentityDetailLen = 300
+const MaxWorkloadIdentityDetailLen = 300
 
 // sanitizeWorkloadIdentityDetail makes IAM error text safe to show on one
 // line: control characters (newlines included) become spaces, runs of
-// spaces collapse, and the text is cut at maxWorkloadIdentityDetailLen
+// spaces collapse, and the text is cut at MaxWorkloadIdentityDetailLen
 // runes. It can then never add a line of its own (such as a fake manual
 // step) to the CLI output.
 func sanitizeWorkloadIdentityDetail(msg string) string {
@@ -444,7 +445,7 @@ func sanitizeWorkloadIdentityDetail(msg string) string {
 		if blank && (space || b.Len() == 0) {
 			continue
 		}
-		if n == maxWorkloadIdentityDetailLen {
+		if n == MaxWorkloadIdentityDetailLen {
 			b.WriteString("…")
 			break
 		}
@@ -465,7 +466,7 @@ func workloadIdentityErrorReason(err error) string {
 	if errors.As(err, &gerr) && gerr.Code == http.StatusForbidden {
 		return api.WorkloadIdentityReasonPermissionDenied
 	}
-	if isWorkloadIdentityPoolNotFoundError(err) {
+	if gcpclient.IsWorkloadIdentityPoolNotFoundError(err) {
 		return api.WorkloadIdentityReasonPoolNotFound
 	}
 	if msg := err.Error(); strings.Contains(msg, "PERMISSION_DENIED") || strings.Contains(msg, "Error 403") {
@@ -488,65 +489,65 @@ func isIAMPolicyConflict(err error) bool {
 // project-scoped mint when the experiment is on (the plan over the project's
 // provider brokers, then the grant) and returns a mapping-warning view that
 // reuses the provider broker list it loaded.
-func (s *gcpService) projectWorkloadIdentityBindings(ctx context.Context, projectID, saEmail string) ([]api.WorkloadIdentityBinding, func() projectSAMappingView) {
+func (s *Service) projectWorkloadIdentityBindings(ctx context.Context, projectID, saEmail string) ([]api.WorkloadIdentityBinding, func() ProjectSAMappingView) {
 	if s == nil || s.d == nil {
-		return nil, func() projectSAMappingView { return projectSAMappingView{} }
+		return nil, func() ProjectSAMappingView { return ProjectSAMappingView{} }
 	}
-	s.d.WIRoleMembers().invalidate(saEmail)
+	s.d.WIRoleMembers().Invalidate(saEmail)
 	if !s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup) {
-		return nil, func() projectSAMappingView { return s.projectSAMappings(ctx, projectID) }
+		return nil, func() ProjectSAMappingView { return s.projectSAMappings(ctx, projectID) }
 	}
-	brokers, complete := s.projectProviderBrokers(ctx, projectID)
+	brokers, complete := s.ProjectProviderBrokers(ctx, projectID)
 	if !complete {
 		// The plan may miss a broker, or (when the provider list could not
 		// be read) be empty, which would read as "no Kubernetes target".
 		slog.Warn("GCP SA mint: the project's provider brokers could not all be read; Workload Identity bindings may miss some runtime targets",
 			"project_id", projectID, "sa_email", saEmail, "brokers_read", len(brokers))
 	}
-	warningView := func() projectSAMappingView {
-		return projectSAMappingViewFrom(s.brokerKubernetesProfileMappings(brokers))
+	warningView := func() ProjectSAMappingView {
+		return ProjectSAMappingViewFrom(s.BrokerKubernetesProfileMappings(brokers))
 	}
-	plan := workloadIdentityMintPlanFor(brokers)
-	if plan.empty() {
+	plan := WorkloadIdentityMintPlanFor(brokers)
+	if plan.Empty() {
 		return nil, warningView
 	}
-	return s.grantWorkloadIdentityBestEffort(ctx, saEmail, plan), warningView
+	return s.GrantWorkloadIdentityBestEffort(ctx, saEmail, plan), warningView
 }
 
 // hubWorkloadIdentityBindings runs the Workload Identity binding of a
 // hub-scoped mint when the experiment is on (the plan over every Runtime
 // Broker on the hub, then the grant; design §3.4) and returns a
 // mapping-warning view that reuses a complete broker walk.
-func (s *gcpService) hubWorkloadIdentityBindings(ctx context.Context, saEmail string) ([]api.WorkloadIdentityBinding, func() projectSAMappingView) {
+func (s *Service) hubWorkloadIdentityBindings(ctx context.Context, saEmail string) ([]api.WorkloadIdentityBinding, func() ProjectSAMappingView) {
 	if s == nil || s.d == nil {
-		return nil, func() projectSAMappingView { return projectSAMappingView{} }
+		return nil, func() ProjectSAMappingView { return ProjectSAMappingView{} }
 	}
-	s.d.WIRoleMembers().invalidate(saEmail)
+	s.d.WIRoleMembers().Invalidate(saEmail)
 	if !s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup) {
-		return nil, func() projectSAMappingView { return s.hubSAMappings(ctx) }
+		return nil, func() ProjectSAMappingView { return s.HubSAMappings(ctx) }
 	}
 	brokers, complete := s.hubRuntimeBrokers(ctx)
-	warningView := func() projectSAMappingView { return s.hubSAMappings(ctx) }
+	warningView := func() ProjectSAMappingView { return s.HubSAMappings(ctx) }
 	if complete {
-		warningView = func() projectSAMappingView {
-			return mappingViewFrom("this hub", s.brokerKubernetesProfileMappings(brokers))
+		warningView = func() ProjectSAMappingView {
+			return MappingViewFrom("this hub", s.BrokerKubernetesProfileMappings(brokers))
 		}
 	} else {
 		slog.Warn("GCP SA mint (hub scope): the hub's Runtime Brokers could not all be read; Workload Identity bindings may miss some runtime targets",
 			"sa_email", saEmail, "brokers_read", len(brokers))
 	}
-	plan := workloadIdentityMintPlanFor(brokers)
-	if plan.empty() {
+	plan := WorkloadIdentityMintPlanFor(brokers)
+	if plan.Empty() {
 		return nil, warningView
 	}
-	return s.grantWorkloadIdentityBestEffort(ctx, saEmail, plan), warningView
+	return s.GrantWorkloadIdentityBestEffort(ctx, saEmail, plan), warningView
 }
 
-// logWorkloadIdentityBindingsAudit audits each binding entry of a mint: a
+// LogWorkloadIdentityBindingsAudit audits each binding entry of a mint: a
 // bound entry as a success naming the granted IAM member, and any other as
 // a failure whose reason names the reason code and the member (or the
 // runtime targets with no pool).
-func (s *gcpService) logWorkloadIdentityBindingsAudit(ctx context.Context, projectID string, sa *store.GCPServiceAccount, bindings []api.WorkloadIdentityBinding) {
+func (s *Service) LogWorkloadIdentityBindingsAudit(ctx context.Context, projectID string, sa *store.GCPServiceAccount, bindings []api.WorkloadIdentityBinding) {
 	if s == nil || s.d == nil {
 		return
 	}
