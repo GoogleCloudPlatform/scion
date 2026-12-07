@@ -117,8 +117,8 @@ var schemaToGlobalConfigPath = map[string]string{
 // globalConfigModeExceptions lists "<ENV_VAR>@<mode>" pairs, where mode is
 // legacy or settings, in which a schema env var legitimately does not reach
 // GlobalConfig. Each entry must cite the issue that tracks it, e.g.
-// "SCION_SERVER_OIDCLOGIN_ENABLED@legacy": "ptone/scion#3038" if that name
-// were advertised in the schema. None are needed today.
+// "SCION_SERVER_EXAMPLE_SETTING@legacy": "ptone/scion#<issue>". None are
+// needed today.
 var globalConfigModeExceptions = map[string]string{}
 
 // globalConfigPathFor maps a schema path (server.hub.read_timeout) to the

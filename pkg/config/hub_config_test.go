@@ -305,6 +305,21 @@ func TestEnvKeyToConfigKey(t *testing.T) {
 		{"SECRETS_BACKEND", "secrets.backend"},
 		{"SECRETS_GCPPROJECTID", "secrets.gcpProjectId"},
 		{"SECRETS_GCPCREDENTIALS", "secrets.gcpCredentials"},
+		// OIDCLogin canonical and underscored-alias names resolve to the exact
+		// camelCase koanf paths used by both loadGlobalConfigLegacy defaults
+		// and settings.yaml applyEnvOverrides (ptone/scion#3038).
+		{"OIDCLOGIN_ENABLED", "oidcLogin.enabled"},
+		{"OIDCLOGIN_DISPLAYNAME", "oidcLogin.displayName"},
+		{"OIDCLOGIN_ISSUERURL", "oidcLogin.issuerUrl"},
+		{"OIDCLOGIN_CLIENTID", "oidcLogin.clientId"},
+		{"OIDCLOGIN_CLIENTSECRET", "oidcLogin.clientSecret"},
+		{"OIDCLOGIN_SCOPES", "oidcLogin.scopes"},
+		{"OIDC_LOGIN_ENABLED", "oidcLogin.enabled"},
+		{"OIDC_LOGIN_DISPLAY_NAME", "oidcLogin.displayName"},
+		{"OIDC_LOGIN_ISSUER_URL", "oidcLogin.issuerUrl"},
+		{"OIDC_LOGIN_CLIENT_ID", "oidcLogin.clientId"},
+		{"OIDC_LOGIN_CLIENT_SECRET", "oidcLogin.clientSecret"},
+		{"OIDC_LOGIN_SCOPES", "oidcLogin.scopes"},
 		// Layer-1 keys are dropped from SCION_SERVER_* -> GlobalConfig.
 		{"GITHUBAPP_APPID", ""},
 		{"GITHUBAPP_PRIVATEKEYPATH", ""},
@@ -2016,5 +2031,154 @@ func TestLoadGlobalConfig_TopLevelQuotedBools(t *testing.T) {
 				t.Errorf("DefaultScratchpad = %s, want <nil> for a non-boolean value", boolPtrString(gc.DefaultScratchpad))
 			}
 		})
+	}
+}
+
+// TestLoadGlobalConfig_OIDCLoginEnvOverride verifies that SCION_SERVER_OIDCLOGIN_*
+// (and its SCION_SERVER_OIDC_LOGIN_* aliases) resolve to the same GlobalConfig
+// keys on both the legacy server.yaml path and the settings.yaml path:
+// server.yaml defaults do not shadow env vars, explicit file values load when
+// env vars are unset or empty, and non-empty env vars override file values
+// (ptone/scion#3038).
+func TestLoadGlobalConfig_OIDCLoginEnvOverride(t *testing.T) {
+	const (
+		legacyFile = `oidcLogin:
+  enabled: true
+  displayName: "File SSO"
+  issuerUrl: "https://file.example.com/oidc"
+  clientId: "file-client-id"
+  clientSecret: "file-client-secret"
+  scopes: ["openid", "email"]
+`
+		v1File = `  oidc_login:
+    enabled: true
+    display_name: "File SSO"
+    issuer_url: "https://file.example.com/oidc"
+    client_id: "file-client-id"
+    client_secret: "file-client-secret"
+    scopes: ["openid", "email"]
+`
+	)
+
+	tests := []struct {
+		name   string
+		legacy string // server.yaml body (empty = no oidcLogin block; defaults only)
+		v1     string // appended under settings.yaml "server:"
+		env    map[string]string
+		want   OIDCLoginConfig
+	}{
+		{
+			name: "env overrides defaults without shadowing",
+			env: map[string]string{
+				"SCION_SERVER_OIDCLOGIN_ENABLED":      "true",
+				"SCION_SERVER_OIDCLOGIN_DISPLAYNAME":  "Corporate SSO",
+				"SCION_SERVER_OIDCLOGIN_ISSUERURL":    "https://sso.example.com",
+				"SCION_SERVER_OIDCLOGIN_CLIENTID":     "env-client-id",
+				"SCION_SERVER_OIDCLOGIN_CLIENTSECRET": "env-client-secret",
+				"SCION_SERVER_OIDCLOGIN_SCOPES":       "openid",
+			},
+			want: OIDCLoginConfig{
+				Enabled:      true,
+				DisplayName:  "Corporate SSO",
+				IssuerURL:    "https://sso.example.com",
+				ClientID:     "env-client-id",
+				ClientSecret: "env-client-secret",
+				Scopes:       []string{"openid"},
+			},
+		},
+		{
+			name:   "explicit file values load when env unset",
+			legacy: legacyFile,
+			v1:     v1File,
+			want: OIDCLoginConfig{
+				Enabled:      true,
+				DisplayName:  "File SSO",
+				IssuerURL:    "https://file.example.com/oidc",
+				ClientID:     "file-client-id",
+				ClientSecret: "file-client-secret",
+				Scopes:       []string{"openid", "email"},
+			},
+		},
+		{
+			name:   "env overrides explicit file values and leaves untouched fields",
+			legacy: legacyFile,
+			v1:     v1File,
+			env: map[string]string{
+				"SCION_SERVER_OIDCLOGIN_ENABLED":     "false",
+				"SCION_SERVER_OIDCLOGIN_DISPLAYNAME": "Env SSO",
+				"SCION_SERVER_OIDCLOGIN_CLIENTID":    "env-override-id",
+			},
+			want: OIDCLoginConfig{
+				Enabled:      false,
+				DisplayName:  "Env SSO",
+				IssuerURL:    "https://file.example.com/oidc",
+				ClientID:     "env-override-id",
+				ClientSecret: "file-client-secret",
+				Scopes:       []string{"openid", "email"},
+			},
+		},
+		{
+			name:   "empty env vars treated as unset preserving file values",
+			legacy: legacyFile,
+			v1:     v1File,
+			env: map[string]string{
+				"SCION_SERVER_OIDCLOGIN_ENABLED":      "",
+				"SCION_SERVER_OIDCLOGIN_DISPLAYNAME":  "",
+				"SCION_SERVER_OIDCLOGIN_ISSUERURL":    "",
+				"SCION_SERVER_OIDCLOGIN_CLIENTID":     "",
+				"SCION_SERVER_OIDCLOGIN_CLIENTSECRET": "",
+			},
+			want: OIDCLoginConfig{
+				Enabled:      true,
+				DisplayName:  "File SSO",
+				IssuerURL:    "https://file.example.com/oidc",
+				ClientID:     "file-client-id",
+				ClientSecret: "file-client-secret",
+				Scopes:       []string{"openid", "email"},
+			},
+		},
+		{
+			name: "underscored aliases override defaults",
+			env: map[string]string{
+				"SCION_SERVER_OIDC_LOGIN_ENABLED":       "true",
+				"SCION_SERVER_OIDC_LOGIN_DISPLAY_NAME":  "Alias SSO",
+				"SCION_SERVER_OIDC_LOGIN_ISSUER_URL":    "https://alias.example.com",
+				"SCION_SERVER_OIDC_LOGIN_CLIENT_ID":     "alias-client-id",
+				"SCION_SERVER_OIDC_LOGIN_CLIENT_SECRET": "alias-client-secret",
+			},
+			want: OIDCLoginConfig{
+				Enabled:      true,
+				DisplayName:  "Alias SSO",
+				IssuerURL:    "https://alias.example.com",
+				ClientID:     "alias-client-id",
+				ClientSecret: "alias-client-secret",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		for _, mode := range []string{"legacy", "settings"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				files := map[string]string{}
+				if mode == "legacy" {
+					if tc.legacy != "" {
+						files["server.yaml"] = tc.legacy
+					}
+				} else {
+					files["settings.yaml"] = "schema_version: \"1\"\nserver:\n  mode: workstation\n" + tc.v1
+				}
+				writeGlobalFiles(t, files)
+				for k, v := range tc.env {
+					t.Setenv(k, v)
+				}
+				gc, err := LoadGlobalConfig(t.TempDir())
+				if err != nil {
+					t.Fatalf("LoadGlobalConfig failed: %v", err)
+				}
+				if !reflect.DeepEqual(gc.OIDCLogin, tc.want) {
+					t.Errorf("OIDCLogin = %+v, want %+v", gc.OIDCLogin, tc.want)
+				}
+			})
+		}
 	}
 }
