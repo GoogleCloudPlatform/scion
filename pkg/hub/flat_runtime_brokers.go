@@ -1108,7 +1108,7 @@ func (s *Server) settleRuntimeTargetRefusal(ctx context.Context, agent *store.Ag
 	if msg == "" || agent == nil {
 		return
 	}
-	if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: msg}); uerr != nil {
+	if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: msg, PreserveLastSeen: true}); uerr != nil {
 		slog.Warn("failed to record a flat Runtime Broker start refusal on the agent", "agent_id", agent.ID, "error", uerr)
 		return
 	}

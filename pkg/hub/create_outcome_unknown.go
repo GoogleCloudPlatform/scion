@@ -89,7 +89,7 @@ func (s *Server) keepUnknownOutcomeStart(ctx context.Context, w http.ResponseWri
 		"agent_id", agent.ID, "agent", agent.Name, "broker", agent.RuntimeBrokerID, "stage", stage, "error", cause)
 	// IfPhase: an agent that already reported running (or anything else)
 	// keeps its own message.
-	if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: msg, IfPhase: phase}); err != nil && !errors.Is(err, store.ErrPhaseMismatch) {
+	if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: msg, IfPhase: phase, PreserveLastSeen: true}); err != nil && !errors.Is(err, store.ErrPhaseMismatch) {
 		s.agentLifecycleLog.Warn("Failed to record the unknown start outcome on the agent", "agent_id", agent.ID, "error", err)
 	}
 

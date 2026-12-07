@@ -2840,3 +2840,68 @@ func TestAgentStore_RoutineHeartbeatDoesNotOverwriteMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "model API error 500", got.Message)
 }
+
+func TestUpdateAgentStatus_PreserveLastSeen(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewAgentStore(client)
+	ps := NewProjectStore(client)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "Preserve LastSeen", Slug: "preserve-lastseen"}
+	require.NoError(t, ps.CreateProject(ctx, proj))
+
+	ag := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "legacy-zero-lastseen",
+		Name:            "legacy-zero-lastseen",
+		ProjectID:       proj.ID,
+		Phase:           string(state.PhaseRunning),
+		ContainerStatus: "created",
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	got, err := s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	require.True(t, got.LastSeen.IsZero(), "precondition: fresh legacy row has zero LastSeen")
+
+	// PreserveLastSeen: true keeps zero LastSeen across PhaseStarting and Restore.
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase:            string(state.PhaseStarting),
+		IfPhase:          string(state.PhaseRunning),
+		PreserveLastSeen: true,
+	}))
+	got, err = s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStarting), got.Phase)
+	assert.True(t, got.LastSeen.IsZero(), "PreserveLastSeen must keep zero LastSeen on PhaseStarting")
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase:            string(state.PhaseRunning),
+		IfPhase:          string(state.PhaseStarting),
+		Restore:          true,
+		PreserveLastSeen: true,
+	}))
+	got, err = s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), got.Phase)
+	assert.True(t, got.LastSeen.IsZero(), "PreserveLastSeen must keep zero LastSeen on Restore")
+
+	// Default (PreserveLastSeen: false) stamps LastSeen.
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseRunning),
+	}))
+	got, err = s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	require.False(t, got.LastSeen.IsZero(), "default UpdateAgentStatus must stamp LastSeen")
+	stamped := got.LastSeen
+
+	// PreserveLastSeen: true also preserves a non-zero LastSeen unchanged.
+	time.Sleep(5 * time.Millisecond)
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Message:          "bookkeeping note",
+		PreserveLastSeen: true,
+	}))
+	got, err = s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "bookkeeping note", got.Message)
+	assert.True(t, got.LastSeen.Equal(stamped), "PreserveLastSeen must not advance non-zero LastSeen")
+}

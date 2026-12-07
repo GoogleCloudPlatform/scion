@@ -557,10 +557,8 @@ func (s *Server) reconcileBrokerQuotaOnPhaseChange(ctx context.Context, agent *s
 		return
 	}
 	_, _ = s.releaseBrokerQuotaIf(ctx, agent, store.AgentReleaseCond{
-		ExpectedRunID:      agent.RunID,
-		NoStartKindClaim:   true,
-		LegacyRunningGrace: legacyRunningCreatedGrace,
-		CountPreDispatch:   countPreDispatch,
+		ExpectedRunID:    agent.RunID,
+		NoStartKindClaim: true,
 	})
 }
 

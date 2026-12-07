@@ -954,7 +954,7 @@ func (s *Server) settleFailedProvisionedStart(ctx context.Context, agentID strin
 	if !reverted {
 		return false
 	}
-	if err := s.store.UpdateAgentStatus(sctx, agentID, store.AgentStatusUpdate{Message: message}); err != nil {
+	if err := s.store.UpdateAgentStatus(sctx, agentID, store.AgentStatusUpdate{Message: message, PreserveLastSeen: true}); err != nil {
 		slog.Warn("Refused start: message write failed", "agent_id", agentID, "error", err)
 	}
 	s.publishAgentRow(sctx, agentID)

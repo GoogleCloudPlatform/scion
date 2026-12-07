@@ -52,15 +52,18 @@ type launchCommitQuotaGate struct {
 // launchCommitQuotaGateNow is the gate's clock (tests replace it).
 var launchCommitQuotaGateNow = time.Now
 
-// hubInstanceRegistryActive reports whether this server started its
-// hub-instance registry loop (real single-node or HA Hub, as opposed to a
-// unit/integration test server created without StartBackgroundServices).
+// hubInstanceRegistryActive reports whether this server runs background
+// services (real single-node or HA Hub, as opposed to a unit/integration test
+// server created without StartBackgroundServices). Checking s.scheduler != nil
+// alongside s.hubInstanceRegistryStop != nil ensures tick-0 quota reconcile
+// during StartBackgroundServices (before startHubInstanceRegistry runs) also
+// fails closed when live == 0 (ptone/scion#2028 O1).
 func (s *Server) hubInstanceRegistryActive() bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
-	active := s.hubInstanceRegistryStop != nil
+	active := s.hubInstanceRegistryStop != nil || s.scheduler != nil
 	s.mu.Unlock()
 	return active
 }

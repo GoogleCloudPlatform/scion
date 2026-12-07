@@ -212,8 +212,9 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 	}
 	if needsStarting {
 		if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
-			Phase:   string(state.PhaseStarting),
-			IfPhase: agent.Phase,
+			Phase:            string(state.PhaseStarting),
+			IfPhase:          agent.Phase,
+			PreserveLastSeen: true,
 		}); err != nil {
 			// Uniform locked-row rule (ptone/scion#2028 R2/R4): when running under
 			// a held start claim (claimID != ""):
@@ -403,9 +404,10 @@ func (d *startDispatch) rollback(ctx context.Context) {
 		// may store directly (ptone/scion#4853), and restores any retained
 		// suspend activity that the PhaseStarting write cleared.
 		su := store.AgentStatusUpdate{
-			Phase:   d.priorPhase,
-			IfPhase: string(state.PhaseStarting),
-			Restore: true,
+			Phase:            d.priorPhase,
+			IfPhase:          string(state.PhaseStarting),
+			Restore:          true,
+			PreserveLastSeen: true,
 		}
 		if (d.priorPhase == string(state.PhaseSuspended) && state.Activity(d.priorActivity).IsRetainedOnSuspend()) ||
 			((d.priorPhase == string(state.PhaseStopped) || d.priorPhase == string(state.PhaseHalted)) &&

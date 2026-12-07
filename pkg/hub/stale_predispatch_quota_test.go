@@ -483,6 +483,19 @@ func TestLaunchCommitPR2_F2_N2_MixedVersionRollingUpgradeGate(t *testing.T) {
 			srv.mu.Unlock()
 		})
 		assert.False(t, srv.launchCommitQuotaAllowedFresh(ctx), "active registry with 0 live rows must fail closed")
+
+		// O1: Startup window before startHubInstanceRegistry runs (scheduler initialized,
+		// hubInstanceRegistryStop still nil) with 0 live rows -> must fail closed.
+		srv.mu.Lock()
+		srv.hubInstanceRegistryStop = nil
+		srv.scheduler = NewScheduler(srv.store, nil)
+		srv.mu.Unlock()
+		t.Cleanup(func() {
+			srv.mu.Lock()
+			srv.scheduler = nil
+			srv.mu.Unlock()
+		})
+		assert.False(t, srv.launchCommitQuotaAllowedFresh(ctx), "O1: startup window with scheduler active and 0 live rows must fail closed")
 	})
 }
 
@@ -606,10 +619,11 @@ func TestLaunchCommitPR2_LegacyRunningCreated30mStoreClock(t *testing.T) {
 	})
 	fault.Arm()
 
-	// StoreClock error -> fail closed (keep both reservations).
+	// StoreClock error -> fail closed (quotaStoreNow returns zero, keep both reservations).
 	clockMu.Lock()
 	clockErr = errors.New("clock read failed")
 	clockMu.Unlock()
+	assert.True(t, srv.quotaStoreNow(ctx).IsZero(), "quotaStoreNow must return zero time on StoreClock error (never time.Now)")
 	srv.ReconcileStaleBrokerQuotaReservations(ctx)
 	srv.ReconcileStaleProjectQuotaReservations(ctx)
 	assert.True(t, lcPR2HasActive(t, s, bDef, ag.ID), "StoreClock error must fail closed on broker")
@@ -850,4 +864,94 @@ func TestLaunchCommitPR2_V2_4b_PreClaimRollbackExpiredLegacy(t *testing.T) {
 	require.True(t, sawRelease.Load(), "reserveReincarnationCapacity conditional rollback must run")
 	assert.Equal(t, legacyRunningCreatedGrace, capturedCond.LegacyRunningGrace, "V2-4b: reserveReincarnationCapacity must pass LegacyRunningGrace")
 	assert.False(t, lcPR2HasActive(t, s, bDef, ag.ID), "V2-4b: reserveReincarnationCapacity must release expired legacy broker slot immediately")
+}
+
+// TestLaunchCommitPR2_R1_StartDispatchRollbackPreservesLegacyLastSeen verifies
+// Round 1 code review finding R1: beginStartDispatch's provisional PhaseStarting
+// write and startDispatch.rollback's Restore write both set PreserveLastSeen: true
+// so a failed start/restart on an expired (>=30m) legacy Phase=running +
+// ContainerStatus="created" + zero LastSeen row keeps LastSeen zero and releases
+// both broker and project reservations immediately (while at 29m59s both remain held).
+func TestLaunchCommitPR2_R1_StartDispatchRollbackPreservesLegacyLastSeen(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		age         time.Duration
+		wantHeld    bool
+		description string
+	}{
+		{
+			name:        "29m59s keeps both reservations",
+			age:         legacyRunningCreatedGrace - time.Second,
+			wantHeld:    true,
+			description: "legacy row within 30m grace must keep broker and project slots on rollback",
+		},
+		{
+			name:        "30m00s releases both reservations immediately",
+			age:         legacyRunningCreatedGrace,
+			wantHeld:    false,
+			description: "expired legacy row at 30m00s must release broker and project slots immediately on rollback",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s := testServer(t)
+			ctx := context.Background()
+			broker, proj := newQuotaTestBrokerAndProject(t, s, "r1-preserve-ls")
+			bDef, pDef := lcPR2QuotaSetup(t, s, 5, 5)
+
+			ag := &store.Agent{
+				ID:              uuid.NewString(),
+				Slug:            "r1-legacy",
+				Name:            "r1-legacy",
+				ProjectID:       proj.ID,
+				RuntimeBrokerID: broker.ID,
+				Phase:           string(state.PhaseRunning),
+				ContainerStatus: "created",
+			}
+			require.NoError(t, s.CreateAgent(ctx, ag))
+			ag, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			require.True(t, ag.LastSeen.IsZero())
+
+			evalNow := ag.Created.Add(tc.age)
+			_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnStoreClock: func(context.Context) (time.Time, error) {
+						return evalNow, nil
+					},
+					OnReleaseReservationIfAgent: func(hctx context.Context, limitDefID, agentID string, cond store.AgentReleaseCond) (bool, error) {
+						if agentID == ag.ID {
+							cond.Now = evalNow
+						}
+						return inner.ReleaseReservationIfAgent(hctx, limitDefID, agentID, cond)
+					},
+				}
+			})
+			fault.Arm()
+
+			// Step 1: beginStartDispatch reserves both slots and writes PhaseStarting
+			// with PreserveLastSeen: true.
+			sd, err := srv.beginStartDispatch(ctx, ag)
+			require.NoError(t, err)
+			require.True(t, sd.wroteStarting(), "legacy running+created+zero LastSeen must write PhaseStarting")
+			require.True(t, lcPR2HasActive(t, s, bDef, ag.ID))
+			require.True(t, lcPR2HasActive(t, s, pDef, ag.ID))
+
+			mid, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.True(t, mid.LastSeen.IsZero(), "R1: beginStartDispatch PhaseStarting write must preserve zero LastSeen")
+
+			// Step 2: startDispatch.rollback restores PhaseRunning with PreserveLastSeen: true
+			// and evaluates LegacyRunningGrace on the locked DB row.
+			sd.rollback(ctx)
+
+			after, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseRunning), after.Phase)
+			assert.True(t, after.LastSeen.IsZero(), "R1: startDispatch.rollback Restore write must preserve zero LastSeen")
+			assert.Equal(t, tc.wantHeld, lcPR2HasActive(t, s, bDef, ag.ID), tc.description+" (broker)")
+			assert.Equal(t, tc.wantHeld, lcPR2HasActive(t, s, pDef, ag.ID), tc.description+" (project)")
+		})
+	}
 }

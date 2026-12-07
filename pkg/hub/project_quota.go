@@ -293,10 +293,8 @@ func (s *Server) reconcileProjectQuotaOnPhaseChange(ctx context.Context, agent *
 		return
 	}
 	_, _ = s.releaseProjectQuotaIf(ctx, agent, store.AgentReleaseCond{
-		ExpectedRunID:      agent.RunID,
-		NoStartKindClaim:   true,
-		LegacyRunningGrace: legacyRunningCreatedGrace,
-		CountPreDispatch:   countPreDispatch,
+		ExpectedRunID:    agent.RunID,
+		NoStartKindClaim: true,
 	})
 }
 

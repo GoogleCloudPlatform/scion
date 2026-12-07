@@ -1148,7 +1148,7 @@ func (s *Server) noteStartPendingOutcome(ctx context.Context, agent *store.Agent
 	msg := strings.Join(sentences, " ")
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.store.UpdateAgentStatus(wctx, agent.ID, store.AgentStatusUpdate{Message: msg}); err != nil {
+	if err := s.store.UpdateAgentStatus(wctx, agent.ID, store.AgentStatusUpdate{Message: msg, PreserveLastSeen: true}); err != nil {
 		slog.Warn("start: recording the pending config message failed", "agent_id", agent.ID, "error", err)
 		return
 	}
