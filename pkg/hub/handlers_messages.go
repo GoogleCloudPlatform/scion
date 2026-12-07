@@ -207,7 +207,7 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 		// Verify the message is addressed to this user before marking read.
 		msg, err := s.store.GetMessage(r.Context(), id)
 		if err != nil {
-			writeErrorFromErr(w, err, "Message")
+			writeStoreErr(w, err, "Message")
 			return
 		}
 		if msg.RecipientID != user.ID() {
@@ -218,7 +218,7 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.MarkMessageRead(r.Context(), id); err != nil {
-			writeErrorFromErr(w, err, "Message")
+			writeStoreErr(w, err, "Message")
 			return
 		}
 		slog.Info("Message marked as read", "messageID", id, "userID", user.ID())
@@ -230,7 +230,7 @@ func (s *Server) handleMessageRoutes(w http.ResponseWriter, r *http.Request) {
 	if action == "" && r.Method == http.MethodGet {
 		msg, err := s.store.GetMessage(r.Context(), id)
 		if err != nil {
-			writeErrorFromErr(w, err, "Message")
+			writeStoreErr(w, err, "Message")
 			return
 		}
 		// Only allow access to messages addressed to this user.
@@ -369,7 +369,7 @@ func (s *Server) handleGetMessageDelivery(w http.ResponseWriter, r *http.Request
 			NotFound(w, "Message")
 			return
 		}
-		writeErrorFromErr(w, err, "Message")
+		writeStoreErr(w, err, "Message")
 		return
 	}
 

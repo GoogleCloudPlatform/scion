@@ -497,7 +497,7 @@ func (s *Server) handleNotificationRoutes(w http.ResponseWriter, r *http.Request
 			}
 			for _, n := range scopeNotificationsForToken(s.tokenRowCheck(r.Context(), caller, permInboxWrite), notifs) {
 				if err := s.store.AcknowledgeNotification(r.Context(), n.ID); err != nil {
-					writeErrorFromErr(w, err, "Notification")
+					writeStoreErr(w, err, "Notification")
 					return
 				}
 			}
@@ -531,7 +531,7 @@ func (s *Server) handleNotificationRoutes(w http.ResponseWriter, r *http.Request
 	if id != "" && action == "ack" && r.Method == http.MethodPost {
 		notif, err := s.store.GetNotification(r.Context(), id)
 		if err != nil {
-			writeErrorFromErr(w, err, "Notification")
+			writeStoreErr(w, err, "Notification")
 			return
 		}
 		if !caller.ownsNotification(notif) {
@@ -542,7 +542,7 @@ func (s *Server) handleNotificationRoutes(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if err := s.store.AcknowledgeNotification(r.Context(), id); err != nil {
-			writeErrorFromErr(w, err, "Notification")
+			writeStoreErr(w, err, "Notification")
 			return
 		}
 		if !caller.isAgent() &&
@@ -800,7 +800,7 @@ func (s *Server) handleSubscriptionRoutes(w http.ResponseWriter, r *http.Request
 		// Verify ownership
 		sub, err := s.store.GetNotificationSubscription(ctx, subID)
 		if err != nil {
-			writeErrorFromErr(w, err, "Subscription")
+			writeStoreErr(w, err, "Subscription")
 			return
 		}
 		if !caller.ownsSubscription(sub) {
@@ -824,7 +824,7 @@ func (s *Server) handleSubscriptionRoutes(w http.ResponseWriter, r *http.Request
 		req.TriggerActivities = normalizedTriggers
 
 		if err := s.store.UpdateNotificationSubscriptionTriggers(ctx, subID, req.TriggerActivities); err != nil {
-			writeErrorFromErr(w, err, "Subscription")
+			writeStoreErr(w, err, "Subscription")
 			return
 		}
 
@@ -839,7 +839,7 @@ func (s *Server) handleSubscriptionRoutes(w http.ResponseWriter, r *http.Request
 		// Verify ownership before deleting
 		sub, err := s.store.GetNotificationSubscription(ctx, subID)
 		if err != nil {
-			writeErrorFromErr(w, err, "Subscription")
+			writeStoreErr(w, err, "Subscription")
 			return
 		}
 		if !caller.ownsSubscription(sub) {
@@ -851,7 +851,7 @@ func (s *Server) handleSubscriptionRoutes(w http.ResponseWriter, r *http.Request
 		}
 
 		if err := s.store.DeleteNotificationSubscription(ctx, subID); err != nil {
-			writeErrorFromErr(w, err, "Subscription")
+			writeStoreErr(w, err, "Subscription")
 			return
 		}
 
@@ -1134,7 +1134,7 @@ func (s *Server) handleSubscriptionTemplateRoutes(w http.ResponseWriter, r *http
 	case templateID != "" && r.Method == http.MethodDelete:
 		tmpl, err := s.store.GetSubscriptionTemplate(ctx, templateID)
 		if err != nil {
-			writeErrorFromErr(w, err, "Template")
+			writeStoreErr(w, err, "Template")
 			return
 		}
 		if tmpl.CreatedBy != caller.ID {
@@ -1145,7 +1145,7 @@ func (s *Server) handleSubscriptionTemplateRoutes(w http.ResponseWriter, r *http
 			return
 		}
 		if err := s.store.DeleteSubscriptionTemplate(ctx, templateID); err != nil {
-			writeErrorFromErr(w, err, "Template")
+			writeStoreErr(w, err, "Template")
 			return
 		}
 		slog.Info("Subscription template deleted",

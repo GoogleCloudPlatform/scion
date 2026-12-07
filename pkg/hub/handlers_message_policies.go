@@ -371,7 +371,7 @@ func (s *Server) handleProjectMessagePolicies(w http.ResponseWriter, r *http.Req
 	ctx := r.Context()
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Project")
+		writeStoreErr(w, err, "Project")
 		return
 	}
 
@@ -658,7 +658,7 @@ func (s *Server) authorizeMessagePolicyTestSystemOne(
 	ctx := r.Context()
 	needsProjectSecret, err := s.systemOneRuleMayReadProjectSecret(ctx, project.ID, rawSystemOneRule)
 	if err != nil {
-		writeErrorFromErr(w, err, "System One instance")
+		writeStoreErr(w, err, "System One instance")
 		return false
 	}
 	if !needsProjectSecret {
@@ -901,7 +901,7 @@ func (s *Server) validateOwnProjectAgentIDs(
 					map[string]interface{}{"field": field, "agent_id": agentID})
 				return nil, false
 			}
-			writeErrorFromErr(w, err, "Agent")
+			writeStoreErr(w, err, "Agent")
 			return nil, false
 		}
 		if ag.ProjectID != projectID {
@@ -970,7 +970,7 @@ func (s *Server) handleListMessagePolicies(w http.ResponseWriter, r *http.Reques
 			writeInvalidCursor(w)
 			return
 		}
-		writeErrorFromErr(w, err, "Message policies")
+		writeStoreErr(w, err, "Message policies")
 		return
 	}
 
@@ -991,7 +991,7 @@ func (s *Server) handleListMessagePolicies(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleGetMessagePolicy(w http.ResponseWriter, r *http.Request, project *store.Project, policyRef string) {
 	pol, err := s.resolveProjectMessagePolicy(r.Context(), project.ID, policyRef)
 	if err != nil {
-		writeErrorFromErr(w, err, "Message policy")
+		writeStoreErr(w, err, "Message policy")
 		return
 	}
 	writeJSON(w, http.StatusOK, toMessagePolicyResponse(*pol, s.chainAuthoringScope(), false))
@@ -1237,7 +1237,7 @@ func (s *Server) handleCreateMessagePolicy(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, store.ErrInvalidInput):
 			ValidationError(w, err.Error(), nil)
 		default:
-			writeErrorFromErr(w, err, "Message policy")
+			writeStoreErr(w, err, "Message policy")
 		}
 		return
 	}
@@ -1262,7 +1262,7 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	existing, err := s.resolveProjectMessagePolicy(ctx, project.ID, policyRef)
 	if err != nil {
-		writeErrorFromErr(w, err, "Message policy")
+		writeStoreErr(w, err, "Message policy")
 		return
 	}
 
@@ -1405,7 +1405,7 @@ func (s *Server) handlePatchMessagePolicy(w http.ResponseWriter, r *http.Request
 		case errors.Is(err, store.ErrInvalidInput):
 			ValidationError(w, err.Error(), nil)
 		default:
-			writeErrorFromErr(w, err, "Message policy")
+			writeStoreErr(w, err, "Message policy")
 		}
 		return
 	}
@@ -1441,12 +1441,12 @@ func (s *Server) handleDeleteMessagePolicy(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	existing, err := s.resolveProjectMessagePolicy(ctx, project.ID, policyRef)
 	if err != nil {
-		writeErrorFromErr(w, err, "Message policy")
+		writeStoreErr(w, err, "Message policy")
 		return
 	}
 
 	if err := s.store.DeleteMessagePolicy(ctx, existing.ID); err != nil {
-		writeErrorFromErr(w, err, "Message policy")
+		writeStoreErr(w, err, "Message policy")
 		return
 	}
 
@@ -1479,7 +1479,7 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		var err error
 		stored, err = s.resolveProjectMessagePolicy(ctx, project.ID, policyRef)
 		if err != nil {
-			writeErrorFromErr(w, err, "Message policy")
+			writeStoreErr(w, err, "Message policy")
 			return
 		}
 	}
@@ -1960,7 +1960,7 @@ func (s *Server) handleListMessagePolicyDecisions(w http.ResponseWriter, r *http
 	if policyRef != "" {
 		pol, err := s.resolveProjectMessagePolicy(ctx, project.ID, policyRef)
 		if err != nil {
-			writeErrorFromErr(w, err, "Message policy")
+			writeStoreErr(w, err, "Message policy")
 			return
 		}
 		filter.PolicyID = pol.ID
@@ -1974,11 +1974,11 @@ func (s *Server) handleListMessagePolicyDecisions(w http.ResponseWriter, r *http
 				if parsedID, parseErr := uuid.Parse(qPolicy); parseErr == nil && parsedID != uuid.Nil && len(qPolicy) == 36 {
 					filter.PolicyID = parsedID.String()
 				} else {
-					writeErrorFromErr(w, err, "Message policy")
+					writeStoreErr(w, err, "Message policy")
 					return
 				}
 			} else {
-				writeErrorFromErr(w, err, "Message policy")
+				writeStoreErr(w, err, "Message policy")
 				return
 			}
 		} else {
@@ -2027,7 +2027,7 @@ func (s *Server) handleListMessagePolicyDecisions(w http.ResponseWriter, r *http
 			writeInvalidCursor(w)
 			return
 		}
-		writeErrorFromErr(w, err, "Message policy decisions")
+		writeStoreErr(w, err, "Message policy decisions")
 		return
 	}
 

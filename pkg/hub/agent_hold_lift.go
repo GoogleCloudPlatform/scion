@@ -61,7 +61,7 @@ func (s *Server) handleAgentHoldLift(w http.ResponseWriter, r *http.Request, age
 
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Agent")
+		writeStoreErr(w, err, "Agent")
 		return
 	}
 

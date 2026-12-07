@@ -190,7 +190,7 @@ func (s *Server) handleAgentAcknowledgeMounts(w http.ResponseWriter, r *http.Req
 
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Agent")
+		writeStoreErr(w, err, "Agent")
 		return
 	}
 
@@ -226,7 +226,7 @@ func (s *Server) handleAgentAcknowledgeMounts(w http.ResponseWriter, r *http.Req
 				return
 			}
 		}
-		writeErrorFromErr(w, err, "Agent")
+		writeStoreErr(w, err, "Agent")
 		return
 	}
 	if resp == nil {

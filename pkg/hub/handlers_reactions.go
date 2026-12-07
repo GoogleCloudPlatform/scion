@@ -144,7 +144,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 				Forbidden(w)
 				return
 			}
-			writeErrorFromErr(w, err, "Message")
+			writeStoreErr(w, err, "Message")
 			return
 		}
 	}
@@ -173,7 +173,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			NotFound(w, "Message")
 			return
 		}
-		writeErrorFromErr(w, err, "Message")
+		writeStoreErr(w, err, "Message")
 		return
 	}
 	if conv.DeletedAt != nil {
@@ -218,7 +218,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			if readErr := s.checkGroupConversationAccess(ctx, agentIdent, conv, ActionRead); readErr != nil {
 				var denial *convReadDenial
 				if errors.As(readErr, &denial) && denial.storeErr != nil {
-					writeErrorFromErr(w, denial.storeErr, "Message")
+					writeStoreErr(w, denial.storeErr, "Message")
 					return
 				}
 				NotFound(w, "Message")
@@ -226,7 +226,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			}
 			access, policyErr := s.agentThreadPostPolicy(ctx, agent, conv.ID)
 			if policyErr != nil {
-				writeErrorFromErr(w, policyErr, "Message")
+				writeStoreErr(w, policyErr, "Message")
 				return
 			}
 			if !access.Can(ChatActionReact) {
@@ -276,7 +276,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			NotFound(w, "Message")
 			return
 		}
-		writeErrorFromErr(w, err, "Message")
+		writeStoreErr(w, err, "Message")
 		return
 	}
 	if targetMsg == nil || targetMsg.ConversationID != conv.ID {
@@ -411,7 +411,7 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			writeError(w, http.StatusBadRequest, "invalid_target",
 				"cannot react to a reaction message", nil)
 		default:
-			writeErrorFromErr(w, err, "Message")
+			writeStoreErr(w, err, "Message")
 		}
 		return
 	}
@@ -637,7 +637,7 @@ func (s *Server) handleGetConversationMessageReactions(w http.ResponseWriter, r 
 
 	detail, err := rs.GetMessageReactionDetail(ctx, msg.ID, viewerKind, viewerID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Message")
+		writeStoreErr(w, err, "Message")
 		return
 	}
 	if detail.Items == nil {
