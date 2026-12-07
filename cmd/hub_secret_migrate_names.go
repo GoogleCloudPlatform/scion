@@ -618,9 +618,9 @@ func migrateOneCandidate(ctx context.Context, backend *secret.GCPBackend, c migr
 				// Propagated as-is; runMigrateNames reports this as a
 				// distinct CONFLICT outcome (round-5 review finding 2) rather
 				// than a generic ERROR, since the advice differs (see the
-				// CONFLICT line in runMigrateNames: a diagnostic re-run
-				// without --delete-legacy, then re-set directly for a true
-				// conflict).
+				// CONFLICT line in runMigrateNames: further re-runs will not
+				// detect or repair it, so verify or re-set the secret directly
+				// to its intended value).
 				return false, err
 			default:
 				return false, fmt.Errorf("failed to migrate/repair (check the hub's IAM grant on the legacy name): %w", err)

@@ -1534,6 +1534,7 @@ func TestMigrateNames_NoStoredRefPermissionDeniedConsistentWithDeleteLegacy(t *t
 				assert.NoError(t, err, "mode=%s output:\n%s", mode.label, out.String())
 				assert.NotContains(t, out.String(), "ERROR", "mode=%s", mode.label)
 				assert.NotContains(t, out.String(), "DELETED LEGACY", "mode=%s", mode.label)
+				assert.NotContains(t, out.String(), "DELETE LEGACY", "mode=%s", mode.label)
 			}
 
 			// Fail-closed: record and legacy secret untouched.

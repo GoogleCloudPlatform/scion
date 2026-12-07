@@ -3194,6 +3194,203 @@ func TestGCPBackend_RepairRef_ConcurrentDeleteDuringCopyIsConflict(t *testing.T)
 	}
 }
 
+// repairRefHookStore wraps a store.SecretStore to trigger deterministic
+// interleavings on specific GetSecret or UpdateSecretRefIfMatches calls.
+type repairRefHookStore struct {
+	store.SecretStore
+	mu           sync.Mutex
+	getCalls     int
+	casCalls     int
+	beforeGet    map[int]func()
+	beforeUpdate map[int]func()
+}
+
+func (s *repairRefHookStore) GetSecret(ctx context.Context, key, scope, scopeID string) (*store.Secret, error) {
+	s.mu.Lock()
+	s.getCalls++
+	n := s.getCalls
+	fn := s.beforeGet[n]
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return s.SecretStore.GetSecret(ctx, key, scope, scopeID)
+}
+
+func (s *repairRefHookStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, cond store.SecretRefCondition, newRef string) (bool, error) {
+	s.mu.Lock()
+	s.casCalls++
+	n := s.casCalls
+	fn := s.beforeUpdate[n]
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return s.SecretStore.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, cond, newRef)
+}
+
+// TestGCPBackend_RepairRef_WrotePrefixedCarriedAcrossRetries verifies that once
+// an earlier attempt in planOrRepairRef has written a version to the prefixed
+// name, later retry attempts still fail closed with ErrConflictingWrite if the
+// record's SecretRef moves to the prefixed name or the record disappears.
+func TestGCPBackend_RepairRef_WrotePrefixedCarriedAcrossRetries(t *testing.T) {
+	t.Run("prefixed ref observed on retry initial read", func(t *testing.T) {
+		backend, mock, _, prefixedName, _ := sprev6Seed(t)
+		ctx := context.Background()
+
+		// Attempt 1 writes prefixedName, then a metadata edit causes a CAS miss
+		// and retry (GetSecret #1 initial, #2 recheck, #3 CAS-miss re-read).
+		// Right before attempt 2's initial GetSecret (#4), a concurrent Set
+		// moves SecretRef to prefixedRef.
+		hookedSM := &addHookSMClient{mockSMClient: mock, match: prefixedName}
+		hookedSM.hook = func() {
+			d := "meta-bump"
+			if _, err := backend.store.UpdateSecretMeta(ctx, "API_KEY", ScopeUser, "user-1", &store.SecretMetaUpdate{Description: &d}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hookedStore := &repairRefHookStore{
+			SecretStore: backend.store,
+			beforeGet: map[int]func(){
+				4: func() {
+					if _, _, err := backend.Set(ctx, &SetSecretInput{
+						Name: "API_KEY", Value: "v2", Scope: ScopeUser, ScopeID: "user-1",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		}
+		hb := NewGCPBackendWithClient(hookedStore, hookedSM, backend.projectID, backend.hubID)
+		action, err := hb.RepairRefToPrefixed(ctx, "API_KEY", ScopeUser, "user-1")
+		if !errors.Is(err, ErrConflictingWrite) {
+			t.Fatalf("expected ErrConflictingWrite when retry observes prefixedRef after earlier write, got action=%q err=%v", action, err)
+		}
+	})
+
+	t.Run("record deleted before retry initial read", func(t *testing.T) {
+		backend, mock, _, prefixedName, _ := sprev6Seed(t)
+		ctx := context.Background()
+
+		hookedSM := &addHookSMClient{mockSMClient: mock, match: prefixedName}
+		hookedSM.hook = func() {
+			d := "meta-bump"
+			if _, err := backend.store.UpdateSecretMeta(ctx, "API_KEY", ScopeUser, "user-1", &store.SecretMetaUpdate{Description: &d}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hookedStore := &repairRefHookStore{
+			SecretStore: backend.store,
+			beforeGet: map[int]func(){
+				4: func() {
+					if err := backend.store.DeleteSecret(ctx, "API_KEY", ScopeUser, "user-1"); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		}
+		hb := NewGCPBackendWithClient(hookedStore, hookedSM, backend.projectID, backend.hubID)
+		action, err := hb.RepairRefToPrefixed(ctx, "API_KEY", ScopeUser, "user-1")
+		if !errors.Is(err, ErrConflictingWrite) {
+			t.Fatalf("expected ErrConflictingWrite when record disappears before retry initial read, got action=%q err=%v", action, err)
+		}
+	})
+
+	t.Run("record deleted before retry pre-write recheck", func(t *testing.T) {
+		backend, mock, _, prefixedName, _ := sprev6Seed(t)
+		ctx := context.Background()
+
+		hookedSM := &addHookSMClient{mockSMClient: mock, match: prefixedName}
+		hookedSM.hook = func() {
+			d := "meta-bump"
+			if _, err := backend.store.UpdateSecretMeta(ctx, "API_KEY", ScopeUser, "user-1", &store.SecretMetaUpdate{Description: &d}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hookedStore := &repairRefHookStore{
+			SecretStore: backend.store,
+			beforeGet: map[int]func(){
+				5: func() {
+					if err := backend.store.DeleteSecret(ctx, "API_KEY", ScopeUser, "user-1"); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		}
+		hb := NewGCPBackendWithClient(hookedStore, hookedSM, backend.projectID, backend.hubID)
+		action, err := hb.RepairRefToPrefixed(ctx, "API_KEY", ScopeUser, "user-1")
+		if !errors.Is(err, ErrConflictingWrite) {
+			t.Fatalf("expected ErrConflictingWrite when record disappears before retry recheck, got action=%q err=%v", action, err)
+		}
+	})
+
+	t.Run("CAS miss on repaired retry after earlier prefixed write", func(t *testing.T) {
+		backend, mock, _, prefixedName, _ := sprev6Seed(t)
+		ctx := context.Background()
+
+		hookedSM := &addHookSMClient{mockSMClient: mock, match: prefixedName}
+		hookedSM.hook = func() {
+			d := "meta-bump"
+			if _, err := backend.store.UpdateSecretMeta(ctx, "API_KEY", ScopeUser, "user-1", &store.SecretMetaUpdate{Description: &d}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Attempt 2 selects action=RefRepairRepaired because attempt 1 already
+		// wrote v1 to prefixedName. Right before attempt 2's CAS (#2), a
+		// concurrent Set moves SecretRef to prefixedRef.
+		hookedStore := &repairRefHookStore{
+			SecretStore: backend.store,
+			beforeUpdate: map[int]func(){
+				2: func() {
+					if _, _, err := backend.Set(ctx, &SetSecretInput{
+						Name: "API_KEY", Value: "v2", Scope: ScopeUser, ScopeID: "user-1",
+					}); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		}
+		hb := NewGCPBackendWithClient(hookedStore, hookedSM, backend.projectID, backend.hubID)
+		action, err := hb.RepairRefToPrefixed(ctx, "API_KEY", ScopeUser, "user-1")
+		if !errors.Is(err, ErrConflictingWrite) {
+			t.Fatalf("expected ErrConflictingWrite when repaired retry loses CAS to prefixedRef after earlier write, got action=%q err=%v", action, err)
+		}
+	})
+}
+
+// TestGCPBackend_RepairRef_DeleteAndRecreateNewIDDuringCopyIsConflict verifies
+// that if the DB record is deleted and re-created under a new row ID with a
+// non-prefixed ref after a prefixed write, the CAS-miss re-read fails closed
+// with ErrConflictingWrite instead of retrying against the new row.
+func TestGCPBackend_RepairRef_DeleteAndRecreateNewIDDuringCopyIsConflict(t *testing.T) {
+	backend, mock, _, prefixedName, _ := sprev6Seed(t)
+	ctx := context.Background()
+	newRowID := tid("sprev6-recreated")
+	hooked := &addHookSMClient{mockSMClient: mock, match: prefixedName}
+	hooked.hook = func() {
+		if err := backend.store.DeleteSecret(ctx, "API_KEY", ScopeUser, "user-1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := backend.store.CreateSecret(ctx, &store.Secret{
+			ID: newRowID, Key: "API_KEY", Scope: ScopeUser, ScopeID: "user-1", SecretRef: "",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hb := NewGCPBackendWithClient(backend.store, hooked, backend.projectID, backend.hubID)
+	action, err := hb.RepairRefToPrefixed(ctx, "API_KEY", ScopeUser, "user-1")
+	if !errors.Is(err, ErrConflictingWrite) {
+		t.Fatalf("expected ErrConflictingWrite when row identity changes after prefixed write, got action=%q err=%v", action, err)
+	}
+	got, gerr := backend.store.GetSecret(ctx, "API_KEY", ScopeUser, "user-1")
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if got.ID != newRowID || got.SecretRef != "" {
+		t.Fatalf("expected recreated row to remain untouched (ID=%q SecretRef=%q), got ID=%q SecretRef=%q", newRowID, "", got.ID, got.SecretRef)
+	}
+}
+
 // TestGCPBackend_CanDeleteLegacy_StoredRefAndReadableLegacyGuards confirms the
 // safety boundaries around ptone/scion#2254 item 6:
 //  1. A stored gcpsm: legacy ref with PermissionDenied on the legacy name
