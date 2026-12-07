@@ -137,7 +137,7 @@ func TestHarnessConfigBootstrap_StoresCollectedHarnessOrFails(t *testing.T) {
 	t.Run("derived harness replaces the placeholder", func(t *testing.T) {
 		srv, s, _ := testTemplateBootstrapServer(t)
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": "harness: gemini-cli\n"})
-		if _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "my-config", dir, store.HarnessConfigScopeGlobal, "", "", false); err != nil {
+		if _, _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "my-config", dir, store.HarnessConfigScopeGlobal, "", "", false); err != nil {
 			t.Fatalf("bootstrap: %v", err)
 		}
 		hc := harnessConfigsByName(t, s)["my-config"]
@@ -150,7 +150,7 @@ func TestHarnessConfigBootstrap_StoresCollectedHarnessOrFails(t *testing.T) {
 		// Validation before collection (LoadHarnessConfigDir) would refuse
 		// this file; it stands for a config.yaml changed after it.
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": "image: example:latest\n"})
-		_, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "my-config", dir, store.HarnessConfigScopeGlobal, "", "", false)
+		_, _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "my-config", dir, store.HarnessConfigScopeGlobal, "", "", false)
 		if err == nil || !strings.Contains(err.Error(), "sets no harness") {
 			t.Fatalf("bootstrap error = %v, want the no-harness refusal", err)
 		}
@@ -170,7 +170,7 @@ func TestHarnessConfigBootstrap_StoresCollectedHarnessOrFails(t *testing.T) {
 		if _, err := config.LoadHarnessConfigDir(dir); err != nil {
 			t.Fatalf("validation before collection: %v", err)
 		}
-		if _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "my-config", dir, store.HarnessConfigScopeGlobal, "", "", false); err != nil {
+		if _, _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "my-config", dir, store.HarnessConfigScopeGlobal, "", "", false); err != nil {
 			t.Fatalf("bootstrap: %v", err)
 		}
 		hc := harnessConfigsByName(t, s)["my-config"]
@@ -197,7 +197,7 @@ func TestHarnessConfigImport_NameFromConfigMustMatchCollected(t *testing.T) {
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": "harness: claude\nname: cfg-a\n"})
 		rs := srv.harnessConfigStore("claude")
 		rs.requireConfigName()
-		if _, err := rs.Bootstrap(context.Background(), "cfg-a", dir, store.HarnessConfigScopeGlobal, "", "", true); err != nil {
+		if _, _, err := rs.Bootstrap(context.Background(), "cfg-a", dir, store.HarnessConfigScopeGlobal, "", "", true); err != nil {
 			t.Fatalf("bootstrap: %v", err)
 		}
 		if _, ok := harnessConfigsByName(t, s)["cfg-a"]; !ok {
@@ -212,7 +212,7 @@ func TestHarnessConfigImport_NameFromConfigMustMatchCollected(t *testing.T) {
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": big})
 		rs := srv.harnessConfigStore("claude")
 		rs.requireConfigName()
-		if _, err := rs.Bootstrap(context.Background(), "cfg-big", dir, store.HarnessConfigScopeGlobal, "", "", true); err != nil {
+		if _, _, err := rs.Bootstrap(context.Background(), "cfg-big", dir, store.HarnessConfigScopeGlobal, "", "", true); err != nil {
 			t.Fatalf("bootstrap: %v", err)
 		}
 		if hc, ok := harnessConfigsByName(t, s)["cfg-big"]; !ok || hc.Status != store.HarnessConfigStatusActive {
@@ -225,7 +225,7 @@ func TestHarnessConfigImport_NameFromConfigMustMatchCollected(t *testing.T) {
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": big})
 		rs := srv.harnessConfigStore("claude")
 		rs.requireConfigName()
-		_, err := rs.Bootstrap(context.Background(), "cfg-big", dir, store.HarnessConfigScopeGlobal, "", "", true)
+		_, _, err := rs.Bootstrap(context.Background(), "cfg-big", dir, store.HarnessConfigScopeGlobal, "", "", true)
 		if err == nil || !strings.Contains(err.Error(), `names it "cfg-other"`) {
 			t.Fatalf("bootstrap error = %v, want the name mismatch refusal naming cfg-other", err)
 		}
@@ -238,7 +238,7 @@ func TestHarnessConfigImport_NameFromConfigMustMatchCollected(t *testing.T) {
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": "harness: [unclosed\n"})
 		rs := srv.harnessConfigStore("claude")
 		rs.requireConfigName()
-		_, err := rs.Bootstrap(context.Background(), "cfg-a", dir, store.HarnessConfigScopeGlobal, "", "", true)
+		_, _, err := rs.Bootstrap(context.Background(), "cfg-a", dir, store.HarnessConfigScopeGlobal, "", "", true)
 		if err == nil || !strings.Contains(err.Error(), "does not parse") {
 			t.Fatalf("bootstrap error = %v, want the parse refusal", err)
 		}
@@ -251,7 +251,7 @@ func TestHarnessConfigImport_NameFromConfigMustMatchCollected(t *testing.T) {
 		dir := writeCollectedTestTree(t, map[string]string{"config.yaml": "harness: claude\nname: cfg-b\n"})
 		rs := srv.harnessConfigStore("claude")
 		rs.requireConfigName()
-		_, err := rs.Bootstrap(context.Background(), "cfg-a", dir, store.HarnessConfigScopeGlobal, "", "", true)
+		_, _, err := rs.Bootstrap(context.Background(), "cfg-a", dir, store.HarnessConfigScopeGlobal, "", "", true)
 		if err == nil || !strings.Contains(err.Error(), "names it") {
 			t.Fatalf("bootstrap error = %v, want the name mismatch refusal", err)
 		}
@@ -267,7 +267,7 @@ func TestHarnessConfigImport_NameFromConfigMustMatchCollected(t *testing.T) {
 func TestHarnessConfigBootstrap_MissingConfigYAMLRefused(t *testing.T) {
 	srv, s, _ := testTemplateBootstrapServer(t)
 	dir := filepath.Join(writeCollectedTestTree(t, map[string]string{"claude-missing/home/.rc": "# rc\n"}), "claude-missing")
-	_, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "claude-missing", dir, store.HarnessConfigScopeGlobal, "", "", false)
+	_, _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "claude-missing", dir, store.HarnessConfigScopeGlobal, "", "", false)
 	if err == nil || !strings.Contains(err.Error(), "no config.yaml was collected") {
 		t.Fatalf("bootstrap error = %v, want the missing config.yaml refusal", err)
 	}
@@ -289,7 +289,7 @@ func TestHarnessConfigBootstrap_LinkedConfigYAMLRefused(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "config.yaml"), filepath.Join(dir, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "claude-probe", dir, store.HarnessConfigScopeGlobal, "", "", false)
+	_, _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "claude-probe", dir, store.HarnessConfigScopeGlobal, "", "", false)
 	if err == nil || !strings.Contains(err.Error(), "no config.yaml was collected") {
 		t.Fatalf("bootstrap error = %v, want the uncollected config.yaml refusal", err)
 	}
@@ -315,7 +315,7 @@ func TestBundledHarnessConfigBootstrap_LinkBeforeNormalizeRefused(t *testing.T) 
 	}
 	rs := srv.harnessConfigStore("claude")
 	rs.within, rs.withinPath = pcd, "harness-configs/probe"
-	_, err := rs.Bootstrap(context.Background(), "probe", filepath.Join(parent, "harness-configs", "probe"), store.HarnessConfigScopeGlobal, "", "", false)
+	_, _, err := rs.Bootstrap(context.Background(), "probe", filepath.Join(parent, "harness-configs", "probe"), store.HarnessConfigScopeGlobal, "", "", false)
 	if err == nil {
 		t.Fatal("bootstrap through a linked harness-configs directory succeeded")
 	}

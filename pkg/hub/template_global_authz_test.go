@@ -526,7 +526,7 @@ func TestGlobalTemplateCreate_StampsCreatedByNotOwner(t *testing.T) {
 		"scion-agent.yaml": "default_harness_config: claude\n",
 		"README.md":        "# Imported\n",
 	})
-	_, err = srv.templateStore().Bootstrap(importCtx, "prov-imported-global", importedDir, store.TemplateScopeGlobal, "", "https://github.com/acme/repo/tree/main/templates", true)
+	_, _, err = srv.templateStore().Bootstrap(importCtx, "prov-imported-global", importedDir, store.TemplateScopeGlobal, "", "https://github.com/acme/repo/tree/main/templates", true)
 	require.NoError(t, err)
 	storedImported, err := s.GetTemplateBySlug(ctx, "prov-imported-global", store.TemplateScopeGlobal, "")
 	require.NoError(t, err)

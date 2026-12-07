@@ -95,7 +95,7 @@ func TestTemplateSourceCommit_WriterMatrix(t *testing.T) {
 
 		rs := srv.templateStore()
 		rs.setSourceCommit(commit1)
-		_, err := rs.Bootstrap(ctx, name, dir, store.TemplateScopeGlobal, "", sourceURL, false)
+		_, _, err := rs.Bootstrap(ctx, name, dir, store.TemplateScopeGlobal, "", sourceURL, false)
 		require.NoError(t, err)
 
 		tmpl, err := s.GetTemplateBySlug(ctx, name, store.TemplateScopeGlobal, "")
@@ -111,7 +111,7 @@ func TestTemplateSourceCommit_WriterMatrix(t *testing.T) {
 
 		rs := srv.templateStore()
 		rs.setSourceCommit(commit2)
-		changed, err := rs.Bootstrap(ctx, tmpl.Name, dir, store.TemplateScopeGlobal, "", sourceURL, false)
+		changed, _, err := rs.Bootstrap(ctx, tmpl.Name, dir, store.TemplateScopeGlobal, "", sourceURL, false)
 		require.NoError(t, err)
 		assert.True(t, changed)
 
@@ -131,7 +131,7 @@ func TestTemplateSourceCommit_WriterMatrix(t *testing.T) {
 		fault.Arm()
 		rs := srv.templateStore()
 		rs.setSourceCommit(commit2)
-		_, err := rs.Bootstrap(ctx, tmpl.Name, dir, store.TemplateScopeGlobal, "", sourceURL, false)
+		_, _, err := rs.Bootstrap(ctx, tmpl.Name, dir, store.TemplateScopeGlobal, "", sourceURL, false)
 		require.NoError(t, err)
 
 		got, err := s.GetTemplate(ctx, tmpl.ID)
@@ -238,7 +238,7 @@ func TestTemplateSourceCommit_WriterMatrix(t *testing.T) {
 		srv, s, _ := testTemplateBootstrapServer(t)
 		tmpl, dir := seedFromGitHub(t, srv, s, "tpl-non-gh")
 
-		_, err := srv.templateStore().Bootstrap(ctx, tmpl.Name, dir, store.TemplateScopeGlobal, "", "", true)
+		_, _, err := srv.templateStore().Bootstrap(ctx, tmpl.Name, dir, store.TemplateScopeGlobal, "", "", true)
 		require.NoError(t, err)
 
 		got, err := s.GetTemplate(ctx, tmpl.ID)
@@ -259,7 +259,7 @@ func TestResolveDerivedConfig_RecordsTemplateProvenance(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte("schema_version: \"1\"\ndefault_harness_config: claude\n"), 0o644))
 	rs := srv.templateStore()
 	rs.setSourceCommit(commit1)
-	_, err := rs.Bootstrap(ctx, "dev", dir, store.TemplateScopeGlobal, "", sourceURL, true)
+	_, _, err := rs.Bootstrap(ctx, "dev", dir, store.TemplateScopeGlobal, "", sourceURL, true)
 	require.NoError(t, err)
 
 	tmpl, err := s.GetTemplateBySlug(ctx, "dev", store.TemplateScopeGlobal, "")
@@ -281,7 +281,7 @@ func TestResolveDerivedConfig_RecordsTemplateProvenance(t *testing.T) {
 	// Refreshing the template to a newer commit must not alter the agent's recorded provenance.
 	rs2 := srv.templateStore()
 	rs2.setSourceCommit(commit2)
-	_, err = rs2.Bootstrap(ctx, "dev", dir, store.TemplateScopeGlobal, "", sourceURL, true)
+	_, _, err = rs2.Bootstrap(ctx, "dev", dir, store.TemplateScopeGlobal, "", sourceURL, true)
 	require.NoError(t, err)
 
 	refreshed, err := s.GetTemplate(ctx, tmpl.ID)
