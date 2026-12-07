@@ -38,12 +38,17 @@ func harnessConfigNameAllowed(v string) bool {
 
 // createRequestHarnessConfigAllowed reports whether every harness-config
 // name an agent create request carries (the top-level field and the
-// inline config's) is accepted (harnessConfigNameAllowed).
+// inline config's harness_config / default_harness_config) is accepted
+// (harnessConfigNameAllowed).
 func createRequestHarnessConfigAllowed(req *CreateAgentRequest) bool {
 	if !harnessConfigNameAllowed(req.HarnessConfig) {
 		return false
 	}
-	return req.Config == nil || harnessConfigNameAllowed(req.Config.HarnessConfig)
+	if req.Config == nil {
+		return true
+	}
+	return harnessConfigNameAllowed(req.Config.HarnessConfig) &&
+		harnessConfigNameAllowed(req.Config.DefaultHarnessConfig)
 }
 
 // Default tiers named by dropUnusableDefaultHarnessConfig's warning.
