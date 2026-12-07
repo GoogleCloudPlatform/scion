@@ -378,7 +378,6 @@ func verifyHubConnectivity(ctx context.Context, log *slog.Logger, minter *identi
 	log.Info("hub-verify: signing key fingerprint",
 		"key_len", len(signingKey),
 		"sha256_prefix", hex.EncodeToString(keyHash[:8]),
-		"key_b64_sample", base64.StdEncoding.EncodeToString(signingKey)[:min(12, len(signingKey))],
 	)
 
 	// Step 4: Make an HTTP-level request to confirm connectivity & auth,
