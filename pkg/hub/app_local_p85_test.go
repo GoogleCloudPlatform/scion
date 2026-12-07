@@ -56,10 +56,9 @@ func writeLocalAppTree(t *testing.T, dir, version, promptBody string, withBin bo
 		"  path: true\n" +
 		"templates:\n" +
 		"  - slug: worker\n" +
-		"    path: templates/worker\n" +
-		"    harness: claude\n"
+		"    path: templates/worker\n"
 	mustWrite("scion-project.yaml", manifest, 0o644)
-	mustWrite("templates/worker/scion-agent.yaml", "harness: claude\n", 0o644)
+	mustWrite("templates/worker/scion-agent.yaml", "default_harness_config: claude\n", 0o644)
 	mustWrite("templates/worker/system-prompt.md", promptBody, 0o644)
 	mustWrite("files/readme.txt", "hello "+version+"\n", 0o644)
 	// .git must be skipped cleanly in source mode.
@@ -178,11 +177,12 @@ func TestProjectApp_LocalSyncAndHostedRefusal_P85(t *testing.T) {
 	}
 
 	installRec := doAppJSONRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
-		DryRun:         false,
-		SourceURL:      appDir,
-		Name:           "Local App Demo",
-		Slug:           "local-app-demo",
-		ExpectedDigest: dryPlan.SnapshotDigest,
+		DryRun:                       false,
+		SourceURL:                    appDir,
+		Name:                         "Local App Demo",
+		Slug:                         "local-app-demo",
+		ExpectedDigest:               dryPlan.SnapshotDigest,
+		AcknowledgeExecutableContent: true,
 		Application: &projecttransfer.ApplicationImportOptions{
 			Bind:       true,
 			SourceKind: store.AppSourceKindLocal,
@@ -492,11 +492,12 @@ func TestProjectApp_LocalPathContainment_P85(t *testing.T) {
 	_ = json.Unmarshal(dryRec.Body.Bytes(), &plan)
 
 	instRec := doAppJSONRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
-		DryRun:         false,
-		SourceURL:      realDir,
-		Name:           "Sync Containment",
-		Slug:           "sync-containment",
-		ExpectedDigest: plan.SnapshotDigest,
+		DryRun:                       false,
+		SourceURL:                    realDir,
+		Name:                         "Sync Containment",
+		Slug:                         "sync-containment",
+		ExpectedDigest:               plan.SnapshotDigest,
+		AcknowledgeExecutableContent: true,
 		Application: &projecttransfer.ApplicationImportOptions{
 			Bind:       true,
 			SourceKind: store.AppSourceKindLocal,
