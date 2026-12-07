@@ -3265,14 +3265,6 @@ func (r *CloudRunSandboxRuntime) PullImage(ctx context.Context, image string) er
 	return nil
 }
 
-// Sync is a no-op — the filesystem is shared via bind mounts. The
-// sandbox uses --rootfs / (the launcher's filesystem) and the /scion
-// bind mount makes writes visible to both sides. There is nothing
-// additional to synchronise.
-func (r *CloudRunSandboxRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-	return nil
-}
-
 func (r *CloudRunSandboxRuntime) Exec(ctx context.Context, id string, cmd []string) (string, error) {
 	// sandbox exec has no --user flag; the process runs as the sandbox's
 	// configured user (which is the scion user via the omni-image entrypoint).

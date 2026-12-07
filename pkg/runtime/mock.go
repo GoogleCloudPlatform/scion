@@ -33,7 +33,6 @@ type MockRuntime struct {
 	ImageIDFunc          func(ctx context.Context, image string) (string, error)
 	RemoveImageFunc      func(ctx context.Context, image string) error
 	PullImageFunc        func(ctx context.Context, image string) error
-	SyncFunc             func(ctx context.Context, id string, direction SyncDirection) error
 	ExecFunc             func(ctx context.Context, id string, cmd []string) (string, error)
 	ExecWithStdinFunc    func(ctx context.Context, id string, cmd []string, stdin io.Reader) (string, error)
 	GetWorkspacePathFunc func(ctx context.Context, id string) (string, error)
@@ -129,18 +128,6 @@ func (m *MockRuntime) PullImage(ctx context.Context, image string) error {
 		return m.PullImageFunc(ctx, image)
 	}
 	return nil
-}
-
-func (m *MockRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-
-	if m.SyncFunc != nil {
-
-		return m.SyncFunc(ctx, id, direction)
-
-	}
-
-	return nil
-
 }
 
 func (m *MockRuntime) Exec(ctx context.Context, id string, cmd []string) (string, error) {

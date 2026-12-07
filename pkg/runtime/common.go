@@ -40,7 +40,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
-	"github.com/GoogleCloudPlatform/scion/pkg/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
@@ -1957,49 +1956,6 @@ func findContainerAgent(agents []api.AgentInfo, id string) (*api.AgentInfo, erro
 		}
 	}
 	return nil, nil
-}
-
-func syncGCSVolumes(ctx context.Context, encoded string, direction SyncDirection) error {
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return fmt.Errorf("failed to decode gcs volume info: %w", err)
-	}
-
-	var volumes []gcsVolumeInfo
-	if err := json.Unmarshal(decoded, &volumes); err != nil {
-		return fmt.Errorf("failed to parse gcs volume info: %w", err)
-	}
-
-	for _, volume := range volumes {
-		if volume.Source == "" {
-			continue
-		}
-		// volume.Source is read back from a persisted label on every sync,
-		// not just checked once when the agent started: validate it the
-		// same way every other workspace source is, since nothing upstream
-		// of this decode re-derives or re-checks it. No per-project root is
-		// available at this call site, so only the universal floors apply
-		// (refusing '/', $HOME, ~/.scion outside its own allow list, and
-		// the other critical-system-path and ancestor refusals).
-		resolvedSource, err := ValidateWorkspaceSource(volume.Source, "")
-		if err != nil {
-			return fmt.Errorf("invalid GCS volume source: %w", err)
-		}
-		volume.Source = resolvedSource
-		switch direction {
-		case SyncTo:
-			if err := gcp.SyncToGCS(ctx, volume.Source, volume.Bucket, volume.Prefix); err != nil {
-				return fmt.Errorf("failed to sync to GCS: %w", err)
-			}
-		case SyncFrom:
-			if err := gcp.SyncFromGCS(ctx, volume.Bucket, volume.Prefix, volume.Source); err != nil {
-				return fmt.Errorf("failed to sync from GCS: %w", err)
-			}
-		default:
-			return fmt.Errorf("sync direction must be specified for GCS volumes")
-		}
-	}
-	return nil
 }
 
 func appendContainerResourceArgs(args []string, resources *api.ResourceSpec) ([]string, error) {

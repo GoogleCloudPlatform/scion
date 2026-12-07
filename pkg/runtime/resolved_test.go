@@ -282,15 +282,6 @@ func TestContainerExec_SharedPrefixRoutingAndAmbiguity(t *testing.T) {
 					t.Fatalf("Attach error = %v, want ErrAmbiguousContainerID", err)
 				}
 			})
-
-			t.Run(tc.name+"/Sync/ambiguous_prefix_errors", func(t *testing.T) {
-				cli, _ := writeRecordingCLI(t, tc.listing)
-				rt := tc.new(cli)
-				err := rt.Sync(context.Background(), ambigPfx, SyncTo)
-				if !errors.Is(err, ErrAmbiguousContainerID) {
-					t.Fatalf("Sync error = %v, want ErrAmbiguousContainerID", err)
-				}
-			})
 		}
 	}
 }

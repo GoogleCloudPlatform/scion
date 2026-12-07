@@ -410,15 +410,6 @@ func TestParseK8sHomeMode(t *testing.T) {
 	}
 }
 
-func TestHomeKeptOnExport(t *testing.T) {
-	if !homeKeptOnExport(map[string]string{k8sHomeStorageAnnotation: "nfs"}) {
-		t.Error("NFS-home pod not recognised")
-	}
-	if homeKeptOnExport(map[string]string{"scion.homedir": "/x"}) || homeKeptOnExport(nil) {
-		t.Error("plain pod treated as NFS-home")
-	}
-}
-
 func boundPod(statuses func(p *corev1.Pod)) *corev1.Pod {
 	p := &corev1.Pod{
 		Spec: corev1.PodSpec{
@@ -1009,77 +1000,6 @@ func TestRun_NFSHomeSecretsCleanedAfterPreviousPod(t *testing.T) {
 			t.Errorf("secrets touched (%s) before the previous pod was confirmed stopped", a.GetVerb())
 		}
 	}
-}
-
-// Sync of an NFS-home agent copies the workspace only, and says that the
-// home is not synced.
-func TestSync_NFSHomePodSkipsHome(t *testing.T) {
-	rt, cs, _ := newTestK8sRuntime()
-	pod := newFakeAgentPodWithHomeDirAnnotation("test-agent", "/some/agent/home")
-	pod.Annotations[k8sHomeStorageAnnotation] = HomeStorageNFS
-	if _, err := cs.CoreV1().Pods("default").Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	var copied []string
-	rt.syncTransfer = func(_ context.Context, _, _, src, dest string, _ []string) error {
-		copied = append(copied, src+" -> "+dest)
-		return nil
-	}
-	out := captureStdout(t, func() {
-		if err := rt.Sync(context.Background(), "test-agent", SyncTo); err != nil {
-			t.Fatalf("Sync: %v", err)
-		}
-	})
-	if len(copied) != 1 || !strings.Contains(copied[0], "/workspace") {
-		t.Errorf("copies = %v, want the workspace only", copied)
-	}
-	if !strings.Contains(out, "Agent home is kept on persistent storage; not syncing it.") {
-		t.Errorf("no notice in %q", out)
-	}
-
-	// A plain pod still syncs its home.
-	rt2, cs2, _ := newTestK8sRuntime()
-	plain := newFakeAgentPodWithHomeDirAnnotation("test-agent", "/some/agent/home")
-	if _, err := cs2.CoreV1().Pods("default").Create(context.Background(), plain, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	copied = nil
-	rt2.syncTransfer = rt.syncTransfer
-	captureStdout(t, func() {
-		if err := rt2.Sync(context.Background(), "test-agent", SyncTo); err != nil {
-			t.Fatalf("Sync: %v", err)
-		}
-	})
-	if len(copied) != 2 {
-		t.Errorf("plain pod copies = %v, want workspace and home", copied)
-	}
-}
-
-func captureStdout(t *testing.T, f func()) string {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	done := make(chan string)
-	go func() {
-		var b strings.Builder
-		buf := make([]byte, 4096)
-		for {
-			n, err := r.Read(buf)
-			b.Write(buf[:n])
-			if err != nil {
-				break
-			}
-		}
-		done <- b.String()
-	}()
-	defer func() { os.Stdout = old }()
-	f()
-	_ = w.Close()
-	return <-done
 }
 
 // With a shared mode (no clone-per-agent provisioning mount), the
