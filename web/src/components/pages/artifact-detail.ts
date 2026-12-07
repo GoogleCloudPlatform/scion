@@ -1258,12 +1258,6 @@ export class ScionPageArtifactDetail extends LitElement {
       .stale-review-actions {
         margin-top: 0.5rem;
       }
-      .g-toolbar .narrow {
-        display: none;
-      }
-      .g-toolbar sl-switch {
-        font-size: 0.8125rem;
-      }
       .view-toggle::part(form-control-label) {
         position: absolute;
         width: 1px;
@@ -1388,12 +1382,6 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar .help-dropdown {
           display: none;
         }
-        .g-toolbar .track-wrap .narrow {
-          display: none;
-        }
-        .g-toolbar sl-switch.track::part(label) {
-          margin-inline-start: 0;
-        }
         .g-toolbar .draft-status-wrap.empty {
           display: none;
         }
@@ -1449,6 +1437,17 @@ export class ScionPageArtifactDetail extends LitElement {
           overflow: hidden;
           clip: rect(0 0 0 0);
           white-space: nowrap;
+        }
+      }
+      /* Keep all seven 44x44px graphical review controls on a single row
+         at narrow phone widths (360-400px, ptone/scion#11291). */
+      @media (max-width: 400px) {
+        .g-toolbar {
+          gap: 0.125rem;
+          padding: 0.375rem 0.25rem;
+        }
+        .g-review-actions {
+          gap: 0.125rem;
         }
       }
       /* Review toolbar controls share a consistent 44x44px minimum touch
@@ -5079,35 +5078,17 @@ export class ScionPageArtifactDetail extends LitElement {
         <div class="g-sticky">
           <div class="g-toolbar" role="toolbar" aria-label="Review tools">
             ${graphical
-              ? html`<sl-tooltip content="A review records every edit as a suggestion">
-                    <!-- A disabled switch takes no focus: the wrapper does, so the
-                       tooltip is reachable by keyboard. -->
-                    <span
-                      class="track-wrap"
-                      tabindex="0"
-                      role="switch"
-                      aria-checked="true"
-                      aria-disabled="true"
-                      aria-label="Track changes: on. A review records every edit as a suggestion."
-                    >
-                      <sl-switch size="small" checked disabled class="track" aria-hidden="true">
-                        <span class="lbl">Track changes</span
-                        ><span class="narrow" aria-hidden="true">Track</span>
-                      </sl-switch>
-                    </span>
-                  </sl-tooltip>
-                  <span class="sep"></span>
-                  <sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
-                    <sl-button
-                      size="small"
-                      class="comment"
-                      ?disabled=${this.editorLoad !== 'ready'}
-                      @click=${(): void => void this.graphicalEditor?.comment()}
-                    >
-                      <sl-icon slot="prefix" name="chat-text"></sl-icon>
-                      <span class="lbl">Comment</span>
-                    </sl-button>
-                  </sl-tooltip>`
+              ? html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
+                  <sl-button
+                    size="small"
+                    class="comment"
+                    ?disabled=${this.editorLoad !== 'ready'}
+                    @click=${(): void => void this.graphicalEditor?.comment()}
+                  >
+                    <sl-icon slot="prefix" name="chat-text"></sl-icon>
+                    <span class="lbl">Comment</span>
+                  </sl-button>
+                </sl-tooltip>`
               : html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
                     <sl-button size="small" @click=${(): void => this.applyTool('comment')}>
                       <sl-icon slot="prefix" name="chat-text"></sl-icon>

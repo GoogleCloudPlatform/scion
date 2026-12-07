@@ -695,7 +695,11 @@ async function setReviewDrafts(value: boolean | null): Promise<void> {
  * within each group share vertical alignment, and every control sits
  * completely inside the toolbar and viewport.
  */
-async function assertStickyToolbarMobileLayout(page: Page, contextLabel: string): Promise<void> {
+async function assertStickyToolbarMobileLayout(
+  page: Page,
+  contextLabel: string,
+  options?: { singleRow?: boolean }
+): Promise<void> {
   const bar = toolbar(page);
   await expect(bar).toBeVisible();
   const metrics = await bar.evaluate((el) => {
@@ -740,6 +744,7 @@ async function assertStickyToolbarMobileLayout(page: Page, contextLabel: string)
     )
       .map(toBox)
       .filter((r) => r.width > 0 && r.height > 0);
+    const trackControls = el.querySelectorAll('.track-wrap, sl-switch.track').length;
     return {
       flexWrap: cs.flexWrap,
       clientWidth: el.clientWidth,
@@ -753,9 +758,11 @@ async function assertStickyToolbarMobileLayout(page: Page, contextLabel: string)
       actionGroup,
       viewGroup,
       visibleControls,
+      trackControls,
     };
   });
 
+  expect(metrics.trackControls, `${contextLabel}: no track-changes toggle`).toBe(0);
   expect(metrics.flexWrap, `${contextLabel}: flex-wrap`).toBe('wrap');
   expect(metrics.scrollWidth, `${contextLabel}: scrollWidth <= clientWidth`).toBeLessThanOrEqual(
     metrics.clientWidth
@@ -767,6 +774,14 @@ async function assertStickyToolbarMobileLayout(page: Page, contextLabel: string)
     Math.max(...heights) - Math.min(...heights),
     `${contextLabel}: consistent control height`
   ).toBeLessThanOrEqual(1);
+
+  if (options?.singleRow) {
+    const allMidYs = metrics.visibleControls.map((c) => c.midY);
+    expect(
+      Math.max(...allMidYs) - Math.min(...allMidYs),
+      `${contextLabel}: all controls fit on a single row`
+    ).toBeLessThanOrEqual(2);
+  }
 
   for (const [groupName, group] of [
     ['g-review-actions', metrics.actionGroup],
@@ -816,7 +831,7 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     await setReviewDrafts(null);
   });
 
-  for (const width of [320, 375, 414]) {
+  for (const width of [320, 360, 375, 414, 430]) {
     test(`wraps cleanly with >=44px touch targets and no overflow at ${width}px in graphical and source views`, async ({
       page,
     }) => {
@@ -830,8 +845,11 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
       await openArtifact(page, project, a.id);
       await startGraphicalReview(page);
 
-      // Graphical view with drafts enabled.
-      await assertStickyToolbarMobileLayout(page, `${width}px graphical`);
+      // Graphical view with drafts enabled: all seven review controls fit on
+      // one row at 360-430px (ptone/scion#11291); 320px wraps cleanly.
+      await assertStickyToolbarMobileLayout(page, `${width}px graphical`, {
+        singleRow: width >= 360,
+      });
 
       // Switch to Source view and re-verify geometry.
       await page
