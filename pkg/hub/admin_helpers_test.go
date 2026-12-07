@@ -15,8 +15,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -138,6 +140,28 @@ func putServerConfigDB(t *testing.T, srv *Server, ops *OperationalSettings, body
 	rr := httptest.NewRecorder()
 	srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body), ops)
 	return rr
+}
+
+// putServerConfigFile sends a file-mode server-config PUT. If srv is nil, a
+// zero-value Server is used.
+func putServerConfigFile(t *testing.T, srv *Server, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	if srv == nil {
+		srv = &Server{}
+	}
+	rr := httptest.NewRecorder()
+	srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))
+	return rr
+}
+
+// captureWarnLogs routes the default slog logger to a buffer for the test.
+func captureWarnLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
 }
 
 // sdsWriteGlobalNFSBlock writes a global settings file whose
