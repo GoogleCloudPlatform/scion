@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -26,34 +27,40 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // dispatchClassGuardAllowed pins every non-test pkg/hub site that compares
-// against store.TriggerActionDispatchAgent / "dispatch_agent" or embeds it in
-// an ActionTypes filter. Any new authority, safety, limits, or claim branch
-// MUST use trigger.ActionIsDispatchClass / actionSpecIsDispatchClass instead
-// of adding a type-keyed check (ptone/scion#10795, 994-rescope §6.13).
+// against store.TriggerActionDispatchAgent / "dispatch_agent", or embeds
+// dispatch_agent or message (complement-set risk, ptone/scion#10795 R5) in an
+// ActionTypes filter. Any new authority, safety, limits, or claim branch MUST
+// use trigger.ActionIsDispatchClass / actionSpecIsDispatchClass instead of
+// adding a type-keyed check (ptone/scion#10795, 994-rescope §6.13).
 var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	// Predicate definitions themselves.
 	{file: "pkg/hub/trigger/source_policy.go", fn: "ActionIsDispatchClass"}: "canonical dispatch-class predicate definition",
 	{file: "pkg/hub/handlers_triggers.go", fn: "actionSpecIsDispatchClass"}: "authoring TriggerActionSpec twin of ActionIsDispatchClass",
 
+	// SQL prefilter complement-set sites (must filter out dispatch-class message actions in Go).
+	{file: "pkg/hub/schedule_creator_pause.go", fn: "(*Server).pauseTriggersTargetingAgent"}: "SQL prefilter lists message triggers; triggerTargetsAgent skips dispatch-class message actions via trigger.ActionIsDispatchClass",
+
 	// Trigger authoring dispatch switches (payload decoding & per-type validation).
-	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeTriggerActionSpecs"}:          "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
-	{file: "pkg/hub/handlers_triggers.go", fn: "validateTriggerActionCrossFields"}:               "per-action-type cross-field schema validation switch",
-	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeStoredTriggerAction"}:         "routes stored dispatch_agent actions on resume; message case handles offline=start separately",
-	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).updateTriggerCore"}:                    "validates action.type enum membership on trigger PATCH",
-	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:          "validates action.type enum membership on rule proposal submission",
-	{file: "pkg/hub/action_dispatch_agent.go", fn: "dispatchInputsFromTriggerActions"}:           "extracts DispatchAgentEventPayload inputs for dispatch_agent role-change audit pairing",
-	{file: "pkg/hub/action_dispatch_agent.go", fn: "dispatchInputsFromTriggerActionSpecs"}:       "extracts TriggerActionSpec inputs for dispatch_agent role-change audit pairing",
-	{file: "pkg/hub/action_dispatch_agent.go", fn: "(*Server).emitTriggerAgentRoleChangeAudits"}: "emits dispatch_agent role-change audit records for paired dispatch actions",
+	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeTriggerActionSpecs"}:  "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
+	{file: "pkg/hub/handlers_triggers.go", fn: "validateTriggerActionCrossFields"}:       "per-action-type cross-field schema validation switch",
+	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeStoredTriggerAction"}: "routes stored dispatch_agent actions on resume; message case handles offline=start separately",
+	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).updateTriggerCore"}:            "validates action.type enum membership on trigger PATCH",
+	{file: "pkg/hub/rule_proposals.go", fn: "validateTriggerActionSpecsSubmissionOnly"}:  "validates action.type enum membership on rule proposal submission",
 
 	// Presentation, simulation, render, metrics, and error sanitization.
 	{file: "pkg/hub/handlers_trigger_simulate.go", fn: "summarizeActionPreviewNote"}: "presentation-only action preview summary switch",
 	{file: "pkg/hub/handlers_trigger_render.go", fn: "(*Server).renderTrigger"}:      "decodes DispatchAgentEventPayload for dry-run template render",
 	{file: "pkg/hub/trigger_response.go", fn: "buildTriggerActionSpec"}:              "decodes DispatchAgentEventPayload into API TriggerActionSpec",
 	{file: "pkg/hub/trigger_metrics.go", fn: "normalizeTriggerActionLabel"}:          "normalizes Prometheus action_type metric label cardinality",
-	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:            "sanitizes raw fire error text per action type",
+	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:            "presentation/error-text: sanitizes raw fire error text per action type",
 	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:             "formats scheduled-event refusal text for dispatch_agent schedules",
 
 	// Scheduled events & schedules (separate feature's eventType values, not trigger actions).
@@ -128,6 +135,20 @@ func badActionTypesFilter() any {
 	}
 }
 
+func badComplementActionTypesFilter() any {
+	return store.TriggerFilter{
+		ActionTypes: []string{store.TriggerActionMessage, store.TriggerActionExec}, // WANT
+	}
+}
+
+func badCallArg(acts []store.TriggerAction) bool {
+	return actionsHasType(acts, store.TriggerActionDispatchAgent) // WANT
+}
+
+func badCallArgLit(t string) bool {
+	return strings.EqualFold(t, "dispatch_agent") // WANT
+}
+
 func goodPredicate(a store.TriggerAction) bool {
 	return trigger.ActionIsDispatchClass(a)
 }
@@ -147,8 +168,8 @@ func allowlistedSite(t string) bool {
 				wantLines[idx+1] = true
 			}
 		}
-		if len(wantLines) != 4 {
-			t.Fatalf("expected 4 // WANT lines in self_test fixture, got %d", len(wantLines))
+		if len(wantLines) != 7 {
+			t.Fatalf("expected 7 // WANT lines in self_test fixture, got %d", len(wantLines))
 		}
 
 		allow := map[seamCallerSite]string{
@@ -258,10 +279,20 @@ func scanTreeForRawDispatchAgentChecks(
 							break
 						}
 					}
+				case *ast.CallExpr:
+					for _, arg := range node.Args {
+						if isDispatchAgentExpr(arg) {
+							recordSite(arg.Pos(), fnName, "call argument passes raw dispatch_agent action type instead of ActionIsDispatchClass predicate")
+							break
+						}
+					}
 				case *ast.KeyValueExpr:
 					if id, ok := node.Key.(*ast.Ident); ok && id.Name == "ActionTypes" {
 						if exprContainsDispatchAgent(node.Value) {
 							recordSite(node.Pos(), fnName, "ActionTypes filter hardcodes dispatch_agent instead of ActionIsDispatchClass predicate")
+						}
+						if exprContainsMessageAction(node.Value) {
+							recordSite(node.Pos(), fnName, "ActionTypes filter includes message without dispatch-class allowlist review (R5 complement-set risk)")
 						}
 					}
 				}
@@ -317,4 +348,152 @@ func exprContainsDispatchAgent(expr ast.Expr) bool {
 		return true
 	})
 	return found
+}
+
+func isMessageActionExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.SelectorExpr:
+		return e.Sel != nil && e.Sel.Name == "TriggerActionMessage"
+	case *ast.Ident:
+		return e.Name == "TriggerActionMessage"
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			s, err := strconv.Unquote(e.Value)
+			return err == nil && s == "message"
+		}
+	}
+	return false
+}
+
+func exprContainsMessageAction(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found || n == nil {
+			return false
+		}
+		if e, ok := n.(ast.Expr); ok && isMessageActionExpr(e) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// TestActionSpecIsDispatchClass_ParityWithTriggerActionIsDispatchClass pins
+// exact parity between the authoring predicate actionSpecIsDispatchClass and
+// the canonical stored-action predicate trigger.ActionIsDispatchClass
+// (ptone/scion#10795 C4), as well as the literal "start" constant pin.
+func TestActionSpecIsDispatchClass_ParityWithTriggerActionIsDispatchClass(t *testing.T) {
+	// trigger.ActionIsDispatchClass compares against the literal "start" to avoid
+	// a package cycle back into pkg/hub; pin the constant value here.
+	require.Equal(t, "start", MessageOfflineStart)
+
+	encodeSpec := func(t *testing.T, spec TriggerActionSpec, rawPayloadOverride *string) store.TriggerAction {
+		t.Helper()
+		if rawPayloadOverride != nil {
+			return store.TriggerAction{
+				Type:    spec.Type,
+				Payload: *rawPayloadOverride,
+			}
+		}
+		var payload string
+		switch strings.TrimSpace(spec.Type) {
+		case store.TriggerActionDispatchAgent:
+			b, err := json.Marshal(DispatchAgentEventPayload{
+				Template: spec.Template,
+				Task:     spec.Task,
+			})
+			require.NoError(t, err)
+			payload = string(b)
+		case store.TriggerActionMessage:
+			b, err := json.Marshal(MessageEventPayload{
+				AgentName: spec.AgentName,
+				Message:   spec.Message,
+				Offline:   spec.Offline,
+				Template:  spec.Template,
+			})
+			require.NoError(t, err)
+			payload = string(b)
+		default:
+			payload = "{}"
+		}
+		return store.TriggerAction{
+			Type:    spec.Type,
+			Payload: payload,
+		}
+	}
+
+	strPtr := func(s string) *string { return &s }
+
+	rows := []struct {
+		name               string
+		spec               TriggerActionSpec
+		rawPayloadOverride *string
+		want               bool
+	}{
+		{
+			name: "dispatch_agent",
+			spec: TriggerActionSpec{Type: store.TriggerActionDispatchAgent, Template: "worker"},
+			want: true,
+		},
+		{
+			name: "dispatch_agent_whitespace_padded",
+			spec: TriggerActionSpec{Type: " dispatch_agent ", Template: "worker"},
+			want: true,
+		},
+		{
+			name: "message_offline_start",
+			spec: TriggerActionSpec{Type: store.TriggerActionMessage, Offline: MessageOfflineStart, Template: "worker"},
+			want: true,
+		},
+		{
+			name: "message_offline_queue",
+			spec: TriggerActionSpec{Type: store.TriggerActionMessage, Offline: MessageOfflineQueue},
+			want: false,
+		},
+		{
+			name: "message_offline_skip",
+			spec: TriggerActionSpec{Type: store.TriggerActionMessage, Offline: MessageOfflineSkip},
+			want: false,
+		},
+		{
+			name: "message_offline_empty",
+			spec: TriggerActionSpec{Type: store.TriggerActionMessage, Offline: ""},
+			want: false,
+		},
+		{
+			name: "message_offline_whitespace_padded_start",
+			spec: TriggerActionSpec{Type: store.TriggerActionMessage, Offline: " start ", Template: "worker"},
+			want: true,
+		},
+		{
+			name:               "message_blank_payload_empty",
+			spec:               TriggerActionSpec{Type: store.TriggerActionMessage},
+			rawPayloadOverride: strPtr(""),
+			want:               false,
+		},
+		{
+			name:               "message_blank_payload_spaces",
+			spec:               TriggerActionSpec{Type: store.TriggerActionMessage},
+			rawPayloadOverride: strPtr("   "),
+			want:               false,
+		},
+		{
+			name: "exec",
+			spec: TriggerActionSpec{Type: store.TriggerActionExec},
+			want: false,
+		},
+	}
+
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded := encodeSpec(t, tc.spec, tc.rawPayloadOverride)
+			gotSpec := actionSpecIsDispatchClass(tc.spec)
+			gotStored := trigger.ActionIsDispatchClass(encoded)
+			assert.Equal(t, tc.want, gotSpec, "actionSpecIsDispatchClass mismatch")
+			assert.Equal(t, tc.want, gotStored, "trigger.ActionIsDispatchClass mismatch")
+			assert.Equal(t, gotSpec, gotStored, "parity mismatch between actionSpecIsDispatchClass and trigger.ActionIsDispatchClass")
+		})
+	}
 }

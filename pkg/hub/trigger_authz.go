@@ -583,17 +583,21 @@ func (s *Server) resolveTriggerMessageTarget(
 func (s *Server) authorizeTriggerMessageAuthoring(
 	w http.ResponseWriter,
 	r *http.Request,
-	projectID, sourceKind string,
+	projectID string,
+	prevSourceKind string,
+	sourceKind string,
 	ep *store.WebhookEndpoint,
 	spec *TriggerActionSpec,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) (string, bool) {
+	prevPayload *DispatchAgentEventPayload,
+	pairingMode dispatchActionPairingMode,
+) (string, bool, dispatchRoleChangeCause, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
 	normalized, resolved, ok := s.resolveTriggerMessageTarget(w, r, identity, projectID, sourceKind, MessageEventPayload{
@@ -608,64 +612,74 @@ func (s *Server) authorizeTriggerMessageAuthoring(
 		Template:        spec.Template,
 		GithubToken:     spec.GithubToken,
 		AgentRole:       spec.AgentRole,
-		AgentRoleSource: spec.AgentRoleSource,
 		NoAuth:          spec.NoAuth,
 		UntrustedVars:   spec.UntrustedVars,
 	}, "github trigger message authoring")
 	if !ok {
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
+	var roleChanged bool
+	var roleChangeCause dispatchRoleChangeCause
 	if resolved.Offline == MessageOfflineStart {
 		if !trigger.SourceReplayProtected(sourceKind, ep) {
 			writeError(w, http.StatusBadRequest, "source_not_replay_protected",
 				"message triggers with offline \"start\" require a replay-protected source", nil)
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
-		effToken := resolveEffectiveDispatchGitHubToken(resolved.GithubToken, sourceKind)
 		if resolved.GithubToken == "" {
 			if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Dispatch != nil && reg.Dispatch.DefaultCredentialModeOnAuthoring != "" {
 				resolved.GithubToken = reg.Dispatch.DefaultCredentialModeOnAuthoring
 			} else {
 				resolved.GithubToken = DispatchAgentGitHubTokenUserPreferred
 			}
-			effToken = resolved.GithubToken
 		}
-		roleSource := resolved.AgentRoleSource
-		if roleSource == "" {
-			if resolved.NoAuth || resolved.AgentRole != "" {
-				roleSource = AgentRoleSourceExplicit
-			}
+		// Never trust client-supplied AgentRoleSource (ptone/scion#10795 C5);
+		// route role resolution through nextDispatchRole (the same single
+		// writer used by dispatch_agent) so explicit-role cap violations return
+		// 403 and stored provenance is preserved only via prevPayload.
+		resolved.AgentRoleSource = ""
+		roleInputJSON, mErr := json.Marshal(resolved)
+		if mErr != nil {
+			InternalError(w)
+			return "", false, dispatchRoleCauseNone, false
 		}
-		effectiveRole, authErr := s.validateDispatchAgentAuthoringAuthority(
-			ctx, identity, projectID, AgentRole(resolved.AgentRole), resolved.NoAuth, effToken, roleSource, &ceiling, &prov,
+		var submitted DispatchAgentEventPayload
+		if uErr := json.Unmarshal(roleInputJSON, &submitted); uErr != nil {
+			InternalError(w)
+			return "", false, dispatchRoleCauseNone, false
+		}
+		role, roleSource, changed, cause, authErr := s.nextDispatchRole(
+			ctx, prevPayload, &submitted, pairingMode, prevSourceKind, sourceKind, identity, projectID, &ceiling, &prov,
 		)
 		if authErr != nil {
 			var ve *dispatchAgentValidationError
 			if errors.As(authErr, &ve) {
+				if ve.status == http.StatusUnauthorized {
+					Unauthorized(w)
+					return "", false, dispatchRoleCauseNone, false
+				}
+				if ve.status == http.StatusForbidden && ve.reason != "" {
+					logAuthzDenial(r, identity, agentCreateResource(projectID), ActionCreate, ve.reason)
+				}
+				if ve.deniedBy != "" {
+					writeForbiddenDenialCause(w, ve.message, ve.deniedBy, ve.cause)
+					return "", false, dispatchRoleCauseNone, false
+				}
 				writeError(w, ve.status, ve.code, ve.message, ve.details)
-				return "", false
+				return "", false, dispatchRoleCauseNone, false
 			}
 			InternalError(w)
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
-		if resolved.NoAuth {
-			resolved.AgentRole = string(AgentRoleNone)
-			resolved.AgentRoleSource = AgentRoleSourceExplicit
-		} else {
-			resolved.AgentRole = string(effectiveRole)
-			if roleSource == AgentRoleSourceExplicit {
-				resolved.AgentRoleSource = AgentRoleSourceExplicit
-			} else if effToken == DispatchAgentGitHubTokenInstallation {
-				resolved.AgentRoleSource = AgentRoleSourceInstallationDefault
-			} else {
-				resolved.AgentRoleSource = AgentRoleSourceLadder
-			}
-		}
+		resolved.AgentRole = role
+		resolved.AgentRoleSource = roleSource
+		roleChanged = changed
+		roleChangeCause = cause
 		reencoded, mErr := json.Marshal(resolved)
 		if mErr != nil {
 			InternalError(w)
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
 		normalized = string(reencoded)
 	}
@@ -680,7 +694,7 @@ func (s *Server) authorizeTriggerMessageAuthoring(
 	spec.AgentRoleSource = resolved.AgentRoleSource
 	spec.NoAuth = resolved.NoAuth
 	spec.UntrustedVars = resolved.UntrustedVars
-	return normalized, true
+	return normalized, roleChanged, roleChangeCause, true
 }
 
 // authorizeTriggerNotifyAuthoring validates and authorizes a trigger's notify

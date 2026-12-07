@@ -80,12 +80,23 @@ func isOfflineStartTarget(agent *store.Agent) bool {
 	return state.Phase(store.EffectiveRestingPhase(agent)) == state.PhaseStopped
 }
 
-func buildOfflineStartDispatchPayload(payload MessageEventPayload, target *store.Agent) DispatchAgentEventPayload {
+func marshalOfflineStartDispatchPayload(payload MessageEventPayload, target *store.Agent) ([]byte, error) {
 	agentName := payload.AgentName
 	if target != nil && target.Slug != "" {
 		agentName = target.Slug
 	}
-	return DispatchAgentEventPayload{
+	// Forward the stored, authoring-resolved AgentRole/AgentRoleSource verbatim
+	// into the wire JSON for dispatchAgentAction.Authorize at fire time.
+	return json.Marshal(struct {
+		AgentName       string   `json:"agentName,omitempty"`
+		Template        string   `json:"template"`
+		Task            string   `json:"task,omitempty"`
+		GithubToken     string   `json:"githubToken,omitempty"`
+		AgentRole       string   `json:"agentRole,omitempty"`
+		AgentRoleSource string   `json:"agentRoleSource,omitempty"`
+		NoAuth          bool     `json:"noAuth,omitempty"`
+		UntrustedVars   []string `json:"untrustedVars,omitempty"`
+	}{
 		AgentName:       agentName,
 		Template:        payload.Template,
 		Task:            payload.Message,
@@ -94,7 +105,7 @@ func buildOfflineStartDispatchPayload(payload MessageEventPayload, target *store
 		AgentRoleSource: payload.AgentRoleSource,
 		NoAuth:          payload.NoAuth,
 		UntrustedVars:   payload.UntrustedVars,
-	}
+	})
 }
 
 func (a *messageAction) authorizeOfflineStart(
@@ -108,8 +119,7 @@ func (a *messageAction) authorizeOfflineStart(
 	if strings.TrimSpace(payload.Template) == "" {
 		return nil, &FireRefusal{Reason: "dispatch_agent refused"}, nil
 	}
-	dispatchPayload := buildOfflineStartDispatchPayload(payload, target)
-	rawDispatch, err := json.Marshal(dispatchPayload)
+	rawDispatch, err := marshalOfflineStartDispatchPayload(payload, target)
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal offline start dispatch payload: %w", err)
 	}
@@ -264,6 +274,15 @@ func (a *messageAction) Authorize(
 	var agent *store.Agent
 	if payload.AgentID != "" {
 		agent, err = s.store.GetAgent(ctx, payload.AgentID)
+		if isOfflineStart && payload.AgentName != "" && req.ProjectID != "" &&
+			((err != nil && errors.Is(err, store.ErrNotFound)) ||
+				(err == nil && (agent == nil || !agent.DeletedAt.IsZero()))) {
+			// Bound agent ID is absent or soft-deleted (ptone/scion#10795 R5):
+			// re-resolve by slug in the trigger's project before starting so a
+			// running agent with that slug (e.g. started by an earlier event)
+			// receives the message instead of colliding on name.
+			agent, err = s.store.GetAgentBySlug(ctx, req.ProjectID, payload.AgentName)
+		}
 	} else {
 		agent, err = s.store.GetAgentBySlug(ctx, req.ProjectID, payload.AgentName)
 	}

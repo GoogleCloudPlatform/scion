@@ -594,7 +594,7 @@ func contentKeyOfDispatchAction(a dispatchActionInput) dispatchActionContentKey 
 func dispatchInputsFromTriggerActions(actions []store.TriggerAction) []dispatchActionInput {
 	var out []dispatchActionInput
 	for i, act := range actions {
-		if act.Type != store.TriggerActionDispatchAgent {
+		if !trigger.ActionIsDispatchClass(act) {
 			continue
 		}
 		in := dispatchActionInput{ActionIndex: i}
@@ -610,6 +610,12 @@ func dispatchInputsFromTriggerActions(actions []store.TriggerAction) []dispatchA
 			in.NoAuth = p.NoAuth
 			in.Payload = &p
 		}
+		if strings.TrimSpace(act.Type) == store.TriggerActionMessage {
+			var mp MessageEventPayload
+			if json.Unmarshal([]byte(act.Payload), &mp) == nil {
+				in.Task = mp.Message
+			}
+		}
 		out = append(out, in)
 	}
 	return out
@@ -618,13 +624,17 @@ func dispatchInputsFromTriggerActions(actions []store.TriggerAction) []dispatchA
 func dispatchInputsFromTriggerActionSpecs(specs []TriggerActionSpec) []dispatchActionInput {
 	var out []dispatchActionInput
 	for i, spec := range specs {
-		if strings.TrimSpace(spec.Type) != store.TriggerActionDispatchAgent {
+		if !actionSpecIsDispatchClass(spec) {
 			continue
+		}
+		task := spec.Task
+		if strings.TrimSpace(spec.Type) == store.TriggerActionMessage {
+			task = spec.Message
 		}
 		out = append(out, dispatchActionInput{
 			ActionIndex:     i,
 			Template:        spec.Template,
-			Task:            spec.Task,
+			Task:            task,
 			AgentName:       spec.AgentName,
 			Branch:          spec.Branch,
 			GithubToken:     spec.GithubToken,
@@ -1222,7 +1232,7 @@ func (s *Server) emitTriggerAgentRoleChangeAudits(
 		if rec.ActionIndex < 0 || rec.ActionIndex >= len(newActions) {
 			continue
 		}
-		if newActions[rec.ActionIndex].Type != store.TriggerActionDispatchAgent {
+		if !trigger.ActionIsDispatchClass(newActions[rec.ActionIndex]) {
 			continue
 		}
 		var nextP DispatchAgentEventPayload

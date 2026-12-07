@@ -1395,3 +1395,509 @@ func TestTriggerOfflineStart_Oracle_O2_ReuseModeFailureReleasesSubjectClaim(t *t
 	f.client.mu.Unlock()
 	require.Len(t, newCalls, 1, "subsequent event on same subject must proceed after claim release")
 }
+
+// TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDelivers
+// verifies C3 / R5: an ID-bound offline:start trigger authored against a live
+// target is NOT paused when that target is deleted, starts exactly ONE agent on
+// the first event, and delivers the second event to that running agent
+// (delivered_via=message) in both subject mode "none" and "reuse".
+func TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDelivers(t *testing.T) {
+	modes := []struct {
+		name    string
+		tag     string
+		subject *TriggerSubjectSpec
+	}{
+		{name: "subject_mode_none", tag: "none", subject: nil},
+		{name: "subject_mode_reuse", tag: "reuse", subject: &TriggerSubjectSpec{Mode: store.TriggerSubjectModeReuse}},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTriggerDispatchAgentFixture(t, "offline-start-r5-"+tc.tag)
+			ctx := context.Background()
+			userCtx := f.userAuth(t, f.sched.creator)
+			ep := f.createEndpoint(t, userCtx, "offline-start-r5-ep-"+tc.tag)
+
+			slug := "r5-worker-" + tc.tag
+			liveTarget := seedOfflineStartTargetAgent(t, f, slug, state.PhaseRunning)
+
+			// Author an ID-bound offline:start trigger against the live target.
+			rec := f.doJSON(t, userCtx, http.MethodPost,
+				fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+				CreateTriggerRequest{
+					Name:    "offline-start-r5-" + tc.tag,
+					Source:  TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+					Match:   &TriggerMatchSpec{Types: []string{"webhook.received"}},
+					Subject: tc.subject,
+					Action: TriggerActionSpec{
+						Type:     store.TriggerActionMessage,
+						AgentID:  liveTarget.ID,
+						Message:  "Handle R5 alert for ${event.subject}",
+						Offline:  MessageOfflineStart,
+						Template: "triage-worker",
+					},
+				})
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			var tr TriggerResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+			// Confirm the trigger was stored ID-bound with both agentId and agentName.
+			storedStart, err := f.sched.store.GetTrigger(ctx, tr.ID)
+			require.NoError(t, err)
+			storedActs, err := triggerActions(*storedStart)
+			require.NoError(t, err)
+			require.Len(t, storedActs, 1)
+			var storedPayload MessageEventPayload
+			require.NoError(t, json.Unmarshal([]byte(storedActs[0].Payload), &storedPayload))
+			require.Equal(t, liveTarget.ID, storedPayload.AgentID)
+			require.Equal(t, slug, storedPayload.AgentName)
+
+			// Seed a same-slug running agent in a DIFFERENT project so we prove
+			// C3(b) slug re-resolution stays strictly scoped to the trigger's project.
+			otherProj := &store.Project{
+				ID:      api.NewUUID(),
+				Slug:    "other-proj-r5-" + tc.tag,
+				Name:    "Other Project R5 " + tc.tag,
+				OwnerID: f.sched.creator.ID,
+				Created: time.Now().UTC(),
+				Updated: time.Now().UTC(),
+			}
+			require.NoError(t, f.sched.store.CreateProject(ctx, otherProj))
+			otherProjAgent := &store.Agent{
+				ID:              api.NewUUID(),
+				Slug:            slug,
+				Name:            slug,
+				ProjectID:       otherProj.ID,
+				OwnerID:         f.sched.creator.ID,
+				RuntimeBrokerID: f.sched.broker.ID,
+				Phase:           string(state.PhaseRunning),
+				Activity:        string(state.ActivityIdle),
+			}
+			require.NoError(t, f.sched.store.CreateAgent(ctx, otherProjAgent))
+
+			// Author a sibling offline:skip trigger targeting the same agent as a
+			// deterministic sentinel proving pauseTriggersTargetingAgent ran.
+			sentinelRec := f.doJSON(t, userCtx, http.MethodPost,
+				fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+				CreateTriggerRequest{
+					Name:   "offline-skip-r5-sentinel-" + tc.tag,
+					Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+					Match:  &TriggerMatchSpec{Types: []string{"webhook.sentinel"}},
+					Action: TriggerActionSpec{
+						Type:    store.TriggerActionMessage,
+						AgentID: liveTarget.ID,
+						Message: "Sentinel skip",
+						Offline: MessageOfflineSkip,
+					},
+				})
+			require.Equal(t, http.StatusCreated, sentinelRec.Code, sentinelRec.Body.String())
+			var sentinelTr TriggerResponse
+			require.NoError(t, json.Unmarshal(sentinelRec.Body.Bytes(), &sentinelTr))
+
+			// Delete the target agent through the real HTTP delete endpoint.
+			delRec := f.doJSON(t, userCtx, http.MethodDelete, "/api/v1/agents/"+liveTarget.ID, nil)
+			require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+
+			// Wait for the delete engine's pauseTriggersTargetingAgent tail step to
+			// complete by observing the sentinel offline:skip trigger transition to
+			// paused (target_deleted).
+			require.Eventually(t, func() bool {
+				got, gErr := f.sched.store.GetTrigger(ctx, sentinelTr.ID)
+				return gErr == nil &&
+					got.Status == store.TriggerStatusPaused &&
+					got.StatusReason == store.TriggerStatusReasonTargetDeleted
+			}, 5*time.Second, 10*time.Millisecond, "sentinel offline:skip trigger should pause with target_deleted")
+
+			// Fix (a): the ID-bound offline:start trigger must NOT be paused.
+			afterDelete, err := f.sched.store.GetTrigger(ctx, tr.ID)
+			require.NoError(t, err)
+			require.Equal(t, store.TriggerStatusActive, afterDelete.Status,
+				"ID-bound offline:start trigger must remain active after target deletion")
+			assert.Empty(t, afterDelete.StatusReason)
+
+			const subj = "chat:conv-r5"
+
+			// Event 1: target ID is deleted and no agent with slug exists -> starts one agent.
+			h1 := f.postSignedWebhook(t, ep, "deliv-r5-1-"+tc.tag, "received", subj, []byte(`{"seq":1}`))
+			require.Equal(t, http.StatusAccepted, h1.Code, h1.Body.String())
+			f.drainOneTriggerEvent(t)
+
+			f.client.mu.Lock()
+			callsAfter1 := append([]*RemoteCreateAgentRequest(nil), f.client.calls...)
+			f.client.mu.Unlock()
+			require.Len(t, callsAfter1, 1, "first event after target deletion must start exactly one agent")
+			createdAgentID := callsAfter1[0].ID
+			require.NotEmpty(t, createdAgentID)
+			require.NotEqual(t, liveTarget.ID, createdAgentID)
+			require.NotEqual(t, otherProjAgent.ID, createdAgentID,
+				"slug re-resolve must stay scoped to the trigger's project")
+
+			createdAgent, err := f.sched.store.GetAgent(ctx, createdAgentID)
+			require.NoError(t, err)
+			require.Equal(t, slug, createdAgent.Slug, "started agent must take the target slug")
+
+			// Mark the newly started agent running so Event 2 can deliver a message to it.
+			require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, createdAgentID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityIdle),
+				Restore:  true,
+			}))
+
+			// Event 2: bound AgentID is still dead, so Fix (b) re-resolves by slug (in
+			// none mode) or reuse claim delivers (in reuse mode) to the running agent.
+			h2 := f.postSignedWebhook(t, ep, "deliv-r5-2-"+tc.tag, "received", subj, []byte(`{"seq":2}`))
+			require.Equal(t, http.StatusAccepted, h2.Code, h2.Body.String())
+			f.drainOneTriggerEvent(t)
+
+			f.client.mu.Lock()
+			callsAfter2 := append([]*RemoteCreateAgentRequest(nil), f.client.calls...)
+			f.client.mu.Unlock()
+			require.Len(t, callsAfter2, 1, "second event must NOT start a second agent")
+
+			fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+			require.Len(t, fires, 2, "expected 2 fire records")
+			var dispatchFires, messageFires int
+			for _, fr := range fires {
+				require.Equal(t, store.TriggerFireStatusFired, fr.Status, "fire error=%q", fr.Error)
+				assert.Equal(t, createdAgentID, fr.TargetAgentID)
+				switch fr.DeliveredVia {
+				case store.TriggerFireDeliveredViaDispatchAgent:
+					dispatchFires++
+				case store.TriggerFireDeliveredViaMessage:
+					messageFires++
+				default:
+					t.Fatalf("unexpected delivered_via %q", fr.DeliveredVia)
+				}
+			}
+			assert.Equal(t, 1, dispatchFires, "first event must record delivered_via=dispatch_agent")
+			assert.Equal(t, 1, messageFires, "second event must record delivered_via=message")
+		})
+	}
+
+	// C3 acceptance addition (i): pauseTriggersAuthoredByAgent still pauses a
+	// self-targeted agent-authored offline:start trigger with creator_deleted
+	// when the authoring agent is deleted.
+	t.Run("self_targeted_agent_authored_paused_as_creator_deleted", func(t *testing.T) {
+		f := newTriggerDispatchAgentFixture(t, "offline-start-r5-self")
+		ctx := context.Background()
+		userCtx := f.userAuth(t, f.sched.creator)
+		ep := f.createEndpoint(t, userCtx, "offline-start-r5-self-ep")
+
+		authorAgent := seedOfflineStartTargetAgent(t, f, "r5-self-author", state.PhaseRunning)
+		payloadBytes, err := json.Marshal(MessageEventPayload{
+			AgentID:   authorAgent.ID,
+			AgentName: authorAgent.Slug,
+			Message:   "self-targeted offline start",
+			Offline:   MessageOfflineStart,
+			Template:  "triage-worker",
+		})
+		require.NoError(t, err)
+
+		selfTrig := &store.Trigger{
+			ID:             api.NewUUID(),
+			ProjectID:      f.sched.proj.ID,
+			Name:           "r5-self-authored-offline-start",
+			SourceKind:     store.TriggerSourceKindWebhook,
+			SourceID:       ep.ID,
+			MatchTypes:     []string{"webhook.received"},
+			MatchDialect:   store.TriggerDialectCEL,
+			ActionType:     store.TriggerActionMessage,
+			ActionPayload:  string(payloadBytes),
+			SubjectDialect: store.TriggerDialectCEL,
+			SubjectMode:    store.TriggerSubjectModeNew,
+			Status:         store.TriggerStatusActive,
+			CreatedBy:      authorAgent.ID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				AttributionVersion:      1,
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    authorAgent.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{
+				Version: 1,
+				Kind:    store.EffectCeilingPrincipal,
+			},
+		}
+		require.NoError(t, f.sched.store.CreateTrigger(ctx, selfTrig))
+
+		delRec := f.doJSON(t, userCtx, http.MethodDelete, "/api/v1/agents/"+authorAgent.ID, nil)
+		require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+
+		require.Eventually(t, func() bool {
+			got, gErr := f.sched.store.GetTrigger(ctx, selfTrig.ID)
+			return gErr == nil &&
+				got.Status == store.TriggerStatusPaused &&
+				got.StatusReason == store.TriggerStatusReasonCreatorDeleted
+		}, 5*time.Second, 10*time.Millisecond,
+			"self-targeted agent-authored offline:start trigger must pause with creator_deleted when creator is deleted")
+	})
+
+	// C3 acceptance addition (ii): when a dead AgentID re-resolves by slug to a
+	// live agent in the trigger's project, authorizeMessageFire + standing still
+	// run on the found agent (a held target is refused, not bypassed or recreated).
+	t.Run("slug_reresolve_enforces_authorizeMessageFire_and_standing", func(t *testing.T) {
+		f := newTriggerDispatchAgentFixture(t, "offline-start-r5-authz")
+		ctx := context.Background()
+		userCtx := f.userAuth(t, f.sched.creator)
+		ep := f.createEndpoint(t, userCtx, "offline-start-r5-authz-ep")
+
+		// Create a non-owner author who has trigger + agent.create + agent.message
+		// at authoring time, then revoke agent.message before firing after target
+		// replacement so authorizeMessageFire refuses the slug-resolved agent.
+		authorUser := &store.User{
+			ID:          api.NewUUID(),
+			Email:       "r5-authz-author@example.com",
+			DisplayName: "R5 Authz Author",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now().UTC(),
+		}
+		require.NoError(t, f.sched.store.CreateUser(ctx, authorUser))
+		authorRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID:        api.NewUUID(),
+			Name:      "r5-author-role-" + api.NewUUID()[:8],
+			ScopeType: store.RoleScopeProject,
+			Permissions: []string{
+				"project.read",
+				"webhook_endpoint.read",
+				"trigger.read",
+				"trigger.create",
+				"agent.read",
+				"agent.create",
+				"agent.message",
+			},
+		})
+		require.NoError(t, err)
+		binding, err := f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			RoleDefinitionID: authorRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      authorUser.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.sched.proj.ID,
+		})
+		require.NoError(t, err)
+		authorCtx := f.userAuth(t, authorUser)
+
+		const slug = "r5-authz-worker"
+		origTarget := seedOfflineStartTargetAgent(t, f, slug, state.PhaseRunning)
+
+		rec := f.doJSON(t, authorCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "offline-start-r5-authz",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+				Action: TriggerActionSpec{
+					Type:     store.TriggerActionMessage,
+					AgentID:  origTarget.ID,
+					Message:  "Check authz on slug re-resolve",
+					Offline:  MessageOfflineStart,
+					Template: "triage-worker",
+				},
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+		// Delete origTarget and create a replacement running agent with the same slug.
+		delRec := f.doJSON(t, userCtx, http.MethodDelete, "/api/v1/agents/"+origTarget.ID, nil)
+		require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+		require.Eventually(t, func() bool {
+			_, gErr := f.sched.store.GetAgent(ctx, origTarget.ID)
+			return gErr != nil
+		}, 5*time.Second, 10*time.Millisecond)
+		replacement := seedOfflineStartTargetAgent(t, f, slug, state.PhaseRunning)
+
+		// Revoke the author's role binding so authorizeMessageFire denies sending to replacement.
+		require.NoError(t, f.sched.store.DeleteRoleBinding(ctx, binding.ID))
+
+		f.client.mu.Lock()
+		beforeCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+
+		h := f.postSignedWebhook(t, ep, "deliv-r5-authz-1", "received", "chat:conv-r5-authz", []byte(`{}`))
+		require.Equal(t, http.StatusAccepted, h.Code, h.Body.String())
+		f.drainOneTriggerEvent(t)
+
+		f.client.mu.Lock()
+		afterCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+		assert.Equal(t, beforeCreates, afterCreates, "revoked author must NOT create a new agent")
+
+		fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+		require.Len(t, fires, 1)
+		assert.Equal(t, store.TriggerFireStatusRefused, fires[0].Status,
+			"slug re-resolve must run authorizeMessageFire on replacement agent %s and refuse revoked author", replacement.ID)
+	})
+}
+
+// TestTriggerOfflineStart_Oracle_C5_AgentRoleSourceAndAuditParity verifies C5:
+//  1. A spoofed client-supplied agentRoleSource ("ladder" / "installation_default")
+//     with an over-cap agentRole returns 403 (matching dispatch_agent).
+//  2. An arbitrary client-supplied agentRoleSource ("bogus") is ignored on POST.
+//  3. A PATCH changing agentRole on message+offline:start emits exactly one
+//     trigger_agent_role_change audit record.
+func TestTriggerOfflineStart_Oracle_C5_AgentRoleSourceAndAuditParity(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-c5")
+	ctx := context.Background()
+	userCtx := f.userAuth(t, f.sched.creator)
+	ep := f.createEndpoint(t, userCtx, "offline-start-c5-ep")
+
+	// Cap the project max agent role at baseline so requesting "full" is over-cap.
+	proj, err := f.sched.store.GetProject(ctx, f.sched.proj.ID)
+	require.NoError(t, err)
+	if proj.Annotations == nil {
+		proj.Annotations = map[string]string{}
+	}
+	proj.Annotations[projectSettingMaxAgentRole] = string(AgentRoleBaseline)
+	require.NoError(t, f.sched.store.UpdateProject(ctx, proj))
+
+	// Grant trigger.update to creator so PATCH tests are authorized.
+	updateRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          api.NewUUID(),
+		Name:        "c5-trigger-update-" + api.NewUUID()[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"trigger.update"},
+	})
+	require.NoError(t, err)
+	_, err = f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: updateRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      f.sched.creator.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.sched.proj.ID,
+	})
+	require.NoError(t, err)
+
+	target := seedOfflineStartTargetAgent(t, f, "c5-worker", state.PhaseStopped)
+
+	t.Run("spoofed_agentRoleSource_with_over_cap_role_returns_403", func(t *testing.T) {
+		for _, spoofed := range []string{AgentRoleSourceLadder, AgentRoleSourceInstallationDefault} {
+			t.Run(spoofed, func(t *testing.T) {
+				// Confirm dispatch_agent returns 403 for the same over-cap request.
+				daRec := f.doJSON(t, userCtx, http.MethodPost,
+					fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+					CreateTriggerRequest{
+						Name:   "c5-da-spoof-" + spoofed,
+						Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+						Action: TriggerActionSpec{
+							Type:            store.TriggerActionDispatchAgent,
+							Template:        "triage-worker",
+							Task:            "over-cap dispatch_agent",
+							AgentRole:       string(AgentRoleFull),
+							AgentRoleSource: spoofed,
+						},
+					})
+				require.Equal(t, http.StatusForbidden, daRec.Code, daRec.Body.String())
+
+				// message+offline:start must also return 403 (never silently clamp).
+				msgRec := f.doJSON(t, userCtx, http.MethodPost,
+					fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+					CreateTriggerRequest{
+						Name:   "c5-msg-spoof-" + spoofed,
+						Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+						Action: TriggerActionSpec{
+							Type:            store.TriggerActionMessage,
+							AgentID:         target.ID,
+							Message:         "over-cap offline start",
+							Offline:         MessageOfflineStart,
+							Template:        "triage-worker",
+							AgentRole:       string(AgentRoleFull),
+							AgentRoleSource: spoofed,
+						},
+					})
+				require.Equal(t, http.StatusForbidden, msgRec.Code,
+					"spoofed agentRoleSource=%q with over-cap agentRole must return 403, got %d: %s",
+					spoofed, msgRec.Code, msgRec.Body.String())
+			})
+		}
+	})
+
+	t.Run("arbitrary_agentRoleSource_ignored_and_patch_emits_role_change_audit", func(t *testing.T) {
+		// POST with arbitrary agentRoleSource="bogus" and omitted agentRole ->
+		// ignored; nextDispatchRole resolves defaulted role with source="ladder".
+		createRec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "c5-bogus-source",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Action: TriggerActionSpec{
+					Type:            store.TriggerActionMessage,
+					AgentID:         target.ID,
+					Message:         "bogus source test",
+					Offline:         MessageOfflineStart,
+					Template:        "triage-worker",
+					AgentRoleSource: "bogus",
+				},
+			})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+		var created TriggerResponse
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+		assert.Equal(t, string(AgentRoleBaseline), created.Action.AgentRole)
+		assert.Equal(t, AgentRoleSourceLadder, created.Action.AgentRoleSource,
+			"arbitrary agentRoleSource must be ignored and replaced by ladder default")
+
+		// POST with arbitrary agentRoleSource="bogus" and valid explicit agentRole ->
+		// ignored; nextDispatchRole stores source="explicit".
+		explicitRec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "c5-bogus-source-explicit",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Action: TriggerActionSpec{
+					Type:            store.TriggerActionMessage,
+					AgentID:         target.ID,
+					Message:         "bogus source explicit role",
+					Offline:         MessageOfflineStart,
+					Template:        "triage-worker",
+					AgentRole:       string(AgentRoleReadOnly),
+					AgentRoleSource: "bogus",
+				},
+			})
+		require.Equal(t, http.StatusCreated, explicitRec.Code, explicitRec.Body.String())
+		var explicitResp TriggerResponse
+		require.NoError(t, json.Unmarshal(explicitRec.Body.Bytes(), &explicitResp))
+		assert.Equal(t, string(AgentRoleReadOnly), explicitResp.Action.AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, explicitResp.Action.AgentRoleSource,
+			"arbitrary agentRoleSource must be ignored and replaced by explicit")
+
+		// PATCH changing agentRole from readonly -> baseline on message+offline:start
+		// must emit exactly one trigger_agent_role_change audit record.
+		patchRec := f.doJSON(t, userCtx, http.MethodPatch,
+			fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.sched.proj.ID, explicitResp.ID),
+			UpdateTriggerRequest{
+				Action: &TriggerActionSpec{
+					Type:      store.TriggerActionMessage,
+					AgentID:   target.ID,
+					Message:   "bogus source explicit role",
+					Offline:   MessageOfflineStart,
+					Template:  "triage-worker",
+					AgentRole: string(AgentRoleBaseline),
+				},
+			})
+		require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+		var patched TriggerResponse
+		require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
+		assert.Equal(t, string(AgentRoleBaseline), patched.Action.AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, patched.Action.AgentRoleSource)
+
+		audits, _, err := f.sched.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeTriggerAgentRoleChange,
+			TargetID:     explicitResp.ID,
+		})
+		require.NoError(t, err)
+		require.Len(t, audits, 1, "PATCH role change on message+offline:start must emit exactly one trigger_agent_role_change audit")
+
+		var summary triggerAgentRoleChangeAuditSummary
+		require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &summary))
+		assert.True(t, summary.Paired)
+		assert.Equal(t, string(AgentRoleReadOnly), summary.AgentRoleBefore)
+		assert.Equal(t, string(AgentRoleBaseline), summary.AgentRoleAfter)
+		assert.Equal(t, AgentRoleSourceExplicit, summary.AgentRoleSourceBefore)
+		assert.Equal(t, AgentRoleSourceExplicit, summary.AgentRoleSourceAfter)
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), summary.Cause)
+	})
+}

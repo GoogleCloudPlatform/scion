@@ -605,7 +605,9 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		if !ok {
 			return
 		}
-		actionPayload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, store.TriggerSourceKindWebhook, &ep, &actionSpec, ceiling, prov)
+		actionPayload, _, _, ok := s.authorizeTriggerMessageAuthoring(
+			w, r, projectID, "", store.TriggerSourceKindWebhook, &ep, &actionSpec, ceiling, prov, nil, dispatchPairCreate,
+		)
 		if !ok {
 			return
 		}

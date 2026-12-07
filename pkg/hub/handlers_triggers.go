@@ -125,15 +125,6 @@ func isZeroTriggerActionSpec(s TriggerActionSpec) bool {
 		s.CommandSHA256 == ""
 }
 
-func actionSpecsHasType(specs []TriggerActionSpec, actionType string) bool {
-	for _, s := range specs {
-		if strings.TrimSpace(s.Type) == actionType {
-			return true
-		}
-	}
-	return false
-}
-
 func validateTriggerLimits(hasDispatchAgent bool, maxFiresPerMinute, maxConcurrentDispatches int) error {
 	if maxFiresPerMinute < 0 || maxFiresPerMinute > store.MaxTriggerFiresPerMinute {
 		return fmt.Errorf("maxFiresPerMinute must be between 0 and %d", store.MaxTriggerFiresPerMinute)
@@ -289,7 +280,21 @@ func (s *Server) authorizeTriggerActionSpecs(
 		)
 		switch actionType {
 		case store.TriggerActionMessage:
-			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
+			pairing := pairings[i]
+			var changed bool
+			var cause dispatchRoleChangeCause
+			actionPayload, changed, cause, ok = s.authorizeTriggerMessageAuthoring(
+				w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, pairing.Prev, pairing.Mode,
+			)
+			if ok && actionSpecIsDispatchClass(spec) {
+				roleChanges = append(roleChanges, dispatchRoleChangeRecord{
+					ActionIndex: i,
+					Prev:        pairing.Prev,
+					Mode:        pairing.Mode,
+					Changed:     changed,
+					Cause:       cause,
+				})
+			}
 		case store.TriggerActionDispatchAgent:
 			pairing := pairings[i]
 			var changed bool
@@ -1296,8 +1301,28 @@ func (s *Server) authorizeStoredTriggerAction(
 	spec := buildTriggerActionSpecRaw(actionType, rawPayload)
 	switch actionType {
 	case store.TriggerActionMessage:
-		payload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
-		return payload, nil, ok
+		var prev *DispatchAgentEventPayload
+		if trigger.ActionIsDispatchClass(store.TriggerAction{Type: actionType, Payload: rawPayload}) {
+			var p DispatchAgentEventPayload
+			if json.Unmarshal([]byte(rawPayload), &p) == nil {
+				prev = &p
+			}
+		}
+		payload, changed, cause, ok := s.authorizeTriggerMessageAuthoring(
+			w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, prev, dispatchPairByIndex,
+		)
+		if !ok {
+			return "", nil, false
+		}
+		if prev == nil {
+			return payload, nil, true
+		}
+		return payload, &dispatchRoleChangeRecord{
+			Prev:    prev,
+			Mode:    dispatchPairByIndex,
+			Changed: changed,
+			Cause:   cause,
+		}, true
 	case store.TriggerActionDispatchAgent:
 		var prev *DispatchAgentEventPayload
 		var p DispatchAgentEventPayload
