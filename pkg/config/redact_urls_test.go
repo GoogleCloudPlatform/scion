@@ -53,6 +53,13 @@ func TestRedactURLsIn(t *testing.T) {
 		{"text 16", `"https://tok3n\u00e9@hub.example.com"`, `"https://xxxxx@hub.example.com"`},
 		{"text 17", "hub at https://t'ok3n@hub.example.com is down", "hub at https://xxxxx@hub.example.com is down"},
 		{"text 18", `Get \"https://tok3n@hub.example.com\": refused`, `Get \"https://xxxxx@hub.example.com\": refused`},
+		{"json escaped unicode slash in password", `{"url":"https://alice:s3\u002fcret@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped uppercase unicode slash in password", `{"url":"https://alice:s3\u002Fcret@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped unicode slash in token", `{"url":"https://tok3n\u002fpart@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped unicode slash in userinfo with path param", `{"url":"https://alice:s3\u002fcret@hub.example.com\u002fapp;jsessionid=s3cret"}`, `{"url":"https://xxxxx@hub.example.com\u002fapp;jsessionid=xxxxx"}`},
+		{"json escaped unicode slash in userinfo with port", `{"url":"https://alice:s3\u002fcret@hub.example.com:8080/api"}`, `{"url":"https://xxxxx@hub.example.com:8080/api"}`},
+		{"json escaped unicode slash in userinfo with second at", `{"url":"https://a@s3\u002fcret@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped slash in password", `{"url":"https://alice:s3\/cret@hub.example.com/api"}`, `{"url":"https://xxxxx"}`},
 	}
 	for _, tc := range tests {
 		got := RedactURLsIn(tc.in)
@@ -170,6 +177,11 @@ var urlCredentialCases = []struct{ name, in, want string }{
 	{"several path params in one segment", "https://hub.example.com/a;v=1;jsessionid=s3cret/b?x=1", "https://hub.example.com/a;v=1;jsessionid=xxxxx/b?x=1"},
 	{"path param after an embedded URL", "https://hub.example.com/r/https://x.example.com/p;token=s3cret", "https://hub.example.com/r/https://x.example.com/p;token=xxxxx"},
 	{"trailing embedded URL", "https://hub.example.com/app;jsessionid=s3cret/https://y.example.com/", "https://hub.example.com/app;jsessionid=xxxxx/https://y.example.com/"},
+	{"trailing embedded URL without slash", "https://hub.example.com/app;jsessionid=s3cret/https://y.example.com", "https://hub.example.com/app;jsessionid=xxxxx/https://y.example.com"},
+	{"json-escaped slash path param", `https://hub.example.com\/app;jsessionid=s3cret\/page?x=1`, `https://hub.example.com\/app;jsessionid=xxxxx\/page?x=1`},
+	{"json-escaped slash last path param", `https://hub.example.com\/app;JSESSIONID=s3cret`, `https://hub.example.com\/app;JSESSIONID=xxxxx`},
+	{"json-escaped unicode slash path param", `https://hub.example.com\u002fapp;jsessionid=s3cret\u002fpage?x=1`, `https://hub.example.com\u002fapp;jsessionid=xxxxx\u002fpage?x=1`},
+	{"json-escaped uppercase unicode slash path param", `https://hub.example.com\u002Fapp;JSESSIONID=s3cret`, `https://hub.example.com\u002Fapp;JSESSIONID=xxxxx`},
 	{"no path, semicolon in authority", "https://hub.example.com;v=1", "https://hub.example.com;v=1"},
 	{"question mark in a fragment value", "https://hub.example.com/cb#access_token=tok3n&state=a?b", "https://hub.example.com/cb#access_token=xxxxx&state=a?b"},
 }
@@ -200,6 +212,9 @@ func TestRedactURLsIn_QueryCredentials(t *testing.T) {
 		{"fragment", "redirected to https://hub.example.com/cb#access_token=tok3n", "redirected to https://hub.example.com/cb#access_token=xxxxx"},
 		{"json text", `{"url":"https://hub.example.com/cb?state=s\u0026access_token=tok3n","n":1}`, `{"url":"https://hub.example.com/cb?state=s\u0026access_token=xxxxx","n":1}`},
 		{"json escaped slash", `{"url":"https://hub.example.com\/cb\/x?token=tok3n"}`, `{"url":"https://hub.example.com\/cb\/x?token=xxxxx"}`},
+		{"json escaped slash path param", `{"url":"https://hub.example.com\/app;jsessionid=s3cret\/page?x=1"}`, `{"url":"https://hub.example.com\/app;jsessionid=xxxxx\/page?x=1"}`},
+		{"json escaped unicode slash path param", `{"url":"https://hub.example.com\u002fapp;jsessionid=s3cret\u002fpage?x=1"}`, `{"url":"https://hub.example.com\u002fapp;jsessionid=xxxxx\u002fpage?x=1"}`},
+		{"json escaped uppercase unicode slash path param", `{"url":"https://hub.example.com\u002Fapp;jsessionid=s3cret"}`, `{"url":"https://hub.example.com\u002Fapp;jsessionid=xxxxx"}`},
 		{"go quoted ends at backslash", `Get \"https://hub.example.com/x?token=tok3n\": refused`, `Get \"https://hub.example.com/x?token=xxxxx\": refused`},
 	}
 	for _, tc := range tests {
@@ -340,19 +355,12 @@ var redactPropertySafe = []string{"a", "Z", "/", ".", "-", "%", "%zz", "\xff", "
 // (ptone/scion#5356 security review).
 func TestRedactURL_PropertyNestedURL(t *testing.T) {
 	r := rand.New(rand.NewSource(53561))
-	junk := func() string {
-		var b strings.Builder
-		for n := r.Intn(10); n > 0; n-- {
-			b.WriteString(redactPropertySafe[r.Intn(len(redactPropertySafe))])
-		}
-		return b.String()
-	}
 	masked := 0
 	for i := 0; i < 5000; i++ {
 		// The outer path is delimiter-free too: a "?" and "=" in it would
 		// make next=... itself a nested value, and its query the second
 		// nesting level, which is left alone by design.
-		in := "https://hub.example.com/" + junk() + "?next=https://app.example.com/" + junk() + "?token=S3CRETVALUE&" + redactPropertyJunk(r)
+		in := "https://hub.example.com/" + redactPropertySafeJunk(r) + "?next=https://app.example.com/" + redactPropertySafeJunk(r) + "?token=S3CRETVALUE&" + redactPropertyJunk(r)
 		got := RedactURL(in)
 		if strings.Contains(got, "S3CRETVALUE") {
 			t.Fatalf("RedactURL(%q) = %q, shows the token", in, got)

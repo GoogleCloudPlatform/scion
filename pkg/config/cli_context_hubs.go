@@ -83,19 +83,22 @@ func ValidateHubURL(endpoint string) error {
 }
 
 // textURLRe matches the scheme and authority of each http(s) URL in a
-// text. The authority ends at the path, query or fragment, at white space,
-// or at a character that delimits a URL in a message and cannot appear in
-// user info.
-var textURLRe = regexp.MustCompile("(?i)\\bhttps?://(?:[^\\s/?#\"<>`\\\\]|\\\\.)*")
+// text. The authority ends at the path (including JSON-escaped slashes \/
+// and \u002f), query or fragment, at white space, or at a character that
+// delimits a URL in a message and cannot appear in user info.
+var textURLRe = regexp.MustCompile(
+	`(?i)\bhttps?://(?:[^\s/?#"<>` + "`" + `\\]|\\[^/u\n]|\\u(?:[^0\s/?#"<>` + "`" + `\\]|0[^0\s/?#"<>` + "`" + `\\]|00[^2\s/?#"<>` + "`" + `\\]|002[^f\s/?#"<>` + "`" + `\\]))*`,
+)
 
 // textFullURLRe matches each http(s) URL in a text: textURLRe's scheme and
 // authority, then its path, query and fragment, which end at white space,
 // a quote, an angle bracket, a backtick or a backslash. A JSON escape
-// inside them (\u0026 for "&", \/ for "/") does not end the URL, so a URL
-// quoted in JSON text is redacted whole; any other backslash (\" in a Go
-// %q string, for example) ends it. The path, query and fragment start at a
-// literal "/", "?" or "#" (encoding/json never escapes those).
-var textFullURLRe = regexp.MustCompile(textURLRe.String() + "(?:[/?#](?:[^\\s\"<>`\\\\]|\\\\u[0-9a-fA-F]{4}|\\\\/)*)?")
+// inside them (\u0026 for "&", \/ or \u002f for "/") does not end the URL,
+// so a URL quoted in JSON text is redacted whole; any other backslash (\"
+// in a Go %q string, for example) ends it.
+var textFullURLRe = regexp.MustCompile(
+	textURLRe.String() + `(?:(?:[/?#]|\\/|\\u002f)(?:[^\s"<>` + "`" + `\\]|\\u[0-9a-fA-F]{4}|\\/)*)?`,
+)
 
 // RedactURL returns raw for display with any credential in it replaced:
 // in its user info, the password (see url.URL.Redacted), or a user name
@@ -182,7 +185,7 @@ func redactPortErrors(text string) string {
 	}
 	return netURLPortErrRe.ReplaceAllStringFunc(text, func(m string) string {
 		quote := `"`
-		if strings.HasPrefix(m[len("invalid port "):], `\"`) {
+		if rest, ok := strings.CutPrefix(m, "invalid port "); ok && strings.HasPrefix(rest, `\"`) {
 			quote = `\"`
 		}
 		return "invalid port " + quote + ":" + urlredact.Mask + quote + " after host"
@@ -193,7 +196,10 @@ func redactPortErrors(text string) string {
 // the authority as textURLRe matches it, ends in a ':' and a port that is
 // not all digits (an empty port is not one).
 func authorityHasBadPort(authority string) bool {
-	h := authority[strings.Index(authority, "://")+len("://"):]
+	_, h, ok := strings.Cut(authority, "://")
+	if !ok {
+		return false
+	}
 	if i := strings.LastIndexByte(h, ']'); i >= 0 {
 		h = h[i+1:]
 	}
@@ -212,14 +218,27 @@ func authorityHasBadPort(authority string) bool {
 // redactTextURL redacts m, one match of textFullURLRe, for RedactURLsIn.
 func redactTextURL(m string) string {
 	authority := textURLRe.FindString(m)
-	rest := m[len(authority):]
+	rest, _ := strings.CutPrefix(m, authority)
 	// Punctuation that ends a sentence is not part of the URL.
 	trimmed := strings.TrimRight(rest, ".,;:!?)]}'")
-	tail := rest[len(trimmed):]
+	tail, _ := strings.CutPrefix(rest, trimmed)
 	// The whole URL, not its authority cut at the first '/', '?' or
 	// '#': user info containing one of those ends the authority early.
-	if full := authority + trimmed; urlredact.Undelimited(full) {
+	full := authority + trimmed
+	if urlredact.Undelimited(full) {
 		return urlredact.MaskWhole(full, urlredact.Mask) + tail
+	}
+	// textURLRe also stops the authority at a JSON-escaped slash (\u002f),
+	// which has no literal '/' so Undelimited still sees the whole user
+	// info. When '@' appears in trimmed before the first literal '/', '?'
+	// or '#', part of the user info landed in trimmed; redact the whole
+	// URL so none of it is left exposed.
+	beforePath := trimmed
+	if i := strings.IndexAny(beforePath, "/?#"); i >= 0 {
+		beforePath = beforePath[:i]
+	}
+	if strings.Contains(beforePath, "@") {
+		return urlredact.RedactUserInfoIn(RedactURL(full), urlredact.Mask) + tail
 	}
 	if strings.Contains(authority, "@") {
 		authority = RedactURL(authority)
@@ -243,7 +262,7 @@ const textWordTrailing = ".,;:!?)]}>'\"`\\"
 // shown.
 func authorityRunsOn(text, m string, end int, next *nextAtFinder) (int, bool) {
 	authority := textURLRe.FindString(m)
-	hostPart := authority[strings.Index(authority, "://")+len("://"):]
+	_, hostPart, _ := strings.Cut(authority, "://")
 	// An authority ending in ':' (an empty port) is taken as cut as well:
 	// a password may start with white space or a quote.
 	if strings.Contains(m, "@") || (urlredact.AuthorityIsHost(hostPart) && !strings.HasSuffix(hostPart, ":")) {
