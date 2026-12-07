@@ -223,6 +223,13 @@ func (s *AuthorizeService) ResolveCatalogListScope(ctx context.Context, identity
 	return scope, nil
 }
 
+// HarnessConfigScopeResource builds an ad hoc "harness_config" Resource for
+// authorization checks that have a scope to evaluate but no concrete
+// store.HarnessConfig record (e.g. authorizing a create, clone destination,
+// or reimport before/without a resolved record in hand). scope should be one
+// of the store.HarnessConfigScope* constants; scopeID is the owning project
+// ID and is ignored outside project scope.
+//
 // ptone/scion#1916: every ad hoc "harness_config" Resource literal must set
 // ScopeKind through this constructor (or harnessConfigResource, for a real
 // record), never by hand — filterHubWideHarnessConfigGrants only narrows the
@@ -249,6 +256,18 @@ func HarnessConfigUserScopeResource(userIdent principal.UserIdentity) authzkerne
 	return r
 }
 
+// TemplateScopeResource builds an ad hoc "template" Resource for
+// authorization checks that have a project or global scope to evaluate but
+// no concrete store.Template record (e.g. authorizing a create or clone
+// destination before the new record exists). scope should be
+// store.TemplateScopeProject or store.TemplateScopeGlobal; scopeID is the
+// owning project ID for project scope, and is ignored for global scope.
+//
+// User scope is deliberately not handled here — use
+// TemplateUserScopeResource, which takes the authenticated UserIdentity
+// directly instead of a bare scopeID string. See that function's doc for
+// why the distinction matters (ptone/scion#2015).
+//
 // ptone/scion#1916: every ad hoc "template" Resource literal must set
 // ScopeKind through this constructor (or templateResource, for a real
 // record, or TemplateUserScopeResource, for user scope), never by hand —

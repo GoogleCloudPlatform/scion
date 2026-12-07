@@ -2119,11 +2119,3 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "pulled", "image": pullImage})
 }
-
-// harnessConfigScopeResource builds an ad hoc "harness_config" Resource for
-// authorization checks that have a scope to evaluate but no concrete
-// store.HarnessConfig record (e.g. authorizing a create, clone destination,
-// or reimport before/without a resolved record in hand). scope should be one
-// of the store.HarnessConfigScope* constants; scopeID is the owning project
-// ID and is ignored outside project scope.
-//
