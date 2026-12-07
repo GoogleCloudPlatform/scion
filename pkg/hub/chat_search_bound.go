@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -53,20 +54,82 @@ const (
 // Chat search outcomes, the metric's outcome attribute. A busy refusal ran
 // no search and is counted in its own counter, not in the duration histogram.
 const (
-	chatSearchOutcomeOK       = "ok"
-	chatSearchOutcomeTimeout  = "timeout"
-	chatSearchOutcomeCanceled = "canceled" // the client went away (the UI aborts superseded searches)
-	chatSearchOutcomeError    = "error"
+	chatSearchOutcomeOK        = "ok"
+	chatSearchOutcomeTimeout   = "timeout"
+	chatSearchOutcomeCanceled  = "canceled"  // the client went away (the UI aborts superseded searches)
+	chatSearchOutcomePreempted = "preempted" // superseded by a newer search from the same principal
+	chatSearchOutcomeError     = "error"
 )
 
+// chatSearchKey identifies a search request for per-principal deduplication
+// (joining an identical in-flight search). Two searches by the same principal
+// match iff they have the same key and both are joinable.
+type chatSearchKey struct {
+	query           string
+	conversationKey string
+	projectID       string
+	cursor          string
+	limit           int
+	credentialID    string
+}
+
+// chatSearchFlightResult holds the outcome of a completed search flight so
+// any joined caller can write the exact same HTTP response.
+type chatSearchFlightResult struct {
+	write     func(http.ResponseWriter)
+	preempted bool
+	canceled  bool
+}
+
+type searchAcquireStatus int
+
+const (
+	searchAcquired  searchAcquireStatus = iota // caller owns the flight and holds a gate slot
+	searchJoined                               // caller joined an identical in-flight search
+	searchBusy                                 // hub-wide cap is full (other principals hold all slots)
+	searchCanceled                             // caller's context ended while waiting to take over its slot
+	searchPreempted                            // flight was superseded while waiting to take over its slot
+)
+
+type searchFlight struct {
+	principal string
+	key       chatSearchKey
+	canJoin   bool
+
+	// ctx is the flight's execution context (detached from any single caller's
+	// cancellation so joined callers keep the search alive if the owner leaves).
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// preempted is set before cancel when a newer search from the same
+	// principal supersedes this flight.
+	preempted atomic.Bool
+
+	// done is closed after result is written and any held gate slot is released.
+	done   chan struct{}
+	result *chatSearchFlightResult
+
+	// waiters is guarded by searchGate.mu: active callers attached to this flight.
+	waiters int
+}
+
 // searchGate bounds concurrent chat searches: at most cap searches hub-wide,
-// and at most one per principal. A caller that cannot get a slot at once is
-// refused (429), never queued, so a burst cannot build a backlog.
+// and at most one running search per principal. When the same principal starts
+// a new search while one is in flight:
+//   - If the query, scope, cursor, limit and credential match (and both are
+//     joinable), the caller joins the in-flight search and receives its result.
+//   - Otherwise, the in-flight search is canceled (preempted) and the new
+//     search waits for it to unwind before taking a slot, preserving the
+//     per-user concurrency limit of one.
+//
+// If the hub-wide cap is full (held by other principals), the caller is
+// refused immediately (429) without queueing.
 type searchGate struct {
 	slots chan struct{}
 
-	mu       sync.Mutex
-	inFlight map[string]struct{}
+	mu         sync.Mutex
+	inFlight   map[string]*searchFlight
+	activeSlot map[string]<-chan struct{}
 }
 
 func newSearchGate(capacity int) *searchGate {
@@ -74,38 +137,182 @@ func newSearchGate(capacity int) *searchGate {
 		capacity = 1
 	}
 	return &searchGate{
-		slots:    make(chan struct{}, capacity),
-		inFlight: make(map[string]struct{}),
+		slots:      make(chan struct{}, capacity),
+		inFlight:   make(map[string]*searchFlight),
+		activeSlot: make(map[string]<-chan struct{}),
 	}
 }
 
-// tryAcquire takes a hub-wide slot and then the principal's single slot.
-// The principal check runs inside the global slot, so one principal can
-// never hold more than one of the global slots. On success it returns a
-// release func that must be called exactly once.
-func (g *searchGate) tryAcquire(principal string) (release func(), ok bool) {
-	select {
-	case g.slots <- struct{}{}:
-	default:
-		return nil, false
+// acquire obtains a search slot for principal, joins an identical in-flight
+// search, or preempts a different in-flight search by the same principal.
+//
+// When status is searchAcquired or searchJoined, the returned finish func must
+// be called exactly once (with the flight result for searchAcquired, or nil
+// for searchJoined).
+func (g *searchGate) acquire(reqCtx context.Context, principal string, key chatSearchKey, canJoin bool) (*searchFlight, searchAcquireStatus, func(*chatSearchFlightResult)) {
+	if reqCtx.Err() != nil {
+		return nil, searchCanceled, nil
 	}
+
 	g.mu.Lock()
-	if _, busy := g.inFlight[principal]; busy {
-		g.mu.Unlock()
-		<-g.slots
-		return nil, false
+	if prev := g.inFlight[principal]; prev != nil {
+		if prev.canJoin && canJoin && prev.key == key {
+			prev.waiters++
+			g.mu.Unlock()
+			var leaveOnce sync.Once
+			leave := func(_ *chatSearchFlightResult) {
+				leaveOnce.Do(func() {
+					g.mu.Lock()
+					prev.waiters--
+					shouldCancel := prev.waiters == 0
+					g.mu.Unlock()
+					if shouldCancel {
+						prev.cancel()
+					}
+				})
+			}
+			return prev, searchJoined, leave
+		}
+		// Different query/scope (or non-joinable): preempt the previous flight.
+		prev.preempted.Store(true)
+		prev.cancel()
 	}
-	g.inFlight[principal] = struct{}{}
-	g.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			g.mu.Lock()
+
+	fCtx, fCancel := context.WithCancel(context.WithoutCancel(reqCtx))
+	f := &searchFlight{
+		principal: principal,
+		key:       key,
+		canJoin:   canJoin,
+		ctx:       fCtx,
+		cancel:    fCancel,
+		done:      make(chan struct{}),
+		waiters:   1,
+	}
+	g.inFlight[principal] = f
+
+	waitFor := g.activeSlot[principal]
+	if waitFor == nil {
+		select {
+		case g.slots <- struct{}{}:
+			slotDone := make(chan struct{})
+			g.activeSlot[principal] = slotDone
+			g.mu.Unlock()
+			stopWatch := g.watchCaller(reqCtx, f)
+			return f, searchAcquired, g.makeFinish(principal, f, slotDone, stopWatch)
+		default:
 			delete(g.inFlight, principal)
 			g.mu.Unlock()
-			<-g.slots
+			fCancel()
+			close(f.done)
+			return nil, searchBusy, nil
+		}
+	}
+	g.mu.Unlock()
+
+	stopWatch := g.watchCaller(reqCtx, f)
+	for {
+		select {
+		case <-waitFor:
+		case <-f.ctx.Done():
+			stopWatch()
+			g.mu.Lock()
+			if g.inFlight[principal] == f {
+				delete(g.inFlight, principal)
+			}
+			g.mu.Unlock()
+			fCancel()
+			if f.preempted.Load() {
+				f.result = &chatSearchFlightResult{preempted: true, write: writeChatSearchPreempted}
+				close(f.done)
+				return f, searchPreempted, nil
+			}
+			f.result = &chatSearchFlightResult{canceled: true}
+			close(f.done)
+			return f, searchCanceled, nil
+		}
+
+		g.mu.Lock()
+		if f.ctx.Err() != nil {
+			if g.inFlight[principal] == f {
+				delete(g.inFlight, principal)
+			}
+			g.mu.Unlock()
+			stopWatch()
+			fCancel()
+			if f.preempted.Load() {
+				f.result = &chatSearchFlightResult{preempted: true, write: writeChatSearchPreempted}
+				close(f.done)
+				return f, searchPreempted, nil
+			}
+			f.result = &chatSearchFlightResult{canceled: true}
+			close(f.done)
+			return f, searchCanceled, nil
+		}
+		if nextWait := g.activeSlot[principal]; nextWait != nil {
+			waitFor = nextWait
+			g.mu.Unlock()
+			continue
+		}
+		select {
+		case g.slots <- struct{}{}:
+			slotDone := make(chan struct{})
+			g.activeSlot[principal] = slotDone
+			g.mu.Unlock()
+			return f, searchAcquired, g.makeFinish(principal, f, slotDone, stopWatch)
+		default:
+			if g.inFlight[principal] == f {
+				delete(g.inFlight, principal)
+			}
+			g.mu.Unlock()
+			stopWatch()
+			fCancel()
+			f.result = &chatSearchFlightResult{write: writeChatSearchBusy}
+			close(f.done)
+			return f, searchBusy, nil
+		}
+	}
+}
+
+func (g *searchGate) watchCaller(reqCtx context.Context, f *searchFlight) func() {
+	var once sync.Once
+	drop := func() {
+		once.Do(func() {
+			g.mu.Lock()
+			f.waiters--
+			shouldCancel := f.waiters == 0
+			g.mu.Unlock()
+			if shouldCancel {
+				f.cancel()
+			}
 		})
-	}, true
+	}
+	stop := context.AfterFunc(reqCtx, drop)
+	return func() {
+		stop()
+		drop()
+	}
+}
+
+func (g *searchGate) makeFinish(principal string, f *searchFlight, slotDone chan struct{}, stopWatch func()) func(*chatSearchFlightResult) {
+	var once sync.Once
+	return func(res *chatSearchFlightResult) {
+		once.Do(func() {
+			f.result = res
+			g.mu.Lock()
+			if g.inFlight[principal] == f {
+				delete(g.inFlight, principal)
+			}
+			if g.activeSlot[principal] == slotDone {
+				delete(g.activeSlot, principal)
+			}
+			<-g.slots
+			close(slotDone)
+			close(f.done)
+			g.mu.Unlock()
+			stopWatch()
+			f.cancel()
+		})
+	}
 }
 
 // chatSearchBackend names the backend of a web chat store for the metric
@@ -186,6 +393,22 @@ func writeChatSearchTimeout(w http.ResponseWriter) {
 		"Search took too long. Try a longer phrase or search one space.", nil)
 }
 
+// writeChatSearchBusy writes the 429 response when the hub-wide search cap is
+// full.
+func writeChatSearchBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, http.StatusTooManyRequests, "SEARCH_BUSY",
+		"Another search is still running. Try again in a moment.", nil)
+}
+
+// writeChatSearchPreempted writes the 409 response when a search was
+// superseded by a newer search from the same principal and the original client
+// is still connected.
+func writeChatSearchPreempted(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "SEARCH_PREEMPTED",
+		"Search was superseded by a newer search.", nil)
+}
+
 // isChatSearchTimeout reports whether a search failed because its time
 // limit passed: the context deadline (SQLite interrupt, or a client-side
 // wait) or Postgres statement_timeout (SQLSTATE 57014).
@@ -214,8 +437,9 @@ type chatSearchShape struct {
 
 // OTelChatSearchMetrics records hub_chat_search_duration_seconds, a
 // histogram of every search that ran (attributes backend, path, scope and
-// outcome: ok, timeout, canceled or error), and hub_chat_search_busy_total, a
-// counter of searches refused by the gate (attribute backend).
+// outcome: ok, timeout, canceled, preempted or error), and
+// hub_chat_search_busy_total, a counter of searches refused by the gate
+// (attribute backend).
 type OTelChatSearchMetrics struct {
 	duration metric.Float64Histogram
 	busy     metric.Int64Counter
@@ -300,8 +524,8 @@ func (s *Server) recordChatSearch(ctx context.Context, logger *slog.Logger, sh c
 			attribute.String("outcome", sh.outcome),
 		))
 	}
-	if sh.outcome == chatSearchOutcomeCanceled {
-		logger.Debug("chat search canceled", "duration_ms", sh.duration.Milliseconds(), "backend", sh.backend, "scope", sh.scope)
+	if sh.outcome == chatSearchOutcomeCanceled || sh.outcome == chatSearchOutcomePreempted {
+		logger.Debug("chat search "+sh.outcome, "duration_ms", sh.duration.Milliseconds(), "backend", sh.backend, "scope", sh.scope)
 		return
 	}
 	if sh.outcome == chatSearchOutcomeOK && sh.duration < chatSearchSlowThreshold {

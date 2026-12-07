@@ -513,12 +513,12 @@ func TestChatSearchBench_L3IncidentReplay(t *testing.T) {
 		for i, term := range terms {
 			go func(i int, term string) {
 				defer wg.Done()
-				release, ok := gate.tryAcquire(fmt.Sprintf("user-%d", i))
-				if !ok {
+				_, status, finish := gate.acquire(context.Background(), fmt.Sprintf("user-%d", i), chatSearchKey{query: term}, true)
+				if status != searchAcquired {
 					busy[i] = true
 					return
 				}
-				defer release()
+				defer finish(nil)
 				durs[i], errs[i] = f.rareSearch(context.Background(), term)
 			}(i, term)
 			time.Sleep(time.Second)

@@ -60,6 +60,8 @@ export const SEARCH_TIMEOUT_MESSAGE =
   'Search took too long. Try a longer phrase or search one space.';
 /** Shown when another search by the same user is still running (429 SEARCH_BUSY). */
 export const SEARCH_BUSY_MESSAGE = 'Another search is still running. Try again in a moment.';
+/** Shown when a search was superseded by a newer search (409 SEARCH_PREEMPTED). */
+export const SEARCH_PREEMPTED_MESSAGE = 'Search was superseded by a newer search.';
 /** Shown for any other failed search. */
 export const SEARCH_FAILED_MESSAGE = 'Search failed. Try again.';
 
@@ -75,6 +77,7 @@ export const SEARCH_MAX_QUERY_CHARS = 256;
 export function searchErrorMessage(status: number, code = ''): string {
   if (code === 'SEARCH_TIMEOUT') return SEARCH_TIMEOUT_MESSAGE;
   if (code === 'SEARCH_BUSY') return SEARCH_BUSY_MESSAGE;
+  if (code === 'SEARCH_PREEMPTED') return SEARCH_PREEMPTED_MESSAGE;
   if (code) return SEARCH_FAILED_MESSAGE;
   if (status === 503) return SEARCH_TIMEOUT_MESSAGE;
   if (status === 429) return SEARCH_BUSY_MESSAGE;
@@ -170,6 +173,8 @@ export class ScionChatSearch extends LitElement {
   private _debounceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Aborts the in-flight search request; one per request. */
   private _abort: AbortController | null = null;
+  /** Monotonic sequence counter; suppresses late/out-of-order responses. */
+  private _searchSeq = 0;
 
   static override styles = css`
     :host {
@@ -394,11 +399,11 @@ export class ScionChatSearch extends LitElement {
   }
 
   /**
-   * Abort the in-flight search request, if any. The hub stops the
-   * database statement when the request goes away, so a superseded
-   * search does not keep running.
+   * Abort the in-flight search request, if any, and advance the sequence
+   * counter so no late response or error from an earlier search can apply.
    */
   private abortSearch(): void {
+    this._searchSeq++;
     if (this._abort) {
       this._abort.abort();
       this._abort = null;
@@ -407,6 +412,10 @@ export class ScionChatSearch extends LitElement {
 
   /** Close the search panel and reset state. */
   close(): void {
+    if (this._debounceTimer) {
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = null;
+    }
     this.abortSearch();
     this.loading = false;
     this.loadingMore = false;
@@ -467,8 +476,11 @@ export class ScionChatSearch extends LitElement {
     if (searchQueryChars(q) < SEARCH_MIN_QUERY_CHARS) return;
 
     this.abortSearch();
+    const seq = this._searchSeq;
     const controller = new AbortController();
     this._abort = controller;
+    const isStale = (): boolean =>
+      seq !== this._searchSeq || controller.signal.aborted || this._abort !== controller;
     this.errorMsg = '';
     this.loadMoreError = '';
 
@@ -497,19 +509,21 @@ export class ScionChatSearch extends LitElement {
 
       const url = `/api/v1/chat/search?${params.toString()}`;
       let res = await apiFetch(url, { signal: controller.signal });
+      if (isStale()) return;
       if (res.status === 429) {
-        // The hub frees this user's slot only once it has seen the
-        // superseded request go away, so a fast typist's next search can
-        // meet their own previous one. Retry once after Retry-After, under
-        // the same controller (a newer search still aborts it).
+        // If another principal temporarily fills the hub-wide cap, retry once
+        // after Retry-After under the same controller (a newer search still
+        // aborts it).
         await sleepAbortable(retryAfterMs(res), controller.signal);
+        if (isStale()) return;
         res = await apiFetch(url, { signal: controller.signal });
+        if (isStale()) return;
       }
       if (!res.ok) {
         const code = await errorCode(res);
         // Reading the body can end with the request superseded; a superseded
         // request writes no error (errorCode swallows its AbortError).
-        if (controller.signal.aborted) return;
+        if (isStale()) return;
         const msg = searchErrorMessage(res.status, code);
         if (append) {
           // Keep the results already on screen; show the error below them.
@@ -522,7 +536,7 @@ export class ScionChatSearch extends LitElement {
       }
 
       const data = (await res.json()) as SearchResponse;
-      if (controller.signal.aborted) return;
+      if (isStale()) return;
 
       if (append) {
         this.results = [...this.results, ...data.results];
@@ -533,8 +547,8 @@ export class ScionChatSearch extends LitElement {
       this.nextCursor = data.nextCursor || '';
       this.noResults = this.results.length === 0 && !append;
     } catch (err) {
-      // An aborted request was superseded or the panel closed: not an error.
-      if (isAbortError(err)) return;
+      // An aborted or superseded request is not an error.
+      if (isAbortError(err) || isStale()) return;
       if (append) {
         this.loadMoreError = searchErrorMessage(0);
       } else {
@@ -552,6 +566,11 @@ export class ScionChatSearch extends LitElement {
 
   private toggleScope(all: boolean): void {
     if (this.scopeAll === all) return;
+    if (this._debounceTimer) {
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = null;
+    }
+    this.abortSearch();
     this.scopeAll = all;
     if (searchQueryChars(this.query) >= SEARCH_MIN_QUERY_CHARS) {
       void this.performSearch();

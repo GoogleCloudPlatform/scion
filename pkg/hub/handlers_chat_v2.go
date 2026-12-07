@@ -6199,76 +6199,181 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Gate before cost (design v3 section 9 item 7): after authentication
-	// and the validation of q, before project enumeration and the query.
-	// The caller gets a slot at once or a 429; nothing queues.
-	shape := chatSearchShape{
-		backend:   chatSearchBackend(wcs),
-		path:      "like",
-		scope:     chatSearchScope(q.Get("key"), q.Get("projectId")),
-		termLen:   termLen,
-		hasCursor: q.Get("cursor") != "",
-	}
-	searchStart := time.Now()
-	release, ok := s.chatSearchGateFor(wcs).tryAcquire(user.ID())
-	if !ok {
-		s.recordChatSearchBusy(ctx, shape)
-		w.Header().Set("Retry-After", "1")
-		writeError(w, http.StatusTooManyRequests, "SEARCH_BUSY",
-			"Another search is still running. Try again in a moment.", nil)
-		return
-	}
-	defer release()
-
-	// The time limit starts with the gate slot and covers project
-	// enumeration, the store call and the DM post-filters (design v4 6.2,
-	// erratum E1), so a search ends within the limit from the caller's side.
-	// SQLite is interrupted when searchCtx ends; Postgres runs under SET
-	// LOCAL statement_timeout derived from the same deadline.
-	searchCtx, cancel := context.WithTimeout(ctx, s.chatSearchTimeout())
-	defer cancel()
-	// finishCtxErr ends the request when the search's context has ended:
-	// a client that went away gets no body (outcome canceled), and a
-	// passed deadline gets 503 SEARCH_TIMEOUT (outcome timeout). No
-	// deadline path answers 500. It reports whether it ended the request.
-	finishCtxErr := func() bool {
-		switch {
-		case r.Context().Err() != nil:
-			shape.outcome = chatSearchOutcomeCanceled
-		case errors.Is(searchCtx.Err(), context.DeadlineExceeded):
-			shape.outcome = chatSearchOutcomeTimeout
-		default:
-			return false
-		}
-		shape.duration = time.Since(searchStart)
-		s.recordChatSearch(ctx, slog.Default(), shape)
-		if shape.outcome == chatSearchOutcomeTimeout {
-			// No partial results: the whole search is refused.
-			writeChatSearchTimeout(w)
-		}
-		return true
-	}
-
-	// Parse limit.
+	// Parse limit and scoping before acquiring the gate so the search key
+	// reflects the effective request parameters (for joining identical
+	// in-flight searches).
 	limit := 50
 	if l := q.Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 200 {
 			limit = n
 		}
 	}
+	projectID := q.Get("projectId")
+	conversationKey := q.Get("key")
+	cursor := q.Get("cursor")
+
+	keyProjectID := projectID
+	if conversationKey != "" {
+		keyProjectID = ""
+	}
+	canJoin := true
+	credentialID := ""
+	if token := chatToken(ctx); token != nil {
+		credentialID = token.CredentialID()
+		if credentialID == "" {
+			// Synthetic UAT without a credential ID: do not share results
+			// across potentially differently scoped tokens.
+			canJoin = false
+		}
+	}
+	searchKey := chatSearchKey{
+		query:           query,
+		conversationKey: conversationKey,
+		projectID:       keyProjectID,
+		cursor:          cursor,
+		limit:           limit,
+		credentialID:    credentialID,
+	}
+
+	// Gate before cost (design v3 section 9 item 7): after authentication
+	// and the validation of q, before project enumeration and the query.
+	// A new search from the same principal either joins an identical
+	// in-flight search or preempts a different one; if another principal
+	// holds the hub-wide cap, the caller gets 429 immediately.
+	shape := chatSearchShape{
+		backend:   chatSearchBackend(wcs),
+		path:      "like",
+		scope:     chatSearchScope(conversationKey, projectID),
+		termLen:   termLen,
+		hasCursor: cursor != "",
+	}
+	searchStart := time.Now()
+	var (
+		flight *searchFlight
+		finish func(*chatSearchFlightResult)
+	)
+	for {
+		var status searchAcquireStatus
+		flight, status, finish = s.chatSearchGateFor(wcs).acquire(ctx, user.ID(), searchKey, canJoin)
+		switch status {
+		case searchAcquired:
+			// We own the flight and hold a gate slot.
+		case searchJoined:
+			select {
+			case <-flight.done:
+				finish(nil)
+			case <-ctx.Done():
+				finish(nil)
+				return
+			}
+			if flight.result != nil {
+				if flight.result.preempted {
+					if r.Context().Err() == nil {
+						writeChatSearchPreempted(w)
+					}
+					return
+				}
+				if flight.result.canceled {
+					return
+				}
+				if flight.result.write != nil {
+					if r.Context().Err() == nil {
+						flight.result.write(w)
+					}
+					return
+				}
+			}
+			if flight.preempted.Load() {
+				if r.Context().Err() == nil {
+					writeChatSearchPreempted(w)
+				}
+				return
+			}
+			// The flight we joined exited early without a shareable result
+			// (e.g. an auth or validation check); retry on our own.
+			if r.Context().Err() != nil {
+				return
+			}
+			continue
+		case searchBusy:
+			s.recordChatSearchBusy(ctx, shape)
+			writeChatSearchBusy(w)
+			return
+		case searchPreempted:
+			shape.outcome = chatSearchOutcomePreempted
+			shape.duration = time.Since(searchStart)
+			s.recordChatSearch(ctx, slog.Default(), shape)
+			if r.Context().Err() == nil {
+				writeChatSearchPreempted(w)
+			}
+			return
+		case searchCanceled:
+			shape.outcome = chatSearchOutcomeCanceled
+			shape.duration = time.Since(searchStart)
+			s.recordChatSearch(ctx, slog.Default(), shape)
+			return
+		}
+		break
+	}
+	var flightRes *chatSearchFlightResult
+	defer func() {
+		finish(flightRes)
+	}()
+
+	// The time limit starts with the gate slot and covers project
+	// enumeration, the store call and the DM post-filters (design v4 6.2,
+	// erratum E1), so a search ends within the limit from the caller's side.
+	// SQLite is interrupted when searchCtx ends; Postgres runs under SET
+	// LOCAL statement_timeout derived from the same deadline.
+	searchCtx, cancel := context.WithTimeout(flight.ctx, s.chatSearchTimeout())
+	defer cancel()
+	// finishCtxErr ends the request when the search's context has ended:
+	// a preempted search records outcome preempted (409 if the client is
+	// still connected), a client that went away gets no body (outcome
+	// canceled), and a passed deadline gets 503 SEARCH_TIMEOUT (outcome
+	// timeout). No deadline path answers 500. It reports whether it ended
+	// the request.
+	finishCtxErr := func() bool {
+		switch {
+		case flight.preempted.Load():
+			shape.outcome = chatSearchOutcomePreempted
+		case errors.Is(searchCtx.Err(), context.DeadlineExceeded):
+			shape.outcome = chatSearchOutcomeTimeout
+		case flight.ctx.Err() != nil:
+			shape.outcome = chatSearchOutcomeCanceled
+		default:
+			return false
+		}
+		shape.duration = time.Since(searchStart)
+		s.recordChatSearch(ctx, slog.Default(), shape)
+		switch shape.outcome {
+		case chatSearchOutcomeTimeout:
+			// No partial results: the whole search is refused.
+			flightRes = &chatSearchFlightResult{write: writeChatSearchTimeout}
+			if r.Context().Err() == nil {
+				writeChatSearchTimeout(w)
+			}
+		case chatSearchOutcomePreempted:
+			flightRes = &chatSearchFlightResult{preempted: true, write: writeChatSearchPreempted}
+			if r.Context().Err() == nil {
+				writeChatSearchPreempted(w)
+			}
+		case chatSearchOutcomeCanceled:
+			flightRes = &chatSearchFlightResult{canceled: true}
+		}
+		return true
+	}
 
 	filter := ChatSearchFilter{
 		Query:  query,
 		Limit:  limit,
-		Cursor: q.Get("cursor"),
+		Cursor: cursor,
 		// Project-wide and unscoped searches must not surface DMs the caller
 		// is not party to, even when the DM row carries a project ID.
 		DMParticipantUserID: user.ID(),
 	}
 
 	// Scoping.
-	projectID := q.Get("projectId")
-	conversationKey := q.Get("key")
 
 	if conversationKey != "" {
 		// Scope to one conversation — authorize access.
@@ -6358,7 +6463,13 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(visibleIDs) == 0 {
-			writeJSON(w, http.StatusOK, chatSearchResponse{Results: []ChatSearchResult{}})
+			emptyResp := chatSearchResponse{Results: []ChatSearchResult{}}
+			flightRes = &chatSearchFlightResult{write: func(w http.ResponseWriter) {
+				writeJSON(w, http.StatusOK, emptyResp)
+			}}
+			if r.Context().Err() == nil {
+				writeJSON(w, http.StatusOK, emptyResp)
+			}
 			return
 		}
 		filter.ProjectIDs = visibleIDs
@@ -6370,7 +6481,10 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, webchat.ErrInvalidSearchCursor) {
 			// A client error that ran no query: no metric sample and no
 			// slow line, so it cannot drown the 6.5 signal (round-2 R2-02).
-			writeInvalidCursor(w)
+			flightRes = &chatSearchFlightResult{write: writeInvalidCursor}
+			if r.Context().Err() == nil {
+				writeInvalidCursor(w)
+			}
 			return
 		}
 		if finishCtxErr() {
@@ -6382,13 +6496,21 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 			shape.outcome = chatSearchOutcomeTimeout
 			shape.duration = time.Since(searchStart)
 			s.recordChatSearch(ctx, slog.Default(), shape)
-			writeChatSearchTimeout(w)
+			flightRes = &chatSearchFlightResult{write: writeChatSearchTimeout}
+			if r.Context().Err() == nil {
+				writeChatSearchTimeout(w)
+			}
 			return
 		}
 		shape.outcome = chatSearchOutcomeError
 		shape.duration = time.Since(searchStart)
 		s.recordChatSearch(ctx, slog.Default(), shape)
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "search failed", nil)
+		flightRes = &chatSearchFlightResult{write: func(w http.ResponseWriter) {
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "search failed", nil)
+		}}
+		if r.Context().Err() == nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "search failed", nil)
+		}
 		return
 	}
 	results = filterSearchDMs(results, filter)
@@ -6426,10 +6548,16 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 	shape.duration = time.Since(searchStart)
 	s.recordChatSearch(ctx, slog.Default(), shape)
 
-	writeJSON(w, http.StatusOK, chatSearchResponse{
+	resp := chatSearchResponse{
 		Results:    results,
 		NextCursor: nextCursor,
-	})
+	}
+	flightRes = &chatSearchFlightResult{write: func(w http.ResponseWriter) {
+		writeJSON(w, http.StatusOK, resp)
+	}}
+	if r.Context().Err() == nil {
+		writeJSON(w, http.StatusOK, resp)
+	}
 }
 
 // ---------------------------------------------------------------------------
