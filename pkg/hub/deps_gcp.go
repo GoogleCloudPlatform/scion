@@ -74,10 +74,6 @@ func (a gcpAuditAdapter) LogGCPServiceAccountEvent(ctx context.Context, e *GCPSe
 	return nil
 }
 
-func (a gcpAuditAdapter) ActorFromContext(ctx context.Context) GCPAuditActor {
-	return gcpAuditActorFromContext(ctx)
-}
-
 func gcpAuditActorFromContext(ctx context.Context) GCPAuditActor {
 	actor := auditActorFromContext(ctx)
 	return GCPAuditActor{
@@ -482,20 +478,6 @@ func (d gcpDeps) AgentCloudRunNativelyAssigned(ctx context.Context, agent *store
 	return d.s.agentCloudRunNativelyAssigned(ctx, agent)
 }
 
-func (d gcpDeps) AdmissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error) {
-	if d.s == nil || d.s.store == nil {
-		return nil, errGCPServiceUnavailable
-	}
-	return d.s.admissibleGCPServiceAccount(ctx, gcpID, agentProjectID, agentBrokerID)
-}
-
-func (d gcpDeps) AuthorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
-	if d.s == nil {
-		return false
-	}
-	return d.s.authorizeGCSLinkServiceAccountUse(ctx, sender, sa)
-}
-
 func (s *Server) gcpSvc() gcpService {
 	return newGCPService(gcpDeps{s: s})
 }
@@ -633,16 +615,4 @@ func (s *Server) handleGCPServiceAccountsMint(w http.ResponseWriter, r *http.Req
 func (s *Server) gcpIdentityStartRefusal(ctx context.Context, w http.ResponseWriter, agent *store.Agent, action string) bool {
 	svc := s.gcpSvc()
 	return svc.gcpIdentityStartRefusal(ctx, w, agent, action)
-}
-
-// Temporary P2b->P2d forwarders for gcs_link.go until P2d bridges are dropped in P3.
-
-func (s *Server) admissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error) {
-	svc := s.gcpSvc()
-	return svc.admissibleGCPServiceAccount(ctx, gcpID, agentProjectID, agentBrokerID)
-}
-
-func (s *Server) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
-	svc := s.gcpSvc()
-	return svc.authorizeGCSLinkServiceAccountUse(ctx, sender, sa)
 }

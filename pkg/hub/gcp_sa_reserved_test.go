@@ -1074,11 +1074,12 @@ func TestGCPTokenMintPaths_RefuseBrokerHostIdentityAndPreserveTranslationRecord(
 			ServiceAccountEmail: transSA.Email,
 			ProjectID:           "host-proj",
 		}
-		got, err := srv.admissibleGCPServiceAccount(ctx, gcpID, projectID, broker.ID)
+		svc := srv.gcpSvc()
+		got, err := svc.admissibleGCPServiceAccount(ctx, gcpID, projectID, broker.ID)
 		require.NoError(t, err)
 		assert.Equal(t, transSA.ID, got.ID)
 
-		_, err = srv.admissibleGCPServiceAccount(ctx, gcpID, projectID, "other-broker")
+		_, err = svc.admissibleGCPServiceAccount(ctx, gcpID, projectID, "other-broker")
 		assert.ErrorIs(t, err, errGCPSABrokerMismatch)
 
 		// Row-aware refusal skips the broker-host match for translation records
@@ -1607,7 +1608,8 @@ func TestGCPServiceAccount_BrokerHostAuthorityBacked_EnforceMode(t *testing.T) {
 	require.NotNil(t, denial)
 	assert.Equal(t, ErrCodeIdentityReserved, denial.code)
 
-	_, err := srv.admissibleGCPServiceAccount(ctx, &store.GCPIdentityConfig{
+	svc := srv.gcpSvc()
+	_, err := svc.admissibleGCPServiceAccount(ctx, &store.GCPIdentityConfig{
 		MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID, ServiceAccountEmail: sa.Email,
 	}, projectID, "")
 	assert.ErrorIs(t, err, errGCPSAReserved)

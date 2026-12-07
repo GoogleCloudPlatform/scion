@@ -403,8 +403,8 @@ func gcpSAMappedCountFor(email string, allowCreate bool, profiles []kubernetesPr
 // default (when its mode is assign).
 func (s *gcpService) gcpSADefaultsFor(project *store.Project, saID string) []GCPServiceAccountDefault {
 	out := []GCPServiceAccountDefault{}
-	if ps := projectSettingsFromAnnotations(project); ps.DefaultGCPIdentityMode == store.GCPMetadataModeAssign &&
-		ps.DefaultGCPIdentityServiceAccountID == saID {
+	if project.Annotations[gcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign &&
+		project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
 		out = append(out, GCPServiceAccountDefault{Kind: GCPSADefaultProject})
 	}
 	byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations)
@@ -603,10 +603,10 @@ func (s *gcpService) gcpServiceAccountAgents(ctx context.Context, projectID, saI
 	}
 	filter := store.AgentFilter{ProjectID: projectID, GCPServiceAccountID: saID}
 	if !scopeResult.Scopes.IsAll() {
-		filter.AuthorizedProjectIDs = canonicalizeStringSlice(scopeResult.Scopes.ProjectIDs())
+		filter.AuthorizedProjectIDs = gcpCanonicalizeStringSlice(scopeResult.Scopes.ProjectIDs())
 	}
 	if len(scopeResult.ExcludedProjectIDs) > 0 {
-		filter.ExcludedProjectIDs = canonicalizeStringSlice(append([]string{}, scopeResult.ExcludedProjectIDs...))
+		filter.ExcludedProjectIDs = gcpCanonicalizeStringSlice(append([]string{}, scopeResult.ExcludedProjectIDs...))
 	}
 	res, err := st.ListAgents(ctx, filter, store.ListOptions{Limit: gcpSAStatusAgentNameLimit})
 	if err != nil {
@@ -652,4 +652,21 @@ func annotateGCPSAMappingsWithExperiment(items []GCPServiceAccountWithCapabiliti
 			UnreportedProfiles: len(profiles) - reported - notRequired,
 		}
 	}
+}
+
+// gcpCanonicalizeStringSlice sorts and deduplicates a string slice in place,
+// returning the canonical result.
+func gcpCanonicalizeStringSlice(s []string) []string {
+	if len(s) <= 1 {
+		return s
+	}
+	sort.Strings(s)
+	j := 0
+	for i := 1; i < len(s); i++ {
+		if s[i] != s[j] {
+			j++
+			s[j] = s[i]
+		}
+	}
+	return s[:j+1]
 }

@@ -111,12 +111,9 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Nil(t, nilDeps.HubSAMappingCache())
 	assert.Equal(t, GCSLinkRuntime{}, nilDeps.GCSLink())
 	assert.False(t, nilDeps.CanUserReadMessage(ctx, nil, &store.Message{ID: "m1", ConversationID: "c1"}))
-	assert.False(t, nilDeps.AuthorizeGCSLinkServiceAccountUse(ctx, &store.Agent{ID: "a1"}, &store.GCPServiceAccount{ID: "sa-1"}))
 
 	_, errNative := nilDeps.AgentCloudRunNativelyAssigned(ctx, &store.Agent{ID: "a1"})
 	require.Error(t, errNative)
-	_, errAdmissible := nilDeps.AdmissibleGCPServiceAccount(ctx, &store.GCPIdentityConfig{ServiceAccountID: "sa-1"}, "p1", "b1")
-	require.Error(t, errAdmissible)
 
 	// Safe no-op on nil ResponseWriter.
 	nilDeps.SetUntrustedContentHeaders(nil)
@@ -683,11 +680,13 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		assert.False(t, (*gcpService)(nil).authorizeAgentGCPMint(ctx, agent, gcpID))
 		assert.False(t, nilDepsSvc.authorizeAgentGCPMint(ctx, agent, gcpID))
 		assert.False(t, (*gcpService)(nil).authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
-		assert.False(t, nilSrv.authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
+		assert.False(t, nilDepsSvc.authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
 		assert.False(t, (*gcpService)(nil).parentSourceActAsAllows(ctx, Decision{Allowed: true}, agent.ID, sa, SurfaceAgentGCPTokenMint))
 		_, err := (*gcpService)(nil).parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: "u1"})
 		require.Error(t, err)
-		_, err = nilSrv.admissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
+		_, err = (*gcpService)(nil).admissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
+		require.Error(t, err)
+		_, err = nilDepsSvc.admissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
 		require.Error(t, err)
 
 		postTokenReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/gcp-token", nil)
@@ -866,4 +865,11 @@ func TestGCPDeps_SetUntrustedContentHeaders_MatchesDirectGolden(t *testing.T) {
 			assert.Equal(t, direct.Header(), viaDeps.Header())
 		})
 	}
+}
+
+func TestGCPDefaultIdentityAnnotationKeysMatchRegistry(t *testing.T) {
+	assert.Equal(t, projectSettingDefaultGCPIdentityMode, gcpAnnotationDefaultIdentityMode)
+	assert.Equal(t, projectSettingDefaultGCPIdentitySAID, gcpAnnotationDefaultIdentitySAID)
+	assert.Equal(t, projectSettingDefaultGCPIdentitySAIDByProfile, gcpAnnotationDefaultIdentitySAIDByProfile)
+	assert.Equal(t, projectSettingDefaultGCPIdentitySAIDByBroker, gcpAnnotationDefaultIdentitySAIDByBroker)
 }

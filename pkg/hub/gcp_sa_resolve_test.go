@@ -150,7 +150,7 @@ func TestResolveGCPServiceAccountRef(t *testing.T) {
 		assert.Equal(t, []gcpSACandidate{
 			{ID: projSA.ID, Scope: store.ScopeProject},
 			{ID: hubSA.ID, Scope: store.ScopeHub},
-		}, amb.candidates)
+		}, amb.candidateList())
 		assert.Contains(t, amb.Error(), projSA.ID)
 		assert.Contains(t, amb.Error(), hubSA.ID)
 	})
@@ -162,7 +162,7 @@ func TestResolveGCPServiceAccountRef(t *testing.T) {
 		_, err := srv.resolveGCPServiceAccountRef(ctx, proj, "twin")
 		var amb *errGCPSAAmbiguous
 		require.ErrorAs(t, err, &amb)
-		assert.Len(t, amb.candidates, 2)
+		assert.Len(t, amb.candidateList(), 2)
 	})
 
 	t.Run("another project's accounts are never matched by email or name", func(t *testing.T) {
@@ -192,8 +192,9 @@ func TestResolveGCPServiceAccountRef(t *testing.T) {
 }
 
 func candidateIDs(amb *errGCPSAAmbiguous) []string {
-	out := make([]string, 0, len(amb.candidates))
-	for _, c := range amb.candidates {
+	candidates := amb.candidateList()
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
 		out = append(out, c.ID)
 	}
 	return out

@@ -55,6 +55,11 @@ type gcsClientSource struct {
 	client *storage.Client
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
+func newGCSClientSource(client *storage.Client) *gcsClientSource {
+	return &gcsClientSource{client: client}
+}
+
 func (s *gcsClientSource) Attrs(ctx context.Context, bucket, object string) (*storage.ObjectAttrs, error) {
 	return s.client.Bucket(bucket).Object(object).Attrs(ctx)
 }
@@ -75,6 +80,14 @@ func (s *gcsClientSource) Open(ctx context.Context, bucket, object string, gener
 		If(storage.Conditions{GenerationMatch: generation}).
 		ReadCompressed(true)
 	return obj.NewReader(ctx)
+}
+
+// Close closes the underlying GCS storage client.
+func (s *gcsClientSource) Close() error {
+	if s == nil || s.client == nil {
+		return nil
+	}
+	return s.client.Close()
 }
 
 // errGCSLinkNoTokenGenerator is returned by gcsObjectSourceFor if the hub's

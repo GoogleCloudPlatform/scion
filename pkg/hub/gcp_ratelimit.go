@@ -21,10 +21,16 @@ import (
 	"time"
 )
 
+// gcpTokenBucket holds token bucket state for a single agent.
+type gcpTokenBucket struct {
+	tokens    float64
+	lastCheck time.Time
+}
+
 // GCPTokenRateLimiter enforces per-agent rate limits on GCP token requests.
 type GCPTokenRateLimiter struct {
 	mu       sync.Mutex
-	limiters map[string]*tokenBucket
+	limiters map[string]*gcpTokenBucket
 	rate     float64       // tokens per second
 	burst    int           // max burst
 	cleanup  time.Duration // how often to clean up stale entries
@@ -34,11 +40,21 @@ type GCPTokenRateLimiter struct {
 // Call StartCleanup to begin the background cleanup goroutine.
 func NewGCPTokenRateLimiter(ratePerSecond float64, burst int) *GCPTokenRateLimiter {
 	return &GCPTokenRateLimiter{
-		limiters: make(map[string]*tokenBucket),
+		limiters: make(map[string]*gcpTokenBucket),
 		rate:     ratePerSecond,
 		burst:    burst,
 		cleanup:  10 * time.Minute,
 	}
+}
+
+// Rate returns the configured token refill rate in tokens per second.
+func (rl *GCPTokenRateLimiter) Rate() float64 {
+	return rl.rate
+}
+
+// Burst returns the configured maximum burst capacity.
+func (rl *GCPTokenRateLimiter) Burst() int {
+	return rl.burst
 }
 
 // StartCleanup starts the background goroutine that removes stale entries.
@@ -63,7 +79,7 @@ func (rl *GCPTokenRateLimiter) AllowWithRetryAfter(agentID string) (bool, time.D
 	now := time.Now()
 	b, ok := rl.limiters[agentID]
 	if !ok {
-		b = &tokenBucket{
+		b = &gcpTokenBucket{
 			tokens:    float64(rl.burst) - 1, // consume one token
 			lastCheck: now,
 		}

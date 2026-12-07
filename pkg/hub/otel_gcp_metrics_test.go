@@ -183,3 +183,26 @@ func TestOTelGCPGetSnapshot(t *testing.T) {
 		t.Errorf("RateLimitRejections = %d, want 1", snap.RateLimitRejections)
 	}
 }
+
+func TestOTelGCPInstrumentationScope(t *testing.T) {
+	const want = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+	if gcpInstrumentationScope != want {
+		t.Errorf("gcpInstrumentationScope = %q, want %q", gcpInstrumentationScope, want)
+	}
+
+	rec, reader := newTestGCPRecorder(t)
+	rec.RecordRateLimitRejection()
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collecting metrics: %v", err)
+	}
+	if len(rm.ScopeMetrics) == 0 {
+		t.Fatal("expected at least one ScopeMetrics entry")
+	}
+	for _, sm := range rm.ScopeMetrics {
+		if sm.Scope.Name != want {
+			t.Errorf("OTel meter scope = %q, want %q", sm.Scope.Name, want)
+		}
+	}
+}

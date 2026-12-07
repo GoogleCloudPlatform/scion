@@ -51,7 +51,7 @@ func newRealGCSClientSource(t *testing.T, ts *httptest.Server, token string) *gc
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	return &gcsClientSource{client: client}
+	return newGCSClientSource(client)
 }
 
 func TestGCSLink_RealClient_AttrsAndOpen(t *testing.T) {
@@ -234,7 +234,7 @@ func TestGCSLink_RealClient_AttrsRespectsContextDeadline(t *testing.T) {
 	// until ts.Close() — both closed here explicitly, not deferred, because
 	// a deferred Close only runs after the test function returns, which is
 	// too late for the check below.
-	_ = source.client.Close()
+	_ = source.Close()
 	ts.Close()
 	requireNoGoroutineLeak(t, before)
 }
@@ -271,7 +271,7 @@ func TestGCSLink_RealClient_ReadRespectsContextDeadline(t *testing.T) {
 	// See the matching comment in AttrsRespectsContextDeadline: closing the
 	// client and ts here, rather than deferring them, matters for the check
 	// below.
-	_ = source.client.Close()
+	_ = source.Close()
 	ts.Close()
 	requireNoGoroutineLeak(t, before)
 }
@@ -313,7 +313,7 @@ func TestGCSLink_RealClient_ReadMidStreamRespectsContextDeadline(t *testing.T) {
 	// reader, client and ts here, rather than deferring them, matters for
 	// the check below.
 	_ = reader.Close()
-	_ = source.client.Close()
+	_ = source.Close()
 	ts.Close()
 	requireNoGoroutineLeak(t, before)
 }

@@ -3416,6 +3416,23 @@ func (s *Server) agentTargetsFlatCloudRun(ctx context.Context, agent *store.Agen
 	return flatCloudRunBroker(broker), nil
 }
 
+// pinResolvedCreateProfile records the Hub project's active runtime profile
+// onto an agent's AppliedConfig when the create request did not name a
+// profile. Called right after buildAppliedConfig — before GCP identity
+// resolution, passthrough translation, and deriveAgentConfig — so the stored
+// profile and every decision derived from it use the same profile and cannot
+// diverge, and so later starts, restarts and reincarnations keep the
+// create-time profile even if the project's active profile changes.
+func pinResolvedCreateProfile(agent *store.Agent, project *store.Project, broker *store.RuntimeBroker, managed bool) {
+	if agent == nil || agent.AppliedConfig == nil || agent.AppliedConfig.Profile != "" {
+		return
+	}
+	if managed || isManagedAgentRuntime(agent.Runtime) || agent.IsPinned() || (broker != nil && broker.IsFlat()) {
+		return
+	}
+	pinResolvedProfile(agent.AppliedConfig, effectiveRuntimeProfileName("", project))
+}
+
 // agentGCPIdentityBlocked returns true when the agent's own GCPIdentity
 // config explicitly sets MetadataMode to block.
 func agentGCPIdentityBlocked(agent *store.Agent) bool {

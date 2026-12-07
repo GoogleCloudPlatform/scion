@@ -399,7 +399,7 @@ func (s *gcpService) resolveCurrentSA(ctx context.Context, agent *store.Agent) (
 	if native {
 		return nil, GCSLinkReasonNativeIdentity
 	}
-	sa, err := s.d.AdmissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
+	sa, err := s.admissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
 	switch {
 	case err == nil:
 		return sa, ""
@@ -701,7 +701,7 @@ func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// the account's parent ceiling for the stored sender, then actAs on the
 	// recorded source in enforce mode (authorizeGCSLinkServiceAccountUse).
 	// A refusal answers the same not-found response.
-	if !s.d.AuthorizeGCSLinkServiceAccountUse(ctx, sender, sa) {
+	if !s.authorizeGCSLinkServiceAccountUse(ctx, sender, sa) {
 		deny(GCSLinkReasonSAUseNotAuthorized, http.StatusNotFound)
 		return
 	}

@@ -1950,8 +1950,8 @@ func TestGCSLink_RateLimit_61stRequestPerMinute(t *testing.T) {
 // assertion immune to scheduling delays.
 func TestGCSLink_LimiterProductionWiring(t *testing.T) {
 	f := newGCSFixture(t)
-	require.Equal(t, 1.0, f.srv.gcsLinkRateLimiter.rate)
-	require.Equal(t, 60, f.srv.gcsLinkRateLimiter.burst)
+	require.Equal(t, 1.0, f.srv.gcsLinkRateLimiter.Rate())
+	require.Equal(t, 60, f.srv.gcsLinkRateLimiter.Burst())
 	require.Equal(t, 16, cap(f.srv.gcsLinkSem))
 }
 

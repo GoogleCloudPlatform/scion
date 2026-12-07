@@ -113,6 +113,11 @@ type assignStatusBroker struct {
 	missingMessage string
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
+func assignStatusBrokerFor(b *store.RuntimeBroker) assignStatusBroker {
+	return assignStatusBroker{broker: b}
+}
+
 // resolveAssignStatusBroker picks the broker the status is decided against,
 // following agent creation's selection order (resolveRuntimeBroker) without
 // its availability and permission checks, which are about dispatch rather

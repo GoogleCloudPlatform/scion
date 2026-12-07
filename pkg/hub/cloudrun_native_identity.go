@@ -43,11 +43,6 @@ import (
 // nor mints a GCP token for it. The mint endpoints, the metadata emulator
 // and the SCION_METADATA_* env stay in place for every other agent.
 
-// cloudRunProfileType is the stored profile Type of a Cloud Run profile on
-// the runtimes.<entry>.cloudrun form, the only form that can report native
-// identity support.
-const cloudRunProfileType = "cloudrun"
-
 // envNativeCloudRun is the resolved-env marker of a start or restart the
 // hub decided native. Like every SCION_* key it is reserved
 // (secret.IsReservedEnvTarget) and never persisted from a resolved env
@@ -57,34 +52,6 @@ const envNativeCloudRun = "SCION_METADATA_NATIVE_CLOUDRUN"
 // msgGCPMintNativeIdentity is the refusal of a GCP token request from a
 // natively assigned agent. It names no account.
 const msgGCPMintNativeIdentity = "the hub does not issue GCP tokens for agents on Cloud Run Instances; use the instance's metadata server"
-
-// cloudRunProfileReportsNativeIdentity reports whether p is a Cloud Run
-// profile (Type cloudrun) whose broker reported, at report version
-// cloudRunSAReportMinVersion or later, that it runs instances as the
-// identity in their dispatch. The report's age does not matter here: a
-// stale report that says so still means the hub withholds and refuses
-// GCP tokens.
-func cloudRunProfileReportsNativeIdentity(p *store.BrokerProfile) bool {
-	return p != nil &&
-		p.Type == cloudRunProfileType &&
-		p.MappingsReported &&
-		p.MappingsReportVersion >= cloudRunSAReportMinVersion &&
-		p.CloudRunNativeIdentity
-}
-
-// brokerRunsNativeCloudRun reports whether any of broker's profiles reports
-// native identity support (cloudRunProfileReportsNativeIdentity).
-func brokerRunsNativeCloudRun(broker *store.RuntimeBroker) bool {
-	if broker == nil {
-		return false
-	}
-	for i := range broker.Profiles {
-		if cloudRunProfileReportsNativeIdentity(&broker.Profiles[i]) {
-			return true
-		}
-	}
-	return false
-}
 
 // brokerProfileNativelyAssigns reports whether an agent on profileName on
 // broker is natively assigned (the caller checks the experiment):

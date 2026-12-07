@@ -42,6 +42,11 @@ type errGCPSAAmbiguous struct {
 	candidates []gcpSACandidate
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
+func (e *errGCPSAAmbiguous) candidateList() []gcpSACandidate {
+	return e.candidates
+}
+
 func (e *errGCPSAAmbiguous) Error() string {
 	parts := make([]string, 0, len(e.candidates))
 	for _, c := range e.candidates {

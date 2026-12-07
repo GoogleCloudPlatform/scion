@@ -1142,12 +1142,6 @@ type brokerHeartbeatResponse struct {
 	ProfileSAMappingsRequested bool `json:"profileSAMappingsRequested,omitempty"`
 }
 
-// profileSAReportConfirmInterval is the least time between two writes that
-// only move a profile's MappingsReportedAt forward because a heartbeat's
-// hash confirmed the stored report, so confirmations do not write the
-// broker row on every heartbeat.
-const profileSAReportConfirmInterval = 5 * time.Minute
-
 // applyProfileSAMappings applies a heartbeat's GCP service account reports
 // (full reports and per-profile hashes) to the broker's stored profiles. It
 // reports whether anything changed, and whether the Hub needs the full
@@ -1532,14 +1526,15 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			if heartbeat.WorkloadIdentityTargets != nil {
 				var dropped workloadIdentityTargetDrops
 				wiTargets, dropped = normalizeWorkloadIdentityTargets(*heartbeat.WorkloadIdentityTargets, broker.IsFlat())
-				if dropped.profiles > 0 {
+				droppedProfiles, droppedInvalid, droppedOverCap := dropped.counts()
+				if droppedProfiles > 0 {
 					s.agentLifecycleLog.Warn("heartbeat: ignoring the profile of Workload Identity targets reported for a flat Runtime Broker",
 						"broker_id", id)
 				}
-				if dropped.invalid > 0 || dropped.overCap > 0 {
+				if droppedInvalid > 0 || droppedOverCap > 0 {
 					// Counts only: the rejected values are not logged.
 					s.agentLifecycleLog.Warn("heartbeat: ignoring malformed or excess Workload Identity targets reported by a Runtime Broker",
-						"broker_id", id, "invalid", dropped.invalid, "over_cap", dropped.overCap, "max", maxWorkloadIdentityTargets)
+						"broker_id", id, "invalid", droppedInvalid, "over_cap", droppedOverCap, "max", maxWorkloadIdentityTargets)
 				}
 			}
 			// A broker older than templateTiers ignores the telemetry tiers

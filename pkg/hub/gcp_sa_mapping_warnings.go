@@ -60,6 +60,11 @@ type projectSAMappingView struct {
 	profiles []kubernetesProfileMappings
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
+func (v projectSAMappingView) profileMappings() []kubernetesProfileMappings {
+	return v.profiles
+}
+
 // isKubernetesBrokerProfile reports whether a stored profile p is a
 // Kubernetes profile for this check: its runtime key names Kubernetes
 // (isKubernetesRuntimeType), or it reported mappings. Brokers report
@@ -141,6 +146,11 @@ func (p kubernetesProfileMappings) decisionFor(account string, allowCreate bool,
 // label names the profile as "broker/profile".
 func (p kubernetesProfileMappings) label() string {
 	return p.brokerName + "/" + p.profile
+}
+
+// profileName returns the broker profile name for this mapping row.
+func (p kubernetesProfileMappings) profileName() string {
+	return p.profile
 }
 
 // projectKubernetesProfileMappings collects the Kubernetes profiles of every
@@ -334,6 +344,19 @@ type hubSAMappingViewCache struct {
 	view    projectSAMappingView
 	loaded  bool // view holds a successfully loaded view
 	expires time.Time
+}
+
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
+func (c *hubSAMappingViewCache) isLoaded() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loaded
+}
+
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
+func (c *hubSAMappingViewCache) probeLockFree() {
+	c.mu.Lock()
+	c.mu.Unlock() //nolint:staticcheck // probing that the lock is free
 }
 
 // hubSAMappingNow is the clock for the cache; a variable so tests can move it.

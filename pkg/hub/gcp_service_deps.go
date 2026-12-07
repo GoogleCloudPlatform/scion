@@ -227,11 +227,6 @@ type gcpServiceDeps interface {
 	CanUserReadMessage(ctx context.Context, user Identity, msg *store.Message) bool
 	SetUntrustedContentHeaders(w http.ResponseWriter)
 	AgentCloudRunNativelyAssigned(ctx context.Context, agent *store.Agent) (bool, error)
-	// AdmissibleGCPServiceAccount and AuthorizeGCSLinkServiceAccountUse are
-	// temporary P2d->P2b bridges until handlers_gcp_identity.go and
-	// handlers_gcp_identity_mint_authority.go convert to gcpService.
-	AdmissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error)
-	AuthorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool
 }
 
 // gcpService holds GCP identity and quota handlers decoupled from *Server via

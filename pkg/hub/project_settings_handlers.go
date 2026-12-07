@@ -753,48 +753,6 @@ func changedProfileDefaultSAIDs(stored, next map[string]string) map[string]strin
 	return changed
 }
 
-// profileDefaultSAIDsFromAnnotations decodes the per-profile default service
-// account annotation. A missing, empty or malformed value yields nil (the
-// annotation is written only by setProfileDefaultSAIDsAnnotation, so a
-// malformed value means a hand edit; it is logged and ignored).
-func profileDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
-	raw := annotations[projectSettingDefaultGCPIdentitySAIDByProfile]
-	if raw == "" {
-		return nil
-	}
-	var m map[string]string
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		slog.Warn("ignoring malformed per-profile default GCP service account annotation",
-			"annotation", projectSettingDefaultGCPIdentitySAIDByProfile, "error", err)
-		return nil
-	}
-	if len(m) == 0 {
-		return nil
-	}
-	return m
-}
-
-// setProfileDefaultSAIDsAnnotation stores m as the per-profile default
-// service account annotation, or deletes the annotation when m is empty.
-func setProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
-	if annotations == nil {
-		// Callers initialize the map; nothing can be stored without one.
-		return
-	}
-	if len(m) == 0 {
-		delete(annotations, projectSettingDefaultGCPIdentitySAIDByProfile)
-		return
-	}
-	// encoding/json sorts map keys, so the stored value is stable.
-	b, err := json.Marshal(m)
-	if err != nil {
-		// A map[string]string always marshals; keep the stored value rather
-		// than writing a partial one.
-		return
-	}
-	annotations[projectSettingDefaultGCPIdentitySAIDByProfile] = string(b)
-}
-
 const maxBrokerDefaultSAEntries = maxProfileDefaultSAEntries
 
 func defaultBrokerLabel(broker *store.RuntimeBroker) string {
@@ -862,70 +820,6 @@ func (s *Server) validateBrokerDefaultSAIDs(w http.ResponseWriter, ctx context.C
 		byBroker[brokerID] = saID
 	}
 	return true
-}
-
-// brokerDefaultSAIDsFromAnnotations decodes the per-broker default service
-// account annotation. A missing, empty or malformed value yields nil.
-func brokerDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
-	raw := annotations[projectSettingDefaultGCPIdentitySAIDByBroker]
-	if raw == "" {
-		return nil
-	}
-	var m map[string]string
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		slog.Warn("ignoring malformed per-broker default GCP service account annotation",
-			"annotation", projectSettingDefaultGCPIdentitySAIDByBroker, "error", err)
-		return nil
-	}
-	if len(m) == 0 {
-		return nil
-	}
-	return m
-}
-
-// setBrokerDefaultSAIDsAnnotation stores m as the per-broker default service
-// account annotation, or deletes the annotation when m is empty.
-func setBrokerDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
-	if annotations == nil {
-		return
-	}
-	if len(m) == 0 {
-		delete(annotations, projectSettingDefaultGCPIdentitySAIDByBroker)
-		return
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return
-	}
-	annotations[projectSettingDefaultGCPIdentitySAIDByBroker] = string(b)
-}
-
-// isKubernetesRuntimeType reports whether a BrokerProfile.Type names the
-// Kubernetes runtime, under any spelling the runtime factory accepts
-// (pkg/runtime/factory.go): "kubernetes" itself, the "k8s" alias, and
-// "remote" (normalized to "kubernetes" before dispatch). Phase 1
-// (pkg/runtimebroker/start_context.go, ptone/scion#2338) classifies by this
-// same string set, checked against the resolved runtime's Name() rather than
-// a stored profile field, so the two cannot drift on which spellings count.
-//
-// A profile's Type is the profile's resolved runtime type: the explicit
-// `type:` of the runtime entry the profile's `runtime:` field references,
-// else that entry's key (cmd/broker.go buildBrokerProfiles and
-// cmd/server_broker.go buildStoreBrokerProfiles, the same rule as the
-// broker's /info in pkg/runtimebroker/handlers.go). So `runtimes.gke-prod:
-// {type: kubernetes}` referenced by `runtime: gke-prod` reports Type
-// "kubernetes", and a key spelled "docker" with `type: kubernetes` reports
-// "kubernetes" too. Profile names are never inspected. A record registered
-// by an older broker, or by a broker that could not load its settings,
-// still carries the runtime key as Type and is classified by that key, as
-// before, until the broker registers again.
-func isKubernetesRuntimeType(t string) bool {
-	switch t {
-	case "kubernetes", "k8s", "remote":
-		return true
-	default:
-		return false
-	}
 }
 
 // JSON field names of hubclient.ProjectSettings that the PUT handler refers

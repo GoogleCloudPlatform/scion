@@ -321,8 +321,8 @@ func TestBrokerHeartbeat_WorkloadIdentityTargetsFlatRowDropsProfile(t *testing.T
 
 	// The flat row is a mint target like a legacy profile.
 	plan := workloadIdentityMintPlanFor([]*store.RuntimeBroker{got})
-	require.Len(t, plan.targets, 1)
-	assert.Equal(t, []string{"flat-wi"}, plan.targets[0].profiles)
+	require.Len(t, plan.planTargets(), 1)
+	assert.Equal(t, []string{"flat-wi"}, plan.planTargets()[0].profileNames())
 }
 
 // wiHeartbeatAsBroker posts a heartbeat whose request identity is the

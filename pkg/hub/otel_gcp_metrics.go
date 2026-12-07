@@ -22,6 +22,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
+// gcpInstrumentationScope preserves the hub OTel meter scope across the
+// pkg/hub/gcp package move so dashboards and alerts keep matching.
+const gcpInstrumentationScope = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+
 // OTelGCPTokenMetrics implements GCPTokenMetricsRecorder using OTel
 // instruments for Cloud Monitoring export. It embeds a GCPTokenMetrics for
 // the /api/metrics JSON snapshot endpoint (dual-write).
@@ -42,7 +46,7 @@ var _ GCPTokenMetricsRecorder = (*OTelGCPTokenMetrics)(nil)
 
 // NewOTelGCPTokenMetrics creates an OTel-backed GCP token metrics recorder.
 func NewOTelGCPTokenMetrics(mp metric.MeterProvider) (*OTelGCPTokenMetrics, error) {
-	m := mp.Meter(instrumentationScope)
+	m := mp.Meter(gcpInstrumentationScope)
 	r := &OTelGCPTokenMetrics{snap: NewGCPTokenMetrics()}
 
 	var err error

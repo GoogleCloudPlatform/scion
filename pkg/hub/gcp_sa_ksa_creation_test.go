@@ -38,7 +38,7 @@ func TestNormalizeWorkloadIdentityTargets_KSACreation(t *testing.T) {
 		{Profile: "bad-pool", Pool: "not-a-pool", Namespace: "agents", KSACreation: true},
 	}
 	got, drops := normalizeWorkloadIdentityTargets(in, false)
-	assert.Equal(t, workloadIdentityTargetDrops{invalid: 1}, drops)
+	assert.Equal(t, newWorkloadIdentityTargetDrops(0, 1, 0), drops)
 	require.Equal(t, []store.WorkloadIdentityTarget{
 		{Profile: "both", Pool: "p-project.svc.id.goog", Namespace: "agents", KSACreation: true},
 		{Profile: "create-only", Pool: "", Namespace: "agents", KSACreation: true},
@@ -54,9 +54,9 @@ func TestNormalizeWorkloadIdentityTargets_KSACreation(t *testing.T) {
 		Profiles:                []store.BrokerProfile{{Name: "create-only", Type: "kubernetes"}},
 	}
 	plan := workloadIdentityMintPlanFor([]*store.RuntimeBroker{broker})
-	assert.Empty(t, plan.targets)
-	require.Len(t, plan.missing, 1)
-	assert.Equal(t, []string{"broker-a/create-only"}, plan.missing[0].profiles)
+	assert.Empty(t, plan.planTargets())
+	require.Len(t, plan.planMissing(), 1)
+	assert.Equal(t, []string{"broker-a/create-only"}, plan.planMissing()[0].profileNames())
 }
 
 func TestWithDispatchCreateKSA_WireCompatible(t *testing.T) {
@@ -159,7 +159,7 @@ func TestAssignStatusAndStatusViewAndWarnings_Creatable(t *testing.T) {
 	const byoGSA = "byo@other-proj.iam.gserviceaccount.com"
 
 	b := ksaCreatableTestBroker(now, true)
-	ab := assignStatusBroker{broker: b}
+	ab := assignStatusBrokerFor(b)
 
 	mintedAssign := assignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
 	assert.Equal(t, SAMappingStateCreatable, mintedAssign.State)
@@ -212,7 +212,7 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 	)
 
 	b := ksaCreatableTestBroker(now, true)
-	ab := assignStatusBroker{broker: b}
+	ab := assignStatusBrokerFor(b)
 	sa := &store.GCPServiceAccount{
 		ID:                 "sa-minted",
 		Scope:              store.ScopeProject,
