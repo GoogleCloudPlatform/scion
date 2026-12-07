@@ -34,27 +34,34 @@ import (
 )
 
 type gitRemoteCredentialCase struct {
-	name   string
-	raw    string
-	secret string
+	name    string
+	raw     string
+	secrets []string
 }
 
 var gitRemoteCredentialCases = []gitRemoteCredentialCase{
 	{
-		name:   "user and password",
-		raw:    "https://user:s3cr3tpass@example.com/org/repo.git",
-		secret: "s3cr3tpass",
+		name:    "user and password",
+		raw:     "https://user:s3cr3tpass@example.com/org/repo.git",
+		secrets: []string{"s3cr3tpass"},
 	},
 	{
-		name:   "user-only token",
-		raw:    "https://ghp_onlytoken42@example.com/org/repo.git",
-		secret: "ghp_onlytoken42",
+		name:    "user-only token",
+		raw:     "https://ghp_onlytoken42@example.com/org/repo.git",
+		secrets: []string{"ghp_onlytoken42"},
 	},
 	{
-		name:   "credential query parameter",
-		raw:    "https://example.com/org/repo.git?token=querytok42&access_token=accesstok42",
-		secret: "querytok42",
+		name:    "credential query parameter",
+		raw:     "https://example.com/org/repo.git?token=querytok42&access_token=accesstok42",
+		secrets: []string{"querytok42", "accesstok42"},
 	},
+}
+
+func assertNoSecrets(t *testing.T, s string, secrets []string) {
+	t.Helper()
+	for _, secret := range secrets {
+		assert.NotContains(t, s, secret)
+	}
 }
 
 func initTempGitRepoWithOrigin(t *testing.T, remoteURL string) string {
@@ -88,7 +95,7 @@ func TestResolveProjectIDByGitRemote_RedactsCredentials(t *testing.T) {
 				_, err := resolveProjectIDByGitRemote(hubCtx, false)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "no project found for git remote:")
-				assert.NotContains(t, err.Error(), tc.secret)
+				assertNoSecrets(t, err.Error(), tc.secrets)
 				assert.Contains(t, err.Error(), "example.com/org/repo.git")
 			})
 		}
@@ -115,7 +122,7 @@ func TestResolveProjectIDByGitRemote_RedactsCredentials(t *testing.T) {
 				_, err := resolveProjectIDByGitRemote(hubCtx, false)
 				require.Error(t, err)
 				assert.ErrorIs(t, err, hubsync.ErrScopedTokenProjectNotFound)
-				assert.NotContains(t, err.Error(), tc.secret)
+				assertNoSecrets(t, err.Error(), tc.secrets)
 				assert.Contains(t, err.Error(), "example.com/org/repo.git")
 			})
 		}
@@ -144,7 +151,7 @@ func TestResolveProjectIDByGitRemote_RedactsCredentials(t *testing.T) {
 				_, err := resolveProjectIDByGitRemote(hubCtx, true)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "multiple projects match git remote")
-				assert.NotContains(t, err.Error(), tc.secret)
+				assertNoSecrets(t, err.Error(), tc.secrets)
 				assert.Contains(t, err.Error(), "example.com/org/repo.git")
 			})
 		}
@@ -182,13 +189,13 @@ func TestHubStatusProjectContext_RedactsGitRemote(t *testing.T) {
 
 			textOut := buf.String()
 			assert.Contains(t, textOut, "Git Remote:")
-			assert.NotContains(t, textOut, tc.secret)
+			assertNoSecrets(t, textOut, tc.secrets)
 			assert.Contains(t, textOut, "example.com/org/repo.git")
 
 			jsonOut := getProjectContextJSON(client, projectPath, false, settings, true)
 			remoteVal, ok := jsonOut["gitRemote"].(string)
 			require.True(t, ok, "expected gitRemote in JSON output")
-			assert.NotContains(t, remoteVal, tc.secret)
+			assertNoSecrets(t, remoteVal, tc.secrets)
 			assert.Contains(t, remoteVal, "example.com/org/repo.git")
 		})
 	}
@@ -207,7 +214,7 @@ func TestResolveHubProjectByRef_ScopedTokenRedactsGitURL(t *testing.T) {
 			_, _, err := resolveHubProjectByRef(context.Background(), client, tc.raw, true)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, hubsync.ErrScopedTokenProjectNotFound)
-			assert.NotContains(t, err.Error(), tc.secret)
+			assertNoSecrets(t, err.Error(), tc.secrets)
 			assert.Contains(t, err.Error(), "example.com/org/repo.git")
 		})
 	}
@@ -223,7 +230,7 @@ func TestUseLookup_RedactsGitURLCredentials(t *testing.T) {
 			}
 			err := l.notFoundError()
 			require.Error(t, err)
-			assert.NotContains(t, err.Error(), tc.secret)
+			assertNoSecrets(t, err.Error(), tc.secrets)
 			assert.Contains(t, err.Error(), "example.com/org/repo.git")
 
 			ambigErr := useAmbiguousError(tc.raw, []useMatch{
@@ -231,8 +238,19 @@ func TestUseLookup_RedactsGitURLCredentials(t *testing.T) {
 				{Hub: useHub{Name: "hub1", Endpoint: "https://hub.example.com"}, ID: "2", Slug: "repo-2"},
 			})
 			require.Error(t, ambigErr)
-			assert.NotContains(t, ambigErr.Error(), tc.secret)
+			assertNoSecrets(t, ambigErr.Error(), tc.secrets)
 			assert.Contains(t, ambigErr.Error(), "example.com/org/repo.git")
+
+			multiHubErr := useAmbiguousError(tc.raw, []useMatch{
+				{Hub: useHub{Name: "hub1", Endpoint: "https://hub1.example.com"}, ID: "1", Slug: "repo-1"},
+				{Hub: useHub{Name: "hub2", Endpoint: "https://hub2.example.com"}, ID: "2", Slug: "repo-2"},
+			})
+			require.Error(t, multiHubErr)
+			assert.Contains(t, multiHubErr.Error(), "exists on several hubs")
+			assert.Contains(t, multiHubErr.Error(), "--hub hub1")
+			assert.Contains(t, multiHubErr.Error(), "--hub hub2")
+			assertNoSecrets(t, multiHubErr.Error(), tc.secrets)
+			assert.Contains(t, multiHubErr.Error(), "example.com/org/repo.git")
 		})
 	}
 }

@@ -682,7 +682,7 @@ func useAmbiguousError(ref string, candidates []useMatch) error {
 	b.WriteString(msg + "; choose one with --hub:\n")
 	w := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
 	for _, m := range candidates {
-		name := ref
+		name := displayRef
 		if perHub[m.Hub.Endpoint] > 1 {
 			name = m.Slug
 		}
