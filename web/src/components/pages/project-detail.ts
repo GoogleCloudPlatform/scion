@@ -57,7 +57,7 @@ import {
 } from '../../shared/never-suspend.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
-import type { AdminStatus } from '../../lib/admin-permissions.js';
+import { hasAnyPermission, type AdminStatus } from '../../lib/admin-permissions.js';
 import { current, projectsRoot } from '../../client/crumbs.js';
 import { projectDisplayName } from '../../client/project-label.js';
 import { showPendingSecretsStartHint } from '../../client/pending-secrets.js';
@@ -170,6 +170,18 @@ import {
 } from '../../client/project-leave.js';
 import '../shared/project-leave-dialog.js';
 import type { ProjectLeftDetail, ScionProjectLeaveDialog } from '../shared/project-leave-dialog.js';
+import '../shared/workspace-migration-dialog.js';
+import type { ScionWorkspaceMigrationDialog } from '../shared/workspace-migration-dialog.js';
+import {
+  canMigrateProjectWorkspace,
+  describeWorkspaceMigrationError,
+  getLatestWorkspaceMigration,
+  isWorkspaceMigrationActiveState,
+  reincarnateWorkspaceMigration,
+  resolveWorkspaceMigration,
+  type ProjectWorkspaceMigration,
+  type WorkspaceMigrationResolveAction,
+} from '../../client/workspace-migration.js';
 import {
   AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -178,6 +190,7 @@ import {
   tokenBudgetsEnabled,
   tokenomicsPricingEnabled,
   usageLedgerEnabled,
+  workspaceMigrationEnabled,
 } from '../../utils/feature-flags.js';
 import {
   BUDGET_UNIT_USD_MICROS,
@@ -630,10 +643,31 @@ export class ScionPageProjectDetail extends LitElement {
   private pricingFlagEnabled = false;
 
   @state()
+  private workspaceMigrationFlagEnabled = false;
+
+  @state()
+  private latestWorkspaceMigration: ProjectWorkspaceMigration | null = null;
+
+  @state()
+  private migrationResolveLoading = false;
+
+  @state()
+  private migrationReincarnateLoading = false;
+
+  @state()
   private projectBudgets: UsageBudgetEntry[] = [];
 
   private boundOnFeatureFlagsChanged = (): void => {
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
+    const nextWorkspaceMigration = workspaceMigrationEnabled();
+    if (nextWorkspaceMigration !== this.workspaceMigrationFlagEnabled) {
+      this.workspaceMigrationFlagEnabled = nextWorkspaceMigration;
+      if (!nextWorkspaceMigration) {
+        this.latestWorkspaceMigration = null;
+      } else if (this.project && can(this.project._capabilities, 'update')) {
+        void this.loadLatestWorkspaceMigration();
+      }
+    }
     this.requestUpdate();
     const nextUsage = usageLedgerEnabled();
     if (nextUsage !== this.usageLedgerEnabled) {
@@ -1320,6 +1354,39 @@ export class ScionPageProjectDetail extends LitElement {
         margin-right: 0.375rem;
       }
 
+      .migration-banner-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+      }
+
+      .migration-banner-text {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .migration-banner-detail {
+        font-size: 0.8125rem;
+        font-family: var(--scion-font-mono);
+        word-break: break-word;
+      }
+
+      .migration-banner-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-shrink: 0;
+      }
+
+      .migration-banner-alert {
+        margin-bottom: 1rem;
+      }
+
       .filter-bar {
         display: flex;
         align-items: center;
@@ -1525,6 +1592,7 @@ export class ScionPageProjectDetail extends LitElement {
     this.usageLedgerEnabled = usageLedgerEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
+    this.workspaceMigrationFlagEnabled = workspaceMigrationEnabled();
 
     // Set SSE scope to this project (receives all agent events within
     // project) before the first load: a drain belongs to the scope
@@ -1929,6 +1997,9 @@ export class ScionPageProjectDetail extends LitElement {
     if (this.tokenBudgetsFlagEnabled) {
       void this.loadProjectBudgets();
     }
+    if (this.workspaceMigrationFlagEnabled && can(this.project._capabilities, 'update')) {
+      void this.loadLatestWorkspaceMigration();
+    }
 
     // Auto-discover GitHub App installation if project has a GitHub remote but no installation
     if (
@@ -1944,6 +2015,310 @@ export class ScionPageProjectDetail extends LitElement {
     } else {
       setProjectGitHubVisibility(this.projectId, false);
     }
+  }
+
+  private async loadLatestWorkspaceMigration(): Promise<void> {
+    const projectId = this.projectId;
+    if (!projectId) return;
+    try {
+      const latest = await getLatestWorkspaceMigration(projectId);
+      if (!this.isConnected || this.projectId !== projectId) return;
+      this.latestWorkspaceMigration = latest;
+    } catch {
+      // Non-blocking: ignore errors (e.g. experiment disabled on server)
+    }
+  }
+
+  private openWorkspaceMigrationDialog(existing?: ProjectWorkspaceMigration | null): void {
+    const dialog = this.shadowRoot?.querySelector(
+      'scion-workspace-migration-dialog'
+    ) as ScionWorkspaceMigrationDialog | null;
+    dialog?.show(existing);
+  }
+
+  private async handleResolveWorkspaceMigration(
+    action: WorkspaceMigrationResolveAction
+  ): Promise<void> {
+    const mig = this.latestWorkspaceMigration;
+    if (!mig || !this.projectId || this.migrationResolveLoading) return;
+    this.migrationResolveLoading = true;
+    try {
+      const updated = await resolveWorkspaceMigration(this.projectId, mig.id, action);
+      this.latestWorkspaceMigration = updated;
+      if (action === 'abandon') {
+        showToast('Workspace migration abandoned.', 'primary');
+      } else if (isWorkspaceMigrationActiveState(updated.state)) {
+        this.openWorkspaceMigrationDialog(updated);
+      } else if (updated.state === 'completed') {
+        showToast('Workspace migration completed.', 'success');
+        void this.loadData();
+      } else if (updated.state === 'completed_with_warnings') {
+        showToast('Workspace migration completed with warnings.', 'warning');
+        void this.loadData();
+      } else if (updated.state === 'failed') {
+        showToast('Workspace migration rolled back to the original workspace.', 'primary');
+      } else if (updated.state === 'needs_attention') {
+        showToast('Workspace migration still needs administrator attention.', 'danger');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : `Failed to ${action} workspace migration`,
+        'danger'
+      );
+    } finally {
+      this.migrationResolveLoading = false;
+    }
+  }
+
+  private async handleReincarnateStaleAgents(scope: 'running' | 'all' = 'running'): Promise<void> {
+    const mig = this.latestWorkspaceMigration;
+    if (!mig || !this.projectId || this.migrationReincarnateLoading) return;
+    this.migrationReincarnateLoading = true;
+    try {
+      const updated = await reincarnateWorkspaceMigration(this.projectId, mig.id, scope);
+      this.latestWorkspaceMigration = updated;
+      if (
+        isWorkspaceMigrationActiveState(updated.state) ||
+        updated.state === 'completed_with_warnings'
+      ) {
+        this.openWorkspaceMigrationDialog(updated);
+      } else {
+        showToast('Agents reincarnated onto the new workspace.', 'success');
+        void this.loadData();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to reincarnate agents', 'danger');
+    } finally {
+      this.migrationReincarnateLoading = false;
+    }
+  }
+
+  private renderWorkspaceMigrationBanners() {
+    if (!this.workspaceMigrationFlagEnabled || !this.latestWorkspaceMigration) return nothing;
+    const mig = this.latestWorkspaceMigration;
+
+    if (mig.state === 'needs_attention') {
+      const canResolve = hasAnyPermission(this.adminStatus, ['hub.maintenance.execute']);
+      if (!canResolve && !can(this.project?._capabilities, 'update')) return nothing;
+      return html`
+        <sl-alert
+          variant="danger"
+          open
+          class="migration-banner-alert"
+          data-migration-needs-attention-banner
+        >
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong>Workspace migration needs administrator attention</strong>
+              <span>${describeWorkspaceMigrationError(mig.errorCode)}</span>
+              ${mig.errorDetail
+                ? html`<span class="migration-banner-detail">${mig.errorDetail}</span>`
+                : nothing}
+              ${!canResolve
+                ? html`
+                    <span>
+                      Contact a hub operator with maintenance permissions to resolve this migration.
+                    </span>
+                  `
+                : nothing}
+            </div>
+            ${canResolve
+              ? html`
+                  <div class="migration-banner-actions">
+                    <sl-button
+                      size="small"
+                      variant="primary"
+                      ?loading=${this.migrationResolveLoading}
+                      ?disabled=${this.migrationResolveLoading}
+                      data-migration-resolve-retry
+                      @click=${() => void this.handleResolveWorkspaceMigration('retry')}
+                    >
+                      Retry
+                    </sl-button>
+                    <sl-button
+                      size="small"
+                      variant="danger"
+                      outline
+                      ?loading=${this.migrationResolveLoading}
+                      ?disabled=${this.migrationResolveLoading}
+                      data-migration-resolve-abandon
+                      @click=${() => void this.handleResolveWorkspaceMigration('abandon')}
+                    >
+                      Abandon
+                    </sl-button>
+                  </div>
+                `
+              : nothing}
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    if (
+      can(this.project?._capabilities, 'update') &&
+      mig.state === 'completed_with_warnings' &&
+      mig.errorCode === 'reincarnate_requires_user'
+    ) {
+      const targetScope = mig.reincarnateScope === 'all' ? 'all' : 'running';
+      const staleCount = mig.staleAgentCount ?? 0;
+      return html`
+        <sl-alert
+          variant="warning"
+          open
+          class="migration-banner-alert"
+          data-migration-reincarnate-requires-user-banner
+        >
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong
+                >Workspace migration completed; batch reincarnation needs your confirmation</strong
+              >
+              <span>
+                ${describeWorkspaceMigrationError(mig.errorCode)}${staleCount > 0
+                  ? ` ${staleCount} running agent${staleCount === 1 ? '' : 's'} still on the old workspace.`
+                  : ''}
+              </span>
+              ${mig.errorDetail
+                ? html`<span class="migration-banner-detail">${mig.errorDetail}</span>`
+                : nothing}
+            </div>
+            <div class="migration-banner-actions">
+              <sl-button
+                size="small"
+                variant="warning"
+                ?loading=${this.migrationReincarnateLoading}
+                ?disabled=${this.migrationReincarnateLoading}
+                data-reincarnate-requires-user-btn
+                @click=${() => void this.handleReincarnateStaleAgents(targetScope)}
+              >
+                Reincarnate
+              </sl-button>
+            </div>
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    if (
+      can(this.project?._capabilities, 'update') &&
+      (mig.state === 'completed' || mig.state === 'completed_with_warnings') &&
+      (mig.staleAgentCount ?? 0) > 0
+    ) {
+      const count = mig.staleAgentCount ?? 0;
+      return html`
+        <sl-alert
+          variant="warning"
+          open
+          class="migration-banner-alert"
+          data-migration-stale-agents-banner
+        >
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong>
+                Reincarnate ${count} agent${count === 1 ? '' : 's'} still on the old workspace
+              </strong>
+              <span>
+                These running agents started before the migration and still use the old workspace
+                mount.
+              </span>
+            </div>
+            <div class="migration-banner-actions">
+              <sl-button
+                size="small"
+                variant="warning"
+                ?loading=${this.migrationReincarnateLoading}
+                ?disabled=${this.migrationReincarnateLoading}
+                data-reincarnate-stale-btn
+                @click=${() => void this.handleReincarnateStaleAgents()}
+              >
+                Reincarnate
+              </sl-button>
+            </div>
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    if (can(this.project?._capabilities, 'update') && mig.state === 'completed_with_warnings') {
+      const targetScope = mig.reincarnateScope === 'all' ? 'all' : 'running';
+      return html`
+        <sl-alert
+          variant="warning"
+          open
+          class="migration-banner-alert"
+          data-migration-completed-with-warnings-banner
+        >
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong>Workspace migration completed with warnings</strong>
+              <span>
+                ${mig.errorCode
+                  ? describeWorkspaceMigrationError(mig.errorCode)
+                  : 'Some agents could not be reincarnated onto the new workspace.'}
+              </span>
+              ${mig.errorDetail
+                ? html`<span class="migration-banner-detail">${mig.errorDetail}</span>`
+                : nothing}
+            </div>
+            <div class="migration-banner-actions">
+              <sl-button
+                size="small"
+                variant="default"
+                data-migration-view-warnings-btn
+                @click=${() => this.openWorkspaceMigrationDialog(mig)}
+              >
+                View details
+              </sl-button>
+              <sl-button
+                size="small"
+                variant="warning"
+                ?loading=${this.migrationReincarnateLoading}
+                ?disabled=${this.migrationReincarnateLoading}
+                data-migration-retry-warnings-btn
+                @click=${() => void this.handleReincarnateStaleAgents(targetScope)}
+              >
+                Retry
+              </sl-button>
+            </div>
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    if (can(this.project?._capabilities, 'update') && isWorkspaceMigrationActiveState(mig.state)) {
+      return html`
+        <sl-alert
+          variant="primary"
+          open
+          class="migration-banner-alert"
+          data-migration-active-banner
+        >
+          <sl-icon slot="icon" name="info-circle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong>Workspace migration in progress</strong>
+              <span>Current stage: ${mig.state}</span>
+            </div>
+            <div class="migration-banner-actions">
+              <sl-button
+                size="small"
+                variant="primary"
+                outline
+                @click=${() => this.openWorkspaceMigrationDialog(mig)}
+              >
+                View progress
+              </sl-button>
+            </div>
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    return nothing;
   }
 
   private async loadMetricsSummary(): Promise<void> {
@@ -3364,33 +3739,62 @@ export class ScionPageProjectDetail extends LitElement {
                 </sl-button>
               `
             : nothing}
-          ${can(this.project?._capabilities, 'update') && can(this.hubProjectCapabilities, 'create')
-            ? this.adminStatus?.isAdmin === true
-              ? html`
-                  <sl-dropdown>
-                    <sl-button slot="trigger" size="small" caret>
-                      <sl-icon slot="prefix" name="copy"></sl-icon>
-                      Clone
-                    </sl-button>
-                    <sl-menu>
-                      <sl-menu-item @click=${() => this.openCloneDialog()}>
-                        <sl-icon slot="prefix" name="copy"></sl-icon>
-                        Clone Project
-                      </sl-menu-item>
-                      <sl-menu-item @click=${() => this.openTemplateDialog()}>
-                        <sl-icon slot="prefix" name="file-earmark-plus"></sl-icon>
-                        Create Template
-                      </sl-menu-item>
-                    </sl-menu>
-                  </sl-dropdown>
-                `
-              : html`
-                  <sl-button size="small" @click=${() => this.openCloneDialog()}>
-                    <sl-icon slot="prefix" name="copy"></sl-icon>
-                    Clone
-                  </sl-button>
-                `
-            : nothing}
+          ${(() => {
+            const canClone =
+              can(this.project?._capabilities, 'update') &&
+              can(this.hubProjectCapabilities, 'create');
+            const canCreateTemplate = canClone && this.adminStatus?.isAdmin === true;
+            const canMigrate = canMigrateProjectWorkspace(
+              this.project,
+              this.workspaceMigrationFlagEnabled
+            );
+            if (!canClone && !canMigrate) return nothing;
+            if (canClone && !canCreateTemplate && !canMigrate) {
+              return html`
+                <sl-button size="small" @click=${() => this.openCloneDialog()}>
+                  <sl-icon slot="prefix" name="copy"></sl-icon>
+                  Clone
+                </sl-button>
+              `;
+            }
+            return html`
+              <sl-dropdown data-clone-actions-dropdown>
+                <sl-button slot="trigger" size="small" caret>
+                  <sl-icon slot="prefix" name=${canClone ? 'copy' : 'git'}></sl-icon>
+                  ${canClone ? 'Clone' : 'Migrate'}
+                </sl-button>
+                <sl-menu>
+                  ${canClone
+                    ? html`
+                        <sl-menu-item @click=${() => this.openCloneDialog()}>
+                          <sl-icon slot="prefix" name="copy"></sl-icon>
+                          Clone Project
+                        </sl-menu-item>
+                      `
+                    : nothing}
+                  ${canCreateTemplate
+                    ? html`
+                        <sl-menu-item @click=${() => this.openTemplateDialog()}>
+                          <sl-icon slot="prefix" name="file-earmark-plus"></sl-icon>
+                          Create Template
+                        </sl-menu-item>
+                      `
+                    : nothing}
+                  ${canMigrate
+                    ? html`
+                        <sl-menu-item
+                          data-migrate-workspace-item
+                          @click=${() => this.openWorkspaceMigrationDialog()}
+                        >
+                          <sl-icon slot="prefix" name="git"></sl-icon>
+                          Migrate to Git (clone per agent)…
+                        </sl-menu-item>
+                      `
+                    : nothing}
+                </sl-menu>
+              </sl-dropdown>
+            `;
+          })()}
           ${this.renderHeaderOverflow()}
         </div>
       </scion-detail-header>
@@ -3706,7 +4110,7 @@ export class ScionPageProjectDetail extends LitElement {
             </sl-alert>
           `
         : nothing}
-
+      ${this.renderWorkspaceMigrationBanners()}
       <div class="section-header">
         <h2>Agents</h2>
         <div style="display: flex; align-items: center; gap: 0.75rem;">
@@ -3768,6 +4172,29 @@ export class ScionPageProjectDetail extends LitElement {
           : this.renderFilesSectionPlaceholder()
         : ''}
       ${this.renderCloneDialog()} ${this.renderTemplateDialog()}
+      ${this.workspaceMigrationFlagEnabled
+        ? html`
+            <scion-workspace-migration-dialog
+              .project=${this.project}
+              .runningAgentCount=${this.agentStats.running}
+              .totalAgentCount=${this.agentStats.total}
+              @scion-workspace-migration-completed=${(
+                e: CustomEvent<{ migration: ProjectWorkspaceMigration }>
+              ) => {
+                this.latestWorkspaceMigration = e.detail.migration;
+                void this.loadData();
+              }}
+              @scion-workspace-migration-updated=${(
+                e: CustomEvent<{ migration: ProjectWorkspaceMigration }>
+              ) => {
+                this.latestWorkspaceMigration = e.detail.migration;
+                if (e.detail.migration.state === 'completed_with_warnings') {
+                  void this.loadData();
+                }
+              }}
+            ></scion-workspace-migration-dialog>
+          `
+        : nothing}
     `;
   }
 

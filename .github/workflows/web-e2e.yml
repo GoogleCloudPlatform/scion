@@ -223,6 +223,7 @@ jobs:
           - project-files-tabs
           - project-members-mobile
           - secret-request
+          - workspace-migration
           - terminal-coordinator
           - terminal-entrypoints
           - terminal-hidden

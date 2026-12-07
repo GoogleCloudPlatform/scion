@@ -764,3 +764,18 @@ export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
  * experiment on the welcome preview, install and skip routes. Default OFF.
  */
 export const WELCOME_PROJECT_FLAG = 'hub.welcome_project';
+
+/**
+ * In-place shared-to-clone-per-agent workspace migration
+ * (hub.workspace_migration, ptone/scion#10857): shows the "Migrate to Git
+ * (clone per agent)..." project header action, migration dialog, progress
+ * stepper, and post-migration banners. Presentation only: the hub enforces
+ * the experiment on /api/v1/projects/{id}/workspace-migrations* (404 while
+ * off). Default OFF.
+ */
+export const WORKSPACE_MIGRATION_FLAG = 'hub.workspace_migration';
+
+/** Whether workspace migration UI surfaces are enabled in this session. */
+export function workspaceMigrationEnabled(): boolean {
+  return isFeatureEnabled(WORKSPACE_MIGRATION_FLAG);
+}

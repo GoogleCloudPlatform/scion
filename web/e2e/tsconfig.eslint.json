@@ -27,6 +27,7 @@
     "./project-files-tabs/*.ts",
     "./project-members-mobile/*.ts",
     "./secret-request/*.ts",
+    "./workspace-migration/*.ts",
     "./terminal-entrypoints/*.ts",
     "./terminal-hidden/*.ts",
     "./terminal-pane/*.ts",
