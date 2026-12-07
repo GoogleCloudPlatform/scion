@@ -56,8 +56,36 @@ const RESERVED_TOP_LEVEL_DIRS = new Set([
  * @property {string} tagName
  * @property {boolean} [isDraft]
  * @property {string} [publishedAt]
+ * @property {string} [commitSha]
+ * @property {string} [snapshotTag]
  * @property {Array<{ name: string }>} [assets]
  */
+
+/**
+ * Normalize a full git commit SHA (40-64 hex chars). Returns `''` for missing
+ * or non-SHA values (such as branch names like `main`).
+ *
+ * @param {unknown} sha
+ * @returns {string}
+ */
+function normalizeCommitSha(sha) {
+	if (typeof sha !== 'string') return '';
+	const trimmed = sha.trim().toLowerCase();
+	return /^[a-f0-9]{40,64}$/.test(trimmed) ? trimmed : '';
+}
+
+/**
+ * Check whether a release carries both its expected docs snapshot tarball and `.sha256` checksum.
+ *
+ * @param {ReleaseMetadata} rel
+ * @param {string} [tag]
+ * @returns {boolean}
+ */
+function hasSnapshotAssets(rel, tag = rel.tagName.trim()) {
+	const { tarballName, checksumName } = snapshotAssetNames(tag);
+	const assetNames = new Set((rel.assets || []).map((a) => a.name));
+	return assetNames.has(tarballName) && assetNames.has(checksumName);
+}
 
 /**
  * Return the expected tarball and checksum asset names for a tag.
@@ -92,7 +120,10 @@ export function computeNightlyCutoffDate(now, windowDays = 14) {
 /**
  * Filter and sort GitHub Releases that carry verified docs snapshot tarballs according
  * to the approved retention policy:
- * - `stable`: all non-draft `vX.Y.Z` releases with snapshot assets (newest first)
+ * - `stable`: all non-draft `vX.Y.Z` releases with snapshot assets (newest first), plus any
+ *   non-draft `vX.Y.Z` release lacking its own snapshot assets that has a published
+ *   `vX.Y.Z-(preview|rc).N` release on the exact same commit SHA with snapshot assets
+ *   (recorded via `snapshotTag`, preferring matching `vX.Y.Z` base and newest version)
  * - `preview`: up to `maxActivePreviews` (default 1, the single most recent) active
  *   `vX.Y.Z-(preview|rc).N` releases whose target `vX.Y.Z` has not yet been promoted to `stable`
  *   and (for `.0` previews) whose minor line has not been superseded by a higher `.0` stable
@@ -115,15 +146,33 @@ export function selectRetainedReleases(releases, options = {}) {
 	const allStableTags = new Set();
 	/** @type {Array<[number, number]>} */
 	const allStableMinorLines = [];
+	/** @type {Map<string, ReleaseMetadata[]>} */
+	const previewSnapshotsBySha = new Map();
+	/** @type {ReleaseMetadata[]} */
+	const stableWithoutAssets = [];
 
 	for (const rel of releases) {
 		if (!rel || rel.isDraft || typeof rel.tagName !== 'string') continue;
 		const tag = rel.tagName.trim();
-		if (classifyTagChannel(tag) === 'stable') {
+		const channel = classifyTagChannel(tag);
+		if (channel === 'stable') {
 			allStableTags.add(tag);
 			const m = /^v([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(tag);
 			if (m) {
 				allStableMinorLines.push([Number(m[1]), Number(m[2])]);
+			}
+			if (!hasSnapshotAssets(rel, tag) && normalizeCommitSha(rel.commitSha)) {
+				stableWithoutAssets.push(rel);
+			}
+		} else if (channel === 'preview' && hasSnapshotAssets(rel, tag)) {
+			const sha = normalizeCommitSha(rel.commitSha);
+			if (sha) {
+				const list = previewSnapshotsBySha.get(sha);
+				if (list) {
+					list.push(rel);
+				} else {
+					previewSnapshotsBySha.set(sha, [rel]);
+				}
 			}
 		}
 	}
@@ -141,9 +190,7 @@ export function selectRetainedReleases(releases, options = {}) {
 		const channel = classifyTagChannel(tag);
 		if (!channel || channel === 'main') continue;
 
-		const { tarballName, checksumName } = snapshotAssetNames(tag);
-		const assetNames = new Set((rel.assets || []).map((a) => a.name));
-		if (!assetNames.has(tarballName) || !assetNames.has(checksumName)) continue;
+		if (!hasSnapshotAssets(rel, tag)) continue;
 
 		if (channel === 'stable') {
 			stable.push(rel);
@@ -179,6 +226,23 @@ export function selectRetainedReleases(releases, options = {}) {
 	const sortNewestFirst = (/** @type {ReleaseMetadata} */ a, /** @type {ReleaseMetadata} */ b) =>
 		(compareReleaseVersions(b.tagName, a.tagName) ?? 0);
 
+	// Fallback for immutable stable releases published without snapshot assets: reuse a
+	// verified preview/rc snapshot on the exact same commit SHA, preferring matching vX.Y.Z.
+	for (const rel of stableWithoutAssets) {
+		const tag = rel.tagName.trim();
+		const sha = normalizeCommitSha(rel.commitSha);
+		const candidates = previewSnapshotsBySha.get(sha);
+		if (!candidates || candidates.length === 0) continue;
+
+		const sameBase = candidates.filter((c) => c.tagName.trim().startsWith(`${tag}-`));
+		const pool = sameBase.length > 0 ? [...sameBase] : [...candidates];
+		pool.sort(sortNewestFirst);
+		const chosen = pool[0];
+		if (chosen) {
+			stable.push({ ...rel, snapshotTag: chosen.tagName.trim() });
+		}
+	}
+
 	stable.sort(sortNewestFirst);
 	previewCandidates.sort(sortNewestFirst);
 	nightly.sort(sortNewestFirst);
@@ -204,11 +268,12 @@ export function buildVersionsManifest(retained) {
 	const toEntries = (list) =>
 		list.map((rel, idx) => {
 			const tag = rel.tagName.trim();
+			const snapshotTag = (rel.snapshotTag || tag).trim();
 			/** @type {import('../src/lib/versioning.mjs').VersionEntry} */
 			const entry = {
 				version: tag,
 				label: idx === 0 ? `${tag} (latest)` : tag,
-				path: `${ROOT_BASE}/${tag}`,
+				path: `${ROOT_BASE}/${snapshotTag}`,
 			};
 			if (rel.publishedAt) {
 				entry.date = rel.publishedAt.slice(0, 10);
@@ -403,11 +468,36 @@ export async function assemblePagesSite({ mainDistDir, outDir, releases, resolve
 
 	const retained = selectRetainedReleases(releases, { now });
 	const allRetained = [...retained.stable, ...retained.preview, ...retained.nightly];
+	const extractedTags = new Set();
 
 	for (const rel of allRetained) {
 		const tag = rel.tagName.trim();
-		const { tarPath, shaPath } = await resolveAssets(tag);
-		await extractVerifiedSnapshotTarball({ tarPath, shaPath, pagesRoot: outDir, tag });
+		const snapshotTag = (rel.snapshotTag || tag).trim();
+		if (!extractedTags.has(snapshotTag)) {
+			const { tarPath, shaPath } = await resolveAssets(snapshotTag);
+			await extractVerifiedSnapshotTarball({
+				tarPath,
+				shaPath,
+				pagesRoot: outDir,
+				tag: snapshotTag,
+			});
+			extractedTags.add(snapshotTag);
+		}
+		if (snapshotTag !== tag) {
+			if (!classifyTagChannel(tag) || classifyTagChannel(tag) === 'main') {
+				throw new Error(`Invalid alias tag "${tag}".`);
+			}
+			if (RESERVED_TOP_LEVEL_DIRS.has(tag)) {
+				throw new Error(`Tag "${tag}" collides with a reserved top-level docs directory.`);
+			}
+			const aliasDir = path.join(outDir, tag);
+			await fs.mkdir(aliasDir, { recursive: true });
+			await fs.writeFile(
+				path.join(aliasDir, 'index.html'),
+				renderRedirectHtml(`${ROOT_BASE}/${snapshotTag}/overview/`, tag),
+				'utf8',
+			);
+		}
 	}
 
 	const manifest = buildVersionsManifest(retained);
@@ -435,7 +525,35 @@ export async function assemblePagesSite({ mainDistDir, outDir, releases, resolve
 }
 
 /**
- * Fetch release metadata from GitHub via `gh api`.
+ * Fetch tag -> commit SHA mappings from GitHub via `gh api`.
+ * GitHub's `/tags` endpoint dereferences annotated tags to their underlying commit SHA,
+ * whereas `/releases`'s `target_commitish` may be a branch name like `main`.
+ *
+ * @param {string} repo
+ * @returns {Map<string, string>}
+ */
+function fetchGitHubTagShas(repo) {
+	const raw = execFileSync(
+		'gh',
+		['api', `repos/${repo}/tags?per_page=100`, '--paginate', '--slurp'],
+		{ encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+	);
+	const pages = JSON.parse(raw);
+	const flat = Array.isArray(pages) ? pages.flat() : [];
+	/** @type {Map<string, string>} */
+	const byTag = new Map();
+	for (const t of flat) {
+		if (!t || typeof t.name !== 'string') continue;
+		const sha = normalizeCommitSha(t.commit?.sha);
+		if (sha) {
+			byTag.set(t.name.trim(), sha);
+		}
+	}
+	return byTag;
+}
+
+/**
+ * Fetch release metadata from GitHub via `gh api`, enriched with each tag's resolved commit SHA.
  *
  * @param {string} repo
  * @returns {ReleaseMetadata[]}
@@ -448,12 +566,24 @@ function fetchGitHubReleases(repo) {
 	);
 	const pages = JSON.parse(raw);
 	const flat = Array.isArray(pages) ? pages.flat() : [];
-	return flat.map((/** @type {{ tag_name: string, draft?: boolean, published_at?: string, created_at?: string, assets?: Array<{ name: string }> }} */ r) => ({
-		tagName: r.tag_name,
-		isDraft: Boolean(r.draft),
-		publishedAt: r.published_at || r.created_at || '',
-		assets: Array.isArray(r.assets) ? r.assets.map((/** @type {{ name: string }} */ a) => ({ name: a.name })) : [],
-	}));
+	const tagShas = fetchGitHubTagShas(repo);
+	return flat.map(
+		(
+			/** @type {{ tag_name: string, draft?: boolean, published_at?: string, created_at?: string, assets?: Array<{ name: string }> }} */ r,
+		) => {
+			const tagName = r.tag_name;
+			const commitSha = typeof tagName === 'string' ? tagShas.get(tagName.trim()) : undefined;
+			return {
+				tagName,
+				isDraft: Boolean(r.draft),
+				publishedAt: r.published_at || r.created_at || '',
+				...(commitSha ? { commitSha } : {}),
+				assets: Array.isArray(r.assets)
+					? r.assets.map((/** @type {{ name: string }} */ a) => ({ name: a.name }))
+					: [],
+			};
+		},
+	);
 }
 
 /**

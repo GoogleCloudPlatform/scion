@@ -36,12 +36,16 @@ import {
 	prepareLegacySnapshotDir,
 } from '../scripts/prepare-legacy-snapshot.mjs';
 
-function makeRelease(tagName, { hasDocs = true, isDraft = false, publishedAt = '2026-11-15T00:00:00Z' } = {}) {
+function makeRelease(
+	tagName,
+	{ hasDocs = true, isDraft = false, publishedAt = '2026-11-15T00:00:00Z', commitSha } = {},
+) {
 	const { tarballName, checksumName } = snapshotAssetNames(tagName);
 	return {
 		tagName,
 		isDraft,
 		publishedAt,
+		...(commitSha !== undefined ? { commitSha } : {}),
 		assets: hasDocs ? [{ name: tarballName }, { name: checksumName }] : [{ name: 'SHA256SUMS' }],
 	};
 }
@@ -140,6 +144,94 @@ describe('selectRetainedReleases', () => {
 			retained.preview.map((r) => r.tagName),
 			['v0.4.0-preview.2', 'v0.4.0-preview.1'],
 		);
+	});
+
+	it('reuses a same-commit preview/rc snapshot for a stable release lacking snapshot assets', () => {
+		const shaV040 = '8333e761f381d4baa0ea8019712aa76ec97ea03d';
+		const shaOther = 'ff5fe2d0ebe24803332d18c27de4ebce52ec0c9b';
+		const releases = [
+			makeRelease('v0.4.0', {
+				hasDocs: false,
+				publishedAt: '2026-12-07T14:18:38Z',
+				commitSha: shaV040,
+			}),
+			makeRelease('v0.4.0-preview.6', {
+				hasDocs: true,
+				publishedAt: '2026-12-04T15:20:20Z',
+				commitSha: shaV040,
+			}),
+			makeRelease('v0.4.0-preview.5', {
+				hasDocs: true,
+				publishedAt: '2026-11-27T15:20:20Z',
+				commitSha: shaOther,
+			}),
+			makeRelease('v0.4.0-rc.1', {
+				hasDocs: true,
+				isDraft: true,
+				commitSha: shaV040,
+			}),
+			makeRelease('nightly-20261204', {
+				hasDocs: true,
+				commitSha: shaV040,
+			}),
+		];
+
+		const retained = selectRetainedReleases(releases, {
+			now: new Date('2026-12-07T15:00:00Z'),
+		});
+		assert.equal(retained.stable.length, 1);
+		assert.equal(retained.stable[0].tagName, 'v0.4.0');
+		assert.equal(retained.stable[0].snapshotTag, 'v0.4.0-preview.6');
+		// Promoted preview is still pruned from the preview channel.
+		assert.deepEqual(retained.preview, []);
+	});
+
+	it('prefers the newest same-version preview/rc on the exact same commit when multiple exist', () => {
+		const sha = '8333e761f381d4baa0ea8019712aa76ec97ea03d';
+		const releases = [
+			makeRelease('v0.4.0', { hasDocs: false, commitSha: sha }),
+			makeRelease('v0.4.0-preview.6', { hasDocs: true, commitSha: sha }),
+			makeRelease('v0.4.0-rc.1', { hasDocs: true, commitSha: sha }),
+			makeRelease('v0.5.0-preview.1', { hasDocs: true, commitSha: sha }),
+		];
+
+		const retained = selectRetainedReleases(releases, { now });
+		assert.equal(retained.stable.length, 1);
+		assert.equal(retained.stable[0].tagName, 'v0.4.0');
+		assert.equal(retained.stable[0].snapshotTag, 'v0.4.0-rc.1');
+	});
+
+	it('does not reuse an unrelated commit, non-SHA target_commitish, or nightly for a stable release lacking assets', () => {
+		const shaV040 = '8333e761f381d4baa0ea8019712aa76ec97ea03d';
+		const shaDifferent = 'ff5fe2d0ebe24803332d18c27de4ebce52ec0c9b';
+		const releases = [
+			// Different commit SHA: must not match.
+			makeRelease('v0.4.0', { hasDocs: false, commitSha: shaV040 }),
+			makeRelease('v0.4.0-preview.6', { hasDocs: true, commitSha: shaDifferent }),
+			// Nightly on the same commit: must not match (nightlies expire after 14 days).
+			makeRelease('nightly-20261115', { hasDocs: true, commitSha: shaV040 }),
+			// Non-SHA branch name (like target_commitish="main"): must not match.
+			makeRelease('v0.3.0', { hasDocs: false, commitSha: 'main' }),
+			makeRelease('v0.3.0-preview.7', { hasDocs: true, commitSha: 'main' }),
+		];
+
+		const retained = selectRetainedReleases(releases, { now });
+		assert.deepEqual(retained.stable, []);
+		assert.deepEqual(retained.preview, []);
+	});
+
+	it('keeps normal stable releases with their own assets unchanged and does not set snapshotTag', () => {
+		const sha = '8333e761f381d4baa0ea8019712aa76ec97ea03d';
+		const releases = [
+			makeRelease('v0.4.0', { hasDocs: true, commitSha: sha }),
+			makeRelease('v0.4.0-preview.6', { hasDocs: true, commitSha: sha }),
+		];
+
+		const retained = selectRetainedReleases(releases, { now });
+		assert.equal(retained.stable.length, 1);
+		assert.equal(retained.stable[0].tagName, 'v0.4.0');
+		assert.equal(retained.stable[0].snapshotTag, undefined);
+		assert.deepEqual(retained.preview, []);
 	});
 });
 
@@ -373,6 +465,129 @@ describe('verifyTarListingSafe and extractVerifiedSnapshotTarball', () => {
 			assert.match(
 				await fs.readFile(path.join(outDir, 'nightly/index.html'), 'utf8'),
 				/url=\/scion\/overview\//,
+			);
+		} finally {
+			await fs.rm(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it('assembles a stable release via its same-commit preview snapshot with full checksum and tar safety checks', async () => {
+		const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scion-assemble-fallback-test-'));
+		const shaV040 = '8333e761f381d4baa0ea8019712aa76ec97ea03d';
+		try {
+			const mainDistDir = path.join(tmpDir, 'main-dist');
+			await fs.mkdir(path.join(mainDistDir, 'overview'), { recursive: true });
+			await fs.writeFile(
+				path.join(mainDistDir, 'overview/index.html'),
+				'<html><body>main overview</body></html>',
+				'utf8',
+			);
+
+			const assetsDir = path.join(tmpDir, 'assets');
+			await fs.mkdir(assetsDir, { recursive: true });
+			const v040p6 = await createSnapshotTarball(assetsDir, 'v0.4.0-preview.6', {
+				'overview/index.html': '<html><body>v0.4.0-preview.6 overview</body></html>',
+			});
+
+			const releases = [
+				makeRelease('v0.4.0', {
+					hasDocs: false,
+					publishedAt: '2026-12-07T14:18:38Z',
+					commitSha: shaV040,
+				}),
+				makeRelease('v0.4.0-preview.6', {
+					hasDocs: true,
+					publishedAt: '2026-12-04T15:20:20Z',
+					commitSha: shaV040,
+				}),
+			];
+
+			const fetchedTags = [];
+			const outDir = path.join(tmpDir, 'assembled');
+			const { manifest, retainedCount } = await assemblePagesSite({
+				mainDistDir,
+				outDir,
+				releases,
+				resolveAssets: async (tag) => {
+					fetchedTags.push(tag);
+					if (tag !== 'v0.4.0-preview.6') {
+						throw new Error(`Unexpected asset fetch for tag ${tag}`);
+					}
+					return v040p6;
+				},
+				now: new Date('2026-12-07T15:00:00Z'),
+			});
+
+			assert.equal(retainedCount, 1);
+			assert.deepEqual(fetchedTags, ['v0.4.0-preview.6']);
+
+			const stable = manifest.channels.find((c) => c.id === 'stable');
+			assert.equal(stable?.latest, 'v0.4.0');
+			assert.deepEqual(stable?.versions, [
+				{
+					version: 'v0.4.0',
+					label: 'v0.4.0 (latest)',
+					path: '/scion/v0.4.0-preview.6',
+					date: '2026-12-07',
+				},
+			]);
+			const preview = manifest.channels.find((c) => c.id === 'preview');
+			assert.deepEqual(preview?.versions, []);
+
+			assert.equal(
+				await fs.readFile(path.join(outDir, 'v0.4.0-preview.6/overview/index.html'), 'utf8'),
+				'<html><body>v0.4.0-preview.6 overview</body></html>',
+			);
+			assert.match(
+				await fs.readFile(path.join(outDir, 'stable/index.html'), 'utf8'),
+				/url=\/scion\/v0\.4\.0-preview\.6\/overview\//,
+			);
+			assert.match(
+				await fs.readFile(path.join(outDir, 'v0.4.0/index.html'), 'utf8'),
+				/url=\/scion\/v0\.4\.0-preview\.6\/overview\//,
+			);
+
+			// Tampered checksum on the fallback snapshot must still fail closed.
+			const badSha = path.join(assetsDir, 'bad-fallback.sha256');
+			await fs.writeFile(
+				badSha,
+				`${'0'.repeat(64)}  scion-docs-v0.4.0-preview.6.tar.gz\n`,
+				'utf8',
+			);
+			await assert.rejects(
+				() =>
+					assemblePagesSite({
+						mainDistDir,
+						outDir: path.join(tmpDir, 'assembled-bad-sha'),
+						releases,
+						resolveAssets: async () => ({ tarPath: v040p6.tarPath, shaPath: badSha }),
+						now: new Date('2026-12-07T15:00:00Z'),
+					}),
+				/SHA-256 mismatch/,
+			);
+
+			// Symlink in the fallback snapshot tarball must still be rejected.
+			const symlinkStage = path.join(tmpDir, 'fallback-symlink-stage');
+			await fs.mkdir(symlinkStage, { recursive: true });
+			await fs.symlink('/etc/passwd', path.join(symlinkStage, 'escape-link'));
+			const symlinkTar = path.join(assetsDir, 'fallback-symlink.tar.gz');
+			const symlinkSha = path.join(assetsDir, 'fallback-symlink.tar.gz.sha256');
+			execFileSync('tar', ['-czf', symlinkTar, '-C', symlinkStage, '.']);
+			const symlinkHex = crypto
+				.createHash('sha256')
+				.update(await fs.readFile(symlinkTar))
+				.digest('hex');
+			await fs.writeFile(symlinkSha, `${symlinkHex}  fallback-symlink.tar.gz\n`, 'utf8');
+			await assert.rejects(
+				() =>
+					assemblePagesSite({
+						mainDistDir,
+						outDir: path.join(tmpDir, 'assembled-symlink'),
+						releases,
+						resolveAssets: async () => ({ tarPath: symlinkTar, shaPath: symlinkSha }),
+						now: new Date('2026-12-07T15:00:00Z'),
+					}),
+				/Unsafe tar entry type/,
 			);
 		} finally {
 			await fs.rm(tmpDir, { recursive: true, force: true });
