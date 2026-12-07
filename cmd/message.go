@@ -242,13 +242,40 @@ under "delivered".
 Decision prompts (--decisions or --decisions-file, from an agent to a user or a
 conversation) print one line per decision with its key and version. With
 --format json the output is the Hub's full send result: message_id and
-decisions, plus every other field of an ordinary send. Keep questions to one
-short sentence and choice labels to a few words, putting background details,
-links, and caveats in the message body; questions over 200 characters or choice
-labels over 40 characters print a soft warning on stderr without blocking the
-send. With --update, only keys included in the new payload are replaced; to
-revise an unanswered multi-decision set on a single card, resend all
-still-pending keys of that set together.
+decisions, plus every other field of an ordinary send.
+
+` + fmt.Sprintf(`  Decision JSON schema (array of 1-%d objects):
+    [{"id":"deploy-target","question":"Where should this go?","choices":[{"id":"staging","label":"Staging","description":"Full suite"},"Canary"],"default":"staging","allow_other":false}]
+
+  Fields: question (required), choices (required; %d-%d string labels or
+  {"id"?, "label", "description"?} objects), id (optional key), default
+  (optional choice id or label), allow_other (optional bool, label string, or
+  {"label"?, "description"?, "placeholder"?}).
+  Hard limits (checked before sending; Hub is the authority): 1-%d decisions,
+  %d-%d choices/decision, id <= %d chars ([A-Za-z0-9_-]{1,%d} with a non-digit,
+  or a Hub-assigned number), question <= %d chars, choice label <= %d chars,
+  choice description <= %d chars, allow_other placeholder <= %d chars,
+  normalized payload <= %d KiB. --attach (at most %d files) and --artifact are
+  allowed; --wake is not.`,
+		messages.MaxDecisionsPerMessage,
+		messages.MinChoicesPerDecision, messages.MaxChoicesPerDecision,
+		messages.MaxDecisionsPerMessage,
+		messages.MinChoicesPerDecision, messages.MaxChoicesPerDecision,
+		messages.MaxDecisionKeyLen, messages.MaxDecisionKeyLen,
+		messages.MaxDecisionQuestionLen,
+		messages.MaxChoiceLabelLen,
+		messages.MaxChoiceDescriptionLen,
+		messages.MaxOtherPlaceholderLen,
+		messages.MaxDecisionsPayloadBytes/1024,
+		messages.MaxAttachments,
+	) + `
+
+Keep questions to one short sentence and choice labels to a few words, putting
+background details, links, and caveats in the message body; questions over
+200 characters or choice labels over 40 characters print a soft warning on
+stderr without blocking the send. With --update, only keys included in the new
+payload are replaced; to revise an unanswered multi-decision set on a single
+card, resend all still-pending keys of that set together.
 To retire a decision without a replacement, use scion decisions withdraw.
 
 Secret requests (--secret-request or --secret-request-file, from an agent to a
@@ -2210,10 +2237,10 @@ func init() {
 	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")
-	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
+	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, fmt.Sprintf("Attach a file as part of this message, repeatable, at most %d (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.", messages.MaxAttachments))
 	messageCmd.Flags().StringVarP(&msgBody, "message", "m", "", "Message body (alternative to positional args or --body-file)")
 	messageCmd.Flags().StringVar(&msgBodyFile, "body-file", "", "Read message body from a file instead of positional args ('-' reads stdin; trailing CR/LF characters are trimmed)")
-	messageCmd.Flags().StringVar(&msgDecisions, "decisions", "", "Send a decision prompt: a JSON array of decisions for a user or conversation to answer (agents only; needs the web.decisions experiment). The body becomes the optional intro")
+	messageCmd.Flags().StringVar(&msgDecisions, "decisions", "", "Send a decision prompt: a JSON array of {id?, question, choices, default?, allow_other?} objects for a user or conversation to answer (agents only; needs the web.decisions experiment; see Decision prompts above for schema and limits). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgDecisionsFile, "decisions-file", "", "Read the --decisions JSON from a file ('-' reads stdin, which then excludes --body-file -)")
 	messageCmd.Flags().StringArrayVar(&msgSecretRequests, "secret-request", nil, "Request an agent-scoped secret key from a user or conversation (repeatable; defaults to type on_demand; agents only; needs the hub.agent_secrets experiment). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgSecretDescription, "secret-description", "", "With a single --secret-request: description explaining what the secret is for")
