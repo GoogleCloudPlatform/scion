@@ -269,25 +269,28 @@ func TestMonitoringDashboardURL_ClearOverBootstrapStaysUnset(t *testing.T) {
 	assert.Empty(t, restarted.Snapshot().MonitoringDashboardURL, "still unset after a restart")
 }
 
-// A node-local SCION_SERVER_ value shows as an env override and is not
-// written into the shared row by an unrelated endpoints save.
+// A Layer-1 SCION_SERVER_ value for monitoring_dashboard_url is ignored by both
+// the seed bootstrap and env loaders, does not appear in EnvOverriddenKeys, and
+// is not written into the shared row by an unrelated endpoints save.
 func TestMonitoringDashboardURL_EnvOverrideNotWrittenToRow(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_SERVER_HUB_MONITORING_DASHBOARD_URL", "https://env.example.com/d")
 	fakeStore := newFakeHubSettingStore()
-	flat := map[string]interface{}{config.MonitoringDashboardURLKey: "https://env.example.com/d"}
-	ops := NewOperationalSettings(fakeStore, newFileKoanf(t, flat), newEnvKoanf(t, flat))
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), config.LoadEnvKoanf())
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	srv.SetOperationalSettings(ops)
 	ops.server = srv
 
-	assert.Contains(t, ops.EnvOverriddenKeys(), config.MonitoringDashboardURLKey)
+	assert.NotContains(t, ops.EnvOverriddenKeys(), config.MonitoringDashboardURLKey)
+	assert.Empty(t, ops.Snapshot().MonitoringDashboardURL)
 
 	rr := putMonitoringConfig(t, srv, ops, `{"server":{"hub":{"public_url":"https://hub.example.com"}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	got, ok := storedMonitoringURL(t, fakeStore)
 	require.True(t, ok)
-	assert.Empty(t, got, "the env value stays node-local")
+	assert.Empty(t, got, "the ignored Layer-1 SCION_SERVER_ value is not written to the row")
 }
 
 // A stored value that fails validation (written by other tooling) is not

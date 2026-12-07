@@ -25,7 +25,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
@@ -190,25 +189,15 @@ func TestGetServerConfigDB_EnvValues(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	// env_overrides is unchanged.
-	for _, k := range []string{"server.auth.authorized_domains", "server.hub.admin_emails", "telemetry.enabled", "server.database.driver"} {
-		found := false
-		for _, o := range resp.EnvOverrides {
-			found = found || o == k
-		}
-		if !found {
-			t.Errorf("env_overrides lacks %s: %v", k, resp.EnvOverrides)
-		}
+	// Only Layer-0 keys appear in env_overrides / env_values; Layer-1 keys are excluded.
+	if !reflect.DeepEqual(resp.EnvOverrides, []string{"server.database.driver"}) {
+		t.Errorf("env_overrides = %v, want [server.database.driver]", resp.EnvOverrides)
 	}
 	if len(resp.EnvValues) != len(resp.EnvOverrides) {
 		t.Errorf("env_values has %d entries, env_overrides %d", len(resp.EnvValues), len(resp.EnvOverrides))
 	}
-
 	want := map[string]EnvKeyValue{
-		"server.auth.authorized_domains": {Value: envDomains, InEffect: boolPtr(true), SavedDiffers: true},
-		"server.hub.admin_emails":        {Value: []any{"env@example.com"}, InEffect: boolPtr(false), SavedDiffers: true},
-		"telemetry.enabled":              {Value: true, InEffect: boolPtr(true)},
-		"server.database.driver":         {Value: "postgres", InEffect: boolPtr(true)},
+		"server.database.driver": {Value: "postgres", InEffect: boolPtr(true)},
 	}
 	for k, w := range want {
 		got, ok := resp.EnvValues[k]
@@ -220,20 +209,10 @@ func TestGetServerConfigDB_EnvValues(t *testing.T) {
 			t.Errorf("env_values[%s] = %#v, want %#v", k, got, w)
 		}
 	}
-
-	// The saved authorized domains supersede nothing (the env pin wins);
-	// admin_emails does.
-	var supersededAccess []string
-	for _, sk := range resp.SupersededKeys["access"] {
-		supersededAccess = append(supersededAccess, sk.Key)
-	}
-	for _, k := range supersededAccess {
-		if k == "server.auth.authorized_domains" {
-			t.Errorf("authorized_domains reported superseded: %v", supersededAccess)
+	for _, l1 := range []string{"server.auth.authorized_domains", "server.hub.admin_emails", "telemetry.enabled"} {
+		if _, ok := resp.EnvValues[l1]; ok {
+			t.Errorf("Layer-1 key %s must not appear in env_values", l1)
 		}
-	}
-	if !strings.Contains(strings.Join(supersededAccess, ","), "server.hub.admin_emails") {
-		t.Errorf("admin_emails not reported superseded: %v", supersededAccess)
 	}
 	// The GET body still shows the saved value in the form field.
 	if resp.Server == nil || resp.Server.Auth == nil || !reflect.DeepEqual(resp.Server.Auth.AuthorizedDomains, []string{"saved.example"}) {
@@ -288,14 +267,15 @@ func assertEnvValuesMatchOverrides(t *testing.T, overrides []string, values map[
 	}
 	for k := range keys {
 		neverWritable := len(withoutNeverAPIWritableKeys([]string{k})) == 0
+		nonLayer0 := !config.IsLayer0Key(k)
 		_, inValues := values[k]
 		inOverrides := false
 		for _, o := range overrides {
 			inOverrides = inOverrides || o == k
 		}
-		if neverWritable {
+		if neverWritable || nonLayer0 {
 			if inValues || inOverrides {
-				t.Errorf("never-API-writable key %s listed (env_values %v, env_overrides %v)", k, inValues, inOverrides)
+				t.Errorf("excluded key %s listed (neverWritable=%v nonLayer0=%v env_values=%v env_overrides=%v)", k, neverWritable, nonLayer0, inValues, inOverrides)
 			}
 			continue
 		}
@@ -344,12 +324,12 @@ func fileTierGET(t *testing.T) (*httptest.ResponseRecorder, ServerConfigResponse
 	return rr, resp
 }
 
-// TestFileMode_EnvValues: in the file tier the environment value is in
-// effect (the loader layers SCION_SERVER_* above settings.yaml; see
-// config.TestLoadGlobalConfig_ServerEnvBeatsSettingsFile), and the body
-// still shows the settings file value in the form field.
+// TestFileMode_EnvValues: in the file tier Layer-0 SCION_SERVER_* overrides
+// appear in env_values (with secrets masked), while Layer-1 SCION_SERVER_*
+// variables are excluded.
 func TestFileMode_EnvValues(t *testing.T) {
-	writeFileTierSettings(t, "schema_version: \"1\"\nserver:\n  auth:\n    authorized_domains:\n      - saved.example\n")
+	writeFileTierSettings(t, "schema_version: \"1\"\nserver:\n  hub:\n    host: 127.0.0.1\n  auth:\n    authorized_domains:\n      - saved.example\n")
+	t.Setenv("SCION_SERVER_HUB_HOST", "0.0.0.0")
 	t.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "env-a.example,env-b.example")
 	t.Setenv("SCION_SERVER_AUTH_DEVTOKEN", envSecretSentinel("server.auth.dev_token"))
 	t.Setenv("SCION_SERVER_DATABASE_URL", envSecretSentinel("server.database.url"))
@@ -359,9 +339,10 @@ func TestFileMode_EnvValues(t *testing.T) {
 	if strings.Contains(rr.Body.String(), "SENTINEL-") {
 		t.Fatalf("raw secret env value in the file-mode GET body: %s", rr.Body.String())
 	}
-	if got := resp.EnvValues["server.auth.authorized_domains"]; !reflect.DeepEqual(got, EnvKeyValue{Value: []any{"env-a.example", "env-b.example"}, InEffect: boolPtr(true), SavedDiffers: true}) {
-		t.Errorf("env_values[server.auth.authorized_domains] = %#v", got)
+	if _, ok := resp.EnvValues["server.auth.authorized_domains"]; ok {
+		t.Errorf("Layer-1 server.auth.authorized_domains must not appear in env_values")
 	}
+	wantEnvValue(t, resp.EnvValues, "server.hub.host", EnvKeyValue{Value: "0.0.0.0", InEffect: boolPtr(true), SavedDiffers: true})
 	// The keyring file path is never-API-writable: not listed at all.
 	if _, ok := resp.EnvValues[config.KeyringFileKey]; ok {
 		t.Errorf("env_values lists %s", config.KeyringFileKey)
@@ -381,14 +362,16 @@ func TestFileMode_EnvValues(t *testing.T) {
 	}
 }
 
-// TestFileMode_EnvValuesNoSettingsFile: the no-file branch reports
-// env_values too.
+// TestFileMode_EnvValuesNoSettingsFile: the no-file branch reports Layer-0
+// env_values and excludes Layer-1 keys.
 func TestFileMode_EnvValuesNoSettingsFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_SERVER_HUB_HOST", "0.0.0.0")
 	t.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "env-a.example")
 	_, resp := fileTierGET(t)
-	if got := resp.EnvValues["server.auth.authorized_domains"]; !reflect.DeepEqual(got, EnvKeyValue{Value: []any{"env-a.example"}, InEffect: boolPtr(true)}) {
-		t.Errorf("env_values[server.auth.authorized_domains] = %#v", got)
+	wantEnvValue(t, resp.EnvValues, "server.hub.host", EnvKeyValue{Value: "0.0.0.0", InEffect: boolPtr(true)})
+	if _, ok := resp.EnvValues["server.auth.authorized_domains"]; ok {
+		t.Errorf("Layer-1 server.auth.authorized_domains must not appear in env_values")
 	}
 }
 
@@ -497,79 +480,51 @@ func TestFileMode_EnvValuesStartupOverrides(t *testing.T) {
 // when a managed row holds the key with another value; a row equal to the
 // environment value, a section without a row, and a seeded row are not
 // "saved, not in effect".
-func TestGetServerConfigDB_EnvValuesSavedDiffers(t *testing.T) {
+// Layer-1 keys are excluded from DB-tier env_values; only Layer-0 keys appear.
+func TestGetServerConfigDB_EnvValuesExcludesLayer1(t *testing.T) {
 	values := dbEnvValuesGET(t, map[string][2]string{
 		"access":    {"managed", `{"admin_emails":["env@example.com"],"authorized_domains":["saved.example"]}`},
 		"endpoints": {"seeded", `{"monitoring_dashboard_url":"https://seed.example"}`},
-	}, map[string]any{
+		"lifecycle": {"managed", `{"soft_delete_retention":"72h"}`},
+	}, nil, map[string]any{
 		"server.hub.admin_emails":             []any{"env@example.com"},
 		"server.auth.authorized_domains":      []any{"env.example"},
 		"server.hub.monitoring_dashboard_url": "https://env.example",
+		"server.hub.auto_suspend_stalled":     true,
+		"server.hub.soft_delete_retention":    "3h",
+		config.PublicURLKey:                   "https://env.example",
 		"telemetry.enabled":                   true,
-	}, map[string]any{
-		"server.hub.admin_emails":             []any{"env@example.com"},
-		"server.hub.monitoring_dashboard_url": "https://env.example",
-		"telemetry.enabled":                   true,
-	}, func(s *Server) { s.config.AuthorizedDomains = []string{"env.example"} })
-	// A managed row equal to the environment value: in effect, nothing to label.
-	wantEnvValue(t, values, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(true)})
-	// No row: the bootstrap (environment) value is in effect, nothing saved.
-	wantEnvValue(t, values, "telemetry.enabled", EnvKeyValue{Value: true, InEffect: boolPtr(true)})
-	// A seeded row holding another replica's value wins over this node's
-	// environment, but it is not a saved value.
-	wantEnvValue(t, values, "server.hub.monitoring_dashboard_url", EnvKeyValue{Value: "https://env.example", InEffect: boolPtr(false)})
-}
-
-// TestGetServerConfigDB_EnvValuesSeededRowFromThisBootstrap: a seeded row
-// holding this node's bootstrap value: the environment value is in effect.
-func TestGetServerConfigDB_EnvValuesSeededRowFromThisBootstrap(t *testing.T) {
-	values := dbEnvValuesGET(t, map[string][2]string{
-		"endpoints": {"seeded", `{"monitoring_dashboard_url":"https://env.example"}`},
-	}, nil, map[string]any{
-		"server.hub.monitoring_dashboard_url": "https://env.example",
+		"server.hub.port":                     9090,
 	}, nil)
-	wantEnvValue(t, values, "server.hub.monitoring_dashboard_url", EnvKeyValue{Value: "https://env.example", InEffect: boolPtr(true)})
+	for _, l1 := range []string{
+		"server.hub.admin_emails",
+		"server.auth.authorized_domains",
+		"server.hub.monitoring_dashboard_url",
+		"server.hub.auto_suspend_stalled",
+		"server.hub.soft_delete_retention",
+		config.PublicURLKey,
+		"telemetry.enabled",
+	} {
+		if _, ok := values[l1]; ok {
+			t.Errorf("Layer-1 key %s must not appear in env_values", l1)
+		}
+	}
+	wantEnvValue(t, values, "server.hub.port", EnvKeyValue{Value: float64(9090), InEffect: boolPtr(true)})
 }
 
-// TestGetServerConfigDB_EnvValuesManagedRowLackingKey: a managed row that
-// does not hold the key replaces the whole section (Snapshot loads the
-// bootstrap only for sections without a row), so the hub applies the key's
-// zero value and the environment value is not in effect.
-func TestGetServerConfigDB_EnvValuesManagedRowLackingKey(t *testing.T) {
-	values := dbEnvValuesGET(t, map[string][2]string{
-		"lifecycle": {"managed", `{"soft_delete_retention":"72h"}`},
-	}, map[string]any{
-		"server.hub.auto_suspend_stalled": true,
-	}, map[string]any{
-		"server.hub.auto_suspend_stalled": true,
-	}, nil)
-	wantEnvValue(t, values, "server.hub.auto_suspend_stalled", EnvKeyValue{Value: true, InEffect: boolPtr(false)})
-}
-
-// TestGetServerConfigDB_EnvValuesPinnedPublicURL: an operator setting pins
-// the public URL on this node, so its environment value is in effect even
-// against a saved row.
-func TestGetServerConfigDB_EnvValuesPinnedPublicURL(t *testing.T) {
-	values := dbEnvValuesGET(t, map[string][2]string{
-		"endpoints": {"managed", `{"public_url":"https://saved.example"}`},
-	}, map[string]any{
-		config.PublicURLKey: "https://env.example",
-	}, map[string]any{
-		config.PublicURLKey: "https://env.example",
-	}, func(s *Server) {
-		s.config.HubEndpoints = &HubEndpoints{Operator: "https://env.example", Public: "https://env.example", Pin: "SCION_SERVER_HUB_PUBLICURL"}
-	})
-	wantEnvValue(t, values, config.PublicURLKey, EnvKeyValue{Value: "https://env.example", InEffect: boolPtr(true), SavedDiffers: true})
-}
-
-// TestFileMode_EnvValuesSavedDiffers: in the settings.yaml tier
-// saved_differs is set only for a key the file holds with another value.
+// TestFileMode_EnvValuesSavedDiffers: in the settings.yaml tier Layer-0 keys
+// report saved_differs only when the file holds another value; Layer-1 keys
+// are excluded from env_values.
 func TestFileMode_EnvValuesSavedDiffers(t *testing.T) {
-	writeFileTierSettings(t, "schema_version: \"1\"\nserver:\n  hub:\n    admin_emails:\n      - env@example.com\n")
+	writeFileTierSettings(t, "schema_version: \"1\"\nserver:\n  hub:\n    host: 127.0.0.1\n    admin_emails:\n      - env@example.com\n")
+	t.Setenv("SCION_SERVER_HUB_HOST", "127.0.0.1")
 	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "env@example.com")
 	t.Setenv("SCION_SERVER_HUB_PORT", "9090")
 	_, resp := fileTierGET(t)
-	wantEnvValue(t, resp.EnvValues, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(true)})
+	if _, ok := resp.EnvValues["server.hub.admin_emails"]; ok {
+		t.Errorf("Layer-1 server.hub.admin_emails must not appear in env_values")
+	}
+	wantEnvValue(t, resp.EnvValues, "server.hub.host", EnvKeyValue{Value: "127.0.0.1", InEffect: boolPtr(true)})
 	// Not in the file: the page's default is not a saved value.
 	wantEnvValue(t, resp.EnvValues, "server.hub.port", EnvKeyValue{Value: float64(9090), InEffect: boolPtr(true)})
 }
@@ -584,20 +539,21 @@ func envValuesJSON(t *testing.T, body []byte) string {
 	return string(top["env_values"])
 }
 
-// TestFileMode_MaskedEnvValueIsNoGuessOracle (G1): for a masked key,
+// TestFileMode_MaskedEnvValueIsNoGuessOracle (G1): for a masked Layer-0 key,
 // env_values carries neither in_effect nor saved_differs, so a caller who
-// can write settings cannot confirm a guess of the secret: with the stored
-// value (settings.yaml) and the start-up value set to the secret itself or
-// to a wrong guess, the GET bodies are byte-identical. A non-masked key in
-// the same body keeps both bits.
+// can write settings cannot confirm a guess of the secret. A non-masked
+// Layer-0 key in the same body keeps both bits.
 func TestFileMode_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 	const secret = "postgres://user:SENTINEL-db-secret@db.example/scion"
 	get := func(guess string) []byte {
-		writeFileTierSettings(t, "schema_version: \"1\"\nserver:\n  database:\n    url: \""+guess+"\"\n  hub:\n    admin_emails:\n      - saved@example.com\n")
+		writeFileTierSettings(t, "schema_version: \"1\"\nserver:\n  database:\n    url: \""+guess+"\"\n  hub:\n    host: 127.0.0.1\n")
 		t.Setenv("SCION_SERVER_DATABASE_URL", secret)
-		t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "env@example.com")
+		t.Setenv("SCION_SERVER_HUB_HOST", "0.0.0.0")
 		srv := &Server{maintenance: NewMaintenanceState(false, "")}
-		srv.config.StartupServerSettings = &config.V1ServerConfig{Database: &config.V1DatabaseConfig{URL: guess}}
+		srv.config.StartupServerSettings = &config.V1ServerConfig{
+			Database: &config.V1DatabaseConfig{URL: guess},
+			Hub:      &config.V1ServerHubConfig{Host: "0.0.0.0"},
+		}
 		rr := httptest.NewRecorder()
 		srv.handleAdminServerConfig(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
 		if rr.Code != http.StatusOK {
@@ -621,32 +577,32 @@ func TestFileMode_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 	if strings.Contains(envValuesJSON(t, right), `"server.database.url":{"value":"********","masked":true,"`) {
 		t.Errorf("masked entry carries more than value and masked: %s", envValuesJSON(t, right))
 	}
-	// A non-masked key keeps both bits.
-	wantEnvValue(t, resp.EnvValues, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(true), SavedDiffers: true})
+	// A non-masked Layer-0 key keeps both bits.
+	wantEnvValue(t, resp.EnvValues, "server.hub.host", EnvKeyValue{Value: "0.0.0.0", InEffect: boolPtr(true), SavedDiffers: true})
 }
 
-// TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle (G1, DB tier): a
-// Layer-1 secret (a telemetry cloud header) whose managed row holds the
-// secret or a wrong guess gives byte-identical env_values (neither bit);
-// with no bootstrap value for it the whole bodies are byte-identical too.
-// A non-masked Layer-1 key keeps both bits.
+// TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle (G1, DB tier): a masked
+// Layer-0 secret in env_values carries neither bit, while a non-masked Layer-0
+// key keeps its value.
 func TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
-	const secret = "Bearer SENTINEL-header-secret"
+	const secret = "postgres://user:SENTINEL-db-secret@db.example/scion"
 	get := func(guess string) ([]byte, map[string]EnvKeyValue) {
 		t.Helper()
 		t.Setenv("HOME", t.TempDir())
 		fakeStore := newFakeHubSettingStore()
-		fakeStore.seedWithOrigin("telemetry", json.RawMessage(`{"enabled":true,"cloud":{"headers":{"authorization":"`+guess+`"}}}`), "managed")
-		fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["saved@example.com"]}`), "managed")
 		envK := newEnvKoanf(t, map[string]any{
-			"telemetry.cloud.headers.authorization": secret,
-			"server.hub.admin_emails":               []any{"env@example.com"},
+			"server.database.url": secret,
+			"server.hub.host":     "0.0.0.0",
 		})
 		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
 		if _, err := ops.Refresh(context.Background()); err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
 		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
+		srv.config.StartupServerSettings = &config.V1ServerConfig{
+			Database: &config.V1DatabaseConfig{URL: guess},
+			Hub:      &config.V1ServerHubConfig{Host: "0.0.0.0"},
+		}
 		srv.SetOperationalSettings(ops)
 		rr := httptest.NewRecorder()
 		srv.handleGetServerConfigDB(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
@@ -660,39 +616,15 @@ func TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 		return rr.Body.Bytes(), resp.EnvValues
 	}
 	right, rv := get(secret)
-	wrong, _ := get("Bearer wrong-guess")
+	wrong, _ := get("postgres://user:wrong-guess@db.example/scion")
 	if envValuesJSON(t, right) != envValuesJSON(t, wrong) {
 		t.Fatalf("env_values differ between a right and a wrong guess:\nright: %s\nwrong: %s", envValuesJSON(t, right), envValuesJSON(t, wrong))
 	}
-	if string(right) != string(wrong) {
-		t.Fatalf("GET bodies differ between a right and a wrong guess:\nright: %s\nwrong: %s", right, wrong)
-	}
-	if strings.Contains(string(right), "SENTINEL-header-secret") {
+	if strings.Contains(string(right), "SENTINEL-db-secret") {
 		t.Fatalf("raw secret in the body: %s", right)
 	}
-	wantEnvValue(t, rv, "telemetry.cloud.headers.authorization", maskedEnvKeyValue())
-	wantEnvValue(t, rv, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(false), SavedDiffers: true})
-}
-
-// TestGetServerConfigDB_EnvValuesReportedTwoDomainCase: the reported case on
-// a DB-backed hub. SCION_SERVER_AUTH_AUTHORIZEDDOMAINS holds two
-// comma-separated domains; the env layer keeps it as one string (as
-// LoadEnvKoanf does), env_values shows the two domains (the same split as the
-// bootstrap merge), and, the running list being those two domains, reports
-// them in effect, with the different saved value labelled.
-func TestGetServerConfigDB_EnvValuesReportedTwoDomainCase(t *testing.T) {
-	values := dbEnvValuesGET(t, map[string][2]string{
-		"access": {"managed", `{"authorized_domains":["google.com"]}`},
-	}, map[string]any{
-		"server.auth.authorized_domains": []any{"env-a.example", "env-b.example"},
-	}, map[string]any{
-		"server.auth.authorized_domains": "env-a.example,env-b.example",
-	}, func(s *Server) { s.config.AuthorizedDomains = []string{"env-a.example", "env-b.example"} })
-	wantEnvValue(t, values, "server.auth.authorized_domains", EnvKeyValue{
-		Value:        []any{"env-a.example", "env-b.example"},
-		InEffect:     boolPtr(true),
-		SavedDiffers: true,
-	})
+	wantEnvValue(t, rv, "server.database.url", maskedEnvKeyValue())
+	wantEnvValue(t, rv, "server.hub.host", EnvKeyValue{Value: "0.0.0.0", InEffect: boolPtr(true)})
 }
 
 // TestEnvValueEqualsShown_DurationNormalization verifies that duration strings
@@ -721,60 +653,4 @@ func TestEnvValueEqualsShown_DurationNormalization(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestGetServerConfigDB_EnvValuesDurationNormalization covers both in_effect
-// and saved_differs when an environment duration uses a non-normalized form
-// such as "3h" against the hub's normalized "3h0m0s" or an equivalent/different
-// managed database value (ptone/scion#6191).
-func TestGetServerConfigDB_EnvValuesDurationNormalization(t *testing.T) {
-	// 1. Running value normalized by the hub ("3h0m0s") matches env ("3h"),
-	//    with no managed row: in_effect=true, saved_differs=false.
-	values := dbEnvValuesGET(t, nil, nil, map[string]any{
-		"server.hub.soft_delete_retention": "3h",
-	}, func(s *Server) {
-		s.config.SoftDeleteRetention = 3 * time.Hour
-	})
-	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
-		Value:        "3h",
-		InEffect:     boolPtr(true),
-		SavedDiffers: false,
-	})
-
-	// 2. Managed row spells the same duration differently ("3h0m0s" vs "3h",
-	//    and "180m" vs "3h"): in_effect=true, saved_differs=false.
-	values = dbEnvValuesGET(t, map[string][2]string{
-		"lifecycle": {"managed", `{"soft_delete_retention":"3h0m0s","stalled_threshold":"180m"}`},
-	}, map[string]any{
-		"server.hub.soft_delete_retention": "3h",
-		"server.hub.stalled_threshold":     "3h",
-	}, map[string]any{
-		"server.hub.soft_delete_retention": "3h",
-		"server.hub.stalled_threshold":     "3h",
-	}, nil)
-	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
-		Value:        "3h",
-		InEffect:     boolPtr(true),
-		SavedDiffers: false,
-	})
-	wantEnvValue(t, values, "server.hub.stalled_threshold", EnvKeyValue{
-		Value:        "3h",
-		InEffect:     boolPtr(true),
-		SavedDiffers: false,
-	})
-
-	// 3. Managed row holds a genuinely different duration ("4h0m0s" vs "3h"):
-	//    in_effect=false, saved_differs=true.
-	values = dbEnvValuesGET(t, map[string][2]string{
-		"lifecycle": {"managed", `{"soft_delete_retention":"4h0m0s"}`},
-	}, map[string]any{
-		"server.hub.soft_delete_retention": "3h",
-	}, map[string]any{
-		"server.hub.soft_delete_retention": "3h",
-	}, nil)
-	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
-		Value:        "3h",
-		InEffect:     boolPtr(false),
-		SavedDiffers: true,
-	})
 }

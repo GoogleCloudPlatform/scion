@@ -47,104 +47,84 @@ func TestLoadSeedEnvKoanf(t *testing.T) {
 }
 
 // TestLoadEnvKoanf_OpsettingsKeyspace verifies that LoadEnvKoanf maps
+// TestLoadEnvKoanf_OpsettingsKeyspace verifies that LoadEnvKoanf maps Layer-0
 // SCION_SERVER_* env vars to the opsettings registry keyspace (snake_case
-// with server.* prefix for server sub-keys).
+// with server.* prefix) and drops Layer-1 operational settings.
 func TestLoadEnvKoanf_OpsettingsKeyspace(t *testing.T) {
+	t.Setenv("SCION_SERVER_HUB_PORT", "9090")
+	t.Setenv("SCION_SERVER_DATABASE_DRIVER", "postgres")
 	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "admin@test.com")
 	t.Setenv("SCION_SERVER_AUTH_USERACCESSMODE", "open")
 
 	k := LoadEnvKoanf()
 
-	// Should produce server.hub.admin_emails (not hub.adminEmails).
-	if !k.Exists("server.hub.admin_emails") {
-		t.Errorf("SCION_SERVER_HUB_ADMINEMAILS should map to server.hub.admin_emails; keys: %v", k.Keys())
+	// Layer-0 keys map to snake_case under server.*.
+	if !k.Exists("server.hub.port") {
+		t.Errorf("SCION_SERVER_HUB_PORT should map to server.hub.port; keys: %v", k.Keys())
 	}
-	if !k.Exists("server.auth.user_access_mode") {
-		t.Errorf("SCION_SERVER_AUTH_USERACCESSMODE should map to server.auth.user_access_mode; keys: %v", k.Keys())
+	if !k.Exists("server.database.driver") {
+		t.Errorf("SCION_SERVER_DATABASE_DRIVER should map to server.database.driver; keys: %v", k.Keys())
+	}
+	// Layer-1 keys must be dropped.
+	if k.Exists("server.hub.admin_emails") {
+		t.Errorf("Layer-1 server.hub.admin_emails must be dropped; keys: %v", k.Keys())
+	}
+	if k.Exists("server.auth.user_access_mode") {
+		t.Errorf("Layer-1 server.auth.user_access_mode must be dropped; keys: %v", k.Keys())
 	}
 
 	// camelCase key should NOT exist.
-	if k.Exists("hub.adminEmails") {
-		t.Error("camelCase key hub.adminEmails should not exist")
+	if k.Exists("hub.port") {
+		t.Error("camelCase key hub.port should not exist")
 	}
 }
 
-// TestLoadEnvKoanf_NonServerKeys verifies that non-server keys (telemetry,
-// default_*) do not get the server.* prefix.
+// TestLoadEnvKoanf_NonServerKeys verifies that top-level Layer-1 keys
+// (telemetry, default_*) are dropped from LoadEnvKoanf (they are seed-only).
 func TestLoadEnvKoanf_NonServerKeys(t *testing.T) {
 	t.Setenv("SCION_SERVER_TELEMETRY_ENABLED", "true")
 	t.Setenv("SCION_SERVER_DEFAULTTEMPLATE", "my-template")
 
 	k := LoadEnvKoanf()
 
-	if !k.Exists("telemetry.enabled") {
-		t.Errorf("SCION_SERVER_TELEMETRY_ENABLED should map to telemetry.enabled; keys: %v", k.Keys())
+	if k.Exists("telemetry.enabled") || k.Exists("server.telemetry.enabled") {
+		t.Errorf("Layer-1 telemetry.enabled must be dropped from LoadEnvKoanf; keys: %v", k.Keys())
 	}
-	if k.Exists("server.telemetry.enabled") {
-		t.Error("telemetry.enabled should NOT have server. prefix")
-	}
-	if !k.Exists("default_template") {
-		t.Errorf("SCION_SERVER_DEFAULTTEMPLATE should map to default_template; keys: %v", k.Keys())
+	if k.Exists("default_template") {
+		t.Errorf("Layer-1 default_template must be dropped from LoadEnvKoanf; keys: %v", k.Keys())
 	}
 }
 
-// TestServerEnvToOpsettingsKey verifies the mapper that re-adds "server."
-// prefix for keys belonging to V1ServerConfig.
+// TestServerEnvToOpsettingsKey verifies the mapper maps Layer-0 keys to
+// server.* snake_case paths and drops Layer-1 keys.
 func TestServerEnvToOpsettingsKey(t *testing.T) {
 	tests := []struct {
 		envKey string
 		want   string
 	}{
-		// Server sub-keys get server.* prefix.
-		{"HUB_ADMINEMAILS", "server.hub.admin_emails"},
+		// Layer-0 server sub-keys get server.* prefix.
 		{"HUB_PORT", "server.hub.port"},
-		{"AUTH_USERACCESSMODE", "server.auth.user_access_mode"},
 		{"DATABASE_DRIVER", "server.database.driver"},
-		{"GITHUBAPP_APPID", "server.github_app.app_id"},
 		{"LOGLEVEL", "server.log_level"},
 		{"LOGFORMAT", "server.log_format"},
-		// A list of objects: no single env string sets it, so the name
-		// lands on no setting (as server.federation.trusted_issuers).
-		{"NOTIFICATIONCHANNELS", "server.notificationchannels"},
 		{"STORAGE_PROVIDER", "server.storage.provider"},
 		{"SECRETS_BACKEND", "server.secrets.backend"},
 		{"OAUTH_CLI_GOOGLE_CLIENTID", "server.oauth.cli.google.client_id"},
-		// Non-server keys pass through unchanged.
-		{"TELEMETRY_ENABLED", "telemetry.enabled"},
-		{"DEFAULTTEMPLATE", "default_template"},
-		{"DEFAULTMAXTURNS", "default_max_turns"},
-		{"IMAGEREGISTRY", "image_registry"},
-		// ptone/scion#3836: federation is a server sub-key, and the
-		// project_defaults / harness_configs segments map to snake_case.
-		{"FEDERATION_ENABLED", "server.federation.enabled"},
-		{"FEDERATION_ALGORITHMS", "server.federation.algorithms"},
-		{"FEDERATION_REFRESHINTERVAL", "server.federation.refresh_interval"},
-		{"FEDERATION_DEBOUNCEINTERVAL", "server.federation.debounce_interval"},
-		{"PROJECTDEFAULTS_DEFAULTSCRATCHPAD", "project_defaults.default_scratchpad"},
-		{"HARNESSCONFIGS", "harness_configs"},
-		{"HARNESSCONFIGS_CLAUDE_IMAGE", "harness_configs.claude.image"},
-		{"HARNESSCONFIGS_CLAUDE_IMAGEPULLPOLICY", "harness_configs.claude.image_pull_policy"},
-		{"HARNESSCONFIGS_CLAUDE_TASKFLAG", "harness_configs.claude.task_flag"},
-		{"HARNESSCONFIGS_CLAUDE_AUTHSELECTEDTYPE", "harness_configs.claude.auth_selected_type"},
-		{"HARNESSCONFIGS_CLAUDE_MODELALIASES", "harness_configs.claude.model_aliases"},
-		{"HARNESSCONFIGS_CLAUDE_CONFIGDIR", "harness_configs.claude.config_dir"},
-		{"HARNESSCONFIGS_CLAUDE_SKILLSDIR", "harness_configs.claude.skills_dir"},
-		{"HARNESSCONFIGS_CLAUDE_INTERRUPTKEY", "harness_configs.claude.interrupt_key"},
-		{"HARNESSCONFIGS_CLAUDE_INTERRUPTSIGNAL", "harness_configs.claude.interrupt_signal"},
-		{"HARNESSCONFIGS_CLAUDE_INSTRUCTIONSFILE", "harness_configs.claude.instructions_file"},
-		{"HARNESSCONFIGS_CLAUDE_SYSTEMPROMPTFILE", "harness_configs.claude.system_prompt_file"},
-		{"HARNESSCONFIGS_CLAUDE_SYSTEMPROMPTMODE", "harness_configs.claude.system_prompt_mode"},
-		{"HARNESSCONFIGS_CLAUDE_ENVTEMPLATE", "harness_configs.claude.env_template"},
-		{"HARNESSCONFIGS_CLAUDE_NOAUTH", "harness_configs.claude.no_auth"},
-		// ptone/scion#3859: keys now mapped.
-		{"AGENTSECRETS_USERSCOPEONLY", "agent_secrets.user_scope_only"},
-		{"QUOTAS_ENFORCEBROKERQUOTAS", "quotas.enforce_broker_quotas"},
 		{"SHAREDDIRSTORAGE", "server.shared_dir_storage"},
 		{"HOMESTORAGE", "server.home_storage"},
-		{"MAINTENANCE", "server.maintenance"},
-		{"SCHEDULER", "server.scheduler"},
-		{"OIDCLOGIN_ENABLED", "server.oidc_login.enabled"},
-		{"OIDC", "server.oidc"},
+		// Layer-1 keys are dropped from SCION_SERVER_*.
+		{"HUB_ADMINEMAILS", ""},
+		{"AUTH_USERACCESSMODE", ""},
+		{"GITHUBAPP_APPID", ""},
+		{"TELEMETRY_ENABLED", ""},
+		{"DEFAULTTEMPLATE", ""},
+		{"DEFAULTMAXTURNS", ""},
+		{"IMAGEREGISTRY", ""},
+		{"FEDERATION_ENABLED", ""},
+		{"PROJECTDEFAULTS_DEFAULTSCRATCHPAD", ""},
+		{"HARNESSCONFIGS_CLAUDE_IMAGE", ""},
+		{"AGENTSECRETS_USERSCOPEONLY", ""},
+		{"QUOTAS_ENFORCEBROKERQUOTAS", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.envKey, func(t *testing.T) {
@@ -185,9 +165,9 @@ func TestSeedEnvToOpsettingsKey_MappedNames(t *testing.T) {
 }
 
 // TestServerEnvToOpsettingsKey_CoversEveryServerConfigKey checks that the
-// flat-lowercased env segment of every top-level V1ServerConfig koanf tag
-// maps back to it, so SCION_SERVER_<KEY>_* lands under server.<key>.*
-// (ptone/scion#3859).
+// flat-lowercased env segment of every Layer-0 top-level V1ServerConfig koanf
+// tag maps back to it via serverEnvToOpsettingsKey, and every tag maps via
+// seedEnvToOpsettingsKey (ptone/scion#3859).
 func TestServerEnvToOpsettingsKey_CoversEveryServerConfigKey(t *testing.T) {
 	typ := reflect.TypeOf(V1ServerConfig{})
 	for i := 0; i < typ.NumField(); i++ {
@@ -196,25 +176,31 @@ func TestServerEnvToOpsettingsKey_CoversEveryServerConfigKey(t *testing.T) {
 			continue
 		}
 		segment := strings.ToUpper(strings.ReplaceAll(tag, "_", ""))
-		if got, want := serverEnvToOpsettingsKey(segment+"_X"), "server."+tag+".x"; got != want {
-			t.Errorf("serverEnvToOpsettingsKey(%q) = %q, want %q", segment+"_X", got, want)
+		want := "server." + tag + ".x"
+		if got := seedEnvToOpsettingsKey("SERVER_" + segment + "_X"); got != want {
+			t.Errorf("seedEnvToOpsettingsKey(%q) = %q, want %q", "SERVER_"+segment+"_X", got, want)
+		}
+		if IsLayer0Key(want) {
+			if got := serverEnvToOpsettingsKey(segment + "_X"); got != want {
+				t.Errorf("serverEnvToOpsettingsKey(%q) = %q, want %q", segment+"_X", got, want)
+			}
 		}
 	}
 }
 
-// TestLoadBootstrapKoanf_FederationAlgorithmsCommaSplit verifies that the
-// list-typed server.federation.algorithms set through SCION_SERVER_* reaches
+// TestLoadServerSeedBootstrapKoanf_FederationAlgorithmsCommaSplit verifies that
+// the list-typed server.federation.algorithms set through SCION_SEED_* reaches
 // bootstrap material as a list; the extracted section is checked in
 // opsettings (ptone/scion#3836).
-func TestLoadBootstrapKoanf_FederationAlgorithmsCommaSplit(t *testing.T) {
+func TestLoadServerSeedBootstrapKoanf_FederationAlgorithmsCommaSplit(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	if err := os.MkdirAll(filepath.Join(tmpHome, ".scion"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SCION_SERVER_FEDERATION_ALGORITHMS", "RS256,ES256")
+	t.Setenv("SCION_SEED_SERVER_FEDERATION_ALGORITHMS", "RS256,ES256")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 	if got := k.Strings("server.federation.algorithms"); len(got) != 2 || got[0] != "RS256" || got[1] != "ES256" {
 		t.Fatalf("server.federation.algorithms = %#v, want [RS256 ES256]", k.Get("server.federation.algorithms"))
 	}
@@ -222,8 +208,7 @@ func TestLoadBootstrapKoanf_FederationAlgorithmsCommaSplit(t *testing.T) {
 
 // TestSeedAndServerEnv_AutoExposePorts verifies that the flat-lowercased
 // AUTOEXPOSEPORTS segment maps to the Layer-1 key auto_expose_ports.enabled
-// for both SCION_SEED_* and SCION_SERVER_*, and that the seed value reaches
-// bootstrap material (ptone/scion#3052).
+// for SCION_SEED_* (and reaches seed bootstrap), while SCION_SERVER_* drops it.
 func TestSeedAndServerEnv_AutoExposePorts(t *testing.T) {
 	t.Setenv("SCION_SEED_AUTOEXPOSEPORTS_ENABLED", "true")
 	if k := LoadSeedEnvKoanf(); !k.Exists("auto_expose_ports.enabled") || !k.Bool("auto_expose_ports.enabled") {
@@ -235,12 +220,12 @@ func TestSeedAndServerEnv_AutoExposePorts(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tmpHome, ".scion"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if k := LoadBootstrapKoanf(); !k.Bool("auto_expose_ports.enabled") {
+	if k := LoadServerSeedBootstrapKoanf("", nil); !k.Bool("auto_expose_ports.enabled") {
 		t.Errorf("bootstrap material should carry auto_expose_ports.enabled=true from SCION_SEED_*; keys: %v", k.Keys())
 	}
 
-	if got := serverEnvToOpsettingsKey("AUTOEXPOSEPORTS_ENABLED"); got != "auto_expose_ports.enabled" {
-		t.Errorf("serverEnvToOpsettingsKey(AUTOEXPOSEPORTS_ENABLED) = %q, want auto_expose_ports.enabled", got)
+	if got := serverEnvToOpsettingsKey("AUTOEXPOSEPORTS_ENABLED"); got != "" {
+		t.Errorf("serverEnvToOpsettingsKey(AUTOEXPOSEPORTS_ENABLED) = %q, want empty (Layer-1 dropped)", got)
 	}
 }
 
@@ -261,12 +246,9 @@ func TestLoadSeedEnvKoanf_Empty(t *testing.T) {
 	}
 }
 
-// TestLoadBootstrapKoanf_MergeOrder verifies the full merge order:
-//
-//	coded defaults → SCION_SEED_* → settings.yaml → SCION_SERVER_*
-//
-// All layers produce snake_case koanf keys in the opsettings keyspace.
-func TestLoadBootstrapKoanf_MergeOrder(t *testing.T) {
+// TestLoadServerSeedBootstrapKoanf_MergeOrder verifies the seed bootstrap merge
+// order: coded defaults → SCION_SEED_* → settings.yaml (no SCION_SERVER_*).
+func TestLoadServerSeedBootstrapKoanf_MergeOrder(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	scionDir := filepath.Join(tmpDir, ".scion")
@@ -274,7 +256,6 @@ func TestLoadBootstrapKoanf_MergeOrder(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	// Use server.hub.port — both SEED env and yaml map to "server.hub.port".
 	settingsContent := `schema_version: "1"
 server:
   hub:
@@ -287,30 +268,29 @@ server:
 	// Case 1: SEED + yaml → yaml wins (loaded after SEED).
 	t.Setenv("SCION_SEED_SERVER_HUB_PORT", "1111")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 	if v := k.Int("server.hub.port"); v != 8080 {
 		t.Errorf("yaml should override SEED: expected 8080, got %d", v)
 	}
 
 	// Case 2: Remove yaml → SEED wins.
 	_ = os.Remove(filepath.Join(scionDir, "settings.yaml"))
-	k2 := LoadBootstrapKoanf()
+	k2 := LoadServerSeedBootstrapKoanf("", nil)
 	if v := k2.Int("server.hub.port"); v != 1111 {
 		t.Errorf("without yaml, SEED should provide value: expected 1111, got %d", v)
 	}
 
-	// Case 3: SERVER env overrides SEED — both map to server.hub.port.
+	// Case 3: SCION_SERVER_* is NOT merged into the seed bootstrap.
 	t.Setenv("SCION_SERVER_HUB_PORT", "3333")
-	k3 := LoadBootstrapKoanf()
-	if v := k3.Int("server.hub.port"); v != 3333 {
-		t.Errorf("SERVER env should override SEED at server.hub.port: expected 3333, got %d", v)
+	k3 := LoadServerSeedBootstrapKoanf("", nil)
+	if v := k3.Int("server.hub.port"); v != 1111 {
+		t.Errorf("SCION_SERVER_* must not enter seed bootstrap: expected 1111, got %d", v)
 	}
 }
 
-// TestLoadBootstrapKoanf_ServerOverridesYaml verifies that SCION_SERVER_*
-// overrides yaml when both target the same koanf key. SCION_SERVER_HUB_PORT
-// maps directly to server.hub.port (no need for double-SERVER).
-func TestLoadBootstrapKoanf_ServerOverridesYaml(t *testing.T) {
+// TestLoadServerSeedBootstrapKoanf_ServerDoesNotOverrideYaml verifies that
+// SCION_SERVER_* is excluded from the seed bootstrap merge.
+func TestLoadServerSeedBootstrapKoanf_ServerDoesNotOverrideYaml(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	scionDir := filepath.Join(tmpDir, ".scion")
@@ -329,15 +309,15 @@ server:
 
 	t.Setenv("SCION_SERVER_HUB_PORT", "5555")
 
-	k := LoadBootstrapKoanf()
-	if v := k.Int("server.hub.port"); v != 5555 {
-		t.Errorf("SERVER env should override yaml at server.hub.port: expected 5555, got %d", v)
+	k := LoadServerSeedBootstrapKoanf("", nil)
+	if v := k.Int("server.hub.port"); v != 8080 {
+		t.Errorf("SCION_SERVER_* must not override yaml in seed bootstrap: expected 8080, got %d", v)
 	}
 }
 
-// TestLoadBootstrapKoanf_SeedBelowYaml verifies that yaml values override
-// SCION_SEED_* values when both target the same koanf key.
-func TestLoadBootstrapKoanf_SeedBelowYaml(t *testing.T) {
+// TestLoadServerSeedBootstrapKoanf_SeedBelowYaml verifies that yaml values
+// override SCION_SEED_* values when both target the same koanf key.
+func TestLoadServerSeedBootstrapKoanf_SeedBelowYaml(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	scionDir := filepath.Join(tmpDir, ".scion")
@@ -356,18 +336,17 @@ server:
 
 	t.Setenv("SCION_SEED_SERVER_HUB_PORT", "1111")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	if v := k.Int("server.hub.port"); v != 2222 {
 		t.Errorf("yaml should override SEED: expected 2222, got %d", v)
 	}
 }
 
-// TestLoadBootstrapKoanf_CompoundWordKey verifies that compound-word fields
-// (e.g. admin_emails) from SEED env, yaml, and SERVER env all merge into the
-// same snake_case koanf key, proving that ExtractSectionFromKoanf will find
-// values from any layer.
-func TestLoadBootstrapKoanf_CompoundWordKey(t *testing.T) {
+// TestLoadServerSeedBootstrapKoanf_CompoundWordKey verifies that compound-word
+// fields (e.g. admin_emails) from SEED env and yaml merge into the same
+// snake_case koanf key, while SCION_SERVER_* is ignored.
+func TestLoadServerSeedBootstrapKoanf_CompoundWordKey(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	scionDir := filepath.Join(tmpDir, ".scion")
@@ -387,7 +366,7 @@ server:
 		t.Fatalf("write settings.yaml: %v", err)
 	}
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	// yaml wins over SEED — both target server.hub.admin_emails (snake_case).
 	emails := k.Strings("server.hub.admin_emails")
@@ -395,19 +374,12 @@ server:
 		t.Errorf("yaml should override SEED for admin_emails: expected [yaml@example.com], got %v", emails)
 	}
 
-	// Case 2: SERVER env overrides yaml for same compound-word key.
-	// SCION_SERVER_HUB_ADMINEMAILS maps directly to server.hub.admin_emails.
-	// After splitCommaSeparatedKoanfKeys, even a single value is wrapped as a slice.
+	// Case 2: SCION_SERVER_* is ignored in seed bootstrap; yaml value stays.
 	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "server@example.com")
-	k2 := LoadBootstrapKoanf()
-
-	serverVal := k2.Get("server.hub.admin_emails")
-	serverSlice, ok := serverVal.([]interface{})
-	if !ok {
-		t.Fatalf("SERVER env admin_emails should be []interface{}, got %T: %v", serverVal, serverVal)
-	}
-	if len(serverSlice) != 1 || serverSlice[0] != "server@example.com" {
-		t.Errorf("SERVER env should override yaml for admin_emails: expected [server@example.com], got %v", serverSlice)
+	k2 := LoadServerSeedBootstrapKoanf("", nil)
+	emails2 := k2.Strings("server.hub.admin_emails")
+	if len(emails2) != 1 || emails2[0] != "yaml@example.com" {
+		t.Errorf("SCION_SERVER_* must not override yaml in seed bootstrap: expected [yaml@example.com], got %v", emails2)
 	}
 
 	// Case 3: Verify the camelCase key does NOT exist (proving no namespace split).
@@ -416,19 +388,19 @@ server:
 	}
 }
 
-// TestLoadBootstrapKoanf_NonServerEnv verifies that SCION_SERVER_* env vars
-// for non-server keys (telemetry, defaults) map correctly without server.* prefix.
-func TestLoadBootstrapKoanf_NonServerEnv(t *testing.T) {
+// TestLoadServerSeedBootstrapKoanf_NonServerEnv verifies that SCION_SEED_* env
+// vars for non-server keys (telemetry, defaults) map without server.* prefix.
+func TestLoadServerSeedBootstrapKoanf_NonServerEnv(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	if err := os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	t.Setenv("SCION_SERVER_TELEMETRY_ENABLED", "true")
-	t.Setenv("SCION_SERVER_DEFAULTTEMPLATE", "my-template")
+	t.Setenv("SCION_SEED_TELEMETRY_ENABLED", "true")
+	t.Setenv("SCION_SEED_DEFAULTTEMPLATE", "my-template")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	if !k.Exists("telemetry.enabled") {
 		t.Errorf("expected telemetry.enabled to exist; keys: %v", k.Keys())
@@ -441,18 +413,18 @@ func TestLoadBootstrapKoanf_NonServerEnv(t *testing.T) {
 	}
 }
 
-// TestLoadBootstrapKoanf_CommaSplit verifies that comma-separated list values
-// from env vars are split into slices.
-func TestLoadBootstrapKoanf_CommaSplit(t *testing.T) {
+// TestLoadServerSeedBootstrapKoanf_CommaSplit verifies that comma-separated
+// list values from SCION_SEED_* env vars are split into slices.
+func TestLoadServerSeedBootstrapKoanf_CommaSplit(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	if err := os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "a@test.com,b@test.com,c@test.com")
+	t.Setenv("SCION_SEED_SERVER_HUB_ADMINEMAILS", "a@test.com,b@test.com,c@test.com")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	val := k.Get("server.hub.admin_emails")
 	slice, ok := val.([]interface{})
@@ -475,7 +447,7 @@ func TestLoadBootstrapKoanf_SingleValueListEnv(t *testing.T) {
 
 	t.Setenv("SCION_SEED_SERVER_HUB_ADMINEMAILS", "single@example.com")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	val := k.Get("server.hub.admin_emails")
 	slice, ok := val.([]interface{})
@@ -513,7 +485,7 @@ func TestLoadBootstrapKoanf_EmbeddedAgentDefaults_AppliesOnUnseededInstance(t *t
 		t.Fatal("test setup: embedded default_harness_config is empty; embeds/default_settings.yaml may have changed shape")
 	}
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	if v := k.String("default_template"); v != wantTemplate {
 		t.Errorf("expected default_template = %q (from embedded defaults), got %q", wantTemplate, v)
@@ -543,7 +515,7 @@ default_template: my-custom-template
 		t.Fatalf("write settings.yaml: %v", err)
 	}
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	if v := k.String("default_harness_config"); v != "my-custom-hc" {
 		t.Errorf("settings.yaml should override the embedded default: expected %q, got %q", "my-custom-hc", v)
@@ -562,7 +534,7 @@ func TestLoadBootstrapKoanf_EmbeddedAgentDefaults_SeedEnvOverrides(t *testing.T)
 
 	t.Setenv("SCION_SEED_DEFAULTHARNESSCONFIG", "seed-hc")
 
-	k := LoadBootstrapKoanf()
+	k := LoadServerSeedBootstrapKoanf("", nil)
 
 	if v := k.String("default_harness_config"); v != "seed-hc" {
 		t.Errorf("SCION_SEED_DEFAULTHARNESSCONFIG should override the embedded default: expected %q, got %q", "seed-hc", v)
@@ -621,7 +593,7 @@ func assertStalledThresholdAgrees(t *testing.T, configPath, want string) {
 	if got := gc.Hub.StalledThreshold.String(); got != want {
 		t.Errorf("LoadGlobalConfig(%q): stalled_threshold = %s, want %s", configPath, got, want)
 	}
-	k := LoadBootstrapKoanfWithConfigPath(configPath)
+	k := LoadServerSeedBootstrapKoanf(configPath, nil)
 	d, err := time.ParseDuration(k.String("server.hub.stalled_threshold"))
 	if err != nil || d.String() != want {
 		t.Errorf("LoadBootstrapKoanfWithConfigPath(%q): stalled_threshold = %q, want %s",
@@ -638,7 +610,7 @@ func TestLoadBootstrapKoanfWithConfigPath_GlobalServerKeyWins(t *testing.T) {
 
 	for _, path := range []string{cfgDir, filepath.Join(cfgDir, "settings.yaml")} {
 		assertStalledThresholdAgrees(t, path, "5m0s")
-		if got := LoadBootstrapKoanfWithConfigPath(path).String("image_registry"); got != "global.example.com" {
+		if got := LoadServerSeedBootstrapKoanf(path, nil).String("image_registry"); got != "global.example.com" {
 			t.Errorf("%s: image_registry = %q, want global.example.com", path, got)
 		}
 	}
@@ -655,18 +627,18 @@ func TestLoadBootstrapKoanfWithConfigPath_ConfigServerKeyUsedWhenGlobalHasNone(t
 
 	for _, path := range []string{cfgDir, filepath.Join(cfgDir, "settings.yaml")} {
 		assertStalledThresholdAgrees(t, path, "9m0s")
-		k := LoadBootstrapKoanfWithConfigPath(path)
+		k := LoadServerSeedBootstrapKoanf(path, nil)
 		if got := k.String("image_registry"); got != "cfg.example.com" {
 			t.Errorf("%s: image_registry = %q, want cfg.example.com from the --config file", path, got)
 		}
-		if got := k.String("server.hub.public_url"); got != "https://env.example.com" {
-			t.Errorf("%s: public_url = %q, want SCION_SERVER_* on top", path, got)
+		if got := k.String("server.hub.public_url"); got != "https://cfg.example.com" {
+			t.Errorf("%s: public_url = %q, want --config file value (SCION_SERVER_* ignored)", path, got)
 		}
 	}
 
 	// No --config path, or one naming the global directory: global only.
 	for _, path := range []string{"", scionDir} {
-		if got := LoadBootstrapKoanfWithConfigPath(path).String("image_registry"); got != "global.example.com" {
+		if got := LoadServerSeedBootstrapKoanf(path, nil).String("image_registry"); got != "global.example.com" {
 			t.Errorf("%q: image_registry = %q, want global.example.com", path, got)
 		}
 	}
@@ -685,7 +657,7 @@ func TestLoadBootstrapKoanfWithConfigPath_LegacyFile(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte("image_registry: file.example.com\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got := LoadBootstrapKoanfWithConfigPath(cfgFile).String("image_registry"); got != "file.example.com" {
+	if got := LoadServerSeedBootstrapKoanf(cfgFile, nil).String("image_registry"); got != "file.example.com" {
 		t.Errorf("image_registry = %q, want file.example.com", got)
 	}
 }
@@ -704,7 +676,7 @@ func TestLoadBootstrapKoanfWithConfigPath_ConfigWinsDropsGlobalModelledKeys(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	k := LoadBootstrapKoanfWithConfigPath(cfgDir)
+	k := LoadServerSeedBootstrapKoanf(cfgDir, nil)
 
 	if gc.EnforceBrokerQuotas != nil {
 		t.Errorf("LoadGlobalConfig: quotas.enforce_broker_quotas = %v, want unset", *gc.EnforceBrokerQuotas)
@@ -825,20 +797,19 @@ func TestLoadBootstrapKoanfWithConfigPath_LegacyFileInGlobalDir(t *testing.T) {
 		if gc.Hub.Port != c.want {
 			t.Errorf("LoadGlobalConfig(%q): hub.port = %d, want %d", c.path, gc.Hub.Port, c.want)
 		}
-		if got := LoadBootstrapKoanfWithConfigPath(c.path).Int("hub.port"); got != gc.Hub.Port {
+		if got := LoadServerSeedBootstrapKoanf(c.path, nil).Int("hub.port"); got != gc.Hub.Port {
 			t.Errorf("LoadBootstrapKoanfWithConfigPath(%q): hub.port = %d, LoadGlobalConfig = %d; want them to agree", c.path, got, gc.Hub.Port)
 		}
 	}
 }
 
-// TestPublicURLEnvName checks that server.hub.public_url is reached by
-// SCION_SERVER_HUB_ENDPOINT (and SCION_SEED_SERVER_HUB_ENDPOINT), the
-// variable the hub's endpoint resolution reads, and that the derived
-// spelling HUB_PUBLICURL, which the hub does not read, sets nothing
-// (ptone/scion#3905).
+// TestPublicURLEnvName checks that server.hub.public_url is seeded by
+// SCION_SEED_SERVER_HUB_ENDPOINT, while SCION_SERVER_HUB_ENDPOINT and
+// SCION_SERVER_HUB_PUBLICURL are dropped from LoadEnvKoanf and owned by
+// Layer1ServerEnv (not double-reported by FindUnmatchedSettingsEnv).
 func TestPublicURLEnvName(t *testing.T) {
-	if got := serverEnvToOpsettingsKey("HUB_ENDPOINT"); got != PublicURLKey {
-		t.Errorf("serverEnvToOpsettingsKey(HUB_ENDPOINT) = %q, want %q", got, PublicURLKey)
+	if got := serverEnvToOpsettingsKey("HUB_ENDPOINT"); got != "" {
+		t.Errorf("serverEnvToOpsettingsKey(HUB_ENDPOINT) = %q, want it dropped (Layer-1)", got)
 	}
 	if got := serverEnvToOpsettingsKey("HUB_PUBLICURL"); got != "" {
 		t.Errorf("serverEnvToOpsettingsKey(HUB_PUBLICURL) = %q, want it dropped", got)
@@ -849,8 +820,8 @@ func TestPublicURLEnvName(t *testing.T) {
 
 	t.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://env.example.com")
 	t.Setenv("SCION_SERVER_HUB_PUBLICURL", "https://ignored.example.com")
-	if got := LoadEnvKoanf().String(PublicURLKey); got != "https://env.example.com" {
-		t.Errorf("LoadEnvKoanf %s = %q, want the SCION_SERVER_HUB_ENDPOINT value", PublicURLKey, got)
+	if got := LoadEnvKoanf().String(PublicURLKey); got != "" {
+		t.Errorf("LoadEnvKoanf %s = %q, want empty (Layer-1 dropped)", PublicURLKey, got)
 	}
 
 	unmatched := FindUnmatchedSettingsEnv([]string{
@@ -859,19 +830,16 @@ func TestPublicURLEnvName(t *testing.T) {
 	}, func(k string) bool { return k == PublicURLKey })
 	want := []UnmatchedEnvName{
 		{Name: "SCION_SEED_SERVER_HUB_PUBLICURL", Suggestion: "SCION_SEED_SERVER_HUB_ENDPOINT"},
-		{Name: "SCION_SERVER_HUB_PUBLICURL", Suggestion: "SCION_SERVER_HUB_ENDPOINT"},
 	}
 	if !reflect.DeepEqual(unmatched, want) {
 		t.Errorf("FindUnmatchedSettingsEnv = %+v, want %+v", unmatched, want)
 	}
 }
 
-// TestLoadUnseededBootstrapKoanf_PublicURL checks that the unseeded
-// bootstrap merge leaves out the SCION_SEED_* layer and keeps the others:
-// a public URL supplied only as a seed value is absent from it, while
-// settings.yaml and SCION_SERVER_HUB_ENDPOINT still apply in their usual
-// order (ptone/scion#4826).
-func TestLoadUnseededBootstrapKoanf_PublicURL(t *testing.T) {
+// TestLoadFileBootstrapKoanf_PublicURL checks that the unseeded file bootstrap
+// merge leaves out both SCION_SEED_* and SCION_SERVER_*, keeping coded defaults
+// and settings.yaml (ptone/scion#4826).
+func TestLoadFileBootstrapKoanf_PublicURL(t *testing.T) {
 	const seedURL, fileURL, envURL = "https://seed.example.com", "https://file.example.com", "https://env.example.com"
 	setup := func(t *testing.T, withFile bool) {
 		t.Helper()
@@ -894,34 +862,32 @@ func TestLoadUnseededBootstrapKoanf_PublicURL(t *testing.T) {
 
 	t.Run("seed only", func(t *testing.T) {
 		setup(t, false)
-		if got := LoadBootstrapKoanf().String(PublicURLKey); got != seedURL {
-			t.Errorf("full bootstrap %s = %q, want the seed value %q", PublicURLKey, got, seedURL)
+		if got := LoadServerSeedBootstrapKoanf("", nil).String(PublicURLKey); got != seedURL {
+			t.Errorf("seed bootstrap %s = %q, want the seed value %q", PublicURLKey, got, seedURL)
 		}
-		if got := LoadUnseededBootstrapKoanfWithConfigPath("").String(PublicURLKey); got != "" {
-			t.Errorf("unseeded bootstrap %s = %q, want it unset", PublicURLKey, got)
+		if got := LoadFileBootstrapKoanf("").String(PublicURLKey); got != "" {
+			t.Errorf("file bootstrap %s = %q, want it unset", PublicURLKey, got)
 		}
 	})
 	t.Run("file over seed", func(t *testing.T) {
 		setup(t, true)
-		if got := LoadUnseededBootstrapKoanfWithConfigPath("").String(PublicURLKey); got != fileURL {
-			t.Errorf("unseeded bootstrap %s = %q, want the settings.yaml value %q", PublicURLKey, got, fileURL)
+		if got := LoadFileBootstrapKoanf("").String(PublicURLKey); got != fileURL {
+			t.Errorf("file bootstrap %s = %q, want the settings.yaml value %q", PublicURLKey, got, fileURL)
 		}
 	})
-	t.Run("env over file", func(t *testing.T) {
+	t.Run("SCION_SERVER_ ignored", func(t *testing.T) {
 		setup(t, true)
 		t.Setenv("SCION_SERVER_HUB_ENDPOINT", envURL)
-		if got := LoadUnseededBootstrapKoanfWithConfigPath("").String(PublicURLKey); got != envURL {
-			t.Errorf("unseeded bootstrap %s = %q, want the SCION_SERVER_HUB_ENDPOINT value %q", PublicURLKey, got, envURL)
+		if got := LoadFileBootstrapKoanf("").String(PublicURLKey); got != fileURL {
+			t.Errorf("file bootstrap %s = %q, want settings.yaml %q (SCION_SERVER_* ignored)", PublicURLKey, got, fileURL)
 		}
 	})
 }
 
-// TestLoadAboveSeedBootstrapKoanf checks that the above-seed bootstrap merge
-// has only the layers above SCION_SEED_*: a settings.yaml value (also one
-// equal to the coded default) and a SCION_SERVER_* value are in it, while a
-// seed value and a key only the coded defaults set are not
+// TestLoadFileOnlyKoanf checks that the file-only bootstrap merge has only
+// settings.yaml values (no coded defaults, no SCION_SEED_*, no SCION_SERVER_*)
 // (ptone/scion#4983).
-func TestLoadAboveSeedBootstrapKoanf(t *testing.T) {
+func TestLoadFileOnlyKoanf(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	for _, name := range []string{
@@ -947,12 +913,12 @@ func TestLoadAboveSeedBootstrapKoanf(t *testing.T) {
 		t.Fatalf("write settings.yaml: %v", err)
 	}
 
-	k := LoadAboveSeedBootstrapKoanfWithConfigPath("")
+	k := LoadFileOnlyKoanf("")
 	if got := k.String("default_template"); got != defaultTemplate {
 		t.Errorf("default_template = %q, want the settings.yaml value %q", got, defaultTemplate)
 	}
-	if got := k.String("server.log_level"); got != "debug" {
-		t.Errorf("server.log_level = %q, want the SCION_SERVER_LOGLEVEL value %q", got, "debug")
+	if k.Exists("server.log_level") {
+		t.Errorf("server.log_level = %q, want it unset (SCION_SERVER_* excluded from file-only bootstrap)", k.String("server.log_level"))
 	}
 	for _, key := range []string{"default_harness_config", "server.hub.admin_emails", "server.hub.port"} {
 		if k.Exists(key) {
@@ -965,7 +931,7 @@ func TestLoadAboveSeedBootstrapKoanf(t *testing.T) {
 	if err := os.Remove(filepath.Join(scionDir, "settings.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if k := LoadAboveSeedBootstrapKoanfWithConfigPath(""); k.Exists("default_template") {
+	if k := LoadFileOnlyKoanf(""); k.Exists("default_template") {
 		t.Errorf("default_template = %v, want it unset (only a seed value sets it)", k.Get("default_template"))
 	}
 }

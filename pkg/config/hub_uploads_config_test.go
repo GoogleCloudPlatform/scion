@@ -75,11 +75,19 @@ func TestHubUploadsSettings_RoundTripAndEnv(t *testing.T) {
 	assert.Equal(t, *v1.Hub.Uploads, *back.Hub.Uploads)
 	assert.Nil(t, ConvertGlobalToV1ServerConfig(&GlobalConfig{}).Hub.Uploads, "unset limits are omitted")
 
+	// Layer-1 uploads keys: SCION_SERVER_* is ignored by LoadGlobalConfig,
+	// while SCION_SEED_* reaches LoadSeedEnvKoanf.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SCION_SERVER_HUB_UPLOADS_MAXATTACHMENTSIZE", "33554432")
 	t.Setenv("SCION_SERVER_HUB_UPLOADS_MAXWORKSPACEFILESIZE", "83886080")
 	cfg, err := LoadGlobalConfig("")
 	require.NoError(t, err)
-	assert.Equal(t, int64(32<<20), cfg.Hub.Uploads.MaxAttachmentSize)
-	assert.Equal(t, int64(80<<20), cfg.Hub.Uploads.MaxWorkspaceFileSize)
+	assert.Zero(t, cfg.Hub.Uploads.MaxAttachmentSize)
+	assert.Zero(t, cfg.Hub.Uploads.MaxWorkspaceFileSize)
+
+	t.Setenv("SCION_SEED_SERVER_HUB_UPLOADS_MAXATTACHMENTSIZE", "33554432")
+	t.Setenv("SCION_SEED_SERVER_HUB_UPLOADS_MAXWORKSPACEFILESIZE", "83886080")
+	sk := LoadSeedEnvKoanf()
+	assert.Equal(t, int64(32<<20), sk.Get(HubUploadsMaxAttachmentSizeKey))
+	assert.Equal(t, int64(80<<20), sk.Get(HubUploadsMaxWorkspaceFileSizeKey))
 }

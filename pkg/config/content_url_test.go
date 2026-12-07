@@ -170,10 +170,10 @@ func TestContentURLSameHost(t *testing.T) {
 	}
 }
 
-// TestContentURLAllowSameSiteEnv: SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE
-// reaches GlobalConfig.Hub.ContentURLAllowSameSite and the opsettings key
-// through the generic env mapping (no table entry), as
-// SCION_SERVER_HUB_CONTENTURL does (ptone/scion#7107 phase B item 1).
+// TestContentURLAllowSameSiteEnv: server.hub.content_url_allow_same_site is
+// Layer-1, so SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE is ignored by
+// LoadGlobalConfig and LoadEnvKoanf while SCION_SEED_SERVER_HUB_CONTENTURLALLOWSAMESITE
+// reaches LoadSeedEnvKoanf.
 func TestContentURLAllowSameSiteEnv(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE", "true")
@@ -181,11 +181,15 @@ func TestContentURLAllowSameSiteEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadGlobalConfig: %v", err)
 	}
-	if !cfg.Hub.ContentURLAllowSameSite {
-		t.Errorf("SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE=true did not reach GlobalConfig.Hub.ContentURLAllowSameSite")
+	if cfg.Hub.ContentURLAllowSameSite {
+		t.Errorf("Layer-1 SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE must not reach GlobalConfig")
 	}
-	if !LoadEnvKoanf().Bool(ContentURLAllowSameSiteKey) {
-		t.Errorf("SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE=true did not reach %s", ContentURLAllowSameSiteKey)
+	if LoadEnvKoanf().Exists(ContentURLAllowSameSiteKey) {
+		t.Errorf("Layer-1 SCION_SERVER_HUB_CONTENTURLALLOWSAMESITE must not reach LoadEnvKoanf")
+	}
+	t.Setenv("SCION_SEED_SERVER_HUB_CONTENTURLALLOWSAMESITE", "true")
+	if !LoadSeedEnvKoanf().Bool(ContentURLAllowSameSiteKey) {
+		t.Errorf("SCION_SEED_SERVER_HUB_CONTENTURLALLOWSAMESITE=true did not reach %s", ContentURLAllowSameSiteKey)
 	}
 }
 

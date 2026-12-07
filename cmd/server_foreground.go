@@ -2969,13 +2969,17 @@ func (m serverEndpointMode) hubListenPort(cfg *config.GlobalConfig) int {
 // fallbacks. cfg.Hub.Endpoint holds SCION_SERVER_HUB_ENDPOINT when it is set
 // (applied over the file value when the config loads), so the environment
 // check reads the variable and takes the value from cfg. A server that runs
-// only the Runtime Broker takes cfg.Hub.Endpoint, then legacyEndpoint.
+// only the Runtime Broker takes SCION_SERVER_HUB_ENDPOINT, then
+// cfg.Hub.Endpoint, then legacyEndpoint.
 func resolveHubEndpointFrom(cfg *config.GlobalConfig, m serverEndpointMode, legacyEndpoint string, logf func(string, ...any)) (string, hubEndpointSource) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 
 	if !m.hubEnabled {
+		if ep := os.Getenv(hubEndpointEnvVar); ep != "" {
+			return ep, hubEndpointSourceConfig
+		}
 		if cfg.Hub.Endpoint != "" {
 			return cfg.Hub.Endpoint, hubEndpointSourceConfig
 		}
@@ -4252,13 +4256,14 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 
 	// Build koanf instances.
 	envKoanf := config.LoadEnvKoanf()
-	// Seed material never carries the removed key, so the every-boot sync
-	// cannot write it back into a seeded profiles row.
-	bootstrapKoanf := config.LoadServerBootstrapKoanf(serverConfigPath, tzScan.ProfileTimezones)
+	// Seed material never carries SCION_SERVER_* or the removed profile
+	// timezone key, so the every-boot sync only seeds from defaults,
+	// SCION_SEED_*, and settings.yaml.
+	bootstrapKoanf := config.LoadServerSeedBootstrapKoanf(serverConfigPath, tzScan.ProfileTimezones)
 
-	// Log deprecation warnings for SCION_SERVER_* env vars that overlap
-	// Layer-1 settings (these should use SCION_SEED_* instead).
-	opsettings.LogDeprecatedServerEnv(envKoanf, slog.Default())
+	// Log an ERROR for any Layer-1 SCION_SERVER_* variables set in the
+	// environment (interim log-and-ignore state before fail-fast enforcement).
+	logIgnoredLayer1ServerEnv(slog.Default(), os.Environ())
 
 	// Resolve startup experiment override seeds (server.hub.experiments +
 	// SCION_SEED_SERVER_HUB_EXPERIMENTS) before syncing hub_settings. Unknown
@@ -4334,12 +4339,12 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 
 	// --- Create OperationalSettings, Refresh, and apply ---
 	ops := hub.NewOperationalSettings(settingStore, bootstrapKoanf, envKoanf)
-	// The admin view shows a public URL from the layers startup's endpoint
-	// resolution reads, not a seed value (ptone/scion#4826).
-	ops.SetUnseededBootstrap(config.LoadUnseededBootstrapKoanfWithConfigPath(serverConfigPath))
+	// The admin view shows a public URL from the file/default layers,
+	// not a seed value (ptone/scion#4826).
+	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(serverConfigPath))
 	// It attributes a superseded key that only the coded defaults set to
 	// them, not to settings.yaml (ptone/scion#4983).
-	ops.SetAboveSeedBootstrap(config.LoadAboveSeedBootstrapKoanfWithConfigPath(serverConfigPath))
+	ops.SetAboveSeedBootstrap(config.LoadFileOnlyKoanf(serverConfigPath))
 
 	changed, err := ops.Refresh(ctx)
 	if err != nil {
@@ -4408,6 +4413,26 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	}
 
 	return nil
+}
+
+// logIgnoredLayer1ServerEnv logs an ERROR listing every Layer-1 SCION_SERVER_*
+// variable set in environ, using FormatLayer1EnvError for remediation guidance.
+func logIgnoredLayer1ServerEnv(logger *slog.Logger, environ []string) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	violations := config.Layer1ServerEnv(environ, opsettings.IsLayer1Key, opsettings.IsSeedableKey)
+	if len(violations) == 0 {
+		return
+	}
+	names := make([]string, len(violations))
+	for i, v := range violations {
+		names[i] = v.Name
+	}
+	logger.Error("Layer-1 SCION_SERVER_* variables are ignored",
+		"env_vars", names,
+		"details", config.FormatLayer1EnvError(violations).Error(),
+	)
 }
 
 // startSettingsPropagation wires the event publisher into the OperationalSettings

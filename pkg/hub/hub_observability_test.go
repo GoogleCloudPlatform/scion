@@ -152,7 +152,7 @@ func TestHubObservabilitySnapshot_DBRowWinsOverBootstrap(t *testing.T) {
 	snap := ops.Snapshot()
 	require.NotNil(t, snap.HubMetricsEnabled)
 	assert.True(t, *snap.HubMetricsEnabled, "with no row the bootstrap value applies")
-	assert.Contains(t, ops.EnvOverriddenKeys(), config.HubMetricsEnabledKey)
+	assert.NotContains(t, ops.EnvOverriddenKeys(), config.HubMetricsEnabledKey)
 
 	_, err := ops.Update(ctx, hubObservabilitySection, json.RawMessage(`{"metrics_enabled":false}`), "admin", -1, "managed")
 	require.NoError(t, err)

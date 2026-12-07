@@ -511,7 +511,7 @@ func TestVersionedEnvKeyMapper_DeepServerNesting(t *testing.T) {
 		// Hub server keys
 		{"SCION_SERVER_HUB_PORT", "server.hub.port"},
 		{"SCION_SERVER_HUB_HOST", "server.hub.host"},
-		{"SCION_SERVER_HUB_ENDPOINT", "server.hub.public_url"},
+		{"SCION_SERVER_HUB_ENDPOINT", ""},   // Layer-1: dropped from SCION_SERVER_*
 		{"SCION_SERVER_HUB_PUBLIC_URL", ""}, // inert (ptone/scion#3905)
 		{"SCION_SERVER_HUB_READ_TIMEOUT", "server.hub.read_timeout"},
 		{"SCION_SERVER_HUB_WRITE_TIMEOUT", "server.hub.write_timeout"},
@@ -530,7 +530,7 @@ func TestVersionedEnvKeyMapper_DeepServerNesting(t *testing.T) {
 		{"SCION_SERVER_AUTH_DEV_MODE", "server.auth.dev_mode"},
 		{"SCION_SERVER_AUTH_DEV_TOKEN", "server.auth.dev_token"},
 		{"SCION_SERVER_AUTH_DEV_TOKEN_FILE", "server.auth.dev_token_file"},
-		{"SCION_SERVER_AUTH_AUTHORIZED_DOMAINS", "server.auth.authorized_domains"},
+		{"SCION_SERVER_AUTH_AUTHORIZED_DOMAINS", ""}, // Layer-1: dropped from SCION_SERVER_*
 		// OAuth keys
 		{"SCION_SERVER_OAUTH_WEB_GOOGLE_CLIENT_ID", "server.oauth.web.google.client_id"},
 		{"SCION_SERVER_OAUTH_WEB_GOOGLE_CLIENT_SECRET", "server.oauth.web.google.client_secret"},
@@ -632,6 +632,14 @@ func TestSchedulerMaxConcurrency_ExplicitZeroRoundTrips(t *testing.T) {
 }
 
 func TestVersionedEnvKeyMapper_Scheduler(t *testing.T) {
+	// Scheduler keys are not in Layer0Prefixes (not Layer-1 either); simulate
+	// the registered opsettings classifier where they are not Layer-1.
+	layer1ClassifierMu.RLock()
+	prev := layer1Classifier
+	layer1ClassifierMu.RUnlock()
+	RegisterLayer1Classifier(func(string) bool { return false })
+	t.Cleanup(func() { RegisterLayer1Classifier(prev) })
+
 	tests := []struct {
 		env  string
 		want string

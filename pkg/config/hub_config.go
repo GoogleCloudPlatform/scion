@@ -2630,21 +2630,26 @@ func parseCommaSeparatedList(s string) []string {
 	return result
 }
 
-// envKeyToConfigKey maps a SCION_SERVER_* env name (after the prefix) to its
-// GlobalConfig koanf path through the env mapping table (server_env_table.go):
-// a canonical name or an alias lands on the entry's GlobalConfig path, and
-// "" (dropped) when GlobalConfig has no koanf field for the setting or the
-// alias is overridden (resolveServerEnv). A name read directly with
-// os.Getenv (directServerEnvNames) is dropped. Any other name resolves
-// against GlobalConfig's koanf tags one segment per field, else to its
-// lower-case segments joined with ".".
-// Example: HUB_ADMINEMAILS -> hub.adminEmails
+// envKeyToConfigKey maps a Layer-0 SCION_SERVER_* env name (after the prefix)
+// to its GlobalConfig koanf path through the env mapping table
+// (server_env_table.go): Layer-1 operational settings are dropped.
+// A canonical name or an alias of a Layer-0 setting lands on the entry's
+// GlobalConfig path, and "" (dropped) when GlobalConfig has no koanf field
+// for the setting or the alias is overridden (resolveServerEnv). A name read
+// directly with os.Getenv (directServerEnvNames) is dropped. Any other name
+// resolves against GlobalConfig's koanf tags one segment per field (also
+// dropped if its settings path is Layer-1), else to its lower-case segments
+// joined with ".".
+// Example: HUB_PORT -> hub.port
 func envKeyToConfigKey(envKey string) string {
 	name := serverEnvPrefix + envKey
 	if isServerEnvInert(name) {
 		return ""
 	}
-	if _, _, ok := lookupServerEnv(name); ok {
+	if e, _, ok := lookupServerEnv(name); ok {
+		if isLayer1KeyForServerEnv(e.Path) {
+			return ""
+		}
 		if e, ok := resolveServerEnv(name, false); ok {
 			return e.GlobalConfig
 		}
@@ -2653,6 +2658,9 @@ func envKeyToConfigKey(envKey string) string {
 	if directServerEnvNames[strings.ToUpper(name)] {
 		return "" // read directly with os.Getenv, never a GlobalConfig field
 	}
+	if _, ok := lookupLayer1SeedExcludedEnv(strings.ToUpper(name)); ok {
+		return ""
+	}
 	if _, ok := parseSystemOneSecretNamesEnvRest(envKey); ok {
 		return "" // decoded by applySystemOneSecretNamesEnv after file load
 	}
@@ -2660,6 +2668,9 @@ func envKeyToConfigKey(envKey string) string {
 	// spelling, as before the table): SCION_SERVER_ADMIN_MODE does not
 	// become adminMode.
 	segs := strings.Split(strings.ToLower(envKey), "_")
+	if isLayer1KeyForServerEnv(settingsEnvResidue(segs, true, true)) {
+		return ""
+	}
 	if p, end, ok := koanfTagPathEnd(reflect.TypeOf(GlobalConfig{}), segs); ok && !isObjectListType(end) &&
 		derefType(end).Kind() != reflect.Map &&
 		!ownsGlobalConfigEnvPath(strings.Join(p, ".")) {
@@ -2668,19 +2679,19 @@ func envKeyToConfigKey(envKey string) string {
 	return strings.Join(segs, ".")
 }
 
-// serverEnvToOpsettingsKey maps a SCION_SERVER_* env name (after the prefix)
-// to the opsettings koanf keyspace (settings paths) through the env mapping
-// table: HUB_ADMINEMAILS -> server.hub.admin_emails, DEFAULTMODEL ->
-// default_model. A name the table does not hold resolves against
-// V1ServerConfig (under server.) or a map-valued top-level setting
-// (profiles.<name>.*) by koanf tag, else to its lower-case segments joined
-// with "." (under server. when the first segment names a server section).
+// serverEnvToOpsettingsKey maps a Layer-0 SCION_SERVER_* env name (after the
+// prefix) to the opsettings koanf keyspace (settings paths) through the env
+// mapping table: HUB_PORT -> server.hub.port. Layer-1 operational settings
+// are dropped so LoadEnvKoanf yields Layer-0 paths only.
 func serverEnvToOpsettingsKey(envKey string) string {
 	name := serverEnvPrefix + envKey
 	if isServerEnvInert(name) {
 		return ""
 	}
-	if _, _, ok := lookupServerEnv(name); ok {
+	if e, _, ok := lookupServerEnv(name); ok {
+		if isLayer1KeyForServerEnv(e.Path) {
+			return ""
+		}
 		if e, ok := resolveServerEnv(name, false); ok {
 			return e.Path
 		}
@@ -2689,13 +2700,20 @@ func serverEnvToOpsettingsKey(envKey string) string {
 	if directServerEnvNames[strings.ToUpper(name)] {
 		return ""
 	}
+	if _, ok := lookupLayer1SeedExcludedEnv(strings.ToUpper(name)); ok {
+		return ""
+	}
 	if adapter, ok := parseSystemOneSecretNamesEnvRest(envKey); ok {
 		if adapter == "" {
 			return SystemOneSecretNamesKey
 		}
 		return SystemOneSecretNamesKey + "." + adapter
 	}
-	return settingsEnvResidue(strings.Split(strings.ToLower(envKey), "_"), true, true)
+	path := settingsEnvResidue(strings.Split(strings.ToLower(envKey), "_"), true, true)
+	if isLayer1KeyForServerEnv(path) {
+		return ""
+	}
+	return path
 }
 
 // seedEnvToOpsettingsKey maps a SCION_SEED_* env name (after the prefix) to
@@ -2782,34 +2800,6 @@ func settingsEnvResidue(segs []string, server, topLevel bool) string {
 	return key
 }
 
-// LoadFileOnlyKoanf returns a koanf instance loaded from settings.yaml +
-// embedded defaults, without any environment variable overlay. This produces
-// the "file fallback" Layer for OperationalSettings (settings-db §3.4/§3.9):
-// seeding reads file values only (not env), so env stays a runtime override
-// rather than being baked into shared state from whichever node seeded first.
-func LoadFileOnlyKoanf() *koanf.Koanf {
-	k := koanf.New(".")
-
-	// 1. Load global settings.yaml (includes embedded defaults via koanf merge).
-	globalDir, err := GetGlobalDir()
-	if err != nil {
-		slog.Warn("LoadFileOnlyKoanf: failed to resolve global settings directory", "error", err)
-	}
-	if globalDir != "" {
-		if _, err := loadSettingsFile(k, globalDir); err != nil {
-			slog.Warn("LoadFileOnlyKoanf: failed to load settings file", "dir", globalDir, "error", sanitizeSettingsDirLoadError(globalDir, err))
-		}
-	}
-
-	// 2. Load legacy server.yaml into the same keyspace (for sites that
-	//    have not yet migrated). loadServerConfigFile prefixes "server." keys.
-	if globalDir != "" {
-		loadServerConfigFile(k, globalDir)
-	}
-
-	return k
-}
-
 // nonEmptyEnvProvider returns a koanf env provider for the variables with the
 // given prefix. mapKey receives the name with the prefix stripped and returns
 // the koanf key. An exported but empty variable is treated as unset, so it
@@ -2824,11 +2814,10 @@ func nonEmptyEnvProvider(prefix string, mapKey func(string) string) *env.Env {
 	})
 }
 
-// LoadEnvKoanf returns a koanf instance loaded with only the SCION_SERVER_*
-// environment variables (no file, no defaults). Keys are mapped to the
-// opsettings registry keyspace (snake_case with server.* prefix where
-// appropriate) so that DetectEnvOverrides and DetectDeprecatedServerEnv can
-// match them against the registry.
+// LoadEnvKoanf returns a koanf instance loaded with only Layer-0
+// SCION_SERVER_* environment variables (no file, no defaults, no Layer-1
+// operational settings). Keys are mapped to the opsettings registry keyspace
+// (snake_case with server.* prefix where appropriate).
 func LoadEnvKoanf() *koanf.Koanf {
 	k := koanf.New(".")
 	_ = k.Load(nonEmptyTypedEnvProvider("SCION_SERVER_", serverEnvToOpsettingsKey), nil)
@@ -2845,59 +2834,28 @@ func LoadSeedEnvKoanf() *koanf.Koanf {
 	return k
 }
 
-// LoadBootstrapKoanf computes the full bootstrap merge:
-//
-//	coded defaults → SCION_SEED_* → settings.yaml → SCION_SERVER_*
-//
-// This produces the canonical "bootstrap material" used for seeding and
-// fallback. Each layer merges on top of the previous one, so SCION_SERVER_*
-// wins over yaml, yaml wins over SCION_SEED_*, and SCION_SEED_* wins over
-// coded defaults.
-//
-// All layers use snake_case keys matching the opsettings registry
-// (e.g. server.hub.admin_emails, not hub.adminEmails). This ensures
-// ExtractSectionFromKoanf can find values from any layer.
-func LoadBootstrapKoanf() *koanf.Koanf {
-	return LoadBootstrapKoanfWithConfigPath("")
-}
-
-// LoadBootstrapKoanfWithConfigPath is LoadBootstrapKoanf for a server started
-// with --config. The --config location is resolved with LoadGlobalConfig's
-// rule (resolveServerSettingsSource), so the DB-tier bootstrap takes the keys
-// LoadGlobalConfig models from the same file as startup and the file-mode
-// reload (ptone/scion#3070). When the --config settings.yaml wins, the server
-// block and the top-level sections applyTopLevelSettingsSections reads
-// (topLevelSettingsSectionKeys) come only from it; other global keys that
-// LoadGlobalConfig does not model (image_registry, runtimes, profiles) still
-// come from the global settings.yaml, as they do in file mode. An empty
-// configPath, or one that resolves to the global directory, changes nothing.
-func LoadBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
-	return loadBootstrapKoanf(configPath, true, true)
-}
-
-// LoadUnseededBootstrapKoanfWithConfigPath is LoadBootstrapKoanfWithConfigPath
-// without the SCION_SEED_* layer: coded defaults, settings.yaml (and the
-// --config location) and SCION_SERVER_*. These are the layers the hub's
-// endpoint resolution at startup reads; it ignores seed values, so the admin
-// view takes the public URL it shows when none is saved from this merge
-// (ptone/scion#4826).
-func LoadUnseededBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
+// LoadFileBootstrapKoanf builds the unseeded bootstrap merge: coded defaults
+// and settings.yaml (plus legacy server.yaml and the --config location), with
+// no SCION_SEED_* and no SCION_SERVER_* layer. Used for admin view provenance
+// hints and startup fallback (ptone/scion#4826).
+func LoadFileBootstrapKoanf(configPath string) *koanf.Koanf {
 	return loadBootstrapKoanf(configPath, false, true)
 }
 
-// LoadAboveSeedBootstrapKoanfWithConfigPath is the bootstrap merge with only
-// the layers above SCION_SEED_*: settings.yaml (and the --config location)
-// and SCION_SERVER_*, without the coded defaults. A key it has gets its
-// bootstrap value from one of these layers, so the admin view can tell a
-// value from them apart from a coded default or a seed value equal to the
-// default (ptone/scion#4983).
-func LoadAboveSeedBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
+// LoadFileOnlyKoanf builds the file-only bootstrap merge: settings.yaml (plus
+// legacy server.yaml and the --config location), without coded defaults,
+// SCION_SEED_*, or SCION_SERVER_*. A key it has gets its bootstrap value from
+// settings files, so the admin view can tell a file value apart from a coded
+// default or a seed value equal to the default (ptone/scion#4983).
+func LoadFileOnlyKoanf(configPath string) *koanf.Koanf {
 	return loadBootstrapKoanf(configPath, false, false)
 }
 
-// loadBootstrapKoanf builds the bootstrap merge, with the SCION_SEED_*
-// layer when withSeed is true and the coded defaults when withDefaults is
-// true.
+// loadBootstrapKoanf builds the seed bootstrap merge:
+//
+//	coded defaults (when withDefaults) → SCION_SEED_* (when withSeed) → settings.yaml / --config
+//
+// SCION_SERVER_* is never merged into the seed bootstrap.
 func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.Koanf {
 	k := koanf.New(".")
 	if withDefaults {
@@ -2913,13 +2871,13 @@ func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.K
 	// 3. settings.yaml (+ legacy server.yaml).
 	globalDir, err := GetGlobalDir()
 	if err != nil {
-		slog.Warn("LoadBootstrapKoanf: failed to resolve global settings directory", "error", err)
+		slog.Warn("loadBootstrapKoanf: failed to resolve global settings directory", "error", err)
 	}
 	src := resolveServerSettingsSource(configPath)
 	if globalDir != "" {
 		globalK := koanf.New(".")
 		if _, err := loadSettingsFile(globalK, globalDir); err != nil {
-			slog.Warn("LoadBootstrapKoanf: failed to load settings file", "dir", globalDir, "error", sanitizeSettingsDirLoadError(globalDir, err))
+			slog.Warn("loadBootstrapKoanf: failed to load settings file", "dir", globalDir, "error", sanitizeSettingsDirLoadError(globalDir, err))
 		}
 		if configSettingsWin(src, globalDir) {
 			// LoadGlobalConfig reads these only from the --config file.
@@ -2933,14 +2891,9 @@ func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.K
 	}
 	loadConfigPathFiles(k, src, globalDir)
 
-	// 4. SCION_SERVER_* environment variables (highest precedence in bootstrap).
-	// Uses serverEnvToOpsettingsKey which re-adds the "server." prefix for keys
-	// that belong under V1ServerConfig (e.g. HUB_ADMINEMAILS → server.hub.admin_emails).
-	_ = k.Load(nonEmptyTypedEnvProvider("SCION_SERVER_", serverEnvToOpsettingsKey), nil)
-
-	// 5. Split comma-separated list values from env vars. Koanf's env provider
-	// loads everything as strings; list fields need explicit splitting so
-	// ExtractSectionFromKoanf produces JSON arrays, not bare strings.
+	// 4. Split comma-separated list values from SCION_SEED_* env vars. Koanf's
+	// env provider loads everything as strings; list fields need explicit
+	// splitting so ExtractSectionFromKoanf produces JSON arrays, not bare strings.
 	splitCommaSeparatedKoanfKeys(k)
 
 	return k
@@ -3007,7 +2960,7 @@ func loadConfigPathFiles(k *koanf.Koanf, src serverSettingsSource, globalDir str
 	dirIsGlobal := globalDir != "" && sameDir(src.configDir, globalDir)
 	loadSettings := func() {
 		if _, err := loadSettingsFile(k, src.configDir); err != nil {
-			slog.Warn("LoadBootstrapKoanf: failed to load settings file", "dir", src.configDir, "error", sanitizeSettingsDirLoadError(src.configDir, err))
+			slog.Warn("loadBootstrapKoanf: failed to load settings file", "dir", src.configDir, "error", sanitizeSettingsDirLoadError(src.configDir, err))
 		}
 	}
 	if !src.legacy {
@@ -3030,7 +2983,7 @@ func loadConfigPathFiles(k *koanf.Koanf, src serverSettingsSource, globalDir str
 		// A settings file is never a legacy server config.
 	default:
 		if err := k.Load(file.Provider(src.configFile), yaml.Parser()); err != nil {
-			slog.Warn("LoadBootstrapKoanf: failed to load config file", "path", src.configFile, "error", sanitizeYAMLFileLoadError(src.configFile, err))
+			slog.Warn("loadBootstrapKoanf: failed to load config file", "path", src.configFile, "error", sanitizeYAMLFileLoadError(src.configFile, err))
 		}
 	}
 }
@@ -3064,7 +3017,7 @@ func sameDir(a, b string) bool {
 // default_harness_config from the embedded default settings YAML
 // (GetDefaultSettingsDataYAML — tier-aware: the Cloud Run sandbox tier gets
 // its own embedded file) for use as the lowest-precedence "coded defaults"
-// layer in LoadBootstrapKoanf.
+// layer in loadBootstrapKoanf.
 //
 // This deliberately reads only those two scalar keys: the embedded file also
 // carries runtime/profile sections that are meaningful for the CLI's local
@@ -3078,13 +3031,13 @@ func sameDir(a, b string) bool {
 func embeddedAgentDefaultsKoanfMap() map[string]interface{} {
 	data, err := GetDefaultSettingsDataYAML()
 	if err != nil {
-		slog.Warn("LoadBootstrapKoanf: failed to read embedded default settings", "error", err)
+		slog.Warn("loadBootstrapKoanf: failed to read embedded default settings", "error", err)
 		return nil
 	}
 
 	var raw map[string]interface{}
 	if err := yamlv3.Unmarshal(data, &raw); err != nil {
-		slog.Warn("LoadBootstrapKoanf: failed to parse embedded default settings", "error", err)
+		slog.Warn("loadBootstrapKoanf: failed to parse embedded default settings", "error", err)
 		return nil
 	}
 
@@ -3240,6 +3193,9 @@ func applyEnvToOutsideKoanfFields(gc *GlobalConfig) error {
 	k := koanf.New(".")
 	_ = k.Load(nonEmptyEnvProvider(serverEnvPrefix, func(rest string) string {
 		if e, ok := resolveServerEnv(serverEnvPrefix+rest, false); ok {
+			if isLayer1KeyForServerEnv(e.Path) {
+				return ""
+			}
 			return e.Path
 		}
 		return ""

@@ -80,11 +80,7 @@ func DirectServerEnvNameList() []string {
 // generic match would accept (see serverEnvMatches), so they are flagged
 // explicitly.
 var knownInertServerEnvNames = map[string]string{
-	"SCION_SERVER_HUB_ADMINEMAIL": "SCION_SERVER_HUB_ADMINEMAILS",
-	// server.hub.public_url is set only by SCION_SERVER_HUB_ENDPOINT
-	// (serverEnvInertNames).
-	"SCION_SERVER_HUB_PUBLIC_URL": "SCION_SERVER_HUB_ENDPOINT",
-	"SCION_SERVER_HUB_PUBLICURL":  "SCION_SERVER_HUB_ENDPOINT",
+	"SCION_SERVER_HUB_ADMINEMAIL": "SCION_SEED_SERVER_HUB_ADMINEMAILS",
 	// Named by an old storage-migration error message.
 	"SCION_SERVER_HUB_ID": "SCION_SERVER_HUB_HUBID",
 	// server.log_format binds in VersionedSettings, but nothing reads it.
@@ -105,6 +101,15 @@ var serverEnvInertNames = map[string]bool{
 	// (ptone/scion#3905).
 	"SCION_SERVER_HUB_PUBLICURL":  true,
 	"SCION_SERVER_HUB_PUBLIC_URL": true,
+}
+
+// inertLayer1ServerEnvPaths maps inert SCION_SERVER_* names (serverEnvInertNames)
+// to the Layer-1 settings path they target. Kept here alongside
+// serverEnvInertNames so TestDirectServerEnvNames_MatchGetenvCallSites sees
+// them in unmatched_env.go.
+var inertLayer1ServerEnvPaths = map[string]string{
+	"SCION_SERVER_HUB_PUBLICURL":  PublicURLKey,
+	"SCION_SERVER_HUB_PUBLIC_URL": PublicURLKey,
 }
 
 // knownInertSeedEnvNames maps SCION_SEED_* names that set nothing to the
@@ -177,6 +182,11 @@ func FindUnmatchedSettingsEnv(environ []string, isLayer1 func(string) bool) []Un
 
 		switch {
 		case strings.HasPrefix(name, serverEnvPrefix):
+			if isLayer1ServerEnvName(name, isLayer1) {
+				// Layer-1 SCION_SERVER_* names are reported by Layer1ServerEnv;
+				// skip here to avoid double reporting.
+				continue
+			}
 			if s, ok := knownInertServerEnvNames[name]; ok {
 				out = append(out, UnmatchedEnvName{Name: name, Suggestion: s, Note: knownInertServerEnvNotes[name]})
 				continue
@@ -225,6 +235,9 @@ func WarnUnmatchedSettingsEnv(logger *slog.Logger, environ []string, isLayer1 fu
 }
 
 func serverEnvMatches(name string, isLayer1 func(string) bool) bool {
+	if isLayer1ServerEnvName(name, isLayer1) {
+		return false
+	}
 	if directServerEnvNames[name] {
 		return true
 	}

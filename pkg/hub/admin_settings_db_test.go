@@ -119,11 +119,11 @@ func TestGetServerConfigDB_EnvOverridesPresent(t *testing.T) {
 	for _, k := range resp.EnvOverrides {
 		overrideSet[k] = true
 	}
-	if !overrideSet["server.hub.admin_emails"] {
-		t.Error("expected server.hub.admin_emails in env_overrides")
+	if overrideSet["server.hub.admin_emails"] {
+		t.Error("did not expect Layer-1 server.hub.admin_emails in env_overrides")
 	}
-	if !overrideSet["telemetry.enabled"] {
-		t.Error("expected telemetry.enabled in env_overrides")
+	if overrideSet["telemetry.enabled"] {
+		t.Error("did not expect Layer-1 telemetry.enabled in env_overrides")
 	}
 }
 
@@ -889,11 +889,11 @@ func TestFileMode_EnvOverrides(t *testing.T) {
 		found[v.(string)] = true
 	}
 
-	if !found["server.hub.admin_emails"] {
-		t.Error("expected server.hub.admin_emails in env_overrides")
+	if found["server.hub.admin_emails"] {
+		t.Error("did not expect Layer-1 server.hub.admin_emails in env_overrides")
 	}
 	if !found["server.database.driver"] {
-		t.Error("expected server.database.driver in env_overrides (all env keys reported)")
+		t.Error("expected Layer-0 server.database.driver in env_overrides")
 	}
 }
 
@@ -1857,14 +1857,14 @@ server:
 		t.Fatal(err)
 	}
 
-	bootK := config.LoadBootstrapKoanf()
+	bootK := config.LoadServerSeedBootstrapKoanf("", nil)
 	if got := bootK.Strings("server.hub.admin_emails"); len(got) != 1 || got[0] != "file@example.com" {
 		t.Fatalf("bootstrap admin_emails = %v, want the settings.yaml value over the seed value", got)
 	}
 
 	fakeStore := newFakeHubSettingStore()
 	ops := NewOperationalSettings(fakeStore, bootK, emptyKoanf())
-	ops.SetUnseededBootstrap(config.LoadUnseededBootstrapKoanfWithConfigPath(""))
+	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(""))
 	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"],"default_user_role":"member","authorized_domains":["db.example.com"],"user_access_mode":"open"}`), "managed")
 	fakeStore.seedWithOrigin("endpoints", json.RawMessage(`{"monitoring_dashboard_url":"https://db-dash.example.com","public_url":"https://saved.example.com"}`), "managed")
 	if _, err := ops.Refresh(context.Background()); err != nil {
@@ -1918,13 +1918,13 @@ func TestGetServerConfigDB_SupersededSeedOnlyKeyOverDefault(t *testing.T) {
 	t.Setenv("SCION_SEED_SERVER_AUTH_USERACCESSMODE", "invite")
 	t.Setenv("SCION_SERVER_AUTH_USERACCESSMODE", "closed")
 
-	unseededK := config.LoadUnseededBootstrapKoanfWithConfigPath("")
+	unseededK := config.LoadFileBootstrapKoanf("")
 	if !unseededK.Exists("server.hub.admin_emails") {
 		t.Fatal("precondition: the merge without the seed layer should carry the coded admin_emails default")
 	}
 
 	fakeStore := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fakeStore, config.LoadBootstrapKoanf(), emptyKoanf())
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
 	ops.SetUnseededBootstrap(unseededK)
 	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"],"user_access_mode":"open"}`), "managed")
 	if _, err := ops.Refresh(context.Background()); err != nil {
@@ -1944,8 +1944,8 @@ func TestGetServerConfigDB_SupersededSeedOnlyKeyOverDefault(t *testing.T) {
 	if got["server.hub.admin_emails"] != "seed_env" {
 		t.Errorf("superseded server.hub.admin_emails source = %q, want seed_env (all: %v)", got["server.hub.admin_emails"], got)
 	}
-	if got["server.auth.user_access_mode"] != "server_env" {
-		t.Errorf("superseded server.auth.user_access_mode source = %q, want server_env (all: %v)", got["server.auth.user_access_mode"], got)
+	if got["server.auth.user_access_mode"] != "seed_env" {
+		t.Errorf("superseded server.auth.user_access_mode source = %q, want seed_env (Layer-1 SCION_SERVER_* ignored) (all: %v)", got["server.auth.user_access_mode"], got)
 	}
 }
 
@@ -1966,7 +1966,7 @@ func TestGetServerConfigDB_SupersededKeyDefaultSource(t *testing.T) {
 	} {
 		t.Setenv(name, "")
 	}
-	defaultsK := config.LoadUnseededBootstrapKoanfWithConfigPath("")
+	defaultsK := config.LoadFileBootstrapKoanf("")
 	defaultTemplate := defaultsK.String("default_template")
 	defaultHarnessConfig := defaultsK.String("default_harness_config")
 	if defaultTemplate == "" || defaultHarnessConfig == "" {
@@ -2022,7 +2022,7 @@ func TestGetServerConfigDB_SupersededServerEnvEqualToDefault(t *testing.T) {
 	} {
 		t.Setenv(name, "")
 	}
-	defaultTemplate := config.LoadUnseededBootstrapKoanfWithConfigPath("").String("default_template")
+	defaultTemplate := config.LoadFileBootstrapKoanf("").String("default_template")
 	if defaultTemplate == "" {
 		t.Fatal("precondition: the coded defaults should set default_template")
 	}
@@ -2030,8 +2030,8 @@ func TestGetServerConfigDB_SupersededServerEnvEqualToDefault(t *testing.T) {
 	t.Setenv("SCION_SEED_DEFAULTTEMPLATE", defaultTemplate)
 
 	got := supersededSourcesWithAboveSeed(t)
-	if got["default_template"] != "server_env" {
-		t.Errorf("superseded default_template source = %q, want server_env (all: %v)", got["default_template"], got)
+	if got["default_template"] != "seed_env" {
+		t.Errorf("superseded default_template source = %q, want seed_env (Layer-1 SCION_SERVER_* ignored) (all: %v)", got["default_template"], got)
 	}
 }
 
@@ -2068,9 +2068,9 @@ func TestDetectKeySource_UnmappedSectionKey(t *testing.T) {
 func supersededSourcesWithAboveSeed(t *testing.T) map[string]string {
 	t.Helper()
 	fakeStore := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fakeStore, config.LoadBootstrapKoanf(), emptyKoanf())
-	ops.SetUnseededBootstrap(config.LoadUnseededBootstrapKoanfWithConfigPath(""))
-	ops.SetAboveSeedBootstrap(config.LoadAboveSeedBootstrapKoanfWithConfigPath(""))
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
+	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(""))
+	ops.SetAboveSeedBootstrap(config.LoadFileOnlyKoanf(""))
 	fakeStore.seedWithOrigin("agent_defaults", json.RawMessage(`{"default_template":"db-template","default_harness_config":"db-harness"}`), "managed")
 	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"]}`), "managed")
 	fakeStore.seedWithOrigin("endpoints", json.RawMessage(`{"public_url":"https://saved.example.com"}`), "managed")
@@ -3834,17 +3834,13 @@ func TestPutServerConfigDB_NoAccessRow_CarriesBootstrapValues(t *testing.T) {
 	}
 }
 
-// A node-local env override is not baked into the shared access row when
-// the row is first created from the effective snapshot.
+// A Layer-1 SCION_SERVER_* env var never enters the seed bootstrap or env
+// overrides, so it is never baked into a newly created access row.
 func TestPutServerConfigDB_NoAccessRow_EnvOverrideNotBakedIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_SERVER_AUTH_DEFAULTUSERROLE", "viewer")
 	fakeStore := newFakeHubSettingStore()
-	envK := newEnvKoanf(t, map[string]interface{}{
-		"server.auth.default_user_role": "viewer",
-	})
-	bootstrapK := newFileKoanf(t, map[string]interface{}{
-		"server.auth.default_user_role": "viewer", // bootstrap merge includes SERVER env
-	})
-	ops := NewOperationalSettings(fakeStore, bootstrapK, envK)
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), config.LoadEnvKoanf())
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 	srv.SetOperationalSettings(ops)
 
@@ -3854,7 +3850,7 @@ func TestPutServerConfigDB_NoAccessRow_EnvOverrideNotBakedIn(t *testing.T) {
 	}
 	access, _ := readAccessRow(t, fakeStore)
 	if access.DefaultUserRole != "" {
-		t.Errorf("env-overridden default_user_role must not be written to the shared row, got %q", access.DefaultUserRole)
+		t.Errorf("Layer-1 SCION_SERVER_* default_user_role must not be written to the shared row, got %q", access.DefaultUserRole)
 	}
 }
 
@@ -3984,15 +3980,15 @@ func newEnvDBServer(t *testing.T, env map[string]interface{}) (*Server, *fakeHub
 	return srv, fakeStore, ops
 }
 
-// du-rev-3a finding 1: a seeded access row carries node-local SCION_SERVER_*
-// values (bootstrap puts env on top). A PUT that omits such a field must not
-// pin the env value into the shared row as managed.
+// A seeded access row only contains seed/file values (never SCION_SERVER_*),
+// and Layer-1 keys are never env-overridden, so omitted seeded fields carry
+// forward when another field in the section is updated.
 func TestPutServerConfigDB_SeededRow_EnvOverriddenFieldNotCarried(t *testing.T) {
 	srv, fakeStore, ops := newEnvDBServer(t, map[string]interface{}{
 		"server.hub.admin_emails": []interface{}{"env-only@x.com"},
 	})
 	fakeStore.seedWithOrigin("access",
-		json.RawMessage(`{"admin_emails":["env-only@x.com"],"user_access_mode":"open"}`), "seeded")
+		json.RawMessage(`{"admin_emails":["seeded@x.com"],"user_access_mode":"open"}`), "seeded")
 	_, _ = ops.Refresh(context.Background())
 
 	rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"default_user_role":"viewer"}}}`)
@@ -4000,8 +3996,8 @@ func TestPutServerConfigDB_SeededRow_EnvOverriddenFieldNotCarried(t *testing.T) 
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 	access, _ := readAccessRow(t, fakeStore)
-	if len(access.AdminEmails) != 0 {
-		t.Errorf("env-derived admin_emails must not be carried into the shared row, got %v", access.AdminEmails)
+	if len(access.AdminEmails) != 1 || access.AdminEmails[0] != "seeded@x.com" {
+		t.Errorf("seeded admin_emails must carry forward, got %v", access.AdminEmails)
 	}
 	if access.UserAccessMode != "open" {
 		t.Errorf("non-env field user_access_mode must still be carried, got %q", access.UserAccessMode)

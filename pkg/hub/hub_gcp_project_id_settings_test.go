@@ -136,7 +136,7 @@ func TestNeverAPIWritable_EnvOverridesHideHubGCPProjectID(t *testing.T) {
 	const envSentinel = "hub-project-env-sentinel"
 	t.Setenv("SCION_SERVER_HUB_GCPPROJECTID", envSentinel)
 	t.Setenv("SCION_SERVER_LOGLEVEL", "warn")
-	require.Contains(t, opsettings.DetectEnvOverrides(config.LoadEnvKoanf()), config.HubGCPProjectIDKey,
+	require.Contains(t, opsettings.DetectLayer0EnvOverrides(config.LoadEnvKoanf()), config.HubGCPProjectIDKey,
 		"control: the environment variable sets server.hub.gcp_project_id")
 
 	writeHubGCPProjectSettings(t)
@@ -188,7 +188,7 @@ func TestNeverAPIWritable_EnvValuesHideHubGCPProjectID(t *testing.T) {
 	const envSentinel = "hub-project-env-values-sentinel"
 	t.Setenv("SCION_SERVER_HUB_GCPPROJECTID", envSentinel)
 	t.Setenv("SCION_SERVER_LOGLEVEL", "warn")
-	require.Contains(t, opsettings.DetectEnvOverrides(config.LoadEnvKoanf()), config.HubGCPProjectIDKey,
+	require.Contains(t, opsettings.DetectLayer0EnvOverrides(config.LoadEnvKoanf()), config.HubGCPProjectIDKey,
 		"control: the environment variable sets server.hub.gcp_project_id")
 
 	writeHubGCPProjectSettings(t)

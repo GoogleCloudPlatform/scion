@@ -92,18 +92,20 @@ func TestHubScopeImageRegistry_Layers(t *testing.T) {
 	assert.Equal(t, config.ResolvedImageRegistry{Value: "node.example", Source: config.ImageRegistrySourceNodeEnv}, srv.hubScopeImageRegistry())
 }
 
-// SCION_SERVER_IMAGEREGISTRY is part of the bootstrap merge, so it is the
+// SCION_SEED_IMAGEREGISTRY is part of the seed bootstrap merge, so it is the
 // file tier: it applies with no managed row, and a managed row beats it.
+// SCION_SERVER_IMAGEREGISTRY is ignored.
 func TestHubScopeImageRegistry_ServerEnvIsFileTier(t *testing.T) {
 	tempSettingsHome(t)
-	t.Setenv("SCION_SERVER_IMAGEREGISTRY", "server-env.example")
+	t.Setenv("SCION_SERVER_IMAGEREGISTRY", "ignored-server-env.example")
+	t.Setenv("SCION_SEED_IMAGEREGISTRY", "seed-env.example")
 	fake := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fake, config.LoadBootstrapKoanf(), emptyKoanf())
+	ops := NewOperationalSettings(fake, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 	srv.SetOperationalSettings(ops)
 
-	assert.Equal(t, config.ResolvedImageRegistry{Value: "server-env.example", Source: config.ImageRegistrySourceFile}, srv.hubScopeImageRegistry())
-	assert.Equal(t, "server-env.example", getServerConfigDB(t, srv, ops).ImageRegistry, "GET shows the file tier")
+	assert.Equal(t, config.ResolvedImageRegistry{Value: "seed-env.example", Source: config.ImageRegistrySourceFile}, srv.hubScopeImageRegistry())
+	assert.Equal(t, "seed-env.example", getServerConfigDB(t, srv, ops).ImageRegistry, "GET shows the file tier")
 
 	_, err := ops.Update(context.Background(), "endpoints", json.RawMessage(`{"image_registry":"db.example"}`), "admin", -1, "managed")
 	require.NoError(t, err)

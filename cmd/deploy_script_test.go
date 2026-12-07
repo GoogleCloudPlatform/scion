@@ -1222,7 +1222,7 @@ func TestScriptCommaInEmailBreaksGcloud(t *testing.T) {
 	// Demonstrate WHY the comma guard exists: gcloud --set-env-vars uses
 	// commas as the delimiter between key=value pairs.
 	envVarStr := fmt.Sprintf(
-		"SCION_SERVER_AUTH_MODE=proxy,SCION_SERVER_HUB_ADMINEMAILS=%s",
+		"SCION_SERVER_AUTH_MODE=proxy,SCION_SEED_SERVER_HUB_ADMINEMAILS=%s",
 		"alice@example.com,bob@example.com")
 
 	parts := strings.Split(envVarStr, ",")
@@ -1356,8 +1356,8 @@ func TestScriptDeployEnvVarsRoundTrip(t *testing.T) {
 		"deploy.sh must set SCION_SERVER_AUTH_PROXY_PROVIDER")
 	require.Contains(t, envVars, "SCION_SERVER_AUTH_PROXY_IAP_AUDIENCE",
 		"deploy.sh must set SCION_SERVER_AUTH_PROXY_IAP_AUDIENCE")
-	require.Contains(t, envVars, "SCION_SERVER_HUB_ADMINEMAILS",
-		"deploy.sh must set SCION_SERVER_HUB_ADMINEMAILS")
+	require.Contains(t, envVars, "SCION_SEED_SERVER_HUB_ADMINEMAILS",
+		"deploy.sh must set SCION_SEED_SERVER_HUB_ADMINEMAILS")
 	require.Contains(t, envVars, "SCION_IMAGE_REGISTRY",
 		"deploy.sh must set SCION_IMAGE_REGISTRY")
 
@@ -1373,7 +1373,7 @@ func TestScriptDeployEnvVarsRoundTrip(t *testing.T) {
 	t.Setenv("SCION_SERVER_AUTH_PROXY_PROVIDER", "iap")
 	t.Setenv("SCION_SERVER_AUTH_PROXY_IAP_AUDIENCE",
 		"/projects/123456789/locations/us-east4/services/test-instance")
-	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "admin@example.com")
+	t.Setenv("SCION_SEED_SERVER_HUB_ADMINEMAILS", "admin@example.com")
 
 	gc, err := config.LoadGlobalConfig("")
 	require.NoError(t, err, "LoadGlobalConfig must succeed with deploy env vars")
@@ -1394,10 +1394,10 @@ func TestScriptDeployEnvVarsRoundTrip(t *testing.T) {
 		gc.Auth.Proxy.IAP.Audience,
 		"Auth.Proxy.IAP.Audience must match the IAP audience path")
 
-	// Admin email reaches cfg.Hub.AdminEmails
-	assert.Contains(t, gc.Hub.AdminEmails, "admin@example.com",
-		"SCION_SERVER_HUB_ADMINEMAILS must populate cfg.Hub.AdminEmails — "+
-			"this is the field parseAdminEmails reads to set the admin role")
+	// Admin email reaches the seed bootstrap merge (Layer-1).
+	seedK := config.LoadServerSeedBootstrapKoanf("", nil)
+	assert.Contains(t, seedK.Strings("server.hub.admin_emails"), "admin@example.com",
+		"SCION_SEED_SERVER_HUB_ADMINEMAILS must populate server.hub.admin_emails in seed bootstrap")
 }
 
 // TestScriptDeployHostedModeEnvRequired is a pinning test.

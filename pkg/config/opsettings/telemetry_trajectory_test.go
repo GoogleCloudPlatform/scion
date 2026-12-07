@@ -79,19 +79,12 @@ func TestValidate_TelemetryTrajectoryAllowProjectOptOut(t *testing.T) {
 	}
 }
 
-func TestTelemetryTrajectory_DBOnlyKey(t *testing.T) {
-	if !IsDBOnlyKey("telemetry.trajectory.allow_project_opt_out") {
-		t.Fatal("IsDBOnlyKey(telemetry.trajectory.allow_project_opt_out) = false, want true")
+func TestTelemetryTrajectory_SeedExcludedKey(t *testing.T) {
+	if !IsLayer1Key("telemetry.trajectory.allow_project_opt_out") || IsSeedableKey("telemetry.trajectory.allow_project_opt_out") {
+		t.Fatal("telemetry.trajectory.allow_project_opt_out must be Layer-1 and not seedable")
 	}
-	if !IsDBOnlyKey("telemetry.trajectory") {
-		t.Fatal("IsDBOnlyKey(telemetry.trajectory) = false, want true")
-	}
-
-	got := EnvOverriddenLayer1Keys([]string{"telemetry.enabled", "telemetry.trajectory.allow_project_opt_out"})
-	for _, k := range got {
-		if k == "telemetry.trajectory.allow_project_opt_out" {
-			t.Fatalf("EnvOverriddenLayer1Keys returned DB-only key %q", k)
-		}
+	if !IsLayer1Key("telemetry.trajectory") || IsSeedableKey("telemetry.trajectory") {
+		t.Fatal("telemetry.trajectory must be Layer-1 and not seedable")
 	}
 
 	k := koanf.New(".")

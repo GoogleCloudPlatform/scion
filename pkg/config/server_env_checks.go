@@ -140,6 +140,11 @@ func readSettingsEnv(name string, set map[string]bool, isLayer1 func(string) boo
 	if seed && (isLayer1 == nil || !isLayer1(e.Path)) {
 		return ServerEnvEntry{}, false, false, "", false
 	}
+	// Layer-1 SCION_SERVER_* variables are not read by any consumer and are
+	// reported by Layer1ServerEnv; skip them here to avoid double reporting.
+	if !seed && isLayer1 != nil && isLayer1(e.Path) {
+		return ServerEnvEntry{}, false, false, "", false
+	}
 	if !alias {
 		return e, false, seed, "", true
 	}

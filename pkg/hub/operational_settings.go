@@ -440,16 +440,16 @@ func (o *OperationalSettings) checkWriteGuard(ctx context.Context, section strin
 
 // NewOperationalSettings creates a new OperationalSettings service.
 //
-// bootstrapKoanf is the full bootstrap merge (defaults → SEED → yaml → SERVER)
+// bootstrapKoanf is the seed bootstrap merge (defaults → SCION_SEED_* → yaml)
 // used as the fallback for sections absent from the DB. envKoanf is retained
-// only for env-override detection; it is NOT merged into Snapshot.
+// only for Layer-0 env-override detection; it is NOT merged into Snapshot.
 func NewOperationalSettings(
 	st store.HubSettingStore,
 	bootstrapKoanf *koanf.Koanf,
 	envKoanf *koanf.Koanf,
 ) *OperationalSettings {
 	envOverrides := make(map[string]bool)
-	for _, key := range opsettings.DetectEnvOverrides(envKoanf) {
+	for _, key := range opsettings.DetectLayer0EnvOverrides(envKoanf) {
 		envOverrides[key] = true
 	}
 
@@ -464,7 +464,7 @@ func NewOperationalSettings(
 }
 
 // SetUnseededBootstrap records the bootstrap merge without the SCION_SEED_*
-// layer (config.LoadUnseededBootstrapKoanfWithConfigPath). The hub's
+// layer (config.LoadFileBootstrapKoanf). The hub's
 // endpoint resolution at startup ignores seed values, so with no saved
 // public URL, Snapshot takes the public URL the admin view shows from this
 // merge rather than from the full bootstrap merge (ptone/scion#4826).
@@ -482,9 +482,8 @@ func (o *OperationalSettings) SetUnseededBootstrap(k *koanf.Koanf) {
 	o.hasUnseededPublicURL = true
 }
 
-// SetAboveSeedBootstrap records the bootstrap merge with only the layers
-// above SCION_SEED_*, without the coded defaults
-// (config.LoadAboveSeedBootstrapKoanfWithConfigPath). With it and the
+// SetAboveSeedBootstrap records the file-only bootstrap merge without coded
+// defaults or SCION_SEED_* (config.LoadFileOnlyKoanf). With it and the
 // unseeded bootstrap set, the admin view attributes a superseded key that
 // none of those layers sets to the seed layer when a seed value exists,
 // else to the coded defaults (ptone/scion#4983). Without it (tests,

@@ -80,12 +80,12 @@ func TestResolveHubEndpointFrom_OperatorPrecedence(t *testing.T) {
 		{name: "SCION_SERVER_BASE_URL outranks file", file: fileURL, envBase: envBaseURL, db: dbURL,
 			wantOperator: envBaseURL, wantSource: hubEndpointSourceBaseURLEnv, wantLabel: "env", wantPin: "SCION_SERVER_BASE_URL",
 			wantPublic: envBaseURL, wantPub: "env"},
-		{name: "SCION_SERVER_HUB_ENDPOINT outranks file", file: fileURL, envHub: envHubURL, db: dbURL,
-			wantOperator: envHubURL, wantSource: hubEndpointSourceConfig, wantLabel: "env", wantPin: "SCION_SERVER_HUB_ENDPOINT",
-			wantPublic: envHubURL, wantPub: "env"},
-		{name: "SCION_SERVER_HUB_ENDPOINT outranks SCION_SERVER_BASE_URL", envHub: envHubURL, envBase: envBaseURL,
-			wantOperator: envHubURL, wantSource: hubEndpointSourceConfig, wantLabel: "env", wantPin: "SCION_SERVER_HUB_ENDPOINT",
-			wantPublic: envHubURL, wantPub: "env"},
+		{name: "SCION_SERVER_HUB_ENDPOINT ignored by LoadGlobalConfig (file stays)", file: fileURL, envHub: envHubURL, db: dbURL,
+			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "env", wantPin: "SCION_SERVER_HUB_ENDPOINT",
+			wantPublic: fileURL, wantPub: "env"},
+		{name: "SCION_SERVER_BASE_URL wins over ignored SCION_SERVER_HUB_ENDPOINT", envHub: envHubURL, envBase: envBaseURL,
+			wantOperator: envBaseURL, wantSource: hubEndpointSourceBaseURLEnv, wantLabel: "env", wantPin: "SCION_SERVER_HUB_ENDPOINT",
+			wantPublic: envBaseURL, wantPub: "env"},
 		{name: "flag outranks SCION_SERVER_HUB_ENDPOINT", envHub: envHubURL, flag: flagURL, db: dbURL,
 			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag", wantPin: "--base-url",
 			wantPublic: flagURL, wantPub: "flag"},
@@ -214,4 +214,49 @@ func TestServerSettings_GlobalOnlyFromProjectDir(t *testing.T) {
 		defaultProfile:  "global-profile",
 	}, fromHome)
 	assert.Equal(t, fromHome, fromProject, "starting from inside a project changed the server's settings")
+}
+
+// TestResolveHubEndpointFrom_BrokerOnlyServerHubEndpoint verifies that a
+// broker-only server (!m.hubEnabled) still resolves SCION_SERVER_HUB_ENDPOINT
+// even though LoadGlobalConfig drops it as a Layer-1 variable, while a
+// hub-enabled process ignores it in LoadGlobalConfig.
+func TestResolveHubEndpointFrom_BrokerOnlyServerHubEndpoint(t *testing.T) {
+	const (
+		fileURL   = "https://file.example.com"
+		envHubURL = "https://broker-env-hub.example.com"
+	)
+
+	t.Run("alone with no file value", func(t *testing.T) {
+		isolateServerHubEndpointEnv(t)
+		t.Setenv("SCION_SERVER_HUB_ENDPOINT", envHubURL)
+
+		cfg, err := config.LoadGlobalConfig("")
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Hub.Endpoint, "LoadGlobalConfig drops Layer-1 SCION_SERVER_HUB_ENDPOINT")
+
+		got, src := resolveHubEndpointFrom(cfg, brokerOnlyMode, "", nil)
+		assert.Equal(t, envHubURL, got)
+		assert.Equal(t, hubEndpointSourceConfig, src)
+
+		hubGot, _ := resolveHubEndpointFrom(cfg, hubOnlyMode, "", nil)
+		assert.NotEqual(t, envHubURL, hubGot, "hub-enabled process must not take dropped SCION_SERVER_HUB_ENDPOINT")
+	})
+
+	t.Run("overrides settings.yaml on broker-only while hub keeps file value", func(t *testing.T) {
+		globalDir := isolateServerHubEndpointEnv(t)
+		writeServerHubEndpointTestSettings(t, globalDir, "server:\n  hub:\n    public_url: "+fileURL+"\n")
+		t.Setenv("SCION_SERVER_HUB_ENDPOINT", envHubURL)
+
+		cfg, err := config.LoadGlobalConfig("")
+		require.NoError(t, err)
+		assert.Equal(t, fileURL, cfg.Hub.Endpoint, "LoadGlobalConfig keeps file value")
+
+		got, src := resolveHubEndpointFrom(cfg, brokerOnlyMode, "", nil)
+		assert.Equal(t, envHubURL, got)
+		assert.Equal(t, hubEndpointSourceConfig, src)
+
+		hubGot, hubSrc := resolveHubEndpointFrom(cfg, hubOnlyMode, "", nil)
+		assert.Equal(t, fileURL, hubGot)
+		assert.Equal(t, hubEndpointSourceConfig, hubSrc)
+	})
 }

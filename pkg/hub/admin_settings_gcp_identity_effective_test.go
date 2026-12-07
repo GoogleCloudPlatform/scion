@@ -30,10 +30,10 @@ import (
 
 // ── ptone/scion#3071: the file-tier PUT validates the effective GCP pair ──
 
-// TestPutServerConfigFile_HubDefaultGCPIdentity_EnvModeDecides: with the
-// environment setting the mode to block, clearing a stored account is
-// accepted even though settings.yaml still says assign, and the PUT does
-// not write the environment value into settings.yaml.
+// TestPutServerConfigFile_HubDefaultGCPIdentity_EnvModeDecides: Layer-1
+// SCION_SERVER_DEFAULTGCPIDENTITYMODE is ignored by LoadEnvKoanf, so
+// settings.yaml's stored mode (assign) decides and clearing the service
+// account is refused with 422.
 func TestPutServerConfigFile_HubDefaultGCPIdentity_EnvModeDecides(t *testing.T) {
 	srv, s, settingsPath := fileModeGCPIdentityServer(t)
 	setMode(srv, SAAssignCheckEnforce)
@@ -48,22 +48,21 @@ func TestPutServerConfigFile_HubDefaultGCPIdentity_EnvModeDecides(t *testing.T) 
 
 	t.Setenv("SCION_SERVER_DEFAULTGCPIDENTITYMODE", "block")
 	rr = put(`{"default_gcp_identity_service_account_id":""}`)
-	require.Equal(t, http.StatusOK, rr.Code,
-		"the environment mode (block) needs no account; body: %s", rr.Body.String())
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code,
+		"Layer-1 env mode is ignored, so stored assign requires an account; body: %s", rr.Body.String())
+	require.Contains(t, rr.Body.String(), "requires a service account")
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "default_gcp_identity_mode: assign", "the stored mode is unchanged")
 	require.NotContains(t, string(data), "block", "the environment value is not written")
 }
 
-// TestPutServerConfigFile_HubDefaultGCPIdentity_EnvAssignNeedsAccount: with
-// the environment setting the mode to assign and no account anywhere, a PUT
-// that touches the pair is refused even though settings.yaml has no mode;
-// an account in the environment satisfies it.
+// TestPutServerConfigFile_HubDefaultGCPIdentity_EnvAssignNeedsAccount: Layer-1
+// SCION_SERVER_DEFAULTGCPIDENTITYMODE=assign is ignored by LoadEnvKoanf, so a
+// PUT when settings.yaml has no mode is accepted without an account.
 func TestPutServerConfigFile_HubDefaultGCPIdentity_EnvAssignNeedsAccount(t *testing.T) {
-	srv, s, _ := fileModeGCPIdentityServer(t)
+	srv, _, _ := fileModeGCPIdentityServer(t)
 	setMode(srv, SAAssignCheckEnforce)
-	sa := gcpIdentitySettingsSA(t, s, store.ScopeHub, "hub", true)
 	put := func(body string) *httptest.ResponseRecorder {
 		rr := httptest.NewRecorder()
 		srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))
@@ -71,13 +70,7 @@ func TestPutServerConfigFile_HubDefaultGCPIdentity_EnvAssignNeedsAccount(t *test
 	}
 	t.Setenv("SCION_SERVER_DEFAULTGCPIDENTITYMODE", "assign")
 	rr := put(`{"default_gcp_identity_service_account_id":""}`)
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "body: %s", rr.Body.String())
-	require.Contains(t, rr.Body.String(), "requires a service account")
-
-	t.Setenv("SCION_SERVER_DEFAULTGCPIDENTITYSERVICEACCOUNTID", sa.ID)
-	rr = put(`{"default_gcp_identity_service_account_id":""}`)
-	require.Equal(t, http.StatusOK, rr.Code,
-		"the environment account satisfies the environment mode; body: %s", rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, "Layer-1 env mode is ignored; body: %s", rr.Body.String())
 }
 
 // TestEffectiveFileGCPIdentity: each key comes from the environment only
@@ -96,10 +89,10 @@ func TestEffectiveFileGCPIdentity(t *testing.T) {
 	require.Equal(t, "assign", got.DefaultGCPIdentityMode)
 }
 
-// TestPutServerConfigFile_HubDefaultGCPIdentity_PinWarning: a save that is
-// valid only because the environment pins the mode warns that the stored
-// settings.yaml pair would be refused on its own; a stored pair that is
-// valid on its own, or no env key at all, gives no warning.
+// TestPutServerConfigFile_HubDefaultGCPIdentity_PinWarning: Layer-1
+// SCION_SERVER_DEFAULTGCPIDENTITYMODE is ignored and cannot pin the mode, so
+// clearing the service account while settings.yaml says assign is refused
+// rather than accepted with a pin warning.
 func TestPutServerConfigFile_HubDefaultGCPIdentity_PinWarning(t *testing.T) {
 	srv, s, _ := fileModeGCPIdentityServer(t)
 	setMode(srv, SAAssignCheckEnforce)
@@ -120,16 +113,11 @@ func TestPutServerConfigFile_HubDefaultGCPIdentity_PinWarning(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 	require.Empty(t, gcpPinWarnings(putWarnings(t, rr)))
 
-	// Clearing the account leaves stored assign without one: accepted under
-	// the env pin, with the warning naming the field and the pinned key.
+	// Clearing the account leaves stored assign without one: refused because
+	// Layer-1 env does not pin the mode.
 	rr = put(`{"default_gcp_identity_service_account_id":""}`)
-	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
-	w := gcpPinWarnings(putWarnings(t, rr))
-	require.Len(t, w, 1)
-	require.Contains(t, w[0], "default_gcp_identity_service_account_id")
-	require.Contains(t, w[0], "requires a service account")
-	require.Contains(t, w[0], "the environment sets default_gcp_identity_mode")
-	require.NotContains(t, w[0], sa.ID)
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "body: %s", rr.Body.String())
+	require.Contains(t, rr.Body.String(), "requires a service account")
 }
 
 // gcpPinWarnings filters warnings to the stored-pair pin warning.

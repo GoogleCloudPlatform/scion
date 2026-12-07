@@ -65,10 +65,9 @@ func TestSnapshot_Precedence_DBOverBootstrap(t *testing.T) {
 		t.Errorf("UserAccessMode: want domain_restricted, got %s", snap.UserAccessMode)
 	}
 
-	// Env overrides are still detected (for the GET response) even though
-	// they don't affect Snapshot merge.
-	if len(snap.EnvOverrides) != 1 || snap.EnvOverrides[0] != "server.hub.admin_emails" {
-		t.Errorf("EnvOverrides: want [server.hub.admin_emails], got %v", snap.EnvOverrides)
+	// Layer-1 keys are excluded from EnvOverrides (only Layer-0 keys appear).
+	if len(snap.EnvOverrides) != 0 {
+		t.Errorf("EnvOverrides: want empty for Layer-1 env, got %v", snap.EnvOverrides)
 	}
 }
 
@@ -280,15 +279,14 @@ func TestSnapshot_EnvOverrides_Listed(t *testing.T) {
 		overrides[k] = true
 	}
 
-	if !overrides["server.hub.admin_emails"] {
-		t.Error("expected server.hub.admin_emails in EnvOverrides")
+	if overrides["server.hub.admin_emails"] {
+		t.Error("did not expect Layer-1 server.hub.admin_emails in EnvOverrides")
 	}
-	if !overrides["server.auth.user_access_mode"] {
-		t.Error("expected server.auth.user_access_mode in EnvOverrides")
+	if overrides["server.auth.user_access_mode"] {
+		t.Error("did not expect Layer-1 server.auth.user_access_mode in EnvOverrides")
 	}
-	// After H1 generalization, all env keys are reported (including Layer-0).
 	if !overrides["server.hub.port"] {
-		t.Error("expected server.hub.port in EnvOverrides (all env keys reported)")
+		t.Error("expected Layer-0 server.hub.port in EnvOverrides")
 	}
 }
 

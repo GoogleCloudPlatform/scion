@@ -192,33 +192,32 @@ func TestDefaultModelFromEnv(t *testing.T) {
 			if got := config.LoadSeedEnvKoanf().String("default_model"); got != "gemini-envtest" {
 				t.Errorf("seed layer default_model = %q", got)
 			}
-			if got := config.LoadBootstrapKoanf().String("default_model"); got != "gemini-envtest" {
+			if got := config.LoadServerSeedBootstrapKoanf("", nil).String("default_model"); got != "gemini-envtest" {
 				t.Errorf("bootstrap default_model = %q", got)
 			}
 		})
 	}
+	// Layer-1 SCION_SERVER_* must NOT enter bootstrap or Layer-0 env overrides.
 	t.Setenv("SCION_SERVER_DEFAULTMODEL", "claude-envtest")
-	if got := config.LoadBootstrapKoanf().String("default_model"); got != "claude-envtest" {
-		t.Errorf("bootstrap default_model = %q, want the SCION_SERVER_ value over the seed", got)
+	if got := config.LoadServerSeedBootstrapKoanf("", nil).String("default_model"); got == "claude-envtest" {
+		t.Errorf("bootstrap default_model = %q, must not read SCION_SERVER_DEFAULTMODEL", got)
 	}
-	found := false
-	for _, k := range DetectEnvOverrides(config.LoadEnvKoanf()) {
-		found = found || k == "default_model"
-	}
-	if !found {
-		t.Error("default_model is not reported as an env override")
+	for _, k := range DetectLayer0EnvOverrides(config.LoadEnvKoanf()) {
+		if k == "default_model" {
+			t.Error("Layer-1 default_model must not be reported as a Layer-0 env override")
+		}
 	}
 }
 
-// TestBooleanFalseFromEnvValidates: SCION_SERVER_<bool>=false reaches the
+// TestBooleanFalseFromEnvValidates: SCION_SEED_<bool>=false reaches the
 // bootstrap section as the boolean false, so the section validates and the
 // setting is off.
 func TestBooleanFalseFromEnvValidates(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SCION_SERVER_HUB_AUTOSUSPENDSTALLED", "false")
-	t.Setenv("SCION_SERVER_TELEMETRY_ENABLED", "false")
-	t.Setenv("SCION_SERVER_DEFAULTMAXTURNS", "12")
-	k := config.LoadBootstrapKoanf()
+	t.Setenv("SCION_SEED_SERVER_HUB_AUTOSUSPENDSTALLED", "false")
+	t.Setenv("SCION_SEED_TELEMETRY_ENABLED", "false")
+	t.Setenv("SCION_SEED_DEFAULTMAXTURNS", "12")
+	k := config.LoadServerSeedBootstrapKoanf("", nil)
 	for _, sec := range []string{"lifecycle", "telemetry", "agent_defaults"} {
 		doc, err := ExtractSectionFromKoanf(k, sec)
 		if err != nil {

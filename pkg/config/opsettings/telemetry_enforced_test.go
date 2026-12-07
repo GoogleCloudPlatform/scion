@@ -186,15 +186,14 @@ func TestExtractSectionFromKoanf_TelemetryStripsDBOnlyEnforced(t *testing.T) {
 	}
 }
 
-func TestEnvOverriddenLayer1Keys_ExcludesDBOnlyEnforced(t *testing.T) {
-	got := EnvOverriddenLayer1Keys([]string{"telemetry.enabled", "telemetry.enforced"})
-	if len(got) != 1 || got[0] != "telemetry.enabled" {
-		t.Fatalf("EnvOverriddenLayer1Keys = %v, want [telemetry.enabled]", got)
+func TestTelemetryEnforced_NotSeedable(t *testing.T) {
+	if !IsLayer1Key("telemetry.enforced") {
+		t.Fatal("IsLayer1Key(telemetry.enforced) = false, want true")
 	}
-	if !IsDBOnlyKey("telemetry.enforced") {
-		t.Fatal("IsDBOnlyKey(telemetry.enforced) = false, want true")
+	if IsSeedableKey("telemetry.enforced") {
+		t.Fatal("IsSeedableKey(telemetry.enforced) = true, want false")
 	}
-	if IsDBOnlyKey("telemetry.enabled") {
-		t.Fatal("IsDBOnlyKey(telemetry.enabled) = true, want false")
+	if !IsSeedableKey("telemetry.enabled") {
+		t.Fatal("IsSeedableKey(telemetry.enabled) = false, want true")
 	}
 }

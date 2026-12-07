@@ -149,31 +149,31 @@ func TestImageRegistryExcludedFromSettingsEnv(t *testing.T) {
 }
 
 // TestImageRegistryFileTier_Bootstrap checks the file tier of a hub
-// replica: coded defaults < SCION_SEED_IMAGEREGISTRY < settings.yaml <
-// SCION_SERVER_IMAGEREGISTRY, never SCION_IMAGE_REGISTRY or
-// SCION_MAINTENANCE_IMAGE_REGISTRY, and profile values from the same merge.
+// replica: coded defaults < SCION_SEED_IMAGEREGISTRY < settings.yaml
+// (never SCION_SERVER_IMAGEREGISTRY, SCION_IMAGE_REGISTRY or
+// SCION_MAINTENANCE_IMAGE_REGISTRY), and profile values from the same merge.
 func TestImageRegistryFileTier_Bootstrap(t *testing.T) {
 	t.Setenv(EnvImageRegistry, "node.example")
 	t.Setenv(EnvMaintenanceImageRegistry, "maint.example")
 
-	t.Run("SERVER_ beats yaml", func(t *testing.T) {
+	t.Run("SERVER_ is ignored; yaml wins", func(t *testing.T) {
 		writeHomeSettings(t, "schema_version: \"1\"\nimage_registry: yaml.example\n")
 		t.Setenv("SCION_SERVER_IMAGEREGISTRY", "server.example")
-		if got := ImageRegistryFileTierFromKoanf(LoadBootstrapKoanf()).Top; got != "server.example" {
-			t.Fatalf("Top = %q, want server.example", got)
+		if got := ImageRegistryFileTierFromKoanf(LoadServerSeedBootstrapKoanf("", nil)).Top; got != "yaml.example" {
+			t.Fatalf("Top = %q, want yaml.example", got)
 		}
 	})
 	t.Run("yaml beats SEED_", func(t *testing.T) {
 		writeHomeSettings(t, "schema_version: \"1\"\nimage_registry: yaml.example\n")
 		t.Setenv("SCION_SEED_IMAGEREGISTRY", "seed.example")
-		if got := ImageRegistryFileTierFromKoanf(LoadBootstrapKoanf()).Top; got != "yaml.example" {
+		if got := ImageRegistryFileTierFromKoanf(LoadServerSeedBootstrapKoanf("", nil)).Top; got != "yaml.example" {
 			t.Fatalf("Top = %q, want yaml.example", got)
 		}
 	})
 	t.Run("SEED_ alone", func(t *testing.T) {
 		writeHomeSettings(t, "schema_version: \"1\"\n")
 		t.Setenv("SCION_SEED_IMAGEREGISTRY", "seed.example")
-		if got := ImageRegistryFileTierFromKoanf(LoadBootstrapKoanf()).Top; got != "seed.example" {
+		if got := ImageRegistryFileTierFromKoanf(LoadServerSeedBootstrapKoanf("", nil)).Top; got != "seed.example" {
 			t.Fatalf("Top = %q, want seed.example", got)
 		}
 	})
@@ -188,7 +188,7 @@ profiles:
   local:
     runtime: docker
 `)
-		tier := ImageRegistryFileTierFromKoanf(LoadBootstrapKoanf())
+		tier := ImageRegistryFileTierFromKoanf(LoadServerSeedBootstrapKoanf("", nil))
 		if tier.Top != "top.example" {
 			t.Fatalf("Top = %q, want top.example (never the active profile's)", tier.Top)
 		}
@@ -198,7 +198,7 @@ profiles:
 	})
 	t.Run("none", func(t *testing.T) {
 		writeHomeSettings(t, "schema_version: \"1\"\n")
-		if got := ImageRegistryFileTierFromKoanf(LoadBootstrapKoanf()).Top; got != "" {
+		if got := ImageRegistryFileTierFromKoanf(LoadServerSeedBootstrapKoanf("", nil)).Top; got != "" {
 			t.Fatalf("Top = %q, want empty (neither node nor maintenance env)", got)
 		}
 	})

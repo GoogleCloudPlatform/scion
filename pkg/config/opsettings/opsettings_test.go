@@ -1019,34 +1019,7 @@ auto_expose_ports:
 
 // --- Env-override detection tests ---
 
-func TestEnvOverriddenLayer1Keys(t *testing.T) {
-	envKeys := []string{
-		"server.hub.admin_emails",
-		"server.database.driver",
-		"telemetry.enabled",
-		"server.hub.port",
-		"default_max_turns",
-	}
-	overridden := EnvOverriddenLayer1Keys(envKeys)
-
-	expected := map[string]bool{
-		"server.hub.admin_emails": true,
-		"telemetry.enabled":       true,
-		"default_max_turns":       true,
-	}
-
-	if len(overridden) != len(expected) {
-		t.Errorf("expected %d overridden keys, got %d: %v", len(expected), len(overridden), overridden)
-	}
-
-	for _, key := range overridden {
-		if !expected[key] {
-			t.Errorf("unexpected overridden key: %q", key)
-		}
-	}
-}
-
-func TestDetectEnvOverrides(t *testing.T) {
+func TestDetectLayer0EnvOverrides(t *testing.T) {
 	envK := koanf.New(".")
 	_ = envK.Load(confmap.Provider(map[string]interface{}{
 		"server.hub.admin_emails": []string{"env@test.com"},
@@ -1054,20 +1027,19 @@ func TestDetectEnvOverrides(t *testing.T) {
 		"telemetry.enabled":       false,
 	}, "."), nil)
 
-	overridden := DetectEnvOverrides(envK)
+	overridden := DetectLayer0EnvOverrides(envK)
 	found := make(map[string]bool)
 	for _, k := range overridden {
 		found[k] = true
 	}
-	if !found["server.hub.admin_emails"] {
-		t.Error("expected server.hub.admin_emails in overrides")
+	if found["server.hub.admin_emails"] {
+		t.Error("did not expect Layer-1 server.hub.admin_emails in Layer-0 overrides")
 	}
-	if !found["telemetry.enabled"] {
-		t.Error("expected telemetry.enabled in overrides")
+	if found["telemetry.enabled"] {
+		t.Error("did not expect Layer-1 telemetry.enabled in Layer-0 overrides")
 	}
-	// After H1 generalization, all env keys are returned (not just Layer-1).
 	if !found["server.database.driver"] {
-		t.Error("expected server.database.driver in overrides (all env keys reported)")
+		t.Error("expected Layer-0 server.database.driver in overrides")
 	}
 }
 

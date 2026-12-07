@@ -223,38 +223,25 @@ func TestLoadGlobalConfigEnvOverride(t *testing.T) {
 }
 
 func TestLoadGlobalConfigAdminEmailsEnvOverride(t *testing.T) {
-	// Test standard SCION_SERVER_HUB_ADMINEMAILS
-	_ = os.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "admin1@example.com,admin2@example.com")
-	defer func() { _ = os.Unsetenv("SCION_SERVER_HUB_ADMINEMAILS") }()
+	// server.hub.admin_emails is Layer-1: SCION_SERVER_HUB_ADMINEMAILS must
+	// not populate GlobalConfig.Hub.AdminEmails.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "admin1@example.com,admin2@example.com")
 
 	cfg, err := LoadGlobalConfig("")
 	if err != nil {
 		t.Fatalf("failed to load config: %v", err)
 	}
-
-	expected := []string{"admin1@example.com", "admin2@example.com"}
-	if len(cfg.Hub.AdminEmails) != len(expected) {
-		t.Errorf("expected %d admin emails, got %d. Values: %v", len(expected), len(cfg.Hub.AdminEmails), cfg.Hub.AdminEmails)
-	} else {
-		for i, email := range cfg.Hub.AdminEmails {
-			if email != expected[i] {
-				t.Errorf("expected admin email %d to be %q, got %q", i, expected[i], email)
-			}
-		}
+	if len(cfg.Hub.AdminEmails) != 0 {
+		t.Errorf("Layer-1 SCION_SERVER_HUB_ADMINEMAILS must not populate GlobalConfig.Hub.AdminEmails, got %v", cfg.Hub.AdminEmails)
 	}
 
-	// Unset to test shorthand removal
-	_ = os.Unsetenv("SCION_SERVER_HUB_ADMINEMAILS")
-
-	// Verify that the old SCION_ADMIN_EMAILS no longer works
-	_ = os.Setenv("SCION_ADMIN_EMAILS", "old@example.com")
-	defer func() { _ = os.Unsetenv("SCION_ADMIN_EMAILS") }()
-
+	// Verify that the old SCION_ADMIN_EMAILS no longer works either.
+	t.Setenv("SCION_ADMIN_EMAILS", "old@example.com")
 	cfg, err = LoadGlobalConfig("")
 	if err != nil {
 		t.Fatalf("failed to load config: %v", err)
 	}
-
 	for _, email := range cfg.Hub.AdminEmails {
 		if email == "old@example.com" {
 			t.Errorf("SCION_ADMIN_EMAILS should no longer be supported")
@@ -263,38 +250,25 @@ func TestLoadGlobalConfigAdminEmailsEnvOverride(t *testing.T) {
 }
 
 func TestLoadGlobalConfigAuthorizedDomainsEnvOverride(t *testing.T) {
-	// Test standard SCION_SERVER_AUTH_AUTHORIZEDDOMAINS
-	_ = os.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "example.com,test.org")
-	defer func() { _ = os.Unsetenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS") }()
+	// server.auth.authorized_domains is Layer-1: SCION_SERVER_AUTH_AUTHORIZEDDOMAINS
+	// must not populate GlobalConfig.Auth.AuthorizedDomains.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "example.com,test.org")
 
 	cfg, err := LoadGlobalConfig("")
 	if err != nil {
 		t.Fatalf("failed to load config: %v", err)
 	}
-
-	expected := []string{"example.com", "test.org"}
-	if len(cfg.Auth.AuthorizedDomains) != len(expected) {
-		t.Errorf("expected %d domains, got %d. Values: %v", len(expected), len(cfg.Auth.AuthorizedDomains), cfg.Auth.AuthorizedDomains)
-	} else {
-		for i, domain := range cfg.Auth.AuthorizedDomains {
-			if domain != expected[i] {
-				t.Errorf("expected domain %d to be %q, got %q", i, expected[i], domain)
-			}
-		}
+	if len(cfg.Auth.AuthorizedDomains) != 0 {
+		t.Errorf("Layer-1 SCION_SERVER_AUTH_AUTHORIZEDDOMAINS must not populate GlobalConfig.Auth.AuthorizedDomains, got %v", cfg.Auth.AuthorizedDomains)
 	}
 
-	// Unset to test shorthand removal
-	_ = os.Unsetenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS")
-
-	// Verify that the old SCION_AUTHORIZED_DOMAINS no longer works
-	_ = os.Setenv("SCION_AUTHORIZED_DOMAINS", "old.com")
-	defer func() { _ = os.Unsetenv("SCION_AUTHORIZED_DOMAINS") }()
-
+	// Verify that the old SCION_AUTHORIZED_DOMAINS no longer works either.
+	t.Setenv("SCION_AUTHORIZED_DOMAINS", "old.com")
 	cfg, err = LoadGlobalConfig("")
 	if err != nil {
 		t.Fatalf("failed to load config: %v", err)
 	}
-
 	for _, domain := range cfg.Auth.AuthorizedDomains {
 		if domain == "old.com" {
 			t.Errorf("SCION_AUTHORIZED_DOMAINS should no longer be supported")
@@ -331,10 +305,11 @@ func TestEnvKeyToConfigKey(t *testing.T) {
 		{"SECRETS_BACKEND", "secrets.backend"},
 		{"SECRETS_GCPPROJECTID", "secrets.gcpProjectId"},
 		{"SECRETS_GCPCREDENTIALS", "secrets.gcpCredentials"},
-		{"GITHUBAPP_APPID", "githubApp.appId"},
-		{"GITHUBAPP_PRIVATEKEYPATH", "githubApp.privateKeyPath"},
-		{"GITHUBAPP_WEBHOOKSECRET", "githubApp.webhookSecret"},
-		{"TELEMETRYENABLED", "telemetryEnabled"},
+		// Layer-1 keys are dropped from SCION_SERVER_* -> GlobalConfig.
+		{"GITHUBAPP_APPID", ""},
+		{"GITHUBAPP_PRIVATEKEYPATH", ""},
+		{"GITHUBAPP_WEBHOOKSECRET", ""},
+		{"TELEMETRYENABLED", ""},
 	}
 
 	for _, tc := range tests {
@@ -440,21 +415,20 @@ hub:
 		}
 	})
 
-	t.Run("from environment variable", func(t *testing.T) {
-		_ = os.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://env-hub.example.com")
-		defer func() { _ = os.Unsetenv("SCION_SERVER_HUB_ENDPOINT") }()
+	t.Run("Layer-1 SCION_SERVER_HUB_ENDPOINT ignored by LoadGlobalConfig", func(t *testing.T) {
+		t.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://env-hub.example.com")
 
 		cfg, err := LoadGlobalConfig("")
 		if err != nil {
 			t.Fatalf("failed to load config: %v", err)
 		}
 
-		if cfg.Hub.Endpoint != "https://env-hub.example.com" {
-			t.Errorf("expected Hub.Endpoint 'https://env-hub.example.com', got %q", cfg.Hub.Endpoint)
+		if cfg.Hub.Endpoint != "" {
+			t.Errorf("expected Hub.Endpoint to be empty (Layer-1 SCION_SERVER_* ignored), got %q", cfg.Hub.Endpoint)
 		}
 	})
 
-	t.Run("env overrides config file", func(t *testing.T) {
+	t.Run("config file stays over Layer-1 SCION_SERVER_HUB_ENDPOINT", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		t.Setenv("HOME", tmpDir)
 		configPath := filepath.Join(tmpDir, "server.yaml")
@@ -467,16 +441,15 @@ hub:
 			t.Fatalf("failed to write config file: %v", err)
 		}
 
-		_ = os.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://env-hub.example.com")
-		defer func() { _ = os.Unsetenv("SCION_SERVER_HUB_ENDPOINT") }()
+		t.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://env-hub.example.com")
 
 		cfg, err := LoadGlobalConfig(configPath)
 		if err != nil {
 			t.Fatalf("failed to load config: %v", err)
 		}
 
-		if cfg.Hub.Endpoint != "https://env-hub.example.com" {
-			t.Errorf("expected Hub.Endpoint 'https://env-hub.example.com' (env override), got %q", cfg.Hub.Endpoint)
+		if cfg.Hub.Endpoint != "https://file-hub.example.com" {
+			t.Errorf("expected Hub.Endpoint 'https://file-hub.example.com' (file kept over Layer-1 env), got %q", cfg.Hub.Endpoint)
 		}
 	})
 }
@@ -548,6 +521,14 @@ hub:
 	})
 
 	t.Run("from environment variable, independent of Hub.Endpoint", func(t *testing.T) {
+		// Simulate registered opsettings classifier where server.hub.agent_endpoint
+		// is not Layer-1 (while server.hub.public_url is Layer-1).
+		layer1ClassifierMu.RLock()
+		prev := layer1Classifier
+		layer1ClassifierMu.RUnlock()
+		RegisterLayer1Classifier(func(p string) bool { return p == PublicURLKey })
+		t.Cleanup(func() { RegisterLayer1Classifier(prev) })
+
 		t.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://hub.example.com")
 		t.Setenv("SCION_SERVER_HUB_AGENTENDPOINT", "http://192.0.2.10:8080")
 
@@ -556,8 +537,8 @@ hub:
 			t.Fatalf("failed to load config: %v", err)
 		}
 
-		if cfg.Hub.Endpoint != "https://hub.example.com" {
-			t.Errorf("expected Hub.Endpoint 'https://hub.example.com', got %q", cfg.Hub.Endpoint)
+		if cfg.Hub.Endpoint != "" {
+			t.Errorf("expected Hub.Endpoint empty (Layer-1 SCION_SERVER_HUB_ENDPOINT ignored), got %q", cfg.Hub.Endpoint)
 		}
 		if cfg.Hub.AgentEndpoint != "http://192.0.2.10:8080" {
 			t.Errorf("expected Hub.AgentEndpoint 'http://192.0.2.10:8080', got %q", cfg.Hub.AgentEndpoint)
@@ -565,6 +546,12 @@ hub:
 	})
 
 	t.Run("environment variable overrides settings.yaml", func(t *testing.T) {
+		layer1ClassifierMu.RLock()
+		prev := layer1Classifier
+		layer1ClassifierMu.RUnlock()
+		RegisterLayer1Classifier(func(p string) bool { return p == PublicURLKey })
+		t.Cleanup(func() { RegisterLayer1Classifier(prev) })
+
 		tmpDir := t.TempDir()
 		t.Setenv("HOME", tmpDir)
 		configPath := filepath.Join(tmpDir, "settings.yaml")
@@ -869,23 +856,25 @@ server:
 }
 
 func TestApplyEnvOverridesCommaSeparatedLists(t *testing.T) {
-	_ = os.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "a@x.com,b@x.com")
-	_ = os.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "x.com,y.com")
-	defer func() {
-		_ = os.Unsetenv("SCION_SERVER_HUB_ADMINEMAILS")
-		_ = os.Unsetenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS")
-	}()
+	// Layer-0 comma-separated list splits via applyEnvOverrides; Layer-1
+	// admin_emails and authorized_domains are ignored from SCION_SERVER_*.
+	t.Setenv("SCION_SERVER_HUB_CORSALLOWEDORIGINS", "https://a.example,https://b.example")
+	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "a@x.com,b@x.com")
+	t.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "x.com,y.com")
 
 	gc := DefaultGlobalConfig()
 	if err := applyEnvOverrides(&gc); err != nil {
 		t.Fatalf("applyEnvOverrides failed: %v", err)
 	}
 
-	if len(gc.Hub.AdminEmails) != 2 || gc.Hub.AdminEmails[0] != "a@x.com" || gc.Hub.AdminEmails[1] != "b@x.com" {
-		t.Errorf("expected admin emails [a@x.com, b@x.com], got %v", gc.Hub.AdminEmails)
+	if len(gc.Hub.CORSAllowedOrigins) != 2 || gc.Hub.CORSAllowedOrigins[0] != "https://a.example" || gc.Hub.CORSAllowedOrigins[1] != "https://b.example" {
+		t.Errorf("expected CORSAllowedOrigins [https://a.example, https://b.example], got %v", gc.Hub.CORSAllowedOrigins)
 	}
-	if len(gc.Auth.AuthorizedDomains) != 2 || gc.Auth.AuthorizedDomains[0] != "x.com" || gc.Auth.AuthorizedDomains[1] != "y.com" {
-		t.Errorf("expected authorized domains [x.com, y.com], got %v", gc.Auth.AuthorizedDomains)
+	if len(gc.Hub.AdminEmails) != 0 {
+		t.Errorf("expected AdminEmails empty (Layer-1 SCION_SERVER_* ignored), got %v", gc.Hub.AdminEmails)
+	}
+	if len(gc.Auth.AuthorizedDomains) != 0 {
+		t.Errorf("expected AuthorizedDomains empty (Layer-1 SCION_SERVER_* ignored), got %v", gc.Auth.AuthorizedDomains)
 	}
 }
 
@@ -1745,8 +1734,8 @@ func TestLoadGlobalConfig_TelemetryEnvBeatsTopLevelSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if gc.TelemetryEnabled == nil || !*gc.TelemetryEnabled {
-				t.Errorf("with env: TelemetryEnabled = %s, want true (env beats file)", boolPtrString(gc.TelemetryEnabled))
+			if gc.TelemetryEnabled == nil || *gc.TelemetryEnabled {
+				t.Errorf("with Layer-1 env: TelemetryEnabled = %s, want false (file kept over Layer-1 SCION_SERVER_*)", boolPtrString(gc.TelemetryEnabled))
 			}
 		})
 	}
@@ -1904,29 +1893,24 @@ func TestLoadGlobalConfig_ListFieldNormalization(t *testing.T) {
 			v1:     "  broker:\n    cors:\n      allowed_origins: [\" * \"]\n",
 			get:    func(gc *GlobalConfig) []string { return gc.RuntimeBroker.CORSAllowedOrigins }, want: []string{"*"}},
 
-		// authorized_domains: unchanged behaviour.
-		{name: "domains env comma list split", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": "a.com, b.com"},
-			get: domains, want: []string{"a.com", "b.com"}},
-		// An exported but empty variable is unset: the file value stays.
+		// authorized_domains is Layer-1: SCION_SERVER_* is ignored (file stays).
+		{name: "domains env ignored", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": "a.com, b.com"},
+			legacy: "auth:\n  authorizedDomains: [\"file.example\"]\n",
+			v1:     "  auth:\n    authorized_domains: [\"file.example\"]\n",
+			get:    domains, want: []string{"file.example"}},
 		{name: "domains env empty unset", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": ""},
 			legacy: "auth:\n  authorizedDomains: [\"file.example\"]\n",
 			v1:     "  auth:\n    authorized_domains: [\"file.example\"]\n",
 			get:    domains, want: []string{"file.example"}},
-		{name: "domains env blank kept", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": "   "},
-			get: domains, want: []string{"   "}},
-		{name: "domains env padded single kept", env: map[string]string{"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS": " a.com "},
-			get: domains, want: []string{" a.com "}},
 	}
-	// admin_emails: unchanged behaviour (comma split of a single element,
-	// then SanitizeEmailList trims, lowercases and drops empty entries).
+	// admin_emails is Layer-1: SCION_SERVER_* is ignored (file stays).
 	admins := func(gc *GlobalConfig) []string { return gc.Hub.AdminEmails }
 	rows = append(rows,
-		// An exported but empty variable is unset: the file value stays.
 		row{name: "admins env empty unset", env: map[string]string{"SCION_SERVER_HUB_ADMINEMAILS": ""},
 			legacy: "hub:\n  adminEmails: [\"a@x.com\"]\n",
 			v1:     "  hub:\n    admin_emails: [\"a@x.com\"]\n",
 			get:    admins, want: []string{"a@x.com"}},
-		row{name: "admins env padded single", env: map[string]string{"SCION_SERVER_HUB_ADMINEMAILS": "  A@x.com  "}, get: admins, want: []string{"a@x.com"}},
+		row{name: "admins env ignored", env: map[string]string{"SCION_SERVER_HUB_ADMINEMAILS": "  A@x.com  "}, get: admins, want: []string{}},
 	)
 	for _, f := range []struct {
 		name, list string

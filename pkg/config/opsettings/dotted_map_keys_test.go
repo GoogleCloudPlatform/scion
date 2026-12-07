@@ -140,7 +140,7 @@ telemetry:
 		t.Fatal(err)
 	}
 
-	k := config.LoadBootstrapKoanf()
+	k := config.LoadServerSeedBootstrapKoanf("", nil)
 	seeded, err := ExtractSectionFromKoanf(k, "telemetry")
 	if err != nil {
 		t.Fatalf("ExtractSectionFromKoanf: %v", err)

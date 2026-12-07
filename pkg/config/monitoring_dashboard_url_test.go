@@ -108,12 +108,12 @@ func TestValidateMonitoringDashboardURL(t *testing.T) {
 	}
 }
 
-// The env var names in the docs and the schema map to the registry key.
+// Layer-1 key: SCION_SERVER_* is ignored by LoadEnvKoanf while SCION_SEED_* maps to the registry key.
 func TestMonitoringDashboardURLEnvKeys(t *testing.T) {
 	t.Setenv("SCION_SERVER_HUB_MONITORINGDASHBOARDURL", "https://env.example.com/d")
 	t.Setenv("SCION_SEED_SERVER_HUB_MONITORINGDASHBOARDURL", "https://seed.example.com/d")
-	if got := LoadEnvKoanf().String(MonitoringDashboardURLKey); got != "https://env.example.com/d" {
-		t.Errorf("SCION_SERVER_HUB_MONITORINGDASHBOARDURL -> %q, want the env value", got)
+	if got := LoadEnvKoanf().String(MonitoringDashboardURLKey); got != "" {
+		t.Errorf("SCION_SERVER_HUB_MONITORINGDASHBOARDURL -> %q, want empty (Layer-1 dropped)", got)
 	}
 	if got := LoadSeedEnvKoanf().String(MonitoringDashboardURLKey); got != "https://seed.example.com/d" {
 		t.Errorf("SCION_SEED_SERVER_HUB_MONITORINGDASHBOARDURL -> %q, want the seed value", got)

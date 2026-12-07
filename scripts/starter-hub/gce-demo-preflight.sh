@@ -240,26 +240,19 @@ else
         check_pass "SCION_IMAGE_REGISTRY"
     fi
 
-    val=$(get_env_value SCION_SERVER_HUB_ENDPOINT "${HUB_ENV_FILE}")
-    if [[ -z "$val" ]]; then
-        check_warn "SCION_SERVER_HUB_ENDPOINT is not set (optional — see hub.env.sample)"
-    else
-        check_pass "SCION_SERVER_HUB_ENDPOINT"
-    fi
-
-    # Seed vars — accept the SCION_SEED_SERVER_ name or the older
-    # SCION_SERVER_ name; the warning reports the SEED name.
-    for suffix in AUTH_AUTHORIZEDDOMAINS HUB_ADMINEMAILS; do
+    # Layer-1 operational settings must use SCION_SEED_SERVER_* (not SCION_SERVER_*).
+    for suffix in HUB_ENDPOINT AUTH_AUTHORIZEDDOMAINS HUB_ADMINEMAILS; do
         seed_var="SCION_SEED_SERVER_${suffix}"
         old_var="SCION_SERVER_${suffix}"
+        old_val=$(get_env_value "$old_var" "${HUB_ENV_FILE}")
+        if [[ -n "$old_val" ]]; then
+            check_fail "${old_var} sets a Hub operational (Layer-1) setting and is no longer accepted on hub processes" \
+                "Rename ${old_var} to ${seed_var} in ${HUB_ENV_FILE}"
+            continue
+        fi
         val=$(get_env_value "$seed_var" "${HUB_ENV_FILE}")
         if [[ -n "$val" ]]; then
             check_pass "${seed_var}"
-            continue
-        fi
-        val=$(get_env_value "$old_var" "${HUB_ENV_FILE}")
-        if [[ -n "$val" ]]; then
-            check_pass "${old_var} (older name; ${seed_var} is preferred)"
         else
             check_warn "${seed_var} is not set (optional — see hub.env.sample)"
         fi

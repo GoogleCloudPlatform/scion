@@ -763,8 +763,8 @@ func TestLoadGlobalConfig_CanaryNeverEchoedAcrossAllFailurePaths(t *testing.T) {
 			assert.NotContains(t, err.Error(), canary, "error text must never contain canary")
 			assert.NotContains(t, logBuf.String(), canary, "log output must never contain canary")
 
-			_ = LoadBootstrapKoanfWithConfigPath(globalDir)
-			_ = LoadFileOnlyKoanf()
+			_ = LoadServerSeedBootstrapKoanf(globalDir, nil)
+			_ = LoadFileOnlyKoanf("")
 			assert.NotContains(t, logBuf.String(), canary, "bootstrap/file-only koanf log output must never contain canary")
 		})
 	}
@@ -786,8 +786,8 @@ func TestLoadGlobalConfig_CanaryNeverEchoedAcrossAllFailurePaths(t *testing.T) {
 			prevLogger := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
 
-			_ = LoadBootstrapKoanfWithConfigPath(globalDir)
-			_ = LoadFileOnlyKoanf()
+			_ = LoadServerSeedBootstrapKoanf(globalDir, nil)
+			_ = LoadFileOnlyKoanf("")
 			slog.SetDefault(prevLogger)
 
 			assert.Contains(t, logBuf.String(), "failed to load settings file")
