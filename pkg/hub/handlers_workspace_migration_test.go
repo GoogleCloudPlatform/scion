@@ -173,14 +173,14 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	// Enable hub.workspace_migration experiment.
 	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
 
-	// 2. Reject unsupported reincarnate scope in slice 1 with 400.
+	// 2. Reject invalid reincarnate scope with 400.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode":  "clone-per-agent",
 		"gitRemote":   "https://github.com/org/repo",
-		"reincarnate": "running",
+		"reincarnate": "bogus",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("reincarnate=running: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("reincarnate=bogus: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	// 3. Dry-run returns 200 with preflight checks and creates no migration row.
@@ -2388,5 +2388,487 @@ func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
 	}
 	if _, err := s.GetActiveProjectWorkspaceMigration(ctx, projAttn.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("claim not released after abandon: err=%v", err)
+	}
+}
+
+// perAgentFailDispatcher wraps reincarnateTestDispatcher to inject a start
+// failure for one specific agent ID while succeeding for all others.
+type perAgentFailDispatcher struct {
+	*reincarnateTestDispatcher
+	failStartAgentID string
+	failStartErr     error
+}
+
+func (d *perAgentFailDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
+	if agent != nil && agent.ID == d.failStartAgentID && d.failStartErr != nil {
+		return d.failStartErr
+	}
+	return d.reincarnateTestDispatcher.DispatchAgentStart(ctx, agent, task, resume)
+}
+
+func setupBatchReincarnateBrokerAndProject(t *testing.T, srv *Server, s store.Store, shareRoot, slug string) (*store.Project, *store.RuntimeBroker, string) {
+	t.Helper()
+	ctx := context.Background()
+
+	broker := &store.RuntimeBroker{
+		ID:           uuid.New().String(),
+		Name:         "broker-" + slug,
+		Slug:         "broker-" + slug,
+		Status:       store.BrokerStatusOnline,
+		Endpoint:     "http://127.0.0.1:9999",
+		Capabilities: &store.BrokerCapabilities{Sync: true, Attach: true, Reprovision: true},
+	}
+	if err := s.CreateRuntimeBroker(ctx, broker); err != nil {
+		t.Fatalf("CreateRuntimeBroker: %v", err)
+	}
+	srv.SetEmbeddedBrokerID(broker.ID)
+
+	proj := &store.Project{
+		ID:                     uuid.New().String(),
+		Name:                   "Project " + slug,
+		Slug:                   slug,
+		DefaultRuntimeBrokerID: broker.ID,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}); err != nil {
+		t.Fatalf("AddProjectProvider: %v", err)
+	}
+
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "hello.txt"), []byte("from shared workspace"), 0o644); err != nil {
+		t.Fatalf("write hello.txt: %v", err)
+	}
+	return proj, broker, wsDir
+}
+
+func TestProjectWorkspaceMigration_BatchReincarnate(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	srv.workspaceMigrateSupportedRuntimes = map[string]bool{"docker": true}
+	srv.workspaceMigrateTestHostOS = "linux"
+	srv.workspaceMigrateReincarnatePollInterval = 5 * time.Millisecond
+
+	baseDisp := &reincarnateTestDispatcher{}
+	disp := &perAgentFailDispatcher{reincarnateTestDispatcher: baseDisp}
+	srv.SetDispatcher(disp)
+
+	// --- Scenario A: reincarnate=running + custom preserveAs + post-migration stopped agent reincarnate ---
+	projA, brokerA, wsDirA := setupBatchReincarnateBrokerAndProject(t, srv, s, shareRoot, "batch-reinc-a")
+	oldStart := time.Now().UTC().Add(-time.Hour)
+
+	agRun1 := &store.Agent{
+		ID:              uuid.New().String(),
+		Slug:            "runner-1",
+		Name:            "runner-1",
+		ProjectID:       projA.ID,
+		RuntimeBrokerID: brokerA.ID,
+		Runtime:         "docker",
+		Phase:           string(state.PhaseRunning),
+		Generation:      1,
+		StartedAt:       oldStart,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDirA,
+			Image:     "scion-agent:test",
+		},
+	}
+	agRun2 := &store.Agent{
+		ID:              uuid.New().String(),
+		Slug:            "runner-2",
+		Name:            "runner-2",
+		ProjectID:       projA.ID,
+		RuntimeBrokerID: brokerA.ID,
+		Runtime:         "docker",
+		Phase:           string(state.PhaseRunning),
+		Generation:      1,
+		StartedAt:       oldStart,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDirA,
+			Image:     "scion-agent:test",
+		},
+	}
+	agStopped := &store.Agent{
+		ID:              uuid.New().String(),
+		Slug:            "sleeper-1",
+		Name:            "sleeper-1",
+		ProjectID:       projA.ID,
+		RuntimeBrokerID: brokerA.ID,
+		Runtime:         "docker",
+		Phase:           string(state.PhaseStopped),
+		Generation:      1,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDirA,
+			Image:     "scion-agent:test",
+		},
+	}
+	for _, ag := range []*store.Agent{agRun1, agRun2, agStopped} {
+		if err := s.CreateAgent(ctx, ag); err != nil {
+			t.Fatalf("CreateAgent %s: %v", ag.Slug, err)
+		}
+	}
+
+	// Experiment OFF -> POST .../{mid}/reincarnate returns 404.
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/workspace-migrations/"+uuid.New().String()+"/reincarnate", map[string]any{
+		"scope": "running",
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST reincarnate while experiment off: status = %d, want 404", rec.Code)
+	}
+
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	// Migrate with reincarnate=running and custom preserveAs="legacy-ws".
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/workspace-migrations", map[string]any{
+		"targetMode":  "clone-per-agent",
+		"gitRemote":   "https://github.com/org/repo",
+		"preserveAs":  "legacy-ws",
+		"reincarnate": "running",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate(reincarnate=running): status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var migResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &migResp); err != nil {
+		t.Fatalf("decode migResp: %v", err)
+	}
+	if migResp.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("migration state = %q, want completed (error=%s: %s)", migResp.Migration.State, migResp.Migration.ErrorCode, migResp.Migration.ErrorDetail)
+	}
+	if migResp.Migration.StaleAgentCount != 0 {
+		t.Fatalf("staleAgentCount = %d, want 0", migResp.Migration.StaleAgentCount)
+	}
+	if len(migResp.Migration.Reincarnations) != 2 {
+		t.Fatalf("reincarnations len = %d, want 2: %+v", len(migResp.Migration.Reincarnations), migResp.Migration.Reincarnations)
+	}
+
+	// Both running agents became generation 2 on a clone with the exact handoff note.
+	for _, r := range migResp.Migration.Reincarnations {
+		if r.Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted || r.ReincarnationID == "" {
+			t.Fatalf("unexpected reincarnation entry: %+v", r)
+		}
+		ag := waitForAgentGeneration(t, s, r.AgentID, 2)
+		if ag.AppliedConfig == nil || ag.AppliedConfig.GitClone == nil || ag.AppliedConfig.Workspace != "" {
+			t.Fatalf("agent %s applied_config not clone-per-agent: %+v", ag.Slug, ag.AppliedConfig)
+		}
+		reincRec, err := s.GetAgentReincarnation(ctx, r.ReincarnationID)
+		if err != nil {
+			t.Fatalf("GetAgentReincarnation %s: %v", r.ReincarnationID, err)
+		}
+		wantNote := workspacemigrate.HandoffNote("legacy-ws", ag.Slug)
+		if reincRec.Handoff != wantNote {
+			t.Fatalf("agent %s handoff:\n got: %q\nwant: %q", ag.Slug, reincRec.Handoff, wantNote)
+		}
+	}
+
+	// Pre-existing stopped agent was NOT reincarnated by scope=running, stays gen 1,
+	// and CAN be reincarnated after migration via POST .../{mid}/reincarnate {scope: "all"}.
+	stoppedAfterMig, err := s.GetAgent(ctx, agStopped.ID)
+	if err != nil || stoppedAfterMig.Generation != 1 {
+		t.Fatalf("stopped agent after scope=running: gen=%d err=%v, want 1", stoppedAfterMig.Generation, err)
+	}
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/workspace-migrations/"+migResp.Migration.ID+"/reincarnate", map[string]any{
+		"scope": "all",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST reincarnate(all): status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	_ = waitForAgentGeneration(t, s, agStopped.ID, 2)
+
+	// Route validation checks on POST .../{mid}/reincarnate: 405 on GET, 400 on scope=none, 404 on unknown mid.
+	if rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/workspace-migrations/"+migResp.Migration.ID+"/reincarnate", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET reincarnate: status = %d, want 405", rec.Code)
+	}
+	if rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/workspace-migrations/"+migResp.Migration.ID+"/reincarnate", map[string]any{"scope": "none"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST reincarnate(none): status = %d, want 400", rec.Code)
+	}
+	if rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/workspace-migrations/"+uuid.New().String()+"/reincarnate", map[string]any{"scope": "running"}); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST reincarnate(unknown mid): status = %d, want 404", rec.Code)
+	}
+
+	// --- Scenario B: injected reincarnation failure -> completed_with_warnings, project stays migrated ---
+	projB, brokerB, wsDirB := setupBatchReincarnateBrokerAndProject(t, srv, s, shareRoot, "batch-reinc-b")
+	agGood := &store.Agent{
+		ID: uuid.New().String(), Slug: "good-agent", Name: "good-agent",
+		ProjectID: projB.ID, RuntimeBrokerID: brokerB.ID, Runtime: "docker",
+		Phase: string(state.PhaseRunning), Generation: 1, StartedAt: oldStart,
+		AppliedConfig: &store.AgentAppliedConfig{Workspace: wsDirB, Image: "scion-agent:test"},
+	}
+	agFail := &store.Agent{
+		ID: uuid.New().String(), Slug: "bad-agent", Name: "bad-agent",
+		ProjectID: projB.ID, RuntimeBrokerID: brokerB.ID, Runtime: "docker",
+		Phase: string(state.PhaseRunning), Generation: 1, StartedAt: oldStart,
+		AppliedConfig: &store.AgentAppliedConfig{Workspace: wsDirB, Image: "scion-agent:test"},
+	}
+	for _, ag := range []*store.Agent{agGood, agFail} {
+		if err := s.CreateAgent(ctx, ag); err != nil {
+			t.Fatalf("CreateAgent %s: %v", ag.Slug, err)
+		}
+	}
+	disp.failStartAgentID = agFail.ID
+	disp.failStartErr = errors.New("injected start failure")
+	t.Cleanup(func() {
+		disp.failStartAgentID = ""
+		disp.failStartErr = nil
+	})
+
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projB.ID+"/workspace-migrations", map[string]any{
+		"targetMode":  "clone-per-agent",
+		"gitRemote":   "https://github.com/org/repo",
+		"reincarnate": "running",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate(partial fail): status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var migBResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &migBResp); err != nil {
+		t.Fatalf("decode migBResp: %v", err)
+	}
+	if migBResp.Migration.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("migration B state = %q, want completed_with_warnings", migBResp.Migration.State)
+	}
+	if !strings.Contains(migBResp.Migration.ErrorDetail, "bad-agent") {
+		t.Fatalf("migration B errorDetail = %q, want bad-agent", migBResp.Migration.ErrorDetail)
+	}
+	// Project stays migrated (no rollback).
+	projBAfter, err := s.GetProject(ctx, projB.ID)
+	if err != nil || projBAfter.SharingMode() != store.SharingModeClonePerAgent {
+		t.Fatalf("project B after partial failure: mode=%q err=%v, want clone-per-agent", projBAfter.SharingMode(), err)
+	}
+	disp.failStartAgentID = ""
+	disp.failStartErr = nil
+
+	// --- Scenario C: per-agent permission skip (skipped and reported, not failed) + follow-up /reincarnate ---
+	projC, brokerC, wsDirC := setupBatchReincarnateBrokerAndProject(t, srv, s, shareRoot, "batch-reinc-c")
+	updaterID := tid("wm-reinc-updater")
+	otherID := tid("wm-reinc-other")
+	viewerID := tid("wm-reinc-viewer")
+	createTestUserWithRole(t, s, updaterID, updaterID+"@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	createTestUserWithRole(t, s, otherID, otherID+"@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	createTestUserWithRole(t, s, viewerID, viewerID+"@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	ensureHubMembership(ctx, s, updaterID)
+	ensureHubMembership(ctx, s, otherID)
+	ensureHubMembership(ctx, s, viewerID)
+
+	// Grant updaterID project.update on projC via a custom project role (without agent.lifecycle on other users' agents).
+	updRole, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          uuid.New().String(),
+		Name:        "wm-project-updater-" + tid("r"),
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "project.update"},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoleDefinition: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: updRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      updaterID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projC.ID,
+		CreatedBy:        updaterID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding: %v", err)
+	}
+	// Give otherID project-member on projC so agForeign is in good standing
+	// when the admin reincarnates it, while updaterID still lacks agent.lifecycle on it.
+	memberRD, err := s.GetRoleDefinitionByName(ctx, "project-member", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName project-member: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: memberRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      otherID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projC.ID,
+		CreatedBy:        otherID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding(otherID): %v", err)
+	}
+	updaterToken, _, _, err := srv.userTokenService.GenerateTokenPair(updaterID, updaterID+"@example.com", "Updater", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(updater): %v", err)
+	}
+	nonUpdaterToken, _, _, err := srv.userTokenService.GenerateTokenPair(viewerID, viewerID+"@example.com", "Viewer", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(viewer): %v", err)
+	}
+
+	agOwned := &store.Agent{
+		ID: uuid.New().String(), Slug: "owned-agent", Name: "owned-agent",
+		ProjectID: projC.ID, RuntimeBrokerID: brokerC.ID, Runtime: "docker",
+		Phase: string(state.PhaseRunning), Generation: 1, StartedAt: oldStart,
+		OwnerID: updaterID, CreatedBy: updaterID,
+		AppliedConfig: &store.AgentAppliedConfig{Workspace: wsDirC, Image: "scion-agent:test"},
+	}
+	agForeign := &store.Agent{
+		ID: uuid.New().String(), Slug: "foreign-agent", Name: "foreign-agent",
+		ProjectID: projC.ID, RuntimeBrokerID: brokerC.ID, Runtime: "docker",
+		Phase: string(state.PhaseRunning), Generation: 1, StartedAt: oldStart,
+		OwnerID: otherID, CreatedBy: otherID,
+		AppliedConfig: &store.AgentAppliedConfig{Workspace: wsDirC, Image: "scion-agent:test"},
+	}
+	for _, ag := range []*store.Agent{agOwned, agForeign} {
+		if err := s.CreateAgent(ctx, ag); err != nil {
+			t.Fatalf("CreateAgent %s: %v", ag.Slug, err)
+		}
+	}
+
+	rec = doRequestWithToken(t, srv, updaterToken, http.MethodPost, "/api/v1/projects/"+projC.ID+"/workspace-migrations", map[string]any{
+		"targetMode":  "clone-per-agent",
+		"gitRemote":   "https://github.com/org/repo",
+		"reincarnate": "running",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate(permission skip): status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var migCResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &migCResp); err != nil {
+		t.Fatalf("decode migCResp: %v", err)
+	}
+	// Skipped agents are NOT failures: state is completed, agOwned completed, agForeign skipped.
+	if migCResp.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("migration C state = %q, want completed (error=%s: %s)", migCResp.Migration.State, migCResp.Migration.ErrorCode, migCResp.Migration.ErrorDetail)
+	}
+	outcomes := map[string]store.WorkspaceMigrationReincarnation{}
+	for _, r := range migCResp.Migration.Reincarnations {
+		outcomes[r.AgentID] = r
+	}
+	if outcomes[agOwned.ID].Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted {
+		t.Fatalf("agOwned outcome = %+v, want completed", outcomes[agOwned.ID])
+	}
+	if outcomes[agForeign.ID].Outcome != store.WorkspaceMigrationReincarnationOutcomeSkipped {
+		t.Fatalf("agForeign outcome = %+v, want skipped", outcomes[agForeign.ID])
+	}
+
+	// GET .../latest exposes staleAgentCount=1 and staleAgentIds=[agForeign.ID].
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projC.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET latest C: status = %d, want 200", rec.Code)
+	}
+	var latestC struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &latestC); err != nil {
+		t.Fatalf("decode latestC: %v", err)
+	}
+	if latestC.Migration.StaleAgentCount != 1 || len(latestC.Migration.StaleAgentIDs) != 1 || latestC.Migration.StaleAgentIDs[0] != agForeign.ID {
+		t.Fatalf("latestC stale = (%d, %v), want (1, [%s])", latestC.Migration.StaleAgentCount, latestC.Migration.StaleAgentIDs, agForeign.ID)
+	}
+
+	// Non-updater user gets 403 on POST .../{mid}/reincarnate.
+	if rec := doRequestWithToken(t, srv, nonUpdaterToken, http.MethodPost, "/api/v1/projects/"+projC.ID+"/workspace-migrations/"+migCResp.Migration.ID+"/reincarnate", map[string]any{"scope": "running"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST reincarnate as non-updater: status = %d, want 403", rec.Code)
+	}
+
+	// Admin calls POST .../{mid}/reincarnate {scope: "running"} -> reincarnates agForeign and clears stale count.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projC.ID+"/workspace-migrations/"+migCResp.Migration.ID+"/reincarnate", map[string]any{
+		"scope": "running",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST reincarnate as admin: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var afterAdmin struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &afterAdmin); err != nil {
+		t.Fatalf("decode afterAdmin: %v", err)
+	}
+	if afterAdmin.Migration.StaleAgentCount != 0 {
+		t.Fatalf("afterAdmin staleAgentCount = %d, want 0", afterAdmin.Migration.StaleAgentCount)
+	}
+	_ = waitForAgentGeneration(t, s, agForeign.ID, 2)
+}
+
+func waitForAgentGeneration(t *testing.T, s store.Store, agentID string, wantGen int) *store.Agent {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(time.Second)
+	var last *store.Agent
+	for {
+		ag, err := s.GetAgent(ctx, agentID)
+		if err != nil {
+			t.Fatalf("GetAgent %s: %v", agentID, err)
+		}
+		last = ag
+		if ag.Generation == wantGen && ag.ReincarnationState == store.ReincarnationStateNone {
+			return ag
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent %s did not reach generation=%d reincarnation_state=none within 1s (got gen=%d state=%q)",
+				ag.Slug, wantGen, last.Generation, last.ReincarnationState)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestClassifyReincarnateHTTPError_NonPermission403IsFailed(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		body        string
+		wantOutcome string
+	}{
+		{
+			name:        "caller permission forbidden code is skipped",
+			status:      http.StatusForbidden,
+			body:        `{"error":{"code":"` + ErrCodeForbidden + `","message":"missing agent.lifecycle"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeSkipped,
+		},
+		{
+			name:        "caller permission empty code 403 is skipped",
+			status:      http.StatusForbidden,
+			body:        `{"message":"forbidden"}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeSkipped,
+		},
+		{
+			name:        "broker policy admin_managed_only 403 is failed",
+			status:      http.StatusForbidden,
+			body:        `{"error":{"code":"` + ErrCodeBrokerPolicyAdminManagedOnly + `","message":"broker is admin-managed only"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+		},
+		{
+			name:        "identity_assign_denied 403 is failed",
+			status:      http.StatusForbidden,
+			body:        `{"error":{"code":"` + ErrCodeIdentityAssignDenied + `","message":"GCP service account not admissible"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+		},
+		{
+			name:        "conflict 409 is failed",
+			status:      http.StatusConflict,
+			body:        `{"error":{"code":"conflict","message":"already pending"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outcome, detail := classifyReincarnateHTTPError(tc.status, []byte(tc.body))
+			if outcome != tc.wantOutcome {
+				t.Fatalf("outcome = %q, want %q (detail=%q)", outcome, tc.wantOutcome, detail)
+			}
+			if detail == "" {
+				t.Fatal("expected non-empty detail")
+			}
+		})
 	}
 }

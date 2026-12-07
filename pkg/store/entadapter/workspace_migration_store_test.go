@@ -19,12 +19,16 @@ package entadapter_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -478,4 +482,253 @@ func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
 	); err != nil || ok {
 		t.Fatalf("second TransitionNeedsAttention = (%v, %v), want (false, nil)", ok, err)
 	}
+}
+
+func TestProjectWorkspaceMigrationStore_StartReincarnationCASAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "CAS Reincarnate Project",
+		Slug: "cas-reinc-proj",
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        "https://github.com/org/repo",
+		DefaultBranch:    "main",
+		PreserveAs:       "orig-workspace",
+		State:            store.WorkspaceMigrationStateCompleted,
+		Step:             store.WorkspaceMigrationStateCompleted,
+		ReincarnateScope: "none",
+		CompletedAt:      &now,
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+
+	// Wrong project returns ErrNotFound.
+	leaseExp := time.Now().UTC().Add(30 * time.Second)
+	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, uuid.New().String(), mig.ID, "running", now, now.Add(-time.Hour), "replica-a:1", leaseExp); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("wrong project err = %v, want ErrNotFound", err)
+	}
+
+	// 5 concurrent CAS attempts: exactly 1 must win and 4 must get ErrVersionConflict.
+	const callers = 5
+	var wins, conflicts atomic.Int32
+	var winnerOwner string
+	var winMu sync.Mutex
+	startCh := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			owner := fmt.Sprintf("replica-a:%d", idx)
+			callNow := time.Now().UTC()
+			res, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", callNow, callNow.Add(-11*time.Minute), owner, callNow.Add(30*time.Second))
+			if err == nil {
+				wins.Add(1)
+				winMu.Lock()
+				winnerOwner = res.LeaseOwner
+				winMu.Unlock()
+			} else if errors.Is(err, store.ErrVersionConflict) {
+				conflicts.Add(1)
+			} else {
+				t.Errorf("unexpected CAS error: %v", err)
+			}
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+
+	if wins.Load() != 1 || conflicts.Load() != callers-1 {
+		t.Fatalf("concurrent CAS: wins=%d conflicts=%d, want 1 and %d", wins.Load(), conflicts.Load(), callers-1)
+	}
+
+	// Fresh reincarnating row with live lease must reject takeover with ErrVersionConflict.
+	checkNow := time.Now().UTC()
+	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", checkNow, checkNow.Add(-11*time.Minute), "replica-b:1", checkNow.Add(30*time.Second)); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("fresh reincarnating takeover err = %v, want ErrVersionConflict", err)
+	}
+
+	// UpdateOwnedProjectWorkspaceMigration fences reincarnations writes on lease_owner.
+	recs := []store.WorkspaceMigrationReincarnation{{AgentID: "ag-1", ReincarnationID: "r-1", Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}}
+	if ok, err := cs.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, "wrong-owner", store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateReincarnating, Step: store.WorkspaceMigrationStateReincarnating,
+		CompletedAt: &now, SetReincarnations: true, Reincarnations: recs,
+	}); err != nil || ok {
+		t.Fatalf("UpdateOwned with wrong owner = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := cs.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, winnerOwner, store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateReincarnating, Step: store.WorkspaceMigrationStateReincarnating,
+		CompletedAt: &now, SetReincarnations: true, Reincarnations: recs,
+	}); err != nil || !ok {
+		t.Fatalf("UpdateOwned with winner owner = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Expire the lease directly to simulate a crashed worker; takeover must succeed.
+	migUID := uuid.MustParse(mig.ID)
+	expiredAt := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	if _, err := client.ProjectWorkspaceMigration.Update().
+		Where(projectworkspacemigration.IDEQ(migUID)).
+		SetLeaseExpiresAt(expiredAt).
+		Save(ctx); err != nil {
+		t.Fatalf("expire lease_expires_at: %v", err)
+	}
+	recNow := time.Now().UTC()
+	recovered, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", recNow, recNow.Add(-11*time.Minute), "replica-b:2", recNow.Add(30*time.Second))
+	if err != nil {
+		t.Fatalf("expired-lease reincarnating takeover err = %v, want nil", err)
+	}
+	if recovered.State != store.WorkspaceMigrationStateReincarnating || recovered.ReincarnateScope != "all" || recovered.LeaseOwner != "replica-b:2" {
+		t.Fatalf("recovered = %+v, want reincarnating/all/replica-b:2", recovered)
+	}
+
+	// Nil-lease abandoned row with backdated updated_at must also be taken over cleanly.
+	abandonedAt := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Microsecond)
+	if _, err := client.ProjectWorkspaceMigration.Update().
+		Where(projectworkspacemigration.IDEQ(migUID)).
+		ClearLeaseExpiresAt().
+		SetUpdatedAt(abandonedAt).
+		Save(ctx); err != nil {
+		t.Fatalf("backdate updated_at: %v", err)
+	}
+	nilNow := time.Now().UTC()
+	recoveredNilLease, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", nilNow, nilNow.Add(-11*time.Minute), "replica-c:3", nilNow.Add(30*time.Second))
+	if err != nil {
+		t.Fatalf("nil-lease abandoned takeover err = %v, want nil", err)
+	}
+	if recoveredNilLease.LeaseOwner != "replica-c:3" || !recoveredNilLease.UpdatedAt.After(abandonedAt) {
+		t.Fatalf("recoveredNilLease = %+v, want replica-c:3 with refreshed UpdatedAt", recoveredNilLease)
+	}
+}
+
+func TestProjectWorkspaceMigrationStore_ReincarnatingLeaseRenewalAndValidation(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "reincarnate-renew-proj",
+		Slug:      "reincarnate-renew-proj",
+		GitRemote: "https://github.com/org/reincarnate-renew",
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mig := &store.ProjectWorkspaceMigration{
+		ID:               uuid.New().String(),
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        proj.GitRemote,
+		DefaultBranch:    "main",
+		PreserveAs:       "shared-workspace-pre-migration",
+		State:            store.WorkspaceMigrationStateCompleted,
+		Step:             store.WorkspaceMigrationStateCompleted,
+		ReincarnateScope: "none",
+		CompletedAt:      &now,
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+
+	t.Run("empty leaseOwner rejected with ErrInvalidInput", func(t *testing.T) {
+		if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", now, now.Add(-11*time.Minute), "", now.Add(30*time.Second)); !errors.Is(err, store.ErrInvalidInput) {
+			t.Fatalf("empty leaseOwner err = %v, want ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("reincarnating lease renewal and reconciler exclusion", func(t *testing.T) {
+		mig2 := &store.ProjectWorkspaceMigration{
+			ID:               uuid.New().String(),
+			ProjectID:        proj.ID,
+			FromMode:         string(store.SharingModeSharedPlain),
+			ToMode:           string(store.SharingModeClonePerAgent),
+			GitRemote:        proj.GitRemote,
+			DefaultBranch:    "main",
+			PreserveAs:       "shared-workspace-pre-migration",
+			State:            store.WorkspaceMigrationStateCompleted,
+			Step:             store.WorkspaceMigrationStateCompleted,
+			ReincarnateScope: "none",
+			CompletedAt:      &now,
+		}
+		if err := cs.CreateProjectWorkspaceMigration(ctx, mig2); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+
+		// Transition into reincarnating with an active lease.
+		initialExp := now.Add(30 * time.Second)
+		started, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig2.ID, "running", now, now.Add(-11*time.Minute), "worker-1", initialExp)
+		if err != nil {
+			t.Fatalf("StartProjectWorkspaceMigrationReincarnation: %v", err)
+		}
+		if started.State != store.WorkspaceMigrationStateReincarnating {
+			t.Fatalf("state = %q, want reincarnating", started.State)
+		}
+
+		// Renew with matching owner on a reincarnating row must succeed and advance lease_expires_at.
+		extendedExp := initialExp.Add(45 * time.Second)
+		ok, err := cs.RenewProjectWorkspaceMigrationLease(ctx, mig2.ID, "worker-1", extendedExp)
+		if err != nil || !ok {
+			t.Fatalf("RenewProjectWorkspaceMigrationLease(matching owner) = (%v, %v), want (true, nil)", ok, err)
+		}
+		got, err := cs.GetProjectWorkspaceMigration(ctx, mig2.ID)
+		if err != nil {
+			t.Fatalf("GetProjectWorkspaceMigration: %v", err)
+		}
+		if got.LeaseExpiresAt == nil || !got.LeaseExpiresAt.Equal(extendedExp) {
+			t.Fatalf("LeaseExpiresAt = %v, want %v", got.LeaseExpiresAt, extendedExp)
+		}
+
+		// Renew with mismatched owner must return false and leave lease_expires_at unchanged.
+		ok, err = cs.RenewProjectWorkspaceMigrationLease(ctx, mig2.ID, "worker-other", extendedExp.Add(time.Minute))
+		if err != nil || ok {
+			t.Fatalf("RenewProjectWorkspaceMigrationLease(wrong owner) = (%v, %v), want (false, nil)", ok, err)
+		}
+		gotAfterMismatch, err := cs.GetProjectWorkspaceMigration(ctx, mig2.ID)
+		if err != nil {
+			t.Fatalf("GetProjectWorkspaceMigration: %v", err)
+		}
+		if gotAfterMismatch.LeaseExpiresAt == nil || !gotAfterMismatch.LeaseExpiresAt.Equal(extendedExp) {
+			t.Fatalf("LeaseExpiresAt after mismatch = %v, want %v", gotAfterMismatch.LeaseExpiresAt, extendedExp)
+		}
+
+		// Expire the reincarnating row's lease: ListExpired and Acquire must still ignore it.
+		migUID := uuid.MustParse(mig2.ID)
+		expiredAt := now.Add(-5 * time.Minute)
+		if _, err := client.ProjectWorkspaceMigration.Update().
+			Where(projectworkspacemigration.IDEQ(migUID)).
+			SetLeaseExpiresAt(expiredAt).
+			Save(ctx); err != nil {
+			t.Fatalf("expire reincarnating lease: %v", err)
+		}
+
+		expired, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now)
+		if err != nil {
+			t.Fatalf("ListExpiredProjectWorkspaceMigrations: %v", err)
+		}
+		for _, row := range expired {
+			if row.ID == mig2.ID {
+				t.Fatalf("ListExpiredProjectWorkspaceMigrations unexpectedly returned reincarnating row %s", mig2.ID)
+			}
+		}
+
+		if acqRow, acqOK, err := cs.AcquireProjectWorkspaceMigrationLease(ctx, mig2.ID, "reconciler-1", now, now.Add(time.Minute)); err != nil || acqOK || acqRow != nil {
+			t.Fatalf("AcquireProjectWorkspaceMigrationLease on reincarnating row = (%+v, %v, %v), want (nil, false, nil)", acqRow, acqOK, err)
+		}
+	})
 }

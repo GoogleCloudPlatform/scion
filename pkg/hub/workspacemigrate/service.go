@@ -271,11 +271,20 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && fresh != nil {
 			mig = fresh
 		}
+		if pErr := s.PopulateStaleAgents(ctx, mig); pErr != nil {
+			slog.Warn("workspace migration: failed to populate stale agents",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
+		}
 	} else {
 		// Pass a deep copy to the background worker so the caller's
 		// StartResult.Migration snapshot is never concurrently mutated.
+		// Derive the worker context from ctx's values (preserving caller
+		// identity for post-commit batch reincarnation) while binding its
+		// cancellation to Service.Shutdown via shutdownCtx.
 		workerMig := cloneMigration(mig)
-		s.launchWorker(func(workCtx context.Context) {
+		s.launchWorker(func(shutdownCtx context.Context) {
+			workCtx, cancel := deriveWorkerContext(ctx, shutdownCtx)
+			defer cancel()
 			s.execute(workCtx, project, workerMig, paths, rawRemote)
 		})
 	}
@@ -438,6 +447,10 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 }
 
 func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
+	s.commitAndPublishWithMode(ctx, project, mig, paths, rawRemote, false)
+}
+
+func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string, backgroundResume bool) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -453,6 +466,25 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		normRemote, labels, cloneCfg = s.deps.DeriveGitConfig(deriveInput, mig.DefaultBranch)
 	}
 
+	finalState := store.WorkspaceMigrationStateCompleted
+	var commitErrCode, commitErrDetail string
+	if mig.ReincarnateScope != "" && mig.ReincarnateScope != ReincarnateScopeNone {
+		if backgroundResume {
+			// Background reconciler roll-forward has no caller identity for
+			// per-agent lifecycle authorization; settle directly to
+			// completed_with_warnings so an authorized user can trigger batch
+			// reincarnation explicitly.
+			finalState = store.WorkspaceMigrationStateCompletedWithWarnings
+			commitErrCode = "reincarnate_requires_user"
+			commitErrDetail = fmt.Sprintf(
+				"migration committed during background recovery without a user context; trigger batch reincarnation via POST /api/v1/projects/%s/workspace-migrations/%s/reincarnate",
+				project.ID, mig.ID,
+			)
+		} else {
+			finalState = store.WorkspaceMigrationStateReincarnating
+		}
+	}
+
 	completedAt := s.now()
 	updatedProj, updatedMig, err := s.deps.Migrations.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
 		MigrationID:     mig.ID,
@@ -461,7 +493,9 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		Labels:          labels,
 		AppendSharedDir: api.SharedDir{Name: mig.PreserveAs, ReadOnly: false},
 		AgentGitClone:   cloneCfg,
-		FinalState:      store.WorkspaceMigrationStateCompleted,
+		FinalState:      finalState,
+		ErrorCode:       commitErrCode,
+		ErrorDetail:     commitErrDetail,
 		CompletedAt:     &completedAt,
 		LeaseOwner:      mig.LeaseOwner,
 	})
@@ -476,11 +510,15 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		// an already-committed migration.
 		if freshMig, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && freshMig != nil {
 			if isCommittedMigrationState(freshMig.State) {
+				prevOwner := mig.LeaseOwner
 				*mig = *freshMig
 				if s.deps.PublishProjectUpdated != nil && s.deps.Projects != nil {
 					if freshProj, pErr := s.deps.Projects.GetProject(ctx, project.ID); pErr == nil && freshProj != nil {
 						s.deps.PublishProjectUpdated(ctx, freshProj)
 					}
+				}
+				if !backgroundResume && mig.State == store.WorkspaceMigrationStateReincarnating && mig.LeaseOwner == prevOwner {
+					s.runReincarnating(ctx, mig, mig.ReincarnateScope)
 				}
 				return
 			}
@@ -499,6 +537,26 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 	// Step 4: publish project update.
 	if s.deps.PublishProjectUpdated != nil && updatedProj != nil {
 		s.deps.PublishProjectUpdated(ctx, updatedProj)
+	}
+
+	// Step 5 (optional): post-commit batch reincarnation. Runs after the claim
+	// is released under the worker's active lease and never rolls back the
+	// migration.
+	if mig.State == store.WorkspaceMigrationStateReincarnating {
+		s.runReincarnating(ctx, mig, mig.ReincarnateScope)
+	}
+}
+
+// deriveWorkerContext returns a context that inherits values from reqCtx (such
+// as caller identity for per-agent reincarnation authz) without inheriting
+// reqCtx's HTTP cancellation, while cancelling whenever shutdownCtx cancels.
+func deriveWorkerContext(reqCtx, shutdownCtx context.Context) (context.Context, func()) {
+	valCtx := context.WithoutCancel(reqCtx)
+	workCtx, cancel := context.WithCancel(valCtx)
+	stopAfter := context.AfterFunc(shutdownCtx, cancel)
+	return workCtx, func() {
+		stopAfter()
+		cancel()
 	}
 }
 
@@ -537,6 +595,9 @@ func (s *Service) updateOwned(ctx context.Context, mig *store.ProjectWorkspaceMi
 	if upd.ClearLease {
 		mig.LeaseOwner = ""
 		mig.LeaseExpiresAt = nil
+	}
+	if upd.SetReincarnations {
+		mig.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), upd.Reincarnations...)
 	}
 	return true, nil
 }

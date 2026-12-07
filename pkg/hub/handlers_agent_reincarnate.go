@@ -103,10 +103,11 @@ func (r ReincarnateAgentRequest) hasUnsupportedOverrides() bool {
 // ReincarnateAgentResponse is the response body for a reincarnate request:
 // 202 for a persisted (pending) reincarnation, or 200 for a dry run.
 type ReincarnateAgentResponse struct {
-	AgentID    string            `json:"agentId"`
-	Generation int               `json:"generation"` // target generation
-	State      string            `json:"state"`      // pending|planned (Phase 1)
-	Plan       ReincarnationPlan `json:"plan"`
+	AgentID         string            `json:"agentId"`
+	ReincarnationID string            `json:"reincarnationId,omitempty"`
+	Generation      int               `json:"generation"` // target generation
+	State           string            `json:"state"`      // pending|planned (Phase 1)
+	Plan            ReincarnationPlan `json:"plan"`
 	// SourceBrokerID and TargetBrokerID are set when the request named a
 	// target broker. They are equal for a plain reincarnation.
 	SourceBrokerID string `json:"sourceBrokerId,omitempty"`
@@ -793,13 +794,14 @@ func (s *Server) startReincarnation(w http.ResponseWriter, r *http.Request, agen
 	go s.runReincarnationWorker(context.Background(), agent.ID, rec.ID, rec.PreviousAppliedConfig, fresh, handoff, claimedAt, requestedBy, &plan, targetGeneration, admittedDeletionClaim, move, capHold)
 
 	writeJSON(w, http.StatusAccepted, ReincarnateAgentResponse{
-		AgentID:        agent.ID,
-		Generation:     targetGeneration,
-		State:          store.AgentReincarnationStatePending,
-		Plan:           plan,
-		SourceBrokerID: sourceBrokerID,
-		TargetBrokerID: targetBrokerID,
-		TransferMode:   moveTransferMode(move),
+		AgentID:         agent.ID,
+		ReincarnationID: rec.ID,
+		Generation:      targetGeneration,
+		State:           store.AgentReincarnationStatePending,
+		Plan:            plan,
+		SourceBrokerID:  sourceBrokerID,
+		TargetBrokerID:  targetBrokerID,
+		TransferMode:    moveTransferMode(move),
 	})
 }
 

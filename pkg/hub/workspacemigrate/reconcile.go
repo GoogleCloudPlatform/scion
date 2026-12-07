@@ -235,7 +235,7 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			} else if !ok {
 				return
 			}
-			s.commitAndPublish(ctx, project, mig, paths, resumeRawRemote(project, mig))
+			s.commitAndPublishWithMode(ctx, project, mig, paths, resumeRawRemote(project, mig), true)
 		default:
 			s.escalateNeedsAttention(ctx, mig, "resume_ambiguous_state",
 				fmt.Sprintf("ambiguous workspace state on resume from moving (source=%s, dest=%s)", paths.Source, paths.Dest))
@@ -245,7 +245,7 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 		switch moveState {
 		case MoveStateCompleted:
 			// Move is done; roll forward by running the atomic DB commit.
-			s.commitAndPublish(ctx, project, mig, paths, resumeRawRemote(project, mig))
+			s.commitAndPublishWithMode(ctx, project, mig, paths, resumeRawRemote(project, mig), true)
 		case MoveStateNotStarted:
 			s.markFailed(ctx, mig, "lease_expired", "worker lease expired and workspace is still at source")
 		default:

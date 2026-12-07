@@ -15,9 +15,12 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -149,6 +152,9 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 			}
 		},
 		SupportedRunningRuntimesFn: func() map[string]bool {
+			if s.workspaceMigrateSupportedRuntimes != nil {
+				return s.workspaceMigrateSupportedRuntimes
+			}
 			return workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig)
 		},
 		BrokerOS: func(brokerID string) string {
@@ -165,6 +171,7 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 		},
 		Mover:           serverWorkspaceMover{s: s},
 		GitProbe:        serverWorkspaceGitProbe{s: s},
+		Reincarnator:    &hubAgentReincarnator{srv: s},
 		LeaseOwner:      s.instanceID,
 		SyncExecutionFn: func() bool { return s.workspaceMigrateSync },
 	})
@@ -282,6 +289,159 @@ func normalizeRawSSHScheme(raw string) string {
 	return raw
 }
 
+const (
+	defaultReincarnatePollInterval = 200 * time.Millisecond
+	defaultReincarnateWaitTimeout  = 10 * time.Minute
+)
+
+// bufferedResponseWriter captures an in-process HTTP handler response without
+// pulling net/http/httptest into production binaries.
+type bufferedResponseWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	status int
+}
+
+func newBufferedResponseWriter() *bufferedResponseWriter {
+	return &bufferedResponseWriter{
+		header: make(http.Header),
+		status: http.StatusOK,
+	}
+}
+
+func (b *bufferedResponseWriter) Header() http.Header         { return b.header }
+func (b *bufferedResponseWriter) WriteHeader(statusCode int)  { b.status = statusCode }
+func (b *bufferedResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+func extractAPIError(body []byte, status int) (code, msg string) {
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		code = envelope.Error.Code
+		if code == "" {
+			code = envelope.Code
+		}
+		msg = envelope.Error.Message
+		if msg == "" {
+			msg = envelope.Message
+		}
+		if msg != "" {
+			return code, msg
+		}
+	}
+	if txt := strings.TrimSpace(string(body)); txt != "" {
+		return code, txt
+	}
+	return code, http.StatusText(status)
+}
+
+// classifyReincarnateHTTPError maps a non-202 response from
+// handleReincarnateAgent to a batch outcome. Only caller-permission denials
+// (HTTP 403 with ErrCodeForbidden or empty code) are classified as "skipped";
+// non-permission 403s such as broker_policy.admin_managed_only and
+// identity_assign_denied are genuine reincarnation failures.
+func classifyReincarnateHTTPError(status int, body []byte) (outcome, detail string) {
+	code, msg := extractAPIError(body, status)
+	if status == http.StatusForbidden && (code == "" || code == ErrCodeForbidden) {
+		return store.WorkspaceMigrationReincarnationOutcomeSkipped, msg
+	}
+	return store.WorkspaceMigrationReincarnationOutcomeFailed, msg
+}
+
+// hubAgentReincarnator adapts Server.handleReincarnateAgent to
+// workspacemigrate.AgentReincarnator so batch reincarnation reuses the exact
+// same authz, workspace-gate, capacity, and worker pipeline as single-agent
+// reincarnation.
+type hubAgentReincarnator struct {
+	srv *Server
+}
+
+func (r *hubAgentReincarnator) pollInterval() time.Duration {
+	if r.srv.workspaceMigrateReincarnatePollInterval > 0 {
+		return r.srv.workspaceMigrateReincarnatePollInterval
+	}
+	return defaultReincarnatePollInterval
+}
+
+func (r *hubAgentReincarnator) ReincarnateAgent(ctx context.Context, agent store.Agent, handoff string) workspacemigrate.ReincarnateResult {
+	payload, err := json.Marshal(ReincarnateAgentRequest{Handoff: handoff})
+	if err != nil {
+		return workspacemigrate.ReincarnateResult{
+			Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+			Detail:  fmt.Sprintf("marshal reincarnate request: %v", err),
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/agents/"+agent.ID+"/reincarnate", bytes.NewReader(payload))
+	if err != nil {
+		return workspacemigrate.ReincarnateResult{
+			Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+			Detail:  fmt.Sprintf("build reincarnate request: %v", err),
+		}
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	bw := newBufferedResponseWriter()
+	r.srv.handleReincarnateAgent(bw, req, agent.ID)
+
+	if bw.status != http.StatusAccepted {
+		outcome, detail := classifyReincarnateHTTPError(bw.status, bw.body.Bytes())
+		return workspacemigrate.ReincarnateResult{
+			Outcome: outcome,
+			Detail:  detail,
+		}
+	}
+
+	var resp ReincarnateAgentResponse
+	if err := json.Unmarshal(bw.body.Bytes(), &resp); err != nil || resp.ReincarnationID == "" {
+		return workspacemigrate.ReincarnateResult{
+			Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+			Detail:  "reincarnate accepted without reincarnationId",
+		}
+	}
+
+	// Poll the reincarnation record until the background worker reaches a
+	// terminal state (completed or failed).
+	waitCtx, cancel := context.WithTimeout(ctx, defaultReincarnateWaitTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(r.pollInterval())
+	defer ticker.Stop()
+
+	for {
+		rec, getErr := r.srv.store.GetAgentReincarnation(waitCtx, resp.ReincarnationID)
+		if getErr == nil && rec != nil && !store.IsAgentReincarnationStateNonTerminal(rec.State) {
+			if rec.State == store.AgentReincarnationStateCompleted {
+				return workspacemigrate.ReincarnateResult{
+					ReincarnationID: rec.ID,
+					Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+				}
+			}
+			return workspacemigrate.ReincarnateResult{
+				ReincarnationID: rec.ID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeFailed,
+				Detail:          rec.Error,
+			}
+		}
+
+		select {
+		case <-waitCtx.Done():
+			return workspacemigrate.ReincarnateResult{
+				ReincarnationID: resp.ReincarnationID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeFailed,
+				Detail:          fmt.Sprintf("waiting for reincarnation %s: %v", resp.ReincarnationID, waitCtx.Err()),
+			}
+		case <-ticker.C:
+		}
+	}
+}
+
 func deriveWorkspaceMigrationGitConfig(rawRemote, defaultBranch string) (string, map[string]string, *api.GitCloneConfig) {
 	strippedRaw := util.StripGitURLCredentials(strings.TrimSpace(rawRemote))
 	normRemote := util.NormalizeGitRemote(strippedRaw)
@@ -362,6 +522,7 @@ func (s *Server) resolveWorkspaceMigrationPaths(project *store.Project, preserve
 //   - POST /api/v1/projects/{id}/workspace-migrations
 //   - GET  /api/v1/projects/{id}/workspace-migrations/latest
 //   - POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve (admin only)
+//   - POST /api/v1/projects/{id}/workspace-migrations/{mid}/reincarnate
 //
 // Gated behind hub.workspace_migration. Start/latest require user identity
 // with project.update; resolve requires an interactive admin session with
@@ -420,6 +581,17 @@ func (s *Server) handleProjectWorkspaceMigrations(w http.ResponseWriter, r *http
 		}
 		s.handleGetLatestProjectWorkspaceMigration(w, r, project)
 	default:
+		if strings.HasSuffix(subPath, "/reincarnate") {
+			mid := strings.TrimSuffix(subPath, "/reincarnate")
+			if mid != "" && !strings.Contains(mid, "/") {
+				if r.Method != http.MethodPost {
+					MethodNotAllowed(w, http.MethodPost)
+					return
+				}
+				s.handleReincarnateProjectWorkspaceMigration(w, r, project, mid)
+				return
+			}
+		}
 		NotFound(w, "route")
 	}
 }
@@ -482,6 +654,10 @@ func (s *Server) handleGetLatestProjectWorkspaceMigration(w http.ResponseWriter,
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if pErr := s.workspaceMigrationService().PopulateStaleAgents(r.Context(), mig); pErr != nil {
+		slog.Warn("workspace migration: failed to populate stale agents",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"migration": mig,
 	})
@@ -531,6 +707,37 @@ func (s *Server) handleResolveProjectWorkspaceMigration(w http.ResponseWriter, r
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"migration": mig,
+	})
+}
+
+func (s *Server) handleReincarnateProjectWorkspaceMigration(w http.ResponseWriter, r *http.Request, project *store.Project, migrationID string) {
+	var req workspacemigrate.ReincarnateRequest
+	if err := readJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+
+	svc := s.workspaceMigrationService()
+	mig, err := svc.ReincarnateBatch(r.Context(), project, migrationID, req)
+	if err != nil {
+		if errors.Is(err, workspacemigrate.ErrInvalidRequest) {
+			BadRequest(w, err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Workspace migration")
+			return
+		}
+		if errors.Is(err, workspacemigrate.ErrReincarnationInProgress) || errors.Is(err, workspacemigrate.ErrMigrationNotCommitted) {
+			Conflict(w, err.Error())
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
 		"migration": mig,
 	})
 }

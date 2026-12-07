@@ -63,12 +63,21 @@ func IsWorkspaceMigrationClaimState(state string) bool {
 	}
 }
 
+// WorkspaceMigrationReincarnation outcome values.
+const (
+	WorkspaceMigrationReincarnationOutcomePending   = "pending"
+	WorkspaceMigrationReincarnationOutcomeCompleted = "completed"
+	WorkspaceMigrationReincarnationOutcomeFailed    = "failed"
+	WorkspaceMigrationReincarnationOutcomeSkipped   = "skipped"
+)
+
 // WorkspaceMigrationReincarnation records the outcome of one agent's
 // post-commit reincarnation in a workspace migration.
 type WorkspaceMigrationReincarnation struct {
 	AgentID         string `json:"agentId"`
 	ReincarnationID string `json:"reincarnationId,omitempty"`
 	Outcome         string `json:"outcome"`
+	Detail          string `json:"detail,omitempty"`
 }
 
 // ProjectWorkspaceMigration tracks one in-place workspace mode migration for a
@@ -93,12 +102,19 @@ type ProjectWorkspaceMigration struct {
 	CreatedAt        time.Time                         `json:"createdAt"`
 	UpdatedAt        time.Time                         `json:"updatedAt"`
 	CompletedAt      *time.Time                        `json:"completedAt,omitempty"`
+
+	// Computed dynamically on read for committed migrations; not persisted in DB.
+	// StaleAgentCount is the number of running agents whose container started
+	// before CompletedAt ("still on the old workspace").
+	StaleAgentCount int      `json:"staleAgentCount"`
+	StaleAgentIDs   []string `json:"staleAgentIds,omitempty"`
 }
 
 // WorkspaceMigrationResumableStates returns the active states whose worker
 // holds a lease and that the reconciler may resume after lease expiry.
 // "needs_attention" holds the project claim but waits for admin resolution and
-// is intentionally excluded.
+// is intentionally excluded; "reincarnating" runs post-commit without a claim
+// and is also excluded from reconciler pickup.
 func WorkspaceMigrationResumableStates() []string {
 	return []string{
 		WorkspaceMigrationStateClaimed,
@@ -106,6 +122,14 @@ func WorkspaceMigrationResumableStates() []string {
 		WorkspaceMigrationStateCommitting,
 		WorkspaceMigrationStateRollingBack,
 	}
+}
+
+// WorkspaceMigrationLeaseHeldStates returns all states in which a worker holds
+// an active lease that should be renewed by RenewProjectWorkspaceMigrationLease:
+// the resumable pre-commit states plus post-commit "reincarnating".
+func WorkspaceMigrationLeaseHeldStates() []string {
+	states := WorkspaceMigrationResumableStates()
+	return append(states, WorkspaceMigrationStateReincarnating)
 }
 
 // WorkspaceMigrationCommitInput carries the targeted updates applied in a
@@ -118,6 +142,8 @@ type WorkspaceMigrationCommitInput struct {
 	AppendSharedDir api.SharedDir
 	AgentGitClone   *api.GitCloneConfig
 	FinalState      string
+	ErrorCode       string
+	ErrorDetail     string
 	CompletedAt     *time.Time
 	// LeaseOwner, when non-empty, requires the migration row's current
 	// lease_owner to match before committing (fencing against stale workers).
@@ -128,12 +154,14 @@ type WorkspaceMigrationCommitInput struct {
 // worker during a fenced state transition. It never writes lease_expires_at
 // from an in-memory snapshot; set ClearLease when leaving resumable states.
 type WorkspaceMigrationStateUpdate struct {
-	State       string
-	Step        string
-	ErrorCode   string
-	ErrorDetail string
-	CompletedAt *time.Time
-	ClearLease  bool
+	State             string
+	Step              string
+	ErrorCode         string
+	ErrorDetail       string
+	CompletedAt       *time.Time
+	ClearLease        bool
+	SetReincarnations bool
+	Reincarnations    []WorkspaceMigrationReincarnation
 }
 
 // ProjectWorkspaceMigrationStore defines persistence operations for
@@ -180,8 +208,9 @@ type ProjectWorkspaceMigrationStore interface {
 	AcquireProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, now, expiresAt time.Time) (*ProjectWorkspaceMigration, bool, error)
 
 	// RenewProjectWorkspaceMigrationLease extends lease_expires_at if and only
-	// if id is in a resumable state and lease_owner matches. Returns false if
-	// the lease was lost or the migration left resumable states.
+	// if id is in a lease-held state (WorkspaceMigrationLeaseHeldStates) and
+	// lease_owner matches. Returns false if the lease was lost or the migration
+	// left lease-held states.
 	RenewProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error)
 
 	// TransitionNeedsAttentionWorkspaceMigration atomically transitions a
@@ -196,4 +225,14 @@ type ProjectWorkspaceMigrationStore interface {
 	// agent's applied_config (Workspace="", GitClone=AgentGitClone, Branch="");
 	// and transitions the migration row to FinalState (releasing the claim).
 	CommitProjectWorkspaceMigration(ctx context.Context, in WorkspaceMigrationCommitInput) (*Project, *ProjectWorkspaceMigration, error)
+
+	// StartProjectWorkspaceMigrationReincarnation atomically transitions
+	// migrationID (belonging to projectID) into the "reincarnating" state with
+	// a new worker lease (leaseOwner, leaseExpiresAt) when it is currently
+	// "completed" or "completed_with_warnings", or when it is in "reincarnating"
+	// with an expired lease (lease_expires_at <= now) or nil lease and
+	// updated_at strictly before staleBefore (crash recovery for an abandoned
+	// batch). Returns ErrNotFound if no matching migration exists for projectID,
+	// or ErrVersionConflict if the CAS predicate did not match.
+	StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, now, staleBefore time.Time, leaseOwner string, leaseExpiresAt time.Time) (*ProjectWorkspaceMigration, error)
 }

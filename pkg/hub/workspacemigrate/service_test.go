@@ -147,6 +147,7 @@ func (m *memMigrationStore) UpdateProjectWorkspaceMigration(_ context.Context, m
 		return store.ErrNotFound
 	}
 	cp := *mig
+	cp.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), mig.Reincarnations...)
 	m.migrations[mig.ID] = &cp
 	return nil
 }
@@ -174,6 +175,9 @@ func (m *memMigrationStore) UpdateOwnedProjectWorkspaceMigration(_ context.Conte
 	if upd.ClearLease {
 		mig.LeaseOwner = ""
 		mig.LeaseExpiresAt = nil
+	}
+	if upd.SetReincarnations {
+		mig.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), upd.Reincarnations...)
 	}
 	return true, nil
 }
@@ -236,6 +240,10 @@ func (m *memMigrationStore) AcquireProjectWorkspaceMigrationLease(_ context.Cont
 	return &cp, true, nil
 }
 
+func isLeaseHeldState(st string) bool {
+	return isResumableState(st) || st == store.WorkspaceMigrationStateReincarnating
+}
+
 func (m *memMigrationStore) RenewProjectWorkspaceMigrationLease(_ context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
 	if leaseOwner == "" {
 		return false, store.ErrInvalidInput
@@ -243,7 +251,7 @@ func (m *memMigrationStore) RenewProjectWorkspaceMigrationLease(_ context.Contex
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mig, ok := m.migrations[id]
-	if !ok || !isResumableState(mig.State) || mig.LeaseOwner != leaseOwner {
+	if !ok || !isLeaseHeldState(mig.State) || mig.LeaseOwner != leaseOwner {
 		return false, nil
 	}
 	exp := expiresAt.UTC()
@@ -278,6 +286,47 @@ func (m *memMigrationStore) TransitionNeedsAttentionWorkspaceMigration(_ context
 	mig.ErrorDetail = errorDetail
 	cp := *mig
 	return &cp, true, nil
+}
+
+func (m *memMigrationStore) StartProjectWorkspaceMigrationReincarnation(_ context.Context, projectID, migrationID, scope string, now, staleBefore time.Time, leaseOwner string, leaseExpiresAt time.Time) (*store.ProjectWorkspaceMigration, error) {
+	if leaseOwner == "" {
+		return nil, store.ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[migrationID]
+	if !ok || mig.ProjectID != projectID {
+		return nil, store.ErrNotFound
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	abandoned := mig.State == store.WorkspaceMigrationStateReincarnating &&
+		((mig.LeaseExpiresAt != nil && !mig.LeaseExpiresAt.After(now)) ||
+			(mig.LeaseExpiresAt == nil && !staleBefore.IsZero() && mig.UpdatedAt.Before(staleBefore)))
+	allowed := mig.State == store.WorkspaceMigrationStateCompleted ||
+		mig.State == store.WorkspaceMigrationStateCompletedWithWarnings ||
+		abandoned
+	if !allowed {
+		return nil, store.ErrVersionConflict
+	}
+	mig.State = store.WorkspaceMigrationStateReincarnating
+	mig.Step = store.WorkspaceMigrationStateReincarnating
+	mig.ReincarnateScope = scope
+	mig.ErrorCode = ""
+	mig.ErrorDetail = ""
+	mig.LeaseOwner = leaseOwner
+	if !leaseExpiresAt.IsZero() {
+		t := leaseExpiresAt.UTC().Truncate(time.Microsecond)
+		mig.LeaseExpiresAt = &t
+	} else {
+		mig.LeaseExpiresAt = nil
+	}
+	mig.UpdatedAt = now
+	cp := *mig
+	cp.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), mig.Reincarnations...)
+	return &cp, nil
 }
 
 func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, in store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
@@ -318,8 +367,16 @@ func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, i
 	}
 	mig.State = in.FinalState
 	mig.Step = in.FinalState
-	mig.LeaseOwner = ""
-	mig.LeaseExpiresAt = nil
+	if in.FinalState != store.WorkspaceMigrationStateReincarnating {
+		mig.LeaseOwner = ""
+		mig.LeaseExpiresAt = nil
+	}
+	if in.ErrorCode != "" {
+		mig.ErrorCode = in.ErrorCode
+	}
+	if in.ErrorDetail != "" {
+		mig.ErrorDetail = in.ErrorDetail
+	}
 	mig.CompletedAt = in.CompletedAt
 	if m.commitThenErr != nil {
 		return nil, nil, m.commitThenErr
@@ -438,9 +495,15 @@ func TestValidateRequest(t *testing.T) {
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("bad targetMode err = %v", err)
 	}
-	r = Request{TargetMode: "clone-per-agent", Reincarnate: "running"}
+	r = Request{TargetMode: "clone-per-agent", Reincarnate: "invalid"}
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("reincarnate=running err = %v", err)
+		t.Fatalf("reincarnate=invalid err = %v", err)
+	}
+	for _, scope := range []string{"none", "running", "all"} {
+		r = Request{TargetMode: "clone-per-agent", Reincarnate: scope}
+		if err := ValidateRequest(&r); err != nil {
+			t.Fatalf("reincarnate=%s err = %v", scope, err)
+		}
 	}
 	r = Request{TargetMode: "clone-per-agent", PreserveAs: "BAD_NAME"}
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {
