@@ -3225,9 +3225,18 @@ export class ScionPageAdminMaintenance extends LitElement {
   ]);
 
   /**
+   * Operations that run automatically on a schedule and have no Maintenance
+   * page card; their on-demand API triggers remain available to authorized
+   * callers:
+   * - template-blob-gc: runs hourly
+   * - nfs-orphan-scan: runs every 24 hours
+   */
+  private static readonly HIDDEN_API_ONLY_OPS = new Set(['template-blob-gc', 'nfs-orphan-scan']);
+
+  /**
    * Operations shown on this page: excludes operations marked inapplicable by
-   * the hub, operations owned by a dedicated UI, and source-only operations
-   * outside git mode (or before update-status loads).
+   * the hub, operations owned by a dedicated UI, API-only automated operations,
+   * and source-only operations outside git mode (or before update-status loads).
    */
   private get visibleOperations(): MaintenanceOperationWithRun[] {
     const mode = this.updateStatus?.mode.effective;
@@ -3241,6 +3250,7 @@ export class ScionPageAdminMaintenance extends LitElement {
       (op) =>
         op.applicable !== false &&
         !ScionPageAdminMaintenance.DEDICATED_UI_OPS.has(op.key) &&
+        !ScionPageAdminMaintenance.HIDDEN_API_ONLY_OPS.has(op.key) &&
         !hiddenByMode(op.key) &&
         !inCard(op.key)
     );

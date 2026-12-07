@@ -392,8 +392,6 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 		return &PassthroughTranslationReviewExecutor{srv: s}, nil
 	case entadapter.ProjectStorageMigrateKey:
 		return &ProjectStorageMigrateExecutor{srv: s}, nil
-	case entadapter.ChatStarReconcileKey:
-		return &ChatStarReconcileExecutor{srv: s}, nil
 	case entadapter.ChatRetentionPreviewKey:
 		return &ChatRetentionPreviewExecutor{srv: s}, nil
 	case entadapter.ChatRetentionRunKey:

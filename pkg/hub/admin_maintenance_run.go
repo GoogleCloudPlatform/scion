@@ -38,8 +38,6 @@ var operationParamAllowlist = map[string][]string{
 	"update-binary":  maintenance.UpdateBinaryParams,
 	"rebuild-server": {"branch", "force", "rerunOf"},
 	"rebuild-web":    {"branch"},
-	// The star reconciliation takes no parameters.
-	entadapter.ChatStarReconcileKey: {},
 	// The chat retention preview takes an optional window; the manual run
 	// takes nothing.
 	entadapter.ChatRetentionPreviewKey: {chatRetentionParamDays},
@@ -293,9 +291,6 @@ func maintenanceRunInFlight(status string) bool {
 // (image builds, rebuilds) keep running until they finish, as before.
 var maintenanceRunTimeouts = map[string]time.Duration{
 	"update-binary": 20 * time.Minute,
-	// Each batch of the star reconciliation is bounded too; this bounds
-	// the sweeps together.
-	entadapter.ChatStarReconcileKey: messageStarReconcileTimeout,
 	// A preview or manual chat retention run stops its walk early enough
 	// to record what it did before this.
 	entadapter.ChatRetentionPreviewKey:     chatRetentionOpMaxDuration,

@@ -26,8 +26,7 @@ import (
 )
 
 type (
-	messageStarReconcileReport = webchat.MessageStarReconcileReport
-	sqliteWebChatStore         = webchat.SqliteWebChatStore
+	sqliteWebChatStore = webchat.SqliteWebChatStore
 )
 
 const (
