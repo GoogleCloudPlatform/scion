@@ -648,7 +648,9 @@ func AddPluginToMessageBrokerTypes(pluginName string) error {
 	return writeSettingsFileAtomic(lock, settingsPath, out)
 }
 
-// CreatePluginConfigFile creates a default config file for a newly installed plugin.
+// CreatePluginConfigFile creates an empty config file for a newly installed
+// plugin. Plugin defaults live in each plugin itself and are not written into
+// the stored config file at install time.
 func CreatePluginConfigFile(pluginName, configFilePath string) error {
 	resolved := configFilePath
 	if strings.HasPrefix(resolved, "~/") {
@@ -659,25 +661,10 @@ func CreatePluginConfigFile(pluginName, configFilePath string) error {
 		resolved = filepath.Join(home, resolved[2:])
 	}
 
-	// Write a minimal config file with only non-secret settings.
-	// Secret keys (bot_token, public_key, etc.) are managed via the
-	// secrets backend and should not appear in the config file.
+	// Write only a header comment: secret keys are managed via the secrets
+	// backend, and non-secret defaults come from the plugin itself so stored
+	// configs only record explicit operator overrides.
 	content := "# Scion plugin configuration for " + pluginName + "\n"
-	switch pluginName {
-	case "discord":
-		content += "application_id: \"\"\n"
-		content += "guild_ids: \"\"\n"
-	case "slack":
-		content += "socket_mode: \"false\"\n"
-		content += "listen_address: \":3000\"\n"
-		content += "db_path: \"~/.scion/scion-slack.db\"\n"
-		content += "agent_cache_ttl: \"5m\"\n"
-	case "teams":
-		content += "app_id: \"\"\n"
-		content += "tenant_id: \"\"\n"
-		content += "listen_address: \":3978\"\n"
-		content += "db_path: \"~/.scion/scion-teams.db\"\n"
-	}
 
 	return writePrivateConfigFile(resolved, []byte(content))
 }

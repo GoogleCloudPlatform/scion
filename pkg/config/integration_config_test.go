@@ -739,3 +739,60 @@ func TestLoadPluginConfigFile_FiltersSecretKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatePluginConfigFile_DoesNotWriteDefaults(t *testing.T) {
+	for _, pluginName := range []string{"teams", "slack", "discord", "telegram"} {
+		t.Run(pluginName, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "scion-"+pluginName+".yaml")
+			if err := CreatePluginConfigFile(pluginName, path); err != nil {
+				t.Fatalf("CreatePluginConfigFile(%q) failed: %v", pluginName, err)
+			}
+
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile(%q) failed: %v", path, err)
+			}
+			wantHeader := "# Scion plugin configuration for " + pluginName + "\n"
+			if string(raw) != wantHeader {
+				t.Errorf("file content = %q, want %q", string(raw), wantHeader)
+			}
+
+			p, err := NewYAMLConfigProvider(path)
+			if err != nil {
+				t.Fatalf("NewYAMLConfigProvider failed: %v", err)
+			}
+			loaded, err := p.Load(context.Background())
+			if err != nil {
+				t.Fatalf("Load() failed: %v", err)
+			}
+			if len(loaded) != 0 {
+				t.Errorf("expected empty config map from newly created file, got %v", loaded)
+			}
+
+			merged, err := LoadPluginConfigFile(path, nil)
+			if err != nil {
+				t.Fatalf("LoadPluginConfigFile() failed: %v", err)
+			}
+			if len(merged) != 0 {
+				t.Errorf("expected empty merged config map, got %v", merged)
+			}
+		})
+	}
+}
+
+func TestLoadPluginConfigFile_PreservesExistingStoredDBPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scion-teams.yaml")
+	existing := "# Scion plugin configuration for teams\ndb_path: \"~/.scion/scion-teams.db\"\n"
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	got, err := LoadPluginConfigFile(path, nil)
+	if err != nil {
+		t.Fatalf("LoadPluginConfigFile failed: %v", err)
+	}
+	if got["db_path"] != "~/.scion/scion-teams.db" {
+		t.Errorf("db_path = %q, want %q", got["db_path"], "~/.scion/scion-teams.db")
+	}
+}

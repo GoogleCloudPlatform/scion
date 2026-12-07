@@ -1597,3 +1597,76 @@ describe('scion-page-admin-integrations — tab shell and routing (M2.1)', () =>
     expect(fetchedPaths).not.toContain('/api/v1/skill-registries/a/b');
   });
 });
+
+describe('Teams and Slack db_path plugin defaults (ptone/scion#5561)', () => {
+  let element: ScionAdminIntegrationsChat | null = null;
+
+  beforeAll(async () => {
+    await import('./admin-integrations-chat.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+  });
+
+  async function renderIntegrationDetail(
+    name: string,
+    settings: Record<string, string>
+  ): Promise<ScionAdminIntegrationsChat> {
+    Object.defineProperty(window, 'location', {
+      value: { pathname: `/admin/integrations/${name}` },
+      writable: true,
+    });
+    const detail = {
+      name,
+      platform: name,
+      self_managed: false,
+      settings,
+      has_secrets: {},
+      status: { connected: true, version: '0.1.0' },
+    };
+    vi.stubGlobal('fetch', vi.fn(createFetchHandler(detail)));
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    el.integrationName = name;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('sl-input').length).toBeGreaterThan(0);
+    });
+    element = el;
+    return el;
+  }
+
+  function findInputByLabel(el: ScionAdminIntegrationsChat, labelText: string): HTMLInputElement {
+    const fields = Array.from(el.shadowRoot?.querySelectorAll('.form-field') ?? []);
+    const field = fields.find((f) => f.querySelector('label')?.textContent?.trim() === labelText);
+    expect(field).toBeDefined();
+    const input = field!.querySelector('sl-input') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    return input!;
+  }
+
+  it('shows teams.db as placeholder for Teams when db_path is unset', async () => {
+    const el = await renderIntegrationDetail('teams', {});
+    const input = findInputByLabel(el, 'Database Path');
+    expect(input.value).toBe('');
+    expect(input.getAttribute('placeholder')).toBe('teams.db');
+  });
+
+  it('preserves an existing stored Teams db_path value in the form', async () => {
+    const el = await renderIntegrationDetail('teams', { db_path: '~/.scion/scion-teams.db' });
+    const input = findInputByLabel(el, 'Database Path');
+    expect(input.value).toBe('~/.scion/scion-teams.db');
+    expect(input.getAttribute('placeholder')).toBe('teams.db');
+  });
+
+  it('shows slack.db as placeholder for Slack when db_path is unset', async () => {
+    const el = await renderIntegrationDetail('slack', {});
+    const input = findInputByLabel(el, 'Database Path');
+    expect(input.value).toBe('');
+    expect(input.getAttribute('placeholder')).toBe('slack.db');
+  });
+});
