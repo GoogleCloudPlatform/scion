@@ -209,7 +209,11 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 		return ag, tok
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
+	// Anchor synthetic events mid-hour in the previous UTC hour so now and
+	// now.Add(time.Second) stay in one UTC hour (and day) bucket and never
+	// straddle :00 or sit ahead of DB now.
+	hourStart := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	now := hourStart.Add(15 * time.Minute)
 
 	// --- Case 1: Catalog pricing vs Go oracle ---
 	agCatalog, tokCatalog := mkAgent("ag-catalog", "run-cat-1")
@@ -414,8 +418,7 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 	assert.Equal(t, int64(1500), agBadResp.CostUnpricedTokens)
 
 	// --- Case 7: Scoped read APIs all-or-nothing across grains (incl. groupBy without model) ---
-	// Establish hourly coverage start at the current UTC hour so groupBy=hour is allowed.
-	hourStart := now.UTC().Truncate(time.Hour)
+	// Establish hourly coverage start at the anchored UTC hour so groupBy=hour is allowed.
 	markerPayload, err := json.Marshal(map[string]string{"started_at": hourStart.Format(time.RFC3339)})
 	require.NoError(t, err)
 	_, err = s.UpsertHubSetting(ctx, store.UsageRollupHourlyCoverageSection, markerPayload, "test", -1, "seeded")
