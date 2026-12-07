@@ -121,13 +121,19 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// serverHubEndpointDeprecationLogf is the logger resolveServerHubEndpoint
+// writes its one-time deprecation warning to. Production code uses log.Printf;
+// tests override it to capture the warning without mutating the process-global
+// standard logger.
+var serverHubEndpointDeprecationLogf = log.Printf
+
 // resolveServerHubEndpoint is server startup's hub endpoint resolution:
 // resolveHubEndpointWithSource, then the one-time deprecation check for the
 // running server's mode. Startup takes its endpoint only from here, so the
 // warning cannot be dropped from startup without changing this function.
 func resolveServerHubEndpoint(cfg *config.GlobalConfig, settings *config.Settings) (string, hubEndpointSource) {
 	endpoint, src := resolveHubEndpointWithSource(cfg, settings)
-	warnDeprecatedServerHubEndpoint(cfg, currentServerEndpointMode(), settings, log.Printf)
+	warnDeprecatedServerHubEndpoint(cfg, currentServerEndpointMode(), settings, serverHubEndpointDeprecationLogf)
 	return endpoint, src
 }
 
