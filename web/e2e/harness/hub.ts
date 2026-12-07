@@ -23,9 +23,9 @@
  * Every hub is a hosted member-level test hub (--test-mode=member with a
  * random pinned hub id, server.hub.class: test and the test infrastructure
  * marker written to the temp database first): a hosted server runs with dev
- * auth only on such a designated test hub. With `testIdentities: true` (and
- * `testLogin: false`) it also gets a private HOME and environment under the
- * temp dir. See README.md ("Test identity browser sessions").
+ * auth only on such a designated test hub. Every hub also gets a fresh
+ * temporary HOME under the temp dir and a SCION_*-free environment. See
+ * README.md ("Test identity browser sessions").
  */
 
 import * as crypto from 'node:crypto';
@@ -64,7 +64,7 @@ export interface HubState {
   devAuth?: boolean;
   /** Hub id of the member-level test hub (every hub the harness starts). */
   hubId?: string;
-  /** Private HOME of a member-level test hub (under dbDir), else unset. */
+  /** Private HOME of the throwaway hub (under dbDir). */
   homeDir?: string;
   /** The `server start` flags, by name only (no values), in start order. */
   startFlags?: string[];
@@ -97,9 +97,8 @@ export interface StartHubOptions {
    * such as SCION_IMAGE_REGISTRY or SCION_SERVER_HUB_LAUNCHTIMEOUT.
    * Experiments are not environment settings: use experiments or
    * startupExperiments.
-   * Applied over the harness environment (also over the SCION_*-free
-   * environment of a member-level test hub). Keys the harness owns
-   * (HARNESS_OWNED_ENV) are refused.
+   * Applied over the harness's SCION_*-free environment. Keys the harness
+   * owns (HARNESS_OWNED_ENV) are refused.
    */
   env?: Record<string, string>;
   /**
@@ -234,7 +233,7 @@ export function hubBinaryPath(): string {
 }
 
 /**
- * The environment of a member-level test hub and of CLI calls against it:
+ * The environment of a throwaway hub and of CLI calls against it:
  * the caller's environment without any SCION_* variable (inherited hub,
  * project or token settings must not reach the throwaway hub),
  * with a private HOME and human CLI mode.
@@ -242,7 +241,7 @@ export function hubBinaryPath(): string {
 function isolatedEnv(homeDir: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!key.startsWith('SCION_')) env[key] = value;
+    if (!key.toUpperCase().startsWith('SCION_')) env[key] = value;
   }
   return { ...env, HOME: homeDir, SCION_CLI_MODE: 'human', ...extra };
 }
@@ -525,28 +524,20 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
   const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scion-e2e-db-'));
   const dbPath = path.join(dbDir, 'e2e.db');
 
-  // A member-level test hub gets its own HOME and hub id, and its database
-  // is marked as test infrastructure before the hub starts (the hub reads
-  // the marker, and the web session key in it, only at startup).
-  //
-  // Every hub is a member-level test hub (--test-mode=member): a hosted
-  // server runs with dev auth only on a designated test hub, which needs the
-  // hub class "test", a pinned hub id that matches the --test-mode binding,
-  // and the marker for this hub id (written below).
+  // Every throwaway hub is a member-level test hub (--test-mode=member)
+  // with a fresh temporary HOME under dbDir and a SCION_*-scrubbed
+  // environment, so the caller's Scion settings and home directory never
+  // leak into it. Its database is marked as test infrastructure before the
+  // hub starts (the hub reads the marker, and the web session key in it,
+  // only at startup): a hosted server runs with dev auth only on a
+  // designated test hub, which needs the hub class "test", a pinned hub id
+  // that matches the --test-mode binding, and the marker for this hub id
+  // (written below).
   const hubId = crypto.randomBytes(6).toString('hex');
   const testHubEnv = { SCION_SERVER_HUB_HUBID: hubId, SCION_SERVER_HUB_CLASS: 'test' };
-  let homeDir: string | undefined;
-  let env: NodeJS.ProcessEnv = {
-    ...process.env,
-    // The binary restricts commands by CLI mode; server requires human mode
-    SCION_CLI_MODE: 'human',
-    ...testHubEnv,
-  };
-  if (testIdentities) {
-    homeDir = path.join(dbDir, 'home');
-    fs.mkdirSync(homeDir, { mode: 0o700 });
-    env = isolatedEnv(homeDir, testHubEnv);
-  }
+  const homeDir = path.join(dbDir, 'home');
+  fs.mkdirSync(homeDir, { mode: 0o700 });
+  let env: NodeJS.ProcessEnv = isolatedEnv(homeDir, testHubEnv);
   {
     console.info(`[hub] Marking ${dbPath} as test infrastructure for hub ${hubId}...`);
     const markOut = execFileSync(
@@ -563,7 +554,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
         '--operator',
         'e2e-harness',
       ],
-      { cwd: homeDir ?? WORKSPACE_ROOT, env, encoding: 'utf-8', timeout: 60_000 }
+      { cwd: homeDir, env, encoding: 'utf-8', timeout: 60_000 }
     );
     for (const line of markOut.trim().split('\n')) console.info(`[hub:mark] ${redact(line)}`);
   }
@@ -624,7 +615,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
     args.push(`--test-decision-dismiss-min-age=${options.decisionDismissMinAge}`);
   }
   args.push('--db', dbPath, '--web-assets-dir', webAssetsDir);
-  const cwd = homeDir ?? WORKSPACE_ROOT;
+  const cwd = homeDir;
   let { hubProcess, devToken } = await launchHub(binary, args, env, cwd, baseURL);
 
   // Startup-read experiments: set the overrides through the admin API,
@@ -671,7 +662,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
     dbDir,
     devToken,
     hubId,
-    ...(homeDir ? { homeDir } : {}),
+    homeDir,
     startFlags: flagNames(args),
   };
 

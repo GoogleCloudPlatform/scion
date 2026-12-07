@@ -42,6 +42,7 @@ global-teardown.ts       ← Kills the hub, cleans up temp files
    - `--session-secret e2e-test-secret` (deterministic signing key)
    - `--db sqlite://<tmpdir>/e2e.db` (ephemeral database)
    - `--enable-hub --enable-web` (combined mode — API on the web port)
+   - A fresh temporary `HOME` under the temp dir and a `SCION_*`-scrubbed environment in every mode so caller Scion settings and home state never leak into the throwaway hub.
 4. Setup waits for `GET /healthz` to return `{"status": "healthy"}`.
 
 ## Authentication strategy
