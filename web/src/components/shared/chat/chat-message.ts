@@ -85,9 +85,11 @@ import type { PreviewTarget } from './chat-file-preview.js';
 import '../code-editor.js';
 import '../markdown-preview.js';
 import {
+  buildAmbiguousHumanHandles,
+  isMentionableHandle,
   parseCodeSpanMention,
   toMentionSlug,
-  userMentionSlug,
+  type HumanHandlePrincipal,
   type MentionRosterAgent,
 } from './prose-mentions.js';
 import './chat-decisions.js';
@@ -998,29 +1000,60 @@ function unwrapLeadingAtMailtoLinks(root: DocumentFragment): void {
   }
 }
 
-/** Build a lowercase-email -> canonical-mention-slug map for known Scion users. */
+/**
+ * Build a lowercase-email -> display-handle map for known Scion users.
+ * Rewrites `@email` -> `@slug` only when the user's display slug is both
+ * unambiguous (across humans and agents in scope) and mentionable; otherwise
+ * maps `email -> email` so `@email` stays resolvable instead of rewriting to an
+ * ambiguous or non-mentionable slug. Mirrors the Hub's inbound rule.
+ */
 export function buildKnownUsersByEmail(
   members: readonly ChatMessageMember[],
-  currentUserId: string
+  currentUserId: string,
+  agentMembers: readonly MentionRosterAgent[] = []
 ): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
+  const humans: Array<{ id?: string | undefined; name: string; email: string }> = [];
+  const seenEmails = new Set<string>();
+  const agentSlugs: string[] = [];
+
+  for (const a of agentMembers) {
+    if (a.slug) agentSlugs.push(a.slug);
+    if (a.name) agentSlugs.push(a.name);
+    if (a.displayName) agentSlugs.push(a.displayName);
+  }
   for (const m of members) {
-    if (m.kind === 'agent') continue;
-    const email = m.email?.trim().toLowerCase() ?? '';
-    if (!email || map.has(email)) continue;
-    const slug = userMentionSlug({ name: m.name || m.displayName || '', email });
-    if (slug) {
-      map.set(email, slug);
+    if (m.kind === 'agent') {
+      if (m.slug) agentSlugs.push(m.slug);
+      if (m.name) agentSlugs.push(m.name);
+      if (m.displayName) agentSlugs.push(m.displayName);
+      continue;
     }
+    const email = m.email?.trim().toLowerCase() ?? '';
+    if (!email || seenEmails.has(email)) continue;
+    seenEmails.add(email);
+    humans.push({ id: m.id, name: (m.name || m.displayName || '').trim(), email });
   }
   if (currentUserId) {
     const self = peekUser(currentUserId);
     const selfEmail = self?.email?.trim().toLowerCase() ?? '';
-    if (self && selfEmail && !map.has(selfEmail)) {
-      const slug = userMentionSlug({ name: self.displayName || '', email: selfEmail });
-      if (slug) {
-        map.set(selfEmail, slug);
-      }
+    if (self && selfEmail && !seenEmails.has(selfEmail)) {
+      seenEmails.add(selfEmail);
+      humans.push({
+        id: self.id,
+        name: (self.displayName || '').trim(),
+        email: selfEmail,
+      });
+    }
+  }
+
+  const ambiguous = buildAmbiguousHumanHandles(humans, agentSlugs);
+  const map = new Map<string, string>();
+  for (const h of humans) {
+    const slug = h.name ? toMentionSlug(h.name) : '';
+    if (slug && isMentionableHandle(slug) && !ambiguous.has(slug)) {
+      map.set(h.email, slug);
+    } else {
+      map.set(h.email, h.email);
     }
   }
   return map;
@@ -1041,9 +1074,10 @@ export const EMPTY_KNOWN_MENTION_SLUGS: ReadonlySet<string> = new Set<string>();
 /**
  * Build a set of lowercased known mention slugs (project agents and human
  * members) used to roster-gate inline code-span mention promotion
- * (ptone/scion#8783). Only tokens resolving to a known project agent or human
- * member are promoted from inline `<code>@token</code>` to mention pills;
- * unknown tokens like `` `@state` `` stay plain code.
+ * (ptone/scion#8783). Only tokens resolving unambiguously to a known project
+ * agent or human member (with mentionable slugs) are promoted from inline
+ * `<code>@token</code>` to mention pills; unknown or ambiguous tokens stay
+ * plain code.
  */
 export function buildKnownMentionSlugs(
   members: readonly ChatMessageMember[],
@@ -1055,48 +1089,83 @@ export function buildKnownMentionSlugs(
     const trimmed = value?.trim().toLowerCase() ?? '';
     if (trimmed) slugs.add(trimmed);
   };
+  const agentSlugList: string[] = [];
   for (const a of agentMembers) {
     add(a.slug);
     add(a.name);
     add(a.displayName);
-    if (a.slug) add(toMentionSlug(a.slug));
-    if (a.name) add(toMentionSlug(a.name));
-    if (a.displayName) add(toMentionSlug(a.displayName));
+    if (a.slug) {
+      add(toMentionSlug(a.slug));
+      agentSlugList.push(a.slug);
+    }
+    if (a.name) {
+      add(toMentionSlug(a.name));
+      agentSlugList.push(a.name);
+    }
+    if (a.displayName) {
+      add(toMentionSlug(a.displayName));
+      agentSlugList.push(a.displayName);
+    }
   }
+
+  const humans: HumanHandlePrincipal[] = [];
+  const seenHumanEmails = new Set<string>();
   for (const m of members) {
     if (m.kind === 'agent') {
       add(m.slug);
       add(m.name);
       add(m.displayName);
-      if (m.slug) add(toMentionSlug(m.slug));
-      if (m.name) add(toMentionSlug(m.name));
-      if (m.displayName) add(toMentionSlug(m.displayName));
+      if (m.slug) {
+        add(toMentionSlug(m.slug));
+        agentSlugList.push(m.slug);
+      }
+      if (m.name) {
+        add(toMentionSlug(m.name));
+        agentSlugList.push(m.name);
+      }
+      if (m.displayName) {
+        add(toMentionSlug(m.displayName));
+        agentSlugList.push(m.displayName);
+      }
       continue;
     }
-    const name = (m.name || m.displayName || '').trim();
     const email = (m.email || '').trim().toLowerCase();
-    if (name) {
-      add(name);
-      add(toMentionSlug(name));
-    }
-    if (email) {
-      add(userMentionSlug({ name, email }));
-      const at = email.indexOf('@');
-      if (at > 0) add(email.slice(0, at));
-    }
+    if (email) seenHumanEmails.add(email);
+    humans.push({
+      id: m.id,
+      name: (m.name || m.displayName || '').trim(),
+      email,
+      kind: 'user',
+    });
   }
   if (currentUserId) {
     const self = peekUser(currentUserId);
     const selfName = self?.displayName?.trim() ?? '';
     const selfEmail = self?.email?.trim().toLowerCase() ?? '';
-    if (selfName) {
-      add(selfName);
-      add(toMentionSlug(selfName));
+    if (self && (!selfEmail || !seenHumanEmails.has(selfEmail))) {
+      humans.push({ id: self.id, name: selfName, email: selfEmail, kind: 'user' });
     }
-    if (selfEmail) {
-      add(userMentionSlug({ name: selfName, email: selfEmail }));
-      const at = selfEmail.indexOf('@');
-      if (at > 0) add(selfEmail.slice(0, at));
+  }
+
+  const ambiguous = buildAmbiguousHumanHandles(humans, agentSlugList);
+  for (const h of humans) {
+    const name = h.name ?? '';
+    const email = h.email ?? '';
+    if (name) {
+      const lowerName = name.toLowerCase();
+      if (!ambiguous.has(lowerName)) add(lowerName);
+      const slug = toMentionSlug(name);
+      if (slug && isMentionableHandle(slug) && !ambiguous.has(slug)) {
+        add(slug);
+      }
+    }
+    if (email) {
+      add(email);
+      const at = email.indexOf('@');
+      if (at > 0) {
+        const local = email.slice(0, at);
+        if (!ambiguous.has(local)) add(local);
+      }
     }
   }
   return slugs;

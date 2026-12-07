@@ -985,7 +985,7 @@ export class ScionChatThread extends LitElement {
     // roster snapshots (e.g. `_rebuildHubRoster()` in hub-view DMs) keep the
     // same Map identity and do not re-render every bubble's markdown.
     if (changedProperties.has('members') || changedProperties.has('currentUserId')) {
-      const next = buildKnownUsersByEmail(this.members, this.currentUserId);
+      const next = buildKnownUsersByEmail(this.members, this.currentUserId, this.agentMembers);
       const nextKey = knownUsersByEmailKey(next);
       if (nextKey !== this._knownUsersByEmailKey) {
         this._knownUsersByEmail = next.size === 0 ? EMPTY_KNOWN_USERS_BY_EMAIL : next;

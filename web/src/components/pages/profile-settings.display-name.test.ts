@@ -29,6 +29,7 @@ import {
   forgetUser,
   peekUser,
   resetUserDirectory,
+  resolveUser,
   updateKnownUser,
 } from '../../client/user-directory.js';
 import type { ScionPageProfileSettings } from './profile-settings.js';
@@ -221,6 +222,59 @@ describe('profile-settings display name UI', () => {
       expect(errBanner?.textContent).toContain('128 characters or fewer');
     });
   });
+
+  it('shows handle preview and non-blocking collision hint when another directory member shares the slug', async () => {
+    setFeatureFlag(PROFILE_DISPLAY_NAME_FLAG, true);
+    updateKnownUser({
+      id: 'u-2',
+      displayName: 'Alex Kim',
+      email: 'alex.other@example.com',
+    });
+    mockAuthAndSystem({
+      id: 'u-1',
+      email: 'alice@example.com',
+      displayName: 'Alice Smith',
+      scimManaged: false,
+    });
+    const node = await mountSettings();
+
+    await vi.waitFor(() => {
+      const preview = node.shadowRoot?.querySelector('[data-testid="display-name-handle-preview"]');
+      expect(preview?.textContent).toContain('@alice-smith');
+    });
+    expect(
+      node.shadowRoot?.querySelector('[data-testid="display-name-collision-hint"]')
+    ).toBeNull();
+
+    // Typing a colliding name shows advisory hint while leaving Save enabled.
+    const input = node.shadowRoot?.querySelector('[data-testid="display-name-input"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    const saveBtn = node.shadowRoot?.querySelector('[data-testid="display-name-save"]');
+    input!.value = 'Alex Kim';
+    input!.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await node.updateComplete;
+
+    const hint = node.shadowRoot?.querySelector('[data-testid="display-name-collision-hint"]');
+    expect(hint?.textContent).toContain('@alice@example.com');
+    expect(hint?.textContent).toContain('@alex-kim');
+    expect(saveBtn?.hasAttribute('disabled')).toBe(false);
+
+    // Non-mentionable name shows email fallback preview and mentionability hint.
+    input!.value = 'José García';
+    input!.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await node.updateComplete;
+
+    const updatedPreview = node.shadowRoot?.querySelector(
+      '[data-testid="display-name-handle-preview"]'
+    );
+    const updatedHint = node.shadowRoot?.querySelector(
+      '[data-testid="display-name-collision-hint"]'
+    );
+    expect(updatedPreview?.textContent).toContain('@alice@example.com');
+    expect(updatedHint?.textContent).toContain('@josé-garcía');
+    expect(saveBtn?.hasAttribute('disabled')).toBe(false);
+  });
 });
 
 describe('profile-nav label gating and live user-name updates', () => {
@@ -290,5 +344,37 @@ describe('user-directory updateKnownUser, forgetUser, and current-user subscript
 
     forgetUser('u-1');
     expect(peekUser('u-1')).toBeUndefined();
+  });
+
+  it('does not cache an email-less partial row before directory load so resolveUser still returns email (P1-Opt-2)', async () => {
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'u-fresh',
+          displayName: 'Alice Renamed',
+          email: 'alice@example.com',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      // Publish update before directory has ever cached u-fresh.
+      publishCurrentUserUpdated({ id: 'u-fresh', displayName: 'Alice Renamed' });
+      expect(peekUser('u-fresh')).toBeUndefined();
+
+      const resolved = await resolveUser('u-fresh');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/users/u-fresh'),
+        expect.anything()
+      );
+      expect(resolved).toEqual({
+        id: 'u-fresh',
+        displayName: 'Alice Renamed',
+        email: 'alice@example.com',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -111,13 +111,21 @@ onCurrentUserUpdated((u) => {
   if (existing) {
     updateKnownUser({ ...existing, displayName: u.displayName });
   } else {
-    updateKnownUser({ id: u.id, displayName: u.displayName });
+    // Do not insert an email-less partial row before the directory has loaded:
+    // that would short-circuit resolveUser(id) and lose email for mention
+    // disambiguation. Clear any cached 404 so the next resolveUser fetches fresh.
+    missing.delete(u.id);
   }
 });
 
 /** The cached row for `id`, with no request; undefined when none is cached. */
 export function peekUser(id: string): DirectoryUser | undefined {
   return known.get(id);
+}
+
+/** All currently cached directory user rows, with no network request. */
+export function peekKnownUsers(): readonly DirectoryUser[] {
+  return [...known.values()];
 }
 
 /** The name a user row is shown by. */

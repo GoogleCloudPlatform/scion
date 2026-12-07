@@ -38,7 +38,13 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { Agent } from '../../../shared/types.js';
-import { agentMentionSlug, toMentionSlug, userMentionSlug } from './prose-mentions.js';
+import {
+  agentMentionSlug,
+  buildAmbiguousHumanHandles,
+  isMentionableHandle,
+  toMentionSlug,
+  userMentionSlug,
+} from './prose-mentions.js';
 
 /** Maximum items shown in the dropdown. */
 const MAX_DROPDOWN_ITEMS = 8;
@@ -101,8 +107,18 @@ export interface MentionMember {
 
 /** A unified candidate for the dropdown. */
 interface MentionCandidate {
+  /** Token inserted after `@` on selection (display slug or email). */
   slug: string;
+  /** Primary display label for the candidate. */
   name: string;
+  /** Secondary subtitle line (e.g. email for disambiguated humans, display name otherwise). */
+  subtitle?: string | undefined;
+  /** Lowercased email for query matching (humans). */
+  email?: string | undefined;
+  /** Canonical display-name slug for query matching even when `slug` falls back to email. */
+  displaySlug?: string | undefined;
+  /** True when the candidate is shown as `Name` + `email` and inserts `@email`. */
+  disambiguated?: boolean | undefined;
   kind: 'agent' | 'user';
   avatarUrl: string | undefined;
 }
@@ -361,11 +377,15 @@ export class ScionMentionAutocomplete extends LitElement {
                   name="${candidate.kind === 'agent' ? 'cpu' : 'person'}"
                   style="font-size: var(--chat-fs-sm); vertical-align: -1px; margin-right: 0.125rem;"
                 ></sl-icon>
-                @${candidate.slug}
+                ${candidate.disambiguated ? candidate.name : `@${candidate.slug}`}
               </span>
-              ${candidate.slug !== candidate.name
-                ? html`<span class="name">${candidate.name}</span>`
-                : nothing}
+              ${candidate.disambiguated
+                ? candidate.subtitle
+                  ? html`<span class="name">${candidate.subtitle}</span>`
+                  : nothing
+                : candidate.slug !== candidate.name
+                  ? html`<span class="name">${candidate.name}</span>`
+                  : nothing}
             </div>
           `
         )}
@@ -541,17 +561,24 @@ export class ScionMentionAutocomplete extends LitElement {
 
   /**
    * Match agents and human members against a query string using case-insensitive
-   * subsequence matching over slug and name. Exact-prefix matches ranked first.
-   * Agents appear first, then humans (distinct icon styling in the dropdown).
+   * subsequence matching over slug, name, email, and email local part.
+   * Exact-prefix matches ranked first. Agents appear first, then humans.
+   * Colliding or non-mentionable humans are kept (never dropped), shown as
+   * `Name` with `email` subtitle, and insert `@email` on selection.
    */
   private matchCandidates(query: string): MentionCandidate[] {
-    // Build a unified list of candidates from agents + members
     const allCandidates: MentionCandidate[] = [];
-    const slugs = new Set<string>();
+    const agentSlugs = new Set<string>();
+    const agentSlugList: string[] = [];
 
     for (const agent of this.agents || []) {
       const rawSlug = agentMentionSlug(agent);
-      slugs.add(toMentionSlug(rawSlug));
+      const normSlug = toMentionSlug(rawSlug);
+      if (normSlug) {
+        agentSlugs.add(normSlug);
+        agentSlugList.push(normSlug);
+      }
+      if (agent.name) agentSlugList.push(agent.name);
       allCandidates.push({
         slug: rawSlug,
         name: agent.name || '',
@@ -560,15 +587,62 @@ export class ScionMentionAutocomplete extends LitElement {
       });
     }
 
+    const ambiguousHandles = buildAmbiguousHumanHandles(this.members || [], agentSlugList);
+    const seenHumanKeys = new Set<string>();
+
     for (const member of this.members || []) {
-      // Avoid duplicate entries if a member is also an agent
-      const slug = userMentionSlug(member);
-      if (slug && !slugs.has(slug)) {
-        slugs.add(slug);
+      if (member.kind === 'agent') {
+        const slug = userMentionSlug(member);
+        if (slug && !agentSlugs.has(slug)) {
+          agentSlugs.add(slug);
+          allCandidates.push({
+            slug,
+            name: member.name || member.email,
+            kind: 'agent',
+            avatarUrl: member.avatarUrl,
+          });
+        }
+        continue;
+      }
+
+      const email = (member.email || '').trim().toLowerCase();
+      const displayName = (member.name || '').trim();
+      const humanKey = member.id ? `id:${member.id}` : email ? `email:${email}` : '';
+      if (humanKey && seenHumanKeys.has(humanKey)) continue;
+      if (humanKey) seenHumanKeys.add(humanKey);
+
+      const displaySlug = displayName ? toMentionSlug(displayName) : '';
+      const isUniqueMentionable =
+        displaySlug !== '' &&
+        isMentionableHandle(displaySlug) &&
+        !ambiguousHandles.has(displaySlug);
+
+      if (isUniqueMentionable) {
         allCandidates.push({
-          slug,
-          name: member.name || member.email,
-          kind: member.kind === 'agent' ? 'agent' : 'user',
+          slug: displaySlug,
+          name: displayName || email,
+          email: email || undefined,
+          displaySlug,
+          kind: 'user',
+          avatarUrl: member.avatarUrl,
+        });
+      } else if (email) {
+        allCandidates.push({
+          slug: email,
+          name: displayName || email,
+          subtitle: displayName ? email : undefined,
+          email,
+          displaySlug: displaySlug || undefined,
+          disambiguated: Boolean(displayName),
+          kind: 'user',
+          avatarUrl: member.avatarUrl,
+        });
+      } else if (displaySlug) {
+        allCandidates.push({
+          slug: displaySlug,
+          name: displayName,
+          displaySlug,
+          kind: 'user',
           avatarUrl: member.avatarUrl,
         });
       }
@@ -583,12 +657,19 @@ export class ScionMentionAutocomplete extends LitElement {
     const subsequenceMatches: MentionCandidate[] = [];
 
     for (const candidate of allCandidates) {
-      const slug = candidate.slug.toLowerCase();
-      const name = candidate.name.toLowerCase();
+      const fields = [candidate.slug.toLowerCase(), candidate.name.toLowerCase()];
+      if (candidate.displaySlug) {
+        fields.push(candidate.displaySlug.toLowerCase());
+      }
+      if (candidate.email) {
+        fields.push(candidate.email);
+        const at = candidate.email.indexOf('@');
+        if (at > 0) fields.push(candidate.email.slice(0, at));
+      }
 
-      if (slug.startsWith(lowerQuery) || name.startsWith(lowerQuery)) {
+      if (fields.some((f) => f.startsWith(lowerQuery))) {
         prefixMatches.push(candidate);
-      } else if (this.isSubsequence(lowerQuery, slug) || this.isSubsequence(lowerQuery, name)) {
+      } else if (fields.some((f) => this.isSubsequence(lowerQuery, f))) {
         subsequenceMatches.push(candidate);
       }
     }

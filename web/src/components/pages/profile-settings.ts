@@ -53,6 +53,8 @@ import {
   profileDisplayNameEnabled,
 } from '../../utils/feature-flags.js';
 import { publishCurrentUserUpdated } from '../../client/current-user.js';
+import { peekKnownUsers, rememberUsers } from '../../client/user-directory.js';
+import { isMentionableHandle, toMentionSlug } from '../shared/chat/prose-mentions.js';
 import {
   displayNameErrorMessage,
   USER_DISPLAY_NAME_MAX_RUNES,
@@ -147,6 +149,9 @@ export class ScionPageProfileSettings extends LitElement {
   // *sees* times, never agent containers.
   @state()
   private _userId = '';
+
+  @state()
+  private _userEmail = '';
 
   @state()
   private _savedDisplayName = '';
@@ -460,6 +465,18 @@ export class ScionPageProfileSettings extends LitElement {
       font-size: 0.8125rem;
       color: var(--scion-text-muted, #64748b);
     }
+
+    .profile-handle-preview {
+      margin: 0.5rem 0 0 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+      line-height: 1.4;
+    }
+
+    .profile-handle-preview strong {
+      color: var(--scion-text, #1e293b);
+      font-weight: 600;
+    }
   `;
 
   private readonly _onPushPreferenceChanged = (): void => this._initNotificationState();
@@ -539,11 +556,13 @@ export class ScionPageProfileSettings extends LitElement {
       if (!res.ok) return;
       const data = (await res.json()) as {
         id?: string;
+        email?: string;
         displayName?: string;
         scimManaged?: boolean;
         preferences?: { timezone?: string; preselectRecommendedChoices?: boolean };
       };
       this._userId = data.id ?? '';
+      this._userEmail = data.email ?? '';
       const liveName = data.displayName ?? '';
       this._savedDisplayName = liveName;
       this._displayNameInput = liveName;
@@ -623,9 +642,29 @@ export class ScionPageProfileSettings extends LitElement {
         return;
       }
 
-      const updated = (await res.json()) as { id?: string; displayName?: string };
+      const updated = (await res.json()) as {
+        id?: string;
+        displayName?: string;
+        email?: string;
+        avatarUrl?: string;
+        role?: string;
+        status?: string;
+      };
       const savedName = updated.displayName ?? validation.value;
       const userId = updated.id || this._userId;
+      if (updated.email) {
+        this._userEmail = updated.email;
+        rememberUsers([
+          {
+            id: userId,
+            displayName: savedName,
+            email: updated.email,
+            ...(updated.avatarUrl ? { avatarUrl: updated.avatarUrl } : {}),
+            ...(updated.role ? { role: updated.role } : {}),
+            ...(updated.status ? { status: updated.status } : {}),
+          },
+        ]);
+      }
       this._savedDisplayName = savedName;
       this._displayNameInput = savedName;
       this._displayNameSaved = true;
@@ -1182,6 +1221,29 @@ export class ScionPageProfileSettings extends LitElement {
       ? 'Managed by your identity provider'
       : 'Shown to others in chat, mentions, and decision cards.';
 
+    const candidateName = validation.ok ? validation.value : this._displayNameInput.trim();
+    const previewSlug = candidateName ? toMentionSlug(candidateName) : '';
+    const slugMentionable = previewSlug !== '' && isMentionableHandle(previewSlug);
+    const collidesWithMember =
+      slugMentionable &&
+      peekKnownUsers().some((u) => {
+        if (u.id === this._userId) return false;
+        const otherSlug = u.displayName ? toMentionSlug(u.displayName) : '';
+        if (otherSlug === previewSlug) return true;
+        const otherEmail = (u.email || '').trim().toLowerCase();
+        const at = otherEmail.indexOf('@');
+        return at > 0 && otherEmail.slice(0, at) === previewSlug;
+      });
+    const emailFallbackLabel = this._userEmail ? `@${this._userEmail}` : 'your email address';
+    let advisoryHint: string | null = null;
+    if (previewSlug && !this._displayNameError) {
+      if (!slugMentionable) {
+        advisoryHint = `Others may need to mention you as ${emailFallbackLabel} because @${previewSlug} cannot be used as a mention handle.`;
+      } else if (collidesWithMember) {
+        advisoryHint = `Others may need to mention you as ${emailFallbackLabel} because another member uses @${previewSlug}.`;
+      }
+    }
+
     return html`
       <div class="settings-card" data-testid="profile-display-name-card">
         <h2 class="section-title">
@@ -1219,6 +1281,26 @@ export class ScionPageProfileSettings extends LitElement {
           </sl-button>
         </form>
 
+        ${previewSlug && !this._displayNameError
+          ? html`
+              <p class="profile-handle-preview" data-testid="display-name-handle-preview">
+                People can mention you as
+                <strong>${slugMentionable ? `@${previewSlug}` : emailFallbackLabel}</strong>
+              </p>
+            `
+          : nothing}
+        ${advisoryHint
+          ? html`
+              <div
+                class="permission-status status-denied"
+                role="status"
+                data-testid="display-name-collision-hint"
+              >
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span>${advisoryHint}</span>
+              </div>
+            `
+          : nothing}
         ${this._displayNameError
           ? html`
               <div
