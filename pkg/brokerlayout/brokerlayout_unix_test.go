@@ -1115,3 +1115,110 @@ func TestApplyPermissionsLockContentionAndConcurrency(t *testing.T) {
 		}
 	})
 }
+
+func TestMarkerReadOptionsRequiresCurrentUserOwnership(t *testing.T) {
+	if !markerReadOptions.Policy.RequireOwnedByCurrentUser {
+		t.Fatal("markerReadOptions.Policy.RequireOwnedByCurrentUser = false, want true")
+	}
+	if !markerReadOptions.Policy.RequireSingleLink {
+		t.Fatal("markerReadOptions.Policy.RequireSingleLink = false, want true")
+	}
+}
+
+func TestScanSkipsRepairableMarkerInUnrepairableProjectDir(t *testing.T) {
+	writeUPGFixture(t, false) // group is NOT UPG -> 0775 is group_writable_shared (Unrepairable)
+
+	for _, tc := range []struct {
+		name       string
+		dirMode    os.FileMode
+		wantReason string
+	}{
+		{"world_writable", 0o777, ReasonWorldWritable},
+		{"group_writable_shared", 0o775, ReasonGroupWritableShared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			globalDir := makeCleanGlobalDir(t)
+			slug := "proj-untrusted"
+			const projectID = "550e8400-e29b-41d4-a716-446655440000"
+			projDir := filepath.Join(globalDir, config.ProjectsDir, slug)
+			if err := os.MkdirAll(projDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cfgDir := filepath.Join(globalDir, config.ProjectConfigsDir, slug+"__550e8400", config.DotScion)
+			if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			markerBytes := []byte("project-id: " + projectID + "\nproject-slug: " + slug + "\nproject-name: " + slug + "\n")
+			if err := os.WriteFile(filepath.Join(projDir, config.DotScion), markerBytes, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(projDir, tc.dirMode); err != nil {
+				t.Fatal(err)
+			}
+
+			rep, err := Scan(globalDir)
+			if err != nil {
+				t.Fatalf("Scan: %v", err)
+			}
+			var sawPermUnrepairable bool
+			for _, f := range rep.Findings {
+				if f.Kind == KindPrivateStateMode && f.Disposition == Unrepairable && f.Reason == tc.wantReason && f.Path == projDir {
+					sawPermUnrepairable = true
+				}
+				if f.Kind == KindRetiredMarker && f.Disposition == Repairable {
+					t.Fatalf("retired marker inside unrepairable %s dir must not be classified Repairable: %+v", tc.name, f)
+				}
+			}
+			if !sawPermUnrepairable {
+				t.Fatalf("expected Unrepairable %s finding on %s, got %+v", tc.wantReason, projDir, rep.Findings)
+			}
+		})
+	}
+}
+
+func TestAuditRetiredMarker_NonENOENTLstatIsUnrepairable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses 0400 directory search restrictions")
+	}
+	writeUPGFixture(t, true)
+	globalDir := makeCleanGlobalDir(t)
+
+	slug := "proj-nox"
+	projDir := filepath.Join(globalDir, config.ProjectsDir, slug)
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Openable (O_RDONLY) because read bit is set, but lacking execute (+x)
+	// causes fstatat(".scion") inside projDir to fail with EACCES (non-ENOENT).
+	if err := os.Chmod(projDir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(projDir, 0o755) })
+
+	rep, err := Scan(globalDir)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	found := false
+	for _, f := range rep.Findings {
+		if f.Kind == KindRetiredMarker && f.Disposition == Unrepairable && f.Reason == ReasonUnreadable && f.Scope == ScopeProject(slug) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected Unrepairable ReasonUnreadable retired-marker finding for EACCES lstat, got %+v", rep.Findings)
+	}
+}
+
+func TestParseGroup_RejectsExtraColonFields(t *testing.T) {
+	if _, ok := parseGroup(strings.NewReader("alice:x:1000:alice:extra\n")); ok {
+		t.Fatal("parseGroup accepted 5-field line, want rejection (len(fields) != 4)")
+	}
+	if _, ok := parseGroup(strings.NewReader("alice:x:1000\n")); ok {
+		t.Fatal("parseGroup accepted 3-field line, want rejection (len(fields) != 4)")
+	}
+	entries, ok := parseGroup(strings.NewReader("alice:x:1000:alice\n"))
+	if !ok || len(entries) != 1 || entries[0].name != "alice" || entries[0].gid != 1000 {
+		t.Fatalf("parseGroup valid 4-field line = (%+v, %v), want valid alice entry", entries, ok)
+	}
+}

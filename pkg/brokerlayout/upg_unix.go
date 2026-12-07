@@ -105,7 +105,7 @@ func parseGroup(r io.Reader) ([]groupEntry, bool) {
 			continue
 		}
 		fields := strings.Split(line, ":")
-		if len(fields) < 4 || fields[0] == "" {
+		if len(fields) != 4 || fields[0] == "" {
 			return nil, false
 		}
 		gid64, err := strconv.ParseUint(fields[2], 10, 32)
