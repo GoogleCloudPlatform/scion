@@ -339,6 +339,61 @@ func TestSearchGate(t *testing.T) {
 	assert.Empty(t, g.activeSlot)
 }
 
+func TestSearchGate_DoesNotJoinCanceledFlight(t *testing.T) {
+	g := newSearchGate(2)
+	keyAlpha := chatSearchKey{query: "alpha", projectID: "proj-1", limit: 50}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	f1, st1, fin1 := g.acquire(ctx1, "alice", keyAlpha, true)
+	require.Equal(t, searchAcquired, st1)
+
+	// Owner disconnects; f1 is canceled while it still holds the slot and
+	// remains in inFlight until fin1 runs.
+	cancel1()
+	select {
+	case <-f1.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canceled flight context")
+	}
+
+	// An identical search arriving while f1 is unwinding must not join the
+	// canceled flight; it waits for f1 to release the slot and acquires a fresh flight.
+	done2 := make(chan struct{})
+	var (
+		f2   *searchFlight
+		st2  searchAcquireStatus
+		fin2 func(*chatSearchFlightResult)
+	)
+	go func() {
+		defer close(done2)
+		f2, st2, fin2 = g.acquire(context.Background(), "alice", keyAlpha, true)
+	}()
+
+	require.Eventually(t, func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		cur := g.inFlight["alice"]
+		return cur != nil && cur != f1
+	}, 2*time.Second, 5*time.Millisecond, "new caller should replace canceled flight instead of joining it")
+
+	assert.False(t, f1.preempted.Load(), "already-canceled flight must not be marked preempted")
+
+	fin1(nil)
+	select {
+	case <-done2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for second search to acquire")
+	}
+	require.Equal(t, searchAcquired, st2)
+	assert.NotSame(t, f1, f2)
+	assert.NoError(t, f2.ctx.Err())
+
+	fin2(nil)
+	assert.Len(t, g.slots, 0)
+	assert.Empty(t, g.inFlight)
+	assert.Empty(t, g.activeSlot)
+}
+
 // setupSearchServer returns a server with a web chat store, alice and bob,
 // and a project both can read, holding one matching web message.
 func setupSearchServer(t *testing.T) (*Server, WebChatStore, *store.User, *store.User, *store.Project) {
@@ -649,6 +704,110 @@ func TestChatSearch_JoinIdenticalQuery(t *testing.T) {
 	assert.Equal(t, 1, calls, "joined search must not execute a second store query")
 
 	outcomes, busy := collectChatSearchOutcomes(t, reader)
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeOK])
+	assert.Zero(t, outcomes[chatSearchOutcomePreempted])
+	assert.Zero(t, busy)
+}
+
+// slowUnwindSearchStore holds its first SearchChatMessages call until
+// firstRelease closes (even after ctx is canceled) so tests can exercise a
+// new caller arriving while a canceled flight is still unwinding.
+type slowUnwindSearchStore struct {
+	WebChatStore
+	calls        atomic.Int32
+	firstEntered chan struct{}
+	firstRelease chan struct{}
+}
+
+func (s *slowUnwindSearchStore) SearchChatMessages(ctx context.Context, f ChatSearchFilter) ([]ChatSearchResult, string, error) {
+	if s.calls.Add(1) == 1 {
+		close(s.firstEntered)
+		<-s.firstRelease
+		if ctx.Err() != nil {
+			return nil, "", searchError(ctx, "search messages", ctx.Err())
+		}
+	}
+	return s.WebChatStore.SearchChatMessages(ctx, f)
+}
+
+// TestChatSearch_DoesNotJoinCanceledFlight verifies that a new identical search
+// arriving while the user's previous flight has been canceled (its caller left)
+// and is still unwinding does not join the dying flight and receive an empty
+// canceled response.
+func TestChatSearch_DoesNotJoinCanceledFlight(t *testing.T) {
+	srv, wcs, alice, _, project := setupSearchServer(t)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewOTelChatSearchMetrics(mp)
+	require.NoError(t, err)
+	srv.SetChatSearchMetrics(metrics)
+
+	firstEntered := make(chan struct{})
+	firstRelease := make(chan struct{})
+	ss := &slowUnwindSearchStore{
+		WebChatStore: wcs,
+		firstEntered: firstEntered,
+		firstRelease: firstRelease,
+	}
+	srv.SetWebChatStore(ss)
+
+	token, _, _, err := srv.userTokenService.GenerateTokenPair(alice.ID, alice.Email, alice.DisplayName, alice.Role, ClientTypeWeb)
+	require.NoError(t, err)
+	path := "/api/v1/chat/search?q=needle&projectId=" + project.ID
+
+	reqCtx1, cancel1 := context.WithCancel(context.Background())
+	req1 := httptest.NewRequest(http.MethodGet, path, nil).WithContext(reqCtx1)
+	req1.Header.Set("Authorization", "Bearer "+token)
+	rec1 := httptest.NewRecorder()
+	req1Done := make(chan struct{})
+	go func() {
+		defer close(req1Done)
+		srv.Handler().ServeHTTP(rec1, req1)
+	}()
+
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search did not enter store")
+	}
+
+	gate := srv.chatSearchGateFor(ss)
+	gate.mu.Lock()
+	f1 := gate.inFlight[alice.ID]
+	gate.mu.Unlock()
+	require.NotNil(t, f1)
+
+	// Cancel the first request while its store call is still unwinding.
+	cancel1()
+	select {
+	case <-f1.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first flight to cancel")
+	}
+
+	// Send an identical search while f1 is still unwinding.
+	rec2Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec2Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, path, nil)
+	}()
+
+	require.Eventually(t, func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		cur := gate.inFlight[alice.ID]
+		return cur != nil && cur != f1
+	}, 2*time.Second, 5*time.Millisecond, "second search should not join canceled flight")
+
+	close(firstRelease)
+	<-req1Done
+
+	rec2 := <-rec2Ch
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	assert.Contains(t, rec2.Body.String(), "needle text")
+	assert.Equal(t, int32(2), ss.calls.Load())
+
+	outcomes, busy := collectChatSearchOutcomes(t, reader)
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeCanceled])
 	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeOK])
 	assert.Zero(t, outcomes[chatSearchOutcomePreempted])
 	assert.Zero(t, busy)

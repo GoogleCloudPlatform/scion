@@ -6274,7 +6274,10 @@ func (s *Server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if flight.result.canceled {
-					return
+					if r.Context().Err() != nil {
+						return
+					}
+					continue
 				}
 				if flight.result.write != nil {
 					if r.Context().Err() == nil {

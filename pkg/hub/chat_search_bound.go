@@ -156,7 +156,7 @@ func (g *searchGate) acquire(reqCtx context.Context, principal string, key chatS
 
 	g.mu.Lock()
 	if prev := g.inFlight[principal]; prev != nil {
-		if prev.canJoin && canJoin && prev.key == key {
+		if prev.canJoin && canJoin && prev.key == key && prev.waiters > 0 && prev.ctx.Err() == nil {
 			prev.waiters++
 			g.mu.Unlock()
 			var leaveOnce sync.Once
@@ -174,7 +174,12 @@ func (g *searchGate) acquire(reqCtx context.Context, principal string, key chatS
 			return prev, searchJoined, leave
 		}
 		// Different query/scope (or non-joinable): preempt the previous flight.
-		prev.preempted.Store(true)
+		// If the previous flight is already unwinding because all waiters left
+		// or its context ended, keep its canceled outcome rather than marking
+		// it preempted.
+		if prev.waiters > 0 && prev.ctx.Err() == nil {
+			prev.preempted.Store(true)
+		}
 		prev.cancel()
 	}
 
