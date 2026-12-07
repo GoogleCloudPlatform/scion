@@ -555,6 +555,9 @@ func (r *Rules) CompileMatch(ctx context.Context, rule Rule) error {
 		return nil
 	}
 	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRef())
+	if err != nil && dialect == ruleengine.DialectCEL {
+		return rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+	}
 	return err
 }
 
@@ -570,7 +573,54 @@ func (r *Rules) CompileSubject(ctx context.Context, rule Rule) error {
 		return nil
 	}
 	_, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRef())
+	if err != nil && dialect == ruleengine.DialectCEL {
+		return rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+	}
 	return err
+}
+
+// LintMatch runs non-blocking advisory lint checks (such as dyn() erasure on
+// declared object types, ptone/scion#10022) against a match rule. It returns
+// compile errors only if the rule itself fails to compile; advisory findings
+// are returned in the warnings slice and never as an error.
+func (r *Rules) LintMatch(ctx context.Context, rule Rule) ([]celengine.LintWarning, error) {
+	dialect := rule.normalizedDialect()
+	if _, err := r.engine.DialectFor(ConsumerName, dialect); err != nil {
+		return nil, err
+	}
+	if rule.Expr == "" || dialect != ruleengine.DialectCEL {
+		return nil, nil
+	}
+	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindFilter, matchEnvRef())
+	if err != nil {
+		return nil, rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+	}
+	prog, ok := compiled.Rep().(celengine.Program)
+	if !ok {
+		return nil, nil
+	}
+	return prog.LintDynOnDeclaredObject(), nil
+}
+
+// LintSubject runs non-blocking advisory lint checks against a subject rule.
+// Advisory findings are returned in the warnings slice and never as an error.
+func (r *Rules) LintSubject(ctx context.Context, rule Rule) ([]celengine.LintWarning, error) {
+	dialect := rule.normalizedDialect()
+	if _, err := r.engine.DialectFor(ConsumerName, dialect); err != nil {
+		return nil, err
+	}
+	if rule.Expr == "" || dialect != ruleengine.DialectCEL {
+		return nil, nil
+	}
+	compiled, err := r.engine.Compile(ctx, dialect, rule.Expr, ruleengine.KindSubject, subjectEnvRef())
+	if err != nil {
+		return nil, rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, err)
+	}
+	prog, ok := compiled.Rep().(celengine.Program)
+	if !ok {
+		return nil, nil
+	}
+	return prog.LintDynOnDeclaredObject(), nil
 }
 
 // Invalidate removes cached compiled programs for scope in dialect.

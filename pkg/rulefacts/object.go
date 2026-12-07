@@ -563,8 +563,10 @@ func typeSetForFields(scope Scope, schemaFields []Field, roots []string) ([]cele
 // FormatCompileError enriches a celengine.CompileError when the failing path
 // exists in Schema but is statically invisible in scope, producing the
 // scope-naming 400-class error message "<path> is not visible in <scope> (<reason>)"
-// (R3 design §3.2). Plain typos that do not exist in Schema keep their original
-// undefined-field wording.
+// (R3 design §3.2). For ScopeTriggerChat, it also recognizes NamingTrigger
+// paths rooted at `event.` (event.message.context.*, event.message.*,
+// event.actor.*, event.target.*). Plain typos that do not exist in Schema keep
+// their original undefined-field wording.
 func FormatCompileError(scope Scope, err error) error {
 	if err == nil || !scope.Valid() {
 		return err
@@ -573,7 +575,8 @@ func FormatCompileError(scope Scope, err error) error {
 	if !errors.As(err, &ce) || ce.Path == "" {
 		return err
 	}
-	if f, ok := Schema.Lookup(ce.Path); ok {
+	lookupPath := canonicalSchemaPath(scope, ce.Path)
+	if f, ok := Schema.Lookup(lookupPath); ok {
 		if !f.Visible.Has(scope) || (f.Content != nil && f.Content.ContentOnly) {
 			cp := *ce
 			cp.Message = fmt.Sprintf("%s is not visible in %s (%s)", ce.Path, scope, invisibleFieldReason(f, scope))
@@ -583,7 +586,7 @@ func FormatCompileError(scope Scope, err error) error {
 	}
 	// Handle dynamic label keys under *.attributes.labels.<k> when parent is invisible.
 	for _, prefix := range []string{"sender.attributes.labels.", "recipient.attributes.labels."} {
-		if strings.HasPrefix(ce.Path, prefix) && len(ce.Path) > len(prefix) && !strings.Contains(ce.Path[len(prefix):], ".") {
+		if strings.HasPrefix(lookupPath, prefix) && len(lookupPath) > len(prefix) && !strings.Contains(lookupPath[len(prefix):], ".") {
 			parent := strings.TrimSuffix(prefix, ".")
 			if pf, ok := Schema.Lookup(parent); ok && !pf.Visible.Has(scope) {
 				cp := *ce
@@ -593,6 +596,31 @@ func FormatCompileError(scope Scope, err error) error {
 		}
 	}
 	return err
+}
+
+// canonicalSchemaPath maps a consumer-facing CEL path (such as NamingTrigger's
+// `event.message.context.conversation.*` in ScopeTriggerChat) to its canonical
+// Schema path. Paths already in canonical form are returned unchanged.
+func canonicalSchemaPath(scope Scope, path string) string {
+	if scope != ScopeTriggerChat {
+		return path
+	}
+	switch {
+	case strings.HasPrefix(path, "event.message.context.conversation."):
+		return "conversation." + strings.TrimPrefix(path, "event.message.context.conversation.")
+	case strings.HasPrefix(path, "event.message.context.mentions."):
+		return "mentions." + strings.TrimPrefix(path, "event.message.context.mentions.")
+	case strings.HasPrefix(path, "event.message.context.delivery."):
+		return "delivery." + strings.TrimPrefix(path, "event.message.context.delivery.")
+	case strings.HasPrefix(path, "event.message."):
+		return "message." + strings.TrimPrefix(path, "event.message.")
+	case strings.HasPrefix(path, "event.actor."):
+		return "sender." + strings.TrimPrefix(path, "event.actor.")
+	case strings.HasPrefix(path, "event.target."):
+		return "recipient." + strings.TrimPrefix(path, "event.target.")
+	default:
+		return path
+	}
 }
 
 func invisibleFieldReason(f Field, scope Scope) string {

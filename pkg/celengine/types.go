@@ -270,6 +270,11 @@ type ObjectTypeDecl struct {
 // Producer contract (RN2): untyped nil values and typed-nil pointers, maps,
 // and slices are treated as absent; an empty non-nil map or slice is present
 // (has() == true, size() == 0).
+//
+// Fail-closed equality (I4, ptone/scion#10022): equality compares declared
+// fields only; if either operand's type name is not declared in the
+// environment, Equal returns false even for self-comparison, so `x != x` is
+// intentionally true for undeclared objects.
 type ObjectValue interface {
 	ObjectTypeName() string
 	ObjectField(name string) (any, bool)
@@ -517,6 +522,21 @@ type CompileError struct {
 
 func (e *CompileError) Error() string {
 	return fmt.Sprintf("cel compile error (%s, kind=%s) at %d:%d: %s", e.Category, e.Kind, e.Line, e.Column, e.Message)
+}
+
+// LintCodeDynOnDeclaredObject is the advisory lint code emitted when dyn()
+// erases the static type of an expression whose checked type is a declared
+// object type in the environment (ptone/scion#10022, R3 design §1 G1).
+const LintCodeDynOnDeclaredObject = "dyn_on_declared_object"
+
+// LintWarning is a non-blocking advisory diagnostic produced by static
+// authoring-time AST inspection. It never prevents compilation or evaluation.
+type LintWarning struct {
+	Code    string `json:"code"`
+	Line    int    `json:"line"`
+	Column  int    `json:"column"`
+	Type    string `json:"type,omitempty"`
+	Message string `json:"message"`
 }
 
 // EvalError reasons returned when program evaluation fails.

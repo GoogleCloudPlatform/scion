@@ -919,7 +919,9 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	setTriggerETag(w, tr.AuthorizationRevision)
-	writeJSON(w, http.StatusCreated, buildTriggerResponse(s.newExecRevealer(ctx), *tr))
+	resp := buildTriggerResponse(s.newExecRevealer(ctx), *tr)
+	resp.Warnings = s.lintStoredTriggerRules(ctx, *tr)
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) createTriggerCore(
@@ -1370,7 +1372,9 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	setTriggerETag(w, updated.AuthorizationRevision)
-	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *updated))
+	resp := buildTriggerResponse(s.newExecRevealer(ctx), *updated)
+	resp.Warnings = s.lintStoredTriggerRules(ctx, *updated)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) updateTriggerCore(

@@ -175,19 +175,29 @@ Rules are **logically AND'd strictly in author order** with short-circuit evalua
 
 ### CEL environment
 
+The trigger environment is v3; `event` is typed (`trigger.Event`); root map operations on `event` (such as `event["type"]`, `"type" in event`, `size(event)`, or comprehensions over `event`) are errors. Open map operations on `event.attributes`, `event.lists`, and `event.payload` remain valid.
+
 CEL expressions are compiled at authoring time against:
 
 | Variable | Type / Notes |
 | :--- | :--- |
 | `event.id`, `event.type`, `event.subject` | strings (for webhook events, `event.subject` is stored prefixed as `webhook:<endpoint-id>/<subject>`; the raw header/hint value is in `event.attributes.subject`) |
-| `event.source.kind`, `event.source.id` | strings |
+| `event.source` (`kind`, `id`, `name`) | typed object (`trigger_chat.EventSource`) |
 | `event.occurred_at`, `event.received_at` | timestamps |
 | `event.attributes` | `map<string, string>` (webhook keys including `endpoint_name`, `event`, `delivery`, `subject`, `signature_mode`, `content_type`, `payload_bytes`, `remote_ip`, `routing_hint_error`, `payload_ref`, and `sender` for `hub_token`) |
 | `event.lists` | `map<string, list<string>>` (used by GitHub App and Jira Cloud triggers, e.g. `event.lists.labels`, `event.lists.mentions`) |
 | `event.payload` | dynamic JSON map/value (**inline bodies ≤ 64 KiB only**; `has(event.payload)` is `false` for overflow bodies) |
-| `trigger.id`, `trigger.name`, `trigger.project_id` | strings |
+| `event.actor`, `event.target` | typed objects (`trigger_chat.End`), present on `chat` source events (`has(event.actor)` / `has(event.target)` are `false` otherwise) |
+| `event.message` | typed object (`trigger_chat.Message`, including `event.message.context.{conversation,mentions,delivery}` and `event.message.reaction`), present on `chat` source events |
+| `trigger.id`, `trigger.name`, `trigger.project_id` | strings (`map<string, dyn>`) |
 
 Guard optional fields with `has(...)` (for example `has(event.payload) && has(event.payload.env) && event.payload.env == "prod"`) so absent keys evaluate cleanly instead of skipping as `missing_input`. `matches()` accepts literal RE2 patterns only; run it on `event.attributes.<k>` or a single `event.payload.<field>`, not the entire payload.
+
+#### Typed facts
+
+- **Static field checking and scope errors:** Field selects on `event` (`trigger.Event`) and nested `trigger_chat.*` objects are checked at authoring time. Unknown fields and paths invisible in `trigger_chat` (such as content-only fields) return HTTP `400 invalid_rule` with line/column positions and the scope-naming reason.
+- **`dyn()` erasure:** Applying `dyn(...)` to a declared object type (such as `dyn(event)` or `dyn(event.message)`) produces an advisory authoring warning (`dyn_on_declared_object`), returned when a rule is saved (on create/update only, never on list/get), rather than a hard error because static field checking is lost; at runtime, `dyn` erasure fails closed (`missing_input` on unknown or absent fields, never a zero value).
+- **Fail-closed equality (`x != x` for undeclared objects):** Equality on typed objects compares declared fields only. If an object value's type is not declared in the environment, equality fails closed and returns `false` even for self-comparison, so `x != x` evaluates to `true` for undeclared objects.
 
 ### System One elements
 

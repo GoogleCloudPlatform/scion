@@ -73,6 +73,7 @@ export interface SourceFieldDescriptor {
  */
 export interface SourceFieldPalette {
   eventTypes?: readonly string[];
+  facts?: readonly SourceFieldDescriptor[];
   attributes?: readonly SourceFieldDescriptor[];
   lists?: readonly SourceFieldDescriptor[];
 }

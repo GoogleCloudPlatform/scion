@@ -1,0 +1,357 @@
+{
+  "eventTypes": [
+    "chat.message.event",
+    "chat.message.reaction",
+    "chat.message.text"
+  ],
+  "facts": [
+    {
+      "path": "event.actor.attributes.labels",
+      "description": "map(string, string) (descriptor)"
+    },
+    {
+      "path": "event.actor.attributes.name",
+      "description": "string (descriptor)"
+    },
+    {
+      "path": "event.actor.attributes.template",
+      "description": "string (descriptor)"
+    },
+    {
+      "path": "event.actor.attributes.template_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.attributes.template_lookup",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.attributes.template_version",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.created_by.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.created_by.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.project_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.root_user_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.actor.slug",
+      "description": "string (descriptor)"
+    },
+    {
+      "path": "event.target.attributes.labels",
+      "description": "map(string, string) (descriptor)"
+    },
+    {
+      "path": "event.target.attributes.name",
+      "description": "string (descriptor)"
+    },
+    {
+      "path": "event.target.attributes.template",
+      "description": "string (descriptor)"
+    },
+    {
+      "path": "event.target.attributes.template_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.attributes.template_lookup",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.attributes.template_version",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.created_by.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.created_by.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.project_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.root_user_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.target.slug",
+      "description": "string (descriptor)"
+    },
+    {
+      "path": "event.message.artifact_count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.attachment_count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.body",
+      "description": "string (content)"
+    },
+    {
+      "path": "event.message.body_source",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.body_truncated",
+      "description": "bool (authority)"
+    },
+    {
+      "path": "event.message.bytes",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.agent_count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.agent_participant_ids",
+      "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.project_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.ref",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.surface",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.thread_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.user_count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.context.conversation.user_participant_ids",
+      "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.context.delivery.copy",
+      "description": "bool (authority)"
+    },
+    {
+      "path": "event.message.context.delivery.cross_project",
+      "description": "bool (authority)"
+    },
+    {
+      "path": "event.message.context.delivery.delegated",
+      "description": "bool (authority)"
+    },
+    {
+      "path": "event.message.context.delivery.surface",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.delivery.via",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.context.mentions.agent_count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.context.mentions.agent_ids",
+      "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.context.mentions.user_count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.context.mentions.user_ids",
+      "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.created_at",
+      "description": "timestamp (authority)"
+    },
+    {
+      "path": "event.message.event.event_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.event_type",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.external.bytes",
+      "description": "int (external)"
+    },
+    {
+      "path": "event.message.event.external.present",
+      "description": "bool (external)"
+    },
+    {
+      "path": "event.message.event.external.truncated",
+      "description": "bool (external)"
+    },
+    {
+      "path": "event.message.event.external.verified",
+      "description": "string (external)"
+    },
+    {
+      "path": "event.message.event.fire_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.reason",
+      "description": "string (asserted_unless_system_origin)"
+    },
+    {
+      "path": "event.message.event.schedule.event_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.schedule.fire_at",
+      "description": "timestamp (authority)"
+    },
+    {
+      "path": "event.message.event.schedule.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.schedule.name",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.source.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.source.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.source.name",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.status",
+      "description": "string (asserted_unless_system_origin)"
+    },
+    {
+      "path": "event.message.event.subject",
+      "description": "string (asserted_unless_system_origin)"
+    },
+    {
+      "path": "event.message.event.templated_vars",
+      "description": "list(string) (authority)"
+    },
+    {
+      "path": "event.message.event.trigger.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.trigger.name",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.event.type",
+      "description": "string (asserted_unless_system_origin)"
+    },
+    {
+      "path": "event.message.has_choices",
+      "description": "bool (asserted)"
+    },
+    {
+      "path": "event.message.id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.intent",
+      "description": "string (asserted)"
+    },
+    {
+      "path": "event.message.interaction.count",
+      "description": "int (authority)"
+    },
+    {
+      "path": "event.message.interaction.kind",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.kind",
+      "description": "string (asserted_unless_system_origin)"
+    },
+    {
+      "path": "event.message.origin",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.reaction.emoji",
+      "description": "string (asserted)"
+    },
+    {
+      "path": "event.message.reaction.emoji_name",
+      "description": "string (asserted)"
+    },
+    {
+      "path": "event.message.reaction.target_message_id",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.reaction.type",
+      "description": "string (authority)"
+    },
+    {
+      "path": "event.message.system.category",
+      "description": "string (asserted_unless_system_origin)"
+    },
+    {
+      "path": "event.message.type",
+      "description": "string (asserted)"
+    },
+    {
+      "path": "event.message.urgent",
+      "description": "bool (asserted)"
+    }
+  ]
+}

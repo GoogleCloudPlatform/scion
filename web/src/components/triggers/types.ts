@@ -565,7 +565,7 @@ export function parseTriggerRuleRowErrors(body: unknown): Record<number, Trigger
       if (typeof entry['reason'] === 'string') rowErr.reason = entry['reason'];
       out[idx] = rowErr;
     }
-  } else if (typeof details['message'] === 'string') {
+  } else if (details['field'] !== 'subject' && typeof details['message'] === 'string') {
     const rowErr: TriggerRuleRowError = { message: details['message'] };
     if (typeof details['category'] === 'string') rowErr.category = details['category'];
     if (typeof details['path'] === 'string') rowErr.path = details['path'];
@@ -574,6 +574,27 @@ export function parseTriggerRuleRowErrors(body: unknown): Record<number, Trigger
     out[0] = rowErr;
   }
   return out;
+}
+
+/**
+ * Extracts a subject CEL compile error from a Hub 400 `invalid_rule` JSON body
+ * when `error.details.field === "subject"`.
+ */
+export function parseTriggerSubjectError(body: unknown): TriggerRuleRowError | null {
+  if (!body || typeof body !== 'object') return null;
+  const errObj = (body as { error?: { code?: string; details?: Record<string, unknown> } }).error;
+  if (!errObj || errObj.code !== 'invalid_rule') return null;
+  const details = errObj.details;
+  if (!details || typeof details !== 'object' || details['field'] !== 'subject') return null;
+  if (typeof details['message'] !== 'string' || !details['message']) return null;
+  const subjErr: TriggerRuleRowError = { message: details['message'] };
+  if (typeof details['category'] === 'string') subjErr.category = details['category'];
+  if (typeof details['path'] === 'string') subjErr.path = details['path'];
+  if (typeof details['line'] === 'number') subjErr.line = details['line'];
+  if (typeof details['column'] === 'number') subjErr.column = details['column'];
+  if (typeof details['dialect'] === 'string') subjErr.dialect = details['dialect'];
+  if (typeof details['reason'] === 'string') subjErr.reason = details['reason'];
+  return subjErr;
 }
 
 /**

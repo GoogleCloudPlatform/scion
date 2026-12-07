@@ -1734,3 +1734,34 @@ func TestProjectObjects_OppositeEndAndA2A3Invariance(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(i1), string(i3), "policy_in ProjectObjects must be invariant to sender, cross_project, and thread_id")
 }
+
+func TestFormatCompileError_TriggerChatNamingPaths(t *testing.T) {
+	rawErr := &celengine.CompileError{
+		Line:     1,
+		Column:   15,
+		Kind:     "filter",
+		Category: celengine.CategoryType,
+		Path:     "event.message.context.conversation.unmentioned_agent_slugs",
+		Message:  "undefined field 'unmentioned_agent_slugs'",
+	}
+	formatted := rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, rawErr)
+	var ce *celengine.CompileError
+	require.ErrorAs(t, formatted, &ce)
+	assert.Equal(t, 1, ce.Line)
+	assert.Equal(t, 15, ce.Column)
+	assert.Equal(t, "event.message.context.conversation.unmentioned_agent_slugs", ce.Path)
+	assert.Equal(t, "event.message.context.conversation.unmentioned_agent_slugs is not visible in trigger_chat (content-only field)", ce.Message)
+
+	typoErr := &celengine.CompileError{
+		Line:     1,
+		Column:   10,
+		Kind:     "filter",
+		Category: celengine.CategoryType,
+		Path:     "event.message.bogus",
+		Message:  "undefined field 'bogus'",
+	}
+	formattedTypo := rulefacts.FormatCompileError(rulefacts.ScopeTriggerChat, typoErr)
+	var ceTypo *celengine.CompileError
+	require.ErrorAs(t, formattedTypo, &ceTypo)
+	assert.Equal(t, "undefined field 'bogus'", ceTypo.Message)
+}

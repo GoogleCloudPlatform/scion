@@ -353,6 +353,14 @@ export function chatReactionsEnabled(): boolean {
 export const CHAT_RETENTION_FLAG = 'hub.chat_retention';
 
 /**
+ * Conversation chat trigger source (hub.chat_triggers, ptone/scion#10048,
+ * ptone/scion#10050): enables the Chat source kind and typed facts field
+ * palette in the Triggers editor. Presentation only: the hub enforces
+ * `hub.triggers` + `hub.chat_triggers` server-side. Default OFF.
+ */
+export const CHAT_TRIGGERS_FLAG = 'hub.chat_triggers';
+
+/**
  * Code-span mentions (hub.code_span_mentions, ptone/scion#8783): promotes
  * standalone single-mention inline code spans (such as `` `@coordinator` ``)
  * to mention pills when the token resolves to a known project agent or human
