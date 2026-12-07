@@ -89,3 +89,15 @@ func TestTriggerChatCommands_StructureAndArgs(t *testing.T) {
 	assert.Error(t, unbindCmd.Args(unbindCmd, nil), "unbind requires 1 conversation-or-binding-id arg")
 	assert.NoError(t, unbindCmd.Args(unbindCmd, []string{"bind-1"}))
 }
+
+func TestTriggerCreate_ChatFlagValueOracle(t *testing.T) {
+	flag := triggerCreateCmd.Flags().Lookup("chat")
+	require.NotNil(t, flag, "--chat flag must exist on trigger create")
+	assert.Equal(t, "string", flag.Value.Type(), "--chat must accept <conversation> value")
+}
+
+func TestTriggerList_SourceChatHelpOracle(t *testing.T) {
+	flag := triggerListCmd.Flags().Lookup("source")
+	require.NotNil(t, flag, "--source flag must exist on trigger list")
+	assert.Contains(t, flag.Usage, "chat", "trigger list --source help must document chat")
+}
