@@ -101,27 +101,21 @@ action taken (or, under --dry-run, that would be taken):
      below; GCP SM has no conditional delete, so this is not automatic.
 
 If step 1 or 2 writes a new version to the prefixed name and then detects
-that a concurrent write already changed the secret's ref, that secret is
-reported as CONFLICT with a non-zero exit instead of being silently treated
-as done: its prefixed name's latest version may now be stale relative to
-the concurrent write. Diagnose by re-running migrate-names once WITHOUT
---delete-legacy (safe either way): if that re-run reports MIGRATED, RESYNCED
-or REPAIRED REF for this secret, the CONFLICT was a false positive
-(something bumped the record's Version without moving its ref -- e.g. a
-metadata edit, or a legacy-name rotation) and is now resolved. DELETED
-LEGACY / WOULD DELETE LEGACY is NOT that signal -- a true conflict's ref
-already matches the prefixed name, so --delete-legacy deletes the legacy
-copy regardless of whether the CONFLICT was ever actually resolved, and a
-re-run that includes --delete-legacy reports that action even for a true
-conflict, wrongly appearing to resolve it. If a plain re-run (without
---delete-legacy) reports nothing further to do for that secret, the ref
-itself was already moved by a concurrent write, and further re-runs will
-NOT detect or repair it -- you must re-set the secret directly to its
-intended value through the normal secret-set path. (For a hub-scope
-signing key, a CONFLICT caused by this command racing a hub replica's own
-boot-time copy-forward of the same key is benign -- both copy identical
-key material. Two replicas racing each other at boot show up only as a hub
-WARN log, never as a migrate-names CONFLICT line, and are likewise benign.)
+that a concurrent write already moved the secret's ref to the prefixed name
+(or deleted the record), that secret is reported as CONFLICT with a non-zero
+exit instead of being silently treated as done: its prefixed name's latest
+version may now be stale relative to the concurrent write, and further
+re-runs will NOT detect or repair it (because the ref already matches the
+prefixed name — and a re-run with --delete-legacy would still delete the
+legacy copy without resolving the conflict). Re-set the secret directly to
+its intended value through the normal secret-set path. Concurrent writes
+that bump Version without moving the ref to the prefixed name (such as a
+metadata edit or a legacy-name rotation) are retried automatically rather
+than reported as CONFLICT. (For a hub-scope signing key, a CONFLICT caused
+by this command racing a hub replica's own boot-time copy-forward of the
+same key is benign -- both copy identical key material. Two replicas racing
+each other at boot show up only as a hub WARN log, never as a migrate-names
+CONFLICT line, and are likewise benign.)
 
 Hub ID: resolved the same way the running hub server resolves it at startup
 (--hub-id, then this command's --config file's server.hub.hub_id, then the
@@ -512,22 +506,17 @@ func runMigrateNames(ctx context.Context, backend *secret.GCPBackend, db store.S
 		if err != nil {
 			if errors.Is(err, secret.ErrConflictingWrite) {
 				// Distinct from a generic ERROR (round-5 review finding 2):
-				// a concurrent write raced with this run's own write to the
-				// prefixed name, so the secret's current value can't be
-				// trusted without a human looking at it. Still counts
+				// a concurrent write moved SecretRef to the prefixed name (or
+				// deleted the record) after this run already wrote a version
+				// to the prefixed name, so the secret's current value can't
+				// be trusted without a human looking at it. Still counts
 				// toward a non-zero exit, since silently continuing would
-				// hide it. The guidance distinguishes a true conflict (the
-				// ref itself was repointed by a concurrent Set -- a re-run
-				// is then a no-op, since the ref already matches, so the
-				// CONFLICT would simply vanish from the report while the
-				// stale value remains; round-6 review finding 3) from a
-				// false positive (a metadata edit or a legacy-name rotation
-				// bumped Version without moving the ref -- a re-run then
-				// converges normally; a known, deferred limitation, see
-				// ptone/scion#2254 item 5). Re-running once without
-				// --delete-legacy is always safe either way, and its result
-				// tells the two cases apart.
-				_, _ = fmt.Fprintf(out, "  CONFLICT  %s (scope: %s/%s) - a concurrent write was detected after this run already wrote a version to the prefixed name; re-run migrate-names once WITHOUT --delete-legacy (safe either way) -- if it now reports MIGRATED, RESYNCED or REPAIRED REF for this secret, the CONFLICT was a false positive and is resolved (DELETED LEGACY / WOULD DELETE LEGACY is NOT that signal); if it reports nothing further to do, the ref was already moved by a concurrent write and you must re-set the secret directly to its intended value\n", c.name, c.scope, c.scopeID)
+				// hide it. Non-ref-moving writes (metadata edits, legacy-name
+				// rotations) are retried in planOrRepairRefAttempt rather
+				// than reaching here (ptone/scion#2254 item 5), so a CONFLICT
+				// here means the ref already moved and a re-run will not
+				// detect or repair it.
+				_, _ = fmt.Fprintf(out, "  CONFLICT  %s (scope: %s/%s) - a concurrent write moved the secret ref (or deleted the record) after this run already wrote a version to the prefixed name; further re-runs will not detect or repair this (and --delete-legacy will still delete the legacy copy) -- verify or re-set the secret directly to its intended value\n", c.name, c.scope, c.scopeID)
 			} else {
 				_, _ = fmt.Fprintf(out, "  ERROR  %s (scope: %s/%s) - %v\n", c.name, c.scope, c.scopeID, err)
 			}
