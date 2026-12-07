@@ -22,6 +22,7 @@ import {
 } from '../../../utils/feature-flags.js';
 import {
   clearSourceExtensionsForTests,
+  getFormAuthoring,
   getRegisteredSourceCards,
   getRegisteredSourceEntryPoints,
   getRegisteredSourceKinds,
@@ -30,7 +31,7 @@ import {
 import '../trigger-list.js';
 import type { ScionTriggerList } from '../trigger-list.js';
 import chatFieldPalette from './field-palette.json';
-import { CHAT_SOURCE_KIND, registerChatExtensions } from './register.js';
+import { CHAT_PRESET_IDS, CHAT_SOURCE_KIND, registerChatExtensions } from './register.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -61,16 +62,23 @@ describe('chat trigger source registration (R4-3)', () => {
     expect(getRegisteredSourceKinds().find((k) => k.kind === CHAT_SOURCE_KIND)).toBeUndefined();
   });
 
-  it('registers ONLY the chat source kind with label Chat, sourceIdMode none, and generated fieldPalette when hub.chat_triggers is on', () => {
+  it('registers the chat source kind with label Chat, sourceIdMode none, presetIds, form authoring, and generated fieldPalette when hub.chat_triggers is on', () => {
     setServerFlags({ [CHAT_TRIGGERS_FLAG]: true });
 
     const kind = getSourceKind(CHAT_SOURCE_KIND);
     expect(kind).toBeDefined();
     expect(kind?.label).toBe('Chat');
     expect(kind?.sourceIdMode).toBe('none');
+    expect(kind?.defaultTypes).toEqual(['chat.message.text']);
+    expect(kind?.presetIds).toEqual(CHAT_PRESET_IDS);
     expect(kind?.fieldPalette).toEqual(chatFieldPalette);
     expect(kind?.createRedirect).toBeUndefined();
     expect(kind?.manage).toBeUndefined();
+
+    // Form authoring preset pane is registered for chat.
+    const formAuth = getFormAuthoring(CHAT_SOURCE_KIND);
+    expect(formAuth).toBeDefined();
+    expect(formAuth?.label).toBe('Preset');
 
     // No card or entry points registered for chat.
     expect(getRegisteredSourceCards()).toEqual([]);
@@ -84,6 +92,9 @@ describe('chat trigger source registration (R4-3)', () => {
       if (url.includes('/triggers/dialects')) {
         return Promise.resolve(jsonResponse({ dialects: [{ dialect: 'cel', admitted: true }] }));
       }
+      if (url.includes('/trigger-presets')) {
+        return Promise.resolve(jsonResponse([]));
+      }
       return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
     });
 
@@ -93,14 +104,24 @@ describe('chat trigger source registration (R4-3)', () => {
     document.body.appendChild(el);
     await el.updateComplete;
 
+    // Authoring mode toggle renders with Preset pane registered for chat.
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-authoring-mode]')).not.toBeNull();
+    });
+
+    // Switch to CEL mode so the typed facts field palette renders alongside the where editor.
+    const internal = el as unknown as {
+      formAuthoringPane: string;
+      formRules: Array<{ dialect: string; expr: string }>;
+      formTypes: string[];
+    };
+    internal.formAuthoringPane = 'cel';
+    await el.updateComplete;
+
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-field-palette]')).not.toBeNull();
     });
 
-    const internal = el as unknown as {
-      formRules: Array<{ dialect: string; expr: string }>;
-      formTypes: string[];
-    };
     const palette = el.shadowRoot?.querySelector('[data-field-palette]');
     expect(palette).not.toBeNull();
     expect(palette?.querySelector('[data-field-palette-group="event-types"]')).not.toBeNull();

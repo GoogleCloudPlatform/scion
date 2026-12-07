@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	trigchat "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/chat"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -57,7 +58,39 @@ func registerChatTriggerSource() {
 			AuthorizeResume:            authorizeChatTriggerResume,
 			SourceLimitMessage:         chatTriggerSourceLimitMessage,
 		},
+		Presets: &TriggerSourcePresetProvider{
+			Catalog: &trigchat.PresetCatalog{},
+			Compile: compileChatTriggerPreset,
+		},
 	})
+}
+
+func compileChatTriggerPreset(presetID string, fields map[string]any) (any, *TriggerPresetCompileError) {
+	compiled, err := trigchat.CompilePreset(trigchat.CompilePresetRequest{
+		Preset: presetID,
+		Fields: fields,
+	})
+	if err != nil {
+		var cErr *trigchat.PresetCompileError
+		if errors.As(err, &cErr) {
+			fieldErrs := make([]TriggerPresetFieldError, len(cErr.Fields))
+			for i, f := range cErr.Fields {
+				fieldErrs[i] = TriggerPresetFieldError{
+					Field:   f.Field,
+					Code:    f.Code,
+					Message: f.Message,
+				}
+			}
+			return nil, &TriggerPresetCompileError{
+				Message: cErr.Message,
+				Fields:  fieldErrs,
+			}
+		}
+		return nil, &TriggerPresetCompileError{
+			Message: "preset compilation failed",
+		}
+	}
+	return compiled, nil
 }
 
 func (s *Server) chatTriggersEnabled() bool {
@@ -137,7 +170,22 @@ func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Ser
 	b, err := srv.store.GetChatTriggerBinding(r.Context(), projectID, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			ValidationError(w, "conversation is not bound as a chat trigger source in this project", nil)
+			// 994-rescope §6.5 (ptone/scion#10797): NEVER bind implicitly for any
+			// principal. Refuse with the exact status/shape `trigger chat bind`
+			// produces for this principal, and print the bind hint when a human
+			// participant could bind the conversation.
+			userIdent, ok := validateChatTriggerBindPrincipal(w, r)
+			if !ok {
+				return "", false
+			}
+			if _, ok := srv.validateChatTriggerBindConversation(w, r, projectID, id, userIdent); !ok {
+				return "", false
+			}
+			bindCmd := "scion trigger chat bind " + id
+			ValidationError(w, "conversation is not bound as a chat trigger source in this project; bind it first with: "+bindCmd, map[string]any{
+				"conversationId": id,
+				"bindCommand":    bindCmd,
+			})
 			return "", false
 		}
 		writeErrorFromErr(w, err, "")

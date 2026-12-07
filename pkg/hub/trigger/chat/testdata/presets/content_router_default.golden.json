@@ -1,0 +1,38 @@
+{
+  "match": {
+    "types": [
+      "chat.message.text"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.message.body.matches(\"(?i)deploy\\\\s+prod\")"
+      }
+    ]
+  },
+  "subject": {
+    "mode": "reuse",
+    "expr": "event.subject"
+  },
+  "form": {
+    "preset": "chat.content_router",
+    "version": 1,
+    "fields": {
+      "event_type": "chat.message.text",
+      "pattern": "(?i)deploy\\s+prod",
+      "subject_mode": "reuse"
+    }
+  },
+  "suggested_action": {
+    "type": "message",
+    "message": "Matched chat message in ${event.subject}",
+    "wake": true
+  },
+  "suggested_actions": [
+    {
+      "type": "message",
+      "message": "Matched chat message in ${event.subject}",
+      "wake": true
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "match": {
+    "types": [
+      "chat.message.*"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.message.context.conversation.id == \"11111111-1111-1111-1111-111111111111\" && event.message.body.matches(\"^sev[12]:\")"
+      }
+    ]
+  },
+  "subject": {
+    "mode": "skip",
+    "expr": "event.subject"
+  },
+  "form": {
+    "preset": "chat.content_router",
+    "version": 1,
+    "fields": {
+      "conversation_id": "11111111-1111-1111-1111-111111111111",
+      "event_type": "chat.message.*",
+      "pattern": "^sev[12]:",
+      "subject_mode": "skip"
+    }
+  },
+  "suggested_action": {
+    "type": "message",
+    "message": "Matched chat message in ${event.subject}",
+    "wake": true
+  },
+  "suggested_actions": [
+    {
+      "type": "message",
+      "message": "Matched chat message in ${event.subject}",
+      "wake": true
+    }
+  ]
+}

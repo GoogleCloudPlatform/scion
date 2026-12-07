@@ -42,6 +42,7 @@ leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance
 leaf        scim
 leaf        trajectoryrepair
+leaf        trigger/chat            # imports trigger/source
 leaf        trigger/github          # imports trigger/source
 leaf        trigger/jira            # imports trigger/source
 leaf        trigger/source          # imports hubfire
