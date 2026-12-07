@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 func storedEndpointsPublicURL(t *testing.T, fake *fakeHubSettingStore) (string, bool) {
@@ -370,6 +372,185 @@ func TestPublicURLWrites_Audited(t *testing.T) {
 		"https://two.example.com": "",
 	}, pairs)
 	assert.Empty(t, publicURLAudits(t, st, gcpIAMNotAppliedMutation))
+}
+
+// TestPublicURLWrites_AuditRedactsStoredValue checks that a stored public_url
+// containing user info, path, or query string (or an unparseable value) is
+// summarized to scheme://host[:port] (or urlredact.Mask) in audit records and
+// audit log lines on save, section reset, and not-applied conflict, without
+// altering the stored setting itself.
+func TestPublicURLWrites_AuditRedactsStoredValue(t *testing.T) {
+	const secret, token, pathToken = "s3cr3t-tok", "q-tok-123", "t-abc123"
+	cases := []struct {
+		name, stored, wantBefore string
+	}{
+		{
+			name:       "userinfo_port_path_query",
+			stored:     "https://ops:" + secret + "@hub.example.com:8443/" + pathToken + "?token=" + token,
+			wantBefore: "https://hub.example.com:8443",
+		},
+		{
+			name:       "unparseable",
+			stored:     "https://ops:" + secret + "@hub example.com/" + pathToken + "?token=" + token,
+			wantBefore: urlredact.Mask,
+		},
+	}
+
+	seedStored := func(t *testing.T, fake *fakeHubSettingStore, ops *OperationalSettings, stored string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]string{"public_url": stored})
+		require.NoError(t, err)
+		_, err = fake.UpsertHubSetting(context.Background(), "endpoints", raw, "admin@example.com", -1, "managed")
+		require.NoError(t, err)
+		_, err = ops.Refresh(context.Background())
+		require.NoError(t, err)
+	}
+
+	assertNoLeaks := func(t *testing.T, rec *store.MutationAuditRecord, logOut, stored string) {
+		t.Helper()
+		whole, err := json.Marshal(rec)
+		require.NoError(t, err)
+		for _, raw := range []string{secret, token, pathToken, stored} {
+			assert.NotContains(t, string(whole), raw, "audit record leaked raw stored value")
+			assert.NotContains(t, logOut, raw, "log output leaked raw stored value")
+		}
+	}
+
+	findAuditLogLine := func(t *testing.T, logOut string) string {
+		t.Helper()
+		for _, line := range strings.Split(logOut, "\n") {
+			if strings.Contains(line, "Hub endpoint setting changed") {
+				return line
+			}
+		}
+		return ""
+	}
+
+	for _, tc := range cases {
+		t.Run("save/"+tc.name, func(t *testing.T) {
+			srv, fake, ops, st, _ := publicURLAuditFixture(t)
+			seedStored(t, fake, ops, tc.stored)
+			logs := captureSlogDefault(t)
+
+			rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"public_url":"https://new.example.com:8443"}}}`)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+			recs := publicURLAudits(t, st, gcpIAMAuditMutation)
+			require.Len(t, recs, 1)
+			assert.Equal(t, tc.wantBefore, recs[0].BeforeSummary)
+			assert.Equal(t, "https://new.example.com:8443", recs[0].AfterSummary)
+
+			auditLine := findAuditLogLine(t, logs.String())
+			require.NotEmpty(t, auditLine, "expected audit log line")
+			assert.Contains(t, auditLine, "old="+tc.wantBefore)
+			assert.Contains(t, auditLine, "new=https://new.example.com:8443")
+			assertNoLeaks(t, recs[0], logs.String(), tc.stored)
+		})
+
+		t.Run("reset/"+tc.name, func(t *testing.T) {
+			srv, fake, ops, st, _ := publicURLAuditFixture(t)
+			seedStored(t, fake, ops, tc.stored)
+			logs := captureSlogDefault(t)
+
+			rr := resetEndpoints(t, srv)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+			recs := publicURLAudits(t, st, gcpIAMAuditMutation)
+			require.Len(t, recs, 1)
+			assert.Equal(t, tc.wantBefore, recs[0].BeforeSummary)
+			assert.Equal(t, "", recs[0].AfterSummary)
+
+			auditLine := findAuditLogLine(t, logs.String())
+			require.NotEmpty(t, auditLine, "expected audit log line")
+			assert.Contains(t, auditLine, "old="+tc.wantBefore)
+			assertNoLeaks(t, recs[0], logs.String(), tc.stored)
+		})
+
+		t.Run("conflict_preserves_stored/"+tc.name, func(t *testing.T) {
+			srv, fake, ops, st, _ := publicURLAuditFixture(t)
+			seedStored(t, fake, ops, tc.stored)
+			logs := captureSlogDefault(t)
+
+			rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"public_url":"https://new.example.com:8443"}},"expected_revisions":{"endpoints":99}}`)
+			require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+
+			gotStored, ok := storedEndpointsPublicURL(t, fake)
+			require.True(t, ok)
+			assert.Equal(t, tc.stored, gotStored, "stored setting itself must remain unchanged")
+
+			notApplied := publicURLAudits(t, st, gcpIAMNotAppliedMutation)
+			require.Len(t, notApplied, 1)
+			assert.Equal(t, tc.wantBefore, notApplied[0].BeforeSummary)
+			assert.Equal(t, "https://new.example.com:8443", notApplied[0].AfterSummary)
+			assertNoLeaks(t, notApplied[0], logs.String(), tc.stored)
+		})
+	}
+}
+
+// TestAuditEndpointURLChange_SummarizesRawValues checks that calling
+// auditEndpointURLChange and auditEndpointURLNotApplied directly with raw URL
+// values still summarizes public_url and content_url in both audit records and
+// logs, while preserving non-URL boolean values for content_url_allow_same_site.
+func TestAuditEndpointURLChange_SummarizesRawValues(t *testing.T) {
+	const (
+		beforePass = "fake-before-pass"
+		beforeTok  = "fake-before-tok"
+		afterPass  = "fake-after-pass"
+		afterTok   = "fake-after-tok"
+		rawBefore  = "https://ops:" + beforePass + "@old.example.com:8443/oldpath?token=" + beforeTok
+		rawAfter   = "https://ops:" + afterPass + "@new.example.com:8443/newpath?token=" + afterTok
+		wantBefore = "https://old.example.com:8443"
+		wantAfter  = "https://new.example.com:8443"
+	)
+
+	actorCtx := func() context.Context {
+		return adminRequest(http.MethodPut, "/api/v1/admin/server-config", "").Context()
+	}
+
+	for _, key := range []string{config.PublicURLKey, config.ContentURLKey} {
+		t.Run(key, func(t *testing.T) {
+			srv, _, _, st, _ := publicURLAuditFixture(t)
+			logs := captureSlogDefault(t)
+
+			err := srv.auditEndpointURLChange(actorCtx(), key, gcpIAMSurfaceSave, rawBefore, rawAfter)
+			require.NoError(t, err)
+			srv.auditEndpointURLNotApplied(actorCtx(), key, gcpIAMSurfaceSave, rawBefore, rawAfter, errors.New("write failed"))
+
+			applied, _, err := st.ListMutationAudits(context.Background(), store.MutationAuditFilter{MutationType: gcpIAMAuditMutation})
+			require.NoError(t, err)
+			require.Len(t, applied, 1)
+			assert.Equal(t, wantBefore, applied[0].BeforeSummary)
+			assert.Equal(t, wantAfter, applied[0].AfterSummary)
+
+			notApplied, _, err := st.ListMutationAudits(context.Background(), store.MutationAuditFilter{MutationType: gcpIAMNotAppliedMutation})
+			require.NoError(t, err)
+			require.Len(t, notApplied, 1)
+			assert.Equal(t, wantBefore, notApplied[0].BeforeSummary)
+			assert.Equal(t, wantAfter, notApplied[0].AfterSummary)
+
+			logOut := logs.String()
+			assert.Contains(t, logOut, "old="+wantBefore)
+			assert.Contains(t, logOut, "new="+wantAfter)
+			for _, forbidden := range []string{beforePass, beforeTok, afterPass, afterTok, "/oldpath", "/newpath", rawBefore, rawAfter} {
+				assert.NotContains(t, logOut, forbidden)
+			}
+		})
+	}
+
+	t.Run(config.ContentURLAllowSameSiteKey+"_preserved", func(t *testing.T) {
+		srv, _, _, st, _ := publicURLAuditFixture(t)
+		logs := captureSlogDefault(t)
+
+		err := srv.auditEndpointURLChange(actorCtx(), config.ContentURLAllowSameSiteKey, gcpIAMSurfaceSave, "false", "true")
+		require.NoError(t, err)
+
+		applied, _, err := st.ListMutationAudits(context.Background(), store.MutationAuditFilter{MutationType: gcpIAMAuditMutation})
+		require.NoError(t, err)
+		require.Len(t, applied, 1)
+		assert.Equal(t, "false", applied[0].BeforeSummary)
+		assert.Equal(t, "true", applied[0].AfterSummary)
+		assert.Contains(t, logs.String(), "old=false new=true")
+	})
 }
 
 // TestPublicURLWrites_ConflictRecordsNotApplied checks that a save that

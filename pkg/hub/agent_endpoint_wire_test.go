@@ -91,3 +91,55 @@ func TestCreateAuthenticatedDispatcher_AgentEndpoint(t *testing.T) {
 		}
 	})
 }
+
+// TestCreateAuthenticatedDispatcher_LogsSummarizeEndpoints checks that startup
+// dispatcher logs summarize hub_endpoint and agent_endpoint (keeping
+// scheme://host[:port] visible while omitting userinfo, path, and query).
+func TestCreateAuthenticatedDispatcher_LogsSummarizeEndpoints(t *testing.T) {
+	const (
+		hubPass   = "fake-hub-pass"
+		hubTok    = "fake-hub-tok"
+		agentPass = "fake-agent-pass"
+		agentTok  = "fake-agent-tok"
+		rawHub    = "https://ops:" + hubPass + "@hub.example.com:8443/hubpath?token=" + hubTok
+		rawAgent  = "http://agt:" + agentPass + "@192.0.2.10:8080/agtpath?key=" + agentTok
+		wantHub   = "https://hub.example.com:8443"
+		wantAgent = "http://192.0.2.10:8080"
+	)
+
+	buf := captureSlog(t)
+	srv := &Server{
+		store:       createTestStore(t),
+		maintenance: NewMaintenanceState(false, ""),
+		config: ServerConfig{
+			Debug:         true,
+			HubEndpoint:   rawHub,
+			AgentEndpoint: rawAgent,
+		},
+	}
+	d := srv.CreateAuthenticatedDispatcher()
+	logged := buf.String()
+
+	req, err := d.buildCreateRequest(context.Background(), hubDefaultsDispatchAgent(), "test")
+	if err != nil {
+		t.Fatalf("buildCreateRequest: %v", err)
+	}
+	if req.HubEndpoint != rawAgent {
+		t.Errorf("dispatched HubEndpoint = %q, want configured value %q", req.HubEndpoint, rawAgent)
+	}
+
+	for _, want := range []string{
+		`msg="Dispatcher hub endpoint configured" endpoint=` + wantHub,
+		"agent_endpoint=" + wantAgent,
+		"hub_endpoint=" + wantHub,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("expected log to contain %q, got:\n%s", want, logged)
+		}
+	}
+	for _, forbidden := range []string{hubPass, hubTok, agentPass, agentTok, "ops:", "agt:", "/hubpath", "/agtpath", rawHub, rawAgent} {
+		if strings.Contains(logged, forbidden) {
+			t.Errorf("log must not contain %q, got:\n%s", forbidden, logged)
+		}
+	}
+}

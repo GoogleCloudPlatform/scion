@@ -218,15 +218,15 @@ func ResolveHubEndpoints(base HubEndpoints, dbValue string, logger *slog.Logger)
 		}
 		if base.OperatorSource == hubEndpointSourceLabelFile {
 			logger.Info("Hub public URL saved in the settings database overrides the settings.yaml value",
-				"database_value", normalized, "file_value", base.Operator)
+				"database_value", endpointURLForAudit(normalized), "file_value", endpointURLForAudit(base.Operator))
 		}
 		e.Public = normalized
 		e.PublicSource = HubEndpointSourceDatabase
 	}
 
-	opAttrs := []any{"source", e.OperatorSource, "endpoint", e.Operator}
+	opAttrs := []any{"source", e.OperatorSource, "endpoint", endpointURLForAudit(e.Operator)}
 	logger.Info("Hub operator endpoint (environment, flags and settings.yaml)", opAttrs...)
-	pubAttrs := []any{"source", e.PublicSource, "endpoint", e.Public}
+	pubAttrs := []any{"source", e.PublicSource, "endpoint", endpointURLForAudit(e.Public)}
 	logger.Info("Hub endpoint in effect", pubAttrs...)
 	return e
 }

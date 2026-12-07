@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 func resolveForTest(t *testing.T, base HubEndpoints, dbValue string) (HubEndpoints, string) {
@@ -131,6 +132,76 @@ func TestResolveHubEndpoints_LogLines(t *testing.T) {
 	if strings.Contains(logged, "overrides the settings.yaml value") {
 		t.Errorf("no settings.yaml value was present, so no override line is expected, got:\n%s", logged)
 	}
+}
+
+// TestResolveHubEndpoints_LogLinesSummarizeURLs checks that startup endpoint
+// log lines summarize operator URLs (keeping scheme://host[:port] visible, or
+// urlredact.Mask when unparseable) and omit userinfo, path, and query strings.
+func TestResolveHubEndpoints_LogLinesSummarizeURLs(t *testing.T) {
+	const (
+		fakePass  = "fake-op-pass"
+		fakeToken = "fake-op-token"
+		rawOp     = "https://ops:" + fakePass + "@file.example.com:8443/prefix?token=" + fakeToken
+		wantOp    = "https://file.example.com:8443"
+		rawBad    = "https://ops:" + fakePass + "@file example.com/prefix?token=" + fakeToken
+	)
+
+	t.Run("override and operator lines", func(t *testing.T) {
+		got, logged := resolveForTest(t, HubEndpoints{Operator: rawOp, OperatorSource: "file"}, "https://db.example.com")
+		if got.Operator != rawOp {
+			t.Errorf("Operator = %q, want original %q", got.Operator, rawOp)
+		}
+		for _, want := range []string{
+			"file_value=" + wantOp,
+			"database_value=https://db.example.com",
+			`msg="Hub operator endpoint (environment, flags and settings.yaml)" source=file endpoint=` + wantOp,
+			`msg="Hub endpoint in effect" source=database endpoint=https://db.example.com`,
+		} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("log does not contain %q:\n%s", want, logged)
+			}
+		}
+		for _, forbidden := range []string{fakePass, fakeToken, "ops:", "/prefix", rawOp} {
+			if strings.Contains(logged, forbidden) {
+				t.Errorf("log must not contain %q:\n%s", forbidden, logged)
+			}
+		}
+	})
+
+	t.Run("operator in effect without db override", func(t *testing.T) {
+		got, logged := resolveForTest(t, HubEndpoints{Operator: rawOp, OperatorSource: "env"}, "")
+		if got.Public != rawOp {
+			t.Errorf("Public = %q, want original %q", got.Public, rawOp)
+		}
+		for _, want := range []string{
+			`msg="Hub operator endpoint (environment, flags and settings.yaml)" source=env endpoint=` + wantOp,
+			`msg="Hub endpoint in effect" source=env endpoint=` + wantOp,
+		} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("log does not contain %q:\n%s", want, logged)
+			}
+		}
+		for _, forbidden := range []string{fakePass, fakeToken, "ops:", "/prefix", rawOp} {
+			if strings.Contains(logged, forbidden) {
+				t.Errorf("log must not contain %q:\n%s", forbidden, logged)
+			}
+		}
+	})
+
+	t.Run("unparseable operator value masked", func(t *testing.T) {
+		_, logged := resolveForTest(t, HubEndpoints{Operator: rawBad, OperatorSource: "file"}, "https://db.example.com")
+		if !strings.Contains(logged, "file_value="+urlredact.Mask) {
+			t.Errorf("expected masked file_value in log:\n%s", logged)
+		}
+		if !strings.Contains(logged, "endpoint="+urlredact.Mask) {
+			t.Errorf("expected masked operator endpoint in log:\n%s", logged)
+		}
+		for _, forbidden := range []string{fakePass, fakeToken, "ops:", "/prefix", rawBad} {
+			if strings.Contains(logged, forbidden) {
+				t.Errorf("log must not contain %q:\n%s", forbidden, logged)
+			}
+		}
+	})
 }
 
 // TestHubEndpointUses checks the per-use table: every use has an entry, and

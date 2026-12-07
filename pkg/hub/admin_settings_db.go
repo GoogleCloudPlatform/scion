@@ -2286,7 +2286,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		if secName == "endpoints" {
 			publicURLBefore, publicURLAfter := storedManagedPublicURL(ops), publicURLFromSectionDoc(doc)
 			if publicURLBefore != publicURLAfter {
-				if err := endpointAudits.record(config.PublicURLKey, publicURLBefore, publicURLAfter); err != nil {
+				if err := endpointAudits.record(config.PublicURLKey, endpointURLForAudit(publicURLBefore), endpointURLForAudit(publicURLAfter)); err != nil {
 					slog.Error("PUT server-config: failed to record public URL change", "error", err)
 					fileTxn.abort()
 					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
