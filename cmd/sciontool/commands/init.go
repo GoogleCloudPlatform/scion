@@ -4772,7 +4772,7 @@ func configureGitCommandWithPolicy(cmd *exec.Cmd, uid, gid int, agentHome string
 		home = agentHome
 	}
 	cmd.Env = policy.StartupChildEnv(home, extra...)
-	if uid <= 0 {
+	if !suppgroups.ShouldDropPrivileges(uid, gid) {
 		return
 	}
 

@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/initenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/procreap"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/services"
@@ -3803,10 +3804,9 @@ func TestConfigureSharedWorkspaceGit_UsablePairWritesConfig(t *testing.T) {
 
 // TestConfigureGitCommand_RootInitSetsWorkloadCredential pins the "runs as
 // the container user" half directly: from root init, a usable uid/gid pair
-// gets a Credential for exactly that pair; a uid<=0 gets none. A uid>0 with
-// gid==0 also gets a Credential (uid:0): configureSharedWorkspaceGit never
-// passes that input (its switch requires gid>0 first), but gitCloneWorkspace
-// can, so today's behaviour is pinned here.
+// gets a Credential for exactly that pair; any pair where
+// suppgroups.ShouldDropPrivileges(uid, gid) is false (uid<=0 or gid<=0) gets
+// none.
 func TestConfigureGitCommand_RootInitSetsWorkloadCredential(t *testing.T) {
 	origGetuid := configureGitCommandGetuid
 	configureGitCommandGetuid = func() int { return 0 }
@@ -3823,17 +3823,62 @@ func TestConfigureGitCommand_RootInitSetsWorkloadCredential(t *testing.T) {
 
 	cmd = exec.Command("git")
 	configureGitCommand(cmd, 4242, 0)
-	if cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
-		t.Fatal("uid>0, gid 0: expected a Credential from root init")
-	}
-	if c := cmd.SysProcAttr.Credential; c.Uid != 4242 || c.Gid != 0 {
-		t.Errorf("uid>0, gid 0: Credential = %d:%d, want 4242:0", c.Uid, c.Gid)
+	if cmd.SysProcAttr != nil {
+		t.Errorf("uid>0, gid 0: expected no SysProcAttr, got %+v", cmd.SysProcAttr)
 	}
 
 	cmd = exec.Command("git")
 	configureGitCommand(cmd, 0, 4343)
 	if cmd.SysProcAttr != nil {
 		t.Errorf("uid 0: expected no SysProcAttr, got %+v", cmd.SysProcAttr)
+	}
+}
+
+// TestConfigureGitCommandWithPolicy_ShouldDropPrivilegesMatrix verifies that
+// configureGitCommandWithPolicy matches suppgroups.ShouldDropPrivileges across
+// every combination of positive, zero, and negative uid/gid values: only
+// strictly positive uid and gid receive a SysProcAttr.Credential (with those
+// exact ids), while all other combinations leave SysProcAttr nil.
+func TestConfigureGitCommandWithPolicy_ShouldDropPrivilegesMatrix(t *testing.T) {
+	origGetuid := configureGitCommandGetuid
+	configureGitCommandGetuid = func() int { return 0 }
+	t.Cleanup(func() { configureGitCommandGetuid = origGetuid })
+
+	cases := []struct {
+		name     string
+		uid, gid int
+		wantCred bool
+	}{
+		{"positive uid and gid", 4242, 4343, true},
+		{"min positive boundary", 1, 1, true},
+		{"positive uid, zero gid", 4242, 0, false},
+		{"positive uid, negative gid", 4242, -1, false},
+		{"zero uid, positive gid", 0, 4343, false},
+		{"zero uid, zero gid", 0, 0, false},
+		{"zero uid, negative gid", 0, -1, false},
+		{"negative uid, positive gid", -1, 4343, false},
+		{"negative uid, zero gid", -1, 0, false},
+		{"negative uid, negative gid", -1, -1, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("git")
+			configureGitCommandWithPolicy(cmd, tc.uid, tc.gid, "/home/scion", initenv.Policy{})
+			if tc.wantCred {
+				if cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
+					t.Fatalf("uid=%d gid=%d: expected Credential, got SysProcAttr=%+v", tc.uid, tc.gid, cmd.SysProcAttr)
+				}
+				c := cmd.SysProcAttr.Credential
+				if c.Uid != uint32(tc.uid) || c.Gid != uint32(tc.gid) {
+					t.Errorf("uid=%d gid=%d: Credential = %d:%d, want %d:%d", tc.uid, tc.gid, c.Uid, c.Gid, tc.uid, tc.gid)
+				}
+				return
+			}
+			if cmd.SysProcAttr != nil {
+				t.Errorf("uid=%d gid=%d: expected nil SysProcAttr, got %+v", tc.uid, tc.gid, cmd.SysProcAttr)
+			}
+		})
 	}
 }
 
