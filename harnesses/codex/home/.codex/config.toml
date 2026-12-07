@@ -25,6 +25,9 @@ approval_policy = "never"
 [features]
 hooks = true
 
+[feedback]
+enabled = false
+
 # Hook wiring. Every registered event runs scion_notify.sh, which forwards it
 # to `sciontool hook --dialect=codex` (mapped by ../../dialect.yaml).
 # Verified against @openai/codex 0.162.1 (rust-v0.162.1, commit 092d3acd6bec,

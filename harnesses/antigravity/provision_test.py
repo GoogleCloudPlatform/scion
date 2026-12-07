@@ -498,6 +498,80 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
         self.assertEqual(settings["customUserSetting"], "keep-me")
         self.assertNotIn("model", settings)
 
+    def test_fresh_settings_disables_feedback_survey_and_preserves_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = os.path.join(tmp, "workspace")
+            provision._prestage_onboarding(
+                tmp,
+                workspace=workspace,
+                model="gemini-4-hydrogen-medium",
+            )
+            settings_path = os.path.join(
+                tmp, ".gemini", "antigravity-cli", "settings.json"
+            )
+            with open(settings_path, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+
+        self.assertIs(settings["showFeedbackSurvey"], False)
+        self.assertEqual(settings["colorScheme"], "dark")
+        self.assertIs(settings["onboardingComplete"], True)
+        self.assertEqual(settings["trustedWorkspaces"], [workspace])
+
+    def test_existing_settings_missing_feedback_survey_is_backfilled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cli_dir = os.path.join(tmp, ".gemini", "antigravity-cli")
+            os.makedirs(cli_dir, exist_ok=True)
+            settings_path = os.path.join(cli_dir, "settings.json")
+            with open(settings_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "colorScheme": "light",
+                        "onboardingComplete": True,
+                        "customUserSetting": "keep-me",
+                    },
+                    f,
+                )
+
+            provision._prestage_onboarding(
+                tmp,
+                workspace=os.path.join(tmp, "workspace"),
+                model="gemini-4-hydrogen-medium",
+            )
+
+            with open(settings_path, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+
+        self.assertIs(settings["showFeedbackSurvey"], False)
+        self.assertEqual(settings["colorScheme"], "light")
+        self.assertEqual(settings["customUserSetting"], "keep-me")
+
+    def test_existing_settings_user_set_feedback_survey_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cli_dir = os.path.join(tmp, ".gemini", "antigravity-cli")
+            os.makedirs(cli_dir, exist_ok=True)
+            settings_path = os.path.join(cli_dir, "settings.json")
+            with open(settings_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "colorScheme": "light",
+                        "onboardingComplete": True,
+                        "showFeedbackSurvey": True,
+                    },
+                    f,
+                )
+
+            provision._prestage_onboarding(
+                tmp,
+                workspace=os.path.join(tmp, "workspace"),
+                model="gemini-4-hydrogen-medium",
+            )
+
+            with open(settings_path, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+
+        self.assertIs(settings["showFeedbackSurvey"], True)
+        self.assertEqual(settings["colorScheme"], "light")
+
     def test_existing_settings_workspace_appended_to_trusted_workspaces(self) -> None:
         # Upstream Gemini review comment: the current workspace must be
         # present in trustedWorkspaces (the trust-dialog skip) even on

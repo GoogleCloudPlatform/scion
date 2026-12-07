@@ -2127,5 +2127,42 @@ class TestCodexAgentPlugins(unittest.TestCase):
         self.assertTrue(data["plugins"]["scion-smoke@scion-agent-plugins"]["enabled"])
         self.assertIn("srv", data.get("mcp_servers", {}))
 
+
+class TestSeedConfigFeedbackSuppression(unittest.TestCase):
+    def test_seed_config_disables_feedback_and_preserves_other_settings(self) -> None:
+        seed_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "home",
+            ".codex",
+            "config.toml",
+        )
+        with open(seed_path, "rb") as f:
+            data = tomllib.load(f)
+
+        self.assertIs(data.get("feedback", {}).get("enabled"), False)
+        self.assertIs(data.get("check_for_update_on_startup"), False)
+        self.assertEqual(data.get("approval_policy"), "never")
+        self.assertIs(data.get("features", {}).get("hooks"), True)
+        self.assertIn("otel", data)
+
+    def test_reconcile_preserves_explicit_user_feedback_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            codex_dir = os.path.join(tmp, ".codex")
+            os.makedirs(codex_dir, exist_ok=True)
+            config_path = os.path.join(codex_dir, "config.toml")
+            with open(config_path, "w", encoding="utf-8") as f:
+                f.write(
+                    'approval_policy = "never"\n\n'
+                    "[feedback]\n"
+                    "enabled = true\n"
+                )
+            provision._reconcile_codex_toml(_test_ctx(), None, "gpt-5.4")
+            with open(config_path, "rb") as f:
+                data = tomllib.load(f)
+
+        self.assertIs(data.get("feedback", {}).get("enabled"), True)
+        self.assertEqual(data.get("approval_policy"), "never")
+
+
 if __name__ == "__main__":
     unittest.main()
