@@ -42,24 +42,33 @@
  *   gate uses the median over the LOADS loads and a wide margin, so one
  *   noisy load cannot fail CI.
  *
- * Baselines were measured on BASELINE_COMMIT, Chromium headless shell,
- * one worker:
- * - domElements: identical on all loads per view, slowed ones included
- *   (12 loads on main 7049f53, 9 more on main 48a6715).
- * - longTasks: the median of the 6 normal loads of 2 runs on main
- *   48a6715, rounded up (grid 3-7, list 3-7, graph 4-9 per load),
- *   so that no run median (up to 7 in every view) sits within 1 of its
- *   limit.
+ * Baselines (Chromium headless shell, one worker):
+ * - domElements: measured on BASELINE_COMMIT against the built production
+ *   bundle served by serve-dist.mjs; identical on all loads per view,
+ *   4x-slowed loads included (3 runs × 4 loads = 12 loads per view:
+ *   grid 2437, list 2358, graph 2949).
+ * - longTasks: retained from main 48a6715 — the median of the 6 normal
+ *   loads of 2 runs on main 48a6715, rounded up (grid 3-7, list 3-7,
+ *   graph 4-9 per load), so that no run median (up to 7 in every view)
+ *   sits within 1 of its limit.
  * Limits:
  * - domElements: baseline + DOM_MARGIN elements. One extra element per
  *   rendered card or row adds 25 (grid, list) or 100 (graph) and fails.
  * - longTasks: baseline + max(3, 50% of baseline, rounded up). Eight added
  *   120 ms tasks at startup measured medians of 13-15 and fail.
  *
- * Updating a budget for an intended change: run
- *   npm run test:e2e:perf-budgets
- * read the "measured" lines, set the baseline below and say why in the
- * commit message (docs-site/src/content/docs/contributing/perf-tracing.md).
+ * Re-baselining after an intended change (or when the suite warns that a
+ * measured count is below baseline by more than the margin):
+ * 1. From web/, run `npm run test:e2e:perf-budgets` at least 3 times and
+ *    read the "measured <view>:" lines.
+ * 2. For domElements, confirm all normal and 4x-slowed loads agree, then
+ *    set each view's `baseline.domElements` in VIEWS to the measured count
+ *    (DOM_MARGIN provides the +10 headroom).
+ * 3. For longTasks (host-sensitive), base updates on several runs rather
+ *    than a single run.
+ * 4. Update BASELINE_COMMIT and the measurement notes above, and state the
+ *    reason in the commit message
+ *    (docs-site/src/content/docs/contributing/perf-tracing.md).
  */
 
 import { expect, test, type Browser, type Page } from '@playwright/test';
@@ -67,7 +76,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { median } from '../lib.mjs';
 import { loadFixture, setupBudgetMocks } from './mock-api.js';
 
-const BASELINE_COMMIT = 'main 48a6715';
+const BASELINE_COMMIT = 'main 1a58f2c8';
 const LOADS = 3;
 const DOM_MARGIN = 10;
 // The page's Date, a few minutes after the fixture's agent times, so
@@ -87,19 +96,19 @@ const VIEWS: ViewBudget[] = [
     view: 'grid',
     selector: '.agent-card',
     expected: 25,
-    baseline: { domElements: 2448, longTasks: 7 },
+    baseline: { domElements: 2437, longTasks: 7 },
   },
   {
     view: 'list',
     selector: '.agent-table-container tbody tr',
     expected: 25,
-    baseline: { domElements: 2369, longTasks: 6 },
+    baseline: { domElements: 2358, longTasks: 6 },
   },
   {
     view: 'graph',
     selector: '.node-wrapper',
     expected: 100,
-    baseline: { domElements: 2971, longTasks: 7 },
+    baseline: { domElements: 2949, longTasks: 7 },
   },
 ];
 
