@@ -612,6 +612,19 @@ export function projectSshKeyEnabled(): boolean {
 }
 
 /**
+ * SCIM 2.0 provisioning (hub.scim_provisioning): gates the
+ * Admin -> Integrations -> SCIM tab for SCIM configuration and bearer token
+ * management. Presentation only: the hub enforces the experiment on
+ * /scim/v2/* and /api/v1/admin/scim/* (404 while off). Default OFF.
+ */
+export const SCIM_PROVISIONING_FLAG = 'hub.scim_provisioning';
+
+/** Whether SCIM 2.0 provisioning admin UI surfaces are enabled in this session. */
+export function scimProvisioningEnabled(): boolean {
+  return isFeatureEnabled(SCIM_PROVISIONING_FLAG);
+}
+
+/**
  * Multi-provider SCM (scm.multi_provider, ptone/scion#1421):
  * enables GitLab, Azure DevOps, and Bitbucket presentation in remote display,
  * template/harness-config import, source refresh/commit links, and project

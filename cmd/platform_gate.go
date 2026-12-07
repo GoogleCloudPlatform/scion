@@ -343,6 +343,16 @@ var windowsAllowed = map[string]bool{
 	"hub.jira.service-account.update": true,
 	"hub.jira.service-account.verify": true,
 	"hub.jira.service-account.remove": true,
+	// SCIM 2.0 provisioning admin commands: pure Hub API calls, no local writes.
+	"hub.scim":               true,
+	"hub.scim.config":        true,
+	"hub.scim.config.show":   true,
+	"hub.scim.config.set":    true,
+	"hub.scim.tokens":        true,
+	"hub.scim.tokens.list":   true,
+	"hub.scim.tokens.create": true,
+	"hub.scim.tokens.revoke": true,
+	"hub.scim.tokens.delete": true,
 	// hub.secret.migrate and hub.secret.migrate-names are deliberately
 	// absent: they are hub-server-host admin tools that open the local hub
 	// database read-write (schema migration, WAL) and can write a foreign-key

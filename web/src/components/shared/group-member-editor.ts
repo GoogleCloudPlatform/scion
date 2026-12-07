@@ -56,6 +56,13 @@ export class ScionGroupMemberEditor extends LitElement {
   /** Whether the editor is read-only (no add/remove actions) */
   @property({ type: Boolean }) readOnly = false;
 
+  /**
+   * Whether the owning group is managed by SCIM 2.0 provisioning.
+   * When true, human user memberships cannot be added or removed locally,
+   * while nested group and agent memberships remain manageable.
+   */
+  @property({ type: Boolean }) scimManaged = false;
+
   /** Whether to render in compact section layout */
   @property({ type: Boolean }) compact = false;
 
@@ -492,7 +499,7 @@ export class ScionGroupMemberEditor extends LitElement {
   }
 
   private openAddDialog(): void {
-    this.addMemberType = 'user';
+    this.addMemberType = this.scimManaged ? 'group' : 'user';
     this.addMemberInput = '';
     this.addMemberRole = 'member';
     this.clearAddErrors();
@@ -518,6 +525,11 @@ export class ScionGroupMemberEditor extends LitElement {
 
   private async handleAddMember(e: Event): Promise<void> {
     e.preventDefault();
+
+    if (this.scimManaged && this.addMemberType === 'user') {
+      this.addMemberError = 'Human user memberships are managed by SCIM';
+      return;
+    }
 
     if (!this.addMemberInput.trim()) {
       this.addMemberError =
@@ -821,24 +833,35 @@ export class ScionGroupMemberEditor extends LitElement {
         ${this.canRemove
           ? html`
               <td class="actions-cell">
-                ${this.isSoleUserOwner(member)
+                ${this.scimManaged && member.memberType === 'user'
                   ? html`
-                      <sl-tooltip content="A group must keep at least one owner.">
+                      <sl-tooltip content="Human user memberships are managed by SCIM">
                         <sl-icon-button
                           name="trash"
                           label="Remove member"
+                          data-scim-managed-remove-disabled
                           disabled
                         ></sl-icon-button>
                       </sl-tooltip>
                     `
-                  : html`
-                      <sl-icon-button
-                        name="trash"
-                        label="Remove member"
-                        ?disabled=${isRemoving}
-                        @click=${() => this.handleRemoveMember(member)}
-                      ></sl-icon-button>
-                    `}
+                  : this.isSoleUserOwner(member)
+                    ? html`
+                        <sl-tooltip content="A group must keep at least one owner.">
+                          <sl-icon-button
+                            name="trash"
+                            label="Remove member"
+                            disabled
+                          ></sl-icon-button>
+                        </sl-tooltip>
+                      `
+                    : html`
+                        <sl-icon-button
+                          name="trash"
+                          label="Remove member"
+                          ?disabled=${isRemoving}
+                          @click=${() => this.handleRemoveMember(member)}
+                        ></sl-icon-button>
+                      `}
               </td>
             `
           : nothing}
@@ -896,7 +919,7 @@ export class ScionGroupMemberEditor extends LitElement {
               this.clearAddErrors();
             }}
           >
-            <sl-option value="user">
+            <sl-option value="user" ?disabled=${this.scimManaged}>
               <sl-icon slot="prefix" name="person" aria-hidden="true"></sl-icon>
               User
             </sl-option>
@@ -909,7 +932,14 @@ export class ScionGroupMemberEditor extends LitElement {
               Agent
             </sl-option>
           </sl-select>
-
+          ${this.scimManaged
+            ? html`
+                <div class="dialog-hint" data-scim-member-hint>
+                  Human user memberships are managed by SCIM. You can still add nested groups or
+                  agents.
+                </div>
+              `
+            : nothing}
           ${this.addMemberType === 'group'
             ? html`
                 <scion-principal-picker

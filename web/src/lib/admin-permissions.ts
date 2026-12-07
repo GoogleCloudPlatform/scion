@@ -102,7 +102,12 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/server-config': ['hub.config.read'],
   '/admin/branding': ['hub.config.read'],
   '/admin/federation': ['hub.config.read'],
-  '/admin/integrations': ['hub.integrations.read', 'hub.github_app.read', 'skill.register'],
+  '/admin/integrations': [
+    'hub.integrations.read',
+    'hub.github_app.read',
+    'hub.scim.read',
+    'skill.register',
+  ],
   '/admin/system-one': ['system_one_instance.read'],
   '/admin/scheduler': ['hub.scheduler.read'],
   '/admin/users': ['user.read'],
@@ -135,6 +140,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-admin-integrations': [
     'hub.integrations.read',
     'hub.github_app.read',
+    'hub.scim.read',
     'skill.register',
   ],
   'scion-page-admin-system-one': ['system_one_instance.read'],

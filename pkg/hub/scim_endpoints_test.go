@@ -2195,3 +2195,393 @@ func TestSCIMManagedLocksGatedOnSCIMEnabled(t *testing.T) {
 	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodDelete, "/api/v1/groups/"+grpKeep.ID, nil),
 		"group delete must re-lock after SCIM re-enable")
 }
+
+func TestSCIMEndpoints_UsersAndGroupsProjection(t *testing.T) {
+	f := newSCIMTestFixture(t, nil)
+	ctx := context.Background()
+	h := f.srv.Handler()
+
+	// Create a SCIM-provisioned user with an externalId and a regular local user.
+	recSCIMUser := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "proj-scim@example.com",
+		"externalId":  "ext-proj-user-secret-id",
+		"displayName": "SCIM Projected User",
+		"active":      true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recSCIMUser.Code, recSCIMUser.Body.String())
+	var scimUser scim.User
+	require.NoError(t, json.Unmarshal(recSCIMUser.Body.Bytes(), &scimUser))
+
+	localUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "proj-local@example.com",
+		DisplayName: "Local User",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, localUser))
+
+	// Suspended non-privileged SCIM user -> scimReactivateBlocked: true.
+	recSCIMSuspended := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "proj-scim-susp@example.com",
+		"externalId":  "ext-proj-susp-secret-id",
+		"displayName": "SCIM Suspended Non-Privileged",
+		"active":      false,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recSCIMSuspended.Code, recSCIMSuspended.Body.String())
+	var scimSuspendedUser scim.User
+	require.NoError(t, json.Unmarshal(recSCIMSuspended.Body.Bytes(), &scimSuspendedUser))
+
+	// Suspended SCIM user with Role=="member" but a direct hub-admin system role binding
+	// -> privileged under isSCIMPrivilegedUser -> scimReactivateBlocked must be false/omitted.
+	hubAdminRD, err := f.s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	require.NotNil(t, hubAdminRD)
+	hubAdminSCIMUser := &store.User{
+		ID:             uuid.NewString(),
+		Email:          "proj-scim-hubadmin@example.com",
+		DisplayName:    "SCIM Suspended Hub Admin",
+		Role:           store.UserRoleMember,
+		Status:         store.UserStatusSuspended,
+		Kind:           store.UserKindHuman,
+		SCIMManaged:    true,
+		SCIMExternalID: "ext-proj-hubadmin-secret-id",
+		Created:        time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, hubAdminSCIMUser))
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: hubAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdminSCIMUser.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.AdminAPICreatedBy,
+	})
+	require.NoError(t, err)
+
+	// Suspended SCIM user whose email is in server.hub.admin_emails (bootstrap-admin@example.com)
+	// with Role=="member" -> privileged under isSCIMPrivilegedUser -> scimReactivateBlocked omitted.
+	adminEmailSCIMUser := &store.User{
+		ID:             uuid.NewString(),
+		Email:          "bootstrap-admin@example.com",
+		DisplayName:    "SCIM Suspended Admin Email",
+		Role:           store.UserRoleMember,
+		Status:         store.UserStatusSuspended,
+		Kind:           store.UserKindHuman,
+		SCIMManaged:    true,
+		SCIMExternalID: "ext-proj-adminemail-secret-id",
+		Created:        time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, adminEmailSCIMUser))
+
+	// Create a SCIM-provisioned group with an externalId and a regular local group.
+	recSCIMGroup := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Groups", map[string]any{
+		"schemas":     []string{scim.SchemaCoreGroup},
+		"displayName": "SCIM Projected Group",
+		"externalId":  "ext-proj-group-secret-id",
+		"members":     []map[string]any{{"value": localUser.ID}},
+	}, nil)
+	require.Equal(t, http.StatusCreated, recSCIMGroup.Code, recSCIMGroup.Body.String())
+	var scimGroup scim.Group
+	require.NoError(t, json.Unmarshal(recSCIMGroup.Body.Bytes(), &scimGroup))
+
+	localGroup := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "Local Projected Group",
+		Slug:      "local-projected-group",
+		GroupType: store.GroupTypeExplicit,
+		Created:   time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateGroup(ctx, localGroup))
+	require.NoError(t, f.s.AddGroupMember(ctx, &store.GroupMember{
+		GroupID:    localGroup.ID,
+		MemberType: store.GroupMemberTypeUser,
+		MemberID:   localUser.ID,
+		Role:       store.GroupMemberRoleMember,
+	}))
+
+	assertNoExternalID := func(t *testing.T, body string) {
+		t.Helper()
+		assert.NotContains(t, body, "scimExternalId")
+		assert.NotContains(t, body, "scim_external_id")
+		assert.NotContains(t, body, "SCIMExternalID")
+		assert.NotContains(t, body, "ext-proj-user-secret-id")
+		assert.NotContains(t, body, "ext-proj-susp-secret-id")
+		assert.NotContains(t, body, "ext-proj-hubadmin-secret-id")
+		assert.NotContains(t, body, "ext-proj-adminemail-secret-id")
+		assert.NotContains(t, body, "ext-proj-group-secret-id")
+	}
+
+	findByID := func(t *testing.T, rawList []map[string]any, id string) map[string]any {
+		t.Helper()
+		for _, item := range rawList {
+			if item["id"] == id {
+				return item
+			}
+		}
+		t.Fatalf("item with id %q not found in list", id)
+		return nil
+	}
+
+	t.Run("SCIM enabled exposes scimManaged and scimReactivateBlocked on users and groups and never externalId", func(t *testing.T) {
+		// GET /api/v1/users
+		rec := doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var listUsers struct {
+			Users []map[string]any `json:"users"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listUsers))
+
+		scimU := findByID(t, listUsers.Users, scimUser.ID)
+		assert.Equal(t, true, scimU["scimManaged"])
+		_, hasActiveBlocked := scimU["scimReactivateBlocked"]
+		assert.False(t, hasActiveBlocked, "active SCIM user must omit scimReactivateBlocked")
+
+		suspNonPrivU := findByID(t, listUsers.Users, scimSuspendedUser.ID)
+		assert.Equal(t, true, suspNonPrivU["scimManaged"])
+		assert.Equal(t, true, suspNonPrivU["scimReactivateBlocked"], "suspended non-privileged SCIM user must set scimReactivateBlocked=true")
+
+		suspHubAdminU := findByID(t, listUsers.Users, hubAdminSCIMUser.ID)
+		assert.Equal(t, true, suspHubAdminU["scimManaged"])
+		_, hasHubAdminBlocked := suspHubAdminU["scimReactivateBlocked"]
+		assert.False(t, hasHubAdminBlocked, "suspended SCIM user with hub-admin system role binding must omit scimReactivateBlocked")
+
+		suspAdminEmailU := findByID(t, listUsers.Users, adminEmailSCIMUser.ID)
+		assert.Equal(t, true, suspAdminEmailU["scimManaged"])
+		_, hasAdminEmailBlocked := suspAdminEmailU["scimReactivateBlocked"]
+		assert.False(t, hasAdminEmailBlocked, "suspended SCIM user in admin_emails must omit scimReactivateBlocked")
+
+		localU := findByID(t, listUsers.Users, localUser.ID)
+		_, hasLocalFlag := localU["scimManaged"]
+		assert.False(t, hasLocalFlag, "non-SCIM user must omit scimManaged")
+		_, hasLocalBlocked := localU["scimReactivateBlocked"]
+		assert.False(t, hasLocalBlocked, "non-SCIM user must omit scimReactivateBlocked")
+
+		// GET /api/v1/users/{id} (active SCIM user)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users/"+scimUser.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var gotUser map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		assert.Equal(t, true, gotUser["scimManaged"])
+		_, hasFlag := gotUser["scimReactivateBlocked"]
+		assert.False(t, hasFlag, "active SCIM user must omit scimReactivateBlocked")
+
+		// GET /api/v1/users/{id} (suspended non-privileged SCIM user)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users/"+scimSuspendedUser.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotUser = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		assert.Equal(t, true, gotUser["scimManaged"])
+		assert.Equal(t, true, gotUser["scimReactivateBlocked"])
+
+		// GET /api/v1/users/{id} (suspended hub-admin binding SCIM user)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users/"+hubAdminSCIMUser.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotUser = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		assert.Equal(t, true, gotUser["scimManaged"])
+		_, hasFlag = gotUser["scimReactivateBlocked"]
+		assert.False(t, hasFlag)
+
+		// GET /api/v1/users/{id} (local user)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users/"+localUser.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		gotUser = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		_, hasFlag = gotUser["scimManaged"]
+		assert.False(t, hasFlag, "non-SCIM user must omit scimManaged")
+
+		// PATCH /api/v1/users/{id} (ADV-04: projects scimManaged & scimReactivateBlocked without _capabilities)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+scimUser.ID, map[string]any{
+			"preferences": map[string]any{"theme": "dark"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotUser = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		assert.Equal(t, true, gotUser["scimManaged"])
+		_, hasFlag = gotUser["scimReactivateBlocked"]
+		assert.False(t, hasFlag, "active SCIM user PATCH must omit scimReactivateBlocked")
+		_, hasCap := gotUser["_capabilities"]
+		assert.False(t, hasCap, "PATCH /api/v1/users/{id} must not add _capabilities")
+
+		rec = doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+scimSuspendedUser.ID, map[string]any{
+			"preferences": map[string]any{"theme": "light"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotUser = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		assert.Equal(t, true, gotUser["scimManaged"])
+		assert.Equal(t, true, gotUser["scimReactivateBlocked"])
+		_, hasCap = gotUser["_capabilities"]
+		assert.False(t, hasCap, "PATCH /api/v1/users/{id} must not add _capabilities")
+
+		// GET /api/v1/groups
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/groups", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var listGroups struct {
+			Groups []map[string]any `json:"groups"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listGroups))
+		scimG := findByID(t, listGroups.Groups, scimGroup.ID)
+		assert.Equal(t, true, scimG["scimManaged"])
+		localG := findByID(t, listGroups.Groups, localGroup.ID)
+		_, hasLocalGrpFlag := localG["scimManaged"]
+		assert.False(t, hasLocalGrpFlag, "non-SCIM group must omit scimManaged")
+
+		// GET /api/v1/groups/{id} (SCIM group)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/groups/"+scimGroup.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var gotGroup map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotGroup))
+		assert.Equal(t, true, gotGroup["scimManaged"])
+
+		// GET /api/v1/groups/{id} (local group)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/groups/"+localGroup.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		gotGroup = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotGroup))
+		_, hasFlag = gotGroup["scimManaged"]
+		assert.False(t, hasFlag, "non-SCIM group must omit scimManaged")
+
+		// GET /api/v1/users/me/groups (ADV-03: projects scimManaged on user's groups)
+		rec = doSCIMUserSessionReq(t, f.srv, f.s, localUser.ID, http.MethodGet, "/api/v1/users/me/groups", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var myGroups struct {
+			Groups []map[string]any `json:"groups"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &myGroups))
+		mySCIMG := findByID(t, myGroups.Groups, scimGroup.ID)
+		assert.Equal(t, true, mySCIMG["scimManaged"])
+		_, hasMyCap := mySCIMG["_capabilities"]
+		assert.False(t, hasMyCap, "GET /api/v1/users/me/groups must not add _capabilities")
+		myLocalG := findByID(t, myGroups.Groups, localGroup.ID)
+		_, hasMyLocalFlag := myLocalG["scimManaged"]
+		assert.False(t, hasMyLocalFlag, "non-SCIM group in /users/me/groups must omit scimManaged")
+
+		// PATCH /api/v1/groups/{id} (ADV-04: projects scimManaged without _capabilities)
+		rec = doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/groups/"+scimGroup.ID, map[string]any{
+			"labels": map[string]string{"env": "prod"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotGroup = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotGroup))
+		assert.Equal(t, true, gotGroup["scimManaged"])
+		_, hasGrpCap := gotGroup["_capabilities"]
+		assert.False(t, hasGrpCap, "PATCH /api/v1/groups/{id} must not add _capabilities")
+
+		rec = doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/groups/"+localGroup.ID, map[string]any{
+			"labels": map[string]string{"env": "dev"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		gotGroup = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotGroup))
+		_, hasFlag = gotGroup["scimManaged"]
+		assert.False(t, hasFlag, "non-SCIM group PATCH must omit scimManaged")
+	})
+
+	t.Run("SCIM disabled omits scimManaged and scimReactivateBlocked on all user and group endpoints", func(t *testing.T) {
+		recDisable := doSCIMAdminReq(t, f.srv, http.MethodPut, "/api/v1/admin/scim/config", map[string]any{
+			"enabled": false,
+		})
+		require.Equal(t, http.StatusOK, recDisable.Code, recDisable.Body.String())
+		require.False(t, f.srv.isSCIMProvisioningEnabled())
+
+		// GET /api/v1/users
+		rec := doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var listUsers struct {
+			Users []map[string]any `json:"users"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listUsers))
+		scimU := findByID(t, listUsers.Users, scimUser.ID)
+		_, hasFlag := scimU["scimManaged"]
+		assert.False(t, hasFlag, "scimManaged must be omitted when SCIM is disabled")
+		suspU := findByID(t, listUsers.Users, scimSuspendedUser.ID)
+		_, hasFlag = suspU["scimManaged"]
+		assert.False(t, hasFlag, "scimManaged must be omitted when SCIM is disabled")
+		_, hasBlocked := suspU["scimReactivateBlocked"]
+		assert.False(t, hasBlocked, "scimReactivateBlocked must be omitted when SCIM is disabled")
+
+		// GET /api/v1/users/{id}
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/users/"+scimSuspendedUser.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var gotUser map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		_, hasFlag = gotUser["scimManaged"]
+		assert.False(t, hasFlag, "scimManaged must be omitted when SCIM is disabled")
+		_, hasBlocked = gotUser["scimReactivateBlocked"]
+		assert.False(t, hasBlocked, "scimReactivateBlocked must be omitted when SCIM is disabled")
+
+		// PATCH /api/v1/users/{id}
+		rec = doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+scimSuspendedUser.ID, map[string]any{
+			"preferences": map[string]any{"theme": "system"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotUser = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotUser))
+		_, hasFlag = gotUser["scimManaged"]
+		assert.False(t, hasFlag, "PATCH /api/v1/users/{id} must omit scimManaged when SCIM is disabled")
+		_, hasBlocked = gotUser["scimReactivateBlocked"]
+		assert.False(t, hasBlocked, "PATCH /api/v1/users/{id} must omit scimReactivateBlocked when SCIM is disabled")
+
+		// GET /api/v1/groups
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/groups", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var listGroups struct {
+			Groups []map[string]any `json:"groups"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listGroups))
+		scimG := findByID(t, listGroups.Groups, scimGroup.ID)
+		_, hasFlag = scimG["scimManaged"]
+		assert.False(t, hasFlag, "scimManaged must be omitted when SCIM is disabled")
+
+		// GET /api/v1/groups/{id}
+		rec = doSCIMAdminReq(t, f.srv, http.MethodGet, "/api/v1/groups/"+scimGroup.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var gotGroup map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotGroup))
+		_, hasFlag = gotGroup["scimManaged"]
+		assert.False(t, hasFlag, "scimManaged must be omitted when SCIM is disabled")
+
+		// GET /api/v1/users/me/groups
+		rec = doSCIMUserSessionReq(t, f.srv, f.s, localUser.ID, http.MethodGet, "/api/v1/users/me/groups", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		var myGroups struct {
+			Groups []map[string]any `json:"groups"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &myGroups))
+		mySCIMG := findByID(t, myGroups.Groups, scimGroup.ID)
+		_, hasFlag = mySCIMG["scimManaged"]
+		assert.False(t, hasFlag, "/users/me/groups must omit scimManaged when SCIM is disabled")
+
+		// PATCH /api/v1/groups/{id}
+		rec = doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/groups/"+scimGroup.ID, map[string]any{
+			"labels": map[string]string{"env": "staging"},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertNoExternalID(t, rec.Body.String())
+		gotGroup = nil
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotGroup))
+		_, hasFlag = gotGroup["scimManaged"]
+		assert.False(t, hasFlag, "PATCH /api/v1/groups/{id} must omit scimManaged when SCIM is disabled")
+	})
+}

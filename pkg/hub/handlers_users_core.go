@@ -107,6 +107,7 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Compute per-item capabilities (users have no scope-level create action)
+	scimEnabled := s.isSCIMProvisioningEnabled()
 	identity := GetIdentityFromContext(ctx)
 	users := make([]UserWithCapabilities, 0, len(result.Items))
 	if identity != nil {
@@ -122,11 +123,20 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 			if !capabilityAllows(caps[i], ActionRead) {
 				continue
 			}
-			users = append(users, UserWithCapabilities{User: result.Items[i], Cap: caps[i]})
+			users = append(users, UserWithCapabilities{
+				User:                  result.Items[i],
+				SCIMManaged:           scimEnabled && result.Items[i].SCIMManaged,
+				SCIMReactivateBlocked: s.isSCIMUserReactivateBlocked(ctx, &result.Items[i], scimEnabled),
+				Cap:                   caps[i],
+			})
 		}
 	} else {
 		for i := range result.Items {
-			users = append(users, UserWithCapabilities{User: result.Items[i]})
+			users = append(users, UserWithCapabilities{
+				User:                  result.Items[i],
+				SCIMManaged:           scimEnabled && result.Items[i].SCIMManaged,
+				SCIMReactivateBlocked: s.isSCIMUserReactivateBlocked(ctx, &result.Items[i], scimEnabled),
+			})
 		}
 	}
 
@@ -267,7 +277,12 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
-	resp := UserWithCapabilities{User: *user}
+	scimEnabled := s.isSCIMProvisioningEnabled()
+	resp := UserWithCapabilities{
+		User:                  *user,
+		SCIMManaged:           scimEnabled && user.SCIMManaged,
+		SCIMReactivateBlocked: s.isSCIMUserReactivateBlocked(ctx, user, scimEnabled),
+	}
 	if identity := GetIdentityFromContext(ctx); identity != nil {
 		// A token's capabilities are computed on the hub-scoped user record,
 		// other callers' on the user record. The token branch builds the
@@ -1032,7 +1047,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	stripPreferencesForViewer(ctx, user, cap)
 
-	writeJSON(w, http.StatusOK, user)
+	scimEnabled := s.isSCIMProvisioningEnabled()
+	writeJSON(w, http.StatusOK, UserWithCapabilities{
+		User:                  *user,
+		SCIMManaged:           scimEnabled && user.SCIMManaged,
+		SCIMReactivateBlocked: s.isSCIMUserReactivateBlocked(ctx, user, scimEnabled),
+	})
 }
 
 // buildAuditActorFromContext extracts actor identity and credential metadata
@@ -1215,6 +1235,23 @@ func (s *Server) isSCIMPrivilegedUser(ctx context.Context, st store.Store, u *st
 		return true, nil
 	}
 	return userHoldsSystemRoleBinding(ctx, st, u)
+}
+
+// isSCIMUserReactivateBlocked reports whether local reactivation of u via
+// PATCH /api/v1/users/{id} would be rejected with 409 scim_managed. It
+// short-circuits with zero extra store lookups unless SCIM is enabled and u is
+// a suspended, SCIM-managed user. On store errors it fails open (returns false)
+// so interactive super-admins are never falsely locked out in the UI; the PATCH
+// handler still enforces checkSCIMManagedUserMutation authoritatively.
+func (s *Server) isSCIMUserReactivateBlocked(ctx context.Context, u *store.User, scimEnabled bool) bool {
+	if !scimEnabled || u == nil || !u.SCIMManaged || u.Status != store.UserStatusSuspended {
+		return false
+	}
+	privileged, err := s.isSCIMPrivilegedUser(ctx, s.store, u)
+	if err != nil || privileged {
+		return false
+	}
+	return true
 }
 
 // checkSCIMManagedUserMutation blocks local edits to IdP-owned fields

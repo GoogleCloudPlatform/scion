@@ -265,6 +265,13 @@ export class ScionPageAdminGroups extends LitElement {
       min-width: 0;
     }
 
+    .group-name-row {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+    }
+
     .group-name-link {
       font-weight: 500;
       /* Wrap long names instead of letting a nowrap run set the table's
@@ -1218,16 +1225,25 @@ export class ScionPageAdminGroups extends LitElement {
               <sl-icon name="${group.groupType === 'project_agents' ? 'cpu' : 'people'}"></sl-icon>
             </div>
             <div class="group-info">
-              <a
-                class="group-name-link"
-                href="/admin/groups/${encodeURIComponent(group.id)}"
-                @click=${(e: MouseEvent) => {
-                  e.preventDefault();
-                  this.navigateToGroup(group.id);
-                }}
-              >
-                ${group.name}
-              </a>
+              <div class="group-name-row">
+                <a
+                  class="group-name-link"
+                  href="/admin/groups/${encodeURIComponent(group.id)}"
+                  @click=${(e: MouseEvent) => {
+                    e.preventDefault();
+                    this.navigateToGroup(group.id);
+                  }}
+                >
+                  ${group.name}
+                </a>
+                ${group.scimManaged
+                  ? html`
+                      <sl-tooltip content="Managed by your identity provider via SCIM">
+                        <sl-badge variant="primary" pill data-scim-managed-badge>SCIM</sl-badge>
+                      </sl-tooltip>
+                    `
+                  : nothing}
+              </div>
               <span class="group-slug">${group.slug}</span>
             </div>
           </div>

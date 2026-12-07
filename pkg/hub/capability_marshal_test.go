@@ -179,6 +179,35 @@ func TestUserWithCapabilities_MarshalJSON(t *testing.T) {
 	assert.Equal(t, "u-1", m["id"])
 	assert.Equal(t, "user@example.com", m["email"])
 	assert.NotNil(t, m["_capabilities"])
+	_, hasSCIMManaged := m["scimManaged"]
+	assert.False(t, hasSCIMManaged)
+	_, hasSCIMReactivateBlocked := m["scimReactivateBlocked"]
+	assert.False(t, hasSCIMReactivateBlocked)
+
+	scimUser := UserWithCapabilities{
+		User: store.User{
+			ID:    "u-2",
+			Email: "scim@example.com",
+		},
+		SCIMManaged:           true,
+		SCIMReactivateBlocked: true,
+	}
+	scimData, err := json.Marshal(scimUser)
+	require.NoError(t, err)
+
+	var sm map[string]interface{}
+	require.NoError(t, json.Unmarshal(scimData, &sm))
+	assert.Equal(t, true, sm["scimManaged"])
+	assert.Equal(t, true, sm["scimReactivateBlocked"])
+	_, hasCap := sm["_capabilities"]
+	assert.False(t, hasCap)
+
+	var roundTrip UserWithCapabilities
+	require.NoError(t, json.Unmarshal(scimData, &roundTrip))
+	assert.Equal(t, "u-2", roundTrip.ID)
+	assert.True(t, roundTrip.SCIMManaged)
+	assert.True(t, roundTrip.SCIMReactivateBlocked)
+	assert.Nil(t, roundTrip.Cap)
 }
 
 func TestRuntimeBrokerWithCapabilities_MarshalJSON(t *testing.T) {
