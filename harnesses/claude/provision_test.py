@@ -2057,5 +2057,630 @@ class ClaudeOwnershipTest(_ClaudePluginsBase):
         self.assertNotIn("p", self.state())
 
 
+class _SimulatedCrash(BaseException):
+    """Simulates a hard kill (SIGKILL) bypassing Exception/OSError handlers."""
+
+
+class ClaudeUpdateSwapCrashTest(_ClaudePluginsBase):
+    """Fault-injection tests for every crash window in ClaudePluginInstaller's
+    update swap and intent settlement (ptone/scion#5025)."""
+
+    GEN = ".claude-plugin/plugin.json"
+
+    def pending_path(self) -> str:
+        return os.path.join(self.root, "pending-claude.json")
+
+    def put(self, rel: str, text: str) -> None:
+        path = os.path.join(self.skills, "p", rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def setup_v1_with_runtime(self) -> dict[str, str]:
+        self.stage({"p": {"digest": "d1", "skill": "PLUM-7"}})
+        self.reconcile([])
+        self.reconcile([])  # confirm and clear initial pending
+        runtime = {
+            "bin/__pycache__/srv.cpython-313.pyc": "bytecode",
+            "notes.txt": "user note",
+            "server.log": "log line",
+        }
+        for rel, text in runtime.items():
+            self.put(rel, text)
+        return runtime
+
+    def assert_runtime_intact(self, runtime: dict[str, str]) -> None:
+        for rel, text in runtime.items():
+            self.assertEqual(self.read("p", *rel.split("/")), text, rel)
+
+    def assert_no_leftovers(self) -> None:
+        self.assertEqual([e for e in os.listdir(self.skills) if e.startswith(".")], [])
+        self.assertFalse(os.path.exists(self.pending_path()))
+
+    def test_crash_after_uninstall_state_save_before_install(self) -> None:
+        for follow_up in ("update", "drop"):
+            with self.subTest(follow_up=follow_up):
+                shutil.rmtree(self.skills, ignore_errors=True)
+                shutil.rmtree(self.root, ignore_errors=True)
+                runtime = self.setup_v1_with_runtime()
+                self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+                with mock.patch.object(provision.ClaudePluginInstaller, "install",
+                                       side_effect=_SimulatedCrash("killed before install")):
+                    with self.assertRaises(_SimulatedCrash):
+                        self.reconcile([])
+                self.assertNotIn("p", self.state())
+                self.assertTrue(os.path.isfile(self.pending_path()))
+                warnings: list[str] = []
+                if follow_up == "update":
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state()["p"]["digest"], "d2")
+                    self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+                    self.assert_runtime_intact(runtime)
+                    self.reconcile([])  # confirm pending cleared
+                    self.assert_no_leftovers()
+                else:
+                    self.stage({})
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state(), {})
+                    self.assert_runtime_intact(runtime)
+                    self.assertFalse(os.path.exists(os.path.join(self.skills, "p", self.GEN)))
+                    self.assert_no_leftovers()
+
+    def test_crash_during_runtime_carry_loop(self) -> None:
+        # Kill after the first runtime entry has been moved into .p.tmp
+        # while the remaining entries are still in skills/p.
+        for follow_up in ("update", "drop"):
+            with self.subTest(follow_up=follow_up):
+                shutil.rmtree(self.skills, ignore_errors=True)
+                shutil.rmtree(self.root, ignore_errors=True)
+                runtime = self.setup_v1_with_runtime()
+                self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+                real_move = provision.ClaudePluginInstaller._move_entry
+                moves = 0
+
+                def crash_second_move(src_root: str, dst_root: str, rel: str) -> None:
+                    nonlocal moves
+                    moves += 1
+                    if moves == 2:
+                        raise _SimulatedCrash("killed mid carry loop")
+                    real_move(src_root, dst_root, rel)
+
+                with mock.patch.object(provision.ClaudePluginInstaller, "_move_entry",
+                                       staticmethod(crash_second_move)):
+                    with self.assertRaises(_SimulatedCrash):
+                        self.reconcile([])
+                # Carried entry lives in .p.tmp; target still has v1.
+                self.assertTrue(os.path.isdir(os.path.join(self.skills, ".p.tmp")))
+                self.assertTrue(os.path.isfile(os.path.join(self.skills, "p", self.GEN)))
+                self.assertNotIn("p", self.state())
+                warnings: list[str] = []
+                if follow_up == "update":
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state()["p"]["digest"], "d2")
+                    self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+                    self.assert_runtime_intact(runtime)
+                    self.reconcile([])
+                    self.assert_no_leftovers()
+                else:
+                    self.stage({})
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state(), {})
+                    self.assert_runtime_intact(runtime)
+                    self.assertFalse(os.path.exists(os.path.join(self.skills, "p", self.GEN)))
+                    self.assert_no_leftovers()
+
+    def test_crash_during_carry_loop_merges_removed_parent_dir(self) -> None:
+        # v1 had recorded dir legacy/ containing runtime output legacy/extra.log;
+        # v2 drops legacy/. Recovery must merge .p.tmp/legacy/extra.log back
+        # into skills/p/legacy/ without colliding on skills/p/legacy/.
+        self.stage({"p": {"digest": "d1", "skill": "PLUM-7"}})
+        legacy_src = os.path.join(self.inputs, "plugins", "p", "legacy")
+        os.makedirs(legacy_src)
+        with open(os.path.join(legacy_src, "info.txt"), "w") as f:
+            f.write("v1-info")
+        self.reconcile([])
+        self.put("legacy/extra.log", "keep-me")
+        # v2 has no legacy/ directory.
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        old = os.path.join(self.skills, ".p.old")
+        real_rename = os.rename
+
+        def crash_before_swap(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == target and dst == old:
+                raise _SimulatedCrash("killed after carry, before swap")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_swap):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.assertTrue(os.path.isfile(os.path.join(self.skills, ".p.tmp", "legacy", "extra.log")))
+        self.assertTrue(os.path.isdir(os.path.join(self.skills, "p", "legacy")))
+        warnings: list[str] = []
+        self.reconcile(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "legacy", "extra.log"), "keep-me")
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+    def test_crash_after_new_intent_before_swap_does_not_orphan_old_install(self) -> None:
+        for follow_up in ("update", "drop"):
+            with self.subTest(follow_up=follow_up):
+                shutil.rmtree(self.skills, ignore_errors=True)
+                shutil.rmtree(self.root, ignore_errors=True)
+                runtime = self.setup_v1_with_runtime()
+                self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+                target = os.path.join(self.skills, "p")
+                old = os.path.join(self.skills, ".p.old")
+                real_rename = os.rename
+
+                def crash_before_first_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+                    if src == target and dst == old:
+                        raise _SimulatedCrash("killed after new intent, before swap")
+                    real_rename(src, dst, *args, **kwargs)
+
+                with mock.patch.object(os, "rename", crash_before_first_rename):
+                    with self.assertRaises(_SimulatedCrash):
+                        self.reconcile([])
+                self.assertNotIn("p", self.state())
+                with open(self.pending_path()) as f:
+                    pend = json.load(f)["plugins"]["p"]
+                self.assertEqual(pend["digest"], "d2")
+                self.assertEqual(pend["previous"]["digest"], "d1")
+                warnings: list[str] = []
+                if follow_up == "update":
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state()["p"]["digest"], "d2")
+                    self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+                    self.assert_runtime_intact(runtime)
+                    self.reconcile([])
+                    self.assert_no_leftovers()
+                else:
+                    self.stage({})
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state(), {})
+                    self.assert_runtime_intact(runtime)
+                    self.assertFalse(os.path.exists(os.path.join(self.skills, "p", self.GEN)))
+                    self.assert_no_leftovers()
+
+    def test_crash_between_the_two_renames(self) -> None:
+        # Kill after os.rename(target, old) and before os.rename(tmp, target):
+        # target is absent, .p.old has v1, .p.tmp has v2 + carried runtime output.
+        for follow_up in ("update", "drop"):
+            with self.subTest(follow_up=follow_up):
+                shutil.rmtree(self.skills, ignore_errors=True)
+                shutil.rmtree(self.root, ignore_errors=True)
+                runtime = self.setup_v1_with_runtime()
+                self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+                target = os.path.join(self.skills, "p")
+                tmp = os.path.join(self.skills, ".p.tmp")
+                real_rename = os.rename
+
+                def crash_before_second_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+                    if src == tmp and dst == target:
+                        raise _SimulatedCrash("killed between renames")
+                    real_rename(src, dst, *args, **kwargs)
+
+                with mock.patch.object(os, "rename", crash_before_second_rename):
+                    with self.assertRaises(_SimulatedCrash):
+                        self.reconcile([])
+                self.assertFalse(os.path.exists(target))
+                self.assertTrue(os.path.isdir(os.path.join(self.skills, ".p.old")))
+                self.assertTrue(os.path.isdir(tmp))
+                self.cli.calls.clear()
+                warnings: list[str] = []
+                if follow_up == "update":
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.cli.calls, [], "rolled forward to d2, then fast path")
+                    self.assertEqual(self.state()["p"]["digest"], "d2")
+                    self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+                    self.assert_runtime_intact(runtime)
+                    self.assert_no_leftovers()
+                else:
+                    self.stage({})
+                    self.reconcile(warnings)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(self.state(), {})
+                    self.assert_runtime_intact(runtime)
+                    self.assertFalse(os.path.exists(os.path.join(self.skills, "p", self.GEN)))
+                    self.assert_no_leftovers()
+
+    def test_crash_after_swap_before_old_cleanup_and_state_save(self) -> None:
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        real_remove_ours = provision.ClaudePluginInstaller._remove_ours
+
+        def crash_on_old_cleanup(inst: Any, target: str, ref: dict[str, Any]) -> None:
+            if target.endswith(".p.old"):
+                raise _SimulatedCrash("killed before .p.old cleanup")
+            real_remove_ours(inst, target, ref)
+
+        with mock.patch.object(provision.ClaudePluginInstaller, "_remove_ours", crash_on_old_cleanup):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.assertTrue(os.path.isdir(os.path.join(self.skills, ".p.old")))
+        self.assertNotIn("p", self.state())
+        self.cli.calls.clear()
+        warnings: list[str] = []
+        self.reconcile(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.cli.calls, [], "adopted d2, cleaned .p.old, then fast path")
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+        self.assert_runtime_intact(runtime)
+        self.assert_no_leftovers()
+
+    def test_crash_during_settle_recovery_is_idempotent(self) -> None:
+        # Subcase A: crash mid-recovery while moving carried entries back from
+        # .p.tmp into skills/p. Pending must stay intact so the next start
+        # recovers the remaining entries.
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        old = os.path.join(self.skills, ".p.old")
+        real_rename = os.rename
+
+        def crash_before_swap(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == target and dst == old:
+                raise _SimulatedCrash("killed before swap")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_swap):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+
+        real_move = provision.ClaudePluginInstaller._move_entry
+        recover_moves = 0
+
+        def crash_second_recovery_move(src_root: str, dst_root: str, rel: str) -> None:
+            nonlocal recover_moves
+            recover_moves += 1
+            if recover_moves == 2:
+                raise _SimulatedCrash("killed mid recovery")
+            real_move(src_root, dst_root, rel)
+
+        with mock.patch.object(provision.ClaudePluginInstaller, "_move_entry",
+                               staticmethod(crash_second_recovery_move)):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.assertTrue(os.path.isfile(self.pending_path()), "pending kept across recovery crash")
+        warnings: list[str] = []
+        self.reconcile(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assert_runtime_intact(runtime)
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+        # Subcase B: crash in release_stale after state-claude.json is written
+        # and before pending-claude.json is cleared.
+        self.stage({"p": {"digest": "d3", "skill": "PLUM-9"}})
+        with mock.patch.object(os, "rename", crash_before_swap):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        with mock.patch.object(provision.ClaudePluginInstaller, "_save_pending",
+                               side_effect=_SimulatedCrash("killed before pending clear")):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.assertEqual(self.state()["p"]["digest"], "d2", "state saved before pending clear")
+        self.assertTrue(os.path.isfile(self.pending_path()))
+        warnings.clear()
+        self.reconcile(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.state()["p"]["digest"], "d3")
+        self.assert_runtime_intact(runtime)
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+    def test_crash_between_renames_with_foreign_target_preserves_tmp_runtime(self) -> None:
+        # Killed between renames, then a foreign skill directory appears at
+        # skills/p before the next start. Scion must neither overwrite the
+        # foreign dir nor delete the carried runtime output in .p.tmp.
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        tmp = os.path.join(self.skills, ".p.tmp")
+        real_rename = os.rename
+
+        def crash_before_second_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == tmp and dst == target:
+                raise _SimulatedCrash("killed between renames")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_second_rename):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        os.makedirs(target)
+        with open(os.path.join(target, "SKILL.md"), "w") as f:
+            f.write("foreign skill")
+        warnings: list[str] = []
+        self.reconcile(warnings)
+        self.assertEqual(self.read("p", "SKILL.md"), "foreign skill")
+        self.assertNotIn("p", self.state())
+        self.assertFalse(os.path.exists(os.path.join(self.skills, ".p.old")))
+        # Scion's files in .p.tmp were removed, but carried runtime output survived.
+        self.assertFalse(os.path.exists(os.path.join(tmp, self.GEN)))
+        for rel, text in runtime.items():
+            self.assertEqual(self.read(".p.tmp", *rel.split("/")), text, rel)
+        self.assertTrue(any("left unrecorded files in" in w for w in warnings), warnings)
+
+    def test_fresh_install_crash_after_intent_before_rename_cleans_tmp(self) -> None:
+        self.stage({"p": {"digest": "d1", "skill": "PLUM-7"}})
+        target = os.path.join(self.skills, "p")
+        tmp = os.path.join(self.skills, ".p.tmp")
+        real_rename = os.rename
+
+        def crash_before_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == tmp and dst == target:
+                raise _SimulatedCrash("killed before fresh rename")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_rename):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.assertFalse(os.path.exists(target))
+        self.assertTrue(os.path.isdir(tmp))
+        warnings: list[str] = []
+        self.reconcile(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.state()["p"]["digest"], "d1")
+        self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-7")
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+    def test_case2_recovery_collision_preserves_tmp_across_restarts(self) -> None:
+        # Crash before swap after carrying runtime files into .p.tmp, then a
+        # colliding skills/p/notes.txt appears. Run 1 and Run 2 must both
+        # preserve .p.tmp/notes.txt (neither uninstall() nor _sweep_leftovers()
+        # nor install() may clobber pending or delete .p.tmp). After the user
+        # removes the collision, Run 3 recovers cleanly and finishes the update.
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        tmp = os.path.join(self.skills, ".p.tmp")
+        old = os.path.join(self.skills, ".p.old")
+        real_rename = os.rename
+
+        def crash_before_swap(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == target and dst == old:
+                raise _SimulatedCrash("killed before swap")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_swap):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.put("notes.txt", "colliding note")
+
+        # Run 1: warns about collision, adopts v1, keeps .p.tmp/notes.txt and pending.
+        warnings1: list[str] = []
+        self.reconcile(warnings1)
+        self.assertTrue(any("could not recover notes.txt" in w for w in warnings1), warnings1)
+        self.assertEqual(self.state()["p"]["digest"], "d1")
+        self.assertEqual(self.read(".p.tmp", "notes.txt"), runtime["notes.txt"])
+        self.assertTrue(os.path.isfile(os.path.join(tmp, self.GEN)))
+        self.assertEqual(self.read("p", "notes.txt"), "colliding note")
+        self.assertEqual(self.read("p", "server.log"), runtime["server.log"])
+        self.assertTrue(os.path.isfile(self.pending_path()))
+
+        # Run 2 (collision still present): must still preserve .p.tmp/notes.txt.
+        warnings2: list[str] = []
+        self.reconcile(warnings2)
+        self.assertTrue(any("could not recover notes.txt" in w for w in warnings2), warnings2)
+        self.assertEqual(self.state()["p"]["digest"], "d1")
+        self.assertEqual(self.read(".p.tmp", "notes.txt"), runtime["notes.txt"])
+        self.assertTrue(os.path.isfile(os.path.join(tmp, self.GEN)))
+        self.assertEqual(self.read("p", "notes.txt"), "colliding note")
+        self.assertTrue(os.path.isfile(self.pending_path()))
+
+        # User removes the colliding file; Run 3 recovers .p.tmp/notes.txt and updates to d2.
+        os.unlink(os.path.join(target, "notes.txt"))
+        warnings3: list[str] = []
+        self.reconcile(warnings3)
+        self.assertEqual(warnings3, [])
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+        self.assert_runtime_intact(runtime)
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+    def test_old_recovery_collision_preserves_old_across_restarts(self) -> None:
+        # Crash between renames, with a colliding unrecorded file in .p.old
+        # and in .p.tmp. Run 1 (Case 1) rolls forward .p.tmp -> skills/p and
+        # keeps .p.old intact; Run 2 (Case 3) retries and still preserves .p.old
+        # instead of letting _sweep_leftovers() delete it; Run 3 recovers after
+        # the user removes the collision.
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        tmp = os.path.join(self.skills, ".p.tmp")
+        old = os.path.join(self.skills, ".p.old")
+        real_rename = os.rename
+
+        def crash_before_second_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == tmp and dst == target:
+                raise _SimulatedCrash("killed between renames")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_second_rename):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        with open(os.path.join(old, "extra.txt"), "w") as f:
+            f.write("from old")
+        with open(os.path.join(tmp, "extra.txt"), "w") as f:
+            f.write("from tmp")
+
+        # Run 1 (Case 1): rolls forward to d2, cannot recover extra.txt from .p.old.
+        warnings1: list[str] = []
+        self.reconcile(warnings1)
+        self.assertTrue(any("could not recover extra.txt" in w for w in warnings1), warnings1)
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "extra.txt"), "from tmp")
+        self.assertEqual(self.read(".p.old", "extra.txt"), "from old")
+        self.assertTrue(os.path.isfile(os.path.join(old, self.GEN)))
+        self.assertTrue(os.path.isfile(self.pending_path()))
+
+        # Run 2 (Case 3, collision still present): .p.old/extra.txt survives.
+        warnings2: list[str] = []
+        self.reconcile(warnings2)
+        self.assertTrue(any("could not recover extra.txt" in w for w in warnings2), warnings2)
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read(".p.old", "extra.txt"), "from old")
+        self.assertTrue(os.path.isfile(os.path.join(old, self.GEN)))
+        self.assertTrue(os.path.isfile(self.pending_path()))
+
+        # User removes colliding skills/p/extra.txt; Run 3 recovers .p.old/extra.txt.
+        os.unlink(os.path.join(target, "extra.txt"))
+        warnings3: list[str] = []
+        self.reconcile(warnings3)
+        self.assertEqual(warnings3, [])
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "extra.txt"), "from old")
+        self.assert_runtime_intact(runtime)
+        self.assert_no_leftovers()
+
+    def test_foreign_target_removal_preserves_tmp_until_cleared(self) -> None:
+        # Crash between renames -> foreign skills/p appears -> Run 1 strips
+        # Scion's files from .p.tmp and preserves carried runtime output ->
+        # user removes foreign skills/p -> Run 2 must NOT rmtree .p.tmp in
+        # install() -> user clears .p.tmp -> Run 3 installs cleanly.
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        tmp = os.path.join(self.skills, ".p.tmp")
+        real_rename = os.rename
+
+        def crash_before_second_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == tmp and dst == target:
+                raise _SimulatedCrash("killed between renames")
+            real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", crash_before_second_rename):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        os.makedirs(target)
+        with open(os.path.join(target, "SKILL.md"), "w") as f:
+            f.write("foreign skill")
+
+        # Run 1: strips Scion files from .p.tmp, persists protected_leftovers marker.
+        warnings1: list[str] = []
+        self.reconcile(warnings1)
+        self.assertTrue(any("left unrecorded files in" in w for w in warnings1), warnings1)
+        self.assertTrue(os.path.isfile(self.pending_path()))
+        for rel, text in runtime.items():
+            self.assertEqual(self.read(".p.tmp", *rel.split("/")), text, rel)
+
+        # User removes foreign skills/p; Run 2 refuses install to protect .p.tmp.
+        shutil.rmtree(target)
+        warnings2: list[str] = []
+        self.reconcile(warnings2)
+        self.assertTrue(any("leftover directory still holds unrecovered files" in w for w in warnings2), warnings2)
+        self.assertNotIn("p", self.state())
+        self.assertFalse(os.path.exists(target))
+        for rel, text in runtime.items():
+            self.assertEqual(self.read(".p.tmp", *rel.split("/")), text, rel)
+        self.assertTrue(os.path.isfile(self.pending_path()))
+
+        # User clears .p.tmp; Run 3 clears the marker and installs d2 cleanly.
+        shutil.rmtree(tmp)
+        warnings3: list[str] = []
+        self.reconcile(warnings3)
+        self.assertEqual(warnings3, [])
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+    def test_prefers_new_ref_when_update_only_removes_a_file(self) -> None:
+        # v1 has skills/hello/SKILL.md + skills/extra/SKILL.md; v2 keeps the
+        # exact same generated manifest sha and only removes skills/extra/SKILL.md.
+        # Crash after swap before .p.old cleanup and state save: _settle_pending
+        # must identify target as v2 (fast path, no reinstall).
+        self.stage({"p": {"digest": "d1", "skill": "PLUM-7"}})
+        extra_dir = os.path.join(self.inputs, "plugins", "p", "skills", "extra")
+        os.makedirs(extra_dir)
+        with open(os.path.join(extra_dir, "SKILL.md"), "w") as f:
+            f.write("EXTRA-1")
+        self.reconcile([])
+        self.reconcile([])
+
+        # v2 has identical manifest/version/MCP and identical skills/hello/SKILL.md,
+        # differing only by removing skills/extra/SKILL.md.
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-7"}})
+        real_remove_ours = provision.ClaudePluginInstaller._remove_ours
+
+        def crash_on_old_cleanup(inst: Any, target: str, ref: dict[str, Any]) -> None:
+            if target.endswith(".p.old"):
+                raise _SimulatedCrash("killed before .p.old cleanup")
+            real_remove_ours(inst, target, ref)
+
+        with mock.patch.object(provision.ClaudePluginInstaller, "_remove_ours", crash_on_old_cleanup):
+            with self.assertRaises(_SimulatedCrash):
+                self.reconcile([])
+        self.cli.calls.clear()
+        warnings: list[str] = []
+        self.reconcile(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.cli.calls, [], "adopted d2 on fast path without reinstalling")
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertFalse(os.path.exists(os.path.join(self.skills, "p", "skills", "extra", "SKILL.md")))
+        self.assert_no_leftovers()
+
+    def test_partial_restore_failure_preserves_pending_intent_for_next_start(self) -> None:
+        # Swap fails with OSError and restore() also fails mid-rollback while
+        # moving carried entries back from .p.tmp. The combined intent (with
+        # previous) must remain in pending-claude.json so the next start
+        # recovers the remaining carried entry and completes the update.
+        runtime = self.setup_v1_with_runtime()
+        self.stage({"p": {"digest": "d2", "skill": "PLUM-8"}})
+        target = os.path.join(self.skills, "p")
+        tmp = os.path.join(self.skills, ".p.tmp")
+        real_rename = os.rename
+        real_move = provision.ClaudePluginInstaller._move_entry
+        restore_moves = 0
+
+        def fail_second_rename(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+            if src == tmp and dst == target:
+                raise OSError("disk full")
+            real_rename(src, dst, *args, **kwargs)
+
+        def fail_second_restore_move(src_root: str, dst_root: str, rel: str) -> None:
+            nonlocal restore_moves
+            if src_root == tmp and dst_root == target:
+                restore_moves += 1
+                if restore_moves == 2:
+                    raise OSError("restore failed")
+            real_move(src_root, dst_root, rel)
+
+        warnings1: list[str] = []
+        with mock.patch.object(os, "rename", fail_second_rename), \
+             mock.patch.object(provision.ClaudePluginInstaller, "_move_entry",
+                               staticmethod(fail_second_restore_move)):
+            self.reconcile(warnings1)
+        self.assertTrue(any("could not fully undo the failed install" in w for w in warnings1), warnings1)
+        self.assertTrue(os.path.isfile(self.pending_path()))
+        with open(self.pending_path()) as f:
+            pend = json.load(f)["plugins"]["p"]
+        self.assertEqual(pend["digest"], "d2")
+        self.assertEqual(pend["previous"]["digest"], "d1")
+
+        # Next start recovers remaining carried files from .p.tmp and finishes update.
+        warnings2: list[str] = []
+        self.reconcile(warnings2)
+        self.assertEqual(warnings2, [])
+        self.assertEqual(self.state()["p"]["digest"], "d2")
+        self.assertEqual(self.read("p", "skills", "hello", "SKILL.md"), "PLUM-8")
+        self.assert_runtime_intact(runtime)
+        self.reconcile([])
+        self.assert_no_leftovers()
+
+
 if __name__ == "__main__":
     unittest.main()

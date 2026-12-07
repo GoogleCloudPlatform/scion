@@ -833,6 +833,10 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
         self.digests: dict[str, Any] = {
             n: rec.get("digest") for n, rec in recorded.items() if isinstance(rec, dict)
         }
+        self.versions: dict[str, Any] = {
+            n: rec.get("version", "") for n, rec in recorded.items() if isinstance(rec, dict)
+        }
+        self._protected_leftovers: set[str] = set()
 
     # --- state and paths -------------------------------------------------
 
@@ -871,38 +875,256 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
             "plugins": pending,
         })
 
-    def _settle_pending(self, recorded: dict[str, Any]) -> bool:
-        """Finish or discard the intent records of interrupted installs.
-        The swap is proven only when the target carries the intent's
-        generated manifest (bytes unique to Scion) at the recorded sha; the
-        intent is then adopted into the state (markers are handled by the
-        stale pass that follows). Without that proof the intent is
-        discarded and the dir and any existing record are left untouched.
-        Returns whether recorded changed."""
+    def _matches_ref(self, path: str, ref: dict[str, Any]) -> bool:
+        """Whether path is a real directory holding ref's generated manifest
+        at its recorded sha256."""
+        gen_sha = self._recorded_files(ref).get(GENERATED_MANIFEST_REL)
+        return bool(gen_sha) and self._is_real_dir(path) and _sha256_rel(path, GENERATED_MANIFEST_REL) == gen_sha
+
+    def _prefers_new_ref(self, target: str, new_ref: dict[str, Any], prev_ref: dict[str, Any]) -> bool:
+        """When new_ref and prev_ref share the same generated manifest sha
+        (e.g. a skill-only update with unchanged version/MCP), distinguish
+        which copy is in target by comparing files whose sha differs."""
+        new_files = self._recorded_files(new_ref)
+        prev_files = self._recorded_files(prev_ref)
+        new_hits = 0
+        prev_hits = 0
+        for rel in set(new_files) | set(prev_files):
+            nsha = new_files.get(rel)
+            psha = prev_files.get(rel)
+            if nsha == psha:
+                continue
+            actual = _sha256_rel(target, rel)
+            if actual is None:
+                if nsha is None and psha is not None:
+                    new_hits += 1
+                elif psha is None and nsha is not None:
+                    prev_hits += 1
+                continue
+            if actual == nsha:
+                new_hits += 1
+            elif actual == psha:
+                prev_hits += 1
+        return new_hits > prev_hits
+
+    def _adopt_record(self, recorded: dict[str, Any], name: str, entry: dict[str, Any], ref: dict[str, Any]) -> bool:
+        """Adopt an intent's plugin record into recorded and in-memory state.
+        Returns True if recorded changed."""
+        rec = recorded.get(name) if isinstance(recorded.get(name), dict) else None
+        if rec is not None and rec.get("native_ref") == ref:
+            return False
+        recorded[name] = {
+            "digest": entry.get("digest"),
+            "version": entry.get("version", ""),
+            "native_ref": ref,
+        }
+        self.owned.add(name)
+        self.refs[name] = ref
+        self.digests[name] = entry.get("digest")
+        self.versions[name] = entry.get("version", "")
+        self.ctx.info(f"agent plugin {name}: recorded an install interrupted before its state was saved")
+        return True
+
+    def _recover_entry(self, name: str, src: str, dst: str, rel: str) -> bool:
+        """Move rel from src into dst, merging directory levels when both
+        sides already have a real directory at rel. Never follows symlinks
+        and never overwrites an existing non-directory in dst."""
+        src_path = os.path.join(src, rel)
+        dst_path = os.path.join(dst, rel)
+        if self._is_real_dir(src_path) and self._is_real_dir(dst_path):
+            all_moved = True
+            try:
+                children = sorted(os.listdir(src_path))
+            except OSError as exc:
+                self.ctx.warn(f"agent plugin {name}: could not inspect {src_path}: {exc}")
+                return False
+            for child in children:
+                if not self._recover_entry(name, src, dst, os.path.join(rel, child)):
+                    all_moved = False
+            if all_moved:
+                try:
+                    os.rmdir(src_path)
+                except OSError:
+                    pass
+            return all_moved
+        if self._collides(dst, rel):
+            self.ctx.warn(
+                f"agent plugin {name}: could not recover {rel} from {src} into {dst} (destination already exists)"
+            )
+            return False
+        try:
+            self._move_entry(src, dst, rel)
+            return True
+        except OSError as exc:
+            self.ctx.warn(f"agent plugin {name}: could not recover {rel} from {src}: {exc}")
+            return False
+
+    def _recover_runtime_entries(self, name: str, src: str, src_ref: dict[str, Any], dst: str) -> bool:
+        """Move any carried/unrecorded entries from src (whose Scion files
+        are src_ref) into dst. Returns True when every entry was moved."""
+        all_moved = True
+        for rel in self._runtime_entries(src, src_ref):
+            if not self._recover_entry(name, src, dst, rel):
+                all_moved = False
+        return all_moved
+
+    def _cleanup_scion_dir(self, path: str, ref: dict[str, Any]) -> bool:
+        """Remove only Scion's recorded files/dirs from path. Returns True
+        when path no longer exists afterwards."""
+        if self._is_real_dir(path):
+            try:
+                self._remove_ours(path, ref)
+            except OSError:
+                pass
+        return not os.path.lexists(path)
+
+    def _settle_pending(self, recorded: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        """Finish, roll back, or discard intent records of interrupted
+        installs, recovering carried runtime output from .<name>.tmp and
+        preserving the previous install when an update was interrupted before
+        the swap.
+
+        Does NOT clear pending-claude.json itself: the caller must persist
+        state-claude.json first when changed is True, and only then write
+        remaining_pending so a crash between state save and pending clear
+        cannot orphan an adopted install.
+
+        Returns (changed, remaining_pending)."""
         pending = self._load_pending()
         if not pending:
-            return False
+            return False, {}
         changed = False
+        remaining: dict[str, Any] = {}
         for name in sorted(pending):
             entry = pending[name]
-            ref = entry.get("native_ref") if isinstance(entry.get("native_ref"), dict) else {}
-            rec = recorded.get(name) if isinstance(recorded.get(name), dict) else None
-            gen_sha = self._recorded_files(ref).get(GENERATED_MANIFEST_REL)
-            target = self.target(name)
-            if not scion_harness.valid_agent_plugin_name(name) or not gen_sha:
+            if not scion_harness.valid_agent_plugin_name(name):
                 continue
-            if rec is not None and rec.get("native_ref") == ref:
-                continue  # the state save happened: confirmed
-            if not self._is_real_dir(target) or _sha256_rel(target, GENERATED_MANIFEST_REL) != gen_sha:
-                continue  # no proof the swap happened: leave everything as it is
-            recorded[name] = {"digest": entry.get("digest"), "version": entry.get("version"), "native_ref": ref}
-            self.owned.add(name)
-            self.refs[name] = ref
-            self.digests[name] = entry.get("digest")
-            changed = True
-            self.ctx.info(f"agent plugin {name}: recorded an install interrupted before its state was saved")
-        self._save_pending({})
-        return changed
+
+            target = self.target(name)
+            tmp = os.path.join(self.skills_dir, f".{name}.tmp")
+            old = os.path.join(self.skills_dir, f".{name}.old")
+
+            if entry.get("protected_leftovers"):
+                if os.path.lexists(tmp) or os.path.lexists(old):
+                    self._protected_leftovers.add(name)
+                    remaining[name] = {"protected_leftovers": True}
+                continue
+
+            ref = entry.get("native_ref") if isinstance(entry.get("native_ref"), dict) else {}
+            prev_entry = entry.get("previous") if isinstance(entry.get("previous"), dict) else None
+            prev_ref = (
+                prev_entry.get("native_ref")
+                if prev_entry is not None and isinstance(prev_entry.get("native_ref"), dict)
+                else None
+            )
+            new_valid = bool(self._recorded_files(ref).get(GENERATED_MANIFEST_REL))
+            prev_valid = bool(prev_ref and self._recorded_files(prev_ref).get(GENERATED_MANIFEST_REL))
+            if not new_valid and not prev_valid:
+                continue
+
+            # Case 1: update interrupted between os.rename(target, old) and
+            # os.rename(tmp, target) — target is absent while tmp (and/or
+            # old) holds Scion's directories and any carried runtime output.
+            if prev_valid and prev_entry is not None and prev_ref is not None and not os.path.lexists(target):
+                if new_valid and self._matches_ref(tmp, ref):
+                    try:
+                        os.rename(tmp, target)
+                    except OSError as exc:
+                        self.ctx.warn(f"agent plugin {name}: could not finish interrupted swap from {tmp}: {exc}")
+                        remaining[name] = entry
+                        self._protected_leftovers.add(name)
+                        continue
+                    if self._matches_ref(old, prev_ref):
+                        recovered = self._recover_runtime_entries(name, old, prev_ref, target)
+                        if not recovered:
+                            self._protected_leftovers.add(name)
+                            remaining[name] = entry
+                        elif not self._cleanup_scion_dir(old, prev_ref):
+                            self._protected_leftovers.add(name)
+                            remaining[name] = (
+                                entry if self._matches_ref(old, prev_ref) else {"protected_leftovers": True}
+                            )
+                    if self._adopt_record(recorded, name, entry, ref):
+                        changed = True
+                    continue
+                if self._matches_ref(old, prev_ref):
+                    try:
+                        os.rename(old, target)
+                    except OSError as exc:
+                        self.ctx.warn(f"agent plugin {name}: could not restore interrupted swap from {old}: {exc}")
+                        remaining[name] = entry
+                        self._protected_leftovers.add(name)
+                        continue
+                    if self._adopt_record(recorded, name, prev_entry, prev_ref):
+                        changed = True
+                    continue
+
+            # Case 2: update interrupted during the carry loop or before
+            # os.rename(target, old) — tmp still exists (proving the final
+            # rename never ran) and target still holds the previous install.
+            if (
+                prev_valid and prev_entry is not None and prev_ref is not None
+                and new_valid and self._matches_ref(tmp, ref)
+                and self._matches_ref(target, prev_ref)
+            ):
+                recovered = self._recover_runtime_entries(name, tmp, ref, target)
+                if not recovered:
+                    self._protected_leftovers.add(name)
+                    remaining[name] = entry
+                elif not self._cleanup_scion_dir(tmp, ref):
+                    self._protected_leftovers.add(name)
+                    remaining[name] = (
+                        entry if self._matches_ref(tmp, ref) else {"protected_leftovers": True}
+                    )
+                if self._adopt_record(recorded, name, prev_entry, prev_ref):
+                    changed = True
+                continue
+
+            # Case 3: the swap already landed (target carries new_ref), or
+            # target still holds prev_ref after tmp was already cleaned up.
+            target_is_new = new_valid and self._matches_ref(target, ref)
+            target_is_prev = prev_valid and prev_ref is not None and self._matches_ref(target, prev_ref)
+            if target_is_new and (not target_is_prev or self._prefers_new_ref(target, ref, prev_ref)):  # type: ignore[arg-type]
+                if prev_valid and prev_ref is not None and self._matches_ref(old, prev_ref):
+                    recovered = self._recover_runtime_entries(name, old, prev_ref, target)
+                    if not recovered:
+                        self._protected_leftovers.add(name)
+                        remaining[name] = entry
+                    elif not self._cleanup_scion_dir(old, prev_ref):
+                        self._protected_leftovers.add(name)
+                        remaining[name] = (
+                            entry if self._matches_ref(old, prev_ref) else {"protected_leftovers": True}
+                        )
+                if self._adopt_record(recorded, name, entry, ref):
+                    changed = True
+                continue
+            if target_is_prev and prev_entry is not None and prev_ref is not None:
+                if self._adopt_record(recorded, name, prev_entry, prev_ref):
+                    changed = True
+                continue
+
+            # Case 4: no proof the swap happened (e.g. fresh install killed
+            # before rename, or a foreign directory appeared at target).
+            # Remove only Scion's recorded files from tmp/old so any carried
+            # runtime output is never deleted.
+            kept_unrecorded = False
+            if new_valid and self._matches_ref(tmp, ref):
+                if not self._cleanup_scion_dir(tmp, ref):
+                    self._protected_leftovers.add(name)
+                    kept_unrecorded = True
+                    self.ctx.warn(
+                        f"agent plugin {name}: interrupted update left unrecorded files in {tmp}; kept in place"
+                    )
+            if prev_valid and prev_ref is not None and self._matches_ref(old, prev_ref):
+                if not self._cleanup_scion_dir(old, prev_ref):
+                    self._protected_leftovers.add(name)
+                    kept_unrecorded = True
+                    self.ctx.warn(
+                        f"agent plugin {name}: interrupted update left unrecorded files in {old}; kept in place"
+                    )
+            if kept_unrecorded:
+                remaining[name] = {"protected_leftovers": True}
+        return changed, remaining
 
     def _recorded_plugins(self) -> dict[str, Any]:
         """The plugins recorded in the state file; {} when absent or
@@ -1031,17 +1253,29 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
     def release_stale(self) -> None:
         """Runs before reconcile_agent_plugins on every start (it acts even
         when reconcile later skips for an old CLI: it only ever protects
-        co-tenant content, and the claude route makes no CLI call). Sweeps
-        leftover .<n>.tmp/.<n>.old dirs of owned plugins, settles intent
-        records, then hands back every owned dir that Go flags as a
-        skills_dir_conflict or that holds a co-tenant marker (see _markers):
-        Scion's files are removed, the record is dropped, and a warning is
-        given. Runtime output never triggers a hand-back."""
-        recorded = self._recorded_plugins()
-        self._sweep_leftovers(recorded)
+        co-tenant content, and the claude route makes no CLI call). Settles
+        intent records (recovering carried runtime output and persisting the
+        adopted state before clearing pending), sweeps leftover
+        .<n>.tmp/.<n>.old dirs of owned plugins, then hands back every owned
+        dir that Go flags as a skills_dir_conflict or that holds a co-tenant
+        marker (see _markers): Scion's files are removed, the record is
+        dropped, and a warning is given. Runtime output never triggers a
+        hand-back."""
         if not self.index_ok:
             return  # an unreadable index: change nothing (reconcile warns)
-        changed = self._settle_pending(recorded)
+        recorded = self._recorded_plugins()
+        had_pending = os.path.lexists(self._pending_path())
+        settled_changed, remaining_pending = self._settle_pending(recorded)
+        if settled_changed:
+            scion_harness.atomic_write_json(self._state_path(), {
+                "schema_version": scion_harness.AGENT_PLUGINS_STATE_SCHEMA_VERSION,
+                "harness": self.harness,
+                "plugins": recorded,
+            })
+        if had_pending:
+            self._save_pending(remaining_pending)
+        self._sweep_leftovers(recorded)
+        changed = False
         for name in sorted(recorded):
             rec = recorded[name]
             if not scion_harness.valid_agent_plugin_name(name) or not isinstance(rec, dict):
@@ -1065,6 +1299,8 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
             recorded.pop(name)
             self.owned.discard(name)
             self.refs.pop(name, None)
+            self.digests.pop(name, None)
+            self.versions.pop(name, None)
             changed = True
         if changed:
             scion_harness.atomic_write_json(self._state_path(), {
@@ -1075,11 +1311,12 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
 
     def _sweep_leftovers(self, recorded: dict[str, Any]) -> None:
         """Remove .<n>.tmp / .<n>.old (names only Scion creates) left by an
-        interrupted install of an owned plugin. Runs on every start, so the
-        fast path cleans up too (claude skips hidden skills-dir entries, so
-        they never load)."""
+        interrupted install of an owned plugin, skipping any plugin whose
+        leftover still holds unrecovered runtime output. Runs on every start
+        after _settle_pending, so the fast path cleans up too (claude skips
+        hidden skills-dir entries, so they never load)."""
         for name in sorted(set(recorded) | self.owned):
-            if not scion_harness.valid_agent_plugin_name(name):
+            if not scion_harness.valid_agent_plugin_name(name) or name in self._protected_leftovers:
                 continue
             for leftover in (f".{name}.tmp", f".{name}.old"):
                 path = os.path.join(self.skills_dir, leftover)
@@ -1169,6 +1406,9 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                 f"plugin {name} not installed for claude: {target} exists and was not installed by Scion")
         if os.path.islink(target):
             raise scion_harness.PluginInstallError(f"{target} is a symlink")
+        if name in self._protected_leftovers:
+            raise scion_harness.PluginInstallError(
+                f"plugin {name} not installed for claude: leftover directory still holds unrecovered files")
         replacing = os.path.lexists(target)
         old_ref = self._current_ref(name) if replacing else {}
         old_intent = None
@@ -1181,13 +1421,20 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                                 f"{target} now also holds content Scion did not install ({', '.join(markers)})")
                 self.owned.discard(name)
                 self.refs.pop(name, None)
+                self.digests.pop(name, None)
+                self.versions.pop(name, None)
+                self._set_intent(name, None)
                 raise scion_harness.PluginInstallError(
                     f"plugin {name} not installed for claude: {target} holds content Scion did not install")
             # reconcile may already have dropped the old record (the update
             # path). Until this install is in place, an intent record keeps
             # the old install owned: a failure or crash leaves an intent the
             # next start adopts (the old generated manifest is the proof).
-            old_intent = {"digest": self.digests.get(name), "version": "", "native_ref": old_ref}
+            old_intent = {
+                "digest": self.digests.get(name),
+                "version": self.versions.get(name, ""),
+                "native_ref": old_ref,
+            }
             self._set_intent(name, old_intent)
 
         _warn_invalid_mcp(self.ctx, plugin)
@@ -1247,6 +1494,11 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                     continue
                 recorded[rel] = sha
             ref = {"path": target, "files": recorded, "dirs": dirs}
+            new_intent: dict[str, Any] = {
+                "digest": plugin.digest,
+                "version": plugin.version,
+                "native_ref": ref,
+            }
             if replacing:
                 # Carry runtime output and edits into the new copy; never
                 # delete them. A path the new version also uses blocks the
@@ -1259,27 +1511,38 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                     raise scion_harness.PluginInstallError(
                         f"plugin {name} not updated for claude: {target} holds files Scion did not write "
                         f"at paths the new version uses ({shown}); move them away to update")
+                # Record the new intent WITH the previous install's record
+                # before moving any runtime output into tmp: a kill during
+                # the carry loop or between the two renames lets the next
+                # start's _settle_pending recover carried entries from tmp
+                # and keep ownership of either the old or new install.
+                new_intent["previous"] = old_intent
+                self._set_intent(name, new_intent)
                 for rel in runtime:
                     self._move_entry(target, tmp, rel)
                     carried.append(rel)
-            # Intent record for the new copy: if the process dies after the
-            # swap but before reconcile saves the state, the next start
-            # adopts it (see _settle_pending).
-            self._set_intent(name, {"digest": plugin.digest, "version": plugin.version, "native_ref": ref})
+            else:
+                # Intent record for the fresh copy: if the process dies after
+                # the swap but before reconcile saves the state, the next
+                # start adopts it (see _settle_pending).
+                self._set_intent(name, new_intent)
             # Atomic swap: old aside, tmp into place.
             if replacing:
                 os.rename(target, old)
             os.rename(tmp, target)
             swapped = True
         except (OSError, scion_harness.PluginInstallError) as exc:
+            restored = True
             try:
                 restore()
             except OSError as rexc:
+                restored = False
                 self.ctx.warn(f"agent plugin {name}: could not fully undo the failed install: {rexc}")
-            try:
-                self._set_intent(name, old_intent)  # keep the old install owned, or forget
-            except OSError:
-                pass
+            if restored:
+                try:
+                    self._set_intent(name, old_intent)  # keep the old install owned, or forget
+                except OSError:
+                    pass
             if isinstance(exc, scion_harness.PluginInstallError):
                 raise
             raise scion_harness.PluginInstallError(f"cannot write {target}: {exc}") from None
@@ -1296,6 +1559,7 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
         self.owned.add(name)
         self.refs[name] = ref
         self.digests[name] = plugin.digest
+        self.versions[name] = plugin.version
         return ref
 
     def uninstall(self, name: str, native_ref: dict[str, Any]) -> None:
@@ -1307,9 +1571,20 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
         Scion's generated manifest must be gone.
 
         A plugin that is still desired is being updated (reconcile removes
-        the previous version first): nothing is removed here; install
-        replaces it in place and carries its runtime output over."""
+        the previous version first): nothing is removed here; an intent
+        record preserves ownership across the gap between reconcile's state
+        save and install(), which replaces the dir in place and carries its
+        runtime output over."""
+        if name in self._protected_leftovers:
+            raise scion_harness.PluginInstallError(
+                f"plugin {name} not uninstalled for claude: leftover directory still holds unrecovered files")
         if name in self.desired and name in self.owned:
+            if isinstance(native_ref, dict) and self._recorded_files(native_ref).get(GENERATED_MANIFEST_REL):
+                self._set_intent(name, {
+                    "digest": self.digests.get(name),
+                    "version": self.versions.get(name, ""),
+                    "native_ref": native_ref,
+                })
             return
         target = self.target(name)
         if self._is_real_dir(target):
