@@ -2406,6 +2406,12 @@ func (f *failingUpdateUserStore) UpdateUser(context.Context, *store.User) error 
 	return errors.New("injected UpdateUser failure")
 }
 
+func (f *failingUpdateUserStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return f.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&failingUpdateUserStore{Store: tx})
+	})
+}
+
 // When UpdateUser fails, the web login paths must skip the grant sync (and
 // the super-admin change) so hub grants keep following the persisted role,
 // and the login itself must still complete.
