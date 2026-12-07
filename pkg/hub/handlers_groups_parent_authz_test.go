@@ -523,24 +523,19 @@ func TestCreateGroup_ParentID_EnforcesParentMemberLimit(t *testing.T) {
 
 // TestCreateGroup_ParentID_MemberLimitCheckMatchesAddMember: with the default
 // test store, create with parentId applies the parent's member-limit check
-// the same way addGroupMember does: same status and error code.
-//
-// The test compares against addGroupMember's live response rather than a
-// fixed status: until ptone/scion#3082 is fixed, the reservation for a group
-// scope fails in this store and both paths answer 500 runtime_error; once it
-// is fixed, both answer 429 quota_exceeded.
+// the same way addGroupMember does: both return 429 quota_exceeded once the
+// parent is at its max_members_per_group limit.
 func TestCreateGroup_ParentID_MemberLimitCheckMatchesAddMember(t *testing.T) {
 	f := newParentGroupFixture(t, "cg-quota-real")
 	ctx := context.Background()
 	f.setMaxMembersPerGroup(t, 1)
 
-	// Ask for the parent's only member slot through the members endpoint.
-	// Under ptone/scion#3082 this request is refused like the ones below.
+	// Take the parent's only member slot through the members endpoint.
 	fill := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups/"+f.parent.ID+"/members",
 		map[string]interface{}{"memberType": store.GroupMemberTypeGroup, "memberId": f.spare.ID})
-	t.Logf("filling the parent's member slot: %d %s", fill.Code, fill.Body.String())
+	require.Equal(t, http.StatusCreated, fill.Code, "filling the parent's member slot: %s", fill.Body.String())
 
-	// Reference: adding another group member to the parent.
+	// Reference: adding another group member to the parent is refused with 429.
 	other := &store.Group{
 		ID: api.NewUUID(), Name: "cg-quota-real-other", Slug: "cg-quota-real-other",
 		GroupType: store.GroupTypeExplicit, OwnerID: DevUserID, CreatedBy: DevUserID,
@@ -548,18 +543,77 @@ func TestCreateGroup_ParentID_MemberLimitCheckMatchesAddMember(t *testing.T) {
 	require.NoError(t, f.store.CreateGroup(ctx, other))
 	refRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups/"+f.parent.ID+"/members",
 		map[string]interface{}{"memberType": store.GroupMemberTypeGroup, "memberId": other.ID})
-	require.GreaterOrEqual(t, refRec.Code, http.StatusBadRequest,
+	require.Equal(t, http.StatusTooManyRequests, refRec.Code,
 		"addGroupMember must refuse a member over the parent's limit: %s", refRec.Body.String())
 	refCode := apiErrorCode(t, refRec.Body.String())
+	require.Equal(t, ErrCodeQuotaExceeded, refCode)
 
 	before := f.listAllGroupIDs(t)
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups",
 		map[string]interface{}{"name": "cg-quota-real-child", "slug": "cg-quota-real-child", "parentId": f.parent.ID})
-	assert.Equal(t, refRec.Code, rec.Code, "status must match addGroupMember (body: %s)", rec.Body.String())
-	assert.Equal(t, refCode, apiErrorCode(t, rec.Body.String()), "error code must match addGroupMember")
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "status must be 429 quota_exceeded (body: %s)", rec.Body.String())
+	assert.Equal(t, ErrCodeQuotaExceeded, apiErrorCode(t, rec.Body.String()), "error code must match addGroupMember")
 	assert.ElementsMatch(t, before, f.listAllGroupIDs(t), "no group may be created")
 	_, err := f.store.GetGroupBySlug(ctx, "cg-quota-real-child")
 	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+// TestGroupMemberQuota_DuplicateAddPreservesReservationAndDeleteReleasesParentSlot:
+// verifies both bookkeeping invariants on the real store:
+//  1. A duplicate POST /groups/{parent}/members for an existing user fails
+//     with 409 without releasing the existing member's reservation.
+//  2. Deleting a child group releases its membership reservation in the parent
+//     so the parent's freed slot can be used by a new member or child group.
+func TestGroupMemberQuota_DuplicateAddPreservesReservationAndDeleteReleasesParentSlot(t *testing.T) {
+	t.Run("duplicate user add preserves existing reservation", func(t *testing.T) {
+		f := newParentGroupFixture(t, "cg-quota-dup")
+		ctx := context.Background()
+		f.setMaxMembersPerGroup(t, 1)
+
+		member := &store.User{
+			ID: tid("cg-quota-dup-user"), Email: "cg-quota-dup-user@test.com", DisplayName: "Dup User",
+			Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+		}
+		require.NoError(t, f.store.CreateUser(ctx, member))
+
+		// Fill the parent's single slot with member.
+		fill := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups/"+f.parent.ID+"/members",
+			map[string]interface{}{"memberType": store.GroupMemberTypeUser, "memberId": member.ID})
+		require.Equal(t, http.StatusCreated, fill.Code, fill.Body.String())
+
+		// Duplicate add fails with 409 and must NOT release member's reservation.
+		dup := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups/"+f.parent.ID+"/members",
+			map[string]interface{}{"memberType": store.GroupMemberTypeUser, "memberId": member.ID})
+		require.Equal(t, http.StatusConflict, dup.Code, dup.Body.String())
+
+		// Parent must still be at limit (429), proving member's reservation stayed active.
+		over := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups",
+			map[string]interface{}{"name": "cg-quota-dup-over", "slug": "cg-quota-dup-over", "parentId": f.parent.ID})
+		require.Equal(t, http.StatusTooManyRequests, over.Code, over.Body.String())
+		require.Equal(t, ErrCodeQuotaExceeded, apiErrorCode(t, over.Body.String()))
+	})
+
+	t.Run("deleting child group releases parent membership reservation", func(t *testing.T) {
+		f := newParentGroupFixture(t, "cg-quota-del")
+		ctx := context.Background()
+		f.setMaxMembersPerGroup(t, 1)
+
+		// Fill the parent's single slot with f.spare.
+		fill := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups/"+f.parent.ID+"/members",
+			map[string]interface{}{"memberType": store.GroupMemberTypeGroup, "memberId": f.spare.ID})
+		require.Equal(t, http.StatusCreated, fill.Code, fill.Body.String())
+
+		// Deleting f.spare releases its membership reservation in f.parent.
+		del := doRequest(t, f.srv, http.MethodDelete, "/api/v1/groups/"+f.spare.ID, nil)
+		require.Equal(t, http.StatusNoContent, del.Code, del.Body.String())
+
+		// Creating a new child under f.parent now succeeds because the slot is free.
+		next := doRequest(t, f.srv, http.MethodPost, "/api/v1/groups",
+			map[string]interface{}{"name": "cg-quota-del-next", "slug": "cg-quota-del-next", "parentId": f.parent.ID})
+		require.Equal(t, http.StatusCreated, next.Code, next.Body.String())
+		_, err := f.store.GetGroupBySlug(ctx, "cg-quota-del-next")
+		require.NoError(t, err)
+	})
 }
 
 // TestCreateGroup_ParentID_ReleasesReservationOnCreateFailure: when the

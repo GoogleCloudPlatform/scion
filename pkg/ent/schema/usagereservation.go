@@ -44,7 +44,7 @@ func (UsageReservation) Fields() []ent.Field {
 		field.String("subject_id").
 			NotEmpty(),
 		field.Enum("scope_type").
-			Values("system", "project", "broker"),
+			Values("system", "project", "broker", "group"),
 		field.String("scope_id").
 			Default(""),
 		field.String("resource_id").

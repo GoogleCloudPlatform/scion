@@ -188,5 +188,37 @@ func UsageReservationConformance(t *testing.T, factory Factory) {
 			assert.False(t, errors.Is(err, store.ErrActiveReservationExists),
 				"a primary key collision on a different resource must not read as an active reservation: %v", err)
 		})
+
+		t.Run("group scope reservation insert count and release", func(t *testing.T) {
+			s := factory(t)
+			def := seedReservationLimit(t, ctx, s)
+			groupID := uuid.NewString()
+			resource := groupID + ":user:" + uuid.NewString()
+
+			created, err := s.CreateUsageReservation(ctx, &store.UsageReservation{
+				LimitDefinitionID: def,
+				SubjectID:         groupID,
+				ScopeType:         store.QuotaScopeGroup,
+				ScopeID:           groupID,
+				ResourceID:        resource,
+				Reserved:          1,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, store.QuotaScopeGroup, created.ScopeType)
+			assert.Equal(t, groupID, created.ScopeID)
+
+			got, err := s.GetActiveReservation(ctx, def, resource)
+			require.NoError(t, err)
+			assert.Equal(t, created.ID, got.ID)
+			assert.Equal(t, store.QuotaScopeGroup, got.ScopeType)
+
+			n, err := s.CountActiveReservations(ctx, def, groupID, store.QuotaScopeGroup, groupID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), n)
+
+			require.NoError(t, s.ReleaseReservation(ctx, def, resource))
+			_, err = s.GetActiveReservation(ctx, def, resource)
+			assert.ErrorIs(t, err, store.ErrNotFound)
+		})
 	})
 }

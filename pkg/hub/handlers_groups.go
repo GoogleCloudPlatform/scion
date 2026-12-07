@@ -332,6 +332,7 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 	// checks run before anything is created.
 	var parentEdge *store.GroupMember
 	var parentGrant groupMemberGrant
+	var parentReserved bool
 	if req.ParentID != "" {
 		parent, err := s.resolveVisibleGroupByID(ctx, GetIdentityFromContext(ctx), req.ParentID)
 		if err != nil {
@@ -353,7 +354,8 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 			MemberID:   groupID,
 			Role:       store.GroupMemberRoleMember,
 		}
-		if !s.reserveGroupMemberSlot(w, ctx, parentEdge) {
+		parentReserved, ok = s.reserveGroupMemberSlot(w, ctx, parentEdge)
+		if !ok {
 			return
 		}
 	}
@@ -383,7 +385,7 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 	// The creation-time provenance stamp comes from the request's
 	// principal, never from the request body.
 	if err := stampGroup(ctx, s.store, group, fixturePrincipalFromContext(ctx)); err != nil {
-		if parentEdge != nil {
+		if parentReserved {
 			s.releaseGroupMemberSlot(ctx, parentEdge.GroupID, parentEdge.MemberType, parentEdge.MemberID)
 		}
 		if !writeFixtureRootError(w, err) {
@@ -428,7 +430,7 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 		// the record carries no CanDelegate result.
 		return s.auditGroupMemberAddTx(ctx, tx, owner, "", "")
 	}); err != nil {
-		if parentEdge != nil {
+		if parentReserved {
 			s.releaseGroupMemberSlot(ctx, parentEdge.GroupID, parentEdge.MemberType, parentEdge.MemberID)
 		}
 		if errors.Is(err, errHubRoleOnInvitedUser) {
@@ -1140,7 +1142,8 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 	}
 
 	// Quota enforcement: check members-per-group limit before addition.
-	if !s.reserveGroupMemberSlot(w, ctx, member) {
+	reserved, ok := s.reserveGroupMemberSlot(w, ctx, member)
+	if !ok {
 		return
 	}
 
@@ -1157,7 +1160,9 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 		}
 		return s.auditGroupMemberAddTx(ctx, tx, member, grant.canDelegateResult, grant.canDelegateReason)
 	}); err != nil {
-		s.releaseGroupMemberSlot(ctx, member.GroupID, member.MemberType, member.MemberID)
+		if reserved {
+			s.releaseGroupMemberSlot(ctx, member.GroupID, member.MemberType, member.MemberID)
+		}
 		if errors.Is(err, errHubRoleOnInvitedUser) {
 			Conflict(w, errHubRoleOnInvitedUser.Error())
 			return
@@ -1200,30 +1205,32 @@ func groupMembershipQuotaID(groupID, memberType, memberID string) string {
 }
 
 // reserveGroupMemberSlot reserves a max_members_per_group slot on
-// member.GroupID for member, writing the refusal response and returning false
-// when the group is at its limit or the check fails. Callers release the slot
-// with releaseGroupMemberSlot if the membership is then not created.
-func (s *Server) reserveGroupMemberSlot(w http.ResponseWriter, ctx context.Context, member *store.GroupMember) bool {
+// member.GroupID for member, writing the refusal response and returning
+// ok=false when the group is at its limit or the check fails. created is true
+// only when this call created a new reservation (as opposed to reusing an
+// existing active one); callers must release the slot with
+// releaseGroupMemberSlot on failure only when created is true.
+func (s *Server) reserveGroupMemberSlot(w http.ResponseWriter, ctx context.Context, member *store.GroupMember) (created bool, ok bool) {
 	if s.quotaService == nil {
-		return true
+		return false, true
 	}
 	membershipID := groupMembershipQuotaID(member.GroupID, member.MemberType, member.MemberID)
-	err := s.quotaService.CheckAndReserve(ctx, store.LimitMaxMembersPerGroup, member.GroupID, "group", member.GroupID, membershipID)
+	created, err := s.quotaService.Reserve(ctx, store.LimitMaxMembersPerGroup, member.GroupID, store.QuotaScopeGroup, member.GroupID, membershipID)
 	if err == nil {
-		return true
+		return created, true
 	}
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded,
 			"quota exceeded: max_members_per_group", nil)
-		return false
+		return false, false
 	}
 	if errors.Is(err, ErrQuotaLockContention) {
 		writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded,
 			"quota check temporarily unavailable, please retry", nil)
-		return false
+		return false, false
 	}
 	writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, "quota check failed", nil)
-	return false
+	return false, false
 }
 
 // releaseGroupMemberSlot releases the max_members_per_group reservation for
