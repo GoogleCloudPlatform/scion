@@ -320,7 +320,7 @@ const PLATFORM_FIELDS: Record<string, PlatformFieldDef[]> = {
       key: 'db_path',
       label: 'Database Path',
       description: 'Path to SQLite database',
-      defaultValue: '~/.scion/scion-slack.db',
+      defaultValue: 'slack.db',
     },
     {
       key: 'agent_cache_ttl',
@@ -473,8 +473,8 @@ const PLATFORM_FIELDS: Record<string, PlatformFieldDef[]> = {
       key: 'db_path',
       label: 'Database Path',
       description: 'Path to SQLite database',
-      defaultValue: '~/.scion/scion-teams.db',
-      placeholder: '~/.scion/scion-teams.db',
+      defaultValue: 'teams.db',
+      placeholder: 'teams.db',
     },
   ],
 };
