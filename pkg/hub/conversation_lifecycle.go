@@ -508,7 +508,7 @@ func (l *conversationLifecycle) resolveVisibleConversation(w http.ResponseWriter
 	ctx := r.Context()
 	conv, err := l.s.store.GetConversation(ctx, id)
 	if err != nil {
-		writeErrorFromErr(w, err, "Conversation")
+		writeStoreErr(w, err, "Conversation")
 		return nil, false
 	}
 

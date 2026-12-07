@@ -3181,3 +3181,148 @@ func TestHandleSetDefaultAgent_CrossProjectDenied(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rr.Code,
 		"setting a cross-project agent should be rejected; body: %s", rr.Body.String())
 }
+
+// TestConversationHandlers_StoreErrorShape verifies that conversation handlers
+// map store errors via writeStoreErr rather than passing resource names as the
+// requestID argument to writeErrorFromErr (ptone/scion#11249).
+func TestConversationHandlers_StoreErrorShape(t *testing.T) {
+	assertErrorResponse := func(t *testing.T, rr *httptest.ResponseRecorder, wantStatus int, wantCode, wantMessage string) {
+		t.Helper()
+		require.Equal(t, wantStatus, rr.Code, "body: %s", rr.Body.String())
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp), "body: %s", rr.Body.String())
+		require.Equal(t, wantCode, resp.Error.Code)
+		require.Equal(t, wantMessage, resp.Error.Message)
+		require.Empty(t, resp.Error.RequestID, "requestId must be empty, not a resource name; body: %s", rr.Body.String())
+	}
+
+	t.Run("handleGetConversation_not_found", func(t *testing.T) {
+		srv, s := testServer(t)
+		project, agent, _ := setupConvTestData(t, s)
+		missingID := api.NewUUID()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+missingID, nil)
+		req = req.WithContext(agentContext(agent.ID, project.ID))
+		rr := httptest.NewRecorder()
+		srv.handleGetConversation(rr, req, missingID)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+	})
+
+	t.Run("handleGetConversationMessage_conversation_not_found", func(t *testing.T) {
+		srv, s := testServer(t)
+		project, agent, _ := setupConvTestData(t, s)
+		missingConvID := api.NewUUID()
+		missingMsgID := api.NewUUID()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+missingConvID+"/messages/"+missingMsgID, nil)
+		req = req.WithContext(agentContext(agent.ID, project.ID))
+		rr := httptest.NewRecorder()
+		srv.handleGetConversationMessage(rr, req, missingConvID, missingMsgID)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+	})
+
+	t.Run("handleGetConversationMessage_message_not_found", func(t *testing.T) {
+		srv, s := testServer(t)
+		project, agent, conv := setupConvTestData(t, s)
+		addConvParticipant(t, s, conv.ID, "agent", agent.ID)
+		missingMsgID := api.NewUUID()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages/"+missingMsgID, nil)
+		req = req.WithContext(projectReaderAgentContext(t, s, agent.ID, project.ID))
+		rr := httptest.NewRecorder()
+		srv.handleGetConversationMessage(rr, req, conv.ID, missingMsgID)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Message not found")
+	})
+
+	t.Run("handleSetDefaultAgent_not_found", func(t *testing.T) {
+		srv, s := testServer(t)
+		project, agent, _ := setupConvTestData(t, s)
+		missingID := api.NewUUID()
+
+		body, err := json.Marshal(setDefaultAgentRequest{AgentID: agent.ID})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/conversations/"+missingID+"/default-agent", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(agentContext(agent.ID, project.ID))
+		rr := httptest.NewRecorder()
+		srv.handleSetDefaultAgent(rr, req, missingID)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+	})
+
+	t.Run("handleLeaveConversation_token_conversation_not_found", func(t *testing.T) {
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnGetConversation: func(_ context.Context, _ string) (*store.Conversation, error) {
+					return nil, store.ErrNotFound
+				},
+			}
+		})
+		project, _, conv := setupConvTestData(t, s)
+		baseUser := NewAuthenticatedUser(api.NewUUID(), "leave-token@example.com", "Leave Token User", "member", "api")
+		addConvParticipant(t, s, conv.ID, "user", baseUser.ID())
+		scoped := NewScopedUserIdentity(baseUser, project.ID, []string{"inbox:write"})
+
+		fault.Arm()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+conv.ID+"/leave", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), scoped))
+		rr := httptest.NewRecorder()
+		srv.handleLeaveConversation(rr, req, conv.ID)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+	})
+
+	t.Run("writeConvReadError_not_found", func(t *testing.T) {
+		srv, s := testServer(t)
+		project, agent, _ := setupConvTestData(t, s)
+		missingID := api.NewUUID()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+missingID+"/messages", nil)
+		req = req.WithContext(agentContext(agent.ID, project.ID))
+		rr := httptest.NewRecorder()
+		srv.handleConvListMessages(rr, req, missingID)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+	})
+
+	t.Run("resolveVisibleConversation_not_found", func(t *testing.T) {
+		srv, _ := testServer(t)
+		missingID := api.NewUUID()
+		user := NewAuthenticatedUser(api.NewUUID(), "lifecycle-user@example.com", "Lifecycle User", "member", "web")
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/conversations/"+missingID, nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), user))
+		rr := httptest.NewRecorder()
+		conv, ok := (&conversationLifecycle{s: srv}).resolveVisibleConversation(rr, req, user, missingID)
+		require.False(t, ok)
+		require.Nil(t, conv)
+
+		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+	})
+
+	t.Run("handleGetConversation_internal_error", func(t *testing.T) {
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnGetConversation: func(_ context.Context, _ string) (*store.Conversation, error) {
+					return nil, errors.New("injected store failure")
+				},
+			}
+		})
+		project, agent, conv := setupConvTestData(t, s)
+
+		fault.Arm()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID, nil)
+		req = req.WithContext(agentContext(agent.ID, project.ID))
+		rr := httptest.NewRecorder()
+		srv.handleGetConversation(rr, req, conv.ID)
+
+		assertErrorResponse(t, rr, http.StatusInternalServerError, ErrCodeInternalError, "Internal server error")
+	})
+}

@@ -497,7 +497,7 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request, i
 
 	conv, err := s.store.GetConversation(ctx, id)
 	if err != nil {
-		writeErrorFromErr(w, err, "Conversation")
+		writeStoreErr(w, err, "Conversation")
 		return
 	}
 
@@ -698,7 +698,7 @@ func (s *Server) authorizeConversationMessageRead(w http.ResponseWriter, r *http
 	// §3.2, Q2 = b) — participant rows are a listing index only.
 	conv, err := s.store.GetConversation(ctx, conversationID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Conversation")
+		writeStoreErr(w, err, "Conversation")
 		return nil, nil, false
 	}
 
@@ -718,7 +718,7 @@ func (s *Server) authorizeConversationMessageRead(w http.ResponseWriter, r *http
 
 	msg, err := s.store.GetMessage(ctx, messageID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Message")
+		writeStoreErr(w, err, "Message")
 		return nil, nil, false
 	}
 	if msg.ConversationID != conversationID {
@@ -1042,7 +1042,7 @@ func (s *Server) handleSetDefaultAgent(w http.ResponseWriter, r *http.Request, i
 	// return 400 (bad request) instead of 403 (forbidden).
 	conv, err := s.store.GetConversation(ctx, id)
 	if err != nil {
-		writeErrorFromErr(w, err, "Conversation")
+		writeStoreErr(w, err, "Conversation")
 		return
 	}
 
@@ -1599,7 +1599,7 @@ func (s *Server) handleLeaveConversation(w http.ResponseWriter, r *http.Request,
 	if cls == inboxCredentialToken {
 		conv, err := s.store.GetConversation(ctx, id)
 		if err != nil {
-			writeErrorFromErr(w, err, "Conversation")
+			writeStoreErr(w, err, "Conversation")
 			return
 		}
 		if !s.authorizeTokenConversation(w, r, token, permInboxWrite, conv) {
