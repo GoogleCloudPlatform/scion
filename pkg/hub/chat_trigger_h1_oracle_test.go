@@ -1025,26 +1025,22 @@ func TestH1Oracle_EnvelopeGoldenAndSinceWindow(t *testing.T) {
 	assert.JSONEq(t, wantJSON, string(gotJSON), "external_payload.history[] must match canonical golden schema")
 }
 
-// h1FailingListMessagesStore injects an error on ListMessages when armed.
-type h1FailingListMessagesStore struct {
-	store.Store
-	fault *storeFaultSwitch
-}
-
-func (w *h1FailingListMessagesStore) ListMessages(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error) {
-	if w.fault.Active() {
-		return nil, assert.AnError
-	}
-	return w.Store.ListMessages(ctx, filter, opts)
-}
-
 // TestH1Oracle_StoreErrorOmitsHistoryAndProceeds pins Scope 3:
 // a store error on history read omits history, emits a content-free WARN
 // (trigger.chat.history_denied with reason_class=store_error), and lets the fire succeed.
 func TestH1Oracle_StoreErrorOmitsHistoryAndProceeds(t *testing.T) {
 	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
-	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *h1FailingListMessagesStore {
-		return &h1FailingListMessagesStore{Store: inner, fault: f}
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListMessages: func(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error) {
+				if f.Active() {
+					return nil, assert.AnError
+				}
+				return inner.ListMessages(ctx, filter, opts)
+			},
+		}
 	})
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
