@@ -131,6 +131,16 @@ func TestSettleLaunchedRunFence(t *testing.T) {
 		assert.Equal(t, f.ToRunID, mustGetRunID(t, s, a.ID))
 	})
 
+	t.Run("reincarnation NULL still settles", func(t *testing.T) {
+		s, projectID := newTestAgentStore(t)
+		a, f := settleSetup(t, s, projectID, "settle-reinc-null")
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).ClearReincarnationState().Exec(ctx))
+		ok, err := s.SettleLaunchedRun(ctx, a.ID, f)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, f.ToRunID, mustGetRunID(t, s, a.ID))
+	})
+
 	for _, tc := range []struct {
 		name string
 		// change mutates the row or the fence after settleSetup.

@@ -4740,7 +4740,10 @@ func (s *AgentStore) SettleLaunchedRun(ctx context.Context, agentID string, f st
 		agent.LaunchRunIDEQ(f.FromRunID),
 		agent.RuntimeBrokerIDEQ(f.BrokerID),
 		agent.GenerationEQ(f.Generation),
-		agent.ReincarnationStateIn(store.ReincarnationStateNone, store.ReincarnationStateFailed))
+		agent.Or(
+			agent.ReincarnationStateIsNil(),
+			agent.ReincarnationStateIn(store.ReincarnationStateNone, store.ReincarnationStateFailed),
+		))
 }
 
 // swapAgentRunID swaps run_id from expectedRunID to newRunID, under any
