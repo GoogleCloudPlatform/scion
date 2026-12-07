@@ -30,7 +30,8 @@ import (
 	"strings"
 )
 
-// SchemePrefix is a URL's scheme and "://", as a regular expression.
+// SchemePrefix is an unanchored regular expression matching a URL scheme
+// and "://".
 const SchemePrefix = `[A-Za-z][A-Za-z0-9+.-]*://`
 
 // Mask replaces the user info RedactUserInfo masks, and the URL MaskWhole

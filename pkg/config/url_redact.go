@@ -72,6 +72,7 @@ func isURLCredentialParam(name string) bool {
 var (
 	urlFragmentDelims = []string{"#", `\u0023`}
 	urlQueryDelims    = []string{"?", `\u003f`}
+	urlPathDelims     = []string{`\/`, "/", `\u002f`}
 	urlParamDelims    = []string{"&", ";", `\u0026`, `\u003b`}
 	urlValueDelims    = []string{"=", `\u003d`}
 )
@@ -135,41 +136,49 @@ func redactURLParams(raw string) string {
 }
 
 // urlSchemePrefixRe matches a URL's scheme and "://" at the start of a
-// string only.
+// string.
 var urlSchemePrefixRe = regexp.MustCompile("^" + urlredact.SchemePrefix)
 
 // redactPathParams masks the credential values of the path parameters in
 // base (a URL up to its query, or only its path): each ";name=value" in a
 // path segment, as in /app;jsessionid=X. The scheme and authority are
-// skipped only when base STARTS with a scheme, so a URL embedded later in
+// skipped only when base starts with a scheme, so a URL embedded later in
 // the path (/app;jsessionid=X/r/https://y/) never hides the parameters
 // before it, and a whole URL and its path alone are masked the same way.
 func redactPathParams(base string) string {
 	prefix, path := "", base
 	if scheme := urlSchemePrefixRe.FindString(base); scheme != "" {
 		afterScheme, _ := strings.CutPrefix(base, scheme)
-		authority, rest, hasPath := strings.Cut(afterScheme, "/")
+		authority, pdelim, rest, hasPath := cutDelim(afterScheme, urlPathDelims)
 		if !hasPath {
 			return base
 		}
-		prefix, path = scheme+authority+"/", rest
+		prefix, path = scheme+authority+pdelim, rest
 	}
 	if !strings.Contains(path, ";") {
 		return base
 	}
-	segments := strings.Split(path, "/")
-	for i, segment := range segments {
-		name, params, hasParams := strings.Cut(segment, ";")
-		if !hasParams {
-			continue
+	var b strings.Builder
+	b.WriteString(prefix)
+	for {
+		segment, delim, rest, more := cutDelim(path, urlPathDelims)
+		if name, params, hasParams := strings.Cut(segment, ";"); hasParams {
+			list := strings.Split(params, ";")
+			for k, param := range list {
+				list[k] = redactParam(param, 1)
+			}
+			b.WriteString(name)
+			b.WriteByte(';')
+			b.WriteString(strings.Join(list, ";"))
+		} else {
+			b.WriteString(segment)
 		}
-		list := strings.Split(params, ";")
-		for k, param := range list {
-			list[k] = redactParam(param, 1)
+		if !more {
+			return b.String()
 		}
-		segments[i] = name + ";" + strings.Join(list, ";")
+		b.WriteString(delim)
+		path = rest
 	}
-	return prefix + strings.Join(segments, "/")
 }
 
 // redactParamList masks the credential values of a list of name=value
