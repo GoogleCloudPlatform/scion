@@ -16,22 +16,29 @@
 
 /**
  * Conversation chat source provider registration for Project Triggers (R4-3,
- * ptone/scion#10050).
+ * ptone/scion#10050; A1 preset picker, ptone/scion#10797).
  *
- * Registers ONLY the `chat` source kind with its generated typed-facts field
- * palette, gated on `hub.chat_triggers`. No source card, form pane, entry
- * points, or binding UI are registered here (conversation bindings remain
- * CLI/API-only).
+ * Registers the `chat` source kind (`sourceIdMode: 'none'`, generated typed-facts
+ * field palette, `presetIds: ['chat.content_router']`) and its neutral
+ * form-authoring preset pane (`<scion-chat-preset-form>`), gated on
+ * `hub.chat_triggers`. No source card, entry points, or binding UI are
+ * registered here (conversation bindings remain CLI/API-only).
  */
 
+import { html } from 'lit';
 import { CHAT_TRIGGERS_FLAG, isFeatureEnabled } from '../../../utils/feature-flags.js';
-import { registerSourceKind, type SourceFieldPalette } from '../source-extensions.js';
+import {
+  registerFormAuthoring,
+  registerSourceKind,
+  type SourceFieldPalette,
+} from '../source-extensions.js';
 import chatFieldPalette from './field-palette.json';
+import { CHAT_PRESET_IDS, CHAT_SOURCE_KIND } from './types.js';
 
-export const CHAT_SOURCE_KIND = 'chat';
+export { CHAT_PRESET_IDS, CHAT_SOURCE_KIND };
 
 /**
- * Registers the `chat` trigger source kind.
+ * Registers the `chat` trigger source kind and preset form authoring pane.
  * Idempotent: safe to re-invoke in tests after clearing registries.
  */
 export function registerChatExtensions(): void {
@@ -40,8 +47,24 @@ export function registerChatExtensions(): void {
   registerSourceKind(CHAT_SOURCE_KIND, {
     label: 'Chat',
     sourceIdMode: 'none',
+    defaultTypes: ['chat.message.text'],
+    presetIds: CHAT_PRESET_IDS,
     fieldPalette: palette,
     isEnabled: () => isFeatureEnabled(CHAT_TRIGGERS_FLAG),
+  });
+
+  registerFormAuthoring(CHAT_SOURCE_KIND, {
+    label: 'Preset',
+    isEnabled: () => isFeatureEnabled(CHAT_TRIGGERS_FLAG),
+    load: () => import('./chat-preset-form.js'),
+    render: (ctx) => html`
+      <scion-chat-preset-form
+        .projectId=${ctx.projectId}
+        .presetId=${ctx.presetId ?? ''}
+        .initialForm=${ctx.initialForm}
+        .onFormChange=${ctx.onChange}
+      ></scion-chat-preset-form>
+    `,
   });
 }
 

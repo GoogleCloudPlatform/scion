@@ -47,6 +47,7 @@ const hostedUserGuide = {
 		{ label: 'Using Artifacts', slug: 'hosted/user/artifacts' },
 		{ label: 'Scheduling & Events', slug: 'hosted/user/scheduling' },
 		{ label: 'Triggers & Webhooks', slug: 'hosted/user/triggers' },
+		{ label: 'Route Chat Content to an Agent', slug: 'hosted/user/chat-content-routing' },
 		{ label: 'Working with GitHub', slug: 'hosted/user/github' },
 		{ label: 'GitHub Triggers Reference', slug: 'hosted/user/github-triggers' },
 		{ label: 'Scheduled Chat Messages', slug: 'hosted/user/scheduled-send' },

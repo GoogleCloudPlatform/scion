@@ -142,6 +142,7 @@ func TestTriggerEnvV3_DocsExamplesCompile(t *testing.T) {
 	docPaths := []string{
 		filepath.Join("..", "..", "docs-site", "src", "content", "docs", "hosted", "user", "triggers.md"),
 		filepath.Join("..", "..", "docs-site", "src", "content", "docs", "hosted", "user", "github-triggers.md"),
+		filepath.Join("..", "..", "docs-site", "src", "content", "docs", "hosted", "user", "chat-content-routing.md"),
 	}
 
 	celFenceRe := regexp.MustCompile("(?s)```(?:cel|text)\\n(.*?)\\n```")

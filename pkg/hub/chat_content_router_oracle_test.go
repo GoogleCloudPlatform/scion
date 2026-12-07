@@ -448,6 +448,17 @@ func TestChatContentRouter_Oracle_C_PresetRegistrationAndV3Compile(t *testing.T)
 		Dialect: ruleengine.DialectCEL,
 		Expr:    compiled.Subject.Expr,
 	}))
+
+	// 3. Non-printable / control rune in pattern -> HTTP 400 naming field "pattern", zero triggers created.
+	badCompileRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "chat.content_router",
+		"fields": map[string]any{
+			"pattern": "deploy\x01prod",
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, badCompileRR.Code, "control rune in pattern must return 400; body=%s", badCompileRR.Body.String())
+	assert.Contains(t, badCompileRR.Body.String(), `"field":"pattern"`)
+	assert.Contains(t, badCompileRR.Body.String(), `"code":"invalid_characters"`)
 }
 
 // TestChatContentRouter_Oracle_D_ListTriggersSourceChat is Oracle (d) for

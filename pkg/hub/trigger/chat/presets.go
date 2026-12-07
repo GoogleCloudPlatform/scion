@@ -541,8 +541,8 @@ func validateSafeText(s string) error {
 		return errors.New("value must be valid UTF-8")
 	}
 	for _, r := range s {
-		if r == 0 || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return errors.New("value must not contain control or format characters")
+		if r == 0 || !unicode.IsPrint(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return errors.New("value must contain only printable characters")
 		}
 	}
 	return nil

@@ -138,6 +138,20 @@ func TestCompilePreset_ValidationErrors(t *testing.T) {
 		assert.Equal(t, "too_long", cErr.Fields[0].Code)
 	})
 
+	t.Run("non_printable_control_runes_rejected", func(t *testing.T) {
+		for _, bad := range []string{"deploy\x01prod", "deploy\nprod", "deploy\u202eprod"} {
+			_, err := CompilePreset(CompilePresetRequest{
+				Preset: PresetContentRouter,
+				Fields: map[string]any{"pattern": bad},
+			})
+			var cErr *PresetCompileError
+			require.ErrorAs(t, err, &cErr)
+			require.Len(t, cErr.Fields, 1)
+			assert.Equal(t, "pattern", cErr.Fields[0].Field)
+			assert.Equal(t, "invalid_characters", cErr.Fields[0].Code)
+		}
+	})
+
 	t.Run("invalid_conversation_id", func(t *testing.T) {
 		_, err := CompilePreset(CompilePresetRequest{
 			Preset: PresetContentRouter,
