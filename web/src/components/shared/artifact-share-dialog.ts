@@ -56,12 +56,14 @@ import {
   PERMISSION_LABELS,
   SELECTABLE_PERMISSIONS,
   createLink,
+  createReviewRequests,
   deleteGrant,
   expiryImpact,
   listGrants,
   listLinks,
   patchArtifact,
   putGrant,
+  reviewRequestRefusalText,
   revokeLink,
   createdLinkUrl,
 } from '../../client/artifacts.js';
@@ -69,7 +71,9 @@ import type {
   Artifact,
   ArtifactGrant,
   CreateLinkResponse,
+  CreateReviewRequestsResponse,
   GrantPermission,
+  ReviewRequestResult,
   ShareLink,
 } from '../../client/artifacts.js';
 import { principalLabel, principalName, projectName } from '../../client/principal-names.js';
@@ -140,6 +144,15 @@ export function expiryWarning(linksCutShort: number, grantsRemoved: number): str
   return parts.join(' and ');
 }
 
+/** Pending offer to send a review request right after a Can review grant (ptone/scion#11304). */
+interface ReviewOffer {
+  subjectRef: string;
+  label: string;
+  sending: boolean;
+  error: string | null;
+  retryable: boolean;
+}
+
 /** The permissions the home project's grant may have (the API refuses admin). */
 const HOME_GRANT_PERMISSIONS: readonly GrantPermission[] = ['read', 'write'];
 
@@ -164,6 +177,12 @@ export class ScionArtifactShareDialog extends LitElement {
    * Without them every section is hidden.
    */
   @property({ attribute: false }) capabilities: AccessCapabilities | null = null;
+  /**
+   * Whether the caller is allowed to request reviews on this artifact
+   * (same gate as the Request review button: review-requests experiment,
+   * canPublish, and currentSeq > 0). Defaults to false (fail-closed).
+   */
+  @property({ type: Boolean }) canRequestReview = false;
 
   @state() private loading = false;
   @state() private loadError: string | null = null;
@@ -189,6 +208,10 @@ export class ScionArtifactShareDialog extends LitElement {
   @state() private names = new Map<string, string>();
   /** In review mode: the people given review access since the dialog opened. */
   @state() private reviewers: string[] = [];
+  /** Post-grant offer to send a review request to the person just given Can review. */
+  @state() private reviewOffer: ReviewOffer | null = null;
+  /** Polite status announcement after a review request completes from the offer. */
+  @state() private reviewOfferStatus: string | null = null;
 
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private searchGen = 0;
@@ -198,6 +221,8 @@ export class ScionArtifactShareDialog extends LitElement {
    * answers after the dialog closed or reopened is never shown.
    */
   private createGen = 0;
+  /** Bumped whenever the review-request offer is cleared or replaced. */
+  private reviewOfferGen = 0;
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
@@ -373,12 +398,34 @@ export class ScionArtifactShareDialog extends LitElement {
       justify-content: flex-end;
       gap: 0.5rem;
     }
+    .review-offer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
   `;
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     if (this.searchTimer) clearTimeout(this.searchTimer);
     this.forgetCreated();
+    this.forgetReviewOffer();
+  }
+
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (!this.reviewOffer || changed.has('open')) return;
+    if (changed.has('canRequestReview') && !this.canRequestReview) {
+      this.forgetReviewOffer();
+    } else if (changed.has('artifact')) {
+      const prev = changed.get('artifact') as Artifact | null | undefined;
+      if (
+        prev?.id !== this.artifact?.id ||
+        (prev?.currentSeq ?? 0) !== (this.artifact?.currentSeq ?? 0)
+      ) {
+        this.forgetReviewOffer();
+      }
+    }
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -392,6 +439,7 @@ export class ScionArtifactShareDialog extends LitElement {
       // A created link is shown once: forget it as soon as the dialog
       // closes, so it stays neither in memory nor in the hidden dialog.
       this.forgetCreated();
+      this.forgetReviewOffer();
     }
   }
 
@@ -418,9 +466,16 @@ export class ScionArtifactShareDialog extends LitElement {
     this.copied = false;
   }
 
+  private forgetReviewOffer(): void {
+    this.reviewOfferGen++;
+    this.reviewOffer = null;
+    this.reviewOfferStatus = null;
+  }
+
   private reset(): void {
     this.error = null;
     this.forgetCreated();
+    this.forgetReviewOffer();
     this.lifetimes = linkLifetimeChoices();
     this.ttlHours = this.lifetimes.selected;
     this.query = '';
@@ -501,6 +556,7 @@ export class ScionArtifactShareDialog extends LitElement {
 
   private close(): void {
     this.forgetCreated();
+    this.forgetReviewOffer();
     this.dispatchEvent(new CustomEvent('artifact-share-closed', { bubbles: true, composed: true }));
   }
 
@@ -604,8 +660,10 @@ export class ScionArtifactShareDialog extends LitElement {
       this.grants = [...this.grants.filter((x) => x.id !== g.id), g];
       const key = s.subjectKind === 'scope' ? `project:${s.subjectRef}` : s.subjectRef;
       this.names = new Map(this.names).set(key, s.label);
+      const grantedPermission = this.permission;
       this.subject = null;
       this.query = '';
+      this.maybeOfferReviewRequest(s, grantedPermission);
     } catch (err) {
       this.fail(err, 'Could not share');
     } finally {
@@ -626,12 +684,106 @@ export class ScionArtifactShareDialog extends LitElement {
       this.reviewers = [...this.reviewers.filter((r) => r !== s.label), s.label];
       this.subject = null;
       this.query = '';
+      this.maybeOfferReviewRequest(s, 'review');
       // A steward also sees the grant list: reload it so the new grant shows.
       void this.load(true);
     } catch (err) {
       this.fail(err, 'Could not grant review access');
     } finally {
       this.adding = false;
+    }
+  }
+
+  private canOfferReviewRequest(
+    subjectKind: ArtifactGrant['subjectKind'],
+    subjectRef: string,
+    permission: GrantPermission
+  ): boolean {
+    if (!this.canRequestReview) return false;
+    if ((this.artifact?.currentSeq ?? 0) <= 0) return false;
+    if (permission !== 'review') return false;
+    if (subjectKind !== 'principal' || splitPrincipal(subjectRef)[0] !== 'user') return false;
+    if (this.currentUserId && subjectRef === `user:${this.currentUserId}`) return false;
+    return true;
+  }
+
+  private focusAfterUpdate(gen: number, selector: string): void {
+    void this.updateComplete.then(() => {
+      if (gen !== this.reviewOfferGen || !this.open) return;
+      this.shadowRoot?.querySelector<HTMLElement>(selector)?.focus();
+    });
+  }
+
+  private maybeOfferReviewRequest(s: ShareSubject, permission: GrantPermission): void {
+    this.forgetReviewOffer();
+    if (!this.canOfferReviewRequest(s.subjectKind, s.subjectRef, permission)) return;
+    const gen = this.reviewOfferGen;
+    this.reviewOffer = {
+      subjectRef: s.subjectRef,
+      label: s.label,
+      sending: false,
+      error: null,
+      retryable: true,
+    };
+    this.focusAfterUpdate(gen, '.review-offer-send');
+  }
+
+  private dismissReviewOffer(): void {
+    const gen = ++this.reviewOfferGen;
+    this.reviewOffer = null;
+    this.focusAfterUpdate(gen, '.picker sl-input');
+  }
+
+  private async sendReviewRequest(): Promise<void> {
+    const a = this.artifact;
+    const offer = this.reviewOffer;
+    if (!a || !offer || offer.sending || !offer.retryable) return;
+    const gen = this.reviewOfferGen;
+    this.reviewOffer = { ...offer, sending: true, error: null };
+    try {
+      const res = await createReviewRequests(a.id, { reviewers: [offer.subjectRef] });
+      if (gen !== this.reviewOfferGen || !this.open) return;
+      const r: ReviewRequestResult | undefined =
+        res.requests.find((x) => x.reviewer === offer.subjectRef) ?? res.requests[0];
+      if (r?.outcome === 'refused') {
+        this.reviewOffer = {
+          ...offer,
+          sending: false,
+          error: reviewRequestRefusalText(r.code),
+          retryable: r.code === 'unavailable',
+        };
+        this.focusAfterUpdate(gen, '.review-offer-actions sl-button');
+        return;
+      }
+      this.dispatchEvent(
+        new CustomEvent<CreateReviewRequestsResponse>('artifact-review-requested', {
+          detail: res,
+          bubbles: true,
+          composed: true,
+        })
+      );
+      this.reviewOffer = null;
+      if (r?.outcome === 'unchanged') {
+        this.reviewOfferStatus = `A review request is already open for ${offer.label}.`;
+      } else if (r?.outcome === 'reminded') {
+        this.reviewOfferStatus = r.notifySkipped
+          ? `Reminder recorded for ${offer.label} (notification skipped).`
+          : `Reminder sent to ${offer.label}.`;
+      } else if (r?.notifySkipped) {
+        this.reviewOfferStatus = `Review request created for ${offer.label} (notification skipped).`;
+      } else {
+        this.reviewOfferStatus = `Review request sent to ${offer.label}.`;
+      }
+      this.focusAfterUpdate(gen, '.picker sl-input');
+    } catch (err) {
+      if (gen !== this.reviewOfferGen || !this.open) return;
+      this.reviewOffer = {
+        ...offer,
+        sending: false,
+        error: err instanceof Error ? err.message : 'Could not send the review request',
+        retryable: true,
+      };
+      this.focusAfterUpdate(gen, '.review-offer-actions sl-button');
     }
   }
 
@@ -660,6 +812,9 @@ export class ScionArtifactShareDialog extends LitElement {
     try {
       await deleteGrant(a.id, g.id);
       this.grants = this.grants.filter((x) => x.id !== g.id);
+      if (g.subjectKind === 'principal' && this.reviewOffer?.subjectRef === g.subjectRef) {
+        this.forgetReviewOffer();
+      }
     } catch (err) {
       this.fail(err, 'Could not remove access');
     } finally {
@@ -886,10 +1041,90 @@ export class ScionArtifactShareDialog extends LitElement {
     `;
   }
 
+  private renderReviewOffer(): TemplateResult | typeof nothing {
+    const offer = this.reviewOffer;
+    if (offer) {
+      if (offer.error) {
+        return html`
+          <sl-alert class="review-offer" variant="danger" open role="alert">
+            <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+            <div>
+              Access was granted to <strong>${offer.label}</strong>, but the review request could
+              not be sent: ${offer.error}
+            </div>
+            <div class="review-offer-actions">
+              ${offer.retryable
+                ? html`
+                    <sl-button
+                      class="review-offer-send"
+                      size="small"
+                      variant="primary"
+                      ?loading=${offer.sending}
+                      ?disabled=${offer.sending}
+                      @click=${(): void => void this.sendReviewRequest()}
+                      >Retry</sl-button
+                    >
+                    <sl-button
+                      size="small"
+                      ?disabled=${offer.sending}
+                      @click=${(): void => this.dismissReviewOffer()}
+                      >Just share access</sl-button
+                    >
+                  `
+                : html`
+                    <sl-button size="small" @click=${(): void => this.dismissReviewOffer()}
+                      >Dismiss</sl-button
+                    >
+                  `}
+            </div>
+          </sl-alert>
+        `;
+      }
+      return html`
+        <sl-alert class="review-offer" variant="primary" open role="status">
+          <sl-icon slot="icon" name="info-circle"></sl-icon>
+          <div>
+            Send a review request to <strong>${offer.label}</strong> so this artifact appears in
+            their inbox?
+          </div>
+          <div class="review-offer-actions">
+            <sl-button
+              class="review-offer-send"
+              size="small"
+              variant="primary"
+              ?loading=${offer.sending}
+              ?disabled=${offer.sending}
+              @click=${(): void => void this.sendReviewRequest()}
+            >
+              <sl-icon slot="prefix" name="send"></sl-icon>
+              Send review request
+            </sl-button>
+            <sl-button
+              size="small"
+              ?disabled=${offer.sending}
+              @click=${(): void => this.dismissReviewOffer()}
+              >Just share access</sl-button
+            >
+          </div>
+        </sl-alert>
+      `;
+    }
+    if (this.reviewOfferStatus) {
+      return html`
+        <sl-alert class="review-offer-status" variant="success" open role="status">
+          <sl-icon slot="icon" name="check-circle-fill"></sl-icon>
+          ${this.reviewOfferStatus}
+        </sl-alert>
+      `;
+    }
+    return nothing;
+  }
+
   private renderPeople(heading = 'People and projects'): TemplateResult {
     return html`
       <section aria-labelledby="people-heading">
         <h3 id="people-heading"><sl-icon name="people"></sl-icon>${heading}</h3>
+        ${this.renderReviewOffer()}
         <div class="row">
           <div class="picker grow">
             <sl-input
@@ -946,6 +1181,7 @@ export class ScionArtifactShareDialog extends LitElement {
             <strong>${r}</strong> can now review.
           </sl-alert>`
       )}
+      ${this.renderReviewOffer()}
       <div class="row">
         <div class="picker grow">
           <sl-input
