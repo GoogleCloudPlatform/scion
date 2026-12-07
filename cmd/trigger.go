@@ -43,10 +43,10 @@ const maxTriggerWhereFileBytes = 64 * 1024
 var (
 	triggerName              string
 	triggerDescription       string
-	triggerWebhookRef       string
-	triggerGitHubSource     bool
-	triggerChatRef          string
-	triggerIncludeAgentMsgs bool
+	triggerWebhookRef        string
+	triggerGitHubSource      bool
+	triggerChatRef           string
+	triggerIncludeAgentMsgs  bool
 	triggerMatchTypes        []string
 	triggerWhereRules        []string
 	triggerWhereFile         string

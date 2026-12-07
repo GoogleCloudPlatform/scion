@@ -1361,17 +1361,35 @@ func TestTriggerCreateHelp_RegexAndCELAuthorGuidance(t *testing.T) {
 func TestTriggerCreateHelp_ExampleCompilesAndEvaluatesOnWebhookEvent(t *testing.T) {
 	help := triggerCreateCmd.Long
 
-	whereMatches := regexp.MustCompile(`--where '([^']+)'`).FindAllStringSubmatch(help, -1)
-	require.GreaterOrEqual(t, len(whereMatches), 2, "expected repeatable --where '<cel>' example in triggerCreateCmd.Long")
+	// Every --where example in triggerCreateCmd.Long must compile under env v3.
+	allWhereMatches := regexp.MustCompile(`--where '([^']+)'`).FindAllStringSubmatch(help, -1)
+	require.GreaterOrEqual(t, len(allWhereMatches), 2, "expected repeatable --where '<cel>' example in triggerCreateCmd.Long")
 
-	subjectMatch := regexp.MustCompile(`--subject '([^']+)'`).FindStringSubmatch(help)
-	require.Len(t, subjectMatch, 2, "expected --subject '<cel>' example in triggerCreateCmd.Long")
+	// Scope webhook-event evaluation to the webhook example block (ignoring chat-source examples).
+	webhookBlock := help
+	if idx := strings.Index(help, "--name prod-service-deploy"); idx >= 0 {
+		rest := help[idx:]
+		if end := strings.Index(rest, "\n\n"); end >= 0 {
+			webhookBlock = rest[:end]
+		} else {
+			webhookBlock = rest
+		}
+	}
+	whereMatches := regexp.MustCompile(`--where '([^']+)'`).FindAllStringSubmatch(webhookBlock, -1)
+	require.GreaterOrEqual(t, len(whereMatches), 2, "expected repeatable --where '<cel>' example in webhook block")
+
+	subjectMatch := regexp.MustCompile(`--subject '([^']+)'`).FindStringSubmatch(webhookBlock)
+	require.Len(t, subjectMatch, 2, "expected --subject '<cel>' example in webhook block")
 	subjectExpr := subjectMatch[1]
 
 	rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)
 
 	ctx := context.Background()
+	for i, m := range allWhereMatches {
+		parsed := parseTriggerWhereArg(m[1])
+		require.NoError(t, rules.CompileMatch(ctx, triggerrule.Rule{Dialect: parsed.Dialect, Expr: parsed.Expr}), "help example --where %d", i)
+	}
 	whereRules := make([]triggerrule.Rule, len(whereMatches))
 	for i, m := range whereMatches {
 		parsed := parseTriggerWhereArg(m[1])
