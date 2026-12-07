@@ -1636,5 +1636,170 @@ describe('share dialog, manage mode (Manage access, ptone/scion#7107)', () => {
       expect($(el, '.review-offer')).toBeNull();
       expect($(el, '.review-offer-status')).toBeNull();
     });
+
+    it('clears the open offer when the matching grant is removed, but keeps it when another grant is removed', async () => {
+      const otherGrant: ArtifactGrant = {
+        id: 'g-priya',
+        subjectKind: 'principal',
+        subjectRef: 'user:user-priya',
+        permission: 'review',
+        createdAt: '2026-10-08T12:00:00Z',
+      };
+      const alexGrant: ArtifactGrant = {
+        id: 'g-alex',
+        subjectKind: 'principal',
+        subjectRef: 'user:user-alex',
+        permission: 'review',
+        createdAt: '2026-10-08T12:01:00Z',
+      };
+      const s = mockServer({ grants: [HOME, otherGrant] });
+      const el = await mountWithGate(STEWARD_OWNER, true);
+
+      // Simulate grant list reload returning the newly added grant alongside the existing one.
+      s.grants = [HOME, otherGrant, alexGrant];
+      await addFirstSuggestion(el);
+      expect($(el, '.review-offer')).not.toBeNull();
+      expect($$(el, '.grant')).toHaveLength(3);
+
+      // Removing a different principal's grant keeps the open offer.
+      const priyaRow = $$(el, '.grant')[1]!;
+      (priyaRow.querySelector('sl-button') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.review-offer')).not.toBeNull();
+
+      // Removing the matching principal's grant dismisses the open offer so no request can be sent.
+      const alexRow = $$(el, '.grant')[1]!;
+      (alexRow.querySelector('sl-button') as HTMLElement).click();
+      await settle(el);
+      expect($(el, '.review-offer')).toBeNull();
+      expect(
+        s.calls.filter((c) => c.method === 'POST' && c.url === `${BASE}/review-requests`)
+      ).toHaveLength(0);
+    });
+
+    it('clears the open offer on artifact version change or gate close, but keeps it on metadata-only update', async () => {
+      mockServer({ grants: [HOME] });
+      const el = await mountWithGate(STEWARD_OWNER, true);
+      await addFirstSuggestion(el);
+      expect($(el, '.review-offer')).not.toBeNull();
+
+      // Metadata-only update (same id and currentSeq, e.g. retention save) keeps the offer.
+      el.artifact = { ...el.artifact!, expiresAt: '2026-12-31T00:00:00Z' };
+      await settle(el);
+      expect($(el, '.review-offer')).not.toBeNull();
+
+      // Version change invalidates the offer.
+      el.artifact = { ...el.artifact!, currentSeq: (el.artifact!.currentSeq ?? 0) + 1 };
+      await settle(el);
+      expect($(el, '.review-offer')).toBeNull();
+
+      // Re-add and verify switching artifact id invalidates the offer.
+      await addFirstSuggestion(el);
+      expect($(el, '.review-offer')).not.toBeNull();
+      el.artifact = { ...el.artifact!, id: 'art-other' };
+      await settle(el);
+      expect($(el, '.review-offer')).toBeNull();
+
+      // Re-add and verify closing the gate while open invalidates the offer.
+      el.artifact = agentOwned();
+      await settle(el);
+      await addFirstSuggestion(el);
+      expect($(el, '.review-offer')).not.toBeNull();
+      el.canRequestReview = false;
+      await settle(el);
+      expect($(el, '.review-offer')).toBeNull();
+    });
+
+    it('does NOT dispatch artifact-review-requested on per-reviewer refusal', async () => {
+      mockServer({
+        grants: [HOME],
+        reviewRequestResults: [
+          {
+            reviewer: 'user:user-alex',
+            outcome: 'refused',
+            code: 'reviewer_unavailable',
+            notified: false,
+          },
+        ],
+      });
+      const el = await mountWithGate(STEWARD_OWNER, true);
+      const requested: Event[] = [];
+      el.addEventListener('artifact-review-requested', (e) => requested.push(e));
+
+      await addFirstSuggestion(el);
+      button(el, 'Send review request', $(el, '.review-offer')!).click();
+      await settle(el);
+
+      expect(requested).toHaveLength(0);
+    });
+
+    it('restores focus to Retry/Dismiss on error and to the search input on dismissal and completion', async () => {
+      const s = mockServer({
+        grants: [HOME],
+        reviewRequestError: { status: 503, code: 'unavailable', message: 'service unavailable' },
+      });
+      const el = await mountWithGate(STEWARD_OWNER, true);
+      await addFirstSuggestion(el);
+
+      // Retryable HTTP error -> focuses Retry.
+      button(el, 'Send review request', $(el, '.review-offer')!).click();
+      await settle(el);
+      const retryBtn = button(el, 'Retry', $(el, '.review-offer')!);
+      expect(el.shadowRoot!.activeElement).toBe(retryBtn);
+
+      // Terminal refusal -> focuses Dismiss.
+      s.reviewRequestError = undefined;
+      s.reviewRequestResults = [
+        {
+          reviewer: 'user:user-alex',
+          outcome: 'refused',
+          code: 'reviewer_unavailable',
+          notified: false,
+        },
+      ];
+      retryBtn.click();
+      await settle(el);
+      const dismissBtn = button(el, 'Dismiss', $(el, '.review-offer')!);
+      expect(el.shadowRoot!.activeElement).toBe(dismissBtn);
+
+      // Dismissal -> restores focus to the people search input.
+      dismissBtn.click();
+      await settle(el);
+      const searchInput = $(el, '.picker sl-input');
+      expect(searchInput).not.toBeNull();
+      expect(el.shadowRoot!.activeElement).toBe(searchInput);
+
+      // Completion -> restores focus to the people search input.
+      s.reviewRequestResults = undefined;
+      await addFirstSuggestion(el);
+      button(el, 'Send review request', $(el, '.review-offer')!).click();
+      await settle(el);
+      expect($(el, '.review-offer')).toBeNull();
+      expect(el.shadowRoot!.activeElement).toBe($(el, '.picker sl-input'));
+    });
+
+    it('reports reminder recorded (notification skipped) when outcome is reminded with notifySkipped', async () => {
+      mockServer({
+        grants: [HOME],
+        reviewRequestResults: [
+          {
+            reviewer: 'user:user-alex',
+            outcome: 'reminded',
+            notified: false,
+            notifySkipped: 'rate_limited',
+          },
+        ],
+      });
+      const el = await mountWithGate(STEWARD_OWNER, true);
+      await addFirstSuggestion(el);
+
+      button(el, 'Send review request', $(el, '.review-offer')!).click();
+      await settle(el);
+
+      expect($(el, '.review-offer')).toBeNull();
+      const statusText = $(el, '.review-offer-status')!.textContent!;
+      expect(statusText).toContain('Reminder recorded for Alex Reviewer (notification skipped)');
+      expect(statusText).not.toContain('Reminder sent');
+    });
   });
 });

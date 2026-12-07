@@ -413,6 +413,21 @@ export class ScionArtifactShareDialog extends LitElement {
     this.forgetReviewOffer();
   }
 
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (!this.reviewOffer || changed.has('open')) return;
+    if (changed.has('canRequestReview') && !this.canRequestReview) {
+      this.forgetReviewOffer();
+    } else if (changed.has('artifact')) {
+      const prev = changed.get('artifact') as Artifact | null | undefined;
+      if (
+        prev?.id !== this.artifact?.id ||
+        (prev?.currentSeq ?? 0) !== (this.artifact?.currentSeq ?? 0)
+      ) {
+        this.forgetReviewOffer();
+      }
+    }
+  }
+
   override updated(changed: Map<string, unknown>): void {
     if (!changed.has('open')) return;
     if (this.open) {
@@ -692,6 +707,13 @@ export class ScionArtifactShareDialog extends LitElement {
     return true;
   }
 
+  private focusAfterUpdate(gen: number, selector: string): void {
+    void this.updateComplete.then(() => {
+      if (gen !== this.reviewOfferGen || !this.open) return;
+      this.shadowRoot?.querySelector<HTMLElement>(selector)?.focus();
+    });
+  }
+
   private maybeOfferReviewRequest(s: ShareSubject, permission: GrantPermission): void {
     this.forgetReviewOffer();
     if (!this.canOfferReviewRequest(s.subjectKind, s.subjectRef, permission)) return;
@@ -703,16 +725,13 @@ export class ScionArtifactShareDialog extends LitElement {
       error: null,
       retryable: true,
     };
-    void this.updateComplete.then(() => {
-      if (gen !== this.reviewOfferGen || !this.open) return;
-      const btn = this.shadowRoot?.querySelector<HTMLElement>('.review-offer-send');
-      btn?.focus();
-    });
+    this.focusAfterUpdate(gen, '.review-offer-send');
   }
 
   private dismissReviewOffer(): void {
-    this.reviewOfferGen++;
+    const gen = ++this.reviewOfferGen;
     this.reviewOffer = null;
+    this.focusAfterUpdate(gen, '.picker sl-input');
   }
 
   private async sendReviewRequest(): Promise<void> {
@@ -724,13 +743,6 @@ export class ScionArtifactShareDialog extends LitElement {
     try {
       const res = await createReviewRequests(a.id, { reviewers: [offer.subjectRef] });
       if (gen !== this.reviewOfferGen || !this.open) return;
-      this.dispatchEvent(
-        new CustomEvent<CreateReviewRequestsResponse>('artifact-review-requested', {
-          detail: res,
-          bubbles: true,
-          composed: true,
-        })
-      );
       const r: ReviewRequestResult | undefined =
         res.requests.find((x) => x.reviewer === offer.subjectRef) ?? res.requests[0];
       if (r?.outcome === 'refused') {
@@ -740,18 +752,29 @@ export class ScionArtifactShareDialog extends LitElement {
           error: reviewRequestRefusalText(r.code),
           retryable: r.code === 'unavailable',
         };
+        this.focusAfterUpdate(gen, '.review-offer-actions sl-button');
         return;
       }
+      this.dispatchEvent(
+        new CustomEvent<CreateReviewRequestsResponse>('artifact-review-requested', {
+          detail: res,
+          bubbles: true,
+          composed: true,
+        })
+      );
       this.reviewOffer = null;
       if (r?.outcome === 'unchanged') {
         this.reviewOfferStatus = `A review request is already open for ${offer.label}.`;
       } else if (r?.outcome === 'reminded') {
-        this.reviewOfferStatus = `Reminder sent to ${offer.label}.`;
+        this.reviewOfferStatus = r.notifySkipped
+          ? `Reminder recorded for ${offer.label} (notification skipped).`
+          : `Reminder sent to ${offer.label}.`;
       } else if (r?.notifySkipped) {
         this.reviewOfferStatus = `Review request created for ${offer.label} (notification skipped).`;
       } else {
         this.reviewOfferStatus = `Review request sent to ${offer.label}.`;
       }
+      this.focusAfterUpdate(gen, '.picker sl-input');
     } catch (err) {
       if (gen !== this.reviewOfferGen || !this.open) return;
       this.reviewOffer = {
@@ -760,6 +783,7 @@ export class ScionArtifactShareDialog extends LitElement {
         error: err instanceof Error ? err.message : 'Could not send the review request',
         retryable: true,
       };
+      this.focusAfterUpdate(gen, '.review-offer-actions sl-button');
     }
   }
 
@@ -788,6 +812,9 @@ export class ScionArtifactShareDialog extends LitElement {
     try {
       await deleteGrant(a.id, g.id);
       this.grants = this.grants.filter((x) => x.id !== g.id);
+      if (g.subjectKind === 'principal' && this.reviewOffer?.subjectRef === g.subjectRef) {
+        this.forgetReviewOffer();
+      }
     } catch (err) {
       this.fail(err, 'Could not remove access');
     } finally {
