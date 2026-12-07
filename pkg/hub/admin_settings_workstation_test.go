@@ -606,9 +606,9 @@ func TestWorkstation_PutServerConfig_ClearsLayer1Values(t *testing.T) {
 	}
 }
 
-// During a workstation break-glass with an existing row, a
-// message-only PUT keeps the row's admin_mode (false), so the hub leaves
-// maintenance once restarted without the break-glass; live state stays on.
+// On DB tier (workstation and hosted alike), the DB maintenance row wins over
+// startup config: a message-only PUT keeps the row's admin_mode (false) in
+// both the DB row and live state.
 func TestMaintenanceBreakGlass_MessagePutKeepsRowAdminMode(t *testing.T) {
 	tempSettingsHome(t)
 	srv, st, ops := newSQLiteHubInMode(t, true, map[string]string{
@@ -625,13 +625,13 @@ func TestMaintenanceBreakGlass_MessagePutKeepsRowAdminMode(t *testing.T) {
 	}
 	_, doc := hubSettingDocMap(t, st, "maintenance")
 	if v, _ := doc["admin_mode"].(bool); v {
-		t.Errorf("row admin_mode = true; a message-only PUT must not copy the break-glass into the row")
+		t.Errorf("row admin_mode = true; a message-only PUT must keep the row's admin_mode=false")
 	}
 	if doc["maintenance_message"] != "upgrading" {
 		t.Errorf("row message = %v, want upgrading", doc["maintenance_message"])
 	}
-	if !srv.maintenance.IsEnabled() || srv.maintenance.Message() != "upgrading" {
-		t.Errorf("live state = %v %q, want still in maintenance with the new message", srv.maintenance.IsEnabled(), srv.maintenance.Message())
+	if srv.maintenance.IsEnabled() || srv.maintenance.Message() != "upgrading" {
+		t.Errorf("live state = %v %q, want enabled=false with message \"upgrading\"", srv.maintenance.IsEnabled(), srv.maintenance.Message())
 	}
 }
 
