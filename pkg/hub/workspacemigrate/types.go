@@ -173,6 +173,12 @@ type Mover interface {
 	// moved reports whether the rename itself occurred; callers must only roll
 	// back when moved is true.
 	Move(ctx context.Context, paths Paths) (moved bool, err error)
+	// FinalizeMove completes the post-rename backend contract (shared-dir leaf
+	// permissions or local-backend .scion copy-and-leave) for a move whose
+	// rename has already completed on disk. Unlike Move, FinalizeMove never
+	// renames paths.Source to paths.Dest and succeeds idempotently even after
+	// localFinalizeMarker has already been removed.
+	FinalizeMove(ctx context.Context, paths Paths) error
 	Rollback(ctx context.Context, paths Paths) error
 }
 

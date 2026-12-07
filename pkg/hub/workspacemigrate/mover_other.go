@@ -45,6 +45,10 @@ func (OSMover) Move(context.Context, Paths) (bool, error) {
 	return false, fmt.Errorf("workspace migration mover: %w on this platform", errors.ErrUnsupported)
 }
 
+func (OSMover) FinalizeMove(context.Context, Paths) error {
+	return fmt.Errorf("workspace migration mover: %w on this platform", errors.ErrUnsupported)
+}
+
 func (OSMover) Rollback(context.Context, Paths) error {
 	return fmt.Errorf("workspace migration mover: %w on this platform", errors.ErrUnsupported)
 }

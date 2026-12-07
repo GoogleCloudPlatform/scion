@@ -254,6 +254,40 @@ func (OSMover) Move(ctx context.Context, paths Paths) (bool, error) {
 	return true, nil
 }
 
+// FinalizeMove applies the idempotent post-rename backend contract for a move
+// whose rename has already completed on disk. Unlike Move, it never renames
+// paths.Source to paths.Dest and succeeds even on the local backend when
+// finalizeMovedDest previously finished and removed localFinalizeMarker.
+func (OSMover) FinalizeMove(ctx context.Context, paths Paths) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dstExists, err := (OSMover{}).DirExists(paths.Dest)
+	if err != nil {
+		return fmt.Errorf("stat dest for finalize: %w", err)
+	}
+	if !dstExists {
+		return fmt.Errorf("finalize move: destination missing: %s", paths.Dest)
+	}
+	srcExists, err := (OSMover{}).DirExists(paths.Source)
+	if err != nil {
+		return fmt.Errorf("stat source for finalize: %w", err)
+	}
+	if srcExists {
+		if !paths.LocalBackend {
+			return fmt.Errorf("finalize move: both source and destination exist on shared backend")
+		}
+		onlyAllowed, inspectErr := dirContainsAtMostScionOrMarker(paths.Source)
+		if inspectErr != nil {
+			return fmt.Errorf("inspect local source dir for finalize: %w", inspectErr)
+		}
+		if !onlyAllowed {
+			return fmt.Errorf("finalize move: source contains unexpected entries: %s", paths.Source)
+		}
+	}
+	return finalizeMovedDest(paths)
+}
+
 // hasLocalFinalizeMarker reports whether dir contains a regular (non-symlink)
 // localFinalizeMarker file proving that Move already renamed the original
 // source to dest and created dir for .scion finalization.

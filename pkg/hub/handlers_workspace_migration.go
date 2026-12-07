@@ -91,6 +91,10 @@ func (m serverWorkspaceMover) Move(ctx context.Context, paths workspacemigrate.P
 	return m.inner().Move(ctx, paths)
 }
 
+func (m serverWorkspaceMover) FinalizeMove(ctx context.Context, paths workspacemigrate.Paths) error {
+	return m.inner().FinalizeMove(ctx, paths)
+}
+
 func (m serverWorkspaceMover) Rollback(ctx context.Context, paths workspacemigrate.Paths) error {
 	return m.inner().Rollback(ctx, paths)
 }

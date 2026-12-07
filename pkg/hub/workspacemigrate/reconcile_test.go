@@ -169,6 +169,24 @@ func TestInspectMoveState_SharedAndLocalBackends(t *testing.T) {
 			t.Fatalf("local after full Move: got (%q, %v), want (%q, nil)", st, err, MoveStateCompleted)
 		}
 
+		// Crash during local finalization with finalize marker + orphaned copy temp -> completed.
+		if err := os.WriteFile(filepath.Join(paths.Source, localFinalizeMarker), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion"+copyTempSuffix), []byte("partial"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateCompleted {
+			t.Fatalf("local with finalize marker + copy temp: got (%q, %v), want (%q, nil)", st, err, MoveStateCompleted)
+		}
+		if err := os.Remove(filepath.Join(paths.Source, localFinalizeMarker)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(paths.Source, ".scion"+copyTempSuffix)); err != nil {
+			t.Fatal(err)
+		}
+
 		// Crash right after MkdirAll(Source) before .scion rename (empty Source + Dest) -> completed.
 		if err := os.RemoveAll(filepath.Join(paths.Source, ".scion")); err != nil {
 			t.Fatal(err)
@@ -323,12 +341,17 @@ func TestReconcile_CrashAtEachStep_SharedAndLocal(t *testing.T) {
 		if got.State != store.WorkspaceMigrationStateCompleted {
 			t.Fatalf("state = %q, want completed", got.State)
 		}
-		// .scion must be restored to Source/.scion and absent from Dest/.scion.
+		// Under the local copy-and-leave contract, .scion is copied back to
+		// Source/.scion while Dest/.scion remains in place for running container
+		// mounts, and localFinalizeMarker is removed.
 		if _, err := os.Stat(filepath.Join(paths.Source, ".scion", "settings.yaml")); err != nil {
 			t.Fatalf(".scion not restored on local roll-forward: %v", err)
 		}
-		if _, err := os.Stat(filepath.Join(paths.Dest, ".scion")); !os.IsNotExist(err) {
-			t.Fatalf(".scion should not remain in Dest, err=%v", err)
+		if _, err := os.Stat(filepath.Join(paths.Dest, ".scion", "settings.yaml")); err != nil {
+			t.Fatalf(".scion should remain in Dest on local copy-and-leave: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(err) {
+			t.Fatalf("localFinalizeMarker should be removed after roll-forward, err=%v", err)
 		}
 	})
 
@@ -1439,4 +1462,310 @@ func TestReconcile_MovingRollbackBeforeLockEntryDoesNotFreshRename(t *testing.T)
 	if gotMig.State == store.WorkspaceMigrationStateCompleted {
 		t.Fatalf("migration must not commit after concurrent rollback; state=%q", gotMig.State)
 	}
+}
+
+func TestReconcile_Slice8LocalCopyAndLeaveCrashPoints(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+
+	seedExpired := func(t *testing.T, ms *memMigrationStore, proj *store.Project, st string) *store.ProjectWorkspaceMigration {
+		t.Helper()
+		mig := &store.ProjectWorkspaceMigration{
+			ID:             uuid.New().String(),
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			State:          st,
+			Step:           st,
+			GitRemote:      "https://github.com/org/repo.git",
+			DefaultBranch:  "main",
+			PreserveAs:     "orig-workspace",
+			InitiatorID:    "user-1",
+			LeaseOwner:     "crashed-hub:1",
+			LeaseExpiresAt: &expiredAt,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("seed migration: %v", err)
+		}
+		return mig
+	}
+
+	t.Run("crash in moving AFTER finalizeMovedDest removed localFinalizeMarker rolls forward preserving dest inodes", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents", "agent-1", "home"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "agents", "agent-1", "home", "note.txt"), []byte("agent-state"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Complete the full Move (including finalizeMovedDest removing localFinalizeMarker).
+		if moved, err := (OSMover{}).Move(ctx, paths); err != nil || !moved {
+			t.Fatalf("Move: moved=%v err=%v", moved, err)
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(err) {
+			t.Fatalf("expected localFinalizeMarker removed after Move, err=%v", err)
+		}
+
+		destScionIno := inodeOf(t, filepath.Join(paths.Dest, ".scion"))
+		destAgentsIno := inodeOf(t, filepath.Join(paths.Dest, ".scion", "agents"))
+
+		// Crash right between Move returning and updateOwned(committing): DB row is still moving.
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q (err=%s: %s), want completed", got.State, got.ErrorCode, got.ErrorDetail)
+		}
+		// Source has copied metadata + moved agent dir, no finalize marker.
+		if _, err := os.Stat(filepath.Join(paths.Source, ".scion", "settings.yaml")); err != nil {
+			t.Fatalf("Source/.scion/settings.yaml missing: %v", err)
+		}
+		if data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", "agent-1", "home", "note.txt")); err != nil || string(data) != "agent-state" {
+			t.Fatalf("Source/.scion/agents/agent-1 state = (%q, %v), want (agent-state, nil)", data, err)
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(err) {
+			t.Fatalf("localFinalizeMarker left behind after resume, err=%v", err)
+		}
+		// Dest/.scion and Dest/.scion/agents must remain untouched (same inodes) and agents empty.
+		if gotIno := inodeOf(t, filepath.Join(paths.Dest, ".scion")); gotIno != destScionIno {
+			t.Fatalf("Dest/.scion inode changed (%d -> %d); running container mount would detach", destScionIno, gotIno)
+		}
+		if gotIno := inodeOf(t, filepath.Join(paths.Dest, ".scion", "agents")); gotIno != destAgentsIno {
+			t.Fatalf("Dest/.scion/agents inode changed (%d -> %d); running container mount would detach", destAgentsIno, gotIno)
+		}
+		entries, err := os.ReadDir(filepath.Join(paths.Dest, ".scion", "agents"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("Dest/.scion/agents should be empty, got entries=%d err=%v", len(entries), err)
+		}
+	})
+
+	t.Run("crash in moving mid-finalization with partial agents move and stale copy temp rolls forward", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		for _, ag := range []string{"agent-1", "agent-2"} {
+			if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents", ag), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "agents", ag, "state"), []byte(ag), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Simulate rename + partial finalization crash:
+		// Source has localFinalizeMarker, stale copy temp, and only agent-1 moved; agent-2 still in Dest.
+		if err := os.MkdirAll(paths.SharedDirsParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(paths.Source, paths.Dest); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "settings.yaml"+copyTempSuffix), []byte("partial"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(
+			filepath.Join(paths.Dest, ".scion", "agents", "agent-1"),
+			filepath.Join(paths.Source, ".scion", "agents", "agent-1"),
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		destScionIno := inodeOf(t, filepath.Join(paths.Dest, ".scion"))
+		destAgentsIno := inodeOf(t, filepath.Join(paths.Dest, ".scion", "agents"))
+
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q (err=%s: %s), want completed", got.State, got.ErrorCode, got.ErrorDetail)
+		}
+		for _, ag := range []string{"agent-1", "agent-2"} {
+			if data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", ag, "state")); err != nil || string(data) != ag {
+				t.Fatalf("Source/.scion/agents/%s = (%q, %v), want (%q, nil)", ag, data, err, ag)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, ".scion", "settings.yaml"+copyTempSuffix)); !os.IsNotExist(err) {
+			t.Fatalf("stale copy temp should be cleaned, err=%v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(err) {
+			t.Fatalf("localFinalizeMarker should be removed, err=%v", err)
+		}
+		if gotIno := inodeOf(t, filepath.Join(paths.Dest, ".scion")); gotIno != destScionIno {
+			t.Fatalf("Dest/.scion inode changed (%d -> %d)", destScionIno, gotIno)
+		}
+		if gotIno := inodeOf(t, filepath.Join(paths.Dest, ".scion", "agents")); gotIno != destAgentsIno {
+			t.Fatalf("Dest/.scion/agents inode changed (%d -> %d)", destAgentsIno, gotIno)
+		}
+		entries, err := os.ReadDir(filepath.Join(paths.Dest, ".scion", "agents"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("Dest/.scion/agents should be empty, got entries=%d err=%v", len(entries), err)
+		}
+	})
+
+	t.Run("crash in moving with regular .scion marker file and orphaned marker temp rolls forward", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		// Replace .scion directory with a regular .scion marker file.
+		if err := os.RemoveAll(filepath.Join(paths.Source, ".scion")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion"), []byte("project: demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(paths.SharedDirsParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(paths.Source, paths.Dest); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion"+copyTempSuffix), []byte("half"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q (err=%s: %s), want completed", got.State, got.ErrorCode, got.ErrorDetail)
+		}
+		for _, p := range []string{filepath.Join(paths.Source, ".scion"), filepath.Join(paths.Dest, ".scion")} {
+			data, err := os.ReadFile(p)
+			if err != nil || string(data) != "project: demo\n" {
+				t.Fatalf("%s = (%q, %v), want (project: demo\\n, nil)", p, data, err)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, ".scion"+copyTempSuffix)); !os.IsNotExist(err) {
+			t.Fatalf("orphaned marker temp should be removed, err=%v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(err) {
+			t.Fatalf("localFinalizeMarker should be removed, err=%v", err)
+		}
+	})
+
+	t.Run("crash in rolling_back partway through restoring agents children completes rollback", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		for _, ag := range []string{"agent-1", "agent-2"} {
+			if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents", ag), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "agents", ag, "state"), []byte(ag), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+		// Simulate partial rollback: agent-1 moved back to Dest, agent-2 still in Source.
+		if err := os.Rename(
+			filepath.Join(paths.Source, ".scion", "agents", "agent-1"),
+			filepath.Join(paths.Dest, ".scion", "agents", "agent-1"),
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateRollingBack)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("state = %q (err=%s: %s), want failed", got.State, got.ErrorCode, got.ErrorDetail)
+		}
+		if _, err := os.Stat(paths.Dest); !os.IsNotExist(err) {
+			t.Fatalf("Dest should be gone after rollback, err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("Source/hello.txt missing after rollback: %v", err)
+		}
+		for _, ag := range []string{"agent-1", "agent-2"} {
+			if data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", ag, "state")); err != nil || string(data) != ag {
+				t.Fatalf("restored Source/.scion/agents/%s = (%q, %v), want (%q, nil)", ag, data, err, ag)
+			}
+		}
+	})
+
+	t.Run("crash in rolling_back after RemoveAll(source/.scion) before Remove(source) completes rollback", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+		if err := os.RemoveAll(filepath.Join(paths.Source, ".scion")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, localFinalizeMarker), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateRollingBack)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("state = %q (err=%s: %s), want failed", got.State, got.ErrorCode, got.ErrorDetail)
+		}
+		if _, err := os.Stat(paths.Dest); !os.IsNotExist(err) {
+			t.Fatalf("Dest should be gone after rollback, err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("Source/hello.txt missing after rollback: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, ".scion", "settings.yaml")); err != nil {
+			t.Fatalf("Source/.scion/settings.yaml missing after rollback: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(paths.Source, localFinalizeMarker)); !os.IsNotExist(err) {
+			t.Fatalf("localFinalizeMarker should not exist after rollback, err=%v", err)
+		}
+	})
+
+	t.Run("FinalizeMove fails closed when Dest is missing or Source has unexpected entries", func(t *testing.T) {
+		_, _, paths := setupFixture(t, true)
+		// Not started: Dest missing -> FinalizeMove must fail and NOT rename Source.
+		if err := (OSMover{}).FinalizeMove(ctx, paths); err == nil {
+			t.Fatal("expected FinalizeMove error when Dest is missing")
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("Source was mutated when Dest was missing: %v", err)
+		}
+		if _, err := os.Stat(paths.Dest); !os.IsNotExist(err) {
+			t.Fatalf("Dest should not have been created by FinalizeMove, err=%v", err)
+		}
+
+		// Both exist and Source has user file -> FinalizeMove must fail closed.
+		if err := os.MkdirAll(paths.Dest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := (OSMover{}).FinalizeMove(ctx, paths); err == nil {
+			t.Fatal("expected FinalizeMove error when Source has unexpected entries")
+		}
+	})
 }

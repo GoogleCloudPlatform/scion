@@ -190,9 +190,10 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 			s.markFailed(ctx, mig, "lease_expired", "worker lease expired before workspace move started")
 		case MoveStateCompleted:
 			// Move finished on disk: under the provision lock, re-verify that
-			// disk is still MoveStateCompleted before calling Move so a
+			// disk is still MoveStateCompleted before calling FinalizeMove so a
 			// concurrent rollback between the outer inspect and lock entry
-			// never triggers a fresh rename without Step 1 rechecks.
+			// never mutates disk, and an already-finalized local backend (where
+			// localFinalizeMarker was already removed) still rolls forward.
 			errMoveStateChanged := errors.New("workspace move state changed before provision lock acquired")
 			finalizeFn := func(lockCtx context.Context) error {
 				rechecked, rErr := s.mover().InspectMoveState(lockCtx, paths)
@@ -202,8 +203,7 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 				if rechecked != MoveStateCompleted {
 					return errMoveStateChanged
 				}
-				_, mErr := s.mover().Move(lockCtx, paths)
-				return mErr
+				return s.mover().FinalizeMove(lockCtx, paths)
 			}
 			var finErr error
 			if s.deps.WithProvisionLock != nil {
