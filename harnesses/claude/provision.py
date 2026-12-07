@@ -896,6 +896,10 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                 continue
             actual = _sha256_rel(target, rel)
             if actual is None:
+                if nsha is None and psha is not None:
+                    new_hits += 1
+                elif psha is None and nsha is not None:
+                    prev_hits += 1
                 continue
             if actual == nsha:
                 new_hits += 1
@@ -993,6 +997,19 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
         remaining: dict[str, Any] = {}
         for name in sorted(pending):
             entry = pending[name]
+            if not scion_harness.valid_agent_plugin_name(name):
+                continue
+
+            target = self.target(name)
+            tmp = os.path.join(self.skills_dir, f".{name}.tmp")
+            old = os.path.join(self.skills_dir, f".{name}.old")
+
+            if entry.get("protected_leftovers"):
+                if os.path.lexists(tmp) or os.path.lexists(old):
+                    self._protected_leftovers.add(name)
+                    remaining[name] = {"protected_leftovers": True}
+                continue
+
             ref = entry.get("native_ref") if isinstance(entry.get("native_ref"), dict) else {}
             prev_entry = entry.get("previous") if isinstance(entry.get("previous"), dict) else None
             prev_ref = (
@@ -1002,12 +1019,8 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
             )
             new_valid = bool(self._recorded_files(ref).get(GENERATED_MANIFEST_REL))
             prev_valid = bool(prev_ref and self._recorded_files(prev_ref).get(GENERATED_MANIFEST_REL))
-            if not scion_harness.valid_agent_plugin_name(name) or (not new_valid and not prev_valid):
+            if not new_valid and not prev_valid:
                 continue
-
-            target = self.target(name)
-            tmp = os.path.join(self.skills_dir, f".{name}.tmp")
-            old = os.path.join(self.skills_dir, f".{name}.old")
 
             # Case 1: update interrupted between os.rename(target, old) and
             # os.rename(tmp, target) — target is absent while tmp (and/or
@@ -1022,10 +1035,15 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                         self._protected_leftovers.add(name)
                         continue
                     if self._matches_ref(old, prev_ref):
-                        if not self._recover_runtime_entries(name, old, prev_ref, target):
+                        recovered = self._recover_runtime_entries(name, old, prev_ref, target)
+                        if not recovered:
                             self._protected_leftovers.add(name)
-                        if not self._cleanup_scion_dir(old, prev_ref):
+                            remaining[name] = entry
+                        elif not self._cleanup_scion_dir(old, prev_ref):
                             self._protected_leftovers.add(name)
+                            remaining[name] = (
+                                entry if self._matches_ref(old, prev_ref) else {"protected_leftovers": True}
+                            )
                     if self._adopt_record(recorded, name, entry, ref):
                         changed = True
                     continue
@@ -1050,11 +1068,14 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
                 and self._matches_ref(target, prev_ref)
             ):
                 recovered = self._recover_runtime_entries(name, tmp, ref, target)
-                removed_tmp = self._cleanup_scion_dir(tmp, ref)
-                if not recovered or not removed_tmp:
+                if not recovered:
                     self._protected_leftovers.add(name)
-                    if not recovered:
-                        remaining[name] = entry
+                    remaining[name] = entry
+                elif not self._cleanup_scion_dir(tmp, ref):
+                    self._protected_leftovers.add(name)
+                    remaining[name] = (
+                        entry if self._matches_ref(tmp, ref) else {"protected_leftovers": True}
+                    )
                 if self._adopt_record(recorded, name, prev_entry, prev_ref):
                     changed = True
                 continue
@@ -1065,10 +1086,15 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
             target_is_prev = prev_valid and prev_ref is not None and self._matches_ref(target, prev_ref)
             if target_is_new and (not target_is_prev or self._prefers_new_ref(target, ref, prev_ref)):  # type: ignore[arg-type]
                 if prev_valid and prev_ref is not None and self._matches_ref(old, prev_ref):
-                    if not self._recover_runtime_entries(name, old, prev_ref, target):
+                    recovered = self._recover_runtime_entries(name, old, prev_ref, target)
+                    if not recovered:
                         self._protected_leftovers.add(name)
-                    if not self._cleanup_scion_dir(old, prev_ref):
+                        remaining[name] = entry
+                    elif not self._cleanup_scion_dir(old, prev_ref):
                         self._protected_leftovers.add(name)
+                        remaining[name] = (
+                            entry if self._matches_ref(old, prev_ref) else {"protected_leftovers": True}
+                        )
                 if self._adopt_record(recorded, name, entry, ref):
                     changed = True
                 continue
@@ -1081,18 +1107,23 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
             # before rename, or a foreign directory appeared at target).
             # Remove only Scion's recorded files from tmp/old so any carried
             # runtime output is never deleted.
+            kept_unrecorded = False
             if new_valid and self._matches_ref(tmp, ref):
                 if not self._cleanup_scion_dir(tmp, ref):
                     self._protected_leftovers.add(name)
+                    kept_unrecorded = True
                     self.ctx.warn(
                         f"agent plugin {name}: interrupted update left unrecorded files in {tmp}; kept in place"
                     )
             if prev_valid and prev_ref is not None and self._matches_ref(old, prev_ref):
                 if not self._cleanup_scion_dir(old, prev_ref):
                     self._protected_leftovers.add(name)
+                    kept_unrecorded = True
                     self.ctx.warn(
                         f"agent plugin {name}: interrupted update left unrecorded files in {old}; kept in place"
                     )
+            if kept_unrecorded:
+                remaining[name] = {"protected_leftovers": True}
         return changed, remaining
 
     def _recorded_plugins(self) -> dict[str, Any]:
@@ -1544,6 +1575,9 @@ class ClaudePluginInstaller(scion_harness.PluginInstaller):
         record preserves ownership across the gap between reconcile's state
         save and install(), which replaces the dir in place and carries its
         runtime output over."""
+        if name in self._protected_leftovers:
+            raise scion_harness.PluginInstallError(
+                f"plugin {name} not uninstalled for claude: leftover directory still holds unrecovered files")
         if name in self.desired and name in self.owned:
             if isinstance(native_ref, dict) and self._recorded_files(native_ref).get(GENERATED_MANIFEST_REL):
                 self._set_intent(name, {
