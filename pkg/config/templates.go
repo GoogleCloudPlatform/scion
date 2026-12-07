@@ -699,7 +699,7 @@ func findOrHydrateDefaultTemplate(ctx context.Context, projectPath string) (*Tem
 		util.Debugf("failed to resolve scion dir for staging: %v", sdErr)
 		return nil, fmt.Errorf("resolving scion dir for staging: %w", sdErr)
 	}
-	if mErr := os.MkdirAll(scionDir, 0755); mErr != nil {
+	if _, mErr := EnsurePrivateStateDir(scionDir, 0o755); mErr != nil {
 		util.Debugf("failed to prepare global scion dir: %v", mErr)
 		return nil, fmt.Errorf("preparing global scion dir: %w", mErr)
 	}
@@ -791,7 +791,11 @@ func templateChainInProject(ctx context.Context, name, projectPath string, find 
 // symlinks at templatesDir itself and returns a confined *scionfs.Dir.
 func openTemplatesDirForWrite(templatesDir string) (*scionfs.Dir, error) {
 	parent := filepath.Dir(templatesDir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	if handled, err := EnsurePrivateStateDir(parent, 0o755); handled {
+		if err != nil {
+			return nil, err
+		}
+	} else if err := os.MkdirAll(parent, 0o755); err != nil {
 		return nil, err
 	}
 	return scionfs.OpenCreate(parent, filepath.Base(templatesDir), 0o755, scionfs.Options{

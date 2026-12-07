@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
@@ -233,7 +234,11 @@ func (s *Server) signedBootstrapAbsent(ctx context.Context, req CreateAgentReque
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return false, &signedCommitError{Class: signedCommitStage}
 	}
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	if handled, err := config.EnsurePrivateStateDir(parent, 0o755); handled {
+		if err != nil {
+			return false, &signedCommitError{Class: signedCommitStage}
+		}
+	} else if err := os.MkdirAll(parent, 0o755); err != nil {
 		return false, &signedCommitError{Class: signedCommitStage}
 	}
 	stage, err := newBootstrapStageName(base)
@@ -392,7 +397,11 @@ func recoverLocalBootstrapStages(parent, base string) error {
 func (s *Server) signedBootstrapInPlace(ctx context.Context, req CreateAgentRequest, w string) error {
 	start := time.Now()
 	parent, base := filepath.Dir(w), filepath.Base(w)
-	if err := os.MkdirAll(w, 0o755); err != nil {
+	if handled, err := config.EnsurePrivateStateDir(w, 0o755); handled {
+		if err != nil {
+			return &signedCommitError{Class: signedCommitStage}
+		}
+	} else if err := os.MkdirAll(w, 0o755); err != nil {
 		return &signedCommitError{Class: signedCommitStage}
 	}
 	stage, err := newBootstrapStageName(base)

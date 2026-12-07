@@ -366,7 +366,7 @@ func OpenCreate(trustedBase, rel string, perm fs.FileMode, opts Options) (*Dir, 
 	opts = normalizeOptions(opts)
 	cleanBase := filepath.Clean(trustedBase)
 
-	dirPerm := effectiveDirPerm(perm, opts.Protection)
+	dirPerm := effectiveDirPerm(perm, opts)
 	baseFD, err := openNoIntr(cleanBase, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, mapDirOpenErr("open", cleanBase, err)
@@ -695,24 +695,36 @@ func (d *Dir) ReadFile(rel string) ([]byte, error) {
 	return readBounded(f, d.opts.MaxReadBytes, rel)
 }
 
-func effectiveDirPerm(perm fs.FileMode, prot privatefs.Protection) uint32 {
-	if prot == privatefs.Private {
-		return 0o700
+func effectiveDirPerm(perm fs.FileMode, opts Options) uint32 {
+	var mode uint32
+	switch {
+	case opts.Protection == privatefs.Private:
+		mode = 0o700
+	case perm == 0:
+		mode = 0o755
+	default:
+		mode = uint32(perm.Perm())
 	}
-	if perm == 0 {
-		return 0o755
+	if opts.Policy.RejectGroupWorldWritable {
+		mode &^= 0o022
 	}
-	return uint32(perm.Perm())
+	return mode
 }
 
-func effectiveFilePerm(perm fs.FileMode, prot privatefs.Protection) uint32 {
-	if prot == privatefs.Private {
-		return 0o600
+func effectiveFilePerm(perm fs.FileMode, opts Options) uint32 {
+	var mode uint32
+	switch {
+	case opts.Protection == privatefs.Private:
+		mode = 0o600
+	case perm == 0:
+		mode = 0o644
+	default:
+		mode = uint32(perm.Perm())
 	}
-	if perm == 0 {
-		return 0o644
+	if opts.Policy.RejectGroupWorldWritable {
+		mode &^= 0o022
 	}
-	return uint32(perm.Perm())
+	return mode
 }
 
 // MkdirAll creates rel and any missing parent directories below d without
@@ -728,7 +740,7 @@ func (d *Dir) MkdirAll(rel string, perm fs.FileMode) error {
 	}
 	defer release()
 
-	dirPerm := effectiveDirPerm(perm, d.opts.Protection)
+	dirPerm := effectiveDirPerm(perm, d.opts)
 	curFD := rootFD
 	owned := false
 	defer func() {
@@ -842,7 +854,7 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, perm fs.FileMode) error {
 		return err
 	}
 
-	filePerm := effectiveFilePerm(perm, d.opts.Protection)
+	filePerm := effectiveFilePerm(perm, d.opts)
 	tmpFD, tmpName, err := createTempInDirFD(parentFD, filePerm)
 	if err != nil {
 		return &fs.PathError{Op: "openat", Path: target, Err: err}
@@ -910,7 +922,7 @@ func (d *Dir) WriteFileNoReplace(rel string, data []byte, perm fs.FileMode) erro
 	target := joinDisplayPath(d.path, parts...)
 	callBeforeStepHook("write_no_replace", rel)
 
-	filePerm := effectiveFilePerm(perm, d.opts.Protection)
+	filePerm := effectiveFilePerm(perm, d.opts)
 	tmpFD, tmpName, err := createTempInDirFD(parentFD, filePerm)
 	if err != nil {
 		return &fs.PathError{Op: "openat", Path: target, Err: err}
@@ -1033,7 +1045,7 @@ func (d *Dir) CreateExclusive(rel string, data []byte, perm fs.FileMode) error {
 	target := joinDisplayPath(d.path, parts...)
 	callBeforeStepHook("create_exclusive", rel)
 
-	filePerm := effectiveFilePerm(perm, d.opts.Protection)
+	filePerm := effectiveFilePerm(perm, d.opts)
 	fd, err := openatNoIntr(parentFD, leaf, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, filePerm)
 	if err != nil {
 		return mapFileOpenErr("openat", target, err)

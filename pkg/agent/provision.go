@@ -875,7 +875,7 @@ func migrateLegacyAgentState(legacyDir, externalDir string) {
 			_ = os.Remove(legacyPath)
 			return
 		}
-		if err := os.MkdirAll(externalDir, 0755); err != nil {
+		if err := ensureAgentStateDir(externalDir); err != nil {
 			util.Debugf("migrateLegacyAgentState: mkdir %s: %v", externalDir, err)
 			return
 		}
@@ -2208,7 +2208,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	// for the caller that actually creates the directory, so of two
 	// concurrent first provisions only one treats it as its own, and a
 	// directory that already existed is never treated as created here.
-	if err := os.MkdirAll(filepath.Dir(agentDir), 0755); err != nil {
+	if err := ensureAgentStateDir(filepath.Dir(agentDir)); err != nil {
 		return "", "", nil, fmt.Errorf("failed to create agent directory: %w", err)
 	}
 	newAgentDir, err := claimDir(agentDir)
@@ -2291,7 +2291,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 			return "", "", nil, fmt.Errorf("failed to write the move marker: %w", err)
 		}
 	}
-	if err := os.MkdirAll(agentDir, 0755); err != nil {
+	if err := ensureAgentStateDir(agentDir); err != nil {
 		return "", "", nil, fmt.Errorf("failed to create agent directory: %w", err)
 	}
 	if newAgentDir {
@@ -2302,7 +2302,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		}
 	}
 	homeParent := filepath.Dir(agentHome)
-	if err := os.MkdirAll(filepath.Dir(homeParent), 0755); err != nil {
+	if err := ensureAgentStateDir(filepath.Dir(homeParent)); err != nil {
 		return "", "", nil, fmt.Errorf("failed to create agent home: %w", err)
 	}
 	if newAgentHomeParent, err = claimDir(homeParent); err != nil {
@@ -4791,6 +4791,16 @@ func branchToDelete(removeBranch bool, branch string) string {
 // claimAgentHome is claimDir for ProvisionAgent's agent home; a variable
 // so a test can make the home claim fail.
 var claimAgentHome = claimDir
+
+// ensureAgentStateDir creates dir through scionfs under PolicyPrivateState
+// when dir lies inside the global scion directory, falling back to
+// os.MkdirAll(dir, 0o755) for paths outside it (such as linked repo trees).
+func ensureAgentStateDir(dir string) error {
+	if handled, err := config.EnsurePrivateStateDir(dir, 0o755); handled {
+		return err
+	}
+	return os.MkdirAll(dir, 0o755)
+}
 
 // claimDir creates dir with os.Mkdir and reports whether this call created
 // it. A dir that already exists is not an error and reports false.

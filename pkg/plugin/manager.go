@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -30,9 +32,40 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	goplugin "github.com/hashicorp/go-plugin"
 	"github.com/hashicorp/go-plugin/runner"
 )
+
+// ensurePluginTypeDir creates <pluginsDir>/<pluginType> through scionfs under
+// PolicyPrivateState (matching plugin discovery's trust policy).
+func ensurePluginTypeDir(pluginsDir, pluginType string) error {
+	cleanPlugins := filepath.Clean(pluginsDir)
+	parent := filepath.Dir(cleanPlugins)
+	if _, err := os.Lstat(parent); errors.Is(err, fs.ErrNotExist) {
+		grandParent := filepath.Dir(parent)
+		d, err := scionfs.OpenCreate(
+			grandParent,
+			path.Join(filepath.Base(parent), filepath.Base(cleanPlugins), pluginType),
+			0o755,
+			pluginDirOptions(),
+		)
+		if err != nil {
+			return err
+		}
+		return d.Close()
+	}
+	d, err := scionfs.OpenCreate(
+		parent,
+		path.Join(filepath.Base(cleanPlugins), pluginType),
+		0o755,
+		pluginDirOptions(),
+	)
+	if err != nil {
+		return err
+	}
+	return d.Close()
+}
 
 // Manager owns the lifecycle of all loaded plugins.
 // It handles discovery, loading, dispensing, and shutdown of plugin processes.
@@ -1025,7 +1058,7 @@ func (m *Manager) preparePluginBuildTarget(name string, dp DiscoveredPlugin) (bi
 		}
 		targetDir := filepath.Join(pluginsDir, PluginTypeBroker)
 		binaryPath = filepath.Join(targetDir, PluginBinaryPrefix+name)
-		if mkErr := os.MkdirAll(targetDir, 0o755); mkErr != nil {
+		if mkErr := ensurePluginTypeDir(pluginsDir, PluginTypeBroker); mkErr != nil {
 			if isUnwritable(mkErr) {
 				return "", "", false, &PermissionError{
 					Plugin:       name,
@@ -1063,7 +1096,7 @@ func (m *Manager) preparePluginBuildTarget(name string, dp DiscoveredPlugin) (bi
 	}
 	fallbackDir := filepath.Join(pluginsDir, PluginTypeBroker)
 	fallbackPath := filepath.Join(fallbackDir, PluginBinaryPrefix+name)
-	if mkErr := os.MkdirAll(fallbackDir, 0o755); mkErr != nil {
+	if mkErr := ensurePluginTypeDir(pluginsDir, PluginTypeBroker); mkErr != nil {
 		if isUnwritable(mkErr) {
 			return "", "", false, &PermissionError{
 				Plugin:       name,
@@ -1217,7 +1250,7 @@ func (m *Manager) InstallPlugin(name, repoPath, pluginsDir, configFile string) e
 	}
 
 	targetDir := filepath.Join(pluginsDir, PluginTypeBroker)
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
+	if err := ensurePluginTypeDir(pluginsDir, PluginTypeBroker); err != nil {
 		return fmt.Errorf("failed to create plugins directory %s: %w", targetDir, err)
 	}
 

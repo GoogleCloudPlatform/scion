@@ -228,7 +228,7 @@ func RemoveAgentWorkspaceOutcome(ctx context.Context, agentDir string, lockWait 
 	if err := checkPlainDir(agentDir); err != nil {
 		return false, fmt.Errorf("remove agent workspace: %w; left in place", err)
 	}
-	held, err := acquireFileLockWithin(context.WithoutCancel(ctx), agentDir, lockWait)
+	held, err := acquireFileLockWithinMode(context.WithoutCancel(ctx), agentDir, lockWait, 0o755)
 	if err != nil {
 		return false, fmt.Errorf("remove agent workspace in %s: %w", agentDir, err)
 	}
@@ -386,7 +386,7 @@ func WithAgentDirLock(ctx context.Context, agentDir string, lockWait time.Durati
 	if lockWait <= 0 {
 		lockWait = defaultFileLockWait()
 	}
-	held, err := acquireFileLockWithin(context.WithoutCancel(ctx), agentDir, lockWait)
+	held, err := acquireFileLockWithinMode(context.WithoutCancel(ctx), agentDir, lockWait, 0o755)
 	if err != nil {
 		return fmt.Errorf("agent directory lock in %s: %w", agentDir, err)
 	}

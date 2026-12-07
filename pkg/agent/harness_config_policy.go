@@ -230,7 +230,7 @@ func snapshotControlPlaneInputs(agentDir, agentHome string) error {
 	}
 	// The record exists (possibly empty) once the control plane has staged
 	// inputs, so seedControlPlaneInputsIfAbsent never applies afterwards.
-	if err := os.MkdirAll(dst, 0o755); err != nil {
+	if err := ensureAgentStateDir(dst); err != nil {
 		return fmt.Errorf("create control-plane inputs record: %w", err)
 	}
 	if err := copyRegularFiles(stagedInputsDir(agentHome), dst); err != nil {
@@ -349,7 +349,7 @@ func seedControlPlaneInputsIfAbsent(agentDir, agentHome, agentID string) (bool, 
 	// The record is created whether or not anything qualifies, so this runs
 	// at most once per agent: an empty record means "nothing to restore",
 	// never "absent".
-	if err := os.MkdirAll(record, 0o755); err != nil {
+	if err := ensureAgentStateDir(record); err != nil {
 		return false, err
 	}
 	src := stagedInputsDir(agentHome)
@@ -388,7 +388,7 @@ func seedControlPlaneInputsIfAbsent(agentDir, agentHome, agentID string) (bool, 
 // exists, for an agent whose harness is not container-script, so the agent
 // is never later treated as one provisioned before the record existed.
 func ensureControlPlaneInputsRecord(agentDir string) error {
-	return os.MkdirAll(filepath.Join(agentDir, controlPlaneInputsDirName), 0o755)
+	return ensureAgentStateDir(filepath.Join(agentDir, controlPlaneInputsDirName))
 }
 
 // resetControlPlaneInputsRecord replaces the inputs record with an empty one
@@ -399,7 +399,7 @@ func resetControlPlaneInputsRecord(agentDir string) error {
 	if err := os.RemoveAll(record); err != nil {
 		return err
 	}
-	return os.MkdirAll(record, 0o755)
+	return ensureAgentStateDir(record)
 }
 
 // restoreControlPlaneInputs restages the control plane's copy of the

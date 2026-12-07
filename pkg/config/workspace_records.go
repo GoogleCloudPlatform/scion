@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // Broker workspace records name the hub-managed project workspaces
@@ -50,12 +51,24 @@ func workspaceRecordPath(dir, slug string) (string, error) {
 	return filepath.Join(globalDir, dir, slug), nil
 }
 
-// WriteWorkspaceRecord writes projectID, exactly, as the record at path.
-func WriteWorkspaceRecord(path, projectID string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+// WriteWorkspaceRecord atomically writes projectID, exactly, as the record at
+// recordPath through scionfs under PolicyPrivateState.
+func WriteWorkspaceRecord(recordPath, projectID string) error {
+	clean := filepath.Clean(recordPath)
+	parent := filepath.Dir(clean)
+	name := filepath.Base(clean)
+	d, ok, err := openCreatePrivateStateDir(parent, 0o755)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(projectID), 0644)
+	if !ok {
+		d, err = openCreateScionDir(parent, 0o755, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
+			return err
+		}
+	}
+	defer func() { _ = d.Close() }()
+	return d.WriteFileAtomic(name, []byte(projectID), 0o644)
 }
 
 // ReadWorkspaceRecord returns the exact content of the record at path.

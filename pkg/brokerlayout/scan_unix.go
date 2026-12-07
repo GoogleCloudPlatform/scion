@@ -47,11 +47,13 @@ var scanOnlyOptions = scionfs.Options{
 	MaxReadBytes: maxMarkerBytes,
 }
 
-// markerReadOptions enforces single-link regular-file reads bounded at 64 KiB
-// without rejecting group-writable files (which may exist under umask 0002).
+// markerReadOptions enforces single-link, current-user-owned regular-file reads
+// bounded at 64 KiB without rejecting group-writable files (which may exist
+// under umask 0002).
 var markerReadOptions = scionfs.Options{
 	Policy: scionfs.TrustPolicy{
-		RequireSingleLink: true,
+		RequireOwnedByCurrentUser: true,
+		RequireSingleLink:         true,
 	},
 	MaxReadBytes: maxMarkerBytes,
 }
@@ -441,14 +443,29 @@ func (s *scanner) auditProjects() {
 func (s *scanner) auditProjectEntry(projectsDir *scionfs.Dir, projectsRootPath, slug string) {
 	projPath := filepath.Join(projectsRootPath, slug)
 	scope := ScopeProject(slug)
+	beforeFindings := len(s.report.Findings)
 	projDir, ok := s.openAndAudit(projectsDir, slug, projPath, config.ProjectsDir, 1, scope)
 	if !ok {
 		return
 	}
 	defer func() { _ = projDir.Close() }()
 
+	// Never trust or classify a retired marker as Repairable inside an
+	// unrepairable (foreign_owner, world_writable, group_writable_shared)
+	// projects/<slug> directory, where an untrusted actor may have planted it.
+	projDirUnrepairable := false
+	for _, f := range s.report.Findings[beforeFindings:] {
+		if f.Kind == KindPrivateStateMode && f.Disposition == Unrepairable {
+			projDirUnrepairable = true
+			break
+		}
+	}
+
 	// Classify retired .scion marker if present (§5.1).
-	markerMigratesOrRedundant := s.auditRetiredMarker(projDir, projPath, slug)
+	markerMigratesOrRedundant := false
+	if !projDirUnrepairable {
+		markerMigratesOrRedundant = s.auditRetiredMarker(projDir, projPath, slug)
+	}
 
 	// Check for bare-root debris: projects/<slug>/agents exists when the
 	// project resolves (or will resolve after migration) to an external config dir (§7.3).
@@ -480,7 +497,18 @@ func (s *scanner) auditRetiredMarker(projDir *scionfs.Dir, projPath, slug string
 
 	info, err := projDir.Lstat(config.DotScion)
 	if err != nil {
-		// Absent (ENOENT) or unreadable: not a retired marker.
+		if errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		s.report.Findings = append(s.report.Findings, Finding{
+			Kind:        KindRetiredMarker,
+			Disposition: Unrepairable,
+			Reason:      ReasonUnreadable,
+			Path:        markerPath,
+			Root:        config.ProjectsDir,
+			Scope:       scope,
+			Remediation: fmt.Sprintf("inspect permissions on %s (lstat failed: %v)", shellQuote(markerPath), err),
+		})
 		return false
 	}
 	if info.IsDir() {

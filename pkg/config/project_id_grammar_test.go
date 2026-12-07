@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // malformedProjectIDs lists values that do not match the project ID format.
@@ -287,11 +289,12 @@ func TestInitInRepoProject_ExistingSymlinkedProjectConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := initInRepoProject(projectDir, InitProjectOpts{SkipRuntimeCheck: true}); err != nil {
-		t.Fatalf("initInRepoProject() error: %v", err)
+	err := initInRepoProject(projectDir, InitProjectOpts{SkipRuntimeCheck: true})
+	if !errors.Is(err, scionfs.ErrSymlink) {
+		t.Fatalf("initInRepoProject() = %v, want scionfs.ErrSymlink", err)
 	}
 	want := filepath.Join(elsewhere, DotScion, "agents")
-	if info, err := os.Stat(want); err != nil || !info.IsDir() {
-		t.Fatalf("expected agents dir at %s: %v", want, err)
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Fatalf("symlinked project-config target should not have been created at %s: %v", want, err)
 	}
 }
