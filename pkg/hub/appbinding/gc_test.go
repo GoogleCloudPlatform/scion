@@ -95,6 +95,32 @@ func (f *fakeGCStore) ListProjectAppBindings(_ context.Context) ([]*store.Projec
 	return out, nil
 }
 
+func (f *fakeGCStore) UpdateProjectAppBindingCAS(_ context.Context, b *store.ProjectAppBinding, expectedRevision int64) (*store.ProjectAppBinding, error) {
+	existing, ok := f.bindings[b.ProjectID]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	if existing.Revision != expectedRevision {
+		return nil, store.ErrRevisionConflict
+	}
+	cp := *b
+	cp.Revision = expectedRevision + 1
+	f.bindings[b.ProjectID] = &cp
+	return &cp, nil
+}
+
+func (f *fakeGCStore) DetachProjectApp(_ context.Context, projectID string, expectedRevision int64) error {
+	existing, ok := f.bindings[projectID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	if expectedRevision > 0 && existing.Revision != expectedRevision {
+		return store.ErrRevisionConflict
+	}
+	delete(f.bindings, projectID)
+	return nil
+}
+
 func (f *fakeGCStore) DeleteProjectAppBinding(_ context.Context, projectID string) error {
 	delete(f.bindings, projectID)
 	return nil
