@@ -109,7 +109,10 @@ func runServerKeysCheck(cmd *cobra.Command, _ []string) error {
 // driver is postgres, and for sqlite when the configured database file exists
 // on disk (so offline / pre-bootstrap checks succeed without --no-store).
 func openKeysCheckStore(s keysSettings) (*entadapter.CompositeStore, error) {
-	driver, dsn := resolvePreflightDSN(false, "", keysCheckDB, s.cfg)
+	driver, dsn, err := resolvePreflightDSN(false, "", keysCheckDB, s.cfg)
+	if err != nil {
+		return nil, keysInvalid(err)
+	}
 	if dsn == "" {
 		return nil, nil
 	}

@@ -623,14 +623,16 @@ func TestServerPreflight_DSNPrecedence(t *testing.T) {
 		wantDriver, wantDS string
 	}{
 		{"by hand: --db wins", false, "", "/x/flag.db", cfg("sqlite", "/x/config.db"), "sqlite", "/x/flag.db"},
-		{"by hand: a postgres --db", false, "", "postgres://h/db", cfg("sqlite", "/x/config.db"), "postgres", "postgres://h/db"},
+		{"by hand: a postgres URL --db", false, "", "postgres://h/db", cfg("sqlite", "/x/config.db"), "postgres", "postgres://h/db"},
+		{"by hand: a postgres keyword/value --db", false, "", "host=db user=hub dbname=scion", cfg("sqlite", "/x/config.db"), "postgres", "host=db user=hub dbname=scion"},
 		{"by hand: the config", false, "", "", cfg("sqlite", "/x/config.db"), "sqlite", "/x/config.db"},
 		{"by hand: the environment variable is ignored", false, "/x/env.db", "", cfg("sqlite", "/x/config.db"), "sqlite", "/x/config.db"},
 		{"executor: the environment variable wins over --db", true, "/x/env.db", "/x/flag.db", cfg("sqlite", "/x/config.db"), "sqlite", "/x/env.db"},
 		{"executor: the driver comes from the config", true, "host=db user=hub", "", cfg("postgres", ""), "postgres", "host=db user=hub"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			driver, dsn := resolvePreflightDSN(c.executor, c.env, c.flag, c.cfg)
+			driver, dsn, err := resolvePreflightDSN(c.executor, c.env, c.flag, c.cfg)
+			require.NoError(t, err)
 			assert.Equal(t, c.wantDriver, driver)
 			assert.Equal(t, c.wantDS, dsn)
 		})

@@ -107,7 +107,10 @@ func runServerKeysVerify(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	driver, dsn := resolvePreflightDSN(false, "", keysVerifyDB, s.cfg)
+	driver, dsn, err := resolvePreflightDSN(false, "", keysVerifyDB, s.cfg)
+	if err != nil {
+		return keysInvalid(err)
+	}
 	if dsn == "" {
 		return keysInvalid(errKeysNoDatabase)
 	}

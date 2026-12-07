@@ -117,14 +117,8 @@ func openDMMigrationStore(ctx context.Context) (*entadapter.CompositeStore, erro
 	}
 
 	// --db flag overrides config.
-	if dmMigrationDB != "" {
-		cfg.Database.URL = dmMigrationDB
-		// Auto-detect driver from DSN.
-		if strings.HasPrefix(dmMigrationDB, "postgres://") || strings.HasPrefix(dmMigrationDB, "postgresql://") {
-			cfg.Database.Driver = "postgres"
-		} else {
-			cfg.Database.Driver = "sqlite"
-		}
+	if err := maintenanceDBOverride(cfg, dmMigrationDB); err != nil {
+		return nil, err
 	}
 
 	if cfg.Database.URL == "" {
