@@ -297,7 +297,7 @@ func TestDo_RetriesOnNetworkError(t *testing.T) {
 		WithHTTPClient(&http.Client{Transport: rt}),
 		WithRetry(3, time.Millisecond))
 
-	_, err := tr.Post(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
+	_, err := tr.Put(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
 	if err == nil {
 		t.Fatal("expected an error from a connection that could not be established")
 	}
@@ -354,7 +354,7 @@ func TestDo_StillRetriesOn5xx(t *testing.T) {
 	defer server.Close()
 
 	tr := NewTransport(server.URL, WithRetry(3, time.Millisecond))
-	resp, err := tr.Post(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
+	resp, err := tr.Put(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestDo_StillRetriesOn5xx(t *testing.T) {
 }
 
 // TestDo_RetryResendsFullBodyOn5xx is an end-to-end smoke test over a real
-// socket: a bodied POST that gets a 503 is retried, the server sees two
+// socket: a bodied PUT that gets a 503 is retried, the server sees two
 // requests carrying the identical JSON payload, and the caller gets the
 // second attempt's 200. It is NOT a regression guard for the body rewind:
 // Go's *http.Transport can itself re-read GetBody on this connection path,
@@ -395,7 +395,7 @@ func TestDo_RetryResendsFullBodyOn5xx(t *testing.T) {
 	defer server.Close()
 
 	tr := NewTransport(server.URL, WithRetry(3, time.Millisecond))
-	resp, err := tr.Post(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
+	resp, err := tr.Put(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestDo_RetryResendsFullBodyOn5xx_RoundTripper(t *testing.T) {
 		WithHTTPClient(&http.Client{Transport: rt}),
 		WithRetry(3, time.Millisecond))
 
-	resp, err := tr.Post(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
+	resp, err := tr.Put(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -566,7 +566,7 @@ func TestDo_RetryResendsFullBodyOnTransportError(t *testing.T) {
 		WithHTTPClient(&http.Client{Transport: rt}),
 		WithRetry(3, time.Millisecond))
 
-	resp, err := tr.Post(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
+	resp, err := tr.Put(context.Background(), "/api/v1/resources", map[string]string{"name": "test"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -669,7 +669,7 @@ func (o opaqueReader) Read(p []byte) (int, error) { return o.r.Read(p) }
 
 func newOpaqueBodyRequest(t *testing.T, url string) *http.Request {
 	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url,
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, url,
 		opaqueReader{strings.NewReader(`{"name":"test"}`)})
 	if err != nil {
 		t.Fatalf("building request: %v", err)
@@ -821,5 +821,182 @@ func TestTransport_PrepareNilHeader(t *testing.T) {
 	}
 	if got := req.Header.Get("User-Agent"); got != "custom-agent" {
 		t.Errorf("User-Agent = %q, want %q", got, "custom-agent")
+	}
+}
+
+// TestDo_RetryIdempotentMethodsOnly proves Transport.Do retries only
+// idempotent HTTP methods (GET, HEAD, PUT, DELETE, OPTIONS, and "" which
+// net/http treats as GET) when WithRetry is configured, while non-idempotent
+// methods (POST, PATCH, and unknown custom methods) are sent exactly once on
+// both 5xx responses and transport errors.
+func TestDo_RetryIdempotentMethodsOnly(t *testing.T) {
+	cases := []struct {
+		name      string
+		method    string
+		wantRetry bool
+	}{
+		{name: "empty_as_GET", method: "", wantRetry: true},
+		{name: "GET", method: http.MethodGet, wantRetry: true},
+		{name: "HEAD", method: http.MethodHead, wantRetry: true},
+		{name: "PUT", method: http.MethodPut, wantRetry: true},
+		{name: "DELETE", method: http.MethodDelete, wantRetry: true},
+		{name: "OPTIONS", method: http.MethodOptions, wantRetry: true},
+		{name: "POST", method: http.MethodPost, wantRetry: false},
+		{name: "PATCH", method: http.MethodPatch, wantRetry: false},
+		{name: "custom_method", method: "LOCK", wantRetry: false},
+		{name: "lowercase_get", method: "get", wantRetry: false},
+	}
+
+	failures := []struct {
+		name       string
+		failStatus int
+	}{
+		{name: "5xx", failStatus: http.StatusServiceUnavailable},
+		{name: "network_error", failStatus: 0},
+	}
+
+	for _, tc := range cases {
+		for _, f := range failures {
+			t.Run(tc.name+"/"+f.name, func(t *testing.T) {
+				rt := &flakyBodyRoundTripper{failures: 2, failStatus: f.failStatus}
+				tr := NewTransport("http://hub.invalid",
+					WithHTTPClient(&http.Client{Transport: rt}),
+					WithRetry(3, 0))
+
+				var body io.Reader
+				const payload = `{"name":"test"}`
+				if tc.method == http.MethodPost || tc.method == http.MethodPut || tc.method == http.MethodPatch {
+					body = strings.NewReader(payload)
+				}
+				req, err := http.NewRequest(tc.method, "http://hub.invalid/api/v1/resources", body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Preserve empty method explicitly because http.NewRequest normalizes "" to "GET".
+				if tc.method == "" {
+					req.Method = ""
+				}
+
+				resp, err := tr.Do(t.Context(), req)
+				if resp != nil {
+					defer func() { _ = resp.Body.Close() }()
+				}
+
+				if tc.wantRetry {
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+					if resp == nil || resp.StatusCode != http.StatusOK {
+						t.Fatalf("status = %v, want 200", resp)
+					}
+					if rt.calls != 3 {
+						t.Errorf("RoundTrip calls = %d, want 3 (2 failures + 1 success)", rt.calls)
+					}
+					if body != nil {
+						for i, got := range rt.bodies {
+							if got != payload {
+								t.Errorf("attempt %d body = %q, want %q", i+1, got, payload)
+							}
+						}
+					}
+					return
+				}
+
+				// Non-idempotent: must be sent exactly once and return the first failure.
+				if rt.calls != 1 {
+					t.Errorf("RoundTrip calls = %d, want 1 (non-idempotent %q must not be retried)", rt.calls, tc.method)
+				}
+				if f.failStatus == 0 {
+					if err == nil {
+						t.Fatal("expected transport error, got nil")
+					}
+					if resp != nil {
+						t.Errorf("expected nil response on transport error, got %v", resp)
+					}
+				} else {
+					if err != nil {
+						t.Fatalf("unexpected error on 5xx: %v", err)
+					}
+					if resp == nil || resp.StatusCode != f.failStatus {
+						t.Fatalf("status = %v, want %d", resp, f.failStatus)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestTransportPostAndPatch_SingleAttemptWithRetry verifies end-to-end over a
+// real HTTP server that Post and Patch helpers send a single attempt even when
+// WithRetry is enabled, returning the 5xx response body unread and open to the
+// caller, while Get retries as configured.
+func TestTransportPostAndPatch_SingleAttemptWithRetry(t *testing.T) {
+	const errBody = `{"error":{"code":"unavailable","message":"try later"}}`
+	for _, tc := range []struct {
+		name     string
+		call     func(*Transport) (*http.Response, error)
+		wantHits int32
+		wantCode int
+	}{
+		{
+			name: "Post",
+			call: func(tr *Transport) (*http.Response, error) {
+				return tr.Post(t.Context(), "/api/v1/messages", map[string]string{"text": "hi"}, nil)
+			},
+			wantHits: 1,
+			wantCode: http.StatusServiceUnavailable,
+		},
+		{
+			name: "Patch",
+			call: func(tr *Transport) (*http.Response, error) {
+				return tr.Patch(t.Context(), "/api/v1/agents/a", map[string]string{"name": "a"}, nil)
+			},
+			wantHits: 1,
+			wantCode: http.StatusServiceUnavailable,
+		},
+		{
+			name: "Get",
+			call: func(tr *Transport) (*http.Response, error) {
+				return tr.Get(t.Context(), "/api/v1/agents", nil)
+			},
+			wantHits: 3,
+			wantCode: http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := atomic.AddInt32(&hits, 1)
+				if n < 3 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(errBody))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			defer server.Close()
+
+			tr := NewTransport(server.URL, WithRetry(3, time.Millisecond))
+			resp, err := tc.call(tr)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+
+			if got := atomic.LoadInt32(&hits); got != tc.wantHits {
+				t.Errorf("server hits = %d, want %d", got, tc.wantHits)
+			}
+			if resp.StatusCode != tc.wantCode {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tc.wantCode)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("reading response body: %v", err)
+			}
+			if tc.wantCode == http.StatusServiceUnavailable && string(body) != errBody {
+				t.Errorf("503 response body = %q, want %q", string(body), errBody)
+			}
+		})
 	}
 }
