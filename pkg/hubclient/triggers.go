@@ -303,6 +303,13 @@ type DispatchAgentAckComment struct {
 	Body string `json:"body"`
 }
 
+// MessageHistorySpec configures the preceding conversation history window
+// attached to chat-source trigger message deliveries (ptone/scion#10794, H1).
+type MessageHistorySpec struct {
+	Messages int    `json:"messages,omitempty"`
+	Since    string `json:"since,omitempty"`
+}
+
 // TriggerActionSpec holds the action executed when a trigger matches.
 type TriggerActionSpec struct {
 	Type               string                   `json:"type"`
@@ -314,6 +321,7 @@ type TriggerActionSpec struct {
 	Wake               bool                     `json:"wake,omitempty"`
 	Offline            string                   `json:"offline,omitempty"`
 	QueueTTLSeconds    int                      `json:"queueTtlSeconds,omitempty"`
+	History            *MessageHistorySpec      `json:"history,omitempty"`
 	NameConflict       string                   `json:"nameConflict,omitempty"`
 	Template           string                   `json:"template,omitempty"`
 	Task               string                   `json:"task,omitempty"`
@@ -547,9 +555,12 @@ type TriggerFire struct {
 	DecidedDialect string            `json:"decidedDialect,omitempty"`
 	RuleTrace      *TriggerRuleTrace `json:"ruleTrace,omitempty"`
 	NotBefore      *time.Time        `json:"notBefore,omitempty"`
-	ExecSummary    *ExecSummary      `json:"execSummary,omitempty"`
-	Facts          json.RawMessage   `json:"facts,omitempty"`
-	StartedAt      time.Time         `json:"startedAt"`
+	ExecSummary      *ExecSummary    `json:"execSummary,omitempty"`
+	Facts            json.RawMessage `json:"facts,omitempty"`
+	HistoryIncluded  int             `json:"historyIncluded,omitempty"`
+	HistoryBytes     int             `json:"historyBytes,omitempty"`
+	HistoryTruncated bool            `json:"historyTruncated,omitempty"`
+	StartedAt        time.Time       `json:"startedAt"`
 	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
 }
 

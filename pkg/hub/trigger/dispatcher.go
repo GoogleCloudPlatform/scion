@@ -1392,6 +1392,12 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				return durablequeue.Result{Err: errors.New("trigger: finish fire failed")}
 			}
 			if finished {
+				if out.HistoryIncluded > 0 || out.HistoryBytes > 0 || out.HistoryTruncated {
+					if hErr := d.store.RecordTriggerFireHistory(writeCtx, fire.ID, out.HistoryIncluded, out.HistoryBytes, out.HistoryTruncated); hErr != nil {
+						d.logger.Warn("trigger: failed to record fire history metadata",
+							"fireID", fire.ID, "eventID", ev.ID, "triggerID", tr.ID, "error", hErr)
+					}
+				}
 				d.recordFireMetric(act.Type, statusStr, out.Error)
 				if statusStr == store.TriggerFireStatusFired {
 					fireCount++
@@ -1399,16 +1405,19 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				recordTrigOutcome(statusStr, out.Error, finishedAt)
 				if d.fireAudit != nil {
 					d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
-						ProjectID:      tr.ProjectID,
-						TriggerID:      tr.ID,
-						EventID:        ev.ID,
-						FireID:         fire.ID,
-						ActionIndex:    actionIdx,
-						ActionType:     act.Type,
-						Status:         statusStr,
-						MatchedThrough: fire.MatchedThrough,
-						DecidedDialect: fire.DecidedDialect,
-						DeliveredVia:   out.DeliveredVia,
+						ProjectID:        tr.ProjectID,
+						TriggerID:        tr.ID,
+						EventID:          ev.ID,
+						FireID:           fire.ID,
+						ActionIndex:      actionIdx,
+						ActionType:       act.Type,
+						Status:           statusStr,
+						MatchedThrough:   fire.MatchedThrough,
+						DecidedDialect:   fire.DecidedDialect,
+						DeliveredVia:     out.DeliveredVia,
+						HistoryIncluded:  out.HistoryIncluded,
+						HistoryBytes:     out.HistoryBytes,
+						HistoryTruncated: out.HistoryTruncated,
 					})
 				}
 				d.notifyFireOutcome(writeCtx, tr, &fire, statusStr, out.Error)

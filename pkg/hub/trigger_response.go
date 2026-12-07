@@ -141,6 +141,7 @@ type TriggerActionSpec struct {
 	Wake               bool                     `json:"wake,omitempty"`
 	Offline            string                   `json:"offline,omitempty"`
 	QueueTTLSeconds    int                      `json:"queueTtlSeconds,omitempty"`
+	History            *MessageHistorySpec      `json:"history,omitempty"`
 	NameConflict       string                   `json:"nameConflict,omitempty"`
 	Template           string                   `json:"template,omitempty"`
 	Task               string                   `json:"task,omitempty"`
@@ -281,9 +282,12 @@ type TriggerFireResponse struct {
 	RuleTrace      *TriggerRuleTrace `json:"ruleTrace,omitempty"`
 	NotBefore      *time.Time        `json:"notBefore,omitempty"`
 	DeferredAt     *time.Time        `json:"deferredAt,omitempty"`
-	ExecSummary    *ExecSummary      `json:"execSummary,omitempty"`
-	Facts          json.RawMessage   `json:"facts,omitempty"`
-	StartedAt      time.Time         `json:"startedAt"`
+	ExecSummary      *ExecSummary    `json:"execSummary,omitempty"`
+	Facts            json.RawMessage `json:"facts,omitempty"`
+	HistoryIncluded  int             `json:"historyIncluded,omitempty"`
+	HistoryBytes     int             `json:"historyBytes,omitempty"`
+	HistoryTruncated bool            `json:"historyTruncated,omitempty"`
+	StartedAt        time.Time       `json:"startedAt"`
 	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
 }
 
@@ -525,6 +529,10 @@ func buildTriggerActionSpec(rev *execRevealer, actionType, rawPayload string) Tr
 			spec.NoAuth = p.NoAuth
 			if len(p.UntrustedVars) > 0 {
 				spec.UntrustedVars = append([]string(nil), p.UntrustedVars...)
+			}
+			if p.History != nil {
+				cp := *p.History
+				spec.History = &cp
 			}
 		}
 	case store.TriggerActionDispatchAgent:
@@ -782,9 +790,12 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 		MatchedThrough: tf.MatchedThrough,
 		DecidedDialect: decidedDialect,
 		RuleTrace:      decodeTriggerFireRuleTrace(tf.RuleTrace),
-		NotBefore:      tf.NotBefore,
-		DeferredAt:     tf.DeferredAt,
-		StartedAt:      tf.StartedAt,
+		NotBefore:        tf.NotBefore,
+		DeferredAt:       tf.DeferredAt,
+		HistoryIncluded:  tf.HistoryIncluded,
+		HistoryBytes:     tf.HistoryBytes,
+		HistoryTruncated: tf.HistoryTruncated,
+		StartedAt:        tf.StartedAt,
 		FinishedAt:     tf.FinishedAt,
 	}
 	if run != nil && tf.ActionType == store.TriggerActionExec {

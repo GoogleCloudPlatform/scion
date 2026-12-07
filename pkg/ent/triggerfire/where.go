@@ -221,6 +221,21 @@ func FinishedAt(v time.Time) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldEQ(FieldFinishedAt, v))
 }
 
+// HistoryIncluded applies equality check predicate on the "history_included" field. It's identical to HistoryIncludedEQ.
+func HistoryIncluded(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldHistoryIncluded, v))
+}
+
+// HistoryBytes applies equality check predicate on the "history_bytes" field. It's identical to HistoryBytesEQ.
+func HistoryBytes(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldHistoryBytes, v))
+}
+
+// HistoryTruncated applies equality check predicate on the "history_truncated" field. It's identical to HistoryTruncatedEQ.
+func HistoryTruncated(v bool) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldHistoryTruncated, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldEQ(FieldCreated, v))
@@ -2129,6 +2144,126 @@ func FinishedAtIsNil() predicate.TriggerFire {
 // FinishedAtNotNil applies the NotNil predicate on the "finished_at" field.
 func FinishedAtNotNil() predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldNotNull(FieldFinishedAt))
+}
+
+// HistoryIncludedEQ applies the EQ predicate on the "history_included" field.
+func HistoryIncludedEQ(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldHistoryIncluded, v))
+}
+
+// HistoryIncludedNEQ applies the NEQ predicate on the "history_included" field.
+func HistoryIncludedNEQ(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNEQ(FieldHistoryIncluded, v))
+}
+
+// HistoryIncludedIn applies the In predicate on the "history_included" field.
+func HistoryIncludedIn(vs ...int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIn(FieldHistoryIncluded, vs...))
+}
+
+// HistoryIncludedNotIn applies the NotIn predicate on the "history_included" field.
+func HistoryIncludedNotIn(vs ...int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotIn(FieldHistoryIncluded, vs...))
+}
+
+// HistoryIncludedGT applies the GT predicate on the "history_included" field.
+func HistoryIncludedGT(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGT(FieldHistoryIncluded, v))
+}
+
+// HistoryIncludedGTE applies the GTE predicate on the "history_included" field.
+func HistoryIncludedGTE(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGTE(FieldHistoryIncluded, v))
+}
+
+// HistoryIncludedLT applies the LT predicate on the "history_included" field.
+func HistoryIncludedLT(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLT(FieldHistoryIncluded, v))
+}
+
+// HistoryIncludedLTE applies the LTE predicate on the "history_included" field.
+func HistoryIncludedLTE(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLTE(FieldHistoryIncluded, v))
+}
+
+// HistoryIncludedIsNil applies the IsNil predicate on the "history_included" field.
+func HistoryIncludedIsNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIsNull(FieldHistoryIncluded))
+}
+
+// HistoryIncludedNotNil applies the NotNil predicate on the "history_included" field.
+func HistoryIncludedNotNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotNull(FieldHistoryIncluded))
+}
+
+// HistoryBytesEQ applies the EQ predicate on the "history_bytes" field.
+func HistoryBytesEQ(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldHistoryBytes, v))
+}
+
+// HistoryBytesNEQ applies the NEQ predicate on the "history_bytes" field.
+func HistoryBytesNEQ(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNEQ(FieldHistoryBytes, v))
+}
+
+// HistoryBytesIn applies the In predicate on the "history_bytes" field.
+func HistoryBytesIn(vs ...int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIn(FieldHistoryBytes, vs...))
+}
+
+// HistoryBytesNotIn applies the NotIn predicate on the "history_bytes" field.
+func HistoryBytesNotIn(vs ...int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotIn(FieldHistoryBytes, vs...))
+}
+
+// HistoryBytesGT applies the GT predicate on the "history_bytes" field.
+func HistoryBytesGT(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGT(FieldHistoryBytes, v))
+}
+
+// HistoryBytesGTE applies the GTE predicate on the "history_bytes" field.
+func HistoryBytesGTE(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGTE(FieldHistoryBytes, v))
+}
+
+// HistoryBytesLT applies the LT predicate on the "history_bytes" field.
+func HistoryBytesLT(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLT(FieldHistoryBytes, v))
+}
+
+// HistoryBytesLTE applies the LTE predicate on the "history_bytes" field.
+func HistoryBytesLTE(v int) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLTE(FieldHistoryBytes, v))
+}
+
+// HistoryBytesIsNil applies the IsNil predicate on the "history_bytes" field.
+func HistoryBytesIsNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIsNull(FieldHistoryBytes))
+}
+
+// HistoryBytesNotNil applies the NotNil predicate on the "history_bytes" field.
+func HistoryBytesNotNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotNull(FieldHistoryBytes))
+}
+
+// HistoryTruncatedEQ applies the EQ predicate on the "history_truncated" field.
+func HistoryTruncatedEQ(v bool) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldHistoryTruncated, v))
+}
+
+// HistoryTruncatedNEQ applies the NEQ predicate on the "history_truncated" field.
+func HistoryTruncatedNEQ(v bool) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNEQ(FieldHistoryTruncated, v))
+}
+
+// HistoryTruncatedIsNil applies the IsNil predicate on the "history_truncated" field.
+func HistoryTruncatedIsNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIsNull(FieldHistoryTruncated))
+}
+
+// HistoryTruncatedNotNil applies the NotNil predicate on the "history_truncated" field.
+func HistoryTruncatedNotNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotNull(FieldHistoryTruncated))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

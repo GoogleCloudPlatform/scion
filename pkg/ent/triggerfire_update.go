@@ -529,6 +529,80 @@ func (_u *TriggerFireUpdate) ClearFinishedAt() *TriggerFireUpdate {
 	return _u
 }
 
+// SetHistoryIncluded sets the "history_included" field.
+func (_u *TriggerFireUpdate) SetHistoryIncluded(v int) *TriggerFireUpdate {
+	_u.mutation.ResetHistoryIncluded()
+	_u.mutation.SetHistoryIncluded(v)
+	return _u
+}
+
+// SetNillableHistoryIncluded sets the "history_included" field if the given value is not nil.
+func (_u *TriggerFireUpdate) SetNillableHistoryIncluded(v *int) *TriggerFireUpdate {
+	if v != nil {
+		_u.SetHistoryIncluded(*v)
+	}
+	return _u
+}
+
+// AddHistoryIncluded adds value to the "history_included" field.
+func (_u *TriggerFireUpdate) AddHistoryIncluded(v int) *TriggerFireUpdate {
+	_u.mutation.AddHistoryIncluded(v)
+	return _u
+}
+
+// ClearHistoryIncluded clears the value of the "history_included" field.
+func (_u *TriggerFireUpdate) ClearHistoryIncluded() *TriggerFireUpdate {
+	_u.mutation.ClearHistoryIncluded()
+	return _u
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (_u *TriggerFireUpdate) SetHistoryBytes(v int) *TriggerFireUpdate {
+	_u.mutation.ResetHistoryBytes()
+	_u.mutation.SetHistoryBytes(v)
+	return _u
+}
+
+// SetNillableHistoryBytes sets the "history_bytes" field if the given value is not nil.
+func (_u *TriggerFireUpdate) SetNillableHistoryBytes(v *int) *TriggerFireUpdate {
+	if v != nil {
+		_u.SetHistoryBytes(*v)
+	}
+	return _u
+}
+
+// AddHistoryBytes adds value to the "history_bytes" field.
+func (_u *TriggerFireUpdate) AddHistoryBytes(v int) *TriggerFireUpdate {
+	_u.mutation.AddHistoryBytes(v)
+	return _u
+}
+
+// ClearHistoryBytes clears the value of the "history_bytes" field.
+func (_u *TriggerFireUpdate) ClearHistoryBytes() *TriggerFireUpdate {
+	_u.mutation.ClearHistoryBytes()
+	return _u
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (_u *TriggerFireUpdate) SetHistoryTruncated(v bool) *TriggerFireUpdate {
+	_u.mutation.SetHistoryTruncated(v)
+	return _u
+}
+
+// SetNillableHistoryTruncated sets the "history_truncated" field if the given value is not nil.
+func (_u *TriggerFireUpdate) SetNillableHistoryTruncated(v *bool) *TriggerFireUpdate {
+	if v != nil {
+		_u.SetHistoryTruncated(*v)
+	}
+	return _u
+}
+
+// ClearHistoryTruncated clears the value of the "history_truncated" field.
+func (_u *TriggerFireUpdate) ClearHistoryTruncated() *TriggerFireUpdate {
+	_u.mutation.ClearHistoryTruncated()
+	return _u
+}
+
 // SetExecRunID sets the "exec_run" edge to the ScheduledExecRun entity by ID.
 func (_u *TriggerFireUpdate) SetExecRunID(id uuid.UUID) *TriggerFireUpdate {
 	_u.mutation.SetExecRunID(id)
@@ -771,6 +845,30 @@ func (_u *TriggerFireUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if _u.mutation.FinishedAtCleared() {
 		_spec.ClearField(triggerfire.FieldFinishedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.HistoryIncluded(); ok {
+		_spec.SetField(triggerfire.FieldHistoryIncluded, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedHistoryIncluded(); ok {
+		_spec.AddField(triggerfire.FieldHistoryIncluded, field.TypeInt, value)
+	}
+	if _u.mutation.HistoryIncludedCleared() {
+		_spec.ClearField(triggerfire.FieldHistoryIncluded, field.TypeInt)
+	}
+	if value, ok := _u.mutation.HistoryBytes(); ok {
+		_spec.SetField(triggerfire.FieldHistoryBytes, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedHistoryBytes(); ok {
+		_spec.AddField(triggerfire.FieldHistoryBytes, field.TypeInt, value)
+	}
+	if _u.mutation.HistoryBytesCleared() {
+		_spec.ClearField(triggerfire.FieldHistoryBytes, field.TypeInt)
+	}
+	if value, ok := _u.mutation.HistoryTruncated(); ok {
+		_spec.SetField(triggerfire.FieldHistoryTruncated, field.TypeBool, value)
+	}
+	if _u.mutation.HistoryTruncatedCleared() {
+		_spec.ClearField(triggerfire.FieldHistoryTruncated, field.TypeBool)
 	}
 	if _u.mutation.ExecRunCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1320,6 +1418,80 @@ func (_u *TriggerFireUpdateOne) ClearFinishedAt() *TriggerFireUpdateOne {
 	return _u
 }
 
+// SetHistoryIncluded sets the "history_included" field.
+func (_u *TriggerFireUpdateOne) SetHistoryIncluded(v int) *TriggerFireUpdateOne {
+	_u.mutation.ResetHistoryIncluded()
+	_u.mutation.SetHistoryIncluded(v)
+	return _u
+}
+
+// SetNillableHistoryIncluded sets the "history_included" field if the given value is not nil.
+func (_u *TriggerFireUpdateOne) SetNillableHistoryIncluded(v *int) *TriggerFireUpdateOne {
+	if v != nil {
+		_u.SetHistoryIncluded(*v)
+	}
+	return _u
+}
+
+// AddHistoryIncluded adds value to the "history_included" field.
+func (_u *TriggerFireUpdateOne) AddHistoryIncluded(v int) *TriggerFireUpdateOne {
+	_u.mutation.AddHistoryIncluded(v)
+	return _u
+}
+
+// ClearHistoryIncluded clears the value of the "history_included" field.
+func (_u *TriggerFireUpdateOne) ClearHistoryIncluded() *TriggerFireUpdateOne {
+	_u.mutation.ClearHistoryIncluded()
+	return _u
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (_u *TriggerFireUpdateOne) SetHistoryBytes(v int) *TriggerFireUpdateOne {
+	_u.mutation.ResetHistoryBytes()
+	_u.mutation.SetHistoryBytes(v)
+	return _u
+}
+
+// SetNillableHistoryBytes sets the "history_bytes" field if the given value is not nil.
+func (_u *TriggerFireUpdateOne) SetNillableHistoryBytes(v *int) *TriggerFireUpdateOne {
+	if v != nil {
+		_u.SetHistoryBytes(*v)
+	}
+	return _u
+}
+
+// AddHistoryBytes adds value to the "history_bytes" field.
+func (_u *TriggerFireUpdateOne) AddHistoryBytes(v int) *TriggerFireUpdateOne {
+	_u.mutation.AddHistoryBytes(v)
+	return _u
+}
+
+// ClearHistoryBytes clears the value of the "history_bytes" field.
+func (_u *TriggerFireUpdateOne) ClearHistoryBytes() *TriggerFireUpdateOne {
+	_u.mutation.ClearHistoryBytes()
+	return _u
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (_u *TriggerFireUpdateOne) SetHistoryTruncated(v bool) *TriggerFireUpdateOne {
+	_u.mutation.SetHistoryTruncated(v)
+	return _u
+}
+
+// SetNillableHistoryTruncated sets the "history_truncated" field if the given value is not nil.
+func (_u *TriggerFireUpdateOne) SetNillableHistoryTruncated(v *bool) *TriggerFireUpdateOne {
+	if v != nil {
+		_u.SetHistoryTruncated(*v)
+	}
+	return _u
+}
+
+// ClearHistoryTruncated clears the value of the "history_truncated" field.
+func (_u *TriggerFireUpdateOne) ClearHistoryTruncated() *TriggerFireUpdateOne {
+	_u.mutation.ClearHistoryTruncated()
+	return _u
+}
+
 // SetExecRunID sets the "exec_run" edge to the ScheduledExecRun entity by ID.
 func (_u *TriggerFireUpdateOne) SetExecRunID(id uuid.UUID) *TriggerFireUpdateOne {
 	_u.mutation.SetExecRunID(id)
@@ -1592,6 +1764,30 @@ func (_u *TriggerFireUpdateOne) sqlSave(ctx context.Context) (_node *TriggerFire
 	}
 	if _u.mutation.FinishedAtCleared() {
 		_spec.ClearField(triggerfire.FieldFinishedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.HistoryIncluded(); ok {
+		_spec.SetField(triggerfire.FieldHistoryIncluded, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedHistoryIncluded(); ok {
+		_spec.AddField(triggerfire.FieldHistoryIncluded, field.TypeInt, value)
+	}
+	if _u.mutation.HistoryIncludedCleared() {
+		_spec.ClearField(triggerfire.FieldHistoryIncluded, field.TypeInt)
+	}
+	if value, ok := _u.mutation.HistoryBytes(); ok {
+		_spec.SetField(triggerfire.FieldHistoryBytes, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedHistoryBytes(); ok {
+		_spec.AddField(triggerfire.FieldHistoryBytes, field.TypeInt, value)
+	}
+	if _u.mutation.HistoryBytesCleared() {
+		_spec.ClearField(triggerfire.FieldHistoryBytes, field.TypeInt)
+	}
+	if value, ok := _u.mutation.HistoryTruncated(); ok {
+		_spec.SetField(triggerfire.FieldHistoryTruncated, field.TypeBool, value)
+	}
+	if _u.mutation.HistoryTruncatedCleared() {
+		_spec.ClearField(triggerfire.FieldHistoryTruncated, field.TypeBool)
 	}
 	if _u.mutation.ExecRunCleared() {
 		edge := &sqlgraph.EdgeSpec{

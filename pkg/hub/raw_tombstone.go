@@ -350,6 +350,8 @@ func unsupportedScheduledMessageField(p MessageEventPayload) string {
 		return "noAuth"
 	case p.UntrustedVars != nil:
 		return "untrustedVars"
+	case p.History != nil:
+		return "history"
 	default:
 		return ""
 	}

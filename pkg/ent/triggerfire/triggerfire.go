@@ -81,6 +81,12 @@ const (
 	FieldDeliveryStartedAt = "delivery_started_at"
 	// FieldFinishedAt holds the string denoting the finished_at field in the database.
 	FieldFinishedAt = "finished_at"
+	// FieldHistoryIncluded holds the string denoting the history_included field in the database.
+	FieldHistoryIncluded = "history_included"
+	// FieldHistoryBytes holds the string denoting the history_bytes field in the database.
+	FieldHistoryBytes = "history_bytes"
+	// FieldHistoryTruncated holds the string denoting the history_truncated field in the database.
+	FieldHistoryTruncated = "history_truncated"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// EdgeExecRun holds the string denoting the exec_run edge name in mutations.
@@ -132,6 +138,9 @@ var Columns = []string{
 	FieldStartedAt,
 	FieldDeliveryStartedAt,
 	FieldFinishedAt,
+	FieldHistoryIncluded,
+	FieldHistoryBytes,
+	FieldHistoryTruncated,
 	FieldCreated,
 }
 
@@ -174,6 +183,12 @@ var (
 	DefaultExecutorKind string
 	// DefaultExecutorID holds the default value on creation for the "executor_id" field.
 	DefaultExecutorID string
+	// DefaultHistoryIncluded holds the default value on creation for the "history_included" field.
+	DefaultHistoryIncluded int
+	// DefaultHistoryBytes holds the default value on creation for the "history_bytes" field.
+	DefaultHistoryBytes int
+	// DefaultHistoryTruncated holds the default value on creation for the "history_truncated" field.
+	DefaultHistoryTruncated bool
 	// DefaultCreated holds the default value on creation for the "created" field.
 	DefaultCreated func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -351,6 +366,21 @@ func ByDeliveryStartedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByFinishedAt orders the results by the finished_at field.
 func ByFinishedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFinishedAt, opts...).ToFunc()
+}
+
+// ByHistoryIncluded orders the results by the history_included field.
+func ByHistoryIncluded(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHistoryIncluded, opts...).ToFunc()
+}
+
+// ByHistoryBytes orders the results by the history_bytes field.
+func ByHistoryBytes(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHistoryBytes, opts...).ToFunc()
+}
+
+// ByHistoryTruncated orders the results by the history_truncated field.
+func ByHistoryTruncated(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHistoryTruncated, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

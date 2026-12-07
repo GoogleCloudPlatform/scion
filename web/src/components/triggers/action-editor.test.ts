@@ -22,6 +22,7 @@ import {
   stripOfflineStartFields,
   type TriggerActionSpec,
 } from './types.js';
+import { registerSourceKind, resetSourceExtensionsForTests } from './source-extensions.js';
 
 describe('scion-trigger-action-editor', () => {
   afterEach(() => {
@@ -414,6 +415,47 @@ describe('scion-trigger-action-editor', () => {
     expect(latest[0].agentRoleSource).toBeUndefined();
     expect(latest[0].noAuth).toBeUndefined();
     expect(latest[0].queueTtlSeconds).toBeUndefined();
+  });
+
+  it('renders message history window fields via supportsMessageHistory seam', async () => {
+    registerSourceKind('demo-chat', {
+      label: 'Demo Chat',
+      sourceIdMode: 'none',
+      supportsMessageHistory: true,
+    });
+    try {
+      const el = document.createElement('scion-trigger-action-editor') as ScionTriggerActionEditor;
+      let latest: TriggerActionSpec[] = [];
+      el.addEventListener('actions-changed', (e: Event) => {
+        latest = (e as CustomEvent<{ actions: TriggerActionSpec[] }>).detail.actions;
+      });
+      el.sourceKind = 'demo-chat';
+      el.actions = [{ type: 'message', agentId: 'a1', message: 'hello' }];
+      document.body.appendChild(el);
+      await el.updateComplete;
+
+      const msgInput = el.shadowRoot?.querySelector(
+        '[data-action-history-messages="0"]'
+      ) as HTMLInputElement;
+      expect(msgInput).toBeTruthy();
+      msgInput.value = '15';
+      msgInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+      await el.updateComplete;
+      expect(latest[0].history).toEqual({ messages: 15 });
+
+      el.actions = latest;
+      await el.updateComplete;
+      const sinceInput = el.shadowRoot?.querySelector(
+        '[data-action-history-since="0"]'
+      ) as HTMLInputElement;
+      expect(sinceInput).toBeTruthy();
+      sinceInput.value = '2h';
+      sinceInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+      await el.updateComplete;
+      expect(latest[0].history).toEqual({ messages: 15, since: '2h' });
+    } finally {
+      resetSourceExtensionsForTests();
+    }
   });
 });
 

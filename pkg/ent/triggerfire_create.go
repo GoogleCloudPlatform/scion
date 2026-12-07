@@ -431,6 +431,48 @@ func (_c *TriggerFireCreate) SetNillableFinishedAt(v *time.Time) *TriggerFireCre
 	return _c
 }
 
+// SetHistoryIncluded sets the "history_included" field.
+func (_c *TriggerFireCreate) SetHistoryIncluded(v int) *TriggerFireCreate {
+	_c.mutation.SetHistoryIncluded(v)
+	return _c
+}
+
+// SetNillableHistoryIncluded sets the "history_included" field if the given value is not nil.
+func (_c *TriggerFireCreate) SetNillableHistoryIncluded(v *int) *TriggerFireCreate {
+	if v != nil {
+		_c.SetHistoryIncluded(*v)
+	}
+	return _c
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (_c *TriggerFireCreate) SetHistoryBytes(v int) *TriggerFireCreate {
+	_c.mutation.SetHistoryBytes(v)
+	return _c
+}
+
+// SetNillableHistoryBytes sets the "history_bytes" field if the given value is not nil.
+func (_c *TriggerFireCreate) SetNillableHistoryBytes(v *int) *TriggerFireCreate {
+	if v != nil {
+		_c.SetHistoryBytes(*v)
+	}
+	return _c
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (_c *TriggerFireCreate) SetHistoryTruncated(v bool) *TriggerFireCreate {
+	_c.mutation.SetHistoryTruncated(v)
+	return _c
+}
+
+// SetNillableHistoryTruncated sets the "history_truncated" field if the given value is not nil.
+func (_c *TriggerFireCreate) SetNillableHistoryTruncated(v *bool) *TriggerFireCreate {
+	if v != nil {
+		_c.SetHistoryTruncated(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *TriggerFireCreate) SetCreated(v time.Time) *TriggerFireCreate {
 	_c.mutation.SetCreated(v)
@@ -540,6 +582,18 @@ func (_c *TriggerFireCreate) defaults() {
 	if _, ok := _c.mutation.ExecutorID(); !ok {
 		v := triggerfire.DefaultExecutorID
 		_c.mutation.SetExecutorID(v)
+	}
+	if _, ok := _c.mutation.HistoryIncluded(); !ok {
+		v := triggerfire.DefaultHistoryIncluded
+		_c.mutation.SetHistoryIncluded(v)
+	}
+	if _, ok := _c.mutation.HistoryBytes(); !ok {
+		v := triggerfire.DefaultHistoryBytes
+		_c.mutation.SetHistoryBytes(v)
+	}
+	if _, ok := _c.mutation.HistoryTruncated(); !ok {
+		v := triggerfire.DefaultHistoryTruncated
+		_c.mutation.SetHistoryTruncated(v)
 	}
 	if _, ok := _c.mutation.Created(); !ok {
 		v := triggerfire.DefaultCreated()
@@ -800,6 +854,18 @@ func (_c *TriggerFireCreate) createSpec() (*TriggerFire, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.FinishedAt(); ok {
 		_spec.SetField(triggerfire.FieldFinishedAt, field.TypeTime, value)
 		_node.FinishedAt = &value
+	}
+	if value, ok := _c.mutation.HistoryIncluded(); ok {
+		_spec.SetField(triggerfire.FieldHistoryIncluded, field.TypeInt, value)
+		_node.HistoryIncluded = value
+	}
+	if value, ok := _c.mutation.HistoryBytes(); ok {
+		_spec.SetField(triggerfire.FieldHistoryBytes, field.TypeInt, value)
+		_node.HistoryBytes = value
+	}
+	if value, ok := _c.mutation.HistoryTruncated(); ok {
+		_spec.SetField(triggerfire.FieldHistoryTruncated, field.TypeBool, value)
+		_node.HistoryTruncated = value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(triggerfire.FieldCreated, field.TypeTime, value)
@@ -1314,6 +1380,72 @@ func (u *TriggerFireUpsert) UpdateFinishedAt() *TriggerFireUpsert {
 // ClearFinishedAt clears the value of the "finished_at" field.
 func (u *TriggerFireUpsert) ClearFinishedAt() *TriggerFireUpsert {
 	u.SetNull(triggerfire.FieldFinishedAt)
+	return u
+}
+
+// SetHistoryIncluded sets the "history_included" field.
+func (u *TriggerFireUpsert) SetHistoryIncluded(v int) *TriggerFireUpsert {
+	u.Set(triggerfire.FieldHistoryIncluded, v)
+	return u
+}
+
+// UpdateHistoryIncluded sets the "history_included" field to the value that was provided on create.
+func (u *TriggerFireUpsert) UpdateHistoryIncluded() *TriggerFireUpsert {
+	u.SetExcluded(triggerfire.FieldHistoryIncluded)
+	return u
+}
+
+// AddHistoryIncluded adds v to the "history_included" field.
+func (u *TriggerFireUpsert) AddHistoryIncluded(v int) *TriggerFireUpsert {
+	u.Add(triggerfire.FieldHistoryIncluded, v)
+	return u
+}
+
+// ClearHistoryIncluded clears the value of the "history_included" field.
+func (u *TriggerFireUpsert) ClearHistoryIncluded() *TriggerFireUpsert {
+	u.SetNull(triggerfire.FieldHistoryIncluded)
+	return u
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (u *TriggerFireUpsert) SetHistoryBytes(v int) *TriggerFireUpsert {
+	u.Set(triggerfire.FieldHistoryBytes, v)
+	return u
+}
+
+// UpdateHistoryBytes sets the "history_bytes" field to the value that was provided on create.
+func (u *TriggerFireUpsert) UpdateHistoryBytes() *TriggerFireUpsert {
+	u.SetExcluded(triggerfire.FieldHistoryBytes)
+	return u
+}
+
+// AddHistoryBytes adds v to the "history_bytes" field.
+func (u *TriggerFireUpsert) AddHistoryBytes(v int) *TriggerFireUpsert {
+	u.Add(triggerfire.FieldHistoryBytes, v)
+	return u
+}
+
+// ClearHistoryBytes clears the value of the "history_bytes" field.
+func (u *TriggerFireUpsert) ClearHistoryBytes() *TriggerFireUpsert {
+	u.SetNull(triggerfire.FieldHistoryBytes)
+	return u
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (u *TriggerFireUpsert) SetHistoryTruncated(v bool) *TriggerFireUpsert {
+	u.Set(triggerfire.FieldHistoryTruncated, v)
+	return u
+}
+
+// UpdateHistoryTruncated sets the "history_truncated" field to the value that was provided on create.
+func (u *TriggerFireUpsert) UpdateHistoryTruncated() *TriggerFireUpsert {
+	u.SetExcluded(triggerfire.FieldHistoryTruncated)
+	return u
+}
+
+// ClearHistoryTruncated clears the value of the "history_truncated" field.
+func (u *TriggerFireUpsert) ClearHistoryTruncated() *TriggerFireUpsert {
+	u.SetNull(triggerfire.FieldHistoryTruncated)
 	return u
 }
 
@@ -1904,6 +2036,83 @@ func (u *TriggerFireUpsertOne) UpdateFinishedAt() *TriggerFireUpsertOne {
 func (u *TriggerFireUpsertOne) ClearFinishedAt() *TriggerFireUpsertOne {
 	return u.Update(func(s *TriggerFireUpsert) {
 		s.ClearFinishedAt()
+	})
+}
+
+// SetHistoryIncluded sets the "history_included" field.
+func (u *TriggerFireUpsertOne) SetHistoryIncluded(v int) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetHistoryIncluded(v)
+	})
+}
+
+// AddHistoryIncluded adds v to the "history_included" field.
+func (u *TriggerFireUpsertOne) AddHistoryIncluded(v int) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.AddHistoryIncluded(v)
+	})
+}
+
+// UpdateHistoryIncluded sets the "history_included" field to the value that was provided on create.
+func (u *TriggerFireUpsertOne) UpdateHistoryIncluded() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateHistoryIncluded()
+	})
+}
+
+// ClearHistoryIncluded clears the value of the "history_included" field.
+func (u *TriggerFireUpsertOne) ClearHistoryIncluded() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearHistoryIncluded()
+	})
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (u *TriggerFireUpsertOne) SetHistoryBytes(v int) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetHistoryBytes(v)
+	})
+}
+
+// AddHistoryBytes adds v to the "history_bytes" field.
+func (u *TriggerFireUpsertOne) AddHistoryBytes(v int) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.AddHistoryBytes(v)
+	})
+}
+
+// UpdateHistoryBytes sets the "history_bytes" field to the value that was provided on create.
+func (u *TriggerFireUpsertOne) UpdateHistoryBytes() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateHistoryBytes()
+	})
+}
+
+// ClearHistoryBytes clears the value of the "history_bytes" field.
+func (u *TriggerFireUpsertOne) ClearHistoryBytes() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearHistoryBytes()
+	})
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (u *TriggerFireUpsertOne) SetHistoryTruncated(v bool) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetHistoryTruncated(v)
+	})
+}
+
+// UpdateHistoryTruncated sets the "history_truncated" field to the value that was provided on create.
+func (u *TriggerFireUpsertOne) UpdateHistoryTruncated() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateHistoryTruncated()
+	})
+}
+
+// ClearHistoryTruncated clears the value of the "history_truncated" field.
+func (u *TriggerFireUpsertOne) ClearHistoryTruncated() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearHistoryTruncated()
 	})
 }
 
@@ -2661,6 +2870,83 @@ func (u *TriggerFireUpsertBulk) UpdateFinishedAt() *TriggerFireUpsertBulk {
 func (u *TriggerFireUpsertBulk) ClearFinishedAt() *TriggerFireUpsertBulk {
 	return u.Update(func(s *TriggerFireUpsert) {
 		s.ClearFinishedAt()
+	})
+}
+
+// SetHistoryIncluded sets the "history_included" field.
+func (u *TriggerFireUpsertBulk) SetHistoryIncluded(v int) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetHistoryIncluded(v)
+	})
+}
+
+// AddHistoryIncluded adds v to the "history_included" field.
+func (u *TriggerFireUpsertBulk) AddHistoryIncluded(v int) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.AddHistoryIncluded(v)
+	})
+}
+
+// UpdateHistoryIncluded sets the "history_included" field to the value that was provided on create.
+func (u *TriggerFireUpsertBulk) UpdateHistoryIncluded() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateHistoryIncluded()
+	})
+}
+
+// ClearHistoryIncluded clears the value of the "history_included" field.
+func (u *TriggerFireUpsertBulk) ClearHistoryIncluded() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearHistoryIncluded()
+	})
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (u *TriggerFireUpsertBulk) SetHistoryBytes(v int) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetHistoryBytes(v)
+	})
+}
+
+// AddHistoryBytes adds v to the "history_bytes" field.
+func (u *TriggerFireUpsertBulk) AddHistoryBytes(v int) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.AddHistoryBytes(v)
+	})
+}
+
+// UpdateHistoryBytes sets the "history_bytes" field to the value that was provided on create.
+func (u *TriggerFireUpsertBulk) UpdateHistoryBytes() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateHistoryBytes()
+	})
+}
+
+// ClearHistoryBytes clears the value of the "history_bytes" field.
+func (u *TriggerFireUpsertBulk) ClearHistoryBytes() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearHistoryBytes()
+	})
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (u *TriggerFireUpsertBulk) SetHistoryTruncated(v bool) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetHistoryTruncated(v)
+	})
+}
+
+// UpdateHistoryTruncated sets the "history_truncated" field to the value that was provided on create.
+func (u *TriggerFireUpsertBulk) UpdateHistoryTruncated() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateHistoryTruncated()
+	})
+}
+
+// ClearHistoryTruncated clears the value of the "history_truncated" field.
+func (u *TriggerFireUpsertBulk) ClearHistoryTruncated() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearHistoryTruncated()
 	})
 }
 

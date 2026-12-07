@@ -348,10 +348,13 @@ func TestH1Oracle_VisibilityNonParticipantDeniedAndProceeds(t *testing.T) {
 		CreatedAt:  now,
 	}))
 
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "store must implement store.DurableQueueStore")
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Store:         s,
 		Core:          serverTriggerCore{srv: srv},
 		SubjectClaims: trigger.NewSubjectClaims(s, s, nil),
+		Queue:         durablequeue.NewQueue(dqs),
 		Rules:         srv.TriggerRules(),
 	})
 	require.NoError(t, err)
@@ -516,10 +519,13 @@ func TestH1Oracle_ParticipantReceivesBoundedHistoryAndExclusions(t *testing.T) {
 		CreatedAt:  now,
 	}))
 
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "store must implement store.DurableQueueStore")
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Store:         s,
 		Core:          serverTriggerCore{srv: srv},
 		SubjectClaims: trigger.NewSubjectClaims(s, s, nil),
+		Queue:         durablequeue.NewQueue(dqs),
 		Rules:         srv.TriggerRules(),
 	})
 	require.NoError(t, err)
@@ -694,10 +700,13 @@ func TestH1Oracle_BoundsTruncationAnd64KiBCap(t *testing.T) {
 		CreatedAt:  now,
 	}))
 
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "store must implement store.DurableQueueStore")
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Store:         s,
 		Core:          serverTriggerCore{srv: srv},
 		SubjectClaims: trigger.NewSubjectClaims(s, s, nil),
+		Queue:         durablequeue.NewQueue(dqs),
 		Rules:         srv.TriggerRules(),
 	})
 	require.NoError(t, err)
@@ -830,10 +839,13 @@ func TestH1Oracle_RetryReReadsUnderLiveVisibility(t *testing.T) {
 		CreatedAt:  now,
 	}))
 
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "store must implement store.DurableQueueStore")
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Store:         s,
 		Core:          serverTriggerCore{srv: srv},
 		SubjectClaims: trigger.NewSubjectClaims(s, s, nil),
+		Queue:         durablequeue.NewQueue(dqs),
 		Rules:         srv.TriggerRules(),
 	})
 	require.NoError(t, err)
@@ -852,8 +864,10 @@ func TestH1Oracle_RetryReReadsUnderLiveVisibility(t *testing.T) {
 	fireID := firesList.Items[0].ID
 
 	// Now bring target agent online AND add it as a participant before retry.
-	targetAgent.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, targetAgent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, targetAgent.ID, store.AgentStatusUpdate{
+		Phase:    "running",
+		Activity: "idle",
+	}))
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now,
 	}))
@@ -973,10 +987,13 @@ func TestH1Oracle_EnvelopeGoldenAndSinceWindow(t *testing.T) {
 		CreatedAt:  base,
 	}))
 
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "store must implement store.DurableQueueStore")
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Store:         s,
 		Core:          serverTriggerCore{srv: srv},
 		SubjectClaims: trigger.NewSubjectClaims(s, s, nil),
+		Queue:         durablequeue.NewQueue(dqs),
 		Rules:         srv.TriggerRules(),
 	})
 	require.NoError(t, err)
@@ -1102,10 +1119,13 @@ func TestH1Oracle_StoreErrorOmitsHistoryAndProceeds(t *testing.T) {
 	// Arm the ListMessages store fault right before firing.
 	fault.Arm()
 
+	dqs, ok := s.(store.DurableQueueStore)
+	require.True(t, ok, "store must implement store.DurableQueueStore")
 	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
 		Store:         s,
 		Core:          serverTriggerCore{srv: srv},
 		SubjectClaims: trigger.NewSubjectClaims(s, s, nil),
+		Queue:         durablequeue.NewQueue(dqs),
 		Rules:         srv.TriggerRules(),
 	})
 	require.NoError(t, err)

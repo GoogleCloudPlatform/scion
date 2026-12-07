@@ -2809,6 +2809,9 @@ func entTriggerFireToStore(e *ent.TriggerFire) *store.TriggerFire {
 		StartedAt:         e.StartedAt,
 		DeliveryStartedAt: e.DeliveryStartedAt,
 		FinishedAt:        e.FinishedAt,
+		HistoryIncluded:   e.HistoryIncluded,
+		HistoryBytes:      e.HistoryBytes,
+		HistoryTruncated:  e.HistoryTruncated,
 		CreatedAt:         e.Created,
 	}
 	if e.TargetAgentID != nil {
@@ -3424,6 +3427,25 @@ func (s *TriggerStore) finishTriggerFire(ctx context.Context, id, status, result
 		return false, mapError(err)
 	}
 	return affected > 0, nil
+}
+
+// RecordTriggerFireHistory records content-free chat history window metrics on
+// a trigger_fires row (ptone/scion#10794, H1).
+func (s *TriggerStore) RecordTriggerFireHistory(ctx context.Context, id string, included, bytes int, truncated bool) error {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.TriggerFire.Update().
+		Where(triggerfire.IDEQ(uid)).
+		SetHistoryIncluded(included).
+		SetHistoryBytes(bytes).
+		SetHistoryTruncated(truncated).
+		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	return nil
 }
 
 func (s *TriggerStore) ParkTriggerFireWaiting(

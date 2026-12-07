@@ -5130,8 +5130,20 @@ func init() {
 	triggerfireDescExecutorID := triggerfireFields[20].Descriptor()
 	// triggerfire.DefaultExecutorID holds the default value on creation for the executor_id field.
 	triggerfire.DefaultExecutorID = triggerfireDescExecutorID.Default.(string)
+	// triggerfireDescHistoryIncluded is the schema descriptor for history_included field.
+	triggerfireDescHistoryIncluded := triggerfireFields[27].Descriptor()
+	// triggerfire.DefaultHistoryIncluded holds the default value on creation for the history_included field.
+	triggerfire.DefaultHistoryIncluded = triggerfireDescHistoryIncluded.Default.(int)
+	// triggerfireDescHistoryBytes is the schema descriptor for history_bytes field.
+	triggerfireDescHistoryBytes := triggerfireFields[28].Descriptor()
+	// triggerfire.DefaultHistoryBytes holds the default value on creation for the history_bytes field.
+	triggerfire.DefaultHistoryBytes = triggerfireDescHistoryBytes.Default.(int)
+	// triggerfireDescHistoryTruncated is the schema descriptor for history_truncated field.
+	triggerfireDescHistoryTruncated := triggerfireFields[29].Descriptor()
+	// triggerfire.DefaultHistoryTruncated holds the default value on creation for the history_truncated field.
+	triggerfire.DefaultHistoryTruncated = triggerfireDescHistoryTruncated.Default.(bool)
 	// triggerfireDescCreated is the schema descriptor for created field.
-	triggerfireDescCreated := triggerfireFields[27].Descriptor()
+	triggerfireDescCreated := triggerfireFields[30].Descriptor()
 	// triggerfire.DefaultCreated holds the default value on creation for the created field.
 	triggerfire.DefaultCreated = triggerfireDescCreated.Default.(func() time.Time)
 	// triggerfireDescID is the schema descriptor for id field.

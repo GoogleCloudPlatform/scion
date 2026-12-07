@@ -2066,6 +2066,14 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 	if err := ApplyDispatchedEventEnvelope(sm, rebuildReq, templatedVars...); err != nil {
 		return holdFailReasonMessageUnrecoverable, nil
 	}
+	if fire.ActionIndex >= 0 && fire.ActionIndex < len(tr.Actions) {
+		var histPayload MessageEventPayload
+		if json.Unmarshal([]byte(tr.Actions[fire.ActionIndex].Payload), &histPayload) == nil && histPayload.History != nil {
+			if targetAgent, tErr := s.store.GetAgent(ctx, sm.RecipientID); tErr == nil && targetAgent != nil {
+				attachDispatchedChatHistory(ctx, s, targetAgent, histPayload, rebuildReq, sm)
+			}
+		}
+	}
 	return "", nil
 }
 

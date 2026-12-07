@@ -556,6 +556,14 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, statusStr, out.ResultRef, targetID, out.Error, finishedAt, out.AfterRecord, out.DeliveredVia); fErr != nil {
 		return durablequeue.Result{Err: errors.New("trigger: finish waiting fire failed")}
 	}
+	if out.HistoryIncluded > 0 || out.HistoryBytes > 0 || out.HistoryTruncated {
+		writeCtx, cancelWrite := storeWriteContext(ctx)
+		if hErr := d.store.RecordTriggerFireHistory(writeCtx, fire.ID, out.HistoryIncluded, out.HistoryBytes, out.HistoryTruncated); hErr != nil {
+			d.logger.Warn("trigger: failed to record retry fire history metadata",
+				"fireID", fire.ID, "triggerID", tr.ID, "error", hErr)
+		}
+		cancelWrite()
+	}
 	return durablequeue.Result{Done: true}
 }
 

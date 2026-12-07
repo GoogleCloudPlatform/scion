@@ -61,6 +61,8 @@ type triggerActionGroup struct {
 	plain         bool
 	offline       string
 	queueTTL      string
+	history       string
+	historySince  string
 	comment       string
 	replyInThread bool
 	dispatch      dispatchAgentFlagValues
@@ -219,6 +221,7 @@ func bindGroupedTriggerActionFlags(
 	agentTarget, messageTarget *string,
 	interruptTarget, wakeTarget, plainTarget *bool,
 	offlineTarget, queueTTLTarget *string,
+	historyTarget, historySinceTarget *string,
 	dispatchTarget *dispatchAgentFlagValues,
 	commentTarget *string,
 	replyInThreadTarget *bool,
@@ -247,6 +250,16 @@ func bindGroupedTriggerActionFlags(
 	bindGroupedString(fs, queueTTLTarget, "queue-ttl", "",
 		"Maximum wait duration when --offline queue is set (e.g. 30m, 24h; 60s..48h, default 24h)",
 		func(v string) { g := c.current(); g.queueTTL = v; g.markChanged("queue-ttl") })
+	if historyTarget != nil {
+		bindGroupedString(fs, historyTarget, "history", "",
+			"Include up to N preceding conversation messages (1..50; chat-source message actions only)",
+			func(v string) { g := c.current(); g.history = v; g.markChanged("history") })
+	}
+	if historySinceTarget != nil {
+		bindGroupedString(fs, historySinceTarget, "history-since", "",
+			"Include preceding conversation messages within duration (e.g. 30m, 2h; <= 24h; chat-source message actions only)",
+			func(v string) { g := c.current(); g.historySince = v; g.markChanged("history-since") })
+	}
 
 	bindGroupedString(fs, &dispatchTarget.template, "template", "",
 		"Agent template name for dispatch-agent actions (literal only, no placeholders)",
@@ -374,6 +387,10 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 			ghToken = strings.TrimSpace(g.dispatch.githubToken)
 			agRole = strings.TrimSpace(g.dispatch.agentRole)
 		}
+		historySpec, hErr := parseTriggerHistoryFlags(g.history, g.historySince)
+		if hErr != nil {
+			return hubclient.TriggerActionSpec{}, nil, hErr
+		}
 		action := hubclient.TriggerActionSpec{
 			Type:            "message",
 			Message:         g.message,
@@ -385,6 +402,7 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 			Template:        tmplName,
 			GithubToken:     ghToken,
 			AgentRole:       agRole,
+			History:         historySpec,
 		}
 		if allowExplicit || len(g.dispatch.allow) > 0 {
 			action.UntrustedVars = append([]string(nil), g.dispatch.allow...)
@@ -406,6 +424,12 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		if strings.TrimSpace(g.queueTTL) != "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--queue-ttl cannot be used with --action dispatch-agent")
 		}
+		if strings.TrimSpace(g.history) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--history cannot be used with --action dispatch-agent")
+		}
+		if strings.TrimSpace(g.historySince) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--history-since cannot be used with --action dispatch-agent")
+		}
 		if ackCommentExplicit && strings.TrimSpace(g.dispatch.ackComment) == "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--ack-comment cannot be empty")
 		}
@@ -420,6 +444,12 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		}
 		if strings.TrimSpace(g.queueTTL) != "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--queue-ttl cannot be used with --action github.comment")
+		}
+		if strings.TrimSpace(g.history) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--history cannot be used with --action github.comment")
+		}
+		if strings.TrimSpace(g.historySince) != "" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("--history-since cannot be used with --action github.comment")
 		}
 		if badFlag, ok := hasDispatchAgentFlagValues(&g.dispatch); ok {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action github.comment", badFlag)

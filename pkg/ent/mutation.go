@@ -153292,6 +153292,11 @@ type TriggerFireMutation struct {
 	started_at                    *time.Time
 	delivery_started_at           *time.Time
 	finished_at                   *time.Time
+	history_included              *int
+	addhistory_included           *int
+	history_bytes                 *int
+	addhistory_bytes              *int
+	history_truncated             *bool
 	created                       *time.Time
 	clearedFields                 map[string]struct{}
 	exec_run                      *uuid.UUID
@@ -154922,6 +154927,195 @@ func (m *TriggerFireMutation) ResetFinishedAt() {
 	delete(m.clearedFields, triggerfire.FieldFinishedAt)
 }
 
+// SetHistoryIncluded sets the "history_included" field.
+func (m *TriggerFireMutation) SetHistoryIncluded(i int) {
+	m.history_included = &i
+	m.addhistory_included = nil
+}
+
+// HistoryIncluded returns the value of the "history_included" field in the mutation.
+func (m *TriggerFireMutation) HistoryIncluded() (r int, exists bool) {
+	v := m.history_included
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHistoryIncluded returns the old "history_included" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldHistoryIncluded(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHistoryIncluded is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHistoryIncluded requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHistoryIncluded: %w", err)
+	}
+	return oldValue.HistoryIncluded, nil
+}
+
+// AddHistoryIncluded adds i to the "history_included" field.
+func (m *TriggerFireMutation) AddHistoryIncluded(i int) {
+	if m.addhistory_included != nil {
+		*m.addhistory_included += i
+	} else {
+		m.addhistory_included = &i
+	}
+}
+
+// AddedHistoryIncluded returns the value that was added to the "history_included" field in this mutation.
+func (m *TriggerFireMutation) AddedHistoryIncluded() (r int, exists bool) {
+	v := m.addhistory_included
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearHistoryIncluded clears the value of the "history_included" field.
+func (m *TriggerFireMutation) ClearHistoryIncluded() {
+	m.history_included = nil
+	m.addhistory_included = nil
+	m.clearedFields[triggerfire.FieldHistoryIncluded] = struct{}{}
+}
+
+// HistoryIncludedCleared returns if the "history_included" field was cleared in this mutation.
+func (m *TriggerFireMutation) HistoryIncludedCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldHistoryIncluded]
+	return ok
+}
+
+// ResetHistoryIncluded resets all changes to the "history_included" field.
+func (m *TriggerFireMutation) ResetHistoryIncluded() {
+	m.history_included = nil
+	m.addhistory_included = nil
+	delete(m.clearedFields, triggerfire.FieldHistoryIncluded)
+}
+
+// SetHistoryBytes sets the "history_bytes" field.
+func (m *TriggerFireMutation) SetHistoryBytes(i int) {
+	m.history_bytes = &i
+	m.addhistory_bytes = nil
+}
+
+// HistoryBytes returns the value of the "history_bytes" field in the mutation.
+func (m *TriggerFireMutation) HistoryBytes() (r int, exists bool) {
+	v := m.history_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHistoryBytes returns the old "history_bytes" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldHistoryBytes(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHistoryBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHistoryBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHistoryBytes: %w", err)
+	}
+	return oldValue.HistoryBytes, nil
+}
+
+// AddHistoryBytes adds i to the "history_bytes" field.
+func (m *TriggerFireMutation) AddHistoryBytes(i int) {
+	if m.addhistory_bytes != nil {
+		*m.addhistory_bytes += i
+	} else {
+		m.addhistory_bytes = &i
+	}
+}
+
+// AddedHistoryBytes returns the value that was added to the "history_bytes" field in this mutation.
+func (m *TriggerFireMutation) AddedHistoryBytes() (r int, exists bool) {
+	v := m.addhistory_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearHistoryBytes clears the value of the "history_bytes" field.
+func (m *TriggerFireMutation) ClearHistoryBytes() {
+	m.history_bytes = nil
+	m.addhistory_bytes = nil
+	m.clearedFields[triggerfire.FieldHistoryBytes] = struct{}{}
+}
+
+// HistoryBytesCleared returns if the "history_bytes" field was cleared in this mutation.
+func (m *TriggerFireMutation) HistoryBytesCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldHistoryBytes]
+	return ok
+}
+
+// ResetHistoryBytes resets all changes to the "history_bytes" field.
+func (m *TriggerFireMutation) ResetHistoryBytes() {
+	m.history_bytes = nil
+	m.addhistory_bytes = nil
+	delete(m.clearedFields, triggerfire.FieldHistoryBytes)
+}
+
+// SetHistoryTruncated sets the "history_truncated" field.
+func (m *TriggerFireMutation) SetHistoryTruncated(b bool) {
+	m.history_truncated = &b
+}
+
+// HistoryTruncated returns the value of the "history_truncated" field in the mutation.
+func (m *TriggerFireMutation) HistoryTruncated() (r bool, exists bool) {
+	v := m.history_truncated
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHistoryTruncated returns the old "history_truncated" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldHistoryTruncated(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHistoryTruncated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHistoryTruncated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHistoryTruncated: %w", err)
+	}
+	return oldValue.HistoryTruncated, nil
+}
+
+// ClearHistoryTruncated clears the value of the "history_truncated" field.
+func (m *TriggerFireMutation) ClearHistoryTruncated() {
+	m.history_truncated = nil
+	m.clearedFields[triggerfire.FieldHistoryTruncated] = struct{}{}
+}
+
+// HistoryTruncatedCleared returns if the "history_truncated" field was cleared in this mutation.
+func (m *TriggerFireMutation) HistoryTruncatedCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldHistoryTruncated]
+	return ok
+}
+
+// ResetHistoryTruncated resets all changes to the "history_truncated" field.
+func (m *TriggerFireMutation) ResetHistoryTruncated() {
+	m.history_truncated = nil
+	delete(m.clearedFields, triggerfire.FieldHistoryTruncated)
+}
+
 // SetCreated sets the "created" field.
 func (m *TriggerFireMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -155031,7 +155225,7 @@ func (m *TriggerFireMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerFireMutation) Fields() []string {
-	fields := make([]string, 0, 34)
+	fields := make([]string, 0, 37)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, triggerfire.FieldInitiatorPrincipalKind)
 	}
@@ -155131,6 +155325,15 @@ func (m *TriggerFireMutation) Fields() []string {
 	if m.finished_at != nil {
 		fields = append(fields, triggerfire.FieldFinishedAt)
 	}
+	if m.history_included != nil {
+		fields = append(fields, triggerfire.FieldHistoryIncluded)
+	}
+	if m.history_bytes != nil {
+		fields = append(fields, triggerfire.FieldHistoryBytes)
+	}
+	if m.history_truncated != nil {
+		fields = append(fields, triggerfire.FieldHistoryTruncated)
+	}
 	if m.created != nil {
 		fields = append(fields, triggerfire.FieldCreated)
 	}
@@ -155208,6 +155411,12 @@ func (m *TriggerFireMutation) Field(name string) (ent.Value, bool) {
 		return m.DeliveryStartedAt()
 	case triggerfire.FieldFinishedAt:
 		return m.FinishedAt()
+	case triggerfire.FieldHistoryIncluded:
+		return m.HistoryIncluded()
+	case triggerfire.FieldHistoryBytes:
+		return m.HistoryBytes()
+	case triggerfire.FieldHistoryTruncated:
+		return m.HistoryTruncated()
 	case triggerfire.FieldCreated:
 		return m.Created()
 	}
@@ -155285,6 +155494,12 @@ func (m *TriggerFireMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldDeliveryStartedAt(ctx)
 	case triggerfire.FieldFinishedAt:
 		return m.OldFinishedAt(ctx)
+	case triggerfire.FieldHistoryIncluded:
+		return m.OldHistoryIncluded(ctx)
+	case triggerfire.FieldHistoryBytes:
+		return m.OldHistoryBytes(ctx)
+	case triggerfire.FieldHistoryTruncated:
+		return m.OldHistoryTruncated(ctx)
 	case triggerfire.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -155527,6 +155742,27 @@ func (m *TriggerFireMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetFinishedAt(v)
 		return nil
+	case triggerfire.FieldHistoryIncluded:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHistoryIncluded(v)
+		return nil
+	case triggerfire.FieldHistoryBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHistoryBytes(v)
+		return nil
+	case triggerfire.FieldHistoryTruncated:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHistoryTruncated(v)
+		return nil
 	case triggerfire.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -155554,6 +155790,12 @@ func (m *TriggerFireMutation) AddedFields() []string {
 	if m.addattempts != nil {
 		fields = append(fields, triggerfire.FieldAttempts)
 	}
+	if m.addhistory_included != nil {
+		fields = append(fields, triggerfire.FieldHistoryIncluded)
+	}
+	if m.addhistory_bytes != nil {
+		fields = append(fields, triggerfire.FieldHistoryBytes)
+	}
 	return fields
 }
 
@@ -155570,6 +155812,10 @@ func (m *TriggerFireMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedActionIndex()
 	case triggerfire.FieldAttempts:
 		return m.AddedAttempts()
+	case triggerfire.FieldHistoryIncluded:
+		return m.AddedHistoryIncluded()
+	case triggerfire.FieldHistoryBytes:
+		return m.AddedHistoryBytes()
 	}
 	return nil, false
 }
@@ -155606,6 +155852,20 @@ func (m *TriggerFireMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddAttempts(v)
+		return nil
+	case triggerfire.FieldHistoryIncluded:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHistoryIncluded(v)
+		return nil
+	case triggerfire.FieldHistoryBytes:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddHistoryBytes(v)
 		return nil
 	}
 	return fmt.Errorf("unknown TriggerFire numeric field %s", name)
@@ -155671,6 +155931,15 @@ func (m *TriggerFireMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(triggerfire.FieldFinishedAt) {
 		fields = append(fields, triggerfire.FieldFinishedAt)
+	}
+	if m.FieldCleared(triggerfire.FieldHistoryIncluded) {
+		fields = append(fields, triggerfire.FieldHistoryIncluded)
+	}
+	if m.FieldCleared(triggerfire.FieldHistoryBytes) {
+		fields = append(fields, triggerfire.FieldHistoryBytes)
+	}
+	if m.FieldCleared(triggerfire.FieldHistoryTruncated) {
+		fields = append(fields, triggerfire.FieldHistoryTruncated)
 	}
 	return fields
 }
@@ -155742,6 +156011,15 @@ func (m *TriggerFireMutation) ClearField(name string) error {
 		return nil
 	case triggerfire.FieldFinishedAt:
 		m.ClearFinishedAt()
+		return nil
+	case triggerfire.FieldHistoryIncluded:
+		m.ClearHistoryIncluded()
+		return nil
+	case triggerfire.FieldHistoryBytes:
+		m.ClearHistoryBytes()
+		return nil
+	case triggerfire.FieldHistoryTruncated:
+		m.ClearHistoryTruncated()
 		return nil
 	}
 	return fmt.Errorf("unknown TriggerFire nullable field %s", name)
@@ -155849,6 +156127,15 @@ func (m *TriggerFireMutation) ResetField(name string) error {
 		return nil
 	case triggerfire.FieldFinishedAt:
 		m.ResetFinishedAt()
+		return nil
+	case triggerfire.FieldHistoryIncluded:
+		m.ResetHistoryIncluded()
+		return nil
+	case triggerfire.FieldHistoryBytes:
+		m.ResetHistoryBytes()
+		return nil
+	case triggerfire.FieldHistoryTruncated:
+		m.ResetHistoryTruncated()
 		return nil
 	case triggerfire.FieldCreated:
 		m.ResetCreated()

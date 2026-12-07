@@ -50,6 +50,7 @@ export function registerChatExtensions(): void {
     defaultTypes: ['chat.message.text'],
     presetIds: CHAT_PRESET_IDS,
     fieldPalette: palette,
+    supportsMessageHistory: true,
     isEnabled: () => isFeatureEnabled(CHAT_TRIGGERS_FLAG),
   });
 

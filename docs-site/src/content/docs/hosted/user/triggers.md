@@ -278,6 +278,11 @@ scion trigger create --name ci-alerts --webhook deploys \
   - If the Hub shuts down while a wake attempt is in progress, the fire is reaped as `failed` (equivalent to Stage 1; it is never silently re-delivered twice).
   - Queue caps: **100** waiting fires per target agent and **1,000** per project (`skipped` with `offline queue full` above either cap).
 
+- **Conversation history window (`--history N`, `--history-since D`; chat-source triggers only):** for `chat`-source triggers, a `message` action can attach up to `N` preceding conversation messages (`1..50`) and/or messages within duration `D` (`<= 24h`) to `external_payload.history[]` at fire time.
+  - **Visibility:** evaluated at fire time under the **target agent's** own read visibility and conversation participation. If the target agent is not a participant or cannot read the conversation, the fire proceeds without history and emits a content-free `trigger.chat.history_denied` audit record. Because newly created agents are not yet participants, `history` is not supported on `dispatch_agent` actions (`400 history_unsupported_for_action`).
+  - **Bounds & framing:** each entry carries `{sender_kind, sender_slug, created_at, body}` (plus attachment names only; no message or principal IDs), framed as untrusted content separate from `facts`. Per-message bodies are capped at 16 KiB, and total envelope size fits 64 KiB (with oldest-first truncation setting `truncated: true` and `history_omitted_count`). The fire row records only `historyIncluded`, `historyBytes`, and `historyTruncated`—never message content.
+  - **Retries:** offline-queued retries and held-message redrives re-read history at retry time under the target agent's live visibility.
+
 ### `dispatch_agent` action
 
 Creates and starts a new agent from a template whenever an event matches:
@@ -701,6 +706,7 @@ When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is ena
 | Per-project live trigger-created agents | 25 | Hub constant | `skipped` (`project trigger-agent cap`) |
 | Offline queue per target / per project | — | 100 / 1,000 waiting fires | `skipped` (`offline queue full`) |
 | Offline queue TTL (`--queue-ttl`) | 24 h | 60 s – 48 h | `expired` |
+| Chat history window (`--history` / `--history-since`) | Off | ≤ 50 messages, ≤ 24 h, ≤ 64 KiB envelope | Oldest-first truncation (`truncated: true`) |
 | Event and fire history retention | 7 days | Hub constant | Purged hourly |
 
 ## GitHub

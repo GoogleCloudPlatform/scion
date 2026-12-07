@@ -58,6 +58,8 @@ var (
 	triggerPlain             bool
 	triggerOffline           string
 	triggerQueueTTL          string
+	triggerHistory           string
+	triggerHistorySince      string
 	triggerDispatch          dispatchAgentFlagValues
 	triggerComment           string
 	triggerReplyInThread     bool
@@ -652,6 +654,10 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 				ghToken = strings.TrimSpace(triggerDispatch.githubToken)
 				agRole = strings.TrimSpace(triggerDispatch.agentRole)
 			}
+			historySpec, hErr := parseTriggerHistoryFlags(triggerHistory, triggerHistorySince)
+			if hErr != nil {
+				return nil, nil, hErr
+			}
 			action = hubclient.TriggerActionSpec{
 				Type:            "message",
 				Message:         triggerMessage,
@@ -663,6 +669,7 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 				Template:        tmplName,
 				GithubToken:     ghToken,
 				AgentRole:       agRole,
+				History:         historySpec,
 			}
 			if allowExplicit || len(triggerDispatch.allow) > 0 {
 				action.UntrustedVars = append([]string(nil), triggerDispatch.allow...)
@@ -682,6 +689,12 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			if strings.TrimSpace(triggerQueueTTL) != "" {
 				return nil, nil, newUsageError("--queue-ttl cannot be used with --action dispatch-agent")
 			}
+			if strings.TrimSpace(triggerHistory) != "" {
+				return nil, nil, newUsageError("--history cannot be used with --action dispatch-agent")
+			}
+			if strings.TrimSpace(triggerHistorySince) != "" {
+				return nil, nil, newUsageError("--history-since cannot be used with --action dispatch-agent")
+			}
 			if ackCommentExplicit && strings.TrimSpace(triggerDispatch.ackComment) == "" {
 				return nil, nil, newUsageError("--ack-comment cannot be empty")
 			}
@@ -698,6 +711,12 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			}
 			if strings.TrimSpace(triggerQueueTTL) != "" {
 				return nil, nil, newUsageError("--queue-ttl cannot be used with --action github.comment")
+			}
+			if strings.TrimSpace(triggerHistory) != "" {
+				return nil, nil, newUsageError("--history cannot be used with --action github.comment")
+			}
+			if strings.TrimSpace(triggerHistorySince) != "" {
+				return nil, nil, newUsageError("--history-since cannot be used with --action github.comment")
 			}
 			if badFlag, ok := hasDispatchAgentFlagValues(&triggerDispatch); ok {
 				return nil, nil, newUsageError("%s cannot be used with --action github.comment", badFlag)
@@ -1327,6 +1346,7 @@ func init() {
 		&triggerAgent, &triggerMessage,
 		&triggerInterrupt, &triggerWake, &triggerPlain,
 		&triggerOffline, &triggerQueueTTL,
+		&triggerHistory, &triggerHistorySince,
 		&triggerDispatch,
 		&triggerComment, &triggerReplyInThread,
 	)

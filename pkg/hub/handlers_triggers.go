@@ -786,6 +786,12 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "replyInThread"
 		}
 	case store.TriggerActionDispatchAgent:
+		if spec.History != nil {
+			writeError(w, http.StatusBadRequest, "history_unsupported_for_action",
+				"action.history is not supported for dispatch_agent actions: history requires the target agent to already be a conversation participant",
+				map[string]any{"field": "action.history"})
+			return false
+		}
 		switch {
 		case spec.AgentID != "":
 			badField = "agentId"
@@ -826,6 +832,8 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "offline"
 		case spec.QueueTTLSeconds != 0:
 			badField = "queueTtlSeconds"
+		case spec.History != nil:
+			badField = "history"
 		case spec.NameConflict != "":
 			badField = "nameConflict"
 		case spec.Template != "":

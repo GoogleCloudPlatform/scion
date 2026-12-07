@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -280,10 +281,10 @@ func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string, all
 			}
 		}
 	case "dispatch_agent":
-		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "comment", "reply-in-thread"}
+		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since", "comment", "reply-in-thread"}
 	case store.TriggerActionGitHubComment:
 		disallowed = []string{
-			"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl",
+			"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "history", "history-since",
 			"template", "task", "task-file", "agent-name", "on-name-conflict",
 			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
 			"github-token", "agent-role",
@@ -297,6 +298,33 @@ func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string, all
 		}
 	}
 	return nil
+}
+
+func parseTriggerHistoryFlags(rawMessages, rawSince string) (*hubclient.MessageHistorySpec, error) {
+	msgStr := strings.TrimSpace(rawMessages)
+	sinceStr := strings.TrimSpace(rawSince)
+	if msgStr == "" && sinceStr == "" {
+		return nil, nil
+	}
+	spec := &hubclient.MessageHistorySpec{}
+	if msgStr != "" {
+		n, err := strconv.Atoi(msgStr)
+		if err != nil || n < 1 || n > 50 {
+			return nil, newUsageError("--history must be an integer between 1 and 50 (got %q)", triggerTerminalText(msgStr, false))
+		}
+		spec.Messages = n
+	}
+	if sinceStr != "" {
+		d, err := time.ParseDuration(sinceStr)
+		if err != nil {
+			return nil, newUsageError("invalid --history-since %q: %v", triggerTerminalText(sinceStr, false), err)
+		}
+		if d <= 0 || d > 24*time.Hour {
+			return nil, newUsageError("--history-since must be > 0 and <= 24h (got %s)", d)
+		}
+		spec.Since = sinceStr
+	}
+	return spec, nil
 }
 
 func parseTriggerQueueTTL(raw string) (int, error) {
@@ -516,6 +544,8 @@ var (
 	triggerUpdatePlain         bool
 	triggerUpdateOffline       string
 	triggerUpdateQueueTTL      string
+	triggerUpdateHistory       string
+	triggerUpdateHistorySince  string
 	triggerUpdateDispatch      dispatchAgentFlagValues
 	triggerUpdateComment       string
 	triggerUpdateReplyInThread bool
@@ -680,6 +710,7 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 	actionFlagsChanged := flags.Changed("action") ||
 		flags.Changed("agent") || flags.Changed("message") || flags.Changed("interrupt") || flags.Changed("wake") || flags.Changed("plain") ||
 		flags.Changed("offline") || flags.Changed("queue-ttl") ||
+		flags.Changed("history") || flags.Changed("history-since") ||
 		flags.Changed("template") || flags.Changed("task") || flags.Changed("task-file") || flags.Changed("agent-name") ||
 		flags.Changed("on-name-conflict") || flags.Changed("branch") || flags.Changed("label") || flags.Changed("ephemeral") ||
 		flags.Changed("reuse-message") || flags.Changed("ack-comment") || flags.Changed("github-token") || flags.Changed("agent-role") || flags.Changed("allow") ||
@@ -749,6 +780,10 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 					spec.GithubToken = existingFirst.GithubToken
 					spec.AgentRole = existingFirst.AgentRole
 					spec.NoAuth = existingFirst.NoAuth
+					if existingFirst.History != nil {
+						cp := *existingFirst.History
+						spec.History = &cp
+					}
 					if existingFirst.UntrustedVars != nil {
 						spec.UntrustedVars = append([]string(nil), existingFirst.UntrustedVars...)
 					}
@@ -819,6 +854,36 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 							return tErr
 						}
 						spec.QueueTTLSeconds = secs
+					}
+				}
+				if flags.Changed("history") || flags.Changed("history-since") {
+					var curMsg int
+					var curSince string
+					if spec.History != nil {
+						curMsg = spec.History.Messages
+						curSince = spec.History.Since
+					}
+					rawMsg := ""
+					if flags.Changed("history") {
+						rawMsg = strings.TrimSpace(triggerUpdateHistory)
+						if rawMsg == "" {
+							curMsg = 0
+						}
+					} else if curMsg > 0 {
+						rawMsg = strconv.Itoa(curMsg)
+					}
+					rawSince := curSince
+					if flags.Changed("history-since") {
+						rawSince = strings.TrimSpace(triggerUpdateHistorySince)
+					}
+					if rawMsg == "" && rawSince == "" {
+						spec.History = nil
+					} else {
+						hSpec, hErr := parseTriggerHistoryFlags(rawMsg, rawSince)
+						if hErr != nil {
+							return hErr
+						}
+						spec.History = hSpec
 					}
 				}
 				if flags.Changed("allow") {
@@ -1103,6 +1168,7 @@ func init() {
 		&triggerUpdateAgent, &triggerUpdateMessage,
 		&triggerUpdateInterrupt, &triggerUpdateWake, &triggerUpdatePlain,
 		&triggerUpdateOffline, &triggerUpdateQueueTTL,
+		&triggerUpdateHistory, &triggerUpdateHistorySince,
 		&triggerUpdateDispatch,
 		&triggerUpdateComment, &triggerUpdateReplyInThread,
 	)

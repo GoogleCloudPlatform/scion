@@ -600,6 +600,7 @@ func (s *Server) validateMessageAuthoringTarget(
 			AgentRoleSource: parsed.AgentRoleSource,
 			NoAuth:          parsed.NoAuth,
 			UntrustedVars:   parsed.UntrustedVars,
+			History:         parsed.History,
 		})
 		if err != nil {
 			return "", &messageAuthoringError{httpStatus: http.StatusInternalServerError}

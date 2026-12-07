@@ -110,6 +110,11 @@ export const TRIGGER_ACTION_TYPES = Object.freeze({
 
 export type TriggerActionType = (typeof TRIGGER_ACTION_TYPES)[keyof typeof TRIGGER_ACTION_TYPES];
 
+export interface MessageHistorySpec {
+  messages?: number;
+  since?: string;
+}
+
 export interface TriggerActionSpec {
   type: string;
   agentId?: string;
@@ -121,6 +126,7 @@ export interface TriggerActionSpec {
   /** 'skip' | 'queue' | 'start' */
   offline?: string;
   queueTtlSeconds?: number;
+  history?: MessageHistorySpec;
   /** 'suffix' | 'skip' */
   nameConflict?: string;
   template?: string;
@@ -305,6 +311,9 @@ export interface TriggerFire {
   notBefore?: string;
   deferredAt?: string;
   execSummary?: TriggerExecSummary;
+  historyIncluded?: number;
+  historyBytes?: number;
+  historyTruncated?: boolean;
   startedAt: string;
   finishedAt?: string;
 }

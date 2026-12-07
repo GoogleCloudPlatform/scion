@@ -40,6 +40,7 @@ import {
   ensureExtensionLoaded,
   getActionEditor,
   getRegisteredActionEditors,
+  getSourceKind,
   isActionEditorFailed,
   markActionEditorFailed,
   mergeCustomActionUpdate,
@@ -482,6 +483,80 @@ export class ScionTriggerActionEditor extends LitElement {
                 });
               }}
             ></sl-input>
+          `
+        : nothing}
+
+      ${getSourceKind(this.sourceKind)?.supportsMessageHistory || action.history
+        ? html`
+            <div class="field-row">
+              <sl-input
+                label="History messages"
+                type="number"
+                size="small"
+                min="1"
+                max="50"
+                placeholder="e.g. 10"
+                help-text="Up to 50 preceding messages (target agent must be a conversation participant)"
+                ?readonly=${this.readonly}
+                .value=${action.history?.messages ? String(action.history.messages) : ''}
+                data-action-history-messages=${index}
+                @sl-input=${(e: Event) => {
+                  const raw = (e.target as HTMLInputElement).value.trim();
+                  const n = raw === '' ? undefined : parseInt(raw, 10);
+                  const since = action.history?.since || undefined;
+                  if ((n === undefined || !Number.isFinite(n) || n <= 0) && !since) {
+                    const next = this.actions.map((a, i) => {
+                      if (i !== index) return a;
+                      const copy = { ...a };
+                      delete copy.history;
+                      return copy;
+                    });
+                    this.emitActions(next);
+                  } else {
+                    const nextHistory: { messages?: number; since?: string } = {};
+                    if (n !== undefined && Number.isFinite(n) && n > 0) {
+                      nextHistory.messages = n;
+                    }
+                    if (since) {
+                      nextHistory.since = since;
+                    }
+                    this.updateAction(index, { history: nextHistory });
+                  }
+                }}
+              ></sl-input>
+
+              <sl-input
+                label="History since"
+                size="small"
+                placeholder="e.g. 30m, 2h"
+                help-text="Duration lookback up to 24h"
+                ?readonly=${this.readonly}
+                .value=${action.history?.since || ''}
+                data-action-history-since=${index}
+                @sl-input=${(e: Event) => {
+                  const since = (e.target as HTMLInputElement).value.trim();
+                  const messages = action.history?.messages || undefined;
+                  if (!since && !messages) {
+                    const next = this.actions.map((a, i) => {
+                      if (i !== index) return a;
+                      const copy = { ...a };
+                      delete copy.history;
+                      return copy;
+                    });
+                    this.emitActions(next);
+                  } else {
+                    const nextHistory: { messages?: number; since?: string } = {};
+                    if (messages) {
+                      nextHistory.messages = messages;
+                    }
+                    if (since) {
+                      nextHistory.since = since;
+                    }
+                    this.updateAction(index, { history: nextHistory });
+                  }
+                }}
+              ></sl-input>
+            </div>
           `
         : nothing}
 
