@@ -27,13 +27,20 @@ interface NarrowPaneControls {
 
 async function setupNarrowPane(
   page: Page,
-  options: { keyBar: boolean; compactHeader?: boolean; phoneChrome?: boolean; activity?: string }
+  options: {
+    keyBar: boolean;
+    compactHeader?: boolean;
+    phoneChrome?: boolean;
+    activity?: string;
+    capabilities?: string[];
+  }
 ): Promise<NarrowPaneControls> {
   const {
     keyBar,
     compactHeader = true,
     phoneChrome = false,
     activity = 'waiting_for_input',
+    capabilities = ['read', 'attach', 'port_access'],
   } = options;
   await page.addInitScript((enabled: boolean) => {
     window.__SCION_FEATURES__ = {
@@ -58,6 +65,7 @@ async function setupNarrowPane(
             { port: 3000, label: 'Preview' },
             { port: 8080, label: 'API' },
           ],
+          _capabilities: { actions: capabilities },
         },
       });
     }
@@ -320,4 +328,23 @@ test('desktop viewport keeps inline controls visible and hides overflow menu', a
   await expect(page.locator('.capture-auth-btn')).toBeVisible();
   await expect(page.locator('a.port-btn').first()).toBeVisible();
   await assertNoToolbarOverflow(page, 1100);
+});
+
+test.describe('viewport 390px without port_access', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('overflow menu omits exposed-port items when port_access capability is absent', async ({
+    page,
+  }) => {
+    await setupNarrowPane(page, { keyBar: false, capabilities: ['read', 'attach'] });
+    const moreBtn = page.getByRole('button', { name: 'More actions' });
+    await expect(moreBtn).toBeVisible();
+    await moreBtn.click();
+
+    const menu = page.locator('.toolbar-overflow sl-menu');
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('sl-menu-item[value="graph"]')).toBeVisible();
+    await expect(menu.locator('sl-menu-item[value="port:3000"]')).toHaveCount(0);
+    await expect(menu.locator('sl-menu-item[value="port:8080"]')).toHaveCount(0);
+  });
 });

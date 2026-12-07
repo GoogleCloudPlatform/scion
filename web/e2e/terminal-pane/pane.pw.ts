@@ -5,7 +5,8 @@ import { installEventSourceStub } from '../event-source-stub.js';
 type Frame = { type: string; data?: string; cols?: number; rows?: number };
 const agentId = '11111111-1111-4111-8111-111111111111';
 
-async function setup(page: Page) {
+async function setup(page: Page, options?: { capabilities?: string[] }) {
+  const capabilities = options?.capabilities ?? ['read', 'attach', 'port_access'];
   const frames: Frame[] = [];
   const requests: Array<{ url: string; body: string | null }> = [];
   let peer!: WebSocketRoute;
@@ -47,6 +48,7 @@ async function setup(page: Page) {
         harnessAuth: 'none',
         resolvedHarness: 'claude',
         exposedPorts: [{ port: 3000, label: 'Preview' }],
+        _capabilities: { actions: capabilities },
       };
     }
     await route.fulfill({ json: body });
@@ -261,4 +263,12 @@ test('capture-auth scope/conflict retry and upload use the pane identity after r
   const upload = peer.requests.find((request) => request.url.endsWith('/files'));
   expect(upload?.url).toContain('/projects/fixture-project/shared-dirs/scratchpad/files');
   expect(upload?.body).toContain('example');
+});
+
+test('hides exposed-port links when port_access capability is absent', async ({ page }) => {
+  await setup(page, { capabilities: ['read', 'attach'] });
+  await ready(page);
+  await expect(page.locator('button[title="Agent window"]')).toBeVisible();
+  await expect(page.locator('a.port-btn')).toHaveCount(0);
+  await expect(page.locator('.port-dropdown')).toHaveCount(0);
 });
