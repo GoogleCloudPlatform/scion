@@ -963,16 +963,11 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 
 	// Validate the effective hub default GCP identity: the merged result, so
 	// a PUT that changes only one of the pair is checked against the other's
-	// stored value, with each key the environment sets taken from the
-	// environment, because in this mode the environment value is the one in
-	// effect (ptone/scion#3071). Same checks as the DB-mode handler.
-	var gcpIdentityWarning string
+	// stored value (ptone/scion#3071). Same checks as the DB-mode handler.
 	if req.DefaultGCPIdentityMode != nil || req.DefaultGCPIdentityServiceAccountID != nil {
-		envK := config.LoadEnvKoanf()
-		if !s.validateHubDefaultGCPIdentity(w, r.Context(), effectiveFileGCPIdentity(envK, raw)) {
+		if !s.validateHubDefaultGCPIdentity(w, r.Context(), effectiveFileGCPIdentity(raw)) {
 			return
 		}
-		gcpIdentityWarning = s.storedGCPIdentityPinWarning(r.Context(), envK, raw)
 	}
 
 	// Validate the hub default timezone (IANA name check) before writing.
@@ -1028,9 +1023,6 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	saveWarnings = append(saveWarnings, resourceQuantityWarnings(qWarnings)...)
 	saveWarnings = append(saveWarnings, runtimeMergeWarnings...)
-	if gcpIdentityWarning != "" {
-		saveWarnings = append(saveWarnings, gcpIdentityWarning)
-	}
 
 	// A change to the content host in effect is recorded before the write,
 	// as in database mode; if the record cannot be written, nothing is

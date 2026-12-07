@@ -228,28 +228,37 @@ func newManagedPublicURLServer(t *testing.T, bootURL, savedURL, pin string) (*Se
 	return srv, ops
 }
 
-// TestGetServerConfigDB_PinnedPublicURLNotSuperseded checks that a saved
-// public URL is not reported as superseding the bootstrap value while an
-// operator setting pins the endpoint (the pinned value wins), and is
-// reported when nothing pins it (ptone/scion#3905).
-func TestGetServerConfigDB_PinnedPublicURLNotSuperseded(t *testing.T) {
+// TestGetServerConfigDB_SavedPublicURLSupersedesBootstrapAndOmitsPinnedBy
+// checks that a saved public URL differing from bootstrap is reported as
+// superseded and that public_url_status omits pinned_by.
+func TestGetServerConfigDB_SavedPublicURLSupersedesBootstrapAndOmitsPinnedBy(t *testing.T) {
 	const bootURL, savedURL = "https://env.example.com", "https://saved.example.com"
 
 	srv, ops := newManagedPublicURLServer(t, bootURL, savedURL, "SCION_SERVER_HUB_ENDPOINT")
-	assert.False(t, publicURLSuperseded(getServerConfigDB(t, srv, ops)),
-		"a pinned public URL is not superseded by the database value")
+	rr := httptest.NewRecorder()
+	srv.handleGetServerConfigDB(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	var raw struct {
+		PublicURLStatus map[string]any `json:"public_url_status"`
+	}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &raw))
+	assert.NotContains(t, raw.PublicURLStatus, "pinned_by", "public_url_status must not emit pinned_by")
+
+	var resp ServerConfigDBResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	assert.True(t, publicURLSuperseded(resp),
+		"the saved public URL supersedes the bootstrap value")
 
 	srv, ops = newManagedPublicURLServer(t, bootURL, savedURL, "")
 	assert.True(t, publicURLSuperseded(getServerConfigDB(t, srv, ops)),
-		"without a pin the saved value supersedes the bootstrap value")
+		"the saved value supersedes the bootstrap value")
 }
 
-// TestGetServerConfigDB_PinnedPublicURLKeepsSiblingsSuperseded checks that a
-// pin drops only the public URL from the superseded endpoints keys: another
-// endpoints key the database value supersedes is still listed. The hub owns
-// this filter; the admin page shows the list as it is sent
-// (ptone/scion#4707).
-func TestGetServerConfigDB_PinnedPublicURLKeepsSiblingsSuperseded(t *testing.T) {
+// TestGetServerConfigDB_EndpointsSupersededListsAllChangedKeys checks that
+// computeSupersededKeys reports both public_url and sibling endpoints keys
+// when saved DB values differ from bootstrap.
+func TestGetServerConfigDB_EndpointsSupersededListsAllChangedKeys(t *testing.T) {
 	const bootURL = "https://env.example.com"
 	t.Setenv("HOME", t.TempDir())
 	fake := newFakeHubSettingStore()
@@ -262,16 +271,16 @@ func TestGetServerConfigDB_PinnedPublicURLKeepsSiblingsSuperseded(t *testing.T) 
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
-	srv.config.HubEndpoints = &HubEndpoints{Operator: bootURL, OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT", Public: bootURL, PublicSource: "env"}
+	srv.config.HubEndpoints = &HubEndpoints{Operator: bootURL, OperatorSource: "file", Public: bootURL, PublicSource: "file"}
 	srv.SetOperationalSettings(ops)
 
 	resp := getServerConfigDB(t, srv, ops)
-	assert.False(t, publicURLSuperseded(resp), "a pinned public URL is not superseded")
+	assert.True(t, publicURLSuperseded(resp), "saved public URL supersedes bootstrap")
 	var keys []string
 	for _, sk := range resp.SupersededKeys["endpoints"] {
 		keys = append(keys, sk.Key)
 	}
-	assert.Equal(t, []string{"image_registry"}, keys, "the other superseded endpoints key is still listed")
+	assert.ElementsMatch(t, []string{config.PublicURLKey, "image_registry"}, keys)
 }
 
 // TestPutServerConfigDB_ClearedPublicURLNotSuperseded checks that clearing
@@ -688,10 +697,6 @@ func TestGetServerConfigDB_SavedPublicURLSupersedesFileUnderSeed(t *testing.T) {
 			sk, listed := publicURLSupersededKey(getServerConfigDB(t, srv, ops))
 			require.True(t, listed, "the saved value supersedes the settings.yaml value")
 			assert.Equal(t, SupersededKey{Key: config.PublicURLKey, Source: "yaml"}, sk)
-
-			srv.config.HubEndpoints.Pin = "SCION_SERVER_HUB_ENDPOINT"
-			_, listed = publicURLSupersededKey(getServerConfigDB(t, srv, ops))
-			assert.False(t, listed, "a pinned public URL is not superseded")
 		})
 	}
 }

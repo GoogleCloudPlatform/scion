@@ -77,13 +77,8 @@ type ServerConfigDBResponse struct {
 	// merged value differs from the DB value (managed sections only).
 	SupersededKeys map[string][]SupersededKey `json:"superseded_keys,omitempty"`
 
-	// DeprecatedEnvKeys lists SCION_SERVER_* env vars that target Layer-1
-	// keys and should be migrated to SCION_SEED_* equivalents.
-	DeprecatedEnvKeys []DeprecatedEnvKeyInfo `json:"deprecated_env_keys,omitempty"`
-
-	// PublicURLStatus reports the hub endpoint in effect, where it came
-	// from, and the operator setting that pins it, if any (ptone/scion#3905).
-	// Read-only.
+	// PublicURLStatus reports the hub endpoint in effect and where it came
+	// from (ptone/scion#3905). Read-only.
 	PublicURLStatus *PublicURLStatus `json:"public_url_status,omitempty"`
 
 	// ContentURLStatus reports whether server.hub.content_url is in effect,
@@ -121,14 +116,6 @@ type ServerConfigDBResponse struct {
 type SupersededKey struct {
 	Key    string `json:"key"`
 	Source string `json:"source"` // "seed_env", "yaml", "server_env", or "default"
-}
-
-// DeprecatedEnvKeyInfo represents a SCION_SERVER_* env var that targets a
-// Layer-1 key and should be migrated to the SCION_SEED_* equivalent.
-type DeprecatedEnvKeyInfo struct {
-	EnvVar         string `json:"env_var"`
-	KoanfKey       string `json:"koanf_key"`
-	SeedEquivalent string `json:"seed_equivalent"`
 }
 
 // ServerConfigUpdateDBRequest extends the update request with optional CAS
@@ -301,19 +288,16 @@ func (s *Server) buildServerConfigDBResponse(ctx context.Context, ops *Operation
 	// Where image_registry comes from (ptone/scion#3916).
 	resp.ImageRegistryProvenance = s.imageRegistryProvenance(ctx, ops)
 
-	// Deprecated env keys (SCION_SERVER_* targeting Layer-1 keys).
-	resp.DeprecatedEnvKeys = s.computeDeprecatedEnvKeys(ops)
-
 	// Built-in profiles and runtimes the co-located broker's overlay retains
 	// (ptone/scion#5113): the overlay-level set, read-only.
 	if overlay, _, _ := s.profileRefs.target(); overlay != nil {
 		resp.RetainedBuiltinProfiles, resp.RetainedBuiltinRuntimes = overlay.RetainedState()
 	}
 
-	// The environment values of the overridden keys and whether each is in
-	// effect, compared with the unmasked view built above.
+	// The environment values of the overridden Layer-0 keys and whether each
+	// is in effect.
 	if ops.envKoanf != nil {
-		resp.EnvValues = s.dbTierEnvValues(ops.envKoanf, resp.EnvOverrides, &resp.ServerConfigResponse, dbStoredValues(fileStored, ops))
+		resp.EnvValues = s.dbTierEnvValues(ops.envKoanf, resp.EnvOverrides, dbStoredValues(fileStored))
 	}
 	// The running values of the keys start-up sets, compared with the
 	// unmasked view (ptone/scion#3722).
@@ -629,8 +613,6 @@ func (s *Server) computeSupersededKeys(ops *OperationalSettings) map[string][]Su
 		return nil
 	}
 
-	publicURLPinned := s.HubEndpoints().Pin != ""
-
 	// Load individual layers for source attribution.
 	seedEnvK := config.LoadSeedEnvKoanf()
 	serverEnvK := config.LoadEnvKoanf()
@@ -659,20 +641,6 @@ func (s *Server) computeSupersededKeys(ops *OperationalSettings) map[string][]Su
 
 		var superseded []SupersededKey
 		for key, bootstrapVal := range bootstrapMap {
-			if koanfPath := opsettings.KoanfPathFromSectionKey(sec.Name, key); opsettings.IsEnvPinnedLayer1Key(koanfPath) &&
-				koanfPath != config.PublicURLKey && ops.envOverrides[koanfPath] {
-				// A SCION_SERVER_* variable pins this key on this node, so
-				// the database value does not supersede it; the field's
-				// environment badge says so (authorized_domains,
-				// ptone/scion#6000; public_url is handled below).
-				continue
-			}
-			if sec.Name == "endpoints" && key == "public_url" && publicURLPinned {
-				// An operator setting pins the endpoint on this node, so
-				// the database value does not supersede it; the field's
-				// pinned badge says so (ptone/scion#3905).
-				continue
-			}
 			if sec.Name == "endpoints" && key == "public_url" && hasUnseededPublicURL {
 				// Startup's endpoint resolution ignores a seed value, so
 				// compare with the value from the layers it reads
@@ -1178,27 +1146,6 @@ func detectKeySource(seedEnvK, serverEnvK *koanf.Koanf, sectionName, key string)
 	return "yaml"
 }
 
-// computeDeprecatedEnvKeys returns SCION_SERVER_* env vars that target Layer-1
-// keys and should be migrated to SCION_SEED_* equivalents.
-func (s *Server) computeDeprecatedEnvKeys(ops *OperationalSettings) []DeprecatedEnvKeyInfo {
-	if ops.envKoanf == nil {
-		return nil
-	}
-	deprecated := opsettings.DetectDeprecatedServerEnv(ops.envKoanf)
-	if len(deprecated) == 0 {
-		return nil
-	}
-	result := make([]DeprecatedEnvKeyInfo, len(deprecated))
-	for i, d := range deprecated {
-		result[i] = DeprecatedEnvKeyInfo{
-			EnvVar:         d.EnvVar,
-			KoanfKey:       d.KoanfKey,
-			SeedEquivalent: d.SeedEquivalent,
-		}
-	}
-	return result
-}
-
 // handlePutServerConfigDB handles PUT /api/v1/admin/server-config
 // whenever OperationalSettings is wired (any DB driver).
 //
@@ -1549,11 +1496,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// A save that sends authorized_domains or admin_emails may not leave
 	// access settings that refuse sign-in for the saving account
 	// (ptone/scion#6000). The check reads the merged access document, so a
-	// value kept from the row counts. It always checks the lists as saved:
-	// they apply on every replica that does not pin the domain list, and
-	// on this node once its pin is removed. When this node pins the list
-	// through SCION_SERVER_*, a save that sends admin_emails is also
-	// checked against the pinned list, which applies here. Either refuses.
+	// value kept from the row counts.
 	var defaultUserRoleSent bool
 	var newDefaultUserRole string
 	if doc, ok := sectionDocs["access"]; ok {
@@ -1561,7 +1504,6 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
 		adminsSent := fp.has("admin_emails")
 		defaultRoleSent := fp.has("default_user_role")
-		pinned := slices.Contains(ops.EnvOverriddenKeys(), authorizedDomainsKey)
 		if adminsSent || domainsSent || defaultRoleSent {
 			var merged opsettings.AccessSettings
 			if err := json.Unmarshal(doc, &merged); err != nil {
@@ -1587,12 +1529,6 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				domains, admins := s.accessListsAfterDBSave(merged, false)
 				if s.rejectAuthorizedDomainsLockout(r.Context(), w, updatedBy, domains, admins) {
 					return
-				}
-				if pinned && adminsSent {
-					domains, admins = s.accessListsAfterDBSave(merged, true)
-					if s.rejectAuthorizedDomainsLockout(r.Context(), w, updatedBy, domains, admins) {
-						return
-					}
 				}
 			}
 		}

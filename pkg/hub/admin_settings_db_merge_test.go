@@ -96,14 +96,14 @@ func TestMergeSectionOnCurrent_NoRow(t *testing.T) {
 	assert.Equal(t, int64(0), rev)
 }
 
-// A seeded (non-managed) row does not carry an env-overridden key forward.
-func TestMergeSectionOnCurrent_SeededRowDropsEnvOverriddenKeys(t *testing.T) {
+// A seeded (non-managed) row carries its seeded keys forward on merge (Layer-1
+// keys are never env-overridden).
+func TestMergeSectionOnCurrent_SeededRowCarriesForward(t *testing.T) {
 	_, fakeStore, ops := newTestDBServer(t)
-	ops.envOverrides = map[string]bool{"server.github_app.private_key_path": true}
 	fakeStore.seedWithOrigin("github_app", json.RawMessage(storedGitHubApp), "seeded")
 
 	got, _ := mergeGitHubApp(t, ops, `{"server": {"github_app": {"app_id": 42}}}`)
-	assert.NotContains(t, got, "private_key_path")
+	assert.Equal(t, "/etc/ghapp/key.pem", got["private_key_path"])
 	assert.Equal(t, "https://ghe.example.com/api/v3", got["api_base_url"])
 
 	// A managed row is carried as is.

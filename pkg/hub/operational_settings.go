@@ -1230,7 +1230,7 @@ func (o *OperationalSettings) refreshThrough(ctx context.Context, writeRevision 
 	return false
 }
 
-// EnvOverriddenKeys returns the list of Layer-1 koanf keys that are overridden
+// EnvOverriddenKeys returns the list of Layer-0 koanf keys that are overridden
 // by environment variables on this node.
 func (o *OperationalSettings) EnvOverriddenKeys() []string {
 	keys := make([]string, 0, len(o.envOverrides))

@@ -15,10 +15,6 @@
 package hub
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -88,37 +84,13 @@ func fileStoredValues(vs *config.VersionedSettings) map[string]any {
 }
 
 // dbStoredValues returns, for envSavedDiffers on a DB-backed hub, the
-// settings.yaml values of the keys outside the Layer-1 sections (file) and
-// the values the managed database rows hold for Layer-1 keys. A seeded row
-// is not a saved value (start-up rewrites it from the bootstrap merge), and
-// a Layer-1 key that a managed row does not hold is not saved either.
-func dbStoredValues(file map[string]any, ops *OperationalSettings) map[string]any {
+// settings.yaml values of the Layer-0 keys (keys outside the Layer-1
+// sections). Only Layer-0 keys appear in env_overrides / env_values.
+func dbStoredValues(file map[string]any) map[string]any {
 	out := make(map[string]any, len(file))
 	for k, v := range file {
 		if !opsettings.IsLayer1Key(k) {
 			out[k] = v
-		}
-	}
-	if ops == nil {
-		return out
-	}
-	ops.mu.RLock()
-	rows := make(map[string]json.RawMessage, len(ops.cache))
-	for name, ss := range ops.cache {
-		if ss.Origin == "managed" && !ss.Malformed {
-			rows[name] = ss.Value
-		}
-	}
-	ops.mu.RUnlock()
-	for section, doc := range rows {
-		var m map[string]any
-		if err := json.Unmarshal(doc, &m); err != nil {
-			continue
-		}
-		for field, v := range m {
-			if p := opsettings.KoanfPathFromSectionKey(section, field); p != "" {
-				out[p] = v
-			}
 		}
 	}
 	return out
@@ -423,30 +395,23 @@ func fileTierEnvValues(envK *koanf.Koanf, keys []string, startup *config.V1Serve
 	return out
 }
 
-// dbTierEnvValues returns env_values for the DB-tier GET. view is the GET
-// body before secrets are masked: for Layer-1 keys it holds the value the
-// hub runs with (the snapshot, a saved database value winning over the
-// bootstrap merge). A key start-up overrides compares with the start-up
-// value (startupEnvInEffect). A Layer-1 environment value is in effect when
-// it equals the value in view; a pinned public URL is in effect, and so is
-// a key a SCION_SERVER_* variable pins (authorized_domains,
-// ptone/scion#6000). Other Layer-0 keys
-// are read at startup from the bootstrap merge, where SCION_SERVER_* is the
-// top layer, so they are in effect.
+// dbTierEnvValues returns env_values for the DB-tier GET (Layer-0 keys only).
+// A key start-up overrides compares with the start-up value
+// (startupEnvInEffect); all other Layer-0 keys are read at startup from the
+// bootstrap merge where SCION_SERVER_* is the top layer, so they are in effect.
 //
 // keys must be the response's env_overrides (already without the
 // never-API-writable keys), so the two lists never differ. stored is
 // dbStoredValues.
-func (s *Server) dbTierEnvValues(envK *koanf.Koanf, keys []string, view *ServerConfigResponse, stored map[string]any) map[string]EnvKeyValue {
+func (s *Server) dbTierEnvValues(envK *koanf.Koanf, keys []string, stored map[string]any) map[string]EnvKeyValue {
 	if len(keys) == 0 {
 		return nil
 	}
-	running, err := config.FlattenSettingsJSON(view)
-	if err != nil {
-		running = map[string]any{}
-	}
 	out := make(map[string]EnvKeyValue, len(keys))
 	for _, key := range keys {
+		if opsettings.IsLayer1Key(key) {
+			continue
+		}
 		v, masked := shownEnvValue(envK, key)
 		if masked {
 			out[key] = maskedEnvKeyValue()
@@ -454,32 +419,23 @@ func (s *Server) dbTierEnvValues(envK *koanf.Koanf, keys []string, view *ServerC
 		}
 		out[key] = EnvKeyValue{
 			Value:        v,
-			InEffect:     boolPtr(s.dbTierEnvInEffect(envK, key, running)),
+			InEffect:     boolPtr(s.dbTierEnvInEffect(envK, key)),
 			SavedDiffers: envSavedDiffers(envK, key, stored),
 		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
 
 // dbTierEnvInEffect reports, for dbTierEnvValues, whether the environment
-// value of key is the one the hub runs with.
-func (s *Server) dbTierEnvInEffect(envK *koanf.Koanf, key string, running map[string]any) bool {
+// value of a Layer-0 key is the one the hub runs with.
+func (s *Server) dbTierEnvInEffect(envK *koanf.Koanf, key string) bool {
 	if inEffect, ok := startupEnvInEffect(envK, key, s.config.StartupServerSettings); ok {
 		return inEffect
 	}
-	if !opsettings.IsLayer1Key(key) {
-		return true
-	}
-	if key == config.PublicURLKey && s.HubEndpoints().Pin != "" {
-		return true
-	}
-	if key != config.PublicURLKey && opsettings.IsEnvPinnedLayer1Key(key) {
-		// The variable pins the key on this node: the hub started with
-		// its value and keeps it whatever is saved
-		// (authorizedDomainsForSnapshot).
-		return true
-	}
-	return envValueEqualsShown(envK, key, running)
+	return true
 }
 
 // Settings keys of the hub default GCP identity pair.
@@ -488,60 +444,14 @@ const (
 	defaultGCPIdentitySAKey   = "default_gcp_identity_service_account_id"
 )
 
-// effectiveFileGCPIdentity returns the hub default GCP identity pair a
-// file-tier hub runs with after a PUT: each key from the environment when a
-// SCION_SERVER_* variable sets it (the settings loader layers the
-// environment above settings.yaml, and start-up does not override these
-// keys), else from merged, the settings.yaml document the PUT would write
-// (ptone/scion#3071). It only chooses which value to validate: it changes
-// neither what is written nor which keys the environment overrides.
-func effectiveFileGCPIdentity(envK *koanf.Koanf, merged map[string]any) opsettings.AgentDefaultsSettings {
+// effectiveFileGCPIdentity returns the hub default GCP identity pair from
+// merged, the settings.yaml document the file-tier PUT would write. Both keys
+// are Layer-1 operational settings and cannot come from SCION_SERVER_* env vars.
+func effectiveFileGCPIdentity(merged map[string]any) opsettings.AgentDefaultsSettings {
 	mode, _ := merged[defaultGCPIdentityModeKey].(string)
 	saID, _ := merged[defaultGCPIdentitySAKey].(string)
-	if envK != nil {
-		if envK.Exists(defaultGCPIdentityModeKey) {
-			mode = envK.String(defaultGCPIdentityModeKey)
-		}
-		if envK.Exists(defaultGCPIdentitySAKey) {
-			saID = envK.String(defaultGCPIdentitySAKey)
-		}
-	}
 	return opsettings.AgentDefaultsSettings{
 		DefaultGCPIdentityMode:             mode,
 		DefaultGCPIdentityServiceAccountID: saID,
 	}
-}
-
-// storedGCPIdentityPinWarning returns a save warning when the environment
-// sets a key of the hub default GCP identity pair and the pair as stored in
-// settings.yaml (merged, the document the PUT writes) would be refused on
-// its own: the save is accepted because the environment value is in effect,
-// but the stored pair applies, unchecked, once the variable is removed
-// (ptone/scion#3071). "" when the environment sets neither key or the stored
-// pair is valid. A store error while checking gives no warning (the save
-// itself passed); it is logged.
-func (s *Server) storedGCPIdentityPinWarning(ctx context.Context, envK *koanf.Koanf, merged map[string]any) string {
-	if envK == nil {
-		return ""
-	}
-	var pinned []string
-	for _, k := range []string{defaultGCPIdentityModeKey, defaultGCPIdentitySAKey} {
-		if envK.Exists(k) {
-			pinned = append(pinned, k)
-		}
-	}
-	if len(pinned) == 0 {
-		return ""
-	}
-	p := s.hubDefaultGCPIdentityProblem(ctx, effectiveFileGCPIdentity(nil, merged))
-	if p == nil {
-		return ""
-	}
-	if p.err != nil {
-		slog.Warn("PUT server-config: could not check the stored hub default GCP identity", "error", p.err)
-		return ""
-	}
-	return fmt.Sprintf("The hub default GCP identity saved in settings.yaml is not valid on its own (%s: %s). "+
-		"It is accepted because the environment sets %s on this node, and it would apply when that variable is removed.",
-		p.field, p.msg, strings.Join(pinned, " and "))
 }

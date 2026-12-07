@@ -167,7 +167,6 @@ func mergeSectionOnCurrentWith(ctx context.Context, ops *OperationalSettings, se
 		}
 		baseRev = row.Revision
 		if row.Origin != "managed" {
-			dropEnvOverriddenSectionKeys(base, section, ops.EnvOverriddenKeys())
 			if opts.seededBase != nil {
 				opts.seededBase(base)
 			}
@@ -177,7 +176,6 @@ func mergeSectionOnCurrentWith(ctx context.Context, ops *OperationalSettings, se
 			if nb := opts.noRowBase(ops); nb != nil {
 				base = nb
 			}
-			dropEnvOverriddenSectionKeys(base, section, ops.EnvOverriddenKeys())
 		}
 	default:
 		return nil, 0, fmt.Errorf("reading current %s row: %w", section, err)
@@ -631,72 +629,6 @@ func sectionKeyKoanfPath(section, key string) string {
 		}
 	}
 	return ""
-}
-
-// dropEnvOverriddenSectionKeys removes the stored keys of a section whose
-// koanf key is overridden by a node-local env var. In a deep-merge section
-// an env var can pin a nested key (SCION_SERVER_TELEMETRY_CLOUD_ENABLED
-// pins telemetry.cloud.enabled); only that nested key is removed, and the
-// object holding it keeps its other keys. This holds for an entry of a
-// free-form map too: a pin on telemetry.cloud.headers.<name> removes only
-// that header, although a sent map replaces the stored one whole. A map
-// key that contains a dot cannot be named by a koanf path, so it is never
-// removed this way.
-func dropEnvOverriddenSectionKeys(base map[string]json.RawMessage, section string, envKeys []string) {
-	if len(envKeys) == 0 {
-		return
-	}
-	env := make(map[string]bool, len(envKeys))
-	for _, k := range envKeys {
-		env[k] = true
-	}
-	for key := range base {
-		if p := sectionKeyKoanfPath(section, key); p != "" && env[p] {
-			delete(base, key)
-		}
-	}
-	if !deepMergeSections[section] {
-		return
-	}
-	for key := range base {
-		kp := sectionKeyKoanfPath(section, key)
-		if kp == "" {
-			continue
-		}
-		subPrefix := kp + "."
-		for _, k := range envKeys {
-			rest, ok := strings.CutPrefix(k, subPrefix)
-			if !ok || rest == "" {
-				continue
-			}
-			deleteNestedKey(base, append([]string{key}, strings.Split(rest, ".")...))
-		}
-	}
-}
-
-// deleteNestedKey removes the key at path (two or more elements) from the
-// objects nested in obj, leaving its parent objects in place. Nothing
-// changes when a parent along the path is missing or not an object.
-func deleteNestedKey(obj map[string]json.RawMessage, path []string) {
-	v, ok := obj[path[0]]
-	if !ok || !isJSONObject(v) {
-		return
-	}
-	var child map[string]json.RawMessage
-	if err := json.Unmarshal(v, &child); err != nil || child == nil {
-		return
-	}
-	if len(path) == 2 {
-		if _, ok := child[path[1]]; !ok {
-			return
-		}
-		delete(child, path[1])
-	} else {
-		deleteNestedKey(child, path[1:])
-	}
-	if b, err := json.Marshal(child); err == nil {
-		obj[path[0]] = b
-	}
 }
 
 // githubAppPresence returns the presence of the server.github_app object in
