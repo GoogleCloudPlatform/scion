@@ -117,7 +117,6 @@ type GCPAuditSink interface {
 	LogGCPTokenEvent(ctx context.Context, e *GCPTokenEvent) error
 	LogGCSLinkFetchEvent(ctx context.Context, e *GCSLinkFetchEvent) error
 	LogGCPServiceAccountEvent(ctx context.Context, e *GCPServiceAccountAuditEvent) error
-	ActorFromContext(ctx context.Context) GCPAuditActor
 }
 
 // LogGCPTokenGeneration logs a GCP token generation event.
