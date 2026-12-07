@@ -561,7 +561,8 @@ func TestGCSLink_RealSource_MintFailureSurfacesEagerly(t *testing.T) {
 	gen := &fakeGCSTokenGenerator{failMint: true}
 	srv := &Server{gcpTokenGenerator: gen}
 
-	_, release, err := srv.gcsObjectSourceFor(context.Background(), "sa@test.iam.gserviceaccount.com")
+	svc := srv.gcpSvc()
+	_, release, err := svc.gcsObjectSourceFor(context.Background(), "sa@test.iam.gserviceaccount.com")
 	release()
 	require.Error(t, err)
 	require.Equal(t, 1, gen.mintCount())
@@ -663,7 +664,8 @@ func gcsConcurrentSourceCalls(t *testing.T, srv *Server, email string, n int, ct
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), ctxTimeout)
 			defer cancel()
-			_, release, err := srv.gcsObjectSourceFor(ctx, email)
+			svc := srv.gcpSvc()
+			_, release, err := svc.gcsObjectSourceFor(ctx, email)
 			release()
 			results[i] = err
 		}(i)
@@ -2317,5 +2319,5 @@ func TestGCSLink_NewBaseTransport_ClonesRealDefaultTransport(t *testing.T) {
 func TestGCSLink_RequestDeadlineProductionValue(t *testing.T) {
 	require.Equal(t, 60*time.Second, gcsLinkRequestDeadline, "the request deadline must be exactly 60s")
 	f := newGCSFixture(t)
-	require.Equal(t, 60*time.Second, gcsLinkEffectiveRequestDeadline(f.srv))
+	require.Equal(t, 60*time.Second, gcsLinkEffectiveRequestDeadline(gcpDeps{s: f.srv}.GCSLink()))
 }

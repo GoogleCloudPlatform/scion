@@ -41,6 +41,19 @@ type GCPConfig struct {
 	GCPMintCapPerProject int
 }
 
+// GCSLinkRuntime is a per-call value snapshot of the six Server.gcsLink*
+// fields consumed by the gs:// link proxy (design §3.5). Sem is a channel
+// value so copying shares the underlying semaphore; test-only overrides stay
+// test-only with no production writers.
+type GCSLinkRuntime struct {
+	BaseTransport           *http.Transport
+	RateLimiter             *GCPTokenRateLimiter
+	Sem                     chan struct{}
+	SourceFactory           gcsSourceFactory
+	RequestDeadlineOverride time.Duration
+	EndpointOverride        string
+}
+
 // EmbeddedBrokerView is a per-call copy of the server's embedded broker state.
 // IDs contains only server-recorded embedded broker IDs (never writable broker
 // labels).
@@ -142,6 +155,7 @@ type gcpServiceDeps interface {
 	Store() store.Store
 	Authz() gcpAuthz
 	Callers() hubdeps.Callers
+	TokenGenerator() gcpclient.GCPTokenGenerator
 	IAMAdmin() gcpclient.GCPServiceAccountAdmin
 	Config() GCPConfig
 	ExperimentEnabled(name string) bool
@@ -174,6 +188,17 @@ type gcpServiceDeps interface {
 	// Server-owned GCP caches (state stays on *Server per design §3.5)
 	WIRoleMembers() *wiRoleMembersCache
 	HubSAMappingCache() *hubSAMappingViewCache
+
+	// GCS link proxy (state stays on *Server per design §3.5; helpers stay in hub)
+	GCSLink() GCSLinkRuntime
+	CanUserReadMessage(ctx context.Context, user Identity, msg *store.Message) bool
+	SetUntrustedContentHeaders(w http.ResponseWriter)
+	AgentCloudRunNativelyAssigned(ctx context.Context, agent *store.Agent) (bool, error)
+	// AdmissibleGCPServiceAccount and AuthorizeGCSLinkServiceAccountUse are
+	// temporary P2d->P2b bridges until handlers_gcp_identity.go and
+	// handlers_gcp_identity_mint_authority.go convert to gcpService.
+	AdmissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error)
+	AuthorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool
 }
 
 // gcpService holds GCP identity and quota handlers decoupled from *Server via

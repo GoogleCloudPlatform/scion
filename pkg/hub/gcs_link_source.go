@@ -144,8 +144,11 @@ func newGCSLinkBaseTransport() *http.Transport {
 // the returned release func when the caller is done with it, so a hung mint
 // is bounded by the same ctx as the rest of the request, and two requests
 // for different SAs can never share, or be confused about, a token.
-func (s *Server) gcsObjectSourceFor(ctx context.Context, saEmail string) (gcsObjectSource, func(), error) {
-	gen := s.gcpTokenGenerator
+func (s *gcpService) gcsObjectSourceFor(ctx context.Context, saEmail string) (gcsObjectSource, func(), error) {
+	if s == nil || s.d == nil {
+		return nil, func() {}, errGCSLinkNoTokenGenerator
+	}
+	gen := s.d.TokenGenerator()
 	if gen == nil {
 		return nil, func() {}, errGCSLinkNoTokenGenerator
 	}
@@ -158,7 +161,8 @@ func (s *Server) gcsObjectSourceFor(ctx context.Context, saEmail string) (gcsObj
 		TokenType:   tok.TokenType,
 		Expiry:      time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second),
 	})
-	httpClient := &http.Client{Transport: &oauth2.Transport{Source: ts, Base: s.gcsLinkBaseTransport}}
+	rt := s.d.GCSLink()
+	httpClient := &http.Client{Transport: &oauth2.Transport{Source: ts, Base: rt.BaseTransport}}
 	// WithoutAuthentication prevents storage.NewClient from running its own
 	// ADC detection (reading GOOGLE_APPLICATION_CREDENTIALS or the
 	// well-known file, and probing metadata.OnGCE) and from attaching any
@@ -167,8 +171,8 @@ func (s *Server) gcsObjectSourceFor(ctx context.Context, saEmail string) (gcsObj
 	// precedence for every actual request; nothing here ever reads or holds
 	// the hub's own credential.
 	clientOpts := []option.ClientOption{option.WithHTTPClient(httpClient), option.WithoutAuthentication()}
-	if s.gcsLinkEndpointOverride != "" {
-		clientOpts = append(clientOpts, option.WithEndpoint(s.gcsLinkEndpointOverride))
+	if rt.EndpointOverride != "" {
+		clientOpts = append(clientOpts, option.WithEndpoint(rt.EndpointOverride))
 	}
 	client, err := storage.NewClient(ctx, clientOpts...)
 	if err != nil {
@@ -178,13 +182,13 @@ func (s *Server) gcsObjectSourceFor(ctx context.Context, saEmail string) (gcsObj
 }
 
 // gcsLinkEffectiveRequestDeadline is the whole-request deadline actually
-// used for s: s.gcsLinkRequestDeadlineOverride if a test has set one, else
+// used for rt: rt.RequestDeadlineOverride if a test has set one, else
 // the production constant gcsLinkRequestDeadline. A test needs to pin a
 // short deadline (e.g. to bound how long it waits for a stalled response
 // write, or a hung mint) without changing the production default.
-func gcsLinkEffectiveRequestDeadline(s *Server) time.Duration {
-	if s.gcsLinkRequestDeadlineOverride > 0 {
-		return s.gcsLinkRequestDeadlineOverride
+func gcsLinkEffectiveRequestDeadline(rt GCSLinkRuntime) time.Duration {
+	if rt.RequestDeadlineOverride > 0 {
+		return rt.RequestDeadlineOverride
 	}
 	return gcsLinkRequestDeadline
 }

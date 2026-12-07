@@ -106,6 +106,13 @@ func (d gcpDeps) Callers() hubdeps.Callers {
 	return baseDeps{}
 }
 
+func (d gcpDeps) TokenGenerator() gcpclient.GCPTokenGenerator {
+	if d.s == nil || d.s.gcpTokenGenerator == nil {
+		return nil
+	}
+	return d.s.gcpTokenGenerator
+}
+
 func (d gcpDeps) IAMAdmin() gcpclient.GCPServiceAccountAdmin {
 	if d.s == nil || d.s.gcpIAMAdmin == nil {
 		return nil
@@ -346,6 +353,55 @@ func (d gcpDeps) HubSAMappingCache() *hubSAMappingViewCache {
 	return &d.s.hubSAMappingCache
 }
 
+func (d gcpDeps) GCSLink() GCSLinkRuntime {
+	if d.s == nil {
+		return GCSLinkRuntime{}
+	}
+	return GCSLinkRuntime{
+		BaseTransport:           d.s.gcsLinkBaseTransport,
+		RateLimiter:             d.s.gcsLinkRateLimiter,
+		Sem:                     d.s.gcsLinkSem,
+		SourceFactory:           d.s.gcsLinkSourceFactory,
+		RequestDeadlineOverride: d.s.gcsLinkRequestDeadlineOverride,
+		EndpointOverride:        d.s.gcsLinkEndpointOverride,
+	}
+}
+
+func (d gcpDeps) CanUserReadMessage(ctx context.Context, user Identity, msg *store.Message) bool {
+	if d.s == nil || d.s.store == nil || user == nil || msg == nil {
+		return false
+	}
+	return d.s.canUserReadMessage(ctx, user, msg)
+}
+
+func (d gcpDeps) SetUntrustedContentHeaders(w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	setUntrustedContentHeaders(w.Header(), untrustedContentSandboxCSP)
+}
+
+func (d gcpDeps) AgentCloudRunNativelyAssigned(ctx context.Context, agent *store.Agent) (bool, error) {
+	if d.s == nil || d.s.store == nil {
+		return false, errGCPServiceUnavailable
+	}
+	return d.s.agentCloudRunNativelyAssigned(ctx, agent)
+}
+
+func (d gcpDeps) AdmissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error) {
+	if d.s == nil || d.s.store == nil {
+		return nil, errGCPServiceUnavailable
+	}
+	return d.s.admissibleGCPServiceAccount(ctx, gcpID, agentProjectID, agentBrokerID)
+}
+
+func (d gcpDeps) AuthorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeGCSLinkServiceAccountUse(ctx, sender, sa)
+}
+
 func (s *Server) gcpSvc() gcpService {
 	return newGCPService(gcpDeps{s: s})
 }
@@ -431,4 +487,11 @@ func (s *Server) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBroker
 func (s *Server) projectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
 	svc := s.gcpSvc()
 	return svc.projectDefaultPassthroughAllowed(ctx, r, runtimeBrokerID, projectID, agentName, profileName)
+}
+
+// gcs_link.go forwarder (staying caller: server.go route)
+
+func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
+	svc := s.gcpSvc()
+	svc.handleGCSObject(w, r)
 }

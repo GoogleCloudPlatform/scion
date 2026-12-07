@@ -342,11 +342,18 @@ func bodyReferencesGCSURI(body, bucket, object string) bool {
 // own regardless of whether it is also caught here first. This early guard
 // exists to skip the store round-trip for a message that plainly cannot be
 // agent-sent, not to add an independent security boundary.
-func (s *Server) resolveSenderAgent(ctx context.Context, msg *store.Message) *store.Agent {
+func (s *gcpService) resolveSenderAgent(ctx context.Context, msg *store.Message) *store.Agent {
+	if s == nil || s.d == nil || msg == nil {
+		return nil
+	}
+	st := s.d.Store()
+	if st == nil {
+		return nil
+	}
 	if !strings.HasPrefix(msg.Sender, "agent:") || msg.SenderID == "" {
 		return nil
 	}
-	agent, err := s.store.GetAgent(ctx, msg.SenderID)
+	agent, err := st.GetAgent(ctx, msg.SenderID)
 	if err != nil || agent == nil {
 		return nil
 	}
@@ -372,15 +379,18 @@ func (s *Server) resolveSenderAgent(ctx context.Context, msg *store.Message) *st
 // (agentCloudRunNativelyAssigned) answers GCSLinkReasonNativeIdentity: the
 // hub mints nothing with its account. The caller answers every one of them
 // with the same not-found response.
-func (s *Server) resolveCurrentSA(ctx context.Context, agent *store.Agent) (*store.GCPServiceAccount, GCSLinkFetchReason) {
-	if agent.AppliedConfig == nil || agent.AppliedConfig.GCPIdentity == nil {
+func (s *gcpService) resolveCurrentSA(ctx context.Context, agent *store.Agent) (*store.GCPServiceAccount, GCSLinkFetchReason) {
+	if s == nil || s.d == nil {
+		return nil, GCSLinkReasonSALookupFailed
+	}
+	if agent == nil || agent.AppliedConfig == nil || agent.AppliedConfig.GCPIdentity == nil {
 		return nil, GCSLinkReasonNoSA
 	}
 	gcpID := agent.AppliedConfig.GCPIdentity
 	if gcpID.MetadataMode != store.GCPMetadataModeAssign || gcpID.ServiceAccountID == "" || gcpID.ServiceAccountEmail == "" {
 		return nil, GCSLinkReasonNoSA
 	}
-	native, err := s.agentCloudRunNativelyAssigned(ctx, agent)
+	native, err := s.d.AgentCloudRunNativelyAssigned(ctx, agent)
 	if err != nil {
 		slog.WarnContext(ctx, "gcs link: checking the agent's Cloud Run identity failed",
 			"agent_id", agent.ID, "error", err)
@@ -389,7 +399,7 @@ func (s *Server) resolveCurrentSA(ctx context.Context, agent *store.Agent) (*sto
 	if native {
 		return nil, GCSLinkReasonNativeIdentity
 	}
-	sa, err := s.admissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
+	sa, err := s.d.AdmissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
 	switch {
 	case err == nil:
 		return sa, ""
@@ -552,7 +562,7 @@ func gcsWriteDeny(w http.ResponseWriter, status int) {
 
 // handleGCSObject handles GET /api/v1/gcs/object. See the package-level
 // doc comment above for the step numbering this function follows.
-func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
+func (s *gcpService) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	reqCtx := r.Context()
 
@@ -562,8 +572,10 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	emitAudit := func() {
 		event.Status = status
 		event.DurationMS = time.Since(start).Milliseconds()
-		if s.auditLogger != nil {
-			_ = s.auditLogger.LogGCSLinkFetchEvent(reqCtx, event)
+		if s != nil && s.d != nil {
+			if audit := s.d.Audit(); audit != nil {
+				_ = audit.LogGCSLinkFetchEvent(reqCtx, event)
+			}
 		}
 	}
 	deny := func(reason GCSLinkFetchReason, code int) {
@@ -591,14 +603,18 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 
 	// Step 1: feature availability. A configured token generator is required;
 	// if missing, deny with the uniform not-available response.
-	if s.gcpTokenGenerator == nil {
+	if s == nil || s.d == nil || s.d.TokenGenerator() == nil {
 		deny(GCSLinkReasonFeatureOff, http.StatusNotFound)
 		return
 	}
 
 	// Step 2: caller must be a user identity — never an agent token, and
 	// never unauthenticated.
-	user := GetUserIdentityFromContext(reqCtx)
+	callers := s.d.Callers()
+	var user UserIdentity
+	if callers != nil {
+		user = callers.User(reqCtx)
+	}
 	if user == nil {
 		deny(GCSLinkReasonNotUser, http.StatusNotFound)
 		return
@@ -618,25 +634,31 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	event.Object = object
 
 	// Step 4: per-user rate limit, then the global concurrency slot.
-	if s.gcsLinkRateLimiter != nil && !s.gcsLinkRateLimiter.Allow(user.ID()) {
+	rt := s.d.GCSLink()
+	if rt.RateLimiter != nil && !rt.RateLimiter.Allow(user.ID()) {
 		deny(GCSLinkReasonRateLimited, http.StatusTooManyRequests)
 		return
 	}
-	if s.gcsLinkSem != nil {
+	if rt.Sem != nil {
 		select {
-		case s.gcsLinkSem <- struct{}{}:
-			defer func() { <-s.gcsLinkSem }()
+		case rt.Sem <- struct{}{}:
+			defer func() { <-rt.Sem }()
 		default:
 			deny(GCSLinkReasonRateLimited, http.StatusTooManyRequests)
 			return
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(reqCtx, gcsLinkEffectiveRequestDeadline(s))
+	ctx, cancel := context.WithTimeout(reqCtx, gcsLinkEffectiveRequestDeadline(rt))
 	defer cancel()
 
 	// Step 5: message lookup.
-	msg, err := s.store.GetMessage(ctx, messageID)
+	st := s.d.Store()
+	if st == nil {
+		deny(GCSLinkReasonMessageNotFound, http.StatusNotFound)
+		return
+	}
+	msg, err := st.GetMessage(ctx, messageID)
 	if err != nil {
 		deny(GCSLinkReasonMessageNotFound, http.StatusNotFound)
 		return
@@ -644,7 +666,7 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	event.ConversationID = msg.ConversationID
 
 	// Step 6: message visibility, including the web-chat soft-delete flag.
-	if !s.canUserReadMessage(ctx, user, msg) {
+	if !s.d.CanUserReadMessage(ctx, user, msg) {
 		deny(GCSLinkReasonMessageNotReadable, http.StatusNotFound)
 		return
 	}
@@ -679,7 +701,7 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	// the account's parent ceiling for the stored sender, then actAs on the
 	// recorded source in enforce mode (authorizeGCSLinkServiceAccountUse).
 	// A refusal answers the same not-found response.
-	if !s.authorizeGCSLinkServiceAccountUse(ctx, sender, sa) {
+	if !s.d.AuthorizeGCSLinkServiceAccountUse(ctx, sender, sa) {
 		deny(GCSLinkReasonSAUseNotAuthorized, http.StatusNotFound)
 		return
 	}
@@ -687,7 +709,7 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 
 	// Step 10: mint / client for sa. This is the first point that talks to
 	// GCP at all — every check above it is a store lookup or pure function.
-	factory := s.gcsLinkSourceFactory
+	factory := s.d.GCSLink().SourceFactory
 	if factory == nil {
 		factory = s.gcsObjectSourceFor
 	}
@@ -752,7 +774,7 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(attrs.Size, 10))
 	w.Header().Set("Content-Disposition", gcsContentDisposition(gcsObjectBasename(object)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	setUntrustedContentHeaders(w.Header(), untrustedContentSandboxCSP)
+	s.d.SetUntrustedContentHeaders(w)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Scion-Gcs-Generation", strconv.FormatInt(attrs.Generation, 10))
 

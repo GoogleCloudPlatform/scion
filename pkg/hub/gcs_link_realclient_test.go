@@ -102,7 +102,8 @@ func TestGCSLink_RealSource_PerRequestTokenNoCrossSAReuse(t *testing.T) {
 		gcsLinkEndpointOverride: ts.URL,
 	}
 
-	sourceA, releaseA, err := srv.gcsObjectSourceFor(context.Background(), "sa-a@test.iam.gserviceaccount.com")
+	svc := srv.gcpSvc()
+	sourceA, releaseA, err := svc.gcsObjectSourceFor(context.Background(), "sa-a@test.iam.gserviceaccount.com")
 	require.NoError(t, err)
 	_, err = sourceA.Attrs(context.Background(), "bkt", "o.txt")
 	require.NoError(t, err)
@@ -113,7 +114,7 @@ func TestGCSLink_RealSource_PerRequestTokenNoCrossSAReuse(t *testing.T) {
 	require.True(t, ok, "expected a mint call for sa-a")
 	require.Equal(t, wantScopes, callA.scopes, "the production mint must request exactly the read-only scope, never a wider one")
 
-	sourceB, releaseB, err := srv.gcsObjectSourceFor(context.Background(), "sa-b@test.iam.gserviceaccount.com")
+	sourceB, releaseB, err := svc.gcsObjectSourceFor(context.Background(), "sa-b@test.iam.gserviceaccount.com")
 	require.NoError(t, err)
 	_, err = sourceB.Attrs(context.Background(), "bkt", "o.txt")
 	require.NoError(t, err)

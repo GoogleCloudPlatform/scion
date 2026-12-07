@@ -1139,19 +1139,21 @@ func TestResolveCurrentSA_CloudRunNativeIdentity(t *testing.T) {
 	f := newGCPMintFixture(t, "crgcs")
 	f.attachCRBroker(t, crProfile(time.Now()))
 
+	svc := f.Server.gcpSvc()
+
 	setCloudRunNativeIdentity(t, f.Server, false)
-	sa, reason := f.Server.resolveCurrentSA(ctx, f.getAgent(t))
+	sa, reason := svc.resolveCurrentSA(ctx, f.getAgent(t))
 	require.NotNil(t, sa, "baseline: the account resolves")
 	assert.Empty(t, reason)
 
 	setCloudRunNativeIdentity(t, f.Server, true)
-	sa, reason = f.Server.resolveCurrentSA(ctx, f.getAgent(t))
+	sa, reason = svc.resolveCurrentSA(ctx, f.getAgent(t))
 	assert.Nil(t, sa)
 	assert.Equal(t, GCSLinkReasonNativeIdentity, reason)
 
 	setCloudRunNativeIdentity(t, f.Server, false)
 	require.NoError(t, f.Store.SetAgentNativeCloudRun(ctx, f.AgentID, true))
-	sa, reason = f.Server.resolveCurrentSA(ctx, f.getAgent(t))
+	sa, reason = svc.resolveCurrentSA(ctx, f.getAgent(t))
 	assert.Nil(t, sa)
 	assert.Equal(t, GCSLinkReasonNativeIdentity, reason, "the recorded decision alone gates it")
 }
@@ -1165,7 +1167,8 @@ func TestResolveCurrentSA_CloudRunLookupError(t *testing.T) {
 	f.attachCRBroker(t, crProfile(time.Now()))
 	setCloudRunNativeIdentity(t, srv, true)
 	fault.Arm()
-	sa, reason := srv.resolveCurrentSA(context.Background(), f.getAgent(t))
+	svc := srv.gcpSvc()
+	sa, reason := svc.resolveCurrentSA(context.Background(), f.getAgent(t))
 	assert.Nil(t, sa)
 	assert.Equal(t, GCSLinkReasonSALookupFailed, reason)
 }
