@@ -409,16 +409,15 @@ var asyncStartPhaseReadAllowlist = map[string]int{
 	// Suspend and stop-all gates (not start-branch selectors): allow
 	// overriding an in-flight idle auto-suspend claim even after the
 	// container reported stopping.
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseRunning) && !idleSuspending {":                              1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseSuspended) {":                                               1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase == string(state.PhaseProvisioning) {":                                            1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: isBrokerQuotaCountedPhase(agent.Phase) && agent.DeletedAt.IsZero() && !deletionActive(agent) {": 1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: newPhase = agent.Phase":                                                                         2,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: startFromRest = !isBrokerQuotaCountedPhase(agent.Phase)":                                        1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: statusUpdate.Phase = agent.Phase":                                                               1,
-	"handlers_agent_lifecycle.go:handleStopAllAgents: if agent.Phase != string(state.PhaseRunning) && !wasIdleSuspending {":                            1,
-	"handlers_agent_lifecycle.go:handleStopAllAgents: if startInFlightPhase(agent.Phase) {":                                                            1,
-	"handlers_agent_lifecycle.go:updateAgentStatus: oldPhase := agent.Phase":                                                                           1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseRunning) && !idleSuspending {":   1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseSuspended) {":                    1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase == string(state.PhaseProvisioning) {":                 1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: newPhase = agent.Phase":                                              2,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: startFromRest = !isBrokerQuotaCountedPhase(agent.Phase)":             1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: statusUpdate.Phase = agent.Phase":                                    1,
+	"handlers_agent_lifecycle.go:handleStopAllAgents: if agent.Phase != string(state.PhaseRunning) && !wasIdleSuspending {": 1,
+	"handlers_agent_lifecycle.go:handleStopAllAgents: if startInFlightPhase(agent.Phase) {":                                 1,
+	"handlers_agent_lifecycle.go:updateAgentStatus: oldPhase := agent.Phase":                                                1,
 	// Pre-action snapshots for third-party notice dedup (ptone/scion#8695)
 	// and forced-suspend audit; not start-path selectors.
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason":                            1,
@@ -435,8 +434,6 @@ var asyncStartPhaseReadAllowlist = map[string]int{
 	// Stored phase checks for IfPhase: agent.Phase provisional PhaseStarting write (ptone/scion#2028 CE-2).
 	"start_dispatch.go:beginStartDispatch: (agent.Phase == string(state.PhaseRunning) && agent.ContainerStatus == \"created\" && agent.LastSeen.IsZero())": 1,
 	"start_dispatch.go:beginStartDispatch: IfPhase: agent.Phase,":                                                                                          1,
-	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseCreated) ||":                                                                   1,
-	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseProvisioning) ||":                                                              1,
 	"start_dispatch.go:beginStartDispatch: needsStarting := !isBrokerQuotaCountedPhase(agent.Phase) ||":                                                    1,
 	"start_dispatch.go:beginStartDispatch: priorPhase: agent.Phase,":                                                                                       1,
 }

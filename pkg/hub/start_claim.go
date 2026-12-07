@@ -1395,23 +1395,32 @@ func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, opts 
 			if !brokerReserved && !projectReserved {
 				return
 			}
-			var cond store.AgentReleaseCond
-			if claimID != "" {
-				cond = store.AgentReleaseCond{
-					ExpectedRunID:   agent.RunID,
-					ExpectedClaimID: claimID,
-				}
-			} else {
-				// Direct-constructed test server with start claims off (V2-4a):
-				// never pass empty ExpectedClaimID.
-				cond = store.AgentReleaseCond{
-					ExpectedRunID:    agent.RunID,
-					NoStartKindClaim: true,
-					NotCounted:       true,
-				}
-			}
 			qctx, cancel := context.WithTimeout(context.WithoutCancel(rctx), startDispatchRollbackTimeout)
 			defer cancel()
+			countPreDispatch := !s.launchCommitQuotaAllowed(qctx)
+			var cond store.AgentReleaseCond
+			if claimID != "" {
+				// Uniform locked-row rule (ptone/scion#2028 PR 2 L1): evaluate
+				// NotCountedPhase on the locked DB row so an out-of-band
+				// PhaseRunning heartbeat landing before rollback keeps its slot.
+				cond = store.AgentReleaseCond{
+					ExpectedRunID:      agent.RunID,
+					ExpectedClaimID:    claimID,
+					NotCountedPhase:    true,
+					LegacyRunningGrace: legacyRunningCreatedGrace,
+					CountPreDispatch:   countPreDispatch,
+				}
+			} else {
+				// Direct-constructed test server with start claims off (V2-4a/b):
+				// never pass empty ExpectedClaimID.
+				cond = store.AgentReleaseCond{
+					ExpectedRunID:      agent.RunID,
+					NoStartKindClaim:   true,
+					NotCounted:         true,
+					LegacyRunningGrace: legacyRunningCreatedGrace,
+					CountPreDispatch:   countPreDispatch,
+				}
+			}
 			if brokerReserved {
 				_, _ = s.releaseBrokerQuotaIf(qctx, agent, cond)
 				brokerReserved = false

@@ -163,8 +163,6 @@ var errStartingWrite = errors.New("record starting phase before dispatch")
 // (reconcileMinReservationAge) is the backstop.
 func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*startDispatch, error) {
 	needsStarting := !isBrokerQuotaCountedPhase(agent.Phase) ||
-		agent.Phase == string(state.PhaseCreated) ||
-		agent.Phase == string(state.PhaseProvisioning) ||
 		(agent.Phase == string(state.PhaseRunning) && agent.ContainerStatus == "created" && agent.LastSeen.IsZero())
 	reserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
 	if err != nil {
@@ -181,16 +179,21 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 		// skips ReleaseAgentStart).
 		if reserved {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			countPreDispatch := !s.launchCommitQuotaAllowed(rctx)
 			cond := store.AgentReleaseCond{
-				ExpectedRunID:    agent.RunID,
-				NoStartKindClaim: true,
-				NotCounted:       true,
+				ExpectedRunID:      agent.RunID,
+				NoStartKindClaim:   true,
+				NotCounted:         true,
+				LegacyRunningGrace: legacyRunningCreatedGrace,
+				CountPreDispatch:   countPreDispatch,
 			}
 			if claimID := startClaimIDFromContext(ctx); claimID != "" {
 				cond = store.AgentReleaseCond{
-					ExpectedRunID:   agent.RunID,
-					ExpectedClaimID: claimID,
-					NotCountedPhase: true,
+					ExpectedRunID:      agent.RunID,
+					ExpectedClaimID:    claimID,
+					NotCountedPhase:    true,
+					LegacyRunningGrace: legacyRunningCreatedGrace,
+					CountPreDispatch:   countPreDispatch,
 				}
 			}
 			_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
@@ -256,6 +259,10 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 			}
 			if canRelease && (reserved || projectReserved) {
 				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+				if cond.NotCounted || cond.NotCountedPhase {
+					cond.LegacyRunningGrace = legacyRunningCreatedGrace
+					cond.CountPreDispatch = !s.launchCommitQuotaAllowed(rctx)
+				}
 				if reserved {
 					_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
 				}
@@ -435,16 +442,21 @@ func (d *startDispatch) rollback(ctx context.Context) {
 	allowInClaimDeleteRelease := claimID != "" && d.marked && phaseMismatched && d.s.deleteHoldsRow(ctx, d.agent.ID)
 	canRelease := (phaseRestored && (claimID == "" || d.marked)) || allowInClaimDeleteRelease
 	if canRelease && (d.reserved || d.projectReserved) {
+		countPreDispatch := !d.s.launchCommitQuotaAllowed(ctx)
 		cond := store.AgentReleaseCond{
-			ExpectedRunID:    d.agent.RunID,
-			NoStartKindClaim: true,
-			NotCounted:       true,
+			ExpectedRunID:      d.agent.RunID,
+			NoStartKindClaim:   true,
+			NotCounted:         true,
+			LegacyRunningGrace: legacyRunningCreatedGrace,
+			CountPreDispatch:   countPreDispatch,
 		}
 		if claimID != "" {
 			cond = store.AgentReleaseCond{
-				ExpectedRunID:   d.agent.RunID,
-				ExpectedClaimID: claimID,
-				NotCountedPhase: !allowInClaimDeleteRelease,
+				ExpectedRunID:      d.agent.RunID,
+				ExpectedClaimID:    claimID,
+				NotCountedPhase:    !allowInClaimDeleteRelease,
+				LegacyRunningGrace: legacyRunningCreatedGrace,
+				CountPreDispatch:   countPreDispatch,
 			}
 		}
 		if d.reserved {

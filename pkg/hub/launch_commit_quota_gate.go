@@ -1,0 +1,148 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+)
+
+// The fleet-wide rollout gate for launch-commit quota reservation
+// (ptone/scion#2028). Create-time reservations for non-managed agents and
+// pre-dispatch capacity counting (created/provisioning) stay active until
+// every live hub instance in hub_instances advertises
+// api.HubInstanceFeatureLaunchCommitQuotaV1, proving that every replica
+// reserves broker and project quota inside createUnderClaim before dispatch.
+//
+// Request paths use a 30-second TTL cache (launchCommitQuotaAllowed) so steady
+// traffic does not read hub_instances on every request; startup and hourly
+// quota reconciliation read synchronously (launchCommitQuotaAllowedFresh).
+// The gate fails closed (false) on any store read error, unreadable stats,
+// any live row lacking launch_commit_quota_v1, or zero live rows when this
+// server's hub-instance registry loop is active.
+
+const (
+	launchCommitQuotaGateTTL         = 30 * time.Second
+	launchCommitQuotaGateReadTimeout = 5 * time.Second
+)
+
+type launchCommitQuotaGate struct {
+	mu          sync.Mutex
+	value       bool
+	refreshedAt time.Time
+}
+
+// launchCommitQuotaGateNow is the gate's clock (tests replace it).
+var launchCommitQuotaGateNow = time.Now
+
+// hubInstanceRegistryActive reports whether this server started its
+// hub-instance registry loop (real single-node or HA Hub, as opposed to a
+// unit/integration test server created without StartBackgroundServices).
+func (s *Server) hubInstanceRegistryActive() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	active := s.hubInstanceRegistryStop != nil
+	s.mu.Unlock()
+	return active
+}
+
+// launchCommitQuotaAllowed reports whether every live hub instance advertises
+// api.HubInstanceFeatureLaunchCommitQuotaV1, using a 30-second TTL cache.
+func (s *Server) launchCommitQuotaAllowed(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	g := &s.launchCommitQuotaGate
+	g.mu.Lock()
+	if !g.refreshedAt.IsZero() && launchCommitQuotaGateNow().Sub(g.refreshedAt) < launchCommitQuotaGateTTL {
+		val := g.value
+		g.mu.Unlock()
+		return val
+	}
+	g.mu.Unlock()
+	return s.launchCommitQuotaAllowedFresh(ctx)
+}
+
+// launchCommitQuotaAllowedFresh bypasses the TTL cache, reads hub_instances
+// synchronously, updates the cache on a clean read, and fails closed (false)
+// on any error.
+func (s *Server) launchCommitQuotaAllowedFresh(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	allowed, err := s.computeLaunchCommitQuotaGate(ctx)
+	g := &s.launchCommitQuotaGate
+	g.mu.Lock()
+	if err != nil {
+		g.value = false
+		g.refreshedAt = time.Time{}
+		g.mu.Unlock()
+		s.lifecycleLogger().Warn("quota: hub instance registry read failed for launch_commit_quota_v1 gate; failing closed",
+			"error", err)
+		return false
+	}
+	g.value = allowed
+	g.refreshedAt = launchCommitQuotaGateNow()
+	g.mu.Unlock()
+	return allowed
+}
+
+// computeLaunchCommitQuotaGate reads hub_instances and reports whether every
+// live row advertises api.HubInstanceFeatureLaunchCommitQuotaV1.
+func (s *Server) computeLaunchCommitQuotaGate(ctx context.Context) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rctx, cancel := context.WithTimeout(ctx, launchCommitQuotaGateReadTimeout)
+	defer cancel()
+	rows, now, err := s.store.ListHubInstances(rctx, hubInstanceStaleAfter)
+	if err != nil {
+		return false, err
+	}
+	live := 0
+	for _, row := range rows {
+		if hubInstanceState(row, now) != HubInstanceStateLive {
+			continue
+		}
+		live++
+		var stats api.HubInstanceStats
+		if len(row.Stats) > 0 {
+			if err := json.Unmarshal(row.Stats, &stats); err != nil {
+				return false, nil
+			}
+		}
+		if !slices.Contains(stats.Features, api.HubInstanceFeatureLaunchCommitQuotaV1) {
+			return false, nil
+		}
+	}
+	if live == 0 {
+		// On a real Hub server with the registry loop active, wait for at
+		// least this process's own row to land (fail closed). On unit/integration
+		// test servers without the registry loop, allow steady-state behavior
+		// unless a test explicitly seeds a live row lacking the feature.
+		return !s.hubInstanceRegistryActive(), nil
+	}
+	return true, nil
+}

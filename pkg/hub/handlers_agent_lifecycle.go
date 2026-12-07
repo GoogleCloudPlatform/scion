@@ -1799,7 +1799,8 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 	// stopped -> running (best-effort, with the cap check; at the cap the
 	// hourly backfill records it).
 	if action == api.AgentActionRestart && sd != nil && reloaded &&
-		isBrokerQuotaCountedPhase(agent.Phase) && agent.DeletedAt.IsZero() && !deletionActive(agent) {
+		agentHoldsBrokerCapacityAt(agent, s.quotaStoreNow(ctx), !s.launchCommitQuotaAllowed(ctx)) &&
+		agent.DeletedAt.IsZero() && !deletionActive(agent) {
 		s.reassertBrokerReservation(ctx, agent)
 		s.reassertProjectReservation(ctx, agent, backstopSiteRestart)
 	}
