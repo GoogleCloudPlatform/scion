@@ -62,9 +62,11 @@ async function measureDropdown(page: Page) {
       }
       return null;
     };
-    const dropdown = find(document, 'scion-mention-autocomplete')!.shadowRoot!.querySelector(
-      '.dropdown'
-    )!;
+    const composer = find(document, 'scion-chat-composer')!;
+    const slTextarea = composer.shadowRoot!.querySelector('sl-textarea')!;
+    const dropdown = composer
+      .shadowRoot!.querySelector('scion-mention-autocomplete')!
+      .shadowRoot!.querySelector('.dropdown')!;
     const rows = [...dropdown.querySelectorAll('.dropdown-item')];
     const first = rows[0].getBoundingClientRect();
     // Follow the hit-test down through the shadow roots.
@@ -82,12 +84,38 @@ async function measureDropdown(page: Page) {
     }
     const header = find(document, '.v2-thread-header')!.getBoundingClientRect();
     const box = dropdown.getBoundingClientRect();
+    const input = slTextarea.getBoundingClientRect();
     return {
       top: box.top,
       bottom: box.bottom,
+      height: box.height,
+      scrollHeight: dropdown.scrollHeight,
+      clientHeight: dropdown.clientHeight,
+      inputTop: input.top,
       headerBottom: header.bottom,
       rowHeights: rows.map((r) => r.getBoundingClientRect().height),
       firstRowHit: !!hit?.closest('.dropdown-item') && rows[0].contains(hit),
+    };
+  });
+}
+
+type KeyboardWindow = Window & { __setTestKeyboard: (frameHeight: number | null) => void };
+
+async function installFakeKeyboard(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const vv = Object.assign(new EventTarget(), {
+      scale: 1,
+      offsetTop: 0,
+      offsetLeft: 0,
+      pageTop: 0,
+      pageLeft: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => vv });
+    (window as unknown as KeyboardWindow).__setTestKeyboard = (frameHeight): void => {
+      vv.height = frameHeight ?? window.innerHeight;
+      vv.dispatchEvent(new Event('resize'));
     };
   });
 }
@@ -104,7 +132,52 @@ test.describe('the mention dropdown', () => {
       for (const h of box.rowHeights) expect(h, 'phone row').toBeGreaterThanOrEqual(44);
     }
     expect(box.top, 'below the thread header').toBeGreaterThanOrEqual(box.headerBottom);
+    expect(box.bottom, 'anchored above the composer input').toBeLessThanOrEqual(box.inputTop);
     expect(box.firstRowHit, 'the first candidate takes the tap').toBe(true);
+  });
+
+  test('repositions and caps height when visual viewport shrinks (mobile keyboard)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium-390', 'phone visual-viewport keyboard check');
+    await installFakeKeyboard(page);
+    await openChatRail(page, withManyMembers);
+    await openGeneralThread(page);
+    await openMentions(page);
+
+    const beforeKb = await measureDropdown(page);
+    expect(beforeKb.bottom, 'above input before keyboard').toBeLessThanOrEqual(beforeKb.inputTop);
+
+    // Open mobile keyboard while the dropdown is already open.
+    await page.evaluate(() => (window as unknown as KeyboardWindow).__setTestKeyboard(420));
+    await expect
+      .poll(async () => (await measureDropdown(page)).bottom, {
+        message: 'dropdown repositions inside the 420px visual viewport',
+      })
+      .toBeLessThanOrEqual(420);
+
+    const withKb = await measureDropdown(page);
+    expect(withKb.bottom, 'never overlaps input with keyboard open').toBeLessThanOrEqual(
+      withKb.inputTop
+    );
+    expect(withKb.top, 'below thread header with keyboard open').toBeGreaterThanOrEqual(
+      withKb.headerBottom
+    );
+    expect(withKb.scrollHeight, 'capped list scrolls').toBeGreaterThan(withKb.clientHeight);
+    expect(withKb.firstRowHit, 'first candidate stays tappable').toBe(true);
+
+    // Close mobile keyboard and confirm dropdown expands back above the input.
+    await page.evaluate(() => (window as unknown as KeyboardWindow).__setTestKeyboard(null));
+    await expect
+      .poll(async () => (await measureDropdown(page)).height, {
+        message: 'dropdown grows back once keyboard closes',
+      })
+      .toBeGreaterThan(withKb.height);
+
+    const afterKb = await measureDropdown(page);
+    expect(afterKb.bottom, 'above input after keyboard closes').toBeLessThanOrEqual(
+      afterKb.inputTop
+    );
   });
 
   test.describe('touch landscape (844x390)', () => {
@@ -123,6 +196,8 @@ test.describe('the mention dropdown', () => {
       await openMentions(page);
       const box = await measureDropdown(page);
       expect(box.top, 'below the thread header').toBeGreaterThanOrEqual(box.headerBottom);
+      expect(box.bottom, 'anchored above the composer input').toBeLessThanOrEqual(box.inputTop);
+      expect(box.scrollHeight, 'capped list scrolls').toBeGreaterThan(box.clientHeight);
       expect(box.firstRowHit, 'the first candidate takes the tap').toBe(true);
 
       // The capped list scrolls: arrowing up wraps to the last candidate and

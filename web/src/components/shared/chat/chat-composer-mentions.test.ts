@@ -459,3 +459,16 @@ describe('composer — seedMentions (Reply all)', () => {
     expect(h2.el.text).toBe('@bob @bob-2 hi');
   });
 });
+
+describe('composer — mention dropdown anchoring', () => {
+  it('places scion-mention-autocomplete before sl-textarea so it anchors at the input top edge', async () => {
+    const h = await mount();
+    const wrapper = h.el.shadowRoot.querySelector('.textarea-wrapper');
+    expect(wrapper).toBeTruthy();
+    const children = [...wrapper.children].map((el: Element) => el.tagName.toLowerCase());
+    expect(children.indexOf('scion-mention-autocomplete')).toBeGreaterThanOrEqual(0);
+    expect(children.indexOf('sl-textarea')).toBeGreaterThan(
+      children.indexOf('scion-mention-autocomplete')
+    );
+  });
+});

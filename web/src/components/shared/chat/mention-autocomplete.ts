@@ -167,6 +167,24 @@ export class ScionMentionAutocomplete extends LitElement {
   /** Last known textarea width used for the cached mirror div. */
   private mirrorWidth = 0;
 
+  /** Pending rAF id for visual-viewport repositioning after layout settles. */
+  private viewportRafId: number | null = null;
+
+  /** Whether viewport resize/scroll listeners are currently attached. */
+  private listeningToViewport = false;
+
+  /** Bound listener for visualViewport and window resize/scroll events. */
+  private readonly handleViewportChange = (): void => {
+    this.updateDropdownPosition();
+    if (this.viewportRafId !== null) {
+      cancelAnimationFrame(this.viewportRafId);
+    }
+    this.viewportRafId = requestAnimationFrame(() => {
+      this.viewportRafId = null;
+      this.updateDropdownPosition();
+    });
+  };
+
   static override styles = css`
     :host {
       display: block;
@@ -236,15 +254,55 @@ export class ScionMentionAutocomplete extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.detachViewportListeners();
     this.removeMirrorDiv();
+  }
+
+  private attachViewportListeners(): void {
+    if (this.listeningToViewport) return;
+    this.listeningToViewport = true;
+    window.visualViewport?.addEventListener('resize', this.handleViewportChange);
+    window.visualViewport?.addEventListener('scroll', this.handleViewportChange);
+    window.addEventListener('resize', this.handleViewportChange);
+  }
+
+  private detachViewportListeners(): void {
+    if (this.viewportRafId !== null) {
+      cancelAnimationFrame(this.viewportRafId);
+      this.viewportRafId = null;
+    }
+    if (!this.listeningToViewport) return;
+    this.listeningToViewport = false;
+    window.visualViewport?.removeEventListener('resize', this.handleViewportChange);
+    window.visualViewport?.removeEventListener('scroll', this.handleViewportChange);
+    window.removeEventListener('resize', this.handleViewportChange);
+  }
+
+  /**
+   * Position and cap the open dropdown above the input, constrained to the
+   * visual viewport and any clipping ancestor above it.
+   */
+  private updateDropdownPosition(): void {
+    const dropdown = this.shadowRoot?.querySelector<HTMLElement>('.dropdown');
+    if (!dropdown) return;
+    const anchorTop = this.getBoundingClientRect().top;
+    const vv = window.visualViewport;
+    const vvBottom = vv && vv.height > 0 ? vv.offsetTop + vv.height : Infinity;
+    const effectiveAnchorTop = Math.min(anchorTop, vvBottom);
+    const extraLift = Math.max(0, anchorTop - effectiveAnchorTop);
+    dropdown.style.bottom = `calc(100% + ${DROPDOWN_GAP_PX + extraLift}px)`;
+    dropdown.style.maxHeight = `${dropdownMaxHeight(effectiveAnchorTop, clipTopAbove(this))}px`;
   }
 
   /** Fit the open dropdown into the room above the composer. */
   override updated(changed: Map<string, unknown>): void {
     const dropdown = this.shadowRoot?.querySelector<HTMLElement>('.dropdown');
-    if (!dropdown) return;
-    const anchorTop = this.getBoundingClientRect().top;
-    dropdown.style.maxHeight = `${dropdownMaxHeight(anchorTop, clipTopAbove(this))}px`;
+    if (!dropdown) {
+      this.detachViewportListeners();
+      return;
+    }
+    this.attachViewportListeners();
+    this.updateDropdownPosition();
     // A new candidate list starts at its top.
     if (changed.has('candidates')) {
       dropdown.scrollTop = 0;
