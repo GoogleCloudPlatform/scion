@@ -102,7 +102,12 @@ var (
 	ErrNotDirectory = errors.New("scionfs: directory required")
 	ErrHardLinked   = errors.New("scionfs: hard-linked file refused")
 	ErrOwnership    = errors.New("scionfs: ownership or permission check failed")
-	ErrTooLarge     = errors.New("scionfs: file exceeds size limit")
+	// ErrModeTooOpen reports a directory or file whose mode is group- or
+	// world-writable (mode&0o022 != 0) under a policy with
+	// RejectGroupWorldWritable set. It wraps ErrOwnership so existing
+	// errors.Is(err, ErrOwnership) checks continue to match.
+	ErrModeTooOpen = fmt.Errorf("%w: mode too open", ErrOwnership)
+	ErrTooLarge    = errors.New("scionfs: file exceeds size limit")
 )
 
 var beforeStepHook atomic.Pointer[func(op, rel string)]

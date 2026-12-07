@@ -18,6 +18,7 @@ package scionfs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -500,4 +501,62 @@ func TestUnixCreateMaskInvariant(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0o775 {
 		t.Fatalf("PolicyProjectReadOnly dir mode = %04o, want 0775", got)
 	}
+}
+
+func TestUnixErrModeTooOpen(t *testing.T) {
+	for _, mode := range []os.FileMode{0o775, 0o777} {
+		t.Run(fmt.Sprintf("dir_%04o", mode), func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, mode); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Open(root, Options{Policy: PolicyPrivateState})
+			if !errors.Is(err, ErrModeTooOpen) {
+				t.Fatalf("Open(mode %04o) = %v, want ErrModeTooOpen", mode, err)
+			}
+			if !errors.Is(err, ErrOwnership) {
+				t.Fatalf("Open(mode %04o) = %v, want ErrOwnership compatibility", mode, err)
+			}
+		})
+	}
+
+	t.Run("file_group_writable_read_and_remove", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Chmod(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(root, "open.txt")
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(f, 0o664); err != nil {
+			t.Fatal(err)
+		}
+		d, err := Open(root, Options{Policy: PolicyPrivateState})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = d.Close() }()
+
+		if _, err := d.ReadFile("open.txt"); !errors.Is(err, ErrModeTooOpen) || !errors.Is(err, ErrOwnership) {
+			t.Fatalf("ReadFile(0664) = %v, want ErrModeTooOpen wrapping ErrOwnership", err)
+		}
+		if err := d.Remove("open.txt"); !errors.Is(err, ErrModeTooOpen) || !errors.Is(err, ErrOwnership) {
+			t.Fatalf("Remove(0664) = %v, want ErrModeTooOpen wrapping ErrOwnership", err)
+		}
+	})
+
+	t.Run("foreign_uid_is_ownership_not_mode_too_open", func(t *testing.T) {
+		st := &unix.Stat_t{
+			Mode: unix.S_IFDIR | 0o700,
+			Uid:  uint32(os.Geteuid()) + 1,
+		}
+		err := checkDirPolicy(st, PolicyPrivateState, "foreign-dir")
+		if !errors.Is(err, ErrOwnership) {
+			t.Fatalf("checkDirPolicy(foreign UID) = %v, want ErrOwnership", err)
+		}
+		if errors.Is(err, ErrModeTooOpen) {
+			t.Fatalf("checkDirPolicy(foreign UID) = %v, must NOT match ErrModeTooOpen", err)
+		}
+	})
 }

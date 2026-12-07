@@ -31,8 +31,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -688,6 +690,8 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		{api.LaunchCodeBudgetUnmeasured, api.LaunchStepLaunching, "", "usage is not measured or priced under this project's policy"},
 		{api.LaunchCodeInvalidMaxDuration, api.LaunchStepLaunching, "", "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)"},
 		{api.LaunchCodeSkillSchemeUnsupportedByBroker, api.LaunchStepLaunching, "", "the runtime broker does not support the skill provider; upgrade the broker"},
+		{api.LaunchCodeRetiredProjectLayout, api.LaunchStepLaunching, "", "the project directory on this broker uses a retired layout; run scion doctor on the broker host"},
+		{api.LaunchCodePrivateStatePermissions, api.LaunchStepLaunching, "", "broker state directories are group or world writable; run scion doctor on the broker host"},
 		// A reason that is not an enum (free text) is never reported.
 		{api.LaunchCodeCrashLoop, api.LaunchStepContainerStart, "back-off restarting ns-secret/agent-secret-pod", "the agent container keeps crashing on start"},
 	} {
@@ -766,6 +770,57 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		}
 		if strings.Contains(msg, "/var/secret/broker/path") {
 			t.Fatalf("message %q leaked raw broker path", msg)
+		}
+	})
+	t.Run("retired_project_layout sentinel classifies cleanly without leaking host path", func(t *testing.T) {
+		secretPath := "/var/secret/broker/.scion/projects/demo/.scion"
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{
+				name: "direct",
+				err:  fmt.Errorf("resolve project: %w", &config.RetiredMarkerError{Path: secretPath}),
+			},
+			{
+				name: "wrapped_in_project_path_not_initialized",
+				err: &agent.ProjectPathNotInitializedError{
+					Path:  "/var/secret/broker/.scion/projects/demo",
+					Cause: &config.RetiredMarkerError{Path: secretPath},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				code, step, msg := classifyStartError(context.Background(), tc.err, "", api.LaunchStepLaunching, store.LaunchKindCreate)
+				wantMsg := launchFailureText[api.LaunchCodeRetiredProjectLayout]
+				if code != api.LaunchCodeRetiredProjectLayout || step != api.LaunchStepLaunching || msg != wantMsg {
+					t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", code, step, msg, api.LaunchCodeRetiredProjectLayout, api.LaunchStepLaunching, wantMsg)
+				}
+				if strings.Contains(msg, "/var/secret/broker") || strings.Contains(msg, "demo") {
+					t.Fatalf("message %q leaked host path", msg)
+				}
+			})
+		}
+	})
+	t.Run("private_state_permissions sentinel classifies cleanly without leaking host path", func(t *testing.T) {
+		err := fmt.Errorf("open launch markers: %w: /var/secret/broker/.scion/project-configs is group or world writable (mode 0775)", scionfs.ErrModeTooOpen)
+		code, step, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindStart)
+		wantMsg := launchFailureText[api.LaunchCodePrivateStatePermissions]
+		if code != api.LaunchCodePrivateStatePermissions || step != api.LaunchStepLaunching || msg != wantMsg {
+			t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", code, step, msg, api.LaunchCodePrivateStatePermissions, api.LaunchStepLaunching, wantMsg)
+		}
+		if strings.Contains(msg, "/var/secret/broker") || strings.Contains(msg, "0775") {
+			t.Fatalf("message %q leaked host path or mode", msg)
+		}
+	})
+	t.Run("plain ErrOwnership does not misclassify as private_state_permissions", func(t *testing.T) {
+		err := fmt.Errorf("%w: /var/secret/broker/.scion owned by uid 1001", scionfs.ErrOwnership)
+		code, _, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindStart)
+		if code == api.LaunchCodePrivateStatePermissions {
+			t.Fatalf("plain ErrOwnership misclassified as %q (msg=%q)", code, msg)
+		}
+		if strings.Contains(msg, "/var/secret/broker") {
+			t.Fatalf("message %q leaked host path", msg)
 		}
 	})
 }

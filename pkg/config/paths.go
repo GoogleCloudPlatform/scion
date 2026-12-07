@@ -39,21 +39,41 @@ const (
 // In hub context (SCION_HUB_ENDPOINT set), if no .scion directory is found on
 // the filesystem, returns a synthetic path based on CWD so that settings loading
 // can proceed using environment variables for hub connectivity.
+// If the walk encounters a retired regular-file .scion marker, FindProjectRoot
+// stops and returns ("", false) rather than climbing past it.
 func FindProjectRoot() (string, bool) {
-	wd, err := os.Getwd()
+	p, ok, err := findProjectRoot()
 	if err != nil {
 		return "", false
+	}
+	return p, ok
+}
+
+// findProjectRoot walks up from the current working directory to find a .scion
+// directory without following symlinks. If it encounters a retired regular-file
+// .scion marker, it stops and returns *RetiredMarkerError (wrapping
+// ErrRetiredProjectMarker) rather than climbing to a parent project or falling
+// back to global/hub-context paths.
+func findProjectRoot() (string, bool, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", false, nil
 	}
 
 	dir := wd
 	for {
 		p := filepath.Join(dir, DotScion)
 		info, err := os.Lstat(p)
-		if err == nil && !scionfs.IsSymlinkOrReparse(info.Mode()) && info.IsDir() {
-			if resolvedParent, rErr := filepath.EvalSymlinks(dir); rErr == nil {
-				p = filepath.Join(resolvedParent, DotScion)
+		if err == nil && !scionfs.IsSymlinkOrReparse(info.Mode()) {
+			if info.IsDir() {
+				if resolvedParent, rErr := filepath.EvalSymlinks(dir); rErr == nil {
+					p = filepath.Join(resolvedParent, DotScion)
+				}
+				return p, true, nil
 			}
-			return p, true
+			if info.Mode().IsRegular() {
+				return "", false, &RetiredMarkerError{Path: p}
+			}
 		}
 
 		parent := filepath.Dir(dir)
@@ -68,10 +88,10 @@ func FindProjectRoot() (string, bool) {
 	// synthetic .scion path so that settings loading proceeds using
 	// env vars (SCION_HUB_ENDPOINT, SCION_PROJECT_ID, etc.) for hub connectivity.
 	if IsHubContext() {
-		return filepath.Join(wd, DotScion), true
+		return filepath.Join(wd, DotScion), true, nil
 	}
 
-	return "", false
+	return "", false, nil
 }
 
 // GetResolvedProjectDir returns the active .scion directory based on precedence.
@@ -259,7 +279,11 @@ func GetGlobalAgentsDir() (string, error) {
 func ResolveProjectPath(path string) (string, bool, error) {
 	if path == "" {
 		// Try to find project root first
-		if p, ok := FindProjectRoot(); ok {
+		p, ok, err := findProjectRoot()
+		if err != nil {
+			return "", false, err
+		}
+		if ok {
 			// Check if the found project root is actually the global directory
 			globalDir, _ := GetGlobalDir()
 			if p == globalDir {
@@ -404,7 +428,11 @@ func RequireProjectPath(path string) (string, bool, error) {
 	}
 
 	// No path specified - require project to exist
-	if p, ok := FindProjectRoot(); ok {
+	p, ok, err := findProjectRoot()
+	if err != nil {
+		return "", false, err
+	}
+	if ok {
 		return p, false, nil
 	}
 

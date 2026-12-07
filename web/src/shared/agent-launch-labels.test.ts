@@ -128,6 +128,12 @@ describe('launch labels', () => {
     );
     expect(launchCodeLabel('budget_exhausted')).not.toMatch(/token/i);
     expect(launchCodeLabel('budget_unmeasured')).not.toMatch(/token/i);
+    expect(launchCodeLabel('retired_project_layout')).toBe(
+      'the project directory on this broker uses a retired layout; run scion doctor on the broker host'
+    );
+    expect(launchCodeLabel('private_state_permissions')).toBe(
+      'broker state directories are group or world writable; run scion doctor on the broker host'
+    );
   });
 
   it('shows a step or code without a label with "_" as a space', () => {

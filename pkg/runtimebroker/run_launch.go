@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -1013,6 +1014,8 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeAppMountNameConflict:            "the bound application mount name collides with a shared directory",
 	api.LaunchCodeAppMountUnsupported:             "this runtime and storage backend cannot mount an application snapshot",
 	api.LaunchCodeAppCacheFull:                    "the runtime broker application snapshot cache is full",
+	api.LaunchCodeRetiredProjectLayout:            "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
+	api.LaunchCodePrivateStatePermissions:         "broker state directories are group or world writable; run scion doctor on the broker host",
 }
 
 // maxLaunchReasonLen bounds the runtime reason a failure message carries.
@@ -1176,6 +1179,14 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 		// or a content hash (ptone/scion#3113; see notFoundResourceText).
 		// The full error is logged by runLaunch.
 		return api.LaunchCodeTemplateNotFound, notFoundMessage(op, err, templateSlug)
+	case errors.Is(err, config.ErrRetiredProjectMarker):
+		// Checked before agent.ErrProjectPathNotInitialized and
+		// config.ErrAgentStateConflict because ProjectPathNotInitializedError
+		// can wrap ErrRetiredProjectMarker. Fixed text: never leak host paths.
+		return api.LaunchCodeRetiredProjectLayout, launchFailureText[api.LaunchCodeRetiredProjectLayout]
+	case errors.Is(err, scionfs.ErrModeTooOpen):
+		// Fixed text: never leak broker filesystem paths or modes.
+		return api.LaunchCodePrivateStatePermissions, launchFailureText[api.LaunchCodePrivateStatePermissions]
 	case errors.Is(err, config.ErrAgentStateDirUnavailable):
 		return LaunchErrCodeAgentStateUnavailable, err.Error()
 	case errors.Is(err, agent.ErrProjectPathNotInitialized):

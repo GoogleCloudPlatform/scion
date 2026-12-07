@@ -83,6 +83,8 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodeAppMountNameConflict, "app_mount_name_conflict"},
 		{LaunchCodeAppMountUnsupported, "app_mount_unsupported"},
 		{LaunchCodeAppCacheFull, "app_cache_full"},
+		{LaunchCodeRetiredProjectLayout, "retired_project_layout"},
+		{LaunchCodePrivateStatePermissions, "private_state_permissions"},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant value %q, want %q", c.got, c.want)
