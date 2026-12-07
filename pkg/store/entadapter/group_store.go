@@ -438,8 +438,22 @@ func (s *GroupStore) DeleteGroup(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	canonicalID := uid.String()
 
 	return runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		if c.Driver().Dialect() == dialect.Postgres {
+			exists, err := c.Group.Query().
+				Where(group.IDEQ(uid)).
+				ForUpdate().
+				Exist(ctx)
+			if err != nil {
+				return fmt.Errorf("locking group %s: %w", canonicalID, mapError(err))
+			}
+			if !exists {
+				return store.ErrNotFound
+			}
+		}
+
 		// Record parent groups before deleting the group so any
 		// max_members_per_group reservation held for this group as a child
 		// member of a parent is released in the same transaction.
@@ -447,14 +461,14 @@ func (s *GroupStore) DeleteGroup(ctx context.Context, id string) error {
 			Where(group.HasChildGroupsWith(group.IDEQ(uid))).
 			IDs(ctx)
 		if err != nil {
-			return fmt.Errorf("querying parent groups for group %s: %w", id, mapError(err))
+			return fmt.Errorf("querying parent groups for group %s: %w", canonicalID, mapError(err))
 		}
 
 		// Delete memberships first (Ent cascade may handle this, but be explicit)
 		if _, err := c.GroupMembership.Delete().
 			Where(groupmembership.GroupIDEQ(uid)).
 			Exec(ctx); err != nil {
-			return fmt.Errorf("deleting memberships for group %s: %w", id, mapError(err))
+			return fmt.Errorf("deleting memberships for group %s: %w", canonicalID, mapError(err))
 		}
 
 		// Delete role bindings where this group is the bound principal,
@@ -462,18 +476,18 @@ func (s *GroupStore) DeleteGroup(ctx context.Context, id string) error {
 		if _, err := c.RoleBinding.Delete().
 			Where(
 				rolebinding.PrincipalTypeEQ(rolebinding.PrincipalTypeGroup),
-				rolebinding.PrincipalIDEQ(id),
+				rolebinding.PrincipalIDEQ(canonicalID),
 			).
 			Exec(ctx); err != nil {
-			return fmt.Errorf("deleting role bindings for group %s: %w", id, mapError(err))
+			return fmt.Errorf("deleting role bindings for group %s: %w", canonicalID, mapError(err))
 		}
 
 		if err := c.Group.DeleteOneID(uid).Exec(ctx); err != nil {
 			return mapError(err)
 		}
 
-		if err := releaseDeletedGroupReservationsTx(ctx, c, id, parentIDs); err != nil {
-			return fmt.Errorf("releasing usage reservations for group %s: %w", id, mapError(err))
+		if err := releaseDeletedGroupReservationsTx(ctx, c, canonicalID, parentIDs); err != nil {
+			return fmt.Errorf("releasing usage reservations for group %s: %w", canonicalID, mapError(err))
 		}
 		return nil
 	})

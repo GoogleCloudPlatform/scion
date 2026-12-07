@@ -19,8 +19,12 @@ package entadapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"entgo.io/ent/dialect"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -329,4 +333,158 @@ func TestDeleteGroup_ReservationReleaseAtomicRollback(t *testing.T) {
 	active, err = cs.HasActiveReservation(ctx, ld.ID, ghostRes)
 	require.NoError(t, err)
 	assert.True(t, active, "failed DeleteGroup (ErrNotFound) must not release reservations")
+}
+
+// TestDeleteGroup_RowLockOnPostgresBeforeParentQuery verifies that on Postgres
+// DeleteGroup locks the target groups row FOR UPDATE as its first statement
+// inside the transaction (before querying group_child_groups for parents),
+// while on SQLite it omits FOR UPDATE and runs the parent query directly.
+func TestDeleteGroup_RowLockOnPostgresBeforeParentQuery(t *testing.T) {
+	const id = "00000000-0000-0000-0000-00000000abcd"
+	for _, tc := range []struct {
+		dialect string
+		wantPG  bool
+	}{
+		{dialect.Postgres, true},
+		{dialect.SQLite, false},
+	} {
+		t.Run(tc.dialect, func(t *testing.T) {
+			drv := &captureDriver{dialectName: tc.dialect}
+			gs := NewGroupStore(ent.NewClient(ent.Driver(drv)))
+			err := gs.DeleteGroup(context.Background(), id)
+			require.ErrorIs(t, err, errCaptured, "captureDriver fails the first statement")
+
+			drv.mu.Lock()
+			stmts := append([]string(nil), drv.stmts...)
+			drv.mu.Unlock()
+			require.Len(t, stmts, 1, "expected exactly the first statement before capture error, got %v", stmts)
+
+			first := stmts[0]
+			if tc.wantPG {
+				assert.Contains(t, first, "FOR UPDATE", "Postgres DeleteGroup must lock target group row FOR UPDATE first")
+				assert.Contains(t, first, `"groups"`, "FOR UPDATE query must target the groups table")
+				assert.NotContains(t, first, "group_child_groups", "row lock must execute before querying parent groups")
+			} else {
+				assert.NotContains(t, first, "FOR UPDATE", "SQLite DeleteGroup must not emit FOR UPDATE")
+				assert.Contains(t, first, "group_child_groups", "SQLite DeleteGroup should proceed directly to parent query")
+			}
+		})
+	}
+}
+
+// TestDeleteGroup_LocksGroupRowBeforeReadingParents_Postgres pins the Postgres
+// READ COMMITTED serialization between a concurrent AddGroupMember (parent ->
+// child) and DeleteGroup(child): holding the M2M FK FOR KEY SHARE lock on the
+// child group row blocks DeleteGroup at its FOR UPDATE lock before parentIDs is
+// queried, so once the add commits, DeleteGroup sees the parent and releases
+// the "<parent>:group:<child>" reservation.
+func TestDeleteGroup_LocksGroupRowBeforeReadingParents_Postgres(t *testing.T) {
+	if !enttest.Active() {
+		t.Skip("Postgres enttest harness not active (set SCION_TEST_POSTGRES_URL with -tags integration)")
+	}
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	ctx := context.Background()
+
+	ld := seedGroupMemberLimit(t, ctx, cs)
+
+	parent := &store.Group{ID: uuid.NewString(), Name: "Parent PG Lock", Slug: "parent-pg-lock"}
+	require.NoError(t, cs.CreateGroup(ctx, parent))
+	child := &store.Group{ID: uuid.NewString(), Name: "Child PG Lock", Slug: "child-pg-lock"}
+	require.NoError(t, cs.CreateGroup(ctx, child))
+
+	parentUID := uuid.MustParse(parent.ID)
+	childUID := uuid.MustParse(child.ID)
+	parentChildRes := parent.ID + ":group:" + child.ID
+
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	// Adding child as a child group inserts into group_child_groups and takes
+	// FOR KEY SHARE on groups(id = childUID) in Postgres.
+	require.NoError(t, tx.Group.UpdateOneID(parentUID).AddChildGroupIDs(childUID).Exec(ctx))
+	_, err = NewCompositeStore(tx.Client()).CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: ld.ID,
+		SubjectID:         parent.ID,
+		ScopeType:         store.QuotaScopeGroup,
+		ScopeID:           parent.ID,
+		ResourceID:        parentChildRes,
+		Reserved:          1,
+	})
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() { done <- cs.DeleteGroup(ctx, child.ID) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("DeleteGroup did not block on target group row lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	require.NoError(t, tx.Commit())
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("DeleteGroup hung waiting for target group row lock")
+	}
+
+	active, err := cs.HasActiveReservation(ctx, ld.ID, parentChildRes)
+	require.NoError(t, err)
+	assert.False(t, active, "parent's child-group reservation committed before DeleteGroup unblocked must be released")
+}
+
+// TestDeleteGroup_NonCanonicalUUIDReleasesReservations verifies that passing a
+// non-canonical UUID string (e.g. uppercase hex) to DeleteGroup still releases
+// both the deleted group's own reservations and its parent-group membership
+// reservation stored under the canonical lowercase UUID.
+func TestDeleteGroup_NonCanonicalUUIDReleasesReservations(t *testing.T) {
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	ctx := context.Background()
+
+	ld := seedGroupMemberLimit(t, ctx, cs)
+
+	parent := &store.Group{ID: uuid.NewString(), Name: "Parent NonCanon", Slug: "parent-noncanon"}
+	require.NoError(t, cs.CreateGroup(ctx, parent))
+	child := &store.Group{ID: "a" + uuid.NewString()[1:], Name: "Child NonCanon", Slug: "child-noncanon", ParentID: parent.ID}
+	require.NoError(t, cs.CreateGroup(ctx, child))
+
+	childOwnRes := child.ID + ":user:" + uuid.NewString()
+	_, err := cs.CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: ld.ID,
+		SubjectID:         child.ID,
+		ScopeType:         store.QuotaScopeGroup,
+		ScopeID:           child.ID,
+		ResourceID:        childOwnRes,
+		Reserved:          1,
+	})
+	require.NoError(t, err)
+
+	parentChildRes := parent.ID + ":group:" + child.ID
+	_, err = cs.CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: ld.ID,
+		SubjectID:         parent.ID,
+		ScopeType:         store.QuotaScopeGroup,
+		ScopeID:           parent.ID,
+		ResourceID:        parentChildRes,
+		Reserved:          1,
+	})
+	require.NoError(t, err)
+
+	nonCanonicalID := strings.ToUpper(child.ID)
+	require.NotEqual(t, child.ID, nonCanonicalID, "test UUID must have hex letters to differ when uppercased")
+
+	require.NoError(t, cs.DeleteGroup(ctx, nonCanonicalID))
+
+	active, err := cs.HasActiveReservation(ctx, ld.ID, childOwnRes)
+	require.NoError(t, err)
+	assert.False(t, active, "deleted group's own reservation must be released when DeleteGroup receives non-canonical UUID")
+
+	active, err = cs.HasActiveReservation(ctx, ld.ID, parentChildRes)
+	require.NoError(t, err)
+	assert.False(t, active, "parent's child-group reservation must be released when DeleteGroup receives non-canonical UUID")
 }
