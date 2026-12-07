@@ -784,7 +784,7 @@ func TestProjectDecisions_MadeLogFiltersPaginationAndDeletedPrincipals(t *testin
 	require.Len(t, allEntries[2].Decision.Choices, 2)
 	assert.False(t, allEntries[2].AwaitingConfirmation)
 	assert.Nil(t, allEntries[2].InterpretedAnswer)
-	assert.False(t, allEntries[2].ConversationAvailable)
+	assert.True(t, allEntries[2].ConversationAvailable, "hard-deleted DM peer agent keeps conversationAvailable=true for the DM participant on tab=made")
 
 	// Entry 3: d-conf confirmed once, carrying folded InterpretedAnswer!
 	assert.Equal(t, "d-conf", allEntries[3].Decision.Key)
