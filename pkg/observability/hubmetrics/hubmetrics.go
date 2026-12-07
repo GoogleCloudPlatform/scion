@@ -35,9 +35,9 @@ const (
 	// hub shares one hub ID (server.hub.hub_id), so it does not tell
 	// replicas apart. In Cloud Monitoring it becomes the label HubIDLabel.
 	HubIDAttribute = "scion.hub.id"
-	// HubNameAttribute carries the hub's display name. In Cloud Monitoring it
-	// becomes the label "scion_hub_name". It is not a reliable replica
-	// identity; do not group by it.
+	// HubNameAttribute carries the hub name (a lowercase DNS label matching
+	// config.HubNamePattern). In Cloud Monitoring it becomes the label
+	// "scion_hub_name". It is not a reliable replica identity; do not group by it.
 	HubNameAttribute = "scion.hub.name"
 	// HubIDLabel is the Cloud Monitoring metric label for HubIDAttribute.
 	// Dashboards filter by it to select one hub deployment.

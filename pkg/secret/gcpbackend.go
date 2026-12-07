@@ -104,15 +104,16 @@ func (b *GCPBackend) HubID() string {
 	return b.hubID
 }
 
-// SetHubName sets the human-readable hub display name.
+// SetHubName sets the hub name (a lowercase DNS label matching
+// config.HubNamePattern) used in secret labels.
 func (b *GCPBackend) SetHubName(name string) {
 	b.mu.Lock()
 	b.hubName = name
 	b.mu.Unlock()
 }
 
-// HubName returns the hub display name last set with SetHubName ("" if
-// none; labels then fall back to the hostname).
+// HubName returns the hub name (a lowercase DNS label) last set with
+// SetHubName ("" if none; secret labels then fall back to the hostname).
 func (b *GCPBackend) HubName() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -2037,7 +2038,7 @@ func (b *GCPBackend) wrapGCPError(err error, operation string) error {
 	return nil
 }
 
-// resolveHubName returns the hub display name if set, falling back to the machine hostname.
+// resolveHubName returns the hub name (a lowercase DNS label) if set, falling back to the machine hostname.
 func (b *GCPBackend) resolveHubName() string {
 	b.mu.RLock()
 	name := b.hubName
