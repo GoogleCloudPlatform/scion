@@ -1216,23 +1216,33 @@ type GCPQuotaResponse struct {
 }
 
 // handleAdminGCPQuota handles GET /api/v1/admin/gcp-quota.
-func (s *Server) handleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
+func (svc *gcpService) handleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
 	// Route guard enforces hub.health.read permission.
+	if svc == nil || svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
 	if r.Method != http.MethodGet {
 		MethodNotAllowed(w, http.MethodGet)
 		return
 	}
 
+	cfg := svc.d.Config()
 	resp := GCPQuotaResponse{
-		MintingConfigured: s.gcpIAMAdmin != nil && s.config.GCPProjectID != "",
-		GCPProjectID:      s.config.GCPProjectID,
-		GlobalCap:         s.config.GCPMintCapGlobal,
-		PerProjectCap:     s.config.GCPMintCapPerProject,
+		MintingConfigured: svc.d.IAMAdmin() != nil && cfg.GCPProjectID != "",
+		GCPProjectID:      cfg.GCPProjectID,
+		GlobalCap:         cfg.GCPMintCapGlobal,
+		PerProjectCap:     cfg.GCPMintCapPerProject,
 	}
 
 	if resp.MintingConfigured {
 		managed := true
-		globalCount, err := s.store.CountGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
+		globalCount, err := st.CountGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
 			Managed: &managed,
 		})
 		if err != nil {
@@ -1242,7 +1252,7 @@ func (s *Server) handleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
 		resp.GlobalMinted = globalCount
 
 		// Get per-project breakdown
-		allMinted, err := s.store.ListGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
+		allMinted, err := st.ListGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
 			Managed: &managed,
 		})
 		if err != nil {
@@ -1257,7 +1267,7 @@ func (s *Server) handleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
 
 		for projectID, count := range projectCounts {
 			name := projectID
-			if g, err := s.store.GetProject(r.Context(), projectID); err == nil {
+			if g, err := st.GetProject(r.Context(), projectID); err == nil {
 				name = g.Name
 			}
 			resp.Projects = append(resp.Projects, GCPQuotaProjectInfo{
