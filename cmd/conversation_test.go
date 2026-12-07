@@ -114,6 +114,10 @@ func TestConversationCreateFlags(t *testing.T) {
 	f := flags.Lookup("project")
 	require.NotNil(t, f, "--project flag should exist")
 
+	f = flags.Lookup("participant")
+	require.NotNil(t, f, "--participant flag should exist")
+	assert.Equal(t, "stringArray", f.Value.Type(), "--participant should be a repeatable stringArray flag")
+
 	f = conversationCreateCmd.InheritedFlags().Lookup("json")
 	require.NotNil(t, f, "--json flag should be inherited from root")
 }
@@ -432,20 +436,24 @@ func TestConversationCatchUpFlags(t *testing.T) {
 // conversationCreateTestState snapshots the package-level flag/global state
 // runConversationCreate depends on, so tests can restore it afterward.
 type conversationCreateTestState struct {
-	home           string
-	projectPath    string
-	convProject    string
-	outputJSONFlag bool
-	outputFormat   string
+	home                   string
+	projectPath            string
+	convProject            string
+	convCreateGroup        string
+	convCreateParticipants []string
+	outputJSONFlag         bool
+	outputFormat           string
 }
 
 func saveConversationCreateTestState() conversationCreateTestState {
 	return conversationCreateTestState{
-		home:           os.Getenv("HOME"),
-		projectPath:    projectPath,
-		convProject:    convProject,
-		outputJSONFlag: outputJSONFlag,
-		outputFormat:   outputFormat,
+		home:                   os.Getenv("HOME"),
+		projectPath:            projectPath,
+		convProject:            convProject,
+		convCreateGroup:        convCreateGroup,
+		convCreateParticipants: append([]string(nil), convCreateParticipants...),
+		outputJSONFlag:         outputJSONFlag,
+		outputFormat:           outputFormat,
 	}
 }
 
@@ -453,6 +461,8 @@ func (s conversationCreateTestState) restore() {
 	_ = os.Setenv("HOME", s.home)
 	projectPath = s.projectPath
 	convProject = s.convProject
+	convCreateGroup = s.convCreateGroup
+	convCreateParticipants = s.convCreateParticipants
 	outputJSONFlag = s.outputJSONFlag
 	outputFormat = s.outputFormat
 }
@@ -1416,4 +1426,229 @@ func TestRunConversationList_FlagValidation(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--limit")
 	})
+}
+
+func TestParseConversationCreateParticipant(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    hubclient.AddParticipantRequest
+		wantErr string
+	}{
+		{
+			name:  "agent prefix with slug",
+			input: "agent:my-agent",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "agent", PrincipalID: "my-agent"},
+		},
+		{
+			name:  "agent prefix with leading @",
+			input: "agent:@my-agent",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "agent", PrincipalID: "my-agent"},
+		},
+		{
+			name:  "agent prefix uppercase kind",
+			input: "AGENT:0b56e8d0-1111-2222-3333-444444444444",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "agent", PrincipalID: "0b56e8d0-1111-2222-3333-444444444444"},
+		},
+		{
+			name:  "user prefix with email",
+			input: "user:alice@example.com",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "user", PrincipalID: "alice@example.com"},
+		},
+		{
+			name:  "user prefix with handle",
+			input: "user:alice-smith",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "user", PrincipalID: "alice-smith"},
+		},
+		{
+			name:  "user prefix with display name",
+			input: "user:Alice Smith",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "user", PrincipalID: "Alice Smith"},
+		},
+		{
+			name:  "at-agent shorthand",
+			input: "@my-agent",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "agent", PrincipalID: "my-agent"},
+		},
+		{
+			name:  "bare email shorthand",
+			input: "alice@example.com",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "user", PrincipalID: "alice@example.com"},
+		},
+		{
+			name:  "at-email shorthand",
+			input: "@alice@example.com",
+			want:  hubclient.AddParticipantRequest{PrincipalKind: "user", PrincipalID: "alice@example.com"},
+		},
+		{
+			name:    "empty string",
+			input:   "",
+			wantErr: "cannot be empty",
+		},
+		{
+			name:    "whitespace only",
+			input:   "   ",
+			wantErr: "cannot be empty",
+		},
+		{
+			name:    "bare name without kind",
+			input:   "my-agent",
+			wantErr: "specify kind as agent:<principal> or user:<principal>",
+		},
+		{
+			name:    "unknown kind",
+			input:   "bot:helper",
+			wantErr: "principal kind must be 'agent' or 'user'",
+		},
+		{
+			name:    "empty agent principal",
+			input:   "agent:",
+			wantErr: "principal cannot be empty",
+		},
+		{
+			name:    "empty agent principal after @",
+			input:   "agent:@",
+			wantErr: "principal cannot be empty",
+		},
+		{
+			name:    "empty user principal",
+			input:   "user:   ",
+			wantErr: "principal cannot be empty",
+		},
+		{
+			name:    "bare @",
+			input:   "@",
+			wantErr: "principal cannot be empty",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseConversationCreateParticipant(tc.input)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.True(t, isUsageError(err), "expected usage error for %q", tc.input)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRunConversationCreate_WithParticipants(t *testing.T) {
+	orig := saveConversationCreateTestState()
+	defer orig.restore()
+
+	var gotReq hubclient.CreateConversationRequest
+	var sawRequest bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/conversations" && r.Method == http.MethodPost {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&gotReq))
+			sawRequest = true
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(hubclient.ConversationDetail{
+				Conversation: store.Conversation{
+					ID:          "new-conv-participants",
+					DisplayName: gotReq.DisplayName,
+					Kind:        "group",
+					Surface:     "native",
+					DriftState:  "active",
+				},
+				Participants: []hubclient.ConversationParticipantDetail{
+					{ConversationParticipant: store.ConversationParticipant{PrincipalKind: "user", PrincipalID: "creator-id", Role: "member"}},
+					{ConversationParticipant: store.ConversationParticipant{PrincipalKind: "agent", PrincipalID: "agent-uuid-1", Role: "member"}},
+					{ConversationParticipant: store.ConversationParticipant{PrincipalKind: "user", PrincipalID: "user-uuid-2", Role: "member"}},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	isolateHubEnvForTest(t, server.URL, "")
+	tmpHome := t.TempDir()
+	_ = os.Setenv("HOME", tmpHome)
+	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "proj-123")
+	projectPath = projectDir
+	convProject = ""
+	convCreateGroup = ""
+	convCreateParticipants = []string{"agent:worker-1", "@worker-2", "user:alice-smith", "bob@example.com"}
+	outputJSONFlag = true
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	err := runConversationCreate(cmd, []string{"team-sync"})
+	require.NoError(t, err)
+	require.True(t, sawRequest, "expected POST /api/v1/conversations")
+	assert.Equal(t, "team-sync", gotReq.DisplayName)
+	assert.Equal(t, "proj-123", gotReq.ProjectID)
+	assert.Equal(t, []hubclient.AddParticipantRequest{
+		{PrincipalKind: "agent", PrincipalID: "worker-1"},
+		{PrincipalKind: "agent", PrincipalID: "worker-2"},
+		{PrincipalKind: "user", PrincipalID: "alice-smith"},
+		{PrincipalKind: "user", PrincipalID: "bob@example.com"},
+	}, gotReq.Participants)
+}
+
+func TestRunConversationCreate_InvalidParticipantFlag_NoHubCall(t *testing.T) {
+	orig := saveConversationCreateTestState()
+	defer orig.restore()
+
+	var sawRequest bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawRequest = true
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+
+	isolateHubEnvForTest(t, server.URL, "proj-123")
+	convProject = "proj-123"
+	convCreateGroup = ""
+	convCreateParticipants = []string{"agent:valid", "ambiguous-bare-name"}
+	outputJSONFlag = true
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	err := runConversationCreate(cmd, []string{"should-not-create"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "specify kind as agent:<principal> or user:<principal>")
+	assert.False(t, sawRequest, "invalid --participant must fail before calling the Hub")
+}
+
+func TestRunConversationCreate_HubRejectsUnknownParticipant(t *testing.T) {
+	orig := saveConversationCreateTestState()
+	defer orig.restore()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/conversations" && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"agent not found"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	isolateHubEnvForTest(t, server.URL, "")
+	tmpHome := t.TempDir()
+	_ = os.Setenv("HOME", tmpHome)
+	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "proj-123")
+	projectPath = projectDir
+	convProject = ""
+	convCreateGroup = ""
+	convCreateParticipants = []string{"agent:does-not-exist"}
+	outputJSONFlag = true
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	err := runConversationCreate(cmd, []string{"unknown-member-test"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to create conversation")
+	assert.Contains(t, err.Error(), "agent not found")
 }

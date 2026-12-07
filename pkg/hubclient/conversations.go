@@ -158,6 +158,10 @@ type CreateConversationRequest struct {
 	// conversation's project. An older hub with its thread groups
 	// experiment off answers 400 when it is set.
 	ThreadGroupID string `json:"threadGroupId,omitempty"`
+	// Participants optionally lists initial participants to add when creating
+	// the group conversation (ptone/scion#11236). Each entry is resolved and
+	// validated by the hub before the conversation is created.
+	Participants []AddParticipantRequest `json:"participants,omitempty"`
 }
 
 // ConversationDetail wraps a conversation with its participants.
