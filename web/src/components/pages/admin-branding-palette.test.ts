@@ -25,7 +25,6 @@ import {
   type ScionBrandingPaletteEditor,
 } from './admin-branding-palette.js';
 import {
-  BRANDING_KOANF_PREFIX,
   defaultPaletteFormState,
   paletteFromConfig,
   paletteFormToRawConfig,
