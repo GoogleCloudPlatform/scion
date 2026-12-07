@@ -16,6 +16,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
@@ -367,9 +368,56 @@ var plainErrorCommands = map[string]bool{
 // formatCLIError renders a failed command's error for f. The error banner is
 // coloured only when f is a terminal and NO_COLOR is unset; otherwise every
 // ANSI escape sequence is removed, including any carried in the error text
-// itself, so piped stderr stays plain.
+// itself, so piped stderr stays plain. Hub-sourced error text is routed
+// through the shared CLI output sanitizer before banner formatting so control
+// characters, escape sequences, and Unicode bidi/format overrides cannot
+// reach the terminal even when colour is enabled.
 func formatCLIError(f *os.File, err error) string {
-	return util.ColorFor(f, fmt.Sprintf("\n%s%s%sError: %s%s\n\n", util.BgRed, util.White, util.Bold, config.RedactURLsIn(err.Error()), util.Reset))
+	return util.ColorFor(f, formatCLIErrorBanner(err))
+}
+
+func formatCLIErrorBanner(err error) string {
+	msg := config.RedactURLsIn(err.Error())
+	if isHubSourcedError(err) {
+		msg = safeMultilineText(msg)
+	}
+	return fmt.Sprintf("\n%s%s%sError: %s%s\n\n", util.BgRed, util.White, util.Bold, msg, util.Reset)
+}
+
+// isHubSourcedError reports whether err is, or wraps, an error carrying
+// hub-sourced response text.
+func isHubSourcedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var (
+		apiErr          *apiclient.APIError
+		wrappedHubErr   *hubError
+		preflightErr    *hubclient.WorkspaceMigrationPreflightError
+		pricingErr      *hubclient.PricingImportValidationError
+		iapErr          *hubclient.IAPResponseError
+		htmlErr         *hubclient.HTMLResponseError
+		settingsErr     *hubclient.SettingsError
+		launchUnreadErr *hubclient.LaunchStatusUnreadableError
+		launchRejectErr *hubclient.LaunchStatusRejectedError
+		launchNotRunErr *hubclient.LaunchNotRunningError
+		ruleProposalErr *hubclient.RuleProposalSubmittedError
+		sysOneEvalErr   *hubclient.SystemOneEvaluateAPIError
+		threadGroupsErr *hubclient.ThreadGroupsNotEnabledError
+	)
+	return errors.As(err, &apiErr) ||
+		errors.As(err, &wrappedHubErr) ||
+		errors.As(err, &preflightErr) ||
+		errors.As(err, &pricingErr) ||
+		errors.As(err, &iapErr) ||
+		errors.As(err, &htmlErr) ||
+		errors.As(err, &settingsErr) ||
+		errors.As(err, &launchUnreadErr) ||
+		errors.As(err, &launchRejectErr) ||
+		errors.As(err, &launchNotRunErr) ||
+		errors.As(err, &ruleProposalErr) ||
+		errors.As(err, &sysOneEvalErr) ||
+		errors.As(err, &threadGroupsErr)
 }
 
 // configureDebugOutput sets up CLI debug output for one invocation. An

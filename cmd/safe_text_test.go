@@ -48,3 +48,17 @@ func TestSafeText(t *testing.T) {
 		assert.Equal(t, s, safeText(s), "%q", s)
 	}
 }
+
+func TestSafeMultilineText(t *testing.T) {
+	for in, want := range map[string]string{
+		"line1\nline2":                  "line1\nline2",
+		"Bericht über Größe — 日本\nnext": "Bericht über Größe — 日本\nnext",
+		"a\x1b]52;c;aGk=\x07b\nc":       "a\uFFFD]52;c;aGk=\uFFFDb\nc",
+		"row\nfake\trow\r":              "row\nfake\uFFFDrow\uFFFD",
+		"x\u0085y\u009bz\x7f":           "x\uFFFDy\uFFFDz\uFFFD",
+		"p\u2028q\u2029r":               "p\uFFFDq\uFFFDr",
+		"\u202eevil\u202c\u2066i\u2069": "\uFFFDevil\uFFFD\uFFFDi\uFFFD",
+	} {
+		assert.Equal(t, want, safeMultilineText(in), "%q", in)
+	}
+}

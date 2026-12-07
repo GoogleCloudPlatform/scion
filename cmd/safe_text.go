@@ -40,6 +40,25 @@ func safeText(s string) string {
 	}, s)
 }
 
+// safeMultilineText returns s with every rune that safeText replaces, except
+// newline ('\n'), replaced with U+FFFD. Use it for multi-line output such as
+// CLI error messages that may combine hub-sourced text with multi-line local
+// hints.
+func safeMultilineText(s string) string {
+	unsafe := func(r rune) bool {
+		return r != '\n' && unsafeTextRune(r)
+	}
+	if strings.IndexFunc(s, unsafe) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if unsafe(r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, s)
+}
+
 // unsafeTextRune reports whether r is replaced by safeText.
 func unsafeTextRune(r rune) bool {
 	switch {
