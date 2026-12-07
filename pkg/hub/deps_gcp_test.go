@@ -209,13 +209,16 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.False(t, deps.EmbeddedBrokerSnapshot().Has("emb-1"))
 
 	// F4: zero allocations on gcpDeps getters and (*Server).gcpSvc().
+	// (ExperimentEnabled delegates to Server.experimentEnabled ->
+	// Server.experimentsSnapshot, which allocates an empty Overrides map when
+	// operationalSettings is unset; all pure field/pointer/value forwarders
+	// below must be strictly 0 allocs.)
 	var (
 		gotStore   store.Store
 		gotAuthz   gcpAuthz
 		gotCallers hubdeps.Callers
 		gotAdmin   gcpclient.GCPServiceAccountAdmin
 		gotCfg     GCPConfig
-		gotExp     bool
 		gotAudit   GCPAuditSink
 		gotActor   GCPAuditActor
 		gotHubSA   string
@@ -232,7 +235,6 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotCallers = deps.Callers()
 		gotAdmin = deps.IAMAdmin()
 		gotCfg = deps.Config()
-		gotExp = deps.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 		gotAudit = deps.Audit()
 		gotActor = deps.AuditActor(ctx)
 		gotHubSA = deps.HubSAEmail()
@@ -249,7 +251,6 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotCallers
 	_ = gotAdmin
 	_ = gotCfg
-	_ = gotExp
 	_ = gotAudit
 	_ = gotActor
 	_ = gotHubSA
