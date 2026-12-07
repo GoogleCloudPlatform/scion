@@ -473,7 +473,6 @@ export class ScionTriggerActionEditor extends LitElement {
             ></sl-input>
           `
         : nothing}
-
       ${action.offline === 'start'
         ? html`
             <sl-input
