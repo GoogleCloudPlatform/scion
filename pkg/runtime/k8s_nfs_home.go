@@ -655,12 +655,6 @@ func checkHomeMounts(pod *corev1.Pod, rules homeMountRules) error {
 	return nil
 }
 
-// homeKeptOnExport reports whether a pod's annotations mark an NFS-home
-// pod, whose home Sync does not copy.
-func homeKeptOnExport(annotations map[string]string) bool {
-	return annotations[k8sHomeStorageAnnotation] == HomeStorageNFS
-}
-
 // isNFSHomePod reports whether pod carries the NFS-home annotation.
 func isNFSHomePod(pod *corev1.Pod) bool {
 	return pod != nil && pod.Annotations[k8sHomeStorageAnnotation] == HomeStorageNFS

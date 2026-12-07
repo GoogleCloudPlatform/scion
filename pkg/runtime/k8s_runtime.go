@@ -4736,123 +4736,6 @@ func (r *KubernetesRuntime) PullImage(ctx context.Context, image string) error {
 	return nil
 }
 
-// errK8sSyncFromUnsupported is Sync's error for SyncFrom: the Kubernetes
-// runtime only copies from the broker to the pod. An agent's changes reach
-// the host only when the agent commits and pushes them to the remote.
-var errK8sSyncFromUnsupported = errors.New("kubernetes: syncing from an agent is not supported; the agent must commit and push its changes to the remote")
-
-func (r *KubernetesRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-	if direction == SyncFrom {
-		return errK8sSyncFromUnsupported
-	}
-
-	// Find pod first
-	agents, err := r.List(ctx, map[string]string{"scion.name": id})
-	if err != nil {
-		return fmt.Errorf("failed to list pods: %w", err)
-	}
-
-	var agent *api.AgentInfo
-	for _, a := range agents {
-		if a.ContainerID == id || a.Name == id {
-			agent = &a
-			break
-		}
-	}
-
-	if agent == nil {
-		return fmt.Errorf("agent '%s' pod not found", id)
-	}
-
-	// Check for GCS volumes
-	if encoded := agent.Annotations["scion.gcs_volumes"]; encoded != "" {
-		return syncGCSVolumes(ctx, encoded, direction)
-	}
-
-	workspacePath := agent.Annotations["scion.workspace"]
-	if workspacePath == "" {
-		return fmt.Errorf("agent '%s' does not have a workspace path recorded", id)
-	}
-
-	// Only a path that passes the fixed floors may be used here as the sync
-	// source (broker disk -> agent). This is a value read straight from a
-	// persisted pod annotation, not freshly computed, so it needs this check
-	// independent of whatever validated it (or didn't) when it was first
-	// written. No per-project root is available at this call site — only
-	// agent annotations/labels are in scope, with no project directory or
-	// settings to derive one from — so only the fixed deny-set applies, not
-	// per-project root containment.
-	resolvedWorkspacePath, err := ValidateWorkspaceSource(workspacePath, "")
-	if err != nil {
-		return err
-	}
-	workspacePath = resolvedWorkspacePath
-
-	homeDir := agent.Annotations["scion.homedir"]
-	username := agent.Annotations["scion.username"]
-
-	// Same reasoning as workspacePath above: homeDir is a host path read
-	// straight from a persisted annotation, used below as the sync source,
-	// and needs the same check independent of whatever validated it when
-	// first written. This is an agent's home directory, not a workspace, so
-	// it goes through ValidateAgentHomeSource rather than
-	// ValidateWorkspaceSource: the two admit disjoint shapes under ~/.scion
-	// (see ValidateAgentHomeSource's doc comment). Agent homes under ~/.scion
-	// take one of three layouts (global, hub-managed, or externalized git
-	// project); a home outside ~/.scion entirely (a plain in-repo project's
-	// own agent home, for example) is subject to the fixed floors only, the
-	// same as any other source this function's sibling validates.
-	if homeDir != "" {
-		resolvedHomeDir, err := ValidateAgentHomeSource(homeDir, "")
-		if err != nil {
-			return err
-		}
-		homeDir = resolvedHomeDir
-	}
-
-	// Resolve namespace
-	namespace := r.DefaultNamespace
-	if ns, ok := agent.Labels["scion.namespace"]; ok {
-		namespace = ns
-	} else if ns, ok := agent.Labels["namespace"]; ok {
-		namespace = ns
-	}
-
-	// Tar sync (Snapshot)
-	if direction == SyncUnspecified {
-		return fmt.Errorf("direction (to or from) must be specified for tar sync. Example: scion sync to %s", agent.ContainerID)
-	}
-
-	// A pod whose annotation excludes the in-project agents root keeps it
-	// out of the copy: a sync to the pod does not put it in the agent's
-	// view.
-	workspaceExcludes := k8sWorkspaceSyncExcludes(agent.Annotations)
-
-	// The home of an NFS-home agent is kept on the export across starts;
-	// it is not copied to or from the broker's copy.
-	if homeDir != "" && homeKeptOnExport(agent.Annotations) {
-		fmt.Printf("Agent home is kept on persistent storage; not syncing it.\n")
-		homeDir = ""
-	}
-
-	fmt.Printf("Syncing workspace (%s -> agent)...\n", workspacePath)
-	if err := r.syncWithRetry(ctx, func() error {
-		return r.syncTransferFn(ctx, namespace, agent.ContainerID, workspacePath, "/workspace", workspaceExcludes)
-	}); err != nil {
-		return err
-	}
-	if homeDir != "" && username != "" {
-		destHome := util.GetHomeDir(username)
-		fmt.Printf("Syncing agent home (%s -> agent)...\n", homeDir)
-		if err := r.syncWithRetry(ctx, func() error {
-			return r.syncTransferFn(ctx, namespace, agent.ContainerID, homeDir, destHome, nil)
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // syncWorkspaceToPod copies the broker's workspace src into a new pod's
 // /workspace, leaving out what the pod's annotations exclude
 // (k8sWorkspaceSyncExcludes).
@@ -4862,8 +4745,8 @@ func (r *KubernetesRuntime) syncWorkspaceToPod(ctx context.Context, namespace st
 	})
 }
 
-// syncTransferFn copies src on the broker to dest in the pod for Sync and
-// the start's workspace sync.
+// syncTransferFn copies src on the broker to dest in the pod for the start's
+// workspace sync.
 func (r *KubernetesRuntime) syncTransferFn(ctx context.Context, namespace, podName, src, dest string, excludes []string) error {
 	if r.syncTransfer != nil {
 		return r.syncTransfer(ctx, namespace, podName, src, dest, excludes)

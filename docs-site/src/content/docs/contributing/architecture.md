@@ -145,7 +145,6 @@ type Runtime interface {
     Attach(ctx context.Context, id string) error
     ImageExists(ctx context.Context, image string) (bool, error)
     PullImage(ctx context.Context, image string) error
-    Sync(ctx context.Context, id string, direction SyncDirection) error
     Exec(ctx context.Context, id string, cmd []string) (string, error)
     GetWorkspacePath(ctx context.Context, id string) (string, error)
 }

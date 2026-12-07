@@ -679,14 +679,6 @@ func (r *AppleContainerRuntime) PullImage(ctx context.Context, image string) err
 	return nil
 }
 
-func (r *AppleContainerRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-
-	// Apple container runtime uses bind mounts (if configured), so sync is likely automatic/noop
-
-	return nil
-
-}
-
 func (r *AppleContainerRuntime) Exec(ctx context.Context, id string, cmd []string) (string, error) {
 	// Resolve slug/name to actual container ID (container names include the
 	// project prefix, e.g. "myproject--agent", so the bare slug won't match).

@@ -23,10 +23,16 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
+)
+
+type syncDirection string
+
+const (
+	syncDirectionTo   syncDirection = "to"
+	syncDirectionFrom syncDirection = "from"
 )
 
 var (
@@ -84,7 +90,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		if len(args) < 2 {
 			return newUsageError("agent-level sync requires an agent name: scion sync %s <agent-name>", direction)
 		}
-		return runAgentSync(runtime.SyncDirection(direction), api.Slugify(args[1]))
+		return runAgentSync(syncDirection(direction), api.Slugify(args[1]))
 	}
 
 	if len(args) == 2 {
@@ -95,7 +101,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 }
 
 // runAgentSync handles agent-level sync (to/from a specific agent).
-func runAgentSync(direction runtime.SyncDirection, agentName string) error {
+func runAgentSync(direction syncDirection, agentName string) error {
 	hubCtx, err := requireHub(projectPath)
 	if err != nil {
 		return err
@@ -104,7 +110,7 @@ func runAgentSync(direction runtime.SyncDirection, agentName string) error {
 }
 
 // syncViaHub performs workspace sync using Hub API.
-func syncViaHub(hubCtx *HubContext, agentName string, direction runtime.SyncDirection) error {
+func syncViaHub(hubCtx *HubContext, agentName string, direction syncDirection) error {
 	PrintUsingHub(hubCtx.Endpoint) // writes to stderr
 
 	// Get the project ID
@@ -129,9 +135,9 @@ func syncViaHub(hubCtx *HubContext, agentName string, direction runtime.SyncDire
 	}
 
 	switch direction {
-	case runtime.SyncFrom:
+	case syncDirectionFrom:
 		return syncFromViaHub(hubCtx, agentID, agentName, workspacePath)
-	case runtime.SyncTo:
+	case syncDirectionTo:
 		return syncToViaHub(hubCtx, agentID, agentName, workspacePath)
 	default:
 		return fmt.Errorf("unknown sync direction: %s", direction)

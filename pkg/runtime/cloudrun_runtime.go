@@ -2378,10 +2378,6 @@ func (r *CloudRunRuntime) PullImage(ctx context.Context, image string) error {
 	return nil
 }
 
-func (r *CloudRunRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-	return fmt.Errorf("cloudrun: agent workspace sync is not supported by the Cloud Run runtime; use the Hub workspace API for hosted agents")
-}
-
 func (r *CloudRunRuntime) Exec(ctx context.Context, id string, cmd []string) (string, error) {
 	if r.exec == nil {
 		return "", fmt.Errorf("cloudrun: exec connector not configured")

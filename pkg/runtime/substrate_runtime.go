@@ -1328,13 +1328,8 @@ func (r *SubstrateRuntime) Attach(ctx context.Context, id string) error {
 	return fmt.Errorf("substrate: attach not currently supported on substrate")
 }
 
-// Sync is not supported: there is no host filesystem backing an actor's
-// workspace to sync to/from. Use the hub workspace API.
-func (r *SubstrateRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-	return fmt.Errorf("substrate: workspace sync is not supported on substrate; use the hub workspace API")
-}
-
-// GetWorkspacePath is not supported for the same reason as Sync.
+// GetWorkspacePath is not supported: there is no host filesystem backing an
+// actor's workspace. Use the hub workspace API.
 func (r *SubstrateRuntime) GetWorkspacePath(ctx context.Context, id string) (string, error) {
 	return "", fmt.Errorf("substrate: no host workspace path on substrate; use the hub workspace API")
 }

@@ -977,29 +977,6 @@ func (r *PodmanRuntime) PullImage(ctx context.Context, image string) error {
 	return nil
 }
 
-func (r *PodmanRuntime) Sync(ctx context.Context, id string, direction SyncDirection) error {
-	agents, err := r.List(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("failed to list containers: %w", err)
-	}
-
-	agent, err := findContainerAgent(agents, id)
-	if err != nil {
-		return err
-	}
-	if agent == nil {
-		return fmt.Errorf("agent '%s' container not found", id)
-	}
-
-	// Check for GCS volumes
-	if encoded := agent.Labels["scion.gcs_volumes"]; encoded != "" {
-		return syncGCSVolumes(ctx, encoded, direction)
-	}
-
-	// Podman runtime uses bind mounts for normal volumes, so sync is automatic/noop
-	return nil
-}
-
 func (r *PodmanRuntime) Exec(ctx context.Context, id string, cmd []string) (string, error) {
 	// Resolve slug/name to actual container ID (container names include the
 	// project prefix, e.g. "myproject--agent", so the bare slug won't match).

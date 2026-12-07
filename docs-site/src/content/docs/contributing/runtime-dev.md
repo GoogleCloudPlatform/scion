@@ -39,9 +39,6 @@ type Runtime interface {
 	// PullImage downloads the container image from a registry.
 	PullImage(ctx context.Context, image string) error
 
-	// Sync synchronizes files between the host and the agent's workspace.
-	Sync(ctx context.Context, id string, direction SyncDirection) error
-
 	// Exec runs a one-off command inside the agent's environment.
 	Exec(ctx context.Context, id string, cmd []string) (string, error)
 

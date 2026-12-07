@@ -629,7 +629,6 @@ type Runtime interface {
 	ImageID(ctx context.Context, image string) (string, error)
 	RemoveImage(ctx context.Context, image string) error
 	PullImage(ctx context.Context, image string) error
-	Sync(ctx context.Context, id string, direction SyncDirection) error
 	Exec(ctx context.Context, id string, cmd []string) (string, error)
 	// ExecWithStdin runs cmd with stdin piped from the given reader, instead
 	// of embedding data in the command's argv. Callers delivering secrets
@@ -648,13 +647,7 @@ type Runtime interface {
 	ExecUser() string
 }
 
-type SyncDirection string
-
 const (
-	SyncTo          SyncDirection = "to"
-	SyncFrom        SyncDirection = "from"
-	SyncUnspecified SyncDirection = ""
-
 	// LegacyAgentPhaseEnded is the historical terminal phase returned by some
 	// runtime list implementations before Scion standardized on stopped/error.
 	LegacyAgentPhaseEnded = "ended"

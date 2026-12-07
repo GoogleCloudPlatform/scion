@@ -27,7 +27,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // agentsMaskMount returns the agent container's mount of the agents mask
@@ -198,50 +197,6 @@ func TestSyncWorkspaceToPod_Excludes(t *testing.T) {
 			}
 			if !slices.Equal(calls, []string{"test-agent /broker/ws -> /workspace"}) {
 				t.Errorf("transfers = %q", calls)
-			}
-		})
-	}
-}
-
-// Sync to the pod leaves the in-project agents root out of the workspace
-// copy when the pod's annotation says so, and only then. It reads the pod
-// returned by List and makes no other pod request.
-func TestSync_WorkspaceAgentsAnnotationExcludes(t *testing.T) {
-	for _, excluded := range []bool{true, false} {
-		t.Run(map[bool]string{true: "annotated", false: "plain"}[excluded], func(t *testing.T) {
-			rt, cs, _ := newTestK8sRuntime()
-			pod := newFakeAgentPodWithHomeDirAnnotation("test-agent", "/some/agent/home")
-			pod.Annotations = withScionAnnotation(pod.Annotations, k8sWorkspaceAgentsAnnotation, "true", excluded)
-			if _, err := cs.CoreV1().Pods("default").Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			cs.ClearActions()
-			got := map[string][]string{}
-			rt.syncTransfer = func(_ context.Context, _, _, src, dest string, excludes []string) error {
-				got[src+" -> "+dest] = excludes
-				return nil
-			}
-			captureStdout(t, func() {
-				if err := rt.Sync(context.Background(), "test-agent", SyncTo); err != nil {
-					t.Fatalf("Sync: %v", err)
-				}
-			})
-			if len(got) != 2 {
-				t.Fatalf("transfers = %v, want workspace and home", got)
-			}
-			for k, ex := range got {
-				isWorkspace := strings.Contains(k, "/workspace")
-				if isWorkspace && excluded && !slices.Equal(ex, []string{".scion/agents"}) {
-					t.Errorf("%s excludes = %q, want [.scion/agents]", k, ex)
-				}
-				if (!isWorkspace || !excluded) && ex != nil {
-					t.Errorf("%s excludes = %q, want none", k, ex)
-				}
-			}
-			for _, a := range cs.Actions() {
-				if a.GetResource().Resource == "pods" && a.GetVerb() != "list" {
-					t.Errorf("Sync made a %s pods request; it should use the listed pod", a.GetVerb())
-				}
 			}
 		})
 	}

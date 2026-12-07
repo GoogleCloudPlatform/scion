@@ -17,7 +17,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -926,11 +925,8 @@ func TestRun_AcceptsRealAgentHomes(t *testing.T) {
 	})
 }
 
-// newFakeAgentPodWithWorkspaceAnnotation builds a fake pod for Sync() tests:
-// List() finds it via the scion.name label, and Sync() reads the workspace
-// path straight from the scion.workspace annotation — exactly the "value
-// read from a persisted config" shape this test is exercising, not a
-// freshly-computed one.
+// newFakeAgentPodWithWorkspaceAnnotation builds a fake pod with a persisted
+// scion.workspace annotation for Kubernetes workspace-sync tests.
 func newFakeAgentPodWithWorkspaceAnnotation(name, workspacePath string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -951,144 +947,6 @@ func newFakeAgentPodWithWorkspaceAnnotation(name, workspacePath string) *corev1.
 				{Name: agentContainerName, Image: "test-image"},
 			},
 		},
-	}
-}
-
-// newFakeAgentPodWithHomeDirAnnotation is newFakeAgentPodWithWorkspaceAnnotation
-// plus the scion.homedir/scion.username annotations Sync() reads for the
-// home-directory sync, with workspacePath fixed to a plain, outside-~/.scion
-// value the rootless validator accepts unconditionally, so a test using this
-// exercises only the homeDir check.
-func newFakeAgentPodWithHomeDirAnnotation(name, homeDirPath string) *corev1.Pod {
-	pod := newFakeAgentPodWithWorkspaceAnnotation(name, "/some/workspace")
-	pod.Annotations["scion.homedir"] = homeDirPath
-	pod.Annotations["scion.username"] = "scion"
-	return pod
-}
-
-// TestSync_RejectsPersistedWorkspacePath is the fail-closed regression test
-// for the Sync() call site: a workspace path read from an already-persisted
-// pod annotation (as opposed to one freshly computed this call) must still
-// be rejected. The assertion is on the specific validation error message,
-// not just "err != nil" — Sync() would also return a non-nil error if
-// rejection were skipped and the sync attempt itself failed (there is no
-// real API server behind the fake clientset), so asserting the exact
-// validation wording is what proves the sync was never attempted, not just
-// that it failed for some other reason.
-//
-// Positive acceptance-set coverage for Sync() is not exercised end to end
-// here: Sync() has no per-project root available (only the pod's
-// annotations/labels are in scope), so it depends entirely on the
-// validator's named ~/.scion allow list to still admit a real, persisted
-// workspace path. That path can't be driven through the fake clientset --
-// syncToPod issues its pod-exec request through
-// r.Client.Clientset.CoreV1().RESTClient(), and the fake clientset's
-// RESTClient() panics on that call (a nil-config dereference deep inside
-// client-go) rather than returning an error, a limitation of the fake
-// clientset's exec subresource, and not something to work around by
-// reaching into client-go internals from a test. The
-// acceptance-set proof for this call site is
-// TestValidateWorkspaceSource_RootlessAcceptsScionProjectsSubtree
-// (workspace_source_guard_test.go), which directly covers the same
-// ~/.scion/projects/<slug>/... shape Sync() passes to the validator with no
-// root, the same way this test proves the rejection path without needing
-// the sync call to actually run.
-func TestSync_RejectsPersistedWorkspacePath(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		bad  string
-	}{
-		{name: "root", bad: "/"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			clientset := k8sfake.NewClientset()
-			pod := newFakeAgentPodWithWorkspaceAnnotation("test-agent", tt.bad)
-			if _, err := clientset.CoreV1().Pods("default").Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
-				t.Fatalf("failed to create pod: %v", err)
-			}
-
-			scheme := k8sruntime.NewScheme()
-			fc := fake.NewSimpleDynamicClient(scheme)
-			client := k8s.NewTestClient(fc, clientset)
-			r := NewKubernetesRuntime(client)
-
-			err := r.Sync(context.Background(), "test-agent", SyncTo)
-			if err == nil {
-				t.Fatal("expected Sync to fail for a persisted workspace path of '/'")
-			}
-			if !strings.Contains(err.Error(), "is not an allowed workspace path") {
-				t.Errorf("expected the rejection to come from workspace source validation, got: %v", err)
-			}
-		})
-	}
-}
-
-// Sync from an agent is not supported on Kubernetes: it fails with a clear
-// error before making any API request.
-func TestSync_FromUnsupported(t *testing.T) {
-	rt, cs, _ := newTestK8sRuntime()
-	err := rt.Sync(context.Background(), "test-agent", SyncFrom)
-	if !errors.Is(err, errK8sSyncFromUnsupported) {
-		t.Fatalf("err = %v, want errK8sSyncFromUnsupported", err)
-	}
-	if !strings.Contains(err.Error(), "not supported") {
-		t.Errorf("err = %v, want a not-supported message", err)
-	}
-	if acts := cs.Actions(); len(acts) != 0 {
-		t.Errorf("Sync from made API requests: %v", acts)
-	}
-}
-
-// TestSync_RejectsPersistedHomeDirPath is TestSync_RejectsPersistedWorkspacePath's
-// counterpart for the scion.homedir annotation: a home directory path read
-// from an already-persisted pod annotation must still be rejected, the same
-// way, independent of the workspace path check. This call site validates
-// through ValidateAgentHomeSource, not ValidateWorkspaceSource: the error
-// wording below ("agent home path", not "workspace path") is itself part of
-// what proves the right validator ran -- before that fix, this call site
-// used ValidateWorkspaceSource, which would have refused every real agent
-// home under ~/.scion as well, just with the other function's wording.
-//
-// Positive acceptance-set coverage for Sync() is not exercised end to end
-// here, for the same reason given in TestSync_RejectsPersistedWorkspacePath's
-// own comment (the fake clientset's RESTClient() panics on the pod-exec call
-// a successful validation would reach). The acceptance-set proof for this
-// call site is TestValidateAgentHomeSource_AcceptsRealAgentHomeShapes
-// (workspace_source_guard_test.go), which directly covers all three real
-// home shapes this call site's homeDir value can take.
-func TestSync_RejectsPersistedHomeDirPath(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("UserHomeDir: %v", err)
-	}
-
-	for _, tt := range []struct {
-		name string
-		bad  string
-	}{
-		{name: "root", bad: "/"},
-		{name: "$HOME", bad: home},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			clientset := k8sfake.NewClientset()
-			pod := newFakeAgentPodWithHomeDirAnnotation("test-agent", tt.bad)
-			if _, err := clientset.CoreV1().Pods("default").Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
-				t.Fatalf("failed to create pod: %v", err)
-			}
-
-			scheme := k8sruntime.NewScheme()
-			fc := fake.NewSimpleDynamicClient(scheme)
-			client := k8s.NewTestClient(fc, clientset)
-			r := NewKubernetesRuntime(client)
-
-			err := r.Sync(context.Background(), "test-agent", SyncTo)
-			if err == nil {
-				t.Fatalf("expected Sync to fail for a persisted home directory path of %q", tt.bad)
-			}
-			if !strings.Contains(err.Error(), "is not an allowed agent home path") {
-				t.Errorf("expected the rejection to come from agent home source validation, got: %v", err)
-			}
-		})
 	}
 }
 

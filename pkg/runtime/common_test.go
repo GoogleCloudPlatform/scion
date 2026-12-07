@@ -17,8 +17,6 @@ package runtime
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -247,90 +245,6 @@ func TestFindContainerAgent_SharedPrefix(t *testing.T) {
 			t.Errorf("got (%+v, %v), want (nil, nil)", got, err)
 		}
 	})
-}
-
-// homeDirForTest pins $HOME to a deterministic, test-isolated directory and
-// returns it, for test cases that need a value ValidateWorkspaceSource's
-// floors refuse regardless of the host running the test.
-func homeDirForTest(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	return home
-}
-
-func TestSyncGCSVolumesValidation(t *testing.T) {
-	encode := func(t *testing.T, volumes []gcsVolumeInfo) string {
-		t.Helper()
-		data, err := json.Marshal(volumes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return base64.StdEncoding.EncodeToString(data)
-	}
-
-	tests := []struct {
-		name      string
-		encoded   string
-		direction SyncDirection
-		wantError string
-	}{
-		{
-			name:      "invalid base64",
-			encoded:   "%%%",
-			direction: SyncTo,
-			wantError: "failed to decode gcs volume info",
-		},
-		{
-			name:      "invalid json",
-			encoded:   base64.StdEncoding.EncodeToString([]byte("not json")),
-			direction: SyncTo,
-			wantError: "failed to parse gcs volume info",
-		},
-		{
-			name:      "direction required for sourced volume",
-			encoded:   encode(t, []gcsVolumeInfo{{Source: "/workspace", Bucket: "bucket"}}),
-			direction: SyncUnspecified,
-			wantError: "sync direction must be specified for GCS volumes",
-		},
-		{
-			name:      "empty source skipped",
-			encoded:   encode(t, []gcsVolumeInfo{{Bucket: "bucket"}}),
-			direction: SyncUnspecified,
-		},
-		{
-			name:      "empty list",
-			encoded:   encode(t, nil),
-			direction: SyncUnspecified,
-		},
-		{
-			name:      "root source rejected",
-			encoded:   encode(t, []gcsVolumeInfo{{Source: "/", Bucket: "bucket"}}),
-			direction: SyncTo,
-			wantError: "invalid GCS volume source",
-		},
-		{
-			name:      "home directory source rejected",
-			encoded:   encode(t, []gcsVolumeInfo{{Source: homeDirForTest(t), Bucket: "bucket"}}),
-			direction: SyncTo,
-			wantError: "invalid GCS volume source",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			err := syncGCSVolumes(context.Background(), test.encoded, test.direction)
-			if test.wantError == "" {
-				if err != nil {
-					t.Fatalf("syncGCSVolumes() error = %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("syncGCSVolumes() error = %v, want %q", err, test.wantError)
-			}
-		})
-	}
 }
 
 func TestAppendContainerResourceArgs(t *testing.T) {

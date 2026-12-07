@@ -237,14 +237,6 @@ func TestCloudRunRuntime_LifecycleMethods(t *testing.T) {
 		}
 	})
 
-	// Sync returns a specific unsupported-operation message.
-	t.Run("Sync", func(t *testing.T) {
-		err := rt.Sync(ctx, "x", SyncTo)
-		if err == nil || !strings.Contains(err.Error(), "sync is not supported") {
-			t.Errorf("Sync() error = %v, want 'sync is not supported'", err)
-		}
-	})
-
 	// GetWorkspacePath returns a specific unsupported-operation message.
 	t.Run("GetWorkspacePath", func(t *testing.T) {
 		_, err := rt.GetWorkspacePath(ctx, "x")
