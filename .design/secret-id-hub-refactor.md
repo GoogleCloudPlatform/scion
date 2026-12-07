@@ -391,17 +391,15 @@ formula can never drift apart):
     a real, counted failure, and so is CONFLICT (a concurrent writer's ref
     update raced with this run's own write to the prefixed name — see
     "Resync and concurrency" below for the precise guarantee and what to do
-    about it). **Known inconsistency, tracked in ptone/scion#2254:** a DB
-    record with *no* stored ref at all (not yet migrated by `hub secret
-    migrate`, or one with a non-`gcpsm:` ref) is treated identically to a
-    no-DB-record candidate by the copy/resync step (`PermissionDenied` on
-    the computed legacy name is absent, not fatal), but as a genuinely
-    unmigrated record by `--delete-legacy`'s check (fatal once the legacy
-    grant is narrowed). Pinned by `TestR7_Item6_NoStoredRefPermissionDenied`
-    in `pkg/secret/gcpbackend_test.go`.
-    The two steps disagree for this specific, narrow case; both fail
-    closed, so no secret is put at risk, but the failure/skip classification
-    differs depending which step encounters it first.
+    about it). A DB record with *no* stored `gcpsm:` ref at all (not yet
+    migrated by `hub secret migrate`, or one with a non-`gcpsm:` ref) is
+    treated consistently with a no-DB-record candidate by both the
+    copy/resync step and `--delete-legacy` (`PermissionDenied` on the
+    computed legacy name is treated as absent, not fatal, while still
+    failing closed if the legacy secret is readable; resolved in
+    ptone/scion#2254 item 6, tested by
+    `TestR7_Item6_NoStoredRefPermissionDenied` in
+    `pkg/secret/gcpbackend_test.go`).
   - `--delete-legacy` deletes a legacy secret once the DB ref (if any)
     already designates the prefixed name and that prefixed copy is
     confirmed readable — it does **not** additionally require the legacy
@@ -514,36 +512,21 @@ formula can never drift apart):
     `migrate-names` treats both as non-failures, but reports the former as a
     visible ORPHAN line since it reflects a record making a claim that no
     longer holds.
-  - **Known false positive, tracked in ptone/scion#2254:** any DB write
-    that bumps `Version` without changing `SecretRef` — a metadata-only
-    edit (`UpdateSecretMeta`), or an old-binary rotation through a name
-    other than the prefixed one — can also make the CAS's version predicate
-    fail, and is currently reported as the same `ErrConflictingWrite` /
-    `CONFLICT` even though the ref never actually moved, and a plain retry
-    (a single re-run of `migrate-names`, or — for the hub-scope signing keys
-    only — the hub's next boot) converges to the correct value unless
-    another concurrent write races it. This means the "re-set directly, a
-    re-run will not help" remediation above is accurate only for a *true*
-    conflict (the ref itself was repointed by a concurrent write); for this
-    false-positive case a re-run does help. Since nothing here can tell the
-    two apart without re-reading the record and checking whether its ref
-    has actually become the prefixed ref — a behavior change tracked
-    separately rather than made in this PR — the practical guidance is: a
-    re-run **without `--delete-legacy`** is always safe to try first, and
-    its result distinguishes the two cases — a MIGRATED, RESYNCED or
-    REPAIRED REF line for this secret means it was a false positive and is
-    now resolved; nothing further to do means it was a true conflict.
-    `DELETED LEGACY` / `WOULD DELETE LEGACY` is **not** that signal: once
-    the ref already designates the prefixed name (true for both a resolved
-    false positive and an unresolved true conflict), `--delete-legacy`
-    deletes the legacy copy regardless, so a re-run that includes
-    `--delete-legacy` reports that action even for a true conflict, wrongly
-    appearing to resolve it. Pinned by
-    `TestSPREV6_MetaEditDuringCopyIsFalsePositiveConflict`,
-    `TestR7_Item5_MetaEdit_RerunConverges`,
-    `TestR7_Item5_OldBinaryRotationFalsePositive_RerunConverges`, and (for
-    the `--delete-legacy` carve-out)
-    `TestSPREV8_TrueConflictRerunWithDeleteLegacyReportsAction`.
+  - **Non-ref-moving CAS misses (resolved in ptone/scion#2254 item 5):**
+    any DB write that bumps `Version` without moving `SecretRef` to the
+    prefixed ref — a metadata-only edit (`UpdateSecretMeta`), or an
+    old-binary rotation through a non-prefixed ref — still makes the
+    version-aware CAS return `applied=false`, but `planOrRepairRefAttempt`
+    re-reads the record and retries cleanly whenever `SecretRef` has not
+    moved to the prefixed ref (reporting `ErrConflictingWrite` only when
+    `SecretRef` actually became the prefixed ref or the record disappeared).
+    Tested by `TestSPREV6_MetaEditDuringCopyIsFalsePositiveConflict`,
+    `TestR7_Item5_MetaEdit_RerunConverges`, and
+    `TestR7_Item5_OldBinaryRotationFalsePositive_RerunConverges`. For a
+    true conflict (where `SecretRef` moved to the prefixed ref), re-running
+    does not detect or repair it (and a re-run with `--delete-legacy` still
+    deletes the legacy copy; pinned by
+    `TestSPREV8_TrueConflictRerunWithDeleteLegacyReportsAction`).
 - **Deploy ordering**: grant the new hub-prefixed IAM condition to a hub's
   service account *before* deploying a binary built from this change —
   every `Set` (new secret, new version, signing-key rotation) targets the

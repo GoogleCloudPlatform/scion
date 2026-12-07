@@ -1407,3 +1407,141 @@ func TestSPREV8_TrueConflictPlainRerunReportsNothing(t *testing.T) {
 		require.NotContains(t, out.String(), l)
 	}
 }
+
+// TestMigrateNames_MetaEditDuringCopyConvergesWithoutConflict verifies
+// ptone/scion#2254 item 5 end to end through runMigrateNames: a metadata-only
+// edit (UpdateSecretMeta) racing with the copy bumps Version without moving
+// SecretRef, and migrate-names retries and converges without reporting a
+// false-positive CONFLICT.
+func TestMigrateNames_MetaEditDuringCopyConvergesWithoutConflict(t *testing.T) {
+	ctx := context.Background()
+	db := newTestStore(t)
+	mock := newMigrateNamesMockSMClient()
+
+	legacyName := legacyNameForTest("API_KEY", "user", "user-1")
+	legacyRef := "gcpsm:projects/test-project/secrets/" + legacyName
+	prefixedName := prefixedNameForTest("API_KEY", "user", "user-1")
+	mock.seed(t, "test-project", legacyName, "v1")
+	require.NoError(t, db.CreateSecret(ctx, &store.Secret{
+		ID: tid("2254-meta-cli"), Key: "API_KEY", Scope: "user", ScopeID: "user-1", SecretRef: legacyRef,
+	}))
+
+	hooked := &sprev5AddHookSMClient{migrateNamesMockSMClient: mock, match: prefixedName}
+	hooked.hook = func() {
+		d := "edited"
+		_, err := db.UpdateSecretMeta(ctx, "API_KEY", "user", "user-1", &store.SecretMetaUpdate{Description: &d})
+		require.NoError(t, err)
+	}
+	backend := migrateNamesTestBackend(t, db, hooked, migrateNamesTestHubID)
+
+	var out bytes.Buffer
+	err := runMigrateNames(ctx, backend, db, migrateNamesTestHubID, false, false, &out)
+	t.Logf("err=%v\n%s", err, out.String())
+	require.NoError(t, err)
+	assert.NotContains(t, out.String(), "CONFLICT")
+	assert.Contains(t, out.String(), "REPAIRED REF")
+	sv, gerr := backend.Get(ctx, "API_KEY", "user", "user-1")
+	require.NoError(t, gerr)
+	assert.Equal(t, "v1", sv.Value)
+	rec, rerr := db.GetSecret(ctx, "API_KEY", "user", "user-1")
+	require.NoError(t, rerr)
+	assert.Equal(t, "edited", rec.Description)
+}
+
+// TestMigrateNames_OldBinaryRotationDuringCopyResyncsWithoutConflict verifies
+// ptone/scion#2254 item 5's old-binary-rotation variant end to end through
+// runMigrateNames: a concurrent legacy-name rotation bumps Version without
+// moving SecretRef to prefixedRef, so migrate-names retries and resyncs the
+// rotated value cleanly without reporting CONFLICT.
+func TestMigrateNames_OldBinaryRotationDuringCopyResyncsWithoutConflict(t *testing.T) {
+	ctx := context.Background()
+	db := newTestStore(t)
+	mock := newMigrateNamesMockSMClient()
+
+	legacyName := legacyNameForTest("API_KEY", "user", "user-1")
+	legacyFull := "projects/test-project/secrets/" + legacyName
+	legacyRef := "gcpsm:" + legacyFull
+	prefixedName := prefixedNameForTest("API_KEY", "user", "user-1")
+	mock.seed(t, "test-project", legacyName, "v1")
+	require.NoError(t, db.CreateSecret(ctx, &store.Secret{
+		ID: tid("2254-oldrot-cli"), Key: "API_KEY", Scope: "user", ScopeID: "user-1", SecretRef: legacyRef,
+	}))
+
+	hooked := &sprev5AddHookSMClient{migrateNamesMockSMClient: mock, match: prefixedName}
+	hooked.hook = func() {
+		_, err := mock.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
+			Parent:  legacyFull,
+			Payload: &smpb.SecretPayload{Data: []byte("v2-old")},
+		})
+		require.NoError(t, err)
+		_, err = db.UpsertSecret(ctx, &store.Secret{
+			Key: "API_KEY", Scope: "user", ScopeID: "user-1", SecretRef: legacyRef,
+		})
+		require.NoError(t, err)
+	}
+	backend := migrateNamesTestBackend(t, db, hooked, migrateNamesTestHubID)
+
+	var out bytes.Buffer
+	err := runMigrateNames(ctx, backend, db, migrateNamesTestHubID, false, false, &out)
+	t.Logf("err=%v\n%s", err, out.String())
+	require.NoError(t, err)
+	assert.NotContains(t, out.String(), "CONFLICT")
+	assert.Contains(t, out.String(), "RESYNCED")
+	sv, gerr := backend.Get(ctx, "API_KEY", "user", "user-1")
+	require.NoError(t, gerr)
+	assert.Equal(t, "v2-old", sv.Value)
+}
+
+// TestMigrateNames_NoStoredRefPermissionDeniedConsistentWithDeleteLegacy
+// verifies ptone/scion#2254 item 6 end to end through runMigrateNames: a DB
+// record with no stored gcpsm: ref (empty or non-gcpsm scheme) under a
+// narrowed IAM grant (PermissionDenied on legacy names) is skipped consistently
+// by both plain migrate-names, --delete-legacy, and --dry-run --delete-legacy.
+func TestMigrateNames_NoStoredRefPermissionDeniedConsistentWithDeleteLegacy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ref  string
+	}{
+		{name: "empty_ref", ref: ""},
+		{name: "non_gcpsm_ref", ref: "vault:somewhere/else"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db := newTestStore(t)
+			mock := newMigrateNamesMockSMClient()
+
+			legacyName := legacyNameForTest("LOCAL_ONLY", "user", "user-1")
+			mock.seed(t, "test-project", legacyName, "v")
+			require.NoError(t, db.CreateSecret(ctx, &store.Secret{
+				ID: tid("2254-nostored-" + tc.name), Key: "LOCAL_ONLY", Scope: "user", ScopeID: "user-1",
+				SecretRef: tc.ref, EncryptedValue: "ev",
+			}))
+
+			deny := &sprev4DenyNonPrefixed{mock, secret.SecretNamePrefixForHubID(migrateNamesTestHubID)}
+			backend := migrateNamesTestBackend(t, db, deny, migrateNamesTestHubID)
+
+			for _, mode := range []struct {
+				label        string
+				dryRun       bool
+				deleteLegacy bool
+			}{
+				{"plain", false, false},
+				{"delete_legacy", false, true},
+				{"dry_run_delete_legacy", true, true},
+			} {
+				var out bytes.Buffer
+				err := runMigrateNames(ctx, backend, db, migrateNamesTestHubID, mode.dryRun, mode.deleteLegacy, &out)
+				assert.NoError(t, err, "mode=%s output:\n%s", mode.label, out.String())
+				assert.NotContains(t, out.String(), "ERROR", "mode=%s", mode.label)
+				assert.NotContains(t, out.String(), "DELETED LEGACY", "mode=%s", mode.label)
+				assert.NotContains(t, out.String(), "DELETE LEGACY", "mode=%s", mode.label)
+			}
+
+			// Fail-closed: record and legacy secret untouched.
+			rec, err := db.GetSecret(ctx, "LOCAL_ONLY", "user", "user-1")
+			require.NoError(t, err)
+			assert.Equal(t, tc.ref, rec.SecretRef)
+			assert.Equal(t, "ev", rec.EncryptedValue)
+		})
+	}
+}

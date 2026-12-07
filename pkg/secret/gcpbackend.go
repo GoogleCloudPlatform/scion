@@ -1472,6 +1472,24 @@ func (b *GCPBackend) LegacyStillPresent(ctx context.Context, name, scope, scopeI
 	return false, nil
 }
 
+// refStatus reports whether a DB record exists for the given secret identity,
+// whether it carries a stored gcpsm: SecretRef (as opposed to an empty or
+// non-gcpsm ref), and whether that ref already points at the current
+// hub-prefixed GCP SM name.
+func (b *GCPBackend) refStatus(ctx context.Context, name, scope, scopeID string) (hasRecord, hasStoredRef, refIsPrefixed bool, err error) {
+	rec, err := b.store.GetSecret(ctx, name, scope, scopeID)
+	if err != nil {
+		if err == store.ErrNotFound {
+			return false, false, false, nil
+		}
+		return false, false, false, err
+	}
+	_, hasStoredRef = extractGCPSMPath(rec.SecretRef)
+	prefixedName := b.gcpSecretName(name, scope, scopeID)
+	prefixedRef := "gcpsm:" + fmt.Sprintf("projects/%s/secrets/%s", b.projectID, prefixedName)
+	return true, hasStoredRef, rec.SecretRef == prefixedRef, nil
+}
+
 // RefPointsAtPrefixed reports whether a DB record exists for the given secret
 // identity and, if so, whether its SecretRef already points at the current
 // hub-prefixed GCP SM name. hasRecord is false (with refIsPrefixed
@@ -1480,16 +1498,8 @@ func (b *GCPBackend) LegacyStillPresent(ctx context.Context, name, scope, scopeI
 // whether RepairRefToPrefixed has anything to do, and by DeleteLegacySecretName
 // to refuse deleting the legacy secret while a DB record still depends on it.
 func (b *GCPBackend) RefPointsAtPrefixed(ctx context.Context, name, scope, scopeID string) (hasRecord, refIsPrefixed bool, err error) {
-	rec, err := b.store.GetSecret(ctx, name, scope, scopeID)
-	if err != nil {
-		if err == store.ErrNotFound {
-			return false, false, nil
-		}
-		return false, false, err
-	}
-	prefixedName := b.gcpSecretName(name, scope, scopeID)
-	prefixedRef := "gcpsm:" + fmt.Sprintf("projects/%s/secrets/%s", b.projectID, prefixedName)
-	return true, rec.SecretRef == prefixedRef, nil
+	hasRecord, _, refIsPrefixed, err = b.refStatus(ctx, name, scope, scopeID)
+	return hasRecord, refIsPrefixed, err
 }
 
 // DeleteLegacySecretName decides whether the legacy (pre-prefix) secret for
@@ -1577,14 +1587,19 @@ func (b *GCPBackend) canDeleteLegacyName(ctx context.Context, name, scope, scope
 	legacyFull := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, legacyName)
 	prefixedName := b.gcpSecretName(name, scope, scopeID)
 
-	hasRecord, refIsPrefixed, err := b.RefPointsAtPrefixed(ctx, name, scope, scopeID)
+	hasRecord, hasStoredRef, refIsPrefixed, err := b.refStatus(ctx, name, scope, scopeID)
 	if err != nil {
 		return false, fmt.Errorf("failed to check DB record before deleting legacy secret %s: %w", legacyFull, err)
 	}
 
 	legacyValue, err := b.accessLatestVersion(ctx, legacyName)
 	if err != nil {
-		if legacyReadErrIsFatal(err, hasRecord, refIsPrefixed) {
+		// Only a record with a stored gcpsm: ref that is not yet prefixed makes
+		// an authority claim on the legacy name; a DB row with no stored gcpsm:
+		// ref (empty or non-gcpsm scheme) is classified the same as no DB row,
+		// matching planOrRepairRefAttempt's no-stored-ref PermissionDenied arm
+		// (ptone/scion#2254 item 6).
+		if legacyReadErrIsFatal(err, hasRecord && hasStoredRef, refIsPrefixed) {
 			return false, fmt.Errorf("failed to read legacy secret %s: %w", legacyFull, err)
 		}
 		return false, nil
@@ -1768,8 +1783,9 @@ const (
 //     silently skip), or if concurrent writes kept invalidating every
 //     attempt.
 func (b *GCPBackend) planOrRepairRef(ctx context.Context, name, scope, scopeID string, write bool) (action RefRepairAction, err error) {
+	wrotePrefixed := false
 	for attempt := 0; attempt < maxPlanOrRepairRefAttempts; attempt++ {
-		action, retry, err := b.planOrRepairRefAttempt(ctx, name, scope, scopeID, write)
+		action, retry, err := b.planOrRepairRefAttempt(ctx, name, scope, scopeID, write, &wrotePrefixed)
 		if !retry {
 			return action, err
 		}
@@ -1777,10 +1793,15 @@ func (b *GCPBackend) planOrRepairRef(ctx context.Context, name, scope, scopeID s
 	return "", fmt.Errorf("failed to migrate/resync %s (scope %s/%s): concurrent writes kept changing the authoritative value across %d attempts; re-run later", name, scope, scopeID, maxPlanOrRepairRefAttempts)
 }
 
-func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, scopeID string, write bool) (action RefRepairAction, retry bool, err error) {
+func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, scopeID string, write bool, wrotePrefixed *bool) (action RefRepairAction, retry bool, err error) {
 	rec, err := b.store.GetSecret(ctx, name, scope, scopeID)
 	if err != nil {
 		if err == store.ErrNotFound {
+			if *wrotePrefixed {
+				slog.Warn("secret record disappeared after an earlier attempt already wrote a version to the prefixed name; verify or clean up the secret",
+					"name", name, "scope", scope, "scope_id", scopeID)
+				return "", false, ErrConflictingWrite
+			}
 			return "", false, nil
 		}
 		return "", false, err
@@ -1790,6 +1811,11 @@ func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, sc
 	prefixedFull := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, prefixedName)
 	prefixedRef := "gcpsm:" + prefixedFull
 	if rec.SecretRef == prefixedRef {
+		if *wrotePrefixed {
+			slog.Warn("secret ref moved to the prefixed name after an earlier attempt already wrote a version to it; its latest version may be stale and needs manual verification",
+				"name", name, "scope", scope, "scope_id", scopeID)
+			return "", false, ErrConflictingWrite
+		}
 		return "", false, nil
 	}
 
@@ -1858,9 +1884,19 @@ func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, sc
 	// stale information.
 	current, err := b.store.GetSecret(ctx, name, scope, scopeID)
 	if err != nil {
+		if err == store.ErrNotFound && *wrotePrefixed {
+			slog.Warn("secret record disappeared after an earlier attempt already wrote a version to the prefixed name; verify or clean up the secret",
+				"name", name, "scope", scope, "scope_id", scopeID)
+			return "", false, ErrConflictingWrite
+		}
 		return "", false, err
 	}
-	if current.SecretRef != rec.SecretRef || current.Version != rec.Version {
+	if current.SecretRef != rec.SecretRef || current.Version != rec.Version || current.ID != rec.ID {
+		if *wrotePrefixed && (current.SecretRef == prefixedRef || current.ID != rec.ID) {
+			slog.Warn("secret ref update lost a race after an earlier attempt already wrote a version to the prefixed name; its latest version may be stale and needs manual verification",
+				"name", name, "scope", scope, "scope_id", scopeID)
+			return "", false, ErrConflictingWrite
+		}
 		return "", true, nil
 	}
 
@@ -1872,6 +1908,7 @@ func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, sc
 		if _, err := b.ensureSecretAndAddVersion(ctx, prefixedName, []byte(authoritativeValue), labels); err != nil {
 			return "", false, fmt.Errorf("failed to sync %s to prefixed GCP SM name: %w", name, err)
 		}
+		*wrotePrefixed = true
 	}
 
 	// The CAS itself is also version-aware (matching both SecretRef and the
@@ -1892,22 +1929,37 @@ func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, sc
 		return "", false, fmt.Errorf("failed to update DB ref: %w", err)
 	}
 	if !applied {
-		if action != RefRepairRepaired {
-			// We already wrote a version to the prefixed name this attempt,
-			// and the CAS then found the ref/Version had moved: a concurrent
-			// writer's ref update won the race after our write landed. A
-			// plain retry would now read rec.SecretRef == prefixedRef and
-			// return "nothing to do", silently accepting whatever the
-			// prefixed name's latest version happens to be — which may be
-			// the stale value we just wrote, permanently, with nobody told
-			// (ptone/scion#2152 round-5 review finding 2). Report it instead
-			// of retrying: this can't be resolved automatically without a
-			// mechanism this fix deliberately doesn't add, so it's surfaced
-			// for a human to verify or re-set the secret. No secret value or
-			// full GCP resource path is logged, only the scion identity.
-			slog.Warn("secret ref update lost a race after this attempt already wrote a version to the prefixed name; its latest version may be stale and needs manual verification",
-				"name", name, "scope", scope, "scope_id", scopeID)
-			return "", false, ErrConflictingWrite
+		if action != RefRepairRepaired || *wrotePrefixed {
+			// We already wrote a version to the prefixed name (in this or an
+			// earlier attempt), and the CAS then found (ID, SecretRef, Version)
+			// had changed. Re-read the record to tell a true conflict (a
+			// concurrent writer moved SecretRef to prefixedRef, deleted the
+			// record, or replaced the row under a new ID, so our
+			// AddSecretVersion may have overwritten that writer's value as
+			// latest) from a non-ref-moving write on the same row (e.g. a
+			// metadata-only UpdateSecretMeta or an old-binary rotation through
+			// a non-prefixed ref that bumped Version without moving SecretRef
+			// to prefixedRef; ptone/scion#2254 item 5). Only when SecretRef
+			// actually became prefixedRef, the record disappeared, or its row
+			// identity changed do we report ErrConflictingWrite; otherwise the
+			// hub is still reading from the non-prefixed ref and retrying with
+			// fresh reads converges safely. No secret value or full GCP
+			// resource path is logged, only the scion identity.
+			latest, getErr := b.store.GetSecret(ctx, name, scope, scopeID)
+			if getErr != nil {
+				if getErr == store.ErrNotFound {
+					slog.Warn("secret record disappeared after this attempt already wrote a version to the prefixed name; verify or clean up the secret",
+						"name", name, "scope", scope, "scope_id", scopeID)
+					return "", false, ErrConflictingWrite
+				}
+				return "", false, fmt.Errorf("failed to re-read DB record after ref update race: %w", getErr)
+			}
+			if latest.SecretRef == prefixedRef || latest.ID != rec.ID {
+				slog.Warn("secret ref update lost a race after this attempt already wrote a version to the prefixed name; its latest version may be stale and needs manual verification",
+					"name", name, "scope", scope, "scope_id", scopeID)
+				return "", false, ErrConflictingWrite
+			}
+			return "", true, nil
 		}
 		// The repaired path performs no GCP write, so a lost race here just
 		// means someone else already made some change first: retry with
