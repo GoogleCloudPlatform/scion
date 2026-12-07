@@ -71,6 +71,28 @@ def _read_tui_config(home: str) -> dict:
         return json.load(f)
 
 
+def _load_shipped_model_aliases() -> dict[str, str]:
+    """Parse model_aliases from the shipped harnesses/opencode/config.yaml (stdlib-only)."""
+    cfg_path = os.path.join(os.path.dirname(__file__), "config.yaml")
+    aliases: dict[str, str] = {}
+    in_aliases = False
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.split("#", 1)[0].rstrip()
+            if not line.strip():
+                continue
+            if line == "model_aliases:":
+                in_aliases = True
+                continue
+            if in_aliases:
+                if not raw_line.startswith((" ", "\t")):
+                    break
+                key, _, val = line.strip().partition(":")
+                if key and val.strip():
+                    aliases[key.strip()] = val.strip().strip("\"'")
+    return aliases
+
+
 def _invoke(
     home: str,
     *,
@@ -199,6 +221,27 @@ class ModelResolutionTest(unittest.TestCase):
                 harness_config={"model_aliases": {"medium": "anthropic/claude-sonnet-4-5"}},
             )
             self.assertEqual(model, "anthropic/claude-sonnet-4-5")
+
+    def test_shipped_model_aliases_use_provider_model_form_and_provision(self) -> None:
+        # ptone/scion#2706: shipped config.yaml model_aliases must be in
+        # provider/model form so opencode 1.x accepts resolved size tiers.
+        aliases = _load_shipped_model_aliases()
+        for tier in ("small", "medium", "large", "extra-large"):
+            self.assertIn(tier, aliases)
+            provider, sep, model_id = aliases[tier].partition("/")
+            self.assertEqual(sep, "/", f"alias {tier!r} = {aliases[tier]!r} missing provider/")
+            self.assertTrue(provider, f"alias {tier!r} has empty provider")
+            self.assertTrue(model_id, f"alias {tier!r} has empty model ID")
+            with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    got = self._resolved_model(
+                        tmp,
+                        scion_model=tier,
+                        harness_config={"model_aliases": aliases},
+                    )
+                self.assertEqual(got, aliases[tier])
+                self.assertNotIn("not in provider/model form", stderr.getvalue())
 
 
 class ConfigSchemaTest(unittest.TestCase):
@@ -345,8 +388,8 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertEqual(config["small_model"], "google-vertex/x")
 
     def test_model_without_provider_is_not_written(self) -> None:
-        # R4: the bundled size aliases resolve to bare names such as
-        # "claude-sonnet", which opencode cannot parse as provider/model.
+        # R4: bare model names such as "claude-sonnet" cannot be parsed by
+        # opencode as provider/model and must not overwrite an existing model.
         with tempfile.TemporaryDirectory() as tmp:
             _seed_config(tmp, json.dumps({"model": "openai/gpt-5"}))
             with unittest.mock.patch.dict(os.environ, {"SCION_MODEL": "claude-sonnet"}):

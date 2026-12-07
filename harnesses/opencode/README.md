@@ -23,6 +23,17 @@ scion harness-config install github.com/GoogleCloudPlatform/scion/tree/main/harn
 |------|-----------|-------|
 | `api-key` (default) | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | Anthropic key takes precedence |
 | `auth-file` | `~/.local/share/opencode/auth.json` | OpenCode native auth file |
+| `vertex-ai` | `GOOGLE_CLOUD_PROJECT`/`VERTEXAI_PROJECT` + location | Defaults to `google-vertex/gemini-2.5-pro` when no model is set |
+
+## Model Aliases
+
+The bundled `model_aliases` in `config.yaml` map `small`, `medium`, `large`, and
+`extra-large` to static `anthropic/` `provider/model` IDs (opencode 1.x requires
+`provider/model` form). Because Scion resolves size aliases on the host from the
+flat `model_aliases` table before the container starts, users authenticating with
+`vertex-ai`, `OPENAI_API_KEY`, or a non-Anthropic `auth-file` should override
+`model_aliases` in their harness config or pass a concrete `provider/model` ID
+(such as `google-vertex/gemini-2.5-pro`).
 
 ## Bundle Layout
 

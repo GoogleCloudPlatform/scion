@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -105,6 +106,22 @@ func TestAntigravityDefaultModelAlias_ResolvesToConcreteModel(t *testing.T) {
 	assert.NotEqual(t, "medium", medium)
 	assert.NotContains(t, entry.ModelAliases, medium,
 		"medium alias %q must map to a concrete model, not another alias", medium)
+}
+
+// TestOpenCodeDefaultModelAliases_UseProviderModelForm guards ptone/scion#2706:
+// opencode 1.x parses model IDs as provider/model, so every bundled size alias
+// in harnesses/opencode/config.yaml must carry a non-empty provider and model.
+func TestOpenCodeDefaultModelAliases_UseProviderModelForm(t *testing.T) {
+	aliases := DefaultModelAliases("opencode")
+	require.NotEmpty(t, aliases)
+	for _, tier := range []string{"small", "medium", "large", "extra-large"} {
+		model, ok := aliases[tier]
+		require.True(t, ok, "missing opencode alias %q", tier)
+		provider, id, hasSlash := strings.Cut(model, "/")
+		assert.True(t, hasSlash, "opencode alias %q = %q must be in provider/model form", tier, model)
+		assert.NotEmpty(t, provider, "opencode alias %q = %q has empty provider", tier, model)
+		assert.NotEmpty(t, id, "opencode alias %q = %q has empty model ID", tier, model)
+	}
 }
 
 // TestDefaultModelAliases_UnknownOrEmptyHarnessReturnsNil is the "nil/empty
