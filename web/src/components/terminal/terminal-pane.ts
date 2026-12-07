@@ -26,6 +26,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 
 import {
+  can,
   canLifecycle,
   isAgentLaunching,
   isIncompleteCreate,
@@ -1750,6 +1751,7 @@ export class ScionTerminalPane extends LitElement {
       value.availability === 'deleted' || value.availability === 'unavailable'
         ? []
         : (agent.exposedPorts ?? []);
+    if (!this.canOpenPorts) this.closePortDropdown();
     if (previousName !== agent.name)
       dispatchPageTitle(this, 'Terminal', agent.name || this.agentId);
     if (this.projectId && previousProject !== this.projectId) void this.resolveUploadTarget();
@@ -2765,8 +2767,12 @@ export class ScionTerminalPane extends LitElement {
     this.portDropdownClose = null;
   }
 
+  private get canOpenPorts(): boolean {
+    return can(this.agent?._capabilities, 'port_access');
+  }
+
   private renderPortButtons() {
-    if (this.exposedPorts.length === 0) return nothing;
+    if (this.exposedPorts.length === 0 || !this.canOpenPorts) return nothing;
 
     if (this.exposedPorts.length <= 3) {
       return this.exposedPorts.map(
@@ -3317,6 +3323,7 @@ export class ScionTerminalPane extends LitElement {
     } else if (value === 'help') {
       this.helpDialogOpen = true;
     } else if (value.startsWith('port:')) {
+      if (!this.canOpenPorts) return;
       const port = value.slice('port:'.length);
       window.open(
         `/api/v1/agents/${encodeURIComponent(this.agentId)}/ports/${encodeURIComponent(port)}/proxy/`,
@@ -3381,13 +3388,15 @@ export class ScionTerminalPane extends LitElement {
                 Open in chat
               </sl-menu-item>`
             : nothing}
-          ${this.exposedPorts.map(
-            (p) =>
-              html`<sl-menu-item value=${`port:${p.port}`}>
-                <sl-icon slot="prefix" name="box-arrow-up-right" aria-hidden="true"></sl-icon>
-                Open :${p.port}${p.label ? ` — ${p.label}` : ''}
-              </sl-menu-item>`
-          )}
+          ${this.canOpenPorts
+            ? this.exposedPorts.map(
+                (p) =>
+                  html`<sl-menu-item value=${`port:${p.port}`}>
+                    <sl-icon slot="prefix" name="box-arrow-up-right" aria-hidden="true"></sl-icon>
+                    Open :${p.port}${p.label ? ` — ${p.label}` : ''}
+                  </sl-menu-item>`
+              )
+            : nothing}
           ${this.showCaptureAuth
             ? html`<sl-menu-item value="capture-auth" ?disabled=${this.captureAuthLoading}>
                 <sl-icon slot="prefix" name="key" aria-hidden="true"></sl-icon>

@@ -222,6 +222,7 @@ beforeEach(() => {
         name: 'test',
         phase: 'running',
         exposedPorts: [3000, 3001, 3002, 3003].map((port) => ({ port })),
+        _capabilities: { actions: ['read', 'attach', 'port_access'] },
       })
     )
   );
@@ -1987,6 +1988,7 @@ describe('compact pane header (ptone/scion#4324)', () => {
       phase: 'running',
       harnessAuth: 'none',
       resolvedHarness: 'claude',
+      _capabilities: { actions: ['read', 'attach', 'port_access'] },
     };
     internal.agentPhase = 'running';
     page.requestUpdate();
@@ -3739,6 +3741,114 @@ describe('tmux copy-mode jump-to-live affordance (ptone/scion#9407)', () => {
       expect(jumpButton()).toBeNull();
     } finally {
       delete window.__SCION_FEATURES__;
+    }
+  });
+});
+
+describe('Exposed port links capability gate (ptone/scion#2939)', () => {
+  async function mountAgentWithPorts(overrides: Record<string, unknown>): Promise<void> {
+    page.dispose();
+    page.remove();
+    FakeSocket.instances = [];
+    FakeEventSource.instances = [];
+    terminal.instances.length = 0;
+    frames = [];
+
+    fetcher.mockImplementation(() =>
+      Promise.resolve(
+        json({
+          id: agentId,
+          name: 'test',
+          phase: 'running',
+          exposedPorts: [{ port: 8080, label: 'web' }, { port: 3000 }],
+          ...overrides,
+        })
+      )
+    );
+
+    registry = new TerminalSessionRegistry(
+      { hubUrl: window.location.origin, accountId: 'account-1' },
+      zeroJitter
+    );
+    page = document.createElement('scion-terminal-pane');
+    page.open(registry, agentId);
+    await mountConnected();
+  }
+
+  it('preserves _capabilities from the agent fetch and shows port links when port_access is granted', async () => {
+    await mountAgentWithPorts({ _capabilities: { actions: ['read', 'attach', 'port_access'] } });
+
+    const internal = page as unknown as {
+      agent: { _capabilities?: { actions: string[] } } | null;
+    };
+    expect(internal.agent?._capabilities).toEqual({
+      actions: ['read', 'attach', 'port_access'],
+    });
+
+    const links = Array.from(page.shadowRoot!.querySelectorAll<HTMLAnchorElement>('a.port-btn'));
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      `/api/v1/agents/${agentId}/ports/8080/proxy/`,
+      `/api/v1/agents/${agentId}/ports/3000/proxy/`,
+    ]);
+    const overflowPorts = Array.from(
+      page.shadowRoot!.querySelectorAll('sl-dropdown.toolbar-overflow sl-menu-item[value^="port:"]')
+    ).map((el) => el.getAttribute('value'));
+    expect(overflowPorts).toEqual(['port:8080', 'port:3000']);
+  });
+
+  it('renders the ports dropdown for 4+ ports when port_access is granted', async () => {
+    await mountAgentWithPorts({
+      exposedPorts: [3000, 3001, 3002, 3003].map((port) => ({ port })),
+      _capabilities: { actions: ['read', 'attach', 'port_access'] },
+    });
+
+    expect(page.shadowRoot!.querySelector('.port-dropdown-trigger')).not.toBeNull();
+    expect(page.shadowRoot!.querySelectorAll('.port-dropdown-menu a')).toHaveLength(4);
+  });
+
+  it('hides port links and overflow port items when port_access is missing', async () => {
+    await mountAgentWithPorts({ _capabilities: { actions: ['read', 'attach'] } });
+
+    const internal = page as unknown as {
+      agent: { _capabilities?: { actions: string[] } } | null;
+    };
+    expect(internal.agent?._capabilities).toEqual({ actions: ['read', 'attach'] });
+
+    expect(page.shadowRoot!.querySelectorAll('a.port-btn')).toHaveLength(0);
+    expect(page.shadowRoot!.querySelector('.port-dropdown')).toBeNull();
+    expect(
+      page.shadowRoot!.querySelectorAll('sl-dropdown.toolbar-overflow sl-menu-item[value^="port:"]')
+    ).toHaveLength(0);
+  });
+
+  it('hides the 4+ ports dropdown when port_access is missing', async () => {
+    await mountAgentWithPorts({
+      exposedPorts: [3000, 3001, 3002, 3003].map((port) => ({ port })),
+      _capabilities: { actions: ['read', 'attach'] },
+    });
+
+    expect(page.shadowRoot!.querySelector('.port-dropdown')).toBeNull();
+    expect(page.shadowRoot!.querySelectorAll('a.port-btn')).toHaveLength(0);
+  });
+
+  it('fails closed when _capabilities is absent from the fetched agent', async () => {
+    await mountAgentWithPorts({});
+
+    expect(page.shadowRoot!.querySelectorAll('a.port-btn')).toHaveLength(0);
+    expect(page.shadowRoot!.querySelector('.port-dropdown')).toBeNull();
+    expect(
+      page.shadowRoot!.querySelectorAll('sl-dropdown.toolbar-overflow sl-menu-item[value^="port:"]')
+    ).toHaveLength(0);
+
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      const menu = page.shadowRoot!.querySelector('sl-dropdown.toolbar-overflow sl-menu')!;
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', { detail: { item: { value: 'port:8080' } } })
+      );
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
     }
   });
 });
