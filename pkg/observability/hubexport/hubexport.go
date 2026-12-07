@@ -27,8 +27,8 @@
 //     when SCION_TRACING_ENABLED is set as well.
 //
 // The export project is server.hub.gcp_project_id when the operator set it
-// (SCION_SERVER_HUB_GCPPROJECTID or a legacy server.yaml), else the
-// project of the GCP metadata server.
+// (SCION_SERVER_HUB_GCPPROJECTID, settings.yaml, or a legacy server.yaml),
+// else the project of the GCP metadata server.
 //
 // The package has no dependency on the hub server, so the rules are tested
 // on their own.
@@ -257,7 +257,7 @@ func decideFromSetting(d Decision, on bool, project Project) Decision {
 			detail = "no export project"
 		}
 		d.Reason = fmt.Sprintf("%s=true but no export project resolved (%s); starting without the exporter. "+
-			"Set %s or run on Google Cloud", key, detail, ProjectIDEnv)
+			"Set %s or %s in settings.yaml, or run on Google Cloud", key, detail, ProjectIDEnv, projectIDKey)
 		return d
 	}
 	d.Basis = BasisSetting

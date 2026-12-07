@@ -211,7 +211,7 @@ func TestDecision_LogLines(t *testing.T) {
 		}
 	}
 	warn := DecideTracing(boolp(true), false, projNone).LogLine()
-	for _, sub := range []string{"WARNING: Hub trace export: off (", "server.hub.observability.tracing_enabled=true", "no export project resolved", "starting without the exporter", "Set SCION_SERVER_HUB_GCPPROJECTID or run on Google Cloud"} {
+	for _, sub := range []string{"WARNING: Hub trace export: off (", "server.hub.observability.tracing_enabled=true", "no export project resolved", "starting without the exporter", "Set SCION_SERVER_HUB_GCPPROJECTID or server.hub.gcp_project_id in settings.yaml, or run on Google Cloud"} {
 		if !strings.Contains(warn, sub) {
 			t.Errorf("warning line %q does not contain %q", warn, sub)
 		}

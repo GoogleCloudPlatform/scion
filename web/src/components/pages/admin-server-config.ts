@@ -7309,15 +7309,16 @@ export class ScionPageAdminServerConfig extends LitElement {
       return html`<span class="read-only-value hub-export-project">None resolved</span>
         <span class="hint">${project?.detail ?? ''}</span>
         <span class="hint hub-export-project-remedy"
-          >Set SCION_SERVER_HUB_GCPPROJECTID or run on Google Cloud. Not editable here.</span
+          >Set SCION_SERVER_HUB_GCPPROJECTID or server.hub.gcp_project_id in settings.yaml, or run
+          on Google Cloud. Not editable here.</span
         >`;
     }
     return html`<span class="read-only-value hub-export-project"
         ><code>${project.id}</code> (source: ${project.source})</span
       >
       <span class="hint"
-        >SCION_SERVER_HUB_GCPPROJECTID when set, else the project of the Google Cloud metadata
-        server. Not editable here.</span
+        >SCION_SERVER_HUB_GCPPROJECTID or server.hub.gcp_project_id in settings.yaml when set, else
+        the project of the Google Cloud metadata server. Not editable here.</span
       >`;
   }
 

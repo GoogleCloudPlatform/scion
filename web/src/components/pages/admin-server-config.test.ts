@@ -6688,7 +6688,9 @@ describe('hub observability export switches', () => {
     // No editable control for the project, endpoint or credentials.
     const section = query(element, '.section.hub-observability')!;
     expect(section.querySelectorAll('sl-input').length).toBe(0);
-    expect(section.textContent).toContain('Not editable here.');
+    expect(section.textContent!.replace(/\s+/g, ' ')).toContain(
+      'SCION_SERVER_HUB_GCPPROJECTID or server.hub.gcp_project_id in settings.yaml when set, else the project of the Google Cloud metadata server. Not editable here.'
+    );
 
     const metricsInEffect = query(element, `.hub-export-in-effect[data-key="${METRICS_KEY}"]`);
     expect(metricsInEffect!.textContent).toContain('In effect: on');
@@ -6716,8 +6718,10 @@ describe('hub observability export switches', () => {
     );
     expect(query(element, '.hub-export-project')!.textContent).toContain('None resolved');
     expect(shadowText(element)).toContain('server.hub.gcp_project_id is not set');
-    expect(query(element, '.hub-export-project-remedy')!.textContent).toContain(
-      'Set SCION_SERVER_HUB_GCPPROJECTID or run on Google Cloud.'
+    expect(
+      query(element, '.hub-export-project-remedy')!.textContent!.replace(/\s+/g, ' ')
+    ).toContain(
+      'Set SCION_SERVER_HUB_GCPPROJECTID or server.hub.gcp_project_id in settings.yaml, or run on Google Cloud.'
     );
   });
 
