@@ -33,13 +33,14 @@ import (
 
 // RegistrationHandler manages the hub-verified code-based registration flow.
 type RegistrationHandler struct {
-	store      Store
-	api        *TelegramAPIClient
-	hubURL     string
-	hmacKey    string
-	brokerID   string
-	httpClient *http.Client
-	log        *slog.Logger
+	store           Store
+	api             *TelegramAPIClient
+	hubURL          string
+	registerBaseURL string
+	hmacKey         string
+	brokerID        string
+	httpClient      *http.Client
+	log             *slog.Logger
 
 	mu      sync.Mutex
 	pending map[string]*pendingLinkReg // telegramUserID → pending registration
@@ -91,23 +92,30 @@ const (
 )
 
 // NewRegistrationHandler creates a new RegistrationHandler.
+// hubURL is used for internal Hub API calls; registerBaseURL is used for
+// user-facing registration links (falling back to hubURL when empty).
 // If httpClient is nil, a default client with a 15s timeout is used.
-func NewRegistrationHandler(store Store, api *TelegramAPIClient, hubURL, hmacKey, brokerID string, httpClient *http.Client, log *slog.Logger) *RegistrationHandler {
+func NewRegistrationHandler(store Store, api *TelegramAPIClient, hubURL, registerBaseURL, hmacKey, brokerID string, httpClient *http.Client, log *slog.Logger) *RegistrationHandler {
 	if log == nil {
 		log = slog.Default()
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
+	registerBaseURL = strings.TrimSpace(registerBaseURL)
+	if registerBaseURL == "" {
+		registerBaseURL = strings.TrimSpace(hubURL)
+	}
 	return &RegistrationHandler{
-		store:      store,
-		api:        api,
-		hubURL:     hubURL,
-		hmacKey:    hmacKey,
-		brokerID:   brokerID,
-		httpClient: httpClient,
-		log:        log,
-		pending:    make(map[string]*pendingLinkReg),
+		store:           store,
+		api:             api,
+		hubURL:          hubURL,
+		registerBaseURL: registerBaseURL,
+		hmacKey:         hmacKey,
+		brokerID:        brokerID,
+		httpClient:      httpClient,
+		log:             log,
+		pending:         make(map[string]*pendingLinkReg),
 	}
 }
 
@@ -179,7 +187,11 @@ func (h *RegistrationHandler) HandleRegister(msg *TGMessage) {
 	h.pending[telegramUserID] = reg
 	h.mu.Unlock()
 
-	hubLink := fmt.Sprintf("%s/profile/telegram?code=%s", strings.TrimRight(h.hubURL, "/"), code)
+	linkBase := strings.TrimRight(h.registerBaseURL, "/")
+	if linkBase == "" {
+		linkBase = strings.TrimRight(h.hubURL, "/")
+	}
+	hubLink := fmt.Sprintf("%s/profile/telegram?code=%s", linkBase, code)
 
 	text := "To link your Telegram and Scion accounts, tap and hold the button below and choose \"Open in ...\" your authenticated browser.\n\n" +
 		"(Link expires in 15 minutes.)"
@@ -474,7 +486,7 @@ func (h *RegistrationHandler) registerCodeWithHub(ctx context.Context, code, tel
 		return fmt.Errorf("marshal linking code request: %w", err)
 	}
 
-	url := h.hubURL + "/api/v1/telegram/link"
+	url := strings.TrimRight(h.hubURL, "/") + "/api/v1/telegram/link"
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create linking code request: %w", err)
@@ -501,7 +513,7 @@ func (h *RegistrationHandler) registerCodeWithHub(ctx context.Context, code, tel
 
 // checkLinkingStatus checks with the hub whether a linking code was confirmed.
 func (h *RegistrationHandler) checkLinkingStatus(ctx context.Context, telegramUserID string) (*linkingStatusResponse, error) {
-	url := fmt.Sprintf("%s/api/v1/telegram/link/status?telegram_user_id=%s", h.hubURL, telegramUserID)
+	url := fmt.Sprintf("%s/api/v1/telegram/link/status?telegram_user_id=%s", strings.TrimRight(h.hubURL, "/"), telegramUserID)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create linking status request: %w", err)
