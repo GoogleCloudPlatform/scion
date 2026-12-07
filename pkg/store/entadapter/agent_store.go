@@ -4429,16 +4429,18 @@ func (s *AgentStore) runIDStoreNow(ctx context.Context) (time.Time, error) {
 }
 
 // runIDStamp is store.RunIDStamp for row (which must have the start claim
-// fields selected) at store time now. A restart claim time beyond the cap is
-// logged with the skew only.
-func runIDStamp(row *ent.Agent, now time.Time) time.Time {
+// fields selected) at store time now. Callers pass any positive beyond skew
+// to warnRunIDStampBeyondCap once the swap applies.
+func runIDStamp(row *ent.Agent, now time.Time) (time.Time, time.Duration) {
 	held := startClaimHeld(row)
-	stamp, beyond := store.RunIDStamp(now, held, store.StartClaimKind(row.StartClaimKind), row.StartClaimAt)
+	return store.RunIDStamp(now, held, store.StartClaimKind(row.StartClaimKind), row.StartClaimAt)
+}
+
+func warnRunIDStampBeyondCap(beyond time.Duration) {
 	if beyond > 0 {
 		slog.Warn("restart window: start claim time is ahead of the hub clock beyond the cap; using the hub clock",
 			"skew_seconds", int64(beyond/time.Second))
 	}
-	return stamp
 }
 
 // setAgentRunIDOnce is one read-then-swap attempt of SetAgentRunID.
@@ -4463,18 +4465,21 @@ func (s *AgentStore) setAgentRunIDOnce(ctx context.Context, uid uuid.UUID, agent
 		s.afterRunIDRead(agentID)
 	}
 	prevList, dropped := store.AppendPreviousRunID(row.PreviousRunIds, row.RunID, runID)
-	// The stamp, computed once per attempt and outside the swap, so a
-	// beyond-the-cap warning is logged at most once per attempt. Uses the
-	// store clock (same source as start_claim_at) so a Hub clock ahead of
-	// the database clock cannot push run_id_updated_at past a subsequent
-	// restart claim (ptone/scion#7271).
-	var stamp time.Time
+	// The stamp is computed outside the swap; any beyond-the-cap warning is
+	// logged only once the swap applies (n > 0) so retries do not repeat it.
+	// Uses the store clock (same source as start_claim_at) so a Hub clock
+	// ahead of the database clock cannot push run_id_updated_at past a
+	// subsequent restart claim (ptone/scion#7271).
+	var (
+		stamp  time.Time
+		beyond time.Duration
+	)
 	if runID != row.RunID {
 		storeTime, err := s.runIDStoreNow(ctx)
 		if err != nil {
 			return "", false, err
 		}
-		stamp = runIDStamp(row, storeTime)
+		stamp, beyond = runIDStamp(row, storeTime)
 	}
 	swap := func(c *ent.AgentClient) (int, error) {
 		upd := c.Update().
@@ -4554,6 +4559,7 @@ func (s *AgentStore) setAgentRunIDOnce(ctx context.Context, uid uuid.UUID, agent
 	if n == 0 {
 		return "", false, nil
 	}
+	warnRunIDStampBeyondCap(beyond)
 	if len(dropped) > 0 {
 		slog.Warn("agent store: too many unsettled runs; no longer tracking the oldest",
 			"agent_id", agentID, "dropped_run_ids", dropped, "cap", store.MaxPreviousRunIDs)
@@ -4749,7 +4755,10 @@ func (s *AgentStore) swapAgentRunID(ctx context.Context, agentID, expectedRunID,
 	if err != nil {
 		return false, err
 	}
-	var stamp time.Time
+	var (
+		stamp  time.Time
+		beyond time.Duration
+	)
 	if newRunID != expectedRunID {
 		storeTime, err := s.runIDStoreNow(ctx)
 		if err != nil {
@@ -4766,7 +4775,7 @@ func (s *AgentStore) swapAgentRunID(ctx context.Context, agentID, expectedRunID,
 		}
 		stamp = storeTime
 		if claim != nil {
-			stamp = runIDStamp(claim, storeTime)
+			stamp, beyond = runIDStamp(claim, storeTime)
 		}
 	}
 	write := func(ac *ent.AgentClient) (int, error) {
@@ -4812,6 +4821,9 @@ func (s *AgentStore) swapAgentRunID(ctx context.Context, agentID, expectedRunID,
 	}
 	if err != nil {
 		return false, err
+	}
+	if n > 0 {
+		warnRunIDStampBeyondCap(beyond)
 	}
 	return n > 0, nil
 }

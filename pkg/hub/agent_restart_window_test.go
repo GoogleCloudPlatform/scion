@@ -258,22 +258,10 @@ func TestRestartWindow_OldRunHeartbeatTakesNoSlotDuringRestart(t *testing.T) {
 func TestRestartWindow_DroppedSelfReportAnsweredNotApplied(t *testing.T) {
 	f := newHaltFixture(t)
 	f.restartMinted(t)
-	post := func(body map[string]any) statusUpdateResult {
-		t.Helper()
-		raw, err := json.Marshal(body)
-		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/status", bytes.NewReader(raw))
-		req = req.WithContext(agentClaimsCtx(req.Context(), f.agent, "", ScopeAgentStatusUpdate))
-		rec := httptest.NewRecorder()
-		f.srv.updateAgentStatus(rec, req, f.agent.ID)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var res statusUpdateResult
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
-		return res
-	}
 	assert.Equal(t, statusUpdateResult{Applied: false, Reason: statusUpdateReasonRestartWindow},
-		post(map[string]any{"phase": "stopped", "activity": "idle"}), "nothing left to persist")
-	assert.Equal(t, statusUpdateResult{Applied: true}, post(map[string]any{"phase": "stopped", "heartbeat": true}),
+		f.postSelfReportResult(t, "", map[string]any{"phase": "stopped", "activity": "idle"}), "nothing left to persist")
+	assert.Equal(t, statusUpdateResult{Applied: true},
+		f.postSelfReportResult(t, "", map[string]any{"phase": "stopped", "heartbeat": true}),
 		"the heartbeat still applies")
 }
 
@@ -310,6 +298,7 @@ func TestRestartWindow_NotAppliedAnswerPaths(t *testing.T) {
 	t.Run("start launch first", func(t *testing.T) {
 		f := newHaltFixture(t)
 		beginTestStartLaunch(t, f.s, f.get(t), store.LaunchKindStart, "stopped", false)
+		require.NotNil(t, f.get(t).RunIDUpdatedAt, "the row has a minted run, so the restart window would also apply")
 		assert.Equal(t, statusUpdateResult{Applied: false, Reason: statusUpdateReasonStartLaunchOtherRun},
 			f.postSelfReportResult(t, "", map[string]any{"phase": "stopped"}), "Guard 0f answers before the restart window")
 	})
