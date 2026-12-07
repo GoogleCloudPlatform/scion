@@ -356,21 +356,17 @@ func publishedCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]in
 	return out
 }
 
-// publishSample publishes one heartbeat status event, one ordinary status
-// event and one raw event on p.
+// publishSample publishes one status event and one raw event on p.
 func publishSample(p EventPublisher) {
 	agent := &store.Agent{ID: "agent-1", ProjectID: "project-1", Phase: "running"}
-	p.PublishAgentStatus(eventstreams.WithHeartbeatTrigger(context.Background()), agent)
 	p.PublishAgentStatus(context.Background(), agent)
 	p.PublishRaw("system.images.job-9", map[string]string{"k": "v"})
 }
 
 var wantPublishedSample = map[string]int64{
-	"agent.status/heartbeat":         1,
-	"project.agent.status/heartbeat": 1,
-	"agent.status/change":            1,
-	"project.agent.status/change":    1,
-	"system.images/change":           1,
+	"agent.status/change":         1,
+	"project.agent.status/change": 1,
+	"system.images/change":        1,
 }
 
 func TestEventsPublished_ChannelPublisher(t *testing.T) {
@@ -379,19 +375,15 @@ func TestEventsPublished_ChannelPublisher(t *testing.T) {
 	t.Cleanup(pub.Close)
 	pub.SetPublishMetrics(rec)
 
-	// Delivery is unchanged by the trigger: a subscriber sees both status
-	// events on each subject.
 	ch, unsubscribe := pub.Subscribe("agent.agent-1.status")
 	defer unsubscribe()
 	publishSample(pub)
 	assert.Equal(t, wantPublishedSample, publishedCounts(t, reader))
-	for i := 0; i < 2; i++ {
-		select {
-		case evt := <-ch:
-			assert.Equal(t, "agent.agent-1.status", evt.Subject)
-		case <-time.After(5 * time.Second):
-			t.Fatal("status event not delivered")
-		}
+	select {
+	case evt := <-ch:
+		assert.Equal(t, "agent.agent-1.status", evt.Subject)
+	case <-time.After(5 * time.Second):
+		t.Fatal("status event not delivered")
 	}
 
 	pub.Close()
