@@ -75,9 +75,10 @@ immutable identifiers for published builds.
 1. Develop and merge changes on `main`. Nightlies are tagged from `main` every day.
 2. Cut a new release line from `main` with `cut-preview.sh`. This creates the next
    `release/vX.Y` branch and its first `vX.Y.0-preview.1` tag.
-3. Every Friday, the weekly preview workflow fast-forwards `release/vX.Y` to the most recent
-   nightly that passed CI and tags the next `vX.Y.0-preview.N`. The release branch is not frozen
-   when it is cut; it follows `main` one tested nightly at a time.
+3. Every Friday, when a newer nightly that passed CI exists, the weekly preview workflow
+   fast-forwards `release/vX.Y` to the most recent one and tags the next `vX.Y.0-preview.N`
+   (otherwise it tags nothing). The release branch is not frozen when it is cut; it follows `main`
+   one tested nightly at a time.
 4. To stabilize before stable, freeze the line: land fixes on `main` and cherry-pick them to the
    release branch. A cherry-pick makes the branch diverge from `main`, so the weekly workflow
    stops fast-forwarding it and fails loudly instead. During the freeze, tag each candidate with
