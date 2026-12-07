@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -143,9 +142,6 @@ func shadowGuardCommands() []shadowGuardCommand {
 			cmds = append(cmds, shadowGuardCommand{
 				name: name,
 				run: func(t *testing.T, dsn string, allowShadowed bool) error {
-					if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
-						t.Skip("--db detects PostgreSQL only from a postgres:// URL; SCION_TEST_POSTGRES_URL is a keyword/value DSN")
-					}
 					isolateConfig(t, allowShadowed)
 					origDB, origExecute := *o.db, *o.execute
 					t.Cleanup(func() { *o.db, *o.execute = origDB, origExecute })

@@ -102,7 +102,10 @@ func runServerKeysStatus(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	var st store.Store
 	if !keysStatusNoStore {
-		driver, dsn := resolvePreflightDSN(false, "", keysStatusDB, s.cfg)
+		driver, dsn, err := resolvePreflightDSN(false, "", keysStatusDB, s.cfg)
+		if err != nil {
+			return keysInvalid(err)
+		}
 		if dsn == "" {
 			return keysInvalid(errKeysNoDatabase)
 		}

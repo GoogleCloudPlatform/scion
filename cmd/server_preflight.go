@@ -200,7 +200,10 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 		slog.Warn("preflight: the server config does not load", "error", err)
 		return preflight.Report{}, errors.New("the server config does not load")
 	}
-	driver, dsn := resolvePreflightDSN(o.executor, o.envDSN, o.dbFlag, cfg)
+	driver, dsn, err := resolvePreflightDSN(o.executor, o.envDSN, o.dbFlag, cfg)
+	if err != nil {
+		return preflight.Report{}, err
+	}
 
 	client, err := openPreflightClient(driver, dsn)
 	if err != nil {
@@ -238,15 +241,17 @@ func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, er
 
 // resolvePreflightDSN returns the driver and DSN to open. Executor-invoked,
 // they are SCION_PREFLIGHT_DB and the server config's driver (the hub's
-// own choice; a DSN prefix cannot tell a keyword-form Postgres DSN from a
-// path). By hand: --db (driver from its prefix), else the server config
-// (which defaults to ~/.scion/hub.db).
-func resolvePreflightDSN(executor bool, envDSN, dbFlag string, cfg *config.GlobalConfig) (driver, dsn string) {
+// own choice). By hand: --db (driver detected via config.DetectDatabaseDriver
+// for PostgreSQL URLs, keyword/value DSNs, and SQLite paths), else the server
+// config (which defaults to ~/.scion/hub.db).
+func resolvePreflightDSN(executor bool, envDSN, dbFlag string, cfg *config.GlobalConfig) (driver, dsn string, err error) {
 	if executor {
-		return cfg.Database.Driver, envDSN
+		return cfg.Database.Driver, envDSN, nil
 	}
-	maintenanceDBOverride(cfg, dbFlag)
-	return cfg.Database.Driver, cfg.Database.URL
+	if err := maintenanceDBOverride(cfg, dbFlag); err != nil {
+		return "", "", err
+	}
+	return cfg.Database.Driver, cfg.Database.URL, nil
 }
 
 // openPreflightClient opens the hub database read only. A variable so a
