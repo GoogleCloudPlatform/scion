@@ -175,7 +175,6 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Nil(t, deps.TokenRateLimiter())
 	assert.True(t, deps.Audit() == nil, "unset Server.auditLogger must return untyped nil")
 	assert.True(t, deps.SAAssignmentAudit() == nil, "unset Server.auditLogger SAAssignmentAudit() must return untyped nil")
-	assert.True(t, deps.SAAssignChecker() == nil, "unset Server.saAssignChecker must return untyped nil")
 	assert.Equal(t, GCPConfig{}, deps.Config())
 	assert.Equal(t, GCSLinkRuntime{}, deps.GCSLink())
 	assert.Same(t, &srv.wiRoleMembersCache, deps.WIRoleMembers())
@@ -355,6 +354,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.NotNil(t, deps.SAAssignChecker())
 	srv.saAssignCheckMode = SAAssignCheckEnforce
 	assert.Equal(t, SAAssignCheckEnforce, deps.SAAssignCheckMode())
+	assert.True(t, deps.SAAssignChecker() == nil, "enforce mode with token generator and unset saAssignChecker must return untyped nil")
 	checker := store.NewDisabledCallerPermissionChecker()
 	srv.saAssignChecker = checker
 	assert.Equal(t, checker, deps.SAAssignChecker())
