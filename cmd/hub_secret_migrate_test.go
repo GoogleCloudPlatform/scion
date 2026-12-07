@@ -80,8 +80,8 @@ func TestHubSecretMigrateCmd_NoHintWhenGCPProjectSet(t *testing.T) {
 
 // TestHubSecretMigrateCmd_NoHintWhenNoProjectFlags ensures a bare
 // invocation, with neither --project nor --gcp-project set, does not
-// trigger the hint: that case must fall through to the command's disabled
-// message instead.
+// trigger the hint: that case must fall through to the required-flag check
+// instead.
 func TestHubSecretMigrateCmd_NoHintWhenNoProjectFlags(t *testing.T) {
 	origProjectPath, origMigrateProject := projectPath, migrateProject
 	defer func() { projectPath, migrateProject = origProjectPath, origMigrateProject }()
@@ -94,18 +94,23 @@ func TestHubSecretMigrateCmd_NoHintWhenNoProjectFlags(t *testing.T) {
 	require.NoError(t, hubSecretMigrateCmd.Args(hubSecretMigrateCmd, nil))
 }
 
-// TestHubSecretMigrateCmd_RefusesToRun checks that the command refuses to
-// run, so it can no longer copy stored at-rest forms into Secret Manager,
-// and that its error points at the Hub maintenance migration.
-func TestHubSecretMigrateCmd_RefusesToRun(t *testing.T) {
-	// No flag is required, so a bare invocation reaches the message too.
-	for _, name := range []string{"gcp-project", "credentials", "dry-run", "force", "hub-id"} {
+// TestHubSecretMigrateCmd_Flags verifies the registered flags and that
+// --gcp-project is marked required.
+func TestHubSecretMigrateCmd_Flags(t *testing.T) {
+	for _, name := range []string{
+		"gcp-project",
+		"credentials",
+		"dry-run",
+		"hub-id",
+		"timeout",
+		"config",
+		"keyring-file",
+		"keyring-file-allow-world-readable",
+	} {
 		f := hubSecretMigrateCmd.Flags().Lookup(name)
-		require.NotNil(t, f, name)
-		assert.Empty(t, f.Annotations[cobra.BashCompOneRequiredFlag], "--%s must not be required", name)
+		require.NotNil(t, f, "missing flag --%s", name)
 	}
-	err := hubSecretMigrateCmd.RunE(hubSecretMigrateCmd, nil)
-	require.ErrorIs(t, err, errSecretMigrateDisabled)
-	assert.Contains(t, err.Error(), "secret-hub-id-migration")
-	assert.Contains(t, err.Error(), "ptone/scion#7633")
+	gcpFlag := hubSecretMigrateCmd.Flags().Lookup("gcp-project")
+	assert.NotEmpty(t, gcpFlag.Annotations[cobra.BashCompOneRequiredFlag], "--gcp-project must be required")
+	assert.Nil(t, hubSecretMigrateCmd.Flags().Lookup("force"), "--force is superseded by automatic read-back verification and envelope repair")
 }

@@ -37,6 +37,7 @@ var pinProcessUTCAllowedFuncs = map[string]bool{
 	"runServerDMMigration":  true,
 	"runServerBackfill":     true,
 	"runRecoverAuthz":       true,
+	"runSecretMigrate":      true,
 	"runSecretMigrateNames": true,
 }
 
