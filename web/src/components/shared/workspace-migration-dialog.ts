@@ -1255,7 +1255,12 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
               <sl-alert variant="warning" open data-completed-with-warnings>
                 <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                 <strong>Project migrated with warnings.</strong>
-                The project is now on clone-per-agent, but some agents could not be reincarnated.
+                <div>
+                  ${mig.errorCode
+                    ? describeWorkspaceMigrationError(mig.errorCode)
+                    : 'The project is now on clone-per-agent, but some agents could not be reincarnated.'}
+                </div>
+                ${mig.errorDetail ? html`<div>${mig.errorDetail}</div>` : nothing}
               </sl-alert>
               ${failedOrSkipped.length > 0
                 ? this.renderReincarnationRows(failedOrSkipped)

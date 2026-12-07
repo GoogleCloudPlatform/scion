@@ -46,7 +46,7 @@ test.describe('workspace migration happy path (mocked API)', () => {
     // Passing checks are collapsed behind a disclosure with neutral copy and no remediation buttons
     const disclosure = page.locator('[data-passed-checks-disclosure]');
     await expect(disclosure).toBeVisible();
-    await expect(disclosure).toHaveAttribute('summary', '12 checks passed');
+    await expect(disclosure).toHaveAttribute('summary', '11 checks passed');
     await disclosure.locator('summary').click();
     const remoteOk = page.locator('[data-check-code="remote_unreachable"][data-check-status="ok"]');
     await expect(remoteOk).toBeVisible();

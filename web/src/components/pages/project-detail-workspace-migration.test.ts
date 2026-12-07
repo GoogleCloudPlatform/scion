@@ -383,4 +383,50 @@ describe('project-detail workspace migration menu and banners', () => {
       expect(scopes).toEqual(['running']);
     });
   });
+
+  it('renders reincarnate_requires_user banner when staleAgentCount is 0 and invokes reincarnate with saved scope', async () => {
+    setFeatureFlag(WORKSPACE_MIGRATION_FLAG, true);
+    const mig: ProjectWorkspaceMigration = {
+      id: 'mig-77',
+      projectId: PROJECT_ID,
+      fromMode: 'shared-plain',
+      toMode: 'clone-per-agent',
+      gitRemote: 'https://github.com/org/repo',
+      defaultBranch: 'main',
+      preserveAs: 'orig-workspace',
+      state: 'completed_with_warnings',
+      reincarnateScope: 'all',
+      errorCode: 'reincarnate_requires_user',
+      errorDetail: 'migration committed during background recovery without a user context',
+      staleAgentCount: 0,
+      createdAt: '2026-12-07T08:00:00Z',
+      updatedAt: '2026-12-07T08:01:00Z',
+      completedAt: '2026-12-07T08:01:00Z',
+    };
+
+    const scopes: string[] = [];
+    const { el } = await mountProjectDetail({
+      latestMigration: mig,
+      onReincarnate: (scope) => {
+        scopes.push(scope);
+        return { ...mig, state: 'completed', errorCode: undefined, errorDetail: undefined };
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-migration-reincarnate-requires-user-banner]')
+      ).not.toBeNull();
+    });
+    const banner = el.shadowRoot?.querySelector(
+      '[data-migration-reincarnate-requires-user-banner]'
+    );
+    expect(banner?.textContent).toContain('background recovery without a user context');
+
+    const btn = el.shadowRoot?.querySelector('[data-reincarnate-requires-user-btn]') as HTMLElement;
+    btn.click();
+    await vi.waitFor(() => {
+      expect(scopes).toEqual(['all']);
+    });
+  });
 });

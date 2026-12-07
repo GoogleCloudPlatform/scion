@@ -138,7 +138,6 @@ export async function installApiMocks(page: Page): Promise<MockState> {
             { check: 'migration_active', status: 'ok' },
             { check: 'storage_migration_running', status: 'ok' },
             { check: 'agents_transitioning', status: 'ok' },
-            { check: 'running_unsupported_runtime', status: 'ok' },
             { check: 'preserve_dir_conflict', status: 'ok' },
             { check: 'source_missing', status: 'ok' },
             { check: 'cross_filesystem', status: 'ok' },

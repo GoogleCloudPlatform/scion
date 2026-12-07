@@ -148,6 +148,11 @@ describe('presentPreflightCheck & describeWorkspaceMigrationError', () => {
 
   it('maps known and unknown error codes', () => {
     expect(describeWorkspaceMigrationError('rollback_failed')).toContain('rollback');
+    expect(describeWorkspaceMigrationError('resume_ambiguous_state')).toContain('ambiguous');
+    expect(describeWorkspaceMigrationError('reincarnate_requires_user')).toContain(
+      'background recovery'
+    );
+    expect(describeWorkspaceMigrationError('reincarnation_failed')).toContain('reincarnate');
     expect(describeWorkspaceMigrationError('custom_new_error')).toContain('Custom new error');
   });
 

@@ -29,6 +29,7 @@ export type WorkspaceMigrationCheckStatus = 'ok' | 'warn' | 'block';
 export type WorkspaceMigrationResolveAction = 'retry' | 'abandon';
 
 export type WorkspaceMigrationState =
+  | 'dry_run'
   | 'claimed'
   | 'moving'
   | 'committing'
@@ -193,10 +194,6 @@ const KNOWN_CHECK_SPECS: Record<string, KnownCheckSpec> = {
     title: 'Linked projects cannot be migrated in place',
     okTitle: 'Project is hub-managed',
   },
-  git_shared_unsupported: {
-    title: 'Git shared-workspace migration is not enabled on this hub yet',
-    okTitle: 'Shared workspace mode is supported',
-  },
   agents_transitioning: {
     title: 'Agents are currently starting, stopping, or reincarnating',
     okTitle: 'No agents are currently transitioning',
@@ -307,6 +304,7 @@ const KNOWN_ERROR_MESSAGES: Record<string, string> = {
     'A running agent is on a runtime that cannot keep its mount across rename.',
   not_shared_workspace: 'This project is no longer using a shared workspace.',
   linked_project: 'Linked projects cannot be migrated in place.',
+  remote_invalid: 'The project git remote changed or became invalid before the move.',
   preserve_dir_conflict: 'The target shared directory name already exists.',
   cross_filesystem: 'The workspace and shared directories are on different filesystems.',
   source_missing: 'The source workspace directory could not be found.',
@@ -314,8 +312,25 @@ const KNOWN_ERROR_MESSAGES: Record<string, string> = {
   commit_failed: 'Updating the project configuration failed.',
   rollback_failed:
     'Automatic rollback failed after a partial move. Administrator intervention is required.',
-  reconcile_ambiguous:
+  resume_ambiguous_state:
     'Disk state is ambiguous after an interrupted migration. Administrator intervention is required.',
+  resume_resolve_paths_failed:
+    'Resolving workspace paths failed during recovery. Administrator intervention is required.',
+  resume_inspect_failed:
+    'Inspecting workspace disk state failed during recovery. Administrator intervention is required.',
+  lease_expired: 'The migration worker lease expired before the workspace move started.',
+  project_changed: 'The project changed before the workspace move started; retry the migration.',
+  project_recheck_failed: 'Re-reading the project before the move failed.',
+  project_not_found: 'The project no longer exists.',
+  project_reader_missing: 'Hub project reader is not configured for migration recovery.',
+  paths_resolver_missing: 'Hub path resolver is not configured for migration recovery.',
+  agent_recheck_failed: 'Re-reading project agents before the move failed.',
+  state_update_failed: 'Updating the migration record state failed.',
+  reincarnate_requires_user:
+    'Migration committed during background recovery without a user context. Trigger batch reincarnation manually to switch agents.',
+  reincarnation_failed: 'One or more agents failed to reincarnate onto the new workspace.',
+  reincarnation_list_failed: 'Listing agents for post-migration reincarnation failed.',
+  reincarnation_panic: 'An unexpected error occurred during post-migration agent reincarnation.',
   migration_active: 'Another workspace migration is already active for this project.',
   storage_migration_running: 'A hub storage migration is currently running.',
 };

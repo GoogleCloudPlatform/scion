@@ -2070,12 +2070,12 @@ export class ScionPageProjectDetail extends LitElement {
     }
   }
 
-  private async handleReincarnateStaleAgents(): Promise<void> {
+  private async handleReincarnateStaleAgents(scope: 'running' | 'all' = 'running'): Promise<void> {
     const mig = this.latestWorkspaceMigration;
     if (!mig || !this.projectId || this.migrationReincarnateLoading) return;
     this.migrationReincarnateLoading = true;
     try {
-      const updated = await reincarnateWorkspaceMigration(this.projectId, mig.id, 'running');
+      const updated = await reincarnateWorkspaceMigration(this.projectId, mig.id, scope);
       this.latestWorkspaceMigration = updated;
       if (
         isWorkspaceMigrationActiveState(updated.state) ||
@@ -2187,6 +2187,47 @@ export class ScionPageProjectDetail extends LitElement {
                 ?disabled=${this.migrationReincarnateLoading}
                 data-reincarnate-stale-btn
                 @click=${() => void this.handleReincarnateStaleAgents()}
+              >
+                Reincarnate
+              </sl-button>
+            </div>
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    if (
+      can(this.project?._capabilities, 'update') &&
+      mig.state === 'completed_with_warnings' &&
+      mig.errorCode === 'reincarnate_requires_user'
+    ) {
+      const targetScope = mig.reincarnateScope === 'all' ? 'all' : 'running';
+      return html`
+        <sl-alert
+          variant="warning"
+          open
+          class="migration-banner-alert"
+          data-migration-reincarnate-requires-user-banner
+        >
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong
+                >Workspace migration completed; batch reincarnation needs your confirmation</strong
+              >
+              <span>${describeWorkspaceMigrationError(mig.errorCode)}</span>
+              ${mig.errorDetail
+                ? html`<span class="migration-banner-detail">${mig.errorDetail}</span>`
+                : nothing}
+            </div>
+            <div class="migration-banner-actions">
+              <sl-button
+                size="small"
+                variant="warning"
+                ?loading=${this.migrationReincarnateLoading}
+                ?disabled=${this.migrationReincarnateLoading}
+                data-reincarnate-requires-user-btn
+                @click=${() => void this.handleReincarnateStaleAgents(targetScope)}
               >
                 Reincarnate
               </sl-button>

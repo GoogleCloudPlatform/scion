@@ -641,4 +641,24 @@ describe('scion-workspace-migration-dialog', () => {
     // No Retry button since skipping is a permissions outcome, not a failure
     expect(el.shadowRoot?.querySelector('[data-retry-reincarnate]')).toBeNull();
   });
+
+  it('renders errorCode and errorDetail on completed_with_warnings (reincarnate_requires_user)', async () => {
+    const el = await mountDialog({});
+    el.show(
+      makeMigration({
+        state: 'completed_with_warnings',
+        reincarnateScope: 'all',
+        errorCode: 'reincarnate_requires_user',
+        errorDetail:
+          'migration committed during background recovery without a user context; trigger batch reincarnation manually',
+      })
+    );
+    await el.updateComplete;
+
+    const alertText =
+      el.shadowRoot?.querySelector('[data-completed-with-warnings]')?.textContent ?? '';
+    expect(alertText).toContain('background recovery without a user context');
+    expect(alertText).toContain('trigger batch reincarnation manually');
+    expect(el.shadowRoot?.querySelector('[data-retry-reincarnate]')).not.toBeNull();
+  });
 });
