@@ -102,7 +102,11 @@ func newProviderPathHub(t *testing.T, project *hubclient.Project, providers []hu
 			_ = json.NewEncoder(w).Encode(hubclient.ListProvidersResponse{Providers: h.providers})
 		case h.project != nil && r.URL.Path == "/api/v1/projects/"+h.project.ID+"/providers" && r.Method == http.MethodPost:
 			var req hubclient.AddProviderRequest
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				assert.NoError(t, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			h.added = append(h.added, req)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(hubclient.AddProviderResponse{
@@ -271,6 +275,38 @@ func TestEnsureProviderPath_GlobalDirProjectLookupFails_FailsClosed(t *testing.T
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	assert.Empty(t, hub.added, "must not register provider path when project lookup fails")
+}
+
+type nilProjectClient struct {
+	hubclient.Client
+}
+
+func (nilProjectClient) Projects() hubclient.ProjectService {
+	return nilProjectService{}
+}
+
+type nilProjectService struct {
+	hubclient.ProjectService
+}
+
+func (nilProjectService) Get(context.Context, string) (*hubclient.Project, error) {
+	return nil, nil
+}
+
+func TestEnsureProviderPath_GlobalDirProjectLookupReturnsNil_FailsClosed(t *testing.T) {
+	home := clearHubCredentialEnv(t)
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+
+	err := ensureProviderPath(context.Background(), &HubContext{
+		Client:      nilProjectClient{},
+		ProjectID:   "p-web",
+		BrokerID:    "broker-1",
+		ProjectPath: globalDir,
+		IsGlobal:    true,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "project is nil")
 }
 
 func TestEnsureHubReady_GlobalSettingsLinkedToNonGlobalProject_OmitsProviderLocalPath(t *testing.T) {

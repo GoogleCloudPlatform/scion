@@ -715,6 +715,9 @@ func providerLocalPath(ctx context.Context, hubCtx *HubContext) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect project %s: %w", hubCtx.ProjectID, err)
 	}
+	if project == nil {
+		return "", fmt.Errorf("failed to inspect project %s: project is nil", hubCtx.ProjectID)
+	}
 	if !config.IsGlobalProjectSlug(project.Slug) {
 		debugf("Global directory %s is linked to non-global project %s (slug %q); omitting provider local_path",
 			hubCtx.ProjectPath, hubCtx.ProjectID, project.Slug)
