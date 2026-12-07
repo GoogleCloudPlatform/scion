@@ -132,7 +132,7 @@ func (d gcpDeps) Audit() GCPAuditSink {
 	if d.s == nil || d.s.auditLogger == nil {
 		return nil
 	}
-	return gcpAuditAdapter{s: d.s}
+	return gcpAuditAdapter(d)
 }
 
 func (d gcpDeps) AuditActor(ctx context.Context) GCPAuditActor {
