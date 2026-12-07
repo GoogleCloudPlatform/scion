@@ -149,11 +149,12 @@ func TestQueuedStop_AbsentFromFreshInventoryReleasesCapacity(t *testing.T) {
 // right after the drain read the agent, before the drain's stop claim.
 type raceStartBeforeStopClaimStore struct {
 	store.Store
+	fault *storeFaultSwitch
 	fired bool
 }
 
 func (s *raceStartBeforeStopClaimStore) ClaimAgentStop(ctx context.Context, agentID, owner string, intentAt time.Time, ttl time.Duration) (store.StartClaim, error) {
-	if !s.fired {
+	if s.fault.Active() && !s.fired {
 		s.fired = true
 		if _, err := s.ClaimAgentStart(ctx, agentID, "user-hub", store.StartClaimUser, "", time.Minute); err != nil {
 			return store.StartClaim{}, err
@@ -166,8 +167,11 @@ func (s *raceStartBeforeStopClaimStore) ClaimAgentStop(ctx context.Context, agen
 // by it.
 func TestQueuedStop_StartAcceptedDuringDrainIsNotStopped(t *testing.T) {
 	f, d, a := newClaimFixture(t)
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *raceStartBeforeStopClaimStore {
+		return &raceStartBeforeStopClaimStore{Store: inner, fault: fault}
+	})
 	at := queueStop(t, f, a, "")
-	f.srv.store = &raceStartBeforeStopClaimStore{Store: f.s}
+	fault.Arm()
 	args, err := MarshalDispatchArgs(StopDispatchArgs{IntentAt: &at})
 	require.NoError(t, err)
 	res, err := f.srv.execDispatchStop(context.Background(), store.BrokerDispatch{ID: tid("race"), BrokerID: f.brokerID, AgentID: a.ID, AgentSlug: a.Slug, ProjectID: f.projectID, Op: "stop", Args: args})
@@ -341,11 +345,14 @@ func TestQueuedStop_BrokerOwnedByAnotherNodeNotDrainedFromHeartbeat(t *testing.T
 // countingDispatchStore counts pending-dispatch reads.
 type countingDispatchStore struct {
 	store.Store
+	fault *storeFaultSwitch
 	lists *atomic.Int32
 }
 
 func (s countingDispatchStore) ListPendingDispatch(ctx context.Context, brokerID string) ([]store.BrokerDispatch, error) {
-	s.lists.Add(1)
+	if s.fault.Active() {
+		s.lists.Add(1)
+	}
 	return s.Store.ListPendingDispatch(ctx, brokerID)
 }
 
@@ -353,6 +360,10 @@ func (s countingDispatchStore) ListPendingDispatch(ctx context.Context, brokerID
 // heartbeat while one drain is applying a stop does not start another.
 func TestQueuedStop_OneHeartbeatDrainPerBroker(t *testing.T) {
 	f, base, a := newClaimFixture(t)
+	var lists atomic.Int32
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) countingDispatchStore {
+		return countingDispatchStore{Store: inner, fault: fault, lists: &lists}
+	})
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	d := &stopHookDispatcher{claimTestDispatcher: base, onStop: func(context.Context, *store.Agent) {
@@ -364,8 +375,7 @@ func TestQueuedStop_OneHeartbeatDrainPerBroker(t *testing.T) {
 	queueStop(t, f, a, "")
 	second := f.addAgent("second", "running", "")
 	queueStop(t, f, second, "") // still pending while the first stop runs
-	var lists atomic.Int32
-	f.srv.store = countingDispatchStore{Store: f.s, lists: &lists}
+	fault.Arm()
 	b, err := f.s.GetRuntimeBroker(context.Background(), f.brokerID)
 	require.NoError(t, err)
 	hb := &brokerHeartbeatRequest{Status: store.BrokerStatusOnline}
@@ -463,6 +473,7 @@ func TestQueuedStop_SettleGuard_PendingStartRow(t *testing.T) {
 // see one), without changing the stored row.
 type rereadChangesStore struct {
 	store.Store
+	fault   *storeFaultSwitch
 	agentID string
 	change  func(a *store.Agent)
 	fired   *atomic.Bool
@@ -470,7 +481,7 @@ type rereadChangesStore struct {
 
 func (s rereadChangesStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
 	a, err := s.Store.GetAgent(ctx, id)
-	if err == nil && id == s.agentID && s.fired.CompareAndSwap(false, true) {
+	if err == nil && s.fault.Active() && id == s.agentID && s.fired.CompareAndSwap(false, true) {
 		cp := *a
 		s.change(&cp)
 		return &cp, nil
@@ -490,7 +501,10 @@ func TestQueuedStop_SettleGuard_RereadSeesAStart(t *testing.T) {
 			f, _, a, _ := queuedStopFixture(t)
 			var fired atomic.Bool
 			var releases atomic.Int32
-			f.srv.store = rereadChangesStore{Store: f.s, agentID: a.ID, change: change, fired: &fired}
+			_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) rereadChangesStore {
+				return rereadChangesStore{Store: inner, fault: fault, agentID: a.ID, change: change, fired: &fired}
+			})
+			fault.Arm()
 			f.srv.quotaService.store = countingReleaseStore{Store: f.s, releases: &releases}
 			f.heartbeat(completeInventory())
 			require.True(t, fired.Load(), "the settle re-read the row")
@@ -515,12 +529,14 @@ func (s countingReleaseStore) ReleaseReservation(ctx context.Context, limitID, r
 // read after the release.
 type failSecondGetAgentStore struct {
 	store.Store
-	agentID string
-	calls   *atomic.Int32
+	fault    *storeFaultSwitch
+	disabled *atomic.Bool
+	agentID  string
+	calls    *atomic.Int32
 }
 
 func (s failSecondGetAgentStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if id == s.agentID && s.calls.Add(1) == 2 {
+	if s.fault.Active() && (s.disabled == nil || !s.disabled.Load()) && id == s.agentID && s.calls.Add(1) == 2 {
 		return nil, errors.New("database is locked")
 	}
 	return s.Store.GetAgent(ctx, id)
@@ -531,12 +547,16 @@ func (s failSecondGetAgentStore) GetAgent(ctx context.Context, id string) (*stor
 func TestQueuedStop_FailedReadAfterTheReleasePutsTheReservationBack(t *testing.T) {
 	f, _, a, _ := queuedStopFixture(t)
 	var calls atomic.Int32
-	f.srv.store = failSecondGetAgentStore{Store: f.s, agentID: a.ID, calls: &calls}
+	var disabled atomic.Bool
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) failSecondGetAgentStore {
+		return failSecondGetAgentStore{Store: inner, fault: fault, disabled: &disabled, agentID: a.ID, calls: &calls}
+	})
+	fault.Arm()
 	f.heartbeat(completeInventory())
 	require.GreaterOrEqual(t, calls.Load(), int32(2), "the settle read the row after the release")
 	assertNotSettled(t, f, a, "the read after the release failed")
 
-	f.srv.store = f.s
+	disabled.Store(true)
 	f.heartbeat(completeInventory())
 	assert.False(t, reserved(t, f, a.ID), "the next settle releases it")
 }
@@ -545,13 +565,14 @@ func TestQueuedStop_FailedReadAfterTheReleasePutsTheReservationBack(t *testing.T
 // re-read returns, before the release, as a racing start would.
 type claimAfterRereadStore struct {
 	store.Store
+	fault   *storeFaultSwitch
 	agentID string
 	fired   *atomic.Bool
 }
 
 func (s claimAfterRereadStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
 	a, err := s.Store.GetAgent(ctx, id)
-	if err == nil && id == s.agentID && s.fired.CompareAndSwap(false, true) {
+	if err == nil && s.fault.Active() && id == s.agentID && s.fired.CompareAndSwap(false, true) {
 		if _, cerr := s.ClaimAgentStart(ctx, id, "user-hub", store.StartClaimUser, "", time.Minute); cerr != nil {
 			return nil, cerr
 		}
@@ -564,7 +585,10 @@ func (s claimAfterRereadStore) GetAgent(ctx context.Context, id string) (*store.
 func TestQueuedStop_StartClaimedDuringTheReleaseKeepsItsReservation(t *testing.T) {
 	f, _, a, _ := queuedStopFixture(t)
 	var fired atomic.Bool
-	f.srv.store = claimAfterRereadStore{Store: f.s, agentID: a.ID, fired: &fired}
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) claimAfterRereadStore {
+		return claimAfterRereadStore{Store: inner, fault: fault, agentID: a.ID, fired: &fired}
+	})
+	fault.Arm()
 	f.heartbeat(completeInventory())
 	require.True(t, fired.Load(), "the start was claimed during the settle")
 	assert.True(t, reserved(t, f, a.ID), "the start's reservation is held")

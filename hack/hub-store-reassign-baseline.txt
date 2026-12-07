@@ -15,7 +15,6 @@
 pkg/hub/agent_compact_view_test.go | 2
 pkg/hub/agent_create_chain_ceiling_test.go | 2
 pkg/hub/agent_create_stage_test.go | 3
-pkg/hub/agent_create_tx_test.go | 7
 pkg/hub/agent_created_publish_test.go | 1
 pkg/hub/agent_delete_engine_deferred_test.go | 3
 pkg/hub/agent_delete_engine_routed_test.go | 6
@@ -101,8 +100,6 @@ pkg/hub/provider_localpath_test.go | 1
 pkg/hub/provisioned_start_test.go | 1
 pkg/hub/pty_conduit_test.go | 2
 pkg/hub/publish_guard_test.go | 4
-pkg/hub/queued_stop_delete_test.go | 1
-pkg/hub/queued_stop_test.go | 6
 pkg/hub/reincarnate_keep_edge_test.go | 1
 pkg/hub/reincarnate_move_worker_test.go | 7
 pkg/hub/reincarnation_gate_r1_test.go | 1
