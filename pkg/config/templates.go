@@ -166,6 +166,10 @@ func (t *Template) LoadConfig() (*api.ScionConfig, error) {
 		})
 	}
 
+	// Telemetry TLS is intentionally not rejected here: LoadConfig also loads
+	// persisted scion-agent.json at agent start, where invalid telemetry TLS
+	// must warn rather than block start (pkg/agent/run.go). Template save and
+	// preflight validation check it in ValidateTemplateConfigPreflight.
 	return &cfg, nil
 }
 
@@ -1214,6 +1218,14 @@ func ValidateTemplateConfigPreflight(cfg *api.ScionConfig) []ValidationError {
 			Path:    "message_mode",
 			Message: err.Error(),
 		})
+	}
+	if cfg.Telemetry != nil && cfg.Telemetry.Cloud != nil {
+		if err := ValidateTelemetryTLS(cfg.Telemetry.Cloud.TLS); err != nil {
+			findings = append(findings, ValidationError{
+				Path:    "telemetry.cloud.tls",
+				Message: err.Error(),
+			})
+		}
 	}
 	return findings
 }

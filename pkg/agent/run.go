@@ -2213,11 +2213,21 @@ authDone:
 		relayedWarnings = append(relayedWarnings, hostNetWarning)
 	}
 
-	// Check the OTLP TLS settings in the final env, after every merge. Only
-	// a warning: in the container sciontool logs a failed telemetry start
-	// and runs the agent anyway (cmd/sciontool/commands/init.go), so a
-	// start that worked without telemetry must not fail here.
-	if err := config.ValidateTelemetryEnv(agentEnvSnapshot); err != nil {
+	// Check the OTLP TLS settings on the merged ScionConfig and in the final
+	// env, after every merge. Checking finalScionCfg directly catches a half
+	// cert/key pair or plaintext conflict in the merged config even when
+	// another env source supplies the missing variable. Only a warning: in the
+	// container sciontool logs a failed telemetry start and runs the agent
+	// anyway (cmd/sciontool/commands/init.go), so a start that worked without
+	// telemetry must not fail here.
+	var mergedTLSErr error
+	if finalScionCfg != nil && finalScionCfg.Telemetry != nil && finalScionCfg.Telemetry.Cloud != nil {
+		mergedTLSErr = config.ValidateTelemetryTLS(finalScionCfg.Telemetry.Cloud.TLS)
+		if mergedTLSErr != nil {
+			warnings = append(warnings, fmt.Sprintf("Warning: %v; with cloud telemetry export configured, the agent starts without telemetry", mergedTLSErr))
+		}
+	}
+	if err := config.ValidateTelemetryEnv(agentEnvSnapshot); err != nil && (mergedTLSErr == nil || err.Error() != mergedTLSErr.Error()) {
 		warnings = append(warnings, fmt.Sprintf("Warning: %v; with cloud telemetry export configured, the agent starts without telemetry", err))
 	}
 
