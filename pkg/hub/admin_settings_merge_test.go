@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -70,6 +71,7 @@ server:
 // settings.yaml path.
 func putFileModeServerConfig(t *testing.T, stored, body string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
+	isolateLogLevelState(t)
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	settingsPath := filepath.Join(tmpHome, ".scion", "settings.yaml")
@@ -818,5 +820,25 @@ func TestValidateMergedServerSections_RejectsUnreadableServerObject(t *testing.T
 		if err := validateMergedServerSections(raw, rs); err == nil {
 			t.Errorf("rawServer %q: got nil, want an error", rs)
 		}
+	}
+}
+
+// putFileModeServerConfig triggers reloadSettings(), which applies
+// server.log_level to the process-wide loglevel state. Verify that the helper
+// restores the previous level when the test ends so later tests do not inherit
+// debug logging (ptone/scion#6855).
+func TestPutFileModeServerConfig_RestoresLogLevel(t *testing.T) {
+	isolateLogLevelState(t)
+	t.Run("set debug", func(t *testing.T) {
+		rr, _ := putFileModeServerConfig(t, storedServerSettings, `{"server":{"Log_Level":"debug"}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		if !loglevel.DebugEnabled(webLogSubsystem) {
+			t.Fatal("expected web log level to be debug inside subtest")
+		}
+	})
+	if loglevel.DebugEnabled(webLogSubsystem) {
+		t.Fatalf("putFileModeServerConfig leaked web debug log level after subtest ended (effective=%v)", loglevel.Effective(webLogSubsystem))
 	}
 }
