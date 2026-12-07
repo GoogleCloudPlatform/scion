@@ -680,30 +680,31 @@ func TestApplyResourceParentCeiling_NonAgentIdentityDenies(t *testing.T) {
 func TestParentSourceActAsPrincipal(t *testing.T) {
 	f := newGCPMintFixture(t, "source-principal")
 	ctx := context.Background()
+	svc := f.Server.gcpSvc()
 
-	p, err := f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
+	p, err := svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
 	require.NoError(t, err)
 	assert.Equal(t, store.Principal{Kind: store.PrincipalUser, ID: f.UserID, Email: "source-principal@test.com"}, p)
 
-	p, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	p, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	require.NoError(t, err)
 	assert.Equal(t, store.PrincipalAgent, p.Kind)
 	assert.Equal(t, f.SA.Email, p.ServiceAccountEmail, "an assign-mode agent acts as its own account")
 
 	f.mutateAgent(t, func(a *store.Agent) { a.AppliedConfig.GCPIdentity.MetadataMode = store.GCPMetadataModePassthrough })
-	p, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	p, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	require.NoError(t, err)
 	assert.Empty(t, p.ServiceAccountEmail, "a passthrough agent has no account of its own")
 
 	f.softDeleteAgent(t)
-	_, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	assert.Error(t, err)
 
-	_, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
+	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
 	assert.Error(t, err)
-	_, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
+	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
 	assert.Error(t, err)
-	_, err = f.Server.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
+	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
 	assert.Error(t, err)
 }
 
@@ -726,6 +727,6 @@ func TestAgentGCPToken_EndpointsCallMintAuthority(t *testing.T) {
 	for _, name := range []string{"handleAgentGCPToken", "handleAgentGCPIdentityToken"} {
 		body, ok := bodies[name]
 		require.True(t, ok, "%s exists", name)
-		assert.Contains(t, body, "s.authorizeAgentGCPMint(", "%s calls the mint authority", name)
+		assert.Contains(t, body, "svc.authorizeAgentGCPMint(", "%s calls the mint authority", name)
 	}
 }

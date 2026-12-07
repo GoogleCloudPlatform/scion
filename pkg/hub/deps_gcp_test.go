@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,14 +88,22 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, nilDeps.Store() == nil, "nil *Server Store() must be untyped nil")
 	assert.True(t, nilDeps.Authz() == nil, "nil *Server Authz() must be untyped nil")
 	assert.Equal(t, baseDeps{}, nilDeps.Callers())
-	assert.True(t, nilDeps.TokenGenerator() == nil, "nil *Server TokenGenerator() must be untyped nil")
+	assert.Equal(t, baseDeps{}, nilDeps.Classifier())
+	assert.Equal(t, "", nilDeps.HubID())
 	assert.True(t, nilDeps.IAMAdmin() == nil, "nil *Server IAMAdmin() must be untyped nil")
+	assert.True(t, nilDeps.TokenGenerator() == nil, "nil *Server TokenGenerator() must be untyped nil")
+	assert.True(t, nilDeps.TokenMetrics() == nil, "nil *Server TokenMetrics() must be untyped nil")
+	assert.Nil(t, nilDeps.TokenRateLimiter())
 	assert.Equal(t, GCPConfig{}, nilDeps.Config())
 	assert.False(t, nilDeps.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup))
+	_, hasClaims := nilDeps.AgentClaims(ctx)
+	assert.False(t, hasClaims)
 	assert.True(t, nilDeps.Audit() == nil, "nil *Server Audit() must be untyped nil")
 	assert.Equal(t, GCPAuditActor{}, nilDeps.AuditActor(ctx))
+	assert.True(t, nilDeps.SAAssignmentAudit() == nil, "nil *Server SAAssignmentAudit() must be untyped nil")
 	assert.Equal(t, "", nilDeps.HubSAEmail())
 	assert.Equal(t, "", nilDeps.SAAssignCheckMode())
+	assert.True(t, nilDeps.SAAssignChecker() == nil, "nil *Server SAAssignChecker() must be untyped nil")
 	assert.Equal(t, EmbeddedBrokerView{}, nilDeps.EmbeddedBrokerSnapshot())
 	assert.Equal(t, EmbeddedBrokerView{}, nilDeps.WaitForEmbeddedBroker(ctx))
 	assert.Equal(t, opsettings.AgentDefaultsSettings{}, nilDeps.HubAgentDefaults())
@@ -117,9 +126,22 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.False(t, nilDeps.Authorize(wNilAuth, httptest.NewRequest(http.MethodGet, "/", nil), Resource{Type: "project", ID: "p1"}, ActionRead))
 	assert.Equal(t, http.StatusForbidden, wNilAuth.Code)
 
-	wNilSA := httptest.NewRecorder()
-	assert.False(t, nilDeps.AuthorizeGCPServiceAccount(wNilSA, httptest.NewRequest(http.MethodGet, "/", nil), &store.GCPServiceAccount{ID: "sa-1"}, ActionRead))
-	assert.Equal(t, http.StatusForbidden, wNilSA.Code)
+	wNilAuthEv := httptest.NewRecorder()
+	assert.False(t, nilDeps.AuthorizeWithEvidence(wNilAuthEv, httptest.NewRequest(http.MethodGet, "/", nil), Resource{Type: "gcp_service_account"}, ActionList, hubCollectionEvidence("gcp_service_account.list")))
+	assert.Equal(t, http.StatusForbidden, wNilAuthEv.Code)
+
+	require.Error(t, nilDeps.AgentStanding(ctx, "agent-1"))
+	wNilStanding := httptest.NewRecorder()
+	assert.True(t, nilDeps.AgentStandingForbidden(ctx, wNilStanding, "agent-1"))
+	assert.Equal(t, http.StatusForbidden, wNilStanding.Code)
+	assert.Equal(t, standingReason(errGCPServiceUnavailable), nilDeps.StandingReason(errGCPServiceUnavailable))
+
+	wNilCR := httptest.NewRecorder()
+	assert.True(t, nilDeps.RefuseCloudRunNativeMint(ctx, wNilCR, &store.Agent{ID: "agent-1"}))
+	assert.Equal(t, http.StatusServiceUnavailable, wNilCR.Code)
+
+	inWarnings := []string{"existing-warning"}
+	assert.Equal(t, inWarnings, nilDeps.WithSAProjectAccessWarning(ctx, inWarnings, &store.GCPServiceAccount{ID: "sa-1"}))
 
 	_, err := nilDeps.ReadableAgentRows(ctx, nil, nil)
 	require.Error(t, err)
@@ -148,7 +170,12 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, deps.Authz() == nil, "unset Server.authzService must return untyped nil")
 	assert.True(t, deps.TokenGenerator() == nil, "unset Server.gcpTokenGenerator must return untyped nil")
 	assert.True(t, deps.IAMAdmin() == nil, "unset Server.gcpIAMAdmin must return untyped nil")
+	assert.True(t, deps.TokenGenerator() == nil, "unset Server.gcpTokenGenerator must return untyped nil")
+	assert.True(t, deps.TokenMetrics() == nil, "unset Server.gcpTokenMetrics must return untyped nil")
+	assert.Nil(t, deps.TokenRateLimiter())
 	assert.True(t, deps.Audit() == nil, "unset Server.auditLogger must return untyped nil")
+	assert.True(t, deps.SAAssignmentAudit() == nil, "unset Server.auditLogger SAAssignmentAudit() must return untyped nil")
+	assert.True(t, deps.SAAssignChecker() == nil, "unset Server.saAssignChecker must return untyped nil")
 	assert.Equal(t, GCPConfig{}, deps.Config())
 	assert.Equal(t, GCSLinkRuntime{}, deps.GCSLink())
 	assert.Same(t, &srv.wiRoleMembersCache, deps.WIRoleMembers())
@@ -172,13 +199,15 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, deps.Authz() == nil, "clearing authzService must return untyped nil")
 	srv.authzService = az1
 
-	// Live read-after-set: Audit().
+	// Live read-after-set: Audit() and SAAssignmentAudit().
 	log1 := NewLogAuditLogger("[Test1]", false)
-	srv.auditLogger = log1
+	srv.SetAuditLogger(log1)
 	require.True(t, deps.Audit() != nil)
-	srv.auditLogger = nil
+	assert.Same(t, log1, deps.SAAssignmentAudit())
+	srv.SetAuditLogger(nil)
 	assert.True(t, deps.Audit() == nil, "clearing auditLogger must return untyped nil")
-	srv.auditLogger = log1
+	assert.True(t, deps.SAAssignmentAudit() == nil, "clearing auditLogger SAAssignmentAudit() must return untyped nil")
+	srv.SetAuditLogger(log1)
 
 	// Live read-after-set: IAMAdmin().
 	admin1 := &stubGCPIAMAdminForDepsTest{}
@@ -191,37 +220,82 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, deps.IAMAdmin() == nil, "clearing gcpIAMAdmin must return untyped nil")
 	srv.SetGCPServiceAccountAdmin(admin1)
 
-	// Live read-after-set: Config().
+	// Live read-after-set: TokenGenerator(), TokenMetrics(), TokenRateLimiter().
+	gen1 := &stubGCPTokenGenForDepsTest{email: "hub-a@proj.iam.gserviceaccount.com"}
+	gen2 := &stubGCPTokenGenForDepsTest{email: "hub-b@proj.iam.gserviceaccount.com"}
+	srv.SetGCPTokenGenerator(gen1)
+	assert.Same(t, gen1, deps.TokenGenerator())
+	srv.SetGCPTokenGenerator(gen2)
+	assert.Same(t, gen2, deps.TokenGenerator())
+	srv.SetGCPTokenGenerator(nil)
+	assert.True(t, deps.TokenGenerator() == nil, "clearing gcpTokenGenerator must return untyped nil")
+	srv.SetGCPTokenGenerator(gen2)
+
+	metrics1 := NewGCPTokenMetrics()
+	metrics2 := NewGCPTokenMetrics()
+	srv.SetGCPTokenMetrics(metrics1)
+	assert.Same(t, metrics1, deps.TokenMetrics())
+	srv.SetGCPTokenMetrics(metrics2)
+	assert.Same(t, metrics2, deps.TokenMetrics())
+	srv.SetGCPTokenMetrics(nil)
+	assert.True(t, deps.TokenMetrics() == nil, "clearing gcpTokenMetrics must return untyped nil")
+	srv.SetGCPTokenMetrics(metrics1)
+
+	tokRL1 := NewGCPTokenRateLimiter(1, 5)
+	tokRL2 := NewGCPTokenRateLimiter(2, 10)
+	srv.gcpTokenRateLimiter = tokRL1
+	assert.Same(t, tokRL1, deps.TokenRateLimiter())
+	srv.gcpTokenRateLimiter = tokRL2
+	assert.Same(t, tokRL2, deps.TokenRateLimiter())
+	srv.gcpTokenRateLimiter = nil
+	assert.Nil(t, deps.TokenRateLimiter())
+	srv.gcpTokenRateLimiter = tokRL1
+
+	// Live read-after-set: HubID() and Config().
+	srv.SetHubID("hub-id-1")
+	assert.Equal(t, "hub-id-1", deps.HubID())
+	srv.SetHubID("hub-id-2")
+	assert.Equal(t, "hub-id-2", deps.HubID())
+
 	srv.config.GCPProjectID = "proj-one"
 	srv.config.GCPMintCapGlobal = 42
 	srv.config.GCPMintCapPerProject = 7
+	srv.config.GCPMintCapPerHub = 3
+	srv.config.HubID = "cfg-hub-1"
 	assert.Equal(t, GCPConfig{
 		GCPProjectID:         "proj-one",
 		GCPMintCapGlobal:     42,
 		GCPMintCapPerProject: 7,
+		GCPMintCapPerHub:     3,
+		HubID:                "cfg-hub-1",
 	}, deps.Config())
 
 	srv.config.GCPProjectID = "proj-two"
 	srv.config.GCPMintCapGlobal = 100
 	srv.config.GCPMintCapPerProject = 15
+	srv.config.GCPMintCapPerHub = 9
+	srv.config.HubID = "cfg-hub-2"
 	assert.Equal(t, GCPConfig{
 		GCPProjectID:         "proj-two",
 		GCPMintCapGlobal:     100,
 		GCPMintCapPerProject: 15,
+		GCPMintCapPerHub:     9,
+		HubID:                "cfg-hub-2",
 	}, deps.Config())
 
-	// Live read-after-set: TokenGenerator() & HubSAEmail().
-	gen1 := &stubGCPTokenGenForDepsTest{email: "hub-a@proj.iam.gserviceaccount.com"}
-	gen2 := &stubGCPTokenGenForDepsTest{email: "hub-b@proj.iam.gserviceaccount.com"}
-	srv.SetGCPTokenGenerator(gen1)
-	assert.Same(t, gen1, deps.TokenGenerator())
-	assert.Equal(t, "hub-a@proj.iam.gserviceaccount.com", deps.HubSAEmail())
-	srv.SetGCPTokenGenerator(gen2)
-	assert.Same(t, gen2, deps.TokenGenerator())
+	// Live read-after-set: AgentClaims().
+	agentCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
+		Claims: jwt.Claims{Subject: "agent-42"},
+		Scopes: []AgentTokenScope{GCPTokenScopeForSA("sa-99")},
+	})
+	claimsView, ok := deps.AgentClaims(agentCtx)
+	require.True(t, ok)
+	assert.Equal(t, "agent-42", claimsView.Subject)
+	assert.True(t, claimsView.HasScope(GCPTokenScopeForSA("sa-99")))
+	assert.False(t, claimsView.HasScope(GCPTokenScopeForSA("sa-other")))
+
+	// Live read-after-set: HubSAEmail(), SAAssignCheckMode(), SAAssignChecker(), HubAgentDefaults().
 	assert.Equal(t, "hub-b@proj.iam.gserviceaccount.com", deps.HubSAEmail())
-	srv.SetGCPTokenGenerator(nil)
-	assert.True(t, deps.TokenGenerator() == nil, "clearing gcpTokenGenerator must return untyped nil")
-	srv.SetGCPTokenGenerator(gen2)
 
 	// Live read-after-set: GCSLink() (all six fields, including channel sharing and overrides).
 	tr1 := &http.Transport{}
@@ -278,8 +352,12 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 
 	srv.saAssignCheckMode = SAAssignCheckOff
 	assert.Equal(t, SAAssignCheckOff, deps.SAAssignCheckMode())
+	assert.NotNil(t, deps.SAAssignChecker())
 	srv.saAssignCheckMode = SAAssignCheckEnforce
 	assert.Equal(t, SAAssignCheckEnforce, deps.SAAssignCheckMode())
+	checker := store.NewDisabledCallerPermissionChecker()
+	srv.saAssignChecker = checker
+	assert.Equal(t, checker, deps.SAAssignChecker())
 
 	srv.config.AgentDefaults.DefaultRuntimeBroker = "broker-a"
 	assert.Equal(t, "broker-a", deps.HubAgentDefaults().DefaultRuntimeBroker)
@@ -307,35 +385,50 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	// operationalSettings is unset; all pure field/pointer/value forwarders
 	// below must be strictly 0 allocs.)
 	var (
-		gotStore   store.Store
-		gotAuthz   gcpAuthz
-		gotCallers hubdeps.Callers
-		gotTokGen  gcpclient.GCPTokenGenerator
-		gotAdmin   gcpclient.GCPServiceAccountAdmin
-		gotCfg     GCPConfig
-		gotAudit   GCPAuditSink
-		gotActor   GCPAuditActor
-		gotHubSA   string
-		gotMode    string
-		gotEmb     EmbeddedBrokerView
-		gotWaitEmb EmbeddedBrokerView
-		gotDef     opsettings.AgentDefaultsSettings
-		gotWI      *wiRoleMembersCache
-		gotMap     *hubSAMappingViewCache
-		gotGCSLink GCSLinkRuntime
-		gotSvc     gcpService
+		gotStore      store.Store
+		gotAuthz      gcpAuthz
+		gotCallers    hubdeps.Callers
+		gotClassifier hubdeps.IdentityClassifier
+		gotHubID      string
+		gotAdmin      gcpclient.GCPServiceAccountAdmin
+		gotTokenGen   gcpclient.GCPTokenGenerator
+		gotMetrics    GCPTokenMetricsRecorder
+		gotRL         *GCPTokenRateLimiter
+		gotCfg        GCPConfig
+		gotClaims     AgentClaimsView
+		gotClaimsOK   bool
+		gotAudit      GCPAuditSink
+		gotActor      GCPAuditActor
+		gotSAAudit    store.SAAssignmentAuditSink
+		gotHubSA      string
+		gotMode       string
+		gotChecker    store.CallerPermissionChecker
+		gotEmb        EmbeddedBrokerView
+		gotWaitEmb    EmbeddedBrokerView
+		gotDef        opsettings.AgentDefaultsSettings
+		gotWI         *wiRoleMembersCache
+		gotMap        *hubSAMappingViewCache
+		gotGCSLink    GCSLinkRuntime
+		gotSvc        gcpService
 	)
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
 		gotAuthz = deps.Authz()
 		gotCallers = deps.Callers()
-		gotTokGen = deps.TokenGenerator()
+		gotClassifier = deps.Classifier()
+		gotHubID = deps.HubID()
 		gotAdmin = deps.IAMAdmin()
+		gotTokenGen = deps.TokenGenerator()
+		gotMetrics = deps.TokenMetrics()
+		gotRL = deps.TokenRateLimiter()
 		gotCfg = deps.Config()
+		gotClaims, gotClaimsOK = deps.AgentClaims(agentCtx)
 		gotAudit = deps.Audit()
 		gotActor = deps.AuditActor(ctx)
+		gotSAAudit = deps.SAAssignmentAudit()
 		gotHubSA = deps.HubSAEmail()
 		gotMode = deps.SAAssignCheckMode()
+		gotChecker = deps.SAAssignChecker()
 		gotEmb = deps.EmbeddedBrokerSnapshot()
 		gotWaitEmb = deps.WaitForEmbeddedBroker(ctx)
 		gotDef = deps.HubAgentDefaults()
@@ -348,13 +441,21 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotStore
 	_ = gotAuthz
 	_ = gotCallers
-	_ = gotTokGen
+	_ = gotClassifier
+	_ = gotHubID
 	_ = gotAdmin
+	_ = gotTokenGen
+	_ = gotMetrics
+	_ = gotRL
 	_ = gotCfg
+	_ = gotClaims
+	_ = gotClaimsOK
 	_ = gotAudit
 	_ = gotActor
+	_ = gotSAAudit
 	_ = gotHubSA
 	_ = gotMode
+	_ = gotChecker
 	_ = gotEmb
 	_ = gotWaitEmb
 	_ = gotDef
@@ -573,6 +674,39 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		_, rel, err = nilDepsSvc.gcsObjectSourceFor(ctx, "sa@proj.iam.gserviceaccount.com")
 		require.ErrorIs(t, err, errGCSLinkNoTokenGenerator)
 		rel()
+	})
+
+	t.Run("p2b_handlers_and_mint_authority_fail_closed", func(t *testing.T) {
+		agent := &store.Agent{ID: "agent-1", ProjectID: "p1"}
+		gcpID := &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID, ServiceAccountEmail: sa.Email}
+
+		assert.False(t, (*gcpService)(nil).authorizeAgentGCPMint(ctx, agent, gcpID))
+		assert.False(t, nilDepsSvc.authorizeAgentGCPMint(ctx, agent, gcpID))
+		assert.False(t, (*gcpService)(nil).authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
+		assert.False(t, nilSrv.authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
+		assert.False(t, (*gcpService)(nil).parentSourceActAsAllows(ctx, Decision{Allowed: true}, agent.ID, sa, SurfaceAgentGCPTokenMint))
+		_, err := (*gcpService)(nil).parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: "u1"})
+		require.Error(t, err)
+		_, err = nilSrv.admissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
+		require.Error(t, err)
+
+		postTokenReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/gcp-token", nil)
+		wTok := httptest.NewRecorder()
+		(*gcpService)(nil).handleAgentGCPToken(wTok, postTokenReq)
+		assert.Equal(t, http.StatusServiceUnavailable, wTok.Code)
+
+		postIDTokReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/gcp-identity-token", nil)
+		wIDTok := httptest.NewRecorder()
+		nilDepsSvc.handleAgentGCPIdentityToken(wIDTok, postIDTokReq)
+		assert.Equal(t, http.StatusServiceUnavailable, wIDTok.Code)
+
+		wList := httptest.NewRecorder()
+		nilSrv.handleGCPServiceAccounts(wList, httptest.NewRequest(http.MethodGet, "/api/v1/gcp-service-accounts?scope=hub", nil))
+		assert.Equal(t, http.StatusServiceUnavailable, wList.Code)
+
+		wProj := httptest.NewRecorder()
+		nilSrv.handleProjectGCPServiceAccounts(wProj, httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/gcp-service-accounts", nil), "p1")
+		assert.Equal(t, http.StatusServiceUnavailable, wProj.Code)
 	})
 }
 

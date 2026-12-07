@@ -205,7 +205,7 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	// Both GCP token mint endpoints decide it through authorizeAgentGCPMint;
 	// the GCS link proxy decides it for the stored sending agent.
 	"gcp_service_account.use": {
-		{"handlers_gcp_identity_mint_authority.go", "Server.authorizeAgentGCPMint"},
+		{"handlers_gcp_identity_mint_authority.go", "gcpService.authorizeAgentGCPMint"},
 		{"internal/authz/authz_resource_parent_ceiling.go", "AuthzService.DecideStoredAgentServiceAccountUse"},
 	},
 	"github_trigger.comment": {
