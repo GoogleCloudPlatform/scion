@@ -3542,6 +3542,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 			// already ended (a failed create the Hub is rolling back), so
 			// its slug is not left reserved.
 			s.finishPendingOwnedDelete(ctx, projectID, api.Slugify(id), (deleteFiles && !softDelete) || localOnly)
+			s.clearSwitchedRuntimeManagers(projectID, id)
 			s.agentLifecycleLog.Info("Agent delete: no matching agent in project",
 				"agent_id", id, "project_id", projectID)
 			NotFound(w, "Agent")
@@ -3912,6 +3913,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	// in between. A start itself does not take that lock.
 	runtimeDeleted := err == nil || errors.Is(err, agent.ErrAgentFilesDelete)
 	if runtimeDeleted {
+		s.dropSwitchedRuntimeManager(projectID, id, target.mgr)
 		s.triggerSharedDirsMigrationRetry()
 	}
 	if runtimeDeleted && softDelete && projectPath != "" && !filesOfOtherRun {
@@ -9978,7 +9980,7 @@ func (s *Server) collectAgentCandidates(ctx context.Context, managers []agent.Ma
 // log messages. The error is collectAgentCandidates' List failure on the
 // first listing.
 func (s *Server) collectTargetCandidates(ctx context.Context, id, projectID, op string) ([]agentCandidate, error) {
-	managers := s.allManagers(ctx)
+	managers := s.targetManagers(ctx, id, projectID)
 	matches, listErr := s.collectAgentCandidates(ctx, managers, id, projectID, op+": runtime list failed")
 
 	// The agent's own runtime (ensureAgentOwnRuntime; managers is then just
@@ -10048,7 +10050,7 @@ func (s *Server) collectTargetCandidates(ctx context.Context, id, projectID, op 
 //
 // More than one distinct match is an error (fail closed) rather than a guess.
 func (s *Server) resolveDeleteTarget(ctx context.Context, id, projectID, runID, projectPathHint string, needProjectPath bool) (*deleteTarget, error) {
-	managers := s.allManagers(ctx)
+	managers := s.targetManagers(ctx, id, projectID)
 	matches, listErr := s.collectTargetCandidates(ctx, id, projectID, "Agent delete")
 
 	if runID != "" {

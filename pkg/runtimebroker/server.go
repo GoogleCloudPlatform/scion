@@ -463,6 +463,11 @@ type Server struct {
 	// start, restart or create of the same agent from overlapping
 	// (retained_purge_guard.go, ptone/scion#4744).
 	retainedPurges *retainedPurgeGuard
+	// switchedRuntimeMu guards switchedRuntimes, which tracks managers outside
+	// an agent's recorded/own runtime restriction that a failed start or
+	// restart targeted and may have left a container on (ptone/scion#2936).
+	switchedRuntimeMu sync.Mutex
+	switchedRuntimes  map[launchKey][]agent.Manager
 	// launchInstanceID identifies this broker process as a launch owner
 	// (design §3.2's LaunchInstanceID / launch_owner), generated once here at
 	// startup.

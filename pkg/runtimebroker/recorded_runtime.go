@@ -19,8 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
@@ -255,4 +258,87 @@ func isExistingAgentRequest(action string) bool {
 	}
 	_, ok := api.RuntimeBrokerAgentActionMethod(action)
 	return ok
+}
+
+func switchedRuntimeKey(projectID, id string) launchKey {
+	return launchKey{ProjectID: projectID, Slug: strings.ToLower(id)}
+}
+
+// recordSwitchedRuntimeManager remembers that a failed start or restart for
+// agent id in projectID targeted mgr outside the agent's recorded/own runtime
+// restriction and may have left a container there (ptone/scion#2936).
+func (s *Server) recordSwitchedRuntimeManager(projectID, id string, mgr agent.Manager) {
+	if mgr == nil || id == "" {
+		return
+	}
+	k := switchedRuntimeKey(projectID, id)
+	s.switchedRuntimeMu.Lock()
+	defer s.switchedRuntimeMu.Unlock()
+	if s.switchedRuntimes == nil {
+		s.switchedRuntimes = make(map[launchKey][]agent.Manager)
+	}
+	if !slices.Contains(s.switchedRuntimes[k], mgr) {
+		s.switchedRuntimes[k] = append(s.switchedRuntimes[k], mgr)
+	}
+}
+
+// dropSwitchedRuntimeManager removes mgr from the tracked switched-runtime
+// managers for agent id in projectID (for example once its entry is deleted or
+// a re-list proves mgr holds no container).
+func (s *Server) dropSwitchedRuntimeManager(projectID, id string, mgr agent.Manager) {
+	if mgr == nil || id == "" {
+		return
+	}
+	k := switchedRuntimeKey(projectID, id)
+	s.switchedRuntimeMu.Lock()
+	defer s.switchedRuntimeMu.Unlock()
+	cur := s.switchedRuntimes[k]
+	if len(cur) == 0 {
+		return
+	}
+	next := slices.DeleteFunc(slices.Clone(cur), func(m agent.Manager) bool { return m == mgr })
+	if len(next) == 0 {
+		delete(s.switchedRuntimes, k)
+	} else {
+		s.switchedRuntimes[k] = next
+	}
+}
+
+// clearSwitchedRuntimeManagers drops all tracked switched-runtime managers for
+// agent id in projectID.
+func (s *Server) clearSwitchedRuntimeManagers(projectID, id string) {
+	if id == "" {
+		return
+	}
+	k := switchedRuntimeKey(projectID, id)
+	s.switchedRuntimeMu.Lock()
+	delete(s.switchedRuntimes, k)
+	s.switchedRuntimeMu.Unlock()
+}
+
+// switchedRuntimeManagers returns a snapshot of any switched-runtime managers
+// tracked for agent id in projectID.
+func (s *Server) switchedRuntimeManagers(projectID, id string) []agent.Manager {
+	if id == "" {
+		return nil
+	}
+	k := switchedRuntimeKey(projectID, id)
+	s.switchedRuntimeMu.Lock()
+	defer s.switchedRuntimeMu.Unlock()
+	return slices.Clone(s.switchedRuntimes[k])
+}
+
+// targetManagers returns allManagers(ctx) plus any managers tracked by a
+// previous failed runtime-type switch for agent id in projectID
+// (ptone/scion#2936), so delete/stop/re-list operations still see containers
+// left on the switched runtime even when ctx is restricted to the agent's
+// recorded runtime type.
+func (s *Server) targetManagers(ctx context.Context, id, projectID string) []agent.Manager {
+	managers := s.allManagers(ctx)
+	for _, mgr := range s.switchedRuntimeManagers(projectID, id) {
+		if mgr != nil && !slices.Contains(managers, mgr) {
+			managers = append(managers, mgr)
+		}
+	}
+	return managers
 }
