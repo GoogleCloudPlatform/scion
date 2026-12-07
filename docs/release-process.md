@@ -358,7 +358,9 @@ draft with the binaries and `SHA256SUMS`, `docs-snapshot.yml` adds the docs tarb
 and only then does `publish-release` publish it. Consequences:
 
 - If the docs snapshot fails, the release is still published, without a docs tarball, and that
-  cannot be fixed afterwards. The versioned docs site then lacks that release.
+  cannot be fixed afterwards. For a stable release, Pages assembly falls back to a published
+  preview or release-candidate snapshot on the exact same commit SHA when one exists; otherwise the
+  versioned docs site lacks that release.
 - A manual `docs-snapshot.yml` run (backfill) needs a published release and works only for
   releases published before immutability was enabled.
 - If a run fails after `Create Release` succeeded, rerun the failed jobs: `publish-release`
@@ -435,7 +437,16 @@ accepts deployments only from `refs/heads/main`:
 
 **Retention policy.** `assemble-pages.mjs` retains:
 
-- **Stable:** all non-draft `vX.Y.Z` releases that carry snapshot assets.
+- **Stable:** all non-draft `vX.Y.Z` releases that carry snapshot assets. If a published `vX.Y.Z`
+  release lacks its own snapshot assets (for example, an immutable release whose snapshot upload
+  failed or that predated the draft-then-publish flow), `assemble-pages.mjs` falls back to a
+  published `vX.Y.Z-preview.N` or `vX.Y.Z-rc.N` release on the exact same commit SHA that carries
+  verified snapshot assets: it extracts that snapshot at `/scion/<preview-tag>/` with the same
+  SHA-256 and tar safety checks, lists `vX.Y.Z` under Stable in `/scion/versions.json` pointing to
+  `/scion/<preview-tag>`, and writes redirects at `/scion/stable/` and `/scion/vX.Y.Z/`. The
+  promoted preview is still pruned from the Preview channel. If no preview or release-candidate
+  snapshot exists for that exact commit SHA, the stable release is omitted rather than matched to an
+  unrelated commit.
 - **Preview:** the single most recent active `vX.Y.Z-preview.N` or `vX.Y.Z-rc.N` release overall,
   across all unreleased lines (`maxActivePreviews = 1`). Pre-releases are pruned automatically once
   their target `vX.Y.Z` is promoted to `stable` (or when a `.0` preview line is superseded by a stable
