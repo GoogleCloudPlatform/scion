@@ -143,8 +143,12 @@ func (s *Server) admitAgentDelegationCaller(w http.ResponseWriter, r *http.Reque
 		// Step 2: the credential row exists, is unrevoked and unexpired.
 		// A revoked row was already refused by the agent token middleware.
 		ac, err := s.store.GetAgentCredentialByJTIHash(ctx, hashJTI(agentIdent.Claims.ID))
-		if err != nil || ac == nil || ac.RevokedAt != nil || !time.Now().Before(ac.ExpiresAt) || ac.AgentID != agentIdent.ID() {
-			writeError(w, http.StatusUnauthorized, errCodeAgentCredentialInvalid, "the agent credential is not valid", nil)
+		if reason := agentDelegationCredentialInvalidReason(ac, err, agentIdent.ID(), time.Now()); reason != "" {
+			attrs := []any{"agent_id", agentIdent.ID(), "reason", reason}
+			if err != nil {
+				attrs = append(attrs, "error", err)
+			}
+			refuseAgentToken(ctx, w, s.authConfig.Logger, agentTokenCauseDelegationManageCredentialInvalid, attrs...)
 			return nil, false
 		}
 		// Step 3: the path agent is the token's subject.
@@ -161,6 +165,26 @@ func (s *Server) admitAgentDelegationCaller(w http.ResponseWriter, r *http.Reque
 	_, isLocal := user.(*AuthenticatedUser)
 	hubOnly := !isLocal || GetCredentialContextFromContext(ctx).Kind != CredentialKindInteractive
 	return &agentDelegationCaller{user: user, hubOnly: hubOnly, decisions: map[string]bool{}}, true
+}
+
+// agentDelegationCredentialInvalidReason returns a short server-side reason
+// when the agent credential row fails Step 2 of admitAgentDelegationCaller, or
+// "" when the credential is valid.
+func agentDelegationCredentialInvalidReason(ac *store.AgentCredential, err error, agentID string, now time.Time) string {
+	switch {
+	case err != nil:
+		return "lookup_error"
+	case ac == nil:
+		return "unrecorded"
+	case ac.RevokedAt != nil:
+		return "revoked"
+	case !now.Before(ac.ExpiresAt):
+		return "expired"
+	case ac.AgentID != agentID:
+		return "agent_mismatch"
+	default:
+		return ""
+	}
 }
 
 // decide asks Decide for permission on target once per request.

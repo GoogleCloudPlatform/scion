@@ -726,7 +726,7 @@ func (s *Server) decideConduitAgent(w http.ResponseWriter, r *http.Request, iden
 	agent, err := s.conduitAgentRowCheck(r.Context(), ident)
 	switch {
 	case errors.Is(err, errConduitAgentGone):
-		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Agent no longer exists", nil)
+		refuseAgentToken(r.Context(), w, s.authConfig.Logger, agentTokenCauseConduitAgentGone, "agent_id", ident.ID())
 		return conduitAdmission{}, false
 	case errors.Is(err, errConduitAgentMismatch):
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Agent token does not match the agent", nil)

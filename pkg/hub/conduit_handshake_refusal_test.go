@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,9 +60,12 @@ func TestConduitHandshake_UpgradeRequired(t *testing.T) {
 }
 
 // TestConduitHandshake_AgentGone: a valid agent token for an agent whose
-// row is gone gets 401.
+// row is gone gets the shared 401 agent-token refusal byte for byte, with
+// the cause logged server-side only.
 func TestConduitHandshake_AgentGone(t *testing.T) {
 	f := newRelayFixture(t, nil)
+	logs := &captureHandler{}
+	f.srv.authConfig.Logger = slog.New(logs)
 	tok := f.agentToken(t, f.launched)
 	require.NoError(t, f.store.DeleteAgent(context.Background(), f.launched.ID))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/conduit", nil)
@@ -70,10 +74,19 @@ func TestConduitHandshake_AgentGone(t *testing.T) {
 	req.Header.Set("Upgrade", "websocket")
 	rec := httptest.NewRecorder()
 	f.srv.Handler().ServeHTTP(rec, req)
+
+	want := httptest.NewRecorder()
+	writeAgentTokenRefused(want)
 	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
-	code, msg := handshakeRefusal(t, rec)
-	assert.Equal(t, ErrCodeUnauthorized, code)
-	assert.Equal(t, "Agent no longer exists", msg)
+	assert.Equal(t, want.Body.Bytes(), rec.Body.Bytes())
+	assert.Equal(t, agentTokenRefusedBody, rec.Body.String())
+	assert.Equal(t, want.Header().Get("WWW-Authenticate"), rec.Header().Get("WWW-Authenticate"))
+	assert.Equal(t, want.Header().Get("Content-Type"), rec.Header().Get("Content-Type"))
+
+	recs := logs.records(agentTokenRefusedLogMessage)
+	require.Len(t, recs, 1)
+	assert.Equal(t, agentTokenCauseConduitAgentGone, recs[0].attrs["cause"])
+	assert.Equal(t, f.launched.ID, recs[0].attrs["agent_id"])
 }
 
 // userHandshakeRequest is an upgrade request authenticated as identity with
