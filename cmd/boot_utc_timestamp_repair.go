@@ -228,8 +228,8 @@ func (b *boundedRepairLog) flush(label string) {
 		slog.Info(label + ": " + line)
 	}
 	if suppressed > 0 {
-		slog.Warn(label+": further unparseable values not logged; the "+entadapter.UTCTimestampNormalizeKey+
-			" maintenance operation's run log lists them all", "count", suppressed)
+		slog.Warn(label+": further unparseable values not logged; see the hub startup "+entadapter.UTCTimestampNormalizeKey+
+			" run log for the remaining rows", "count", suppressed)
 	}
 	b.buf.Reset()
 }

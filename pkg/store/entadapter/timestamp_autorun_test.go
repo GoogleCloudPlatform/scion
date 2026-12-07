@@ -209,13 +209,8 @@ func TestClearUTCTimestampAutoRunKey(t *testing.T) {
 	assert.Equal(t, store.MaintenanceStatusRunning, op.Status)
 	assert.True(t, AutoRunIncompleteSet(op.Metadata))
 
-	// Another dialect: nothing is written.
-	setNormalizeRow(t, cs, store.MaintenanceStatusFailed, "system:hub-start", key)
-	cleared, err = ClearUTCTimestampAutoRunKey(ctx, db, dialect.Postgres)
-	require.NoError(t, err)
-	assert.False(t, cleared)
-
 	// Not running: only Metadata changes, and other keys stay.
+	setNormalizeRow(t, cs, store.MaintenanceStatusFailed, "system:hub-start", key)
 	cleared, err = ClearUTCTimestampAutoRunKey(ctx, db, dialect.SQLite)
 	require.NoError(t, err)
 	assert.True(t, cleared)
@@ -243,7 +238,7 @@ func TestClearAutoRunKeyCAS(t *testing.T) {
 
 	// (a) A manual run started after the read: the status guard holds.
 	setNormalizeRow(t, cs, store.MaintenanceStatusRunning, "admin@example.com", key)
-	changed, err := clearAutoRunKeyCAS(ctx, db, key)
+	changed, err := clearAutoRunKeyCAS(ctx, db, true, key)
 	require.NoError(t, err)
 	assert.False(t, changed)
 	op, err := cs.GetMaintenanceOperation(ctx, UTCTimestampNormalizeKey)
@@ -259,7 +254,7 @@ func TestClearAutoRunKeyCAS(t *testing.T) {
 	require.NoError(t, err)
 	op.StartedAt, op.CompletedAt = &started, &completed
 	require.NoError(t, cs.UpdateMaintenanceOperation(ctx, op))
-	changed, err = clearAutoRunKeyCAS(ctx, db, `{"autoRunIncomplete":true}`)
+	changed, err = clearAutoRunKeyCAS(ctx, db, true, `{"autoRunIncomplete":true}`)
 	require.NoError(t, err)
 	assert.False(t, changed, "a concurrent Metadata change makes the clear a no-op")
 	op, err = cs.GetMaintenanceOperation(ctx, UTCTimestampNormalizeKey)
@@ -267,7 +262,7 @@ func TestClearAutoRunKeyCAS(t *testing.T) {
 	assert.Equal(t, key, op.Metadata)
 
 	// (c) The current text: one row, only Metadata changes.
-	changed, err = clearAutoRunKeyCAS(ctx, db, key)
+	changed, err = clearAutoRunKeyCAS(ctx, db, true, key)
 	require.NoError(t, err)
 	assert.True(t, changed)
 	op, err = cs.GetMaintenanceOperation(ctx, UTCTimestampNormalizeKey)

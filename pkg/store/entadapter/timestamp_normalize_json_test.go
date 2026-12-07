@@ -137,6 +137,14 @@ func TestUTCTimestampNormalizeJSON_RewritesEmbeddedTimes(t *testing.T) {
 	cleanBefore := f.rawJSON(t, "agents", "exposed_ports", f.cleanID)
 	badBefore := f.rawJSON(t, "access_policies", "conditions", f.badID)
 
+	// Before normalization, CheckStoredTimestamps detects both JSON tables on
+	// both SQLite and Postgres.
+	beforeChk, err := CheckStoredTimestamps(ctx, f.db, f.dialect)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"access_policies", "agents"}, beforeChk.NeedsRun)
+	assert.Empty(t, beforeChk.UnparseableOnly)
+	assert.Empty(t, beforeChk.Unreadable)
+
 	var log bytes.Buffer
 	rep, err := NormalizeUTCTimestamps(ctx, f.db, f.dialect, &log, TimestampNormalizeOptions{BatchSize: 1})
 	require.NoError(t, err)
@@ -168,13 +176,20 @@ func TestUTCTimestampNormalizeJSON_RewritesEmbeddedTimes(t *testing.T) {
 	assert.Equal(t, time.UTC, pol.Conditions.ValidFrom.Location())
 	assert.Equal(t, "a", pol.Conditions.Labels["team"])
 
-	// The startup check runs without error on both backends; on Postgres it
-	// has nothing to report (scalar columns are timestamptz).
+	// After normalization, only the unparseable access_policies row remains,
+	// so NeedsRun is empty and UnparseableOnly reports access_policies on both
+	// SQLite and Postgres.
 	chk, err := CheckStoredTimestamps(ctx, f.db, f.dialect)
 	require.NoError(t, err)
-	if !f.sqlite {
-		assert.Equal(t, TimestampCheck{}, chk)
-	}
+	assert.Empty(t, chk.NeedsRun)
+	assert.Equal(t, []string{"access_policies"}, chk.UnparseableOnly)
+	assert.Empty(t, chk.Unreadable)
+
+	// Once the unparseable row is fixed, CheckStoredTimestamps reports nothing.
+	f.setJSON(t, "access_policies", "conditions", f.badID, `{"validFrom":"2026-10-01T04:00:00Z"}`)
+	chk, err = CheckStoredTimestamps(ctx, f.db, f.dialect)
+	require.NoError(t, err)
+	assert.Equal(t, TimestampCheck{}, chk)
 
 	// A second run changes nothing.
 	before := f.snapshot(t)
@@ -182,6 +197,36 @@ func TestUTCTimestampNormalizeJSON_RewritesEmbeddedTimes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, rep.Rewritten)
 	assert.Equal(t, before, f.snapshot(t))
+}
+
+func TestUTCTimestampNormalizeJSON_ClearAutoRunKey(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	drv, ok := entc.SQLDriver(client.Driver())
+	require.True(t, ok, "test client is not backed by database/sql")
+	ms := NewMaintenanceStore(client)
+	require.NoError(t, ms.SeedMaintenanceOperations(ctx))
+
+	op, err := ms.GetMaintenanceOperation(ctx, UTCTimestampNormalizeKey)
+	require.NoError(t, err)
+	op.Status = store.MaintenanceStatusFailed
+	op.StartedBy = "system:hub-start"
+	op.Metadata = `{"other":1,"autoRunIncomplete":true}`
+	require.NoError(t, ms.UpdateMaintenanceOperation(ctx, op))
+
+	cleared, err := ClearUTCTimestampAutoRunKey(ctx, drv.DB(), drv.Dialect())
+	require.NoError(t, err)
+	assert.True(t, cleared)
+
+	after, err := ms.GetMaintenanceOperation(ctx, UTCTimestampNormalizeKey)
+	require.NoError(t, err)
+	assert.False(t, AutoRunIncompleteSet(after.Metadata))
+	assert.JSONEq(t, `{"other":1}`, after.Metadata)
+
+	// Second call is a no-op.
+	cleared, err = ClearUTCTimestampAutoRunKey(ctx, drv.DB(), drv.Dialect())
+	require.NoError(t, err)
+	assert.False(t, cleared)
 }
 
 func TestUTCTimestampNormalizeJSON_DryRunWritesNothing(t *testing.T) {
