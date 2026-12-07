@@ -528,8 +528,11 @@ func TestT1Oracle_NonChatSchedulerAndOtherEventKindsHaveNoReplyTo(t *testing.T) 
 }
 
 // TestT1Oracle_RoutedAndMentionCopyMessageIDPin is the T1 CHECKPOINT pin:
-// It pins which id reply_to.message_id carries for routed and mention-copy
-// events against BOTH the R4-2 golden files and live R4-2 fixtures:
+// It pins the invariant that reply_to.message_id always names a persisted
+// message row inside reply_to.conversation_id (the originating primary for
+// routed and same-conversation copies; the delivered copy for standalone
+// mention copies), verified against BOTH the R4-2 golden files and live R4-2
+// fixtures:
 //   - Routed broker-inbound (single- and multi-recipient): reply_to.message_id
 //     is the originating (primary) persisted message row's ID in the bound group
 //     conversation (secondary fan-out copies have FanoutCopy=true and do not emit).
