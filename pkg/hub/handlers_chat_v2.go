@@ -7616,22 +7616,7 @@ func (s *Server) storeUploadedArtifact(ctx context.Context, maxFile int64, fh *m
 		return attachmentUploadResult{}, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := s.attachmentService().CreateAttachment(ctx, safeName, mimeType, file)
-	switch {
-	case errors.Is(err, artifacts.ErrAttachmentTooLarge):
-		return attachmentUploadResult{}, rejectAttachment("file exceeds the maximum size of %d bytes", maxFile)
-	case errors.Is(err, artifacts.ErrAttachmentName):
-		return attachmentUploadResult{}, rejectAttachment("invalid filename")
-	case err != nil:
-		return attachmentUploadResult{}, fmt.Errorf("save attachment: %w", err)
-	}
-	return attachmentUploadResult{
-		ID:       info.ID,
-		Name:     info.Name,
-		MimeType: info.MediaType,
-		Size:     info.Size,
-		URL:      "/api/v1/chat/attachments/" + info.ID,
-	}, nil
+	return s.storeAttachmentArtifact(ctx, safeName, mimeType, file, maxFile)
 }
 
 // openClassifiedUpload checks one uploaded file against the size limit
