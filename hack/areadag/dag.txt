@@ -36,6 +36,7 @@ leaf        internal/hubdeps        # imports internal/principal
 leaf        internal/keymaterial
 leaf        internal/portview
 leaf        internal/principal      # imports permissions
+leaf        internal/schedcron
 leaf        internal/upstreamtext   # imports internal/principal
 leaf        jiraapp
 leaf        permissions             # imported by internal/principal

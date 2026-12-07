@@ -52,6 +52,7 @@ var guardScanSubdirs = []string{
 	"internal/hubtest",
 	"internal/hubtestutil",
 	"internal/principal",
+	"internal/schedcron",
 	"internal/upstreamtext",
 	"maintenance",
 	"oidckeys",
