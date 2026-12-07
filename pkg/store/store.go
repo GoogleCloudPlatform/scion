@@ -986,10 +986,11 @@ type AgentStore interface {
 	// f.ToRunID, clearing PreviousRunIDs, applied only while the row still
 	// holds f.FromRunID as both run_id and launch_run_id, run_id_updated_at
 	// is set and no later than f.UnchangedSince, launch_id, runtime_broker_id
-	// and generation equal the fence's, and the row is not soft-deleted and
-	// held by no delete (WP1 slice 3b, ptone/scion#5927). It is observed as a
-	// run_adopt with adoption_source cas. It reports whether it swapped; a
-	// missing agent reports false with no error.
+	// and generation equal the fence's, reincarnation_state is none or failed,
+	// and the row is not soft-deleted and held by no delete (WP1 slice 3b,
+	// ptone/scion#5927, ptone/scion#7200). It is observed as a run_adopt with
+	// adoption_source cas. It reports whether it swapped; a missing agent
+	// reports false with no error.
 	SettleLaunchedRun(ctx context.Context, agentID string, f LaunchSettleFence) (bool, error)
 
 	// RecordBrokerReportedRuns records that brokerID, which is not the

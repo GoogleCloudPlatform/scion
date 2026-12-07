@@ -121,6 +121,26 @@ func TestSettleLaunchedRunFence(t *testing.T) {
 		assert.True(t, got.RunIDUpdatedAt.Equal(f.UnchangedSince), "a same-value swap leaves run_id_updated_at")
 	})
 
+	t.Run("reincarnation failed still settles", func(t *testing.T) {
+		s, projectID := newTestAgentStore(t)
+		a, f := settleSetup(t, s, projectID, "settle-reinc-failed")
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetReincarnationState(store.ReincarnationStateFailed).Exec(ctx))
+		ok, err := s.SettleLaunchedRun(ctx, a.ID, f)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, f.ToRunID, mustGetRunID(t, s, a.ID))
+	})
+
+	t.Run("reincarnation NULL still settles", func(t *testing.T) {
+		s, projectID := newTestAgentStore(t)
+		a, f := settleSetup(t, s, projectID, "settle-reinc-null")
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).ClearReincarnationState().Exec(ctx))
+		ok, err := s.SettleLaunchedRun(ctx, a.ID, f)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, f.ToRunID, mustGetRunID(t, s, a.ID))
+	})
+
 	for _, tc := range []struct {
 		name string
 		// change mutates the row or the fence after settleSetup.
@@ -154,6 +174,19 @@ func TestSettleLaunchedRunFence(t *testing.T) {
 		}},
 		{"generation: bumped", func(t *testing.T, s *AgentStore, a *store.Agent, f *store.LaunchSettleFence) {
 			require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetGeneration(a.Generation+1).Exec(ctx))
+		}},
+		{"reincarnation: claimed (pending)", func(t *testing.T, s *AgentStore, a *store.Agent, f *store.LaunchSettleFence) {
+			_, err := s.ClaimAgentReincarnation(ctx, a.ID, a.StateVersion, time.Now())
+			require.NoError(t, err)
+		}},
+		{"reincarnation: stopping", func(t *testing.T, s *AgentStore, a *store.Agent, f *store.LaunchSettleFence) {
+			require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetReincarnationState(store.ReincarnationStateStopping).Exec(ctx))
+		}},
+		{"reincarnation: provisioning", func(t *testing.T, s *AgentStore, a *store.Agent, f *store.LaunchSettleFence) {
+			require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetReincarnationState(store.ReincarnationStateProvisioning).Exec(ctx))
+		}},
+		{"reincarnation: starting", func(t *testing.T, s *AgentStore, a *store.Agent, f *store.LaunchSettleFence) {
+			require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetReincarnationState(store.ReincarnationStateStarting).Exec(ctx))
 		}},
 		{"deleted: soft-deleted", func(t *testing.T, s *AgentStore, a *store.Agent, f *store.LaunchSettleFence) {
 			n, err := s.UpdateAgentDeletion(ctx, a.ID, store.DeletionPredicate{}, store.DeletionFields{DeletedAt: &now})

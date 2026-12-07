@@ -20,10 +20,11 @@ import (
 )
 
 // LaunchSettleFence is the set of facts SettleLaunchedRun re-checks in its
-// conditional write (WP1 slice 3b, ptone/scion#5927). Every field is
-// compared against the row in the same statement that swaps the run, so a
-// newer run, launch, broker or generation that landed after the caller's
-// read refuses the settle.
+// conditional write (WP1 slice 3b, ptone/scion#5927, ptone/scion#7200). Every
+// field is compared against the row in the same statement that swaps the run
+// (along with deletion and reincarnation-state checks), so a newer run,
+// launch, broker, generation or in-flight reincarnation that landed after the
+// caller's read refuses the settle.
 type LaunchSettleFence struct {
 	// LaunchID is the report's launch: the row's launch_id the report
 	// matched.

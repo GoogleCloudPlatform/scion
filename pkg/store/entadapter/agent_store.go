@@ -4728,10 +4728,11 @@ func (s *AgentStore) AdoptAgentRunID(ctx context.Context, agentID, expectedRunID
 }
 
 // SettleLaunchedRun implements store.AgentStore.SettleLaunchedRun:
-// AdoptAgentRunID's swap with the launch, launch run, broker and
-// generation also checked in the same statement (WP1 slice 3b), so a
-// newer run, launch, broker or generation that landed after the caller's
-// read refuses it. An empty launch, run or broker never settles.
+// AdoptAgentRunID's swap with the launch, launch run, broker, generation
+// and reincarnation state also checked in the same statement (WP1 slice 3b,
+// ptone/scion#7200), so a newer run, launch, broker, generation or
+// in-flight reincarnation that landed after the caller's read refuses it.
+// An empty launch, run or broker never settles.
 func (s *AgentStore) SettleLaunchedRun(ctx context.Context, agentID string, f store.LaunchSettleFence) (bool, error) {
 	if f.LaunchID == "" || f.FromRunID == "" || f.ToRunID == "" || f.BrokerID == "" {
 		return false, nil
@@ -4744,7 +4745,11 @@ func (s *AgentStore) SettleLaunchedRun(ctx context.Context, agentID string, f st
 		agent.LaunchIDEQ(f.LaunchID),
 		agent.LaunchRunIDEQ(f.FromRunID),
 		agent.RuntimeBrokerIDEQ(f.BrokerID),
-		agent.GenerationEQ(f.Generation))
+		agent.GenerationEQ(f.Generation),
+		agent.Or(
+			agent.ReincarnationStateIsNil(),
+			agent.ReincarnationStateIn(store.ReincarnationStateNone, store.ReincarnationStateFailed),
+		))
 }
 
 // swapAgentRunID swaps run_id from expectedRunID to newRunID, under any
