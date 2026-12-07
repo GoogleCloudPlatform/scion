@@ -15,13 +15,18 @@
 package runtimebroker
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
 )
 
 // preResolvedSkillsBody builds a minimal "preResolvedSkills" JSON payload
@@ -327,5 +332,50 @@ func TestRestartAgent_ProvisionCredentialsNotEchoedInResponse(t *testing.T) {
 	}
 	if resolver := agent.SkillResolverFromContext(mgr.LastStartCtx()); resolver == nil {
 		t.Fatal("expected a resolver to be attached")
+	}
+}
+
+// TestAttachSkillResolver_KeysCooldownByInstallationID verifies that
+// attachSkillResolver forwards GitHubInstallationID to GitHubSkillResolver so
+// two dispatches with different minted GITHUB_TOKEN values share the same
+// installation-keyed cooldown in githubfetch.SharedCooldown() (ptone/scion#2664).
+func TestAttachSkillResolver_KeysCooldownByInstallationID(t *testing.T) {
+	srv := newTestServer(t)
+	hc, err := hubclient.New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+	srv.hubConnections["default"] = &HubConnection{
+		Name:      "default",
+		HubClient: hc,
+		Hydrator:  templatecache.NewHydrator(nil, hc),
+	}
+
+	// Use a unique installation ID with a short TTL so parallel tests cannot
+	// observe it.
+	const instID = int64(987654321098)
+	const scope = "app:987654321098"
+	githubfetch.SharedCooldown().Record(scope, 30*time.Second)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", nil)
+	ctx := srv.attachSkillResolver(context.Background(), req, skillResolverInputs{
+		ResolvedEnv:          map[string]string{"GITHUB_TOKEN": "ghs_ephemeral_mint_abc"},
+		GitHubInstallationID: instID,
+	})
+	resolver := agent.SkillResolverFromContext(ctx)
+	if resolver == nil {
+		t.Fatal("expected attachSkillResolver to attach a skill resolver")
+	}
+
+	// Resolve a gh:// ref directly via the attached router — the Hub resolver
+	// is unreachable so the router falls back to GitHubSkillResolver, which
+	// must hit the active installation cooldown immediately without touching
+	// the network.
+	res, err := resolver.Resolve(ctx, []api.SkillReference{{URI: "gh://octo-org/octo-repo/deploy@main"}}, agent.ResolveOpts{})
+	if err != nil {
+		t.Fatalf("resolver.Resolve: %v", err)
+	}
+	if len(res.Errors) != 1 || res.Errors[0].Code != agent.SkillErrCodeRateLimited {
+		t.Fatalf("expected rate_limited from installation cooldown, got resolved=%+v errors=%+v", res.Resolved, res.Errors)
 	}
 }

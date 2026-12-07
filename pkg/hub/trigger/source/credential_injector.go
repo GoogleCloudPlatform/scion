@@ -36,6 +36,12 @@ type CredentialInjectionResult struct {
 	// ProjectBoundTokens() slice to post-injection hooks such as git
 	// remote-restriction checks.
 	OwnProjectToken string
+	// TokenScopes maps an injected environment variable name (for example
+	// "GITHUB_TOKEN") to a stable, non-secret principal scope (for example
+	// "app:<installationID>") when the injected value is an ephemeral
+	// per-dispatch token. Empty for static credentials or when no ephemeral
+	// token was injected.
+	TokenScopes map[string]string
 }
 
 // CredentialInjectionError is a typed, secret-free error returned by a

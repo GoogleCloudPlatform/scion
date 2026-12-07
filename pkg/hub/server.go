@@ -1305,6 +1305,11 @@ type StartExtras struct {
 	// RemoteCreateAgentRequest.GitHubTokenInstallationOnly on start and restart
 	// (wire key githubTokenInstallationOnly). False sends nothing.
 	GitHubTokenInstallationOnly bool
+	// GitHubInstallationID identifies the GitHub App installation that minted
+	// ResolvedEnv["GITHUB_TOKEN"], so the broker can key skill rate-limit
+	// cooldowns by installation across ephemeral mints (wire key
+	// githubInstallationId; ptone/scion#2664). Zero sends nothing.
+	GitHubInstallationID int64
 	// GitSSH carries the project's verified SSH key and pinned known_hosts for
 	// an SSH project remote (wire key git_ssh; design §3.9.3). Nil sends nothing.
 	GitSSH *api.ProvisionGitSSH
@@ -1351,6 +1356,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.GitHubTokenInstallationOnly {
 		payload["githubTokenInstallationOnly"] = true
+	}
+	if extras.GitHubInstallationID > 0 {
+		payload["githubInstallationId"] = extras.GitHubInstallationID
 	}
 	if extras.GitSSH != nil {
 		payload["git_ssh"] = extras.GitSSH
@@ -2148,6 +2156,10 @@ type RemoteCreateAgentRequest struct {
 	// passthrough and non-Hub config/bundle injection for blocked GitHub token
 	// env keys (Stage 2 §5.1a, ptone/scion#8058).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// GitHubInstallationID identifies the GitHub App installation that minted
+	// ResolvedEnv["GITHUB_TOKEN"], so the broker can key skill rate-limit
+	// cooldowns by installation across per-create token mints (ptone/scion#2664).
+	GitHubInstallationID int64 `json:"githubInstallationId,omitempty"`
 	// GitSSH carries the project's verified SSH private key and pinned
 	// known_hosts lines when dispatching an SSH-remote project with
 	// git.project_ssh_key enabled (design §3.9.3). Omitted when nil.

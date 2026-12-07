@@ -499,3 +499,128 @@ func TestGitHubSkillResolver_CooldownDuringBackoffFailsWithoutSleeping(t *testin
 		t.Errorf("expected no backoff sleep, took %s", elapsed)
 	}
 }
+
+// TestGitHubSkillResolver_InstallationCooldownCarriesAcrossMints: a GitHub App
+// token minted per agent create has a new token string (and fingerprint) each
+// time. When the resolver knows the installation ID, the cooldown is keyed by
+// installation ("app:<id>") so a 429 on create #1 holds back create #2's fresh
+// token for the same installation, without blocking other installations or
+// named PAT credentials, while keeping on-disk cache keys isolated per token.
+func TestGitHubSkillResolver_InstallationCooldownCarriesAcrossMints(t *testing.T) {
+	const (
+		instA = int64(424242)
+		instB = int64(999999)
+	)
+	clock := newFakeClock()
+	sharedCooldown := githubfetch.NewCooldown(clock.Now)
+
+	var limitedCalls, otherCalls atomic.Int64
+	var rateLimited atomic.Bool
+	rateLimited.Store(true)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/owner/repo/commits/main", func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if auth == "Bearer ghs_instA_mint1" || auth == "Bearer ghs_instA_mint2" {
+			limitedCalls.Add(1)
+			if rateLimited.Load() {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(testCommitSHA))
+			return
+		}
+		otherCalls.Add(1)
+		_, _ = w.Write([]byte(testCommitSHA))
+	})
+	serveTestSkill(mux, "owner", "repo", "s1", &otherCalls)
+	serveTestSkill(mux, "owner", "repo", "s2", &otherCalls)
+
+	server, srvMux := newTestGitHubServer(t)
+	srvMux.Handle("/", mux)
+	cache, err := newTestResolutionCache(t.TempDir(), time.Hour)
+	if err != nil {
+		t.Fatalf("newTestResolutionCache: %v", err)
+	}
+
+	newResolver := func(token string, instID int64, provCreds map[string]string) *GitHubSkillResolver {
+		r := newTestGitHubResolver(server)
+		r.token = token
+		r.provisionCredentials = provCreds
+		r.resolutionCache = cache
+		r.cooldown = sharedCooldown
+		r.SetInstallationID(instID)
+		return r
+	}
+
+	// 1. Create #1 for installation A gets a 429 from GitHub.
+	r1 := newResolver("ghs_instA_mint1", instA, nil)
+	res1, err := r1.Resolve(context.Background(), []api.SkillReference{{URI: "gh://owner/repo/s1@main"}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("r1.Resolve: %v", err)
+	}
+	if len(res1.Errors) != 1 || res1.Errors[0].Code != SkillErrCodeRateLimited {
+		t.Fatalf("expected rate_limited on create #1, got %+v", res1)
+	}
+	if limitedCalls.Load() != 1 {
+		t.Fatalf("expected 1 upstream call on create #1, got %d", limitedCalls.Load())
+	}
+
+	// 2. Create #2 for the same installation A with a brand new minted token
+	// fails fast with 0 upstream requests.
+	r2 := newResolver("ghs_instA_mint2", instA, nil)
+	res2, err := r2.Resolve(context.Background(), []api.SkillReference{{URI: "gh://owner/repo/s2@main"}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("r2.Resolve: %v", err)
+	}
+	if len(res2.Errors) != 1 || res2.Errors[0].Code != SkillErrCodeRateLimited {
+		t.Fatalf("expected rate_limited on create #2 for same installation, got %+v", res2)
+	}
+	if limitedCalls.Load() != 1 {
+		t.Errorf("expected no upstream request during installation cooldown, got %d", limitedCalls.Load())
+	}
+
+	// Verify cache keys remain isolated per token fingerprint despite shared installation cooldown.
+	ghRef, err := ParseGitHubSkillURI("gh://owner/repo/s1@main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.cacheKey(ghRef, brokerCredential("ghs_instA_mint1")) == r2.cacheKey(ghRef, brokerCredential("ghs_instA_mint2")) {
+		t.Error("distinct installation tokens must retain distinct broker cache keys")
+	}
+
+	// 3. A different installation (instB) is not blocked by instA's cooldown.
+	r3 := newResolver("ghs_instB_mint1", instB, nil)
+	res3, err := r3.Resolve(context.Background(), []api.SkillReference{{URI: "gh://owner/repo/s1@main"}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("r3.Resolve: %v", err)
+	}
+	if len(res3.Errors) != 0 || len(res3.Resolved) != 1 {
+		t.Fatalf("expected installation B to resolve normally, got %+v", res3)
+	}
+
+	// 4. A named convention PAT on the same installation is not blocked by instA's cooldown.
+	r4 := newResolver("ghs_instA_mint3", instA, map[string]string{"GH_OWNER": "ghp_owner_pat"})
+	res4, err := r4.Resolve(context.Background(), []api.SkillReference{{URI: "gh://owner/repo/s2@main"}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("r4.Resolve: %v", err)
+	}
+	if len(res4.Errors) != 0 || len(res4.Resolved) != 1 {
+		t.Fatalf("expected named PAT to resolve normally, got %+v", res4)
+	}
+
+	// 5. After Retry-After elapses, create #2's token resolves and clears the cooldown.
+	rateLimited.Store(false)
+	clock.Advance(60 * time.Second)
+	res2After, err := r2.Resolve(context.Background(), []api.SkillReference{{URI: "gh://owner/repo/s2@main"}}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("r2.Resolve after cooldown: %v", err)
+	}
+	if len(res2After.Errors) != 0 || len(res2After.Resolved) != 1 {
+		t.Fatalf("expected create #2 to resolve after cooldown expiry, got %+v", res2After)
+	}
+	if _, active := sharedCooldown.Active("app:424242"); active {
+		t.Error("installation cooldown must be cleared after successful post-expiry resolution")
+	}
+}

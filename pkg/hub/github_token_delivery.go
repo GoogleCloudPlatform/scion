@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -50,8 +52,9 @@ func (githubCredentialInjector) Inject(
 	if d == nil || req == nil {
 		return source.CredentialInjectionResult{}, nil
 	}
+	var instID int64
 	filteredSecrets, filteredAsNeeded, ownAppToken := d.deliverGitHubToken(
-		ctx,
+		withGitHubInstallationIDCapture(ctx, &instID),
 		req.Agent,
 		req.ResolvedEnv,
 		&req.EnvClassifications,
@@ -61,7 +64,41 @@ func (githubCredentialInjector) Inject(
 	)
 	req.ResolvedSecrets = filteredSecrets
 	req.AvailableAsNeededKeys = filteredAsNeeded
-	return source.CredentialInjectionResult{OwnProjectToken: ownAppToken}, nil
+	res := source.CredentialInjectionResult{OwnProjectToken: ownAppToken}
+	if instID > 0 {
+		res.TokenScopes = map[string]string{
+			"GITHUB_TOKEN": "app:" + strconv.FormatInt(instID, 10),
+		}
+	}
+	return res, nil
+}
+
+type githubInstallationIDCaptureKey struct{}
+
+// withGitHubInstallationIDCapture attaches a receiver pointer to ctx so
+// deliverGitHubToken can report the minted GitHub App installation ID back to
+// githubCredentialInjector.Inject without re-resolving the mint project
+// (which would duplicate store/authz lookups and cross-project debug logs).
+func withGitHubInstallationIDCapture(ctx context.Context, dst *int64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, githubInstallationIDCaptureKey{}, dst)
+}
+
+// githubInstallationIDFromInjection extracts the GitHub App installation ID
+// reported by githubCredentialInjector via CredentialInjectionRunResult.
+func githubInstallationIDFromInjection(res CredentialInjectionRunResult) int64 {
+	scope := res.TokenScope("GITHUB_TOKEN")
+	idStr, ok := strings.CutPrefix(scope, "app:")
+	if !ok || idStr == "" {
+		return 0
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 // GitHub token delivery policy (Stage 2 design §5.1a).
@@ -685,11 +722,18 @@ func (d *HTTPAgentDispatcher) deliverGitHubToken(
 		classifyEnv(envClassifications, "SCION_GITHUB_TOKEN_EXPIRY", api.EnvKindPlain)
 		resolvedEnv["SCION_GITHUB_TOKEN_PATH"] = "/tmp/.github-token"
 		classifyEnv(envClassifications, "SCION_GITHUB_TOKEN_PATH", api.EnvKindPlain)
-		if d.debug && mintProject.GitHubInstallationID != nil {
-			d.log.Debug(operation+": injected GitHub App token",
-				"project_id", agent.ProjectID,
-				"installationID", *mintProject.GitHubInstallationID,
-				"expiry", expiry)
+		if mintProject.GitHubInstallationID != nil {
+			if ctx != nil && *mintProject.GitHubInstallationID > 0 {
+				if dst, ok := ctx.Value(githubInstallationIDCaptureKey{}).(*int64); ok && dst != nil {
+					*dst = *mintProject.GitHubInstallationID
+				}
+			}
+			if d.debug {
+				d.log.Debug(operation+": injected GitHub App token",
+					"project_id", agent.ProjectID,
+					"installationID", *mintProject.GitHubInstallationID,
+					"expiry", expiry)
+			}
 		}
 	}
 

@@ -297,3 +297,175 @@ func TestResolveGitHubSkill_InstallationCooldownUsesUnifiedScope(t *testing.T) {
 	_, anonActive := srv.ghCooldown.Active(githubfetch.AnonScope)
 	assert.False(t, anonActive, "the installation's cooldown must not apply to anonymous requests")
 }
+
+// TestResolveGitHubSkill_InstallationCooldownPerInstallation: a 429 from GitHub
+// while resolving for an installation-backed project records a cooldown keyed
+// to that installation's scope (not the public/anonymous scope and not other
+// installations). Subsequent refs for the limited installation fail fast with
+// no upstream call, while a second installation and an anonymous project still
+// resolve; after Retry-After elapses the limited installation recovers.
+func TestResolveGitHubSkill_InstallationCooldownPerInstallation(t *testing.T) {
+	const (
+		instA = int64(100001)
+		instB = int64(200002)
+	)
+	srv, s, _, _, projectA := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	clock := &ghCooldownClock{t: time.Now()}
+	srv.ghNow = clock.Now
+	srv.ghCooldown = githubfetch.NewCooldown(clock.Now)
+
+	var alphaCalls, betaCalls, publicCalls atomic.Int64
+	var alphaRateLimited atomic.Bool
+	alphaRateLimited.Store(true)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"id":          1,
+			"slug":        "skill-cooldown-app",
+			"permissions": map[string]string{"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read"},
+		})
+	})
+	mux.HandleFunc("/app/installations/", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"token":      "ghs_tok_" + r.URL.Path,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	})
+	mux.HandleFunc("/repos/acme/alpha/commits/", func(w http.ResponseWriter, _ *http.Request) {
+		alphaCalls.Add(1)
+		if alphaRateLimited.Load() {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte(ghCooldownTestSHA))
+	})
+	mux.HandleFunc("/repos/acme/alpha/git/trees/", func(w http.ResponseWriter, _ *http.Request) {
+		alphaCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	mux.HandleFunc("/repos/acme-beta/beta/commits/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		betaCalls.Add(1)
+		_, _ = w.Write([]byte(ghCooldownTestSHA))
+	})
+	mux.HandleFunc("/repos/acme-beta/beta/git/trees/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		betaCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	mux.HandleFunc("/repos/acme/public/commits/", func(w http.ResponseWriter, _ *http.Request) {
+		publicCalls.Add(1)
+		_, _ = w.Write([]byte(ghCooldownTestSHA))
+	})
+	mux.HandleFunc("/repos/acme/public/git/trees/", func(w http.ResponseWriter, _ *http.Request) {
+		publicCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(ghTreeTestSingleFile))
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+	wireFakeSkillGitHub(srv, gh.URL)
+	srv.config.GitHubAppConfig.AppID = 1
+	srv.config.GitHubAppConfig.PrivateKey = generateTestGitHubAppKey(t)
+
+	ctx := context.Background()
+	for _, inst := range []struct {
+		id    int64
+		login string
+	}{
+		{instA, "acme"},
+		{instB, "acme-beta"},
+	} {
+		require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+			InstallationID: inst.id,
+			AccountLogin:   inst.login,
+			AccountType:    "Organization",
+			AppID:          1,
+			Status:         store.GitHubInstallationStatusActive,
+		}))
+	}
+	bindProjectForTest(t, srv, s, projectA, instA, "acme", "alpha")
+
+	projectB := &store.Project{
+		ID:   tid("proj-cooldown-b"),
+		Name: "Cooldown Project B",
+		Slug: "cooldown-project-b",
+	}
+	require.NoError(t, s.CreateProject(ctx, projectB))
+	bindProjectForTest(t, srv, s, projectB, instB, "acme-beta", "beta")
+
+	projectAnon := &store.Project{
+		ID:   tid("proj-cooldown-anon"),
+		Name: "Cooldown Project Anon",
+		Slug: "cooldown-project-anon",
+	}
+	require.NoError(t, s.CreateProject(ctx, projectAnon))
+
+	// 1. Project A (installation A) hits a 429 from GitHub.
+	_, err := srv.resolveGitHubSkill(ctx, "gh://acme/alpha/s1@main", projectA.ID, nil)
+	var ghe *githubfetch.Error
+	require.True(t, errors.As(err, &ghe) && ghe.Kind == githubfetch.KindRateLimited, "want KindRateLimited, got %v", err)
+	assert.Equal(t, githubfetch.CredAppInstallation, ghe.CredKind)
+	assert.Equal(t, int64(1), alphaCalls.Load(), "first 429 must hit GitHub once")
+
+	// Verify cooldown is active only for installation A's scope.
+	scopeA := "app:" + strconv.FormatInt(instA, 10) + ":acme/alpha"
+	scopeB := "app:" + strconv.FormatInt(instB, 10) + ":acme-beta/beta"
+	_, activeA := srv.ghCooldown.Active(scopeA)
+	_, activeB := srv.ghCooldown.Active(scopeB)
+	_, activeAnon := srv.ghCooldown.Active(githubfetch.AnonScope)
+	assert.True(t, activeA, "installation A cooldown must be active after 429")
+	assert.False(t, activeB, "installation B must not be in cooldown")
+	assert.False(t, activeAnon, "anonymous scope must not be in cooldown")
+
+	// 2. A second ref for installation A fails fast with zero upstream requests.
+	_, err = srv.resolveGitHubSkill(ctx, "gh://acme/alpha/s2@main", projectA.ID, nil)
+	require.True(t, errors.As(err, &ghe) && ghe.Kind == githubfetch.KindRateLimited, "want KindRateLimited, got %v", err)
+	assert.Equal(t, githubfetch.CredAppInstallation, ghe.CredKind)
+	assert.Equal(t, int64(1), alphaCalls.Load(), "no additional request during installation A cooldown")
+
+	// 3. Installation B resolves normally with its own App installation token
+	// while installation A is cooling down.
+	respB, err := srv.resolveGitHubSkill(ctx, "gh://acme-beta/beta/s1@main", projectB.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "gh://acme-beta/beta/s1@main", respB.URI)
+	assert.NotEmpty(t, respB.DownloadToken, "installation B must resolve with its App installation token")
+	assert.Equal(t, int64(2), betaCalls.Load())
+
+	// 4. Anonymous project resolves normally while installation A is cooling down.
+	respAnon, err := srv.resolveGitHubSkill(ctx, "gh://acme/public/s1@main", projectAnon.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "gh://acme/public/s1@main", respAnon.URI)
+	assert.Equal(t, int64(2), publicCalls.Load())
+
+	// 5. After Retry-After elapses, installation A resolves again and clears its cooldown.
+	alphaRateLimited.Store(false)
+	clock.Advance(30 * time.Second)
+	respA, err := srv.resolveGitHubSkill(ctx, "gh://acme/alpha/s1@main", projectA.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "gh://acme/alpha/s1@main", respA.URI)
+	assert.Equal(t, int64(3), alphaCalls.Load())
+	_, activeA = srv.ghCooldown.Active(scopeA)
+	assert.False(t, activeA, "installation A cooldown must clear after expiry")
+}
