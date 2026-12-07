@@ -2495,7 +2495,8 @@ func (s *Server) buildReincarnationPreambleWith(agent *store.Agent, toGeneration
 		b.WriteString(handoff)
 	} else {
 		b.WriteString("No handoff was provided. Reconstruct context from your branch, your conversations " +
-			"(`scion conversation list`), and any project scratchpad before acting.")
+			"(`scion conversation list`), and any project scratchpad before acting. " +
+			"Follow your installed skills for workflow guidance, and check with the owner if older notes conflict with them.")
 	}
 	return b.String()
 }
