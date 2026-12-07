@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/groupmembership"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -427,34 +428,108 @@ func (s *GroupStore) LockGroupRow(ctx context.Context, id string) error {
 }
 
 // DeleteGroup removes a group by ID.
-// It cascades to delete group memberships and any role bindings bound to the group
-// principal, preventing orphan role bindings.
+// It cascades to delete group memberships, any role bindings bound to the group
+// principal, and any active group-scoped usage reservations for the deleted
+// group (its own scope and its child-group membership reservation in any parent
+// group's scope), all in one transaction so a failed delete rolls back every
+// change.
 func (s *GroupStore) DeleteGroup(ctx context.Context, id string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
+	canonicalID := uid.String()
 
-	// Delete memberships first (Ent cascade may handle this, but be explicit)
-	_, _ = s.client.GroupMembership.Delete().
-		Where(groupmembership.GroupIDEQ(uid)).
-		Exec(ctx)
+	return runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		if c.Driver().Dialect() == dialect.Postgres {
+			exists, err := c.Group.Query().
+				Where(group.IDEQ(uid)).
+				ForUpdate().
+				Exist(ctx)
+			if err != nil {
+				return fmt.Errorf("locking group %s: %w", canonicalID, mapError(err))
+			}
+			if !exists {
+				return store.ErrNotFound
+			}
+		}
 
-	// Delete role bindings where this group is the bound principal,
-	// preventing orphan bindings after group removal.
-	_, err = s.client.RoleBinding.Delete().
+		// Record parent groups before deleting the group so any
+		// max_members_per_group reservation held for this group as a child
+		// member of a parent is released in the same transaction.
+		parentIDs, err := c.Group.Query().
+			Where(group.HasChildGroupsWith(group.IDEQ(uid))).
+			IDs(ctx)
+		if err != nil {
+			return fmt.Errorf("querying parent groups for group %s: %w", canonicalID, mapError(err))
+		}
+
+		// Delete memberships first (Ent cascade may handle this, but be explicit)
+		if _, err := c.GroupMembership.Delete().
+			Where(groupmembership.GroupIDEQ(uid)).
+			Exec(ctx); err != nil {
+			return fmt.Errorf("deleting memberships for group %s: %w", canonicalID, mapError(err))
+		}
+
+		// Delete role bindings where this group is the bound principal,
+		// preventing orphan bindings after group removal.
+		if _, err := c.RoleBinding.Delete().
+			Where(
+				rolebinding.PrincipalTypeEQ(rolebinding.PrincipalTypeGroup),
+				rolebinding.PrincipalIDEQ(canonicalID),
+			).
+			Exec(ctx); err != nil {
+			return fmt.Errorf("deleting role bindings for group %s: %w", canonicalID, mapError(err))
+		}
+
+		if err := c.Group.DeleteOneID(uid).Exec(ctx); err != nil {
+			return mapError(err)
+		}
+
+		if err := releaseDeletedGroupReservationsTx(ctx, c, canonicalID, parentIDs); err != nil {
+			return fmt.Errorf("releasing usage reservations for group %s: %w", canonicalID, mapError(err))
+		}
+		return nil
+	})
+}
+
+// releaseDeletedGroupReservationsTx releases active usage reservations tied to
+// a deleted group inside the delete transaction:
+//  1. Every active reservation in the deleted group's own scope
+//     (scope_type="group", scope_id=groupID).
+//  2. Any active child-group membership reservation held by groupID in each
+//     parent group's scope (scope_type="group", scope_id=parentID,
+//     resource_id="<parentID>:group:<groupID>").
+//
+// It never touches system, project, or broker reservations (including any live
+// agent's broker/project capacity reservations) or any unrelated group's
+// reservations.
+func releaseDeletedGroupReservationsTx(ctx context.Context, c *ent.Client, groupID string, parentIDs []uuid.UUID) error {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := c.UsageReservation.Update().
 		Where(
-			rolebinding.PrincipalTypeEQ(rolebinding.PrincipalTypeGroup),
-			rolebinding.PrincipalIDEQ(id),
+			usagereservation.ScopeTypeEQ(usagereservation.ScopeTypeGroup),
+			usagereservation.ScopeIDEQ(groupID),
+			usagereservation.ReleasedAtIsNil(),
 		).
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("deleting role bindings for group %s: %w", id, mapError(err))
+		SetReleasedAt(now).
+		Save(ctx); err != nil {
+		return err
 	}
-
-	err = s.client.Group.DeleteOneID(uid).Exec(ctx)
-	if err != nil {
-		return mapError(err)
+	for _, parentUID := range parentIDs {
+		parentID := parentUID.String()
+		resourceID := fmt.Sprintf("%s:%s:%s", parentID, store.GroupMemberTypeGroup, groupID)
+		if _, err := c.UsageReservation.Update().
+			Where(
+				usagereservation.ScopeTypeEQ(usagereservation.ScopeTypeGroup),
+				usagereservation.ScopeIDEQ(parentID),
+				usagereservation.ResourceIDEQ(resourceID),
+				usagereservation.ReleasedAtIsNil(),
+			).
+			SetReleasedAt(now).
+			Save(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
