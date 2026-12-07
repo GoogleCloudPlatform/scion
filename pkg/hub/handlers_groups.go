@@ -234,10 +234,14 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		nextCursor = sealed
 	}
+	scimEnabled := s.isSCIMProvisioningEnabled()
 	groups := make([]GroupWithCapabilities, 0, len(groupItems))
 	if identity == nil {
 		for i := range groupItems {
-			groups = append(groups, GroupWithCapabilities{Group: groupItems[i]})
+			groups = append(groups, GroupWithCapabilities{
+				Group:       groupItems[i],
+				SCIMManaged: scimEnabled && groupItems[i].SCIMManaged,
+			})
 		}
 	} else {
 		resources := make([]Resource, len(groupItems))
@@ -245,7 +249,11 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
 			resources[i] = groupResource(&groupItems[i])
 		}
 		for i, cap := range s.authzService.ComputeCapabilitiesBatch(ctx, identity, resources, "group") {
-			groups = append(groups, GroupWithCapabilities{Group: groupItems[i], Cap: cap})
+			groups = append(groups, GroupWithCapabilities{
+				Group:       groupItems[i],
+				SCIMManaged: scimEnabled && groupItems[i].SCIMManaged,
+				Cap:         cap,
+			})
 		}
 	}
 
@@ -663,7 +671,10 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
-	resp := GroupWithCapabilities{Group: *group}
+	resp := GroupWithCapabilities{
+		Group:       *group,
+		SCIMManaged: s.isSCIMProvisioningEnabled() && group.SCIMManaged,
+	}
 	if identity := GetIdentityFromContext(ctx); identity != nil {
 		resp.Cap = s.authzService.ComputeCapabilities(ctx, identity, groupResource(group))
 	}
@@ -839,7 +850,10 @@ func (s *Server) updateGroup(w http.ResponseWriter, r *http.Request, id string) 
 		"group_id", group.ID,
 		"slug", group.Slug)
 
-	writeJSON(w, http.StatusOK, group)
+	writeJSON(w, http.StatusOK, GroupWithCapabilities{
+		Group:       *group,
+		SCIMManaged: s.isSCIMProvisioningEnabled() && group.SCIMManaged,
+	})
 }
 
 func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, id string) {

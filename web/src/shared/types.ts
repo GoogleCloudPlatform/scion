@@ -99,6 +99,10 @@ export interface AdminUser {
   lastSeen?: string;
   invitedBy?: string;
   inviteNote?: string;
+  /** True when the user is managed by SCIM 2.0 provisioning (only set while SCIM is enabled). */
+  scimManaged?: boolean;
+  /** True when local reactivation is blocked by SCIM management (suspended non-privileged SCIM user). */
+  scimReactivateBlocked?: boolean;
   _capabilities?: Capabilities;
 }
 
@@ -124,6 +128,8 @@ export interface AdminGroup {
   createdBy?: string;
   created: string;
   updated: string;
+  /** True when the group is managed by SCIM 2.0 provisioning (only set while SCIM is enabled). */
+  scimManaged?: boolean;
   _capabilities?: Capabilities;
 }
 

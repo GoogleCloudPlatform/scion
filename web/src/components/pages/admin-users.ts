@@ -575,6 +575,13 @@ export class ScionPageAdminUsers extends LitElement {
         text-overflow: ellipsis;
       }
 
+      .user-name-row {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        min-width: 0;
+      }
+
       .user-email {
         font-size: 0.75rem;
         color: var(--scion-text-muted, #64748b);
@@ -1321,7 +1328,12 @@ export class ScionPageAdminUsers extends LitElement {
     }
   }
 
+  private isReactivateBlockedByScim(user: AdminUser): boolean {
+    return user.status === 'suspended' && Boolean(user.scimReactivateBlocked);
+  }
+
   private promptToggleSuspend(user: AdminUser): void {
+    if (this.isReactivateBlockedByScim(user)) return;
     const suspending = user.status === 'active';
     this.confirmAction = {
       title: suspending ? 'Suspend user' : 'Reactivate user',
@@ -2296,9 +2308,18 @@ export class ScionPageAdminUsers extends LitElement {
                   </div>
                 `}
             <div class="user-info">
-              <span class="user-name"
-                >${isInvited ? user.email : user.displayName || user.email}</span
-              >
+              <div class="user-name-row">
+                <span class="user-name"
+                  >${isInvited ? user.email : user.displayName || user.email}</span
+                >
+                ${user.scimManaged
+                  ? html`
+                      <sl-tooltip content="Managed by your identity provider via SCIM">
+                        <sl-badge variant="primary" pill data-scim-managed-badge>SCIM</sl-badge>
+                      </sl-tooltip>
+                    `
+                  : nothing}
+              </div>
               ${!isInvited && user.displayName
                 ? html`<span class="user-email">${user.email}</span>`
                 : nothing}
@@ -2427,10 +2448,19 @@ export class ScionPageAdminUsers extends LitElement {
             ${canViewRoles ? this.renderRolesMenuItem(user) : nothing}
             ${canViewRoles && (canSuspend || canDelete) ? html`<sl-divider></sl-divider>` : nothing}
             ${canSuspend
-              ? html`<sl-menu-item @click=${() => this.promptToggleSuspend(user)}>
-                  <sl-icon slot="prefix" name="check-circle"></sl-icon>
-                  Reactivate
-                </sl-menu-item>`
+              ? this.isReactivateBlockedByScim(user)
+                ? html`<sl-tooltip
+                    content="Managed by SCIM. Reactivate this user in your identity provider."
+                  >
+                    <sl-menu-item disabled data-scim-reactivate-disabled>
+                      <sl-icon slot="prefix" name="check-circle"></sl-icon>
+                      Reactivate
+                    </sl-menu-item>
+                  </sl-tooltip>`
+                : html`<sl-menu-item @click=${() => this.promptToggleSuspend(user)}>
+                    <sl-icon slot="prefix" name="check-circle"></sl-icon>
+                    Reactivate
+                  </sl-menu-item>`
               : nothing}
             ${canSuspend && canDelete ? html`<sl-divider></sl-divider>` : nothing}
             ${canDelete

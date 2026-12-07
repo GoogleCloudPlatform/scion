@@ -25,6 +25,7 @@ import type { PageData } from '../../shared/types.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   jiraIntegrationEnabled,
+  scimProvisioningEnabled,
   scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
 import {
@@ -49,10 +50,12 @@ export class ScionPageAdminIntegrations extends LitElement {
   @state() private statusResolved = false;
   @state() private probingGitHub = true;
   @state() private probingJira = false;
+  @state() private probingSCIM = false;
   @state() private probingSCMProviders = false;
   @state() private canReadIntegrations = true;
   @state() private canReadGitHubApp = false;
   @state() private canReadJira = false;
+  @state() private canReadSCIM = false;
   @state() private canReadSCMProviders = false;
   @state() private canRegisterSkills = false;
   @state() private activeTabId = 'chat';
@@ -76,6 +79,19 @@ export class ScionPageAdminIntegrations extends LitElement {
     ) {
       triggeredProbe = true;
       void this.probeJira();
+    }
+    if (
+      scimProvisioningEnabled() &&
+      this.hasSCIMReadPermission &&
+      !this.canReadSCIM &&
+      !this.probingSCIM
+    ) {
+      triggeredProbe = true;
+      void this.probeSCIM().then(() => {
+        if (this.canReadSCIM && this.activeTabId === 'scim') {
+          void this.ensureActiveTabLoaded();
+        }
+      });
     }
     if (
       scmMultiProviderEnabled() &&
@@ -168,11 +184,16 @@ export class ScionPageAdminIntegrations extends LitElement {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.featureFlagsHandler);
   }
 
+  private get hasSCIMReadPermission(): boolean {
+    return this.adminStatus === null || hasAnyPermission(this.adminStatus, ['hub.scim.read']);
+  }
+
   private get visibleTabs(): IntegrationTab[] {
     const ctx = {
       canReadIntegrations: this.canReadIntegrations,
       canReadGitHubApp: this.canReadGitHubApp,
       canReadJira: this.canReadJira,
+      canReadSCIM: this.canReadSCIM,
       canReadSCMProviders: this.canReadSCMProviders,
       canRegisterSkills: this.canRegisterSkills,
     };
@@ -217,17 +238,23 @@ export class ScionPageAdminIntegrations extends LitElement {
     ) {
       this.probingGitHub = false;
       this.probingJira = false;
+      this.probingSCIM = false;
       this.probingSCMProviders = false;
       await this.ensureActiveTabLoaded();
       return;
     }
 
     // If the currently requested tab is already visible (e.g. Chat), start
-    // loading and rendering it immediately without waiting for the GitHub/Jira probes.
+    // loading and rendering it immediately without waiting for the GitHub/Jira/SCIM probes.
     const activeAlreadyVisible = this.visibleTabs.some((t) => t.id === this.activeTabId);
     const preloadPromise = activeAlreadyVisible ? this.ensureActiveTabLoaded() : null;
 
-    await Promise.all([this.probeGitHub(), this.probeJira(), this.probeSCMProviders()]);
+    await Promise.all([
+      this.probeGitHub(),
+      this.probeJira(),
+      this.probeSCIM(),
+      this.probeSCMProviders(),
+    ]);
 
     // Ensure activeTabId is actually visible to the caller; fall back to first visible tab.
     const visible = this.visibleTabs;
@@ -283,6 +310,28 @@ export class ScionPageAdminIntegrations extends LitElement {
       this.canReadJira = true;
     } finally {
       this.probingJira = false;
+    }
+  }
+
+  private async probeSCIM(): Promise<void> {
+    if (!scimProvisioningEnabled() || !this.hasSCIMReadPermission) {
+      this.canReadSCIM = false;
+      this.probingSCIM = false;
+      return;
+    }
+    this.probingSCIM = true;
+    try {
+      const res = await apiFetch('/api/v1/admin/scim/config', {
+        suppressAccessDeniedToast: true,
+      });
+      // Hide the SCIM tab on 401/403 (unauthorized) or 404 (experiment off on hub).
+      // Transient 5xx or network errors keep the tab visible so the card can
+      // render its own load error and save guard.
+      this.canReadSCIM = res.status !== 401 && res.status !== 403 && res.status !== 404;
+    } catch {
+      this.canReadSCIM = true;
+    } finally {
+      this.probingSCIM = false;
     }
   }
 
@@ -369,7 +418,7 @@ export class ScionPageAdminIntegrations extends LitElement {
       } else {
         (el as HTMLElement & { embedded?: boolean }).embedded = true;
       }
-    } else if (tab.id === 'github' || tab.id === 'jira') {
+    } else if (tab.id === 'github' || tab.id === 'jira' || tab.id === 'scim') {
       const target = el as HTMLElement & {
         adminStatus?: AdminStatus | null;
         pageData?: PageData | undefined;
@@ -416,7 +465,7 @@ export class ScionPageAdminIntegrations extends LitElement {
     // views render immediately without waiting on probes.
     if (
       !this.statusResolved ||
-      ((this.probingGitHub || this.probingJira || this.probingSCMProviders) &&
+      ((this.probingGitHub || this.probingJira || this.probingSCIM || this.probingSCMProviders) &&
         (!activeTab || activeTab.id !== this.activeTabId))
     ) {
       return html`<div class="loading-container"><sl-spinner></sl-spinner></div>`;

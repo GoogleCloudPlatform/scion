@@ -457,6 +457,7 @@ export class ScionPageAdminGroupDetail extends LitElement {
 
     const labels = this.group.labels ? Object.entries(this.group.labels) : [];
     const isProjectAgents = this.group.groupType === 'project_agents';
+    const isScimManaged = Boolean(this.group.scimManaged);
     const canEdit = !isProjectAgents && canGroup(this.group._capabilities, 'update');
     const canDelete = !isProjectAgents && canGroup(this.group._capabilities, 'delete');
     const ownerDisplay = this.ownerDisplayName || this.group.ownerId || '\u2014';
@@ -476,6 +477,13 @@ export class ScionPageAdminGroupDetail extends LitElement {
         <span class="type-badge ${this.group.groupType}">
           ${isProjectAgents ? 'project agents' : 'explicit'}
         </span>
+        ${isScimManaged
+          ? html`
+              <sl-tooltip content="Managed by your identity provider via SCIM">
+                <sl-badge variant="primary" pill data-scim-managed-badge>SCIM</sl-badge>
+              </sl-tooltip>
+            `
+          : nothing}
         <span slot="meta" class="header-slug">${this.group.slug}</span>
         ${canEdit || canDelete
           ? html`
@@ -506,14 +514,33 @@ export class ScionPageAdminGroupDetail extends LitElement {
                           <sl-icon name="three-dots-vertical" aria-hidden="true"></sl-icon>
                         </sl-button>
                         <sl-menu>
-                          <sl-menu-item
-                            id="delete-group-item"
-                            @click=${() => this.handleDeleteClick()}
-                            style="color: var(--sl-color-danger-600, #dc2626);"
-                          >
-                            <sl-icon slot="prefix" name="trash" aria-hidden="true"></sl-icon>
-                            Delete group
-                          </sl-menu-item>
+                          ${isScimManaged
+                            ? html`
+                                <sl-tooltip content="Managed by your identity provider via SCIM">
+                                  <sl-menu-item
+                                    id="delete-group-item"
+                                    disabled
+                                    data-scim-delete-disabled
+                                  >
+                                    <sl-icon
+                                      slot="prefix"
+                                      name="trash"
+                                      aria-hidden="true"
+                                    ></sl-icon>
+                                    Delete group
+                                  </sl-menu-item>
+                                </sl-tooltip>
+                              `
+                            : html`
+                                <sl-menu-item
+                                  id="delete-group-item"
+                                  @click=${() => this.handleDeleteClick()}
+                                  style="color: var(--sl-color-danger-600, #dc2626);"
+                                >
+                                  <sl-icon slot="prefix" name="trash" aria-hidden="true"></sl-icon>
+                                  Delete group
+                                </sl-menu-item>
+                              `}
                         </sl-menu>
                       </sl-dropdown>
                     `
@@ -531,7 +558,16 @@ export class ScionPageAdminGroupDetail extends LitElement {
               ${this.group.projectId ?? 'unknown'} and cannot be edited.
             </sl-alert>
           `
-        : nothing}
+        : isScimManaged
+          ? html`
+              <sl-alert variant="neutral" open class="system-managed-alert" data-scim-managed-alert>
+                <sl-icon slot="icon" name="info-circle" aria-hidden="true"></sl-icon>
+                This group is managed by your identity provider via SCIM. Name, description, owner,
+                deletion, and human user memberships are controlled by SCIM; labels and nested group
+                or agent memberships can still be managed locally.
+              </sl-alert>
+            `
+          : nothing}
 
       <div class="details-card">
         <div class="details-grid">
@@ -606,6 +642,7 @@ export class ScionPageAdminGroupDetail extends LitElement {
       <scion-group-member-editor
         groupId=${this.group.id}
         ?readOnly=${isProjectAgents}
+        .scimManaged=${isScimManaged}
         .capabilities=${this.group._capabilities}
       ></scion-group-member-editor>
 
@@ -639,6 +676,7 @@ export class ScionPageAdminGroupDetail extends LitElement {
   }
 
   private handleDeleteClick(): void {
+    if (this.group?.scimManaged) return;
     this.deleteDialog?.show();
   }
 

@@ -685,10 +685,15 @@ export class ScionInviteUsersDialog extends LitElement {
         body: JSON.stringify(body),
       });
       if (response.status === 409) {
-        const { details } = await parseApiError(response, '');
-        const reason = typeof details?.reason === 'string' ? details.reason : undefined;
+        const parsed = await parseApiError(response, '');
+        const reason =
+          typeof parsed.details?.reason === 'string' ? parsed.details.reason : undefined;
         let message = 'User already exists.';
-        if (reason === 'pending_user_exists') {
+        if (reason === 'scim_enabled') {
+          message =
+            parsed.message ||
+            'Manual user provisioning is disabled while SCIM provisioning is enabled.';
+        } else if (reason === 'pending_user_exists') {
           message = 'A pending record for this email exists with different details.';
         } else if (reason === 'user_suspended_exists') {
           message = 'This email belongs to a suspended user.';

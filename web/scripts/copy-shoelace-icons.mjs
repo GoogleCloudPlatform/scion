@@ -185,6 +185,7 @@ const USED_ICONS = [
   'pencil-square',
   'people',
   'person',
+  'person-badge',
   'person-check',
   'person-circle',
   'person-lines-fill',

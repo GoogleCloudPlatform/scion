@@ -186,6 +186,7 @@ describe('scion-admin-integrations-scm-providers', () => {
       canReadIntegrations: true,
       canReadGitHubApp: false,
       canReadJira: false,
+      canReadSCIM: false,
       canReadSCMProviders: true,
       canRegisterSkills: false,
     };

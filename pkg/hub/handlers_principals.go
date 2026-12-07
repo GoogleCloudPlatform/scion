@@ -93,7 +93,17 @@ func (s *Server) handleMyGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, GroupsResponse{Groups: groups})
+	scimEnabled := s.isSCIMProvisioningEnabled()
+	out := make([]GroupWithCapabilities, len(groups))
+	for i := range groups {
+		out[i] = GroupWithCapabilities{
+			Group:       groups[i],
+			SCIMManaged: scimEnabled && groups[i].SCIMManaged,
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Groups []GroupWithCapabilities `json:"groups"`
+	}{Groups: out})
 }
 
 // boundaryProjectGroups keeps the groups a project-boundary token may list:

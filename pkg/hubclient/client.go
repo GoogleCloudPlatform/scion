@@ -145,6 +145,10 @@ type Client interface {
 	// Jira returns the administrative Jira Cloud integration operations interface.
 	Jira() JiraService
 
+	// SCIM returns the administrative SCIM 2.0 provisioning configuration and
+	// bearer token management operations interface (/api/v1/admin/scim/*).
+	SCIM() SCIMService
+
 	// TriggerPresets returns the trigger rule preset schema and compilation service.
 	TriggerPresets() TriggerPresetService
 
@@ -249,6 +253,7 @@ type client struct {
 	systemOne             *systemOneService
 	githubApp             *githubAppService
 	jira                  *jiraService
+	scim                  *scimService
 	triggerPresets        *triggerPresetService
 	artifacts             *artifactService
 	testIdentities        *testIdentityService
@@ -324,6 +329,7 @@ func New(baseURL string, opts ...Option) (Client, error) {
 	c.systemOne = &systemOneService{c: c}
 	c.githubApp = &githubAppService{c: c}
 	c.jira = &jiraService{c: c}
+	c.scim = &scimService{c: c}
 	c.triggerPresets = &triggerPresetService{c: c}
 	c.artifacts = &artifactService{c: c}
 	c.testIdentities = &testIdentityService{c: c}
@@ -518,6 +524,11 @@ func (c *client) GitHubApp() GitHubAppService {
 // Jira returns the administrative Jira Cloud integration operations interface.
 func (c *client) Jira() JiraService {
 	return c.jira
+}
+
+// SCIM returns the administrative SCIM 2.0 provisioning operations interface.
+func (c *client) SCIM() SCIMService {
+	return c.scim
 }
 
 // TriggerPresets returns the trigger rule preset schema and compilation service.

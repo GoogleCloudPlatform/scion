@@ -284,7 +284,11 @@ func (t *TemplateWithCapabilities) UnmarshalJSON(data []byte) error {
 // GroupWithCapabilities wraps a store.Group with capability annotations.
 type GroupWithCapabilities struct {
 	store.Group
-	Cap *Capabilities `json:"_capabilities,omitempty"`
+	// SCIMManaged is projected onto API responses only when SCIM provisioning
+	// is enabled on the Hub and the underlying store.Group is SCIM-managed.
+	// store.Group.SCIMExternalID remains json:"-" and is never exposed.
+	SCIMManaged bool          `json:"scimManaged,omitempty"`
+	Cap         *Capabilities `json:"_capabilities,omitempty"`
 }
 
 // MarshalJSON implements custom marshaling to avoid shadowing of fields by the embedded store.Group.
@@ -292,10 +296,12 @@ func (g GroupWithCapabilities) MarshalJSON() ([]byte, error) {
 	type GroupAlias store.Group
 	return json.Marshal(&struct {
 		GroupAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		SCIMManaged bool          `json:"scimManaged,omitempty"`
+		Cap         *Capabilities `json:"_capabilities,omitempty"`
 	}{
-		GroupAlias: GroupAlias(g.Group),
-		Cap:        g.Cap,
+		GroupAlias:  GroupAlias(g.Group),
+		SCIMManaged: g.SCIMManaged,
+		Cap:         g.Cap,
 	})
 }
 
@@ -304,13 +310,15 @@ func (g *GroupWithCapabilities) UnmarshalJSON(data []byte) error {
 	type GroupAlias store.Group
 	aux := &struct {
 		*GroupAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		SCIMManaged bool          `json:"scimManaged,omitempty"`
+		Cap         *Capabilities `json:"_capabilities,omitempty"`
 	}{
 		GroupAlias: (*GroupAlias)(&g.Group),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+	g.SCIMManaged = aux.SCIMManaged
 	g.Cap = aux.Cap
 	return nil
 }
@@ -318,7 +326,16 @@ func (g *GroupWithCapabilities) UnmarshalJSON(data []byte) error {
 // UserWithCapabilities wraps a store.User with capability annotations.
 type UserWithCapabilities struct {
 	store.User
-	Cap *Capabilities `json:"_capabilities,omitempty"`
+	// SCIMManaged is projected onto API responses only when SCIM provisioning
+	// is enabled on the Hub and the underlying store.User is SCIM-managed.
+	// store.User.SCIMExternalID remains json:"-" and is never exposed.
+	SCIMManaged bool `json:"scimManaged,omitempty"`
+	// SCIMReactivateBlocked is true when SCIM provisioning is enabled, the user
+	// is SCIM-managed and suspended, and local reactivation via PATCH
+	// /api/v1/users/{id} would be rejected with 409 scim_managed (i.e. the user
+	// is not privileged under isSCIMPrivilegedUser). Omitted when false.
+	SCIMReactivateBlocked bool          `json:"scimReactivateBlocked,omitempty"`
+	Cap                   *Capabilities `json:"_capabilities,omitempty"`
 }
 
 // MarshalJSON implements custom marshaling to avoid shadowing of fields by the embedded store.User.
@@ -326,10 +343,14 @@ func (u UserWithCapabilities) MarshalJSON() ([]byte, error) {
 	type UserAlias store.User
 	return json.Marshal(&struct {
 		UserAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		SCIMManaged           bool          `json:"scimManaged,omitempty"`
+		SCIMReactivateBlocked bool          `json:"scimReactivateBlocked,omitempty"`
+		Cap                   *Capabilities `json:"_capabilities,omitempty"`
 	}{
-		UserAlias: UserAlias(u.User),
-		Cap:       u.Cap,
+		UserAlias:             UserAlias(u.User),
+		SCIMManaged:           u.SCIMManaged,
+		SCIMReactivateBlocked: u.SCIMReactivateBlocked,
+		Cap:                   u.Cap,
 	})
 }
 
@@ -338,13 +359,17 @@ func (u *UserWithCapabilities) UnmarshalJSON(data []byte) error {
 	type UserAlias store.User
 	aux := &struct {
 		*UserAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		SCIMManaged           bool          `json:"scimManaged,omitempty"`
+		SCIMReactivateBlocked bool          `json:"scimReactivateBlocked,omitempty"`
+		Cap                   *Capabilities `json:"_capabilities,omitempty"`
 	}{
 		UserAlias: (*UserAlias)(&u.User),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+	u.SCIMManaged = aux.SCIMManaged
+	u.SCIMReactivateBlocked = aux.SCIMReactivateBlocked
 	u.Cap = aux.Cap
 	return nil
 }

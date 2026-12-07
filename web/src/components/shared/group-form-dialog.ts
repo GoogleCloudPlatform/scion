@@ -57,6 +57,9 @@ import type { PrincipalChangeDetail } from './principal-picker.js';
 export const OWNER_MANAGED_HELP =
   "Project members groups have no owner; access is managed through the project's members.";
 
+/** Help text on disabled metadata fields of a SCIM-managed group. */
+export const SCIM_MANAGED_FIELD_HELP = 'Managed by your identity provider via SCIM.';
+
 /* -------------------------------------------------------------------------- */
 /* Slugify helper                                                             */
 /* -------------------------------------------------------------------------- */
@@ -426,21 +429,26 @@ export class ScionGroupFormDialog extends LitElement {
   buildPatch(): UpdateGroupRequest | null {
     const patch: UpdateGroupRequest = {};
     let hasChanges = false;
+    const scimManaged = this.scimManagedEdit;
 
-    if (this.formName !== this.originalName) {
+    if (!scimManaged && this.formName !== this.originalName) {
       patch.name = this.formName;
       hasChanges = true;
     }
 
     // Description: blank input means unchanged (design doc C1).
-    if (this.formDescription !== this.originalDescription && this.formDescription !== '') {
+    if (
+      !scimManaged &&
+      this.formDescription !== this.originalDescription &&
+      this.formDescription !== ''
+    ) {
       patch.description = this.formDescription;
       hasChanges = true;
     }
 
-    // A project members group's owner is managed by the project; the hub
-    // rejects any ownerId on it, so it is never sent.
-    if (this.editOwnerId !== this.originalOwnerId && !this.ownerManagedByProject) {
+    // A project members group's owner is managed by the project, and a
+    // SCIM-managed group's owner is locked by SCIM; never send ownerId for either.
+    if (!scimManaged && this.editOwnerId !== this.originalOwnerId && !this.ownerManagedByProject) {
       patch.ownerId = this.editOwnerId;
       hasChanges = true;
     }
@@ -598,6 +606,7 @@ export class ScionGroupFormDialog extends LitElement {
 
   /** Focus the name input after the dialog opens. */
   private focusNameInput(): void {
+    if (this.scimManagedEdit) return;
     requestAnimationFrame(() => {
       const nameInput = this.shadowRoot?.querySelector<HTMLElement>('#name-input');
       if (nameInput) {
@@ -672,10 +681,10 @@ export class ScionGroupFormDialog extends LitElement {
             .value=${this.formName}
             @sl-input=${(e: Event) => this.onNameInput(e)}
             ?data-error=${!!this.nameError}
-            ?disabled=${this.submitting}
+            ?disabled=${this.submitting || this.scimManagedEdit}
             required
             ?autofocus=${this.mode === 'create'}
-            help-text=${this.nameError || ''}
+            help-text=${this.nameError || (this.scimManagedEdit ? SCIM_MANAGED_FIELD_HELP : '')}
           ></sl-input>
         </div>
 
@@ -686,14 +695,18 @@ export class ScionGroupFormDialog extends LitElement {
             label="Description"
             placeholder=${this.mode === 'create' ? 'Optional description' : ''}
             .value=${this.formDescription}
-            ?disabled=${this.submitting}
+            ?disabled=${this.submitting || this.scimManagedEdit}
             @sl-input=${(e: Event) => {
               this.formDescription = (e.target as HTMLTextAreaElement).value;
             }}
             rows="2"
           ></sl-textarea>
           ${this.mode === 'edit'
-            ? html`<div class="help-text">Leave blank to keep the current description.</div>`
+            ? html`<div class="help-text">
+                ${this.scimManagedEdit
+                  ? SCIM_MANAGED_FIELD_HELP
+                  : 'Leave blank to keep the current description.'}
+              </div>`
             : nothing}
         </div>
 
@@ -769,19 +782,27 @@ export class ScionGroupFormDialog extends LitElement {
     return this.mode === 'edit' && isProjectMembersGroup(this.group);
   }
 
+  /** The group is SCIM-managed in edit mode: name, description, and owner are locked. */
+  private get scimManagedEdit(): boolean {
+    return this.mode === 'edit' && Boolean(this.group?.scimManaged);
+  }
+
   private renderOwnerPicker() {
     const managed = this.ownerManagedByProject;
+    const scimLocked = this.scimManagedEdit;
+    const ownerLocked = managed || scimLocked;
+    const helpText = scimLocked ? SCIM_MANAGED_FIELD_HELP : managed ? OWNER_MANAGED_HELP : '';
     return html`
       <div class="form-group">
         <scion-principal-picker
           principalType="user"
           label="Owner"
           value=${this.editOwnerId}
-          helpText=${managed ? OWNER_MANAGED_HELP : ''}
-          ?disabled=${this.submitting || managed}
+          helpText=${helpText}
+          ?disabled=${this.submitting || ownerLocked}
           @principal-change=${(e: CustomEvent<PrincipalChangeDetail>) => this.handleOwnerChange(e)}
         ></scion-principal-picker>
-        ${!managed && this.ownerChanged
+        ${!ownerLocked && this.ownerChanged
           ? html`
               <div class="owner-warning" role="alert">
                 <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
