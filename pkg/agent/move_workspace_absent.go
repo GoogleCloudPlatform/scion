@@ -147,6 +147,7 @@ func (m *AgentManager) moveNFSOwnAgentDir(ctx context.Context, opts api.StartOpt
 	resolved, err := backend.Resolve(runtime.ResolveInput{
 		ProjectID:   projectID,
 		AgentID:     opts.Name,
+		AgentSlug:   opts.Name,
 		ProjectSlug: api.Slugify(config.GetProjectName(projectDir)),
 		Mode:        mode,
 		ProjectDir:  projectDir,

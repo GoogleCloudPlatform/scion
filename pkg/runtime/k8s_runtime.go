@@ -5275,11 +5275,13 @@ func nfsWorktreeSubPaths(workspaceSubPath, name string) (gitSubPath, worktreeSub
 	return path.Join(workspaceSubPath, ".git"), path.Join(workspaceSubPath, "worktrees", name), nil
 }
 
-// NFSAgentDirSubPath returns the export-relative path of a clone-per-agent
-// agent's directory, <project>/agents/<agent name>, a sibling of the
-// project's workspace path workspaceSubPath (<project>/workspace). name must
-// be the agent's slug (lower-case letters, digits and dashes), so it is
-// always a single path segment.
+// NFSAgentDirSubPath returns the export-relative path of an agent's directory,
+// <project>/agents/<agent name>. workspaceSubPath is either the project's
+// workspace path (<project>/workspace) or, when the backend already resolved an
+// agent-scoped workspace (such as empty-per-agent), the agent's own workspace
+// path (<project>/agents/<agent name>/workspace). name must be the agent's slug
+// (lower-case letters, digits and dashes), so it is always a single path
+// segment.
 func NFSAgentDirSubPath(workspaceSubPath, name string) (string, error) {
 	if slug, err := api.ValidateAgentName(name); err != nil || slug != name {
 		return "", fmt.Errorf("clone-per-agent: agent name %q is not an agent slug", name)
@@ -5287,7 +5289,14 @@ func NFSAgentDirSubPath(workspaceSubPath, name string) (string, error) {
 	if workspaceSubPath == "" || !filepath.IsLocal(workspaceSubPath) || filepath.Base(workspaceSubPath) != "workspace" || filepath.Dir(workspaceSubPath) == "." {
 		return "", fmt.Errorf("clone-per-agent: unexpected NFS workspace subPath %q", workspaceSubPath)
 	}
-	return filepath.Join(filepath.Dir(workspaceSubPath), "agents", name), nil
+	parent := filepath.Dir(workspaceSubPath)
+	if grandparent := filepath.Dir(parent); filepath.Base(grandparent) == "agents" && filepath.Dir(grandparent) != "." {
+		if filepath.Base(parent) != name {
+			return "", fmt.Errorf("clone-per-agent: NFS workspace subPath %q does not match agent %q", workspaceSubPath, name)
+		}
+		return parent, nil
+	}
+	return filepath.Join(parent, "agents", name), nil
 }
 
 // nfsInitContainerInjected reports whether buildPod would add the

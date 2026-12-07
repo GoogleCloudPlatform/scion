@@ -2656,6 +2656,7 @@ authDone:
 			resolvedWorkspace, err := backend.Resolve(runtime.ResolveInput{
 				ProjectID:      projectID,
 				AgentID:        agentID,
+				AgentSlug:      opts.Name,
 				ProjectSlug:    api.Slugify(projectName),
 				Mode:           sharingMode,
 				SharedDirNames: sharedDirNames,

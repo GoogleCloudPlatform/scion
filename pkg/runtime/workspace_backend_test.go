@@ -207,6 +207,85 @@ func TestNFSBackendResolve(t *testing.T) {
 			wantHostBase:      filepath.Join("/mnt/nfs", "share1"),
 		},
 		{
+			name: "empty mode defaults to project workspace path",
+			input: ResolveInput{
+				ProjectID: "proj-abc-123",
+				AgentID:   "agent-xyz",
+			},
+			wantHostPath:      filepath.Join("/mnt/nfs", "share1", "projects", "proj-abc-123", "workspace"),
+			wantServerRelPath: filepath.Join("projects", "proj-abc-123", "workspace"),
+			wantHostBase:      filepath.Join("/mnt/nfs", "share1"),
+		},
+		{
+			name: "empty-per-agent mode resolves per-agent workspace via AgentID",
+			input: ResolveInput{
+				ProjectID: "proj-abc-123",
+				AgentID:   "agent-xyz",
+				Mode:      store.SharingModeEmptyPerAgent,
+			},
+			wantHostPath:      filepath.Join("/mnt/nfs", "share1", "projects", "proj-abc-123", "agents", "agent-xyz", "workspace"),
+			wantServerRelPath: filepath.Join("projects", "proj-abc-123", "agents", "agent-xyz", "workspace"),
+			wantHostBase:      filepath.Join("/mnt/nfs", "share1"),
+		},
+		{
+			name: "empty-per-agent mode prefers AgentSlug over AgentID",
+			input: ResolveInput{
+				ProjectID: "proj-abc-123",
+				AgentID:   "550e8400-e29b-41d4-a716-446655440000",
+				AgentSlug: "worker-1",
+				Mode:      store.SharingModeEmptyPerAgent,
+			},
+			wantHostPath:      filepath.Join("/mnt/nfs", "share1", "projects", "proj-abc-123", "agents", "worker-1", "workspace"),
+			wantServerRelPath: filepath.Join("projects", "proj-abc-123", "agents", "worker-1", "workspace"),
+			wantHostBase:      filepath.Join("/mnt/nfs", "share1"),
+		},
+		{
+			name: "empty-per-agent mode keeps shared dirs project-scoped",
+			input: ResolveInput{
+				ProjectID:      "proj-abc-123",
+				AgentSlug:      "worker-1",
+				Mode:           store.SharingModeEmptyPerAgent,
+				SharedDirNames: []string{"data", "cache"},
+			},
+			wantHostPath:      filepath.Join("/mnt/nfs", "share1", "projects", "proj-abc-123", "agents", "worker-1", "workspace"),
+			wantServerRelPath: filepath.Join("projects", "proj-abc-123", "agents", "worker-1", "workspace"),
+			wantHostBase:      filepath.Join("/mnt/nfs", "share1"),
+			wantSharedDirPaths: map[string]string{
+				"data":  filepath.Join("/mnt/nfs", "share1", "projects", "proj-abc-123", "shared-dirs", "data"),
+				"cache": filepath.Join("/mnt/nfs", "share1", "projects", "proj-abc-123", "shared-dirs", "cache"),
+			},
+			wantSharedDirRels: map[string]string{
+				"data":  filepath.Join("projects", "proj-abc-123", "shared-dirs", "data"),
+				"cache": filepath.Join("projects", "proj-abc-123", "shared-dirs", "cache"),
+			},
+		},
+		{
+			name: "empty-per-agent mode missing agent fails closed",
+			input: ResolveInput{
+				ProjectID: "proj-abc-123",
+				Mode:      store.SharingModeEmptyPerAgent,
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty-per-agent mode non-slug agent fails closed",
+			input: ResolveInput{
+				ProjectID: "proj-abc-123",
+				AgentSlug: "My_Agent",
+				Mode:      store.SharingModeEmptyPerAgent,
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty-per-agent mode path traversal agent fails closed",
+			input: ResolveInput{
+				ProjectID: "proj-abc-123",
+				AgentSlug: "../other",
+				Mode:      store.SharingModeEmptyPerAgent,
+			},
+			wantErr: true,
+		},
+		{
 			name: "missing project ID",
 			input: ResolveInput{
 				AgentID: "agent-xyz",
@@ -671,6 +750,52 @@ func TestNFSBackendRealize(t *testing.T) {
 	}
 	if desc.SubPath != "projects/proj1/workspace" {
 		t.Errorf("SubPath = %q, want the server-relative path", desc.SubPath)
+	}
+}
+
+func TestNFSBackendRealize_EmptyPerAgent(t *testing.T) {
+	nfsCfg := &config.V1NFSConfig{
+		MountRoot:   "/mnt/nfs",
+		SubPathRoot: "projects",
+		Shares: []config.V1NFSShare{
+			{ID: "share1", Server: "10.0.0.2", Export: "/scion-workspaces", PVName: "ws-pv"},
+		},
+	}
+	b := NewNFSBackend(nfsCfg)
+
+	resolved, err := b.Resolve(ResolveInput{
+		ProjectID: "proj1",
+		AgentSlug: "worker-1",
+		Mode:      store.SharingModeEmptyPerAgent,
+	})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	desc, err := b.Realize(RealizeInput{
+		Resolved:           resolved,
+		ContainerWorkspace: "/workspace",
+	})
+	if err != nil {
+		t.Fatalf("Realize: %v", err)
+	}
+
+	wantHostPath := filepath.Join("/mnt/nfs", "share1", "projects", "proj1", "agents", "worker-1", "workspace")
+	wantSubPath := filepath.Join("projects", "proj1", "agents", "worker-1", "workspace")
+	if desc.Type != "nfs" {
+		t.Errorf("Type = %q, want %q", desc.Type, "nfs")
+	}
+	if desc.HostPath != wantHostPath {
+		t.Errorf("HostPath = %q, want %q", desc.HostPath, wantHostPath)
+	}
+	if desc.SubPath != wantSubPath {
+		t.Errorf("SubPath = %q, want %q", desc.SubPath, wantSubPath)
+	}
+	if desc.Target != "/workspace" {
+		t.Errorf("Target = %q, want %q", desc.Target, "/workspace")
+	}
+	if desc.PVClaimName != "ws-pv" {
+		t.Errorf("PVClaimName = %q, want %q", desc.PVClaimName, "ws-pv")
 	}
 }
 
