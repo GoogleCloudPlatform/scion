@@ -146,14 +146,15 @@ func webPTYSupported(rt scionrt.Runtime) bool {
 	}
 }
 
-// appSnapshotsSupported reports whether runtime rt supports broker-local
-// read-only bind mounts for immutable Scion Application snapshots (mode M1).
-// Non-M1 runtimes (Kubernetes, Cloud Run, Cloud Run sandbox, which binds only
-// the agent home, workspace and shared dirs, ErrorRuntime, nil) return false
-// until shared-backend M2 realization is wired.
+// appSnapshotsSupported reports whether runtime rt supports Scion Application
+// snapshots — either via broker-local read-only bind mounts (mode M1: Docker,
+// Podman, Apple Container) or Hub-materialized shared-backend mounts (mode M2:
+// Kubernetes, Cloud Run, which refuse with app_mount_unsupported when no
+// supported shared backend is configured).
 func appSnapshotsSupported(rt scionrt.Runtime) bool {
 	switch rt.(type) {
-	case *scionrt.DockerRuntime, *scionrt.PodmanRuntime, *scionrt.AppleContainerRuntime:
+	case *scionrt.DockerRuntime, *scionrt.PodmanRuntime, *scionrt.AppleContainerRuntime,
+		*scionrt.KubernetesRuntime, *scionrt.CloudRunRuntime:
 		return true
 	default:
 		return false

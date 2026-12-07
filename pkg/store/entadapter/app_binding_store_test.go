@@ -104,6 +104,16 @@ func TestAppSnapshotAndBindingStore(t *testing.T) {
 		t.Fatalf("expected ErrAlreadyExists on duplicate binding, got %v", err)
 	}
 
+	// ListAppSnapshots and ListProjectAppBindings return the inserted rows (used by GC).
+	snaps, err := cs.ListAppSnapshots(ctx)
+	if err != nil || len(snaps) != 1 || snaps[0].Digest != digest {
+		t.Fatalf("ListAppSnapshots = %+v, err=%v", snaps, err)
+	}
+	bindings, err := cs.ListProjectAppBindings(ctx)
+	if err != nil || len(bindings) != 1 || bindings[0].ProjectID != proj.ID {
+		t.Fatalf("ListProjectAppBindings = %+v, err=%v", bindings, err)
+	}
+
 	// Template managed_by / app_slug round-trip.
 	tmpl := &store.Template{
 		ID:        uuid.NewString(),

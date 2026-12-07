@@ -15,14 +15,20 @@
 package hub
 
 import (
+	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -68,7 +74,22 @@ func (s *Server) applicationsEnabled() bool {
 }
 
 func (s *Server) appBindingService() *appbinding.Service {
-	return appbinding.NewService(s.store, s.GetStorage(), s.HubID())
+	svc := appbinding.NewService(s.store, s.GetStorage(), s.HubID())
+	if hostBase, subPathRoot, ok := s.appSnapshotSharedRoot(); ok {
+		svc.WithSharedRoot(hostBase, subPathRoot)
+	}
+	return svc
+}
+
+// appSnapshotSharedRoot returns the Hub's M2 shared-backend mount root and
+// subPathRoot when server.project_storage (or the shared-dir layout) is a
+// shared backend (nfs, gke-shared-volume, cloudrun-volume).
+func (s *Server) appSnapshotSharedRoot() (hostBase, subPathRoot string, ok bool) {
+	layout, _, err := s.sharedDirLayout()
+	if err != nil || !layout.Backend.Shared() || layout.HostBase == "" {
+		return "", "", false
+	}
+	return layout.HostBase, layout.SubPathRoot, true
 }
 
 // refuseAppManaged writes a 409 app_managed error and returns true when
@@ -161,13 +182,32 @@ func (s *Server) handleAppSnapshots(w http.ResponseWriter, r *http.Request) {
 		NotFound(w, "route")
 		return
 	}
-	if GetBrokerIdentityFromContext(r.Context()) == nil {
+	brokerIdent := GetBrokerIdentityFromContext(r.Context())
+	if brokerIdent == nil {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"Application snapshot endpoints require a runtime broker identity", nil)
 		return
 	}
 	if digest == "" {
 		BadRequest(w, "invalid snapshot digest path")
+		return
+	}
+	if err := appsnapshot.ValidateDigest(digest); err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+
+	// Broker scoping: a broker may fetch a snapshot only if it provides for a
+	// project whose binding (current or history) references digest, or hosts a
+	// non-deleted agent whose AppliedConfig.AppDigest equals digest.
+	if !s.brokerMayReadAppSnapshot(r.Context(), brokerIdent.BrokerID(), digest) {
+		NotFound(w, "app snapshot")
+		return
+	}
+
+	// Local-storage blob proxy: GET /api/v1/apps/snapshots/{digest}?blob=<sha256>
+	if blobSHA := strings.TrimSpace(r.URL.Query().Get("blob")); blobSHA != "" {
+		s.serveAppSnapshotBlob(w, r, digest, blobSHA)
 		return
 	}
 
@@ -203,5 +243,176 @@ func (s *Server) handleAppSnapshots(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromErr(w, err, "")
 		return
 	}
+
+	// For local storage, rewrite file:// URLs to authenticated HTTP proxy URLs
+	// so remote brokers can hydrate snapshots over HTTP (matching template downloads).
+	if stor := s.GetStorage(); stor != nil && stor.Provider() == storage.ProviderLocal {
+		hubBase := strings.TrimSuffix(s.proxyBaseURL(r), "/")
+		if hubBase != "" {
+			escapedDigest := url.PathEscape(digest)
+			for i := range resp.Blobs {
+				if resp.Blobs[i].URL == "" || strings.HasPrefix(resp.Blobs[i].URL, "file://") {
+					resp.Blobs[i].URL = hubBase + "/api/v1/apps/snapshots/" + escapedDigest + "?blob=" + url.QueryEscape(resp.Blobs[i].SHA256)
+				}
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// brokerMayReadAppSnapshot reports whether brokerID is authorized to hydrate
+// snapshot digest (design §4.5: broker scoping on /apps/snapshots/{digest}).
+func (s *Server) brokerMayReadAppSnapshot(ctx context.Context, brokerID, digest string) bool {
+	if brokerID == "" || digest == "" {
+		return false
+	}
+	providers, err := s.store.GetBrokerProjects(ctx, brokerID)
+	if err == nil {
+		for _, p := range providers {
+			binding, bErr := s.store.GetProjectAppBinding(ctx, p.ProjectID)
+			if bErr != nil || binding == nil {
+				continue
+			}
+			if binding.Digest == digest {
+				return true
+			}
+			for _, h := range binding.History {
+				if h.Digest == digest {
+					return true
+				}
+			}
+		}
+	}
+	// Also allow if any non-deleted agent assigned to this broker is pinned to digest.
+	cursor := ""
+	for {
+		res, aErr := s.store.ListAgents(ctx, store.AgentFilter{
+			RuntimeBrokerID: brokerID,
+		}, store.ListOptions{
+			Limit:  500,
+			Cursor: cursor,
+		})
+		if aErr != nil || res == nil {
+			break
+		}
+		for _, a := range res.Items {
+			if a.AppliedConfig != nil && a.AppliedConfig.AppDigest == digest {
+				return true
+			}
+		}
+		if res.NextCursor == "" || len(res.Items) == 0 {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	return false
+}
+
+// serveAppSnapshotBlob streams a single verified blob belonging to digest for
+// local-storage Hubs serving remote brokers over HTTP.
+func (s *Server) serveAppSnapshotBlob(w http.ResponseWriter, r *http.Request, digest, blobSHA string) {
+	if !appsnapshot.IsValidSHA256Hex(blobSHA) {
+		BadRequest(w, "invalid blob sha256")
+		return
+	}
+	stor := s.GetStorage()
+	if stor == nil {
+		RuntimeError(w, "Storage not configured")
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.store.GetAppSnapshot(ctx, digest); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "app snapshot")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	manifest, err := appsnapshot.LoadManifest(ctx, stor, s.HubID(), digest)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			NotFound(w, "app snapshot")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	found := false
+	for _, e := range manifest.Entries {
+		if e.SHA256 == blobSHA {
+			found = true
+			break
+		}
+	}
+	if !found {
+		NotFound(w, "app snapshot blob")
+		return
+	}
+
+	rc, _, err := stor.Download(ctx, appsnapshot.BlobStoragePath(s.HubID(), blobSHA))
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			NotFound(w, "app snapshot blob")
+			return
+		}
+		RuntimeError(w, "Failed to download app snapshot blob")
+		return
+	}
+	defer func() { _ = rc.Close() }()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
+}
+
+// startAppSnapshotGC runs the hourly application snapshot garbage collector
+// until ctx ends (design §4.7, following startTemplateBlobGC).
+func (s *Server) startAppSnapshotGC(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(appbinding.SnapshotGCInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !s.applicationsEnabled() {
+					continue
+				}
+				stor := s.GetStorage()
+				if stor == nil {
+					continue
+				}
+				sharedRoot, subPathRoot, _ := s.appSnapshotSharedRoot()
+				report, err := appbinding.CollectGarbage(
+					ctx,
+					s.store,
+					stor,
+					s.HubID(),
+					sharedRoot,
+					subPathRoot,
+					appbinding.DefaultSnapshotGCGrace,
+					time.Now().UTC(),
+				)
+				if err != nil {
+					slog.WarnContext(ctx, "app snapshot gc pass failed", "error", err)
+					continue
+				}
+				if report.DeletedSnapshots > 0 || report.DeletedBlobs > 0 || report.DeletedSharedTrees > 0 || report.Errors > 0 {
+					slog.InfoContext(ctx, "app snapshot gc pass completed",
+						"scanned", report.ScannedSnapshots,
+						"rooted", report.RootedSnapshots,
+						"kept_young", report.KeptYoung,
+						"deleted_snapshots", report.DeletedSnapshots,
+						"deleted_manifests", report.DeletedManifests,
+						"deleted_blobs", report.DeletedBlobs,
+						"deleted_shared_trees", report.DeletedSharedTrees,
+						"errors", report.Errors,
+					)
+				}
+			}
+		}
+	}()
 }

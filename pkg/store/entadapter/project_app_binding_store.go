@@ -145,6 +145,19 @@ func (s *ProjectAppBindingStore) GetProjectAppBinding(ctx context.Context, proje
 	return entProjectAppBindingToStore(row), nil
 }
 
+// ListProjectAppBindings returns all project application bindings.
+func (s *ProjectAppBindingStore) ListProjectAppBindings(ctx context.Context) ([]*store.ProjectAppBinding, error) {
+	rows, err := s.client.ProjectAppBinding.Query().All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.ProjectAppBinding, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entProjectAppBindingToStore(r))
+	}
+	return out, nil
+}
+
 // DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).
 func (s *ProjectAppBindingStore) DeleteProjectAppBinding(ctx context.Context, projectID string) error {
 	projectUID, err := parseGetID(projectID)

@@ -2443,7 +2443,7 @@ authDone:
 	// Layout was built from, when it was loaded; the home storage below is
 	// resolved from the same snapshot.
 	var startGlobalSettings *config.VersionedSettings
-	if len(effectiveSharedDirs) > 0 {
+	if len(effectiveSharedDirs) > 0 || opts.AppSnapshot != nil {
 		globalSettings, _, gErr := config.LoadGlobalSettingsWithOverlayFor(ctx)
 		if gErr != nil {
 			// A broken global settings file must fail closed (design G5)
@@ -2559,12 +2559,21 @@ authDone:
 	}
 
 	var appSnapshotVolume *api.VolumeMount
+	var appSnapshotStorage *runtime.SharedDirRealization
 	if opts.AppSnapshot != nil {
-		appVol, appEnv, appErr := ResolveAppSnapshotMount(opts.AppSnapshot, opts.AppSnapshotHostDir, effectiveSharedDirs, containerWorkspace)
+		appVol, appStorage, appEnv, appErr := ResolveAppSnapshotForRuntime(
+			opts.AppSnapshot,
+			opts.AppSnapshotHostDir,
+			effectiveSharedDirs,
+			sdLayout,
+			m.Runtime.Name(),
+			containerWorkspace,
+		)
 		if appErr != nil {
 			return nil, appErr
 		}
-		appSnapshotVolume = &appVol
+		appSnapshotVolume = appVol
+		appSnapshotStorage = appStorage
 		for k, v := range appEnv {
 			opts.Env[k] = v
 			agentEnv.Set(k, v, envOriginBrokerSystem)
@@ -3372,6 +3381,8 @@ authDone:
 		InitFirewall:       opts.InitFirewall,
 		SharedDirs:         effectiveSharedDirs,
 		SharedDirStorage:   sharedDirStorage,
+		AppSnapshot:        opts.AppSnapshot,
+		AppSnapshotStorage: appSnapshotStorage,
 		HomeStorageBackend: homeStorageBackend,
 		HomeStorage:        homeStorage,
 		HomeResetID:        homeResetID,

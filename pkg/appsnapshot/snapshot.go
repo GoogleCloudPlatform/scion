@@ -173,10 +173,47 @@ func DigestHex(digest string) (string, error) {
 	return strings.TrimPrefix(digest, "sha256:"), nil
 }
 
+// DigestDirName converts a canonical "sha256:<hex>" digest into a colon-free
+// directory name ("sha256-<hex>") so bind-mount specs (-v src:dst:ro), NFS
+// paths, and POSIX PATH separators never misparse the colon.
+func DigestDirName(digest string) string {
+	return strings.ReplaceAll(digest, ":", "-")
+}
+
+// SharedSubPath returns the clean, slash-separated subPath for an immutable
+// M2 shared-backend app snapshot tree: [<subPathRoot>/]apps/sha256-<hex>.
+func SharedSubPath(subPathRoot, digest string) (string, error) {
+	if err := ValidateDigest(digest); err != nil {
+		return "", err
+	}
+	dirName := DigestDirName(digest)
+	cleanRoot := strings.Trim(path.Clean("/"+strings.TrimSpace(subPathRoot)), "/")
+	if cleanRoot == "" || cleanRoot == "." {
+		return path.Join("apps", dirName), nil
+	}
+	return path.Join(cleanRoot, "apps", dirName), nil
+}
+
+// BlobStoragePrefix returns the Hub storage prefix for deduplicated app blobs:
+// [hubs/<hubID>/]apps/blobs/.
+func BlobStoragePrefix(hubID string) string {
+	p := "apps/blobs/"
+	if hubID != "" {
+		return "hubs/" + hubID + "/" + p
+	}
+	return p
+}
+
 // BlobStoragePath returns the Hub storage object path for a deduplicated app blob:
 // [hubs/<hubID>/]apps/blobs/<sha256>.
 func BlobStoragePath(hubID, sha256Hex string) string {
-	p := "apps/blobs/" + sha256Hex
+	return BlobStoragePrefix(hubID) + sha256Hex
+}
+
+// ManifestStoragePrefix returns the Hub storage prefix for snapshot manifests:
+// [hubs/<hubID>/]apps/snapshots/.
+func ManifestStoragePrefix(hubID string) string {
+	p := "apps/snapshots/"
 	if hubID != "" {
 		return "hubs/" + hubID + "/" + p
 	}
@@ -186,11 +223,7 @@ func BlobStoragePath(hubID, sha256Hex string) string {
 // ManifestStoragePath returns the Hub storage object path for a snapshot manifest:
 // [hubs/<hubID>/]apps/snapshots/<digest>.json.
 func ManifestStoragePath(hubID, digest string) string {
-	p := "apps/snapshots/" + digest + ".json"
-	if hubID != "" {
-		return "hubs/" + hubID + "/" + p
-	}
-	return p
+	return ManifestStoragePrefix(hubID) + digest + ".json"
 }
 
 // IsBinaryHeader sniffs ELF or Mach-O magic bytes from the start of a file.

@@ -31,8 +31,8 @@ func TestAppSnapshotsCapability_GatedByRuntime(t *testing.T) {
 		{"podman", &scionrt.PodmanRuntime{}, true},
 		{"apple", &scionrt.AppleContainerRuntime{}, true},
 		{"cloudrun-sandbox", &scionrt.CloudRunSandboxRuntime{}, false},
-		{"kubernetes", &scionrt.KubernetesRuntime{}, false},
-		{"cloudrun", &scionrt.CloudRunRuntime{}, false},
+		{"kubernetes", &scionrt.KubernetesRuntime{}, true},
+		{"cloudrun", &scionrt.CloudRunRuntime{}, true},
 		{"error", &scionrt.ErrorRuntime{}, false},
 		{"nil", nil, false},
 	}

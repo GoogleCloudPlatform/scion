@@ -5623,6 +5623,7 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		WorkstationMode:      !hostedMode,
 		TemplateCacheDir:     templateCacheDir,
 		TemplateCacheMaxSize: templateCacheMax,
+		AppCacheMaxSize:      cfg.RuntimeBroker.AppCacheMaxBytes,
 
 		ControlChannelEnabled: hubEndpointForRH != "" && !statelessCloudRunBroker,
 		HeartbeatEnabled:      hubEndpointForRH != "" && !statelessCloudRunBroker,

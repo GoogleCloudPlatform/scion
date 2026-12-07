@@ -97,6 +97,7 @@ var requestPathSites = []requestPathSite{
 	{"agent_delegation_routes.go", "Server.admitDelegatedRequest", "URL.EscapedPath", 1, "routing: resolves the agent sub-route or the project resource route for the delegated-credential admission table"},
 	{"agent_run_scope.go", "runScopeRequestFrom", "URL.Path", 1, "classification only: classPath picks the run-scope route class and is never logged (the logged path is logging.RequestPath)"},
 	{"app_handlers.go", "Server.handleAppSnapshots", "URL.Path", 1, "routing: extracts the snapshot digest (a content hash) from the path; it is never logged"},
+	{"app_handlers.go", "Server.handleAppSnapshots", "URL(bare)", 3, "not a request URL: rewrites local-storage file:// blob download URLs to Hub HTTP proxy URLs"},
 	{"attachment_delivery.go", "Server.handleAttachmentDelivery", "URL.Path", 1, "routing: extracts the delivery capability token from the path; a refusal never logs it"},
 	{"attachment_delivery.go", "attachmentDelivery.Issue", "URL(bare)", 1, "not a request URL: the capability path a wire attachment carries to the broker"},
 	{"attachments_agent_upload.go", "Server.chatAttachmentRoute", "URL.Path", 1, "comparison: admits agents only on the upload collection path"},

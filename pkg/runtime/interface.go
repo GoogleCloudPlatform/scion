@@ -118,7 +118,13 @@ type RunConfig struct {
 	// workspace storage only. Nil means the local backend: shared dirs use
 	// the local layout (on Kubernetes, one claim per shared dir).
 	SharedDirStorage *SharedDirRealization
-	BrokerMode       bool
+	// AppSnapshot carries the bound Scion Application snapshot for Mode M2
+	// shared-backend mounts (Kubernetes and Cloud Run; design §4.5).
+	AppSnapshot *api.AppSnapshotMount
+	// AppSnapshotStorage describes the shared storage backend holding the
+	// Hub-materialized M2 snapshot tree ([<subPathRoot>/]apps/sha256-<hex>).
+	AppSnapshotStorage *SharedDirRealization
+	BrokerMode         bool
 	// OnMemoryRestored, when non-nil, is invoked by a runtime's Run(Resume=true)
 	// branch when it restores a checkpointed guest's memory snapshot in place
 	// without restarting the harness process (e.g. SubstrateRuntime with
