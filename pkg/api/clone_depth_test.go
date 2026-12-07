@@ -182,8 +182,13 @@ func TestCloneDepth_DecodeJSONHugeNumbers(t *testing.T) {
 // Decoding a long digit run takes time linear in its length, both for a
 // bare integer and for a long mantissa with a small exponent. Each case
 // is a 1e6-digit number that must decode, and be rejected, well under a
-// second.
+// second (with a wider budget under -race to account for race-detector
+// instrumentation overhead).
 func TestCloneDepth_BoundedDecodeCostForLongNumbers(t *testing.T) {
+	budget := 400 * time.Millisecond
+	if raceEnabled {
+		budget = 5 * time.Second
+	}
 	digits := "1" + strings.Repeat("0", 1000000)
 	for _, tt := range []struct{ name, lit string }{
 		{name: "integer", lit: digits},
@@ -200,7 +205,7 @@ func TestCloneDepth_BoundedDecodeCostForLongNumbers(t *testing.T) {
 			elapsed := time.Since(start)
 			assert.Error(t, d.Validate())
 			assert.Error(t, y.D.Validate())
-			assert.Less(t, elapsed, 400*time.Millisecond, "decoding took %s", elapsed)
+			assert.Less(t, elapsed, budget, "decoding took %s (budget %s)", elapsed, budget)
 		})
 	}
 }
