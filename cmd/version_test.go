@@ -184,3 +184,44 @@ func TestVersionCheckDevBuildSkipsUpdateOutput(t *testing.T) {
 
 	assert.Equal(t, "scion dev (commit abc12345)\n\nUpdate checking is not supported for development or unknown builds.\n", output)
 }
+
+func TestVersionJSONGitBuildFallback(t *testing.T) {
+	setVersionTestState(t, "", "json")
+	checkUpdate = false
+	version.Commit = ""
+	version.BuildTime = ""
+
+	output := captureStdout(t, func() {
+		require.NoError(t, runVersionCommand())
+	})
+
+	var result map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	assert.Equal(t, "", result["version"])
+	assert.Equal(t, version.GetCommit(), result["commit"])
+	assert.NotEmpty(t, result["commit"])
+	assert.Equal(t, version.GetBuildTime(), result["buildTime"])
+	assert.NotEmpty(t, result["buildTime"])
+	assert.Equal(t, version.Short(), result["short"])
+
+	var rootResult map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(formatRootVersionOutput()), &rootResult))
+	assert.Equal(t, result, rootResult)
+}
+
+func TestVersionJSONGitBuildWithCommitLDFlag(t *testing.T) {
+	setVersionTestState(t, "", "json")
+	checkUpdate = false
+	const fullCommit = "0123456789abcdef0123456789abcdef01234567"
+	version.Commit = fullCommit
+
+	output := captureStdout(t, func() {
+		require.NoError(t, runVersionCommand())
+	})
+
+	var result map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	assert.Equal(t, "", result["version"])
+	assert.Equal(t, fullCommit, result["commit"])
+	assert.Equal(t, "01234567", result["short"])
+}

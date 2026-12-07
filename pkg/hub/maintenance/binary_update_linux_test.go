@@ -26,6 +26,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 func TestBinaryUpdate_Success(t *testing.T) {
@@ -61,6 +63,57 @@ func TestBinaryUpdate_Success(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "Checksum verified") {
 		t.Fatalf("log lacks checksum verification:\n%s", log.String())
+	}
+}
+
+func TestBinaryUpdate_GitBuildRecordsGitReleaseFrom(t *testing.T) {
+	origVer, origCommit, origBuildTime := version.Version, version.Commit, version.BuildTime
+	t.Cleanup(func() {
+		version.Version = origVer
+		version.Commit = origCommit
+		version.BuildTime = origBuildTime
+	})
+	version.Version = ""
+	version.Commit = testCommit
+	version.BuildTime = "2026-10-24T00:00:00Z"
+
+	gh := newFakeGitHub(t)
+	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
+	inst := &fakeInstaller{}
+	snap := &fakeDBSnapshotter{}
+	client := &http.Client{Transport: gh}
+	e := NewBinaryUpdateExecutor(BinaryUpdateOptions{
+		GitHubRepo:  testRepo,
+		Installer:   inst,
+		Releases:    &GitHubReleases{Repo: testRepo, Client: client},
+		HTTPClient:  client,
+		Snapshotter: snap,
+	})
+
+	var hooked *PendingRestart
+	var log bytes.Buffer
+	err := e.RunWithBeforeRestart(context.Background(), &log, map[string]string{
+		"target_version":    "nightly-20261023",
+		"confirm_downgrade": "nightly-20261023",
+	}, func(_ context.Context, p PendingRestart) error {
+		hooked = &p
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, log.String())
+	}
+	const wantFrom = "git-0123456789ab"
+	if hooked == nil {
+		t.Fatal("before-restart hook was not called")
+	}
+	if hooked.From != wantFrom {
+		t.Fatalf("hooked.From = %q, want %q", hooked.From, wantFrom)
+	}
+	if len(snap.froms) != 1 || snap.froms[0] != wantFrom {
+		t.Fatalf("snapshot froms = %v, want [%s]", snap.froms, wantFrom)
+	}
+	if !strings.Contains(log.String(), "Current version: "+wantFrom) {
+		t.Fatalf("log lacks git current version %q:\n%s", wantFrom, log.String())
 	}
 }
 

@@ -155,7 +155,7 @@ func CheckAllowedParams(params map[string]string, allowed []string) error {
 // PendingRestart describes an installed update whose hub restart is about to
 // be requested. It is passed to the before-restart hook.
 type PendingRestart struct {
-	From     string // running version ("" for a git build); rebuild-server: RunningReleaseName
+	From     string // running build's RunningReleaseName (release tag or git-<sha12>)
 	To       string // installed release tag, or git-<sha12> for a rebuild from Git
 	Strategy string // Installer.Name()
 	// Mode is UpdateModeRelease (update-binary) or UpdateModeGit
@@ -222,7 +222,7 @@ type BinaryUpdateOptions struct {
 	// HTTPClient is the base client for API requests and asset downloads
 	// (its redirect policy is replaced); default http.DefaultClient settings.
 	HTTPClient *http.Client
-	// CurrentVersion is the running version; default version.Version.
+	// CurrentVersion is the running build's RunningReleaseName; default from pkg/version.
 	CurrentVersion string
 	// CurrentBuildTime dates a running git build for cross-channel
 	// ordering; default version.BuildTime when it parses as RFC 3339.
@@ -347,7 +347,7 @@ func NewBinaryUpdateExecutor(opts BinaryUpdateOptions) *BinaryUpdateExecutor {
 		e.catalog = NewCatalog(CatalogOptions{Repo: e.repo, Lister: catalogLister(e.releases, e.repo)})
 	}
 	if e.current == "" {
-		e.current = version.Version
+		e.current = RunningReleaseName(version.Version, version.GetCommit())
 	}
 	if e.buildTime.IsZero() {
 		if t, err := time.Parse(time.RFC3339, version.BuildTime); err == nil {
