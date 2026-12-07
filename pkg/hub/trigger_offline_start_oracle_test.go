@@ -322,13 +322,31 @@ func TestTriggerOfflineStart_Oracle_D_LifecycleRefusedIsAuditedTerminalNoRetry(t
 	var tr TriggerResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
 
-	// Revoke creator's project permissions before fire so agent.create is refused at fire time.
+	// Downgrade creator to a project role that retains agent.message (so
+	// firecore and authorizeMessageFire admit the fire) but lacks agent.create
+	// (so authorizeOfflineStart refuses the start by lifecycle permission).
 	bindings, err := f.sched.store.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, f.sched.creator.ID)
 	require.NoError(t, err)
 	for _, b := range bindings {
 		require.NoError(t, f.sched.store.DeleteRoleBinding(ctx, b.ID))
 	}
-	// Also clear project OwnerID so creator has no implicit owner grant.
+	msgOnlyRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          api.NewUUID(),
+		Name:        "msg-only-no-create-" + api.NewUUID()[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	_, err = f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: msgOnlyRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      f.sched.creator.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.sched.proj.ID,
+	})
+	require.NoError(t, err)
+	// Also transfer project OwnerID so creator has no implicit owner grant.
 	proj, err := f.sched.store.GetProject(ctx, f.sched.proj.ID)
 	require.NoError(t, err)
 	otherOwner := &store.User{
