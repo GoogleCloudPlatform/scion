@@ -290,11 +290,14 @@ func resolveSecretMigrateHubID(flagHubID string, cfg *config.GlobalConfig, dryRu
 	if flagHubID != "" {
 		return flagHubID, nil
 	}
-	if cfg.Hub.HubID != "" {
+	if cfg != nil && cfg.Hub.HubID != "" {
 		return cfg.Hub.HubID, nil
 	}
 	if !dryRun {
-		return cfg.Hub.ResolveHubID(), nil
+		if cfg != nil {
+			return cfg.Hub.ResolveHubID(), nil
+		}
+		return config.ResolveHubIDFromEnv(), nil
 	}
 	id, ok := config.ResolveHubIDFromEnvReadOnly()
 	if !ok {

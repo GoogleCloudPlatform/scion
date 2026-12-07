@@ -131,6 +131,9 @@ func loadKeysSettings(cmd *cobra.Command) (keysSettings, error) {
 // alongside it, the loader's validation, and hub.CheckKeyringFile. It
 // returns nil in legacy mode (no keyring file). Errors carry no key material.
 func loadKeyringFromConfig(cfg *config.GlobalConfig) (*keyring.Keyring, error) {
+	if cfg == nil {
+		return nil, nil
+	}
 	path := cfg.KeyringFile
 	if path != strings.TrimSpace(path) {
 		return nil, fmt.Errorf("%s has leading or trailing whitespace (or is only whitespace); set the exact path or unset it", config.KeyringFileKey)

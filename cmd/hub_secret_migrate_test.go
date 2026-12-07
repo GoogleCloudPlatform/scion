@@ -114,3 +114,34 @@ func TestHubSecretMigrateCmd_Flags(t *testing.T) {
 	assert.NotEmpty(t, gcpFlag.Annotations[cobra.BashCompOneRequiredFlag], "--gcp-project must be required")
 	assert.Nil(t, hubSecretMigrateCmd.Flags().Lookup("force"), "--force is superseded by automatic read-back verification and envelope repair")
 }
+
+func TestResolveSecretMigrateHubID_NilConfig(t *testing.T) {
+	t.Run("explicit flag", func(t *testing.T) {
+		id, err := resolveSecretMigrateHubID("flag-hub-id", nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, "flag-hub-id", id)
+	})
+
+	t.Run("env fallback when not dry-run", func(t *testing.T) {
+		t.Setenv("SCION_SERVER_HUB_HUBID", "env-hub-id")
+		id, err := resolveSecretMigrateHubID("", nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, "env-hub-id", id)
+	})
+
+	t.Run("env fallback when dry-run", func(t *testing.T) {
+		t.Setenv("SCION_SERVER_HUB_HUBID", "env-hub-id")
+		id, err := resolveSecretMigrateHubID("", nil, true)
+		require.NoError(t, err)
+		assert.Equal(t, "env-hub-id", id)
+	})
+
+	t.Run("dry-run fails closed without env or persisted id", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("SCION_SERVER_HUB_HUBID", "")
+		t.Setenv("K_SERVICE", "")
+		_, err := resolveSecretMigrateHubID("", nil, true)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pass --hub-id explicitly")
+	})
+}
