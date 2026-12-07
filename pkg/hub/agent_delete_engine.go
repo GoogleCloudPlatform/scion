@@ -1104,14 +1104,23 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 		return e.holdCapturePending(info), false
 	}
 	if isStaleDeleteDispatch(err) {
-		if e.plan.wasHeld && !req.Force {
+		if req.Force {
+			// A force delete may finalize past a stale refusal while the claim
+			// is still held (!e.isLost(), checked above; the finalize CAS is
+			// claim-pinned, ptone/scion#3010). The broker did nothing, so this
+			// produces the usual force orphan.
+			s.agentLifecycleLog.Warn("delete engine: dispatch refused as stale (force=true, continuing)",
+				"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339), "error", err)
+			return deletionOutcome{}, true
+		}
+		if e.plan.wasHeld {
 			s.agentLifecycleLog.Warn("delete engine: held-delete retry refused as stale; keeping row held with bumped backoff",
 				"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339), "error", err)
 			return e.holdRetryError(err), false
 		}
 		// The broker (or the executing node) did nothing: the dispatch was
-		// past its deadline. Never finalize from it, even with force or a
-		// best-effort dispatch; abandon the claim so the row reads
+		// past its deadline. Without force, never finalize from it (not even
+		// on a best-effort dispatch); abandon the claim so the row reads
 		// failed/abandoned and a retry re-claims it, as when an engine dies.
 		s.agentLifecycleLog.Warn("delete engine: dispatch refused as stale; abandoning the claim",
 			"agent_id", agent.ID, "claim", e.plan.claim, "not_after", notAfter.UTC().Format(time.RFC3339), "error", err)
