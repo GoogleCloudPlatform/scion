@@ -250,6 +250,88 @@ func TestRunProjectAppSyncOnce_UnchangedTextAndJSON(t *testing.T) {
 	}
 }
 
+type fakeAppSyncWatchClock struct {
+	tickCh         chan time.Time
+	tickerCreated  chan time.Duration
+	tickerStopped  chan struct{}
+	debounceCh     chan time.Time
+	debounceResets chan time.Duration
+	debounceStops  chan struct{}
+}
+
+func newFakeAppSyncWatchClock() *fakeAppSyncWatchClock {
+	return &fakeAppSyncWatchClock{
+		tickCh:         make(chan time.Time),
+		tickerCreated:  make(chan time.Duration, 1),
+		tickerStopped:  make(chan struct{}, 1),
+		debounceCh:     make(chan time.Time),
+		debounceResets: make(chan time.Duration, 16),
+		debounceStops:  make(chan struct{}, 16),
+	}
+}
+
+func (c *fakeAppSyncWatchClock) NewTicker(d time.Duration) (<-chan time.Time, func()) {
+	c.tickerCreated <- d
+	return c.tickCh, func() {
+		select {
+		case c.tickerStopped <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *fakeAppSyncWatchClock) NewTimer(d time.Duration) appSyncWatchTimer {
+	c.debounceResets <- d
+	return &fakeAppSyncWatchTimer{clock: c}
+}
+
+type fakeAppSyncWatchTimer struct {
+	clock *fakeAppSyncWatchClock
+}
+
+func (f *fakeAppSyncWatchTimer) Chan() <-chan time.Time { return f.clock.debounceCh }
+
+func (f *fakeAppSyncWatchTimer) Reset(d time.Duration) {
+	f.clock.debounceResets <- d
+}
+
+func (f *fakeAppSyncWatchTimer) Stop() {
+	select {
+	case f.clock.debounceStops <- struct{}{}:
+	default:
+	}
+}
+
+func (c *fakeAppSyncWatchClock) tick(t *testing.T) {
+	t.Helper()
+	select {
+	case c.tickCh <- time.Now():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out sending poll tick")
+	}
+}
+
+func (c *fakeAppSyncWatchClock) expectDebounceReset(t *testing.T, want time.Duration) {
+	t.Helper()
+	select {
+	case got := <-c.debounceResets:
+		if got != want {
+			t.Fatalf("expected debounce reset %v, got %v", want, got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for debounce reset")
+	}
+}
+
+func (c *fakeAppSyncWatchClock) fireDebounce(t *testing.T) {
+	t.Helper()
+	select {
+	case c.debounceCh <- time.Now():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out firing debounce timer")
+	}
+}
+
 func TestWatchLocalAppDir_DebounceIgnoresGitAndCancelsCleanly(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1"), 0o644); err != nil {
@@ -262,36 +344,69 @@ func TestWatchLocalAppDir_DebounceIgnoresGitAndCancelsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	const (
+		pollInterval = 15 * time.Millisecond
+		debounce     = 60 * time.Millisecond
+	)
+	clock := newFakeAppSyncWatchClock()
+
 	var syncCount int32
 	synced := make(chan int32, 8)
 	done := make(chan error, 1)
 
 	go func() {
-		done <- watchLocalAppDir(ctx, dir, 15*time.Millisecond, 60*time.Millisecond, func(_ context.Context) {
+		done <- watchLocalAppDirWithClock(ctx, dir, pollInterval, debounce, clock, func(_ context.Context) {
 			n := atomic.AddInt32(&syncCount, 1)
 			synced <- n
 		})
 	}()
 
-	// Edits inside .git must NOT trigger a sync.
-	time.Sleep(30 * time.Millisecond)
+	// Wait until watchLocalAppDirWithClock has taken its initial snapshot and
+	// registered the poll ticker.
+	select {
+	case got := <-clock.tickerCreated:
+		if got != pollInterval {
+			t.Fatalf("expected poll interval %v, got %v", pollInterval, got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for poll ticker creation")
+	}
+
+	// Edits inside .git must NOT arm debounce or trigger a sync.
 	if err := os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("git-noise"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	// Two synchronous ticks ensure the first poll completed before assertions.
+	clock.tick(t)
+	clock.tick(t)
+	select {
+	case d := <-clock.debounceResets:
+		t.Fatalf(".git edit unexpectedly armed debounce (%v)", d)
+	default:
 	}
 	select {
 	case n := <-synced:
 		t.Fatalf(".git edit unexpectedly triggered sync #%d", n)
-	case <-time.After(110 * time.Millisecond):
+	default:
 	}
 
-	// Multiple rapid edits within debounce window should coalesce into 1 sync.
+	// Multiple rapid edits before debounce fires must coalesce into 1 sync.
+	// Use distinct sizes (3, 4, 5 vs initial 2-byte "v1") so each write changes
+	// the metadata fingerprint even within a single kernel mtime tick.
 	for i := 0; i < 3; i++ {
-		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(strings.Repeat("x", i+2)), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(strings.Repeat("x", i+3)), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(15 * time.Millisecond)
+		clock.tick(t)
+		clock.expectDebounceReset(t, debounce)
+	}
+	select {
+	case n := <-synced:
+		t.Fatalf("sync #%d fired before debounce elapsed", n)
+	default:
 	}
 
+	clock.fireDebounce(t)
 	select {
 	case n := <-synced:
 		if n != 1 {
@@ -301,17 +416,27 @@ func TestWatchLocalAppDir_DebounceIgnoresGitAndCancelsCleanly(t *testing.T) {
 		t.Fatal("timed out waiting for debounced sync #1")
 	}
 
-	// Confirm no extra duplicate sync fired from the burst.
+	// Confirm no extra duplicate sync is scheduled from the burst.
+	clock.tick(t)
+	clock.tick(t)
+	select {
+	case d := <-clock.debounceResets:
+		t.Fatalf("expected rapid edits to coalesce into 1 sync, got extra debounce reset (%v)", d)
+	default:
+	}
 	select {
 	case n := <-synced:
 		t.Fatalf("expected rapid edits to coalesce into 1 sync, got extra sync #%d", n)
-	case <-time.After(120 * time.Millisecond):
+	default:
 	}
 
 	// A later edit triggers sync #2.
 	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("new-file"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	clock.tick(t)
+	clock.expectDebounceReset(t, debounce)
+	clock.fireDebounce(t)
 	select {
 	case n := <-synced:
 		if n != 2 {
@@ -321,7 +446,68 @@ func TestWatchLocalAppDir_DebounceIgnoresGitAndCancelsCleanly(t *testing.T) {
 		t.Fatal("timed out waiting for sync #2")
 	}
 
-	// Context cancellation exits cleanly.
+	// Context cancellation exits cleanly and stops both ticker and debounce timer.
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("watchLocalAppDir returned error on cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchLocalAppDir did not exit after context cancellation")
+	}
+	select {
+	case <-clock.tickerStopped:
+	default:
+		t.Fatal("expected poll ticker to be stopped on exit")
+	}
+	select {
+	case <-clock.debounceStops:
+	default:
+		t.Fatal("expected debounce timer to be stopped on exit")
+	}
+}
+
+func TestWatchLocalAppDir_RealClockSmoke(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	synced := make(chan struct{}, 4)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- watchLocalAppDir(ctx, dir, 10*time.Millisecond, 20*time.Millisecond, func(_ context.Context) {
+			select {
+			case synced <- struct{}{}:
+			default:
+			}
+		})
+	}()
+
+	// Write with a retry ticker so the test does not race against the watcher's
+	// initial directory fingerprint on a slow runner.
+	deadline := time.After(5 * time.Second)
+	retry := time.NewTicker(50 * time.Millisecond)
+	defer retry.Stop()
+	for attempt := 1; ; attempt++ {
+		if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte(strings.Repeat("y", attempt)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-synced:
+			goto syncedOK
+		case <-retry.C:
+		case <-deadline:
+			t.Fatal("timed out waiting for real-clock watch sync")
+		}
+	}
+
+syncedOK:
 	cancel()
 	select {
 	case err := <-done:
