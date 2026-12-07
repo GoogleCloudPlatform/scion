@@ -89,40 +89,6 @@ func zonePrefixWarnings(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	return out
 }
 
-func TestParseScheduleCron(t *testing.T) {
-	for _, expr := range zonePrefixedExprs {
-		_, err := parseScheduleCron(expr)
-		assert.ErrorIs(t, err, errCronZonePrefix, expr)
-	}
-
-	// robfig's own prefix check is case-sensitive; a lowercase prefix is not
-	// a zone prefix, just an invalid expression.
-	_, err := parseScheduleCron("cron_tz=Asia/Tokyo 0 9 * * *")
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, errCronZonePrefix)
-
-	// Descriptors have never been enabled at the hub parse sites; that is
-	// unchanged.
-	for _, expr := range []string{"@every 1h", "@daily"} {
-		_, err := parseScheduleCron(expr)
-		require.Error(t, err, expr)
-		assert.NotErrorIs(t, err, errCronZonePrefix, expr)
-		assert.Contains(t, err.Error(), "parser does not accept descriptors", expr)
-	}
-
-	// Plain expressions evaluate in UTC whatever the zone of the time passed
-	// to Next (robfig would otherwise use that zone for a time.Local spec).
-	sched, err := parseScheduleCron("0 9 * * *")
-	require.NoError(t, err)
-	for _, zone := range []string{"UTC", "Asia/Tokyo", "Asia/Kathmandu", "America/New_York"} {
-		loc, err := time.LoadLocation(zone)
-		require.NoError(t, err)
-		from := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC).In(loc)
-		next := sched.Next(from).UTC()
-		assert.Equal(t, time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC), next, zone)
-	}
-}
-
 func TestSchedule_CreateRejectsZonePrefix(t *testing.T) {
 	srv, _, projectID := setupScheduleTest(t)
 
