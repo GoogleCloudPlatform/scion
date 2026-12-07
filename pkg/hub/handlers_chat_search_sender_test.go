@@ -110,7 +110,7 @@ func TestChatSearch_LiveSenderDisplayName(t *testing.T) {
 	emptyUser.DisplayName = ""
 	require.NoError(t, s.UpdateUser(ctx, emptyUser))
 
-	rec := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=live-sender-needle&projectId="+proj.ID, nil)
+	rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/search?q=live-sender-needle&projectId="+proj.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	var resp chatSearchResponse
