@@ -86,7 +86,7 @@ func startOutcomeOf(err error) startOutcome {
 	switch {
 	case errors.As(err, &quotaErr), errors.As(err, &homeFilesErr),
 		errors.Is(err, store.ErrQuotaExceeded), errors.Is(err, ErrQuotaLockContention),
-		errors.Is(err, errStartingWrite):
+		errors.Is(err, errStartingWrite) && !errors.Is(err, store.ErrPhaseMismatch):
 		return startReleased
 	case errors.Is(err, ErrLaunchInFlight), errors.As(err, &incomplete), errors.As(err, &stillMissing),
 		errors.Is(err, ErrLaunchInvalidPhase),

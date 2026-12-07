@@ -1309,42 +1309,88 @@ func TestLaunchCommitPR1_R2_UniformInClaimDelegation(t *testing.T) {
 		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: transient PhaseStarting error must not strip PhaseRunning project slot")
 	})
 
-	t.Run("Path B: ErrPhaseMismatch after running heartbeat keeps both slots and clears claim", func(t *testing.T) {
-		srv, s := testServer(t)
-		ctx := context.Background()
-		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
-		broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-b-mismatch")
-		ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-b-mm-ag", state.PhaseStopped)
-		srv.SetDispatcher(&lcPR1Dispatcher{})
+	t.Run("Path B: ErrPhaseMismatch after running heartbeat keeps StartClaimUnconfirmed and reaper settles both live and dead outcomes", func(t *testing.T) {
+		runMismatch := func(t *testing.T, name string, liveAfter bool) {
+			srv, s := testServer(t)
+			ctx := context.Background()
+			brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+			broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-b-mm-"+name)
+			ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-b-mm-ag-"+name, state.PhaseStopped)
+			srv.SetDispatcher(&lcPR1Dispatcher{})
 
-		var fired atomic.Bool
-		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
-			return &hubstorefakes.HookStore{
-				Store: inner,
-				OnUpdateAgentStatus: func(hctx context.Context, id string, su store.AgentStatusUpdate) error {
-					if sw.Active() && id == ag.ID && su.Phase == string(state.PhaseStarting) && fired.CompareAndSwap(false, true) {
-						require.NoError(t, inner.UpdateAgentStatus(hctx, ag.ID, store.AgentStatusUpdate{
-							Phase:           string(state.PhaseRunning),
-							ContainerStatus: "Up 1s",
-							Heartbeat:       true,
-						}))
-					}
-					return inner.UpdateAgentStatus(hctx, id, su)
-				},
+			var fired atomic.Bool
+			_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					OnUpdateAgentStatus: func(hctx context.Context, id string, su store.AgentStatusUpdate) error {
+						if sw.Active() && id == ag.ID && su.Phase == string(state.PhaseStarting) && fired.CompareAndSwap(false, true) {
+							require.NoError(t, inner.UpdateAgentStatus(hctx, ag.ID, store.AgentStatusUpdate{
+								Phase:           string(state.PhaseRunning),
+								ContainerStatus: "Up 1s",
+								Heartbeat:       true,
+							}))
+						}
+						return inner.UpdateAgentStatus(hctx, id, su)
+					},
+				}
+			})
+			fault.Arm()
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			require.True(t, fired.Load())
+
+			// Per ptone/scion#4853, non-delete ErrPhaseMismatch on PhaseStarting
+			// stays StartClaimUnconfirmed until the reaper settles it, and both
+			// reservations remain held while unconfirmed.
+			got, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseRunning), got.Phase)
+			require.NotEmpty(t, got.StartClaimID, "Path B ErrPhaseMismatch must retain StartClaimUnconfirmed (#4853)")
+			assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState)
+			require.NotNil(t, got.StartClaimUnconfirmedAt)
+			assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path B: ErrPhaseMismatch must keep PhaseRunning broker slot")
+			assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: ErrPhaseMismatch must keep PhaseRunning project slot")
+
+			now := got.StartClaimUnconfirmedAt.Add(unconfirmedObservationLag + time.Second)
+			view := &reaperBrokerView{broker: broker, inv: map[string]time.Time{"docker": now}}
+			var obs store.RecoveryObservationRecord
+			if liveAfter {
+				got.LastSeen = now
+				obs = store.RecoveryObservationRecord{
+					Target:     "docker",
+					State:      store.ObservedPresentRunning,
+					ObservedAt: now,
+				}
+			} else {
+				require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+					Phase: string(state.PhaseStopped),
+				}))
+				got, err = s.GetAgent(ctx, ag.ID)
+				require.NoError(t, err)
+				obs = store.RecoveryObservationRecord{
+					Target:     "docker",
+					State:      store.ObservedAbsent,
+					ObservedAt: now,
+				}
 			}
-		})
-		fault.Arm()
 
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
-		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		require.True(t, fired.Load())
+			srv.reapUnconfirmedStartClaim(ctx, got, now, srv.startClaimSettings().Holds(), view, obs)
 
-		got, err := s.GetAgent(ctx, ag.ID)
-		require.NoError(t, err)
-		assert.Equal(t, string(state.PhaseRunning), got.Phase)
-		assert.Empty(t, got.StartClaimID, "Path B ErrPhaseMismatch must release start claim")
-		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path B: ErrPhaseMismatch must keep PhaseRunning broker slot")
-		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: ErrPhaseMismatch must keep PhaseRunning project slot")
+			settled, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Empty(t, settled.StartClaimID, "reaper must clear StartClaimUnconfirmed on settlement")
+			if liveAfter {
+				assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "reaper settlement for live agent must keep broker slot")
+				assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "reaper settlement for live agent must keep project slot")
+			} else {
+				assert.False(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "reaper settlement for dead/stopped agent must release broker slot (no leak)")
+				assert.False(t, lcPR1HasActive(t, s, projectDef, ag.ID), "reaper settlement for dead/stopped agent must release project slot (no leak)")
+			}
+		}
+
+		t.Run("live_agent_keeps_slots", func(t *testing.T) { runMismatch(t, "live", true) })
+		t.Run("dead_agent_releases_slots", func(t *testing.T) { runMismatch(t, "dead", false) })
 	})
 
 	t.Run("Path B: transient PhaseStarting write error on still-stopped agent frees both slots via releaseSlotIfIdle", func(t *testing.T) {
@@ -1379,26 +1425,27 @@ func TestLaunchCommitPR1_R2_UniformInClaimDelegation(t *testing.T) {
 		assert.False(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: run.finish -> releaseSlotIfIdle must free project slot for still-stopped agent")
 	})
 
-	t.Run("startOutcomeOf maps every beginStartDispatch error to startReleased", func(t *testing.T) {
+	t.Run("startOutcomeOf maps beginStartDispatch errors accurately (#4853 ErrPhaseMismatch stays startUnconfirmed)", func(t *testing.T) {
 		cases := []struct {
 			name string
 			err  error
+			want startOutcome
 		}{
-			{"startQuotaError(ErrQuotaExceeded)", &startQuotaError{err: store.ErrQuotaExceeded}},
-			{"startQuotaError(ErrQuotaLockContention)", &startQuotaError{err: ErrQuotaLockContention}},
-			{"direct store.ErrQuotaExceeded", store.ErrQuotaExceeded},
-			{"direct ErrQuotaLockContention", ErrQuotaLockContention},
-			{"errStartingWrite(ErrPhaseMismatch)", fmt.Errorf("%w: %w", errStartingWrite, store.ErrPhaseMismatch)},
-			{"errStartingWrite(transient)", fmt.Errorf("%w: %w", errStartingWrite, errors.New("db hiccup"))},
-			{"errStartingWrite(ErrDeleteInProgress)", fmt.Errorf("%w: %w: %w", errStartingWrite, store.ErrDeleteInProgress, store.ErrPhaseMismatch)},
-			{"errStartingWrite(ErrWorkspaceMigrationInProgress)", fmt.Errorf("%w: %w", errStartingWrite, store.ErrWorkspaceMigrationInProgress)},
-			{"direct store.ErrDeleteInProgress", store.ErrDeleteInProgress},
-			{"direct store.ErrWorkspaceMigrationInProgress", store.ErrWorkspaceMigrationInProgress},
-			{"homeFilesEnvGatherDeferredError", &homeFilesEnvGatherDeferredError{needs: []string{"FOO"}}},
-			{"errStartClaimLost", errStartClaimLost},
+			{"startQuotaError(ErrQuotaExceeded)", &startQuotaError{err: store.ErrQuotaExceeded}, startReleased},
+			{"startQuotaError(ErrQuotaLockContention)", &startQuotaError{err: ErrQuotaLockContention}, startReleased},
+			{"direct store.ErrQuotaExceeded", store.ErrQuotaExceeded, startReleased},
+			{"direct ErrQuotaLockContention", ErrQuotaLockContention, startReleased},
+			{"errStartingWrite(ErrPhaseMismatch)", fmt.Errorf("%w: %w", errStartingWrite, store.ErrPhaseMismatch), startUnconfirmed},
+			{"errStartingWrite(transient)", fmt.Errorf("%w: %w", errStartingWrite, errors.New("db hiccup")), startReleased},
+			{"errStartingWrite(ErrDeleteInProgress)", fmt.Errorf("%w: %w: %w", errStartingWrite, store.ErrDeleteInProgress, store.ErrPhaseMismatch), startReleased},
+			{"errStartingWrite(ErrWorkspaceMigrationInProgress)", fmt.Errorf("%w: %w", errStartingWrite, store.ErrWorkspaceMigrationInProgress), startReleased},
+			{"direct store.ErrDeleteInProgress", store.ErrDeleteInProgress, startReleased},
+			{"direct store.ErrWorkspaceMigrationInProgress", store.ErrWorkspaceMigrationInProgress, startReleased},
+			{"homeFilesEnvGatherDeferredError", &homeFilesEnvGatherDeferredError{needs: []string{"FOO"}}, startReleased},
+			{"errStartClaimLost", errStartClaimLost, startReleased},
 		}
 		for _, tc := range cases {
-			assert.Equal(t, startReleased, startOutcomeOf(tc.err), "startOutcomeOf(%s) must return startReleased so run.finish runs releaseSlotIfIdle", tc.name)
+			assert.Equal(t, tc.want, startOutcomeOf(tc.err), "startOutcomeOf(%s)", tc.name)
 		}
 	})
 }
