@@ -13,14 +13,19 @@
 // limitations under the License.
 
 // Command checktriggerflip enforces the structural authoring-flip invariant
-// over pkg/hub/... (cli-shared-authoring-design.md §7.5, ptone/scion#10465):
+// over pkg/hub/... (cli-shared-authoring-design.md §7.5, ptone/scion#10465,
+// ptone/scion#10675):
 // every CreateTrigger, UpdateTrigger, UpdateTriggerStatus, DeleteTrigger,
 // DeleteTriggersByProject, DeleteWebhookEndpoint, and
-// DeleteWebhookEndpointForBoundAgent call site in pkg/hub/... outside
-// explicitly allow-listed system cascade / purge / backfill paths must be
-// dominated by an `if s.agentAuthoringFlip(...) == agentAuthoringFlipHandled { return ... }`
-// guard. Furthermore, every allow-listed function must take NO principal-bearing
-// or HTTP request parameter (system-actor invariant).
+// DeleteWebhookEndpointForBoundAgent reference in pkg/hub/... outside
+// explicitly allow-listed system cascade / purge / backfill paths must be a
+// direct call control-flow dominated (over a per-function CFG) by an
+// `if s.agentAuthoringFlip(...) == agentAuthoringFlipHandled { return ... }`
+// (or non-returning panic/os.Exit/log.Fatal*) guard. Mutator references as
+// method values, method expressions, or aliases outside call position are
+// rejected unless the enclosing function is allow-listed. Furthermore, every
+// allow-listed function must take NO principal-bearing or HTTP request
+// parameter (system-actor invariant).
 //
 // Exit codes: 0 no finding, 1 findings, 2 could not analyse.
 package main
@@ -34,8 +39,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/cfg"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -106,6 +113,7 @@ func verifyExcludedTestSupportInAreaDAG(dagPath string) error {
 }
 
 type triggerFlipTargets struct {
+	mutatorFuncs map[*types.Func]string
 	mutatorSigs  map[string]*types.Signature
 	gateFunc     *types.Func
 	handledConst *types.Const
@@ -135,6 +143,7 @@ func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTarg
 		wanted[name] = true
 	}
 	sigs := make(map[string]*types.Signature, len(guardedTriggerMutatorNames))
+	funcs := make(map[*types.Func]string, len(guardedTriggerMutatorNames))
 	for i := 0; i < iface.NumMethods(); i++ {
 		m := iface.Method(i)
 		if !wanted[m.Name()] {
@@ -145,11 +154,38 @@ func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTarg
 			return triggerFlipTargets{}, fmt.Errorf("store.TriggerStore.%s is not a signature", m.Name())
 		}
 		sigs[m.Name()] = stripSignatureRecv(sig)
+		funcs[m.Origin()] = m.Name()
 	}
 	for _, name := range guardedTriggerMutatorNames {
 		if sigs[name] == nil {
 			return triggerFlipTargets{}, fmt.Errorf("store.TriggerStore.%s not found", name)
 		}
+	}
+	// Also record *types.Func objects for other interfaces/concrete types in storePkg
+	// (e.g. store.Store or concrete implementations) whose methods match.
+	recordMatchingMethods := func(mset *types.MethodSet) {
+		for i := 0; i < mset.Len(); i++ {
+			fn, ok := mset.At(i).Obj().(*types.Func)
+			if !ok {
+				continue
+			}
+			wantSig, ok := sigs[fn.Name()]
+			if !ok {
+				continue
+			}
+			if sig, ok := fn.Type().(*types.Signature); ok && types.Identical(stripSignatureRecv(sig), wantSig) {
+				funcs[fn.Origin()] = fn.Name()
+			}
+		}
+	}
+	for _, name := range storePkg.Scope().Names() {
+		tn, ok := storePkg.Scope().Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		t := tn.Type()
+		recordMatchingMethods(types.NewMethodSet(t))
+		recordMatchingMethods(types.NewMethodSet(types.NewPointer(t)))
 	}
 
 	var gateFunc *types.Func
@@ -176,6 +212,7 @@ func resolveTriggerFlipTargets(storePkg, hubPkg *types.Package) (triggerFlipTarg
 		return triggerFlipTargets{}, fmt.Errorf("agentAuthoringFlipHandled not found in %s", hubPkgPath)
 	}
 	return triggerFlipTargets{
+		mutatorFuncs: funcs,
 		mutatorSigs:  sigs,
 		gateFunc:     gateFunc,
 		handledConst: handledConst,
@@ -233,47 +270,264 @@ func exprIsHandledConst(e ast.Expr, info *types.Info, handledConst *types.Const)
 	return info.Uses[ident] == handledConst
 }
 
-func blockUnconditionallyReturns(block *ast.BlockStmt) bool {
-	if block == nil || len(block.List) == 0 {
+func condMatchesGate(cond ast.Expr, info *types.Info, targets triggerFlipTargets) bool {
+	bin, ok := unwrapParens(cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.EQL {
 		return false
 	}
-	_, ok := block.List[len(block.List)-1].(*ast.ReturnStmt)
-	return ok
+	return (exprCallsGate(bin.X, info, targets.gateFunc) && exprIsHandledConst(bin.Y, info, targets.handledConst)) ||
+		(exprCallsGate(bin.Y, info, targets.gateFunc) && exprIsHandledConst(bin.X, info, targets.handledConst))
 }
 
-// funcGateDominatesCall verifies O-1: strictly before mutPos in fn.Body, there
-// is an `if` statement whose condition compares (*Server).agentAuthoringFlip(...)
-// against agentAuthoringFlipHandled with `==` and whose body returns.
-// Bare calls like `_ = s.agentAuthoringFlip(...)` do NOT satisfy this check.
-func funcGateDominatesCall(fn *ast.FuncDecl, info *types.Info, targets triggerFlipTargets, mutPos token.Pos) bool {
-	if fn == nil || fn.Body == nil || targets.gateFunc == nil || targets.handledConst == nil {
-		return false
+// callMayReturn returns false for calls known never to return (panic, os.Exit,
+// log.Fatal*), matching D1 so `if gate == handled { panic(...) }` counts as
+// unconditionally terminating.
+func callMayReturn(call *ast.CallExpr, info *types.Info) bool {
+	if call == nil || info == nil {
+		return true
 	}
-	dominated := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if dominated {
+	switch fun := unwrapParens(call.Fun).(type) {
+	case *ast.Ident:
+		if b, ok := info.Uses[fun].(*types.Builtin); ok && b.Name() == "panic" {
 			return false
 		}
+	case *ast.SelectorExpr:
+		if fn, ok := info.Uses[fun.Sel].(*types.Func); ok && fn.Pkg() != nil {
+			switch fn.Pkg().Path() {
+			case "os":
+				if fn.Name() == "Exit" {
+					return false
+				}
+			case "log":
+				if strings.HasPrefix(fn.Name(), "Fatal") {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+type gateBlockInfo struct {
+	block     *cfg.Block
+	trueReach map[int32]bool
+}
+
+type funcCFGAnalysis struct {
+	graph      *cfg.CFG
+	dom        [][]bool // dom[b][d] is true iff block d dominates block b
+	gateBlocks []gateBlockInfo
+	gateLines  []int // all gate `if` lines anywhere in fn.Body (including sibling paths and closures)
+}
+
+func computeDominators(g *cfg.CFG) [][]bool {
+	n := len(g.Blocks)
+	dom := make([][]bool, n)
+	if n == 0 {
+		return dom
+	}
+	preds := make([][]int32, n)
+	for _, b := range g.Blocks {
+		if !b.Live {
+			continue
+		}
+		for _, s := range b.Succs {
+			if s.Live {
+				preds[s.Index] = append(preds[s.Index], b.Index)
+			}
+		}
+	}
+	for i, b := range g.Blocks {
+		dom[i] = make([]bool, n)
+		if !b.Live {
+			continue
+		}
+		if i == 0 {
+			dom[0][0] = true
+			continue
+		}
+		for j, other := range g.Blocks {
+			if other.Live {
+				dom[i][j] = true
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := 1; i < n; i++ {
+			if !g.Blocks[i].Live {
+				continue
+			}
+			ps := preds[i]
+			if len(ps) == 0 {
+				continue
+			}
+			for j := 0; j < n; j++ {
+				want := j == i
+				if !want {
+					want = true
+					for _, p := range ps {
+						if !dom[p][j] {
+							want = false
+							break
+						}
+					}
+				}
+				if dom[i][j] != want {
+					dom[i][j] = want
+					changed = true
+				}
+			}
+		}
+	}
+	return dom
+}
+
+// gateTrueBranchTerminates verifies that every CFG path starting at gateBlock's
+// true successor (Succs[0]) stays within ifStmt.Body, never reaches gateBlock or
+// its false successor (Succs[1]), and terminates without falling through.
+// Returns (true, trueReach) when valid, where trueReach is the set of blocks
+// reachable from Succs[0].
+func gateTrueBranchTerminates(gateBlock *cfg.Block, ifStmt *ast.IfStmt) (bool, map[int32]bool) {
+	if len(gateBlock.Succs) != 2 || ifStmt == nil || ifStmt.Body == nil {
+		return false, nil
+	}
+	trueSucc := gateBlock.Succs[0]
+	falseSucc := gateBlock.Succs[1]
+	bodyPos := ifStmt.Body.Pos()
+	bodyEnd := ifStmt.Body.End()
+
+	visited := make(map[int32]bool)
+	queue := []*cfg.Block{trueSucc}
+	for len(queue) > 0 {
+		u := queue[0]
+		queue = queue[1:]
+		if visited[u.Index] {
+			continue
+		}
+		if u == gateBlock || u == falseSucc {
+			return false, nil
+		}
+		// Ensure u stays inside ifStmt.Body (rules out break/continue/goto out of the if).
+		if len(u.Nodes) > 0 {
+			for _, nd := range u.Nodes {
+				if nd.Pos() < bodyPos || nd.End() > bodyEnd {
+					return false, nil
+				}
+			}
+		} else if u.Stmt != nil {
+			if u.Stmt.Pos() < bodyPos || u.Stmt.End() > bodyEnd {
+				return false, nil
+			}
+		}
+		visited[u.Index] = true
+		for _, s := range u.Succs {
+			if !visited[s.Index] {
+				queue = append(queue, s)
+			}
+		}
+	}
+	return true, visited
+}
+
+func buildFuncCFGAnalysis(fn *ast.FuncDecl, fset *token.FileSet, info *types.Info, targets triggerFlipTargets) *funcCFGAnalysis {
+	g := cfg.New(fn.Body, func(call *ast.CallExpr) bool {
+		return callMayReturn(call, info)
+	})
+	dom := computeDominators(g)
+
+	var gateBlocks []gateBlockInfo
+	for _, b := range g.Blocks {
+		if !b.Live || len(b.Succs) != 2 || len(b.Nodes) == 0 {
+			continue
+		}
+		if b.Succs[0].Kind != cfg.KindIfThen {
+			continue
+		}
+		ifStmt, ok := b.Succs[0].Stmt.(*ast.IfStmt)
+		if !ok || !condMatchesGate(ifStmt.Cond, info, targets) {
+			continue
+		}
+		if ok, trueReach := gateTrueBranchTerminates(b, ifStmt); ok {
+			gateBlocks = append(gateBlocks, gateBlockInfo{
+				block:     b,
+				trueReach: trueReach,
+			})
+		}
+	}
+
+	var gateLines []int
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		ifStmt, ok := n.(*ast.IfStmt)
 		if !ok {
 			return true
 		}
-		if ifStmt.End() >= mutPos {
-			return true
-		}
-		bin, ok := ifStmt.Cond.(*ast.BinaryExpr)
-		if !ok || bin.Op != token.EQL {
-			return true
-		}
-		matchesCond := (exprCallsGate(bin.X, info, targets.gateFunc) && exprIsHandledConst(bin.Y, info, targets.handledConst)) ||
-			(exprCallsGate(bin.Y, info, targets.gateFunc) && exprIsHandledConst(bin.X, info, targets.handledConst))
-		if matchesCond && blockUnconditionallyReturns(ifStmt.Body) {
-			dominated = true
-			return false
+		if condMatchesGate(ifStmt.Cond, info, targets) {
+			gateLines = append(gateLines, fset.Position(ifStmt.Pos()).Line)
 		}
 		return true
 	})
-	return dominated
+	sort.Ints(gateLines)
+
+	return &funcCFGAnalysis{
+		graph:      g,
+		dom:        dom,
+		gateBlocks: gateBlocks,
+		gateLines:  gateLines,
+	}
+}
+
+func (a *funcCFGAnalysis) blockForCall(call *ast.CallExpr) *cfg.Block {
+	var best *cfg.Block
+	var bestSpan token.Pos
+	for _, b := range a.graph.Blocks {
+		for _, nd := range b.Nodes {
+			if nd.Pos() <= call.Pos() && call.End() <= nd.End() {
+				span := nd.End() - nd.Pos()
+				if best == nil || span < bestSpan {
+					best = b
+					bestSpan = span
+				}
+			}
+		}
+	}
+	return best
+}
+
+// isCallDominated returns true iff some valid gate block strictly dominates the
+// call's CFG block and the call is NOT reachable along the gate's true edge.
+func (a *funcCFGAnalysis) isCallDominated(call *ast.CallExpr) bool {
+	b := a.blockForCall(call)
+	if b == nil || !b.Live {
+		return false
+	}
+	for _, gb := range a.gateBlocks {
+		if gb.block.Index == b.Index {
+			continue // must strictly dominate
+		}
+		if a.dom[b.Index][gb.block.Index] && !gb.trueReach[b.Index] {
+			return true
+		}
+	}
+	return false
+}
+
+// nearestGateLine returns the closest gate `if` line in fn.Body to callLine
+// (preferring the nearest gate at or before callLine), or (0, false) if none.
+func (a *funcCFGAnalysis) nearestGateLine(callLine int) (int, bool) {
+	if len(a.gateLines) == 0 {
+		return 0, false
+	}
+	bestBefore := 0
+	for _, gl := range a.gateLines {
+		if gl <= callLine {
+			bestBefore = gl
+		}
+	}
+	if bestBefore > 0 {
+		return bestBefore, true
+	}
+	return a.gateLines[0], true
 }
 
 // isPrincipalBearingParamType returns true if t is an HTTP request/response
@@ -329,17 +583,46 @@ func checkAllowListedFuncSystemActor(fn *ast.FuncDecl, info *types.Info) []strin
 	return bad
 }
 
-func matchMutatorCall(call *ast.CallExpr, info *types.Info, targets triggerFlipTargets) (string, bool) {
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-		name := sel.Sel.Name
-		if wantSig, ok := targets.mutatorSigs[name]; ok {
-			if tv, ok := info.Types[call.Fun]; ok && tv.Type != nil {
-				if sig, ok := tv.Type.(*types.Signature); ok {
-					if types.Identical(stripSignatureRecv(sig), wantSig) {
-						return name, true
-					}
-				}
+func unwrapParens(e ast.Expr) ast.Expr {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
+	}
+}
+
+func matchMutatorFunc(obj types.Object, targets triggerFlipTargets) (string, bool) {
+	fn, ok := obj.(*types.Func)
+	if !ok || fn == nil {
+		return "", false
+	}
+	if name, ok := targets.mutatorFuncs[fn.Origin()]; ok {
+		return name, true
+	}
+	if wantSig, ok := targets.mutatorSigs[fn.Name()]; ok {
+		if sig, ok := fn.Type().(*types.Signature); ok {
+			if types.Identical(stripSignatureRecv(sig), wantSig) {
+				return fn.Name(), true
 			}
+		}
+	}
+	return "", false
+}
+
+func matchMutatorSelector(sel *ast.SelectorExpr, info *types.Info, targets triggerFlipTargets) (string, bool) {
+	if sel == nil || info == nil {
+		return "", false
+	}
+	if obj := info.Uses[sel.Sel]; obj != nil {
+		if name, ok := matchMutatorFunc(obj, targets); ok {
+			return name, true
+		}
+	}
+	if selection, ok := info.Selections[sel]; ok && selection != nil {
+		if name, ok := matchMutatorFunc(selection.Obj(), targets); ok {
+			return name, true
 		}
 	}
 	return "", false
@@ -362,6 +645,21 @@ func analyzePackages(pkgs []*packages.Package, repoRoot string, targets triggerF
 				}
 			}
 			for _, decl := range f.Decls {
+				if gd, ok := decl.(*ast.GenDecl); ok {
+					ast.Inspect(gd, func(n ast.Node) bool {
+						sel, ok := n.(*ast.SelectorExpr)
+						if !ok {
+							return true
+						}
+						if mutName, matched := matchMutatorSelector(sel, p.TypesInfo, targets); matched {
+							spos := p.Fset.Position(sel.Pos())
+							findings = append(findings, fmt.Sprintf("%s:%d: package-level declaration references %s: referenced as a method value/alias (line %d)",
+								relPath, spos.Line, mutName, spos.Line))
+						}
+						return true
+					})
+					continue
+				}
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok || fn.Body == nil {
 					continue
@@ -375,12 +673,20 @@ func analyzePackages(pkgs []*packages.Package, repoRoot string, targets triggerF
 							relPath, fpos.Line, dkey, badParams))
 					}
 				}
+				var cfgAnalysis *funcCFGAnalysis
+				callFunToCall := make(map[ast.Expr]*ast.CallExpr)
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
+					if call, ok := n.(*ast.CallExpr); ok {
+						callFunToCall[unwrapParens(call.Fun)] = call
+					}
+					return true
+				})
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					sel, ok := n.(*ast.SelectorExpr)
 					if !ok {
 						return true
 					}
-					mutName, matched := matchMutatorCall(call, p.TypesInfo, targets)
+					mutName, matched := matchMutatorSelector(sel, p.TypesInfo, targets)
 					if !matched {
 						return true
 					}
@@ -391,11 +697,25 @@ func analyzePackages(pkgs []*packages.Package, repoRoot string, targets triggerF
 						seenAllow[relPath][dkey] = true
 						return true
 					}
-					if !funcGateDominatesCall(fn, p.TypesInfo, targets, call.Pos()) {
-						cpos := p.Fset.Position(call.Pos())
-						findings = append(findings, fmt.Sprintf("%s:%d: %s calls %s without a dominating `if s.agentAuthoringFlip(...) == agentAuthoringFlipHandled { return ... }` guard",
-							relPath, cpos.Line, dkey, mutName))
+					if call, isCall := callFunToCall[sel]; isCall {
+						if cfgAnalysis == nil {
+							cfgAnalysis = buildFuncCFGAnalysis(fn, p.Fset, p.TypesInfo, targets)
+						}
+						if !cfgAnalysis.isCallDominated(call) {
+							cpos := p.Fset.Position(call.Pos())
+							if gateLine, hasGate := cfgAnalysis.nearestGateLine(cpos.Line); hasGate {
+								findings = append(findings, fmt.Sprintf("%s:%d: %s calls %s: not dominated (gate at line %d is on a sibling path)",
+									relPath, cpos.Line, dkey, mutName, gateLine))
+							} else {
+								findings = append(findings, fmt.Sprintf("%s:%d: %s calls %s without a dominating `if s.agentAuthoringFlip(...) == agentAuthoringFlipHandled { return ... }` guard",
+									relPath, cpos.Line, dkey, mutName))
+							}
+						}
+						return true
 					}
+					spos := p.Fset.Position(sel.Pos())
+					findings = append(findings, fmt.Sprintf("%s:%d: %s references %s: referenced as a method value/alias (line %d)",
+						relPath, spos.Line, dkey, mutName, spos.Line))
 					return true
 				})
 			}
@@ -467,11 +787,49 @@ func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, 
 	return analyzePackages(selected, dir, targets, allow, checkStale), nil
 }
 
+func parseWantMarkers(src []byte) map[int]string {
+	wants := make(map[int]string)
+	lines := strings.Split(string(src), "\n")
+	for i, line := range lines {
+		idx := strings.Index(line, "// WANT")
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(line[idx+len("// WANT"):])
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+		wants[i+1] = rest
+	}
+	return wants
+}
+
+func findingLine(finding string) (int, bool) {
+	// Format: "<path>:<line>: <msg>"
+	sep := strings.Index(finding, ": ")
+	if sep < 0 {
+		return 0, false
+	}
+	prefix := finding[:sep]
+	colon := strings.LastIndexByte(prefix, ':')
+	if colon < 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(prefix[colon+1:])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
 func runSelfTest(repoRoot string, out io.Writer) int {
 	fixturePath := filepath.Join(repoRoot, "hack", "checktriggerflip", "testdata", "selftest_fixture.go.txt")
 	selfTestFixtureSrc, err := os.ReadFile(fixturePath)
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "self-test read fixture %s: %v\n", fixturePath, err)
+		return 2
+	}
+	wantByLine := parseWantMarkers(selfTestFixtureSrc)
+	if len(wantByLine) == 0 {
+		_, _ = fmt.Fprintf(out, "self-test FAIL: no // WANT markers found in %s\n", fixturePath)
 		return 2
 	}
 
@@ -516,26 +874,10 @@ func runSelfTest(repoRoot string, out io.Writer) int {
 			return true
 		}, nil)
 	}
-	srvObj := pkgs[0].Types.Scope().Lookup("Server")
-	mset := types.NewMethodSet(types.NewPointer(srvObj.Type()))
-	gateFunc := mset.Lookup(pkgs[0].Types, "agentAuthoringFlip").Obj().(*types.Func)
-	handledConst := pkgs[0].Types.Scope().Lookup("agentAuthoringFlipHandled").(*types.Const)
-
-	tsObj := storePkg.Scope().Lookup("TriggerStore")
-	iface := tsObj.Type().Underlying().(*types.Interface)
-	sigs := make(map[string]*types.Signature)
-	for i := 0; i < iface.NumMethods(); i++ {
-		m := iface.Method(i)
-		for _, n := range guardedTriggerMutatorNames {
-			if m.Name() == n {
-				sigs[n] = stripSignatureRecv(m.Type().(*types.Signature))
-			}
-		}
-	}
-	targets := triggerFlipTargets{
-		mutatorSigs:  sigs,
-		gateFunc:     gateFunc,
-		handledConst: handledConst,
+	targets, err := resolveTriggerFlipTargets(storePkg, pkgs[0].Types)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "self-test resolve targets: %v\n", err)
+		return 2
 	}
 	selfAllow := map[string]map[string]bool{
 		filepath.ToSlash(filepath.Join(tmpDir, "selftest.go")): {
@@ -544,30 +886,61 @@ func runSelfTest(repoRoot string, out io.Writer) int {
 	}
 	findings := analyzePackages(pkgs, "", targets, selfAllow, false)
 
-	expectedSubstrs := []string{
-		"(*Server).badCreate calls CreateTrigger",
-		"(*Server).badUpdate calls UpdateTrigger",
-		"(*Server).badStatus calls UpdateTriggerStatus",
-		"(*Server).badDelete calls DeleteTrigger",
-		"(*Server).badIgnoredFlip calls DeleteTrigger",
-		"allow-listed (*Server).badAllowListedWithRequest takes principal-bearing/request parameter(s)",
+	gotByLine := make(map[int][]string)
+	var unparsed []string
+	for _, f := range findings {
+		ln, ok := findingLine(f)
+		if !ok {
+			unparsed = append(unparsed, f)
+			continue
+		}
+		gotByLine[ln] = append(gotByLine[ln], f)
 	}
-	if len(findings) != len(expectedSubstrs) {
-		_, _ = fmt.Fprintf(out, "self-test FAIL: expected %d findings, got %d:\n%s\n", len(expectedSubstrs), len(findings), strings.Join(findings, "\n"))
-		return 1
+	var errs []string
+	for _, u := range unparsed {
+		errs = append(errs, fmt.Sprintf("unparsed finding: %s", u))
 	}
-	joined := strings.Join(findings, "\n")
-	for _, want := range expectedSubstrs {
-		if !strings.Contains(joined, want) {
-			_, _ = fmt.Fprintf(out, "self-test FAIL: missing expected finding %q in:\n%s\n", want, joined)
-			return 1
+	wantLines := make([]int, 0, len(wantByLine))
+	for ln := range wantByLine {
+		wantLines = append(wantLines, ln)
+	}
+	sort.Ints(wantLines)
+	for _, ln := range wantLines {
+		wantSubstr := wantByLine[ln]
+		got := gotByLine[ln]
+		if len(got) == 0 {
+			errs = append(errs, fmt.Sprintf("line %d: missing expected finding (%q)", ln, wantSubstr))
+			continue
+		}
+		if wantSubstr != "" {
+			matched := false
+			for _, g := range got {
+				if strings.Contains(g, wantSubstr) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				errs = append(errs, fmt.Sprintf("line %d: expected substring %q, got %v", ln, wantSubstr, got))
+			}
 		}
 	}
-	if strings.Contains(joined, "goodCreate") {
-		_, _ = fmt.Fprintf(out, "self-test FAIL: unexpected finding for goodCreate:\n%s\n", joined)
+	gotLines := make([]int, 0, len(gotByLine))
+	for ln := range gotByLine {
+		gotLines = append(gotLines, ln)
+	}
+	sort.Ints(gotLines)
+	for _, ln := range gotLines {
+		if _, ok := wantByLine[ln]; !ok {
+			errs = append(errs, fmt.Sprintf("line %d: unexpected finding(s): %v", ln, gotByLine[ln]))
+		}
+	}
+	if len(errs) > 0 {
+		_, _ = fmt.Fprintf(out, "self-test FAIL (%d mismatch(es)):\n  %s\nAll findings:\n  %s\n",
+			len(errs), strings.Join(errs, "\n  "), strings.Join(findings, "\n  "))
 		return 1
 	}
-	_, _ = fmt.Fprintln(out, "check-trigger-flip self-test: PASS (6/6 negative controls caught incl. O-1 dominance & system-actor allow-list, positive control clean)")
+	_, _ = fmt.Fprintf(out, "check-trigger-flip self-test: PASS (%d/%d negative controls caught, positive controls clean)\n", len(wantByLine), len(wantByLine))
 	return 0
 }
 
