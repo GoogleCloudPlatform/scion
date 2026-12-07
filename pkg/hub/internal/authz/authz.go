@@ -1202,8 +1202,8 @@ func (a *AuthzService) DecideRequest(ctx context.Context, request AuthzRequest) 
 	// where a parentless resource must stay unconditionally denied to an
 	// agent. The template/harness_config global-catalog exception for agents
 	// (ptone/scion#1916 follow-up) is instead applied at the two call sites
-	// that need it — catalogListReadBatch (authorized_list.go) and
-	// authorizeTemplateReadRoute/authorizeHarnessConfigRoute — the same way
+	// that need it — ResolveCatalogListScope (internal/authorize/authorized_list.go)
+	// and authorizeTemplateReadRoute/authorizeHarnessConfigRoute — the same way
 	// this function already carves out brokers outside the kernel rather
 	// than inside it, so the exception cannot leak into an unrelated
 	// resource type's evaluation.

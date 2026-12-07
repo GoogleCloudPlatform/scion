@@ -17,6 +17,7 @@ package authz
 import (
 	"context"
 	"log/slog"
+	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -44,7 +45,8 @@ type Decider interface {
 	// authorizeDelegatedAgentMessage, hasCatalogWideListAccess).
 	Decide(ctx context.Context, request AuthzRequest) Decision
 	// AuthorizeReadBatch evaluates read access for a batch of resources (used by
-	// catalogListReadBatch).
+	// hub list-filtering handlers such as groups, conversion plans, and runtime
+	// brokers).
 	AuthorizeReadBatch(ctx context.Context, identity principal.Identity, resources []authzkernel.Resource) ([]bool, error)
 	// UatMessageGate applies user-access-token message gating before normal
 	// CheckAccess (used by authorizeUserToAgent).
@@ -66,11 +68,20 @@ var _ Decider = (*AuthzService)(nil)
 // security wiring and no hub identity seams (native principal-owned and
 // authz-owned classification only; hub-owned identity types fail closed).
 //
-// Its sole permitted non-test caller is pkg/hub/internal/authz/authztest.RealDecider,
-// pinned by authzInternalSetters in authz_internal_setters_guard_test.go.
-// authztest is a testsupport package (enforced non-prod-importable by dag.txt
-// and authztest/no_hub_import_test.go).
+// It panics if called outside a test binary (testing.Testing() == false) as
+// defence in depth on top of static containment: its sole permitted non-test
+// caller is pkg/hub/internal/authz/authztest.RealDecider, pinned by
+// authzInternalSetters in authz_internal_setters_guard_test.go, and authztest
+// is a testsupport package (enforced non-prod-importable by dag.txt and
+// authztest/no_hub_import_test.go).
 func NewRealDeciderForTest(s store.Store, logger *slog.Logger, callers hubdeps.Callers) *AuthzService {
+	return newRealDeciderForTest(testing.Testing(), s, logger, callers)
+}
+
+func newRealDeciderForTest(inTestBinary bool, s store.Store, logger *slog.Logger, callers hubdeps.Callers) *AuthzService {
+	if !inTestBinary {
+		panic("authz.NewRealDeciderForTest may only be called from tests")
+	}
 	svc := &AuthzService{
 		store:                   WrapAuthzStoreWithTestFixtureClampWired(s, TestAdminTierHooks{}, nil, callers),
 		logger:                  logger,

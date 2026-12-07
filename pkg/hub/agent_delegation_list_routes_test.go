@@ -367,7 +367,7 @@ func TestDelegatedTemplateList_ScopeAndItemFilter(t *testing.T) {
 // TestDelegatedCatalogLists_HubCatalogNeverListed: for an unrestricted
 // issuer (hub admin, AllProjects mode), the skill and template lists hold
 // project-scoped items of every project the issuer may read, and never a
-// hub-catalog (global) or user-scoped item. catalogListReadBatch
+// hub-catalog (global) or user-scoped item. resolveCatalogListScope
 // denies every row for a delegated identity.
 func TestDelegatedCatalogLists_HubCatalogNeverListed(t *testing.T) {
 	w := newADTCatalogWorld(t, "adt-catlist")

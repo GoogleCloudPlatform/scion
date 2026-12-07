@@ -426,7 +426,7 @@ func TestCatalogListScopePushdown_PerPrincipalMatrix_AboveCap(t *testing.T) {
 	})
 
 	// 6. Delegated agent on GET /api/v1/harness-configs: empty 200 (preserving
-	// today's catalogListReadBatch denial, not a new restriction).
+	// the resolveCatalogListScope denial, not a new restriction).
 	t.Run("harness_configs/delegated_agent_denied_empty", func(t *testing.T) {
 		d := adtTestIdentity(agentRec.ID, projA.ID)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/harness-configs", nil)

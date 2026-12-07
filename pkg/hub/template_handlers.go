@@ -1413,19 +1413,6 @@ func (s *Server) handleTemplateClone(w http.ResponseWriter, r *http.Request, id 
 	writeJSON(w, http.StatusCreated, clone)
 }
 
-// templateScopeResource builds an ad hoc "template" Resource for
-// authorization checks that have a project or global scope to evaluate but
-// no concrete store.Template record (e.g. authorizing a create or clone
-// destination before the new record exists). scope should be
-// store.TemplateScopeProject or store.TemplateScopeGlobal; scopeID is the
-// owning project ID for project scope, and is ignored for global scope.
-//
-// User scope is deliberately not handled here — use
-// templateUserScopeResource, which takes the authenticated UserIdentity
-// directly instead of a bare scopeID string. See that function's doc for
-// why the distinction matters (ptone/scion#2015).
-//
-
 // authorizeTemplateReadRoute is the shared read gate for every template read
 // surface that must also admit a runtime broker: get, download, and files
 // (template_file_handlers.go). A denial reads as 404, matching authorizeRead.
@@ -1443,9 +1430,10 @@ func (s *Server) handleTemplateClone(w http.ResponseWriter, r *http.Request, id 
 // comment on Decide's step 5b, authz.go) and deliberately does not carry a
 // hub-wide-catalog exception, because that would leak into every other
 // parentless resource type the kernel evaluates for agents. Applying the
-// exception here instead — the same way catalogListReadBatch
-// (authorized_list.go) applies it to list — keeps list and this per-ID read
-// in agreement without widening what CheckAccess itself grants an agent.
+// exception here instead — the same way ResolveCatalogListScope
+// (internal/authorize/authorized_list.go) applies it to list — keeps list and
+// this per-ID read in agreement without widening what CheckAccess itself grants
+// an agent.
 // When allowAgentBound is true (per-ID get, download, and single-file read,
 // but not directory listing), a broker whose signed request carries ?agentId=
 // naming a live agent assigned to that broker with AppliedConfig.TemplateID
