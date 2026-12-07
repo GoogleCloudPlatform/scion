@@ -226,6 +226,9 @@ type resourceTypeScan struct {
 	// otherReceivers holds the skip pins that matched a call, as
 	// "file: receiver", sorted and without duplicates.
 	otherReceivers []string
+	// ctorCalls maps each package-level function to the Resource
+	// constructors it calls, for transitive external constructor indexing.
+	ctorCalls map[string]map[string]bool
 }
 
 // isUnsetStringVar reports whether vs declares string variables with no
@@ -450,8 +453,9 @@ func collectResourceTypeLiteralsWithExternalCtors(fset *token.FileSet, files map
 			scan.helperValues = append(scan.helperValues, l)
 		}
 	}
-	// Map pkgmove-generated var aliases (e.g. agentResource = authz.AgentResource)
-	// back to their underlying Resource constructor name in externalCtors.
+	// Map pkgmove-generated var aliases (e.g. agentResource = authz.AgentResource,
+	// agentCreateResource = authorize.AgentCreateResource) back to their
+	// qualified Resource constructor key in externalCtors.
 	resourceFuncAliases := map[string]string{}
 	if len(externalCtors) > 0 {
 		for name, f := range files {
@@ -469,8 +473,17 @@ func collectResourceTypeLiteralsWithExternalCtors(fset *token.FileSet, files map
 						continue
 					}
 					for i, id := range vs.Names {
-						if sel, ok := vs.Values[i].(*ast.SelectorExpr); ok && len(externalCtors[sel.Sel.Name]) > 0 {
-							resourceFuncAliases[id.Name] = sel.Sel.Name
+						sel, ok := vs.Values[i].(*ast.SelectorExpr)
+						if !ok {
+							continue
+						}
+						pkgIdent, ok := sel.X.(*ast.Ident)
+						if !ok {
+							continue
+						}
+						key := pkgIdent.Name + "." + sel.Sel.Name
+						if len(externalCtors[key]) > 0 {
+							resourceFuncAliases[id.Name] = key
 						}
 					}
 				}
@@ -494,8 +507,11 @@ func collectResourceTypeLiteralsWithExternalCtors(fset *token.FileSet, files map
 				return target, true
 			}
 		case *ast.SelectorExpr:
-			if x, ok := fn.X.(*ast.Ident); ok && x.Name == "authz" && len(externalCtors[fn.Sel.Name]) > 0 {
-				return fn.Sel.Name, true
+			if x, ok := fn.X.(*ast.Ident); ok {
+				key := x.Name + "." + fn.Sel.Name
+				if len(externalCtors[key]) > 0 {
+					return key, true
+				}
 			}
 		}
 		return "", false
@@ -811,10 +827,14 @@ func collectResourceTypeLiteralsWithExternalCtors(fset *token.FileSet, files map
 			scan.helperValues = append(scan.helperValues, l)
 			n++
 		}
-		for fn := range reach {
+		for _, fn := range reached {
 			for _, l := range externalCtors[fn] {
 				via := l.fn
-				if l.fn != c {
+				baseName := c
+				if _, after, ok := strings.Cut(c, "."); ok {
+					baseName = after
+				}
+				if l.fn != baseName {
 					via += " via " + c
 				}
 				l.helper = capabilityResourceHelper
@@ -836,7 +856,53 @@ func collectResourceTypeLiteralsWithExternalCtors(fset *token.FileSet, files map
 		scan.otherReceivers = append(scan.otherReceivers, key)
 	}
 	sort.Strings(scan.otherReceivers)
+	scan.ctorCalls = ctorCalls
 	return scan
+}
+
+// indexExternalCtors adds every package-level Resource constructor in scan
+// (including constructors that transitively call another constructor in the
+// same package) to externalCtors, keyed by "<pkgName>.<FnName>".
+func indexExternalCtors(externalCtors map[string][]resourceTypeLiteral, pkgName string, scan resourceTypeScan) {
+	direct := map[string][]resourceTypeLiteral{}
+	fns := map[string]bool{}
+	for _, l := range scan.found {
+		if l.fn != "" {
+			direct[l.fn] = append(direct[l.fn], l)
+			fns[l.fn] = true
+		}
+	}
+	for fn := range scan.ctorCalls {
+		fns[fn] = true
+	}
+	names := make([]string, 0, len(fns))
+	for fn := range fns {
+		names = append(names, fn)
+	}
+	sort.Strings(names)
+	for _, fn := range names {
+		reach := map[string]bool{fn: true}
+		queue := []string{fn}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for callee := range scan.ctorCalls[cur] {
+				if !reach[callee] {
+					reach[callee] = true
+					queue = append(queue, callee)
+				}
+			}
+		}
+		reached := make([]string, 0, len(reach))
+		for r := range reach {
+			reached = append(reached, r)
+		}
+		sort.Strings(reached)
+		key := pkgName + "." + fn
+		for _, r := range reached {
+			externalCtors[key] = append(externalCtors[key], direct[r]...)
+		}
+	}
 }
 
 // constValue returns the string value of the constant name in vs.
@@ -955,8 +1021,9 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 	var unresolved, receivers, unfollowed []string
 	helperCalls, helperTagged, helperUnresolved := map[string]int{}, map[string]int{}, map[string]int{}
 	// Scan subpackages before "." so Resource constructors moved to
-	// internal/authz (aliased in pkg/hub/zz_alias_authz.go) are available
-	// when resolving ComputeCapabilities arguments in pkg/hub.
+	// internal/authz or internal/authorize (aliased in zz_alias_*.go or
+	// called directly as authz.* / authorize.*) are available when resolving
+	// ComputeCapabilities arguments in pkg/hub.
 	sort.Slice(pkgs, func(i, j int) bool {
 		if pkgs[i] == "." {
 			return false
@@ -979,12 +1046,8 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 			ext = externalCtors
 		}
 		scan := collectResourceTypeLiteralsWithExternalCtors(fset, byPkg[pkg], localConsts, permConsts, otherComputeCapabilitiesReceivers, ext)
-		if pkg == "internal/authz" {
-			for _, l := range scan.found {
-				if l.fn != "" {
-					externalCtors[l.fn] = append(externalCtors[l.fn], l)
-				}
-			}
+		if pkg == "internal/authz" || pkg == "internal/authorize" {
+			indexExternalCtors(externalCtors, path.Base(pkg), scan)
 		}
 		found = append(found, scan.found...)
 		unresolved = append(unresolved, scan.unresolved...)
@@ -1480,6 +1543,68 @@ func rangeAssigned(names []string) {
 		`sample.go:20: "local_unknown_type"`,
 	}, unknownResourceTypeLiterals(scan.found, knownResourceTypes()),
 		"each value assigned to a local variable is checked at its assignment")
+}
+
+// TestCapabilityHelperTypes_ExternalCtors proves that ComputeCapabilities
+// resolves Resource constructors defined in internal/authz and
+// internal/authorize, whether called via zz_alias_*.go var aliases or directly
+// with a package qualifier, including transitive constructors.
+func TestCapabilityHelperTypes_ExternalCtors(t *testing.T) {
+	const authzSrc = `package authz
+
+func AgentResource() Resource { return Resource{Type: "agent"} }
+`
+	const authorizeSrc = `package authorize
+
+func AgentCreateResource() Resource { return Resource{Type: "agent"} }
+func ScopeResource() Resource { return Resource{Type: "scope_only"} }
+func UserScopeResource() Resource { return ScopeResource() }
+`
+	const hubAliasSrc = `package hub
+
+var (
+	agentResource       = authz.AgentResource
+	agentCreateResource = authorize.AgentCreateResource
+)
+`
+	const hubCallerSrc = `package hub
+
+func f(a *AuthzService) {
+	_ = a.ComputeCapabilities(nil, nil, agentResource())
+	_ = a.ComputeCapabilities(nil, nil, agentCreateResource())
+	_ = a.ComputeCapabilities(nil, nil, authz.AgentResource())
+	_ = a.ComputeCapabilities(nil, nil, authorize.AgentCreateResource())
+	_ = a.ComputeCapabilities(nil, nil, authorize.UserScopeResource())
+}
+`
+	fset := token.NewFileSet()
+	parse := func(name, src string) *ast.File {
+		f, err := parser.ParseFile(fset, name, src, 0)
+		require.NoError(t, err)
+		return f
+	}
+
+	externalCtors := map[string][]resourceTypeLiteral{}
+	authzScan := collectResourceTypeLiterals(fset, map[string]*ast.File{"authz.go": parse("authz.go", authzSrc)}, nil, nil, nil)
+	indexExternalCtors(externalCtors, "authz", authzScan)
+	authorizeScan := collectResourceTypeLiterals(fset, map[string]*ast.File{"authorize.go": parse("authorize.go", authorizeSrc)}, nil, nil, nil)
+	indexExternalCtors(externalCtors, "authorize", authorizeScan)
+
+	hubFiles := map[string]*ast.File{
+		"zz_alias_authorize.go": parse("zz_alias_authorize.go", hubAliasSrc),
+		"caller.go":             parse("caller.go", hubCallerSrc),
+	}
+	scan := collectResourceTypeLiteralsWithExternalCtors(fset, hubFiles, nil, nil, nil, externalCtors)
+
+	assert.Empty(t, scan.unresolved)
+	assert.Empty(t, scan.unfollowed)
+	assert.Equal(t, map[string]int{"ComputeCapabilities": 5}, scan.helperCalls)
+	assert.Equal(t, map[string]int{"ComputeCapabilities": 5}, scan.helperTagged)
+
+	resourceActions := map[string][]Action{"agent": {ActionRead}}
+	assert.Equal(t, []string{
+		`authorize.go:4: ComputeCapabilities: ResourceActions: "scope_only" (ScopeResource via authorize.UserScopeResource, called at caller.go:8)`,
+	}, missingActionMapEntries(scan.helperValues, resourceActions, nil))
 }
 
 // TestUnregisteredResourcePermissions_ExactSet pins the reviewed unregistered

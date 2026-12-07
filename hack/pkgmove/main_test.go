@@ -2619,3 +2619,148 @@ func TestExtractAliasWrappers(t *testing.T) {
 		}
 	})
 }
+
+// TestGenericAliasUsesExternalTypeAlias verifies that hack/pkgmove can spell
+// wrapper signatures for moved generic functions that reference unmoved type
+// aliases declared in generated zz_alias_* files (e.g. Identity or Resource),
+// while continuing to reject hand-written unmoved aliases.
+func TestGenericAliasUsesExternalTypeAlias(t *testing.T) {
+	requireGo(t)
+
+	t.Run("generated_zz_alias_followed", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{
+			"go.mod": "module example.com/fx\n\ngo 1.24\n",
+			"principal/principal.go": `package principal
+
+type Identity interface {
+	ID() string
+}
+
+type Box[T any] struct {
+	V T
+}
+`,
+			"authzkernel/kernel.go": `package authzkernel
+
+type Resource struct {
+	Type string
+}
+`,
+			"hub/zz_alias_principal.go": `package hub
+
+// Aliases for symbols moved to
+// example.com/fx/principal
+// by hack/pkgmove, so existing references in package hub keep compiling.
+
+import "example.com/fx/principal"
+
+type (
+	Identity    = principal.Identity
+	box[T any]  = principal.Box[T]
+)
+`,
+			"hub/zz_alias_authzkernel.go": `package hub
+
+// Aliases for symbols moved to
+// example.com/fx/authzkernel
+// by hack/pkgmove, so existing references in package hub keep compiling.
+
+import "example.com/fx/authzkernel"
+
+type (
+	Resource = authzkernel.Resource
+)
+`,
+			"hub/list.go": `package hub
+
+func authorizedList[T any](id Identity, toRes func(*T) Resource, b box[T]) (T, Resource) {
+	return b.V, toRes(&b.V)
+}
+`,
+			"hub/caller.go": `package hub
+
+func useList(id Identity, b box[int]) (int, Resource) {
+	return authorizedList(id, func(*int) Resource { return Resource{Type: "item"} }, b)
+}
+`,
+		})
+
+		var buf bytes.Buffer
+		err := run(&Config{
+			SrcDir:    filepath.Join(dir, "hub"),
+			DstDir:    filepath.Join(dir, "hub", "sub"),
+			Files:     []string{"list.go"},
+			NoGit:     true,
+			Typecheck: true,
+			Stdout:    &buf,
+		})
+		if err != nil {
+			t.Fatalf("run: %v\n%s", err, buf.String())
+		}
+
+		b, err := os.ReadFile(filepath.Join(dir, "hub", "zz_alias_sub.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(b)
+		for _, want := range []string{
+			`"example.com/fx/authzkernel"`,
+			`"example.com/fx/principal"`,
+			`func authorizedList[T any](p0 principal.Identity, p1 func(*T) authzkernel.Resource, p2 principal.Box[T]) (T, authzkernel.Resource)`,
+			`return sub.AuthorizedList[T](p0, p1, p2)`,
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("zz_alias_sub.go missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("hand_written_alias_not_followed", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{
+			"go.mod": "module example.com/fx\n\ngo 1.24\n",
+			"principal/principal.go": `package principal
+
+type Identity interface {
+	ID() string
+}
+`,
+			"hub/types.go": `package hub
+
+import "example.com/fx/principal"
+
+type Identity = principal.Identity
+`,
+			"hub/list.go": `package hub
+
+func authorizedList[T any](id Identity, v T) T {
+	_ = id
+	return v
+}
+`,
+			"hub/caller.go": `package hub
+
+func useList(id Identity) int {
+	return authorizedList(id, 1)
+}
+`,
+		})
+
+		var buf bytes.Buffer
+		err := run(&Config{
+			SrcDir: filepath.Join(dir, "hub"),
+			DstDir: filepath.Join(dir, "hub", "sub"),
+			Files:  []string{"list.go"},
+			NoGit:  true,
+			DryRun: true,
+			Stdout: &buf,
+		})
+		if err == nil {
+			t.Fatalf("expected error for hand-written unmoved alias, got nil\n%s", buf.String())
+		}
+		if !strings.Contains(buf.String(), "cannot spell the alias for func authorizedList") {
+			t.Errorf("unexpected output:\n%s", buf.String())
+		}
+	})
+}

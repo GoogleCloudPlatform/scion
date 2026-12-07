@@ -123,6 +123,45 @@ func f(agentRoleAndScopes int) {
 				wantErr: false,
 			},
 			{
+				name: "shadowed_hub_import_qualifier_does_not_false_positive",
+				files: map[string]string{
+					"pkg/hub/zz_alias_agentrole.go": syntheticAliasFile,
+					"cmd/scion/shadow_pkg.go": `package main
+import "github.com/GoogleCloudPlatform/scion/pkg/hub"
+type localHub struct { ScopesForRole int }
+func f(hub *localHub) {
+	hub.ScopesForRole = 1
+	_ = &hub.ScopesForRole
+}
+func g() {
+	hub := &localHub{}
+	hub.ScopesForRole = 2
+	_ = &hub.ScopesForRole
+}
+func keepImport() { _ = hub.ScopesForRole }
+`,
+				},
+				wantErr: false,
+			},
+			{
+				name: "init_func_assign_in_hub_and_importer",
+				files: map[string]string{
+					"pkg/hub/zz_alias_agentrole.go": syntheticAliasFile,
+					"pkg/hub/evil_init.go": `package hub
+func init() {
+	ScopesForRole = nil
+}
+`,
+					"cmd/scion/evil_init.go": `package main
+import "github.com/GoogleCloudPlatform/scion/pkg/hub"
+func init() {
+	hub.ScopesForRole = nil
+}
+`,
+				},
+				wantErr: true,
+			},
+			{
 				name: "qualified_assign_in_cmd",
 				files: map[string]string{
 					"pkg/hub/zz_alias_agentrole.go": syntheticAliasFile,
@@ -472,13 +511,39 @@ func scanTreeForZZAliasVarMutations(root string, aliasVars map[string]string) ([
 }
 
 func scanFileForZZAliasVarMutations(filename, displayPath string, aliasVars map[string]string) ([]string, error) {
+	inHubDir := filepath.ToSlash(filepath.Dir(displayPath)) == "pkg/hub"
+
+	// Fast pre-parse: files outside pkg/hub only need a full AST parse when
+	// they actually import pkg/hub.
+	if !inHubDir {
+		impFset := token.NewFileSet()
+		impFile, err := parser.ParseFile(impFset, filename, nil, parser.ImportsOnly)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", displayPath, err)
+		}
+		importsHub := false
+		for _, imp := range impFile.Imports {
+			importPath, unqErr := strconv.Unquote(imp.Path.Value)
+			if unqErr != nil || importPath != hubModuleImportPath {
+				continue
+			}
+			if imp.Name == nil || imp.Name.Name != "_" {
+				importsHub = true
+				break
+			}
+		}
+		if !importsHub {
+			return nil, nil
+		}
+	}
+
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, nil, 0)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", displayPath, err)
 	}
 
-	inHubPkg := filepath.ToSlash(filepath.Dir(displayPath)) == "pkg/hub" && file.Name != nil && file.Name.Name == "hub"
+	inHubPkg := inHubDir && file.Name != nil && file.Name.Name == "hub"
 	hubQualifiers := make(map[string]bool)
 	dotImportsHub := false
 
@@ -797,7 +862,7 @@ func matchAliasVarTarget(
 		return "", false
 	case *ast.SelectorExpr:
 		if pkgIdent, ok := e.X.(*ast.Ident); ok && e.Sel != nil {
-			if hubQualifiers[pkgIdent.Name] && ast.IsExported(e.Sel.Name) {
+			if hubQualifiers[pkgIdent.Name] && !isShadowed(pkgIdent.Name) && ast.IsExported(e.Sel.Name) {
 				if _, guarded := aliasVars[e.Sel.Name]; guarded {
 					return e.Sel.Name, true
 				}
