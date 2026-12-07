@@ -325,6 +325,18 @@ func (d *fakeDeps) ReadableAgentRows(ctx context.Context, identity principal.Ide
 	if d == nil || d.authz == nil {
 		return nil, ErrGCPServiceUnavailable
 	}
+	// Match production (*Server).readableAgentRows / agentListAppliesReadRule:
+	// agent callers keep their documented sibling-listing behaviour and receive
+	// items unfiltered, so callers that must not disclose agent names to agents
+	// (e.g. GcpServiceAccountImpact) must enforce their own isUser guard.
+	if id := d.Callers().Identity(ctx); !principal.IsNilIdentity(id) {
+		if _, isAgent := id.(principal.AgentIdentity); isAgent {
+			return items, nil
+		}
+	}
+	if _, isAgent := identity.(principal.AgentIdentity); isAgent {
+		return items, nil
+	}
 	out := make([]store.Agent, 0, len(items))
 	for i := range items {
 		if d.authz.CheckAccess(ctx, identity, authz.AgentResource(&items[i]), authzkernel.ActionRead).Allowed {
@@ -345,6 +357,9 @@ func (d *fakeDeps) InvalidateActAsCache(saEmail string) {
 		return
 	}
 	d.wiRoleMembers.Invalidate(saEmail)
+	if c, ok := d.saAssignChecker.(*gcpclient.CachedCallerPermissionChecker); ok && c != nil {
+		c.InvalidateForSA(saEmail)
+	}
 }
 
 func (d *fakeDeps) HubSAEmail() string {
