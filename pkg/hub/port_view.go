@@ -224,20 +224,6 @@ func writePortViewInvalid(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, portViewInvalidBody)
 }
 
-// setPortViewResponseHeaders sets the hub's headers of every answer on the
-// page view route: Content-Security-Policy, X-Content-Type-Options,
-// Referrer-Policy and Access-Control-Allow-Origin, and removes
-// Access-Control-Allow-Credentials. A proxied app's values for these
-// headers are dropped (portViewModifyResponse), so each is sent once.
-func setPortViewResponseHeaders(w http.ResponseWriter) {
-	h := w.Header()
-	h.Set("Content-Security-Policy", untrustedContentSandboxCSP)
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Access-Control-Allow-Origin", "*")
-	h.Del("Access-Control-Allow-Credentials")
-}
-
 // handlePortView serves ANY /api/v1/portview/<capability>/<path>.
 //
 // Order of the checks (each one's position matters):
@@ -609,16 +595,4 @@ func portLinkSubpath(escPath string) (string, bool) {
 		return "", false
 	}
 	return segs[8], true
-}
-
-// portViewModifyResponse applies the page view rules to the headers of a
-// proxied app response, after the shared ones (stripFromProxyResponse):
-// the app's Referrer-Policy is dropped, because the hub sets its own on
-// every page view answer (setPortViewResponseHeaders), and a response
-// without Cache-Control gets "private".
-func portViewModifyResponse(h http.Header) {
-	h.Del("Referrer-Policy")
-	if h.Get("Cache-Control") == "" {
-		h.Set("Cache-Control", "private")
-	}
 }
