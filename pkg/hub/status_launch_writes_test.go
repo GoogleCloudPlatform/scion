@@ -39,7 +39,8 @@ import (
 // (ptone/scion#5385): a reincarnation claimed in between still keeps the
 // heartbeat from storing the old run's phase and exit fields, because the
 // handler marks the write GuardReincarnation and the store re-checks the
-// guard on the row it locks. The container status still applies.
+// guard on the row it locks. The container status and last_seen update still
+// apply.
 func TestHeartbeat_ReincarnationStartedAfterRead(t *testing.T) {
 	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *reincarnateBeforeStatusStore {
 		return &reincarnateBeforeStatusStore{Store: inner, fault: f, t: t}
@@ -47,6 +48,10 @@ func TestHeartbeat_ReincarnationStartedAfterRead(t *testing.T) {
 	broker, project := newQuotaTestBrokerAndProject(t, s, "hb-reinc-race")
 	agent := newQuotaTestAgent(t, s, broker, project, "hb-reinc-race-agent", state.PhaseRunning)
 	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWorking)}))
+	before, err := s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	require.False(t, before.LastSeen.IsZero(), "setup: last_seen must be recorded before the heartbeat")
+	time.Sleep(2 * time.Millisecond)
 	fault.Arm()
 
 	ec := 1
@@ -71,6 +76,7 @@ func TestHeartbeat_ReincarnationStartedAfterRead(t *testing.T) {
 	assert.Empty(t, after.ExitReason, "a heartbeat read before the reincarnation must not store an exit reason")
 	assert.Empty(t, after.Message, "a heartbeat read before the reincarnation must not store a message")
 	assert.Equal(t, "Exited (1)", after.ContainerStatus, "the unguarded field must be written")
+	assert.True(t, after.LastSeen.After(before.LastSeen), "the heartbeat's last_seen update must still apply")
 }
 
 // TestSyncStart_ReplacesFailedAsyncStartLaunchError covers a failed
@@ -255,6 +261,7 @@ func TestHeartbeat_KeptCreateGetsResolvedConfig(t *testing.T) {
 			} else {
 				assert.Empty(t, got.Template, "this heartbeat must not record a template")
 				assert.Empty(t, got.AppliedConfig.HarnessConfig, "this heartbeat must not record a harness config")
+				assert.Empty(t, got.AppliedConfig.HarnessConfigSource, "this heartbeat must not record a harness config source")
 				assert.Empty(t, got.AppliedConfig.Image, "this heartbeat must not record an image")
 				assert.Equal(t, c.agentRuntime, got.Runtime, "this heartbeat must not record a runtime")
 			}
