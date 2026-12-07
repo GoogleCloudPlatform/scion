@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 // validatePublicURLRequest checks the server.hub.public_url a settings
@@ -178,6 +179,33 @@ func publicURLInEffectDoc(doc json.RawMessage, saved, operator string) json.RawM
 		return doc
 	}
 	return out
+}
+
+// endpointURLForAudit returns an endpoint URL value (public_url or content_url)
+// as its audit record and the audit's log line show it: the scheme, host and
+// port of what urlredact.HostAndPath keeps (no user info, query or fragment),
+// with the path dropped too, since a valid endpoint URL is a bare origin; or
+// urlredact.Mask when HostAndPath cannot show the value (it does not parse,
+// or holds an '@' it cannot delimit) or when the value is not an http or
+// https URL with a host (a scheme-less, opaque or "word:rest" value): only
+// http and https origins are shown; anything else is the mask. A stored
+// value that was never validated, such as a hand-edited settings file or row,
+// is never recorded raw. Because the summary drops parts of the value, equal
+// before and after summaries can still describe a real change.
+func endpointURLForAudit(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, ok := urlredact.HostAndPath(raw)
+	if !ok {
+		return urlredact.Mask
+	}
+	// url.Parse already lower-cases the scheme; ToLower keeps this rule independent of that.
+	if scheme := strings.ToLower(u.Scheme); (scheme != "http" && scheme != "https") || u.Host == "" {
+		return urlredact.Mask
+	}
+	u.Path, u.RawPath, u.Opaque = "", "", ""
+	return u.String()
 }
 
 // auditEndpointURLChange records a change to a stored endpoint URL setting

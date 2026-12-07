@@ -417,7 +417,7 @@ func (s *Server) handleAdminServerConfigSectionReset(w http.ResponseWriter, r *h
 	endpointAudits := &endpointURLAudits{s: s, ctx: r.Context(), surface: gcpIAMSurfaceReset}
 	if sectionName == "endpoints" {
 		if publicURLBefore := storedManagedPublicURL(ops); publicURLBefore != "" {
-			if err := endpointAudits.record(config.PublicURLKey, publicURLBefore, ""); err != nil {
+			if err := endpointAudits.record(config.PublicURLKey, endpointURLForAudit(publicURLBefore), ""); err != nil {
 				slog.Error("Failed to record public URL change", "error", err)
 				writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 					"Failed to reset section", nil)
