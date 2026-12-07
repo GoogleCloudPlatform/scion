@@ -288,7 +288,7 @@ func gcpAccountID(saEmail string) string {
 // one member was in it, each member is granted on its own, so one bad
 // target (for example a pool that does not exist) does not block the
 // others.
-func (s *Server) grantWorkloadIdentityBestEffort(ctx context.Context, saEmail string, plan workloadIdentityMintPlan) []api.WorkloadIdentityBinding {
+func (s *gcpService) grantWorkloadIdentityBestEffort(ctx context.Context, saEmail string, plan workloadIdentityMintPlan) []api.WorkloadIdentityBinding {
 	ksa := gcpAccountID(saEmail)
 	out := make([]api.WorkloadIdentityBinding, 0, len(plan.targets)+len(plan.missing))
 	members := make([]string, 0, len(plan.targets))
@@ -350,10 +350,14 @@ func (s *Server) grantWorkloadIdentityBestEffort(ctx context.Context, saEmail st
 // Any write attempt (success or failure) invalidates saEmail's cached
 // Workload Identity role-members entry so a partial write cannot leave a
 // stale set cached.
-func (s *Server) addWorkloadIdentityMembers(ctx context.Context, saEmail string, members []string) error {
-	defer s.wiRoleMembersCache.invalidate(saEmail)
+func (s *gcpService) addWorkloadIdentityMembers(ctx context.Context, saEmail string, members []string) error {
+	if s == nil || s.d == nil || s.d.IAMAdmin() == nil {
+		return errGCPServiceUnavailable
+	}
+	defer s.d.WIRoleMembers().invalidate(saEmail)
+	admin := s.d.IAMAdmin()
 	op := func() error {
-		return s.gcpIAMAdmin.AddRoleMembers(ctx, saEmail, roleWorkloadIdentityUser, members)
+		return admin.AddRoleMembers(ctx, saEmail, roleWorkloadIdentityUser, members)
 	}
 	err := retryIAMGrant(ctx, op)
 	if err != nil && isIAMPolicyConflict(err) {
@@ -440,9 +444,12 @@ func isIAMPolicyConflict(err error) bool {
 // project-scoped mint when the experiment is on (the plan over the project's
 // provider brokers, then the grant) and returns a mapping-warning view that
 // reuses the provider broker list it loaded.
-func (s *Server) projectWorkloadIdentityBindings(ctx context.Context, projectID, saEmail string) ([]api.WorkloadIdentityBinding, func() projectSAMappingView) {
-	s.wiRoleMembersCache.invalidate(saEmail)
-	if !s.experimentEnabled(experiments.K8sWorkloadIdentitySetup) {
+func (s *gcpService) projectWorkloadIdentityBindings(ctx context.Context, projectID, saEmail string) ([]api.WorkloadIdentityBinding, func() projectSAMappingView) {
+	if s == nil || s.d == nil {
+		return nil, func() projectSAMappingView { return projectSAMappingView{} }
+	}
+	s.d.WIRoleMembers().invalidate(saEmail)
+	if !s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup) {
 		return nil, func() projectSAMappingView { return s.projectSAMappings(ctx, projectID) }
 	}
 	brokers, complete := s.projectProviderBrokers(ctx, projectID)
@@ -466,9 +473,12 @@ func (s *Server) projectWorkloadIdentityBindings(ctx context.Context, projectID,
 // hub-scoped mint when the experiment is on (the plan over every Runtime
 // Broker on the hub, then the grant; design §3.4) and returns a
 // mapping-warning view that reuses a complete broker walk.
-func (s *Server) hubWorkloadIdentityBindings(ctx context.Context, saEmail string) ([]api.WorkloadIdentityBinding, func() projectSAMappingView) {
-	s.wiRoleMembersCache.invalidate(saEmail)
-	if !s.experimentEnabled(experiments.K8sWorkloadIdentitySetup) {
+func (s *gcpService) hubWorkloadIdentityBindings(ctx context.Context, saEmail string) ([]api.WorkloadIdentityBinding, func() projectSAMappingView) {
+	if s == nil || s.d == nil {
+		return nil, func() projectSAMappingView { return projectSAMappingView{} }
+	}
+	s.d.WIRoleMembers().invalidate(saEmail)
+	if !s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup) {
 		return nil, func() projectSAMappingView { return s.hubSAMappings(ctx) }
 	}
 	brokers, complete := s.hubRuntimeBrokers(ctx)
@@ -492,8 +502,12 @@ func (s *Server) hubWorkloadIdentityBindings(ctx context.Context, saEmail string
 // bound entry as a success naming the granted IAM member, and any other as
 // a failure whose reason names the reason code and the member (or the
 // runtime targets with no pool).
-func (s *Server) logWorkloadIdentityBindingsAudit(ctx context.Context, projectID string, sa *store.GCPServiceAccount, bindings []api.WorkloadIdentityBinding) {
-	if s.auditLogger == nil {
+func (s *gcpService) logWorkloadIdentityBindingsAudit(ctx context.Context, projectID string, sa *store.GCPServiceAccount, bindings []api.WorkloadIdentityBinding) {
+	if s == nil || s.d == nil {
+		return
+	}
+	sink := s.d.Audit()
+	if sink == nil {
 		return
 	}
 	for _, b := range bindings {
@@ -506,7 +520,7 @@ func (s *Server) logWorkloadIdentityBindingsAudit(ctx context.Context, projectID
 			}
 			reason = b.Reason + " " + target
 		}
-		_ = s.auditLogger.LogGCPTokenEvent(ctx, &GCPTokenEvent{
+		_ = sink.LogGCPTokenEvent(ctx, &GCPTokenEvent{
 			EventType:           GCPTokenEventWIBinding,
 			ProjectID:           projectID,
 			ServiceAccountEmail: sa.Email,

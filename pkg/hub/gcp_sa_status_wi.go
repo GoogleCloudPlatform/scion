@@ -130,6 +130,9 @@ func wiCacheKey(saEmail string) string {
 }
 
 func (c *wiRoleMembersCache) get(saEmail string, now time.Time) (map[string]bool, bool) {
+	if c == nil {
+		return nil, false
+	}
 	key := wiCacheKey(saEmail)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -144,6 +147,9 @@ func (c *wiRoleMembersCache) get(saEmail string, now time.Time) (map[string]bool
 }
 
 func (c *wiRoleMembersCache) put(saEmail string, members map[string]bool, now time.Time) {
+	if c == nil {
+		return
+	}
 	key := wiCacheKey(saEmail)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -176,6 +182,9 @@ func (c *wiRoleMembersCache) put(saEmail string, members map[string]bool, now ti
 }
 
 func (c *wiRoleMembersCache) invalidate(saEmail string) {
+	if c == nil {
+		return
+	}
 	key := wiCacheKey(saEmail)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -183,6 +192,9 @@ func (c *wiRoleMembersCache) invalidate(saEmail string) {
 }
 
 func (c *wiRoleMembersCache) clear() {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries = nil
@@ -192,17 +204,18 @@ func (c *wiRoleMembersCache) clear() {
 // roles/iam.workloadIdentityUser on saEmail, reusing a cached result for up to
 // gcpSAWIBindingCacheTTL. Failed reads are never cached, and expired entries
 // are never served.
-func (s *Server) cachedWorkloadIdentityMembers(ctx context.Context, saEmail string) (map[string]bool, error) {
-	if s.gcpIAMAdmin == nil {
+func (s *gcpService) cachedWorkloadIdentityMembers(ctx context.Context, saEmail string) (map[string]bool, error) {
+	if s == nil || s.d == nil || s.d.IAMAdmin() == nil {
 		return nil, errors.New("GCP IAM admin client is not configured")
 	}
+	cache := s.d.WIRoleMembers()
 	now := gcpSAWIBindingNow()
-	if cached, ok := s.wiRoleMembersCache.get(saEmail, now); ok {
+	if cached, ok := cache.get(saEmail, now); ok {
 		return cached, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, gcpSAWIBindingReadTimeout)
 	defer cancel()
-	list, err := s.gcpIAMAdmin.RoleMembers(readCtx, saEmail, roleWorkloadIdentityUser)
+	list, err := s.d.IAMAdmin().RoleMembers(readCtx, saEmail, roleWorkloadIdentityUser)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +223,7 @@ func (s *Server) cachedWorkloadIdentityMembers(ctx context.Context, saEmail stri
 	for _, m := range list {
 		set[m] = true
 	}
-	s.wiRoleMembersCache.put(saEmail, set, gcpSAWIBindingNow())
+	cache.put(saEmail, set, gcpSAWIBindingNow())
 	return set, nil
 }
 
@@ -299,7 +312,7 @@ func validStoredWITarget(t store.WorkloadIdentityTarget) (store.WorkloadIdentity
 // evaluateWorkloadIdentityStatus computes WorkloadIdentityBinding for the
 // status view and populates WorkloadIdentityBinding on each entry of mappings
 // (called only when hub.k8s_workload_identity_setup is enabled).
-func (s *Server) evaluateWorkloadIdentityStatus(
+func (s *gcpService) evaluateWorkloadIdentityStatus(
 	ctx context.Context,
 	sa *store.GCPServiceAccount,
 	brokers []*store.RuntimeBroker,
@@ -454,7 +467,7 @@ func (s *Server) evaluateWorkloadIdentityStatus(
 		return dispatchTargets[i].KSA < dispatchTargets[j].KSA
 	})
 
-	if s.gcpIAMAdmin == nil {
+	if s == nil || s.d == nil || s.d.IAMAdmin() == nil {
 		setProfileBindingsUnknown(mappings, profileTargets, brokerByID, GCPSABindingReasonIAMClientUnconfigured)
 		return GCPServiceAccountBinding{
 			State:  GCPSABindingUnknown,

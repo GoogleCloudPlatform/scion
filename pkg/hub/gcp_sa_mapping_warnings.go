@@ -147,7 +147,7 @@ func (p kubernetesProfileMappings) label() string {
 // provider broker of projectID with their mappings, in provider then profile
 // order. Errors reading providers or brokers are logged and skipped: the
 // result feeds warnings and a read-only view only.
-func (s *Server) projectKubernetesProfileMappings(ctx context.Context, projectID string) []kubernetesProfileMappings {
+func (s *gcpService) projectKubernetesProfileMappings(ctx context.Context, projectID string) []kubernetesProfileMappings {
 	brokers, _ := s.projectProviderBrokers(ctx, projectID)
 	return s.brokerKubernetesProfileMappings(brokers)
 }
@@ -157,8 +157,12 @@ func (s *Server) projectKubernetesProfileMappings(ctx context.Context, projectID
 // list or any provider's broker could not be read, so the result may miss
 // a broker. Errors are logged and skipped: callers use the result for
 // warnings and read-only views only.
-func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (brokers []*store.RuntimeBroker, complete bool) {
-	providers, err := s.store.GetProjectProviders(ctx, projectID)
+func (s *gcpService) projectProviderBrokers(ctx context.Context, projectID string) (brokers []*store.RuntimeBroker, complete bool) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		return nil, false
+	}
+	st := s.d.Store()
+	providers, err := st.GetProjectProviders(ctx, projectID)
 	if err != nil {
 		slog.Debug("SA mapping warning: listing project providers failed", "project_id", projectID, "error", err)
 		return nil, false
@@ -166,7 +170,7 @@ func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (
 	complete = true
 	brokers = make([]*store.RuntimeBroker, 0, len(providers))
 	for _, provider := range providers {
-		broker, err := s.store.GetRuntimeBroker(ctx, provider.BrokerID)
+		broker, err := st.GetRuntimeBroker(ctx, provider.BrokerID)
 		if err != nil || broker == nil {
 			slog.Debug("SA mapping warning: provider broker unavailable", "project_id", projectID, "broker", provider.BrokerID, "error", err)
 			complete = false
@@ -184,11 +188,14 @@ func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (
 // A broker with no profiles contributes nothing. This includes flat
 // Runtime Broker rows, which never persist profiles (see the flat Runtime
 // Brokers contract), so they are never read as "nothing mapped".
-func (s *Server) brokerKubernetesProfileMappings(brokers []*store.RuntimeBroker) []kubernetesProfileMappings {
+func (s *gcpService) brokerKubernetesProfileMappings(brokers []*store.RuntimeBroker) []kubernetesProfileMappings {
 	var out []kubernetesProfileMappings
-	embeddedState := s.embeddedBrokerSnapshot()
+	var embeddedState EmbeddedBrokerView
+	if s != nil && s.d != nil {
+		embeddedState = s.d.EmbeddedBrokerSnapshot()
+	}
 	for _, broker := range brokers {
-		embedded := embeddedState.has(broker.ID)
+		embedded := embeddedState.Has(broker.ID)
 		// The embedded broker's live settings, loaded at most once and only
 		// when a profile that could be Kubernetes is reached.
 		var live *config.VersionedSettings
@@ -293,7 +300,7 @@ func storedProfileSAEntries(p store.BrokerProfile) map[string]store.BrokerProfil
 
 // projectSAMappings aggregates projectKubernetesProfileMappings for the
 // warnings.
-func (s *Server) projectSAMappings(ctx context.Context, projectID string) projectSAMappingView {
+func (s *gcpService) projectSAMappings(ctx context.Context, projectID string) projectSAMappingView {
 	return projectSAMappingViewFrom(s.projectKubernetesProfileMappings(ctx, projectID))
 }
 
@@ -349,8 +356,15 @@ var hubSAMappingNow = time.Now
 // each walk, which is harmless for an advisory view. A failed listing is
 // not cached: the last good view answers instead, or the partial view when
 // none has loaded yet.
-func (s *Server) hubSAMappings(ctx context.Context) projectSAMappingView {
-	c := &s.hubSAMappingCache
+func (s *gcpService) hubSAMappings(ctx context.Context) projectSAMappingView {
+	if s == nil || s.d == nil {
+		return mappingViewFrom("this hub", nil)
+	}
+	c := s.d.HubSAMappingCache()
+	if c == nil {
+		view, _ := s.loadHubSAMappings(ctx)
+		return view
+	}
 	c.mu.Lock()
 	if hubSAMappingNow().Before(c.expires) {
 		view := c.view
@@ -376,11 +390,15 @@ func (s *Server) hubSAMappings(ctx context.Context) projectSAMappingView {
 // hubRuntimeBrokers returns every Runtime Broker on the hub, paged by
 // hubSAMappingBrokerPageSize. complete is false when a listing page failed;
 // the brokers read before the failure are still returned.
-func (s *Server) hubRuntimeBrokers(ctx context.Context) (brokers []*store.RuntimeBroker, complete bool) {
+func (s *gcpService) hubRuntimeBrokers(ctx context.Context) (brokers []*store.RuntimeBroker, complete bool) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		return nil, false
+	}
+	st := s.d.Store()
 	complete = true
 	cursor := ""
 	for {
-		page, err := s.store.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{},
+		page, err := st.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{},
 			store.ListOptions{Limit: hubSAMappingBrokerPageSize, Cursor: cursor, SkipTotalCount: true})
 		if err != nil {
 			slog.Debug("SA mapping warning: listing hub brokers failed", "error", err)
@@ -400,7 +418,7 @@ func (s *Server) hubRuntimeBrokers(ctx context.Context) (brokers []*store.Runtim
 
 // loadHubSAMappings walks every broker on the hub. ok is false when a
 // listing page failed; the partial view is still returned for this call.
-func (s *Server) loadHubSAMappings(ctx context.Context) (projectSAMappingView, bool) {
+func (s *gcpService) loadHubSAMappings(ctx context.Context) (projectSAMappingView, bool) {
 	brokers, ok := s.hubRuntimeBrokers(ctx)
 	return mappingViewFrom("this hub", s.brokerKubernetesProfileMappings(brokers)), ok
 }
@@ -468,17 +486,19 @@ func (v projectSAMappingView) warningFor(gsaEmail string) string {
 // project maps and at least one has decided not_mapped (saMappingCheck.warns).
 // The first warning also lists the profiles checked, so the set is not
 // repeated per account. Nil when there is nothing to warn about.
-func (s *Server) projectSAMappingWarnings(ctx context.Context, projectID string, sas ...*store.GCPServiceAccount) []string {
+func (s *gcpService) projectSAMappingWarnings(ctx context.Context, projectID string, sas ...*store.GCPServiceAccount) []string {
+	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	return projectSAMappingWarningsFromWithExperiment(projectID,
-		s.experimentEnabled(experiments.K8sWorkloadIdentitySetup),
+		expOn,
 		func() projectSAMappingView { return s.projectSAMappings(ctx, projectID) }, sas...)
 }
 
 // projectSAMappingWarningsFrom is projectSAMappingWarnings with the view
 // supplied by the caller, so a handler that already read the profiles does
 // not read them again. view is called only when an account needs checking.
-func (s *Server) projectSAMappingWarningsFrom(projectID string, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
-	return projectSAMappingWarningsFromWithExperiment(projectID, s.experimentEnabled(experiments.K8sWorkloadIdentitySetup), view, sas...)
+func (s *gcpService) projectSAMappingWarningsFrom(projectID string, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
+	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
+	return projectSAMappingWarningsFromWithExperiment(projectID, expOn, view, sas...)
 }
 
 func projectSAMappingWarningsFromWithExperiment(projectID string, expOn bool, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
@@ -502,15 +522,16 @@ func projectSAMappingWarningsFromWithExperiment(projectID string, expOn bool, vi
 // decided not_mapped (saMappingCheck.warns), for the hub-scope
 // routes, which have no project to narrow the brokers to. Project-scoped
 // accounts are skipped. Nil when there is nothing to warn about.
-func (s *Server) hubSAMappingWarnings(ctx context.Context, sas ...*store.GCPServiceAccount) []string {
+func (s *gcpService) hubSAMappingWarnings(ctx context.Context, sas ...*store.GCPServiceAccount) []string {
 	return s.hubSAMappingWarningsFrom(func() projectSAMappingView { return s.hubSAMappings(ctx) }, sas...)
 }
 
 // hubSAMappingWarningsFrom is hubSAMappingWarnings with the view supplied by
 // the caller, so a handler that already walked the brokers does not walk them
 // again. view is called only when an account needs checking.
-func (s *Server) hubSAMappingWarningsFrom(view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
-	return hubSAMappingWarningsFromWithExperiment(s.experimentEnabled(experiments.K8sWorkloadIdentitySetup), view, sas...)
+func (s *gcpService) hubSAMappingWarningsFrom(view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
+	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
+	return hubSAMappingWarningsFromWithExperiment(expOn, view, sas...)
 }
 
 func hubSAMappingWarningsFromWithExperiment(expOn bool, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
@@ -551,7 +572,7 @@ func (v projectSAMappingView) warningsAtWithExperiment(sas []*store.GCPServiceAc
 // verificationWarnings is the mapping warning for the verify routes: the
 // project's when a project route verified sa, and for a hub-scoped account
 // verified through the parentless route (projectID ""), the hub's.
-func (s *Server) verificationWarnings(ctx context.Context, projectID string, sa *store.GCPServiceAccount) []string {
+func (s *gcpService) verificationWarnings(ctx context.Context, projectID string, sa *store.GCPServiceAccount) []string {
 	if projectID == "" {
 		return s.hubSAMappingWarnings(ctx, sa)
 	}

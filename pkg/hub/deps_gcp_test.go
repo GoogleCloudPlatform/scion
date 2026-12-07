@@ -21,6 +21,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -49,20 +53,79 @@ func (*stubGCPIAMAdminForDepsTest) RoleMembers(context.Context, string, string) 
 	return nil, nil
 }
 
+type stubGCPTokenGenForDepsTest struct {
+	email string
+}
+
+func (g *stubGCPTokenGenForDepsTest) GenerateAccessToken(context.Context, string, []string) (*gcpclient.GCPAccessToken, error) {
+	return nil, nil
+}
+
+func (g *stubGCPTokenGenForDepsTest) GenerateIDToken(context.Context, string, string) (*gcpclient.GCPIDToken, error) {
+	return nil, nil
+}
+
+func (g *stubGCPTokenGenForDepsTest) VerifyImpersonation(context.Context, string) error {
+	return nil
+}
+
+func (g *stubGCPTokenGenForDepsTest) ServiceAccountEmail() string {
+	return g.email
+}
+
 func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
+	ctx := context.Background()
 	srv := &Server{}
 	deps := gcpDeps{s: srv}
 
 	// Nil *Server and unset fields must return untyped nil interfaces (never typed nil)
-	// and zero-value config.
+	// and zero-value config/views.
 	nilDeps := gcpDeps{s: nil}
 	assert.True(t, nilDeps.Store() == nil, "nil *Server Store() must be untyped nil")
+	assert.True(t, nilDeps.Authz() == nil, "nil *Server Authz() must be untyped nil")
+	assert.Equal(t, baseDeps{}, nilDeps.Callers())
 	assert.True(t, nilDeps.IAMAdmin() == nil, "nil *Server IAMAdmin() must be untyped nil")
 	assert.Equal(t, GCPConfig{}, nilDeps.Config())
+	assert.False(t, nilDeps.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup))
+	assert.True(t, nilDeps.Audit() == nil, "nil *Server Audit() must be untyped nil")
+	assert.Equal(t, GCPAuditActor{}, nilDeps.AuditActor(ctx))
+	assert.Equal(t, "", nilDeps.HubSAEmail())
+	assert.Equal(t, "", nilDeps.SAAssignCheckMode())
+	assert.Equal(t, EmbeddedBrokerView{}, nilDeps.EmbeddedBrokerSnapshot())
+	assert.Equal(t, opsettings.AgentDefaultsSettings{}, nilDeps.HubAgentDefaults())
+	assert.Nil(t, nilDeps.WIRoleMembers())
+	assert.Nil(t, nilDeps.HubSAMappingCache())
 
+	// Nil *Server fail-closed helpers.
+	wNilAuth := httptest.NewRecorder()
+	assert.False(t, nilDeps.Authorize(wNilAuth, httptest.NewRequest(http.MethodGet, "/", nil), Resource{Type: "project", ID: "p1"}, ActionRead))
+	assert.Equal(t, http.StatusForbidden, wNilAuth.Code)
+
+	wNilSA := httptest.NewRecorder()
+	assert.False(t, nilDeps.AuthorizeGCPServiceAccount(wNilSA, httptest.NewRequest(http.MethodGet, "/", nil), &store.GCPServiceAccount{ID: "sa-1"}, ActionRead))
+	assert.Equal(t, http.StatusForbidden, wNilSA.Code)
+
+	_, err := nilDeps.ReadableAgentRows(ctx, nil, nil)
+	require.Error(t, err)
+
+	id, b, err, ok := nilDeps.MatchProjectProviderBroker(ctx, nil, "b1")
+	assert.Empty(t, id)
+	assert.Nil(t, b)
+	assert.NoError(t, err)
+	assert.False(t, ok)
+
+	// Safe no-ops on nil *Server.
+	nilDeps.PublishProjectUpdated(ctx, &store.Project{ID: "p1"})
+	nilDeps.InvalidateActAsCache("sa@proj.iam.gserviceaccount.com")
+
+	// Unset fields on a non-nil *Server must also return untyped nil interfaces.
 	assert.True(t, deps.Store() == nil, "unset Server.store must return untyped nil")
+	assert.True(t, deps.Authz() == nil, "unset Server.authzService must return untyped nil")
 	assert.True(t, deps.IAMAdmin() == nil, "unset Server.gcpIAMAdmin must return untyped nil")
+	assert.True(t, deps.Audit() == nil, "unset Server.auditLogger must return untyped nil")
 	assert.Equal(t, GCPConfig{}, deps.Config())
+	assert.Same(t, &srv.wiRoleMembersCache, deps.WIRoleMembers())
+	assert.Same(t, &srv.hubSAMappingCache, deps.HubSAMappingCache())
 
 	// Store() reads Server.store without snapshotting; verify distinct stores
 	// without reassigning srv.store (check-hub-store-reassign).
@@ -71,8 +134,26 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Same(t, st1, gcpDeps{s: &Server{store: st1}}.Store())
 	assert.Same(t, st2, gcpDeps{s: &Server{store: st2}}.Store())
 
-	// Live read-after-set: mutating *Server fields after constructing deps is
-	// observed immediately without snapshotting.
+	// Live read-after-set: Authz().
+	az1 := NewAuthzService(st1, nil)
+	az2 := NewAuthzService(st2, nil)
+	srv.authzService = az1
+	assert.Same(t, az1, deps.Authz())
+	srv.authzService = az2
+	assert.Same(t, az2, deps.Authz())
+	srv.authzService = nil
+	assert.True(t, deps.Authz() == nil, "clearing authzService must return untyped nil")
+	srv.authzService = az1
+
+	// Live read-after-set: Audit().
+	log1 := NewLogAuditLogger("[Test1]", false)
+	srv.auditLogger = log1
+	require.True(t, deps.Audit() != nil)
+	srv.auditLogger = nil
+	assert.True(t, deps.Audit() == nil, "clearing auditLogger must return untyped nil")
+	srv.auditLogger = log1
+
+	// Live read-after-set: IAMAdmin().
 	admin1 := &stubGCPIAMAdminForDepsTest{}
 	admin2 := &stubGCPIAMAdminForDepsTest{}
 	srv.SetGCPServiceAccountAdmin(admin1)
@@ -83,6 +164,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.True(t, deps.IAMAdmin() == nil, "clearing gcpIAMAdmin must return untyped nil")
 	srv.SetGCPServiceAccountAdmin(admin1)
 
+	// Live read-after-set: Config().
 	srv.config.GCPProjectID = "proj-one"
 	srv.config.GCPMintCapGlobal = 42
 	srv.config.GCPMintCapPerProject = 7
@@ -101,23 +183,82 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		GCPMintCapPerProject: 15,
 	}, deps.Config())
 
+	// Live read-after-set: HubSAEmail(), SAAssignCheckMode(), HubAgentDefaults().
+	srv.SetGCPTokenGenerator(&stubGCPTokenGenForDepsTest{email: "hub-a@proj.iam.gserviceaccount.com"})
+	assert.Equal(t, "hub-a@proj.iam.gserviceaccount.com", deps.HubSAEmail())
+	srv.SetGCPTokenGenerator(&stubGCPTokenGenForDepsTest{email: "hub-b@proj.iam.gserviceaccount.com"})
+	assert.Equal(t, "hub-b@proj.iam.gserviceaccount.com", deps.HubSAEmail())
+
+	srv.saAssignCheckMode = SAAssignCheckOff
+	assert.Equal(t, SAAssignCheckOff, deps.SAAssignCheckMode())
+	srv.saAssignCheckMode = SAAssignCheckEnforce
+	assert.Equal(t, SAAssignCheckEnforce, deps.SAAssignCheckMode())
+
+	srv.config.AgentDefaults.DefaultRuntimeBroker = "broker-a"
+	assert.Equal(t, "broker-a", deps.HubAgentDefaults().DefaultRuntimeBroker)
+	srv.config.AgentDefaults.DefaultRuntimeBroker = "broker-b"
+	assert.Equal(t, "broker-b", deps.HubAgentDefaults().DefaultRuntimeBroker)
+
+	// Live read-after-set: EmbeddedBrokerSnapshot().
+	assert.False(t, deps.EmbeddedBrokerSnapshot().Has("emb-1"))
+	srv.SetEmbeddedBrokerID("emb-1")
+	snap := deps.EmbeddedBrokerSnapshot()
+	assert.True(t, snap.Has("emb-1"))
+	assert.False(t, snap.Has("other"))
+	srv.SetEmbeddedBrokerID("")
+	assert.False(t, deps.EmbeddedBrokerSnapshot().Has("emb-1"))
+
 	// F4: zero allocations on gcpDeps getters and (*Server).gcpSvc().
+	// (ExperimentEnabled delegates to Server.experimentEnabled ->
+	// Server.experimentsSnapshot, which allocates an empty Overrides map when
+	// operationalSettings is unset; all pure field/pointer/value forwarders
+	// below must be strictly 0 allocs.)
 	var (
-		gotStore store.Store
-		gotAdmin GCPServiceAccountAdmin
-		gotCfg   GCPConfig
-		gotSvc   gcpService
+		gotStore   store.Store
+		gotAuthz   gcpAuthz
+		gotCallers hubdeps.Callers
+		gotAdmin   gcpclient.GCPServiceAccountAdmin
+		gotCfg     GCPConfig
+		gotAudit   GCPAuditSink
+		gotActor   GCPAuditActor
+		gotHubSA   string
+		gotMode    string
+		gotEmb     EmbeddedBrokerView
+		gotDef     opsettings.AgentDefaultsSettings
+		gotWI      *wiRoleMembersCache
+		gotMap     *hubSAMappingViewCache
+		gotSvc     gcpService
 	)
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
+		gotAuthz = deps.Authz()
+		gotCallers = deps.Callers()
 		gotAdmin = deps.IAMAdmin()
 		gotCfg = deps.Config()
+		gotAudit = deps.Audit()
+		gotActor = deps.AuditActor(ctx)
+		gotHubSA = deps.HubSAEmail()
+		gotMode = deps.SAAssignCheckMode()
+		gotEmb = deps.EmbeddedBrokerSnapshot()
+		gotDef = deps.HubAgentDefaults()
+		gotWI = deps.WIRoleMembers()
+		gotMap = deps.HubSAMappingCache()
 		gotSvc = srv.gcpSvc()
 	})
 	assert.Equal(t, float64(0), allocs, "gcpDeps forwarders and gcpSvc() must be zero-alloc")
 	_ = gotStore
+	_ = gotAuthz
+	_ = gotCallers
 	_ = gotAdmin
 	_ = gotCfg
+	_ = gotAudit
+	_ = gotActor
+	_ = gotHubSA
+	_ = gotMode
+	_ = gotEmb
+	_ = gotDef
+	_ = gotWI
+	_ = gotMap
 	_ = gotSvc
 }
 
@@ -194,4 +335,42 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 			assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
 		})
 	}
+
+	// P2a SA lifecycle/status methods must also fail closed on nil receiver /
+	// nil deps / nil *Server.
+	ctx := context.Background()
+	sa := &store.GCPServiceAccount{ID: "sa-1", Email: "worker@proj.iam.gserviceaccount.com"}
+
+	t.Run("p2a_reserved_and_resolve_fail_closed", func(t *testing.T) {
+		_, _, _, err := (*gcpService)(nil).gcpServiceAccountEmailRefusal(ctx, sa.Email)
+		require.Error(t, err)
+		_, _, _, err = nilDepsSvc.gcpServiceAccountRefusal(ctx, sa)
+		require.Error(t, err)
+		_, err = (*gcpService)(nil).ScanReservedGCPServiceAccounts(ctx)
+		require.Error(t, err)
+		_, err = nilSrv.resolveGCPServiceAccountRef(ctx, "p1", "sa-1")
+		require.Error(t, err)
+
+		wHook := httptest.NewRecorder()
+		assert.True(t, nilSrv.refuseReservedHookExecutionIdentity(wHook, ctx, "sa-1"))
+		assert.Equal(t, http.StatusServiceUnavailable, wHook.Code)
+	})
+
+	t.Run("p2a_status_remove_assign_fail_closed", func(t *testing.T) {
+		wStatus := httptest.NewRecorder()
+		(*gcpService)(nil).getGCPServiceAccountStatus(wStatus, req, "p1", "sa-1")
+		assert.Equal(t, http.StatusServiceUnavailable, wStatus.Code)
+
+		wRemove := httptest.NewRecorder()
+		nilDepsSvc.removeGCPServiceAccount(wRemove, req, sa)
+		assert.Equal(t, http.StatusServiceUnavailable, wRemove.Code)
+
+		wAssign := httptest.NewRecorder()
+		assert.False(t, (*gcpService)(nil).authorizeAssignStatus(wAssign, req, "p1"))
+		assert.Equal(t, http.StatusServiceUnavailable, wAssign.Code)
+
+		agents := (*gcpService)(nil).gcpServiceAccountAgents(ctx, "p1", "sa-1")
+		assert.Empty(t, agents.Names)
+		assert.Zero(t, agents.Count)
+	})
 }

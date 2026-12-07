@@ -41,6 +41,9 @@ import (
 //     containers), type aliases/definitions wrapping gcpService, struct
 //     embeddings of gcpService, and direct writes to the unexported .d field on
 //     gcpService values are forbidden outside pkg/hub/gcp_service_deps.go:newGCPService.
+//   - (c) gcpDeps.Callers (and gcpDeps.Classifier if declared) in
+//     pkg/hub/deps_gcp.go must return baseDeps{} and nothing else (design §3.3.1),
+//     so gcpService always uses hub's exact caller/identity classification.
 func TestGCPDepsGuard(t *testing.T) {
 	root := gcpGuardFindRepoRoot(t)
 
@@ -55,6 +58,7 @@ func TestGCPDepsGuard(t *testing.T) {
 	for _, key := range []string{
 		"newGCPService@pkg/hub/deps_gcp.go:(*Server).gcpSvc",
 		"gcpServiceLit@pkg/hub/gcp_service_deps.go:newGCPService",
+		"baseDepsReturn@pkg/hub/deps_gcp.go:(gcpDeps).Callers",
 	} {
 		if observed[key] == 0 {
 			violations = append(violations, "expected gcp deps guard to observe "+key+", found 0")
@@ -71,6 +75,7 @@ func TestGCPDepsGuard(t *testing.T) {
 			"pkg/hub/gcp_service_deps.go": `package hub
 type gcpServiceDeps interface {
 	Store() any
+	Callers() any
 	IAMAdmin() any
 	Config() int
 }
@@ -81,6 +86,7 @@ func newGCPService(d gcpServiceDeps) gcpService { return gcpService{d: d} }
 type gcpDeps struct { s *Server }
 var _ gcpServiceDeps = gcpDeps{}
 func (d gcpDeps) Store() any { return nil }
+func (d gcpDeps) Callers() any { return baseDeps{} }
 func (d gcpDeps) IAMAdmin() any { return nil }
 func (d gcpDeps) Config() int { return 0 }
 func (s *Server) gcpSvc() gcpService { return newGCPService(gcpDeps{s: s}) }
@@ -127,6 +133,7 @@ func setOther() {
 					"pkg/hub/rogue_gcp_deps.go": `package hub
 type rogueGCPDeps struct{}
 func (rogueGCPDeps) Store() any { return nil }
+func (rogueGCPDeps) Callers() any { return baseDeps{} }
 func (rogueGCPDeps) IAMAdmin() any { return nil }
 func (rogueGCPDeps) Config() int { return 0 }
 `,
@@ -139,6 +146,7 @@ func (rogueGCPDeps) Config() int { return 0 }
 					"pkg/other/rogue_gcp_deps.go": `package other
 type rogueGCPDeps struct{}
 func (rogueGCPDeps) Store() any { return nil }
+func (rogueGCPDeps) Callers() any { return nil }
 func (rogueGCPDeps) IAMAdmin() any { return nil }
 func (rogueGCPDeps) Config() int { return 0 }
 `,
@@ -272,6 +280,34 @@ func rogue(other *Server) gcpService {
 	return map[string]gcpService{"k": {d: gcpDeps{s: other}}}["k"]
 }
 `,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_planted_callers_returns_nil",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_gcp.go": strings.Replace(validBase["pkg/hub/deps_gcp.go"], "return baseDeps{}", "return nil", 1),
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_planted_callers_returns_custom_struct",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_gcp.go": strings.Replace(validBase["pkg/hub/deps_gcp.go"], "return baseDeps{}", "return customCallers{}", 1),
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_planted_callers_returns_non_empty_base_deps",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_gcp.go": strings.Replace(validBase["pkg/hub/deps_gcp.go"], "return baseDeps{}", "return baseDeps{s: d.s}", 1),
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_planted_classifier_returns_non_base_deps",
+				files: withOverlay(map[string]string{
+					"pkg/hub/deps_gcp.go": validBase["pkg/hub/deps_gcp.go"] + "\nfunc (d gcpDeps) Classifier() any { return nil }\n",
 				}),
 				wantErr: true,
 			},
@@ -437,6 +473,18 @@ func scanTreeForGCPDepsGuard(root string) ([]string, map[string]int, int, error)
 								inv.methods[recvName] = make(map[string]bool)
 							}
 							inv.methods[recvName][d.Name.Name] = true
+						}
+						if displayPath == "pkg/hub/deps_gcp.go" && recvName == "gcpDeps" &&
+							(d.Name.Name == "Callers" || d.Name.Name == "Classifier") {
+							if gcpGuardReturnsOnlyEmptyBaseDeps(d) {
+								observed["baseDepsReturn@"+displayPath+":"+enclosing]++
+							} else {
+								pos := fset.Position(d.Pos())
+								violations = append(violations, fmt.Sprintf(
+									"%s:%d: %s must return baseDeps{} and nothing else (design §3.3.1)",
+									displayPath, pos.Line, enclosing,
+								))
+							}
 						}
 					}
 					if d.Name.Name == "newGCPService" && displayPath != "pkg/hub/gcp_service_deps.go" {
@@ -784,6 +832,24 @@ func checkGCPNewRef(
 		"%s:%d: newGCPService referenced in %s (only pkg/hub/deps_gcp.go:(*Server).gcpSvc is permitted)",
 		displayPath, pos.Line, where,
 	))
+}
+
+// gcpGuardReturnsOnlyEmptyBaseDeps reports whether fn has a single-statement
+// body `return baseDeps{}` with no fields and no other statements.
+func gcpGuardReturnsOnlyEmptyBaseDeps(fn *ast.FuncDecl) bool {
+	if fn == nil || fn.Body == nil || len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	lit, ok := ret.Results[0].(*ast.CompositeLit)
+	if !ok || len(lit.Elts) != 0 {
+		return false
+	}
+	id, ok := lit.Type.(*ast.Ident)
+	return ok && id.Name == "baseDeps"
 }
 
 func gcpGuardEmbeddedName(expr ast.Expr) string {

@@ -117,24 +117,17 @@ func gcpServiceAccountAuditLevel(e *GCPServiceAccountAuditEvent) slog.Level {
 	return slog.LevelWarn
 }
 
-// LogGCPServiceAccountEvent logs a registry audit event. A nil receiver is
-// safe (see LogMaterialSelectionEvent for why that matters).
-func (l *LogAuditLogger) LogGCPServiceAccountEvent(ctx context.Context, e *GCPServiceAccountAuditEvent) error {
-	if l == nil || e == nil {
-		return nil
-	}
-	l.logger().LogAttrs(ctx, gcpServiceAccountAuditLevel(e), "GCP service account audit event", gcpServiceAccountAuditAttrs(e)...)
-	return nil
-}
-
 // logGCPServiceAccountAudit records one registry operation on sa by the
 // caller in ctx. Best effort: an audit sink error is logged, never returned,
 // matching the other log-based audit events.
-func (s *Server) logGCPServiceAccountAudit(ctx context.Context, eventType GCPServiceAccountAuditEventType, sa *store.GCPServiceAccount, success bool, outcome string, details map[string]string) {
+func (s *gcpService) logGCPServiceAccountAudit(ctx context.Context, eventType GCPServiceAccountAuditEventType, sa *store.GCPServiceAccount, success bool, outcome string, details map[string]string) {
 	if sa == nil {
 		return
 	}
-	actor := auditActorFromContext(ctx)
+	var actor GCPAuditActor
+	if s != nil && s.d != nil {
+		actor = s.d.AuditActor(ctx)
+	}
 	e := &GCPServiceAccountAuditEvent{
 		EventType:        eventType,
 		ActorKind:        actor.PrincipalKind,
@@ -150,11 +143,13 @@ func (s *Server) logGCPServiceAccountAudit(ctx context.Context, eventType GCPSer
 		Details:          details,
 		Timestamp:        time.Now(),
 	}
-	if a, ok := s.auditLogger.(gcpServiceAccountAuditor); ok {
-		if err := a.LogGCPServiceAccountEvent(ctx, e); err != nil {
-			slog.Warn("failed to write GCP service account audit event", "sa_id", sa.ID, "error", err)
+	if s != nil && s.d != nil {
+		if sink := s.d.Audit(); sink != nil {
+			if err := sink.LogGCPServiceAccountEvent(ctx, e); err != nil {
+				slog.Warn("failed to write GCP service account audit event", "sa_id", sa.ID, "error", err)
+			}
+			return
 		}
-		return
 	}
 	slog.Default().LogAttrs(ctx, gcpServiceAccountAuditLevel(e), "GCP service account audit event", gcpServiceAccountAuditAttrs(e)...)
 }
@@ -162,7 +157,7 @@ func (s *Server) logGCPServiceAccountAudit(ctx context.Context, eventType GCPSer
 // logGCPServiceAccountRegisterAudit records a successful registration (BYO
 // or mint). The verification state the registration ended in is recorded as
 // a detail, since registration auto-verifies.
-func (s *Server) logGCPServiceAccountRegisterAudit(ctx context.Context, sa *store.GCPServiceAccount) {
+func (s *gcpService) logGCPServiceAccountRegisterAudit(ctx context.Context, sa *store.GCPServiceAccount) {
 	if sa == nil {
 		return
 	}

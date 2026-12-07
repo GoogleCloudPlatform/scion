@@ -73,7 +73,8 @@ func (s *Server) handleProjectGCPServiceAccountByID(w http.ResponseWriter, r *ht
 	}
 
 	if action == "status" && r.Method == http.MethodGet {
-		s.getGCPServiceAccountStatus(w, r, projectID, saID)
+		svc := s.gcpSvc()
+		svc.getGCPServiceAccountStatus(w, r, projectID, saID)
 		return
 	}
 
@@ -440,7 +441,8 @@ func (s *Server) createGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	code, msg, refused, err := s.gcpServiceAccountEmailRefusal(r.Context(), req.Email)
+	gcpSvc := s.gcpSvc()
+	code, msg, refused, err := gcpSvc.gcpServiceAccountEmailRefusal(r.Context(), req.Email)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -482,7 +484,7 @@ func (s *Server) createGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 		verifyErr := s.gcpTokenGenerator.VerifyImpersonation(r.Context(), sa.Email)
 		if err := s.applyGCPVerificationResult(r.Context(), sa, verifyErr); err != nil {
 			// The row exists, so the registration happened; record it.
-			s.logGCPServiceAccountRegisterAudit(r.Context(), sa)
+			gcpSvc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
 			writeGCPVerificationPersistError(w, sa.ID)
 			return
 		}
@@ -495,9 +497,9 @@ func (s *Server) createGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
-	resp.Warnings = s.projectSAMappingWarnings(r.Context(), projectID, sa)
+	resp.Warnings = gcpSvc.projectSAMappingWarnings(r.Context(), projectID, sa)
 	resp.Warnings = s.withSAProjectAccessWarning(r.Context(), resp.Warnings, sa)
-	s.logGCPServiceAccountRegisterAudit(r.Context(), sa)
+	gcpSvc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
 
 	writeJSON(w, http.StatusCreated, resp)
 }
@@ -596,8 +598,9 @@ func (s *Server) listGCPServiceAccounts(w http.ResponseWriter, r *http.Request, 
 	includeHubScoped := r.URL.Query().Get("includeHubScoped") == "true"
 
 	// The assign status is opt-in and gated like the status view.
+	gcpSvc := s.gcpSvc()
 	assignReq := parseAssignStatusRequest(r)
-	if assignReq != nil && !s.authorizeAssignStatus(w, r, projectID) {
+	if assignReq != nil && !gcpSvc.authorizeAssignStatus(w, r, projectID) {
 		return
 	}
 
@@ -671,16 +674,16 @@ func (s *Server) listGCPServiceAccounts(w http.ResponseWriter, r *http.Request, 
 	// Brokers are read only when there is an account to describe.
 	var profiles []kubernetesProfileMappings
 	if len(items) > 0 {
-		profiles = s.projectKubernetesProfileMappings(ctx, projectID)
+		profiles = gcpSvc.projectKubernetesProfileMappings(ctx, projectID)
 	}
-	s.annotateGCPSAMappings(items, profiles)
-	s.annotateGCPSAAssignStatus(ctx, items, projectID, assignReq)
+	gcpSvc.annotateGCPSAMappings(items, profiles)
+	gcpSvc.annotateGCPSAAssignStatus(ctx, items, projectID, assignReq)
 
 	writeJSON(w, http.StatusOK, ListGCPServiceAccountsResponse{
 		Items:        items,
 		Capabilities: scopeCap,
 		MintQuota:    mintQuota,
-		Warnings: s.projectSAMappingWarningsFrom(projectID,
+		Warnings: gcpSvc.projectSAMappingWarningsFrom(projectID,
 			func() projectSAMappingView { return projectSAMappingViewFrom(profiles) }, saPtrs...),
 	})
 }
@@ -743,7 +746,8 @@ func (s *Server) deleteGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 
 	// Impact report, the in-use refusal, ?force=true and the audit event
 	// live in the body shared with the flat route (gcp_sa_remove.go).
-	s.removeGCPServiceAccount(w, r, sa)
+	svc := s.gcpSvc()
+	svc.removeGCPServiceAccount(w, r, sa)
 }
 
 func (s *Server) verifyGCPServiceAccount(w http.ResponseWriter, r *http.Request, projectID, saID string) {
@@ -807,15 +811,16 @@ func (s *Server) runGCPServiceAccountVerification(w http.ResponseWriter, r *http
 	// persist the outcome. A result that could not be stored is reported as
 	// a server error rather than as the verification outcome: the stored row
 	// is what later checks read, so it must match what the caller is told.
+	gcpSvc := s.gcpSvc()
 	verifyErr := s.gcpTokenGenerator.VerifyImpersonation(r.Context(), sa.Email)
 	if err := s.applyGCPVerificationResult(r.Context(), sa, verifyErr); err != nil {
-		s.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, false, gcpSAAuditOutcomePersistFailed, nil)
+		gcpSvc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, false, gcpSAAuditOutcomePersistFailed, nil)
 		writeGCPVerificationPersistError(w, sa.ID)
 		return
 	}
 
 	if verifyErr != nil {
-		s.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, false, gcpSAAuditOutcomeVerifyFailed, nil)
+		gcpSvc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, false, gcpSAAuditOutcomeVerifyFailed, nil)
 		details := map[string]interface{}{
 			"hubServiceAccountEmail": s.gcpTokenGenerator.ServiceAccountEmail(),
 			"targetEmail":            sa.Email,
@@ -825,12 +830,12 @@ func (s *Server) runGCPServiceAccountVerification(w http.ResponseWriter, r *http
 		return
 	}
 
-	s.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, true, gcpSAAuditOutcomeVerified, nil)
+	gcpSvc.logGCPServiceAccountAudit(r.Context(), GCPSAAuditVerify, sa, true, gcpSAAuditOutcomeVerified, nil)
 
 	writeJSON(w, http.StatusOK, gcpServiceAccountWithWarnings{
 		GCPServiceAccount: *sa,
 		Warnings: s.withSAProjectAccessWarning(r.Context(),
-			s.verificationWarnings(r.Context(), warnProjectID, sa), sa),
+			gcpSvc.verificationWarnings(r.Context(), warnProjectID, sa), sa),
 	})
 }
 
@@ -1144,7 +1149,8 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 	// Workload Identity bindings (hub.k8s_workload_identity_setup): best
 	// effort, after the required grants. A failed grant never fails the
 	// mint; it is reported in the response.
-	wiBindings, warningView := s.projectWorkloadIdentityBindings(r.Context(), projectID, saEmail)
+	gcpSvc := s.gcpSvc()
+	wiBindings, warningView := gcpSvc.projectWorkloadIdentityBindings(r.Context(), projectID, saEmail)
 
 	// Store the SA record — only reached when ALL required IAM mutations succeeded.
 	sa := &store.GCPServiceAccount{
@@ -1183,8 +1189,8 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 	// Audit log the mint
 	LogGCPTokenGeneration(r.Context(), s.auditLogger, GCPTokenEventMintSA,
 		"", projectID, saEmail, sa.ID, true, "")
-	s.logGCPServiceAccountRegisterAudit(r.Context(), sa)
-	s.logWorkloadIdentityBindingsAudit(r.Context(), projectID, sa, wiBindings)
+	gcpSvc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
+	gcpSvc.logWorkloadIdentityBindingsAudit(r.Context(), projectID, sa, wiBindings)
 
 	slog.Info("GCP SA minted",
 		"project_id", projectID, "sa_id", sa.ID, "email", saEmail,
@@ -1193,7 +1199,7 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 
 	writeJSON(w, http.StatusCreated, gcpServiceAccountWithWarnings{
 		GCPServiceAccount:        *sa,
-		Warnings:                 s.projectSAMappingWarningsFrom(projectID, warningView, sa),
+		Warnings:                 gcpSvc.projectSAMappingWarningsFrom(projectID, warningView, sa),
 		WorkloadIdentityBindings: wiBindings,
 	})
 }

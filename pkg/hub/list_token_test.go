@@ -375,7 +375,8 @@ func TestAgentListSidePaths_ProjectTokenNeedsAgentList(t *testing.T) {
 	adminUser := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, "api")
 	saAgents := func(boundary TokenBoundary, selectors ...string) GCPServiceAccountAgents {
 		token := NewScopedUserIdentityWithBoundaryAndDecoration(adminUser, boundary, selectors, "side-"+uuid.NewString()[:8], bearerCeiling(t, selectors...), nil)
-		return f.srv.gcpServiceAccountAgents(contextWithIdentity(ctx, token), f.projA, sa.ID)
+		svc := f.srv.gcpSvc()
+		return svc.gcpServiceAccountAgents(contextWithIdentity(ctx, token), f.projA, sa.ID)
 	}
 
 	for _, tc := range []struct {

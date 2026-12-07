@@ -457,7 +457,8 @@ func TestGCPSAStatus_AgentRequiresProjectReadScope(t *testing.T) {
 	claims, err := srv.agentTokenService.ValidateAgentToken(tok)
 	require.NoError(t, err)
 	ctx := contextWithIdentity(context.Background(), &agentIdentityWrapper{claims})
-	got := srv.gcpServiceAccountAgents(ctx, projectID, sa.ID)
+	svc := srv.gcpSvc()
+	got := svc.gcpServiceAccountAgents(ctx, projectID, sa.ID)
 	assert.Equal(t, GCPServiceAccountAgents{Names: []string{}}, got)
 
 	// Route level: agent token without project:read is refused with 403.
