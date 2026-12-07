@@ -21,8 +21,10 @@ import (
 	"log/slog"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,6 +43,10 @@ func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
 		MintDevAuthOverride:    true,
 		MintIdentityTokenScope: true,
 		SAIAMCheckMode:         func() string { return "enforce" },
+		TestAdminTier: TestAdminTierHooks{
+			Enabled: func(kind string) bool { return kind == store.UserKindTestHubAdmin },
+			Now:     time.Now,
+		},
 		TestAdminDenied: func(ctx context.Context, userID, class, subject string) {
 			deniedCalled = true
 		},
@@ -65,6 +71,19 @@ func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
 	require.NotNil(t, cloned.wiring.TestAdminDenied)
 	cloned.wiring.TestAdminDenied(context.Background(), "u", "c", "s")
 	assert.True(t, deniedCalled, "withStore must preserve wired TestAdminDenied hook")
+
+	// The tx-scoped store must use the wired test-fixture clamp sharing the
+	// parent service's cache (ptone/scion#10735).
+	baseClamp, ok := base.store.(*TestFixtureGrantClamp)
+	require.True(t, ok, "base authz store must be wrapped in TestFixtureGrantClamp")
+	clonedClamp, ok := cloned.store.(*TestFixtureGrantClamp)
+	require.True(t, ok, "WithStore must wrap tx store in TestFixtureGrantClamp")
+	assert.Same(t, baseClamp.Cache(), clonedClamp.Cache(),
+		"WithStore must share the parent service's TestFixtureClampCache")
+	assert.Equal(t, st, clonedClamp.Store, "WithStore clamp must wrap the supplied tx store")
+	assert.Equal(t, baseClamp.callers, clonedClamp.callers, "WithStore clamp must preserve callers seam")
+	assert.True(t, clonedClamp.Cache().adminTierEnabled(store.UserKindTestHubAdmin),
+		"shared clamp cache must preserve wired TestAdminTier hook")
 
 	// Exhaustive struct-field guard: every field on AuthzService must be either
 	// constructed/copied by WithStore or explicitly categorized as per-instance
