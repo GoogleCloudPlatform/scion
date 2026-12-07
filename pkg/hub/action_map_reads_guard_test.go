@@ -64,9 +64,9 @@ var actionMapReadAllowList = map[string]actionMapAllow{
 		"capability helper: the actions for a list of resources"},
 	"(*Server).listProjectAgentsSorted ResourceActions": {map[string]int{"index": 1},
 		"splits the agent actions into read and the rest for ComputeCapabilitiesForActions"},
-	"(*Server).projectGCPServiceAccountCapabilities ResourceActions": {map[string]int{"index": 1},
+	"(*gcpService).projectGCPServiceAccountCapabilities ResourceActions": {map[string]int{"index": 1},
 		"action order for overrideCapabilities on project-scoped service accounts"},
-	"(*Server).projectGCPServiceAccountCapabilities ScopeActions": {map[string]int{"index": 1},
+	"(*gcpService).projectGCPServiceAccountCapabilities ScopeActions": {map[string]int{"index": 1},
 		"action order for overrideCapabilities on a project's service account collection"},
 }
 

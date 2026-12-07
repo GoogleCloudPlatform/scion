@@ -65,7 +65,11 @@ type gcpScopeRequest struct {
 // means one thing to the client and another to the server: a hub-scope read
 // carrying a stale scopeId, quietly ignored, returns a list the client believes
 // is filtered.
-func (s *Server) parseGCPScopeRequest(w http.ResponseWriter, r *http.Request) (gcpScopeRequest, bool) {
+func (svc *gcpService) parseGCPScopeRequest(w http.ResponseWriter, r *http.Request) (gcpScopeRequest, bool) {
+	if svc == nil || svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return gcpScopeRequest{}, false
+	}
 	query := r.URL.Query()
 	scope := query.Get("scope")
 	scopeID := query.Get("scopeId")
@@ -107,14 +111,14 @@ func (s *Server) parseGCPScopeRequest(w http.ResponseWriter, r *http.Request) (g
 		// determined by Scope ALONE. No code compares a service account's
 		// ScopeID against the hub ID. On a hub-scoped account ScopeID is
 		// PROVENANCE -- a record of which hub instance registered it -- and
-		// never a predicate. s.hubID comes from config or a hostname hash and
+		// never a predicate. HubID comes from config or a hostname hash and
 		// is not stable across a redeploy, so a filter keyed on it would orphan
 		// every hub-scoped account the first time a hostname changed, and would
 		// do it silently, as an empty list.
 		//
 		// It is still written rather than left empty: an empty ScopeID collides
 		// with the parentless overload in #604.
-		scopeID = s.hubID
+		scopeID = svc.d.HubID()
 
 	default:
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
@@ -136,22 +140,31 @@ func (s *Server) parseGCPScopeRequest(w http.ResponseWriter, r *http.Request) (g
 }
 
 // handleGCPServiceAccounts handles /api/v1/gcp-service-accounts.
-func (s *Server) handleGCPServiceAccounts(w http.ResponseWriter, r *http.Request) {
+func (svc *gcpService) handleGCPServiceAccounts(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		s.listGCPServiceAccountsScoped(w, r)
+		svc.listGCPServiceAccountsScoped(w, r)
 	case http.MethodPost:
-		s.createGCPServiceAccountScoped(w, r)
+		svc.createGCPServiceAccountScoped(w, r)
 	default:
 		MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 	}
 }
 
 // listGCPServiceAccountsScoped lists service accounts for an explicit scope.
-func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Request) {
+func (svc *gcpService) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Request) {
+	if svc == nil || svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
 	ctx := r.Context()
 
-	req, ok := s.parseGCPScopeRequest(w, r)
+	req, ok := svc.parseGCPScopeRequest(w, r)
 	if !ok {
 		return
 	}
@@ -168,32 +181,31 @@ func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Req
 		// silently reading as "this project has no service accounts" is the
 		// kind of answer that gets believed. The same helper as the nested
 		// list then requires project read, so both routes answer alike.
-		if !s.authorizeProjectGCPServiceAccountList(w, r, req.scopeID) {
+		if !svc.authorizeProjectGCPServiceAccountList(w, r, req.scopeID) {
 			return
 		}
-	} else if !s.authorizeHubGCPServiceAccountList(w, r) {
+	} else if !svc.authorizeHubGCPServiceAccountList(w, r) {
 		return
 	}
 	// The assign status is opt-in, project scope only, and gated like the
 	// status view.
 	var assignReq *assignStatusRequest
-	gcpSvc := s.gcpSvc()
 	if req.scope == store.ScopeProject {
 		assignReq = parseAssignStatusRequest(r)
-		if assignReq != nil && !gcpSvc.authorizeAssignStatus(w, r, req.scopeID) {
+		if assignReq != nil && !svc.authorizeAssignStatus(w, r, req.scopeID) {
 			return
 		}
 	}
 	// Note what is NOT set for hub scope: ScopeID stays empty, so the filter
 	// matches on Scope alone. This is deliberate and matches the OR arm of
 	// IncludeHubScoped, so the hub list and the hub half of a project union
-	// always agree. Pinning it to s.hubID instead would make the two disagree
+	// always agree. Pinning it to HubID instead would make the two disagree
 	// whenever a stored row's ScopeID differed -- and hubID is derived from
 	// config or a hostname hash, so it is not guaranteed stable across a
 	// redeploy. Accounts orphaned by their own hub changing hostname is a worse
 	// failure than a filter that is one term looser.
 
-	sas, err := s.store.ListGCPServiceAccounts(ctx, filter)
+	sas, err := st.ListGCPServiceAccounts(ctx, filter)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -204,15 +216,19 @@ func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Req
 
 	// Read authorization ran above, with the same helper the nested list uses,
 	// so the same rows are readable or not whichever URL asks for them.
-	identity := GetIdentityFromContext(ctx)
+	var identity Identity
+	if callers := svc.d.Callers(); callers != nil {
+		identity = callers.Identity(ctx)
+	}
+	authzSvc := svc.d.Authz()
 
 	items := make([]GCPServiceAccountWithCapabilities, len(sas))
-	if identity != nil {
+	if identity != nil && authzSvc != nil {
 		resources := make([]Resource, len(sas))
 		for i := range sas {
 			resources[i] = gcpServiceAccountResource(&sas[i])
 		}
-		caps := s.authzService.ComputeCapabilitiesBatch(ctx, identity, resources, "gcp_service_account")
+		caps := authzSvc.ComputeCapabilitiesBatch(ctx, identity, resources, "gcp_service_account")
 		for i := range sas {
 			items[i] = GCPServiceAccountWithCapabilities{GCPServiceAccount: sas[i], Cap: caps[i]}
 		}
@@ -223,26 +239,27 @@ func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Req
 	}
 
 	var scopeCap *Capabilities
-	if identity != nil {
-		scopeCap = s.authzService.ComputeScopeCapabilities(ctx, identity, req.scope, req.scopeID, "gcp_service_account")
+	if identity != nil && authzSvc != nil {
+		scopeCap = authzSvc.ComputeScopeCapabilities(ctx, identity, req.scope, req.scopeID, "gcp_service_account")
 		scopeProject := ""
 		if req.scope == store.ScopeProject {
 			scopeProject = req.scopeID
 		}
-		s.projectGCPServiceAccountCapabilities(ctx, items, scopeCap, scopeProject)
+		svc.projectGCPServiceAccountCapabilities(ctx, items, scopeCap, scopeProject)
 	}
 
 	// Include MintQuota when listing at hub scope and minting is configured.
 	// For project scope, quota is surfaced by the nested project route; for hub
 	// scope, this is the only list endpoint, so it carries the quota here.
 	var mintQuota *GCPMintQuotaInfo
-	if req.scope == store.ScopeHub && s.gcpIAMAdmin != nil && s.config.GCPProjectID != "" {
+	cfg := svc.d.Config()
+	if req.scope == store.ScopeHub && svc.d.IAMAdmin() != nil && cfg.GCPProjectID != "" {
 		managed := true
-		hubCount, hubErr := s.store.CountGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{
+		hubCount, hubErr := st.CountGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{
 			Scope:   store.ScopeHub,
 			Managed: &managed,
 		})
-		globalCount, globalErr := s.store.CountGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{
+		globalCount, globalErr := st.CountGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{
 			Managed: &managed,
 		})
 		if hubErr != nil || globalErr != nil {
@@ -251,9 +268,9 @@ func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Req
 		} else {
 			mintQuota = &GCPMintQuotaInfo{
 				HubMinted:    hubCount,
-				HubCap:       s.config.GCPMintCapPerHub,
+				HubCap:       cfg.GCPMintCapPerHub,
 				GlobalMinted: globalCount,
-				GlobalCap:    s.config.GCPMintCapGlobal,
+				GlobalCap:    cfg.GCPMintCapGlobal,
 			}
 		}
 	}
@@ -271,14 +288,14 @@ func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Req
 		// Brokers are read only when there is an account to describe.
 		var profiles []kubernetesProfileMappings
 		if len(items) > 0 {
-			profiles = gcpSvc.projectKubernetesProfileMappings(ctx, req.scopeID)
+			profiles = svc.projectKubernetesProfileMappings(ctx, req.scopeID)
 		}
-		gcpSvc.annotateGCPSAMappings(items, profiles)
-		gcpSvc.annotateGCPSAAssignStatus(ctx, items, req.scopeID, assignReq)
-		warnings = gcpSvc.projectSAMappingWarningsFrom(req.scopeID,
+		svc.annotateGCPSAMappings(items, profiles)
+		svc.annotateGCPSAAssignStatus(ctx, items, req.scopeID, assignReq)
+		warnings = svc.projectSAMappingWarningsFrom(req.scopeID,
 			func() projectSAMappingView { return projectSAMappingViewFrom(profiles) }, saPtrs...)
 	} else {
-		warnings = gcpSvc.hubSAMappingWarnings(ctx, saPtrs...)
+		warnings = svc.hubSAMappingWarnings(ctx, saPtrs...)
 	}
 
 	writeJSON(w, http.StatusOK, ListGCPServiceAccountsResponse{
@@ -313,7 +330,7 @@ func (s *Server) listGCPServiceAccountsScoped(w http.ResponseWriter, r *http.Req
 // Go's ServeMux prefers over this prefix handler because it is a longer
 // exact match. Any remaining unknown action falls through to the dispatch
 // below as a 404 with no store lookup.
-func (s *Server) handleGCPServiceAccountByID(w http.ResponseWriter, r *http.Request) {
+func (svc *gcpService) handleGCPServiceAccountByID(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/gcp-service-accounts/")
 	if rest == "" {
 		NotFound(w, "GCP Service Account")
@@ -329,16 +346,16 @@ func (s *Server) handleGCPServiceAccountByID(w http.ResponseWriter, r *http.Requ
 
 	switch {
 	case action == "verify" && r.Method == http.MethodPost:
-		s.verifyGCPServiceAccountByID(w, r, saID)
+		svc.verifyGCPServiceAccountByID(w, r, saID)
 	case action != "":
 		// Covers /mint too. The nested route treats "mint" as a
 		// collection-level action; here it is an unknown action on an account
 		// whose ID happens to read as "mint", and it must stay that way.
 		NotFound(w, "GCP Service Account action")
 	case r.Method == http.MethodGet:
-		s.getGCPServiceAccountByID(w, r, saID)
+		svc.getGCPServiceAccountByID(w, r, saID)
 	case r.Method == http.MethodDelete:
-		s.deleteGCPServiceAccountByID(w, r, saID)
+		svc.deleteGCPServiceAccountByID(w, r, saID)
 	default:
 		MethodNotAllowed(w, http.MethodGet, http.MethodDelete)
 	}
@@ -365,8 +382,17 @@ func (s *Server) handleGCPServiceAccountByID(w http.ResponseWriter, r *http.Requ
 // drifting from the first. Project scope is a ROUTING fact: such an account has
 // a nested address that carries the project-level authorization, so it does not
 // need and must not get a second, project-free one.
-func (s *Server) loadParentlessGCPServiceAccount(w http.ResponseWriter, r *http.Request, saID string) (*store.GCPServiceAccount, bool) {
-	sa, err := s.store.GetGCPServiceAccount(r.Context(), saID)
+func (svc *gcpService) loadParentlessGCPServiceAccount(w http.ResponseWriter, r *http.Request, saID string) (*store.GCPServiceAccount, bool) {
+	if svc == nil || svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return nil, false
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return nil, false
+	}
+	sa, err := st.GetGCPServiceAccount(r.Context(), saID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			NotFound(w, "GCP Service Account")
@@ -401,8 +427,8 @@ func (s *Server) loadParentlessGCPServiceAccount(w http.ResponseWriter, r *http.
 //
 // The policy question itself is not answered here. It is answered once, in
 // gcpServiceAccountVerdict, which both routes call.
-func (s *Server) authorizeGCPServiceAccountFlat(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, action Action) bool {
-	verdict, err := s.gcpServiceAccountVerdict(r.Context(), sa, action)
+func (svc *gcpService) authorizeGCPServiceAccountFlat(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, action Action) bool {
+	verdict, err := svc.gcpServiceAccountVerdict(r.Context(), sa, action)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return false
@@ -495,13 +521,13 @@ func (s *Server) authorizeGCPServiceAccountFlat(w http.ResponseWriter, r *http.R
 // offers buttons that 403 on click, and for a hub-scoped account the caller
 // who gets that 403 is the common case, not the edge one. Returning the
 // computed actions lets the client render authority instead of guessing at it.
-func (s *Server) getGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, saID string) {
-	sa, ok := s.loadParentlessGCPServiceAccount(w, r, saID)
+func (svc *gcpService) getGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, saID string) {
+	sa, ok := svc.loadParentlessGCPServiceAccount(w, r, saID)
 	if !ok {
 		return
 	}
 
-	if !s.authorizeGCPServiceAccountFlat(w, r, sa, ActionRead) {
+	if !svc.authorizeGCPServiceAccountFlat(w, r, sa, ActionRead) {
 		return
 	}
 
@@ -514,8 +540,12 @@ func (s *Server) getGCPServiceAccountByID(w http.ResponseWriter, r *http.Request
 	// nested route never had to answer that question because a user-scoped
 	// account is not reachable from any project at all.
 	item := GCPServiceAccountWithCapabilities{GCPServiceAccount: *sa}
-	if identity := GetIdentityFromContext(r.Context()); identity != nil {
-		item.Cap = s.authzService.ComputeCapabilities(r.Context(), identity, gcpServiceAccountResource(sa))
+	if callers := svc.d.Callers(); callers != nil {
+		if identity := callers.Identity(r.Context()); identity != nil {
+			if authzSvc := svc.d.Authz(); authzSvc != nil {
+				item.Cap = authzSvc.ComputeCapabilities(r.Context(), identity, gcpServiceAccountResource(sa))
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, item)
@@ -531,41 +561,40 @@ func (s *Server) getGCPServiceAccountByID(w http.ResponseWriter, r *http.Request
 // operation easy to find, and because the client-side consequence is binding:
 // render the Delete affordance from the computed capabilities, never from the
 // account being visible.
-func (s *Server) deleteGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, saID string) {
-	sa, ok := s.loadParentlessGCPServiceAccount(w, r, saID)
+func (svc *gcpService) deleteGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, saID string) {
+	sa, ok := svc.loadParentlessGCPServiceAccount(w, r, saID)
 	if !ok {
 		return
 	}
 
-	if !s.authorizeGCPServiceAccountFlat(w, r, sa, ActionDelete) {
+	if !svc.authorizeGCPServiceAccountFlat(w, r, sa, ActionDelete) {
 		return
 	}
 
 	// Shared with the nested route; see gcp_sa_remove.go.
-	svc := s.gcpSvc()
 	svc.removeGCPServiceAccount(w, r, sa)
 }
 
 // verifyGCPServiceAccountByID re-runs the impersonation check for one
 // parentless account. The body is shared with the nested route so the two
 // cannot drift; see runGCPServiceAccountVerification.
-func (s *Server) verifyGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, saID string) {
-	sa, ok := s.loadParentlessGCPServiceAccount(w, r, saID)
+func (svc *gcpService) verifyGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, saID string) {
+	sa, ok := svc.loadParentlessGCPServiceAccount(w, r, saID)
 	if !ok {
 		return
 	}
 
-	if !s.authorizeGCPServiceAccountFlat(w, r, sa, ActionVerify) {
+	if !svc.authorizeGCPServiceAccountFlat(w, r, sa, ActionVerify) {
 		return
 	}
 
-	s.runGCPServiceAccountVerification(w, r, sa, "")
+	svc.runGCPServiceAccountVerification(w, r, sa, "")
 }
 
 // createGCPServiceAccountScoped registers a service account at an explicit
 // scope.
-func (s *Server) createGCPServiceAccountScoped(w http.ResponseWriter, r *http.Request) {
-	req, ok := s.parseGCPScopeRequest(w, r)
+func (svc *gcpService) createGCPServiceAccountScoped(w http.ResponseWriter, r *http.Request) {
+	req, ok := svc.parseGCPScopeRequest(w, r)
 	if !ok {
 		return
 	}
@@ -581,10 +610,10 @@ func (s *Server) createGCPServiceAccountScoped(w http.ResponseWriter, r *http.Re
 		// Same handler as the nested route, so the two addresses for the same
 		// operation cannot drift apart in validation, authorization, or the
 		// auto-verify step that follows creation.
-		s.createGCPServiceAccount(w, r, req.scopeID)
+		svc.createGCPServiceAccount(w, r, req.scopeID)
 
 	case store.ScopeHub:
-		s.createHubScopedGCPServiceAccount(w, r)
+		svc.createHubScopedGCPServiceAccount(w, r)
 
 	default:
 		// parseGCPScopeRequest admits no other value; this is here so that
@@ -602,9 +631,24 @@ func (s *Server) createGCPServiceAccountScoped(w http.ResponseWriter, r *http.Re
 // Authorization: any current hub member may register a hub-scoped SA. The
 // assignment gate (authorizeSAAssignment + mode coupling) prevents the SA from
 // being assigned until gcpIamCheckMode=enforce and the caller passes actAs.
-func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.Request) {
-	user := GetUserIdentityFromContext(r.Context())
+func (svc *gcpService) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.Request) {
+	if svc == nil || svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
+	callers := svc.d.Callers()
+	if callers == nil {
+		Forbidden(w)
+		return
+	}
+	user := callers.User(r.Context())
 	if user == nil {
+		Forbidden(w)
+		return
+	}
+	authzSvc := svc.d.Authz()
+	classifier := svc.d.Classifier()
+	if authzSvc == nil || classifier == nil {
 		Forbidden(w)
 		return
 	}
@@ -612,15 +656,15 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 	// Authorization: current hub member may register (BYO) a hub-scoped SA.
 	// Users with gcp_service_account.create permission bypass the hub-member
 	// check; others must be current hub members. Checked before reading the body.
-	isAdmin := s.authzService.Decide(r.Context(), AuthzRequest{
-		Principal:  principalContextForIdentity(user),
-		Credential: credentialContextForIdentity(user),
+	isAdmin := authzSvc.Decide(r.Context(), AuthzRequest{
+		Principal:  ClassifyPrincipal(user, classifier),
+		Credential: ClassifyCredential(user, classifier),
 		Resource:   Resource{Type: "gcp_service_account", ID: "hub"},
 		Action:     Action("create"),
 		Permission: "gcp_service_account.create",
 	}).Allowed
 	if !isAdmin {
-		if ok, err := s.authzService.IsCurrentHubMember(r.Context(), user.ID()); err != nil || !ok {
+		if ok, err := authzSvc.IsCurrentHubMember(r.Context(), user.ID()); err != nil || !ok {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
 				"You must be a hub member to register a hub-scoped service account", nil)
 			return
@@ -653,8 +697,13 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		return
 	}
 
-	gcpSvc := s.gcpSvc()
-	code, msg, refused, err := gcpSvc.gcpServiceAccountEmailRefusal(r.Context(), req.Email)
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
+
+	code, msg, refused, err := svc.gcpServiceAccountEmailRefusal(r.Context(), req.Email)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -667,7 +716,7 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 	sa := &store.GCPServiceAccount{
 		ID:            uuid.New().String(),
 		Scope:         store.ScopeHub,
-		ScopeID:       s.HubID(),
+		ScopeID:       svc.d.HubID(),
 		Email:         req.Email,
 		ProjectID:     req.ProjectID,
 		DisplayName:   req.DisplayName,
@@ -680,7 +729,7 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		sa.DefaultScopes = []string{"https://www.googleapis.com/auth/cloud-platform"}
 	}
 
-	if err := s.store.CreateGCPServiceAccount(r.Context(), sa); err != nil {
+	if err := st.CreateGCPServiceAccount(r.Context(), sa); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
 				"a service account with this email already exists", nil)
@@ -695,11 +744,11 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 
 	// Auto-verify impersonation after registration
 	resp := createGCPServiceAccountResponse{GCPServiceAccount: *sa}
-	if s.gcpTokenGenerator != nil {
-		verifyErr := s.gcpTokenGenerator.VerifyImpersonation(r.Context(), sa.Email)
-		if err := s.applyGCPVerificationResult(r.Context(), sa, verifyErr); err != nil {
+	if tokenGen := svc.d.TokenGenerator(); tokenGen != nil {
+		verifyErr := tokenGen.VerifyImpersonation(r.Context(), sa.Email)
+		if err := svc.applyGCPVerificationResult(r.Context(), sa, verifyErr); err != nil {
 			// The row exists, so the registration happened; record it.
-			gcpSvc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
+			svc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
 			writeGCPVerificationPersistError(w, sa.ID)
 			return
 		}
@@ -707,33 +756,33 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		if verifyErr != nil {
 			resp.VerificationFailed = true
 			resp.VerificationDetails = &verificationFailedDetails{
-				HubServiceAccountEmail: s.gcpTokenGenerator.ServiceAccountEmail(),
+				HubServiceAccountEmail: tokenGen.ServiceAccountEmail(),
 				TargetEmail:            sa.Email,
 			}
 		}
 	}
-	resp.Warnings = gcpSvc.hubSAMappingWarnings(r.Context(), sa)
-	resp.Warnings = s.withSAProjectAccessWarning(r.Context(), resp.Warnings, sa)
-	gcpSvc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
+	resp.Warnings = svc.hubSAMappingWarnings(r.Context(), sa)
+	resp.Warnings = svc.d.WithSAProjectAccessWarning(r.Context(), resp.Warnings, sa)
+	svc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
 
 	writeJSON(w, http.StatusCreated, resp)
 }
 
 // handleGCPServiceAccountsMint handles POST /api/v1/gcp-service-accounts/mint.
-func (s *Server) handleGCPServiceAccountsMint(w http.ResponseWriter, r *http.Request) {
+func (svc *gcpService) handleGCPServiceAccountsMint(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, http.MethodPost)
 		return
 	}
 
-	req, ok := s.parseGCPScopeRequest(w, r)
+	req, ok := svc.parseGCPScopeRequest(w, r)
 	if !ok {
 		return
 	}
 
 	switch req.scope {
 	case store.ScopeHub:
-		s.mintHubScopedGCPServiceAccount(w, r)
+		svc.mintHubScopedGCPServiceAccount(w, r)
 	case store.ScopeProject:
 		// Project-scope mint has its own nested endpoint. Refusing here avoids
 		// a second address for the same operation.
@@ -752,21 +801,32 @@ func (s *Server) handleGCPServiceAccountsMint(w http.ResponseWriter, r *http.Req
 // TODO: Extract shared IAM/cleanup/validation logic with mintGCPServiceAccount
 // into a helper. Deferred from Phase 2 to keep the change set focused on the
 // new endpoint rather than refactoring the existing one.
-func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.Request) {
-	user := GetUserIdentityFromContext(r.Context())
+func (svc *gcpService) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.Request) {
+	if svc == nil || svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return
+	}
+	callers := svc.d.Callers()
+	if callers == nil {
+		Forbidden(w)
+		return
+	}
+	user := callers.User(r.Context())
 	if user == nil {
 		Forbidden(w)
 		return
 	}
 
 	// Check that minting is configured
-	if s.gcpIAMAdmin == nil {
+	iamAdmin := svc.d.IAMAdmin()
+	if iamAdmin == nil {
 		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 			"GCP service account minting is not configured on this Hub", nil)
 		return
 	}
 
-	hubGCPProjectID := s.config.GCPProjectID
+	cfg := svc.d.Config()
+	hubGCPProjectID := cfg.GCPProjectID
 	if hubGCPProjectID == "" {
 		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 			"GCP project ID is not configured for service account minting", nil)
@@ -778,9 +838,15 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	// createHubScopedGCPServiceAccount but WITHOUT the hub-member fallback.
 	// Only users with explicit admin-level permission can mint. Checked before
 	// reading the request body.
-	decision := s.authzService.Decide(r.Context(), AuthzRequest{
-		Principal:  principalContextForIdentity(user),
-		Credential: credentialContextForIdentity(user),
+	authzSvc := svc.d.Authz()
+	classifier := svc.d.Classifier()
+	if authzSvc == nil || classifier == nil {
+		Forbidden(w)
+		return
+	}
+	decision := authzSvc.Decide(r.Context(), AuthzRequest{
+		Principal:  ClassifyPrincipal(user, classifier),
+		Credential: ClassifyCredential(user, classifier),
 		Resource:   Resource{Type: "gcp_service_account", ID: "hub"},
 		Action:     Action("create"),
 		Permission: "gcp_service_account.create",
@@ -788,6 +854,12 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	if !decision.Allowed {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"You don't have permission to mint hub-scoped GCP service accounts", nil)
+		return
+	}
+
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
 		return
 	}
 
@@ -801,7 +873,7 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 
 	// Enforce per-hub mint cap
 	managed := true
-	hubCount, err := s.store.CountGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
+	hubCount, err := st.CountGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
 		Scope:   store.ScopeHub,
 		Managed: &managed,
 	})
@@ -809,24 +881,24 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if s.config.GCPMintCapPerHub > 0 && hubCount >= s.config.GCPMintCapPerHub {
+	if cfg.GCPMintCapPerHub > 0 && hubCount >= cfg.GCPMintCapPerHub {
 		writeError(w, http.StatusConflict, ErrCodeConflict,
-			fmt.Sprintf("per-hub mint limit reached (%d/%d)", hubCount, s.config.GCPMintCapPerHub), nil)
+			fmt.Sprintf("per-hub mint limit reached (%d/%d)", hubCount, cfg.GCPMintCapPerHub), nil)
 		return
 	}
 
 	// Enforce global mint cap
-	if s.config.GCPMintCapGlobal > 0 {
-		globalCount, err := s.store.CountGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
+	if cfg.GCPMintCapGlobal > 0 {
+		globalCount, err := st.CountGCPServiceAccounts(r.Context(), store.GCPServiceAccountFilter{
 			Managed: &managed,
 		})
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
 		}
-		if globalCount >= s.config.GCPMintCapGlobal {
+		if globalCount >= cfg.GCPMintCapGlobal {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
-				fmt.Sprintf("global mint limit reached (%d/%d)", globalCount, s.config.GCPMintCapGlobal), nil)
+				fmt.Sprintf("global mint limit reached (%d/%d)", globalCount, cfg.GCPMintCapGlobal), nil)
 			return
 		}
 	}
@@ -867,7 +939,7 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Create the SA in GCP
-	saEmail, _, err := s.gcpIAMAdmin.CreateServiceAccount(r.Context(), hubGCPProjectID, accountID, displayName, description)
+	saEmail, _, err := iamAdmin.CreateServiceAccount(r.Context(), hubGCPProjectID, accountID, displayName, description)
 	if err != nil {
 		errStr := err.Error()
 		if strings.Contains(errStr, "409") || strings.Contains(errStr, "alreadyExists") {
@@ -890,7 +962,7 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	cleanupAndFail := func(mutation string, mutErr error) {
 		slog.Error("GCP SA mint (hub scope): required IAM mutation failed",
 			"mutation", mutation, "sa_email", saEmail, "error", mutErr)
-		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+		if delErr := iamAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
 			slog.Error("GCP SA mint (hub scope): best-effort cleanup of orphaned SA failed",
 				"sa_email", saEmail, "error", delErr)
 		}
@@ -899,10 +971,11 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Token generator must be configured.
-	if s.gcpTokenGenerator == nil {
+	tokenGen := svc.d.TokenGenerator()
+	if tokenGen == nil {
 		slog.Error("GCP SA mint (hub scope): token generator not configured, cannot grant tokenCreator",
 			"sa_email", saEmail)
-		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+		if delErr := iamAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
 			slog.Error("GCP SA mint (hub scope): best-effort cleanup failed after missing token generator",
 				"sa_email", saEmail, "error", delErr)
 		}
@@ -911,11 +984,11 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	hubEmail := s.gcpTokenGenerator.ServiceAccountEmail()
+	hubEmail := tokenGen.ServiceAccountEmail()
 	if hubEmail == "" {
 		slog.Error("GCP SA mint (hub scope): hub service account email is empty, cannot grant tokenCreator",
 			"sa_email", saEmail)
-		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+		if delErr := iamAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
 			slog.Error("GCP SA mint (hub scope): best-effort cleanup failed after empty hub email",
 				"sa_email", saEmail, "error", delErr)
 		}
@@ -927,7 +1000,7 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	// Grant Hub SA tokenCreator on the minted SA.
 	hubMember := "serviceAccount:" + hubEmail
 	if err := retryIAMGrant(r.Context(), func() error {
-		return s.gcpIAMAdmin.SetIAMPolicy(r.Context(), saEmail, hubMember, "roles/iam.serviceAccountTokenCreator")
+		return iamAdmin.SetIAMPolicy(r.Context(), saEmail, hubMember, "roles/iam.serviceAccountTokenCreator")
 	}); err != nil {
 		cleanupAndFail("tokenCreator grant on minted SA", err)
 		return
@@ -938,7 +1011,7 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	if allowSelfActAs {
 		saMember := "serviceAccount:" + saEmail
 		if err := retryIAMGrant(r.Context(), func() error {
-			return s.gcpIAMAdmin.SetIAMPolicy(r.Context(), saEmail, saMember, "roles/iam.serviceAccountUser")
+			return iamAdmin.SetIAMPolicy(r.Context(), saEmail, saMember, "roles/iam.serviceAccountUser")
 		}); err != nil {
 			cleanupAndFail("self serviceAccountUser grant on minted SA", err)
 			return
@@ -953,14 +1026,13 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	// Workload Identity bindings (hub.k8s_workload_identity_setup): best
 	// effort, after the required grants. A failed grant never fails the
 	// mint; it is reported in the response.
-	gcpSvc := s.gcpSvc()
-	wiBindings, warningView := gcpSvc.hubWorkloadIdentityBindings(r.Context(), saEmail)
+	wiBindings, warningView := svc.hubWorkloadIdentityBindings(r.Context(), saEmail)
 
 	// Store the SA record — only reached when ALL required IAM mutations succeeded.
 	sa := &store.GCPServiceAccount{
 		ID:                 uuid.New().String(),
 		Scope:              store.ScopeHub,
-		ScopeID:            s.HubID(),
+		ScopeID:            svc.d.HubID(),
 		Email:              saEmail,
 		ProjectID:          hubGCPProjectID,
 		DisplayName:        displayName,
@@ -971,13 +1043,13 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 		CreatedBy:          user.ID(),
 		CreatedAt:          time.Now(),
 		Managed:            true,
-		ManagedBy:          s.config.HubID,
+		ManagedBy:          cfg.HubID,
 	}
 
-	if err := s.store.CreateGCPServiceAccount(r.Context(), sa); err != nil {
+	if err := st.CreateGCPServiceAccount(r.Context(), sa); err != nil {
 		slog.Error("GCP SA mint (hub scope): failed to store minted service account, attempting cleanup",
 			"sa_email", saEmail, "error", err)
-		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+		if delErr := iamAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
 			slog.Error("GCP SA mint (hub scope): best-effort cleanup of orphaned SA failed after store write error",
 				"sa_email", saEmail, "error", delErr)
 		}
@@ -991,10 +1063,10 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Audit log the mint
-	LogGCPTokenGeneration(r.Context(), s.auditLogger, GCPTokenEventMintSA,
+	LogGCPTokenGeneration(r.Context(), svc.d.Audit(), GCPTokenEventMintSA,
 		"", "", saEmail, sa.ID, true, "")
-	gcpSvc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
-	gcpSvc.logWorkloadIdentityBindingsAudit(r.Context(), "", sa, wiBindings)
+	svc.logGCPServiceAccountRegisterAudit(r.Context(), sa)
+	svc.logWorkloadIdentityBindingsAudit(r.Context(), "", sa, wiBindings)
 
 	slog.Info("GCP SA minted (hub scope)",
 		"sa_id", sa.ID, "email", saEmail,
@@ -1003,7 +1075,7 @@ func (s *Server) mintHubScopedGCPServiceAccount(w http.ResponseWriter, r *http.R
 
 	writeJSON(w, http.StatusCreated, gcpServiceAccountWithWarnings{
 		GCPServiceAccount:        *sa,
-		Warnings:                 gcpSvc.hubSAMappingWarningsFrom(warningView, sa),
+		Warnings:                 svc.hubSAMappingWarningsFrom(warningView, sa),
 		WorkloadIdentityBindings: wiBindings,
 	})
 }

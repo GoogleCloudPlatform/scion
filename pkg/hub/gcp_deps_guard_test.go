@@ -59,6 +59,7 @@ func TestGCPDepsGuard(t *testing.T) {
 		"newGCPService@pkg/hub/deps_gcp.go:(*Server).gcpSvc",
 		"gcpServiceLit@pkg/hub/gcp_service_deps.go:newGCPService",
 		"baseDepsReturn@pkg/hub/deps_gcp.go:(gcpDeps).Callers",
+		"baseDepsReturn@pkg/hub/deps_gcp.go:(gcpDeps).Classifier",
 	} {
 		if observed[key] == 0 {
 			violations = append(violations, "expected gcp deps guard to observe "+key+", found 0")

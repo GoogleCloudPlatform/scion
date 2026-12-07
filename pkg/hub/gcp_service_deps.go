@@ -39,6 +39,25 @@ type GCPConfig struct {
 	GCPProjectID         string
 	GCPMintCapGlobal     int
 	GCPMintCapPerProject int
+	GCPMintCapPerHub     int
+	HubID                string
+}
+
+// AgentClaimsView is a value copy of the agent token claims fields consumed
+// by gcpService token-mint handlers.
+type AgentClaimsView struct {
+	Subject string
+	Scopes  []AgentTokenScope
+}
+
+// HasScope reports whether the agent claims include scope.
+func (v AgentClaimsView) HasScope(scope AgentTokenScope) bool {
+	for _, s := range v.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
 }
 
 // GCSLinkRuntime is a per-call value snapshot of the six Server.gcsLink*
@@ -142,6 +161,10 @@ type gcpAuthz interface {
 	authz.Decider
 	DecideStoredAgentServiceAccountUse(ctx context.Context, a *store.Agent, sa *store.GCPServiceAccount) Decision
 	ResolveListScopes(ctx context.Context, identity Identity, permissionID string) (ListScopeResult, error)
+	IsCurrentHubMember(ctx context.Context, userID string) (bool, error)
+	ComputeCapabilities(ctx context.Context, identity Identity, resource Resource) *Capabilities
+	ComputeCapabilitiesBatch(ctx context.Context, identity Identity, resources []Resource, resourceType string) []*Capabilities
+	ComputeScopeCapabilities(ctx context.Context, identity Identity, scopeType, scopeID, resourceType string) *Capabilities
 }
 
 // gcpServiceDeps is the hub-side dependency boundary for gcpService
@@ -155,20 +178,28 @@ type gcpServiceDeps interface {
 	Store() store.Store
 	Authz() gcpAuthz
 	Callers() hubdeps.Callers
-	TokenGenerator() gcpclient.GCPTokenGenerator
+	Classifier() hubdeps.IdentityClassifier
+	HubID() string
 	IAMAdmin() gcpclient.GCPServiceAccountAdmin
+	TokenGenerator() gcpclient.GCPTokenGenerator
+	TokenMetrics() GCPTokenMetricsRecorder
+	TokenRateLimiter() *GCPTokenRateLimiter
 	Config() GCPConfig
 	ExperimentEnabled(name string) bool
+	AgentClaims(ctx context.Context) (AgentClaimsView, bool)
 
 	// Audit
 	Audit() GCPAuditSink
 	AuditActor(ctx context.Context) GCPAuditActor
+	SAAssignmentAudit() store.SAAssignmentAuditSink
 
-	// Authorization & list-read helpers staying in hub
+	// Authorization, standing & list-read helpers staying in hub
 	Authorize(w http.ResponseWriter, r *http.Request, resource Resource, action Action) bool
-	// AuthorizeGCPServiceAccount is a temporary P2a->P2b bridge for
-	// getGCPServiceAccountStatus until handlers_gcp_identity.go converts to gcpService.
-	AuthorizeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, action Action) bool
+	AuthorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource Resource, action Action, evidence TargetScopeEvidence) bool
+	AgentStanding(ctx context.Context, agentID string) error
+	AgentStandingForbidden(ctx context.Context, w http.ResponseWriter, agentID string) bool
+	StandingReason(err error) string
+	RefuseCloudRunNativeMint(ctx context.Context, w http.ResponseWriter, agent *store.Agent) bool
 	ReadableAgentRows(ctx context.Context, identity Identity, items []store.Agent) ([]store.Agent, error)
 
 	// Hub events & SA-assignment / cache helpers staying in hub
@@ -176,6 +207,8 @@ type gcpServiceDeps interface {
 	InvalidateActAsCache(saEmail string)
 	HubSAEmail() string
 	SAAssignCheckMode() string
+	SAAssignChecker() store.CallerPermissionChecker
+	WithSAProjectAccessWarning(ctx context.Context, warnings []string, sa *store.GCPServiceAccount) []string
 	EvaluateSAAssignment(ctx context.Context, r *http.Request, sa *store.GCPServiceAccount, projectID, surface string) SAAssignOutcome
 	EvaluatePassthroughIdentity(ctx context.Context, r *http.Request, broker *store.RuntimeBroker, projectID, surface string) (allowed bool, denialMsg string)
 

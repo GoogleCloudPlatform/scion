@@ -228,7 +228,8 @@ func TestTranslationRecord_HolderOnAnotherBroker_RefusedAtStartAndMint(t *testin
 	_, err := srv.admissibleGCPServiceAccount(context.Background(), gcpID, agent.ProjectID, agent.RuntimeBrokerID)
 	assert.ErrorIs(t, err, errGCPSABrokerMismatch)
 
-	assert.False(t, srv.resolveAgentGCPMintFacts(context.Background(), gcpID, agent.ProjectID, agent.RuntimeBrokerID),
+	svc := srv.gcpSvc()
+	assert.False(t, svc.resolveAgentGCPMintFacts(context.Background(), gcpID, agent.ProjectID, agent.RuntimeBrokerID),
 		"no token is minted")
 
 	rec := httptest.NewRecorder()
@@ -423,7 +424,8 @@ func TestTranslationRecord_UnboundRecord_RefusedAtStartMintAndMove(t *testing.T)
 
 	_, err = srv.admissibleGCPServiceAccount(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
 	assert.ErrorIs(t, err, errGCPSABrokerMismatch)
-	assert.False(t, srv.resolveAgentGCPMintFacts(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID), "no token is minted")
+	svc := srv.gcpSvc()
+	assert.False(t, svc.resolveAgentGCPMintFacts(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID), "no token is minted")
 	rec := httptest.NewRecorder()
 	assert.True(t, srv.gcpIdentityStartRefusal(ctx, rec, agent, "start"), "the start is refused")
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
