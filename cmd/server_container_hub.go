@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -50,7 +49,7 @@ type containerHubEndpointInputs struct {
 	PublicHubEndpointSource hubEndpointSource
 	// HubListenPort is resolveHubListenPort.
 	HubListenPort int
-	// ForceHostNetwork is true when SCION_FORCE_HOST_NETWORK is set.
+	// ForceHostNetwork is true when SCION_FORCE_HOST_NETWORK is enabled.
 	ForceHostNetwork bool
 	// HostGatewaySupported reports whether the Docker daemon supports
 	// host-gateway. It is called at most once, and only when host
@@ -124,7 +123,7 @@ func brokerContainerHubConfig(cfg *config.GlobalConfig, p brokerContainerHubPara
 		PublicHubEndpoint:       p.PublicHubEndpoint,
 		PublicHubEndpointSource: p.PublicHubEndpointSource,
 		HubListenPort:           resolveHubListenPort(cfg),
-		ForceHostNetwork:        os.Getenv(runtime.ForceHostNetworkEnvVar) != "",
+		ForceHostNetwork:        runtime.ForceHostNetworking(),
 		HostGatewaySupported:    p.HostGatewayProbe,
 	}
 	return computeContainerHubEndpoint(in, logf)

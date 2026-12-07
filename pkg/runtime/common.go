@@ -2436,14 +2436,17 @@ func expandTildeTarget(target, containerHome string) string {
 	return target
 }
 
-// ForceHostNetworkEnvVar, when set to a non-empty value in the broker's
-// environment, forces colocated Docker agents back onto host networking. It is
-// the escape hatch that reverts to the pre-bridge behavior without a redeploy.
+// ForceHostNetworkEnvVar, when set to a truthy boolean value in the broker's
+// environment (see util.ParseBoolEnv), forces colocated Docker agents back onto
+// host networking. It is the escape hatch that reverts to the pre-bridge
+// behavior without a redeploy.
 const ForceHostNetworkEnvVar = "SCION_FORCE_HOST_NETWORK"
 
-// forceHostNetworking reports whether the host-networking escape hatch is set.
-func forceHostNetworking() bool {
-	return os.Getenv(ForceHostNetworkEnvVar) != ""
+// ForceHostNetworking reports whether the SCION_FORCE_HOST_NETWORK escape hatch
+// is enabled. It parses the variable as a boolean via util.ParseBoolEnv
+// (defaulting to false when unset, empty, falsy, or unrecognized).
+func ForceHostNetworking() bool {
+	return util.ParseBoolEnv(ForceHostNetworkEnvVar, false)
 }
 
 // ResolveHostNetworking reports whether a container should use host networking
@@ -2453,7 +2456,7 @@ func forceHostNetworking() bool {
 // rewrites any bridge hostnames back to localhost in the env map. This avoids
 // the need for the server to bind to 0.0.0.0.
 //
-// When the SCION_FORCE_HOST_NETWORK escape hatch is set, host networking is
+// When the SCION_FORCE_HOST_NETWORK escape hatch is enabled, host networking is
 // forced for any runtime whenever a hub endpoint is configured, reverting to
 // the legacy behavior.
 //
@@ -2472,7 +2475,7 @@ func ResolveHostNetworking(runtimeName string, env map[string]string) string {
 	// any runtime, so a deployment can revert to the legacy behavior without a
 	// redeploy. Runtime-agnostic, so evaluated before the Docker-only endpoint
 	// heuristics below.
-	if forceHostNetworking() {
+	if ForceHostNetworking() {
 		rewriteBridgeHostToLocalhost(env)
 		return "host"
 	}
