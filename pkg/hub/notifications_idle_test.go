@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -1290,4 +1292,617 @@ func TestNotificationDispatcher_ResumedAgentWithOldDetailMessageProducesNoStaleI
 		assert.Equal(t, agentSlug+" is IDLE", call.Message, "notification %d", i)
 		assert.NotContains(t, call.Message, oldRefusal, "notification %d", i)
 	}
+}
+
+func TestNotificationDispatcher_IdleSuppressedWhileWakeClaimActive(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	claim, err := env.store.ClaimAgentStart(ctx, env.watched.ID, "hub-test", store.StartClaimWake, "broker-1", time.Minute)
+	require.NoError(t, err)
+
+	// Harness reports running/idle ("Harness started") while the wake claim is still live.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+		Message:  "Harness started",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	flushNotificationDispatcher(t, env)
+
+	assert.Empty(t, watchedAgentCalls(env), "IDLE notice must be suppressed while a wake start claim is active")
+	lastNotif, err := env.store.GetLastNotification(ctx, env.sub.ID, env.watched.ID)
+	require.NoError(t, err)
+	assert.Nil(t, lastNotif)
+
+	// Release wake claim, do work, and later go idle -> genuine IDLE notice fires.
+	released, err := env.store.ReleaseAgentStart(ctx, env.watched.ID, claim.ID, "hub-test")
+	require.NoError(t, err)
+	require.True(t, released)
+
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+	waitWatchedCalls(t, env, 1)
+	assert.Equal(t, "watched-agent is IDLE", watchedAgentCalls(env)[0].Message)
+}
+
+func TestNotificationDispatcher_IdleSuppressedWhileAutoWakeInFlight(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+
+	var autoWakeActive atomic.Bool
+	autoWakeActive.Store(true)
+	env.nd.hasActiveAutoWakeFn = func(agentID string) bool {
+		return agentID == env.watched.ID && autoWakeActive.Load()
+	}
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+	flushNotificationDispatcher(t, env)
+	assert.Empty(t, watchedAgentCalls(env), "IDLE notice must be suppressed while an auto-wake run is in flight")
+
+	autoWakeActive.Store(false)
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+	waitWatchedCalls(t, env, 1)
+	assert.Equal(t, "watched-agent is IDLE", watchedAgentCalls(env)[0].Message)
+}
+
+func TestNotificationDispatcher_IdleSuppressedWhileHeldWakeMessageActive(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// Persist a waking message and place it under a hold_kind=ready delivery hold.
+	msg := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     env.project.ID,
+		Sender:        "agent:" + env.subscriber.Slug,
+		SenderID:      env.subscriber.ID,
+		Recipient:     "agent:" + env.watched.Slug,
+		RecipientID:   env.watched.ID,
+		Msg:           "wake assignment",
+		Type:          "instruction",
+		AgentID:       env.watched.ID,
+		DispatchState: store.MessageDispatchDispatched,
+		CreatedAt:     time.Now(),
+	}
+	require.NoError(t, env.store.CreateMessage(ctx, msg))
+	held, err := env.store.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: msg.ID,
+		AgentID:   env.watched.ID,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   10,
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, held)
+
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+	flushNotificationDispatcher(t, env)
+	assert.Empty(t, watchedAgentCalls(env), "IDLE notice must be suppressed while a held wake message is active")
+
+	// Clear the hold, transition through working, then go idle -> genuine IDLE notice fires.
+	expired, err := env.store.ExpireHeldMessagesForAgent(ctx, env.watched.ID, "cleared-in-test")
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+	waitWatchedCalls(t, env, 1)
+}
+
+func TestNotificationDispatcher_IdleSuppressedForPendingOrDeliveringMessage(t *testing.T) {
+	for _, dispatchState := range []string{store.MessageDispatchPending, store.MessageDispatchDelivering} {
+		t.Run(dispatchState, func(t *testing.T) {
+			env := setupNotificationTest(t)
+			ctx := context.Background()
+			require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+			env.nd.Start()
+			defer env.nd.Stop()
+
+			msg := &store.Message{
+				ID:            api.NewUUID(),
+				ProjectID:     env.project.ID,
+				Sender:        "agent:" + env.subscriber.Slug,
+				SenderID:      env.subscriber.ID,
+				Recipient:     "agent:" + env.watched.Slug,
+				RecipientID:   env.watched.ID,
+				Msg:           "pending assignment",
+				Type:          "instruction",
+				AgentID:       env.watched.ID,
+				DispatchState: dispatchState,
+				CreatedAt:     time.Now(),
+			}
+			require.NoError(t, env.store.CreateMessage(ctx, msg))
+
+			reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+			flushNotificationDispatcher(t, env)
+			assert.Empty(t, watchedAgentCalls(env), "IDLE notice must be suppressed while a message is %s", dispatchState)
+		})
+	}
+}
+
+func TestNotificationDispatcher_IdleSuppressedAfterMessageDeliveredSinceIdle(t *testing.T) {
+	t.Run("last_delivery_at_since_idle", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		// Agent enters idle, then receives a delivery before the stale IDLE event is processed.
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityIdle),
+		}))
+		time.Sleep(15 * time.Millisecond)
+		updated, claimActive, err := env.store.MarkAgentDelivery(ctx, env.watched.ID)
+		require.NoError(t, err)
+		require.False(t, claimActive)
+		require.NotNil(t, updated.LastDeliveryAt)
+
+		env.pub.PublishAgentStatus(ctx, updated)
+		flushNotificationDispatcher(t, env)
+		assert.Empty(t, watchedAgentCalls(env), "IDLE notice must be suppressed when LastDeliveryAt >= ActivitySince")
+
+		// After the agent works on the message and enters a new idle period, IDLE notifies.
+		time.Sleep(15 * time.Millisecond)
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 1)
+	})
+
+	t.Run("dispatched_message_since_idle_without_last_delivery_at", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityIdle),
+		}))
+		time.Sleep(15 * time.Millisecond)
+
+		// Creator sends a message (LastDeliveryAt not stamped, e.g. idle_suspend off).
+		now := time.Now()
+		msg := &store.Message{
+			ID:            api.NewUUID(),
+			ProjectID:     env.project.ID,
+			Sender:        "agent:" + env.subscriber.Slug,
+			SenderID:      env.subscriber.ID,
+			Recipient:     "agent:" + env.watched.Slug,
+			RecipientID:   env.watched.ID,
+			Msg:           "follow-up assignment",
+			Type:          "instruction",
+			AgentID:       env.watched.ID,
+			DispatchState: store.MessageDispatchDispatched,
+			DispatchedAt:  &now,
+			CreatedAt:     now,
+		}
+		require.NoError(t, env.store.CreateMessage(ctx, msg))
+
+		env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+		flushNotificationDispatcher(t, env)
+		assert.Empty(t, watchedAgentCalls(env), "IDLE notice must be suppressed when a message was dispatched since idle began")
+
+		// After the agent works on the message and enters a new idle period, IDLE notifies.
+		time.Sleep(15 * time.Millisecond)
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 1)
+	})
+}
+
+func TestNotificationDispatcher_StaleIdleEventSuppressedWhenAgentAlreadyWorking(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	staleIdle := mustGetAgent(t, env.store, env.watched.ID)
+
+	// Agent has already moved to working before the queued IDLE event is handled.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWorking),
+	}))
+
+	env.pub.PublishAgentStatus(ctx, staleIdle)
+	flushNotificationDispatcher(t, env)
+	assert.Empty(t, watchedAgentCalls(env), "stale IDLE event must be suppressed when stored agent is already working")
+}
+
+func TestNotificationDispatcher_DeduplicatesIdenticalStateChangeNotices(t *testing.T) {
+	t.Run("same_second_wake_flap_initializing_to_idle_deduped", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		// Align near the start of a wall-clock second so both idle events share the same RFC3339 timestamp.
+		if rem := time.Second - time.Duration(time.Now().Nanosecond()); rem < 400*time.Millisecond {
+			time.Sleep(rem + 10*time.Millisecond)
+		}
+
+		// First IDLE notice fires.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 1)
+
+		// Rapid wake flap through initializing back to idle within the same second -> deduplicated.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityInitializing))
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		flushNotificationDispatcher(t, env)
+		assert.Len(t, watchedAgentCalls(env), 1, "rapid initializing -> idle flap within the same second must be deduplicated")
+
+		// Real work transition followed by idle -> notifies again.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 2)
+	})
+
+	t.Run("overlapping_subscriptions_same_activity_since_deduped", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 1)
+
+		// Add a second overlapping project-scoped subscription for the same subscriber with no prior notification.
+		projSub := &store.NotificationSubscription{
+			ID:                api.NewUUID(),
+			Scope:             store.SubscriptionScopeProject,
+			ProjectID:         env.project.ID,
+			SubscriberType:    store.SubscriberTypeAgent,
+			SubscriberID:      env.subscriber.Slug,
+			TriggerActivities: []string{"IDLE"},
+			CreatedAt:         time.Now().Add(-time.Minute),
+			CreatedBy:         env.subscriber.Slug,
+		}
+		require.NoError(t, env.store.CreateNotificationSubscription(ctx, projSub))
+		// Remove the agent-scoped sub so the project-scoped sub is evaluated on the re-report.
+		require.NoError(t, env.store.DeleteNotificationSubscription(ctx, env.sub.ID))
+
+		env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+		flushNotificationDispatcher(t, env)
+		assert.Len(t, watchedAgentCalls(env), 1, "re-reporting the same ActivitySince on another subscription for the same subscriber must be deduplicated")
+	})
+
+	t.Run("multi_subscriber_same_second_wake_flap_deduped", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		// Align near the start of a wall-clock second so both idle events share the same RFC3339 timestamp.
+		if rem := time.Second - time.Duration(time.Now().Nanosecond()); rem < 400*time.Millisecond {
+			time.Sleep(rem + 10*time.Millisecond)
+		}
+
+		// First IDLE notice fires to subscriber A.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 1)
+
+		// Add a second distinct subscriber B with no prior notice; place it on
+		// an agent-scoped subscription alongside subscriber A.
+		subB := &store.Agent{
+			ID:              api.NewUUID(),
+			Slug:            "subscriber-b",
+			Name:            "Subscriber B",
+			ProjectID:       env.project.ID,
+			RuntimeBrokerID: env.watched.RuntimeBrokerID,
+			Phase:           string(state.PhaseRunning),
+			Activity:        string(state.ActivityWorking),
+		}
+		require.NoError(t, env.store.CreateAgent(ctx, subB))
+		require.NoError(t, env.store.CreateNotificationSubscription(ctx, &store.NotificationSubscription{
+			ID:                api.NewUUID(),
+			Scope:             store.SubscriptionScopeAgent,
+			AgentID:           env.watched.ID,
+			ProjectID:         env.project.ID,
+			SubscriberType:    store.SubscriberTypeAgent,
+			SubscriberID:      subB.Slug,
+			TriggerActivities: []string{"IDLE"},
+			CreatedAt:         time.Now().Add(-2 * time.Minute),
+			CreatedBy:         subB.Slug,
+		}))
+
+		// Rapid wake flap through initializing back to idle within the same second.
+		// Subscriber B gets its first IDLE notice, while subscriber A's duplicate
+		// same-second notice must still be deduplicated even if B claims first.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityInitializing))
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		flushNotificationDispatcher(t, env)
+
+		var callsA, callsB int
+		for _, c := range watchedAgentCalls(env) {
+			if c.Agent == nil {
+				continue
+			}
+			switch c.Agent.ID {
+			case env.subscriber.ID:
+				callsA++
+			case subB.ID:
+				callsB++
+			}
+		}
+		assert.Equal(t, 1, callsA, "subscriber A must not receive a duplicate same-second IDLE notice after wake flap")
+		assert.Equal(t, 1, callsB, "subscriber B must receive its initial IDLE notice")
+	})
+}
+
+type syncWakeIdleTestDispatcher struct {
+	recordingDispatcher
+	onStart func()
+}
+
+func (d *syncWakeIdleTestDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+	if d.onStart != nil {
+		d.onStart()
+	}
+	return nil
+}
+
+// TestNotificationDispatcher_SyncWakeWithMessage_SuppressesStaleIdleNotice
+// verifies that synchronous wake-with-message flows (explicit --wake DM and
+// sync auto-wake DM) do not emit a stale IDLE "Harness started" notification
+// in the window after StartClaimWake is released and wake_dm.go publishes
+// running/idle, before the waking store.Message is persisted and dispatched
+// (ptone/scion#11238).
+func TestNotificationDispatcher_SyncWakeWithMessage_SuppressesStaleIdleNotice(t *testing.T) {
+	tests := []struct {
+		name           string
+		explicitWake   bool
+		hubIdleSuspend bool
+	}{
+		{
+			name:         "explicit_wake_dm",
+			explicitWake: true,
+		},
+		{
+			name:           "sync_auto_wake_dm",
+			explicitWake:   false,
+			hubIdleSuspend: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+			ctx := context.Background()
+
+			if tc.hubIdleSuspend {
+				setIdleSuspendExperiment(t, srv, true)
+				require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:         string(state.PhaseSuspended),
+					SuspendReason: string(state.SuspendReasonIdle),
+				}))
+				target = mustGetAgent(t, s, target.ID)
+			}
+
+			sub := &store.NotificationSubscription{
+				ID:                api.NewUUID(),
+				Scope:             store.SubscriptionScopeAgent,
+				AgentID:           target.ID,
+				ProjectID:         target.ProjectID,
+				SubscriberType:    store.SubscriberTypeAgent,
+				SubscriberID:      sender.Slug,
+				TriggerActivities: []string{"IDLE"},
+				CreatedAt:         time.Now().Add(-time.Minute),
+				CreatedBy:         sender.Slug,
+			}
+			require.NoError(t, s.CreateNotificationSubscription(ctx, sub))
+
+			pub := NewChannelEventPublisher()
+			t.Cleanup(pub.Close)
+			srv.SetEventPublisher(pub)
+
+			disp := &syncWakeIdleTestDispatcher{}
+			disp.onStart = func() {
+				// Resumed harness reports running/idle ("Harness started")
+				// during waitForAgentReady so wake completes on the happy path.
+				_ = s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityIdle),
+					Message:  "Harness started",
+				})
+				if updated, err := s.GetAgent(ctx, target.ID); err == nil {
+					srv.events.PublishAgentStatus(ctx, updated)
+				}
+			}
+			srv.SetDispatcher(disp)
+			srv.StartNotificationDispatcher()
+
+			senderNotifCalls := func() []dispatchCall {
+				var out []dispatchCall
+				for _, c := range disp.getCalls() {
+					if c.Agent != nil && c.Agent.ID == sender.ID {
+						out = append(out, c)
+					}
+				}
+				return out
+			}
+			targetMsgCalls := func() []dispatchCall {
+				var out []dispatchCall
+				for _, c := range disp.getCalls() {
+					if c.Agent != nil && c.Agent.ID == target.ID {
+						out = append(out, c)
+					}
+				}
+				return out
+			}
+
+			onAdmittedRan := false
+			res, dmErr := srv.ExecuteAgentDM(ctx, &AgentDMInput{
+				SenderAgent:    sender,
+				TargetAgent:    target,
+				Msg:            "please investigate issue 11238",
+				Type:           messages.TypeInstruction,
+				Wake:           tc.explicitWake,
+				ProjectID:      sender.ProjectID,
+				SenderIdentity: wakeDMSenderIdentity(sender, ScopeProjectRead, ScopeAgentLifecycle),
+				OnAdmitted: func() {
+					onAdmittedRan = true
+					// At this exact point, wakeAgentForDMAuthorized / wakeOrAwaitStart
+					// has returned: StartClaimWake is already released and wake_dm.go
+					// has called publishAgentStatusFresh, while CreateMessage has NOT
+					// run yet.
+					reloaded := mustGetAgent(t, s, target.ID)
+					assert.Equal(t, string(state.PhaseRunning), reloaded.Phase)
+					assert.Equal(t, string(state.ActivityIdle), reloaded.Activity)
+					assert.Nil(t, store.HeldClaimFromAgent(reloaded), "StartClaimWake must already be released")
+					msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
+					require.NoError(t, err)
+					assert.Empty(t, msgs.Items, "waking message must not be persisted yet")
+					assert.True(t, srv.hasActiveAutoWake(target.ID), "synchronous wake delivery guard must remain active")
+
+					// Give NotificationDispatcher time to drain the post-claim
+					// running/idle event inside this exact pre-CreateMessage window.
+					time.Sleep(100 * time.Millisecond)
+					assert.Empty(t, senderNotifCalls(), "stale IDLE notice must be suppressed between claim release and message persist")
+				},
+			})
+			require.Nil(t, dmErr)
+			require.NotNil(t, res)
+			require.True(t, onAdmittedRan)
+			assert.False(t, srv.hasActiveAutoWake(target.ID), "synchronous wake delivery guard must be released after ExecuteAgentDM returns")
+			require.Len(t, targetMsgCalls(), 1, "waking message must be delivered to target")
+
+			// Even after ExecuteAgentDM returns and releases the in-process guard,
+			// no stale IDLE notification should have been emitted.
+			time.Sleep(100 * time.Millisecond)
+			assert.Empty(t, senderNotifCalls(), "no stale IDLE notification may fire during wake-with-message handoff")
+			lastNotif, err := s.GetLastNotification(ctx, sub.ID, target.ID)
+			require.NoError(t, err)
+			assert.Nil(t, lastNotif)
+
+			// Once the target works on the waking message and later enters a new
+			// idle period, the genuine IDLE notification must fire.
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityWorking),
+			}))
+			srv.events.PublishAgentStatus(ctx, mustGetAgent(t, s, target.ID))
+
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityIdle),
+			}))
+			srv.events.PublishAgentStatus(ctx, mustGetAgent(t, s, target.ID))
+
+			require.Eventually(t, func() bool {
+				return len(senderNotifCalls()) == 1
+			}, 2*time.Second, 20*time.Millisecond)
+			assert.Equal(t, target.Slug+" is IDLE", senderNotifCalls()[0].Message)
+		})
+	}
+}
+
+func TestNotificationDispatcher_ClaimStateChangeNotice_RateLimitsCleanup(t *testing.T) {
+	nd := &NotificationDispatcher{
+		recentNotices: make(map[dispatchedNoticeKey]dispatchedNoticeRecord, 1030),
+	}
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	// Populate >1024 entries: 1025 fresh entries and 1 expired entry (>1h old).
+	expiredKey := dispatchedNoticeKey{
+		subscriberType: store.SubscriberTypeAgent,
+		subscriberID:   "sub-1",
+		agentID:        "expired-0",
+		status:         "IDLE",
+	}
+	nd.recentNotices[expiredKey] = dispatchedNoticeRecord{
+		message:      "expired-0 is IDLE",
+		dispatchedAt: base.Add(-2 * time.Hour),
+	}
+	for i := 0; i < 1025; i++ {
+		k := dispatchedNoticeKey{
+			subscriberType: store.SubscriberTypeAgent,
+			subscriberID:   "sub-1",
+			agentID:        fmt.Sprintf("fresh-%d", i),
+			status:         "IDLE",
+		}
+		nd.recentNotices[k] = dispatchedNoticeRecord{
+			message:      fmt.Sprintf("fresh-%d is IDLE", i),
+			dispatchedAt: base.Add(-5 * time.Minute),
+		}
+	}
+
+	sub := &store.NotificationSubscription{
+		SubscriberType: store.SubscriberTypeAgent,
+		SubscriberID:   "sub-1",
+	}
+
+	// First claim triggers cleanup because lastCleanupAt is zero and len > 1024.
+	ok := nd.claimStateChangeNotice(
+		sub,
+		AgentStatusEvent{AgentID: "new-1", Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)},
+		nil,
+		"new-1 is IDLE",
+		base,
+	)
+	require.True(t, ok)
+	assert.Equal(t, base, nd.lastCleanupAt)
+	_, expiredStillPresent := nd.recentNotices[expiredKey]
+	assert.False(t, expiredStillPresent, "expired entry should be evicted on first cleanup")
+
+	// Inject another expired entry while len > 1024; a claim 30s later must not re-scan.
+	expiredKey2 := dispatchedNoticeKey{
+		subscriberType: store.SubscriberTypeAgent,
+		subscriberID:   "sub-1",
+		agentID:        "expired-2",
+		status:         "IDLE",
+	}
+	nd.recentNotices[expiredKey2] = dispatchedNoticeRecord{
+		message:      "expired-2 is IDLE",
+		dispatchedAt: base.Add(-2 * time.Hour),
+	}
+
+	t30s := base.Add(30 * time.Second)
+	ok = nd.claimStateChangeNotice(
+		sub,
+		AgentStatusEvent{AgentID: "new-2", Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)},
+		nil,
+		"new-2 is IDLE",
+		t30s,
+	)
+	require.True(t, ok)
+	assert.Equal(t, base, nd.lastCleanupAt, "cleanup must be rate-limited within 1 minute")
+	_, expired2StillPresent := nd.recentNotices[expiredKey2]
+	assert.True(t, expired2StillPresent, "rate-limited claim must skip map scan")
+
+	// Once >= 1 minute has elapsed, cleanup runs again and evicts expiredKey2.
+	t61s := base.Add(61 * time.Second)
+	ok = nd.claimStateChangeNotice(
+		sub,
+		AgentStatusEvent{AgentID: "new-3", Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)},
+		nil,
+		"new-3 is IDLE",
+		t61s,
+	)
+	require.True(t, ok)
+	assert.Equal(t, t61s, nd.lastCleanupAt)
+	_, expired2StillPresent = nd.recentNotices[expiredKey2]
+	assert.False(t, expired2StillPresent, "expired entry should be evicted after cleanup interval elapses")
 }

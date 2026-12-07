@@ -2910,6 +2910,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		var cancelWakeSend context.CancelFunc
 		ctx, cancelWakeSend = detachDMWakeSend(ctx)
 		defer cancelWakeSend()
+		endWakeDelivery := s.beginWakeDelivery(agent.ID)
+		defer endWakeDelivery()
 		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(ctx, agent)
 		if dmErr != nil {
 			WriteAgentDMError(w, dmErr)
@@ -2936,6 +2938,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		var cancelWakeSend context.CancelFunc
 		ctx, cancelWakeSend = detachDMWakeSend(ctx)
 		defer cancelWakeSend()
+		endWakeDelivery := s.beginWakeDelivery(agent.ID)
+		defer endWakeDelivery()
 		wakeResult, wakeErr := s.wakeAgentForDMAuthorized(ctx, agent, s.explicitWakeAuthorize(ctx, GetIdentityFromContext(ctx)))
 		if wakeErr != nil {
 			WriteAgentDMError(w, wakeErr)
@@ -3815,6 +3819,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 					s.extendWriteDeadlineForDMWake(ctx, w)
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
+					endWakeDelivery := s.beginWakeDelivery(target.ID)
 					if err := s.syncWakeForDM(wctx, target, req.Wake, GetIdentityFromContext(ctx)); err != nil {
 						if errors.Is(err, errWakeStillInitializing) {
 							if persistedMsgID != "" {
@@ -3822,22 +3827,29 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 								heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, persistedMsgID, nil)
 								holdCancel()
 								if holdErr != nil {
+									endWakeDelivery()
 									return nil, nil, holdErr
 								}
 								if heldAfterWake {
+									endWakeDelivery()
 									return nil, nil, errHeldAfterAutoWake
 								}
 							}
 						} else {
+							endWakeDelivery()
 							return nil, nil, err
 						}
 					}
 					newCtx, newCancel := dispatchContext(dispatchCtx, 30*time.Second)
 					if err := s.refreshHoldLaunchAfterWake(newCtx, target, persistedMsgID, nil); err != nil {
 						newCancel()
+						endWakeDelivery()
 						return nil, nil, err
 					}
-					return newCtx, newCancel, nil
+					return newCtx, func() {
+						newCancel()
+						endWakeDelivery()
+					}, nil
 				}))
 			}
 

@@ -615,6 +615,8 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			var cancelWakeSend context.CancelFunc
 			ctx, cancelWakeSend = detachDMWakeSend(ctx)
 			defer cancelWakeSend()
+			endWakeDelivery := s.beginWakeDelivery(input.TargetAgent.ID)
+			defer endWakeDelivery()
 			if autoWake {
 				// The hub's own wakes (other new work for this agent) are
 				// routine and the sender cannot know about them: wait for
@@ -1018,18 +1020,22 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 					}
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
+					endWakeDelivery := s.beginWakeDelivery(target.ID)
 					if err := s.syncWakeForDM(wctx, target, input.Wake, input.SenderIdentity); err != nil {
 						if errors.Is(err, errWakeStillInitializing) && msgID != "" {
 							holdCtx, holdCancel := dispatchContext(ctx, agentDMDispatchTimeout)
 							heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, msgID, storeMsg)
 							holdCancel()
 							if holdErr != nil {
+								endWakeDelivery()
 								return nil, nil, holdErr
 							}
 							if heldAfterWake {
+								endWakeDelivery()
 								return nil, nil, errHeldAfterAutoWake
 							}
 						} else {
+							endWakeDelivery()
 							return nil, nil, err
 						}
 					}
@@ -1037,9 +1043,13 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 					freshCtx = withDispatchMessageID(freshCtx, msgID)
 					if err := s.refreshHoldLaunchAfterWake(freshCtx, target, msgID, storeMsg); err != nil {
 						freshCancel()
+						endWakeDelivery()
 						return nil, nil, err
 					}
-					return freshCtx, freshCancel, nil
+					return freshCtx, func() {
+						freshCancel()
+						endWakeDelivery()
+					}, nil
 				}))
 			}
 			held, dispatchErr = s.holdOrDispatch(dctx, input.TargetAgent, msgID, storeMsg, func() error {
