@@ -140,7 +140,14 @@ func (s *Server) buildDecisionFacets(
 		out.agents, truncAgents = decisionAgentFacetViews(set, facetAgents, capped)
 	}
 	if kind == decisionFacetAll || kind == decisionFacetAnswerer {
-		out.answerers, truncAnswerers = decisionAnswererFacetViews(facetAnswerers, capped)
+		answererIDs := make([]string, 0, len(facetAnswerers))
+		for _, a := range facetAnswerers {
+			if a.ID != "" {
+				answererIDs = append(answererIDs, a.ID)
+			}
+		}
+		liveNames := s.liveUserDisplayNames(ctx, answererIDs)
+		out.answerers, truncAnswerers = decisionAnswererFacetViewsWithLiveNames(facetAnswerers, liveNames, capped)
 	}
 	if kind == decisionFacetAll || kind == decisionFacetConversation {
 		out.conversations, truncConvs = decisionConversationFacetViews(set, convKeys, capped)

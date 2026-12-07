@@ -1597,3 +1597,96 @@ func TestProjectDecisions_MadeOtherOptionAndText(t *testing.T) {
 	assert.Nil(t, plain.Decision.Other)
 	assert.Empty(t, plain.OtherText)
 }
+
+func TestDecisions_LiveDisplayNameOverlay(t *testing.T) {
+	f := newDecisionsFixture(t)
+	ctx := context.Background()
+
+	// Seed two decisions: Bob answers k-renamed, Alice answers k-snapshot.
+	prompt1MsgID, res1 := f.topicPrompt(t, `[{"id":"k-renamed","question":"Rename test?","choices":["yes","no"]}]`, false)
+	ans1RR := f.answer(t, f.bob, res1.Decisions[0].RowID, map[string]interface{}{"choice_id": "1"})
+	require.Equal(t, http.StatusOK, ans1RR.Code, ans1RR.Body.String())
+
+	prompt2MsgID, res2 := f.topicPrompt(t, `[{"id":"k-snapshot","question":"Snapshot test?","choices":["yes","no"]}]`, false)
+	ans2RR := f.answer(t, f.alice, res2.Decisions[0].RowID, map[string]interface{}{"choice_id": "1"})
+	require.Equal(t, http.StatusOK, ans2RR.Code, ans2RR.Body.String())
+
+	aliceSnapshot := f.alice.DisplayName
+	require.NotEmpty(t, aliceSnapshot)
+
+	// Rename Bob and clear Alice's live display name to empty.
+	f.bob.DisplayName = "Robert Renamed"
+	require.NoError(t, f.store.UpdateUser(ctx, f.bob))
+	f.alice.DisplayName = ""
+	require.NoError(t, f.store.UpdateUser(ctx, f.alice))
+
+	assertAllSurfaces := func(phase string) {
+		t.Helper()
+
+		// 1. Decision prompt views (chat decision cards) and decision response views.
+		msg1, err := f.store.GetMessage(ctx, prompt1MsgID)
+		require.NoError(t, err)
+		msg2, err := f.store.GetMessage(ctx, prompt2MsgID)
+		require.NoError(t, err)
+
+		promptViews := f.srv.decisionPromptViews(ctx, []*store.Message{msg1, msg2})
+		require.Contains(t, promptViews, prompt1MsgID, phase)
+		require.Contains(t, promptViews, prompt2MsgID, phase)
+		require.NotNil(t, promptViews[prompt1MsgID].Decisions[0].Decision, phase)
+		require.NotNil(t, promptViews[prompt2MsgID].Decisions[0].Decision, phase)
+		assert.Equal(t, "Robert Renamed", promptViews[prompt1MsgID].Decisions[0].Decision.AnsweredByName, phase)
+		assert.Equal(t, aliceSnapshot, promptViews[prompt2MsgID].Decisions[0].Decision.AnsweredByName, phase)
+
+		resp1MsgID := promptViews[prompt1MsgID].Decisions[0].Decision.ResponseMessageID
+		resp2MsgID := promptViews[prompt2MsgID].Decisions[0].Decision.ResponseMessageID
+		respMsg1, err := f.store.GetMessage(ctx, resp1MsgID)
+		require.NoError(t, err)
+		respMsg2, err := f.store.GetMessage(ctx, resp2MsgID)
+		require.NoError(t, err)
+		respViews, _ := f.srv.decisionResponseViews(ctx, []*store.Message{respMsg1, respMsg2})
+		assert.Equal(t, "Robert Renamed", respViews[resp1MsgID].AnsweredByName, phase)
+		assert.Equal(t, aliceSnapshot, respViews[resp2MsgID].AnsweredByName, phase)
+
+		// 2. Project decisions (made) and answerer facets.
+		projPath := "/api/v1/projects/" + f.project.ID + "/decisions?tab=made"
+		made := decodeMadeDecisions(t, doRequestAsUser(t, f.srv, f.bob, http.MethodGet, projPath, nil))
+		byKey := map[string]ProjectDecisionLogEntryView{}
+		for _, e := range made.Entries {
+			byKey[e.Decision.Key] = e
+		}
+		assert.Equal(t, "Robert Renamed", byKey["k-renamed"].AnsweredByName, phase)
+		assert.Equal(t, aliceSnapshot, byKey["k-snapshot"].AnsweredByName, phase)
+
+		facetByID := map[string]string{}
+		for _, a := range made.Facets.Answerers {
+			facetByID[a.ID] = a.Name
+		}
+		assert.Equal(t, "Robert Renamed", facetByID[f.bob.ID], phase)
+		assert.Equal(t, aliceSnapshot, facetByID[f.alice.ID], phase)
+
+		// 3. Profile decisions (made) and answerer facets.
+		profRR := doRequestAsUser(t, f.srv, f.bob, http.MethodGet, userMeDecisionsPath+"?tab=made", nil)
+		require.Equal(t, http.StatusOK, profRR.Code, "%s: %s", phase, profRR.Body.String())
+		var profMade ProfileMadeDecisionsResponse
+		require.NoError(t, json.Unmarshal(profRR.Body.Bytes(), &profMade))
+		profByKey := map[string]ProjectDecisionLogEntryView{}
+		for _, e := range profMade.Entries {
+			profByKey[e.Decision.Key] = e
+		}
+		assert.Equal(t, "Robert Renamed", profByKey["k-renamed"].AnsweredByName, phase)
+		assert.Equal(t, aliceSnapshot, profByKey["k-snapshot"].AnsweredByName, phase)
+
+		profFacetByID := map[string]string{}
+		for _, a := range profMade.Facets.Answerers {
+			profFacetByID[a.ID] = a.Name
+		}
+		assert.Equal(t, "Robert Renamed", profFacetByID[f.bob.ID], phase)
+		assert.Equal(t, aliceSnapshot, profFacetByID[f.alice.ID], phase)
+	}
+
+	assertAllSurfaces("after rename and empty live display name")
+
+	// Delete Alice completely and verify snapshot fallback still holds across all surfaces.
+	require.NoError(t, f.store.DeleteUser(ctx, f.alice.ID))
+	assertAllSurfaces("after deleting alice")
+}

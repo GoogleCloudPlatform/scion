@@ -43,11 +43,24 @@ interface SearchResult {
   messageId: string;
   conversationKey: string;
   threadName: string;
-  senderName: string;
+  sender?: string;
+  senderName?: string;
   content: string;
   snippet: string;
   timestamp: string;
   projectId: string;
+}
+
+/**
+ * Formats the display label for a chat search result sender, preferring the
+ * resolved live `senderName` when present and falling back to raw `sender`.
+ */
+export function formatSearchSender(result: { senderName?: string; sender?: string }): string {
+  const name = result.senderName?.trim();
+  if (name) {
+    return name;
+  }
+  return result.sender ?? '';
 }
 
 interface SearchResponse {
@@ -716,7 +729,7 @@ export class ScionChatSearch extends LitElement {
             >${this.formatTime(result.timestamp)}</span
           >
         </div>
-        <span class="result-sender">${result.senderName}</span>
+        <span class="result-sender">${formatSearchSender(result)}</span>
         <span class="result-snippet">${unsafeHTML(this.sanitizeSnippet(result.snippet))}</span>
       </div>
     `;

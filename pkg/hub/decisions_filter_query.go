@@ -398,15 +398,28 @@ func sortedMapKeys(m map[string]bool) []string {
 // (case-insensitive, tie-breaking by user ID) and optionally capped at
 // maxProjectDecisionFacetOptions (design-8985 §3.3).
 func decisionAnswererFacetViews(answerers []store.ProjectDecisionActor, capped bool) ([]ProjectDecisionActorView, bool) {
+	return decisionAnswererFacetViewsWithLiveNames(answerers, nil, capped)
+}
+
+// decisionAnswererFacetViewsWithLiveNames overlays live user display names by
+// actor ID onto the stored facet rows, falling back to the stored snapshot when
+// a user is deleted, missing, or has an empty live display name.
+func decisionAnswererFacetViewsWithLiveNames(answerers []store.ProjectDecisionActor, liveNames map[string]string, capped bool) ([]ProjectDecisionActorView, bool) {
 	out := make([]ProjectDecisionActorView, 0, len(answerers))
 	for _, a := range answerers {
+		name := a.Name
+		if a.ID != "" {
+			if live := liveNames[a.ID]; live != "" {
+				name = live
+			}
+		}
 		hint := ""
-		if a.Email != "" && !strings.EqualFold(a.Email, a.Name) {
+		if a.Email != "" && !strings.EqualFold(a.Email, name) {
 			hint = a.Email
 		}
 		out = append(out, ProjectDecisionActorView{
 			ID:   a.ID,
-			Name: a.Name,
+			Name: name,
 			Hint: hint,
 		})
 	}

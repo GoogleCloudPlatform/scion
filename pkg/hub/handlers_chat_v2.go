@@ -7072,17 +7072,32 @@ func (s *Server) resolveProjectHumanMembers(ctx context.Context, projectID strin
 // ---------------------------------------------------------------------------
 
 // enrichSearchResults populates the ThreadName field of search results by
-// looking up topic names and DM peer names.
+// looking up topic names and DM peer names, and resolves "user:<email>"
+// SenderName values to live user display names with fallback to the stored
+// sender string when the user is missing or has an empty display name.
 func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, results []ChatSearchResult) {
-	// Collect unique conversation keys.
+	// Collect unique conversation keys and user sender identifiers.
 	seen := make(map[string]bool, len(results))
+	senderLookups := make(map[string]string)
 	for _, r := range results {
 		seen[r.ConversationKey] = true
+		if strings.HasPrefix(r.SenderName, "user:") {
+			raw := strings.TrimSpace(strings.TrimPrefix(r.SenderName, "user:"))
+			if raw != "" {
+				key := strings.ToLower(raw)
+				if _, exists := senderLookups[key]; !exists {
+					senderLookups[key] = raw
+				}
+			}
+		}
 	}
 
-	// Resolve names.
+	// Resolve thread/DM names.
 	names := make(map[string]string, len(seen))
 	for key := range seen {
+		if ctx.Err() != nil {
+			break
+		}
 		if key == "" {
 			continue
 		}
@@ -7113,10 +7128,40 @@ func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, resu
 		}
 	}
 
-	// Apply names.
+	// Resolve live user display names for user:<email> (or user:<id>) senders.
+	senderNames := make(map[string]string, len(senderLookups))
+	if s.store != nil && len(senderLookups) > 0 {
+		for key, raw := range senderLookups {
+			if ctx.Err() != nil {
+				break
+			}
+			var (
+				u   *store.User
+				err error
+			)
+			if strings.Contains(raw, "@") {
+				u, err = s.store.GetUserByEmail(ctx, raw)
+			} else {
+				u, err = s.store.GetUser(ctx, raw)
+			}
+			if err == nil && u != nil {
+				if name := strings.TrimSpace(u.DisplayName); name != "" {
+					senderNames[key] = name
+				}
+			}
+		}
+	}
+
+	// Apply resolved thread and sender names.
 	for i := range results {
 		if name, ok := names[results[i].ConversationKey]; ok {
 			results[i].ThreadName = name
+		}
+		if strings.HasPrefix(results[i].SenderName, "user:") {
+			raw := strings.TrimSpace(strings.TrimPrefix(results[i].SenderName, "user:"))
+			if name, ok := senderNames[strings.ToLower(raw)]; ok {
+				results[i].SenderName = name
+			}
 		}
 	}
 }

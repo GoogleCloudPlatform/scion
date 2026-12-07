@@ -189,10 +189,88 @@ type DecisionResponseView struct {
 	PreviousOtherText    string `json:"previousOtherText,omitempty"`
 }
 
+// liveUserDisplayNames fetches live display names for the given user IDs in
+// one batch. IDs whose user is deleted, missing, or has an empty live display
+// name are omitted so callers fall back to stored snapshots. Store errors are
+// logged and treated as an empty map so decision views remain readable.
+func (s *Server) liveUserDisplayNames(ctx context.Context, userIDs []string) map[string]string {
+	if s == nil || s.store == nil || len(userIDs) == 0 {
+		return nil
+	}
+	unique := make([]string, 0, len(userIDs))
+	seen := make(map[string]bool, len(userIDs))
+	for _, id := range userIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	users, err := s.store.GetUsersByIDs(ctx, unique)
+	if err != nil {
+		slog.WarnContext(ctx, "decisions: live user display names unreadable", "error", err)
+		return nil
+	}
+	out := make(map[string]string, len(users))
+	for id, u := range users {
+		if u == nil {
+			continue
+		}
+		if name := strings.TrimSpace(u.DisplayName); name != "" {
+			out[id] = name
+		}
+	}
+	return out
+}
+
+// collectDecisionUserIDs gathers non-empty AnsweredByUserID values across all
+// answers of the provided decisions.
+func collectDecisionUserIDs(ds ...*store.Decision) []string {
+	var ids []string
+	for _, d := range ds {
+		if d == nil {
+			continue
+		}
+		for _, a := range d.Answers {
+			if a != nil && a.AnsweredByUserID != "" {
+				ids = append(ids, a.AnsweredByUserID)
+			}
+		}
+	}
+	return ids
+}
+
+// collectAnswerUserIDs gathers non-empty AnsweredByUserID values across answers.
+func collectAnswerUserIDs(as ...*store.DecisionAnswer) []string {
+	var ids []string
+	for _, a := range as {
+		if a != nil && a.AnsweredByUserID != "" {
+			ids = append(ids, a.AnsweredByUserID)
+		}
+	}
+	return ids
+}
+
 // answerView converts a stored answer.
 func answerView(a *store.DecisionAnswer) *AnswerView {
+	return answerViewWithLive(a, nil)
+}
+
+// answerViewWithLive converts a stored answer, preferring a live display name
+// from liveNames when present for a.AnsweredByUserID and falling back to the
+// stored snapshot otherwise.
+func answerViewWithLive(a *store.DecisionAnswer, liveNames map[string]string) *AnswerView {
 	if a == nil {
 		return nil
+	}
+	name := a.AnsweredByName
+	if a.AnsweredByUserID != "" {
+		if live := liveNames[a.AnsweredByUserID]; live != "" {
+			name = live
+		}
 	}
 	return &AnswerView{
 		ChoiceID:             a.ChoiceID,
@@ -200,7 +278,7 @@ func answerView(a *store.DecisionAnswer) *AnswerView {
 		OtherText:            a.OtherText,
 		Comment:              a.Comment,
 		AnsweredByUserID:     a.AnsweredByUserID,
-		AnsweredByName:       a.AnsweredByName,
+		AnsweredByName:       name,
 		AnsweredByEmail:      a.AnsweredByEmail,
 		Provenance:           a.Provenance,
 		Outcome:              a.Outcome,
@@ -229,6 +307,10 @@ func cloneOtherOption(o *messages.OtherOption) *messages.OtherOption {
 // minAge is the hub's effective dismiss minimum age (<= 0 defaults to
 // store.DecisionDismissMinAge).
 func decisionView(d *store.Decision, replacedBy *store.Decision, minAge time.Duration) DecisionView {
+	return decisionViewWithLive(d, replacedBy, minAge, nil)
+}
+
+func decisionViewWithLive(d *store.Decision, replacedBy *store.Decision, minAge time.Duration, liveNames map[string]string) DecisionView {
 	if minAge <= 0 {
 		minAge = store.DecisionDismissMinAge
 	}
@@ -246,7 +328,7 @@ func decisionView(d *store.Decision, replacedBy *store.Decision, minAge time.Dur
 		DefaultChoiceID: d.DefaultChoiceID,
 		Choices:         d.Choices,
 		Other:           cloneOtherOption(d.Other),
-		Decision:        answerView(eff),
+		Decision:        answerViewWithLive(eff, liveNames),
 	}
 	if !d.CreatedAt.IsZero() {
 		avail := d.CreatedAt.Add(minAge).UTC()
@@ -267,7 +349,7 @@ func decisionView(d *store.Decision, replacedBy *store.Decision, minAge time.Dur
 		v.ReplacedBy = r
 	}
 	v.Withdrawn = decisionWithdrawnView(d)
-	v.Dismissed = decisionDismissedView(d)
+	v.Dismissed = decisionDismissedViewWithLive(d, liveNames)
 	return v
 }
 
@@ -285,6 +367,10 @@ func decisionWithdrawnView(d *store.Decision) *DecisionWithdrawn {
 
 // decisionDismissedView returns the dismissed metadata of d when status is dismissed.
 func decisionDismissedView(d *store.Decision) *DecisionDismissed {
+	return decisionDismissedViewWithLive(d, nil)
+}
+
+func decisionDismissedViewWithLive(d *store.Decision, liveNames map[string]string) *DecisionDismissed {
 	if d == nil || d.Status != store.DecisionStatusDismissed {
 		return nil
 	}
@@ -301,7 +387,7 @@ func decisionDismissedView(d *store.Decision) *DecisionDismissed {
 	out := &DecisionDismissed{At: at}
 	if dsm != nil {
 		out.ByUserID = dsm.AnsweredByUserID
-		out.ByName = answererDisplayName(dsm)
+		out.ByName = answererDisplayNameWithLive(dsm, liveNames)
 		out.Reason = dsm.DismissReason
 		out.Surface = dsm.Surface
 		out.ResponseMessageID = dsm.ResponseMessageID
@@ -320,7 +406,8 @@ func (s *Server) decisionViewFor(ctx context.Context, d *store.Decision) Decisio
 			replacedBy = r
 		}
 	}
-	return decisionView(d, replacedBy, s.decisionDismissMinAge())
+	liveNames := s.liveUserDisplayNames(ctx, collectDecisionUserIDs(d))
+	return decisionViewWithLive(d, replacedBy, s.decisionDismissMinAge(), liveNames)
 }
 
 // decisionPromptViews returns the DecisionPromptView of every decision-prompt
@@ -346,14 +433,17 @@ func (s *Server) decisionPromptViews(ctx context.Context, msgs []*store.Message)
 	}
 	// The versions that replaced these, in one batch.
 	var replacedByIDs []string
+	var allDecisions []*store.Decision
 	for _, ds := range rows {
 		for _, d := range ds {
+			allDecisions = append(allDecisions, d)
 			if d.ReplacedByID != "" {
 				replacedByIDs = append(replacedByIDs, d.ReplacedByID)
 			}
 		}
 	}
 	replacedBy := s.decisionRows(ctx, replacedByIDs)
+	liveNames := s.liveUserDisplayNames(ctx, collectDecisionUserIDs(allDecisions...))
 	out := make(map[string]DecisionPromptView, len(rows))
 	for id, ds := range rows {
 		if len(ds) == 0 {
@@ -364,7 +454,7 @@ func (s *Server) decisionPromptViews(ctx context.Context, msgs []*store.Message)
 			if d.Position == 0 {
 				view.Intro = messages.DecisionIntro(byID[id].Msg, d.IntroLength)
 			}
-			view.Decisions = append(view.Decisions, decisionView(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge()))
+			view.Decisions = append(view.Decisions, decisionViewWithLive(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge(), liveNames))
 		}
 		out[id] = view
 	}
@@ -447,6 +537,12 @@ func (s *Server) decisionResponseViews(ctx context.Context, msgs []*store.Messag
 			}
 		}
 	}
+	var allAnswers []*store.DecisionAnswer
+	for _, as := range byResponse {
+		allAnswers = append(allAnswers, as...)
+	}
+	liveNames := s.liveUserDisplayNames(ctx, collectAnswerUserIDs(allAnswers...))
+
 	out := map[string]DecisionResponseView{}
 	var sets map[string]DecisionResponseSetView
 	for id, as := range byResponse {
@@ -457,11 +553,11 @@ func (s *Server) decisionResponseViews(ctx context.Context, msgs []*store.Messag
 			if sets == nil {
 				sets = map[string]DecisionResponseSetView{}
 			}
-			sets[id] = decisionResponseSetViewOf(as, prompts)
+			sets[id] = decisionResponseSetViewOfWithLive(as, prompts, liveNames)
 			continue
 		}
 		a := as[0]
-		out[id] = decisionResponseViewOf(a, prompts[a.DecisionRowID])
+		out[id] = decisionResponseViewOfWithLive(a, prompts[a.DecisionRowID], liveNames)
 	}
 	if len(out) == 0 {
 		out = nil
@@ -472,8 +568,20 @@ func (s *Server) decisionResponseViews(ctx context.Context, msgs []*store.Messag
 // answererDisplayName returns the stored display name of an answerer, falling
 // back to their email snapshot when no display name was recorded.
 func answererDisplayName(a *store.DecisionAnswer) string {
+	return answererDisplayNameWithLive(a, nil)
+}
+
+// answererDisplayNameWithLive returns the live display name of an answerer from
+// liveNames when present for a.AnsweredByUserID, falling back to the stored
+// display name snapshot and then their email snapshot.
+func answererDisplayNameWithLive(a *store.DecisionAnswer, liveNames map[string]string) string {
 	if a == nil {
 		return ""
+	}
+	if a.AnsweredByUserID != "" {
+		if live := liveNames[a.AnsweredByUserID]; live != "" {
+			return live
+		}
 	}
 	if name := strings.TrimSpace(a.AnsweredByName); name != "" {
 		return name
@@ -512,6 +620,10 @@ func previousOtherText(a *store.DecisionAnswer, d *store.Decision) string {
 // decisionResponseViewOf builds the DecisionResponseView of one answer and its
 // decision row (d may be nil if unreadable).
 func decisionResponseViewOf(a *store.DecisionAnswer, d *store.Decision) DecisionResponseView {
+	return decisionResponseViewOfWithLive(a, d, nil)
+}
+
+func decisionResponseViewOfWithLive(a *store.DecisionAnswer, d *store.Decision, liveNames map[string]string) DecisionResponseView {
 	v := DecisionResponseView{
 		RowID:                a.DecisionRowID,
 		Ref:                  a.AskerAgentID + "/" + a.Key,
@@ -526,7 +638,7 @@ func decisionResponseViewOf(a *store.DecisionAnswer, d *store.Decision) Decision
 		Outcome:              a.Outcome,
 		DismissReason:        a.DismissReason,
 		AnsweredByUserID:     a.AnsweredByUserID,
-		AnsweredByName:       answererDisplayName(a),
+		AnsweredByName:       answererDisplayNameWithLive(a, liveNames),
 		InterpretedByAgentID: a.InterpretedByAgentID,
 		SourceMessageID:      a.SourceMessageID,
 		PreviousChoiceLabel:  previousChoiceLabel(a, d),
@@ -543,6 +655,10 @@ func decisionResponseViewOf(a *store.DecisionAnswer, d *store.Decision) Decision
 // decisionResponseSetAnswerOf builds one item of a DecisionResponseSetView from a
 // stored answer and its decision row (d may be nil if unreadable).
 func decisionResponseSetAnswerOf(a *store.DecisionAnswer, d *store.Decision) DecisionResponseSetAnswer {
+	return decisionResponseSetAnswerOfWithLive(a, d, nil)
+}
+
+func decisionResponseSetAnswerOfWithLive(a *store.DecisionAnswer, d *store.Decision, liveNames map[string]string) DecisionResponseSetAnswer {
 	item := DecisionResponseSetAnswer{
 		RowID:                a.DecisionRowID,
 		Ref:                  a.AskerAgentID + "/" + a.Key,
@@ -557,7 +673,7 @@ func decisionResponseSetAnswerOf(a *store.DecisionAnswer, d *store.Decision) Dec
 		DismissReason:        a.DismissReason,
 		MatchedDefault:       a.MatchedDefault,
 		AnsweredByUserID:     a.AnsweredByUserID,
-		AnsweredByName:       answererDisplayName(a),
+		AnsweredByName:       answererDisplayNameWithLive(a, liveNames),
 		InterpretedByAgentID: a.InterpretedByAgentID,
 		SourceMessageID:      a.SourceMessageID,
 		PreviousChoiceLabel:  previousChoiceLabel(a, d),
@@ -576,6 +692,10 @@ func decisionResponseSetAnswerOf(a *store.DecisionAnswer, d *store.Decision) Dec
 // batch spans multiple prompt messages, PromptMessageID on the envelope is
 // left empty and each answer carries its own PromptMessageID.
 func decisionResponseSetViewOf(as []*store.DecisionAnswer, prompts map[string]*store.Decision) DecisionResponseSetView {
+	return decisionResponseSetViewOfWithLive(as, prompts, nil)
+}
+
+func decisionResponseSetViewOfWithLive(as []*store.DecisionAnswer, prompts map[string]*store.Decision, liveNames map[string]string) DecisionResponseSetView {
 	sorted := append([]*store.DecisionAnswer(nil), as...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		di, dj := prompts[sorted[i].DecisionRowID], prompts[sorted[j].DecisionRowID]
@@ -601,7 +721,7 @@ func decisionResponseSetViewOf(as []*store.DecisionAnswer, prompts map[string]*s
 	}
 	multiPrompt := false
 	for _, a := range sorted {
-		item := decisionResponseSetAnswerOf(a, prompts[a.DecisionRowID])
+		item := decisionResponseSetAnswerOfWithLive(a, prompts[a.DecisionRowID], liveNames)
 		if item.PromptMessageID != "" {
 			if v.PromptMessageID == "" && !multiPrompt {
 				v.PromptMessageID = item.PromptMessageID
