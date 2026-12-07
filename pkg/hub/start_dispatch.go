@@ -169,20 +169,28 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 	}
 	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
 	if err != nil {
-		// Uniform in-claim rule (ptone/scion#2028 R2): when running under a
-		// held start claim (claimID != ""), never release on a possibly-stale
-		// in-memory snapshot (needsStarting). Returning the quota error maps
-		// to startReleased in startOutcomeOf, so withStartClaim's run.finish()
-		// -> releaseSlotIfIdle() evaluates {ExpectedRunID, NoStartKindClaim,
-		// NotCounted} on the fresh locked DB row once the claim clears. Only
-		// pre-claim callers (claimID == "", e.g. POST /restart) release here.
-		if reserved && startClaimIDFromContext(ctx) == "" {
+		// Uniform locked-row rule (ptone/scion#2028 R2/R4): never decide quota
+		// release from a stale in-memory snapshot. Pre-claim callers use
+		// NoStartKindClaim+NotCounted; in-claim callers use ExpectedClaimID +
+		// NotCountedPhase so the store evaluates the fresh locked DB row's
+		// phase (protecting against racing PhaseRunning heartbeats while still
+		// releasing immediately if the local fence was lost and run.finish()
+		// skips ReleaseAgentStart).
+		if reserved {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-			_, _ = s.releaseBrokerQuotaIf(rctx, agent, store.AgentReleaseCond{
+			cond := store.AgentReleaseCond{
 				ExpectedRunID:    agent.RunID,
 				NoStartKindClaim: true,
 				NotCounted:       true,
-			})
+			}
+			if claimID := startClaimIDFromContext(ctx); claimID != "" {
+				cond = store.AgentReleaseCond{
+					ExpectedRunID:   agent.RunID,
+					ExpectedClaimID: claimID,
+					NotCountedPhase: true,
+				}
+			}
+			_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
 			cancel()
 		}
 		return nil, err
@@ -201,18 +209,18 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 			Phase:   string(state.PhaseStarting),
 			IfPhase: agent.Phase,
 		}); err != nil {
-			// Uniform in-claim rule (ptone/scion#2028 R2): when running under a
-			// held start claim (claimID != ""), release in-claim ONLY for an
-			// explicit delete-held PhaseStopping row (deleteHeld ||
-			// ErrDeleteInProgress), where PhaseStopping is counted so
-			// releaseSlotIfIdle() would keep the slot until deletion completes.
-			// For all other errors (ErrPhaseMismatch without delete-hold OR any
-			// transient DB error, where a running heartbeat may have moved the
-			// row), skip in-claim release and let withStartClaim's
-			// run.finish(startReleased) -> releaseSlotIfIdle() evaluate the
-			// fresh locked DB row once the claim clears. Never combine
-			// ExpectedClaimID with NotCounted: true (PR 2 counts non-stop start
-			// claims in AgentHoldsBrokerCapacity).
+			// Uniform locked-row rule (ptone/scion#2028 R2/R4): when running under
+			// a held start claim (claimID != ""):
+			//  - Explicit delete-held PhaseStopping rows (deleteHeld ||
+			//    ErrDeleteInProgress) release via ExpectedClaimID without
+			//    NotCountedPhase (PhaseStopping is counted).
+			//  - Non-delete ErrPhaseMismatch (#4853) skips in-claim release and
+			//    leaves StartClaimUnconfirmed for the reaper.
+			//  - All other errors (lost fence context.Canceled, transient DB
+			//    errors) release via ExpectedClaimID + NotCountedPhase so the
+			//    store checks the fresh locked DB row's phase (keeping slots if
+			//    a PhaseRunning heartbeat landed while still freeing slots
+			//    immediately when r.isLost() skips ReleaseAgentStart).
 			deleteHeld := errors.Is(err, store.ErrPhaseMismatch) && s.deleteHoldsRow(ctx, agent.ID)
 			claimID := startClaimIDFromContext(ctx)
 			canRelease := true
@@ -222,12 +230,18 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 				NotCounted:       true,
 			}
 			if claimID != "" {
-				if !deleteHeld && !errors.Is(err, store.ErrDeleteInProgress) {
+				if deleteHeld || errors.Is(err, store.ErrDeleteInProgress) {
+					cond = store.AgentReleaseCond{
+						ExpectedRunID:   agent.RunID,
+						ExpectedClaimID: claimID,
+					}
+				} else if errors.Is(err, store.ErrPhaseMismatch) {
 					canRelease = false
 				} else {
 					cond = store.AgentReleaseCond{
 						ExpectedRunID:   agent.RunID,
 						ExpectedClaimID: claimID,
+						NotCountedPhase: true,
 					}
 				}
 			} else if deleteHeld {
@@ -404,15 +418,19 @@ func (d *startDispatch) rollback(ctx context.Context) {
 			d.s.expireHeldMessagesForAgent(rctx, d.agent.ID, holdFailReasonAgentStopped)
 		}
 	}
-	// Uniform in-claim rule (ptone/scion#2028 R2/R3): when running under a held
-	// start claim (claimID != ""), release in-claim ONLY for an explicit
-	// delete-held PhaseStopping row (allowInClaimDeleteRelease). All other
-	// in-claim rollbacks — including after UpdateAgentStatus(Restore) succeeds,
-	// since a PhaseRunning heartbeat can land before release*QuotaIf runs —
-	// delegate to withStartClaim's run.finish(startReleased) ->
-	// releaseSlotIfIdle(), which evaluates the fresh locked DB row.
+	// Uniform locked-row rule (ptone/scion#2028 R2/R3/R4):
+	//  - Pre-claim (claimID == ""): release via NoStartKindClaim+NotCounted when
+	//    phaseRestored is true.
+	//  - In-claim (claimID != ""): explicit delete-held PhaseStopping rows
+	//    (allowInClaimDeleteRelease) release via ExpectedClaimID; confirmed
+	//    atomic Restore (d.marked && phaseRestored) releases via ExpectedClaimID
+	//    + NotCountedPhase so the store checks the fresh locked DB row's phase
+	//    (protecting against a PhaseRunning heartbeat landing after Restore
+	//    while still freeing slots immediately when r.isLost() skips
+	//    ReleaseAgentStart). Unmarked (!d.marked) or unrestored (!phaseRestored)
+	//    in-claim rollbacks never release in-claim.
 	allowInClaimDeleteRelease := claimID != "" && d.marked && phaseMismatched && d.s.deleteHoldsRow(ctx, d.agent.ID)
-	canRelease := (claimID == "" && phaseRestored) || allowInClaimDeleteRelease
+	canRelease := (phaseRestored && (claimID == "" || d.marked)) || allowInClaimDeleteRelease
 	if canRelease && (d.reserved || d.projectReserved) {
 		cond := store.AgentReleaseCond{
 			ExpectedRunID:    d.agent.RunID,
@@ -423,6 +441,7 @@ func (d *startDispatch) rollback(ctx context.Context) {
 			cond = store.AgentReleaseCond{
 				ExpectedRunID:   d.agent.RunID,
 				ExpectedClaimID: claimID,
+				NotCountedPhase: !allowInClaimDeleteRelease,
 			}
 		}
 		if d.reserved {

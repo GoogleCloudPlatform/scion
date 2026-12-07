@@ -87,6 +87,13 @@ type AgentReleaseCond struct {
 	// for callers whose read of the row is current; a caller that acts on a
 	// phase observed before it is written must not set it.
 	NotCounted bool
+	// NotCountedPhase requires that the agent's phase, launch state, and
+	// queued-stop state do not hold broker capacity (everything in
+	// AgentHoldsBrokerCapacity except StartClaimID). Safe to combine with
+	// ExpectedClaimID in both PR 1 and PR 2 because it evaluates the locked DB
+	// row's fresh phase without contradicting the caller's own held start claim
+	// (ptone/scion#2028).
+	NotCountedPhase bool
 	// ReservationID, when set, limits the release to that active row: a
 	// caller acting on a reservation it read never releases a newer one.
 	ReservationID string
@@ -107,6 +114,10 @@ func (c AgentReleaseCond) Holds(a *Agent) bool {
 		return false
 	}
 	if c.NotCounted && AgentHoldsBrokerCapacity(a) {
+		return false
+	}
+	if c.NotCountedPhase && !a.IsUnderCaptureHold() &&
+		(BrokerQuotaCountedPhase(a.Phase) || a.LaunchState == LaunchStateActive || a.ContainerStatus == ContainerStatusStopQueued) {
 		return false
 	}
 	return true

@@ -101,3 +101,61 @@ func TestAgentHoldsBrokerCapacity_HeldAgentsDoNotCount(t *testing.T) {
 	}
 	assert.True(t, cond.Holds(heldRunning), "NotCounted must hold for a held agent even when Phase=running")
 }
+
+func TestAgentReleaseCond_NotCountedPhase(t *testing.T) {
+	baseCond := AgentReleaseCond{
+		ExpectedRunID:   "run-1",
+		ExpectedClaimID: "claim-1",
+		NotCountedPhase: true,
+	}
+	for _, tc := range []struct {
+		name  string
+		agent *Agent
+		want  bool
+	}{
+		{
+			name:  "stopped with matching claim releases",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseStopped)},
+			want:  true,
+		},
+		{
+			name:  "suspended with matching claim releases",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseSuspended)},
+			want:  true,
+		},
+		{
+			name:  "running with matching claim refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseRunning)},
+			want:  false,
+		},
+		{
+			name:  "starting with matching claim refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseStarting)},
+			want:  false,
+		},
+		{
+			name:  "active launch on stopped row refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseStopped), LaunchState: LaunchStateActive},
+			want:  false,
+		},
+		{
+			name:  "stop_queued on stopped row refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseStopped), ContainerStatus: ContainerStatusStopQueued},
+			want:  false,
+		},
+		{
+			name:  "mismatched claim on stopped row refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-2", StartClaimKind: StartClaimUser, Phase: string(state.PhaseStopped)},
+			want:  false,
+		},
+		{
+			name:  "capture-held running row with matching claim releases",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", StartClaimKind: StartClaimUser, Phase: string(state.PhaseRunning), DeletionState: DeletionStateHeld, DeletionCode: DeletionCodeCapturePending},
+			want:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, baseCond.Holds(tc.agent))
+		})
+	}
+}
