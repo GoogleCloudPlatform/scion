@@ -334,6 +334,10 @@ func (s *failUpdateUserStore) UpdateUser(context.Context, *store.User) error {
 	return errors.New("injected update fault")
 }
 
+func (s *failUpdateUserStore) WithTx(_ context.Context, fn func(tx store.Store) error) error {
+	return fn(s)
+}
+
 // requireNoSignedInSession asserts that the response carries no session
 // with a signed-in user or hub tokens.
 func requireNoSignedInSession(t *testing.T, ws *WebServer, rec *httptest.ResponseRecorder, reqCookies []*http.Cookie) {

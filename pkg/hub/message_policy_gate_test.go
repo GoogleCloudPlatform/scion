@@ -3268,3 +3268,79 @@ func BenchmarkMessagePolicyGate_ShadowCacheMiss(b *testing.B) {
 	b.ReportMetric(float64(p50.Nanoseconds())/1e6, "p50_ms")
 	b.ReportMetric(float64(p99.Nanoseconds())/1e6, "p99_ms")
 }
+
+func TestBuildH2MessagePolicyFacts_AgentSlugCollisionExcludesHuman(t *testing.T) {
+	f := newMpgFixture(t, true)
+	ctx := context.Background()
+
+	builderAgent := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "builder",
+		Name:      "Builder",
+		ProjectID: f.project.ID,
+		Phase:     "running",
+		Created:   time.Now(),
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, builderAgent))
+
+	builderHuman := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "builder.human@example.com",
+		DisplayName: "Builder",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, builderHuman))
+	rd, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: rd.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      builderHuman.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.project.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+
+	t.Run("mention of agent-colliding slug from another agent", func(t *testing.T) {
+		facts, _, _, factsErr, _ := f.srv.buildH2MessagePolicyFacts(ctx, h2FactSnapshot{
+			surface:    messagepolicy.SurfaceAgentToUser,
+			projectID:  f.project.ID,
+			senderID:   f.sender.ID,
+			senderSlug: f.sender.Slug,
+			introBody:  "cc @builder",
+			msgBody:    "cc @builder",
+		}, nil, false, false)
+		require.NoError(t, factsErr)
+		assert.Empty(t, facts.MentionedUserIDs)
+		assert.Contains(t, facts.MentionedAgentIDs, builderAgent.ID)
+	})
+
+	t.Run("self-mention of agent-colliding slug", func(t *testing.T) {
+		facts, _, _, factsErr, _ := f.srv.buildH2MessagePolicyFacts(ctx, h2FactSnapshot{
+			surface:    messagepolicy.SurfaceAgentToUser,
+			projectID:  f.project.ID,
+			senderID:   builderAgent.ID,
+			senderSlug: builderAgent.Slug,
+			introBody:  "@builder",
+			msgBody:    "@builder",
+		}, nil, false, false)
+		require.NoError(t, factsErr)
+		assert.Empty(t, facts.MentionedUserIDs)
+	})
+
+	t.Run("explicit email mention resolves human", func(t *testing.T) {
+		facts, _, _, factsErr, _ := f.srv.buildH2MessagePolicyFacts(ctx, h2FactSnapshot{
+			surface:    messagepolicy.SurfaceAgentToUser,
+			projectID:  f.project.ID,
+			senderID:   f.sender.ID,
+			senderSlug: f.sender.Slug,
+			introBody:  "cc @builder.human@example.com",
+			msgBody:    "cc @builder.human@example.com",
+		}, nil, false, false)
+		require.NoError(t, factsErr)
+		assert.Equal(t, []string{builderHuman.ID}, facts.MentionedUserIDs)
+	})
+}

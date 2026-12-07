@@ -149,6 +149,13 @@ func (r *GoogleIdentityResolver) liveSignInPolicyDeps() signInPolicyDeps {
 	deps := r.policyDeps
 	deps.authorize = r.authorize
 	deps.signInDenial = r.signInDenial
+	if deps.withTx == nil {
+		if txer, ok := r.users.(interface {
+			WithTx(context.Context, func(store.Store) error) error
+		}); ok {
+			deps.withTx = txer.WithTx
+		}
+	}
 	if deps.UpdateUser == nil {
 		deps.UpdateUser = r.users.UpdateUser
 	}

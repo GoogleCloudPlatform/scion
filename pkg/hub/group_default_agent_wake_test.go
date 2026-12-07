@@ -548,3 +548,52 @@ func TestGroupDefaultAgentWake_UserSuspendedDefaultReportsPhaseAndReason(t *test
 	require.Equal(t, "user", resp.DefaultAgentResult.SuspendReason)
 	requireNoAgentWoken(t, resp)
 }
+
+func TestGroupDefaultAgentWake_AmbiguousHumanMentionDoesNotWakeDefault(t *testing.T) {
+	f := newGroupWakeFixture(t)
+	f.setDefault(t, f.target.ID)
+
+	ctx := context.Background()
+	rd, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+
+	for _, u := range []*store.User{
+		{
+			ID:          tid("gdw-alex-1"),
+			Email:       "alex.kim1@test.example",
+			DisplayName: "Alex Kim",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now(),
+		},
+		{
+			ID:          tid("gdw-alex-2"),
+			Email:       "alex.kim2@test.example",
+			DisplayName: "Alex Kim",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now(),
+		},
+	} {
+		require.NoError(t, f.s.CreateUser(ctx, u))
+		_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+	}
+
+	require.True(t, f.srv.groupPostMentionsHuman(ctx, f.projectID, "cc @alex-kim please take a look", nil),
+		"ambiguous human display-name slug is still a human mention for wake suppression")
+
+	before := len(dispatchesTo(f.dispatcher, f.target.ID))
+	resp := f.post(t, "cc @alex-kim please take a look", "")
+	require.Len(t, dispatchesTo(f.dispatcher, f.target.ID), before,
+		"an ambiguous human mention must not wake the default agent")
+	require.Nil(t, resp.DefaultAgentResult)
+	requireNoAgentWoken(t, resp)
+}

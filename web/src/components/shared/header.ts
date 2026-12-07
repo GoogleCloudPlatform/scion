@@ -46,6 +46,7 @@ import type { Project, User } from '../../shared/types.js';
 import { isFeatureEnabled } from '../../utils/feature-flags.js';
 import { TouchPrimaryController } from '../../utils/input-modality.js';
 import { apiFetch } from '../../client/api.js';
+import { onCurrentUserUpdated } from '../../client/current-user.js';
 import {
   TERMINAL_SESSION_COUNT_EVENT,
   getTerminalWorkspaceSnapshot,
@@ -1763,14 +1764,23 @@ export class ScionHeader extends LitElement {
     window.addEventListener(VIEW_MODE_SHORTCUTS_CHANGED_EVENT, this.handleViewModeShortcutsChanged);
     window.addEventListener('storage', this.handleViewModeShortcutsStorage);
     window.addEventListener('keydown', this.handleViewModeShortcut, true);
+    this.unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
+      if (this.user && this.user.id === u.id) {
+        this.user = { ...this.user, name: u.displayName };
+      }
+    });
 
     if (this.user) {
       void this.ensureNotificationTrayLoaded();
     }
   }
 
+  private unsubscribeCurrentUser: (() => void) | null = null;
+
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unsubscribeCurrentUser?.();
+    this.unsubscribeCurrentUser = null;
     window.removeEventListener(
       TERMINAL_SESSION_COUNT_EVENT,
       this.handleTerminalSessionCount as EventListener

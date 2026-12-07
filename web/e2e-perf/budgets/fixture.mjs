@@ -232,6 +232,7 @@ export function buildFixture() {
           'web.chat_reactions': false,
           'web.decisions': false,
           'web.inbox_dashboard': false,
+          'web.profile_display_name': true,
           'web.sse_hidden_tab_close': true,
           'web.terminal_key_bar': false,
         },

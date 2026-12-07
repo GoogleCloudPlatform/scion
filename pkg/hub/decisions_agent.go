@@ -275,6 +275,7 @@ func (s *Server) handleAgentDecisionList(w http.ResponseWriter, r *http.Request,
 		writeDecisionsError(w, r, searchCtx, searchCtx.Err())
 		return
 	}
+	liveNames := s.liveUserDisplayNames(searchCtx, collectDecisionUserIDs(rows...))
 	items := make([]AgentDecisionListItem, len(rows))
 	for i, d := range rows {
 		convID := d.ConversationID
@@ -286,7 +287,7 @@ func (s *Server) handleAgentDecisionList(w http.ResponseWriter, r *http.Request,
 			choices = []messages.Choice{}
 		}
 		eff := d.EffectiveAnswer()
-		ans := answerView(eff)
+		ans := answerViewWithLive(eff, liveNames)
 		if ans != nil {
 			ans.PreviousChoiceLabel = previousChoiceLabel(eff, d)
 			ans.PreviousOtherText = previousOtherText(eff, d)
@@ -306,7 +307,7 @@ func (s *Server) handleAgentDecisionList(w http.ResponseWriter, r *http.Request,
 			CreatedAt:       d.CreatedAt,
 			DecidedAt:       d.DecidedAt,
 			Withdrawn:       decisionWithdrawnView(d),
-			Dismissed:       decisionDismissedView(d),
+			Dismissed:       decisionDismissedViewWithLive(d, liveNames),
 			Answer:          ans,
 		}
 	}
@@ -341,6 +342,7 @@ func (s *Server) handleAgentDecisionShow(w http.ResponseWriter, r *http.Request,
 	}
 	replacedBy := s.decisionRows(ctx, replacedByIDs)
 	convByPrompt := s.fallbackConversationsForDecisions(ctx, versions)
+	liveNames := s.liveUserDisplayNames(ctx, collectDecisionUserIDs(versions...))
 
 	views := make([]AgentDecisionVersionView, len(versions))
 	for i, d := range versions {
@@ -354,7 +356,7 @@ func (s *Server) handleAgentDecisionShow(w http.ResponseWriter, r *http.Request,
 		}
 		ansViews := make([]AnswerView, 0, len(d.Answers))
 		for _, a := range d.Answers {
-			if av := answerView(a); av != nil {
+			if av := answerViewWithLive(a, liveNames); av != nil {
 				av.PreviousChoiceLabel = previousChoiceLabel(a, d)
 				av.PreviousOtherText = previousOtherText(a, d)
 				ansViews = append(ansViews, *av)
@@ -381,7 +383,7 @@ func (s *Server) handleAgentDecisionShow(w http.ResponseWriter, r *http.Request,
 			Other:           cloneOtherOption(d.Other),
 			ReplacedBy:      rep,
 			Withdrawn:       decisionWithdrawnView(d),
-			Dismissed:       decisionDismissedView(d),
+			Dismissed:       decisionDismissedViewWithLive(d, liveNames),
 			CreatedAt:       d.CreatedAt,
 			DecidedAt:       d.DecidedAt,
 			Answers:         ansViews,

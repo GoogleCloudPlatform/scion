@@ -296,12 +296,13 @@ func (s *Server) decisionViewsFor(ctx context.Context, ds []*store.Decision) []D
 		}
 	}
 	replacedBy := s.decisionRows(ctx, replacedByIDs)
+	liveNames := s.liveUserDisplayNames(ctx, collectDecisionUserIDs(ds...))
 	out := make([]DecisionView, 0, len(ds))
 	for _, d := range ds {
 		if d == nil {
 			continue
 		}
-		out = append(out, decisionView(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge()))
+		out = append(out, decisionViewWithLive(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge(), liveNames))
 	}
 	return out
 }
@@ -1513,17 +1514,20 @@ func (s *Server) buildProjectDecisionPromptViews(
 	}
 	var replacedByIDs []string
 	var promptMsgIDs []string
+	var allDecisions []*store.Decision
 	for _, item := range page {
 		if item.promptAvail && item.raw.MessageID != "" {
 			promptMsgIDs = append(promptMsgIDs, item.raw.MessageID)
 		}
 		for _, d := range item.raw.Decisions {
+			allDecisions = append(allDecisions, d)
 			if d.ReplacedByID != "" {
 				replacedByIDs = append(replacedByIDs, d.ReplacedByID)
 			}
 		}
 	}
 	replacedBy := s.decisionRows(ctx, replacedByIDs)
+	liveNames := s.liveUserDisplayNames(ctx, collectDecisionUserIDs(allDecisions...))
 	artifactViews, artifactsUnavailable := s.messageArtifactViews(ctx, promptMsgIDs)
 
 	out := make([]ProjectDecisionPromptView, 0, len(page))
@@ -1531,7 +1535,7 @@ func (s *Server) buildProjectDecisionPromptViews(
 		p := item.raw
 		decViews := make([]DecisionView, 0, len(p.Decisions))
 		for _, d := range p.Decisions {
-			decViews = append(decViews, decisionView(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge()))
+			decViews = append(decViews, decisionViewWithLive(d, replacedBy[d.ReplacedByID], s.decisionDismissMinAge(), liveNames))
 		}
 		askerName := p.AskerAgentName
 		if askerName == "" {
@@ -1635,6 +1639,20 @@ func (s *Server) buildProjectDecisionLogViews(
 		return fallback
 	}
 
+	var answerUserIDs []string
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		if e.Answer != nil && e.Answer.AnsweredByUserID != "" {
+			answerUserIDs = append(answerUserIDs, e.Answer.AnsweredByUserID)
+		}
+		if e.InterpretedAnswer != nil && e.InterpretedAnswer.AnsweredByUserID != "" {
+			answerUserIDs = append(answerUserIDs, e.InterpretedAnswer.AnsweredByUserID)
+		}
+	}
+	liveNames := s.liveUserDisplayNames(ctx, answerUserIDs)
+
 	out := make([]ProjectDecisionLogEntryView, 0, len(entries))
 	for _, e := range entries {
 		if e == nil || e.Answer == nil || e.Decision == nil {
@@ -1699,10 +1717,10 @@ func (s *Server) buildProjectDecisionLogViews(
 			MatchedDefault:         a.MatchedDefault,
 			PreviousChoiceLabel:    e.PreviousChoiceLabel,
 			PreviousOtherText:      e.PreviousOtherText,
-			InterpretedAnswer:      answerView(e.InterpretedAnswer),
+			InterpretedAnswer:      answerViewWithLive(e.InterpretedAnswer, liveNames),
 			AwaitingConfirmation:   e.AwaitingConfirmation,
 			AnsweredByUserID:       a.AnsweredByUserID,
-			AnsweredByName:         answererDisplayName(a),
+			AnsweredByName:         answererDisplayNameWithLive(a, liveNames),
 			Provenance:             a.Provenance,
 			Outcome:                a.Outcome,
 			DismissReason:          a.DismissReason,

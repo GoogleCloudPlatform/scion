@@ -841,7 +841,8 @@ func (s *Server) resolveConversationHumanParticipants(ctx context.Context, conve
 
 // humanMentionNameSet builds the set of lower-cased mention handles that
 // address a human in humans, reusing humanMentionHandles so suppression stays
-// in lockstep with human mention resolution.
+// in lockstep with human mention detection. For "is a human" suppression only;
+// must NOT be used for identity resolution (use buildHumanHandleIndex).
 func humanMentionNameSet(humans []chatMemberEntry) map[string]bool {
 	names := make(map[string]bool, len(humans)*4)
 	for _, m := range humans {

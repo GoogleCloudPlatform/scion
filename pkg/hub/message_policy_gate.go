@@ -765,7 +765,18 @@ func (s *Server) buildH2MessagePolicyFacts(
 				}
 			}
 			if humansLoaded {
-				mentionedUserIDs = mentionedHumanIDs(humans, wrapped, "")
+				var agentSlugs []string
+				if agentsLoaded {
+					agentSlugs = make([]string, 0, len(projectAgents))
+					for i := range projectAgents {
+						if projectAgents[i].Slug != "" {
+							agentSlugs = append(agentSlugs, projectAgents[i].Slug)
+						}
+					}
+				} else {
+					agentSlugs = s.resolveProjectAgentSlugs(ctx, snap.projectID)
+				}
+				mentionedUserIDs = mentionedHumanIDsWithAgents(humans, agentSlugs, wrapped, "")
 			}
 		}
 	}

@@ -20,20 +20,34 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
-// translateMentionsOutbound translates human-readable @firstname-lastname
-// mentions into @email format for agent consumption. This is called when a
-// human sends a message that is routed to an agent, so the agent sees
-// canonical email identifiers instead of display-name slugs.
+// translateMentionsOutbound translates unambiguous human-readable
+// @firstname-lastname mentions into @email format for agent consumption. This
+// is called when a human sends a message that is routed to an agent, so the
+// agent sees canonical email identifiers instead of display-name slugs.
+// Ambiguous slugs (shared by multiple humans or colliding with an agent slug)
+// are left verbatim so they are never bound to the wrong person.
 func translateMentionsOutbound(content string, members []chatMemberEntry) string {
+	return translateMentionsOutboundWithAgents(content, members, nil)
+}
+
+// translateMentionsOutboundWithAgents is translateMentionsOutbound with
+// explicit project agent slugs in scope so human slugs colliding with an agent
+// slug are treated as ambiguous and left verbatim.
+func translateMentionsOutboundWithAgents(content string, members []chatMemberEntry, agentSlugs []string) string {
 	if !strings.Contains(content, "@") {
 		return content
 	}
+	index := buildHumanHandleIndex(members, agentSlugs)
 	for _, m := range members {
 		if m.Kind != "user" || m.Email == "" || m.DisplayName == "" {
 			continue
 		}
-		slug := strings.ToLower(strings.ReplaceAll(m.DisplayName, " ", "-"))
+		slug := humanDisplaySlug(m.DisplayName)
 		if slug == "" {
+			continue
+		}
+		target, ok := index[slug]
+		if !ok || target.ambiguous {
 			continue
 		}
 		content = replaceMention(content, slug, m.Email)
@@ -42,9 +56,11 @@ func translateMentionsOutbound(content string, members []chatMemberEntry) string
 }
 
 // translateMentionsInbound translates @email mentions into human-readable
-// @firstname-lastname format for known project human members, skipping inline
-// code spans, fenced code blocks, and '>' blockquote lines so only prose
-// mentions are rewritten for human-facing display.
+// @firstname-lastname format for known project human members when the target
+// display slug is both unambiguous and mentionable, skipping inline code spans,
+// fenced code blocks, and '>' blockquote lines so only prose mentions are
+// rewritten for human-facing display. Ambiguous or non-mentionable slugs keep
+// @email so the stored text stays resolvable.
 func translateMentionsInbound(content string, members []chatMemberEntry) string {
 	return translateMentionsInboundWithOptions(content, members, messages.MentionOptions{})
 }
@@ -52,15 +68,27 @@ func translateMentionsInbound(content string, members []chatMemberEntry) string 
 // translateMentionsInboundWithOptions is translateMentionsInbound with
 // configurable mention options (such as CodeSpanMentions).
 func translateMentionsInboundWithOptions(content string, members []chatMemberEntry, opts messages.MentionOptions) string {
+	return translateMentionsInboundWithAgents(content, members, nil, opts)
+}
+
+// translateMentionsInboundWithAgents is translateMentionsInboundWithOptions
+// with explicit project agent slugs in scope so a human whose slug collides
+// with an agent slug keeps @email rather than rewriting to the agent's handle.
+func translateMentionsInboundWithAgents(content string, members []chatMemberEntry, agentSlugs []string, opts messages.MentionOptions) string {
 	if !strings.Contains(content, "@") {
 		return content
 	}
+	index := buildHumanHandleIndex(members, agentSlugs)
 	for _, m := range members {
 		if m.Kind != "user" || m.Email == "" || m.DisplayName == "" {
 			continue
 		}
-		slug := strings.ToLower(strings.ReplaceAll(m.DisplayName, " ", "-"))
-		if slug == "" {
+		slug := humanDisplaySlug(m.DisplayName)
+		if slug == "" || !messages.IsMentionableHandle(slug) {
+			continue
+		}
+		target, ok := index[slug]
+		if !ok || target.ambiguous {
 			continue
 		}
 		content = messages.ReplaceProseMentionWithOptions(content, m.Email, slug, opts)

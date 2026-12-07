@@ -1,0 +1,91 @@
+{
+  "slugCases": [
+    {
+      "name": "simple two words",
+      "input": "Alice Smith",
+      "expected": "alice-smith"
+    },
+    {
+      "name": "double spaces",
+      "input": "Alice  Smith",
+      "expected": "alice-smith"
+    },
+    {
+      "name": "tabs and mixed whitespace",
+      "input": "Alice\t  \tSmith",
+      "expected": "alice-smith"
+    },
+    {
+      "name": "leading and trailing spaces",
+      "input": "  Alice Smith  ",
+      "expected": "alice-smith"
+    },
+    {
+      "name": "non-breaking space",
+      "input": "Alice\u00a0Smith",
+      "expected": "alice-smith"
+    },
+    {
+      "name": "leading trailing and multiple NBSP",
+      "input": "\u00a0 Alice\u00a0\u00a0Smith\t",
+      "expected": "alice-smith"
+    },
+    {
+      "name": "mixed case",
+      "input": "AlIcE McDonald",
+      "expected": "alice-mcdonald"
+    },
+    {
+      "name": "already hyphenated",
+      "input": "Mary-Jane Watson",
+      "expected": "mary-jane-watson"
+    },
+    {
+      "name": "non-ASCII Latin accents",
+      "input": "José García",
+      "expected": "josé-garcía"
+    },
+    {
+      "name": "non-ASCII uppercase letters",
+      "input": "MÜLLER  Łukasz",
+      "expected": "müller-łukasz"
+    },
+    {
+      "name": "Turkish dotted capital I (pinned Go vs JS case-fold caveat)",
+      "input": "İstanbul  City",
+      "expectedGo": "istanbul-city",
+      "expectedJs": "i\u0307stanbul-city"
+    },
+    {
+      "name": "whitespace only",
+      "input": "  \t\u00a0 ",
+      "expected": ""
+    },
+    {
+      "name": "empty string",
+      "input": "",
+      "expected": ""
+    }
+  ],
+  "mentionableCases": [
+    { "handle": "alice-smith", "mentionable": true },
+    { "handle": "alice", "mentionable": true },
+    { "handle": "a", "mentionable": true },
+    { "handle": "user_1", "mentionable": true },
+    { "handle": "v1.2+build-3", "mentionable": true },
+    { "handle": "alice-", "mentionable": true },
+    { "handle": "cafe", "mentionable": true },
+    { "handle": "", "mentionable": false },
+    { "handle": "-alice", "mentionable": false },
+    { "handle": ".alice", "mentionable": false },
+    { "handle": "+alice", "mentionable": false },
+    { "handle": "alice.", "mentionable": false },
+    { "handle": "alice+", "mentionable": false },
+    { "handle": "josé-garcía", "mentionable": false },
+    { "handle": "o'brien", "mentionable": false },
+    { "handle": "alice@example.com", "mentionable": false },
+    { "handle": "alice smith", "mentionable": false },
+    { "handle": "10", "mentionable": false },
+    { "handle": "5aaf533a", "mentionable": false }
+  ]
+}

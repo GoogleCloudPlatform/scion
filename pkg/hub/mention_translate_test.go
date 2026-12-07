@@ -15,6 +15,10 @@
 package hub
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -318,5 +322,176 @@ func TestTranslateMentionsInboundWithOptions_CodeSpanMentions(t *testing.T) {
 	wantOn := "Ask `@john-smith` and `` `@john@example.com` ``"
 	if got := translateMentionsInboundWithOptions(content, members, messages.MentionOptions{CodeSpanMentions: true}); got != wantOn {
 		t.Errorf("CodeSpanMentions=true: got %q, want %q", got, wantOn)
+	}
+}
+
+type mentionSlugFixture struct {
+	SlugCases []struct {
+		Name       string `json:"name"`
+		Input      string `json:"input"`
+		Expected   string `json:"expected"`
+		ExpectedGo string `json:"expectedGo"`
+		ExpectedJs string `json:"expectedJs"`
+	} `json:"slugCases"`
+	MentionableCases []struct {
+		Handle      string `json:"handle"`
+		Mentionable bool   `json:"mentionable"`
+	} `json:"mentionableCases"`
+}
+
+func TestHumanDisplaySlugAndMentionableParityFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "mention_slug_cases.json"))
+	if err != nil {
+		t.Fatalf("read shared fixture: %v", err)
+	}
+	var fixture mentionSlugFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal shared fixture: %v", err)
+	}
+	if len(fixture.SlugCases) == 0 || len(fixture.MentionableCases) == 0 {
+		t.Fatalf("fixture must contain both slugCases and mentionableCases")
+	}
+
+	for _, tc := range fixture.SlugCases {
+		t.Run("slug/"+tc.Name, func(t *testing.T) {
+			want := tc.Expected
+			if tc.ExpectedGo != "" {
+				want = tc.ExpectedGo
+			}
+			if got := humanDisplaySlug(tc.Input); got != want {
+				t.Errorf("humanDisplaySlug(%q) = %q, want %q", tc.Input, got, want)
+			}
+		})
+	}
+
+	for _, tc := range fixture.MentionableCases {
+		t.Run("mentionable/"+tc.Handle, func(t *testing.T) {
+			if got := messages.IsMentionableHandle(tc.Handle); got != tc.Mentionable {
+				t.Errorf("IsMentionableHandle(%q) = %v, want %v", tc.Handle, got, tc.Mentionable)
+			}
+		})
+	}
+}
+
+func TestBuildHumanHandleIndex_CollisionsAndAgentPrecedence(t *testing.T) {
+	members := []chatMemberEntry{
+		{ID: "u1", Kind: "user", DisplayName: "Alex Kim", Email: "alex.kim1@example.com"},
+		{ID: "u2", Kind: "user", DisplayName: "Alex  Kim", Email: "alex.kim2@example.com"},
+		{ID: "u3", Kind: "user", DisplayName: "Alice", Email: "alice@a.example.com"},
+		{ID: "u4", Kind: "user", DisplayName: "Alice Jones", Email: "alice@b.example.com"},
+		{ID: "u5", Kind: "user", DisplayName: "Builder", Email: "builder.human@example.com"},
+	}
+	idx := buildHumanHandleIndex(members, []string{"builder"})
+
+	// Two humans sharing "alex-kim" -> ambiguous.
+	if !idx["alex-kim"].ambiguous {
+		t.Errorf("expected alex-kim to be ambiguous, got %+v", idx["alex-kim"])
+	}
+	// Each full email remains unique.
+	if idx["alex.kim1@example.com"].ambiguous || idx["alex.kim1@example.com"].userID != "u1" {
+		t.Errorf("expected alex.kim1@example.com -> u1, got %+v", idx["alex.kim1@example.com"])
+	}
+	if idx["alex.kim2@example.com"].ambiguous || idx["alex.kim2@example.com"].userID != "u2" {
+		t.Errorf("expected alex.kim2@example.com -> u2, got %+v", idx["alex.kim2@example.com"])
+	}
+	// Shared email local part "alice" across domains -> ambiguous, while u4's display slug is unique.
+	if !idx["alice"].ambiguous {
+		t.Errorf("expected alice (shared local part / name) to be ambiguous, got %+v", idx["alice"])
+	}
+	if idx["alice-jones"].ambiguous || idx["alice-jones"].userID != "u4" {
+		t.Errorf("expected alice-jones -> u4, got %+v", idx["alice-jones"])
+	}
+	// Human slug colliding with agent slug "builder" -> ambiguous for human resolution;
+	// human remains reachable via email and local part.
+	if !idx["builder"].ambiguous {
+		t.Errorf("expected builder (collides with agent slug) to be ambiguous, got %+v", idx["builder"])
+	}
+	if idx["builder.human@example.com"].ambiguous || idx["builder.human@example.com"].userID != "u5" {
+		t.Errorf("expected builder.human@example.com -> u5, got %+v", idx["builder.human@example.com"])
+	}
+	if idx["builder.human"].ambiguous || idx["builder.human"].userID != "u5" {
+		t.Errorf("expected builder.human -> u5, got %+v", idx["builder.human"])
+	}
+}
+
+func TestBuildHumanHandleIndex_SelfOverlapNotAmbiguous(t *testing.T) {
+	members := []chatMemberEntry{
+		{ID: "u1", Kind: "user", DisplayName: "Alice", Email: "alice@example.com"},
+	}
+	idx := buildHumanHandleIndex(members, nil)
+	if idx["alice"].ambiguous || idx["alice"].userID != "u1" {
+		t.Errorf("single user whose name equals email local part should not self-collide, got %+v", idx["alice"])
+	}
+}
+
+func TestMentionedHumanIDs_CollisionDisambiguation(t *testing.T) {
+	members := []chatMemberEntry{
+		{ID: "u1", Kind: "user", DisplayName: "Alex Kim", Email: "alex.kim1@example.com"},
+		{ID: "u2", Kind: "user", DisplayName: "Alex Kim", Email: "alex.kim2@example.com"},
+		{ID: "u3", Kind: "user", DisplayName: "Builder", Email: "builder.human@example.com"},
+		{ID: "u4", Kind: "user", DisplayName: "  Grace   Hopper ", Email: "grace@example.com"},
+	}
+
+	// AC 8: ambiguous @alex-kim notifies neither.
+	if got := mentionedHumanIDsWithAgents(members, []string{"builder"}, []string{"alex-kim"}, ""); len(got) != 0 {
+		t.Errorf("ambiguous alex-kim resolved to %v, want empty", got)
+	}
+	// AC 8: @email disambiguates cleanly.
+	if got := mentionedHumanIDsWithAgents(members, []string{"builder"}, []string{"alex.kim2@example.com"}, ""); !reflect.DeepEqual(got, []string{"u2"}) {
+		t.Errorf("email mention resolved to %v, want [u2]", got)
+	}
+	// AC 9: agent slug takes precedence; human reachable via email or local part.
+	if got := mentionedHumanIDsWithAgents(members, []string{"builder"}, []string{"builder"}, ""); len(got) != 0 {
+		t.Errorf("agent-colliding builder resolved to %v, want empty", got)
+	}
+	if got := mentionedHumanIDsWithAgents(members, []string{"builder"}, []string{"builder.human"}, ""); !reflect.DeepEqual(got, []string{"u3"}) {
+		t.Errorf("builder.human resolved to %v, want [u3]", got)
+	}
+	// Normalized multi-space display name resolves via canonical slug.
+	if got := mentionedHumanIDsWithAgents(members, []string{"builder"}, []string{"grace-hopper"}, ""); !reflect.DeepEqual(got, []string{"u4"}) {
+		t.Errorf("grace-hopper resolved to %v, want [u4]", got)
+	}
+	// "Is a human" helpers still recognize ambiguous handles as human.
+	if !mentionMatchesMember("alex-kim", members[0]) {
+		t.Errorf("mentionMatchesMember should still match ambiguous human handle")
+	}
+	if !humanMentionNameSet(members)["alex-kim"] {
+		t.Errorf("humanMentionNameSet should still include ambiguous human handle")
+	}
+}
+
+func TestTranslateMentions_CollisionAndMentionability(t *testing.T) {
+	members := []chatMemberEntry{
+		{ID: "u1", Kind: "user", DisplayName: "Alex Kim", Email: "alex.kim1@example.com"},
+		{ID: "u2", Kind: "user", DisplayName: "Alex Kim", Email: "alex.kim2@example.com"},
+		{ID: "u3", Kind: "user", DisplayName: "Builder", Email: "builder.human@example.com"},
+		{ID: "u4", Kind: "user", DisplayName: "José García", Email: "jose@example.com"},
+		{ID: "u5", Kind: "user", DisplayName: "  Grace   Hopper ", Email: "grace@example.com"},
+	}
+	agents := []string{"builder"}
+
+	// Outbound: ambiguous @alex-kim and agent-colliding @builder stay verbatim;
+	// unambiguous @grace-hopper translates to email.
+	out := translateMentionsOutboundWithAgents(
+		"Ask @alex-kim, @builder, and @grace-hopper",
+		members,
+		agents,
+	)
+	wantOut := "Ask @alex-kim, @builder, and @grace@example.com"
+	if out != wantOut {
+		t.Errorf("translateMentionsOutboundWithAgents = %q, want %q", out, wantOut)
+	}
+
+	// Inbound: ambiguous @alex.kim1@example.com, agent-colliding @builder.human@example.com,
+	// and non-mentionable @jose@example.com stay @email; unambiguous mentionable @grace@example.com rewrites to @grace-hopper.
+	in := translateMentionsInboundWithAgents(
+		"cc @alex.kim1@example.com @builder.human@example.com @jose@example.com @grace@example.com",
+		members,
+		agents,
+		messages.MentionOptions{},
+	)
+	wantIn := "cc @alex.kim1@example.com @builder.human@example.com @jose@example.com @grace-hopper"
+	if in != wantIn {
+		t.Errorf("translateMentionsInboundWithAgents = %q, want %q", in, wantIn)
 	}
 }

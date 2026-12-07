@@ -50,7 +50,16 @@ import {
   decisionsEnabled,
   execContainersEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
+  profileDisplayNameEnabled,
 } from '../../utils/feature-flags.js';
+import { publishCurrentUserUpdated } from '../../client/current-user.js';
+import { peekKnownUsers, rememberUsers } from '../../client/user-directory.js';
+import { isMentionableHandle, toMentionSlug } from '../shared/chat/prose-mentions.js';
+import {
+  displayNameErrorMessage,
+  USER_DISPLAY_NAME_MAX_RUNES,
+  validateUserDisplayName,
+} from '../../utils/display-name.js';
 import { setPreselectRecommendedChoices } from '../../client/decision-preferences.js';
 import '../shared/subscription-manager.js';
 import '../shared/timezone-picker.js';
@@ -140,6 +149,27 @@ export class ScionPageProfileSettings extends LitElement {
   // *sees* times, never agent containers.
   @state()
   private _userId = '';
+
+  @state()
+  private _userEmail = '';
+
+  @state()
+  private _savedDisplayName = '';
+
+  @state()
+  private _displayNameInput = '';
+
+  @state()
+  private _scimManaged = false;
+
+  @state()
+  private _displayNameSaving = false;
+
+  @state()
+  private _displayNameError: string | null = null;
+
+  @state()
+  private _displayNameSaved = false;
 
   @state()
   private _displayTimezone = '';
@@ -336,6 +366,22 @@ export class ScionPageProfileSettings extends LitElement {
       max-width: 100%;
     }
 
+    .profile-name-form {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .profile-name-input {
+      flex: 1 1 18rem;
+      max-width: 24rem;
+    }
+
+    .profile-name-save {
+      margin-top: 1.625rem;
+    }
+
     .exec-container-summary {
       display: flex;
       align-items: center;
@@ -419,6 +465,18 @@ export class ScionPageProfileSettings extends LitElement {
       font-size: 0.8125rem;
       color: var(--scion-text-muted, #64748b);
     }
+
+    .profile-handle-preview {
+      margin: 0.5rem 0 0 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+      line-height: 1.4;
+    }
+
+    .profile-handle-preview strong {
+      color: var(--scion-text, #1e293b);
+      font-weight: 600;
+    }
   `;
 
   private readonly _onPushPreferenceChanged = (): void => this._initNotificationState();
@@ -455,7 +513,7 @@ export class ScionPageProfileSettings extends LitElement {
     window.addEventListener('storage', this._onViewModeShortcutsStorage);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
     void this._loadSystemStatus();
-    void this._loadDisplayTimezone();
+    void this._loadProfile();
     if (execContainersEnabled()) {
       void this._loadExecContainer();
     }
@@ -488,24 +546,133 @@ export class ScionPageProfileSettings extends LitElement {
   }
 
   /**
-   * Loads the signed-in user's id and display-timezone preference from
-   * `/auth/me`, which returns `preferences` live (no session caching) for
-   * the authenticated caller only.
+   * Loads the signed-in user's id, live display name, SCIM-managed status,
+   * and preferences from `/auth/me`, which reads the users row live (no
+   * session caching) for the authenticated caller only.
    */
-  private async _loadDisplayTimezone(): Promise<void> {
+  private async _loadProfile(): Promise<void> {
     try {
       const res = await apiFetch('/auth/me');
       if (!res.ok) return;
       const data = (await res.json()) as {
         id?: string;
+        email?: string;
+        displayName?: string;
+        scimManaged?: boolean;
         preferences?: { timezone?: string; preselectRecommendedChoices?: boolean };
       };
       this._userId = data.id ?? '';
+      this._userEmail = data.email ?? '';
+      const liveName = data.displayName ?? '';
+      this._savedDisplayName = liveName;
+      this._displayNameInput = liveName;
+      this._scimManaged = data.scimManaged === true;
       this._displayTimezone = data.preferences?.timezone ?? '';
       this._preselectRecommended = data.preferences?.preselectRecommendedChoices === true;
     } catch {
       // Non-critical — the card still renders; saving just has nothing to
       // PATCH against until a reload succeeds.
+    }
+  }
+
+  private _handleDisplayNameInput(e: Event): void {
+    const target = e.target as HTMLInputElement & { value: string };
+    const nextValue = target.value ?? '';
+    this._displayNameInput = nextValue;
+    this._displayNameSaved = false;
+
+    const validation = validateUserDisplayName(nextValue);
+    if (!validation.ok) {
+      this._displayNameError = validation.message;
+    } else {
+      this._displayNameError = null;
+    }
+  }
+
+  private async _handleDisplayNameSubmit(e: Event): Promise<void> {
+    e.preventDefault();
+    if (!this._userId || this._scimManaged || this._displayNameSaving) {
+      return;
+    }
+
+    const validation = validateUserDisplayName(this._displayNameInput);
+    if (!validation.ok) {
+      this._displayNameError = validation.message;
+      this._displayNameSaved = false;
+      return;
+    }
+
+    if (validation.value === this._savedDisplayName) {
+      this._displayNameError = null;
+      return;
+    }
+
+    this._displayNameSaving = true;
+    this._displayNameError = null;
+    this._displayNameSaved = false;
+
+    try {
+      const res = await apiFetch(`/api/v1/users/${encodeURIComponent(this._userId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: validation.value }),
+      });
+      if (!res.ok) {
+        let mappedError: string | null = null;
+        try {
+          const body = (await res.clone().json()) as {
+            error?: {
+              code?: string;
+              message?: string;
+              details?: { field?: string; reason?: string };
+            };
+          };
+          const reason = body?.error?.details?.reason;
+          if (reason === 'scim_managed') {
+            this._scimManaged = true;
+            mappedError = 'Display name is managed by your identity provider.';
+          } else if (typeof reason === 'string') {
+            mappedError = displayNameErrorMessage(reason);
+          }
+        } catch {
+          // Fall back to extractApiError below.
+        }
+        this._displayNameError =
+          mappedError ?? (await extractApiError(res, 'Failed to update display name'));
+        return;
+      }
+
+      const updated = (await res.json()) as {
+        id?: string;
+        displayName?: string;
+        email?: string;
+        avatarUrl?: string;
+        role?: string;
+        status?: string;
+      };
+      const savedName = updated.displayName ?? validation.value;
+      const userId = updated.id || this._userId;
+      if (updated.email) {
+        this._userEmail = updated.email;
+        rememberUsers([
+          {
+            id: userId,
+            displayName: savedName,
+            email: updated.email,
+            ...(updated.avatarUrl ? { avatarUrl: updated.avatarUrl } : {}),
+            ...(updated.role ? { role: updated.role } : {}),
+            ...(updated.status ? { status: updated.status } : {}),
+          },
+        ]);
+      }
+      this._savedDisplayName = savedName;
+      this._displayNameInput = savedName;
+      this._displayNameSaved = true;
+      publishCurrentUserUpdated({ id: userId, displayName: savedName });
+    } catch {
+      this._displayNameError = 'Failed to update display name';
+    } finally {
+      this._displayNameSaving = false;
     }
   }
 
@@ -1040,18 +1207,147 @@ export class ScionPageProfileSettings extends LitElement {
     }
   }
 
+  private _renderProfileCard(): TemplateResult | typeof nothing {
+    if (!profileDisplayNameEnabled()) return nothing;
+
+    const validation = validateUserDisplayName(this._displayNameInput);
+    const isBlank = this._displayNameInput.trim() === '';
+    const isUnchanged = validation.ok
+      ? validation.value === this._savedDisplayName
+      : this._displayNameInput === this._savedDisplayName;
+    const saveDisabled =
+      !this._userId || this._scimManaged || this._displayNameSaving || isBlank || isUnchanged;
+    const helpText = this._scimManaged
+      ? 'Managed by your identity provider'
+      : 'Shown to others in chat, mentions, and decision cards.';
+
+    const candidateName = validation.ok ? validation.value : this._displayNameInput.trim();
+    const previewSlug = candidateName ? toMentionSlug(candidateName) : '';
+    const slugMentionable = previewSlug !== '' && isMentionableHandle(previewSlug);
+    const collidesWithMember =
+      slugMentionable &&
+      peekKnownUsers().some((u) => {
+        if (u.id === this._userId) return false;
+        const otherSlug = u.displayName ? toMentionSlug(u.displayName) : '';
+        if (otherSlug === previewSlug) return true;
+        const otherEmail = (u.email || '').trim().toLowerCase();
+        const at = otherEmail.indexOf('@');
+        return at > 0 && otherEmail.slice(0, at) === previewSlug;
+      });
+    const emailFallbackLabel = this._userEmail ? `@${this._userEmail}` : 'your email address';
+    let advisoryHint: string | null = null;
+    if (previewSlug && !this._displayNameError) {
+      if (!slugMentionable) {
+        advisoryHint = `Others may need to mention you as ${emailFallbackLabel} because @${previewSlug} cannot be used as a mention handle.`;
+      } else if (collidesWithMember) {
+        advisoryHint = `Others may need to mention you as ${emailFallbackLabel} because another member uses @${previewSlug}.`;
+      }
+    }
+
+    return html`
+      <div class="settings-card" data-testid="profile-display-name-card">
+        <h2 class="section-title">
+          <sl-icon name="person"></sl-icon>
+          Profile
+        </h2>
+
+        <form
+          class="profile-name-form"
+          @submit=${(e: Event): void => {
+            void this._handleDisplayNameSubmit(e);
+          }}
+        >
+          <sl-input
+            class="profile-name-input"
+            data-testid="display-name-input"
+            label="Display name"
+            maxlength=${String(USER_DISPLAY_NAME_MAX_RUNES)}
+            help-text=${helpText}
+            .value=${this._displayNameInput}
+            ?readonly=${this._scimManaged}
+            ?disabled=${this._displayNameSaving}
+            @sl-input=${(e: Event): void => this._handleDisplayNameInput(e)}
+          ></sl-input>
+          <sl-button
+            class="profile-name-save"
+            data-testid="display-name-save"
+            type="submit"
+            variant="primary"
+            size="small"
+            ?loading=${this._displayNameSaving}
+            ?disabled=${saveDisabled}
+          >
+            Save
+          </sl-button>
+        </form>
+
+        ${previewSlug && !this._displayNameError
+          ? html`
+              <p class="profile-handle-preview" data-testid="display-name-handle-preview">
+                People can mention you as
+                <strong>${slugMentionable ? `@${previewSlug}` : emailFallbackLabel}</strong>
+              </p>
+            `
+          : nothing}
+        ${advisoryHint
+          ? html`
+              <div
+                class="permission-status status-denied"
+                role="status"
+                data-testid="display-name-collision-hint"
+              >
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span>${advisoryHint}</span>
+              </div>
+            `
+          : nothing}
+        ${this._displayNameError
+          ? html`
+              <div
+                class="permission-status status-unsupported"
+                role="alert"
+                data-testid="display-name-error"
+              >
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span>${this._displayNameError}</span>
+              </div>
+            `
+          : nothing}
+        ${this._displayNameSaved
+          ? html`
+              <div
+                class="permission-status status-granted"
+                role="status"
+                data-testid="display-name-saved"
+              >
+                <sl-icon name="check-circle"></sl-icon>
+                <span>Display name updated.</span>
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   override render() {
     const isDisabled =
       this._permissionState === 'unsupported' || this._permissionState === 'denied';
+    const showProfileSection = profileDisplayNameEnabled();
 
     // prettier-ignore
     return html`
       <div class="page-header">
         <div class="page-header-info">
-          <h1>Notifications & Settings</h1>
-          <p>Manage your notification subscriptions and preferences.</p>
+          <h1>${showProfileSection ? 'Profile & Settings' : 'Notifications & Settings'}</h1>
+          <p>
+            ${showProfileSection
+              ? 'Manage your profile, notification subscriptions, and preferences.'
+              : 'Manage your notification subscriptions and preferences.'}
+          </p>
         </div>
       </div>
+
+      ${this._renderProfileCard()}
 
       <div class="settings-card">
         <h2 class="section-title">

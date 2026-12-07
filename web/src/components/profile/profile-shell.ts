@@ -31,6 +31,7 @@ import type { User } from '../../shared/types.js';
 import { performLogout } from '../../utils/auth.js';
 import { setDocumentTitle, PAGE_TITLE_EVENT } from '../../client/page-title.js';
 import type { PageTitleDetail } from '../../client/page-title.js';
+import { onCurrentUserUpdated } from '../../client/current-user.js';
 import { enterAppFrame, exitAppFrame } from '../shared/app-frame.js';
 import {
   TestHubBannerController,
@@ -78,6 +79,7 @@ export class ScionProfileShell extends LitElement {
   /** The test-hub banner's status (shared/test-hub-banner.ts). */
   private _testHubBanner = new TestHubBannerController(this);
   private _pageTitleHandler = this.handlePageTitle.bind(this);
+  private _unsubscribeCurrentUser: (() => void) | null = null;
 
   static override styles = css`
     ${testHubBannerStyles}
@@ -192,6 +194,11 @@ export class ScionProfileShell extends LitElement {
     super.connectedCallback();
     enterAppFrame();
     this.addEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    this._unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
+      if (this.user && this.user.id === u.id) {
+        this.user = { ...this.user, name: u.displayName };
+      }
+    });
     try {
       this._sidebarCollapsed = localStorage.getItem('scion-sidebar-collapsed') === 'true';
     } catch {
@@ -203,6 +210,8 @@ export class ScionProfileShell extends LitElement {
     super.disconnectedCallback();
     exitAppFrame();
     this.removeEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    this._unsubscribeCurrentUser?.();
+    this._unsubscribeCurrentUser = null;
   }
 
   private handlePageTitle(event: CustomEvent<PageTitleDetail>): void {

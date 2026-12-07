@@ -1801,8 +1801,17 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	} else if projectID != "" {
 		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
 	}
-	if len(humanMembers) > 0 {
-		agentContent = translateMentionsOutbound(content, humanMembers)
+	var projectAgentSlugs []string
+	var projectAgentSlugsLoaded bool
+	resolveAgentSlugs := func() []string {
+		if !projectAgentSlugsLoaded {
+			projectAgentSlugsLoaded = true
+			projectAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
+		}
+		return projectAgentSlugs
+	}
+	if len(humanMembers) > 0 && strings.Contains(content, "@") {
+		agentContent = translateMentionsOutboundWithAgents(content, humanMembers, resolveAgentSlugs())
 	}
 
 	// Build the structured message for the primary agent.
@@ -1977,8 +1986,8 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// the project into @<display-slug> for human-facing display while keeping
 	// agentContent untouched for agent dispatch — ptone/scion#8133).
 	displayContent := content
-	if len(humanMembers) > 0 {
-		displayContent = translateMentionsInboundWithOptions(content, humanMembers, s.mentionOptions())
+	if len(humanMembers) > 0 && strings.Contains(content, "@") {
+		displayContent = translateMentionsInboundWithAgents(content, humanMembers, resolveAgentSlugs(), s.mentionOptions())
 	}
 	storeMsg := &store.Message{
 		ID:            api.NewUUID(),
@@ -2309,7 +2318,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		humanNames = unresolvedMentionNames(mentionResults)
 	}
 	if len(humanNames) > 0 {
-		mentionedHumans = mentionedHumanIDs(humanMembers, humanNames, user.ID())
+		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, resolveAgentSlugs(), humanNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
 	}
 
@@ -3173,8 +3182,17 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		}
 	}
 	displayContent := content
-	if len(humanMembers) > 0 {
-		displayContent = translateMentionsInboundWithOptions(content, humanMembers, s.mentionOptions())
+	var h2hAgentSlugs []string
+	var h2hAgentSlugsLoaded bool
+	resolveH2HAgentSlugs := func() []string {
+		if !h2hAgentSlugsLoaded {
+			h2hAgentSlugsLoaded = true
+			h2hAgentSlugs = s.resolveProjectAgentSlugs(ctx, projectID)
+		}
+		return h2hAgentSlugs
+	}
+	if len(humanMembers) > 0 && strings.Contains(content, "@") {
+		displayContent = translateMentionsInboundWithAgents(content, humanMembers, resolveH2HAgentSlugs(), s.mentionOptions())
 	}
 
 	storeMsg := &store.Message{
@@ -3304,7 +3322,7 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	// mention dots) on this event. Thread membership reuses the result.
 	var mentionedHumans []string
 	if len(mentionNames) > 0 && projectID != "" {
-		mentionedHumans = mentionedHumanIDs(humanMembers, mentionNames, user.ID())
+		mentionedHumans = mentionedHumanIDsWithAgents(humanMembers, resolveH2HAgentSlugs(), mentionNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
 	}
 	if !isDM && projectID != "" && storeMsg.ConversationID != "" {
@@ -3500,7 +3518,7 @@ func (s *Server) handleMessageEdit(w http.ResponseWriter, r *http.Request, key, 
 	}
 	if projectID != "" && strings.Contains(content, "@") {
 		if editHumanMembers := s.resolveProjectHumanMembers(ctx, projectID); len(editHumanMembers) > 0 {
-			content = translateMentionsInboundWithOptions(content, editHumanMembers, s.mentionOptions())
+			content = translateMentionsInboundWithAgents(content, editHumanMembers, s.resolveProjectAgentSlugs(ctx, projectID), s.mentionOptions())
 		}
 	}
 
@@ -6933,31 +6951,54 @@ func (s *Server) recordThreadMembers(ctx context.Context, m threadMembership) {
 
 // mentionedHumanIDs matches @mention names against humanMembers by display
 // name, hyphenated display-name slug, email, and email local part, all
-// case-insensitively. It returns the matched user IDs in mention order,
-// deduplicated, with senderUserID excluded.
+// case-insensitively, skipping any handle that is ambiguous across distinct
+// principals. It returns the matched user IDs in mention order, deduplicated,
+// with senderUserID excluded.
 func mentionedHumanIDs(humanMembers []chatMemberEntry, mentionNames []string, senderUserID string) []string {
+	return mentionedHumanIDsWithAgents(humanMembers, nil, mentionNames, senderUserID)
+}
+
+// mentionedHumanIDsWithAgents is mentionedHumanIDs with explicit project agent
+// slugs in scope so a human handle colliding with an agent slug is treated as
+// ambiguous and skipped for human resolution.
+func mentionedHumanIDsWithAgents(humanMembers []chatMemberEntry, agentSlugs []string, mentionNames []string, senderUserID string) []string {
 	if len(humanMembers) == 0 || len(mentionNames) == 0 {
 		return nil
 	}
-	lookup := make(map[string]string, len(humanMembers)*4)
-	for _, m := range humanMembers {
-		for _, h := range humanMentionHandles(m) {
-			lookup[h] = m.ID
-		}
-	}
+	index := buildHumanHandleIndex(humanMembers, agentSlugs)
 
 	var ids []string
 	seen := make(map[string]bool)
 	for _, name := range mentionNames {
-		id, ok := lookup[strings.ToLower(name)]
-		// Skip unknown names, the sender, and repeats.
-		if !ok || id == senderUserID || seen[id] {
+		target, ok := index[strings.ToLower(name)]
+		// Skip unknown names, ambiguous handles, the sender, and repeats.
+		if !ok || target.ambiguous || target.userID == "" || target.userID == senderUserID || seen[target.userID] {
 			continue
 		}
-		seen[id] = true
-		ids = append(ids, id)
+		seen[target.userID] = true
+		ids = append(ids, target.userID)
 	}
 	return ids
+}
+
+// resolveProjectAgentSlugs returns the slugs of all agents in projectID for
+// mention handle disambiguation. Best-effort: returns nil on store error or
+// empty projectID.
+func (s *Server) resolveProjectAgentSlugs(ctx context.Context, projectID string) []string {
+	if s.store == nil || projectID == "" {
+		return nil
+	}
+	agents, err := listAllProjectAgents(ctx, s.store, projectID)
+	if err != nil || len(agents) == 0 {
+		return nil
+	}
+	slugs := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if a.Slug != "" {
+			slugs = append(slugs, a.Slug)
+		}
+	}
+	return slugs
 }
 
 // unresolvedMentionNames returns the mention names the routing plan found
@@ -7031,17 +7072,43 @@ func (s *Server) resolveProjectHumanMembers(ctx context.Context, projectID strin
 // ---------------------------------------------------------------------------
 
 // enrichSearchResults populates the ThreadName field of search results by
-// looking up topic names and DM peer names.
+// looking up topic names and DM peer names, and resolves "user:<email>"
+// SenderName values to live user display names with fallback to the stored
+// sender string when the user is missing or has an empty display name.
 func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, results []ChatSearchResult) {
-	// Collect unique conversation keys.
+	// Collect unique conversation keys and user sender identifiers.
 	seen := make(map[string]bool, len(results))
+	var senderIDs []string
+	emailLookups := make(map[string]string)
 	for _, r := range results {
 		seen[r.ConversationKey] = true
+		if !strings.HasPrefix(r.SenderName, "user:") {
+			continue
+		}
+		if sid := strings.TrimSpace(r.SenderID); sid != "" {
+			senderIDs = append(senderIDs, sid)
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(r.SenderName, "user:"))
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "@") {
+			senderIDs = append(senderIDs, raw)
+			continue
+		}
+		key := strings.ToLower(raw)
+		if _, exists := emailLookups[key]; !exists {
+			emailLookups[key] = raw
+		}
 	}
 
-	// Resolve names.
+	// Resolve thread/DM names.
 	names := make(map[string]string, len(seen))
 	for key := range seen {
+		if ctx.Err() != nil {
+			break
+		}
 		if key == "" {
 			continue
 		}
@@ -7072,10 +7139,52 @@ func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, resu
 		}
 	}
 
-	// Apply names.
+	// Resolve live user display names in one batched GetUsersByIDs call for
+	// all rows with SenderID (and user:<id> rows without "@"). Only fall back
+	// to GetUserByEmail for legacy rows where SenderID is empty.
+	var liveByID map[string]string
+	if ctx.Err() == nil && len(senderIDs) > 0 {
+		liveByID = s.liveUserDisplayNames(ctx, senderIDs)
+	}
+	senderNamesByEmail := make(map[string]string, len(emailLookups))
+	if s.store != nil && len(emailLookups) > 0 {
+		for key, email := range emailLookups {
+			if ctx.Err() != nil {
+				break
+			}
+			u, err := s.store.GetUserByEmail(ctx, email)
+			if err == nil && u != nil {
+				if name := strings.TrimSpace(u.DisplayName); name != "" {
+					senderNamesByEmail[key] = name
+				}
+			}
+		}
+	}
+
+	// Apply resolved thread and sender names.
 	for i := range results {
 		if name, ok := names[results[i].ConversationKey]; ok {
 			results[i].ThreadName = name
+		}
+		if !strings.HasPrefix(results[i].SenderName, "user:") {
+			continue
+		}
+		if sid := strings.TrimSpace(results[i].SenderID); sid != "" {
+			if name, ok := liveByID[sid]; ok {
+				results[i].SenderName = name
+			}
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(results[i].SenderName, "user:"))
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "@") {
+			if name, ok := liveByID[raw]; ok {
+				results[i].SenderName = name
+			}
+		} else if name, ok := senderNamesByEmail[strings.ToLower(raw)]; ok {
+			results[i].SenderName = name
 		}
 	}
 }

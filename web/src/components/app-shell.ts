@@ -34,6 +34,7 @@ import { showAccessDeniedToast } from '../utils/access-denied.js';
 import { performLogout } from '../utils/auth.js';
 import { setDocumentTitle, PAGE_TITLE_EVENT } from '../client/page-title.js';
 import type { PageTitleDetail } from '../client/page-title.js';
+import { onCurrentUserUpdated } from '../client/current-user.js';
 import { stateManager } from '../client/state.js';
 import { enterAppFrame, exitAppFrame } from './shared/app-frame.js';
 import {
@@ -329,6 +330,8 @@ export class ScionApp extends LitElement {
     }
   `;
 
+  private _unsubscribeCurrentUser: (() => void) | null = null;
+
   override connectedCallback(): void {
     super.connectedCallback();
     enterAppFrame();
@@ -336,6 +339,11 @@ export class ScionApp extends LitElement {
     stateManager.addEventListener('sse-paused', this._ssePausedHandler);
     window.addEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.addEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    this._unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
+      if (this.user && this.user.id === u.id) {
+        this.user = { ...this.user, name: u.displayName };
+      }
+    });
     this.updateDocumentTitle();
     try {
       this._sidebarCollapsed = localStorage.getItem('scion-sidebar-collapsed') === 'true';
@@ -350,6 +358,8 @@ export class ScionApp extends LitElement {
     stateManager.removeEventListener('sse-paused', this._ssePausedHandler);
     window.removeEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.removeEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    this._unsubscribeCurrentUser?.();
+    this._unsubscribeCurrentUser = null;
   }
 
   override updated(changedProperties: Map<string, unknown>): void {

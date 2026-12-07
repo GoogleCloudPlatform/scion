@@ -111,6 +111,8 @@ import {
   userDisplayName,
   type DirectoryUser,
 } from '../../client/user-directory.js';
+import { onCurrentUserUpdated } from '../../client/current-user.js';
+import { buildAmbiguousHumanHandles } from '../shared/chat/prose-mentions.js';
 import { isProjectChimeEnabled, setProjectChimeEnabled } from '../../utils/audio.js';
 import {
   horizontalScrollRoom,
@@ -733,6 +735,7 @@ export class ScionPageChat extends LitElement {
   private _onChatTopic = this.handleChatTopic.bind(this);
   private _onChatThreadGroup = this.handleChatThreadGroup.bind(this);
   private _onPresenceUpdated = this.handlePresenceUpdated.bind(this);
+  private _unsubscribeCurrentUser: (() => void) | null = null;
   private _onChatTyping = this.handleChatTyping.bind(this);
   private _onRailLoaded = this.handleRailLoaded.bind(this);
   private _onAgentsUpdated = this._handleAgentsUpdated.bind(this);
@@ -2108,6 +2111,10 @@ export class ScionPageChat extends LitElement {
     this._paletteAgentsRelease = agentStore.retain(HUB_AGENTS_QUERY, (snapshot) =>
       this._handleHubAgentSnapshot(snapshot)
     );
+    this._unsubscribeCurrentUser?.();
+    this._unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
+      this._applyCurrentUserUpdate(u.id, u.displayName);
+    });
     // While this page is up, the badge reads the lists the rail and the DM
     // dots already load for each event, not a separate count request.
     this._dmListChangedAt = chatLoadClock() - CHAT_STARTUP_REUSE_MS;
@@ -2163,6 +2170,8 @@ export class ScionPageChat extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this._unsubscribeCurrentUser?.();
+    this._unsubscribeCurrentUser = null;
     this._cancelPalettePreload?.();
     this._cancelPalettePreload = null;
     chatUnread.setSource(null);
@@ -5717,6 +5726,12 @@ export class ScionPageChat extends LitElement {
       return;
     }
 
+    const agentSlugs = this.v2AgentMembers.flatMap((a) => [a.slug || '', a.displayName || '']);
+    const ambiguous = buildAmbiguousHumanHandles(this.v2HumanMembers, agentSlugs);
+    if (ambiguous.has(wanted) || ambiguous.has(lower)) {
+      return;
+    }
+
     const human = this.v2HumanMembers.find(
       (h) =>
         normalizeMentionSlug(h.displayName) === wanted ||
@@ -5727,6 +5742,40 @@ export class ScionPageChat extends LitElement {
       this.openDM(human.id, 'user', human.displayName || human.email || human.id);
     }
     // Unknown mention (e.g. a stale name): leave the view as it is.
+  }
+
+  /**
+   * Patch in-memory member arrays and current-user name when the signed-in user
+   * updates their display name (from Profile -> Settings in this tab or another
+   * same-origin tab).
+   */
+  private _applyCurrentUserUpdate(userId: string, displayName: string): void {
+    if (!userId) return;
+    if (this.pageData?.user && (!this.pageData.user.id || this.pageData.user.id === userId)) {
+      this.pageData = {
+        ...this.pageData,
+        user: { ...this.pageData.user, name: displayName },
+      };
+    }
+    if (this.v2HumanMembers.some((h) => h.id === userId)) {
+      this.v2HumanMembers = this.v2HumanMembers.map((h) =>
+        h.id === userId ? { ...h, displayName } : h
+      );
+    }
+    if (this.v2Members.some((m) => m.kind !== 'agent' && m.id === userId)) {
+      this.v2Members = this.v2Members.map((m) =>
+        m.kind !== 'agent' && m.id === userId ? { ...m, name: displayName } : m
+      );
+    }
+    if (this._hubRecentUsers.some((u) => u.id === userId)) {
+      this._hubRecentUsers = this._hubRecentUsers.map((u) =>
+        u.id === userId ? { ...u, displayName } : u
+      );
+    }
+    const searched = this._hubSearchedUsers.get(userId);
+    if (searched) {
+      this._hubSearchedUsers.set(userId, { ...searched, displayName });
+    }
   }
 
   /**

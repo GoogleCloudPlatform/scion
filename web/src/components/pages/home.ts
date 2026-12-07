@@ -42,6 +42,7 @@ import {
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { openTerminalWorkspace } from '../../client/open-terminal.js';
+import { onCurrentUserUpdated } from '../../client/current-user.js';
 
 /**
  * Home's agents request: one agent, plus the complete set when it fits in
@@ -136,6 +137,7 @@ export class ScionPageHome extends LitElement {
   private boundOnAgentsChanged = this.onAgentsChanged.bind(this);
   private boundOnAgentsResync = this.onAgentsResync.bind(this);
   private boundOnProjectsUpdated = this.onProjectsUpdated.bind(this);
+  private _unsubscribeCurrentUser: (() => void) | null = null;
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -146,6 +148,14 @@ export class ScionPageHome extends LitElement {
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
     stateManager.addEventListener('projects-updated', this.boundOnProjectsUpdated);
+    this._unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
+      if (this.pageData?.user && this.pageData.user.id === u.id) {
+        this.pageData = {
+          ...this.pageData,
+          user: { ...this.pageData.user, name: u.displayName },
+        };
+      }
+    });
 
     // Use data already in the store, avoiding unnecessary fetches when
     // navigating back from a page that already populated the state.
@@ -185,6 +195,8 @@ export class ScionPageHome extends LitElement {
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
     stateManager.removeEventListener('projects-updated', this.boundOnProjectsUpdated);
+    this._unsubscribeCurrentUser?.();
+    this._unsubscribeCurrentUser = null;
   }
 
   private onAgentsUpdated(): void {

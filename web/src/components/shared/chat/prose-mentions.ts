@@ -79,6 +79,91 @@ export function userMentionSlug(member: { name?: string; email?: string }): stri
   return toMentionSlug(member.name?.trim() || member.email?.trim() || '');
 }
 
+const MENTIONABLE_HANDLE_RE = /^[a-zA-Z0-9_](?:[\w.+-]*[a-zA-Z0-9_-])?$/;
+
+/**
+ * Whether `handle` matches the ASCII mention token grammar
+ * (`[a-zA-Z0-9_](?:[\w.+-]*[a-zA-Z0-9_-])?`) and is not a bare numeric or hex
+ * ID token that mention extractors ignore. Mirrors Go's
+ * `messages.IsMentionableHandle` (`pkg/messages/mentions.go`).
+ */
+export function isMentionableHandle(handle: string): boolean {
+  if (!handle || isNumericOrHexToken(handle)) return false;
+  return MENTIONABLE_HANDLE_RE.test(handle);
+}
+
+/** Minimal member shape for computing human handle ambiguity across principals. */
+export interface HumanHandlePrincipal {
+  id?: string | undefined;
+  name?: string | undefined;
+  displayName?: string | undefined;
+  email?: string | undefined;
+  kind?: 'user' | 'agent' | undefined;
+  slug?: string | undefined;
+}
+
+/**
+ * Compute the set of lowercased human mention handles that are ambiguous
+ * across distinct principals (human members plus agent slugs in scope).
+ * When a human handle equals an agent slug, the agent keeps the handle and
+ * the human handle is treated as ambiguous for human resolution.
+ * Mirrors Go's `buildHumanHandleIndex` (`pkg/hub/chat_v2_no_recipient.go`).
+ */
+export function buildAmbiguousHumanHandles(
+  members: readonly HumanHandlePrincipal[],
+  agentSlugs: readonly string[] = []
+): Set<string> {
+  const ambiguous = new Set<string>();
+  const ownerByHandle = new Map<string, string>();
+
+  const markAgent = (raw: string | undefined): void => {
+    const lower = raw?.trim().toLowerCase() ?? '';
+    if (!lower) return;
+    ambiguous.add(lower);
+    const slug = toMentionSlug(lower);
+    if (slug) ambiguous.add(slug);
+  };
+
+  for (const s of agentSlugs) markAgent(s);
+  for (const m of members) {
+    if (m.kind === 'agent') {
+      markAgent(m.slug);
+      markAgent(m.name);
+      markAgent(m.displayName);
+    }
+  }
+
+  let anonIdx = 0;
+  for (const m of members) {
+    if (m.kind === 'agent') continue;
+    const name = (m.name || m.displayName || '').trim();
+    const email = (m.email || '').trim().toLowerCase();
+    const pKey = m.id ? `id:${m.id}` : email ? `email:${email}` : `anon:${anonIdx++}`;
+    const handles = new Set<string>();
+    if (name) {
+      handles.add(name.toLowerCase());
+      const slug = toMentionSlug(name);
+      if (slug) handles.add(slug);
+    }
+    if (email) {
+      handles.add(email);
+      const at = email.indexOf('@');
+      if (at > 0) handles.add(email.slice(0, at));
+    }
+    for (const h of handles) {
+      if (ambiguous.has(h)) continue;
+      const prev = ownerByHandle.get(h);
+      if (prev === undefined) {
+        ownerByHandle.set(h, pKey);
+      } else if (prev !== pKey) {
+        ambiguous.add(h);
+      }
+    }
+  }
+
+  return ambiguous;
+}
+
 /** Canonical composer mention slug for an agent (`slug || name`). */
 export function agentMentionSlug(agent: { slug?: string; name?: string }): string {
   return (agent.slug || agent.name || '').trim();
@@ -552,26 +637,50 @@ export function resolveReplyAllTargets(
     }
   }
 
+  const agentSlugList: string[] = [];
+  for (const agent of agentsByKey.values()) {
+    if (agent.slug) agentSlugList.push(agent.slug);
+    if (agent.name) agentSlugList.push(agent.name);
+  }
+  const ambiguousHumanHandles = buildAmbiguousHumanHandles([...usersByKey.values()], agentSlugList);
+
   const userExactLookup = new Map<string, IndexedUser>();
   const localPartMatches = new Map<string, IndexedUser | 'ambiguous'>();
   for (const user of usersByKey.values()) {
-    if (user.name) {
-      const slug = toMentionSlug(user.name);
-      if (slug && !userExactLookup.has(slug)) userExactLookup.set(slug, user);
-      const lowerName = user.name.toLowerCase();
-      if (lowerName && !userExactLookup.has(lowerName)) userExactLookup.set(lowerName, user);
+    const nameSlug = user.name ? toMentionSlug(user.name) : '';
+    const lowerEmail = user.email.toLowerCase();
+    // Use @email for insertSlug when the display slug is ambiguous or not mentionable.
+    if (
+      lowerEmail &&
+      (!nameSlug || !isMentionableHandle(nameSlug) || ambiguousHumanHandles.has(nameSlug))
+    ) {
+      user.insertSlug = lowerEmail;
     }
-    if (user.email) {
-      const lowerEmail = user.email.toLowerCase();
-      if (!userExactLookup.has(lowerEmail)) userExactLookup.set(lowerEmail, user);
+    if (user.name) {
+      if (nameSlug && !ambiguousHumanHandles.has(nameSlug) && !userExactLookup.has(nameSlug)) {
+        userExactLookup.set(nameSlug, user);
+      }
+      const lowerName = user.name.toLowerCase();
+      if (lowerName && !ambiguousHumanHandles.has(lowerName) && !userExactLookup.has(lowerName)) {
+        userExactLookup.set(lowerName, user);
+      }
+    }
+    if (lowerEmail) {
+      if (!ambiguousHumanHandles.has(lowerEmail) && !userExactLookup.has(lowerEmail)) {
+        userExactLookup.set(lowerEmail, user);
+      }
       const at = lowerEmail.indexOf('@');
       if (at > 0) {
         const local = lowerEmail.slice(0, at);
-        const prev = localPartMatches.get(local);
-        if (prev === undefined) {
-          localPartMatches.set(local, user);
-        } else if (prev !== 'ambiguous' && prev.id !== user.id) {
+        if (ambiguousHumanHandles.has(local)) {
           localPartMatches.set(local, 'ambiguous');
+        } else {
+          const prev = localPartMatches.get(local);
+          if (prev === undefined) {
+            localPartMatches.set(local, user);
+          } else if (prev !== 'ambiguous' && prev.id !== user.id) {
+            localPartMatches.set(local, 'ambiguous');
+          }
         }
       }
     }

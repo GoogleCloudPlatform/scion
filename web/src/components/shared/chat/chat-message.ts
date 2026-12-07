@@ -85,9 +85,11 @@ import type { PreviewTarget } from './chat-file-preview.js';
 import '../code-editor.js';
 import '../markdown-preview.js';
 import {
+  buildAmbiguousHumanHandles,
+  isMentionableHandle,
   parseCodeSpanMention,
   toMentionSlug,
-  userMentionSlug,
+  type HumanHandlePrincipal,
   type MentionRosterAgent,
 } from './prose-mentions.js';
 import './chat-decisions.js';
@@ -849,7 +851,10 @@ function mentionSpan(slug: string): HTMLSpanElement {
 
 /**
  * Wrap @mentions in one text node in styled, clickable spans (ptone/scion#8133):
- * - Non-email `@<slug>` tokens at a valid mention boundary render as `@<slug>` mentions.
+ * - Non-email `@<slug>` tokens at a valid mention boundary render as `@<slug>`
+ *   mentions. When a roster is present (`knownMentionSlugs.size > 0`), only
+ *   unambiguous known handles (plus special `@all`) are wrapped; ambiguous or
+ *   stale/unknown slugs remain plain text.
  * - `@<email>` tokens render as that user's canonical mention only when `<email>`
  *   resolves to a known Scion user in `knownUsersByEmail`; unknown `@<email>` tokens
  *   are left as literal plain text.
@@ -861,7 +866,8 @@ function mentionSpan(slug: string): HTMLSpanElement {
  */
 function styleMentionsInText(
   text: string,
-  knownUsersByEmail: ReadonlyMap<string, string>
+  knownUsersByEmail: ReadonlyMap<string, string>,
+  knownMentionSlugs?: ReadonlySet<string>
 ): LinkPiece[] | null {
   if (!text.includes('@')) return null;
 
@@ -946,6 +952,13 @@ function styleMentionsInText(
     }
 
     const slug = text.slice(tokenStart, trimmedSlugEnd);
+    if (knownMentionSlugs && knownMentionSlugs.size > 0) {
+      const lowerSlug = slug.toLowerCase();
+      if (lowerSlug !== 'all' && !knownMentionSlugs.has(lowerSlug)) {
+        cursor = slugEnd;
+        continue;
+      }
+    }
     matched = true;
     pieces.push(text.slice(lastEmitted, atIndex), mentionSpan(slug));
     lastEmitted = trimmedSlugEnd;
@@ -998,29 +1011,60 @@ function unwrapLeadingAtMailtoLinks(root: DocumentFragment): void {
   }
 }
 
-/** Build a lowercase-email -> canonical-mention-slug map for known Scion users. */
+/**
+ * Build a lowercase-email -> display-handle map for known Scion users.
+ * Rewrites `@email` -> `@slug` only when the user's display slug is both
+ * unambiguous (across humans and agents in scope) and mentionable; otherwise
+ * maps `email -> email` so `@email` stays resolvable instead of rewriting to an
+ * ambiguous or non-mentionable slug. Mirrors the Hub's inbound rule.
+ */
 export function buildKnownUsersByEmail(
   members: readonly ChatMessageMember[],
-  currentUserId: string
+  currentUserId: string,
+  agentMembers: readonly MentionRosterAgent[] = []
 ): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
+  const humans: Array<{ id?: string | undefined; name: string; email: string }> = [];
+  const seenEmails = new Set<string>();
+  const agentSlugs: string[] = [];
+
+  for (const a of agentMembers) {
+    if (a.slug) agentSlugs.push(a.slug);
+    if (a.name) agentSlugs.push(a.name);
+    if (a.displayName) agentSlugs.push(a.displayName);
+  }
   for (const m of members) {
-    if (m.kind === 'agent') continue;
-    const email = m.email?.trim().toLowerCase() ?? '';
-    if (!email || map.has(email)) continue;
-    const slug = userMentionSlug({ name: m.name || m.displayName || '', email });
-    if (slug) {
-      map.set(email, slug);
+    if (m.kind === 'agent') {
+      if (m.slug) agentSlugs.push(m.slug);
+      if (m.name) agentSlugs.push(m.name);
+      if (m.displayName) agentSlugs.push(m.displayName);
+      continue;
     }
+    const email = m.email?.trim().toLowerCase() ?? '';
+    if (!email || seenEmails.has(email)) continue;
+    seenEmails.add(email);
+    humans.push({ id: m.id, name: (m.name || m.displayName || '').trim(), email });
   }
   if (currentUserId) {
     const self = peekUser(currentUserId);
     const selfEmail = self?.email?.trim().toLowerCase() ?? '';
-    if (self && selfEmail && !map.has(selfEmail)) {
-      const slug = userMentionSlug({ name: self.displayName || '', email: selfEmail });
-      if (slug) {
-        map.set(selfEmail, slug);
-      }
+    if (self && selfEmail && !seenEmails.has(selfEmail)) {
+      seenEmails.add(selfEmail);
+      humans.push({
+        id: self.id,
+        name: (self.displayName || '').trim(),
+        email: selfEmail,
+      });
+    }
+  }
+
+  const ambiguous = buildAmbiguousHumanHandles(humans, agentSlugs);
+  const map = new Map<string, string>();
+  for (const h of humans) {
+    const slug = h.name ? toMentionSlug(h.name) : '';
+    if (slug && isMentionableHandle(slug) && !ambiguous.has(slug)) {
+      map.set(h.email, slug);
+    } else {
+      map.set(h.email, h.email);
     }
   }
   return map;
@@ -1041,9 +1085,10 @@ export const EMPTY_KNOWN_MENTION_SLUGS: ReadonlySet<string> = new Set<string>();
 /**
  * Build a set of lowercased known mention slugs (project agents and human
  * members) used to roster-gate inline code-span mention promotion
- * (ptone/scion#8783). Only tokens resolving to a known project agent or human
- * member are promoted from inline `<code>@token</code>` to mention pills;
- * unknown tokens like `` `@state` `` stay plain code.
+ * (ptone/scion#8783). Only tokens resolving unambiguously to a known project
+ * agent or human member (with mentionable slugs) are promoted from inline
+ * `<code>@token</code>` to mention pills; unknown or ambiguous tokens stay
+ * plain code.
  */
 export function buildKnownMentionSlugs(
   members: readonly ChatMessageMember[],
@@ -1055,48 +1100,83 @@ export function buildKnownMentionSlugs(
     const trimmed = value?.trim().toLowerCase() ?? '';
     if (trimmed) slugs.add(trimmed);
   };
+  const agentSlugList: string[] = [];
   for (const a of agentMembers) {
     add(a.slug);
     add(a.name);
     add(a.displayName);
-    if (a.slug) add(toMentionSlug(a.slug));
-    if (a.name) add(toMentionSlug(a.name));
-    if (a.displayName) add(toMentionSlug(a.displayName));
+    if (a.slug) {
+      add(toMentionSlug(a.slug));
+      agentSlugList.push(a.slug);
+    }
+    if (a.name) {
+      add(toMentionSlug(a.name));
+      agentSlugList.push(a.name);
+    }
+    if (a.displayName) {
+      add(toMentionSlug(a.displayName));
+      agentSlugList.push(a.displayName);
+    }
   }
+
+  const humans: HumanHandlePrincipal[] = [];
+  const seenHumanEmails = new Set<string>();
   for (const m of members) {
     if (m.kind === 'agent') {
       add(m.slug);
       add(m.name);
       add(m.displayName);
-      if (m.slug) add(toMentionSlug(m.slug));
-      if (m.name) add(toMentionSlug(m.name));
-      if (m.displayName) add(toMentionSlug(m.displayName));
+      if (m.slug) {
+        add(toMentionSlug(m.slug));
+        agentSlugList.push(m.slug);
+      }
+      if (m.name) {
+        add(toMentionSlug(m.name));
+        agentSlugList.push(m.name);
+      }
+      if (m.displayName) {
+        add(toMentionSlug(m.displayName));
+        agentSlugList.push(m.displayName);
+      }
       continue;
     }
-    const name = (m.name || m.displayName || '').trim();
     const email = (m.email || '').trim().toLowerCase();
-    if (name) {
-      add(name);
-      add(toMentionSlug(name));
-    }
-    if (email) {
-      add(userMentionSlug({ name, email }));
-      const at = email.indexOf('@');
-      if (at > 0) add(email.slice(0, at));
-    }
+    if (email) seenHumanEmails.add(email);
+    humans.push({
+      id: m.id,
+      name: (m.name || m.displayName || '').trim(),
+      email,
+      kind: 'user',
+    });
   }
   if (currentUserId) {
     const self = peekUser(currentUserId);
     const selfName = self?.displayName?.trim() ?? '';
     const selfEmail = self?.email?.trim().toLowerCase() ?? '';
-    if (selfName) {
-      add(selfName);
-      add(toMentionSlug(selfName));
+    if (self && (!selfEmail || !seenHumanEmails.has(selfEmail))) {
+      humans.push({ id: self.id, name: selfName, email: selfEmail, kind: 'user' });
     }
-    if (selfEmail) {
-      add(userMentionSlug({ name: selfName, email: selfEmail }));
-      const at = selfEmail.indexOf('@');
-      if (at > 0) add(selfEmail.slice(0, at));
+  }
+
+  const ambiguous = buildAmbiguousHumanHandles(humans, agentSlugList);
+  for (const h of humans) {
+    const name = h.name ?? '';
+    const email = h.email ?? '';
+    if (name) {
+      const lowerName = name.toLowerCase();
+      if (!ambiguous.has(lowerName)) add(lowerName);
+      const slug = toMentionSlug(name);
+      if (slug && isMentionableHandle(slug) && !ambiguous.has(slug)) {
+        add(slug);
+      }
+    }
+    if (email) {
+      add(email);
+      const at = email.indexOf('@');
+      if (at > 0) {
+        const local = email.slice(0, at);
+        if (!ambiguous.has(local)) add(local);
+      }
     }
   }
   return slugs;
@@ -1106,6 +1186,92 @@ export function buildKnownMentionSlugs(
 export function knownMentionSlugsKey(set: ReadonlySet<string>): string {
   if (set.size === 0) return '';
   return [...set].sort().join('\n');
+}
+
+/**
+ * Content key for the subset of `set` that can affect mention rendering in
+ * `text` (non-email `@<slug>` tokens in prose or inline code spans). Roster
+ * churn that only adds or removes handles absent from `text` yields the same
+ * key so bubbles skip needless markdown re-renders.
+ */
+function relevantKnownMentionSlugsKey(text: string, set: ReadonlySet<string>): string {
+  if (!text || !text.includes('@')) return '';
+  let hasCandidate = false;
+  const matched: string[] = [];
+  let seen: Set<string> | null = null;
+  let cursor = 0;
+
+  const recordIfKnown = (candidate: string): void => {
+    if (!candidate || !set.has(candidate)) return;
+    if (!seen) seen = new Set<string>();
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      matched.push(candidate);
+    }
+  };
+
+  while (cursor < text.length) {
+    const atIndex = text.indexOf('@', cursor);
+    if (atIndex < 0) break;
+
+    // Step backward over Markdown backtick delimiters so inline code-span
+    // mentions (e.g. `` `@slug` ``, `` ``@slug`` ``) are not rejected by
+    // `MENTION_NON_BOUNDARY_PREV_RE` (which excludes `` ` `` in rendered text).
+    let boundaryPos = atIndex;
+    while (boundaryPos > 0 && text.charCodeAt(boundaryPos - 1) === 0x60 /* '`' */) {
+      boundaryPos--;
+    }
+    if (!isValidMentionStart(text, boundaryPos)) {
+      cursor = atIndex + 1;
+      continue;
+    }
+
+    const tokenStart = atIndex + 1;
+    if (tokenStart >= text.length || !isAsciiWordOrUnderscore(text.charCodeAt(tokenStart))) {
+      cursor = tokenStart;
+      continue;
+    }
+
+    let localEnd = tokenStart + 1;
+    while (localEnd < text.length && isEmailLocalContinue(text.charCodeAt(localEnd))) {
+      localEnd++;
+    }
+
+    if (localEnd < text.length && text.charCodeAt(localEnd) === 0x40 /* '@' */) {
+      // Email mention (`@<local>@<domain>`): gated by `knownUsersByEmail`, not `knownMentionSlugs`.
+      let domainEnd = localEnd + 1;
+      while (
+        domainEnd < text.length &&
+        (isEmailLocalContinue(text.charCodeAt(domainEnd)) ||
+          text.charCodeAt(domainEnd) === 0x40) /* '@' */
+      ) {
+        domainEnd++;
+      }
+      cursor = domainEnd;
+      continue;
+    }
+
+    let slugEnd = tokenStart + 1;
+    while (slugEnd < text.length && isMentionSlugContinue(text.charCodeAt(slugEnd))) {
+      slugEnd++;
+    }
+    const trimmedSlugEnd = trimTrailingDots(text, tokenStart, slugEnd);
+    cursor = slugEnd;
+    if (trimmedSlugEnd <= tokenStart) continue;
+
+    hasCandidate = true;
+    const lowerSlug = text.slice(tokenStart, trimmedSlugEnd).toLowerCase();
+    recordIfKnown(lowerSlug);
+    if (lowerSlug.endsWith('_')) {
+      recordIfKnown(lowerSlug.replace(/_+$/, ''));
+    }
+  }
+
+  if (!hasCandidate) return '';
+  if (set.size === 0) return '0:';
+  if (matched.length === 0) return '1:';
+  matched.sort();
+  return `1:${matched.join('\n')}`;
 }
 
 const CODE_SPAN_BOUNDARY_WORD_RE = /[\p{L}\p{N}_-]/u;
@@ -1260,7 +1426,7 @@ function linkifyRenderedFragment(
   linkifyTextNodes(
     root,
     (el) => isCode(el) || protectedLinks.has(el) || isMailtoLink(el),
-    (text) => styleMentionsInText(text, opts.knownUsersByEmail)
+    (text) => styleMentionsInText(text, opts.knownUsersByEmail, opts.knownMentionSlugs)
   );
   if (opts.codeSpanMentions) {
     promoteCodeSpanMentions(root, opts.knownUsersByEmail, opts.knownMentionSlugs);
@@ -3404,9 +3570,10 @@ export class ScionChatMessage extends LitElement {
     if (codeSpans !== this.renderedCodeSpanMentions || cardMode !== this.renderedCardMode) {
       this.renderedCodeSpanMentions = codeSpans;
       this.renderedCardMode = cardMode;
-      this.renderedKnownMentionSlugsKey = codeSpans
-        ? knownMentionSlugsKey(this.effectiveKnownMentionSlugs())
-        : '';
+      this.renderedKnownMentionSlugsKey = relevantKnownMentionSlugsKey(
+        this.displayBody,
+        this.effectiveKnownMentionSlugs()
+      );
       void this.renderContent();
     }
     this.refreshAllShellBlockToolbars();
@@ -3434,9 +3601,10 @@ export class ScionChatMessage extends LitElement {
     this.renderedCodeSpanMentions = codeSpanMentionsEnabled();
     this.renderedChatReactions = chatReactionsEnabled();
     this.renderedKnownUsersKey = knownUsersByEmailKey(this.effectiveKnownUsersByEmail());
-    this.renderedKnownMentionSlugsKey = this.renderedCodeSpanMentions
-      ? knownMentionSlugsKey(this.effectiveKnownMentionSlugs())
-      : '';
+    this.renderedKnownMentionSlugsKey = relevantKnownMentionSlugsKey(
+      this.displayBody,
+      this.effectiveKnownMentionSlugs()
+    );
     this.syncSecretRequestCard();
     this.syncCommandRequestCard();
     void this.renderContent();
@@ -3605,9 +3773,10 @@ export class ScionChatMessage extends LitElement {
       this.showsDecisionCard || this.showsSecretRequestCard || this.showsCommandRequestCard;
     const codeSpans = codeSpanMentionsEnabled();
     const knownUsersKey = knownUsersByEmailKey(this.effectiveKnownUsersByEmail());
-    const knownMentionSlugsKeyNow = codeSpans
-      ? knownMentionSlugsKey(this.effectiveKnownMentionSlugs())
-      : '';
+    const knownMentionSlugsKeyNow = relevantKnownMentionSlugsKey(
+      this.displayBody,
+      this.effectiveKnownMentionSlugs()
+    );
     if (
       changed.has('body') ||
       changed.has('decisionIntro') ||
@@ -4355,9 +4524,7 @@ export class ScionChatMessage extends LitElement {
         gcs: this.senderIsAgent,
         knownUsersByEmail: this.effectiveKnownUsersByEmail(),
         codeSpanMentions: codeSpans,
-        knownMentionSlugs: codeSpans
-          ? this.effectiveKnownMentionSlugs()
-          : EMPTY_KNOWN_MENTION_SLUGS,
+        knownMentionSlugs: this.effectiveKnownMentionSlugs(),
       });
       this.renderedContent = fragment.hasChildNodes() ? this.contentElement(fragment) : null;
     } catch {

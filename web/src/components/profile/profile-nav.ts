@@ -24,6 +24,7 @@
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
+import { onCurrentUserUpdated } from '../../client/current-user.js';
 import {
   PENDING_SECRETS_CHANGED_EVENT,
   fetchPendingSecretCount,
@@ -50,6 +51,7 @@ import {
   decisionsEnabled,
   isFeatureEnabled,
   isInboxDashboardEnabled,
+  profileDisplayNameEnabled,
   tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
 import { showToast } from '../../utils/toast.js';
@@ -166,6 +168,12 @@ export class ScionProfileNav extends LitElement {
   @state()
   private tokenBudgetsFlagEnabled = false;
 
+  /** Whether `web.profile_display_name` is enabled. */
+  @state()
+  private profileDisplayNameFlagEnabled = false;
+
+  private unsubscribeCurrentUser: (() => void) | null = null;
+
   /** Formatted total badge for the Inbox nav link (`N` / `N+` / null). */
   @state()
   private inboxBadge: string | null = null;
@@ -248,6 +256,10 @@ export class ScionProfileNav extends LitElement {
     const nextTokenBudgets = tokenBudgetsEnabled();
     if (nextTokenBudgets !== this.tokenBudgetsFlagEnabled) {
       this.tokenBudgetsFlagEnabled = nextTokenBudgets;
+    }
+    const nextProfileDisplayName = profileDisplayNameEnabled();
+    if (nextProfileDisplayName !== this.profileDisplayNameFlagEnabled) {
+      this.profileDisplayNameFlagEnabled = nextProfileDisplayName;
     }
   };
 
@@ -772,6 +784,12 @@ export class ScionProfileNav extends LitElement {
     this.commandRequestsFlagEnabled = commandRequestsEnabled();
     this.inboxEnabled = isInboxDashboardEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
+    this.profileDisplayNameFlagEnabled = profileDisplayNameEnabled();
+    this.unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
+      if (this.user && this.user.id === u.id) {
+        this.user = { ...this.user, name: u.displayName };
+      }
+    });
     if (this.decisionsEnabled || this.inboxEnabled) {
       this.ensureProfileStateScope();
     }
@@ -818,6 +836,8 @@ export class ScionProfileNav extends LitElement {
     );
     stateManager.removeEventListener('decision-updated', this.boundOnDecisionUpdated);
     stateManager.removeEventListener('chat-message-received', this.boundOnChatMessageReceived);
+    this.unsubscribeCurrentUser?.();
+    this.unsubscribeCurrentUser = null;
   }
 
   private ensureProfileStateScope(): void {
@@ -1068,7 +1088,11 @@ export class ScionProfileNav extends LitElement {
                         class="nav-link ${this.isActive(item.path) ? 'active' : ''}"
                       >
                         <sl-icon name="${item.icon}"></sl-icon>
-                        <span class="nav-link-text">${item.label}</span>
+                        <span class="nav-link-text"
+                          >${item.path === '/profile/settings' && this.profileDisplayNameFlagEnabled
+                            ? 'Profile & Settings'
+                            : item.label}</span
+                        >
                         ${this.renderItemBadge(item)}
                       </a>
                     </li>

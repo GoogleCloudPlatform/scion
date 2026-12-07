@@ -1359,7 +1359,7 @@ func (s *Server) enrichHeldWebMentions(
 		}
 	}
 	if len(members) > 0 {
-		sm.Msg = translateMentionsOutbound(sm.Msg, members)
+		sm.Msg = translateMentionsOutboundWithAgents(sm.Msg, members, s.resolveProjectAgentSlugs(ctx, row.ProjectID))
 	}
 	return nil
 }

@@ -20,12 +20,15 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   agentMentionSlug,
+  buildAmbiguousHumanHandles,
   extractProseMentionTokens,
+  isMentionableHandle,
   resolveReplyAllTargets,
   toMentionSlug,
   userMentionSlug,
   type MentionRoster,
 } from './prose-mentions.js';
+import { buildKnownMentionSlugs, buildKnownUsersByEmail } from './chat-message.js';
 import { CODE_SPAN_MENTIONS_FLAG, setFeatureFlag } from '../../../utils/feature-flags.js';
 
 describe('extractProseMentionTokens', () => {
@@ -349,5 +352,96 @@ describe('extractProseMentionTokens — shared cross-language code-span vectors'
       { kind: 'agent', id: 'ag-coord', insertSlug: 'coordinator' },
       { kind: 'user', id: 'usr-jane', insertSlug: 'jane-doe' },
     ]);
+  });
+});
+
+interface MentionSlugFixture {
+  slugCases: Array<{
+    name: string;
+    input: string;
+    expected?: string;
+    expectedGo?: string;
+    expectedJs?: string;
+  }>;
+  mentionableCases: Array<{
+    handle: string;
+    mentionable: boolean;
+  }>;
+}
+
+const slugFixture: MentionSlugFixture = JSON.parse(
+  readFileSync(resolve(here, '../../../../../pkg/hub/testdata/mention_slug_cases.json'), 'utf8')
+);
+
+describe('toMentionSlug & isMentionableHandle — shared Go/TS parity fixture', () => {
+  for (const tc of slugFixture.slugCases) {
+    it(`slug: ${tc.name}`, () => {
+      const want = tc.expectedJs ?? tc.expected ?? '';
+      expect(toMentionSlug(tc.input)).toBe(want);
+    });
+  }
+
+  for (const tc of slugFixture.mentionableCases) {
+    it(`mentionable: ${tc.handle || '(empty)'}`, () => {
+      expect(isMentionableHandle(tc.handle)).toBe(tc.mentionable);
+    });
+  }
+});
+
+describe('collision disambiguation in reply-all and chat-message helpers', () => {
+  const collidingMembers = [
+    { id: 'u1', name: 'Alex Kim', email: 'alex.kim1@example.com', kind: 'user' as const },
+    { id: 'u2', name: 'Alex  Kim', email: 'alex.kim2@example.com', kind: 'user' as const },
+    { id: 'u3', name: 'Builder', email: 'builder.human@example.com', kind: 'user' as const },
+    { id: 'u4', name: 'José García', email: 'jose@example.com', kind: 'user' as const },
+    { id: 'u5', name: 'Grace Hopper', email: 'grace@example.com', kind: 'user' as const },
+  ];
+  const agents = [{ id: 'a1', slug: 'builder', displayName: 'Builder' }];
+
+  it('buildAmbiguousHumanHandles flags colliding humans and agent-colliding slugs', () => {
+    const ambiguous = buildAmbiguousHumanHandles(collidingMembers, ['builder']);
+    expect(ambiguous.has('alex-kim')).toBe(true);
+    expect(ambiguous.has('builder')).toBe(true);
+    expect(ambiguous.has('grace-hopper')).toBe(false);
+    expect(ambiguous.has('alex.kim1@example.com')).toBe(false);
+    expect(ambiguous.has('builder.human')).toBe(false);
+  });
+
+  it('resolveReplyAllTargets skips ambiguous @alex-kim, resolves @email with @email insertSlug, and gives agents precedence', () => {
+    const roster: MentionRoster = { members: collidingMembers, agentMembers: agents };
+    const targets = resolveReplyAllTargets(
+      {
+        sender: 'user:other@example.com',
+        senderId: 'u-other',
+        msg: 'Ping @alex-kim, @alex.kim2@example.com, @builder, @builder.human@example.com, and @grace-hopper',
+      },
+      roster,
+      'u-self'
+    );
+    expect(targets).toEqual([
+      { kind: 'user', id: 'u2', insertSlug: 'alex.kim2@example.com' },
+      { kind: 'agent', id: 'a1', insertSlug: 'builder' },
+      { kind: 'user', id: 'u3', insertSlug: 'builder.human@example.com' },
+      { kind: 'user', id: 'u5', insertSlug: 'grace-hopper' },
+    ]);
+  });
+
+  it('buildKnownUsersByEmail rewrites @email to @slug only when unambiguous and mentionable', () => {
+    const map = buildKnownUsersByEmail(collidingMembers, '', agents);
+    expect(map.get('grace@example.com')).toBe('grace-hopper');
+    expect(map.get('alex.kim1@example.com')).toBe('alex.kim1@example.com');
+    expect(map.get('alex.kim2@example.com')).toBe('alex.kim2@example.com');
+    expect(map.get('builder.human@example.com')).toBe('builder.human@example.com');
+    expect(map.get('jose@example.com')).toBe('jose@example.com');
+  });
+
+  it('buildKnownMentionSlugs excludes ambiguous and non-mentionable human slugs while keeping agent slugs and emails', () => {
+    const slugs = buildKnownMentionSlugs(collidingMembers, agents, '');
+    expect(slugs.has('grace-hopper')).toBe(true);
+    expect(slugs.has('builder')).toBe(true);
+    expect(slugs.has('alex-kim')).toBe(false);
+    expect(slugs.has('josé-garcía')).toBe(false);
+    expect(slugs.has('alex.kim1@example.com')).toBe(true);
+    expect(slugs.has('jose@example.com')).toBe(true);
   });
 });

@@ -32,6 +32,7 @@
 
 import { apiFetch } from './api.js';
 import { SharedJsonLoad } from './chat-list-cache.js';
+import { onCurrentUserUpdated } from './current-user.js';
 import { paginateAll, PaginationTruncatedError } from './paginate-all.js';
 
 /** A `/api/v1/users` row, as far as the chat page reads it. */
@@ -93,9 +94,38 @@ export function rememberUsers(rows: readonly DirectoryUser[]): void {
   }
 }
 
+/** Update or insert a single user row in the directory cache (alias of `rememberUsers`). */
+export function updateKnownUser(row: DirectoryUser): void {
+  rememberUsers([row]);
+}
+
+/** Remove a user row and any cached 404 entry from the directory cache. */
+export function forgetUser(id: string): void {
+  if (!id) return;
+  known.delete(id);
+  missing.delete(id);
+}
+
+onCurrentUserUpdated((u) => {
+  const existing = known.get(u.id);
+  if (existing) {
+    updateKnownUser({ ...existing, displayName: u.displayName });
+  } else {
+    // Do not insert an email-less partial row before the directory has loaded:
+    // that would short-circuit resolveUser(id) and lose email for mention
+    // disambiguation. Clear any cached 404 so the next resolveUser fetches fresh.
+    missing.delete(u.id);
+  }
+});
+
 /** The cached row for `id`, with no request; undefined when none is cached. */
 export function peekUser(id: string): DirectoryUser | undefined {
   return known.get(id);
+}
+
+/** All currently cached directory user rows, with no network request. */
+export function peekKnownUsers(): readonly DirectoryUser[] {
+  return [...known.values()];
 }
 
 /** The name a user row is shown by. */

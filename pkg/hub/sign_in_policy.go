@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -67,12 +68,20 @@ type signInPolicyDeps struct {
 	// when nil, the current role is kept unchanged.
 	roleFor func(ctx context.Context, email, currentRole, userID string) string
 
-	// UpdateUser persists the mutated user record. Optional; when nil the
-	// helper still computes the state transition but does not persist it.
-	// Capitalized (unlike its sibling fields) so the call site below reads
-	// as UpdateUser for the authorization mutation-audit scanner
-	// (pkg/hub/authzop), which discovers security-relevant mutations by
-	// literal call-site symbol name.
+	// withTx runs fn inside a store transaction. When set, sign-in persistence
+	// locks the user row (LockUserRow exclusive), re-reads it (GetUser),
+	// applies only the policy-decided field changes onto the fresh row, and
+	// persists via tx.UpdateUser — preventing a concurrent profile edit (such
+	// as a display-name rename) from being reverted by a stale full-row write.
+	// Optional: when nil, falls back to UpdateUser directly.
+	withTx func(ctx context.Context, fn func(tx store.Store) error) error
+
+	// UpdateUser persists the mutated user record when withTx is nil.
+	// Optional; when both withTx and UpdateUser are nil the helper still
+	// computes the state transition but does not persist it. Capitalized
+	// (unlike its sibling fields) so the call site below reads as UpdateUser
+	// for the authorization mutation-audit scanner (pkg/hub/authzop), which
+	// discovers security-relevant mutations by literal call-site symbol name.
 	UpdateUser func(ctx context.Context, user *store.User) error
 
 	// ensureSuperAdminBinding / deleteSuperAdminBinding keep the
@@ -117,6 +126,56 @@ type signInPolicyPersistOpts struct {
 	// still persist even if its own state-transition logic finds nothing
 	// to change. Ignored when AlwaysPersist is set.
 	CallerChanged bool
+}
+
+// signInUserPatch captures the fields a sign-in path decided to mutate so they
+// can be re-applied selectively onto a freshly locked user row inside WithTx,
+// preventing a stale full-row UpdateUser from reverting concurrent profile
+// edits (such as a user display-name rename).
+type signInUserPatch struct {
+	activating     bool
+	status         string
+	roleChanged    bool
+	role           string
+	emailChanged   bool
+	email          string
+	idpDisplayName string
+	idpAvatarURL   string
+	lastLogin      time.Time
+}
+
+// applySignInUserPatch applies only the policy-decided sign-in mutations onto
+// fresh (re-read under LockUserRow). On invited -> active activation, non-empty
+// IdP display_name/avatar replace the invite placeholders. On active re-login,
+// display_name and avatar are backfilled only if still empty on the fresh row,
+// so a concurrent user rename is never overwritten.
+func applySignInUserPatch(fresh *store.User, p signInUserPatch) {
+	if p.activating {
+		fresh.Status = p.status
+		fresh.Role = p.role
+		if p.idpDisplayName != "" {
+			fresh.DisplayName = p.idpDisplayName
+		}
+		if p.idpAvatarURL != "" {
+			fresh.AvatarURL = p.idpAvatarURL
+		}
+	} else {
+		if p.roleChanged {
+			fresh.Role = p.role
+		}
+		if p.idpDisplayName != "" && fresh.DisplayName == "" {
+			fresh.DisplayName = p.idpDisplayName
+		}
+		if p.idpAvatarURL != "" && fresh.AvatarURL == "" {
+			fresh.AvatarURL = p.idpAvatarURL
+		}
+	}
+	if p.emailChanged {
+		fresh.Email = p.email
+	}
+	if !p.lastLogin.IsZero() {
+		fresh.LastLogin = p.lastLogin
+	}
 }
 
 // applyLiveSignInPolicy enforces, for an already-existing user, the same
@@ -239,15 +298,55 @@ func applyLiveSignInPolicy(
 
 	if shouldPersist {
 		// A per-request full-row write is exactly the cost (and the lost-
-		// update risk on Status/Role) this bumps LastLogin to avoid paying
-		// when nothing else changed — only touch it as part of a write that
-		// is already happening for another reason.
+		// update risk on Status/Role/DisplayName) this bumps LastLogin to avoid
+		// paying when nothing else changed — only touch it as part of a write
+		// that is already happening for another reason.
 		user.LastLogin = time.Now()
-		if deps.UpdateUser != nil {
-			if err := deps.UpdateUser(ctx, user); err != nil {
-				slog.Error("failed to update user on sign-in", "email", user.Email, "user_id", user.ID, "error", err)
-				return nil, fmt.Errorf("update user: %w", err)
+		patch := signInUserPatch{
+			activating:     activated,
+			status:         user.Status,
+			roleChanged:    roleChanged,
+			role:           user.Role,
+			emailChanged:   opts.CallerChanged,
+			email:          user.Email,
+			idpDisplayName: displayName,
+			idpAvatarURL:   avatarURL,
+			lastLogin:      user.LastLogin,
+		}
+		var persistErr error
+		if deps.withTx != nil {
+			var freshUser *store.User
+			persistErr = deps.withTx(ctx, func(tx store.Store) error {
+				if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
+					return err
+				}
+				fresh, err := tx.GetUser(ctx, user.ID)
+				if err != nil {
+					return err
+				}
+				if fresh.Status == store.UserStatusSuspended {
+					return ErrUserSuspended
+				}
+				applySignInUserPatch(fresh, patch)
+				if err := tx.UpdateUser(ctx, fresh); err != nil {
+					return err
+				}
+				freshUser = fresh
+				return nil
+			})
+			if persistErr == nil && freshUser != nil {
+				user = freshUser
 			}
+		} else if deps.UpdateUser != nil {
+			persistErr = deps.UpdateUser(ctx, user)
+		}
+		if persistErr != nil {
+			if errors.Is(persistErr, ErrUserSuspended) {
+				slog.Warn("sign-in rejected: account suspended concurrently", "email", user.Email, "user_id", user.ID)
+				return nil, ErrUserSuspended
+			}
+			slog.Error("failed to update user on sign-in", "email", user.Email, "user_id", user.ID, "error", persistErr)
+			return nil, fmt.Errorf("update user: %w", persistErr)
 		}
 
 		switch bindingSuperAdmin {

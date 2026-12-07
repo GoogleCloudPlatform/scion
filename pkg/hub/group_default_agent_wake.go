@@ -407,5 +407,11 @@ func (s *Server) groupPostMentionsHuman(ctx context.Context, projectID, msg stri
 	if humans == nil && projectID != "" {
 		humans = s.resolveProjectHumanMembers(ctx, projectID)
 	}
-	return len(mentionedHumanIDs(humans, names, "")) > 0
+	humanNames := humanMentionNameSet(humans)
+	for _, name := range names {
+		if humanNames[strings.ToLower(name)] {
+			return true
+		}
+	}
+	return false
 }

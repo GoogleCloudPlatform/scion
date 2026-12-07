@@ -30,30 +30,42 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// loadUserPreferences reads a user's preferences live from the store (no
-// caching), for /auth/me on both the web server and the Hub API: a PATCH
-// from another tab, device or client is visible on the very next load. A nil
-// store or a store.ErrNotFound degrades to nil preferences rather than
-// failing the request (the caller's response then falls back to the session
-// or token fields alone, and the UI treats the display timezone as Auto).
-// Any other store error also degrades, but is logged, so a broken store does
-// not silently masquerade as "no preferences set".
-func loadUserPreferences(ctx context.Context, st store.Store, uid string) *store.UserPreferences {
+// userProfileSnapshot holds the live user profile fields read from the store
+// for /auth/me and HTML shell hydration.
+type userProfileSnapshot struct {
+	DisplayName string
+	Preferences *store.UserPreferences
+	SCIMManaged bool
+}
+
+// loadUserProfile reads a user's display name, preferences, and SCIM-managed
+// flag live from the store (no caching), for /auth/me on both the web server
+// and the Hub API as well as HTML shell prefetch: a PATCH from another tab,
+// device or client is visible on the very next load. A nil store or a
+// store.ErrNotFound degrades cleanly (ok=false) rather than failing the
+// request (the caller's response then falls back to the session or token
+// fields alone). Any other store error also degrades, but is logged, so a
+// broken store does not silently masquerade as missing data.
+func loadUserProfile(ctx context.Context, st store.Store, uid string) (userProfileSnapshot, bool) {
 	if st == nil || uid == "" {
-		return nil
+		return userProfileSnapshot{}, false
 	}
 	dbUser, err := st.GetUser(ctx, uid)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			slog.WarnContext(ctx, "loadUserPreferences: store error reading user; degrading to no preferences",
+			slog.WarnContext(ctx, "loadUserProfile: store error reading user; degrading to session/token fields",
 				"user_id", uid, "error", err)
 		}
-		return nil
+		return userProfileSnapshot{}, false
 	}
 	if dbUser == nil {
-		return nil
+		return userProfileSnapshot{}, false
 	}
-	return dbUser.Preferences
+	return userProfileSnapshot{
+		DisplayName: dbUser.DisplayName,
+		Preferences: dbUser.Preferences,
+		SCIMManaged: dbUser.SCIMManaged,
+	}, true
 }
 
 type ListUsersResponse struct {
@@ -839,16 +851,31 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
+	if updates.DisplayName != nil {
+		normalized, normErr := NormalizeUserDisplayName(*updates.DisplayName)
+		if normErr != nil {
+			writeError(w, http.StatusBadRequest, ErrCodeValidationError, normErr.Error(), map[string]interface{}{
+				"field":  "displayName",
+				"reason": displayNameValidationReason(normErr),
+			})
+			return
+		}
+		*updates.DisplayName = normalized
+	}
+
 	// ── Execute ALL mutations in a single atomic transaction (R4-C1) ──
 
 	// Build actor audit metadata outside the transaction.
 	auditActor := s.buildAuditActorFromContext(ctx)
 
 	// suspended is set when the transaction changes the status to
-	// suspended.
+	// suspended. displayNameChanged is set when the transaction changes
+	// the display name to a different value.
 	suspended := false
+	displayNameChanged := false
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
 		suspended = false
+		displayNameChanged = false
 		// Re-read user inside the transaction for consistency.
 		txUser, err := tx.GetUser(ctx, id)
 		if err != nil {
@@ -859,6 +886,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		// truthful audit records and change detection (R4-fix: not stale pre-tx).
 		beforeRole := txUser.Role
 		beforeStatus := txUser.Status
+		beforeDisplayName := txUser.DisplayName
 
 		// Re-check the invited guard against the transactional read.
 		if needsPromote && beforeStatus == store.UserStatusInvited {
@@ -896,8 +924,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		}
 
 		// Profile metadata.
-		if updates.DisplayName != nil {
+		if updates.DisplayName != nil && *updates.DisplayName != beforeDisplayName {
 			txUser.DisplayName = *updates.DisplayName
+			displayNameChanged = true
 		}
 		if prefsPatch != nil {
 			if txUser.Preferences == nil {
@@ -921,7 +950,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		}
 
 		// Persist all User record changes in the same transaction.
-		if needsSuspend || needsUpdate || needsPromote {
+		// A no-op displayName PATCH (normalized value equals beforeDisplayName)
+		// writes nothing, audits nothing, and invalidates nothing.
+		if needsSuspend || needsPromote || displayNameChanged || prefsPatch != nil {
 			if err := tx.UpdateUser(ctx, txUser); err != nil {
 				return fmt.Errorf("persist user changes: %w", err)
 			}
@@ -975,6 +1006,23 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			}
 		}
 
+		if displayNameChanged {
+			beforeJSON, _ := json.Marshal(map[string]string{"displayName": truncateDisplayNameRunes(beforeDisplayName, UserDisplayNameMaxRunes)})
+			afterJSON, _ := json.Marshal(map[string]string{"displayName": txUser.DisplayName})
+			record := &store.MutationAuditRecord{
+				MutationType:  "user.display_name.update",
+				TargetType:    "user",
+				TargetID:      txUser.ID,
+				BeforeSummary: string(beforeJSON),
+				AfterSummary:  string(afterJSON),
+				Timestamp:     time.Now(),
+			}
+			auditActor.ApplyActor(record)
+			if err := tx.CreateMutationAudit(ctx, record); err != nil {
+				return fmt.Errorf("audit display name change: %w", err)
+			}
+		}
+
 		// Copy the transactional state back for the response.
 		*user = *txUser
 		return nil
@@ -1007,7 +1055,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	if needsPromote || needsSuspend {
 		s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
 	}
-	if needsPromote || needsSuspend || suspended || !strings.EqualFold(beforeEmail, user.Email) {
+	if needsPromote || needsSuspend || suspended || displayNameChanged || !strings.EqualFold(beforeEmail, user.Email) {
 		s.InvalidateProxyUserCache(beforeEmail, user.Email)
 	}
 	// A suspended issuer's agent delegation grants end, best effort:

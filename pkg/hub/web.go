@@ -98,8 +98,11 @@ const webLogSubsystem = "hub.web"
 
 // Session key constants for storing values in the gorilla session map.
 const (
-	sessKeyUserID            = "uid"
-	sessKeyUserEmail         = "email"
+	sessKeyUserID    = "uid"
+	sessKeyUserEmail = "email"
+	// sessKeyUserName is a login-time display-name hint stored in the session
+	// cookie. It is not rewritten on PATCH /api/v1/users/{id}; readers (/auth/me,
+	// prefetchPageData, JWT middleware) prefer the authoritative users row.
 	sessKeyUserName          = "name"
 	sessKeyUserAvatar        = "avatar"
 	sessKeyUserRole          = "role"
@@ -134,6 +137,11 @@ type webSessionUser struct {
 	// never cached on the session. It is nil wherever webSessionUser is
 	// built or read for purposes other than that response.
 	Preferences *store.UserPreferences `json:"preferences,omitempty"`
+
+	// SCIMManaged is populated only by handleAuthMe, from a live store read,
+	// so the profile settings UI can render display name read-only for
+	// SCIM-managed accounts without waiting for a 409 Conflict.
+	SCIMManaged bool `json:"scimManaged,omitempty"`
 
 	// TestIdentity is set only by handleAuthMe, for a valid test identity
 	// web session (ptone/scion#4240, WS1).
@@ -2162,20 +2170,28 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 		Branding: resolvedBranding.Public(),
 	}
 
-	// Populate user from session context.
+	// Populate user from session context, preferring the live users row for
+	// Name so renames take effect without re-login.
 	if u := getWebSessionUser(r.Context()); u != nil {
+		liveName := u.Name
+		dbRow, hasDBRow := r.Context().Value(dbUserContextKey{}).(*store.User)
+		if hasDBRow && dbRow != nil && dbRow.ID == u.UserID {
+			liveName = dbRow.DisplayName
+		} else if profile, ok := loadUserProfile(r.Context(), ws.store, u.UserID); ok {
+			liveName = profile.DisplayName
+		}
 		envelope.User = &pageUser{
 			ID:           u.UserID,
 			Email:        u.Email,
-			Name:         u.Name,
+			Name:         liveName,
 			AvatarURL:    u.AvatarURL,
 			Role:         u.Role,
 			ViewAsMember: u.ViewAsMember,
 		}
 		// The session middleware admitted this request; a test identity
 		// row here means a valid test identity web session.
-		if row, ok := r.Context().Value(dbUserContextKey{}).(*store.User); ok && row != nil && testIdentityRowByKind(row) && row.ID == u.UserID {
-			if m, _ := ws.readTestIdentityMarker(r); m != nil && m.UserID == row.ID {
+		if hasDBRow && dbRow != nil && testIdentityRowByKind(dbRow) && dbRow.ID == u.UserID {
+			if m, _ := ws.readTestIdentityMarker(r); m != nil && m.UserID == dbRow.ID {
 				envelope.User.TestIdentity = &webTestIdentityInfo{ExpiresAt: time.UnixMilli(m.Expiry).UTC()}
 			}
 		}
@@ -4222,17 +4238,52 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 					}
 				}
 			}
-			if err := ws.store.UpdateUser(ctx, user); err != nil {
+			patch := signInUserPatch{
+				activating:     activating,
+				status:         user.Status,
+				roleChanged:    roleChanged,
+				role:           user.Role,
+				idpDisplayName: proxyUser.DisplayName,
+				lastLogin:      user.LastLogin,
+			}
+			var freshUser *store.User
+			txErr := ws.store.WithTx(ctx, func(tx store.Store) error {
+				if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
+					return err
+				}
+				fresh, err := tx.GetUser(ctx, user.ID)
+				if err != nil {
+					return err
+				}
+				if fresh.Status == store.UserStatusSuspended {
+					return ErrUserSuspended
+				}
+				applySignInUserPatch(fresh, patch)
+				if err := tx.UpdateUser(ctx, fresh); err != nil {
+					return err
+				}
+				freshUser = fresh
+				return nil
+			})
+			if errors.Is(txErr, ErrUserSuspended) {
+				ws.logger().Warn("Proxy auth: user is suspended", "email", proxyUser.Email, "user_id", user.ID)
+				ws.serveSuspendedResponse(w, r, proxyUser.Email)
+				return
+			}
+			if txErr != nil {
 				if activating {
 					// The stored row is still invited: issue no token or
 					// session for it (mirrors provisionUser).
-					ws.logger().Error("Proxy auth: failed to activate invited user", "email", proxyUser.Email, "user_id", user.ID, "error", err)
+					ws.logger().Error("Proxy auth: failed to activate invited user", "email", proxyUser.Email, "user_id", user.ID, "error", txErr)
 					http.Error(w, "internal server error", http.StatusInternalServerError)
 					return
 				}
-				ws.logger().Warn("Failed to update user via proxy auth", "email", proxyUser.Email, "error", err)
+				ws.logger().Warn("Failed to update user via proxy auth", "email", proxyUser.Email, "error", txErr)
 				syncGrants = false
 			} else {
+				if freshUser != nil {
+					user = freshUser
+				}
 				if activating {
 					LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, proxyUser.Email, "", user.ID, proxyUser.Email, nil)
 				}
@@ -4736,17 +4787,53 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
-		if err := ws.store.UpdateUser(ctx, user); err != nil {
+		patch := signInUserPatch{
+			activating:     activating,
+			status:         user.Status,
+			roleChanged:    roleChanged,
+			role:           user.Role,
+			idpDisplayName: userInfo.DisplayName,
+			idpAvatarURL:   userInfo.AvatarURL,
+			lastLogin:      user.LastLogin,
+		}
+		var freshUser *store.User
+		txErr := ws.store.WithTx(ctx, func(tx store.Store) error {
+			if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
+				return err
+			}
+			fresh, err := tx.GetUser(ctx, user.ID)
+			if err != nil {
+				return err
+			}
+			if fresh.Status == store.UserStatusSuspended {
+				return ErrUserSuspended
+			}
+			applySignInUserPatch(fresh, patch)
+			if err := tx.UpdateUser(ctx, fresh); err != nil {
+				return err
+			}
+			freshUser = fresh
+			return nil
+		})
+		if errors.Is(txErr, ErrUserSuspended) {
+			ws.logger().Warn("login rejected: user is suspended", "email", userInfo.Email)
+			http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+			return
+		}
+		if txErr != nil {
 			if activating {
 				// The stored row is still invited: issue no token or
 				// session for it (mirrors provisionUser).
-				ws.logger().Error("Failed to activate invited user on login", "error", err)
+				ws.logger().Error("Failed to activate invited user on login", "error", txErr)
 				http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 				return
 			}
-			ws.logger().Warn("Failed to update user on login", "email", userInfo.Email, "error", err)
+			ws.logger().Warn("Failed to update user on login", "email", userInfo.Email, "error", txErr)
 			syncGrants = false
 		} else {
+			if freshUser != nil {
+				user = freshUser
+			}
 			if activating {
 				LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, userInfo.Email, "", user.ID, userInfo.Email, nil)
 			}
@@ -4960,6 +5047,7 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			case tiSessionValid:
 				resp := *testIdentityWebSessionUser(res.row)
 				resp.Preferences = res.row.Preferences
+				resp.SCIMManaged = res.row.SCIMManaged
 				resp.TestIdentity = &webTestIdentityInfo{ExpiresAt: time.UnixMilli(res.marker.Expiry).UTC()}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", "no-store")
@@ -4972,7 +5060,11 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	// Check context first (set by devAuthMiddleware or sessionAuthMiddleware)
 	if sessUser := getWebSessionUser(r.Context()); sessUser != nil {
 		resp := *sessUser
-		resp.Preferences = loadUserPreferences(r.Context(), ws.store, sessUser.UserID)
+		if profile, ok := loadUserProfile(r.Context(), ws.store, sessUser.UserID); ok {
+			resp.Name = profile.DisplayName
+			resp.Preferences = profile.Preferences
+			resp.SCIMManaged = profile.SCIMManaged
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 		return
@@ -4996,7 +5088,11 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := ws.webSessionUserFromCookie(session, uid, "")
-	user.Preferences = loadUserPreferences(r.Context(), ws.store, uid)
+	if profile, ok := loadUserProfile(r.Context(), ws.store, uid); ok {
+		user.Name = profile.DisplayName
+		user.Preferences = profile.Preferences
+		user.SCIMManaged = profile.SCIMManaged
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(user)

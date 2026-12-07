@@ -163,6 +163,7 @@ import '../components/app-shell.js';
 import '../components/shared/nav.js';
 import '../components/shared/header.js';
 import '../components/shared/status-badge.js';
+import { onCurrentUserUpdated } from './current-user.js';
 
 // Profile shell (lazy-loaded with profile routes)
 // import '../components/profile/profile-shell.js';
@@ -172,6 +173,13 @@ import '../components/shared/status-badge.js';
 
 /** Current authenticated user, fetched once on init */
 let currentUser: User | null = null;
+
+onCurrentUserUpdated((u) => {
+  if (currentUser && currentUser.id === u.id) {
+    currentUser = { ...currentUser, name: u.displayName };
+    terminalWorkspace?.setUser(currentUser);
+  }
+});
 
 /**
  * The admin-status flags the route guard last fetched fresh on entering an

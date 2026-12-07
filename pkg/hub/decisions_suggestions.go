@@ -140,7 +140,14 @@ func (s *Server) buildDecisionFacets(
 		out.agents, truncAgents = decisionAgentFacetViews(set, facetAgents, capped)
 	}
 	if kind == decisionFacetAll || kind == decisionFacetAnswerer {
-		out.answerers, truncAnswerers = decisionAnswererFacetViews(facetAnswerers, capped)
+		answererIDs := make([]string, 0, len(facetAnswerers))
+		for _, a := range facetAnswerers {
+			if a.ID != "" {
+				answererIDs = append(answererIDs, a.ID)
+			}
+		}
+		liveNames := s.liveUserDisplayNames(ctx, answererIDs)
+		out.answerers, truncAnswerers = decisionAnswererFacetViewsWithLiveNames(facetAnswerers, liveNames, capped)
 	}
 	if kind == decisionFacetAll || kind == decisionFacetConversation {
 		out.conversations, truncConvs = decisionConversationFacetViews(set, convKeys, capped)
@@ -369,7 +376,13 @@ func (s *Server) decisionSuggestionsCore(
 	sq decisionSuggestionsQuery,
 	profile bool,
 ) (DecisionSuggestionsResponse, error) {
-	bundle, err := s.buildDecisionFacets(ctx, set, decisionFacetKind(sq.key), false, false)
+	facetKind := decisionFacetKind(sq.key)
+	if facetKind == decisionFacetAnswerer {
+		// Suggestions for key=by only read bundle.rawAnswerers; skip building
+		// answerer facet views and querying live user display names.
+		facetKind = decisionFacetRawOnly
+	}
+	bundle, err := s.buildDecisionFacets(ctx, set, facetKind, false, false)
 	if err != nil {
 		return DecisionSuggestionsResponse{}, err
 	}

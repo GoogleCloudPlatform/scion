@@ -354,8 +354,10 @@ func (ws *WebServer) handleViewAsMember(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Verify session generation and account status against the store when wired.
+	var dbUser *store.User
 	if ws.store != nil {
-		dbUser, uErr := ws.store.GetUser(r.Context(), uid)
+		var uErr error
+		dbUser, uErr = ws.store.GetUser(r.Context(), uid)
 		if uErr != nil {
 			if errors.Is(uErr, store.ErrNotFound) || errors.Is(uErr, store.ErrInvalidInput) {
 				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
@@ -420,6 +422,9 @@ func (ws *WebServer) handleViewAsMember(w http.ResponseWriter, r *http.Request) 
 
 	email := sessionString(session, sessKeyUserEmail)
 	name := sessionString(session, sessKeyUserName)
+	if dbUser != nil {
+		name = dbUser.DisplayName
+	}
 	storedRole := sessionString(session, sessKeyUserRole)
 	gen, _ := session.Values[sessKeySessionGeneration].(int64)
 

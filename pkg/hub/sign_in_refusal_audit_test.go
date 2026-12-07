@@ -289,10 +289,16 @@ func TestProxyAuth_InviteActivationAudit(t *testing.T) {
 			Role:   store.UserRoleMember,
 			Status: store.UserStatusInvited,
 		}))
+		failUpdate := func(context.Context, *store.User) error {
+			return errors.New("db write failed")
+		}
 		st := &hubstorefakes.HookStore{
-			Store: base,
-			OnUpdateUser: func(context.Context, *store.User) error {
-				return errors.New("db write failed")
+			Store:        base,
+			OnUpdateUser: failUpdate,
+			OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+				return base.WithTx(ctx, func(tx store.Store) error {
+					return fn(&hubstorefakes.HookStore{Store: tx, OnUpdateUser: failUpdate})
+				})
 			},
 		}
 		srv := newLiveModeServer(st, "invite_only")
@@ -338,10 +344,16 @@ func TestOAuthCallback_InviteActivationAudit(t *testing.T) {
 			Role:   store.UserRoleMember,
 			Status: store.UserStatusInvited,
 		}))
+		failUpdate := func(context.Context, *store.User) error {
+			return errors.New("db write failed")
+		}
 		st := &hubstorefakes.HookStore{
-			Store: base,
-			OnUpdateUser: func(context.Context, *store.User) error {
-				return errors.New("db write failed")
+			Store:        base,
+			OnUpdateUser: failUpdate,
+			OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+				return base.WithTx(ctx, func(tx store.Store) error {
+					return fn(&hubstorefakes.HookStore{Store: tx, OnUpdateUser: failUpdate})
+				})
 			},
 		}
 		srv := newLiveModeServer(st, "invite_only")
