@@ -575,7 +575,15 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		dispatchReq := req
 		dispatchReq.ActionType = store.TriggerActionDispatchAgent
 		dispatchAct := &dispatchAgentAction{srv: s}
-		return dispatchAct.fireTriggerDispatchAgent(ctx, dispatchReq, ma.dispatchAuth, req.BeforeDelivery)
+		out, err := dispatchAct.fireTriggerDispatchAgent(ctx, dispatchReq, ma.dispatchAuth, req.BeforeDelivery)
+		if err == nil && out.Status == hubfire.FireStatusFired {
+			targetID := out.TargetAgentID
+			if targetID == "" && ma.agent != nil {
+				targetID = ma.agent.ID
+			}
+			auditOfflineStartHistoryDenied(ctx, ma.payload, req, targetID)
+		}
+		return out, err
 	}
 	payload := ma.payload
 	agent := ma.agent

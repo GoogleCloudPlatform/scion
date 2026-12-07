@@ -21,14 +21,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"log/slog"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
@@ -1480,4 +1485,327 @@ func TestH1Oracle_SecurityLow_MasksCallerAuthzMemo(t *testing.T) {
 	assert.False(t, getProjectSawEdgesMemo, "authorizeConversationReadChecked must not observe caller DelegationEdgesMemo")
 	assert.False(t, listMessagesSawInput, "ListMessages must not observe caller AuthzInputMemo")
 	assert.False(t, listMessagesSawEdges, "ListMessages must not observe caller DelegationEdgesMemo")
+}
+
+type h1SpyMessageDispatcher struct {
+	AgentDispatcher
+	mu   sync.Mutex
+	msgs []*messages.StructuredMessage
+}
+
+func (d *h1SpyMessageDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
+	d.mu.Lock()
+	d.msgs = append(d.msgs, structuredMsg)
+	d.mu.Unlock()
+	return d.AgentDispatcher.DispatchAgentMessage(ctx, agent, message, interrupt, structuredMsg)
+}
+
+func h1SetupChatOfflineStartFixture(t *testing.T, tag string, subjectMode string) (
+	*triggerDispatchAgentFixture,
+	*h1SpyMessageDispatcher,
+	context.Context,
+	*store.Conversation,
+	TriggerResponse,
+) {
+	t.Helper()
+	f := newTriggerDispatchAgentFixture(t, tag)
+	ctx := context.Background()
+	userCtx := f.userAuth(t, f.sched.creator)
+
+	// Enable both hub.triggers and hub.chat_triggers.
+	var active []experiments.Experiment
+	for _, e := range f.sched.srv.experimentRegistry().All() {
+		if e.Name == experiments.Triggers || e.Name == experiments.ChatTriggers {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	f.sched.srv.experiments = reg
+
+	spyDisp := &h1SpyMessageDispatcher{AgentDispatcher: f.sched.srv.GetDispatcher()}
+	f.sched.srv.SetDispatcher(spyDisp)
+
+	projID := f.sched.proj.ID
+	conv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "group",
+		Surface:     "native",
+		DisplayName: "h1-m1-" + tag,
+		ProjectID:   &projID,
+	}
+	require.NoError(t, f.sched.store.CreateConversation(ctx, conv))
+	require.NoError(t, f.sched.store.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             api.NewUUID(),
+		ConversationID: conv.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    f.sched.creator.ID,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+	require.NoError(t, f.sched.store.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ID:             api.NewUUID(),
+		ProjectID:      projID,
+		ConversationID: conv.ID,
+		BoundBy:        f.sched.creator.ID,
+		CreatedAt:      time.Now().UTC(),
+	}))
+
+	// Seed a stopped target agent so offline:start takes the creation path.
+	now := time.Now().UTC()
+	stoppedTarget := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "h1-m1-stopped-" + tag,
+		Name:            "h1-m1-stopped-" + tag,
+		ProjectID:       projID,
+		Phase:           string(state.PhaseStopped),
+		RuntimeBrokerID: f.sched.broker.ID,
+		OwnerID:         f.sched.creator.ID,
+		Created:         now,
+		Updated:         now,
+	}
+	require.NoError(t, f.sched.store.CreateAgent(ctx, stoppedTarget))
+
+	var subjSpec *TriggerSubjectSpec
+	if subjectMode != "" {
+		subjSpec = &TriggerSubjectSpec{Mode: subjectMode}
+	}
+	rec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", projID),
+		CreateTriggerRequest{
+			Name:    "h1-m1-" + tag,
+			Source:  TriggerSourceSpec{Kind: store.TriggerSourceKindChat, ID: conv.ID},
+			Match:   &TriggerMatchSpec{Types: []string{"chat.message.text"}},
+			Subject: subjSpec,
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Handle chat alert",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+				History:  &MessageHistorySpec{Messages: 10},
+			},
+		})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var tr TriggerResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+	require.Equal(t, MessageOfflineStart, tr.Action.Offline)
+	require.NotNil(t, tr.Action.History)
+	require.Equal(t, 10, tr.Action.History.Messages)
+
+	return f, spyDisp, userCtx, conv, tr
+}
+
+// TestH1Oracle_OfflineStart_CreationPathZeroHistoryAndAudit pins M1/H1
+// integration point 1 (arch §6.14 / sec10794 Info pin): an agent STARTED by
+// message offline:start on a chat-source trigger with action.history configured
+// receives 0 history and emits a content-free trigger.chat.history_denied audit
+// with reason_class=not_participant.
+func TestH1Oracle_OfflineStart_CreationPathZeroHistoryAndAudit(t *testing.T) {
+	f, _, userCtx, conv, tr := h1SetupChatOfflineStartFixture(t, "create", "")
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	const priorCanary = "SECRET-PRIOR-MSG-CREATION-CANARY"
+	require.NoError(t, f.sched.store.CreateMessage(ctx, &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.sched.proj.ID,
+		ConversationID: conv.ID,
+		Sender:         "user:" + f.sched.creator.DisplayName,
+		SenderID:       f.sched.creator.ID,
+		Recipient:      "conversation:" + conv.ID,
+		RecipientID:    conv.ID,
+		Msg:            priorCanary,
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		CreatedAt:      now.Add(-2 * time.Minute),
+	}))
+
+	f.sched.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:      f.sched.proj.ID,
+		ConversationID: conv.ID,
+		MessageID:      api.NewUUID(),
+		CreatedAt:      now,
+		MessageType:    "chat",
+		Body:           "triggering chat message",
+		SenderKind:     "user",
+		SenderID:       f.sched.creator.ID,
+		SenderName:     f.sched.creator.DisplayName,
+	})
+
+	audits := h1CaptureSlogRecords(t, "trigger.chat.history_denied", func() {
+		f.drainOneTriggerEvent(t)
+	})
+
+	f.client.mu.Lock()
+	created := append([]*RemoteCreateAgentRequest(nil), f.client.calls...)
+	f.client.mu.Unlock()
+	require.Len(t, created, 1, "offline:start creation path must start one agent")
+	createdAgentID := created[0].ID
+	assert.NotContains(t, created[0].Config.Task, priorCanary,
+		"newly started agent must not receive prior conversation history")
+
+	histRec := f.doJSON(t, userCtx, http.MethodGet,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s/history", f.sched.proj.ID, tr.ID), nil)
+	require.Equal(t, http.StatusOK, histRec.Code, histRec.Body.String())
+	var hist ListTriggerFiresResponse
+	require.NoError(t, json.Unmarshal(histRec.Body.Bytes(), &hist))
+	require.Len(t, hist.Fires, 1)
+	assert.Equal(t, store.TriggerFireStatusFired, hist.Fires[0].Status)
+	assert.Equal(t, store.TriggerFireDeliveredViaDispatchAgent, hist.Fires[0].DeliveredVia)
+	assert.Equal(t, 0, hist.Fires[0].HistoryIncluded)
+	assert.Equal(t, 0, hist.Fires[0].HistoryBytes)
+	assert.False(t, hist.Fires[0].HistoryTruncated)
+
+	require.Len(t, audits, 1, "creation path must emit exactly one trigger.chat.history_denied audit")
+	assert.Equal(t, chatHistoryDeniedNotParticipant, audits[0]["reason_class"])
+	assert.Equal(t, conv.ID, audits[0]["conversation_id"])
+	assert.Equal(t, createdAgentID, audits[0]["target_agent_id"])
+	rawAudit, err := json.Marshal(audits[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawAudit), priorCanary, "history_denied audit must be content-free")
+}
+
+// TestH1Oracle_OfflineStart_ReusePathParticipantGate pins M1/H1 integration
+// point 2 (arch §6.14): on the offline:start reuse path
+// (fireOfflineStartReuseMessage -> core.Fire -> messageAction.Fire ->
+// deliverMessageAction), H1's attachDispatchedChatHistory runs and the
+// participant gate decides both outcomes:
+//   - a non-participant started agent receives 0 history + not_participant audit;
+//   - once added as a conversation participant, it receives bounded history.
+func TestH1Oracle_OfflineStart_ReusePathParticipantGate(t *testing.T) {
+	f, spyDisp, userCtx, conv, tr := h1SetupChatOfflineStartFixture(t, "reuse", store.TriggerSubjectModeReuse)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	const priorCanary = "PRIOR-HISTORY-REUSE-CANARY"
+	require.NoError(t, f.sched.store.CreateMessage(ctx, &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.sched.proj.ID,
+		ConversationID: conv.ID,
+		Sender:         "user:" + f.sched.creator.DisplayName,
+		SenderID:       f.sched.creator.ID,
+		Recipient:      "conversation:" + conv.ID,
+		RecipientID:    conv.ID,
+		Msg:            priorCanary,
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		CreatedAt:      now.Add(-5 * time.Minute),
+	}))
+
+	// 1. First chat event starts the agent via offline:start (creation path).
+	f.sched.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:      f.sched.proj.ID,
+		ConversationID: conv.ID,
+		MessageID:      api.NewUUID(),
+		CreatedAt:      now.Add(-2 * time.Minute),
+		MessageType:    "chat",
+		Body:           "first event starts agent",
+		SenderKind:     "user",
+		SenderID:       f.sched.creator.ID,
+		SenderName:     f.sched.creator.DisplayName,
+	})
+	f.drainOneTriggerEvent(t)
+
+	f.client.mu.Lock()
+	require.Len(t, f.client.calls, 1)
+	createdAgentID := f.client.calls[0].ID
+	f.client.mu.Unlock()
+
+	// Mark the started agent running so subsequent events reuse it via message delivery.
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, createdAgentID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+		Restore:  true,
+	}))
+
+	// 2. Second chat event reuses the started agent while it is NOT a participant
+	//    -> 0 history + trigger.chat.history_denied(not_participant).
+	f.sched.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:      f.sched.proj.ID,
+		ConversationID: conv.ID,
+		MessageID:      api.NewUUID(),
+		CreatedAt:      now.Add(-1 * time.Minute),
+		MessageType:    "chat",
+		Body:           "second event reuse non-participant",
+		SenderKind:     "user",
+		SenderID:       f.sched.creator.ID,
+		SenderName:     f.sched.creator.DisplayName,
+	})
+	nonPartAudits := h1CaptureSlogRecords(t, "trigger.chat.history_denied", func() {
+		f.drainOneTriggerEvent(t)
+	})
+
+	spyDisp.mu.Lock()
+	require.Len(t, spyDisp.msgs, 1, "non-participant reuse must deliver via message")
+	nonPartMsg := spyDisp.msgs[0]
+	spyDisp.mu.Unlock()
+	assert.NotContains(t, string(nonPartMsg.Event), priorCanary,
+		"non-participant reused agent must receive 0 history")
+	require.Len(t, nonPartAudits, 1, "non-participant reuse must emit trigger.chat.history_denied")
+	assert.Equal(t, chatHistoryDeniedNotParticipant, nonPartAudits[0]["reason_class"])
+	assert.Equal(t, createdAgentID, nonPartAudits[0]["target_agent_id"])
+
+	// 3. Add the started agent as a conversation participant and emit a third event
+	//    -> reuse path delivers bounded history containing priorCanary.
+	require.NoError(t, f.sched.store.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             api.NewUUID(),
+		ConversationID: conv.ID,
+		PrincipalKind:  "agent",
+		PrincipalID:    createdAgentID,
+		Role:           "member",
+		JoinedAt:       now,
+	}))
+
+	f.sched.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:      f.sched.proj.ID,
+		ConversationID: conv.ID,
+		MessageID:      api.NewUUID(),
+		CreatedAt:      now,
+		MessageType:    "chat",
+		Body:           "third event reuse participant",
+		SenderKind:     "user",
+		SenderID:       f.sched.creator.ID,
+		SenderName:     f.sched.creator.DisplayName,
+	})
+	partAudits := h1CaptureSlogRecords(t, "trigger.chat.history_denied", func() {
+		f.drainOneTriggerEvent(t)
+	})
+
+	assert.Empty(t, partAudits, "participant reuse must not emit history_denied")
+	spyDisp.mu.Lock()
+	require.Len(t, spyDisp.msgs, 2, "participant reuse must deliver second message")
+	partMsg := spyDisp.msgs[1]
+	spyDisp.mu.Unlock()
+	assert.Contains(t, string(partMsg.Event), priorCanary,
+		"participant reused agent must receive bounded conversation history")
+
+	// Confirm fire history rows record both outcomes cleanly.
+	histRec := f.doJSON(t, userCtx, http.MethodGet,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s/history", f.sched.proj.ID, tr.ID), nil)
+	require.Equal(t, http.StatusOK, histRec.Code, histRec.Body.String())
+	var hist ListTriggerFiresResponse
+	require.NoError(t, json.Unmarshal(histRec.Body.Bytes(), &hist))
+	require.Len(t, hist.Fires, 3)
+
+	var dispatchZero, msgZero, msgWithHist int
+	for _, fire := range hist.Fires {
+		assert.Equal(t, store.TriggerFireStatusFired, fire.Status)
+		switch fire.DeliveredVia {
+		case store.TriggerFireDeliveredViaDispatchAgent:
+			if fire.HistoryIncluded == 0 && fire.HistoryBytes == 0 {
+				dispatchZero++
+			}
+		case store.TriggerFireDeliveredViaMessage:
+			if fire.HistoryIncluded == 0 && fire.HistoryBytes == 0 {
+				msgZero++
+			} else if fire.HistoryIncluded >= 1 && fire.HistoryBytes > 0 {
+				msgWithHist++
+			}
+		}
+	}
+	assert.Equal(t, 1, dispatchZero, "creation fire must record delivered_via=dispatch_agent with 0 history")
+	assert.Equal(t, 1, msgZero, "non-participant reuse fire must record delivered_via=message with 0 history")
+	assert.Equal(t, 1, msgWithHist, "participant reuse fire must record delivered_via=message with history metrics")
 }

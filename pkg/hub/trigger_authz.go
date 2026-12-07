@@ -606,7 +606,7 @@ func (s *Server) authorizeTriggerMessageAuthoring(
 		normalizedHistory, hErr = validateMessageHistorySpec(spec.History, sourceKind)
 		if hErr != nil {
 			ValidationError(w, hErr.Error(), map[string]any{"field": "action.history"})
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
 	}
 

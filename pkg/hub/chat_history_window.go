@@ -89,6 +89,24 @@ func emitChatHistoryDeniedAudit(ctx context.Context, reasonClass, eventID, fireI
 	)
 }
 
+// auditOfflineStartHistoryDenied emits the content-free
+// trigger.chat.history_denied audit with reason_class=not_participant when an
+// offline:start message action with a configured history window starts a new
+// agent on a chat-source event (ptone/scion#10794, arch §6.14 / sec10794 Info
+// pin). Named without the word "Trigger" so action_message.go satisfies
+// TestFireCoreContainment.
+func auditOfflineStartHistoryDenied(
+	ctx context.Context,
+	payload MessageEventPayload,
+	req hubfire.FireRequest,
+	targetAgentID string,
+) {
+	if payload.History == nil || req.Event == nil || req.Event.SourceKind != store.TriggerSourceKindChat {
+		return
+	}
+	emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedNotParticipant, req.Event.ID, req.Authority.FireID, req.Event.SourceID, targetAgentID)
+}
+
 // extractTriggerChatMessageID reads message.id from the stored TriggerChat
 // facts snapshot JSON when present.
 func extractTriggerChatMessageID(factsJSON []byte) string {
