@@ -457,6 +457,16 @@ func (s *Server) resolveOutboundRouting(
 		return nil, err
 	}
 
+	// Reject the reserved in-process channel before conversation resolution
+	// (S3/S4) so a refused send never creates an orphaned DM conversation
+	// (ptone/scion#7043).
+	if channel == eventbus.InProcessBusName {
+		s.messageLog.Warn("Outbound message names a reserved channel",
+			"agent_id", agent.ID, "channel", channel)
+		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", channel), nil)
+		return nil, fmt.Errorf("%w: %q", eventbus.ErrReservedChannel, channel)
+	}
+
 	// ─────────────────────────────────────────────────────────────────────────
 	// S3: ConversationRef Resolution (DEF-142)
 	// ─────────────────────────────────────────────────────────────────────────

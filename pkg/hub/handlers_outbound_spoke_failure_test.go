@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -469,4 +470,84 @@ func TestHandleAgentOutboundMessage_ReservedChannelIsBadRequest(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
 	require.Equal(t, ErrCodeLegacyMessageField, resp.Error.Code)
 	f.requireStoredRowsStay(t, 0, "a refused send stores no row")
+}
+
+// Regression test for ptone/scion#7043: when reply affinity resolves to the
+// reserved inprocess channel (and a spoke has ChannelID="inprocess" so
+// validateChannelRegistered passes), resolveOutboundRouting must reject the
+// reserved channel with 400 BEFORE creating an agent-user DM conversation.
+// Subsequent valid sends must still create the DM conversation once and reuse
+// it on follow-up sends.
+func TestHandleAgentOutboundMessage_ReservedChannelDoesNotCreateOrphanDM(t *testing.T) {
+	ctx := context.Background()
+	f := newOutboundSpokeFixture(t, eventbus.NewInProcessEventBus(slog.Default()))
+
+	inproc := eventbus.NewInProcessEventBus(slog.Default())
+	fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+		{Name: eventbus.InProcessBusName, Bus: inproc},
+		{Name: "chatplugin", ChannelID: eventbus.InProcessBusName, Bus: nullSpokeEventBus{}},
+		{Name: "web", Bus: nullSpokeEventBus{}},
+	}, slog.Default())
+	events := NewChannelEventPublisher()
+	t.Cleanup(events.Close)
+	f.proxy = NewMessageBrokerProxy(fanout, f.store, events,
+		func() AgentDispatcher { return noopDispatcher{} }, slog.Default())
+	f.srv.SetMessageBrokerProxy(f.proxy)
+
+	db := openTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	f.srv.SetWebChatStore(wcs)
+	f.proxy.webChatStore = wcs
+
+	f.proxy.Start()
+	t.Cleanup(f.proxy.Stop)
+
+	listConvs := func() []store.Conversation {
+		t.Helper()
+		res, err := f.store.ListConversations(ctx, store.ConversationFilter{}, store.ListOptions{Limit: 50})
+		require.NoError(t, err)
+		return res.Items
+	}
+
+	// Seed reply affinity to the reserved inprocess channel.
+	require.NoError(t, wcs.RecordChannel(ctx, f.user.ID, f.project.ID, f.agent.ID, eventbus.InProcessBusName, time.Now()))
+	require.Empty(t, listConvs(), "precondition: no conversations exist before send")
+
+	// 1. Refused reserved-channel send: returns 400 validation_error with the
+	//    same body and creates no DM conversation or message.
+	rr := f.send(t, "hello on reserved channel")
+	require.Equal(t, http.StatusBadRequest, rr.Code, "handler response: %s", rr.Body.String())
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
+	require.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+	require.Equal(t, fmt.Sprintf("channel %q is reserved for internal use", eventbus.InProcessBusName), errResp.Error.Message)
+	require.Empty(t, listConvs(), "refused reserved-channel send must not create an orphan DM conversation")
+	f.requireStoredRowsStay(t, 0, "refused reserved-channel send must store no message row")
+
+	// 2. Valid send creates the DM conversation once.
+	require.NoError(t, wcs.RecordChannel(ctx, f.user.ID, f.project.ID, f.agent.ID, "web", time.Now().Add(time.Second)))
+	rr = f.send(t, "hello on web channel")
+	require.Equal(t, http.StatusOK, rr.Code, "valid send must succeed: %s", rr.Body.String())
+
+	convsAfterFirst := listConvs()
+	require.Len(t, convsAfterFirst, 1, "valid send must create exactly one DM conversation")
+	require.Equal(t, "direct", convsAfterFirst[0].Kind)
+	dmConvID := convsAfterFirst[0].ID
+
+	require.Eventually(t, func() bool {
+		return f.storedRows(t) == 1
+	}, 5*time.Second, 20*time.Millisecond, "first valid message should be persisted")
+
+	// 3. Follow-up valid send reuses the existing DM conversation.
+	rr = f.send(t, "second hello on web channel")
+	require.Equal(t, http.StatusOK, rr.Code, "second valid send must succeed: %s", rr.Body.String())
+
+	convsAfterSecond := listConvs()
+	require.Len(t, convsAfterSecond, 1, "follow-up valid send must reuse the existing DM conversation")
+	require.Equal(t, dmConvID, convsAfterSecond[0].ID)
+
+	require.Eventually(t, func() bool {
+		return f.storedRows(t) == 2
+	}, 5*time.Second, 20*time.Millisecond, "second valid message should be persisted")
 }
