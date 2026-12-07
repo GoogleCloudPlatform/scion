@@ -104,8 +104,8 @@ server:
 | Setting | Environment variable |
 | :--- | :--- |
 | `app_id`, `api_base_url`, `webhooks_enabled`, `installation_url`, `private_key_path`, `extra_repos_policy` (seed values for the Layer-1 section) | `SCION_SEED_SERVER_GITHUBAPP_APPID`, `SCION_SEED_SERVER_GITHUBAPP_APIBASEURL`, `SCION_SEED_SERVER_GITHUBAPP_WEBHOOKSENABLED`, `SCION_SEED_SERVER_GITHUBAPP_INSTALLATIONURL`, `SCION_SEED_SERVER_GITHUBAPP_PRIVATEKEYPATH`, `SCION_SEED_SERVER_GITHUBAPP_EXTRAREPOSPOLICY` |
-| `private_key` (PEM contents) | `SCION_SEED_SERVER_GITHUBAPP_PRIVATEKEY` (or upload in **Admin → Integrations → GitHub** / `private_key_path`) |
-| `webhook_secret` | `SCION_SEED_SERVER_GITHUBAPP_WEBHOOKSECRET` (or save in **Admin → Integrations → GitHub**) |
+| `private_key` (PEM contents) | *(none — upload in **Admin → Integrations → GitHub**, set `private_key_path`, or set `server.github_app.private_key` in `settings.yaml`)* |
+| `webhook_secret` | *(none — save in **Admin → Integrations → GitHub** or set `server.github_app.webhook_secret` in `settings.yaml`)* |
 
 The non-secret values seed the `github_app` section until an admin saves it in the UI; after that the database value wins (see [Admin Settings Model](/scion/reference/admin-settings/)). `private_key` and `webhook_secret` are read only at startup and are never written to the database.
 
@@ -113,8 +113,8 @@ Administrators can also set optional trigger mention settings in the `github_app
 
 ### Where the secrets live
 
-- **Private key**: the Hub uses the first one it finds: a key held in memory (from `private_key` in `settings.yaml` or the environment, or from a UI save since the last restart), then the file at `private_key_path`, then the stored `GITHUB_APP_PRIVATE_KEY` secret.
-- **Webhook secret**: a value from `settings.yaml` or the environment (or a UI save since the last restart) wins over the stored `GITHUB_APP_WEBHOOK_SECRET` secret.
+- **Private key**: the Hub uses the first one it finds: a key held in memory (from `private_key` in `settings.yaml`, or from a UI save since the last restart), then the file at `private_key_path`, then the stored `GITHUB_APP_PRIVATE_KEY` secret.
+- **Webhook secret**: a value from `settings.yaml` (or a UI save since the last restart) wins over the stored `GITHUB_APP_WEBHOOK_SECRET` secret.
 - **Storage**: with an external secret backend (such as GCP Secret Manager, `server.secrets.backend`), the two secrets are stored there. Otherwise the default `local` backend stores them in the Hub database, encrypted with the Hub's value cipher. The cipher is keyed from the keyring's `encryption` ring when [`server.keyring_file`](/scion/reference/server-config/#environment-variables) is set, and otherwise from the legacy key derived from the session secret. The secrets are stored as plaintext only when the Hub has neither a keyring file nor a session secret.
 
 :::caution[Choose one source for each secret]
