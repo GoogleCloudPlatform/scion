@@ -1323,6 +1323,11 @@ export class ScionChatComposer extends LitElement {
                 `
               : nothing}
             <div class="textarea-wrapper">
+              <scion-mention-autocomplete
+                .agents=${this.agents}
+                .members=${this.members}
+                @mention-accept=${this.handleMentionAccept}
+              ></scion-mention-autocomplete>
               <sl-textarea
                 enterkeyhint="enter"
                 placeholder=${inEditMode ? 'Edit your message...' : 'Send a message...'}
@@ -1335,11 +1340,6 @@ export class ScionChatComposer extends LitElement {
                 @paste=${this.handlePaste}
                 ?disabled=${this.disabled}
               ></sl-textarea>
-              <scion-mention-autocomplete
-                .agents=${this.agents}
-                .members=${this.members}
-                @mention-accept=${this.handleMentionAccept}
-              ></scion-mention-autocomplete>
             </div>
             <div class="send-container">
               <sl-button
