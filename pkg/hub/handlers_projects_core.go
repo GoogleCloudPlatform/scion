@@ -980,11 +980,18 @@ func hasProjectMembersGroupMarker(g *store.Group) bool {
 	return store.IsProjectMembersGroup(g)
 }
 
-// changesProjectMembersGroupMarker reports whether replacing the stored
-// annotations with patched would remove, add or change the value of either
-// project-members-group marker key.
-func changesProjectMembersGroupMarker(stored, patched map[string]string) bool {
-	for _, key := range []string{store.AnnotationProjectMembersGroup, store.LegacyAnnotationProjectMembersGroup} {
+var (
+	projectMembersGroupMarkerKeys = []string{
+		store.AnnotationProjectMembersGroup,
+		store.LegacyAnnotationProjectMembersGroup,
+	}
+	projectAgentsGroupMarkerKeys = []string{
+		store.AnnotationProjectAgentsGroup,
+	}
+)
+
+func changesAnnotationKeys(stored, patched map[string]string, keys ...string) bool {
+	for _, key := range keys {
 		sv, sok := stored[key]
 		pv, pok := patched[key]
 		if sok != pok || sv != pv {
@@ -994,13 +1001,8 @@ func changesProjectMembersGroupMarker(stored, patched map[string]string) bool {
 	return false
 }
 
-// setsProjectMembersGroupMarkerKey reports whether replacing the stored
-// annotations with patched would add either project-members-group marker key
-// or change its value. Unlike changesProjectMembersGroupMarker it ignores the
-// removal of a key, so a PATCH may still drop a stray non-marking value from
-// an unmarked group.
-func setsProjectMembersGroupMarkerKey(stored, patched map[string]string) bool {
-	for _, key := range []string{store.AnnotationProjectMembersGroup, store.LegacyAnnotationProjectMembersGroup} {
+func setsAnnotationKeys(stored, patched map[string]string, keys ...string) bool {
+	for _, key := range keys {
 		pv, pok := patched[key]
 		if !pok {
 			continue
@@ -1010,6 +1012,47 @@ func setsProjectMembersGroupMarkerKey(stored, patched map[string]string) bool {
 		}
 	}
 	return false
+}
+
+// changesProjectMembersGroupMarker reports whether replacing the stored
+// annotations with patched would remove, add or change the value of either
+// project-members-group marker key.
+func changesProjectMembersGroupMarker(stored, patched map[string]string) bool {
+	return changesAnnotationKeys(stored, patched, projectMembersGroupMarkerKeys...)
+}
+
+// setsProjectMembersGroupMarkerKey reports whether replacing the stored
+// annotations with patched would add either project-members-group marker key
+// or change its value. Unlike changesProjectMembersGroupMarker it ignores the
+// removal of a key, so a PATCH may still drop a stray non-marking value from
+// an unmarked group.
+func setsProjectMembersGroupMarkerKey(stored, patched map[string]string) bool {
+	return setsAnnotationKeys(stored, patched, projectMembersGroupMarkerKeys...)
+}
+
+// hasProjectAgentsGroupMarker reports whether g carries the
+// project-agents-group marker key and belongs to a project.
+func hasProjectAgentsGroupMarker(g *store.Group) bool {
+	return g != nil &&
+		g.ProjectID != "" &&
+		g.Annotations != nil &&
+		g.Annotations[store.AnnotationProjectAgentsGroup] == "true"
+}
+
+// changesProjectAgentsGroupMarker reports whether replacing the stored
+// annotations with patched would remove, add or change the value of the
+// project-agents-group marker key.
+func changesProjectAgentsGroupMarker(stored, patched map[string]string) bool {
+	return changesAnnotationKeys(stored, patched, projectAgentsGroupMarkerKeys...)
+}
+
+// setsProjectAgentsGroupMarkerKey reports whether replacing the stored
+// annotations with patched would add the project-agents-group marker key or
+// change its value. Unlike changesProjectAgentsGroupMarker it ignores the
+// removal of a key, so a PATCH may still drop a stray non-marking value from
+// an unmarked group.
+func setsProjectAgentsGroupMarkerKey(stored, patched map[string]string) bool {
+	return setsAnnotationKeys(stored, patched, projectAgentsGroupMarkerKeys...)
 }
 
 func isSystemProjectAgentsGroup(group *store.Group, projectID string) bool {

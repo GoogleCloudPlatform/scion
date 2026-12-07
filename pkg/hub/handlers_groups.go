@@ -318,6 +318,10 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 		ValidationError(w, "project members group marker annotations are system-written and cannot be added", nil)
 		return
 	}
+	if setsProjectAgentsGroupMarkerKey(nil, req.Annotations) {
+		ValidationError(w, "project agents group marker annotation is system-written and cannot be added", nil)
+		return
+	}
 
 	groupID := api.NewUUID()
 
@@ -755,6 +759,22 @@ func (s *Server) updateGroup(w http.ResponseWriter, r *http.Request, id string) 
 		}
 		if setsProjectMembersGroupMarkerKey(group.Annotations, req.Annotations) {
 			ValidationError(w, "project members group marker annotations are system-written and cannot be added", nil)
+			return
+		}
+	}
+
+	// Protect the project agents group marker the same way (ptone/scion#3075):
+	// createProjectGroup and the store backfill set it directly through the
+	// store, never through the group API. Without this guard, a PATCH replacing
+	// annotations on a project agents group strips the marker and causes
+	// createProjectGroup to refuse adoption on subsequent project reads.
+	if req.Annotations != nil && changesProjectAgentsGroupMarker(group.Annotations, req.Annotations) {
+		if hasProjectAgentsGroupMarker(group) {
+			ValidationError(w, "project agents group marker annotation cannot be removed or changed", nil)
+			return
+		}
+		if setsProjectAgentsGroupMarkerKey(group.Annotations, req.Annotations) {
+			ValidationError(w, "project agents group marker annotation is system-written and cannot be added", nil)
 			return
 		}
 	}
