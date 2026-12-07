@@ -87,7 +87,7 @@ pkg/hub/hub_agent_defaults_ladder_test.go | 1
 pkg/hub/hub_gcp_identity_default_settings_test.go | 2
 pkg/hub/launch_reaper_handler_test.go | 4
 pkg/hub/lifecycle_landed_delete_test.go | 3
-pkg/hub/lifecycle_post_reload_delete_test.go | 5
+pkg/hub/lifecycle_post_reload_delete_test.go | 3
 pkg/hub/material_precheck_test.go | 2
 pkg/hub/material_user_scope_test.go | 1
 pkg/hub/material_value_audit_test.go | 1

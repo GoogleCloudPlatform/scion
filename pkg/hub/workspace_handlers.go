@@ -570,7 +570,9 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 		// The collector carries the outcome of the compensating delete of
 		// a run that landed after a delete won (compensateLandedRun).
 		ctx, dispatchWarns := withDispatchWarnings(ctx)
-		created, err := s.createUnderClaim(ctx, agent, func(ctx context.Context) (out *CreateDispatchResult, err error) {
+		created, err := s.createUnderClaim(withKeepCredentialOnUnknownOutcome(ctx), agent, createClaimOpts{
+			ReserveQuota: true,
+		}, func(ctx context.Context) (out *CreateDispatchResult, err error) {
 			err = syncDispatch(ctx, func(dctx context.Context) error {
 				out, err = dispatcher.DispatchAgentCreate(dctx, agent)
 				return err
@@ -585,6 +587,13 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if s.writeStartClaimError(ctx, w, err, agent.ID) {
+			return
+		}
+		if writeStartQuotaError(w, err) {
+			return
+		}
+		if err != nil && isUnknownDispatchOutcome(err) && !errors.Is(err, store.ErrDeleteInProgress) {
+			s.keepUnknownOutcomeStart(ctx, w, agent, createStageDispatch, err, "", false, dispatchWarns.Warnings())
 			return
 		}
 		if err != nil {
@@ -639,9 +648,6 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 				"agent_id", agent.ID)
 			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
 			return
-		} else if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
-			// Update agent config and status from broker response
-			s.workspaceLog.Warn("Failed to update agent status after dispatch", "error", err)
 		}
 
 		// The dispatch's warnings (for example a failed delete-won check

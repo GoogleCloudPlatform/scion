@@ -730,7 +730,7 @@ func TestCreateAgent_BrokerStatusPreserved(t *testing.T) {
 		"persisted agent status should match broker response")
 }
 
-func TestCreateAgent_FallbackToProvisioningWhenNoBrokerStatus(t *testing.T) {
+func TestCreateAgent_NormalizesToRunningWhenNoBrokerStatus(t *testing.T) {
 	// Dispatcher that doesn't set a status (leaves it as "pending")
 	disp := &createAgentDispatcher{createPhase: ""}
 	srv, _, project := setupCreateAgentServer(t, disp)
@@ -747,9 +747,9 @@ func TestCreateAgent_FallbackToProvisioningWhenNoBrokerStatus(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.NotNil(t, resp.Agent)
 
-	// When broker doesn't report a status, should fall back to "provisioning"
-	assert.Equal(t, string(state.PhaseProvisioning), resp.Agent.Phase,
-		"agent status should fall back to provisioning when broker doesn't report status")
+	// When broker doesn't report a status, PersistSync inside createUnderClaim normalizes to "running" (ptone/scion#2028 F1).
+	assert.Equal(t, string(state.PhaseRunning), resp.Agent.Phase,
+		"agent status should normalize to running when broker doesn't report status")
 }
 
 type conflictOnceStore struct {
@@ -1514,9 +1514,9 @@ func TestCreateProjectAgent_BrokerStatusPreserved(t *testing.T) {
 		"persisted agent status should match broker response")
 }
 
-// TestCreateProjectAgent_FallbackToProvisioningWhenNoBrokerStatus tests that the project-scoped
-// endpoint falls back to "provisioning" when the broker doesn't report a status.
-func TestCreateProjectAgent_FallbackToProvisioningWhenNoBrokerStatus(t *testing.T) {
+// TestCreateProjectAgent_NormalizesToRunningWhenNoBrokerStatus tests that the project-scoped
+// endpoint normalizes an empty broker phase to "running" (F1).
+func TestCreateProjectAgent_NormalizesToRunningWhenNoBrokerStatus(t *testing.T) {
 	// Dispatcher that doesn't set a status (leaves it as "pending")
 	disp := &createAgentDispatcher{createPhase: ""}
 	srv, _, project := setupCreateAgentServer(t, disp)
@@ -1534,9 +1534,9 @@ func TestCreateProjectAgent_FallbackToProvisioningWhenNoBrokerStatus(t *testing.
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.NotNil(t, resp.Agent)
 
-	// When broker doesn't report a status, should fall back to "provisioning"
-	assert.Equal(t, string(state.PhaseProvisioning), resp.Agent.Phase,
-		"agent status should fall back to provisioning when broker doesn't report status")
+	// When broker doesn't report a status, PersistSync inside createUnderClaim normalizes to "running" (ptone/scion#2028 F1).
+	assert.Equal(t, string(state.PhaseRunning), resp.Agent.Phase,
+		"agent status should normalize to running when broker doesn't report status")
 }
 
 func TestCreateAgent_GitAnchoredProjectPopulatesGitClone(t *testing.T) {

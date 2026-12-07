@@ -175,18 +175,6 @@ func (s *Server) releaseBrokerQuota(ctx context.Context, agent *store.Agent) {
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, agent.ID)
 }
 
-// rollbackBrokerQuota undoes a checkAndReserveBrokerQuota reservation
-// after a failed dispatch, but only if that call created it
-// (ptone/scion#1978). When the reservation already existed (for example,
-// start called on an agent that is already running), the agent is still
-// counted and releasing it would let the broker exceed its cap.
-func (s *Server) rollbackBrokerQuota(ctx context.Context, agent *store.Agent, created bool) {
-	if !created {
-		return
-	}
-	s.releaseBrokerQuota(ctx, agent)
-}
-
 // releaseBrokerQuotaIf releases agent's max_agents_per_broker reservation
 // only if cond holds on the stored agent row, in one conditional store write
 // (store.ReleaseReservationIfAgent): a start that claimed the agent, or
@@ -336,8 +324,8 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 // beginStartDispatch. Returns nil if the reservation
 // succeeded, was already held (idempotent), or no limit is configured;
 // returns store.ErrQuotaExceeded or ErrQuotaLockContention otherwise.
-// created reports whether this call made a new reservation; pass it to
-// rollbackBrokerQuota if dispatch then fails.
+// created reports whether this call made a new reservation; on a subsequent
+// pre-launch failure release it conditionally via releaseBrokerQuotaIf.
 func (s *Server) checkAndReserveBrokerQuota(ctx context.Context, agent *store.Agent) (created bool, err error) {
 	if s.quotaService == nil || agent == nil || agent.RuntimeBrokerID == "" {
 		return false, nil

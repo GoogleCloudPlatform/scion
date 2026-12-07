@@ -268,7 +268,7 @@ func TestHubInstanceRegistry_TickRunsNoCountQueries(t *testing.T) {
 	// TestHandleHealthSummary_NoPoolStatsRead for a row with stats.db. The
 	// stats hold only this process's features (ptone/scion#4669).
 	assert.Nil(t, srv.hubInstanceDBStats())
-	assert.JSONEq(t, `{"features":["async_start_v1","maintenance_claim_owner_v1"]}`, string(rows[0].Stats), "no stats.db without a *sql.DB")
+	assert.JSONEq(t, `{"features":["async_start_v1","launch_commit_quota_v1","maintenance_claim_owner_v1"]}`, string(rows[0].Stats), "no stats.db without a *sql.DB")
 }
 
 // The stored status comes from the raw checks; the stored checks are

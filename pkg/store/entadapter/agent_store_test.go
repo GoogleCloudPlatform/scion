@@ -2503,6 +2503,53 @@ func TestUpdateAgentStatus_RunningToRunningKeepsDisruptionReason(t *testing.T) {
 	assert.Equal(t, "preempted", got.ExitReason)
 }
 
+func TestUpdateAgentStatus_StartWriteRunningClearsStaleCreatedContainerStatus(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	// StartWrite + PhaseRunning + empty ContainerStatus clears stale DB "created".
+	a := makeAgent(projectID, "stale-created-clear")
+	a.Phase = string(state.PhaseCreated)
+	a.ContainerStatus = "created"
+	require.NoError(t, s.CreateAgent(ctx, a))
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		StartWrite: true,
+	}))
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), got.Phase)
+	assert.Empty(t, got.ContainerStatus, "StartWrite running with empty ContainerStatus must clear stale 'created'")
+
+	// Non-StartWrite keeps existing ContainerStatus "created".
+	b := makeAgent(projectID, "stale-created-non-startwrite")
+	b.Phase = string(state.PhaseCreated)
+	b.ContainerStatus = "created"
+	require.NoError(t, s.CreateAgent(ctx, b))
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, b.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseRunning),
+	}))
+	got, err = s.GetAgent(ctx, b.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "created", got.ContainerStatus, "non-StartWrite must not clear ContainerStatus")
+
+	// StartWrite + PhaseRunning does not clear a non-"created" ContainerStatus.
+	c := makeAgent(projectID, "stale-running-preserved")
+	c.Phase = string(state.PhaseRunning)
+	c.ContainerStatus = "Up 5 minutes"
+	require.NoError(t, s.CreateAgent(ctx, c))
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, c.ID, store.AgentStatusUpdate{
+		Phase:      string(state.PhaseRunning),
+		StartWrite: true,
+	}))
+	got, err = s.GetAgent(ctx, c.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 5 minutes", got.ContainerStatus, "non-'created' ContainerStatus must be preserved")
+}
+
 // A start rolled back after its provisional starting write restores the
 // prior phase with the previous run's exit fields intact.
 func TestUpdateAgentStatus_RollbackAfterProvisionalStartingKeepsExit(t *testing.T) {

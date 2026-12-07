@@ -113,7 +113,8 @@ func isUnknownDispatchOutcome(err error) bool {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDispatchFailed) ||
-		errors.Is(err, errBrokerResponseTimeout) || errors.Is(err, errBrokerConnectionLost) {
+		errors.Is(err, errBrokerResponseTimeout) || errors.Is(err, errBrokerConnectionLost) ||
+		errors.Is(err, errFinalizeStatusWrite) {
 		return true
 	}
 	var netErr net.Error

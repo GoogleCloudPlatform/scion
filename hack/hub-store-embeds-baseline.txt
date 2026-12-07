@@ -269,7 +269,7 @@ pkg/hub/launch_reaper_handler_test.go | 1
 pkg/hub/launch_report_settle_test.go | 1
 pkg/hub/lifecycle_echo_test.go | 1
 pkg/hub/lifecycle_landed_delete_test.go | 2
-pkg/hub/lifecycle_post_reload_delete_test.go | 3
+pkg/hub/lifecycle_post_reload_delete_test.go | 2
 pkg/hub/maintenance_releases_test.go | 1
 pkg/hub/maintenance_unitstatus_test.go | 2
 pkg/hub/material_delivery_legacy_test.go | 1

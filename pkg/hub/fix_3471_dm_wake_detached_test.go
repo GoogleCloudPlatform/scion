@@ -18,7 +18,7 @@ package hub
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -120,7 +120,7 @@ func (d *wakeProbeDispatcher) DispatchAgentStart(ctx context.Context, agent *sto
 		return err
 	}
 	if d.fail {
-		return errors.New("simulated broker start failure")
+		return fmt.Errorf("simulated broker start failure: %w", errStartRequestNotSent)
 	}
 	// The new container's first status is the readiness signal. Post it
 	// once the wake's starting write cleared the old generation's message.
@@ -347,7 +347,7 @@ func TestDMWake_DispatchHonoursSyncDispatchBound(t *testing.T) {
 		got, err := s.GetAgent(context.Background(), a.ID)
 		require.NoError(t, err)
 		assert.Equal(t, string(state.PhaseSuspended), got.Phase, "the timed-out start was rolled back")
-		assert.EqualValues(t, 0, brokerReservationCount(t, s, broker.ID))
+		assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID), "F3: timed-out wake (startUnconfirmed) keeps its reservation until settled")
 	})
 }
 

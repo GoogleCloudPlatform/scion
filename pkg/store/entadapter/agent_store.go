@@ -2587,6 +2587,8 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.SetContainerStatus(su.ContainerStatus)
 	} else if containerStatusOutlived(current.Phase, su.Phase, current.ContainerStatus) {
 		upd.SetContainerStatus("")
+	} else if su.StartWrite && su.Phase == string(state.PhaseRunning) && current.ContainerStatus == "created" {
+		upd.SetContainerStatus("")
 	}
 	if su.ExitCode != nil {
 		upd.SetExitCode(*su.ExitCode)

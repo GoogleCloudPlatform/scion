@@ -390,24 +390,32 @@ func TestHubInstanceSnapshot_Features(t *testing.T) {
 // "Sweep"). A read that picks how to start an agent must use
 // store.EffectiveRestingPhase (resume memory) instead.
 var asyncStartPhaseReadAllowlist = map[string]int{
-	"handlers_agent_create_helpers.go:handleExistingAgent: \"existing_phase\", existingAgent.Phase,":                                                                          1,
-	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == storedPhase {":                                                                              1,
-	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == string(state.PhaseProvisioning) ||":                                                         1,
-	"handlers_agent_create_helpers.go:handleExistingAgent: if existingAgent.Phase == string(state.PhaseCreated) ||":                                                           1,
-	"handlers_agent_create_helpers.go:handleExistingAgent: if existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {":                    2,
-	"handlers_agent_create_helpers.go:handleExistingAgent: storedPhase := existingAgent.Phase":                                                                                1,
-	"handlers_agent_lifecycle.go:disruptionSettled: return agent.Phase == string(state.PhaseStopped) || agent.Phase == string(state.PhaseError)":                              2,
-	"handlers_agent_lifecycle.go:guardAgentPhaseTransition: currentPhase := state.Phase(agent.Phase)":                                                                         1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: fmt.Sprintf(\"Cannot suspend agent in phase %q. Only running agents can be suspended.\", agent.Phase), nil)":           1,
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: forcedRecovery := agent.Phase == string(state.PhaseError) && rest == string(state.PhaseError) && startReq.ForceResume": 1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: \"existing_phase\", existingAgent.Phase,":                                                                                             1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == storedPhase {":                                                                                                 1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == string(state.PhaseCreated) ||":                                                                                 1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == string(state.PhaseHalted) || existingAgent.Phase == string(state.PhaseStarting) {":                             2,
+	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == string(state.PhaseProvisioning) ||":                                                                            1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: existingAgent.Phase == string(state.PhaseStopped) || existingAgent.Phase == string(state.PhaseError) ||":                              2,
+	"handlers_agent_create_helpers.go:handleExistingAgent: if existingAgent.Phase == \"\" {":                                                                                                     1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: if existingAgent.Phase == \"\" || existingAgent.Phase == string(state.PhaseRunning) ||":                                               2,
+	"handlers_agent_create_helpers.go:handleExistingAgent: if existingAgent.Phase == \"\" || existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {":        3,
+	"handlers_agent_create_helpers.go:handleExistingAgent: storedPhase := existingAgent.Phase":                                                                                                   1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: } else if existingAgent.Phase == \"\" ||":                                                                                             1,
+	"handlers_agent_create_helpers.go:handleExistingAgent: } else if existingAgent.Phase == \"\" || existingAgent.Phase == string(state.PhaseSuspended) || existingAgent.Phase == storedPhase {": 3,
+	"handlers_agent_lifecycle.go:disruptionSettled: return agent.Phase == string(state.PhaseStopped) || agent.Phase == string(state.PhaseError)":                                                 2,
+	"handlers_agent_lifecycle.go:guardAgentPhaseTransition: currentPhase := state.Phase(agent.Phase)":                                                                                            1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: fmt.Sprintf(\"Cannot suspend agent in phase %q. Only running agents can be suspended.\", agent.Phase), nil)":                              1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: forcedRecovery := agent.Phase == string(state.PhaseError) && rest == string(state.PhaseError) && startReq.ForceResume":                    1,
 	// Suspend and stop-all gates (not start-branch selectors): allow
 	// overriding an in-flight idle auto-suspend claim even after the
 	// container reported stopping.
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseRunning) && !idleSuspending {":                              1,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase != string(state.PhaseSuspended) {":                                               1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: if agent.Phase == string(state.PhaseProvisioning) {":                                            1,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: isBrokerQuotaCountedPhase(agent.Phase) && agent.DeletedAt.IsZero() && !deletionActive(agent) {": 1,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: newPhase = agent.Phase":                                                                         2,
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: startFromRest = !isBrokerQuotaCountedPhase(agent.Phase)":                                        1,
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: statusUpdate.Phase = agent.Phase":                                                               1,
 	"handlers_agent_lifecycle.go:handleStopAllAgents: if agent.Phase != string(state.PhaseRunning) && !wasIdleSuspending {":                            1,
 	"handlers_agent_lifecycle.go:handleStopAllAgents: if startInFlightPhase(agent.Phase) {":                                                            1,
 	"handlers_agent_lifecycle.go:updateAgentStatus: oldPhase := agent.Phase":                                                                           1,
@@ -416,14 +424,21 @@ var asyncStartPhaseReadAllowlist = map[string]int{
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason":                            1,
 	"handlers_agent_lifecycle.go:queueOfflineStop: preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason":                                1,
 	"handlers_agent_lifecycle.go:suspendAgent: preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity": 1,
+	// Post-dispatch broker echo normalization inside createUnderClaim PersistSync (ptone/scion#2028 F1).
+	"start_claim.go:createUnderClaim: if agent.Phase == \"\" {":          1,
+	"start_claim.go:createUnderClaim: switch state.Phase(agent.Phase) {": 1,
 	// A write guard, not a branch selector: the message reapply after a
 	// refined report writes only while the row is still in the phase it read.
 	"start_claim.go:reapplyStartLaunchFailureMessage: err := s.store.UpdateAgentStatus(wctx, a.ID, store.AgentStatusUpdate{Message: msg, IfPhase: a.Phase})": 1,
 	"start_claim.go:startAgentCore: createsContainer := agent.Phase != string(state.PhaseRunning) || opts.Kind == store.StartClaimRestart":                   1,
-	"start_claim.go:writeStartedStatus: phase := agent.Phase":                            1,
-	"start_dispatch.go:beginStartDispatch: IfPhase: agent.Phase,":                        1,
-	"start_dispatch.go:beginStartDispatch: if !isBrokerQuotaCountedPhase(agent.Phase) {": 1,
-	"start_dispatch.go:beginStartDispatch: priorPhase: agent.Phase,":                     1,
+	"start_claim.go:writeStartedStatus: phase := agent.Phase": 1,
+	// Stored phase checks for IfPhase: agent.Phase provisional PhaseStarting write (ptone/scion#2028 CE-2).
+	"start_dispatch.go:beginStartDispatch: (agent.Phase == string(state.PhaseRunning) && agent.ContainerStatus == \"created\" && agent.LastSeen.IsZero())": 1,
+	"start_dispatch.go:beginStartDispatch: IfPhase: agent.Phase,":                                                                                          1,
+	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseCreated) ||":                                                                   1,
+	"start_dispatch.go:beginStartDispatch: agent.Phase == string(state.PhaseProvisioning) ||":                                                              1,
+	"start_dispatch.go:beginStartDispatch: needsStarting := !isBrokerQuotaCountedPhase(agent.Phase) ||":                                                    1,
+	"start_dispatch.go:beginStartDispatch: priorPhase: agent.Phase,":                                                                                       1,
 }
 
 var (

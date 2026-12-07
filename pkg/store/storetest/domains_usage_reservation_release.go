@@ -156,6 +156,96 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			assert.True(t, released)
 		})
 
+		t.Run("expected claim ID: matches only the named claim", func(t *testing.T) {
+			s := factory(t)
+			f := newReleaseFixture(t, ctx, s, "created", "", "run-1")
+
+			// With no claim on the row, an ExpectedClaimID condition refuses.
+			released, err := s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: "claim-missing",
+			})
+			require.NoError(t, err)
+			assert.False(t, released)
+			assert.True(t, f.active(t, ctx))
+
+			// Acquire a create claim.
+			claim, err := s.ClaimAgentStart(ctx, f.agent.ID, "owner", store.StartClaimCreate, "", time.Minute)
+			require.NoError(t, err)
+			require.NotEmpty(t, claim.ID)
+
+			// A mismatched claim ID refuses to release.
+			released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: "claim-other",
+			})
+			require.NoError(t, err)
+			assert.False(t, released)
+			assert.True(t, f.active(t, ctx))
+
+			// The matching claim ID releases even while the claim is held.
+			released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: claim.ID,
+			})
+			require.NoError(t, err)
+			assert.True(t, released)
+			assert.False(t, f.active(t, ctx))
+		})
+
+		t.Run("expected claim ID with NotCountedPhase: checks locked row phase while ignoring held claim", func(t *testing.T) {
+			s := factory(t)
+
+			// Running row with matching claim: NotCountedPhase refuses.
+			running := newReleaseFixture(t, ctx, s, "running", "", "run-1")
+			claimRun, err := s.ClaimAgentStart(ctx, running.agent.ID, "owner", store.StartClaimUser, "", time.Minute)
+			require.NoError(t, err)
+			released, err := s.ReleaseReservationIfAgent(ctx, running.def, running.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: claimRun.ID,
+				NotCountedPhase: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "NotCountedPhase must refuse PhaseRunning even with matching ExpectedClaimID")
+			assert.True(t, running.active(t, ctx))
+
+			// Queued-stop row with matching claim: NotCountedPhase refuses.
+			queued := newReleaseFixture(t, ctx, s, "stopped", store.ContainerStatusStopQueued, "run-1")
+			claimQueued, err := s.ClaimAgentStart(ctx, queued.agent.ID, "owner", store.StartClaimUser, "", time.Minute)
+			require.NoError(t, err)
+			released, err = s.ReleaseReservationIfAgent(ctx, queued.def, queued.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: claimQueued.ID,
+				NotCountedPhase: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "NotCountedPhase must refuse ContainerStatusStopQueued")
+			assert.True(t, queued.active(t, ctx))
+
+			// Stopped row with mismatched claim: ExpectedClaimID refuses.
+			stopped := newReleaseFixture(t, ctx, s, "stopped", "", "run-1")
+			claimStopped, err := s.ClaimAgentStart(ctx, stopped.agent.ID, "owner", store.StartClaimUser, "", time.Minute)
+			require.NoError(t, err)
+			released, err = s.ReleaseReservationIfAgent(ctx, stopped.def, stopped.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: "claim-other",
+				NotCountedPhase: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "mismatched ExpectedClaimID must refuse even when NotCountedPhase holds")
+			assert.True(t, stopped.active(t, ctx))
+
+			// Stopped row with matching claim: releases immediately while claim is held.
+			released, err = s.ReleaseReservationIfAgent(ctx, stopped.def, stopped.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: claimStopped.ID,
+				NotCountedPhase: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "ExpectedClaimID + NotCountedPhase must release stopped row under held claim")
+			assert.False(t, stopped.active(t, ctx))
+		})
+
 		t.Run("queued stop intent", func(t *testing.T) {
 			s := factory(t)
 			f := newReleaseFixture(t, ctx, s, "stopped", store.ContainerStatusStopQueued, "run-1")

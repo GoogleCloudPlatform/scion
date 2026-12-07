@@ -321,6 +321,7 @@ func TestHeartbeatExitCode_CommittedDisruptionWhileRunning(t *testing.T) {
 func TestHeartbeatExitCode_RestartClearsRunningPhaseReason(t *testing.T) {
 	t.Run("restart", func(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
+		srv.SetDispatcher(&noopDispatcher{})
 
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
 			Slug:       agentSlug,
@@ -341,6 +342,7 @@ func TestHeartbeatExitCode_RestartClearsRunningPhaseReason(t *testing.T) {
 
 	t.Run("start", func(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
+		srv.SetDispatcher(&noopDispatcher{})
 
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
 			Slug:       agentSlug,

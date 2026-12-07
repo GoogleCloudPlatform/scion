@@ -63,7 +63,7 @@ func TestBrokerQuota_FailedStartOnRunningAgentKeepsReservation(t *testing.T) {
 // stopped agent that fails to start does not strand a slot.
 func TestBrokerQuota_FailedStartOnStoppedAgentReleasesNewReservation(t *testing.T) {
 	srv, s := testServer(t)
-	disp := &failingStartDispatcher{}
+	disp := &notSentStartDispatcher{}
 	srv.SetDispatcher(disp)
 	setBrokerAgentCeiling(t, s, 1)
 
@@ -187,14 +187,26 @@ func TestBrokerQuota_RollbackOnlyWhenCreated(t *testing.T) {
 	created, err := srv.checkAndReserveBrokerQuota(ctx, held)
 	require.NoError(t, err)
 	assert.False(t, created, "an existing reservation is not a new one")
-	srv.rollbackBrokerQuota(ctx, held, created)
+	if created {
+		_, _ = srv.releaseBrokerQuotaIf(ctx, held, store.AgentReleaseCond{
+			ExpectedRunID:    held.RunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		})
+	}
 	assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID))
 
 	created, err = srv.checkAndReserveBrokerQuota(ctx, fresh)
 	require.NoError(t, err)
 	assert.True(t, created)
 	require.EqualValues(t, 2, brokerReservationCount(t, s, broker.ID))
-	srv.rollbackBrokerQuota(ctx, fresh, created)
+	released, err := srv.releaseBrokerQuotaIf(ctx, fresh, store.AgentReleaseCond{
+		ExpectedRunID:    fresh.RunID,
+		NoStartKindClaim: true,
+		NotCounted:       true,
+	})
+	require.NoError(t, err)
+	assert.True(t, released)
 	assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID))
 }
 
@@ -232,7 +244,7 @@ type swappableStartDispatcher struct {
 func (d *swappableStartDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
 	if d.failStart {
 		d.startCount.Add(1)
-		return errors.New("simulated broker start failure")
+		return fmt.Errorf("simulated broker start failure: %w", errStartRequestNotSent)
 	}
 	return d.quotaLifecycleDispatcher.DispatchAgentStart(ctx, agent, task, resume)
 }
@@ -396,7 +408,7 @@ func TestBrokerQuota_CreateStartStoppedFailedStartReleases(t *testing.T) {
 // fails, the wake rolls that reservation back.
 func TestBrokerQuota_WakeFailedStartReleases(t *testing.T) {
 	srv, s := testServer(t)
-	disp := &failingStartDispatcher{}
+	disp := &notSentStartDispatcher{}
 	srv.SetDispatcher(disp)
 	setBrokerAgentCeiling(t, s, 2)
 	broker, project := newQuotaTestBrokerAndProject(t, s, "wake-failed-start")
