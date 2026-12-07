@@ -188,8 +188,8 @@ func isBrokerGCPIdentityError(msg string) bool {
 // the named profile itself is used: the agent is dispatched under that name
 // either way. The caller pins the returned profile onto the agent (see
 // pinResolvedProfile) so the broker cannot dispatch it under another one.
-func (s *Server) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
-	if project == nil {
+func (s *gcpService) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
+	if s == nil || s.d == nil || project == nil {
 		return "", ""
 	}
 	byProfile := projectSettingsFromAnnotations(project).DefaultGCPIdentityServiceAccountIDByProfile
@@ -198,14 +198,16 @@ func (s *Server) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID st
 	}
 	profile = effectiveRuntimeProfileName(requestProfile, project)
 	if runtimeBrokerID != "" {
-		broker, err := s.store.GetRuntimeBroker(ctx, runtimeBrokerID)
-		if err == nil && broker != nil {
-			if resolved, _, ok := resolveAgentRuntimeProfileType(broker, profile); ok {
-				profile = resolved
+		if st := s.d.Store(); st != nil {
+			broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
+			if err == nil && broker != nil {
+				if resolved, _, ok := resolveAgentRuntimeProfileType(broker, profile); ok {
+					profile = resolved
+				}
+			} else {
+				slog.Debug("per-profile default GCP service account: runtime broker unavailable, using the named profile only",
+					"project_id", project.ID, "broker", runtimeBrokerID, "profile", profile, "error", err)
 			}
-		} else {
-			slog.Debug("per-profile default GCP service account: runtime broker unavailable, using the named profile only",
-				"project_id", project.ID, "broker", runtimeBrokerID, "profile", profile, "error", err)
 		}
 	}
 	if profile == "" {
@@ -282,12 +284,15 @@ func pinResolvedCreateProfile(agent *store.Agent, project *store.Project, broker
 // fails resolution rather than silently falling back to block (P10): the
 // operator set the default, so the operator needs to hear that it is broken.
 // The returned error is a *defaultSAUnusableError (not available / not
-// verified), a *saAssignDenial (authorization gate), an *errGCPSAAmbiguous
+// verified), a *SAAssignOutcome (authorization gate), an *errGCPSAAmbiguous
 // (the reference matched more than one account), or any other error, which
 // is an internal failure (for example the store) and not a statement about
 // the default. A caller with an HTTP response renders them the way
 // resolveDefaultSAAssignment does.
-func (s *Server) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, error) {
+func (s *gcpService) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, error) {
+	if s == nil || s.d == nil {
+		return nil, errGCPServiceUnavailable
+	}
 	sa, err := s.resolveGCPServiceAccountRef(ctx, projectID, saID)
 	var amb *errGCPSAAmbiguous
 	if errors.As(err, &amb) {
@@ -353,12 +358,12 @@ func (s *Server) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Req
 	//   2. Hub ActionAssign authorization.
 	//   3. GCP actAs check via callerPrincipal, using the identity on ctx.
 	//   4. Audit record via EvaluateActAs with the given surface.
-	if denial := s.evaluateSAAssignment(ctx, r, sa, projectID, surface); denial != nil {
+	if outcome := s.d.EvaluateSAAssignment(ctx, r, sa, projectID, surface); !outcome.Allowed {
 		slog.Warn(tier.name+"-default SA assignment denied by authorization gate",
 			"surface", surface,
 			"project_id", projectID,
 			"sa_id", sa.ID, "sa_email", sa.Email)
-		return nil, denial
+		return nil, &outcome
 	}
 
 	return &store.GCPIdentityConfig{
@@ -381,16 +386,21 @@ func (e *defaultSAUnusableError) Error() string { return e.msg }
 // resolveDefaultSAAssignment is the HTTP-transport wrapper around
 // resolveDefaultSAAssignmentCore for the interactive/API create path: on
 // failure it writes the appropriate HTTP error (a *defaultSAUnusableError as
-// a 400 validation error, a *saAssignDenial and an *errGCPSAAmbiguous through
+// a 400 validation error, a *SAAssignOutcome and an *errGCPSAAmbiguous through
 // their own writers, anything else as a plain 500 that does not echo the
 // error) and returns ok=false.
-func (s *Server) resolveDefaultSAAssignment(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, bool) {
+func (s *gcpService) resolveDefaultSAAssignment(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, bool) {
+	if s == nil || s.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, errGCPServiceUnavailable.Error(), nil)
+		return nil, false
+	}
 	cfg, err := s.resolveDefaultSAAssignmentCore(ctx, r, projectID, saID, surface, tier)
 	if err == nil {
 		return cfg, true
 	}
-	if denial, ok := err.(*saAssignDenial); ok {
-		denial.write(w)
+	var outcome *SAAssignOutcome
+	if errors.As(err, &outcome) {
+		outcome.Write(w)
 		return nil, false
 	}
 	if writeGCPSAAmbiguous(w, err) {
@@ -455,33 +465,36 @@ func (s *Server) resolveDefaultSAAssignment(ctx context.Context, w http.Response
 // calls hubDefaultRuntimeAllowed to resolve which profile this agent's
 // dispatch actually uses and confine the default to the runtimes it was
 // designed for. See that function's doc comment for the runtime rule.
-func (s *Server) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+func (s *gcpService) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+	if s == nil || s.d == nil {
+		return false, ""
+	}
 	if runtimeBrokerID == "" {
 		slog.Info("hub-default GCP passthrough denied: no runtime broker resolved",
 			"surface", SurfaceHubDefault, "project_id", projectID)
 		return false, ""
 	}
-	state := s.waitForEmbeddedBroker(ctx)
-	if state.has(runtimeBrokerID) {
+	state := s.d.WaitForEmbeddedBroker(ctx)
+	if state.Has(runtimeBrokerID) {
 		return s.hubDefaultRuntimeAllowed(ctx, runtimeBrokerID, profileName, agentName, projectID)
 	}
 	switch {
-	case state.regErr != "":
+	case state.RegErr != "":
 		slog.Warn("hub-default GCP passthrough denied: co-located broker registration failed at startup, so the hub has no embedded broker",
 			"surface", SurfaceHubDefault, "project_id", projectID,
-			"broker", runtimeBrokerID, "registration_error", state.regErr)
-	case state.pending:
+			"broker", runtimeBrokerID, "registration_error", state.RegErr)
+	case state.Pending:
 		slog.Warn("hub-default GCP passthrough denied: co-located broker registration still pending",
 			"surface", SurfaceHubDefault, "project_id", projectID,
-			"broker", runtimeBrokerID, "waited", embeddedBrokerWaitTimeout)
-	case len(state.ids) == 0:
+			"broker", runtimeBrokerID, "waited", state.WaitTimeout)
+	case len(state.IDs) == 0:
 		slog.Info("hub-default GCP passthrough denied: hub has no embedded broker registered",
 			"surface", SurfaceHubDefault, "project_id", projectID,
 			"broker", runtimeBrokerID)
 	default:
 		slog.Info("hub-default GCP passthrough denied: broker is not the hub's embedded broker",
 			"surface", SurfaceHubDefault, "project_id", projectID,
-			"broker", runtimeBrokerID, "embedded_brokers", state.sortedIDs())
+			"broker", runtimeBrokerID, "embedded_brokers", state.IDs)
 	}
 	return false, ""
 }
@@ -503,7 +516,10 @@ func (s *Server) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBroker
 // caller without the authority. On denial the caller leaves
 // AppliedConfig.GCPIdentity unset, as the hub-default rung does. On a grant
 // the second return value is the profile to pin, as for the hub default.
-func (s *Server) projectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+func (s *gcpService) projectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+	if s == nil || s.d == nil {
+		return false, ""
+	}
 	allowed, resolvedProfile := s.hubDefaultPassthroughAllowed(ctx, runtimeBrokerID, projectID, agentName, profileName)
 	if !allowed {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: outside the passthrough default confinement",
@@ -511,17 +527,24 @@ func (s *Server) projectDefaultPassthroughAllowed(ctx context.Context, r *http.R
 			"broker", runtimeBrokerID)
 		return false, ""
 	}
-	broker, err := s.store.GetRuntimeBroker(ctx, runtimeBrokerID)
+	st := s.d.Store()
+	if st == nil {
+		slog.InfoContext(ctx, "project-default GCP passthrough denied: runtime broker unavailable",
+			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
+			"broker", runtimeBrokerID)
+		return false, ""
+	}
+	broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
 	if err != nil || broker == nil {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: runtime broker unavailable",
 			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
 			"broker", runtimeBrokerID, "error", err)
 		return false, ""
 	}
-	if d := s.evaluatePassthroughIdentity(ctx, r, broker, projectID, SurfacePassthroughProjectDefault); d != nil {
+	if ok, denialMsg := s.d.EvaluatePassthroughIdentity(ctx, r, broker, projectID, SurfacePassthroughProjectDefault); !ok {
 		slog.InfoContext(ctx, "project-default GCP passthrough denied: caller lacks passthrough authority",
 			"surface", SurfacePassthroughProjectDefault, "project_id", projectID, "agent", agentName,
-			"broker", runtimeBrokerID, "reason", d.msg)
+			"broker", runtimeBrokerID, "reason", denialMsg)
 		return false, ""
 	}
 	return true, resolvedProfile
@@ -560,8 +583,18 @@ var hubDefaultPassthroughRuntimeTypes = map[string]bool{
 // runtime profile and only one of them applies to a given agent. On a grant
 // it returns that profile's name so the caller can pin AppliedConfig.Profile
 // to it.
-func (s *Server) hubDefaultRuntimeAllowed(ctx context.Context, runtimeBrokerID, profileName, agentName, projectID string) (bool, string) {
-	broker, err := s.store.GetRuntimeBroker(ctx, runtimeBrokerID)
+func (s *gcpService) hubDefaultRuntimeAllowed(ctx context.Context, runtimeBrokerID, profileName, agentName, projectID string) (bool, string) {
+	if s == nil || s.d == nil {
+		return false, ""
+	}
+	st := s.d.Store()
+	if st == nil {
+		slog.Info("hub-default GCP passthrough denied: runtime broker unavailable",
+			"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,
+			"broker", runtimeBrokerID, "profile", profileName)
+		return false, ""
+	}
+	broker, err := st.GetRuntimeBroker(ctx, runtimeBrokerID)
 	if err != nil || broker == nil {
 		slog.Info("hub-default GCP passthrough denied: runtime broker unavailable",
 			"surface", SurfaceHubDefault, "project_id", projectID, "agent", agentName,

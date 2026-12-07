@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -92,6 +93,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Equal(t, "", nilDeps.HubSAEmail())
 	assert.Equal(t, "", nilDeps.SAAssignCheckMode())
 	assert.Equal(t, EmbeddedBrokerView{}, nilDeps.EmbeddedBrokerSnapshot())
+	assert.Equal(t, EmbeddedBrokerView{}, nilDeps.WaitForEmbeddedBroker(ctx))
 	assert.Equal(t, opsettings.AgentDefaultsSettings{}, nilDeps.HubAgentDefaults())
 	assert.Nil(t, nilDeps.WIRoleMembers())
 	assert.Nil(t, nilDeps.HubSAMappingCache())
@@ -113,6 +115,15 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Nil(t, b)
 	assert.NoError(t, err)
 	assert.False(t, ok)
+
+	nilOutcome := nilDeps.EvaluateSAAssignment(ctx, nil, &store.GCPServiceAccount{ID: "sa-1"}, "p1", SurfaceProjectDefault)
+	assert.False(t, nilOutcome.Allowed, "nil *Server EvaluateSAAssignment must fail closed")
+	assert.Equal(t, http.StatusForbidden, nilOutcome.StatusCode)
+	assert.Equal(t, ErrCodeIdentityAssignDenied, nilOutcome.Code)
+
+	nilPTAllowed, nilPTMsg := nilDeps.EvaluatePassthroughIdentity(ctx, nil, &store.RuntimeBroker{ID: "b1"}, "p1", SurfacePassthroughProjectDefault)
+	assert.False(t, nilPTAllowed, "nil *Server EvaluatePassthroughIdentity must fail closed")
+	assert.NotEmpty(t, nilPTMsg)
 
 	// Safe no-ops on nil *Server.
 	nilDeps.PublishProjectUpdated(ctx, &store.Project{ID: "p1"})
@@ -199,14 +210,20 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	srv.config.AgentDefaults.DefaultRuntimeBroker = "broker-b"
 	assert.Equal(t, "broker-b", deps.HubAgentDefaults().DefaultRuntimeBroker)
 
-	// Live read-after-set: EmbeddedBrokerSnapshot().
+	// Live read-after-set: EmbeddedBrokerSnapshot() and WaitForEmbeddedBroker().
 	assert.False(t, deps.EmbeddedBrokerSnapshot().Has("emb-1"))
+	assert.False(t, deps.WaitForEmbeddedBroker(ctx).Has("emb-1"))
 	srv.SetEmbeddedBrokerID("emb-1")
 	snap := deps.EmbeddedBrokerSnapshot()
 	assert.True(t, snap.Has("emb-1"))
 	assert.False(t, snap.Has("other"))
+	waited := deps.WaitForEmbeddedBroker(ctx)
+	assert.True(t, waited.Has("emb-1"))
+	assert.False(t, waited.Has("other"))
+	assert.Equal(t, embeddedBrokerWaitTimeout, waited.WaitTimeout)
 	srv.SetEmbeddedBrokerID("")
 	assert.False(t, deps.EmbeddedBrokerSnapshot().Has("emb-1"))
+	assert.False(t, deps.WaitForEmbeddedBroker(ctx).Has("emb-1"))
 
 	// F4: zero allocations on gcpDeps getters and (*Server).gcpSvc().
 	// (ExperimentEnabled delegates to Server.experimentEnabled ->
@@ -224,6 +241,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotHubSA   string
 		gotMode    string
 		gotEmb     EmbeddedBrokerView
+		gotWaitEmb EmbeddedBrokerView
 		gotDef     opsettings.AgentDefaultsSettings
 		gotWI      *wiRoleMembersCache
 		gotMap     *hubSAMappingViewCache
@@ -240,6 +258,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotHubSA = deps.HubSAEmail()
 		gotMode = deps.SAAssignCheckMode()
 		gotEmb = deps.EmbeddedBrokerSnapshot()
+		gotWaitEmb = deps.WaitForEmbeddedBroker(ctx)
 		gotDef = deps.HubAgentDefaults()
 		gotWI = deps.WIRoleMembers()
 		gotMap = deps.HubSAMappingCache()
@@ -256,6 +275,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotHubSA
 	_ = gotMode
 	_ = gotEmb
+	_ = gotWaitEmb
 	_ = gotDef
 	_ = gotWI
 	_ = gotMap
@@ -373,4 +393,162 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		assert.Empty(t, agents.Names)
 		assert.Zero(t, agents.Count)
 	})
+
+	t.Run("p2c_default_identity_fail_closed", func(t *testing.T) {
+		prof, saID := (*gcpService)(nil).projectProfileDefaultSA(ctx, "b1", &store.Project{ID: "p1"}, "dev")
+		assert.Empty(t, prof)
+		assert.Empty(t, saID)
+
+		_, err := (*gcpService)(nil).resolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, defaultTierProject)
+		require.Error(t, err)
+		_, err = nilDepsSvc.resolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, defaultTierProject)
+		require.Error(t, err)
+
+		wResolve := httptest.NewRecorder()
+		cfg, ok := (*gcpService)(nil).resolveDefaultSAAssignment(ctx, wResolve, req, "p1", "sa-1", SurfaceProjectDefault, defaultTierProject)
+		assert.Nil(t, cfg)
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, wResolve.Code)
+
+		allowed, p := (*gcpService)(nil).hubDefaultPassthroughAllowed(ctx, "b1", "p1", "a1", "dev")
+		assert.False(t, allowed)
+		assert.Empty(t, p)
+
+		allowed, p = nilSrv.hubDefaultPassthroughAllowed(ctx, "b1", "p1", "a1", "dev")
+		assert.False(t, allowed)
+		assert.Empty(t, p)
+
+		allowed, p = (*gcpService)(nil).projectDefaultPassthroughAllowed(ctx, req, "b1", "p1", "a1", "dev")
+		assert.False(t, allowed)
+		assert.Empty(t, p)
+
+		allowed, p = nilSrv.projectDefaultPassthroughAllowed(ctx, req, "b1", "p1", "a1", "dev")
+		assert.False(t, allowed)
+		assert.Empty(t, p)
+
+		allowed, p = (*gcpService)(nil).hubDefaultRuntimeAllowed(ctx, "b1", "dev", "a1", "p1")
+		assert.False(t, allowed)
+		assert.Empty(t, p)
+	})
+}
+
+// TestSAAssignOutcome_ByteIdenticalToDenialWrite is the C5 golden test
+// (r2-gcp-design.md §3.3.2 & §10) proving that SAAssignOutcome.Write produces
+// byte-identical HTTP status code, headers, and JSON response body — and
+// identical Error() text — to saAssignDenial.write across every denial kind
+// and edge case.
+func TestSAAssignOutcome_ByteIdenticalToDenialWrite(t *testing.T) {
+	t.Run("nil_denial_is_allowed", func(t *testing.T) {
+		out := saAssignOutcomeFromDenial(nil)
+		assert.True(t, out.Allowed)
+		assert.Empty(t, out.Error())
+		assert.NoError(t, out.Unwrap())
+		rec := httptest.NewRecorder()
+		out.Write(rec)
+		assert.Empty(t, rec.Body.Bytes())
+	})
+
+	t.Run("zero_value_outcome_fails_closed", func(t *testing.T) {
+		var out SAAssignOutcome
+		assert.False(t, out.Allowed)
+		assert.Equal(t, "service-account assignment denied: insufficient permissions", out.Error())
+		rec := httptest.NewRecorder()
+		out.Write(rec)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, ErrCodeIdentityAssignDenied, resp.Error.Code)
+		assert.Equal(t, "Insufficient permissions", resp.Error.Message)
+	})
+
+	cases := []struct {
+		name   string
+		denial *saAssignDenial
+	}{
+		{
+			name:   "unauthorized",
+			denial: &saAssignDenial{kind: saAssignDenyUnauthorized},
+		},
+		{
+			name:   "forbidden_default_empty_msg",
+			denial: &saAssignDenial{kind: saAssignDenyForbidden},
+		},
+		{
+			name:   "forbidden_custom_msg_hub_mode",
+			denial: &saAssignDenial{kind: saAssignDenyForbidden, msg: saAssignHubModeDeniedMsg},
+		},
+		{
+			name:   "forbidden_structured_empty_msg_empty_resource",
+			denial: &saAssignDenial{kind: saAssignDenyForbiddenStructured},
+		},
+		{
+			name: "forbidden_structured_with_resource_and_msg",
+			denial: &saAssignDenial{
+				kind:         saAssignDenyForbiddenStructured,
+				msg:          "policy denied",
+				resourceType: "gcp_service_account",
+			},
+		},
+		{
+			name: "forbidden_structured_ceiling_unrecorded",
+			denial: &saAssignDenial{
+				kind:         saAssignDenyForbiddenStructured,
+				msg:          "delegation provenance unrecorded",
+				resourceType: "gcp_service_account",
+				cause:        DenyCauseCeilingUnrecorded,
+			},
+		},
+		{
+			name: "forbidden_structured_ceiling_orphaned",
+			denial: &saAssignDenial{
+				kind:         saAssignDenyForbiddenStructured,
+				msg:          "delegation chain orphaned",
+				resourceType: "gcp_service_account",
+				cause:        DenyCauseCeilingOrphaned,
+			},
+		},
+		{
+			name: "validation_default_code",
+			denial: &saAssignDenial{
+				kind: saAssignDenyValidation,
+				msg:  msgSANotAvailableInProject,
+			},
+		},
+		{
+			name: "validation_custom_code",
+			denial: &saAssignDenial{
+				kind: saAssignDenyValidation,
+				code: ErrCodeIdentityNotVerified,
+				msg:  "service account is not verified",
+			},
+		},
+		{
+			name: "validation_empty_msg",
+			denial: &saAssignDenial{
+				kind: saAssignDenyValidation,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recDenial := httptest.NewRecorder()
+			tc.denial.write(recDenial)
+
+			outcome := saAssignOutcomeFromDenial(tc.denial)
+			require.False(t, outcome.Allowed)
+
+			recOutcome := httptest.NewRecorder()
+			outcome.Write(recOutcome)
+
+			assert.Equal(t, recDenial.Code, recOutcome.Code, "HTTP status code must be identical")
+			assert.Equal(t, recDenial.Header(), recOutcome.Header(), "HTTP headers must be identical")
+			assert.Equal(t, recDenial.Body.Bytes(), recOutcome.Body.Bytes(), "JSON response bytes must be byte-identical")
+			assert.Equal(t, tc.denial.Error(), outcome.Error(), "Error() text must be identical")
+
+			var unwrapped *saAssignDenial
+			require.True(t, errors.As(&outcome, &unwrapped), "errors.As must still unwrap *saAssignDenial")
+			assert.Same(t, tc.denial, unwrapped)
+		})
+	}
 }

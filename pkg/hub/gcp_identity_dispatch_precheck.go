@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,37 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// kubernetesIdentityMappingDocsURL links the docs section on mapping a GCP
+// service account to a Kubernetes ServiceAccount.
+const kubernetesIdentityMappingDocsURL = "https://googlecloudplatform.github.io/scion/" +
+	"hosted/ha/kubernetes/#gcp-identity-mode-assign-workload-identity-mapping"
+
+// identityMappingError is a broker identity mapping refusal translated into
+// the hub's client-facing form.
+type identityMappingError struct {
+	Code    string
+	Message string
+	Details map[string]interface{}
+}
+
+// identityMappingScopeText names where the mapping was looked up: the
+// profile when one was selected, else the runtime entry, and the broker.
+func identityMappingScopeText(profile, runtimeEntry, broker string) string {
+	var where string
+	switch {
+	case profile != "":
+		where = fmt.Sprintf("profile %q", profile)
+	case runtimeEntry != "":
+		where = fmt.Sprintf("runtime entry %q", runtimeEntry)
+	default:
+		where = "the default runtime"
+	}
+	if broker == "" {
+		return where + " of the selected broker"
+	}
+	return fmt.Sprintf("%s of broker %q", where, broker)
+}
 
 // profileSAReportFreshFor is how old a broker profile's service account
 // report (BrokerProfile.MappingsReportedAt) may be for the hub to refuse a
@@ -399,48 +431,32 @@ func kubernetesIdentityNotMappedWithCreate(broker *store.RuntimeBroker, profileN
 	}
 }
 
-// gcpIdentityPrecheck runs the hub's GCP identity checks before a
-// dispatch (create, create with gather, finalize env, provision, start and
-// restart), before any token, run or broker call:
-//
-//   - the Cloud Run checks (cloudRunIdentityPrecheck), only while the
-//     hub.cloudrun_native_identity experiment is on;
-//   - the Kubernetes mapping check (kubernetesIdentityPrecheck);
-//   - the native decision (markCloudRunNative), recorded on the agent and
-//     returned on the context the request builders read.
-//
-// It returns the first refusal or failure, with the ctx it was given.
-func (d *HTTPAgentDispatcher) gcpIdentityPrecheck(ctx context.Context, agent *store.Agent) (context.Context, error) {
-	if err := d.cloudRunIdentityPrecheck(ctx, agent); err != nil {
-		return ctx, err
-	}
-	if err := d.kubernetesIdentityPrecheck(ctx, agent); err != nil {
-		return ctx, err
-	}
-	return d.markCloudRunNative(ctx, agent)
-}
-
 // kubernetesIdentityPrecheck returns the hub's identity_not_mapped refusal
 // for agent's next dispatch when its broker's recent, complete report for
 // the agent's Kubernetes profile does not include the agent's GCP service
 // account, and nil otherwise (kubernetesIdentityNotMapped). A broker that
 // cannot be read is left to the dispatch itself.
-func (d *HTTPAgentDispatcher) kubernetesIdentityPrecheck(ctx context.Context, agent *store.Agent) error {
-	if agent == nil || agent.AppliedConfig == nil || agent.RuntimeBrokerID == "" {
+func kubernetesIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Logger, agent *store.Agent, allowCreateFn func() bool) error {
+	if agent == nil || agent.AppliedConfig == nil || agent.RuntimeBrokerID == "" || st == nil {
 		return nil
 	}
 	gcpID := agent.AppliedConfig.GCPIdentity
 	if gcpID == nil || gcpID.MetadataMode != store.GCPMetadataModeAssign || agent.AppliedConfig.Profile == "" {
 		return nil
 	}
-	broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+	broker, err := st.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
 	if err != nil || broker == nil {
 		return nil
 	}
-	allowCreate := d.shouldCreateKSA(ctx, agent, d.dispatchExperiments())
+	allowCreate := false
+	if allowCreateFn != nil {
+		allowCreate = allowCreateFn()
+	}
 	if refusal := kubernetesIdentityNotMappedWithCreate(broker, agent.AppliedConfig.Profile, gcpID, allowCreate, time.Now()); refusal != nil {
-		d.log.Info("refusing dispatch: GCP service account not in the broker profile's service account report",
-			"agent_id", agent.ID, "broker", broker.ID, "profile", refusal.Profile, "service_account", refusal.Account)
+		if log != nil {
+			log.Info("refusing dispatch: GCP service account not in the broker profile's service account report",
+				"agent_id", agent.ID, "broker", broker.ID, "profile", refusal.Profile, "service_account", refusal.Account)
+		}
 		return refusal
 	}
 	return nil
@@ -556,14 +572,14 @@ func cloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName
 // hub.cloudrun_native_identity experiment is in the dispatch experiments,
 // and nil otherwise. With the experiment off it reads nothing. A broker
 // that cannot be read is left to the dispatch itself.
-func (d *HTTPAgentDispatcher) cloudRunIdentityPrecheck(ctx context.Context, agent *store.Agent) error {
-	if agent == nil || agent.RuntimeBrokerID == "" || d.store == nil {
+func cloudRunIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Logger, agent *store.Agent, dispatchExperiments []string) error {
+	if agent == nil || agent.RuntimeBrokerID == "" || st == nil {
 		return nil
 	}
-	if !slices.Contains(d.dispatchExperiments(), experiments.CloudRunNativeIdentity) {
+	if !slices.Contains(dispatchExperiments, experiments.CloudRunNativeIdentity) {
 		return nil
 	}
-	broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+	broker, err := st.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
 	if err != nil || broker == nil {
 		return nil
 	}
@@ -577,7 +593,9 @@ func (d *HTTPAgentDispatcher) cloudRunIdentityPrecheck(ctx context.Context, agen
 	if refusal == nil {
 		return nil
 	}
-	d.log.Info("refusing dispatch: the broker's Cloud Run report does not allow this agent's GCP identity",
-		"agent_id", agent.ID, "broker", broker.ID, "profile", refusal.Profile, "reason", refusal.CloudRun)
+	if log != nil {
+		log.Info("refusing dispatch: the broker's Cloud Run report does not allow this agent's GCP identity",
+			"agent_id", agent.ID, "broker", broker.ID, "profile", refusal.Profile, "reason", refusal.CloudRun)
+	}
 	return refusal
 }

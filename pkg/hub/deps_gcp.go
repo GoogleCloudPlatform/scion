@@ -19,8 +19,11 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authorize"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -190,6 +193,81 @@ func (d gcpDeps) SAAssignCheckMode() string {
 	return d.s.saAssignCheckModeValue()
 }
 
+func saAssignStructuredDetails(resourceType string, cause DenyCause) map[string]interface{} {
+	details := make(map[string]interface{}, 5)
+	if resourceType != "" {
+		details["resource_type"] = resourceType
+	}
+	details["denied_action"] = string(ActionAssign)
+	if cause == authz.DenyCauseCeilingUnrecorded {
+		details["deny_cause"] = string(authz.DenyCauseCeilingUnrecorded)
+		details["remediation"] = authorize.RemediationDelegationProvenanceAdoption
+		details["remediation_path"] = authz.DelegationAdoptionPath
+	}
+	return details
+}
+
+func saAssignOutcomeFromDenial(d *saAssignDenial) SAAssignOutcome {
+	if d == nil {
+		return SAAssignOutcome{Allowed: true}
+	}
+	out := SAAssignOutcome{
+		Allowed:   false,
+		ErrorText: d.Error(),
+		Err:       d,
+	}
+	switch d.kind {
+	case saAssignDenyUnauthorized:
+		out.StatusCode = http.StatusUnauthorized
+		out.Code = ErrCodeUnauthorized
+		out.Message = "Authentication required"
+	case saAssignDenyForbiddenStructured:
+		msg := d.msg
+		if msg == "" {
+			msg = "Insufficient permissions"
+		}
+		out.StatusCode = http.StatusForbidden
+		out.Code = ErrCodeIdentityAssignDenied
+		out.Message = msg
+		out.Details = saAssignStructuredDetails(d.resourceType, d.cause)
+	case saAssignDenyValidation:
+		code := d.code
+		if code == "" {
+			code = ErrCodeValidationError
+		}
+		out.StatusCode = http.StatusBadRequest
+		out.Code = code
+		out.Message = d.msg
+	default:
+		msg := d.msg
+		if msg == "" {
+			msg = saAssignGenericForbiddenMsg
+		}
+		out.StatusCode = http.StatusForbidden
+		out.Code = ErrCodeIdentityAssignDenied
+		out.Message = msg
+		out.Details = saAssignStructuredDetails("gcp_service_account", "")
+	}
+	return out
+}
+
+func (d gcpDeps) EvaluateSAAssignment(ctx context.Context, r *http.Request, sa *store.GCPServiceAccount, projectID, surface string) SAAssignOutcome {
+	if d.s == nil {
+		return saAssignOutcomeFromDenial(&saAssignDenial{kind: saAssignDenyForbidden})
+	}
+	return saAssignOutcomeFromDenial(d.s.evaluateSAAssignment(ctx, r, sa, projectID, surface))
+}
+
+func (d gcpDeps) EvaluatePassthroughIdentity(ctx context.Context, r *http.Request, broker *store.RuntimeBroker, projectID, surface string) (bool, string) {
+	if d.s == nil {
+		return false, errGCPServiceUnavailable.Error()
+	}
+	if denial := d.s.evaluatePassthroughIdentity(ctx, r, broker, projectID, surface); denial != nil {
+		return false, denial.msg
+	}
+	return true, ""
+}
+
 func (d gcpDeps) EmbeddedBrokerSnapshot() EmbeddedBrokerView {
 	if d.s == nil {
 		return EmbeddedBrokerView{}
@@ -217,6 +295,27 @@ func (d gcpDeps) EmbeddedBrokerSnapshot() EmbeddedBrokerView {
 		RegErr:  d.s.embeddedBrokerRegErr,
 		Pending: d.s.embeddedBrokerPending != nil,
 	}
+}
+
+func (d gcpDeps) WaitForEmbeddedBroker(ctx context.Context) EmbeddedBrokerView {
+	if d.s == nil {
+		return EmbeddedBrokerView{}
+	}
+	d.s.mu.RLock()
+	pending := d.s.embeddedBrokerPending
+	d.s.mu.RUnlock()
+	if pending != nil {
+		timer := time.NewTimer(embeddedBrokerWaitTimeout)
+		defer timer.Stop()
+		select {
+		case <-pending:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	view := d.EmbeddedBrokerSnapshot()
+	view.WaitTimeout = embeddedBrokerWaitTimeout
+	return view
 }
 
 func (d gcpDeps) HubAgentDefaults() opsettings.AgentDefaultsSettings {
@@ -304,4 +403,32 @@ func (s *Server) brokerKubernetesProfileMappings(brokers []*store.RuntimeBroker)
 func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (brokers []*store.RuntimeBroker, complete bool) {
 	svc := s.gcpSvc()
 	return svc.projectProviderBrokers(ctx, projectID)
+}
+
+// default_gcp_identity.go forwarders (staying callers: flat_runtime_brokers.go,
+// handlers_agents_core.go, server.go)
+
+func (s *Server) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
+	svc := s.gcpSvc()
+	return svc.projectProfileDefaultSA(ctx, runtimeBrokerID, project, requestProfile)
+}
+
+func (s *Server) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, error) {
+	svc := s.gcpSvc()
+	return svc.resolveDefaultSAAssignmentCore(ctx, r, projectID, saID, surface, tier)
+}
+
+func (s *Server) resolveDefaultSAAssignment(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, bool) {
+	svc := s.gcpSvc()
+	return svc.resolveDefaultSAAssignment(ctx, w, r, projectID, saID, surface, tier)
+}
+
+func (s *Server) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+	svc := s.gcpSvc()
+	return svc.hubDefaultPassthroughAllowed(ctx, runtimeBrokerID, projectID, agentName, profileName)
+}
+
+func (s *Server) projectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
+	svc := s.gcpSvc()
+	return svc.projectDefaultPassthroughAllowed(ctx, r, runtimeBrokerID, projectID, agentName, profileName)
 }
