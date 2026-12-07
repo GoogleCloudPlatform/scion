@@ -45,6 +45,7 @@
 ./hack/hubshard
 ./hack/hubshard/extract
 ./internal/fixturegen
+./internal/rcloneinit
 ./internal/settingslockhook
 ./internal/writesonread
 ./pkg/agent/state
