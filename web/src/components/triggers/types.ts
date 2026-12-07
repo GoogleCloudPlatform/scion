@@ -147,6 +147,30 @@ export interface TriggerActionSpec {
   commandSha256?: string;
 }
 
+/**
+ * Action fields that apply only when a message action uses `offline: 'start'`
+ * (starting an agent from a template when stopped/absent).
+ */
+export const OFFLINE_START_ACTION_FIELDS = Object.freeze([
+  'template',
+  'githubToken',
+  'agentRole',
+  'agentRoleSource',
+  'noAuth',
+] as const) satisfies readonly (keyof TriggerActionSpec)[];
+
+/**
+ * Returns a shallow copy of `action` with all `offline: 'start'`-only fields
+ * deleted. Other fields (including `queueTtlSeconds`) are preserved unchanged.
+ */
+export function stripOfflineStartFields(action: TriggerActionSpec): TriggerActionSpec {
+  const copy: TriggerActionSpec = { ...action };
+  for (const field of OFFLINE_START_ACTION_FIELDS) {
+    delete copy[field];
+  }
+  return copy;
+}
+
 export interface TriggerSubjectSpec {
   dialect?: string;
   expr?: string;

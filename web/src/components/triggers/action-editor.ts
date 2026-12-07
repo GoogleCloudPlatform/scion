@@ -31,6 +31,7 @@ import { customElement, property } from 'lit/decorators.js';
 import {
   formatRedactedExecSummary,
   splitAgentRef,
+  stripOfflineStartFields,
   type ProjectAgentOption,
   type TriggerActionSpec,
 } from './types.js';
@@ -411,17 +412,11 @@ export class ScionTriggerActionEditor extends LitElement {
             if (val === 'queue') {
               const next = this.actions.map((a, i) => {
                 if (i !== index) return a;
-                const copy = {
+                return stripOfflineStartFields({
                   ...a,
                   offline: val,
                   queueTtlSeconds: a.queueTtlSeconds || 86400,
-                };
-                delete copy.template;
-                delete copy.githubToken;
-                delete copy.agentRole;
-                delete copy.agentRoleSource;
-                delete copy.noAuth;
-                return copy;
+                });
               });
               this.emitActions(next);
             } else if (val === 'start') {
@@ -437,12 +432,7 @@ export class ScionTriggerActionEditor extends LitElement {
                 if (i !== index) return a;
                 const copy = { ...a, offline: val };
                 delete copy.queueTtlSeconds;
-                delete copy.template;
-                delete copy.githubToken;
-                delete copy.agentRole;
-                delete copy.agentRoleSource;
-                delete copy.noAuth;
-                return copy;
+                return stripOfflineStartFields(copy);
               });
               this.emitActions(next);
             }

@@ -17,7 +17,11 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import './action-editor.js';
 import type { ScionTriggerActionEditor } from './action-editor.js';
-import type { TriggerActionSpec } from './types.js';
+import {
+  OFFLINE_START_ACTION_FIELDS,
+  stripOfflineStartFields,
+  type TriggerActionSpec,
+} from './types.js';
 
 describe('scion-trigger-action-editor', () => {
   afterEach(() => {
@@ -409,5 +413,59 @@ describe('scion-trigger-action-editor', () => {
     expect(latest[0].agentRole).toBeUndefined();
     expect(latest[0].agentRoleSource).toBeUndefined();
     expect(latest[0].noAuth).toBeUndefined();
+    expect(latest[0].queueTtlSeconds).toBeUndefined();
+  });
+});
+
+describe('stripOfflineStartFields', () => {
+  it('removes exactly OFFLINE_START_ACTION_FIELDS and preserves all other fields including queueTtlSeconds', () => {
+    expect(Object.isFrozen(OFFLINE_START_ACTION_FIELDS)).toBe(true);
+    expect([...OFFLINE_START_ACTION_FIELDS]).toEqual([
+      'template',
+      'githubToken',
+      'agentRole',
+      'agentRoleSource',
+      'noAuth',
+    ]);
+
+    const input: TriggerActionSpec = {
+      type: 'message',
+      agentName: 'triage-agent',
+      message: 'Handle event',
+      offline: 'queue',
+      queueTtlSeconds: 3600,
+      wake: true,
+      interrupt: false,
+      plain: true,
+      template: 'triage-worker',
+      githubToken: 'user_preferred',
+      agentRole: 'baseline',
+      agentRoleSource: 'ladder',
+      noAuth: false,
+    };
+
+    const stripped = stripOfflineStartFields(input);
+
+    // Returns a new object without mutating input.
+    expect(stripped).not.toBe(input);
+    expect(input.template).toBe('triage-worker');
+    expect(input.githubToken).toBe('user_preferred');
+
+    // Every field in OFFLINE_START_ACTION_FIELDS is deleted (not merely undefined).
+    for (const field of OFFLINE_START_ACTION_FIELDS) {
+      expect(Object.prototype.hasOwnProperty.call(stripped, field)).toBe(false);
+    }
+
+    // All non-start fields, including queueTtlSeconds, remain intact.
+    expect(stripped).toEqual({
+      type: 'message',
+      agentName: 'triage-agent',
+      message: 'Handle event',
+      offline: 'queue',
+      queueTtlSeconds: 3600,
+      wake: true,
+      interrupt: false,
+      plain: true,
+    });
   });
 });
