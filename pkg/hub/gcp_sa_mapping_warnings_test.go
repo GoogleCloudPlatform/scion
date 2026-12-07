@@ -464,7 +464,6 @@ func TestProjectSAMappingWarnings_EmbeddedBrokerReadsLiveSettings(t *testing.T) 
 
 	mapped := mappingTestSA(t, s, projectID, mappedGSA)
 	unmapped := mappingTestSA(t, s, projectID, unmappedGSA)
-	svc := srv.gcpSvc()
 	assert.Empty(t, svc.projectSAMappingWarnings(context.Background(), projectID, mapped, unmapped),
 		"without a current, complete stored report every unmapped decision is unknown")
 
