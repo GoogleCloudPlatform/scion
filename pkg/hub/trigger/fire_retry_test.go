@@ -978,3 +978,94 @@ func TestHandleFireRetryItem_CorruptMatchRulesFailsClosed(t *testing.T) {
 	assert.Equal(t, store.TriggerFireStatusFailed, ms.byFireID[fire.ID].Status)
 	assert.Equal(t, trigger.ErrFireRuleEvaluationFailed, ms.byFireID[fire.ID].Error)
 }
+
+// TestHandleFireRetryItem_ForwardsChatFactsMetadata pins that the fire retry
+// drainer forwards FactsJSON, MaxFactsBytes, and Origin from the stored
+// TriggerEvent into hubfire.FireEvent (kills mutant M4 at fire_retry.go:422).
+func TestHandleFireRetryItem_ForwardsChatFactsMetadata(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	ms := newMemTriggerStore()
+	targetID := uuid.NewString()
+	convID := uuid.NewString()
+
+	tr := store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     uuid.NewString(),
+		Name:          "chat-retry-facts",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      convID,
+		MatchTypes:    []string{"chat.message.text"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"` + targetID + `","message":"retried chat","offline":"queue","queueTtlSeconds":3600}`,
+		Status:        store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+		CreatedAt: now,
+	}
+	ms.triggers = append(ms.triggers, &tr)
+
+	wantFacts := `{"actor":{"id":"u-1","kind":"user","slug":"alice"},"message":{"body":"hello retry","body_source":"persisted","kind":"text","origin":"user","type":"chat"}}`
+	ev := store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  tr.ProjectID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   convID,
+		Type:       "chat.message.text",
+		Subject:    "chat:" + convID,
+		Payload:    `{"body":"hello retry","attachments":0}`,
+		Facts:      wantFacts,
+		Origin:     "user",
+		ReceivedAt: now.Add(-time.Minute),
+	}
+	ms.events[ev.ID] = &ev
+
+	waitUntil := now.Add(time.Hour)
+	fire := store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     tr.ProjectID,
+		TriggerID:     tr.ID,
+		EventID:       ev.ID,
+		Subject:       ev.Subject,
+		ActionType:    store.TriggerActionMessage,
+		Status:        store.TriggerFireStatusWaiting,
+		TargetAgentID: targetID,
+		WaitUntil:     &waitUntil,
+		Attempts:      1,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+	}
+	ms.byFireID[fire.ID] = &fire
+
+	var captured *hubfire.FireEvent
+	core := &fakeRetryCore{
+		targetState: trigger.RetryTargetDeliverable,
+		fireFn: func(_ context.Context, req hubfire.FireRequest) hubfire.FireOutcome {
+			captured = req.Event
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+		},
+	}
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:  core,
+		Store: ms,
+		Now:   func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	qp, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+	res := disp.HandleFireRetryItem(ctx, durablequeue.Item{
+		Kind:      trigger.FireRetryQueueKind,
+		DedupKey:  trigger.FireRetryDedupPrefix + fire.ID,
+		ProjectID: tr.ProjectID,
+		Payload:   qp,
+	}, nil)
+
+	require.True(t, res.Done)
+	require.NoError(t, res.Err)
+	require.NotNil(t, captured, "HandleFireRetryItem must invoke Core.Fire with a FireEvent")
+	assert.Equal(t, []byte(wantFacts), captured.FactsJSON, "HandleFireRetryItem must forward FactsJSON")
+	assert.Equal(t, store.MaxTriggerEventFactsBytes, captured.MaxFactsBytes, "HandleFireRetryItem must forward MaxFactsBytes")
+	assert.Equal(t, "user", captured.Origin, "HandleFireRetryItem must forward Origin")
+}

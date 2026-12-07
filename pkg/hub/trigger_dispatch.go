@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -1228,7 +1229,47 @@ func buildDispatchedEventBody(ev *hubfire.FireEvent) messaging.EventBody {
 	} else if len(ev.Payload) > 0 {
 		body.External = messaging.NewExternalPayload(verified, ev.Payload)
 	}
+	if body.Type == messaging.EventTriggerFired && ev.SourceKind == store.TriggerSourceKindChat && len(ev.FactsJSON) > 0 {
+		body.Facts = validateTriggerChatFactsForDisplay(ev.FactsJSON, ev.MaxFactsBytes, ev.ID, true)
+	}
 	return body
+}
+
+// validateTriggerChatFactsForDisplay validates a stored trigger_events.facts
+// snapshot against ScopeTriggerChat and maxBytes ([D1], O4). When validation
+// fails and warn is true, it emits one content-free WARN
+// trigger.chat.facts_unavailable carrying reason_class, event_id, snapshot_bytes,
+// and snapshot_cap (never message body text).
+func validateTriggerChatFactsForDisplay(raw []byte, maxBytes int, eventID string, warn bool) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = store.MaxTriggerEventFactsBytes
+	}
+	validated, err := rulefacts.ValidateTriggerChatSnapshot(raw, maxBytes)
+	if err == nil {
+		return json.RawMessage(validated)
+	}
+	if warn {
+		reasonClass := "snapshot_invalid"
+		size := len(raw)
+		capBytes := maxBytes
+		var tooLarge *rulefacts.SnapshotTooLargeError
+		if errors.As(err, &tooLarge) {
+			reasonClass = "snapshot_too_large"
+			size = tooLarge.Size
+			capBytes = tooLarge.MaxBytes
+		}
+		slog.Warn("trigger.chat.facts_unavailable",
+			"event", "trigger.chat.facts_unavailable",
+			"reason_class", reasonClass,
+			"event_id", eventID,
+			"snapshot_bytes", size,
+			"snapshot_cap", capBytes,
+		)
+	}
+	return nil
 }
 
 // isDispatchedEventFire reports whether req is a trigger-defined event fire

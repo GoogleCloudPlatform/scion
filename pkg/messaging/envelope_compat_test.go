@@ -1266,11 +1266,31 @@ func TestEnvelopeFromStructured_SchedulerEventScheduleRefAndSecurity(t *testing.
 			if msg.Event == nil || msg.Event.Type != EventScheduleFired {
 				t.Fatalf("expected fallback EventScheduleFired, got %+v", msg.Event)
 			}
-			if msg.Event.External != nil || msg.Event.Trigger != nil || msg.Event.Schedule != nil {
+			if msg.Event.External != nil || msg.Event.Trigger != nil || msg.Event.Schedule != nil || len(msg.Event.Facts) > 0 {
 				t.Fatalf("tainted scheduler EventBody must be rejected wholesale, got %+v", msg.Event)
 			}
 		}
 	})
+}
+
+func TestEnvelopeFromStructured_SchedulerRejectsSmuggledFacts(t *testing.T) {
+	old := messages.NewSystemMessage("scheduler", "agent:lead", "scheduled tick", messages.SystemCategoryScheduler)
+	old.SenderID = "SCHEDULER"
+	old.Event = []byte(`{"type":"schedule.fired","event_id":"evt-sched-facts","facts":{"message":{"kind":"text","body":"smuggled"}}}`)
+
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{MessageID: "m-sched-facts"})
+	if err != nil {
+		t.Fatalf("EnvelopeFromStructured error: %v", err)
+	}
+	if msg.Event == nil || msg.Event.Type != EventScheduleFired {
+		t.Fatalf("expected fallback EventScheduleFired, got %+v", msg.Event)
+	}
+	if len(msg.Event.Facts) > 0 {
+		t.Fatalf("scheduler EventBody must not carry facts, got %s", string(msg.Event.Facts))
+	}
+	if msg.Event.EventID != "" {
+		t.Fatalf("tainted scheduler EventBody with facts must be rejected wholesale, got %+v", msg.Event)
+	}
 }
 
 // ---------- helpers ----------

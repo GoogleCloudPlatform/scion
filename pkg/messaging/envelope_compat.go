@@ -238,7 +238,8 @@ func EnvelopeFromStructured(old *messages.StructuredMessage, ident PersistedIden
 				parsed.Validate() == nil &&
 				parsed.Type == EventScheduleFired &&
 				parsed.External == nil &&
-				parsed.Trigger == nil {
+				parsed.Trigger == nil &&
+				len(parsed.Facts) == 0 {
 				event = &parsed
 			}
 		}

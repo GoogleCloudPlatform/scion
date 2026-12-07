@@ -1151,6 +1151,18 @@ func runTriggerHistory(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	for _, fire := range resp.Fires {
+		if len(bytes.TrimSpace(fire.Facts)) == 0 {
+			continue
+		}
+		shortID := fire.ID
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
+		fmt.Printf("\nFacts (%s):\n", triggerTerminalText(shortID, false))
+		fmt.Println(formatTriggerEventPayload(fire.Facts, "  "))
+	}
+
 	if resp.NextCursor != "" {
 		fmt.Printf("\nNext cursor: %s\n", triggerTerminalText(resp.NextCursor, false))
 	}

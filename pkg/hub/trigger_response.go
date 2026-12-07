@@ -281,6 +281,7 @@ type TriggerFireResponse struct {
 	NotBefore      *time.Time        `json:"notBefore,omitempty"`
 	DeferredAt     *time.Time        `json:"deferredAt,omitempty"`
 	ExecSummary    *ExecSummary      `json:"execSummary,omitempty"`
+	Facts          json.RawMessage   `json:"facts,omitempty"`
 	StartedAt      time.Time         `json:"startedAt"`
 	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
 }
@@ -333,6 +334,7 @@ type TriggerEventDetailResponse struct {
 	TriggerEventSummaryResponse
 	Headers map[string]string `json:"headers,omitempty"`
 	Payload json.RawMessage   `json:"payload,omitempty"`
+	Facts   json.RawMessage   `json:"facts,omitempty"`
 }
 
 // webhookEndpointIngressURL returns the externally reachable ingress URL for
@@ -792,6 +794,10 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 }
 
 func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
+	return s.buildTriggerFireResponsesWithFacts(ctx, fires, true)
+}
+
+func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
 	var execFireIDs []string
 	for i := range fires {
 		if fires[i].ActionType == store.TriggerActionExec {
@@ -806,13 +812,36 @@ func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.Tr
 		}
 	}
 	out := make([]TriggerFireResponse, len(fires))
+	var eventsByID map[string]*store.TriggerEvent
+	if hydrateChatFacts {
+		eventsByID = make(map[string]*store.TriggerEvent)
+	}
+	warnedInvalidFacts := false
 	for i := range fires {
 		var runPtr *store.ScheduledExecRun
 		if r, ok := runs[fires[i].ID]; ok {
 			runCopy := r
 			runPtr = &runCopy
 		}
-		out[i] = buildTriggerFireResponseWithRun(fires[i], runPtr)
+		resp := buildTriggerFireResponseWithRun(fires[i], runPtr)
+		if hydrateChatFacts && fires[i].EventID != "" && s != nil && s.store != nil {
+			ev, cached := eventsByID[fires[i].EventID]
+			if !cached {
+				if loaded, err := s.store.GetTriggerEvent(ctx, fires[i].EventID); err == nil {
+					ev = loaded
+				}
+				eventsByID[fires[i].EventID] = ev
+			}
+			if ev != nil && ev.ProjectID == fires[i].ProjectID &&
+				ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
+				s.triggerEventAccessDecision(ctx, fires[i].ProjectID, ActionRead, ev).allowed {
+				resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
+				if resp.Facts == nil {
+					warnedInvalidFacts = true
+				}
+			}
+		}
+		out[i] = resp
 	}
 	return out
 }
@@ -883,6 +912,13 @@ func buildTriggerEventSummaryResponses(events []store.TriggerEvent) []TriggerEve
 	return out
 }
 
+func validatedTriggerChatFactsJSON(ev store.TriggerEvent, warn bool) json.RawMessage {
+	if ev.SourceKind != store.TriggerSourceKindChat || ev.Facts == "" {
+		return nil
+	}
+	return validateTriggerChatFactsForDisplay([]byte(ev.Facts), store.MaxTriggerEventFactsBytes, ev.ID, warn)
+}
+
 func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailResponse {
 	var rawPayload json.RawMessage
 	if ev.Payload != "" {
@@ -896,5 +932,6 @@ func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailRe
 		TriggerEventSummaryResponse: buildTriggerEventSummaryResponse(ev),
 		Headers:                     copyTriggerStringMap(ev.Headers),
 		Payload:                     rawPayload,
+		Facts:                       validatedTriggerChatFactsJSON(ev, true),
 	}
 }

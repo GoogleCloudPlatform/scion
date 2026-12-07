@@ -1184,6 +1184,9 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					PayloadPreview: overflowPreview,
 					PayloadBytes:   ev.PayloadBytes,
 					PayloadRef:     ev.PayloadRef,
+					FactsJSON:      []byte(ev.Facts),
+					MaxFactsBytes:  store.MaxTriggerEventFactsBytes,
+					Origin:         ev.Origin,
 					Trigger:        &actionTrigRef,
 				},
 				Executor: hubfire.ExecutorContext{
