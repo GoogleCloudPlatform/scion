@@ -26,7 +26,8 @@ import (
 // or leaving temporary files behind.
 func writeRootFile(root *os.Root, name, content string) error {
 	dir, err := scionfs.FromRoot(root, "", scionfs.Options{
-		Policy: scionfs.PolicyProjectReadOnly,
+		Policy:       scionfs.PolicyProjectReadOnly,
+		ExplicitMode: true,
 	})
 	if err != nil {
 		return err
