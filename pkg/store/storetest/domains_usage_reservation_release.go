@@ -305,12 +305,96 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			require.NoError(t, err)
 			assert.False(t, released, "a queued stop holds capacity")
 
-			for _, phase := range []string{"stopped", "suspended", "error"} {
+			for _, phase := range []string{"created", "provisioning", "stopped", "suspended", "error"} {
 				f := newReleaseFixture(t, ctx, s, phase, "", "run-1")
 				released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{ExpectedRunID: "run-1", NotCounted: true})
 				require.NoError(t, err)
 				assert.True(t, released, phase)
 			}
+		})
+
+		t.Run("not counted respects CountPreDispatch, LegacyRunningGrace, and start claims", func(t *testing.T) {
+			s := factory(t)
+
+			// CountPreDispatch keeps created/provisioning during mixed-version rolling upgrades.
+			for _, phase := range []string{"created", "provisioning"} {
+				f := newReleaseFixture(t, ctx, s, phase, "", "run-1")
+				released, err := s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+					ExpectedRunID:    "run-1",
+					NotCounted:       true,
+					CountPreDispatch: true,
+				})
+				require.NoError(t, err)
+				assert.False(t, released, "CountPreDispatch=true must keep %s", phase)
+				assert.True(t, f.active(t, ctx))
+
+				// In-claim NotCountedPhase also honors CountPreDispatch.
+				claim, err := s.ClaimAgentStart(ctx, f.agent.ID, "owner", store.StartClaimCreate, "", time.Minute)
+				require.NoError(t, err)
+				released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+					ExpectedRunID:    "run-1",
+					ExpectedClaimID:  claim.ID,
+					NotCountedPhase:  true,
+					CountPreDispatch: true,
+				})
+				require.NoError(t, err)
+				assert.False(t, released, "NotCountedPhase+CountPreDispatch=true must keep %s", phase)
+
+				// Without CountPreDispatch, NotCountedPhase releases pre-dispatch under held claim.
+				released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+					ExpectedRunID:   "run-1",
+					ExpectedClaimID: claim.ID,
+					NotCountedPhase: true,
+				})
+				require.NoError(t, err)
+				assert.True(t, released, "NotCountedPhase without CountPreDispatch must release %s", phase)
+			}
+
+			// Non-stop start claim blocks NotCounted even without NoStartKindClaim.
+			claimed := newReleaseFixture(t, ctx, s, "stopped", "", "run-1")
+			_, err := s.ClaimAgentStart(ctx, claimed.agent.ID, "owner", store.StartClaimUser, "", time.Minute)
+			require.NoError(t, err)
+			released, err := s.ReleaseReservationIfAgent(ctx, claimed.def, claimed.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID: "run-1",
+				NotCounted:    true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "NotCounted must keep non-stop start claim")
+			assert.True(t, claimed.active(t, ctx))
+
+			// Legacy running+created+zero LastSeen respects LegacyRunningGrace via Now and entTxStoreNow.
+			legacy := newReleaseFixture(t, ctx, s, "running", "created", "run-1")
+			legacy.reload(t, ctx)
+			const grace = 30 * time.Minute
+
+			released, err = s.ReleaseReservationIfAgent(ctx, legacy.def, legacy.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:      "run-1",
+				NotCounted:         true,
+				LegacyRunningGrace: grace,
+				Now:                legacy.agent.Created.Add(grace - time.Second),
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "legacy row at 29m59s must stay held")
+
+			// With Now zero, entTxStoreNow is read inside tx (row was just created, so < 30m -> kept).
+			released, err = s.ReleaseReservationIfAgent(ctx, legacy.def, legacy.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:      "run-1",
+				NotCounted:         true,
+				LegacyRunningGrace: grace,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "fresh legacy row via entTxStoreNow must stay held")
+
+			// At exactly 30m00s, legacy row is released.
+			released, err = s.ReleaseReservationIfAgent(ctx, legacy.def, legacy.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:      "run-1",
+				NotCounted:         true,
+				LegacyRunningGrace: grace,
+				Now:                legacy.agent.Created.Add(grace),
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "legacy row at exactly 30m00s must release")
+			assert.False(t, legacy.active(t, ctx))
 		})
 
 		t.Run("reservation ID limits the release to that row", func(t *testing.T) {
