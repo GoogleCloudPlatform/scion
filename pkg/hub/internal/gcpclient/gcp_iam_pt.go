@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcpclient
 
 import (
 	"context"
@@ -29,6 +29,33 @@ import (
 // for audit records. Every allowed or denied result from PolicyTroubleshooterChecker
 // carries this value as its Mechanism field.
 const MechanismPolicyTroubleshooter = "policy-troubleshooter"
+
+// Surface labels shared by hub assignment gates and GCP identity handlers.
+const (
+	// SurfaceHubDefault is an SA assigned from the hub-level agent_defaults
+	// operational setting, one rung below SurfaceProjectDefault in the GCP
+	// identity fallback ladder (explicit request -> project default -> hub
+	// default -> unset, the broker applies its runtime default). Same
+	// authorization gate as SurfaceProjectDefault.
+	SurfaceHubDefault = "hub-default"
+
+	// SurfacePassthroughProjectDefault is passthrough mode taken from a
+	// project's default GCP identity: set on the project settings PUT, and
+	// applied on agent create and scheduled dispatch.
+	SurfacePassthroughProjectDefault = "passthrough-project-default"
+)
+
+// saAssignCheckMode values. The mode gates the GCP layer only; the Hub policy
+// layer is not switchable.
+const (
+	// SAAssignCheckOff skips the CanActAs call entirely. Assignment is then
+	// gated by Hub policy alone.
+	// SAAssignCheckEnforce lives in authz_pure_helpers.go.
+	SAAssignCheckOff = "off"
+)
+
+// SAAssignHubModeRemedy names who lifts the hub-scoped check-mode refusal.
+const SAAssignHubModeRemedy = "A hub admin must set gcpIamCheckMode to enforce in the hub settings."
 
 // PTClient is the subset of the Policy Troubleshooter v3 client that the
 // checker actually calls. Exists for testability — the production

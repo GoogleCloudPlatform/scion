@@ -55,22 +55,6 @@ const (
 	// immediate agent creator. This surface produces DECISION records via
 	// authorizeSAAssignment, not the binding records it produced before P10.
 	SurfaceProjectDefault = "project-default"
-
-	// SurfaceHubDefault is an SA assigned from the hub-level agent_defaults
-	// operational setting, one rung below SurfaceProjectDefault in the GCP
-	// identity fallback ladder (explicit request -> project default -> hub
-	// default -> unset, the broker applies its runtime default). Same
-	// authorization gate as SurfaceProjectDefault.
-	SurfaceHubDefault = "hub-default"
-)
-
-// saAssignCheckMode values. The mode gates the GCP layer only; the Hub policy
-// layer is not switchable.
-const (
-	// SAAssignCheckOff skips the CanActAs call entirely. Assignment is then
-	// gated by Hub policy alone.
-	// SAAssignCheckEnforce lives in authz_pure_helpers.go.
-	SAAssignCheckOff = "off"
 )
 
 var (
@@ -366,9 +350,6 @@ func (d *saAssignDenial) write(w http.ResponseWriter) {
 // actAs) uses it when the caller principal cannot be resolved. It must stay
 // byte-identical: it predates DenyCause and callers may already match on it.
 const saAssignGenericForbiddenMsg = "You don't have permission to assign this GCP service account"
-
-// saAssignHubModeRemedy names who lifts the hub-scoped check-mode refusal.
-const saAssignHubModeRemedy = "A hub admin must set gcpIamCheckMode to enforce in the hub settings."
 
 // saAssignHubModeDeniedMsg is the 403 body when a hub-scoped account is
 // assigned while gcpIamCheckMode is not enforce.

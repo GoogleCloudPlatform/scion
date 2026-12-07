@@ -44,6 +44,7 @@ var guardScanSubdirs = []string{
 	"internal/authz",
 	"internal/authz/authztest",
 	"internal/authzkernel",
+	"internal/gcpclient",
 	"internal/googleid",
 	"internal/hubdeps",
 	"internal/hubstorefakes",
