@@ -224,21 +224,35 @@ func (s *Server) startFailureDetails(ctx context.Context, mgr agent.Manager, id,
 //
 //   - One container entry: its run, or "" when it carries no run label.
 //   - Entries of more than one run: "", so the hub's next delete resolves
-//     by name, as before run IDs. Name resolution fails closed (409) only
-//     on ambiguity among the runtimes that delete itself lists; an entry
-//     on a runtime outside its recorded type is not seen.
+//     by name, as before run IDs. When mgr was outside allManagers(ctx) (a
+//     failed runtime-type switch, ptone/scion#2936) and holds a container (or
+//     listing failed), mgr is tracked so a subsequent delete under the
+//     recorded runtime type still lists it and fails closed (409) on
+//     ambiguity rather than leaving the switched runtime's resource behind.
 //   - No container entry on any runtime (file-only entries do not count):
 //     ok is false. The hub then keeps the run it minted, so a delayed delete
 //     cannot remove a same-name agent created later.
 //   - Any List failure: ok is false; the hub falls back as for an older
 //     broker.
 func (s *Server) currentRunID(ctx context.Context, mgr agent.Manager, id, projectID string) (string, bool) {
-	managers := s.allManagers(ctx)
+	baseManagers := s.allManagers(ctx)
+	switched := mgr != nil && !slices.Contains(baseManagers, mgr)
+	managers := s.targetManagers(ctx, id, projectID)
 	if mgr != nil && !slices.Contains(managers, mgr) {
 		managers = append(managers, mgr)
 	}
 	cands, err := s.collectAgentCandidates(ctx, managers, id, projectID,
 		"Agent start failed: could not re-list the agent to report its current run")
+	if switched {
+		hasContainerOnMgr := slices.ContainsFunc(cands, func(c agentCandidate) bool {
+			return c.mgr == mgr && c.entry.ContainerID != ""
+		})
+		if err != nil || hasContainerOnMgr {
+			s.recordSwitchedRuntimeManager(projectID, id, mgr)
+		} else {
+			s.dropSwitchedRuntimeManager(projectID, id, mgr)
+		}
+	}
 	if err != nil {
 		return "", false
 	}
