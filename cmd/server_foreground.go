@@ -3114,11 +3114,12 @@ func warnNonConformingHubName(name string) bool {
 	return true
 }
 
-// resolveHubNameFromEnv resolves the hub display name from environment variables,
-// falling back to os.Hostname(). This is used during early logging init before
-// the full config is loaded. SCION_SERVER_HUB_HUBNAME (the standard koanf-derived
-// name) takes precedence; SCION_HUB_NAME is accepted as a shorter fallback for
-// simple setups.
+// resolveHubNameFromEnv resolves the hub name (a lowercase DNS label matching
+// config.HubNamePattern, used in log labels, telemetry and secret labels) from
+// environment variables, falling back to os.Hostname(). This is used during early
+// logging init before the full config is loaded. SCION_SERVER_HUB_HUBNAME (the
+// standard koanf-derived name) takes precedence; SCION_HUB_NAME is accepted as a
+// shorter fallback for simple setups.
 func resolveHubNameFromEnv() string {
 	if v := os.Getenv("SCION_SERVER_HUB_HUBNAME"); v != "" {
 		return v

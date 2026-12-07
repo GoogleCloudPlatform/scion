@@ -236,7 +236,7 @@ type HTTPAgentDispatcher struct {
 	jiraCredentials   JiraCredentialProvider // Optional Jira Cloud credential delivery provider
 	hubEndpoint       string                 // Hub endpoint URL for agents to call back
 	agentEndpoint     string                 // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
-	hubName           string                 // Hub display name for agent log labeling
+	hubName           string                 // Hub name (lowercase DNS label) for agent log labeling
 	hubID             string                 // Hub instance ID for hub-scoped queries
 	transportMinter   TransportTokenMinter   // Optional transport token minter for OIDC dispatch
 	transportAudience string                 // OIDC audience for transport tokens
@@ -484,7 +484,7 @@ func (d *HTTPAgentDispatcher) effectiveAgentHubEndpoint() string {
 	return d.hubEndpoint
 }
 
-// SetHubName sets the hub display name for agent log labeling.
+// SetHubName sets the hub name (a lowercase DNS label) for agent log labeling.
 // When set, agents receive SCION_HUB_NAME so their Cloud Logging entries
 // carry a "hub" label matching the hub-scoped log query filter.
 func (d *HTTPAgentDispatcher) SetHubName(name string) {

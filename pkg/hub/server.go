@@ -536,7 +536,8 @@ type ServerConfig struct {
 	// pinned, persisted_file, hostname, k_service). The lifecycle observer
 	// runs only on a stable ID (lifecycle_events.go).
 	HubIDSource string
-	// HubName is the human-readable hub display name for HA deployments.
+	// HubName names this hub in HA deployments: a lowercase DNS label
+	// (config.HubNamePattern) used in log labels, telemetry and secret labels.
 	HubName string
 	// MonitoringDashboardURL is the optional external monitoring dashboard
 	// link shown on the Health page. It is applied live from the endpoints
@@ -6165,7 +6166,8 @@ func (s *Server) LegacyFallbackEnabled() bool {
 	return !s.config.DisableLegacyStorageFallback
 }
 
-// HubName returns the human-readable hub display name. Thread-safe.
+// HubName returns the hub name (a lowercase DNS label used in log labels,
+// telemetry and secret labels). Thread-safe.
 func (s *Server) HubName() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
