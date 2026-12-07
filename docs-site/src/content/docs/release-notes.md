@@ -17,6 +17,42 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Breaking change: strict two-layer Hub settings precedence (`SCION_SERVER_*` rejected for Layer-1 settings)
+
+Hub server settings now follow a strict two-layer contract with no per-key exceptions:
+
+- **Layer-0 (process / infrastructure)** settings (listeners, database DSN, auth mode, OAuth, storage, Runtime Broker, logging, proxies) remain node-local (`SCION_SERVER_*` / CLI flags > `settings.yaml` > defaults).
+- **Layer-1 (Hub operational)** settings (every section owned by `opsettings.Registry`, stored in `hub_settings`) are **database-authoritative** (`DB managed > DB seeded (settings.yaml > SCION_SEED_* > defaults) > defaults`).
+
+**What breaks on upgrade:**
+
+- **Fail-fast Hub startup on Layer-1 `SCION_SERVER_*` variables:** Hub-enabled processes (hosted Hub, combo server, and workstation Hub) now refuse to start before opening the database if any Layer-1 `SCION_SERVER_*` environment variable is set (including canonical names, legacy aliases, map-section variables such as `SCION_SERVER_PROFILES_<name>_*`, and retired maintenance variables). The startup error and `scion server preflight` (`settings.layer1_server_env`) list every offending variable alongside its exact `SCION_SEED_*` replacement (or indicate **Web UI / Admin API only** where no seed form exists). Broker-only and `--role relay` processes do not fail; they log one `WARN` naming ignored Layer-1 variables, and broker-only processes continue to accept `SCION_SERVER_HUB_ENDPOINT` as the Hub URL to connect to.
+- **`--admin-emails` CLI flag:** Now acts as a seed input (ordered directly above `SCION_SEED_SERVER_HUB_ADMINEMAILS`, below `settings.yaml`, and never overriding a `managed` `access` row).
+- **Previously pinned `public_url` and `authorized_domains`:** Environment pins for `server.hub.public_url` and `server.auth.authorized_domains` have been removed. `SCION_SERVER_BASE_URL` / `--base-url` remains a Layer-0 process setting (OAuth redirect base and cookie `Secure` flag) and acts only as a fallback public URL when the database has no valid `endpoints.public_url`. **Action after upgrade:** if you previously relied on an environment variable to override a stale database value, check **Admin → Server Config → General** (`public_url`) and **Admin → Access Settings → Sign-in** (`authorized_domains`) after upgrading.
+- **Helm chart maintenance values removed:** `hub.adminMode` and `hub.maintenanceMessage` have been removed from the `scion-hub` Helm chart (chart rendering now fails with an actionable error if either key is set). Manage maintenance mode and banner text in **Admin → Maintenance** (or `PUT /api/v1/admin/maintenance`).
+- **Admin API & Web UI:** `GET /api/v1/admin/server-config` now reports only Layer-0 keys in `env_overrides` / `env_values` and removes `deprecated_env_keys` and `public_url_status.pinned_by`. All Layer-1 fields are editable in the Web UI (RBAC permitting).
+
+### Migration table
+
+| Before | After |
+| :--- | :--- |
+| `SCION_SERVER_HUB_ADMINEMAILS` | `SCION_SEED_SERVER_HUB_ADMINEMAILS` (initial seed only; managed in **Admin → Access Settings**) |
+| `SCION_SERVER_AUTH_AUTHORIZEDDOMAINS` | `SCION_SEED_SERVER_AUTH_AUTHORIZEDDOMAINS` (initial seed only; managed in **Admin → Access Settings**) |
+| `SCION_SERVER_AUTH_DEFAULTUSERROLE` | `SCION_SEED_SERVER_AUTH_DEFAULTUSERROLE` (initial seed only; managed in **Admin → Access Settings**) |
+| `SCION_SERVER_HUB_ENDPOINT` *(on Hub processes)* | `SCION_SEED_SERVER_HUB_ENDPOINT` (or `SCION_SERVER_BASE_URL` for Layer-0 web origin / fallback; broker-only processes still accept `SCION_SERVER_HUB_ENDPOINT`) |
+| `SCION_SERVER_<OTHER_LAYER1_KEY>` | `SCION_SEED_SERVER_<KEY>` (for `server.*` keys) or `SCION_SEED_<KEY>` (for top-level keys); see startup error / `scion server preflight` for exact names |
+| `SCION_SERVER_TELEMETRY_ENFORCED` / `telemetry.analytics_export.*` / `telemetry.trajectory.*` | **Web UI / Admin API only** (DB-only keys; no seed env variable) |
+| `SCION_SERVER_ADMIN_MODE`, `SCION_SERVER_MAINTENANCE_MESSAGE`, Helm `hub.adminMode` / `hub.maintenanceMessage` | **Admin → Maintenance** Web UI or `PUT /api/v1/admin/maintenance` (remove Helm values) |
+
+### Break-glass admin recovery
+
+When an operator is locked out of admin access or sign-in, use the direct-database break-glass CLI commands (see [Admin Settings — Break-glass Admin Recovery](/scion/reference/admin-settings/#break-glass-admin-recovery)):
+
+- **`scion admin promote --email <you> [--db <url>] [--config <path>]`** — promotes an existing signed-in user to admin with a protected `admin-api` binding that survives restarts even when `admin_emails` does not list them (and upgrades config-only `system-reconcile` admins to protected bindings).
+- **`scion admin settings reset --section access [--db <url>] [--config <path>]`** — deletes the `managed` `access` row from `hub_settings` so seed values (`settings.yaml` / `SCION_SEED_*`) apply on the next Hub restart when `authorized_domains` or `user_access_mode` blocks sign-in.
+
+No database schema migration or `DowngradeFloor` bump is required. See [Settings Precedence — Hub server settings](/scion/reference/settings-precedence/#hub-server-settings-strict-two-layer-model) and [Admin Settings Model](/scion/reference/admin-settings/).
+
 ## Hub pricing: startup check for snapshot-conflicting admin aliases
 
 - **Pricing snapshot upgrades vs. existing admin aliases:** When a Scion upgrade bundles a pricing snapshot that adds a `model_key` or `unpriceable_models` entry matching an existing Hub admin pricing alias, the stored pricing configuration becomes invalid on upgrade and pricing fails closed (`pricing_config_invalid`) until repaired. The Hub now checks stored admin aliases against the embedded pricing snapshots at startup and logs each conflicting alias (with its `alias`, `alias_id`, `model_key`, and reason) while allowing startup to complete so administrators can remove the conflicting alias or import a repaired configuration via `scion admin pricing export` / `scion admin pricing import`. See [Pricing Configuration Format (v1)](/scion/reference/pricing-config/).

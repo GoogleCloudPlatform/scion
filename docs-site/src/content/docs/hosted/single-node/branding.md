@@ -136,10 +136,9 @@ Navigate to **Admin > Branding** (`/admin/branding`) to configure branding inter
 - **Colors & Advanced Palette Overrides**:
   - Pick an `accent_color` to preview the generated 11-step (`50`–`950`) OKLCH primary ramp and live Light/Dark WCAG 2.1 AA contrast badges.
   - Expand **Advanced Palette Overrides** to edit individual `palette.light.*` and `palette.dark.*` semantic tokens (grouped by Surfaces, Text, and Borders & Primary Controls) and the five 50–950 shade scales (`primary`, `neutral`, `success`, `warning`, `danger`). Each token displays its live WCAG 2.1 AA contrast badge and a per-key reset control; each shade scale also provides a **Clear overrides** button. If the Hub returns a `422` validation error on a palette key, the relevant palette panel expands automatically with inline error messages.
-- **Dirty-Diff Saves, Resets, & Environment Overrides**:
+- **Dirty-Diff Saves & Resets**:
   - **Save Branding** sends only changed fields (deep-merged on the server, with modified shade-scale maps sent whole) with optimistic-locking revision checks (`409` prompts a reload) and applies changes live across the Hub without restarting.
   - Every customized field has a per-key reset button. **Reset All Branding** opens a confirmation dialog and deletes the managed database row (or clears all editable keys in file-backed mode).
-  - Keys locked by environment variables render read-only with their active value and are omitted from save payloads.
 
 ### Using the CLI (`scion hub settings`)
 

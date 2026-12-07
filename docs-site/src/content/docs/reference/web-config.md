@@ -35,7 +35,7 @@ These variables are required for standard user login in production.
 | `SCION_SERVER_OAUTH_WEB_GOOGLE_CLIENTSECRET` | Google OAuth 2.0 Client Secret. |
 | `SCION_SERVER_OAUTH_WEB_GITHUB_CLIENTID` | GitHub OAuth App Client ID. |
 | `SCION_SERVER_OAUTH_WEB_GITHUB_CLIENTSECRET` | GitHub OAuth App Client Secret. |
-| `SCION_SERVER_AUTH_AUTHORIZEDDOMAINS` | Comma-separated list of email domains allowed to sign in. |
+| `SCION_SEED_SERVER_AUTH_AUTHORIZEDDOMAINS` | Initial seed for the comma-separated list of email domains allowed to sign in (Layer-1 operational setting; managed in **Admin → Server Config** once saved). |
 
 #### External OIDC Login Provider
 Configure user login via an external OIDC provider (e.g. Okta, Keycloak) in the `server.oidc_login` section of `settings.yaml` (`enabled`, `display_name`, `issuer_url`, `client_id`, `client_secret`, `scopes`). See [Authentication](/scion/hosted/single-node/auth/) for an example.
