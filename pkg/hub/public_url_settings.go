@@ -64,16 +64,12 @@ type PublicURLStatus struct {
 	// Source is where Effective came from: "env", "flag", "database",
 	// "file", or a fallback label such as "localhost".
 	Source string `json:"source"`
-	// PinnedBy names the operator setting that pins the endpoint
-	// (SCION_SERVER_HUB_ENDPOINT, --base-url or SCION_SERVER_BASE_URL), or
-	// "" when none does. When set, the field is read-only in the admin UI.
-	PinnedBy string `json:"pinned_by,omitempty"`
 }
 
 // publicURLStatus returns the startup resolution of the hub endpoint.
 func (s *Server) publicURLStatus() *PublicURLStatus {
 	e := s.HubEndpoints()
-	return &PublicURLStatus{Effective: e.Public, Source: e.PublicSource, PinnedBy: e.Pin}
+	return &PublicURLStatus{Effective: e.Public, Source: e.PublicSource}
 }
 
 // storedManagedPublicURL returns the public_url an admin saved in the

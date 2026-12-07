@@ -29,14 +29,14 @@ import (
 // env_values; a super-admin and a hub.config.read holder get it.
 func TestServerConfigGET_EnvValuesRequireHubConfigRead(t *testing.T) {
 	const path = "/api/v1/admin/server-config"
-	const key = "server.auth.authorized_domains"
+	const key = "server.hub.host"
 	srv, s := testServerWithOps(t, nil)
 	ops := srv.GetOperationalSettings()
 	if ops == nil {
 		t.Fatal("test server has no operational settings")
 	}
-	// This node's environment sets one key.
-	ops.envKoanf = newEnvKoanf(t, map[string]any{key: []any{"env.example"}})
+	// This node's environment sets one Layer-0 key.
+	ops.envKoanf = newEnvKoanf(t, map[string]any{key: "env.example"})
 	ops.envOverrides = map[string]bool{key: true}
 
 	reader := createTestUser(t, s, "envval-reader", "envval-reader@test.com")

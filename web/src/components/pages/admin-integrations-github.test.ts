@@ -550,9 +550,7 @@ describe('scion-admin-github-app-config', () => {
       return jsonResponse(LOADED_APP);
     });
 
-    await vi.waitFor(() => {
-      expect(query(element!, '.env-badge')).not.toBeNull();
-    });
+    expect(query(element, '.env-badge')).toBeNull();
     expect(query(element, '.read-only-value')).toBeNull();
     expect(query(element, 'sl-input[inputmode="numeric"]')).not.toBeNull();
 
@@ -567,7 +565,7 @@ describe('scion-admin-github-app-config', () => {
     { name: 'workstation DB (layer0_editable: true)', settings_tier: 'db', layer0_editable: true },
     { name: 'file tier (settings_tier: file)', settings_tier: 'file', layer0_editable: false },
   ] as const) {
-    it(`R1/R3(a): ${tierCase.name} with env_overrides renders App ID read-only with env badge and omits app_id on save`, async () => {
+    it(`R1/R3(a): ${tierCase.name} ignores env_overrides for Layer-1 App ID and sends app_id on save`, async () => {
       const puts: Array<Record<string, unknown>> = [];
       element = await mount((url, init) => {
         const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
@@ -594,22 +592,15 @@ describe('scion-admin-github-app-config', () => {
         return jsonResponse(LOADED_APP);
       });
 
-      await vi.waitFor(() => {
-        expect(query(element!, '.read-only-value.env-value-primary')).not.toBeNull();
-      });
-      expect(query(element, '.read-only-value.env-value-primary')?.textContent?.trim()).toBe(
-        '999999'
-      );
-      expect(query(element, '.env-badge')?.textContent).toContain('Overridden by environment');
-      expect(query(element, '.read-only-badge')?.textContent).toContain(
-        'Set via environment variable'
-      );
+      expect(query(element, '.read-only-value')).toBeNull();
+      expect(query(element, '.env-badge')).toBeNull();
+      expect(query(element, 'sl-input[inputmode="numeric"]')).not.toBeNull();
 
       saveButton(element).click();
       await vi.waitFor(() => {
         expect(puts).toHaveLength(1);
       });
-      expect('app_id' in puts[0]!).toBe(false);
+      expect(puts[0]!.app_id).toBe(123);
       expect(puts[0]!.api_base_url).toBe('https://ghe.example.com/api/v3');
     });
   }
@@ -632,12 +623,12 @@ describe('scion-admin-github-app-config', () => {
       updateComplete: Promise<boolean>;
     };
     const proto = Object.getPrototypeOf(el);
-    const spy = vi.spyOn(proto, 'readOnlyReason');
+    const spy = vi.spyOn(proto, 'renderFieldValue');
     el.requestUpdate();
     await el.updateComplete;
     const shown = new Set<string>();
-    spy.mock.calls.forEach((call, i) => {
-      if (spy.mock.results[i]?.value === null) shown.add(call[0] as string);
+    spy.mock.calls.forEach((call) => {
+      shown.add(call[0] as string);
     });
     spy.mockRestore();
 

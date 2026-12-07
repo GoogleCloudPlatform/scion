@@ -24,37 +24,38 @@ import (
 	"github.com/knadh/koanf/v2"
 )
 
-// TestSeedEquivalentRoundTrip verifies that every SeedEquivalent produced by
-// DetectDeprecatedServerEnv maps back through LoadSeedEnvKoanf to the original
-// KoanfKey. This catches prefix mismatches — e.g. SCION_SEED_SERVER_ being
+// TestSeedEquivalentRoundTrip verifies that every SeedName produced by
+// config.Layer1ServerEnv maps back through LoadSeedEnvKoanf to the original
+// Path. This catches prefix mismatches — e.g. SCION_SEED_SERVER_ being
 // used for non-server.* keys like telemetry.enabled (which would map to
 // server.telemetry.enabled instead of telemetry.enabled).
 func TestSeedEquivalentRoundTrip(t *testing.T) {
-	// Build a koanf with a mix of server.* and non-server.* Layer-1 keys.
-	k := koanf.New(".")
-	_ = k.Load(confmap.Provider(map[string]interface{}{
-		"server.hub.admin_emails":      []string{"admin@test.com"},
-		"server.auth.user_access_mode": "invite",
-		"server.hub.public_url":        "https://hub.test.com",
-		"telemetry.enabled":            true,
-		"default_max_turns":            100,
-		"image_registry":               "gcr.io/test",
-	}, "."), nil)
-
-	deprecated := opsettings.DetectDeprecatedServerEnv(k)
-	if len(deprecated) == 0 {
-		t.Fatal("expected deprecated vars for round-trip test")
+	environ := []string{
+		"SCION_SERVER_HUB_ADMINEMAILS=admin@test.com",
+		"SCION_SERVER_AUTH_USERACCESSMODE=invite",
+		"SCION_SERVER_HUB_ENDPOINT=https://hub.test.com",
+		"SCION_SERVER_TELEMETRY_ENABLED=true",
+		"SCION_SERVER_DEFAULTMAXTURNS=100",
+		"SCION_SERVER_IMAGEREGISTRY=gcr.io/test",
 	}
 
-	for _, d := range deprecated {
-		d := d
-		t.Run(d.KoanfKey, func(t *testing.T) {
-			t.Setenv(d.SeedEquivalent, "test-value")
+	violations := config.Layer1ServerEnv(environ, opsettings.IsLayer1Key, opsettings.IsSeedableKey)
+	if len(violations) != len(environ) {
+		t.Fatalf("expected %d violations for round-trip test, got %d: %+v", len(environ), len(violations), violations)
+	}
+
+	for _, v := range violations {
+		v := v
+		t.Run(v.Path, func(t *testing.T) {
+			if v.SeedName == "" {
+				t.Fatalf("expected non-empty SeedName for %s (%s)", v.Name, v.Path)
+			}
+			t.Setenv(v.SeedName, "test-value")
 			seedK := config.LoadSeedEnvKoanf()
 
-			if !seedK.Exists(d.KoanfKey) {
-				t.Errorf("SeedEquivalent round-trip failed:\n  SeedEquivalent: %s\n  expected key:   %s\n  actual keys:    %v",
-					d.SeedEquivalent, d.KoanfKey, seedK.Keys())
+			if !seedK.Exists(v.Path) {
+				t.Errorf("SeedName round-trip failed:\n  SeedName:      %s\n  expected key:  %s\n  actual keys:   %v",
+					v.SeedName, v.Path, seedK.Keys())
 			}
 		})
 	}
@@ -63,19 +64,18 @@ func TestSeedEquivalentRoundTrip(t *testing.T) {
 // TestSeedEquivalentRoundTrip_TelemetrySpecific is a focused test for
 // telemetry.enabled, the specific key that triggered the B2 fix.
 func TestSeedEquivalentRoundTrip_TelemetrySpecific(t *testing.T) {
-	k := koanf.New(".")
-	_ = k.Load(confmap.Provider(map[string]interface{}{
-		"telemetry.enabled": true,
-	}, "."), nil)
-
-	deprecated := opsettings.DetectDeprecatedServerEnv(k)
-	if len(deprecated) != 1 {
-		t.Fatalf("expected 1 deprecated var for telemetry.enabled, got %d", len(deprecated))
+	violations := config.Layer1ServerEnv(
+		[]string{"SCION_SERVER_TELEMETRY_ENABLED=true"},
+		opsettings.IsLayer1Key,
+		opsettings.IsSeedableKey,
+	)
+	if len(violations) != 1 {
+		t.Fatalf("expected 1 violation for telemetry.enabled, got %d", len(violations))
 	}
 
-	d := deprecated[0]
-	if d.SeedEquivalent != "SCION_SEED_TELEMETRY_ENABLED" {
-		t.Fatalf("expected SeedEquivalent SCION_SEED_TELEMETRY_ENABLED, got %q", d.SeedEquivalent)
+	v := violations[0]
+	if v.SeedName != "SCION_SEED_TELEMETRY_ENABLED" {
+		t.Fatalf("expected SeedName SCION_SEED_TELEMETRY_ENABLED, got %q", v.SeedName)
 	}
 
 	t.Setenv("SCION_SEED_TELEMETRY_ENABLED", "true")

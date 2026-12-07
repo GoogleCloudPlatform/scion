@@ -436,11 +436,10 @@ describe('scion-page-admin-branding', () => {
     });
     element = await mountPage(handler);
 
-    expect(query(element, '[data-field="name"]')).toBeNull();
-    expect(element.shadowRoot?.textContent).toContain('Env Locked Name');
-    expect(element.shadowRoot?.textContent).toContain('Set via environment variable');
+    // Branding is Layer-1: fields stay editable regardless of env_overrides/env_values
+    expect(query(element, '[data-field="name"]')).not.toBeNull();
+    expect(element.shadowRoot?.textContent).not.toContain('Set via environment variable');
 
-    // Edit an unlocked field and save: env-locked 'name' must be omitted from PUT
     const subtitleInput = query<HTMLInputElement>(element, '[data-field="subtitle"]')!;
     subtitleInput.value = 'Updated Subtitle';
     subtitleInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
@@ -724,15 +723,13 @@ describe('scion-page-admin-branding', () => {
     });
     element = await mountPage(handler);
 
+    // Branding palette is Layer-1: stays editable regardless of env_overrides/env_values
     const paletteEditor = query<HTMLElement>(element, 'scion-branding-palette-editor')!;
     expect(
       paletteEditor.shadowRoot?.querySelector('[data-palette-field="light.primary"]')
-    ).toBeNull();
-    expect(
-      paletteEditor.shadowRoot?.querySelector('[data-palette-token="light.primary"]')?.textContent
-    ).toContain('#0f766e');
+    ).not.toBeNull();
 
-    // Edit unlocked palette.light.bg and save
+    // Edit palette.light.bg and save
     const bgInput = paletteEditor.shadowRoot!.querySelector<HTMLInputElement>(
       '[data-palette-field="light.bg"]'
     )!;

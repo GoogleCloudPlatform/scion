@@ -175,18 +175,7 @@ describe('Server Config running values and effective GCP identity mode', () => {
     ]);
   });
 
-  it('#3071: an env mode of assign in effect shows the account field although the stored mode is empty', async () => {
-    const el = await createPage(
-      makeConfig({
-        settings_tier: 'file',
-        env_overrides: ['default_gcp_identity_mode'],
-        env_values: { default_gcp_identity_mode: { value: 'assign', in_effect: true } },
-      })
-    );
-    expect(fieldByLabel(el, GCP_SA_LABEL)).toBeDefined();
-  });
-
-  it('#3071: an env mode of block in effect hides the account field although the stored mode is assign', async () => {
+  it('ignores env_values for Layer-1 default_gcp_identity_mode and uses stored mode', async () => {
     const el = await createPage(
       makeConfig({
         settings_tier: 'file',
@@ -196,18 +185,7 @@ describe('Server Config running values and effective GCP identity mode', () => {
         env_values: { default_gcp_identity_mode: { value: 'block', in_effect: true } },
       })
     );
-    expect(fieldByLabel(el, GCP_SA_LABEL)).toBeUndefined();
-  });
-
-  it('#3071: an env mode not in effect (saved value wins) leaves the stored mode in charge', async () => {
-    const el = await createPage(
-      makeConfig({
-        settings_tier: 'db',
-        env_overrides: ['default_gcp_identity_mode'],
-        env_values: { default_gcp_identity_mode: { value: 'assign', in_effect: false } },
-      })
-    );
-    expect(fieldByLabel(el, GCP_SA_LABEL)).toBeUndefined();
+    expect(fieldByLabel(el, GCP_SA_LABEL)).toBeDefined();
   });
 
   it('#3071: a stored mode of assign shows the account field with no env value (control)', async () => {

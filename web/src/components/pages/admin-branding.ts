@@ -51,19 +51,6 @@ import {
   settingsErrorStyles,
 } from '../shared/settings-error-views.js';
 import {
-  envBadgeStyles,
-  readOnlyFieldStyles,
-  renderEnvBadge,
-  renderEnvLockBadge,
-  renderKeysEnvBadge,
-} from '../shared/env-badge-views.js';
-import {
-  type EnvKeyValue,
-  envValueFor,
-  formatEnvValue,
-  hasInEffect,
-} from './admin-server-config-env-values.js';
-import {
   ASSET_SLOTS,
   BRANDING_KOANF_PREFIX,
   CUSTOM_FONT_SENTINEL,
@@ -122,9 +109,6 @@ import type {
   PaletteSemanticChangeDetail,
 } from './admin-branding-palette.js';
 
-/** Primary value of an env-locked field whose environment value GET does not report. */
-export const ENV_VALUE_NOT_REPORTED = 'Environment value not reported';
-
 interface SectionMetadataInfo {
   source?: string;
   revision?: number;
@@ -140,8 +124,6 @@ interface ServerConfigBrandingResponse {
     };
   };
   settings_tier?: 'db' | 'file';
-  env_overrides?: string[];
-  env_values?: Record<string, EnvKeyValue>;
   section_metadata?: Record<string, SectionMetadataInfo>;
 }
 
@@ -181,8 +163,6 @@ export class ScionPageAdminBranding extends LitElement {
   @state() private customFontMode = false;
 
   @state() private settingsTier: 'db' | 'file' | undefined = undefined;
-  @state() private envOverrides: string[] = [];
-  @state() private envValues: Record<string, EnvKeyValue> = {};
   @state() private sectionMetadata: SectionMetadataInfo | null = null;
 
   @state() private resetDialogOpen = false;
@@ -197,8 +177,6 @@ export class ScionPageAdminBranding extends LitElement {
     ${keyboardSafeDialogStyles}
 
     ${settingsErrorStyles}
-    ${envBadgeStyles}
-    ${readOnlyFieldStyles}
 
     :host {
       display: block;
@@ -904,8 +882,6 @@ export class ScionPageAdminBranding extends LitElement {
       this.customFontMode = !isCuratedOrBuiltinFont(loaded.font_sans);
 
       this.settingsTier = data.settings_tier;
-      this.envOverrides = data.env_overrides ?? [];
-      this.envValues = data.env_values ?? {};
       this.sectionMetadata = data.section_metadata?.branding ?? null;
       this.brandingRevision =
         data.settings_tier === 'db'
@@ -917,68 +893,6 @@ export class ScionPageAdminBranding extends LitElement {
     } finally {
       this.loading = false;
     }
-  }
-
-  // --- Env Override Helpers ---
-
-  private envLocked(relPath: string): boolean {
-    const key = `${BRANDING_KOANF_PREFIX}.${relPath}`;
-    if (!this.envOverrides.includes(key)) return false;
-    const found = envValueFor(this.envValues, [key]);
-    if (found && hasInEffect(found.ev)) return found.ev.in_effect;
-    return this.settingsTier !== 'db';
-  }
-
-  private envLockedSet(): Set<string> {
-    const locked = new Set<string>();
-    const allRelPaths = [
-      'name',
-      'short_name',
-      'subtitle',
-      'attribution',
-      'corners',
-      'font_sans',
-      'accent_color',
-      ...ASSET_SLOTS.map((s) => s.key),
-      'palette',
-      'palette.light',
-      'palette.dark',
-      ...SEMANTIC_KEYS.map((k) => `palette.light.${k}`),
-      ...SEMANTIC_KEYS.map((k) => `palette.dark.${k}`),
-      ...SCALE_NAMES.map((s) => `palette.${s}`),
-      ...SCALE_NAMES.flatMap((s) => SCALE_STEPS.map((st) => `palette.${s}.${st}`)),
-    ];
-    for (const rel of allRelPaths) {
-      if (this.envLocked(rel)) {
-        locked.add(`${BRANDING_KOANF_PREFIX}.${rel}`);
-      }
-    }
-    return locked;
-  }
-
-  private renderFieldWithEnv(
-    relPath: string,
-    storedDisplay: string,
-    control: TemplateResult
-  ): TemplateResult {
-    const key = `${BRANDING_KOANF_PREFIX}.${relPath}`;
-    if (this.envLocked(relPath)) {
-      const found = envValueFor(this.envValues, [key]);
-      const ev = found?.ev;
-      return html`
-        <div>${renderEnvLockBadge()} ${renderEnvBadge()}</div>
-        <span class="read-only-value env-value-primary"
-          >${ev ? formatEnvValue(ev) || '—' : ENV_VALUE_NOT_REPORTED}</span
-        >
-        ${ev?.saved_differs
-          ? html`<span class="hint env-value-saved"
-              >${this.settingsTier === 'db' ? 'Saved value' : 'settings.yaml value'}, not in effect
-              on this node: <code>${storedDisplay || '—'}</code></span
-            >`
-          : nothing}
-      `;
-    }
-    return html`${renderKeysEnvBadge(this.envOverrides, this.envValues, [key])}${control}`;
   }
 
   private fieldErrors(relPath: string): string[] {
@@ -1081,7 +995,7 @@ export class ScionPageAdminBranding extends LitElement {
     this.successMessage = null;
     this.autoOpenErrorScales = new Set();
 
-    const lockedSet = this.envLockedSet();
+    const lockedSet = new Set<string>();
     const clientErrs = this.clientFieldErrors(lockedSet);
     if (Object.keys(clientErrs).length > 0) {
       return;
@@ -1174,7 +1088,7 @@ export class ScionPageAdminBranding extends LitElement {
       let res: Response;
       if (this.settingsTier === 'file') {
         const clearPayload = buildFileModeResetPayload(
-          this.envLockedSet(),
+          new Set<string>(),
           hasPaletteFormOverrides(this.baseline.palette)
         );
         res = await apiFetch('/api/v1/admin/server-config', {
@@ -1355,11 +1269,10 @@ export class ScionPageAdminBranding extends LitElement {
   private renderAssetSlot(slot: AssetSlotDef, clientErrs: Record<string, string>): TemplateResult {
     const value = getSlotValue(this.draft, slot);
     const dataInfo = parseDataUriInfo(value);
-    const locked = this.envLocked(slot.key);
     const uploadErr = this.slotUploadErrors[slot.key];
     const urlErr = clientErrs[slot.key];
     const serverErrs = this.fieldErrors(slot.key);
-    const disabled = !this.canEdit || this.saving || locked;
+    const disabled = !this.canEdit || this.saving;
 
     const previewSrc = value && !urlErr ? value : '';
     const preview =
@@ -1477,11 +1390,9 @@ export class ScionPageAdminBranding extends LitElement {
                 ? html`<span class="dimension-hint">${slot.dimensionHint}</span>`
                 : nothing}
             </span>
-            ${this.renderPerKeyReset(slot.label, value !== '' && !locked, () =>
-              this.updateSlot(slot, '')
-            )}
+            ${this.renderPerKeyReset(slot.label, value !== '', () => this.updateSlot(slot, ''))}
           </div>
-          ${this.renderFieldWithEnv(slot.key, value, control)}
+          ${control}
           <span class="hint">${slot.hint}</span>
           ${uploadErr
             ? html`<span class="field-error" data-client-error=${slot.key}>${uploadErr}</span>`
@@ -1611,7 +1522,7 @@ export class ScionPageAdminBranding extends LitElement {
       `;
     }
 
-    const lockedSet = this.envLockedSet();
+    const lockedSet = new Set<string>();
     const dirty = isBrandingDirty(this.draft, this.baseline, lockedSet);
     const clientErrs = this.clientFieldErrors(lockedSet);
     const hasClientErrs = Object.keys(clientErrs).length > 0;
@@ -1726,29 +1637,21 @@ export class ScionPageAdminBranding extends LitElement {
           <div class="form-field">
             <div class="field-label-row">
               <span class="field-label-text">Product Name</span>
-              ${this.renderPerKeyReset(
-                'Product Name',
-                this.draft.name !== '' && !this.envLocked('name'),
-                () => this.updateField('name', '')
+              ${this.renderPerKeyReset('Product Name', this.draft.name !== '', () =>
+                this.updateField('name', '')
               )}
             </div>
-            ${this.renderFieldWithEnv(
-              'name',
-              this.draft.name,
-              html`
-                <sl-input
-                  class="sr-control-label"
-                  label="Product Name"
-                  data-field="name"
-                  .value=${this.draft.name}
-                  placeholder="Scion"
-                  maxlength=${MAX_BRAND_NAME_RUNES}
-                  ?disabled=${!this.canEdit || this.saving}
-                  @sl-input=${(e: Event) =>
-                    this.updateField('name', (e.target as HTMLInputElement).value)}
-                ></sl-input>
-              `
-            )}
+            <sl-input
+              class="sr-control-label"
+              label="Product Name"
+              data-field="name"
+              .value=${this.draft.name}
+              placeholder="Scion"
+              maxlength=${MAX_BRAND_NAME_RUNES}
+              ?disabled=${!this.canEdit || this.saving}
+              @sl-input=${(e: Event) =>
+                this.updateField('name', (e.target as HTMLInputElement).value)}
+            ></sl-input>
             <span class="hint"
               >1–64 characters. Shown in the sidebar, header, and browser tab title.</span
             >
@@ -1758,29 +1661,21 @@ export class ScionPageAdminBranding extends LitElement {
           <div class="form-field">
             <div class="field-label-row">
               <span class="field-label-text">Short Name</span>
-              ${this.renderPerKeyReset(
-                'Short Name',
-                this.draft.short_name !== '' && !this.envLocked('short_name'),
-                () => this.updateField('short_name', '')
+              ${this.renderPerKeyReset('Short Name', this.draft.short_name !== '', () =>
+                this.updateField('short_name', '')
               )}
             </div>
-            ${this.renderFieldWithEnv(
-              'short_name',
-              this.draft.short_name,
-              html`
-                <sl-input
-                  class="sr-control-label"
-                  label="Short Name"
-                  data-field="short_name"
-                  .value=${this.draft.short_name}
-                  placeholder=${this.draft.name || 'Scion'}
-                  maxlength=${MAX_BRAND_SHORT_NAME_RUNES}
-                  ?disabled=${!this.canEdit || this.saving}
-                  @sl-input=${(e: Event) =>
-                    this.updateField('short_name', (e.target as HTMLInputElement).value)}
-                ></sl-input>
-              `
-            )}
+            <sl-input
+              class="sr-control-label"
+              label="Short Name"
+              data-field="short_name"
+              .value=${this.draft.short_name}
+              placeholder=${this.draft.name || 'Scion'}
+              maxlength=${MAX_BRAND_SHORT_NAME_RUNES}
+              ?disabled=${!this.canEdit || this.saving}
+              @sl-input=${(e: Event) =>
+                this.updateField('short_name', (e.target as HTMLInputElement).value)}
+            ></sl-input>
             <span class="hint"
               >1–24 characters. Used in the PWA manifest; defaults to Product Name.</span
             >
@@ -1790,29 +1685,21 @@ export class ScionPageAdminBranding extends LitElement {
           <div class="form-field full-width">
             <div class="field-label-row">
               <span class="field-label-text">Subtitle</span>
-              ${this.renderPerKeyReset(
-                'Subtitle',
-                this.draft.subtitle !== '' && !this.envLocked('subtitle'),
-                () => this.updateField('subtitle', '')
+              ${this.renderPerKeyReset('Subtitle', this.draft.subtitle !== '', () =>
+                this.updateField('subtitle', '')
               )}
             </div>
-            ${this.renderFieldWithEnv(
-              'subtitle',
-              this.draft.subtitle,
-              html`
-                <sl-input
-                  class="sr-control-label"
-                  label="Subtitle"
-                  data-field="subtitle"
-                  .value=${this.draft.subtitle}
-                  placeholder="Optional tagline"
-                  maxlength=${MAX_BRAND_SUBTITLE_RUNES}
-                  ?disabled=${!this.canEdit || this.saving}
-                  @sl-input=${(e: Event) =>
-                    this.updateField('subtitle', (e.target as HTMLInputElement).value)}
-                ></sl-input>
-              `
-            )}
+            <sl-input
+              class="sr-control-label"
+              label="Subtitle"
+              data-field="subtitle"
+              .value=${this.draft.subtitle}
+              placeholder="Optional tagline"
+              maxlength=${MAX_BRAND_SUBTITLE_RUNES}
+              ?disabled=${!this.canEdit || this.saving}
+              @sl-input=${(e: Event) =>
+                this.updateField('subtitle', (e.target as HTMLInputElement).value)}
+            ></sl-input>
             <span class="hint">
               Up to 80 characters. The stock tagline is hidden when Product Name is customized and
               Subtitle is empty.
@@ -1825,34 +1712,28 @@ export class ScionPageAdminBranding extends LitElement {
               <span class="field-label-text">Scion Attribution</span>
               ${this.renderPerKeyReset(
                 'Scion Attribution',
-                this.draft.attribution !== 'shown' && !this.envLocked('attribution'),
+                this.draft.attribution !== 'shown',
                 () => this.updateField('attribution', 'shown')
               )}
             </div>
-            ${this.renderFieldWithEnv(
-              'attribution',
-              this.draft.attribution,
-              html`
-                <sl-radio-group
-                  class="sr-control-label"
-                  label="Scion Attribution"
-                  data-field="attribution"
-                  .value=${this.draft.attribution}
-                  @sl-change=${(e: Event) =>
-                    this.updateField(
-                      'attribution',
-                      (e.target as HTMLInputElement).value === 'hidden' ? 'hidden' : 'shown'
-                    )}
-                >
-                  <sl-radio-button value="shown" ?disabled=${!this.canEdit || this.saving}>
-                    Shown
-                  </sl-radio-button>
-                  <sl-radio-button value="hidden" ?disabled=${!this.canEdit || this.saving}>
-                    Hidden
-                  </sl-radio-button>
-                </sl-radio-group>
-              `
-            )}
+            <sl-radio-group
+              class="sr-control-label"
+              label="Scion Attribution"
+              data-field="attribution"
+              .value=${this.draft.attribution}
+              @sl-change=${(e: Event) =>
+                this.updateField(
+                  'attribution',
+                  (e.target as HTMLInputElement).value === 'hidden' ? 'hidden' : 'shown'
+                )}
+            >
+              <sl-radio-button value="shown" ?disabled=${!this.canEdit || this.saving}>
+                Shown
+              </sl-radio-button>
+              <sl-radio-button value="hidden" ?disabled=${!this.canEdit || this.saving}>
+                Hidden
+              </sl-radio-button>
+            </sl-radio-group>
             <span class="hint">
               Shown on login, invite, status pages, and expanded sidebar footers when custom
               branding is active.
@@ -1872,42 +1753,30 @@ export class ScionPageAdminBranding extends LitElement {
           <div class="form-field">
             <div class="field-label-row">
               <span class="field-label-text">Corner Style</span>
-              ${this.renderPerKeyReset(
-                'Corner Style',
-                this.draft.corners !== 'default' && !this.envLocked('corners'),
-                () => this.updateField('corners', 'default')
+              ${this.renderPerKeyReset('Corner Style', this.draft.corners !== 'default', () =>
+                this.updateField('corners', 'default')
               )}
             </div>
-            ${this.renderFieldWithEnv(
-              'corners',
-              this.draft.corners,
-              html`
-                <sl-radio-group
-                  class="sr-control-label"
-                  label="Corner Style"
-                  data-field="corners"
-                  .value=${this.draft.corners}
-                  @sl-change=${(e: Event) => {
-                    const v = (e.target as HTMLInputElement).value;
-                    this.updateField('corners', v === 'square' || v === 'rounded' ? v : 'default');
-                  }}
-                >
-                  <sl-radio-button value="default" ?disabled=${!this.canEdit || this.saving}>
-                    <span class="corner-option">
-                      ${this.renderCornerGlyph('default')} Default
-                    </span>
-                  </sl-radio-button>
-                  <sl-radio-button value="square" ?disabled=${!this.canEdit || this.saving}>
-                    <span class="corner-option"> ${this.renderCornerGlyph('square')} Square </span>
-                  </sl-radio-button>
-                  <sl-radio-button value="rounded" ?disabled=${!this.canEdit || this.saving}>
-                    <span class="corner-option">
-                      ${this.renderCornerGlyph('rounded')} Rounded
-                    </span>
-                  </sl-radio-button>
-                </sl-radio-group>
-              `
-            )}
+            <sl-radio-group
+              class="sr-control-label"
+              label="Corner Style"
+              data-field="corners"
+              .value=${this.draft.corners}
+              @sl-change=${(e: Event) => {
+                const v = (e.target as HTMLInputElement).value;
+                this.updateField('corners', v === 'square' || v === 'rounded' ? v : 'default');
+              }}
+            >
+              <sl-radio-button value="default" ?disabled=${!this.canEdit || this.saving}>
+                <span class="corner-option"> ${this.renderCornerGlyph('default')} Default </span>
+              </sl-radio-button>
+              <sl-radio-button value="square" ?disabled=${!this.canEdit || this.saving}>
+                <span class="corner-option"> ${this.renderCornerGlyph('square')} Square </span>
+              </sl-radio-button>
+              <sl-radio-button value="rounded" ?disabled=${!this.canEdit || this.saving}>
+                <span class="corner-option"> ${this.renderCornerGlyph('rounded')} Rounded </span>
+              </sl-radio-button>
+            </sl-radio-group>
             <span class="hint">
               Adjusts cards, buttons, inputs, and dialogs. Pill badges and circular avatars remain
               rounded.
@@ -1920,51 +1789,43 @@ export class ScionPageAdminBranding extends LitElement {
               <span class="field-label-text">Sans-Serif Font</span>
               ${this.renderPerKeyReset(
                 'Sans-Serif Font',
-                this.draft.font_sans !== 'default' &&
-                  this.draft.font_sans !== '' &&
-                  !this.envLocked('font_sans'),
+                this.draft.font_sans !== 'default' && this.draft.font_sans !== '',
                 () => {
                   this.customFontMode = false;
                   this.updateField('font_sans', 'default');
                 }
               )}
             </div>
-            ${this.renderFieldWithEnv(
-              'font_sans',
-              this.draft.font_sans,
-              html`
-                <sl-select
-                  class="sr-control-label"
-                  label="Sans-Serif Font"
-                  data-field="font_sans_select"
-                  .value=${fontSelectValue}
-                  hoist
-                  ?disabled=${!this.canEdit || this.saving}
-                  @sl-change=${(e: Event) =>
-                    this.handleFontSelectChange((e.target as HTMLSelectElement).value)}
-                >
-                  ${FONT_SANS_OPTIONS.map(
-                    (opt) => html`<sl-option value=${opt.value}>${opt.label}</sl-option>`
-                  )}
-                  <sl-option value=${CUSTOM_FONT_SENTINEL}>Custom Google Font…</sl-option>
-                </sl-select>
-                ${this.customFontMode
-                  ? html`
-                      <sl-input
-                        class="sr-control-label custom-font-input"
-                        label="Custom Google Font family"
-                        data-field="font_sans_custom"
-                        .value=${this.draft.font_sans}
-                        placeholder="e.g. Lato, Open Sans, Work Sans"
-                        maxlength="64"
-                        ?disabled=${!this.canEdit || this.saving}
-                        @sl-input=${(e: Event) =>
-                          this.updateField('font_sans', (e.target as HTMLInputElement).value)}
-                      ></sl-input>
-                    `
-                  : nothing}
-              `
-            )}
+            <sl-select
+              class="sr-control-label"
+              label="Sans-Serif Font"
+              data-field="font_sans_select"
+              .value=${fontSelectValue}
+              hoist
+              ?disabled=${!this.canEdit || this.saving}
+              @sl-change=${(e: Event) =>
+                this.handleFontSelectChange((e.target as HTMLSelectElement).value)}
+            >
+              ${FONT_SANS_OPTIONS.map(
+                (opt) => html`<sl-option value=${opt.value}>${opt.label}</sl-option>`
+              )}
+              <sl-option value=${CUSTOM_FONT_SENTINEL}>Custom Google Font…</sl-option>
+            </sl-select>
+            ${this.customFontMode
+              ? html`
+                  <sl-input
+                    class="sr-control-label custom-font-input"
+                    label="Custom Google Font family"
+                    data-field="font_sans_custom"
+                    .value=${this.draft.font_sans}
+                    placeholder="e.g. Lato, Open Sans, Work Sans"
+                    maxlength="64"
+                    ?disabled=${!this.canEdit || this.saving}
+                    @sl-input=${(e: Event) =>
+                      this.updateField('font_sans', (e.target as HTMLInputElement).value)}
+                  ></sl-input>
+                `
+              : nothing}
             <span class="hint">
               Use "System OS Sans" for air-gapped environments (no external CDN). Monospace
               (JetBrains Mono) stays fixed.
@@ -2024,40 +1885,32 @@ export class ScionPageAdminBranding extends LitElement {
         <div class="form-field">
           <div class="field-label-row">
             <span class="field-label-text">Accent Color</span>
-            ${this.renderPerKeyReset(
-              'Accent Color',
-              this.draft.accent_color !== '' && !this.envLocked('accent_color'),
-              () => this.updateField('accent_color', '')
+            ${this.renderPerKeyReset('Accent Color', this.draft.accent_color !== '', () =>
+              this.updateField('accent_color', '')
             )}
           </div>
-          ${this.renderFieldWithEnv(
-            'accent_color',
-            this.draft.accent_color,
-            html`
-              <div class="color-input-row">
-                <input
-                  type="color"
-                  class="color-picker-native"
-                  aria-label="Accent color picker"
-                  .value=${accentPickerVal}
-                  ?disabled=${!this.canEdit || this.saving}
-                  @input=${(e: Event) =>
-                    this.updateField('accent_color', (e.target as HTMLInputElement).value)}
-                />
-                <sl-input
-                  class="sr-control-label"
-                  label="Accent Color"
-                  data-field="accent_color"
-                  .value=${this.draft.accent_color}
-                  placeholder=${DEFAULT_ACCENT_PICKER_COLOR}
-                  maxlength="7"
-                  ?disabled=${!this.canEdit || this.saving}
-                  @sl-input=${(e: Event) =>
-                    this.updateField('accent_color', (e.target as HTMLInputElement).value)}
-                ></sl-input>
-              </div>
-            `
-          )}
+          <div class="color-input-row">
+            <input
+              type="color"
+              class="color-picker-native"
+              aria-label="Accent color picker"
+              .value=${accentPickerVal}
+              ?disabled=${!this.canEdit || this.saving}
+              @input=${(e: Event) =>
+                this.updateField('accent_color', (e.target as HTMLInputElement).value)}
+            />
+            <sl-input
+              class="sr-control-label"
+              label="Accent Color"
+              data-field="accent_color"
+              .value=${this.draft.accent_color}
+              placeholder=${DEFAULT_ACCENT_PICKER_COLOR}
+              maxlength="7"
+              ?disabled=${!this.canEdit || this.saving}
+              @sl-input=${(e: Event) =>
+                this.updateField('accent_color', (e.target as HTMLInputElement).value)}
+            ></sl-input>
+          </div>
           <span class="hint">
             Hex color in <code>#RRGGBB</code> format. Generates a WCAG 2.1 AA compliant primary
             color ramp for both light and dark modes on save.
@@ -2079,10 +1932,6 @@ export class ScionPageAdminBranding extends LitElement {
           .errorScales=${this.autoOpenErrorScales}
           .serverFieldErrors=${this.paletteServerErrors()}
           .clientErrors=${clientErrs}
-          .envLockedKeys=${lockedSet}
-          .envOverrides=${this.envOverrides}
-          .envValues=${this.envValues}
-          .settingsTier=${this.settingsTier}
           @palette-semantic-change=${(e: CustomEvent<PaletteSemanticChangeDetail>) =>
             this.updatePaletteSemantic(e.detail.mode, e.detail.key, e.detail.value)}
           @palette-scale-change=${(e: CustomEvent<PaletteScaleChangeDetail>) =>

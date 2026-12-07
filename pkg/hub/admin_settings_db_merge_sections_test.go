@@ -179,24 +179,6 @@ func TestMergeSectionOnCurrent_TelemetryNoRow(t *testing.T) {
 	assert.Equal(t, int64(0), rev)
 }
 
-// An env var that pins a nested telemetry key drops only that key from a
-// seeded row; the object holding it keeps its other keys. A managed row
-// is carried as is.
-func TestMergeSectionOnCurrent_TelemetryEnvPinnedNestedKey(t *testing.T) {
-	_, fakeStore, ops := newTestDBServer(t)
-	ops.envOverrides = map[string]bool{"telemetry.cloud.enabled": true}
-	fakeStore.seedWithOrigin("telemetry", json.RawMessage(storedTelemetry), "seeded")
-
-	got, _ := mergeTelemetry(t, ops, `{"telemetry": {"enabled": true}}`)
-	want := jsonMap(t, storedTelemetry)
-	delete(objAt(t, want, "cloud"), "enabled")
-	assert.Equal(t, want, got)
-
-	fakeStore.seedWithOrigin("telemetry", json.RawMessage(storedTelemetry), "managed")
-	got, _ = mergeTelemetry(t, ops, `{"telemetry": {"enabled": true}}`)
-	assert.Equal(t, jsonMap(t, storedTelemetry), got)
-}
-
 // telemetry.cloud.enabled is Layer-1: SCION_SERVER_* is excluded from
 // LoadEnvKoanf, while SCION_SEED_* reaches LoadSeedEnvKoanf.
 func TestLoadEnvKoanf_TelemetryCloudEnabledKey(t *testing.T) {
@@ -541,18 +523,6 @@ func TestPutServerConfigDB_AgentDefaultsUnsentTimezoneNotRechecked(t *testing.T)
 
 	rr = putServerConfigDB(t, srv, ops, `{"default_timezone": "Local"}`)
 	assert.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
-}
-
-// An env pin on an entry of a free-form map drops only that entry from a
-// seeded row; the map's other entries are kept.
-func TestMergeSectionOnCurrent_TelemetryEnvPinnedMapEntry(t *testing.T) {
-	_, fakeStore, ops := newTestDBServer(t)
-	ops.envOverrides = map[string]bool{"telemetry.cloud.headers.authorization": true}
-	fakeStore.seedWithOrigin("telemetry",
-		json.RawMessage(`{"cloud":{"endpoint":"e1","headers":{"authorization":"a","x-tenant":"t"}}}`), "seeded")
-
-	got, _ := mergeTelemetry(t, ops, `{"telemetry": {"enabled": true}}`)
-	assert.Equal(t, jsonMap(t, `{"enabled":true,"cloud":{"endpoint":"e1","headers":{"x-tenant":"t"}}}`), got)
 }
 
 // Two spellings of one key ("cloud" and "Cloud") both count as sent: the

@@ -34,21 +34,6 @@ import {
   renderSectionErrorSummary,
   settingsErrorStyles,
 } from '../shared/settings-error-views.js';
-import {
-  envBadgeStyles,
-  readOnlyFieldStyles,
-  renderEnvBadge,
-  renderEnvLockBadge,
-  renderEnvValueLine,
-  renderKeysEnvBadge,
-} from '../shared/env-badge-views.js';
-import {
-  type EnvKeyValue,
-  envValueFor,
-  formatEnvValue,
-  hasInEffect,
-  isLayer1Only,
-} from '../pages/admin-server-config-env-values.js';
 
 interface RateLimitInfo {
   remaining: number;
@@ -79,20 +64,8 @@ interface SectionMeta {
 
 interface ServerConfigMetaResponse {
   settings_tier?: 'db' | 'file';
-  layer0_editable?: boolean;
-  env_overrides?: string[];
-  env_values?: Record<string, EnvKeyValue>;
   section_metadata?: Record<string, SectionMeta>;
 }
-
-const GITHUB_APP_LAYER1_KEYS = new Set([
-  'server.github_app.app_id',
-  'server.github_app.api_base_url',
-  'server.github_app.webhooks_enabled',
-  'server.github_app.installation_url',
-]);
-
-type ReadOnlyReason = 'env' | 'bootstrap';
 
 @customElement('scion-admin-github-app-config')
 export class ScionAdminGitHubAppConfig extends LitElement {
@@ -121,11 +94,8 @@ export class ScionAdminGitHubAppConfig extends LitElement {
   @state() private githubAppSuccess: string | null = null;
   @state() private githubAppRateLimit: RateLimitInfo | null = null;
 
-  // Server-config metadata for env overrides, section origin/revision, and Reset to bootstrap
+  // Server-config metadata for section origin/revision and Reset to bootstrap
   @state() private settingsTier: 'db' | 'file' | null = null;
-  @state() private layer0Editable = false;
-  @state() private envOverrides: string[] = [];
-  @state() private envValues: Record<string, EnvKeyValue> = {};
   @state() private sectionMeta: SectionMeta | null = null;
   @state() private resetConfirmOpen = false;
   @state() private resetting = false;
@@ -134,8 +104,6 @@ export class ScionAdminGitHubAppConfig extends LitElement {
     ${keyboardSafeDialogStyles}
 
     ${settingsErrorStyles}
-    ${envBadgeStyles}
-    ${readOnlyFieldStyles}
 
     :host {
       display: block;
@@ -300,24 +268,6 @@ export class ScionAdminGitHubAppConfig extends LitElement {
     void Promise.all([this.loadGitHubAppConfig(false), this.loadServerConfigMeta()]);
   }
 
-  private get layer1Only(): boolean {
-    return isLayer1Only(this.settingsTier, this.layer0Editable);
-  }
-
-  private get envKeys(): Set<string> {
-    return new Set(this.envOverrides);
-  }
-
-  private readOnlyReason(koanfKey: string): ReadOnlyReason | null {
-    if (this.layer1Only) {
-      return GITHUB_APP_LAYER1_KEYS.has(koanfKey) ? null : 'bootstrap';
-    }
-    if (this.envKeys.has(koanfKey)) {
-      return 'env';
-    }
-    return null;
-  }
-
   private get canResetSection(): boolean {
     return this.settingsTier === 'db' && this.sectionMeta?.origin === 'managed';
   }
@@ -346,49 +296,10 @@ export class ScionAdminGitHubAppConfig extends LitElement {
 
   private renderFieldValue(
     koanfKey: string,
-    displayValue: string,
+    _displayValue: string,
     editableTemplate: ReturnType<typeof html>
   ) {
-    const reason = this.readOnlyReason(koanfKey);
-    const found = reason ? envValueFor(this.envValues, [koanfKey]) : null;
-    const env = found && hasInEffect(found.ev) ? found : null;
-
-    if (reason && env && env.ev.in_effect) {
-      return html`${reason === 'bootstrap'
-          ? html`<span class="read-only-badge">🔒 Managed via deployment configuration</span>`
-          : renderEnvLockBadge()}${renderEnvBadge(true)}<span
-          class="read-only-value env-value-primary"
-          >${formatEnvValue(env.ev) || '—'}</span
-        >${env.ev.saved_differs
-          ? html`<span class="hint env-value-saved"
-              >Saved value (not in effect on this node): <code>${displayValue || '—'}</code></span
-            >`
-          : nothing}${this.renderFieldErrors(koanfKey)}`;
-    }
-
-    if (reason && env) {
-      const cause =
-        this.settingsTier === 'db' && GITHUB_APP_LAYER1_KEYS.has(koanfKey) ? 'saved' : 'startup';
-      return html`${reason === 'bootstrap'
-          ? html`<span class="read-only-badge">🔒 Managed via deployment configuration</span>`
-          : nothing}${renderEnvBadge(false, cause)}<span class="read-only-value"
-          >${displayValue || '—'}</span
-        >${renderEnvValueLine(env.ev, cause)}${this.renderFieldErrors(koanfKey)}`;
-    }
-
-    if (reason) {
-      return html`${reason === 'bootstrap'
-          ? html`<span class="read-only-badge">🔒 Managed via deployment configuration</span>`
-          : renderEnvLockBadge()}${reason === 'env' ? renderEnvBadge(true) : nothing}<span
-          class="read-only-value"
-          >${displayValue || '—'}</span
-        >${this.renderFieldErrors(koanfKey)}`;
-    }
-
-    return html`${renderKeysEnvBadge(this.envOverrides, this.envValues, [
-      koanfKey,
-      'server.github_app',
-    ])}${editableTemplate}${this.renderFieldErrors(koanfKey)}`;
+    return html`${editableTemplate}${this.renderFieldErrors(koanfKey)}`;
   }
 
   private renderSectionMeta() {
@@ -463,9 +374,6 @@ export class ScionAdminGitHubAppConfig extends LitElement {
       if (!res.ok) return;
       const data = (await res.json()) as ServerConfigMetaResponse;
       this.settingsTier = data.settings_tier ?? null;
-      this.layer0Editable = data.layer0_editable === true;
-      this.envOverrides = Array.isArray(data.env_overrides) ? data.env_overrides : [];
-      this.envValues = data.env_values ?? {};
       this.sectionMeta = data.section_metadata?.github_app ?? null;
     } catch {
       // Non-fatal: caller may only have hub.github_app.read without hub.config.read
@@ -510,22 +418,14 @@ export class ScionAdminGitHubAppConfig extends LitElement {
     this.githubAppSuccess = null;
 
     try {
-      // Every unlocked non-secret field is sent so a cleared one goes as an
-      // explicit clear (0 or ""). Locked (env/bootstrap) keys are omitted so
-      // saving unlocked fields does not overwrite them.
-      const payload: Record<string, unknown> = {};
-      if (!this.readOnlyReason('server.github_app.app_id')) {
-        payload.app_id = this.githubAppId || 0;
-      }
-      if (!this.readOnlyReason('server.github_app.api_base_url')) {
-        payload.api_base_url = this.githubAppApiBaseUrl;
-      }
-      if (!this.readOnlyReason('server.github_app.webhooks_enabled')) {
-        payload.webhooks_enabled = this.githubAppWebhooksEnabled;
-      }
-      if (!this.readOnlyReason('server.github_app.installation_url')) {
-        payload.installation_url = this.githubAppInstallationUrl;
-      }
+      // Every non-secret field is sent so a cleared one goes as an explicit
+      // clear (0 or "").
+      const payload: Record<string, unknown> = {
+        app_id: this.githubAppId || 0,
+        api_base_url: this.githubAppApiBaseUrl,
+        webhooks_enabled: this.githubAppWebhooksEnabled,
+        installation_url: this.githubAppInstallationUrl,
+      };
 
       if (this.githubAppPrivateKey.trim()) {
         payload.private_key = this.githubAppPrivateKey.trim();

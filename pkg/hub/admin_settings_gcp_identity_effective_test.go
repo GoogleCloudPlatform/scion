@@ -73,20 +73,13 @@ func TestPutServerConfigFile_HubDefaultGCPIdentity_EnvAssignNeedsAccount(t *test
 	require.Equal(t, http.StatusOK, rr.Code, "Layer-1 env mode is ignored; body: %s", rr.Body.String())
 }
 
-// TestEffectiveFileGCPIdentity: each key comes from the environment only
-// when the environment sets it.
+// TestEffectiveFileGCPIdentity: both keys come strictly from merged
+// settings.yaml (Layer-1 keys cannot come from env).
 func TestEffectiveFileGCPIdentity(t *testing.T) {
 	merged := map[string]any{"default_gcp_identity_mode": "assign", "default_gcp_identity_service_account_id": "file-sa"}
-	got := effectiveFileGCPIdentity(newEnvKoanf(t, map[string]any{}), merged)
+	got := effectiveFileGCPIdentity(merged)
 	require.Equal(t, "assign", got.DefaultGCPIdentityMode)
 	require.Equal(t, "file-sa", got.DefaultGCPIdentityServiceAccountID)
-
-	got = effectiveFileGCPIdentity(newEnvKoanf(t, map[string]any{"default_gcp_identity_mode": "block"}), merged)
-	require.Equal(t, "block", got.DefaultGCPIdentityMode)
-	require.Equal(t, "file-sa", got.DefaultGCPIdentityServiceAccountID)
-
-	got = effectiveFileGCPIdentity(nil, merged)
-	require.Equal(t, "assign", got.DefaultGCPIdentityMode)
 }
 
 // TestPutServerConfigFile_HubDefaultGCPIdentity_PinWarning: Layer-1

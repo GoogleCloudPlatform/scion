@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2093,13 +2094,19 @@ func supersededSourcesWithAboveSeed(t *testing.T) map[string]string {
 	return got
 }
 
-func TestGetServerConfigDB_DeprecatedEnvKeys(t *testing.T) {
+// TestGetServerConfigDB_OmitsDeprecatedEnvKeys verifies that DB-tier GET
+// omits deprecated_env_keys and never includes Layer-1 keys in env_overrides
+// or env_values, while preserving Layer-0 keys.
+func TestGetServerConfigDB_OmitsDeprecatedEnvKeysAndLayer1Env(t *testing.T) {
 	fakeStore := newFakeHubSettingStore()
 	bootstrapK := emptyKoanf()
 
-	// envKoanf with a SCION_SERVER_* var targeting a Layer-1 key.
+	// Even if a test passes a koanf containing both Layer-0 and Layer-1 keys,
+	// OperationalSettings and GET only surface Layer-0 keys and never emit
+	// deprecated_env_keys.
 	envK := newEnvKoanf(t, map[string]interface{}{
 		"server.hub.admin_emails": []interface{}{"env@example.com"},
+		"server.hub.port":         9999,
 	})
 	ops := NewOperationalSettings(fakeStore, bootstrapK, envK)
 	_, _ = ops.Refresh(context.Background())
@@ -2117,49 +2124,34 @@ func TestGetServerConfigDB_DeprecatedEnvKeys(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	if _, exists := raw["deprecated_env_keys"]; exists {
+		t.Errorf("deprecated_env_keys must not be present in response, got %s", string(raw["deprecated_env_keys"]))
+	}
+
 	var resp ServerConfigDBResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	if len(resp.DeprecatedEnvKeys) == 0 {
-		t.Fatal("expected non-empty deprecated_env_keys")
-	}
-
-	found := false
-	for _, d := range resp.DeprecatedEnvKeys {
-		if d.KoanfKey == "server.hub.admin_emails" {
-			found = true
-			if d.SeedEquivalent == "" {
-				t.Error("expected non-empty seed_equivalent")
-			}
-			if d.EnvVar == "" {
-				t.Error("expected non-empty env_var")
-			}
+	for _, k := range resp.EnvOverrides {
+		if opsettings.IsLayer1Key(k) {
+			t.Errorf("Layer-1 key %q must not appear in env_overrides: %v", k, resp.EnvOverrides)
 		}
 	}
-	if !found {
-		t.Errorf("expected server.hub.admin_emails in deprecated_env_keys, got %+v", resp.DeprecatedEnvKeys)
+	for k := range resp.EnvValues {
+		if opsettings.IsLayer1Key(k) {
+			t.Errorf("Layer-1 key %q must not appear in env_values: %v", k, resp.EnvValues)
+		}
 	}
-}
-
-func TestGetServerConfigDB_DeprecatedEnvKeys_EmptyWhenNoServerEnvVars(t *testing.T) {
-	srv, _, ops := newTestDBServer(t)
-
-	rr := httptest.NewRecorder()
-	srv.handleGetServerConfigDB(rr, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	if !slices.Contains(resp.EnvOverrides, "server.hub.port") {
+		t.Errorf("expected Layer-0 key server.hub.port in env_overrides, got %v", resp.EnvOverrides)
 	}
-
-	var resp ServerConfigDBResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-
-	if len(resp.DeprecatedEnvKeys) != 0 {
-		t.Errorf("expected no deprecated_env_keys, got %+v", resp.DeprecatedEnvKeys)
+	if _, ok := resp.EnvValues["server.hub.port"]; !ok {
+		t.Errorf("expected Layer-0 key server.hub.port in env_values, got %v", resp.EnvValues)
 	}
 }
 
@@ -4048,27 +4040,6 @@ func TestPutServerConfigDB_ManagedRow_EnvOverriddenFieldCarried(t *testing.T) {
 	access, _ := readAccessRow(t, fakeStore)
 	if len(access.AdminEmails) != 1 || access.AdminEmails[0] != "admin-set@x.com" {
 		t.Errorf("managed admin_emails must be carried forward, got %v", access.AdminEmails)
-	}
-}
-
-func TestDropEnvOverriddenSectionKeys_Access(t *testing.T) {
-	base := map[string]json.RawMessage{
-		"admin_emails":       json.RawMessage(`["a@x.com"]`),
-		"user_access_mode":   json.RawMessage(`"open"`),
-		"default_user_role":  json.RawMessage(`"viewer"`),
-		"authorized_domains": json.RawMessage(`["x.com"]`),
-	}
-	dropEnvOverriddenSectionKeys(base, "access", []string{
-		"server.auth.default_user_role", "server.auth.authorized_domains", "telemetry.enabled",
-	})
-	if _, ok := base["default_user_role"]; ok {
-		t.Errorf("env-overridden default_user_role should be dropped, got %v", base)
-	}
-	if _, ok := base["authorized_domains"]; ok {
-		t.Errorf("env-overridden authorized_domains should be dropped, got %v", base)
-	}
-	if len(base) != 2 {
-		t.Errorf("other fields must be untouched, got %v", base)
 	}
 }
 

@@ -84,28 +84,23 @@ import {
 } from '../../shared/k8s-placement.js';
 import {
   type ImageRegistryProvenance,
-  hasOtherProfileEnvOverrides,
   imageRegistryBadgeLines,
-  profileImageRegistryEnvLine,
   profileInheritedHint,
 } from './image-registry-provenance.js';
 import {
   type EnvKeyValue,
   envValueFor,
-  envValuesUnder,
   formatEnvValue,
   hasInEffect,
   isLayer1Only,
 } from './admin-server-config-env-values.js';
 import {
-  type EnvNotInEffectCause,
   envBadgeStyles,
   readOnlyFieldStyles,
   renderEnvBadge as envBadgeView,
   renderEnvLockBadge,
   renderEnvBadgeUnder as envBadgeUnderView,
   renderEnvValueLine as envValueLineView,
-  renderEnvValuesList as envValuesListView,
   renderKeysEnvBadge,
 } from '../shared/env-badge-views.js';
 import {
@@ -566,7 +561,6 @@ interface ServerConfigResponse {
   image_registry_provenance?: ImageRegistryProvenance;
   section_metadata?: Record<string, SectionMetadataInfo>;
   superseded_keys?: Record<string, SupersededKeyInfo[]>;
-  deprecated_env_keys?: DeprecatedEnvKeyInfo[];
   default_user_role_warning?: DefaultUserRoleWarning;
   telemetry_enforced_warning?: string;
   eligible_default_roles?: EligibleDefaultRole[];
@@ -638,7 +632,6 @@ interface RunningKeyValue {
 interface PublicURLStatus {
   effective: string;
   source: string; // "env" | "flag" | "database" | "file" | a fallback label
-  pinned_by?: string; // SCION_SERVER_HUB_ENDPOINT, --base-url or SCION_SERVER_BASE_URL
 }
 
 /**
@@ -737,13 +730,6 @@ interface SectionMetadataInfo {
 interface SupersededKeyInfo {
   key: string;
   source: string; // "seed_env" | "yaml" | "server_env" | "default"
-}
-
-/** A SCION_SERVER_* env var that targets a Layer-1 key (deprecated, migrate to SCION_SEED_*). */
-interface DeprecatedEnvKeyInfo {
-  env_var: string;
-  koanf_key: string;
-  seed_equivalent: string;
 }
 
 /** Conflict info from a 409 revision_conflict response. */
@@ -878,8 +864,8 @@ const KEYS_REJECTED_CODES = new Set([
   'unsaved_keys_rejected',
 ]);
 
-/** Why a field is read-only: hosted Layer-0, env-pinned, workstation flag-managed, pinned, or read only at startup (DB-backed hubs). */
-type ReadOnlyReason = 'bootstrap' | 'env' | 'flag' | 'pinned' | 'startup';
+/** Why a field is read-only: hosted Layer-0, env-overridden Layer-0, workstation flag-managed, or read only at startup (DB-backed hubs). */
+type ReadOnlyReason = 'bootstrap' | 'env' | 'flag' | 'startup';
 
 /** The agent start timing keys under server.hub (lifecycle section). */
 type StartTimingKey =
@@ -932,15 +918,6 @@ function startTimingsFrom(hub: V1ServerHubConfig): Record<StartTimingKey, string
   const out = emptyStartTimings();
   for (const t of START_TIMINGS) out[t.key] = hub[t.key] || '';
   return out;
-}
-
-/**
- * What wins over an environment value that is not in effect, for a field's
- * read-only reason: a start-up default or flag for 'flag' and 'bootstrap',
- * else the saved setting.
- */
-function envCause(reason?: ReadOnlyReason): EnvNotInEffectCause {
-  return reason === 'flag' || reason === 'bootstrap' ? 'startup' : 'saved';
 }
 
 /** koanf path of the project default scratchpad toggle (ptone/scion#3837). */
@@ -2283,7 +2260,6 @@ export class ScionPageAdminServerConfig extends LitElement {
   // as a memory value without a unit).
   @state() private saveWarningsNotice: string[] | null = null;
   @state() private supersededKeys: Record<string, SupersededKeyInfo[]> | null = null;
-  @state() private deprecatedEnvKeys: DeprecatedEnvKeyInfo[] | null = null;
   @state() private resetConfirmSection: string | null = null;
   @state() private resettingSection = false;
 
@@ -2806,48 +2782,6 @@ export class ScionPageAdminServerConfig extends LitElement {
     .superseded-source {
       font-size: 0.6875rem;
       color: var(--sl-color-primary-600, #2563eb);
-    }
-
-    /* ── Settings-DB: deprecated env keys notice ── */
-
-    .deprecated-notice {
-      padding: 0.75rem 1rem;
-      margin-bottom: 1rem;
-      border-radius: var(--scion-radius, 0.5rem);
-      background: var(--sl-color-warning-50, #fffbeb);
-      border: 1px solid var(--sl-color-warning-200, #fde68a);
-      color: var(--sl-color-warning-800, #92400e);
-      font-size: 0.8125rem;
-    }
-
-    .deprecated-notice-title {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      font-weight: 600;
-      margin-bottom: 0.5rem;
-    }
-
-    .deprecated-notice-title sl-icon {
-      font-size: 1rem;
-    }
-
-    .deprecated-notice-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-    }
-
-    .deprecated-notice-list li {
-      padding: 0.25rem 0;
-    }
-
-    .deprecated-notice-list code {
-      font-family: var(--sl-font-mono, monospace);
-      font-size: 0.75rem;
-      background: var(--sl-color-warning-100, #fef3c7);
-      padding: 0.125rem 0.375rem;
-      border-radius: var(--scion-radius-sm);
     }
 
     /* ── Settings-DB: reset confirm dialog ── */
@@ -3692,13 +3626,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.imageRegistryProvenance = data.image_registry_provenance || null;
     this.observabilityExport = data.observability_export || null;
     this.sectionMetadata = data.section_metadata || null;
-    // The hub leaves a pinned public URL out of superseded_keys
-    // (computeSupersededKeys), so the list is shown as it is.
     this.supersededKeys = data.superseded_keys || null;
-    this.deprecatedEnvKeys =
-      data.deprecated_env_keys && data.deprecated_env_keys.length > 0
-        ? data.deprecated_env_keys
-        : null;
   }
 
   /** @internal */
@@ -3898,14 +3826,11 @@ export class ScionPageAdminServerConfig extends LitElement {
   }
 
   private readOnlyReason(koanfKey: string): ReadOnlyReason | null {
-    // The public URL is pinned by an operator setting on this node: the hub
-    // uses that value and ignores a saved one (ptone/scion#3905).
-    if (koanfKey === PUBLIC_URL_KEY && this.publicUrlStatus?.pinned_by) return 'pinned';
     if (koanfKey === CLOUD_LOGGING_KEY && this.settingsTier === 'db') return 'startup';
     if (this.layer1Only) {
       return this.layer1Keys.has(koanfKey) ? null : 'bootstrap';
     }
-    if (this.envKeys.has(koanfKey)) return 'env';
+    if (!this.layer1Keys.has(koanfKey) && this.envKeys.has(koanfKey)) return 'env';
     // On a workstation hub these are overridden at every start by the
     // workstation defaults and server start flags, so editing them in
     // settings.yaml has no effect.
@@ -3926,15 +3851,13 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   private renderReadOnlyBadge(reason: ReadOnlyReason): ReturnType<typeof html> {
     const text =
-      reason === 'pinned'
-        ? `🔒 Set by ${this.publicUrlStatus?.pinned_by ?? 'an operator setting'}`
-        : reason === 'startup'
-          ? '🔒 Read at startup from settings.yaml or SCION_CLOUD_LOGGING'
-          : reason === 'bootstrap'
-            ? '🔒 Managed via deployment configuration'
-            : reason === 'flag'
-              ? '🔒 Set by workstation startup defaults / server flags'
-              : null;
+      reason === 'startup'
+        ? '🔒 Read at startup from settings.yaml or SCION_CLOUD_LOGGING'
+        : reason === 'bootstrap'
+          ? '🔒 Managed via deployment configuration'
+          : reason === 'flag'
+            ? '🔒 Set by workstation startup defaults / server flags'
+            : null;
     if (text === null) return renderEnvLockBadge();
     return html`<span class="read-only-badge">${text}</span>`;
   }
@@ -3981,12 +3904,10 @@ export class ScionPageAdminServerConfig extends LitElement {
     editableTemplate: ReturnType<typeof html>
   ): ReturnType<typeof html> {
     const reason = this.readOnlyReason(koanfKey);
-    // A read-only field whose key the environment sets on this node (any
-    // reason but a pinned public URL, whose read-only value is already the
-    // one in effect).
+    // A read-only Layer-0 field whose key the environment sets on this node.
     // A masked entry carries no in-effect state, so it keeps the field's
     // plain rendering (hasInEffect).
-    const found = reason && reason !== 'pinned' ? envValueFor(this.envValues, [koanfKey]) : null;
+    const found = reason ? envValueFor(this.envValues, [koanfKey]) : null;
     const env = found && hasInEffect(found.ev) ? found : null;
     if (reason && env && env.ev.in_effect) {
       // The value in effect is the environment value; a stored value that
@@ -3995,33 +3916,24 @@ export class ScionPageAdminServerConfig extends LitElement {
           class="read-only-value env-value-primary"
           >${formatEnvValue(env.ev) || '—'}</span
         >${env.ev.saved_differs
-          ? this.renderSavedNotInEffect(koanfKey, displayValue)
+          ? this.renderSavedNotInEffect(displayValue)
           : nothing}${this.renderFieldErrors(koanfKey)}`;
     }
     if (reason && env) {
-      // The environment sets the key, but another value wins on this node,
-      // without the env lock text. Only a Layer-1 key on a DB-backed hub can
-      // lose to a saved value, which is the value shown and wins. Anything
-      // else loses to a start-up default or flag, whose value the page does
-      // not receive: the value shown is then only the configured one
+      // The environment sets the Layer-0 key, but a start-up default or flag
+      // wins on this node. The value shown is only the configured one
       // (settings.yaml or the default), labelled so it does not read as the
       // value in effect.
-      const cause: ReadOnlyReason =
-        this.settingsTier === 'db' && this.layer1Keys.has(koanfKey) ? 'env' : 'flag';
-      const configuredLabel =
-        cause === 'flag'
-          ? html`<span class="hint env-value-configured-label"
-              >Configured value (settings.yaml or default), not the value in effect:</span
-            >`
-          : nothing;
+      const configuredLabel = html`<span class="hint env-value-configured-label"
+        >Configured value (settings.yaml or default), not the value in effect:</span
+      >`;
       return html`${reason === 'env'
           ? nothing
           : this.renderReadOnlyBadge(reason)}${this.envBadgeTemplate(
-          false,
-          cause
+          false
         )}${this.renderRunningValueLine(koanfKey)}${configuredLabel}<span class="read-only-value"
           >${displayValue || '—'}</span
-        >${this.renderEnvValueLine(env.ev, cause)}${this.renderFieldErrors(koanfKey)}`;
+        >${this.renderEnvValueLine(env.ev)}${this.renderFieldErrors(koanfKey)}`;
     }
     if (reason) {
       const running = this.renderRunningValueLine(koanfKey);
@@ -4119,17 +4031,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     return this.defaultGCPIdentityMode === 'assign' ? said : '';
   }
 
-  /**
-   * The hub default GCP identity mode this node runs with: the environment
-   * value when env_values reports it in effect (a file-tier hub), else the
-   * form value (ptone/scion#3071). It decides whether the account field
-   * shows; the save still sends the mode only when the form may edit it.
-   */
+  /** The hub default GCP identity mode (Layer-1). */
   private get effectiveGCPIdentityMode(): string {
-    const env = envValueFor(this.envValues, ['default_gcp_identity_mode']);
-    if (env && hasInEffect(env.ev) && env.ev.in_effect && typeof env.ev.value === 'string') {
-      return env.ev.value;
-    }
     return this.defaultGCPIdentityMode;
   }
 
@@ -5076,11 +4979,10 @@ export class ScionPageAdminServerConfig extends LitElement {
       </div>
       <p class="header-description">${meta.description}</p>
 
-      ${this.loading ? nothing : this.renderEnvOverrideBanner()} ${this.renderDeprecatedEnvNotice()}
-      ${this.renderSupersededPanel()} ${this.renderConflictBanner()}
-      ${this.renderValidationErrors()} ${this.renderSafetyNetNotice()}
-      ${this.renderIgnoredKeysNotice()} ${this.renderSaveWarningsNotice()}
-      ${this.renderResetConfirmDialog()}
+      ${this.loading ? nothing : this.renderEnvOverrideBanner()} ${this.renderSupersededPanel()}
+      ${this.renderConflictBanner()} ${this.renderValidationErrors()}
+      ${this.renderSafetyNetNotice()} ${this.renderIgnoredKeysNotice()}
+      ${this.renderSaveWarningsNotice()} ${this.renderResetConfirmDialog()}
       ${this.error ? html`<div class="status-message error">${this.error}</div>` : nothing}
       ${this.successMessage
         ? html`<div class="status-message success">
@@ -5125,28 +5027,23 @@ export class ScionPageAdminServerConfig extends LitElement {
   }
 
   /**
-   * The environment value of an editable field. In effect: the primary
+   * The environment value of a Layer-0 field. In effect: the primary
    * "In effect on this node" line, and the control below holds the saved
-   * value, which is not in effect here. Not in effect: a secondary line, the
-   * saved value winning.
+   * value, which is not in effect here. Not in effect: a secondary line
+   * noting that a start-up default or flag wins.
    */
-  private renderEnvValueLine(ev: EnvKeyValue, reason?: ReadOnlyReason): ReturnType<typeof html> {
-    return envValueLineView(ev, envCause(reason));
+  private renderEnvValueLine(ev: EnvKeyValue): ReturnType<typeof html> {
+    return envValueLineView(ev);
   }
 
   /**
-   * The stored value of a read-only field whose environment value is in
-   * effect, labelled as not in effect. Callers show it only when the server
-   * reports saved_differs. A Layer-1 key on a DB-backed hub is stored in the
-   * database; anything else in settings.yaml.
+   * The stored settings.yaml value of a read-only Layer-0 field whose
+   * environment value is in effect, labelled as not in effect. Callers show
+   * it only when the server reports saved_differs.
    */
-  private renderSavedNotInEffect(koanfKey: string, displayValue: string): ReturnType<typeof html> {
-    const where =
-      this.settingsTier === 'db' && this.layer1Keys.has(koanfKey)
-        ? 'Saved value'
-        : 'settings.yaml value';
+  private renderSavedNotInEffect(displayValue: string): ReturnType<typeof html> {
     return html`<span class="hint env-value-saved"
-      >${where}, not in effect on this node: <code>${displayValue || '—'}</code></span
+      >settings.yaml value, not in effect on this node: <code>${displayValue || '—'}</code></span
     >`;
   }
 
@@ -5170,25 +5067,23 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   /**
    * The hub URL in effect on this hub and where it came from, as resolved at
-   * startup. Not shown when an operator setting pins the field (the
-   * read-only value is then the value in effect).
+   * startup.
    */
   private renderPublicUrlInEffect(): typeof nothing | ReturnType<typeof html> {
     const st = this.publicUrlStatus;
-    if (!st || st.pinned_by || !st.effective) return nothing;
+    if (!st || !st.effective) return nothing;
     return html`<span class="hint public-url-in-effect"
       >In effect: <code>${st.effective}</code> (from ${st.source})</span
     >`;
   }
 
   /**
-   * The one image_registry badge, from the server's provenance: how an
-   * environment variable sets the hub-wide value, and every Runtime Broker
-   * whose SCION_IMAGE_REGISTRY overrides it for its agents. It replaces the
-   * generic env-override badge for this key (ptone/scion#3916).
+   * The one image_registry badge, from the server's provenance: when
+   * SCION_IMAGE_REGISTRY sets the hub-wide value, and every Runtime Broker
+   * whose SCION_IMAGE_REGISTRY overrides it for its agents (ptone/scion#3916).
    */
   private renderImageRegistryBadge(): typeof nothing | ReturnType<typeof html> {
-    const lines = imageRegistryBadgeLines(this.imageRegistryProvenance, this.envOverrides);
+    const lines = imageRegistryBadgeLines(this.imageRegistryProvenance);
     if (lines.length === 0) return nothing;
     return html`
       <span class="env-badge image-registry-badge">
@@ -5196,30 +5091,6 @@ export class ScionPageAdminServerConfig extends LitElement {
         ${lines.map((l, i) => html`${i > 0 ? html`<br />` : nothing}${l}`)}
       </span>
     `;
-  }
-
-  /**
-   * The profiles section's env badge: profile image_registry keys are
-   * startup values a saved profile value replaces, so they get their own
-   * text; any other overridden profile key keeps the generic badge.
-   */
-  private renderProfilesEnvBadge(): typeof nothing | ReturnType<typeof html> {
-    const registryLine = profileImageRegistryEnvLine(this.envOverrides);
-    // The other profile keys get the same in-effect list as the runtimes
-    // section (env_values), or the generic badge without it.
-    const others = envValuesUnder(this.envValues, 'profiles').filter(
-      (e) => !e.key.endsWith('.image_registry')
-    );
-    const generic = hasOtherProfileEnvOverrides(this.envOverrides)
-      ? others.length > 0
-        ? this.renderEnvValuesList(others)
-        : this.envBadgeTemplate()
-      : nothing;
-    if (!registryLine) return generic;
-    return html`${generic}<span class="env-badge image-registry-badge">
-        <sl-icon name="exclamation-triangle"></sl-icon>
-        ${registryLine}
-      </span>`;
   }
 
   /** What a profile without a saved image_registry inherits, and from where. */
@@ -5233,27 +5104,19 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   /**
    * The env-override badge shared by renderEnvBadge and renderEnvBadgeUnder.
-   * inEffect false (the server reports that a saved value wins over the
-   * environment value) says so instead of claiming an override.
+   * inEffect false (the server reports that a start-up default or flag wins
+   * over the environment value) says so instead of claiming an override.
    */
-  private envBadgeTemplate(inEffect = true, reason?: ReadOnlyReason): ReturnType<typeof html> {
-    return envBadgeView(inEffect, envCause(reason));
+  private envBadgeTemplate(inEffect = true): ReturnType<typeof html> {
+    return envBadgeView(inEffect);
   }
 
   /**
-   * Renders the env-override badge for a map-valued section (runtimes,
-   * profiles) whose env_overrides entries are leaf keys under the section
-   * (e.g. profiles.local.runtime from SCION_SERVER_PROFILES_LOCAL_RUNTIME).
+   * Renders the env-override badge for a Layer-0 map-valued section whose
+   * env_overrides entries are leaf keys under the section.
    */
   private renderEnvBadgeUnder(prefix: string): typeof nothing | ReturnType<typeof html> {
     return envBadgeUnderView(this.envOverrides, this.envValues, prefix);
-  }
-
-  /** The section badge and the list of env_values entries of a map section. */
-  private renderEnvValuesList(
-    entries: Array<{ key: string; ev: EnvKeyValue }>
-  ): ReturnType<typeof html> {
-    return envValuesListView(entries);
   }
 
   /**
@@ -5360,27 +5223,6 @@ export class ScionPageAdminServerConfig extends LitElement {
                 <span class="superseded-source">(from ${sourceLabel(sk.source)})</span>
               </li>
             `
-          )}
-        </ul>
-      </div>
-    `;
-  }
-
-  /** Renders the page-top deprecation notice for SCION_SERVER_* env vars on Layer-1 keys in scope. */
-  private renderDeprecatedEnvNotice(): typeof nothing | ReturnType<typeof html> {
-    if (!this.deprecatedEnvKeys || this.deprecatedEnvKeys.length === 0) return nothing;
-    const scopedKeys = this.deprecatedEnvKeys.filter((dk) => this.isKeyInScope(dk.koanf_key));
-    if (scopedKeys.length === 0) return nothing;
-    return html`
-      <div class="deprecated-notice">
-        <div class="deprecated-notice-title">
-          <sl-icon name="exclamation-triangle"></sl-icon>
-          SCION_SERVER_* variables are deprecated for operational settings — use SCION_SEED_*
-          instead
-        </div>
-        <ul class="deprecated-notice-list">
-          ${scopedKeys.map(
-            (dk) => html` <li><code>${dk.env_var}</code> → <code>${dk.seed_equivalent}</code></li> `
           )}
         </ul>
       </div>
@@ -6682,13 +6524,6 @@ export class ScionPageAdminServerConfig extends LitElement {
           : nothing}
         <div class="form-grid">
           <div class="form-field full-width">
-            ${
-              // The toggle's value comes from /admin/project-defaults,
-              // not this page's server-config GET, so this badge does
-              // not go through renderEnvBadge (whose keys the
-              // env-keys test checks against the GET's values).
-              renderKeysEnvBadge(this.envOverrides, this.envValues, [SCRATCHPAD_KEY])
-            }
             <sl-switch
               ?checked=${this.scratchpadEnabled}
               ?disabled=${this.scratchpadLoading}
@@ -7006,14 +6841,14 @@ export class ScionPageAdminServerConfig extends LitElement {
             >
             ${this.renderFieldValue(
               PUBLIC_URL_KEY,
-              this.publicUrlStatus?.pinned_by ? this.publicUrlStatus.effective : this.hubPublicUrl,
-              html`${this.renderEnvBadge(PUBLIC_URL_KEY)}<sl-input
-                  value=${this.hubPublicUrl}
-                  placeholder="https://hub.example.com"
-                  @sl-input=${(e: Event) => {
-                    this.hubPublicUrl = (e.target as HTMLInputElement).value;
-                  }}
-                ></sl-input>`
+              this.hubPublicUrl,
+              html`<sl-input
+                value=${this.hubPublicUrl}
+                placeholder="https://hub.example.com"
+                @sl-input=${(e: Event) => {
+                  this.hubPublicUrl = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
             )}${this.renderPublicUrlInEffect()}
           </div>
           <div class="form-field full-width">
@@ -7539,7 +7374,6 @@ export class ScionPageAdminServerConfig extends LitElement {
       <div class="section">
         ${this.renderSectionHeader('Runtimes', 'runtimes')} ${this.renderSectionMeta('runtimes')}
         ${runtimeReadOnly ? html`${this.renderReadOnlyBadge(runtimeReadOnly)}` : nothing}
-        ${this.renderEnvBadgeUnder('runtimes')}
         ${runtimeNames.length === 0
           ? html`<p class="hint">No runtimes configured.</p>`
           : runtimeNames.map((name) => this.renderRuntimeEntry(name, !!runtimeReadOnly))}
@@ -8310,7 +8144,6 @@ export class ScionPageAdminServerConfig extends LitElement {
       <div class="section">
         ${this.renderSectionHeader('Profiles', 'profiles')} ${this.renderSectionMeta('profiles')}
         ${profileReadOnly ? html`${this.renderReadOnlyBadge(profileReadOnly)}` : nothing}
-        ${this.renderProfilesEnvBadge()}
         ${profileNames.length === 0
           ? html`<p class="hint">No profiles configured.</p>`
           : profileNames.map((name) =>
@@ -8629,7 +8462,6 @@ export class ScionPageAdminServerConfig extends LitElement {
         ${this.renderSectionHeader('Harness Configs', 'harness_configs')}
         ${this.renderSectionMeta('harness_configs')}
         ${hcReadOnly ? html`${this.renderReadOnlyBadge(hcReadOnly)}` : nothing}
-        ${this.renderEnvBadgeUnder('harness_configs')}
         ${configNames.length === 0
           ? html`<p class="hint">No harness configs configured.</p>`
           : configNames.map((name) => this.renderHarnessConfigEntry(name, !!hcReadOnly))}

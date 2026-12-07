@@ -1321,12 +1321,6 @@ describe('web/src bare border-radius literal guard (ptone/scion#8601)', () => {
       ],
       [
         'components/pages/admin-server-config.ts',
-        '.deprecated-notice-list code',
-        'border-radius',
-        [4],
-      ],
-      [
-        'components/pages/admin-server-config.ts',
         '.ignored-keys-notice code',
         'border-radius',
         [4],

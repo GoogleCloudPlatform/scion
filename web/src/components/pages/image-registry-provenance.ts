@@ -46,9 +46,6 @@ export interface ImageRegistryProvenance {
   profiles?: Record<string, ImageRegistryProfileProvenance>;
 }
 
-/** Koanf key of the top-level image_registry in env_overrides. */
-export const IMAGE_REGISTRY_KEY = 'image_registry';
-
 /** Human-readable label of each image_registry source. */
 export const IMAGE_REGISTRY_SOURCE_LABELS: Record<string, string> = {
   node_env: 'SCION_IMAGE_REGISTRY on the node',
@@ -65,33 +62,18 @@ export function imageRegistrySourceLabel(source: string): string {
 }
 
 /**
- * The badge lines for the top-level image_registry field: one line for how
- * the hub-wide value is set when an environment variable is involved, and
- * one line per Runtime Broker whose SCION_IMAGE_REGISTRY overrides every
- * settings value for its agents. Empty when there is nothing to flag.
+ * The badge lines for the top-level image_registry field: one line when the
+ * hub-wide value is set by SCION_IMAGE_REGISTRY on the hub, and one line per
+ * Runtime Broker whose SCION_IMAGE_REGISTRY overrides every settings value
+ * for its agents. Empty when there is nothing to flag.
  */
 export function imageRegistryBadgeLines(
-  prov: ImageRegistryProvenance | null | undefined,
-  envOverrides: readonly string[]
+  prov: ImageRegistryProvenance | null | undefined
 ): string[] {
   const lines: string[] = [];
-  const startupEnv = envOverrides.includes(IMAGE_REGISTRY_KEY);
   if (prov?.source === 'node_env') {
     lines.push(
       'Set by SCION_IMAGE_REGISTRY on the hub for hub-wide reads (setup, image pull, maintenance builds); it is never saved.'
-    );
-    if (startupEnv) {
-      lines.push(
-        'The field shows the startup value from SCION_SERVER_IMAGEREGISTRY, which applies where the node env does not.'
-      );
-    }
-  } else if (startupEnv && prov?.source === 'hub_db') {
-    lines.push(
-      'A startup environment value (SCION_SERVER_IMAGEREGISTRY) is superseded by the saved value.'
-    );
-  } else if (startupEnv) {
-    lines.push(
-      'Set by SCION_SERVER_IMAGEREGISTRY at startup on this node; saving a different value replaces it.'
     );
   }
   for (const o of prov?.node_env_overrides ?? []) {
@@ -101,27 +83,6 @@ export function imageRegistryBadgeLines(
     );
   }
   return lines;
-}
-
-/**
- * The badge line for the profiles section's env overrides of
- * profiles.<p>.image_registry (SCION_SERVER_PROFILES_<P>_IMAGEREGISTRY):
- * startup values that a saved profile value replaces, not node overrides.
- * null when no such key is overridden.
- */
-export function profileImageRegistryEnvLine(envOverrides: readonly string[]): string | null {
-  const names = envOverrides
-    .filter((k) => k.startsWith('profiles.') && k.endsWith(`.${IMAGE_REGISTRY_KEY}`))
-    .map((k) => k.slice('profiles.'.length, -`.${IMAGE_REGISTRY_KEY}`.length));
-  if (names.length === 0) return null;
-  return `Image registry of ${names.join(', ')} set by SCION_SERVER_PROFILES_* at startup on this node; a saved profile value replaces it.`;
-}
-
-/** Whether profile env overrides other than image_registry exist. */
-export function hasOtherProfileEnvOverrides(envOverrides: readonly string[]): boolean {
-  return envOverrides.some(
-    (k) => (k === 'profiles' || k.startsWith('profiles.')) && !k.endsWith(`.${IMAGE_REGISTRY_KEY}`)
-  );
 }
 
 /**

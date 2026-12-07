@@ -197,19 +197,14 @@ describe('Server Config agent start timing', () => {
     expect(hub.start_max_duration).toBe('');
   });
 
-  it('an env-set start key shows the env badge', async () => {
+  it('start timing fields stay editable (Layer-1)', async () => {
     const el = await createPage(
       makeConfig({
         settings_tier: 'db',
         layer0_editable: false,
-        env_overrides: ['server.hub.start_max_duration'],
-        env_values: { 'server.hub.start_max_duration': { value: '20m', in_effect: false } },
       })
     );
-    expect(
-      norm(timingField(el, 'start_max_duration').querySelector('.env-badge')?.textContent)
-    ).toBe('Environment value superseded by the saved setting');
-    // Control: the other fields carry no badge.
-    expect(timingField(el, 'start_claim_lease_ttl').querySelector('.env-badge')).toBeNull();
+    expect(timingField(el, 'start_max_duration').querySelector('sl-input')).not.toBeNull();
+    expect(timingField(el, 'start_max_duration').querySelector('.env-badge')).toBeNull();
   });
 });

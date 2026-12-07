@@ -88,15 +88,11 @@ func TestPutServerConfigDB_PartialUpdateKeepsOmittedLifecycleSettings(t *testing
 	}
 }
 
-// A seeded (non-managed) lifecycle row does not carry an env-overridden key
-// into the managed row, like the access carry-forward.
-func TestPutServerConfigDB_LifecycleCarryForwardSkipsEnvOverriddenSeededKeys(t *testing.T) {
+// A seeded (non-managed) lifecycle row carries its seeded keys into the
+// managed row on save (Layer-1 keys cannot be env-overridden).
+func TestPutServerConfigDB_LifecycleCarryForwardKeepsSeededKeys(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, fakeStore, ops := newTestDBServer(t)
-	ops.envOverrides = map[string]bool{
-		"server.hub.stalled_threshold":  true,
-		"server.hub.start_max_duration": true,
-	}
 	fakeStore.seedWithOrigin("lifecycle", json.RawMessage(`{"stalled_threshold":"7m","soft_delete_retention":"72h","start_max_duration":"15m","start_claim_lease_ttl":"2m"}`), "seeded")
 
 	rr := httptest.NewRecorder()
@@ -106,15 +102,14 @@ func TestPutServerConfigDB_LifecycleCarryForwardSkipsEnvOverriddenSeededKeys(t *
 		t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
 	}
 	got := lifecycleRow(t, fakeStore)
-	if got.StalledThreshold != "" {
-		t.Errorf("env-overridden stalled_threshold carried forward: %q", got.StalledThreshold)
+	if got.StalledThreshold != "7m" {
+		t.Errorf("stalled_threshold = %q, want 7m carried forward", got.StalledThreshold)
 	}
 	if got.SoftDeleteRetention != "72h" {
 		t.Errorf("soft_delete_retention = %q, want 72h carried forward", got.SoftDeleteRetention)
 	}
-	// The start-claim keys follow the same rule.
-	if got.StartMaxDuration != "" {
-		t.Errorf("env-overridden start_max_duration carried forward: %q", got.StartMaxDuration)
+	if got.StartMaxDuration != "15m" {
+		t.Errorf("start_max_duration = %q, want 15m carried forward", got.StartMaxDuration)
 	}
 	if got.StartClaimLeaseTTL != "2m" {
 		t.Errorf("start_claim_lease_ttl = %q, want 2m carried forward", got.StartClaimLeaseTTL)
