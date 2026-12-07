@@ -57,6 +57,8 @@ type ProjectPreStartHook struct {
 	Status    string    `json:"status"` // "active" | "archived"
 	CreatedBy string    `json:"createdBy,omitempty"`
 	UpdatedBy string    `json:"updatedBy,omitempty"`
+	ManagedBy string    `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
+	AppSlug   string    `json:"appSlug,omitempty"`   // Original app slug when renamed at install
 	Created   time.Time `json:"created"`
 	Updated   time.Time `json:"updated"`
 }

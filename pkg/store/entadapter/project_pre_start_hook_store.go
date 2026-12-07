@@ -41,7 +41,7 @@ func NewProjectPreStartHookStore(client *ent.Client) *ProjectPreStartHookStore {
 
 // entPSHToStore converts an Ent ProjectPreStartHook entity to the store model.
 func entPSHToStore(e *ent.ProjectPreStartHook) *store.ProjectPreStartHook {
-	return &store.ProjectPreStartHook{
+	h := &store.ProjectPreStartHook{
 		ID:          e.ID.String(),
 		Scope:       string(e.Scope),
 		ProjectID:   e.ProjectID,
@@ -55,6 +55,13 @@ func entPSHToStore(e *ent.ProjectPreStartHook) *store.ProjectPreStartHook {
 		Created:     e.Created,
 		Updated:     e.Updated,
 	}
+	if e.ManagedBy != nil {
+		h.ManagedBy = *e.ManagedBy
+	}
+	if e.AppSlug != nil {
+		h.AppSlug = *e.AppSlug
+	}
+	return h
 }
 
 // pshScopePreds builds the predicates that confine a query to a single scope.
@@ -183,6 +190,12 @@ func (s *ProjectPreStartHookStore) createHook(ctx context.Context, scope entpsh.
 	}
 	if hook.UpdatedBy != "" {
 		create = create.SetUpdatedBy(hook.UpdatedBy)
+	}
+	if hook.ManagedBy != "" {
+		create = create.SetManagedBy(hook.ManagedBy)
+	}
+	if hook.AppSlug != "" {
+		create = create.SetAppSlug(hook.AppSlug)
 	}
 
 	e, err := create.Save(ctx)

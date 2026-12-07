@@ -445,6 +445,112 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 		return nil, mapSCMImportError(closeErr, src.Repo.Provider)
 	}
 
+	resolvedRef := res.Ref
+	if resolvedRef == "" {
+		resolvedRef = src.Ref
+	}
+
+	return &config.RemoteFetchResult{
+		Path:   stagingDir,
+		Commit: res.CommitSHA,
+		Ref:    resolvedRef,
+	}, nil
+}
+
+// fetchSCMForAppUpgrade fetches an app upgrade target from bindingURL pinned
+// explicitly to targetRef without ambiguous ref/path splitting. The repository
+// and subpath are derived from bindingURL + oldRef so a crafted targetRef
+// (such as "v0.2.0/other-subpath") can never redirect the subpath, while
+// slash-containing branch refs (such as "release/v1") resolve cleanly.
+func (s *Server) fetchSCMForAppUpgrade(ctx context.Context, scope, scopeID, bindingURL, oldRef, targetRef, rewrittenURI string) (*config.RemoteFetchResult, error) {
+	if !s.isSCMImportURL(rewrittenURI) {
+		// Fall back to standard remote fetch path (already validated by withSourceURLRef).
+		return s.fetchRemoteForImportWithResult(ctx, scope, scopeID, rewrittenURI)
+	}
+
+	if !s.workstation {
+		if _, err := s.checkImportSource(rewrittenURI); err != nil {
+			return nil, err
+		}
+	}
+
+	release, err := s.importFetchGateFor().tryAcquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	lim := s.templateReimportLimits()
+	if lim.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, lim.Timeout)
+		defer cancel()
+	}
+
+	defaultProvider := scm.Provider("")
+	if typ, prov := config.DetectRemoteSource(bindingURL); typ == config.RemoteTypeSCM {
+		defaultProvider = prov
+	}
+
+	reg := s.getImportSCMRegistry(lim)
+	fetcher, src, err := reg.ForURL(bindingURL)
+	if err != nil {
+		return nil, mapSCMImportError(err, defaultProvider)
+	}
+
+	// Derive the exact bound subpath from bindingURL + oldRef so slash-containing
+	// oldRef values (e.g. "release/v1") don't leak trailing ref segments into src.Path.
+	boundPath := src.Path
+	if oldRef != "" && len(src.RefAmbiguous) > 0 {
+		oldSegs := strings.Split(strings.Trim(oldRef, "/"), "/")
+		if len(src.RefAmbiguous) >= len(oldSegs) {
+			match := true
+			for i := range oldSegs {
+				if src.RefAmbiguous[i] != oldSegs[i] {
+					match = false
+					break
+				}
+			}
+			if match {
+				boundPath = strings.Join(src.RefAmbiguous[len(oldSegs):], "/")
+			}
+		}
+	}
+	src.Path = boundPath
+	if targetRef != "" {
+		src.Ref = targetRef
+	}
+	// Clear RefAmbiguous so the fetcher resolves targetRef verbatim and never
+	// splits targetRef into a shorter ref + injected subpath.
+	src.RefAmbiguous = nil
+
+	cred := s.scmCredential(ctx, scmCredRequest{
+		Repo:    src.Repo,
+		Scope:   scope,
+		ScopeID: scopeID,
+	})
+
+	stagingDir, err := createSCMImportStagingDir(rewrittenURI)
+	if err != nil {
+		return nil, mapSCMImportError(err, src.Repo.Provider)
+	}
+	root, err := os.OpenRoot(stagingDir)
+	if err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, mapSCMImportError(err, src.Repo.Provider)
+	}
+
+	res, fetchErr := fetcher.FetchFolder(ctx, src, cred, root, lim)
+	closeErr := root.Close()
+	if fetchErr != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, mapSCMImportError(fetchErr, src.Repo.Provider)
+	}
+	if closeErr != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, mapSCMImportError(closeErr, src.Repo.Provider)
+	}
+
 	return &config.RemoteFetchResult{
 		Path:   stagingDir,
 		Commit: res.CommitSHA,

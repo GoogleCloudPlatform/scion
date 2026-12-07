@@ -132,6 +132,34 @@ func (_c *EnvVarCreate) SetNillableCreatedBy(v *string) *EnvVarCreate {
 	return _c
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_c *EnvVarCreate) SetManagedBy(v string) *EnvVarCreate {
+	_c.mutation.SetManagedBy(v)
+	return _c
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_c *EnvVarCreate) SetNillableManagedBy(v *string) *EnvVarCreate {
+	if v != nil {
+		_c.SetManagedBy(*v)
+	}
+	return _c
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_c *EnvVarCreate) SetAppSlug(v string) *EnvVarCreate {
+	_c.mutation.SetAppSlug(v)
+	return _c
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_c *EnvVarCreate) SetNillableAppSlug(v *string) *EnvVarCreate {
+	if v != nil {
+		_c.SetAppSlug(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *EnvVarCreate) SetCreated(v time.Time) *EnvVarCreate {
 	_c.mutation.SetCreated(v)
@@ -362,6 +390,14 @@ func (_c *EnvVarCreate) createSpec() (*EnvVar, *sqlgraph.CreateSpec) {
 		_spec.SetField(envvar.FieldCreatedBy, field.TypeString, value)
 		_node.CreatedBy = value
 	}
+	if value, ok := _c.mutation.ManagedBy(); ok {
+		_spec.SetField(envvar.FieldManagedBy, field.TypeString, value)
+		_node.ManagedBy = &value
+	}
+	if value, ok := _c.mutation.AppSlug(); ok {
+		_spec.SetField(envvar.FieldAppSlug, field.TypeString, value)
+		_node.AppSlug = &value
+	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(envvar.FieldCreated, field.TypeTime, value)
 		_node.Created = value
@@ -551,6 +587,42 @@ func (u *EnvVarUpsert) UpdateCreatedBy() *EnvVarUpsert {
 // ClearCreatedBy clears the value of the "created_by" field.
 func (u *EnvVarUpsert) ClearCreatedBy() *EnvVarUpsert {
 	u.SetNull(envvar.FieldCreatedBy)
+	return u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *EnvVarUpsert) SetManagedBy(v string) *EnvVarUpsert {
+	u.Set(envvar.FieldManagedBy, v)
+	return u
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *EnvVarUpsert) UpdateManagedBy() *EnvVarUpsert {
+	u.SetExcluded(envvar.FieldManagedBy)
+	return u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *EnvVarUpsert) ClearManagedBy() *EnvVarUpsert {
+	u.SetNull(envvar.FieldManagedBy)
+	return u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *EnvVarUpsert) SetAppSlug(v string) *EnvVarUpsert {
+	u.Set(envvar.FieldAppSlug, v)
+	return u
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *EnvVarUpsert) UpdateAppSlug() *EnvVarUpsert {
+	u.SetExcluded(envvar.FieldAppSlug)
+	return u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *EnvVarUpsert) ClearAppSlug() *EnvVarUpsert {
+	u.SetNull(envvar.FieldAppSlug)
 	return u
 }
 
@@ -768,6 +840,48 @@ func (u *EnvVarUpsertOne) UpdateCreatedBy() *EnvVarUpsertOne {
 func (u *EnvVarUpsertOne) ClearCreatedBy() *EnvVarUpsertOne {
 	return u.Update(func(s *EnvVarUpsert) {
 		s.ClearCreatedBy()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *EnvVarUpsertOne) SetManagedBy(v string) *EnvVarUpsertOne {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *EnvVarUpsertOne) UpdateManagedBy() *EnvVarUpsertOne {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *EnvVarUpsertOne) ClearManagedBy() *EnvVarUpsertOne {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *EnvVarUpsertOne) SetAppSlug(v string) *EnvVarUpsertOne {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *EnvVarUpsertOne) UpdateAppSlug() *EnvVarUpsertOne {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *EnvVarUpsertOne) ClearAppSlug() *EnvVarUpsertOne {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.ClearAppSlug()
 	})
 }
 
@@ -1154,6 +1268,48 @@ func (u *EnvVarUpsertBulk) UpdateCreatedBy() *EnvVarUpsertBulk {
 func (u *EnvVarUpsertBulk) ClearCreatedBy() *EnvVarUpsertBulk {
 	return u.Update(func(s *EnvVarUpsert) {
 		s.ClearCreatedBy()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *EnvVarUpsertBulk) SetManagedBy(v string) *EnvVarUpsertBulk {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *EnvVarUpsertBulk) UpdateManagedBy() *EnvVarUpsertBulk {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *EnvVarUpsertBulk) ClearManagedBy() *EnvVarUpsertBulk {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *EnvVarUpsertBulk) SetAppSlug(v string) *EnvVarUpsertBulk {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *EnvVarUpsertBulk) UpdateAppSlug() *EnvVarUpsertBulk {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *EnvVarUpsertBulk) ClearAppSlug() *EnvVarUpsertBulk {
+	return u.Update(func(s *EnvVarUpsert) {
+		s.ClearAppSlug()
 	})
 }
 

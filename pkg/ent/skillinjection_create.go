@@ -98,6 +98,34 @@ func (_c *SkillInjectionCreate) SetNillableSortOrder(v *int) *SkillInjectionCrea
 	return _c
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_c *SkillInjectionCreate) SetManagedBy(v string) *SkillInjectionCreate {
+	_c.mutation.SetManagedBy(v)
+	return _c
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_c *SkillInjectionCreate) SetNillableManagedBy(v *string) *SkillInjectionCreate {
+	if v != nil {
+		_c.SetManagedBy(*v)
+	}
+	return _c
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_c *SkillInjectionCreate) SetAppSlug(v string) *SkillInjectionCreate {
+	_c.mutation.SetAppSlug(v)
+	return _c
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_c *SkillInjectionCreate) SetNillableAppSlug(v *string) *SkillInjectionCreate {
+	if v != nil {
+		_c.SetAppSlug(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *SkillInjectionCreate) SetCreatedAt(v time.Time) *SkillInjectionCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -289,6 +317,14 @@ func (_c *SkillInjectionCreate) createSpec() (*SkillInjection, *sqlgraph.CreateS
 		_spec.SetField(skillinjection.FieldSortOrder, field.TypeInt, value)
 		_node.SortOrder = value
 	}
+	if value, ok := _c.mutation.ManagedBy(); ok {
+		_spec.SetField(skillinjection.FieldManagedBy, field.TypeString, value)
+		_node.ManagedBy = &value
+	}
+	if value, ok := _c.mutation.AppSlug(); ok {
+		_spec.SetField(skillinjection.FieldAppSlug, field.TypeString, value)
+		_node.AppSlug = &value
+	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(skillinjection.FieldCreatedAt, field.TypeTime, value)
 		_node.CreatedAt = value
@@ -442,6 +478,42 @@ func (u *SkillInjectionUpsert) UpdateSortOrder() *SkillInjectionUpsert {
 // AddSortOrder adds v to the "sort_order" field.
 func (u *SkillInjectionUpsert) AddSortOrder(v int) *SkillInjectionUpsert {
 	u.Add(skillinjection.FieldSortOrder, v)
+	return u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *SkillInjectionUpsert) SetManagedBy(v string) *SkillInjectionUpsert {
+	u.Set(skillinjection.FieldManagedBy, v)
+	return u
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *SkillInjectionUpsert) UpdateManagedBy() *SkillInjectionUpsert {
+	u.SetExcluded(skillinjection.FieldManagedBy)
+	return u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *SkillInjectionUpsert) ClearManagedBy() *SkillInjectionUpsert {
+	u.SetNull(skillinjection.FieldManagedBy)
+	return u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *SkillInjectionUpsert) SetAppSlug(v string) *SkillInjectionUpsert {
+	u.Set(skillinjection.FieldAppSlug, v)
+	return u
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *SkillInjectionUpsert) UpdateAppSlug() *SkillInjectionUpsert {
+	u.SetExcluded(skillinjection.FieldAppSlug)
+	return u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *SkillInjectionUpsert) ClearAppSlug() *SkillInjectionUpsert {
+	u.SetNull(skillinjection.FieldAppSlug)
 	return u
 }
 
@@ -623,6 +695,48 @@ func (u *SkillInjectionUpsertOne) AddSortOrder(v int) *SkillInjectionUpsertOne {
 func (u *SkillInjectionUpsertOne) UpdateSortOrder() *SkillInjectionUpsertOne {
 	return u.Update(func(s *SkillInjectionUpsert) {
 		s.UpdateSortOrder()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *SkillInjectionUpsertOne) SetManagedBy(v string) *SkillInjectionUpsertOne {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *SkillInjectionUpsertOne) UpdateManagedBy() *SkillInjectionUpsertOne {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *SkillInjectionUpsertOne) ClearManagedBy() *SkillInjectionUpsertOne {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *SkillInjectionUpsertOne) SetAppSlug(v string) *SkillInjectionUpsertOne {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *SkillInjectionUpsertOne) UpdateAppSlug() *SkillInjectionUpsertOne {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *SkillInjectionUpsertOne) ClearAppSlug() *SkillInjectionUpsertOne {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.ClearAppSlug()
 	})
 }
 
@@ -974,6 +1088,48 @@ func (u *SkillInjectionUpsertBulk) AddSortOrder(v int) *SkillInjectionUpsertBulk
 func (u *SkillInjectionUpsertBulk) UpdateSortOrder() *SkillInjectionUpsertBulk {
 	return u.Update(func(s *SkillInjectionUpsert) {
 		s.UpdateSortOrder()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *SkillInjectionUpsertBulk) SetManagedBy(v string) *SkillInjectionUpsertBulk {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *SkillInjectionUpsertBulk) UpdateManagedBy() *SkillInjectionUpsertBulk {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *SkillInjectionUpsertBulk) ClearManagedBy() *SkillInjectionUpsertBulk {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *SkillInjectionUpsertBulk) SetAppSlug(v string) *SkillInjectionUpsertBulk {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *SkillInjectionUpsertBulk) UpdateAppSlug() *SkillInjectionUpsertBulk {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *SkillInjectionUpsertBulk) ClearAppSlug() *SkillInjectionUpsertBulk {
+	return u.Update(func(s *SkillInjectionUpsert) {
+		s.ClearAppSlug()
 	})
 }
 

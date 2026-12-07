@@ -71,6 +71,12 @@ func entSkillToStore(e *ent.Skill) *store.Skill {
 	if e.Tags != "" {
 		_ = json.Unmarshal([]byte(e.Tags), &s.Tags)
 	}
+	if e.ManagedBy != nil {
+		s.ManagedBy = *e.ManagedBy
+	}
+	if e.AppSlug != nil {
+		s.AppSlug = *e.AppSlug
+	}
 	return s
 }
 
@@ -111,7 +117,7 @@ func (s *SkillStore) CreateSkill(ctx context.Context, skill *store.Skill) error 
 		tagsJSON = string(data)
 	}
 
-	_, err = s.client.Skill.Create().
+	create := s.client.Skill.Create().
 		SetID(uid).
 		SetName(skill.Name).
 		SetSlug(skill.Slug).
@@ -127,8 +133,14 @@ func (s *SkillStore) CreateSkill(ctx context.Context, skill *store.Skill) error 
 		SetCreatedBy(skill.CreatedBy).
 		SetUpdatedBy(skill.UpdatedBy).
 		SetCreated(skill.Created).
-		SetUpdated(skill.Updated).
-		Save(ctx)
+		SetUpdated(skill.Updated)
+	if skill.ManagedBy != "" {
+		create.SetManagedBy(skill.ManagedBy)
+	}
+	if skill.AppSlug != "" {
+		create.SetAppSlug(skill.AppSlug)
+	}
+	_, err = create.Save(ctx)
 	if err != nil {
 		return mapError(err)
 	}

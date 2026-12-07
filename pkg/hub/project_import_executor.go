@@ -276,8 +276,13 @@ func (s *Server) executeProjectImport(
 		}
 	})
 
+	managedBy := ""
+	if appInstall != nil {
+		managedBy = appInstall.ManagedBy
+	}
+
 	// ── Step 4: Import project-scoped harness configs ────────────────────
-	if err := s.importProjectHarnessConfigs(ctx, bundle, plan.HarnessConfigs, project, callerID, &rollback); err != nil {
+	if err := s.importProjectHarnessConfigs(ctx, bundle, plan.HarnessConfigs, project, callerID, managedBy, &rollback); err != nil {
 		slog.Error("project import: harness config import failed",
 			"project_id", project.ID, "error", err)
 		if errors.Is(err, errGlobalNameReserved) {
@@ -289,11 +294,7 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 5: Import project-scoped templates ──────────────────────────
-	templateManagedBy := ""
-	if appInstall != nil {
-		templateManagedBy = appInstall.ManagedBy
-	}
-	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, templateManagedBy, &rollback); err != nil {
+	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, managedBy, &rollback); err != nil {
 		slog.Error("project import: template import failed",
 			"project_id", project.ID, "error", err)
 		if isTemplateCommitRefusal(err) {
@@ -310,7 +311,7 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 6: Import project-scoped skills and published versions ──────
-	if err := s.importProjectSkills(ctx, bundle, plan.Skills, project, callerID, &rollback); err != nil {
+	if err := s.importProjectSkills(ctx, bundle, plan.Skills, project, callerID, managedBy, &rollback); err != nil {
 		slog.Error("project import: skill import failed",
 			"project_id", project.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -319,7 +320,7 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 7: Import skill injections (rebind own-project URIs) ────────
-	if err := s.importProjectSkillInjections(ctx, plan.SkillInjections, project.ID, callerID, &rollback); err != nil {
+	if err := s.importProjectSkillInjections(ctx, plan.SkillInjections, project.ID, callerID, managedBy, &rollback); err != nil {
 		slog.Error("project import: skill injection import failed",
 			"project_id", project.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -328,7 +329,7 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 8: Import non-sensitive env vars ────────────────────────────
-	if err := s.importProjectEnvVars(ctx, plan.EnvVars, project.ID, callerID, &rollback); err != nil {
+	if err := s.importProjectEnvVars(ctx, plan.EnvVars, project.ID, callerID, managedBy, &rollback); err != nil {
 		slog.Error("project import: env var import failed",
 			"project_id", project.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -340,7 +341,7 @@ func (s *Server) executeProjectImport(
 	hookImported := false
 	hookScriptSHA256 := ""
 	if plan.PreStartHook != nil {
-		if err := s.importProjectPreStartHook(ctx, plan.PreStartHook, project.ID, callerID, &rollback); err != nil {
+		if err := s.importProjectPreStartHook(ctx, plan.PreStartHook, project.ID, callerID, managedBy, &rollback); err != nil {
 			slog.Error("project import: pre-start hook import failed",
 				"project_id", project.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -355,18 +356,19 @@ func (s *Server) executeProjectImport(
 	var createdBinding *store.ProjectAppBinding
 	if appInstall != nil && appInstall.Snapshot != nil {
 		binding, bindErr := s.appBindingService().BindProject(ctx, &store.ProjectAppBinding{
-			ProjectID:  project.ID,
-			SourceKind: store.AppSourceKindSCM,
-			SourceURL:  appInstall.SourceURL,
-			Ref:        appInstall.SourceRef,
-			Commit:     appInstall.SourceCommit,
-			Digest:     appInstall.Snapshot.Digest,
-			Name:       bundle.Manifest.Metadata.Name,
-			Version:    bundle.Manifest.Metadata.Version,
-			MountName:  appInstall.MountName,
-			PathOnPATH: appInstall.PathOnPATH,
-			ApplyState: store.AppApplyStateOK,
-			UpdatedBy:  callerID,
+			ProjectID:      project.ID,
+			SourceKind:     store.AppSourceKindSCM,
+			SourceURL:      appInstall.SourceURL,
+			Ref:            appInstall.SourceRef,
+			Commit:         appInstall.SourceCommit,
+			Digest:         appInstall.Snapshot.Digest,
+			Name:           bundle.Manifest.Metadata.Name,
+			Version:        bundle.Manifest.Metadata.Version,
+			MountName:      appInstall.MountName,
+			PathOnPATH:     appInstall.PathOnPATH,
+			DefaultsDigest: projecttransfer.ComputeDefaultsDigest(bundle.Manifest),
+			ApplyState:     store.AppApplyStateOK,
+			UpdatedBy:      callerID,
 		})
 		if bindErr != nil {
 			slog.Error("project import: app binding failed",
@@ -499,6 +501,7 @@ func (s *Server) importProjectHarnessConfigs(
 	planned []projecttransfer.PlannedHarnessConfig,
 	project *store.Project,
 	callerID string,
+	managedBy string,
 	rollback *[]func(),
 ) error {
 	if len(planned) == 0 {
@@ -543,6 +546,15 @@ func (s *Server) importProjectHarnessConfigs(
 			Status:      store.HarnessConfigStatusActive,
 			CreatedBy:   callerID,
 			Layout:      store.HarnessConfigLayoutBlobs,
+			ManagedBy:   managedBy,
+		}
+		if managedBy == store.ManagedByApp && phc.Entry.Slug != "" {
+			if orig := phc.Entry.Slug; orig != "" {
+				// Record app_slug when renamed at install (OriginalSlug populated by planner when renamed).
+				if phc.OriginalSlug != "" {
+					newHC.AppSlug = phc.OriginalSlug
+				}
+			}
 		}
 		storagePath := s.harnessConfigBlobStoragePath(newHC)
 		newHC.StoragePath = storagePath
@@ -711,6 +723,7 @@ func (s *Server) importProjectSkills(
 	planned []projecttransfer.PlannedSkill,
 	project *store.Project,
 	callerID string,
+	managedBy string,
 	rollback *[]func(),
 ) error {
 	if len(planned) == 0 {
@@ -763,6 +776,7 @@ func (s *Server) importProjectSkills(
 			StoragePath:   storagePath,
 			StorageBucket: stor.Bucket(),
 			StorageURI:    storage.StorageURIForPath(stor.Bucket(), storagePath),
+			ManagedBy:     managedBy,
 		}
 		if err := s.store.CreateSkill(ctx, newSkill); err != nil {
 			return fmt.Errorf("create skill %q: %w", ps.Entry.Slug, err)
@@ -828,7 +842,7 @@ func (s *Server) importProjectSkills(
 func (s *Server) importProjectSkillInjections(
 	ctx context.Context,
 	planned []projectbundle.SkillInjectionEntry,
-	projectID, callerID string,
+	projectID, callerID, managedBy string,
 	rollback *[]func(),
 ) error {
 	if len(planned) == 0 {
@@ -842,6 +856,7 @@ func (s *Server) importProjectSkillInjections(
 			SkillAs:   si.As,
 			Optional:  si.Optional,
 			SortOrder: si.SortOrder,
+			ManagedBy: managedBy,
 		}
 	}
 
@@ -886,7 +901,7 @@ func rebindSkillInjectionForImport(rawURI, newProjectID string) string {
 func (s *Server) importProjectEnvVars(
 	ctx context.Context,
 	planned []projectbundle.EnvVarEntry,
-	projectID, callerID string,
+	projectID, callerID, managedBy string,
 	rollback *[]func(),
 ) error {
 	if len(planned) == 0 {
@@ -925,6 +940,7 @@ func (s *Server) importProjectEnvVars(
 			Sensitive:     false,
 			InjectionMode: injectionMode,
 			CreatedBy:     callerID,
+			ManagedBy:     managedBy,
 		}
 		if err := s.store.CreateEnvVar(ctx, newEV); err != nil {
 			return fmt.Errorf("create env var %q: %w", ev.Key, err)
@@ -937,7 +953,7 @@ func (s *Server) importProjectEnvVars(
 func (s *Server) importProjectPreStartHook(
 	ctx context.Context,
 	planned *projecttransfer.PlannedPreStartHook,
-	projectID, callerID string,
+	projectID, callerID, managedBy string,
 	rollback *[]func(),
 ) error {
 	if planned == nil {
@@ -962,6 +978,7 @@ func (s *Server) importProjectPreStartHook(
 		Status:      store.ProjectPreStartHookStatusActive,
 		CreatedBy:   createdBy,
 		UpdatedBy:   createdBy,
+		ManagedBy:   managedBy,
 	}
 	created, err := s.store.CreateProjectPreStartHook(ctx, newHook)
 	if err != nil {

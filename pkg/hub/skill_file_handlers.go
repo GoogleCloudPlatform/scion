@@ -280,6 +280,9 @@ func (s *Server) handleSkillFileWrite(w http.ResponseWriter, r *http.Request, sk
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "You do not have permission to upload files for this skill", nil)
 		return
 	}
+	if refuseAppManaged(w, skill.ManagedBy) {
+		return
+	}
 
 	// Published versions are immutable. A missing version is allowed: the
 	// upload endpoint issues URLs before a draft necessarily exists.

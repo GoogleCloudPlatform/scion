@@ -3452,6 +3452,10 @@ type EnvVar struct {
 
 	// Ownership
 	CreatedBy string `json:"createdBy,omitempty"`
+
+	// Application management (ptone/scion#11027)
+	ManagedBy string `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
+	AppSlug   string `json:"appSlug,omitempty"`   // Original app key when renamed at install
 }
 
 // Secret represents a secret stored in the Hub database.
@@ -5101,6 +5105,8 @@ type Skill struct {
 	OwnerID       string    `json:"ownerId,omitempty"`
 	CreatedBy     string    `json:"createdBy,omitempty"`
 	UpdatedBy     string    `json:"updatedBy,omitempty"`
+	ManagedBy     string    `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
+	AppSlug       string    `json:"appSlug,omitempty"`   // Original app slug when renamed at install
 	Created       time.Time `json:"created"`
 	Updated       time.Time `json:"updated"`
 }
@@ -5236,6 +5242,8 @@ type SkillInjection struct {
 	SortOrder    int       `json:"sortOrder"`
 	CreatedAt    time.Time `json:"createdAt"`
 	CreatedBy    string    `json:"createdBy,omitempty"`
+	ManagedBy    string    `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
+	AppSlug      string    `json:"appSlug,omitempty"`   // Original app slug when renamed at install
 }
 
 // ToSkillReference converts to the api.SkillReference wire type used by the provisioner.

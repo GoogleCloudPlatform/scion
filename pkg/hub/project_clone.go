@@ -263,6 +263,22 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 		}
 	}()
 
+	// Check source application binding before creating anything: cloning a
+	// project whose app binding is mid-apply or failed is refused with
+	// 409 app_apply_incomplete (design-app.md §4.7).
+	var srcAppBinding *store.ProjectAppBinding
+	if binding, bindErr := s.store.GetProjectAppBinding(ctx, src.ID); bindErr == nil && binding != nil {
+		if binding.ApplyState != store.AppApplyStateOK {
+			writeError(w, http.StatusConflict, ErrCodeAppApplyIncomplete,
+				fmt.Sprintf("source project application binding is in state %q; retry upgrade or rollback before cloning", binding.ApplyState), nil)
+			return
+		}
+		srcAppBinding = binding
+	} else if bindErr != nil && !errors.Is(bindErr, store.ErrNotFound) {
+		writeErrorFromErr(w, bindErr, "")
+		return
+	}
+
 	// The caller becomes the clone's owner: the request credential must
 	// cover the owner role before anything is written.
 	if !s.authorizeProjectOwnerGrant(w, ctx) {
@@ -377,6 +393,39 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 	}
 	// No explicit rollback for step 12 — hook is cleaned up transitively by
 	// step 4's DeleteProject. See design doc §5.5.
+
+	// ── Step 12b: Copy application binding (design-app.md §4.7) ──────────
+	if srcAppBinding != nil {
+		if _, err := s.store.CreateProjectAppBinding(ctx, &store.ProjectAppBinding{
+			ProjectID:      clone.ID,
+			SourceKind:     srcAppBinding.SourceKind,
+			SourceURL:      srcAppBinding.SourceURL,
+			Ref:            srcAppBinding.Ref,
+			Commit:         srcAppBinding.Commit,
+			Digest:         srcAppBinding.Digest,
+			Name:           srcAppBinding.Name,
+			Version:        srcAppBinding.Version,
+			MountName:      srcAppBinding.MountName,
+			PathOnPATH:     srcAppBinding.PathOnPATH,
+			DefaultsDigest: srcAppBinding.DefaultsDigest,
+			ApplyState:     store.AppApplyStateOK,
+			History:        nil, // clone starts with empty history (design-app.md §4.7)
+			UpdatedBy:      callerID,
+		}); err != nil {
+			slog.Error("project clone: app binding copy failed",
+				"source_id", src.ID, "clone_id", clone.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to copy application binding: "+err.Error(), nil)
+			return
+		}
+		rollback = append(rollback, func() {
+			rbCtx := context.WithoutCancel(ctx)
+			if delErr := s.store.DeleteProjectAppBinding(rbCtx, clone.ID); delErr != nil {
+				slog.Warn("project clone rollback: failed to delete app binding",
+					"clone_id", clone.ID, "error", delErr)
+			}
+		})
+	}
 
 	// ── Step 13: Auto-associate GitHub installation (best-effort) ────────
 
@@ -576,6 +625,8 @@ func (s *Server) cloneProjectHarnessConfigs(ctx context.Context, srcProjectID st
 			Scope:       store.HarnessConfigScopeProject,
 			ScopeID:     clone.ID,
 			Status:      srcHC.Status,
+			ManagedBy:   srcHC.ManagedBy,
+			AppSlug:     srcHC.AppSlug,
 		}
 
 		// The clone is created in the blob layout with a row-unique path
@@ -672,6 +723,8 @@ func (s *Server) cloneProjectTemplates(ctx context.Context, srcProjectID string,
 			ScopeID:      clone.ID,
 			Status:       srcTmpl.Status,
 			BaseTemplate: srcTmpl.BaseTemplate,
+			ManagedBy:    srcTmpl.ManagedBy,
+			AppSlug:      srcTmpl.AppSlug,
 		}
 
 		// The clone is created in the blob layout with a row-unique path
@@ -744,6 +797,8 @@ func (s *Server) cloneProjectEnvVars(ctx context.Context, srcProjectID, clonePro
 			Sensitive:     ev.Sensitive, // Sensitive rows ARE copied
 			InjectionMode: ev.InjectionMode,
 			CreatedBy:     callerID,
+			ManagedBy:     ev.ManagedBy,
+			AppSlug:       ev.AppSlug,
 		}
 
 		if err := s.store.CreateEnvVar(ctx, newEV); err != nil {
@@ -912,6 +967,8 @@ func (s *Server) cloneProjectSkillInjections(ctx context.Context, srcProjectID, 
 			SkillAs:   si.SkillAs,
 			Optional:  si.Optional,
 			SortOrder: si.SortOrder,
+			ManagedBy: si.ManagedBy,
+			AppSlug:   si.AppSlug,
 		}
 	}
 
@@ -951,6 +1008,8 @@ func (s *Server) cloneProjectPreStartHook(ctx context.Context, srcProjectID, clo
 		Script:      srcHook.Script,
 		Status:      store.ProjectPreStartHookStatusActive,
 		CreatedBy:   callerID,
+		ManagedBy:   srcHook.ManagedBy,
+		AppSlug:     srcHook.AppSlug,
 	}
 
 	if _, err := s.store.CreateProjectPreStartHook(ctx, newHook); err != nil {

@@ -38,6 +38,15 @@ func (SkillInjection) Fields() []ent.Field {
 		field.Bool("optional").Default(false),
 		field.Bool("allow_progeny").Default(false),
 		field.Int("sort_order").Default(0),
+		// managed_by marks rows owned by a bound Scion Application ("app") so
+		// user write handlers refuse edits with 409 app_managed (ptone/scion#11027).
+		field.String("managed_by").
+			Optional().
+			Nillable(),
+		// app_slug records the original application slug when renamed at install.
+		field.String("app_slug").
+			Optional().
+			Nillable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.String("created_by").Optional(),
 	}

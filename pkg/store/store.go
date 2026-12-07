@@ -6289,6 +6289,20 @@ type ProjectAppBindingStore interface {
 	// ListProjectAppBindings returns all project application bindings.
 	ListProjectAppBindings(ctx context.Context) ([]*ProjectAppBinding, error)
 
+	// UpdateProjectAppBindingCAS updates the binding for binding.ProjectID if
+	// and only if its stored revision equals expectedRevision, incrementing
+	// revision by 1. Returns ErrNotFound if no binding exists, or
+	// ErrRevisionConflict if expectedRevision does not match.
+	UpdateProjectAppBindingCAS(ctx context.Context, binding *ProjectAppBinding, expectedRevision int64) (*ProjectAppBinding, error)
+
+	// DetachProjectApp atomically clears managed_by and app_slug on all
+	// app-managed rows for projectID (templates, harness configs, skills,
+	// skill injections, pre-start hooks, env vars) and deletes the project's
+	// app binding row if its stored revision equals expectedRevision (when
+	// expectedRevision > 0). Returns ErrNotFound if no binding exists, or
+	// ErrRevisionConflict if expectedRevision does not match.
+	DetachProjectApp(ctx context.Context, projectID string, expectedRevision int64) error
+
 	// DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).
 	DeleteProjectAppBinding(ctx context.Context, projectID string) error
 }

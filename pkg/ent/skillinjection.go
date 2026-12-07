@@ -32,6 +32,10 @@ type SkillInjection struct {
 	AllowProgeny bool `json:"allow_progeny,omitempty"`
 	// SortOrder holds the value of the "sort_order" field.
 	SortOrder int `json:"sort_order,omitempty"`
+	// ManagedBy holds the value of the "managed_by" field.
+	ManagedBy *string `json:"managed_by,omitempty"`
+	// AppSlug holds the value of the "app_slug" field.
+	AppSlug *string `json:"app_slug,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
@@ -48,7 +52,7 @@ func (*SkillInjection) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case skillinjection.FieldSortOrder:
 			values[i] = new(sql.NullInt64)
-		case skillinjection.FieldScope, skillinjection.FieldScopeID, skillinjection.FieldSkillURI, skillinjection.FieldSkillAs, skillinjection.FieldCreatedBy:
+		case skillinjection.FieldScope, skillinjection.FieldScopeID, skillinjection.FieldSkillURI, skillinjection.FieldSkillAs, skillinjection.FieldManagedBy, skillinjection.FieldAppSlug, skillinjection.FieldCreatedBy:
 			values[i] = new(sql.NullString)
 		case skillinjection.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -116,6 +120,20 @@ func (_m *SkillInjection) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field sort_order", values[i])
 			} else if value.Valid {
 				_m.SortOrder = int(value.Int64)
+			}
+		case skillinjection.FieldManagedBy:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field managed_by", values[i])
+			} else if value.Valid {
+				_m.ManagedBy = new(string)
+				*_m.ManagedBy = value.String
+			}
+		case skillinjection.FieldAppSlug:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field app_slug", values[i])
+			} else if value.Valid {
+				_m.AppSlug = new(string)
+				*_m.AppSlug = value.String
 			}
 		case skillinjection.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -185,6 +203,16 @@ func (_m *SkillInjection) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("sort_order=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SortOrder))
+	builder.WriteString(", ")
+	if v := _m.ManagedBy; v != nil {
+		builder.WriteString("managed_by=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.AppSlug; v != nil {
+		builder.WriteString("app_slug=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

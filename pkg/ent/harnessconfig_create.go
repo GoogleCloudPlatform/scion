@@ -322,6 +322,34 @@ func (_c *HarnessConfigCreate) SetNillableSourceCommit(v *string) *HarnessConfig
 	return _c
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_c *HarnessConfigCreate) SetManagedBy(v string) *HarnessConfigCreate {
+	_c.mutation.SetManagedBy(v)
+	return _c
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_c *HarnessConfigCreate) SetNillableManagedBy(v *string) *HarnessConfigCreate {
+	if v != nil {
+		_c.SetManagedBy(*v)
+	}
+	return _c
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_c *HarnessConfigCreate) SetAppSlug(v string) *HarnessConfigCreate {
+	_c.mutation.SetAppSlug(v)
+	return _c
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_c *HarnessConfigCreate) SetNillableAppSlug(v *string) *HarnessConfigCreate {
+	if v != nil {
+		_c.SetAppSlug(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *HarnessConfigCreate) SetCreated(v time.Time) *HarnessConfigCreate {
 	_c.mutation.SetCreated(v)
@@ -611,6 +639,14 @@ func (_c *HarnessConfigCreate) createSpec() (*HarnessConfig, *sqlgraph.CreateSpe
 	if value, ok := _c.mutation.SourceCommit(); ok {
 		_spec.SetField(harnessconfig.FieldSourceCommit, field.TypeString, value)
 		_node.SourceCommit = value
+	}
+	if value, ok := _c.mutation.ManagedBy(); ok {
+		_spec.SetField(harnessconfig.FieldManagedBy, field.TypeString, value)
+		_node.ManagedBy = &value
+	}
+	if value, ok := _c.mutation.AppSlug(); ok {
+		_spec.SetField(harnessconfig.FieldAppSlug, field.TypeString, value)
+		_node.AppSlug = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(harnessconfig.FieldCreated, field.TypeTime, value)
@@ -1047,6 +1083,42 @@ func (u *HarnessConfigUpsert) UpdateSourceCommit() *HarnessConfigUpsert {
 // ClearSourceCommit clears the value of the "source_commit" field.
 func (u *HarnessConfigUpsert) ClearSourceCommit() *HarnessConfigUpsert {
 	u.SetNull(harnessconfig.FieldSourceCommit)
+	return u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *HarnessConfigUpsert) SetManagedBy(v string) *HarnessConfigUpsert {
+	u.Set(harnessconfig.FieldManagedBy, v)
+	return u
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *HarnessConfigUpsert) UpdateManagedBy() *HarnessConfigUpsert {
+	u.SetExcluded(harnessconfig.FieldManagedBy)
+	return u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *HarnessConfigUpsert) ClearManagedBy() *HarnessConfigUpsert {
+	u.SetNull(harnessconfig.FieldManagedBy)
+	return u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *HarnessConfigUpsert) SetAppSlug(v string) *HarnessConfigUpsert {
+	u.Set(harnessconfig.FieldAppSlug, v)
+	return u
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *HarnessConfigUpsert) UpdateAppSlug() *HarnessConfigUpsert {
+	u.SetExcluded(harnessconfig.FieldAppSlug)
+	return u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *HarnessConfigUpsert) ClearAppSlug() *HarnessConfigUpsert {
+	u.SetNull(harnessconfig.FieldAppSlug)
 	return u
 }
 
@@ -1551,6 +1623,48 @@ func (u *HarnessConfigUpsertOne) UpdateSourceCommit() *HarnessConfigUpsertOne {
 func (u *HarnessConfigUpsertOne) ClearSourceCommit() *HarnessConfigUpsertOne {
 	return u.Update(func(s *HarnessConfigUpsert) {
 		s.ClearSourceCommit()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *HarnessConfigUpsertOne) SetManagedBy(v string) *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *HarnessConfigUpsertOne) UpdateManagedBy() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *HarnessConfigUpsertOne) ClearManagedBy() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *HarnessConfigUpsertOne) SetAppSlug(v string) *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *HarnessConfigUpsertOne) UpdateAppSlug() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *HarnessConfigUpsertOne) ClearAppSlug() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearAppSlug()
 	})
 }
 
@@ -2224,6 +2338,48 @@ func (u *HarnessConfigUpsertBulk) UpdateSourceCommit() *HarnessConfigUpsertBulk 
 func (u *HarnessConfigUpsertBulk) ClearSourceCommit() *HarnessConfigUpsertBulk {
 	return u.Update(func(s *HarnessConfigUpsert) {
 		s.ClearSourceCommit()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *HarnessConfigUpsertBulk) SetManagedBy(v string) *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *HarnessConfigUpsertBulk) UpdateManagedBy() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *HarnessConfigUpsertBulk) ClearManagedBy() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *HarnessConfigUpsertBulk) SetAppSlug(v string) *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *HarnessConfigUpsertBulk) UpdateAppSlug() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *HarnessConfigUpsertBulk) ClearAppSlug() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearAppSlug()
 	})
 }
 

@@ -138,6 +138,46 @@ func (_u *SkillInjectionUpdate) AddSortOrder(v int) *SkillInjectionUpdate {
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *SkillInjectionUpdate) SetManagedBy(v string) *SkillInjectionUpdate {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *SkillInjectionUpdate) SetNillableManagedBy(v *string) *SkillInjectionUpdate {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *SkillInjectionUpdate) ClearManagedBy() *SkillInjectionUpdate {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *SkillInjectionUpdate) SetAppSlug(v string) *SkillInjectionUpdate {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *SkillInjectionUpdate) SetNillableAppSlug(v *string) *SkillInjectionUpdate {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *SkillInjectionUpdate) ClearAppSlug() *SkillInjectionUpdate {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *SkillInjectionUpdate) SetCreatedBy(v string) *SkillInjectionUpdate {
 	_u.mutation.SetCreatedBy(v)
@@ -238,6 +278,18 @@ func (_u *SkillInjectionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.AddedSortOrder(); ok {
 		_spec.AddField(skillinjection.FieldSortOrder, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(skillinjection.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(skillinjection.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(skillinjection.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(skillinjection.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(skillinjection.FieldCreatedBy, field.TypeString, value)
@@ -376,6 +428,46 @@ func (_u *SkillInjectionUpdateOne) AddSortOrder(v int) *SkillInjectionUpdateOne 
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *SkillInjectionUpdateOne) SetManagedBy(v string) *SkillInjectionUpdateOne {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *SkillInjectionUpdateOne) SetNillableManagedBy(v *string) *SkillInjectionUpdateOne {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *SkillInjectionUpdateOne) ClearManagedBy() *SkillInjectionUpdateOne {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *SkillInjectionUpdateOne) SetAppSlug(v string) *SkillInjectionUpdateOne {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *SkillInjectionUpdateOne) SetNillableAppSlug(v *string) *SkillInjectionUpdateOne {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *SkillInjectionUpdateOne) ClearAppSlug() *SkillInjectionUpdateOne {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *SkillInjectionUpdateOne) SetCreatedBy(v string) *SkillInjectionUpdateOne {
 	_u.mutation.SetCreatedBy(v)
@@ -506,6 +598,18 @@ func (_u *SkillInjectionUpdateOne) sqlSave(ctx context.Context) (_node *SkillInj
 	}
 	if value, ok := _u.mutation.AddedSortOrder(); ok {
 		_spec.AddField(skillinjection.FieldSortOrder, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(skillinjection.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(skillinjection.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(skillinjection.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(skillinjection.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(skillinjection.FieldCreatedBy, field.TypeString, value)

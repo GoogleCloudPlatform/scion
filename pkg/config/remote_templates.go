@@ -437,6 +437,7 @@ func (l *limitedStream) Read(p []byte) (int, error) {
 type RemoteFetchResult struct {
 	Path   string
 	Commit string
+	Ref    string
 }
 
 // FetchRemoteTemplateWithOptions is FetchRemoteTemplate with the download

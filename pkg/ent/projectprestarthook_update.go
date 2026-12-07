@@ -178,6 +178,46 @@ func (_u *ProjectPreStartHookUpdate) ClearUpdatedBy() *ProjectPreStartHookUpdate
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *ProjectPreStartHookUpdate) SetManagedBy(v string) *ProjectPreStartHookUpdate {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *ProjectPreStartHookUpdate) SetNillableManagedBy(v *string) *ProjectPreStartHookUpdate {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *ProjectPreStartHookUpdate) ClearManagedBy() *ProjectPreStartHookUpdate {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *ProjectPreStartHookUpdate) SetAppSlug(v string) *ProjectPreStartHookUpdate {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *ProjectPreStartHookUpdate) SetNillableAppSlug(v *string) *ProjectPreStartHookUpdate {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *ProjectPreStartHookUpdate) ClearAppSlug() *ProjectPreStartHookUpdate {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *ProjectPreStartHookUpdate) SetUpdated(v time.Time) *ProjectPreStartHookUpdate {
 	_u.mutation.SetUpdated(v)
@@ -305,6 +345,18 @@ func (_u *ProjectPreStartHookUpdate) sqlSave(ctx context.Context) (_node int, er
 	}
 	if _u.mutation.UpdatedByCleared() {
 		_spec.ClearField(projectprestarthook.FieldUpdatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(projectprestarthook.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(projectprestarthook.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(projectprestarthook.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(projectprestarthook.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(projectprestarthook.FieldUpdated, field.TypeTime, value)
@@ -479,6 +531,46 @@ func (_u *ProjectPreStartHookUpdateOne) ClearUpdatedBy() *ProjectPreStartHookUpd
 	return _u
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_u *ProjectPreStartHookUpdateOne) SetManagedBy(v string) *ProjectPreStartHookUpdateOne {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *ProjectPreStartHookUpdateOne) SetNillableManagedBy(v *string) *ProjectPreStartHookUpdateOne {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (_u *ProjectPreStartHookUpdateOne) ClearManagedBy() *ProjectPreStartHookUpdateOne {
+	_u.mutation.ClearManagedBy()
+	return _u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_u *ProjectPreStartHookUpdateOne) SetAppSlug(v string) *ProjectPreStartHookUpdateOne {
+	_u.mutation.SetAppSlug(v)
+	return _u
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_u *ProjectPreStartHookUpdateOne) SetNillableAppSlug(v *string) *ProjectPreStartHookUpdateOne {
+	if v != nil {
+		_u.SetAppSlug(*v)
+	}
+	return _u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (_u *ProjectPreStartHookUpdateOne) ClearAppSlug() *ProjectPreStartHookUpdateOne {
+	_u.mutation.ClearAppSlug()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *ProjectPreStartHookUpdateOne) SetUpdated(v time.Time) *ProjectPreStartHookUpdateOne {
 	_u.mutation.SetUpdated(v)
@@ -636,6 +728,18 @@ func (_u *ProjectPreStartHookUpdateOne) sqlSave(ctx context.Context) (_node *Pro
 	}
 	if _u.mutation.UpdatedByCleared() {
 		_spec.ClearField(projectprestarthook.FieldUpdatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(projectprestarthook.FieldManagedBy, field.TypeString, value)
+	}
+	if _u.mutation.ManagedByCleared() {
+		_spec.ClearField(projectprestarthook.FieldManagedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.AppSlug(); ok {
+		_spec.SetField(projectprestarthook.FieldAppSlug, field.TypeString, value)
+	}
+	if _u.mutation.AppSlugCleared() {
+		_spec.ClearField(projectprestarthook.FieldAppSlug, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(projectprestarthook.FieldUpdated, field.TypeTime, value)

@@ -85,6 +85,9 @@
 - [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)
 - [project.import.checklist](#projectimportchecklist) — Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)
 - [project.app.get](#projectappget) — Read the Scion Application binding and snapshot metadata for a project (human-only; 404 while project.applications or project.template_bundles is off)
+- [project.app.upgrade](#projectappupgrade) — Plan or apply a Scion Application upgrade on a bound project (human-only; 404 while project.applications or project.template_bundles is off)
+- [project.app.rollback](#projectapprollback) — Plan or apply a Scion Application rollback from retained binding history (human-only; 404 while project.applications or project.template_bundles is off)
+- [project.app.detach](#projectappdetach) — Detach a Scion Application binding from a project, clearing managed_by on all app rows in one transaction (human-only; 404 while project.applications or project.template_bundles is off)
 - [schedule.event.list](#scheduleeventlist) — List scheduled events or recurring schedules in a project
 - [schedule.event.read](#scheduleeventread) — Read a scheduled event, a recurring schedule or a schedule's run history
 - [schedule.event.create](#scheduleeventcreate) — Create a scheduled event or recurring schedule of any event type. A user access token needs scheduled_event:create and passes the event type's target checks
@@ -3825,6 +3828,131 @@
 
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestProjectApp_InstallAndGuards_P81`
+
+---
+
+## project.app.upgrade
+
+**Domain:** project
+
+**Description:** Plan or apply a Scion Application upgrade on a bound project (human-only; 404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/app/upgrade` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectApp_UpgradeAndRollback_AC3_AC4`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `project.app.upgrade`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** from_commit, from_digest
+- **After Fields:** to_commit, to_digest, hook_changed, bin_changed
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit event emitted immediately after CAS binding commit (matching project.import and project.app.install).
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_UpgradeAndRollback_AC3_AC4`
+
+---
+
+## project.app.rollback
+
+**Domain:** project
+
+**Description:** Plan or apply a Scion Application rollback from retained binding history (human-only; 404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/app/rollback` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectApp_UpgradeAndRollback_AC3_AC4`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `project.app.rollback`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** from_commit, from_digest
+- **After Fields:** to_commit, to_digest, hook_changed, bin_changed
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit event emitted immediately after CAS binding commit (matching project.import and project.app.install).
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_UpgradeAndRollback_AC3_AC4`
+
+---
+
+## project.app.detach
+
+**Domain:** project
+
+**Description:** Detach a Scion Application binding from a project, clearing managed_by on all app rows in one transaction (human-only; 404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/app/detach` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectApp_AllKindsGuardsAndDetach_AC8`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `project.app.detach`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** from_commit, from_digest
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit event emitted immediately after transactional DetachProjectApp commit (matching project.import and project.app.install).
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_AllKindsGuardsAndDetach_AC8`
 
 ---
 

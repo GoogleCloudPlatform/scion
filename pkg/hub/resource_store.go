@@ -1232,5 +1232,6 @@ func harnessConfigToRecord(hc *store.HarnessConfig) *ResourceRecord {
 		Status:        hc.Status,
 		SourceURL:     hc.SourceURL,
 		SourceCommit:  hc.SourceCommit,
+		ManagedBy:     hc.ManagedBy,
 	}
 }

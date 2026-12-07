@@ -38,7 +38,7 @@ func NewSkillInjectionStore(client *ent.Client) *SkillInjectionStore {
 
 // entSkillInjectionToStore converts an ent.SkillInjection to a store.SkillInjection.
 func entSkillInjectionToStore(e *ent.SkillInjection) store.SkillInjection {
-	return store.SkillInjection{
+	si := store.SkillInjection{
 		ID:           e.ID.String(),
 		Scope:        string(e.Scope), // convert enum to string
 		ScopeID:      e.ScopeID,
@@ -50,6 +50,13 @@ func entSkillInjectionToStore(e *ent.SkillInjection) store.SkillInjection {
 		CreatedAt:    e.CreatedAt,
 		CreatedBy:    e.CreatedBy,
 	}
+	if e.ManagedBy != nil {
+		si.ManagedBy = *e.ManagedBy
+	}
+	if e.AppSlug != nil {
+		si.AppSlug = *e.AppSlug
+	}
+	return si
 }
 
 // ListSkillInjections returns all skill injections for a given scope+scopeID,
@@ -92,7 +99,7 @@ func (s *SkillInjectionStore) AddSkillInjection(ctx context.Context, si *store.S
 
 	createdAt := time.Now()
 
-	_, err := s.client.SkillInjection.Create().
+	create := s.client.SkillInjection.Create().
 		SetID(uid).
 		SetScope(entskillinjection.Scope(si.Scope)).
 		SetScopeID(si.ScopeID).
@@ -102,8 +109,14 @@ func (s *SkillInjectionStore) AddSkillInjection(ctx context.Context, si *store.S
 		SetAllowProgeny(si.AllowProgeny).
 		SetSortOrder(si.SortOrder).
 		SetCreatedAt(createdAt).
-		SetNillableCreatedBy(nullableString(si.CreatedBy)).
-		Save(ctx)
+		SetNillableCreatedBy(nullableString(si.CreatedBy))
+	if si.ManagedBy != "" {
+		create.SetManagedBy(si.ManagedBy)
+	}
+	if si.AppSlug != "" {
+		create.SetAppSlug(si.AppSlug)
+	}
+	_, err := create.Save(ctx)
 	if err != nil {
 		return mapError(err)
 	}
@@ -183,7 +196,7 @@ func (s *SkillInjectionStore) SetSkillInjections(ctx context.Context, scope, sco
 		now := time.Now()
 		builders := make([]*ent.SkillInjectionCreate, 0, len(entries))
 		for _, entry := range entries {
-			builders = append(builders, tx.SkillInjection.Create().
+			cb := tx.SkillInjection.Create().
 				SetID(uuid.New()).
 				SetScope(entskillinjection.Scope(scope)).
 				SetScopeID(scopeID).
@@ -193,7 +206,14 @@ func (s *SkillInjectionStore) SetSkillInjections(ctx context.Context, scope, sco
 				SetAllowProgeny(entry.AllowProgeny).
 				SetSortOrder(entry.SortOrder).
 				SetCreatedAt(now).
-				SetNillableCreatedBy(nullableString(createdBy)))
+				SetNillableCreatedBy(nullableString(createdBy))
+			if entry.ManagedBy != "" {
+				cb.SetManagedBy(entry.ManagedBy)
+			}
+			if entry.AppSlug != "" {
+				cb.SetAppSlug(entry.AppSlug)
+			}
+			builders = append(builders, cb)
 		}
 
 		return mapError(tx.SkillInjection.CreateBulk(builders...).Exec(ctx))

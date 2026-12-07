@@ -126,6 +126,34 @@ func (_c *ProjectPreStartHookCreate) SetNillableUpdatedBy(v *string) *ProjectPre
 	return _c
 }
 
+// SetManagedBy sets the "managed_by" field.
+func (_c *ProjectPreStartHookCreate) SetManagedBy(v string) *ProjectPreStartHookCreate {
+	_c.mutation.SetManagedBy(v)
+	return _c
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_c *ProjectPreStartHookCreate) SetNillableManagedBy(v *string) *ProjectPreStartHookCreate {
+	if v != nil {
+		_c.SetManagedBy(*v)
+	}
+	return _c
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (_c *ProjectPreStartHookCreate) SetAppSlug(v string) *ProjectPreStartHookCreate {
+	_c.mutation.SetAppSlug(v)
+	return _c
+}
+
+// SetNillableAppSlug sets the "app_slug" field if the given value is not nil.
+func (_c *ProjectPreStartHookCreate) SetNillableAppSlug(v *string) *ProjectPreStartHookCreate {
+	if v != nil {
+		_c.SetAppSlug(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *ProjectPreStartHookCreate) SetCreated(v time.Time) *ProjectPreStartHookCreate {
 	_c.mutation.SetCreated(v)
@@ -349,6 +377,14 @@ func (_c *ProjectPreStartHookCreate) createSpec() (*ProjectPreStartHook, *sqlgra
 		_spec.SetField(projectprestarthook.FieldUpdatedBy, field.TypeString, value)
 		_node.UpdatedBy = value
 	}
+	if value, ok := _c.mutation.ManagedBy(); ok {
+		_spec.SetField(projectprestarthook.FieldManagedBy, field.TypeString, value)
+		_node.ManagedBy = &value
+	}
+	if value, ok := _c.mutation.AppSlug(); ok {
+		_spec.SetField(projectprestarthook.FieldAppSlug, field.TypeString, value)
+		_node.AppSlug = &value
+	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(projectprestarthook.FieldCreated, field.TypeTime, value)
 		_node.Created = value
@@ -538,6 +574,42 @@ func (u *ProjectPreStartHookUpsert) UpdateUpdatedBy() *ProjectPreStartHookUpsert
 // ClearUpdatedBy clears the value of the "updated_by" field.
 func (u *ProjectPreStartHookUpsert) ClearUpdatedBy() *ProjectPreStartHookUpsert {
 	u.SetNull(projectprestarthook.FieldUpdatedBy)
+	return u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *ProjectPreStartHookUpsert) SetManagedBy(v string) *ProjectPreStartHookUpsert {
+	u.Set(projectprestarthook.FieldManagedBy, v)
+	return u
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *ProjectPreStartHookUpsert) UpdateManagedBy() *ProjectPreStartHookUpsert {
+	u.SetExcluded(projectprestarthook.FieldManagedBy)
+	return u
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *ProjectPreStartHookUpsert) ClearManagedBy() *ProjectPreStartHookUpsert {
+	u.SetNull(projectprestarthook.FieldManagedBy)
+	return u
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *ProjectPreStartHookUpsert) SetAppSlug(v string) *ProjectPreStartHookUpsert {
+	u.Set(projectprestarthook.FieldAppSlug, v)
+	return u
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *ProjectPreStartHookUpsert) UpdateAppSlug() *ProjectPreStartHookUpsert {
+	u.SetExcluded(projectprestarthook.FieldAppSlug)
+	return u
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *ProjectPreStartHookUpsert) ClearAppSlug() *ProjectPreStartHookUpsert {
+	u.SetNull(projectprestarthook.FieldAppSlug)
 	return u
 }
 
@@ -755,6 +827,48 @@ func (u *ProjectPreStartHookUpsertOne) UpdateUpdatedBy() *ProjectPreStartHookUps
 func (u *ProjectPreStartHookUpsertOne) ClearUpdatedBy() *ProjectPreStartHookUpsertOne {
 	return u.Update(func(s *ProjectPreStartHookUpsert) {
 		s.ClearUpdatedBy()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *ProjectPreStartHookUpsertOne) SetManagedBy(v string) *ProjectPreStartHookUpsertOne {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *ProjectPreStartHookUpsertOne) UpdateManagedBy() *ProjectPreStartHookUpsertOne {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *ProjectPreStartHookUpsertOne) ClearManagedBy() *ProjectPreStartHookUpsertOne {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *ProjectPreStartHookUpsertOne) SetAppSlug(v string) *ProjectPreStartHookUpsertOne {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *ProjectPreStartHookUpsertOne) UpdateAppSlug() *ProjectPreStartHookUpsertOne {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *ProjectPreStartHookUpsertOne) ClearAppSlug() *ProjectPreStartHookUpsertOne {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.ClearAppSlug()
 	})
 }
 
@@ -1141,6 +1255,48 @@ func (u *ProjectPreStartHookUpsertBulk) UpdateUpdatedBy() *ProjectPreStartHookUp
 func (u *ProjectPreStartHookUpsertBulk) ClearUpdatedBy() *ProjectPreStartHookUpsertBulk {
 	return u.Update(func(s *ProjectPreStartHookUpsert) {
 		s.ClearUpdatedBy()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *ProjectPreStartHookUpsertBulk) SetManagedBy(v string) *ProjectPreStartHookUpsertBulk {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *ProjectPreStartHookUpsertBulk) UpdateManagedBy() *ProjectPreStartHookUpsertBulk {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// ClearManagedBy clears the value of the "managed_by" field.
+func (u *ProjectPreStartHookUpsertBulk) ClearManagedBy() *ProjectPreStartHookUpsertBulk {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.ClearManagedBy()
+	})
+}
+
+// SetAppSlug sets the "app_slug" field.
+func (u *ProjectPreStartHookUpsertBulk) SetAppSlug(v string) *ProjectPreStartHookUpsertBulk {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.SetAppSlug(v)
+	})
+}
+
+// UpdateAppSlug sets the "app_slug" field to the value that was provided on create.
+func (u *ProjectPreStartHookUpsertBulk) UpdateAppSlug() *ProjectPreStartHookUpsertBulk {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.UpdateAppSlug()
+	})
+}
+
+// ClearAppSlug clears the value of the "app_slug" field.
+func (u *ProjectPreStartHookUpsertBulk) ClearAppSlug() *ProjectPreStartHookUpsertBulk {
+	return u.Update(func(s *ProjectPreStartHookUpsert) {
+		s.ClearAppSlug()
 	})
 }
 

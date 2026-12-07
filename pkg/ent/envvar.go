@@ -38,6 +38,10 @@ type EnvVar struct {
 	AllowProgeny bool `json:"allow_progeny,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
 	CreatedBy string `json:"created_by,omitempty"`
+	// ManagedBy holds the value of the "managed_by" field.
+	ManagedBy *string `json:"managed_by,omitempty"`
+	// AppSlug holds the value of the "app_slug" field.
+	AppSlug *string `json:"app_slug,omitempty"`
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Updated holds the value of the "updated" field.
@@ -52,7 +56,7 @@ func (*EnvVar) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case envvar.FieldSensitive, envvar.FieldSecret, envvar.FieldAllowProgeny:
 			values[i] = new(sql.NullBool)
-		case envvar.FieldKey, envvar.FieldValue, envvar.FieldScope, envvar.FieldScopeID, envvar.FieldDescription, envvar.FieldInjectionMode, envvar.FieldCreatedBy:
+		case envvar.FieldKey, envvar.FieldValue, envvar.FieldScope, envvar.FieldScopeID, envvar.FieldDescription, envvar.FieldInjectionMode, envvar.FieldCreatedBy, envvar.FieldManagedBy, envvar.FieldAppSlug:
 			values[i] = new(sql.NullString)
 		case envvar.FieldCreated, envvar.FieldUpdated:
 			values[i] = new(sql.NullTime)
@@ -139,6 +143,20 @@ func (_m *EnvVar) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.CreatedBy = value.String
 			}
+		case envvar.FieldManagedBy:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field managed_by", values[i])
+			} else if value.Valid {
+				_m.ManagedBy = new(string)
+				*_m.ManagedBy = value.String
+			}
+		case envvar.FieldAppSlug:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field app_slug", values[i])
+			} else if value.Valid {
+				_m.AppSlug = new(string)
+				*_m.AppSlug = value.String
+			}
 		case envvar.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -216,6 +234,16 @@ func (_m *EnvVar) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("created_by=")
 	builder.WriteString(_m.CreatedBy)
+	builder.WriteString(", ")
+	if v := _m.ManagedBy; v != nil {
+		builder.WriteString("managed_by=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.AppSlug; v != nil {
+		builder.WriteString("app_slug=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created=")
 	builder.WriteString(_m.Created.Format(time.ANSIC))

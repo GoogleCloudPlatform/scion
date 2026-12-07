@@ -358,5 +358,17 @@ func (s *Server) authorizePreStartHookWrite(w http.ResponseWriter, ctx context.C
 		Forbidden(w)
 		return false
 	}
+	if project.Type == "project" && project.ID != "" {
+		hooks, err := s.store.ListProjectPreStartHooks(ctx, project.ID)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return false
+		}
+		for _, h := range hooks {
+			if refuseAppManaged(w, h.ManagedBy) {
+				return false
+			}
+		}
+	}
 	return true
 }
