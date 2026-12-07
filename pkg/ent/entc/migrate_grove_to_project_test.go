@@ -226,6 +226,157 @@ func TestMigrateGroveToProjectData_BackfillsProjectID(t *testing.T) {
 	assert.Equal(t, projectID, gotProjectID)
 }
 
+func TestMigrateGroveToProjectData_BackfillSkipsSlugSquatters(t *testing.T) {
+	dsn := setupEntDB(t)
+	db := rawDB(t, dsn)
+	ctx := context.Background()
+
+	projectID := uuid.New().String()
+	mockStore := &mockProjectStore{projects: map[string]*store.Project{
+		"target":  {ID: projectID, Slug: "target"},
+		"target2": {ID: uuid.New().String(), Slug: "target2"},
+		"target3": {ID: uuid.New().String(), Slug: "target3"},
+		"target4": {ID: uuid.New().String(), Slug: "target4"},
+		"target5": {ID: uuid.New().String(), Slug: "target5"},
+		"target6": {ID: uuid.New().String(), Slug: "target6"},
+	}}
+
+	cases := []struct {
+		name        string
+		slug        string
+		groupType   string
+		annotations sql.NullString
+	}{
+		{
+			name:      "explicit group squatting agents slug",
+			slug:      "project:target:agents",
+			groupType: "explicit",
+		},
+		{
+			name:        "explicit group squatting agents slug even with agents marker",
+			slug:        "project:target2:agents",
+			groupType:   "explicit",
+			annotations: sql.NullString{String: `{"` + store.AnnotationProjectAgentsGroup + `":"true"}`, Valid: true},
+		},
+		{
+			name:      "unmarked explicit group squatting members slug",
+			slug:      "project:target:members",
+			groupType: "explicit",
+		},
+		{
+			name:        "explicit group with false members marker",
+			slug:        "project:target3:members",
+			groupType:   "explicit",
+			annotations: sql.NullString{String: `{"` + store.AnnotationProjectMembersGroup + `":"false"}`, Valid: true},
+		},
+		{
+			name:        "explicit group with unrelated annotations",
+			slug:        "project:target4:members",
+			groupType:   "explicit",
+			annotations: sql.NullString{String: `{"example.com/other":"true"}`, Valid: true},
+		},
+		{
+			name:        "explicit group with malformed annotations json",
+			slug:        "project:target5:members",
+			groupType:   "explicit",
+			annotations: sql.NullString{String: `{not-json`, Valid: true},
+		},
+		{
+			name:        "members slug with wrong group_type",
+			slug:        "project:target6:members",
+			groupType:   "project_agents",
+			annotations: sql.NullString{String: `{"` + store.AnnotationProjectMembersGroup + `":"true"}`, Valid: true},
+		},
+	}
+
+	ids := make([]string, len(cases))
+	for i, tc := range cases {
+		ids[i] = uuid.New().String()
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO groups (id, name, slug, group_type, project_id, annotations, created, updated)
+			VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+		`, ids[i], tc.name, tc.slug, tc.groupType, tc.annotations, now, now)
+		require.NoError(t, err)
+	}
+
+	err := migrateGroveToProjectDataWithDSN(ctx, dsn, mockStore)
+	require.NoError(t, err)
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotProjectID sql.NullString
+			err := db.QueryRowContext(ctx, `SELECT project_id FROM groups WHERE id = ?`, ids[i]).Scan(&gotProjectID)
+			require.NoError(t, err)
+			assert.False(t, gotProjectID.Valid, "squatting group %q must not be assigned a project_id", tc.slug)
+		})
+	}
+}
+
+func TestMigrateGroveToProjectData_BackfillsMarkedAndLegacyMembersGroups(t *testing.T) {
+	dsn := setupEntDB(t)
+	db := rawDB(t, dsn)
+	ctx := context.Background()
+
+	canonicalProjID := uuid.New().String()
+	legacyMarkerProjID := uuid.New().String()
+	legacyGroveProjID := uuid.New().String()
+
+	canonicalGrpID := uuid.New().String()
+	legacyMarkerGrpID := uuid.New().String()
+	legacyGroveGrpID := uuid.New().String()
+
+	// Explicit members group with canonical system marker.
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO groups (id, name, slug, group_type, project_id, annotations, created, updated)
+		VALUES (?, 'Canonical Members', 'project:canon:members', 'explicit', NULL, ?, ?, ?)
+	`, canonicalGrpID, `{"`+store.AnnotationProjectMembersGroup+`":"true"}`, now, now)
+	require.NoError(t, err)
+
+	// Explicit members group with legacy system marker.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO groups (id, name, slug, group_type, project_id, annotations, created, updated)
+		VALUES (?, 'Legacy Marker Members', 'project:legmark:members', 'explicit', NULL, ?, ?, ?)
+	`, legacyMarkerGrpID, `{"`+store.LegacyAnnotationProjectMembersGroup+`":"true"}`, now, now)
+	require.NoError(t, err)
+
+	// Legacy grove_members group without annotations.
+	insertGroup(t, db, legacyGroveGrpID, "Legacy Grove Members", "grove:oldproj:members", "grove_members")
+
+	mockStore := &mockProjectStore{projects: map[string]*store.Project{
+		"canon":   {ID: canonicalProjID, Slug: "canon"},
+		"legmark": {ID: legacyMarkerProjID, Slug: "legmark"},
+		"oldproj": {ID: legacyGroveProjID, Slug: "oldproj"},
+	}}
+
+	require.NoError(t, migrateGroveToProjectDataWithDSN(ctx, dsn, mockStore))
+	// Second run must be an idempotent no-op.
+	require.NoError(t, migrateGroveToProjectDataWithDSN(ctx, dsn, mockStore))
+
+	for _, check := range []struct {
+		name          string
+		groupID       string
+		wantProjectID string
+		wantSlug      string
+		wantType      string
+	}{
+		{"canonical marker", canonicalGrpID, canonicalProjID, "project:canon:members", "explicit"},
+		{"legacy marker", legacyMarkerGrpID, legacyMarkerProjID, "project:legmark:members", "explicit"},
+		{"legacy grove_members", legacyGroveGrpID, legacyGroveProjID, "project:oldproj:members", "explicit"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			var gotProjectID sql.NullString
+			var gotSlug, gotType string
+			err := db.QueryRowContext(ctx, `SELECT project_id, slug, group_type FROM groups WHERE id = ?`, check.groupID).
+				Scan(&gotProjectID, &gotSlug, &gotType)
+			require.NoError(t, err)
+			require.True(t, gotProjectID.Valid)
+			assert.Equal(t, check.wantProjectID, gotProjectID.String)
+			assert.Equal(t, check.wantSlug, gotSlug)
+			assert.Equal(t, check.wantType, gotType)
+		})
+	}
+}
+
 func TestMigrateGroveToProjectData_Idempotent(t *testing.T) {
 	dsn := setupEntDB(t)
 	db := rawDB(t, dsn)

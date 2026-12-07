@@ -19,6 +19,7 @@ package entc
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -76,14 +77,16 @@ func migrateGroveToProjectDataWithDSN(ctx context.Context, sqliteDSN string, pro
 		return fmt.Errorf("fixing group slugs: %w", err)
 	}
 
-	// Step 3: Fix group_type enum values.
-	typesFixed, err := fixGroupTypes(ctx, tx)
+	// Step 3: Fix group_type enum values. Track IDs of legacy grove_members
+	// groups before converting them to 'explicit' so Step 4 can distinguish
+	// them from unmarked user-created groups squatting a project:*:members slug.
+	typesFixed, legacyMembersGroupIDs, err := fixGroupTypes(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("fixing group types: %w", err)
 	}
 
 	// Step 4: Backfill project_id from the main database.
-	projectsBackfilled, err := backfillProjectIDs(ctx, tx, projectStore)
+	projectsBackfilled, err := backfillProjectIDs(ctx, tx, projectStore, legacyMembersGroupIDs)
 	if err != nil {
 		return fmt.Errorf("backfilling project IDs: %w", err)
 	}
@@ -174,36 +177,66 @@ func fixGroupSlugs(ctx context.Context, tx *sql.Tx) (int, error) {
 }
 
 // fixGroupTypes updates old group_type enum values to the current Ent enum values.
-func fixGroupTypes(ctx context.Context, tx *sql.Tx) (int, error) {
+// It also returns the set of group IDs whose group_type was converted from
+// 'grove_members' to 'explicit', so backfillProjectIDs can still recognize them
+// as legacy system members groups after the conversion.
+func fixGroupTypes(ctx context.Context, tx *sql.Tx) (int, map[string]struct{}, error) {
 	var total int64
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE groups SET group_type = 'project_agents' WHERE group_type = 'grove_agents'
 	`)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	n, _ := result.RowsAffected()
 	total += n
+
+	legacyMembersGroupIDs := make(map[string]struct{})
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM groups WHERE group_type = 'grove_members'`)
+	if err != nil {
+		return 0, nil, fmt.Errorf("querying grove_members groups: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, nil, fmt.Errorf("scanning grove_members group id: %w", err)
+		}
+		legacyMembersGroupIDs[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, nil, fmt.Errorf("iterating grove_members groups: %w", err)
+	}
+	_ = rows.Close()
 
 	result, err = tx.ExecContext(ctx, `
 		UPDATE groups SET group_type = 'explicit' WHERE group_type = 'grove_members'
 	`)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	n, _ = result.RowsAffected()
 	total += n
 
-	return int(total), nil
+	return int(total), legacyMembersGroupIDs, nil
 }
 
 // backfillProjectIDs sets project_id for groups that are missing it.
 // It parses the project slug from the group slug ("project:<slug>:agents" or
 // "project:<slug>:members") and looks it up in the main database.
-func backfillProjectIDs(ctx context.Context, tx *sql.Tx, projectStore ProjectSlugResolver) (int, error) {
+//
+// To avoid attaching user-created groups that squat a reserved slug
+// (ptone/scion#3061), a group is only eligible when it carries system
+// provenance in addition to its slug:
+//   - "project:<slug>:agents" must have group_type = 'project_agents'.
+//   - "project:<slug>:members" must have group_type = 'explicit' and either
+//     have been converted from legacy group_type = 'grove_members' in this
+//     migration or carry a system project-members-group marker annotation.
+func backfillProjectIDs(ctx context.Context, tx *sql.Tx, projectStore ProjectSlugResolver, legacyMembersGroupIDs map[string]struct{}) (int, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, slug FROM groups
+		SELECT id, slug, group_type, annotations FROM groups
 		WHERE project_id IS NULL
 		AND (slug LIKE 'project:%:agents' OR slug LIKE 'project:%:members')
 	`)
@@ -213,13 +246,15 @@ func backfillProjectIDs(ctx context.Context, tx *sql.Tx, projectStore ProjectSlu
 	defer func() { _ = rows.Close() }()
 
 	type groupRecord struct {
-		id   string
-		slug string
+		id          string
+		slug        string
+		groupType   string
+		annotations sql.NullString
 	}
 	var records []groupRecord
 	for rows.Next() {
 		var r groupRecord
-		if err := rows.Scan(&r.id, &r.slug); err != nil {
+		if err := rows.Scan(&r.id, &r.slug, &r.groupType, &r.annotations); err != nil {
 			return 0, fmt.Errorf("scanning group for backfill: %w", err)
 		}
 		records = append(records, r)
@@ -233,6 +268,12 @@ func backfillProjectIDs(ctx context.Context, tx *sql.Tx, projectStore ProjectSlu
 		projectSlug := parseProjectSlug(r.slug)
 		if projectSlug == "" {
 			log.Printf("grove→project migration: skipping group %s with unparseable slug %q", r.id, r.slug)
+			continue
+		}
+
+		if !isEligibleForProjectIDBackfill(r.id, r.slug, r.groupType, r.annotations, legacyMembersGroupIDs) {
+			log.Printf("grove→project migration: skipping group %s (%q, type=%q): missing expected system group type or marker",
+				r.id, r.slug, r.groupType)
 			continue
 		}
 
@@ -250,6 +291,41 @@ func backfillProjectIDs(ctx context.Context, tx *sql.Tx, projectStore ProjectSlu
 	}
 
 	return updated, nil
+}
+
+// isEligibleForProjectIDBackfill reports whether a group with a
+// "project:<slug>:agents" or "project:<slug>:members" slug has sufficient
+// system provenance to be associated with a project by backfillProjectIDs.
+func isEligibleForProjectIDBackfill(id, slug, groupType string, rawAnnotations sql.NullString, legacyMembersGroupIDs map[string]struct{}) bool {
+	switch {
+	case strings.HasSuffix(slug, ":agents"):
+		return groupType == "project_agents"
+	case strings.HasSuffix(slug, ":members"):
+		if groupType != "explicit" {
+			return false
+		}
+		if _, ok := legacyMembersGroupIDs[id]; ok {
+			return true
+		}
+		return hasProjectMembersGroupMarkerAnnotation(rawAnnotations)
+	default:
+		return false
+	}
+}
+
+// hasProjectMembersGroupMarkerAnnotation reports whether a serialized JSON
+// annotations column carries either system project-members-group marker key
+// with value "true".
+func hasProjectMembersGroupMarkerAnnotation(raw sql.NullString) bool {
+	if !raw.Valid || raw.String == "" {
+		return false
+	}
+	var annotations map[string]string
+	if err := json.Unmarshal([]byte(raw.String), &annotations); err != nil {
+		return false
+	}
+	return annotations[store.AnnotationProjectMembersGroup] == "true" ||
+		annotations[store.LegacyAnnotationProjectMembersGroup] == "true"
 }
 
 // parseProjectSlug extracts the project slug from a group slug.
