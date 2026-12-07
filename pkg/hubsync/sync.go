@@ -694,12 +694,49 @@ func finishAutoLink(hubCtx *HubContext) {
 	}
 }
 
+// providerLocalPath returns the local_path to register for hubCtx's broker on
+// hubCtx.ProjectID. When hubCtx.ProjectPath is the global scion directory (or
+// the home directory whose .scion entry is that directory), it is registered
+// only when the linked Hub project is the global project (slug "global");
+// otherwise an empty string is returned so the broker resolves the project by
+// slug rather than provisioning under ~/.scion/agents (ptone/scion#3009).
+func providerLocalPath(ctx context.Context, hubCtx *HubContext) (string, error) {
+	isGlobalPath := hubCtx.IsGlobal ||
+		config.IsGlobalProjectDir(hubCtx.ProjectPath) ||
+		config.IsGlobalProjectDir(filepath.Join(hubCtx.ProjectPath, config.DotScion))
+	if !isGlobalPath {
+		return hubCtx.ProjectPath, nil
+	}
+
+	ctxProject, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	project, err := hubCtx.Client.Projects().Get(ctxProject, hubCtx.ProjectID)
+	if err != nil {
+		return "", fmt.Errorf("failed to inspect project %s: %w", hubCtx.ProjectID, err)
+	}
+	if project == nil {
+		return "", fmt.Errorf("failed to inspect project %s: project is nil", hubCtx.ProjectID)
+	}
+	if !config.IsGlobalProjectSlug(project.Slug) {
+		debugf("Global directory %s is linked to non-global project %s (slug %q); omitting provider local_path",
+			hubCtx.ProjectPath, hubCtx.ProjectID, project.Slug)
+		return "", nil
+	}
+	return hubCtx.ProjectPath, nil
+}
+
 // ensureProviderPath checks if the local broker is a provider for the project
 // and ensures its local_path is set. Auto-provide creates provider records without
 // a local_path, which causes agents to be provisioned in the global project.
 func ensureProviderPath(ctx context.Context, hubCtx *HubContext) error {
 	if hubCtx.BrokerID == "" || hubCtx.ProjectID == "" || hubCtx.ProjectPath == "" {
 		return nil
+	}
+
+	localPath, err := providerLocalPath(ctx, hubCtx)
+	if err != nil {
+		return err
 	}
 
 	ctxTimeout, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -713,30 +750,30 @@ func ensureProviderPath(ctx context.Context, hubCtx *HubContext) error {
 
 	for _, p := range providersResp.Providers {
 		if p.BrokerID == hubCtx.BrokerID {
-			if p.LocalPath == hubCtx.ProjectPath {
+			if p.LocalPath == localPath {
 				// Already correct
-				debugf("Provider path already set correctly: %s", p.LocalPath)
+				debugf("Provider path already set correctly: %q", p.LocalPath)
 				return nil
 			}
 			// Path is missing or wrong — update it
-			debugf("Updating provider path from %q to %q", p.LocalPath, hubCtx.ProjectPath)
+			debugf("Updating provider path from %q to %q", p.LocalPath, localPath)
 			break
 		}
 	}
 
-	// Add/update the provider with the correct local path
+	// Add/update the provider with the resolved local path
 	ctxAdd, cancelAdd := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelAdd()
 
 	_, err = hubCtx.Client.Projects().AddProvider(ctxAdd, hubCtx.ProjectID, &hubclient.AddProviderRequest{
 		BrokerID:  hubCtx.BrokerID,
-		LocalPath: hubCtx.ProjectPath,
+		LocalPath: localPath,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update provider path: %w", err)
 	}
 
-	debugf("Provider path set to %s for broker %s", hubCtx.ProjectPath, hubCtx.BrokerID)
+	debugf("Provider path set to %q for broker %s", localPath, hubCtx.BrokerID)
 	return nil
 }
 
