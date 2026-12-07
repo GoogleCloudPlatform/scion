@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ var (
 	importProjectOnConflict    string
 	importProjectDryRun        bool
 	importProjectYes           bool
+	importProjectBindApp       bool
 )
 
 var projectImportCmd = &cobra.Command{
@@ -103,6 +105,7 @@ permission when using --as-template).`,
 			OnConflict:    importProjectOnConflict,
 			DryRun:        importProjectDryRun,
 			Yes:           importProjectYes,
+			BindApp:       importProjectBindApp,
 			JSONOut:       isJSONOutput(),
 			IsTTY:         isTTY,
 			In:            cmd.InOrStdin(),
@@ -122,6 +125,7 @@ type projectImportOptions struct {
 	OnConflict    string
 	DryRun        bool
 	Yes           bool
+	BindApp       bool
 	JSONOut       bool
 	IsTTY         bool
 	In            io.Reader
@@ -170,11 +174,29 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, so
 	}
 
 	isRemote := config.IsRemoteURI(source)
+	isLocalAppDir := false
+	localAppAbs := ""
 	var data []byte
 	if !isRemote {
-		data, err = os.ReadFile(source)
-		if err != nil {
-			return fmt.Errorf("read bundle file %s: %w", safeLine(source), err)
+		info, statErr := os.Stat(source)
+		if statErr != nil {
+			return fmt.Errorf("read bundle %s: %w", safeLine(source), statErr)
+		}
+		if info.IsDir() {
+			if !opts.BindApp {
+				return fmt.Errorf("source %s is a directory; pass --bind-app to bind a local Scion Application (workstation only)", safeLine(source))
+			}
+			absDir, absErr := filepath.Abs(source)
+			if absErr != nil {
+				return fmt.Errorf("resolve local application path %s: %w", safeLine(source), absErr)
+			}
+			isLocalAppDir = true
+			localAppAbs = absDir
+		} else {
+			data, err = os.ReadFile(source)
+			if err != nil {
+				return fmt.Errorf("read bundle file %s: %w", safeLine(source), err)
+			}
 		}
 	}
 
@@ -188,10 +210,21 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, so
 	}
 	if isRemote {
 		req.SourceURL = source
+		if opts.BindApp {
+			req.Application = &hubclient.ImportProjectAppOptions{Bind: true}
+		}
+	} else if isLocalAppDir {
+		req.SourceURL = localAppAbs
+		req.Application = &hubclient.ImportProjectAppOptions{
+			Bind:       true,
+			SourceKind: "local",
+		}
+	} else if opts.BindApp {
+		req.Application = &hubclient.ImportProjectAppOptions{Bind: true}
 	}
 
 	bundleReader := func() io.Reader {
-		if isRemote {
+		if isRemote || isLocalAppDir {
 			return nil
 		}
 		return bytes.NewReader(data)
@@ -476,5 +509,6 @@ func init() {
 	projectImportCmd.Flags().StringVar(&importProjectOnConflict, "on-conflict", "fail", "How to handle global-name conflicts: fail, skip, or rename")
 	projectImportCmd.Flags().BoolVar(&importProjectDryRun, "dry-run", false, "Preview the import plan without creating a project")
 	projectImportCmd.Flags().BoolVarP(&importProjectYes, "yes", "y", false, "Confirm import without interactive prompt")
+	projectImportCmd.Flags().BoolVar(&importProjectBindApp, "bind-app", false, "Bind the imported Scion Application to the new project (supports local directories on workstation Hubs)")
 	projectCmd.AddCommand(projectImportCmd)
 }

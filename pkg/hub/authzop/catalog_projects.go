@@ -1106,6 +1106,35 @@ var projectOperations = []OperationSpec{
 		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
 			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectApp_AllKindsGuardsAndDetach_AC8"},
 	},
+	{
+		ID:          "project.app.sync",
+		Domain:      "project",
+		Description: "Plan or apply a workstation-local Scion Application re-snapshot from disk (human-only; workstation-only; 404 while project.applications or project.template_bundles is off)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/app/sync", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "project.update",
+		Effects:          []SecurityEffect{EffectUpdateResource},
+		AuditObligation: &AuditObligation{
+			EventType:              "project.app.sync",
+			ContextFields:          []string{"actor_id", "project_id"},
+			BeforeFields:           []string{"from_commit", "from_digest"},
+			AfterFields:            []string{"to_commit", "to_digest", "hook_changed", "bin_changed"},
+			NonAtomicJustification: "Structured slog audit event emitted immediately after CAS binding commit (matching project.import and project.app.upgrade).",
+		},
+		DelegationKind: DelegationNone,
+		AuthorityEval:  AuthorityEvalNone,
+		DenialCodes:    []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestProjectApp_LocalSyncAndHostedRefusal_P85"},
+		},
+		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectApp_LocalSyncAndHostedRefusal_P85"},
+	},
 
 	// =====================================================================
 	// Domain: schedule — scheduled events and recurring schedules. Every

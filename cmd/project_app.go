@@ -28,10 +28,13 @@ var projectAppCmd = &cobra.Command{
 	Long: `Inspect and manage the Scion Application bound to the current project on the Hub.
 
 Examples:
-  scion project app show`,
+  scion project app show
+  scion project app sync
+  scion project app sync --watch`,
 }
 
 func init() {
 	projectCmd.AddCommand(projectAppCmd)
 	projectAppCmd.AddCommand(projectAppShowCmd)
+	projectAppCmd.AddCommand(projectAppSyncCmd)
 }
