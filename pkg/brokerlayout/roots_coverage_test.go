@@ -50,6 +50,7 @@ var expectedPolicyPrivateStateCallSites = map[string][]string{
 	"pkg/config/scionfs_helpers.go":                 {".", "project-configs", "broker-workspaces", "projects", "agents", "cache"},
 	"pkg/config/shared_dirs.go":                     {"project-configs"},
 	"pkg/config/workspace_records.go":               {"broker-workspaces"},
+	"pkg/harness/auth.go":                           {"project-configs", "agents"},
 	"pkg/hub/handlers_integrations.go":              {"."},
 	"pkg/hub/handlers_projects_core.go":             {".", "projects", "project-configs"},
 	"pkg/hub/system_handlers.go":                    {".", "harness-configs"},

@@ -560,3 +560,168 @@ func TestUnixErrModeTooOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestUnixWriteFileAtomicUmaskAndExplicitMode(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Under a restrictive umask (0077), default Inherit writes respect process
+	// umask (0644 & ^0077 == 0600) rather than bypassing it via Fchmod.
+	oldMask := unix.Umask(0o077)
+	defer unix.Umask(oldMask)
+
+	inheritDir, err := Open(root, Options{
+		Policy:     PolicyProjectReadOnly,
+		Protection: privatefs.Inherit,
+	})
+	if err != nil {
+		t.Fatalf("Open(inherit): %v", err)
+	}
+	defer func() { _ = inheritDir.Close() }()
+
+	if err := inheritDir.WriteFileAtomic("umask-default.txt", []byte("hello"), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic(inherit default): %v", err)
+	}
+	info, err := inheritDir.Lstat("umask-default.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("inherit default mode under umask 0077 = %04o, want 0600", got)
+	}
+
+	// With ExplicitMode: true, exact perm is applied via Fchmod even under a
+	// restrictive umask (e.g., preserving 0640 across atomic replacement).
+	explicitDir, err := Open(root, Options{
+		Policy:       PolicyProjectReadOnly,
+		Protection:   privatefs.Inherit,
+		ExplicitMode: true,
+	})
+	if err != nil {
+		t.Fatalf("Open(explicit): %v", err)
+	}
+	defer func() { _ = explicitDir.Close() }()
+
+	if err := explicitDir.WriteFileAtomic("explicit-mode.txt", []byte("preserved"), 0o640); err != nil {
+		t.Fatalf("WriteFileAtomic(explicit): %v", err)
+	}
+	info, err = explicitDir.Lstat("explicit-mode.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Fatalf("explicit mode under umask 0077 = %04o, want 0640", got)
+	}
+
+	// Under a permissive umask (0000), Inherit without ExplicitMode with
+	// RejectGroupWorldWritable strips group/world write bits (0666 -> 0644).
+	unix.Umask(0o000)
+
+	noGWDir, err := Open(root, Options{
+		Policy:     PolicyPrivateState,
+		Protection: privatefs.Inherit,
+	})
+	if err != nil {
+		t.Fatalf("Open(no-gw): %v", err)
+	}
+	defer func() { _ = noGWDir.Close() }()
+
+	if err := noGWDir.WriteFileAtomic("no-gw.txt", []byte("safe"), 0o666); err != nil {
+		t.Fatalf("WriteFileAtomic(no-gw): %v", err)
+	}
+	info, err = noGWDir.Lstat("no-gw.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Fatalf("inherit RejectGroupWorldWritable mode under umask 0000 = %04o, want 0644", got)
+	}
+
+	// Protection: privatefs.Private continues to force 0600 even under umask 0000.
+	privDir, err := Open(root, Options{
+		Policy:     PolicyPrivateState,
+		Protection: privatefs.Private,
+	})
+	if err != nil {
+		t.Fatalf("Open(private): %v", err)
+	}
+	defer func() { _ = privDir.Close() }()
+
+	if err := privDir.WriteFileAtomic("private.txt", []byte("secret"), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic(private): %v", err)
+	}
+	info, err = privDir.Lstat("private.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("private mode under umask 0000 = %04o, want 0600", got)
+	}
+
+	// ExplicitMode: true with PolicyPrivateState still enforces the create-mask
+	// invariant (mode &^= 0o022), never weakening private-state permissions.
+	privExplicitDir, err := Open(root, Options{
+		Policy:       PolicyPrivateState,
+		Protection:   privatefs.Inherit,
+		ExplicitMode: true,
+	})
+	if err != nil {
+		t.Fatalf("Open(private explicit): %v", err)
+	}
+	defer func() { _ = privExplicitDir.Close() }()
+
+	if err := privExplicitDir.WriteFileAtomic("priv-explicit.txt", []byte("safe"), 0o664); err != nil {
+		t.Fatalf("WriteFileAtomic(private explicit): %v", err)
+	}
+	info, err = privExplicitDir.Lstat("priv-explicit.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Fatalf("explicit mode under PolicyPrivateState = %04o, want 0644 (0o022 stripped)", got)
+	}
+}
+
+func TestUnixSameFile(t *testing.T) {
+	root := t.TempDir()
+	d, err := Open(root, Options{Policy: PolicyProjectReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if err := d.MkdirAll("a", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.MkdirAll("b", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	infoA1, err := d.Lstat("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subA, err := d.OpenDir("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = subA.Close() }()
+	infoA2, err := subA.Lstat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoB, err := d.Lstat("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !SameFile(infoA1, infoA2) {
+		t.Fatal("SameFile(a, a/.) = false, want true")
+	}
+	if SameFile(infoA1, infoB) {
+		t.Fatal("SameFile(a, b) = true, want false")
+	}
+	if SameFile(infoA1, nil) {
+		t.Fatal("SameFile(a, nil) = true, want false")
+	}
+}

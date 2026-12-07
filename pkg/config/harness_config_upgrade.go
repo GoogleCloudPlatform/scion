@@ -522,7 +522,7 @@ func refreshUpgradeProvisionerScript(plan *HarnessConfigUpgradePlan, targetPath,
 		}
 		parentDir := filepath.Dir(targetPath)
 		leaf := filepath.Base(targetPath)
-		d, err := openCreateScionDir(parentDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		d, err := openCreateScionDir(parentDir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 		if err != nil {
 			return err
 		}
@@ -554,7 +554,7 @@ func refreshUpgradeProvisionerScript(plan *HarnessConfigUpgradePlan, targetPath,
 	plan.Actions = append(plan.Actions, action)
 	parentDir := filepath.Dir(targetPath)
 	leaf := filepath.Base(targetPath)
-	d, err := scionfs.Open(parentDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	d, err := scionfs.Open(parentDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly, ExplicitMode: true})
 	if err != nil {
 		return err
 	}

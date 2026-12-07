@@ -918,3 +918,12 @@ func (d *Dir) removeAllWin(slashRel string, depth int) error {
 	}
 	return nil
 }
+
+// SameFile reports whether fi1 and fi2 describe the same underlying file or
+// directory.
+func SameFile(fi1, fi2 fs.FileInfo) bool {
+	if fi1 == nil || fi2 == nil {
+		return false
+	}
+	return os.SameFile(fi1, fi2)
+}

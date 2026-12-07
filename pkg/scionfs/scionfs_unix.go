@@ -866,9 +866,11 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, perm fs.FileMode) error {
 		}
 	}()
 
-	if err := unix.Fchmod(tmpFD, filePerm); err != nil {
-		_ = unix.Close(tmpFD)
-		return &fs.PathError{Op: "fchmod", Path: target, Err: err}
+	if d.opts.Protection == privatefs.Private || d.opts.ExplicitMode {
+		if err := unix.Fchmod(tmpFD, filePerm); err != nil {
+			_ = unix.Close(tmpFD)
+			return &fs.PathError{Op: "fchmod", Path: target, Err: err}
+		}
 	}
 	if err := writeAllFD(tmpFD, data); err != nil {
 		_ = unix.Close(tmpFD)
@@ -934,9 +936,11 @@ func (d *Dir) WriteFileNoReplace(rel string, data []byte, perm fs.FileMode) erro
 		}
 	}()
 
-	if err := unix.Fchmod(tmpFD, filePerm); err != nil {
-		_ = unix.Close(tmpFD)
-		return &fs.PathError{Op: "fchmod", Path: target, Err: err}
+	if d.opts.Protection == privatefs.Private || d.opts.ExplicitMode {
+		if err := unix.Fchmod(tmpFD, filePerm); err != nil {
+			_ = unix.Close(tmpFD)
+			return &fs.PathError{Op: "fchmod", Path: target, Err: err}
+		}
 	}
 	if err := writeAllFD(tmpFD, data); err != nil {
 		_ = unix.Close(tmpFD)
@@ -1261,4 +1265,21 @@ func (fi statFileInfo) Mode() fs.FileMode {
 		mode |= fs.ModeSticky
 	}
 	return mode
+}
+
+// SameFile reports whether fi1 and fi2 describe the same underlying file or
+// directory, supporting both scionfs FileInfo values and os.FileInfo values.
+func SameFile(fi1, fi2 fs.FileInfo) bool {
+	if fi1 == nil || fi2 == nil {
+		return false
+	}
+	if os.SameFile(fi1, fi2) {
+		return true
+	}
+	s1, ok1 := fi1.(statFileInfo)
+	s2, ok2 := fi2.(statFileInfo)
+	if ok1 && ok2 {
+		return s1.st.Dev == s2.st.Dev && s1.st.Ino == s2.st.Ino
+	}
+	return false
 }
