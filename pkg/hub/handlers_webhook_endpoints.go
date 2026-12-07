@@ -544,7 +544,103 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		CreatedBy:           identity.ID(),
 	}
 
-	var defaultTr *store.Trigger
+	preparePersistence := func(triggerID string) (string, *store.Secret, *store.MutationAuditRecord, bool) {
+		var (
+			rs string
+			sr *store.Secret
+		)
+		if authMode != store.WebhookAuthModeHubToken {
+			var sErr error
+			rs, sErr = generateWebhookEndpointSecret()
+			if sErr != nil {
+				InternalError(w)
+				return "", nil, nil, false
+			}
+			sr, sErr = s.newWebhookEndpointSecretRow(projectID, ep.ID, 1, rs, identity.ID())
+			if sErr != nil {
+				InternalError(w)
+				return "", nil, nil, false
+			}
+		}
+
+		a := newWebhookEndpointAudit(ctx, mutationTypeWebhookEndpointCreate, ep.ID)
+		afterSummary := map[string]any{
+			"project_id":            projectID,
+			"endpoint_id":           ep.ID,
+			"name":                  ep.Name,
+			"auth_mode":             ep.AuthMode,
+			"allow_project_agents":  ep.AllowProjectAgents,
+			"signature_mode":        ep.SignatureMode,
+			"max_body_bytes":        ep.MaxBodyBytes,
+			"rate_per_second":       ep.RatePerSecond,
+			"rate_burst":            ep.RateBurst,
+			"replay_window_seconds": ep.ReplayWindowSeconds,
+			"secret_version":        ep.SecretVersion,
+		}
+		if ep.BoundAgentID != "" {
+			afterSummary["bound_agent_id"] = ep.BoundAgentID
+			afterSummary["bound_lifetime"] = ep.BoundLifetime
+		}
+		if triggerID != "" {
+			afterSummary["trigger_id"] = triggerID
+		}
+		afterBytes, _ := json.Marshal(afterSummary)
+		a.AfterSummary = string(afterBytes)
+		return rs, sr, a, true
+	}
+
+	fp := fixturePrincipalFromContext(ctx)
+	insertEndpointInTx := func(tx store.Store, secretRow *store.Secret, audit *store.MutationAuditRecord, beforeCreate func() error, afterSecret func() error) error {
+		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
+			return lErr
+		}
+		if sErr := stampWebhookEndpoint(ctx, tx, &ep, fp); sErr != nil {
+			return sErr
+		}
+		count, cErr := tx.CountWebhookEndpoints(ctx, projectID)
+		if cErr != nil {
+			return cErr
+		}
+		if count >= store.MaxWebhookEndpointsPerProject {
+			return errWebhookEndpointLimitExceeded
+		}
+		if ep.BoundAgentID != "" {
+			boundCount, bErr := tx.CountBoundWebhookEndpoints(ctx, projectID, ep.BoundAgentID)
+			if bErr != nil {
+				return bErr
+			}
+			if boundCount >= store.MaxBoundWebhookEndpointsPerAgent {
+				return errWebhookEndpointBoundLimitExceeded
+			}
+		}
+		if beforeCreate != nil {
+			if bErr := beforeCreate(); bErr != nil {
+				return bErr
+			}
+		}
+		if cErr := tx.CreateWebhookEndpoint(ctx, &ep); cErr != nil {
+			if errors.Is(cErr, store.ErrAlreadyExists) {
+				return errWebhookEndpointNameExists
+			}
+			return cErr
+		}
+		if secretRow != nil {
+			if sErr := tx.CreateSecret(ctx, secretRow); sErr != nil {
+				return sErr
+			}
+		}
+		if afterSecret != nil {
+			if aErr := afterSecret(); aErr != nil {
+				return aErr
+			}
+		}
+		return tx.CreateMutationAudit(ctx, audit)
+	}
+
+	var (
+		defaultTr *store.Trigger
+		rawSecret string
+	)
 	if defaultSpec != nil {
 		dtAgentID := strings.TrimSpace(defaultSpec.AgentID)
 		dtAgentName := strings.TrimSpace(defaultSpec.AgentName)
@@ -631,119 +727,68 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 			InitiatorAttribution: attr,
 			AuthorityCeiling:     ceiling,
 		}
-	}
 
-	var (
-		rawSecret string
-		secretRow *store.Secret
-	)
-	if authMode != store.WebhookAuthModeHubToken {
-		var err error
-		rawSecret, err = generateWebhookEndpointSecret()
-		if err != nil {
-			InternalError(w)
+		var (
+			secretRow *store.Secret
+			audit     *store.MutationAuditRecord
+			prepOK    bool
+		)
+		rawSecret, secretRow, audit, prepOK = preparePersistence(defaultTr.ID)
+		if !prepOK {
 			return
 		}
-		secretRow, err = s.newWebhookEndpointSecretRow(projectID, ep.ID, 1, rawSecret, identity.ID())
-		if err != nil {
-			InternalError(w)
+		err = s.store.WithTx(ctx, func(tx store.Store) error {
+			return insertEndpointInTx(tx, secretRow, audit,
+				func() error {
+					if sErr := stampTrigger(ctx, tx, defaultTr, fp); sErr != nil {
+						return sErr
+					}
+					projCount, cErr := tx.CountTriggers(ctx, store.TriggerFilter{ProjectID: projectID})
+					if cErr != nil {
+						return cErr
+					}
+					if projCount >= store.MaxTriggersPerProject {
+						return errTriggerProjectLimitExceeded
+					}
+					return nil
+				},
+				func() error {
+					srcCount, cErr := tx.CountTriggers(ctx, store.TriggerFilter{
+						ProjectID:  projectID,
+						SourceKind: defaultTr.SourceKind,
+						SourceID:   defaultTr.SourceID,
+						Status:     store.TriggerStatusActive,
+					})
+					if cErr != nil {
+						return cErr
+					}
+					if srcCount >= store.MaxActiveTriggersPerSource {
+						return errTriggerSourceLimitExceeded
+					}
+					if cErr := tx.CreateTrigger(ctx, defaultTr); cErr != nil {
+						if errors.Is(cErr, store.ErrAlreadyExists) {
+							return errDefaultTriggerNameExists
+						}
+						return cErr
+					}
+					return nil
+				},
+			)
+		})
+	} else {
+		var (
+			secretRow *store.Secret
+			audit     *store.MutationAuditRecord
+			prepOK    bool
+		)
+		rawSecret, secretRow, audit, prepOK = preparePersistence("")
+		if !prepOK {
 			return
 		}
+		err = s.store.WithTx(ctx, func(tx store.Store) error {
+			return insertEndpointInTx(tx, secretRow, audit, nil, nil)
+		})
 	}
-
-	audit := newWebhookEndpointAudit(ctx, mutationTypeWebhookEndpointCreate, ep.ID)
-	afterSummary := map[string]any{
-		"project_id":            projectID,
-		"endpoint_id":           ep.ID,
-		"name":                  ep.Name,
-		"auth_mode":             ep.AuthMode,
-		"allow_project_agents":  ep.AllowProjectAgents,
-		"signature_mode":        ep.SignatureMode,
-		"max_body_bytes":        ep.MaxBodyBytes,
-		"rate_per_second":       ep.RatePerSecond,
-		"rate_burst":            ep.RateBurst,
-		"replay_window_seconds": ep.ReplayWindowSeconds,
-		"secret_version":        ep.SecretVersion,
-	}
-	if ep.BoundAgentID != "" {
-		afterSummary["bound_agent_id"] = ep.BoundAgentID
-		afterSummary["bound_lifetime"] = ep.BoundLifetime
-	}
-	if defaultTr != nil {
-		afterSummary["trigger_id"] = defaultTr.ID
-	}
-	afterBytes, _ := json.Marshal(afterSummary)
-	audit.AfterSummary = string(afterBytes)
-
-	fp := fixturePrincipalFromContext(ctx)
-	err = s.store.WithTx(ctx, func(tx store.Store) error {
-		if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
-			return lErr
-		}
-		if sErr := stampWebhookEndpoint(ctx, tx, &ep, fp); sErr != nil {
-			return sErr
-		}
-		count, cErr := tx.CountWebhookEndpoints(ctx, projectID)
-		if cErr != nil {
-			return cErr
-		}
-		if count >= store.MaxWebhookEndpointsPerProject {
-			return errWebhookEndpointLimitExceeded
-		}
-		if ep.BoundAgentID != "" {
-			boundCount, bErr := tx.CountBoundWebhookEndpoints(ctx, projectID, ep.BoundAgentID)
-			if bErr != nil {
-				return bErr
-			}
-			if boundCount >= store.MaxBoundWebhookEndpointsPerAgent {
-				return errWebhookEndpointBoundLimitExceeded
-			}
-		}
-		if defaultTr != nil {
-			if sErr := stampTrigger(ctx, tx, defaultTr, fp); sErr != nil {
-				return sErr
-			}
-			projCount, cErr := tx.CountTriggers(ctx, store.TriggerFilter{ProjectID: projectID})
-			if cErr != nil {
-				return cErr
-			}
-			if projCount >= store.MaxTriggersPerProject {
-				return errTriggerProjectLimitExceeded
-			}
-		}
-		if cErr := tx.CreateWebhookEndpoint(ctx, &ep); cErr != nil {
-			if errors.Is(cErr, store.ErrAlreadyExists) {
-				return errWebhookEndpointNameExists
-			}
-			return cErr
-		}
-		if secretRow != nil {
-			if sErr := tx.CreateSecret(ctx, secretRow); sErr != nil {
-				return sErr
-			}
-		}
-		if defaultTr != nil {
-			srcCount, cErr := tx.CountTriggers(ctx, store.TriggerFilter{
-				ProjectID:  projectID,
-				SourceKind: defaultTr.SourceKind,
-				SourceID:   defaultTr.SourceID,
-				Status:     store.TriggerStatusActive,
-			})
-			if cErr != nil {
-				return cErr
-			}
-			if srcCount >= store.MaxActiveTriggersPerSource {
-				return errTriggerSourceLimitExceeded
-			}
-			if cErr := tx.CreateTrigger(ctx, defaultTr); cErr != nil {
-				if errors.Is(cErr, store.ErrAlreadyExists) {
-					return errDefaultTriggerNameExists
-				}
-				return cErr
-			}
-		}
-		return tx.CreateMutationAudit(ctx, audit)
-	})
 	if err != nil {
 		if writeFixtureRootError(w, err) {
 			return

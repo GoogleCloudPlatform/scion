@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -54,6 +55,191 @@ func (f *failingCreateTriggerStore) CreateTrigger(ctx context.Context, tr *store
 		return errors.New("injected CreateTrigger failure")
 	}
 	return f.Store.CreateTrigger(ctx, tr)
+}
+
+func setExperimentForWebhookTest(t *testing.T, srv *Server, name string, enabled bool) {
+	t.Helper()
+	var active []experiments.Experiment
+	found := false
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == name {
+			e.Default = enabled
+			found = true
+		}
+		active = append(active, e)
+	}
+	require.True(t, found, "experiment %q not registered", name)
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+}
+
+// TestCreateWebhookEndpoint_AuthoringFlipOracleMatrix pins the 4×2 behaviour
+// matrix {user, agent_flag_off, agent_keep_direct, agent_refused} × {spec, no_spec}
+// for (*Server).createWebhookEndpoint (ptone/scion#10675 Addendum 1), asserting
+// identical HTTP status/response and persisted endpoint + trigger rows.
+func TestCreateWebhookEndpoint_AuthoringFlipOracleMatrix(t *testing.T) {
+	type matrixCase struct {
+		name              string
+		ruleProposalsFlag bool
+		useOwner          bool
+		withSpec          bool
+		toSelf            bool
+		wantStatus        int
+		wantErrSubstr     string
+		wantEndpoints     int
+		wantTriggers      int
+		wantTargetAgentA  bool
+		wantTargetAgentB  bool
+	}
+	cases := []matrixCase{
+		{
+			name:              "user/no_spec",
+			ruleProposalsFlag: true,
+			useOwner:          true,
+			withSpec:          false,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      0,
+		},
+		{
+			name:              "user/spec",
+			ruleProposalsFlag: true,
+			useOwner:          true,
+			withSpec:          true,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      1,
+			wantTargetAgentB:  true,
+		},
+		{
+			name:              "agent_flag_off/no_spec",
+			ruleProposalsFlag: false,
+			useOwner:          false,
+			withSpec:          false,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      0,
+		},
+		{
+			name:              "agent_flag_off/spec",
+			ruleProposalsFlag: false,
+			useOwner:          false,
+			withSpec:          true,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      1,
+			wantTargetAgentB:  true,
+		},
+		{
+			name:              "agent_keep_direct/no_spec",
+			ruleProposalsFlag: true,
+			useOwner:          false,
+			withSpec:          false,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      0,
+		},
+		{
+			name:              "agent_keep_direct/spec",
+			ruleProposalsFlag: true,
+			useOwner:          false,
+			withSpec:          true,
+			toSelf:            true,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      1,
+			wantTargetAgentA:  true,
+		},
+		{
+			name:              "agent_refused/no_spec",
+			ruleProposalsFlag: true,
+			useOwner:          false,
+			withSpec:          false,
+			wantStatus:        http.StatusCreated,
+			wantEndpoints:     1,
+			wantTriggers:      0,
+		},
+		{
+			name:              "agent_refused/spec",
+			ruleProposalsFlag: true,
+			useOwner:          false,
+			withSpec:          true,
+			toSelf:            false,
+			wantStatus:        http.StatusBadRequest,
+			wantErrSubstr:     "submit the trigger as a proposal via POST /triggers",
+			wantEndpoints:     0,
+			wantTriggers:      0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupTriggersTestFixture(t)
+			setExperimentForWebhookTest(t, f.srv, experiments.RuleProposals, tc.ruleProposalsFlag)
+			ctx := context.Background()
+
+			var caller Identity = f.agentAAuth
+			if tc.useOwner {
+				caller = f.ownerAuth
+			}
+			body := map[string]any{
+				"name": "oracle-ep",
+			}
+			if tc.withSpec {
+				if tc.toSelf {
+					body["defaultTrigger"] = map[string]any{
+						"toSelf":  true,
+						"message": "ping self",
+					}
+				} else {
+					body["defaultTrigger"] = map[string]any{
+						"agentId": f.agentB.ID,
+						"message": "ping other",
+					}
+				}
+			}
+
+			rec := f.doWebhookEndpoint(t, caller, "", http.MethodPost, body)
+			require.Equal(t, tc.wantStatus, rec.Code, "body=%s", rec.Body.String())
+
+			eps, err := f.store.ListWebhookEndpoints(ctx, store.WebhookEndpointFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+			require.NoError(t, err)
+			assert.Len(t, eps.Items, tc.wantEndpoints, "persisted webhook endpoints")
+
+			trs, err := f.store.ListTriggers(ctx, store.TriggerFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+			require.NoError(t, err)
+			assert.Len(t, trs.Items, tc.wantTriggers, "persisted triggers")
+
+			if tc.wantStatus == http.StatusCreated {
+				var created WebhookEndpointCreatedResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+				assert.Equal(t, "oracle-ep", created.Name)
+				assert.NotEmpty(t, created.ID)
+				assert.NotEmpty(t, created.Secret)
+				assert.Equal(t, created.ID, eps.Items[0].ID)
+
+				if tc.wantTriggers == 1 {
+					assert.NotEmpty(t, created.TriggerID)
+					require.NotNil(t, created.Trigger)
+					assert.Equal(t, created.TriggerID, trs.Items[0].ID)
+					assert.Equal(t, created.ID, trs.Items[0].SourceID)
+					if tc.wantTargetAgentA {
+						assert.Equal(t, f.agentA.ID, created.Trigger.Action.AgentID)
+					}
+					if tc.wantTargetAgentB {
+						assert.Equal(t, f.agentB.ID, created.Trigger.Action.AgentID)
+					}
+				} else {
+					assert.Empty(t, created.TriggerID)
+					assert.Nil(t, created.Trigger)
+				}
+			} else {
+				assert.Contains(t, rec.Body.String(), "defaultTrigger")
+				assert.Contains(t, rec.Body.String(), tc.wantErrSubstr)
+			}
+		})
+	}
 }
 
 func TestWebhookEndpointBoundCreateAndCap(t *testing.T) {
