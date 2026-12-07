@@ -68,19 +68,21 @@ func TestSeedMaintenanceOperations(t *testing.T) {
 }
 
 // TestSeedMaintenanceOperations_PartialAndRepeated covers the upsert path
-// (ptone/scion#366): a store that already holds some seed keys gets only the
-// missing ones, existing rows (and their state) are left untouched, and
-// repeated seeding never errors.
+// (ptone/scion#366) and catalog text sync (ptone/scion#11157): a store that
+// already holds some seed keys gets the missing ones, existing rows keep their
+// identity and runtime state while their title and description sync to the
+// current Go catalog, and repeated seeding never errors.
 func TestSeedMaintenanceOperations_PartialAndRepeated(t *testing.T) {
 	require.GreaterOrEqual(t, len(defaultSeedOperations), 2, "test needs at least two seed operations")
 	s := newTestMaintenanceStore(t)
 	ctx := context.Background()
 
-	// Pre-create one seed key, already in a non-default state.
+	// Pre-create one seed key, already in a non-default state with stale text.
 	first := defaultSeedOperations[0]
 	require.NoError(t, s.client.MaintenanceOperation.Create().
 		SetKey(first.Key).
 		SetTitle("pre-existing title").
+		SetDescription("pre-existing description").
 		SetCategory(first.Category).
 		SetStatus(store.MaintenanceStatusCompleted).
 		Exec(ctx))
@@ -97,8 +99,114 @@ func TestSeedMaintenanceOperations_PartialAndRepeated(t *testing.T) {
 	after, err := s.GetMaintenanceOperation(ctx, first.Key)
 	require.NoError(t, err)
 	assert.Equal(t, before.ID, after.ID, "existing row must not be replaced")
-	assert.Equal(t, "pre-existing title", after.Title, "existing row must not be overwritten")
+	assert.Equal(t, first.Title, after.Title, "existing row title must sync to current catalog")
+	assert.Equal(t, first.Description, after.Description, "existing row description must sync to current catalog")
 	assert.Equal(t, store.MaintenanceStatusCompleted, after.Status, "existing row's state must be preserved")
+}
+
+// TestSeedMaintenanceOperations_SyncsCatalogTextOnUpgrade verifies that an
+// upgraded Hub carrying stale operation titles and descriptions receives the
+// current Go catalog text on startup without modifying status, timestamps,
+// actors, claims, results, metadata, or run history (ptone/scion#11157).
+func TestSeedMaintenanceOperations_SyncsCatalogTextOnUpgrade(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+
+	wantByKey := make(map[string]store.MaintenanceOperation, len(defaultSeedOperations))
+	for _, op := range defaultSeedOperations {
+		wantByKey[op.Key] = op
+	}
+	wantMigration, ok := wantByKey[ProjectStorageMigrateKey]
+	require.True(t, ok, "catalog must contain %s", ProjectStorageMigrateKey)
+	wantOp, ok := wantByKey["pull-images"]
+	require.True(t, ok, "catalog must contain pull-images")
+
+	startedAt := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	completedAt := startedAt.Add(2 * time.Minute)
+
+	require.NoError(t, s.client.MaintenanceOperation.Create().
+		SetKey(wantMigration.Key).
+		SetTitle("Stale Migration Title").
+		SetDescription("Stale migration description from an older Hub release.").
+		SetCategory(wantMigration.Category).
+		SetStatus(store.MaintenanceStatusCompleted).
+		SetStartedAt(startedAt).
+		SetCompletedAt(completedAt).
+		SetStartedBy("admin@example.com").
+		SetClaimedByInstance("hub-prev").
+		SetResult(`{"log":"moves=3"}`).
+		SetMetadata(`{"version":1}`).
+		Exec(ctx))
+
+	require.NoError(t, s.client.MaintenanceOperation.Create().
+		SetKey(wantOp.Key).
+		SetTitle("Stale Operation Title").
+		SetDescription("Stale operation description from an older Hub release.").
+		SetCategory(wantOp.Category).
+		SetStatus(store.MaintenanceStatusFailed).
+		SetStartedAt(startedAt).
+		SetCompletedAt(completedAt).
+		SetStartedBy("ops@example.com").
+		SetResult(`{"error":"registry unreachable"}`).
+		Exec(ctx))
+
+	run := &store.MaintenanceOperationRun{
+		OperationKey: wantOp.Key,
+		Status:       store.MaintenanceStatusFailed,
+		StartedAt:    startedAt,
+		CompletedAt:  &completedAt,
+		StartedBy:    "ops@example.com",
+		Result:       `{"error":"registry unreachable"}`,
+		Log:          "pulling image...\nERROR: timeout\n",
+	}
+	require.NoError(t, s.CreateMaintenanceRun(ctx, run))
+
+	migBefore, err := s.GetMaintenanceOperation(ctx, wantMigration.Key)
+	require.NoError(t, err)
+	opBefore, err := s.GetMaintenanceOperation(ctx, wantOp.Key)
+	require.NoError(t, err)
+
+	// Simulate Hub startup after upgrade.
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	migAfter, err := s.GetMaintenanceOperation(ctx, wantMigration.Key)
+	require.NoError(t, err)
+	assert.Equal(t, wantMigration.Title, migAfter.Title)
+	assert.Equal(t, wantMigration.Description, migAfter.Description)
+	assert.Equal(t, migBefore.ID, migAfter.ID)
+	assert.Equal(t, migBefore.Category, migAfter.Category)
+	assert.Equal(t, store.MaintenanceStatusCompleted, migAfter.Status)
+	require.NotNil(t, migAfter.StartedAt)
+	require.NotNil(t, migAfter.CompletedAt)
+	assert.True(t, startedAt.Equal(*migAfter.StartedAt))
+	assert.True(t, completedAt.Equal(*migAfter.CompletedAt))
+	assert.Equal(t, "admin@example.com", migAfter.StartedBy)
+	assert.Equal(t, "hub-prev", migAfter.ClaimedByInstance)
+	assert.Equal(t, `{"log":"moves=3"}`, migAfter.Result)
+	assert.Equal(t, `{"version":1}`, migAfter.Metadata)
+
+	opAfter, err := s.GetMaintenanceOperation(ctx, wantOp.Key)
+	require.NoError(t, err)
+	assert.Equal(t, wantOp.Title, opAfter.Title)
+	assert.Equal(t, wantOp.Description, opAfter.Description)
+	assert.Equal(t, opBefore.ID, opAfter.ID)
+	assert.Equal(t, store.MaintenanceStatusFailed, opAfter.Status)
+	assert.Equal(t, "ops@example.com", opAfter.StartedBy)
+	assert.Equal(t, `{"error":"registry unreachable"}`, opAfter.Result)
+
+	runs, err := s.ListMaintenanceRuns(ctx, wantOp.Key, 10)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, run.ID, runs[0].ID)
+	assert.Equal(t, run.Log, runs[0].Log)
+
+	// Re-seeding is idempotent and leaves everything unchanged.
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+	migAgain, err := s.GetMaintenanceOperation(ctx, wantMigration.Key)
+	require.NoError(t, err)
+	assert.Equal(t, migAfter.Title, migAgain.Title)
+	assert.Equal(t, migAfter.Description, migAgain.Description)
+	assert.Equal(t, migAfter.Status, migAgain.Status)
 }
 
 // TestSeedMaintenanceOperations_ConcurrentOnEmptyStore: seeders that run at
@@ -596,6 +704,7 @@ func TestSeedMaintenanceOperations_ReopensPreDecodeSecretMigrationOnce(t *testin
 	assert.Nil(t, op.CompletedAt)
 	assert.Empty(t, op.StartedBy, "the earlier run's starter must be cleared")
 	assert.Empty(t, op.Result, "the earlier run's result must be cleared")
+	assert.Equal(t, "Migrate Local Secrets to GCP Secret Manager", op.Title, "stale title must be synced to current catalog")
 	assert.NotEqual(t, SecretHubIDMigrationPreDecodeDescription, op.Description, "the one-time marker must be replaced")
 
 	// It completes again under this release; a later start leaves it alone.
