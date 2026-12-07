@@ -1450,18 +1450,18 @@ func TestLaunchCommitPR1_R2_UniformInClaimDelegation(t *testing.T) {
 	})
 }
 
-// TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace covers Round 3 R1
-// (removal of Exception 2 from startDispatch.rollback):
+// TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace covers Round 3 R1 and
+// Round 4 R1 (locked-row NotCountedPhase guard in startDispatch.rollback):
 //   - When in-claim POST /start on a PhaseStopped agent hits a definite
 //     pre-launch error (errStartRequestNotSent), startDispatch.rollback restores
 //     PhaseStarting -> PhaseStopped. If a PhaseRunning broker heartbeat lands
 //     immediately after the Restore write (heartbeatPhaseGuarded does not guard
-//     PhaseRunning), startDispatch.rollback must NOT release reservations in-claim
-//     via ExpectedClaimID; delegating to run.finish(startReleased) ->
-//     releaseSlotIfIdle() evaluates the fresh locked DB row, sees PhaseRunning,
-//     keeps both reservations, and blocks a second agent at cap=1 with 429.
-//   - When no heartbeat lands (row remains PhaseStopped), run.finish(startReleased)
-//     -> releaseSlotIfIdle() still frees both broker and project slots immediately.
+//     PhaseRunning), startDispatch.rollback evaluates {ExpectedRunID,
+//     ExpectedClaimID, NotCountedPhase: true} on the fresh locked DB row, sees
+//     PhaseRunning, keeps both reservations, and blocks a second agent at cap=1
+//     with 429.
+//   - When no heartbeat lands (row remains PhaseStopped), NotCountedPhase holds
+//     on the locked row and frees both broker and project slots immediately.
 func TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace(t *testing.T) {
 	t.Run("PhaseRunning heartbeat after Restore keeps both slots and enforces cap=1", func(t *testing.T) {
 		srv, s := testServer(t)

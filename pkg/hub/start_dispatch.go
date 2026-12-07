@@ -146,10 +146,13 @@ var errStartingWrite = errors.New("record starting phase before dispatch")
 //   - rollback releases the reservation conditionally when this call created
 //     it: for pre-claim callers (claimID == ""), guarded on ExpectedRunID +
 //     NoStartKindClaim + NotCounted when phase restoration succeeded; for
-//     in-claim callers (claimID != ""), only for explicit delete-held
-//     PhaseStopping rows (ExpectedRunID + ExpectedClaimID), while all other
-//     in-claim rollbacks delegate to run.finish(startReleased) ->
-//     releaseSlotIfIdle() on the fresh locked DB row.
+//     in-claim callers (claimID != ""), guarded on ExpectedRunID +
+//     ExpectedClaimID + NotCountedPhase when d.marked and phase restoration
+//     succeeded (evaluating the fresh locked DB row's phase while still
+//     releasing immediately if the local fence was lost), or ExpectedRunID +
+//     ExpectedClaimID without NotCountedPhase for explicit delete-held
+//     PhaseStopping rows. Unmarked (!d.marked) or unrestored (!phaseRestored)
+//     in-claim rollbacks never release in-claim.
 //
 // The caller must hold a lifecycle op (beginLifecycleOp) for agent from
 // before this call until its final status write, or until rollback.
