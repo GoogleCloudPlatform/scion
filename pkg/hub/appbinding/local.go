@@ -44,6 +44,15 @@ func IsLocalSourceRef(raw string) bool {
 	return false
 }
 
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolveLocalSourceDir validates and normalizes a workstation-local
 // application directory path (either an absolute path or a file:// URI).
 //
@@ -57,10 +66,8 @@ func ResolveLocalSourceDir(raw string) (string, error) {
 	if s == "" {
 		return "", fmt.Errorf("%w: path is empty", ErrInvalidLocalSource)
 	}
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			return "", fmt.Errorf("%w: path must not contain control characters", ErrInvalidLocalSource)
-		}
+	if hasControlChars(s) {
+		return "", fmt.Errorf("%w: path must not contain control characters", ErrInvalidLocalSource)
 	}
 
 	dir := s
@@ -79,6 +86,9 @@ func ResolveLocalSourceDir(raw string) (string, error) {
 			return "", fmt.Errorf("%w: file:// URI must not contain query or fragment", ErrInvalidLocalSource)
 		}
 		dir = filepath.FromSlash(u.Path)
+		if hasControlChars(dir) {
+			return "", fmt.Errorf("%w: decoded URI path must not contain control characters", ErrInvalidLocalSource)
+		}
 	}
 
 	if !filepath.IsAbs(dir) {

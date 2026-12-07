@@ -24,9 +24,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -91,7 +93,9 @@ re-snapshot syncs automatically whenever files change.`,
 		}
 
 		if projectAppSyncWatch {
-			return runProjectAppSyncWatch(cmd.Context(), client.Projects(), projectID, opts)
+			sigCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runProjectAppSyncWatch(sigCtx, client.Projects(), projectID, opts)
 		}
 
 		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
@@ -161,7 +165,12 @@ func runProjectAppSyncOnce(ctx context.Context, projects hubclient.ProjectServic
 	}
 
 	if dryResp.Unchanged {
-		return renderProjectAppSyncOutput(out, dryResp, opts.JSONOut)
+		unchangedResp := *dryResp
+		unchangedResp.DryRun = false
+		if unchangedResp.Binding == nil {
+			unchangedResp.Binding = binding
+		}
+		return renderProjectAppSyncOutput(out, &unchangedResp, opts.JSONOut)
 	}
 
 	if dryResp.Plan != nil {
@@ -177,13 +186,13 @@ func runProjectAppSyncOnce(ctx context.Context, projects hubclient.ProjectServic
 	if dryResp.Plan != nil && len(dryResp.Plan.ExecutableChanges) > 0 {
 		if opts.Yes {
 			ackExec = true
-		} else if opts.WatchMode || !opts.IsTTY {
+		} else if opts.WatchMode || opts.JSONOut || !opts.IsTTY {
 			return fmt.Errorf("sync introduces %d executable content change(s); re-run with --yes to acknowledge",
 				len(dryResp.Plan.ExecutableChanges))
 		} else {
 			_, _ = fmt.Fprintf(out, "Executable content changes detected (%d):\n", len(dryResp.Plan.ExecutableChanges))
 			for _, ec := range dryResp.Plan.ExecutableChanges {
-				_, _ = fmt.Fprintf(out, "  - [%s] %s %s: %s\n", ec.Op, ec.Kind, ec.Target, ec.Summary)
+				_, _ = fmt.Fprintf(out, "  - [%s] %s %s: %s\n", safeLine(ec.Op), safeLine(ec.Kind), safeLine(ec.Target), safeLine(ec.Summary))
 			}
 			_, _ = fmt.Fprint(out, "Proceed and acknowledge executable changes? [y/N]: ")
 			reader := bufio.NewReader(in)
@@ -247,10 +256,10 @@ func printProjectAppPlanSummary(out io.Writer, plan *hubclient.ProjectAppUpgrade
 		if it.Op == "unchanged" {
 			continue
 		}
-		_, _ = fmt.Fprintf(out, "  %s %s/%s\n", it.Op, it.Kind, it.Slug)
+		_, _ = fmt.Fprintf(out, "  %s %s/%s\n", safeLine(it.Op), safeLine(it.Kind), safeLine(it.Slug))
 	}
 	for _, ec := range plan.ExecutableChanges {
-		_, _ = fmt.Fprintf(out, "  exec [%s] %s %s\n", ec.Op, ec.Kind, ec.Target)
+		_, _ = fmt.Fprintf(out, "  exec [%s] %s %s\n", safeLine(ec.Op), safeLine(ec.Kind), safeLine(ec.Target))
 	}
 }
 
@@ -289,7 +298,7 @@ func runProjectAppSyncWatch(ctx context.Context, projects hubclient.ProjectServi
 	}
 
 	if !opts.JSONOut {
-		_, _ = fmt.Fprintf(out, "Watching local application %s (%s)...\n", binding.Name, localDir)
+		_, _ = fmt.Fprintf(out, "Watching local application %s (%s)...\n", safeLine(binding.Name), safeLine(localDir))
 	}
 	// Perform an initial sync so the Hub matches disk at watch start.
 	if err := syncOnce(ctx); err != nil && ctx.Err() == nil {

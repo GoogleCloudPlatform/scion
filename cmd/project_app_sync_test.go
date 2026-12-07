@@ -142,6 +142,24 @@ func TestRunProjectAppSyncOnce_DryRunAckAndApply(t *testing.T) {
 		t.Fatalf("unacknowledged run must not call apply")
 	}
 
+	// 2b. JSON mode on a TTY without --yes must refuse without writing prompt text to stdout.
+	buf.Reset()
+	err = runProjectAppSyncOnce(context.Background(), client.Projects(), "proj-1", projectAppSyncOptions{
+		JSONOut: true,
+		IsTTY:   true,
+		Yes:     false,
+		Out:     &buf,
+	})
+	if err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("expected --yes error for JSON+TTY unacknowledged exec changes, got: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("expected empty stdout in JSON mode when refusing prompt, got:\n%s", buf.String())
+	}
+	if atomic.LoadInt32(&applyCalls) != 0 {
+		t.Fatalf("JSON+TTY unacknowledged run must not call apply")
+	}
+
 	// 3. With --yes applies and prints revision 4 + read-only note.
 	buf.Reset()
 	if err := runProjectAppSyncOnce(context.Background(), client.Projects(), "proj-1", projectAppSyncOptions{
@@ -155,6 +173,80 @@ func TestRunProjectAppSyncOnce_DryRunAckAndApply(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "revision 4") || !strings.Contains(buf.String(), "read-only") {
 		t.Fatalf("unexpected apply output:\n%s", buf.String())
+	}
+}
+
+func TestRunProjectAppSyncOnce_UnchangedTextAndJSON(t *testing.T) {
+	const digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/app":
+			_ = json.NewEncoder(w).Encode(hubclient.ProjectAppResponse{
+				Binding: &hubclient.ProjectAppBinding{
+					ProjectID:  "proj-1",
+					SourceKind: "local",
+					SourceURL:  "/tmp/local-app",
+					Digest:     digest,
+					Name:       "local-app",
+					MountName:  "local-app",
+					ApplyState: "ok",
+					Revision:   7,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/app/sync":
+			_ = json.NewEncoder(w).Encode(hubclient.ProjectAppSyncResponse{
+				DryRun:         true,
+				Unchanged:      true,
+				SnapshotDigest: digest,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := hubclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+
+	// Text mode: non-dry-run unchanged sync must NOT print "Dry run:".
+	var buf bytes.Buffer
+	if err := runProjectAppSyncOnce(context.Background(), client.Projects(), "proj-1", projectAppSyncOptions{
+		DryRun:  false,
+		JSONOut: false,
+		Out:     &buf,
+	}); err != nil {
+		t.Fatalf("unchanged text sync failed: %v", err)
+	}
+	if strings.Contains(buf.String(), "Dry run:") {
+		t.Fatalf("non-dry-run unchanged sync must not say Dry run:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "Application is already up to date") {
+		t.Fatalf("unexpected unchanged text output:\n%s", buf.String())
+	}
+
+	// JSON mode: dryRun must be false (omitted) and binding must be populated.
+	buf.Reset()
+	if err := runProjectAppSyncOnce(context.Background(), client.Projects(), "proj-1", projectAppSyncOptions{
+		DryRun:  false,
+		JSONOut: true,
+		Out:     &buf,
+	}); err != nil {
+		t.Fatalf("unchanged json sync failed: %v", err)
+	}
+	var decoded hubclient.ProjectAppSyncResponse
+	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode unchanged json: %v\n%s", err, buf.String())
+	}
+	if decoded.DryRun {
+		t.Fatalf("expected dryRun=false in non-dry-run unchanged JSON, got true:\n%s", buf.String())
+	}
+	if !decoded.Unchanged {
+		t.Fatalf("expected unchanged=true in JSON:\n%s", buf.String())
+	}
+	if decoded.Binding == nil || decoded.Binding.Revision != 7 {
+		t.Fatalf("expected binding with revision 7 in unchanged JSON, got %+v", decoded.Binding)
 	}
 }
 
