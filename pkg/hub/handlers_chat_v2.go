@@ -4187,7 +4187,7 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 	if err != nil || agent == nil {
 		if messageID != "" {
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				writeErrorFromErr(w, err, "Agent")
+				writeStoreErr(w, err, "Agent")
 				return
 			}
 			NotFound(w, "Message")
@@ -4211,7 +4211,7 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 	if messageID != "" {
 		msg, err := s.store.GetMessage(ctx, messageID)
 		if err != nil {
-			writeErrorFromErr(w, err, "Message")
+			writeStoreErr(w, err, "Message")
 			return
 		}
 		if !interagentMessageInvolvesAgent(msg, agent) {

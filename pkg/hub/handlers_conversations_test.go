@@ -3186,16 +3186,6 @@ func TestHandleSetDefaultAgent_CrossProjectDenied(t *testing.T) {
 // map store errors via writeStoreErr rather than passing resource names as the
 // requestID argument to writeErrorFromErr (ptone/scion#11249).
 func TestConversationHandlers_StoreErrorShape(t *testing.T) {
-	assertErrorResponse := func(t *testing.T, rr *httptest.ResponseRecorder, wantStatus int, wantCode, wantMessage string) {
-		t.Helper()
-		require.Equal(t, wantStatus, rr.Code, "body: %s", rr.Body.String())
-		var resp ErrorResponse
-		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp), "body: %s", rr.Body.String())
-		require.Equal(t, wantCode, resp.Error.Code)
-		require.Equal(t, wantMessage, resp.Error.Message)
-		require.Empty(t, resp.Error.RequestID, "requestId must be empty, not a resource name; body: %s", rr.Body.String())
-	}
-
 	t.Run("handleGetConversation_not_found", func(t *testing.T) {
 		srv, s := testServer(t)
 		project, agent, _ := setupConvTestData(t, s)
@@ -3206,7 +3196,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleGetConversation(rr, req, missingID)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
 	})
 
 	t.Run("handleGetConversationMessage_conversation_not_found", func(t *testing.T) {
@@ -3220,7 +3210,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleGetConversationMessage(rr, req, missingConvID, missingMsgID)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
 	})
 
 	t.Run("handleGetConversationMessage_message_not_found", func(t *testing.T) {
@@ -3234,7 +3224,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleGetConversationMessage(rr, req, conv.ID, missingMsgID)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Message not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Message not found")
 	})
 
 	t.Run("handleSetDefaultAgent_not_found", func(t *testing.T) {
@@ -3250,7 +3240,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleSetDefaultAgent(rr, req, missingID)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
 	})
 
 	t.Run("handleLeaveConversation_token_conversation_not_found", func(t *testing.T) {
@@ -3274,7 +3264,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleLeaveConversation(rr, req, conv.ID)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
 	})
 
 	t.Run("writeConvReadError_not_found", func(t *testing.T) {
@@ -3287,7 +3277,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleConvListMessages(rr, req, missingID)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
 	})
 
 	t.Run("resolveVisibleConversation_not_found", func(t *testing.T) {
@@ -3302,7 +3292,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		require.False(t, ok)
 		require.Nil(t, conv)
 
-		assertErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
+		assertStoreErrorResponse(t, rr, http.StatusNotFound, ErrCodeNotFound, "Conversation not found")
 	})
 
 	t.Run("handleGetConversation_internal_error", func(t *testing.T) {
@@ -3323,7 +3313,7 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		rr := httptest.NewRecorder()
 		srv.handleGetConversation(rr, req, conv.ID)
 
-		assertErrorResponse(t, rr, http.StatusInternalServerError, ErrCodeInternalError, "Internal server error")
+		assertStoreErrorResponse(t, rr, http.StatusInternalServerError, ErrCodeInternalError, "Internal server error")
 	})
 }
 

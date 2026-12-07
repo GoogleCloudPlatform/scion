@@ -18,12 +18,15 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/require"
 )
 
 // Store fault injection without reassigning Server.store mid-test.
@@ -232,4 +235,18 @@ func TestInstallStoreFault(t *testing.T) {
 	if srv2.store != store.Store(w2) || w2.Store != before || f2 == nil || f2.Active() {
 		t.Fatal("installStoreFault must install a wrapper around the previous srv.store with a fresh, disarmed switch")
 	}
+}
+
+// assertStoreErrorResponse asserts that rr carries an API error JSON body with
+// the expected status, code, and message and an empty requestId (catching
+// handlers that pass a resource name to writeErrorFromErr instead of calling
+// writeStoreErr; ptone/scion#11249, ptone/scion#11267).
+func assertStoreErrorResponse(t *testing.T, rr *httptest.ResponseRecorder, wantStatus int, wantCode, wantMessage string) {
+	t.Helper()
+	require.Equal(t, wantStatus, rr.Code, "body: %s", rr.Body.String())
+	var resp ErrorResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp), "body: %s", rr.Body.String())
+	require.Equal(t, wantCode, resp.Error.Code)
+	require.Equal(t, wantMessage, resp.Error.Message)
+	require.Empty(t, resp.Error.RequestID, "requestId must be empty, not a resource name; body: %s", rr.Body.String())
 }

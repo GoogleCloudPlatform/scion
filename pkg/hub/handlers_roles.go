@@ -2185,7 +2185,7 @@ func (s *Server) deleteRoleBinding(w http.ResponseWriter, r *http.Request, id st
 	// the sole super-admin binding and lock out the system.
 	superAdminRD, err := s.store.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
 	if err != nil {
-		writeErrorFromErr(w, err, "super-admin role definition lookup")
+		writeStoreErr(w, err, "Role Definition")
 		return
 	}
 	if binding.RoleDefinitionID == superAdminRD.ID && binding.ScopeType == store.RoleScopeSystem {

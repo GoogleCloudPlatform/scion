@@ -82,7 +82,7 @@ func (s *Server) handleChatPrefs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
-		writeErrorFromErr(w, err, "Agent")
+		writeStoreErr(w, err, "Agent")
 		return
 	}
 
