@@ -57,6 +57,14 @@ const (
 	projectSettingDefaultMaxModelCalls = "scion.io/default-max-model-calls"
 	projectSettingDefaultMaxDuration   = "scion.io/default-max-duration"
 
+	// Default GCP identity
+	projectSettingDefaultGCPIdentityMode = "scion.io/default-gcp-identity-mode"
+	projectSettingDefaultGCPIdentitySAID = "scion.io/default-gcp-identity-service-account-id"
+	// JSON object: broker profile name -> registered SA ID.
+	projectSettingDefaultGCPIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
+	// JSON object: flat Runtime Broker ID -> registered SA ID.
+	projectSettingDefaultGCPIdentitySAIDByBroker = "scion.io/default-gcp-identity-service-account-id-by-broker"
+
 	// Default resource spec (flat keys)
 	projectSettingDefaultResourcesCPUReq = "scion.io/default-resources-cpu-request"
 	projectSettingDefaultResourcesMemReq = "scion.io/default-resources-memory-request"

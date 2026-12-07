@@ -403,8 +403,8 @@ func gcpSAMappedCountFor(email string, allowCreate bool, profiles []kubernetesPr
 // default (when its mode is assign).
 func (s *gcpService) gcpSADefaultsFor(project *store.Project, saID string) []GCPServiceAccountDefault {
 	out := []GCPServiceAccountDefault{}
-	if project.Annotations[projectSettingDefaultGCPIdentityMode] == store.GCPMetadataModeAssign &&
-		project.Annotations[projectSettingDefaultGCPIdentitySAID] == saID {
+	if project.Annotations[gcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign &&
+		project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
 		out = append(out, GCPServiceAccountDefault{Kind: GCPSADefaultProject})
 	}
 	byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations)

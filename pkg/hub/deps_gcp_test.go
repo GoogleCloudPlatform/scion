@@ -866,3 +866,10 @@ func TestGCPDeps_SetUntrustedContentHeaders_MatchesDirectGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestGCPDefaultIdentityAnnotationKeysMatchRegistry(t *testing.T) {
+	assert.Equal(t, projectSettingDefaultGCPIdentityMode, gcpAnnotationDefaultIdentityMode)
+	assert.Equal(t, projectSettingDefaultGCPIdentitySAID, gcpAnnotationDefaultIdentitySAID)
+	assert.Equal(t, projectSettingDefaultGCPIdentitySAIDByProfile, gcpAnnotationDefaultIdentitySAIDByProfile)
+	assert.Equal(t, projectSettingDefaultGCPIdentitySAIDByBroker, gcpAnnotationDefaultIdentitySAIDByBroker)
+}

@@ -522,7 +522,7 @@ func projectDefaultsReferencing(project *store.Project, saID string) []GCPServic
 		return nil
 	}
 	var out []GCPServiceAccountImpactDefault
-	if project.Annotations[projectSettingDefaultGCPIdentitySAID] == saID {
+	if project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
 		out = append(out, GCPServiceAccountImpactDefault{
 			Tier: GCPSADefaultTierProject, ProjectID: project.ID, project: project.ID,
 		})
@@ -681,10 +681,10 @@ func clearProjectDefaultsReferencing(project *store.Project, saID string) {
 	if project == nil || project.Annotations == nil {
 		return
 	}
-	if project.Annotations[projectSettingDefaultGCPIdentitySAID] == saID {
-		delete(project.Annotations, projectSettingDefaultGCPIdentitySAID)
-		if project.Annotations[projectSettingDefaultGCPIdentityMode] == store.GCPMetadataModeAssign {
-			project.Annotations[projectSettingDefaultGCPIdentityMode] = store.GCPMetadataModeBlock
+	if project.Annotations[gcpAnnotationDefaultIdentitySAID] == saID {
+		delete(project.Annotations, gcpAnnotationDefaultIdentitySAID)
+		if project.Annotations[gcpAnnotationDefaultIdentityMode] == store.GCPMetadataModeAssign {
+			project.Annotations[gcpAnnotationDefaultIdentityMode] = store.GCPMetadataModeBlock
 		}
 	}
 	if byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations); byProfile != nil {

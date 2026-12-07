@@ -26,14 +26,15 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Default GCP identity project setting annotation keys.
+// Default GCP identity project setting annotation keys (mirrored from
+// project_settings_handlers.go and pinned by TestGCPDefaultIdentityAnnotationKeysMatchRegistry).
 const (
-	projectSettingDefaultGCPIdentityMode = "scion.io/default-gcp-identity-mode"
-	projectSettingDefaultGCPIdentitySAID = "scion.io/default-gcp-identity-service-account-id"
+	gcpAnnotationDefaultIdentityMode = "scion.io/default-gcp-identity-mode"
+	gcpAnnotationDefaultIdentitySAID = "scion.io/default-gcp-identity-service-account-id"
 	// JSON object: broker profile name -> registered SA ID.
-	projectSettingDefaultGCPIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
+	gcpAnnotationDefaultIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
 	// JSON object: flat Runtime Broker ID -> registered SA ID.
-	projectSettingDefaultGCPIdentitySAIDByBroker = "scion.io/default-gcp-identity-service-account-id-by-broker"
+	gcpAnnotationDefaultIdentitySAIDByBroker = "scion.io/default-gcp-identity-service-account-id-by-broker"
 )
 
 // profileDefaultSAIDsFromAnnotations decodes the per-profile default service
@@ -41,14 +42,14 @@ const (
 // annotation is written only by setProfileDefaultSAIDsAnnotation, so a
 // malformed value means a hand edit; it is logged and ignored).
 func profileDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
-	raw := annotations[projectSettingDefaultGCPIdentitySAIDByProfile]
+	raw := annotations[gcpAnnotationDefaultIdentitySAIDByProfile]
 	if raw == "" {
 		return nil
 	}
 	var m map[string]string
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		slog.Warn("ignoring malformed per-profile default GCP service account annotation",
-			"annotation", projectSettingDefaultGCPIdentitySAIDByProfile, "error", err)
+			"annotation", gcpAnnotationDefaultIdentitySAIDByProfile, "error", err)
 		return nil
 	}
 	if len(m) == 0 {
@@ -65,7 +66,7 @@ func setProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[strin
 		return
 	}
 	if len(m) == 0 {
-		delete(annotations, projectSettingDefaultGCPIdentitySAIDByProfile)
+		delete(annotations, gcpAnnotationDefaultIdentitySAIDByProfile)
 		return
 	}
 	// encoding/json sorts map keys, so the stored value is stable.
@@ -75,20 +76,20 @@ func setProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[strin
 		// than writing a partial one.
 		return
 	}
-	annotations[projectSettingDefaultGCPIdentitySAIDByProfile] = string(b)
+	annotations[gcpAnnotationDefaultIdentitySAIDByProfile] = string(b)
 }
 
 // brokerDefaultSAIDsFromAnnotations decodes the per-broker default service
 // account annotation. A missing, empty or malformed value yields nil.
 func brokerDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
-	raw := annotations[projectSettingDefaultGCPIdentitySAIDByBroker]
+	raw := annotations[gcpAnnotationDefaultIdentitySAIDByBroker]
 	if raw == "" {
 		return nil
 	}
 	var m map[string]string
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		slog.Warn("ignoring malformed per-broker default GCP service account annotation",
-			"annotation", projectSettingDefaultGCPIdentitySAIDByBroker, "error", err)
+			"annotation", gcpAnnotationDefaultIdentitySAIDByBroker, "error", err)
 		return nil
 	}
 	if len(m) == 0 {
@@ -104,14 +105,14 @@ func setBrokerDefaultSAIDsAnnotation(annotations map[string]string, m map[string
 		return
 	}
 	if len(m) == 0 {
-		delete(annotations, projectSettingDefaultGCPIdentitySAIDByBroker)
+		delete(annotations, gcpAnnotationDefaultIdentitySAIDByBroker)
 		return
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return
 	}
-	annotations[projectSettingDefaultGCPIdentitySAIDByBroker] = string(b)
+	annotations[gcpAnnotationDefaultIdentitySAIDByBroker] = string(b)
 }
 
 // isKubernetesRuntimeType reports whether a BrokerProfile.Type names the
