@@ -33,6 +33,14 @@ Notifications stay reachable at every width. The Chat entry shows the unread con
 
 The web UI also works on phones, down to 320 px wide and in landscape, including notched screens and the on-screen keyboard. Wide code blocks and tables scroll sideways on their own instead of widening the page, and a sideways swipe does not trigger the browser's Back gesture.
 
+### Profile Settings & Display Name
+When the `web.profile_display_name` [experiment](/scion/reference/experiments/) is enabled (on by default), signed-in users can edit their own display name from **Profile → Profile & Settings**. Saving updates the header, profile navigation, home greeting, and any other open tabs immediately without a reload; other viewers see the updated name on reload or on the next directory refresh.
+
+- **Validation rules**: Display names may be up to 128 characters. Leading and trailing whitespace is trimmed, and internal whitespace runs are collapsed to a single space. Blank names, control characters, bidirectional/format characters, newlines/tabs, and `@` are rejected.
+- **Re-login behavior**: User-set display names persist across re-login on every sign-in path (web OAuth, proxy auth, CLI login, and dev sign-in). Users whose stored display name is empty are still backfilled from the identity provider on sign-in.
+- **Mention handles & collisions**: Your mention handle is derived from your display name as a lowercase hyphenated slug (for example, `Alice Smith` → `@alice-smith`). When two members share a display name slug, a display name slug matches an agent slug in scope, or a display name slug is not a valid mention token, mention autocomplete shows each member's email and inserts `@email` for disambiguation so an ambiguous handle is never mis-resolved. Earlier messages keep the name as written.
+- **SCIM-managed users**: For accounts provisioned via SCIM, the display name field is read-only and managed by the identity provider.
+
 ### Display Timezone & Clock
 The dashboard shows clock times in 24-hour format. The **Display timezone** card on your profile settings page sets the zone used to show times and to read date/time inputs in native chat and scheduling forms. Agent and project lists, relative times, admin and access-boundary views, log viewers, chat, and the file browser all format times in this zone. **Auto**, the default, follows your browser's zone. The value is stored per user as the `timezone` preference (see the [Users API](/scion/reference/api/)). Your pinned time zone — or your browser's detected zone when set to **Auto** (marked as auto-detected) — is shared with agents you message (as `sender_timezone` in message metadata; see [Inbound Message Type Discrimination](/scion/hosted/user/messaging/#3-inbound-message-type-discrimination)), and neither changes how agent containers are configured (`TZ`). For that, see [Agent timezone](/scion/reference/times-and-timezones/#agent-tz-hub-dispatched-agents).
 
