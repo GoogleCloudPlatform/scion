@@ -21,12 +21,10 @@ package hub
 // these tests pin the startup pass that removes existing references.
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -60,16 +58,6 @@ type membersGroupRefsFixture struct {
 
 	constraintIDs []string // group_closure and legacy principal/group rows naming legacy
 	entitlementID string   // names canonical
-}
-
-// captureWarnLogs routes the default slog logger to a buffer for the test.
-func captureWarnLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &buf
 }
 
 // setupMembersGroupRefsFixture seeds, for a canonical-key members group and a

@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -229,14 +228,6 @@ func TestPutServerConfigDB_StoredInvalidTLSOtherSectionSaveUnaffected(t *testing
 	assert.Equal(t, before.Revision, after.Revision)
 }
 
-// putServerConfigFile sends a file-mode server-config PUT.
-func putServerConfigFile(t *testing.T, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	rr := httptest.NewRecorder()
-	(&Server{}).handleAdminServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))
-	return rr
-}
-
 const fileModeTelemetrySettings = `schema_version: "1"
 telemetry:
   cloud:
@@ -252,7 +243,7 @@ func TestPutServerConfig_FileMode_TelemetryTLSInvalidPairRejected(t *testing.T) 
 			settingsPath := setTempScionHome(t)
 			require.NoError(t, os.WriteFile(settingsPath, []byte(fileModeTelemetrySettings), 0o600))
 
-			rr := putServerConfigFile(t, tc.body)
+			rr := putServerConfigFile(t, &Server{}, tc.body)
 			require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "an invalid tls save must be refused: %s", rr.Body.String())
 			assert.Equal(t, "telemetry.cloud.tls", settingsErrorEntries(t, rr)[0].Field)
 			data, err := os.ReadFile(settingsPath)
@@ -266,7 +257,7 @@ func TestPutServerConfig_FileMode_TelemetryTLSValidPairSaved(t *testing.T) {
 	settingsPath := setTempScionHome(t)
 	require.NoError(t, os.WriteFile(settingsPath, []byte(fileModeTelemetrySettings), 0o600))
 
-	rr := putServerConfigFile(t, `{"telemetry":{"cloud":{"endpoint":"otel.example.com:4317","tls":{"cert_file":"/certs/client.pem","key_file":"/certs/client-key.pem"}}}}`)
+	rr := putServerConfigFile(t, &Server{}, `{"telemetry":{"cloud":{"endpoint":"otel.example.com:4317","tls":{"cert_file":"/certs/client.pem","key_file":"/certs/client-key.pem"}}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	data, err := os.ReadFile(settingsPath)
 	require.NoError(t, err)

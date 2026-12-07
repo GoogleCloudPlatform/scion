@@ -15,11 +15,9 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -194,22 +192,12 @@ func TestApplySnapshot_AuthorizedDomainsFileSnapshot(t *testing.T) {
 	}
 }
 
-// captureAuthorizedDomainsWarnLogs routes slog to a buffer for the test.
-func captureAuthorizedDomainsWarnLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &buf
-}
-
 func TestWarnAuthorizedDomainsDrift(t *testing.T) {
 	const msg = "authorized_domains: the saved value differs from the deployment value"
 	t.Run("saved differs", func(t *testing.T) {
 		srv, _, ops := newDomainsDBServer(t, []string{"startup.example"}, nil, nil)
 		saveAccess(t, ops, `{"authorized_domains":["saved.example","second.example"]}`)
-		logs := captureAuthorizedDomainsWarnLogs(t)
+		logs := captureWarnLogs(t)
 		srv.WarnAuthorizedDomainsDrift(ops.Snapshot())
 		out := logs.String()
 		if !strings.Contains(out, msg) || !strings.Contains(out, "in_effect=saved") ||
@@ -226,7 +214,7 @@ func TestWarnAuthorizedDomainsDrift(t *testing.T) {
 		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
 		srv, _, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
 		saveAccess(t, ops, `{"authorized_domains":["saved.example"]}`)
-		logs := captureAuthorizedDomainsWarnLogs(t)
+		logs := captureWarnLogs(t)
 		srv.WarnAuthorizedDomainsDrift(ops.Snapshot())
 		if out := logs.String(); !strings.Contains(out, msg) || !strings.Contains(out, "in_effect=saved") {
 			t.Errorf("warning = %q", out)
@@ -241,7 +229,7 @@ func TestWarnAuthorizedDomainsDrift(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _, ops := newDomainsDBServer(t, []string{"a.example", "b.example"}, nil, nil)
 			saveAccess(t, ops, tc.doc)
-			logs := captureAuthorizedDomainsWarnLogs(t)
+			logs := captureWarnLogs(t)
 			srv.WarnAuthorizedDomainsDrift(ops.Snapshot())
 			if out := logs.String(); out != "" {
 				t.Errorf("unexpected warning: %q", out)
@@ -252,7 +240,7 @@ func TestWarnAuthorizedDomainsDrift(t *testing.T) {
 		srv := &Server{}
 		srv.config.AuthorizedDomains = []string{"a.example"}
 		srv.recordStartupLayer1Values()
-		logs := captureAuthorizedDomainsWarnLogs(t)
+		logs := captureWarnLogs(t)
 		srv.WarnAuthorizedDomainsDrift(Layer1Snapshot{AuthorizedDomains: []string{"b.example"}})
 		if out := logs.String(); out != "" {
 			t.Errorf("unexpected warning: %q", out)
@@ -550,17 +538,11 @@ func newDomainsFileServer(t *testing.T, startup []string) (*Server, string) {
 	return srv, path
 }
 
-func putAuthorizedDomainsServerConfigFile(srv *Server, body string) *httptest.ResponseRecorder {
-	rr := httptest.NewRecorder()
-	srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))
-	return rr
-}
-
 func TestPutServerConfigFile_AuthorizedDomains(t *testing.T) {
 	t.Run("refused, settings.yaml untouched", func(t *testing.T) {
 		srv, path := newDomainsFileServer(t, nil)
 		before, _ := os.ReadFile(path)
-		rr := putAuthorizedDomainsServerConfigFile(srv, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
+		rr := putServerConfigFile(t, srv, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
 		assertLockoutRefusal(t, rr, "other.example")
 		if after, _ := os.ReadFile(path); string(after) != string(before) {
 			t.Errorf("settings.yaml changed on refusal:\n%s", after)
@@ -568,7 +550,7 @@ func TestPutServerConfigFile_AuthorizedDomains(t *testing.T) {
 	})
 	t.Run("allowed list applies without a restart", func(t *testing.T) {
 		srv, _ := newDomainsFileServer(t, nil)
-		rr := putAuthorizedDomainsServerConfigFile(srv, `{"server":{"auth":{"authorized_domains":["example.com"]}}}`)
+		rr := putServerConfigFile(t, srv, `{"server":{"auth":{"authorized_domains":["example.com"]}}}`)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 		}
@@ -578,7 +560,7 @@ func TestPutServerConfigFile_AuthorizedDomains(t *testing.T) {
 	})
 	t.Run("admin_emails in the same body allows", func(t *testing.T) {
 		srv, _ := newDomainsFileServer(t, nil)
-		rr := putAuthorizedDomainsServerConfigFile(srv, `{"server":{"hub":{"admin_emails":["admin@example.com"]},"auth":{"authorized_domains":["other.example"]}}}`)
+		rr := putServerConfigFile(t, srv, `{"server":{"hub":{"admin_emails":["admin@example.com"]},"auth":{"authorized_domains":["other.example"]}}}`)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
 		}
@@ -586,7 +568,7 @@ func TestPutServerConfigFile_AuthorizedDomains(t *testing.T) {
 	t.Run("Layer-1 env does not pin; lockout check still refuses", func(t *testing.T) {
 		srv, _ := newDomainsFileServer(t, []string{"env.example"})
 		t.Setenv("SCION_SERVER_AUTH_AUTHORIZEDDOMAINS", "env.example")
-		rr := putAuthorizedDomainsServerConfigFile(srv, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
+		rr := putServerConfigFile(t, srv, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
 		assertLockoutRefusal(t, rr, "other.example", "env.example")
 	})
 }
