@@ -16,11 +16,16 @@
 
 import { describe, it, expect } from 'vitest';
 import type { DecisionView } from '../../shared/types.js';
-import type { ProjectDecisionPromptView } from '../../client/project-decisions.js';
+import type {
+  ProjectDecisionLogEntryView,
+  ProjectDecisionPromptView,
+} from '../../client/project-decisions.js';
 import {
   collectWaitingOnOthersItems,
+  conversationHref,
   countActionableInPrompt,
   promptHasWaitingOnOthers,
+  replyHrefForEntry,
   surfaceDisplay,
 } from './decisions-format.js';
 
@@ -147,5 +152,80 @@ describe('decisions-format positive open checks', () => {
 
   it('maps inbox surface to the inbox icon and label', () => {
     expect(surfaceDisplay('inbox')).toEqual({ icon: 'inbox', label: 'Inbox' });
+  });
+});
+
+describe('conversationHref and replyHrefForEntry for DM and group entries', () => {
+  const dmKey = 'dm:agent:a-1:user:u-me';
+  const encodedDm = `/chat/dm/${encodeURIComponent(dmKey)}`;
+
+  function makeLogEntry(
+    over: Partial<ProjectDecisionLogEntryView> = {}
+  ): ProjectDecisionLogEntryView {
+    return {
+      answerId: 'ans-1',
+      decision: {
+        rowId: 'r1',
+        promptMessageId: 'm1',
+        promptAvailable: true,
+        key: 'D1',
+        ref: 'D1',
+        version: 1,
+        status: 'decided',
+        question: 'Ship today?',
+        askerAgentId: 'a-1',
+        askerAgentName: 'release-bot',
+      },
+      choiceId: 'y',
+      label: 'Yes',
+      matchedDefault: false,
+      answeredByName: 'Alice',
+      provenance: 'agent_interpreted',
+      outcome: 'answer',
+      surface: 'native',
+      sourceMessageId: 'msg-src-1',
+      sourceMessageAvailable: true,
+      at: '2026-11-16T09:05:00Z',
+      chatKey: 'topic-1',
+      conversationLabel: '#release',
+      conversationAvailable: true,
+      ...over,
+    };
+  }
+
+  it('builds a DM conversation href without requiring projectId when available', () => {
+    expect(conversationHref(dmKey, true, undefined)).toBe(encodedDm);
+    expect(conversationHref(dmKey, true, '')).toBe(encodedDm);
+    expect(conversationHref(dmKey, true, 'p-1')).toBe(encodedDm);
+    expect(conversationHref(dmKey, false, 'p-1')).toBeNull();
+    expect(conversationHref(dmKey, false, undefined)).toBeNull();
+  });
+
+  it('requires projectId and availability for group conversation hrefs', () => {
+    expect(conversationHref('topic-1', true, 'p-1')).toBe('/chat/space/p-1/thread/topic-1');
+    expect(conversationHref('topic-1', true, '')).toBeNull();
+    expect(conversationHref('topic-1', true, undefined)).toBeNull();
+    expect(conversationHref('topic-1', false, 'p-1')).toBeNull();
+  });
+
+  it('builds replyHrefForEntry to #msg-<id> for available DM and group entries and hides it otherwise', () => {
+    expect(replyHrefForEntry(makeLogEntry({ chatKey: dmKey }), undefined)).toBe(
+      `${encodedDm}#msg-msg-src-1`
+    );
+    expect(replyHrefForEntry(makeLogEntry({ chatKey: dmKey }), 'p-1')).toBe(
+      `${encodedDm}#msg-msg-src-1`
+    );
+    expect(
+      replyHrefForEntry(makeLogEntry({ chatKey: dmKey, conversationAvailable: false }), 'p-1')
+    ).toBeNull();
+    expect(
+      replyHrefForEntry(makeLogEntry({ chatKey: dmKey, sourceMessageAvailable: false }), 'p-1')
+    ).toBeNull();
+
+    expect(replyHrefForEntry(makeLogEntry(), 'p-1')).toBe(
+      '/chat/space/p-1/thread/topic-1#msg-msg-src-1'
+    );
+    expect(replyHrefForEntry(makeLogEntry(), undefined)).toBeNull();
+    expect(replyHrefForEntry(makeLogEntry({ conversationAvailable: false }), 'p-1')).toBeNull();
   });
 });

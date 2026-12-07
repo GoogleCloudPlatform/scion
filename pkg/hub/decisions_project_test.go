@@ -689,7 +689,9 @@ func TestProjectDecisions_MadeLogFiltersPaginationAndDeletedPrincipals(t *testin
 	require.NotNil(t, gonePrompt)
 	assert.Equal(t, "Ephemeral Bot", gonePrompt.AskerAgentName)
 	assert.Equal(t, "DM with Ephemeral Bot", gonePrompt.ConversationLabel)
-	assert.False(t, gonePrompt.ConversationAvailable, "hard-deleted DM peer agent marks conversationAvailable=false")
+	assert.True(t, gonePrompt.ConversationAvailable, "hard-deleted DM peer agent keeps conversationAvailable=true for the DM participant")
+	assert.Equal(t, http.StatusOK, doRequestAsUser(t, f.srv, f.bob, http.MethodGet, "/api/v1/chat/conversations/"+dmTempKey+"/messages", nil).Code, "DM participant can still open deleted-agent DM in chat")
+	assert.Equal(t, http.StatusNotFound, doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/chat/conversations/"+dmTempKey+"/messages", nil).Code, "non-participant cannot open deleted-agent DM in chat")
 	assert.Equal(t, http.StatusOK, doRequestAsUser(t, f.srv, f.bob, http.MethodGet, "/api/v1/decisions/"+resTemp.Decisions[0].RowID, nil).Code)
 
 	rrGoneDM := f.answer(t, f.bob, resTemp.Decisions[0].RowID, map[string]interface{}{
@@ -1369,7 +1371,7 @@ func TestProjectDecisions_BatchAgentLookupsNoNPlusOne(t *testing.T) {
 	assert.Equal(t, "Soft Asker Live Name", byKey["b-soft"].AskerAgentName, "soft-deleted agent resolves name via GetAgentsByIDsIncludingDeleted")
 	assert.True(t, byKey["b-soft"].CanAnswer, "soft-deleted restrictive asker is treated as gone/answerable")
 	assert.Equal(t, "Hard Asker Stored", byKey["b-hard"].AskerAgentName, "hard-deleted agent falls back to stored asker_agent_name")
-	assert.False(t, byKey["b-hard"].ConversationAvailable, "hard-deleted DM agent marks conversationAvailable=false")
+	assert.True(t, byKey["b-hard"].ConversationAvailable, "hard-deleted DM agent keeps conversationAvailable=true for the DM participant")
 
 	// 3. tab=made: 0 GetAgent/GetDecision/GetDecisionRowsByIDs calls, 2 batch agent calls, resolving InterpretedByAgentName + AwaitingConfirmation!
 	counting.getAgentCalls.Store(0)

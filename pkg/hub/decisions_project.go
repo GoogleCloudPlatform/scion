@@ -638,7 +638,10 @@ func (s *Server) buildProjectReadableScope(
 			name = agentID
 		}
 		scope.conversationLabel[dmKey] = "DM with " + name
-		scope.conversationAvailable[dmKey] = scope.liveAgents[agentID] != nil
+		// A participant's own DM remains readable in chat even after the peer
+		// agent is deleted (unlike soft-deleted topics, which return 404);
+		// non-participants and unauthorized tokens are excluded above.
+		scope.conversationAvailable[dmKey] = true
 		scope.userCanPost[dmKey] = true
 	}
 

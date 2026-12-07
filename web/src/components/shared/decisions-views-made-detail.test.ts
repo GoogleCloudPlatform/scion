@@ -24,6 +24,7 @@ import { html, render } from 'lit';
 
 import type {
   ProjectDecisionLogEntryView,
+  ProjectDecisionPromptView,
   ProjectDecisionSummaryView,
 } from '../../client/project-decisions.js';
 import {
@@ -31,6 +32,7 @@ import {
   renderMadeItem,
   renderMadeRow,
   renderMadeTableAndMobileList,
+  renderPromptCard,
   type MadeDisclosure,
 } from './decisions-views.js';
 
@@ -295,6 +297,106 @@ describe('Made detail panel', () => {
       panel(entry({ conversationAvailable: false })).querySelector('[data-detail-open-in-chat]')
     ).toBeNull();
     expect(panel(entry(), '').querySelector('[data-detail-open-in-chat]')).toBeNull();
+  });
+
+  it('links "Open in chat" for DM entries with or without projectId when available and hides it otherwise', () => {
+    const dmKey = 'dm:agent:a-1:user:u-me';
+    const expectedHref = `/chat/dm/${encodeURIComponent(dmKey)}#msg-m-1`;
+
+    const dmNoProject = panel(entry({ chatKey: dmKey, conversationAvailable: true }), '');
+    expect(dmNoProject.querySelector('[data-detail-open-in-chat]')?.getAttribute('href')).toBe(
+      expectedHref
+    );
+
+    const dmWithProject = panel(entry({ chatKey: dmKey, conversationAvailable: true }), 'p-1');
+    expect(dmWithProject.querySelector('[data-detail-open-in-chat]')?.getAttribute('href')).toBe(
+      expectedHref
+    );
+
+    const dmUnavailable = panel(entry({ chatKey: dmKey, conversationAvailable: false }), 'p-1');
+    expect(dmUnavailable.querySelector('[data-detail-open-in-chat]')).toBeNull();
+  });
+
+  it('renders prompt card "Open in chat" link for DM and group cards only when the viewer can open the conversation', () => {
+    const dmKey = 'dm:agent:a-1:user:u-me';
+    const basePrompt = (
+      over: Partial<ProjectDecisionPromptView> = {}
+    ): ProjectDecisionPromptView => ({
+      promptMessageId: 'msg-p-1',
+      promptAvailable: true,
+      chatKey: dmKey,
+      conversationLabel: 'DM with pp-arch',
+      conversationAvailable: true,
+      askerAgentId: 'a-1',
+      askerAgentName: 'pp-arch',
+      createdAt: '2026-11-16T09:00:00Z',
+      answerMode: 'single',
+      waitingOnYou: true,
+      canAnswer: true,
+      decisions: [
+        {
+          rowId: 'r-1',
+          messageId: 'msg-p-1',
+          key: 'content-domain',
+          ref: 'pp-arch/content-domain',
+          version: 1,
+          status: 'pending',
+          askerAgentId: 'a-1',
+          askerAgentName: 'pp-arch',
+          question: 'How should ingress work?',
+          choices: [{ id: '1', label: 'Separate roles' }],
+        },
+      ],
+      ...over,
+    });
+
+    const renderCard = (p: ProjectDecisionPromptView, defaultProjectId?: string): HTMLElement =>
+      mountTemplate(
+        renderPromptCard(p, {
+          currentUserId: 'u-me',
+          defaultProjectId,
+          onAnswered: vi.fn(),
+          onJump: vi.fn(),
+        })
+      );
+
+    // DM card without projectId still gets both "your DM" and "Open in chat" links to #msg-<id>
+    const dmCard = renderCard(basePrompt());
+    expect(dmCard.querySelector('[data-conv-link]')?.getAttribute('href')).toBe(
+      `/chat/dm/${encodeURIComponent(dmKey)}`
+    );
+    expect(dmCard.querySelector('[data-open-in-chat]')?.getAttribute('href')).toBe(
+      `/chat/dm/${encodeURIComponent(dmKey)}#msg-msg-p-1`
+    );
+
+    // DM card when viewer cannot open the DM hides both links
+    const dmHidden = renderCard(basePrompt({ conversationAvailable: false }), 'p-1');
+    expect(dmHidden.querySelector('[data-conv-link]')).toBeNull();
+    expect(dmHidden.querySelector('[data-conv-unavailable]')?.textContent?.trim()).toBe('your DM');
+    expect(dmHidden.querySelector('[data-open-in-chat]')).toBeNull();
+
+    // Group card gets links when available with projectId, and hides them without projectId or availability
+    const groupCard = renderCard(
+      basePrompt({ chatKey: 'topic-1', conversationLabel: '#general' }),
+      'p-1'
+    );
+    expect(groupCard.querySelector('[data-conv-link]')?.getAttribute('href')).toBe(
+      '/chat/space/p-1/thread/topic-1'
+    );
+    expect(groupCard.querySelector('[data-open-in-chat]')?.getAttribute('href')).toBe(
+      '/chat/space/p-1/thread/topic-1#msg-msg-p-1'
+    );
+
+    const groupHidden = renderCard(
+      basePrompt({
+        chatKey: 'topic-1',
+        conversationLabel: '#general',
+        conversationAvailable: false,
+      }),
+      'p-1'
+    );
+    expect(groupHidden.querySelector('[data-conv-link]')).toBeNull();
+    expect(groupHidden.querySelector('[data-open-in-chat]')).toBeNull();
   });
 
   it('says choices are not available when the entry carries none', () => {
