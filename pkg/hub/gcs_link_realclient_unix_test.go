@@ -86,7 +86,7 @@ func TestGCSLink_RealSource_NoADCDetection(t *testing.T) {
 	done := make(chan sourceResult, 1)
 	go func() {
 		svc := srv.gcpSvc()
-		source, release, err := svc.gcsObjectSourceFor(context.Background(), "sa-noadc@test.iam.gserviceaccount.com")
+		source, release, err := svc.GcsObjectSourceFor(context.Background(), "sa-noadc@test.iam.gserviceaccount.com")
 		done <- sourceResult{source, release, err}
 	}()
 

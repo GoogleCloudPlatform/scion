@@ -54,9 +54,9 @@ func TestNormalizeWorkloadIdentityTargets_KSACreation(t *testing.T) {
 		Profiles:                []store.BrokerProfile{{Name: "create-only", Type: "kubernetes"}},
 	}
 	plan := workloadIdentityMintPlanFor([]*store.RuntimeBroker{broker})
-	assert.Empty(t, plan.planTargets())
-	require.Len(t, plan.planMissing(), 1)
-	assert.Equal(t, []string{"broker-a/create-only"}, plan.planMissing()[0].profileNames())
+	assert.Empty(t, plan.PlanTargets())
+	require.Len(t, plan.PlanMissing(), 1)
+	assert.Equal(t, []string{"broker-a/create-only"}, plan.PlanMissing()[0].ProfileNames())
 }
 
 func TestWithDispatchCreateKSA_WireCompatible(t *testing.T) {
@@ -194,11 +194,11 @@ func TestAssignStatusAndStatusViewAndWarnings_Creatable(t *testing.T) {
 	mintedSA := &store.GCPServiceAccount{Scope: store.ScopeProject, ScopeID: "p1", Email: mintedGSA, Managed: true}
 	byoSA := &store.GCPServiceAccount{Scope: store.ScopeProject, ScopeID: "p1", Email: byoGSA, Managed: false}
 
-	warnsOn := view.warningsAtWithExperiment([]*store.GCPServiceAccount{mintedSA, byoSA}, true, now)
+	warnsOn := view.WarningsAtWithExperiment([]*store.GCPServiceAccount{mintedSA, byoSA}, true, now)
 	require.Len(t, warnsOn, 1, "only BYO GSA should warn when experiment is on and profile has ksaCreation")
 	assert.Contains(t, warnsOn[0], byoGSA)
 
-	warnsOff := view.warningsAtWithExperiment([]*store.GCPServiceAccount{mintedSA, byoSA}, false, now)
+	warnsOff := view.WarningsAtWithExperiment([]*store.GCPServiceAccount{mintedSA, byoSA}, false, now)
 	assert.Len(t, warnsOff, 2, "both GSAs warn when experiment is off")
 }
 
@@ -235,7 +235,7 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 		svc := srv.gcpSvc()
 		rows := srv.brokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
 		mappings := gcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-		binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
+		binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
 		step := gcpSANextStepForBinding(true, mappings, defaults, binding)
 
 		assign := assignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
@@ -272,7 +272,7 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 		svc := srv.gcpSvc()
 		rows := srv.brokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
 		mappings := gcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-		binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
+		binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
 		step := gcpSANextStepForBinding(true, mappings, defaults, binding)
 
 		assign := assignStatusForWithCreate(ab, "gke", mintedGSA, true, now)

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authorize"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
@@ -212,7 +213,7 @@ func (d gcpDeps) AuthorizeWithEvidence(w http.ResponseWriter, r *http.Request, r
 
 func (d gcpDeps) AgentStanding(ctx context.Context, agentID string) error {
 	if d.s == nil {
-		return errGCPServiceUnavailable
+		return gcp.ErrGCPServiceUnavailable
 	}
 	return d.s.agentStanding(ctx, agentID)
 }
@@ -239,7 +240,7 @@ func (d gcpDeps) RefuseCloudRunNativeMint(ctx context.Context, w http.ResponseWr
 
 func (d gcpDeps) ReadableAgentRows(ctx context.Context, identity Identity, items []store.Agent) ([]store.Agent, error) {
 	if d.s == nil {
-		return nil, errGCPServiceUnavailable
+		return nil, gcp.ErrGCPServiceUnavailable
 	}
 	return d.s.readableAgentRows(ctx, identity, items)
 }
@@ -357,7 +358,7 @@ func (d gcpDeps) EvaluateSAAssignment(ctx context.Context, r *http.Request, sa *
 
 func (d gcpDeps) EvaluatePassthroughIdentity(ctx context.Context, r *http.Request, broker *store.RuntimeBroker, projectID, surface string) (bool, string) {
 	if d.s == nil {
-		return false, errGCPServiceUnavailable.Error()
+		return false, gcp.ErrGCPServiceUnavailable.Error()
 	}
 	if denial := d.s.evaluatePassthroughIdentity(ctx, r, broker, projectID, surface); denial != nil {
 		return false, denial.msg
@@ -473,7 +474,7 @@ func (d gcpDeps) SetUntrustedContentHeaders(w http.ResponseWriter) {
 
 func (d gcpDeps) AgentCloudRunNativelyAssigned(ctx context.Context, agent *store.Agent) (bool, error) {
 	if d.s == nil || d.s.store == nil {
-		return false, errGCPServiceUnavailable
+		return false, gcp.ErrGCPServiceUnavailable
 	}
 	return d.s.agentCloudRunNativelyAssigned(ctx, agent)
 }
@@ -486,7 +487,7 @@ func (s *Server) gcpSvc() gcpService {
 
 func (s *Server) handleAdminGCPQuota(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleAdminGCPQuota(w, r)
+	svc.HandleAdminGCPQuota(w, r)
 }
 
 // gcp_sa_reserved.go forwarders (staying callers: server.go, sa_assign_gate.go,
@@ -499,29 +500,29 @@ func (s *Server) ScanReservedGCPServiceAccounts(ctx context.Context) (int, error
 
 func (s *Server) gcpServiceAccountRefusal(ctx context.Context, sa *store.GCPServiceAccount) (code, msg string, refused bool, err error) {
 	svc := s.gcpSvc()
-	return svc.gcpServiceAccountRefusal(ctx, sa)
+	return svc.GcpServiceAccountRefusal(ctx, sa)
 }
 
 func (s *Server) refuseReservedHookExecutionIdentity(w http.ResponseWriter, ctx context.Context, executionIdentity string) bool {
 	svc := s.gcpSvc()
-	return svc.refuseReservedHookExecutionIdentity(w, ctx, executionIdentity)
+	return svc.RefuseReservedHookExecutionIdentity(w, ctx, executionIdentity)
 }
 
 func (s *Server) brokerHostServiceAccountEmailSet(ctx context.Context) (map[string]struct{}, error) {
 	svc := s.gcpSvc()
-	return svc.brokerHostServiceAccountEmailSet(ctx)
+	return svc.BrokerHostServiceAccountEmailSet(ctx)
 }
 
 func (s *Server) isHubOwnServiceAccountEmail(email string) bool {
 	svc := s.gcpSvc()
-	return svc.isHubOwnServiceAccountEmail(email)
+	return svc.IsHubOwnServiceAccountEmail(email)
 }
 
 // gcp_sa_resolve.go forwarder (staying callers: handlers_agents_core.go, reincarnate_patch.go)
 
 func (s *Server) resolveGCPServiceAccountRef(ctx context.Context, projectID, ref string) (*store.GCPServiceAccount, error) {
 	svc := s.gcpSvc()
-	return svc.resolveGCPServiceAccountRef(ctx, projectID, ref)
+	return svc.ResolveGCPServiceAccountRef(ctx, projectID, ref)
 }
 
 // gcp_sa_mapping_warnings.go forwarders (staying callers:
@@ -529,12 +530,12 @@ func (s *Server) resolveGCPServiceAccountRef(ctx context.Context, projectID, ref
 
 func (s *Server) brokerKubernetesProfileMappings(brokers []*store.RuntimeBroker) []kubernetesProfileMappings {
 	svc := s.gcpSvc()
-	return svc.brokerKubernetesProfileMappings(brokers)
+	return svc.BrokerKubernetesProfileMappings(brokers)
 }
 
 func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (brokers []*store.RuntimeBroker, complete bool) {
 	svc := s.gcpSvc()
-	return svc.projectProviderBrokers(ctx, projectID)
+	return svc.ProjectProviderBrokers(ctx, projectID)
 }
 
 // default_gcp_identity.go forwarders (staying callers: flat_runtime_brokers.go,
@@ -542,34 +543,34 @@ func (s *Server) projectProviderBrokers(ctx context.Context, projectID string) (
 
 func (s *Server) projectProfileDefaultSA(ctx context.Context, runtimeBrokerID string, project *store.Project, requestProfile string) (profile, saID string) {
 	svc := s.gcpSvc()
-	return svc.projectProfileDefaultSA(ctx, runtimeBrokerID, project, requestProfile)
+	return svc.ProjectProfileDefaultSA(ctx, runtimeBrokerID, project, requestProfile)
 }
 
 func (s *Server) resolveDefaultSAAssignmentCore(ctx context.Context, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, error) {
 	svc := s.gcpSvc()
-	return svc.resolveDefaultSAAssignmentCore(ctx, r, projectID, saID, surface, tier)
+	return svc.ResolveDefaultSAAssignmentCore(ctx, r, projectID, saID, surface, tier)
 }
 
 func (s *Server) resolveDefaultSAAssignment(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, saID, surface string, tier defaultTier) (*store.GCPIdentityConfig, bool) {
 	svc := s.gcpSvc()
-	return svc.resolveDefaultSAAssignment(ctx, w, r, projectID, saID, surface, tier)
+	return svc.ResolveDefaultSAAssignment(ctx, w, r, projectID, saID, surface, tier)
 }
 
 func (s *Server) hubDefaultPassthroughAllowed(ctx context.Context, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
 	svc := s.gcpSvc()
-	return svc.hubDefaultPassthroughAllowed(ctx, runtimeBrokerID, projectID, agentName, profileName)
+	return svc.HubDefaultPassthroughAllowed(ctx, runtimeBrokerID, projectID, agentName, profileName)
 }
 
 func (s *Server) projectDefaultPassthroughAllowed(ctx context.Context, r *http.Request, runtimeBrokerID, projectID, agentName, profileName string) (bool, string) {
 	svc := s.gcpSvc()
-	return svc.projectDefaultPassthroughAllowed(ctx, r, runtimeBrokerID, projectID, agentName, profileName)
+	return svc.ProjectDefaultPassthroughAllowed(ctx, r, runtimeBrokerID, projectID, agentName, profileName)
 }
 
 // gcs_link.go forwarder (staying caller: server.go route)
 
 func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleGCSObject(w, r)
+	svc.HandleGCSObject(w, r)
 }
 
 // handlers_gcp_identity.go / handlers_gcp_identity_scoped.go forwarders
@@ -579,40 +580,40 @@ func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjectGCPServiceAccounts(w http.ResponseWriter, r *http.Request, projectID string) {
 	svc := s.gcpSvc()
-	svc.handleProjectGCPServiceAccounts(w, r, projectID)
+	svc.HandleProjectGCPServiceAccounts(w, r, projectID)
 }
 
 func (s *Server) handleProjectGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, projectID, saPath string) {
 	svc := s.gcpSvc()
-	svc.handleProjectGCPServiceAccountByID(w, r, projectID, saPath)
+	svc.HandleProjectGCPServiceAccountByID(w, r, projectID, saPath)
 }
 
 func (s *Server) handleAgentGCPToken(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleAgentGCPToken(w, r)
+	svc.HandleAgentGCPToken(w, r)
 }
 
 func (s *Server) handleAgentGCPIdentityToken(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleAgentGCPIdentityToken(w, r)
+	svc.HandleAgentGCPIdentityToken(w, r)
 }
 
 func (s *Server) handleGCPServiceAccounts(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleGCPServiceAccounts(w, r)
+	svc.HandleGCPServiceAccounts(w, r)
 }
 
 func (s *Server) handleGCPServiceAccountByID(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleGCPServiceAccountByID(w, r)
+	svc.HandleGCPServiceAccountByID(w, r)
 }
 
 func (s *Server) handleGCPServiceAccountsMint(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
-	svc.handleGCPServiceAccountsMint(w, r)
+	svc.HandleGCPServiceAccountsMint(w, r)
 }
 
 func (s *Server) gcpIdentityStartRefusal(ctx context.Context, w http.ResponseWriter, agent *store.Agent, action string) bool {
 	svc := s.gcpSvc()
-	return svc.gcpIdentityStartRefusal(ctx, w, agent, action)
+	return svc.GcpIdentityStartRefusal(ctx, w, agent, action)
 }

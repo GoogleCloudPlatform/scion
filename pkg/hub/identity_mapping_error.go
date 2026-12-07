@@ -46,7 +46,7 @@ func identityMappingDispatchError(err error) (identityMappingError, bool) {
 	// (ptone/scion#3329 phase 4b), is relayed the same way.
 	var pre *identityNotMappedPrecheck
 	if errors.As(err, &pre) && pre != nil {
-		return pre.translate(), true
+		return pre.Translate(), true
 	}
 	var se *brokerStatusError
 	// se == nil covers a typed nil (*brokerStatusError)(nil) wrapped in a
@@ -232,7 +232,7 @@ func relayIdentityMappingErrorWithDefaultTier(w http.ResponseWriter, err error, 
 	}
 	msg := ime.Message
 	if tier != nil {
-		msg += tier.brokerRejectionSuffix(mode)
+		msg += tier.BrokerRejectionSuffix(mode)
 	}
 	writeError(w, http.StatusBadRequest, ime.Code, msg, ime.Details)
 	return true
@@ -280,7 +280,7 @@ func dispatchFailureTextWithDefaultTier(err error, tier *defaultTier, mode strin
 	}
 	if text, ok := identityMappingFailureText(err); ok {
 		if tier != nil {
-			text += tier.brokerRejectionSuffix(mode)
+			text += tier.BrokerRejectionSuffix(mode)
 		}
 		return text
 	}
@@ -297,7 +297,7 @@ func dispatchFailureTextWithDefaultTier(err error, tier *defaultTier, mode strin
 	if se != nil {
 		out := strings.Replace(err.Error(), se.Error(), brokerRecordText(se), 1)
 		if tier != nil && se.StatusCode == http.StatusBadRequest && isBrokerGCPIdentityError(se.brokerErrorMessage()) {
-			out += tier.brokerRejectionSuffix(mode)
+			out += tier.BrokerRejectionSuffix(mode)
 		}
 		return out
 	}

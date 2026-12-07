@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -27,39 +27,39 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// profileSAReportConfirmInterval is the least time between two writes that
+// ProfileSAReportConfirmInterval is the least time between two writes that
 // only move a profile's MappingsReportedAt forward because a heartbeat's
 // hash confirmed the stored report, so confirmations do not write the
 // broker row on every heartbeat.
-const profileSAReportConfirmInterval = 5 * time.Minute
+const ProfileSAReportConfirmInterval = 5 * time.Minute
 
-// cloudRunProfileType is the stored profile Type of a Cloud Run profile on
+// CloudRunProfileType is the stored profile Type of a Cloud Run profile on
 // the runtimes.<entry>.cloudrun form, the only form that can report native
 // identity support.
-const cloudRunProfileType = "cloudrun"
+const CloudRunProfileType = "cloudrun"
 
-// cloudRunProfileReportsNativeIdentity reports whether p is a Cloud Run
+// CloudRunProfileReportsNativeIdentity reports whether p is a Cloud Run
 // profile (Type cloudrun) whose broker reported, at report version
-// cloudRunSAReportMinVersion or later, that it runs instances as the
+// CloudRunSAReportMinVersion or later, that it runs instances as the
 // identity in their dispatch. The report's age does not matter here: a
 // stale report that says so still means the hub withholds and refuses
 // GCP tokens.
-func cloudRunProfileReportsNativeIdentity(p *store.BrokerProfile) bool {
+func CloudRunProfileReportsNativeIdentity(p *store.BrokerProfile) bool {
 	return p != nil &&
-		p.Type == cloudRunProfileType &&
+		p.Type == CloudRunProfileType &&
 		p.MappingsReported &&
-		p.MappingsReportVersion >= cloudRunSAReportMinVersion &&
+		p.MappingsReportVersion >= CloudRunSAReportMinVersion &&
 		p.CloudRunNativeIdentity
 }
 
-// brokerRunsNativeCloudRun reports whether any of broker's profiles reports
-// native identity support (cloudRunProfileReportsNativeIdentity).
-func brokerRunsNativeCloudRun(broker *store.RuntimeBroker) bool {
+// BrokerRunsNativeCloudRun reports whether any of broker's profiles reports
+// native identity support (CloudRunProfileReportsNativeIdentity).
+func BrokerRunsNativeCloudRun(broker *store.RuntimeBroker) bool {
 	if broker == nil {
 		return false
 	}
 	for i := range broker.Profiles {
-		if cloudRunProfileReportsNativeIdentity(&broker.Profiles[i]) {
+		if CloudRunProfileReportsNativeIdentity(&broker.Profiles[i]) {
 			return true
 		}
 	}
@@ -69,25 +69,25 @@ func brokerRunsNativeCloudRun(broker *store.RuntimeBroker) bool {
 // isFlatCloudRunBroker reports whether broker is a flat Runtime Broker bound to
 // a canonical Cloud Run runtime target.
 func isFlatCloudRunBroker(broker *store.RuntimeBroker) bool {
-	return broker != nil && broker.IsFlat() && broker.RuntimeTarget != nil && broker.RuntimeTarget.Type == cloudRunProfileType
+	return broker != nil && broker.IsFlat() && broker.RuntimeTarget != nil && broker.RuntimeTarget.Type == CloudRunProfileType
 }
 
-// kubernetesIdentityMappingDocsURL links the docs section on mapping a GCP
+// KubernetesIdentityMappingDocsURL links the docs section on mapping a GCP
 // service account to a Kubernetes ServiceAccount.
-const kubernetesIdentityMappingDocsURL = "https://googlecloudplatform.github.io/scion/" +
+const KubernetesIdentityMappingDocsURL = "https://googlecloudplatform.github.io/scion/" +
 	"hosted/ha/kubernetes/#gcp-identity-mode-assign-workload-identity-mapping"
 
-// identityMappingError is a broker identity mapping refusal translated into
+// IdentityMappingError is a broker identity mapping refusal translated into
 // the hub's client-facing form.
-type identityMappingError struct {
+type IdentityMappingError struct {
 	Code    string
 	Message string
 	Details map[string]interface{}
 }
 
-// identityMappingScopeText names where the mapping was looked up: the
+// IdentityMappingScopeText names where the mapping was looked up: the
 // profile when one was selected, else the runtime entry, and the broker.
-func identityMappingScopeText(profile, runtimeEntry, broker string) string {
+func IdentityMappingScopeText(profile, runtimeEntry, broker string) string {
 	var where string
 	switch {
 	case profile != "":
@@ -103,34 +103,34 @@ func identityMappingScopeText(profile, runtimeEntry, broker string) string {
 	return fmt.Sprintf("%s of broker %q", where, broker)
 }
 
-// profileSAReportFreshFor is how old a broker profile's service account
+// ProfileSAReportFreshFor is how old a broker profile's service account
 // report (BrokerProfile.MappingsReportedAt) may be for the hub to refuse a
 // dispatch from it. A current broker sends its report hash on every
 // heartbeat, and the hub moves MappingsReportedAt forward at least every
-// profileSAReportConfirmInterval (5 minutes) while the hash matches, so 3x
+// ProfileSAReportConfirmInterval (5 minutes) while the hash matches, so 3x
 // that interval tolerates two missed confirmations. An older report means
 // unknown, and the broker decides.
-const profileSAReportFreshFor = 3 * profileSAReportConfirmInterval
+const ProfileSAReportFreshFor = 3 * ProfileSAReportConfirmInterval
 
-// identityCheckedByHubReport is the value of the checkedBy detail on an
+// IdentityCheckedByHubReport is the value of the checkedBy detail on an
 // identity_not_mapped error the hub raised from the broker's report before
 // dispatch, rather than one the broker returned.
-const identityCheckedByHubReport = "hub_report"
+const IdentityCheckedByHubReport = "hub_report"
 
-// kubernetesSAReportMinVersion is the least broker report version
+// KubernetesSAReportMinVersion is the least broker report version
 // (BrokerProfile.MappingsReportVersion) from which the hub decides a
 // Kubernetes profile's mapping: version 2 reports a profile incomplete
 // under ForceRuntime. Later versions add only Cloud Run reports, so a
 // Kubernetes report at version 2 is decided as one at a later version.
-const kubernetesSAReportMinVersion = 2
+const KubernetesSAReportMinVersion = 2
 
-// cloudRunSAReportMinVersion is the least broker report version that
+// CloudRunSAReportMinVersion is the least broker report version that
 // carries Cloud Run reports (the assignable accounts and the native
 // identity and block account booleans). The Cloud Run checks require it;
 // the Kubernetes decision does not.
-const cloudRunSAReportMinVersion = 3
+const CloudRunSAReportMinVersion = 3
 
-// identityNotMappedPrecheck is the hub's refusal of a GCP identity
+// IdentityNotMappedPrecheck is the hub's refusal of a GCP identity
 // "assign" dispatch on a Kubernetes profile whose recent, complete
 // service account report does not include the GCP service account
 // (ptone/scion#3329 phase 4b). identityMappingDispatchError recognises it,
@@ -139,9 +139,9 @@ const cloudRunSAReportMinVersion = 3
 //
 // With CloudRun set it is instead the hub's refusal of a dispatch on a Cloud
 // Run profile while the hub.cloudrun_native_identity experiment is on
-// (cloudRunIdentityRefusal); CloudRun is the reason (cloudRunRefusal*
+// (CloudRunIdentityRefusal); CloudRun is the reason (cloudRunRefusal*
 // values). That form never names a service account: Account is empty.
-type identityNotMappedPrecheck struct {
+type IdentityNotMappedPrecheck struct {
 	Account   string
 	Profile   string
 	Broker    string
@@ -154,18 +154,18 @@ type identityNotMappedPrecheck struct {
 	Mode     string
 }
 
-func (e *identityNotMappedPrecheck) Error() string {
-	return ErrCodeIdentityNotMapped + ": " + e.translate().Message
+func (e *IdentityNotMappedPrecheck) Error() string {
+	return api.BrokerErrCodeIdentityNotMapped + ": " + e.Translate().Message
 }
 
-// translate builds the hub's client-facing form of the refusal.
-func (e *identityNotMappedPrecheck) translate() identityMappingError {
+// Translate builds the hub's client-facing form of the refusal.
+func (e *IdentityNotMappedPrecheck) Translate() IdentityMappingError {
 	if e.CloudRun != "" {
 		return e.translateCloudRun()
 	}
 	details := map[string]interface{}{
-		"docs":                            kubernetesIdentityMappingDocsURL,
-		"checkedBy":                       identityCheckedByHubReport,
+		"docs":                            KubernetesIdentityMappingDocsURL,
+		"checkedBy":                       IdentityCheckedByHubReport,
 		api.BrokerErrDetailServiceAccount: e.Account,
 		api.BrokerErrDetailProfile:        e.Profile,
 	}
@@ -182,44 +182,44 @@ func (e *identityNotMappedPrecheck) translate() identityMappingError {
 		"To fix it, a broker operator adds it to kubernetes_service_account_mappings in that broker's settings, "+
 		"or annotates a Kubernetes service account in %s with iam.gke.io/gcp-service-account=%s. "+
 		"The broker rechecks annotations every 5 minutes; see %s",
-		e.Account, identityMappingScopeText(e.Profile, "", e.Broker), where, where, e.Account,
-		kubernetesIdentityMappingDocsURL)
-	return identityMappingError{Code: ErrCodeIdentityNotMapped, Message: msg, Details: details}
+		e.Account, IdentityMappingScopeText(e.Profile, "", e.Broker), where, where, e.Account,
+		KubernetesIdentityMappingDocsURL)
+	return IdentityMappingError{Code: api.BrokerErrCodeIdentityNotMapped, Message: msg, Details: details}
 }
 
-// Reasons of a Cloud Run refusal (identityNotMappedPrecheck.CloudRun), also
+// Reasons of a Cloud Run refusal (IdentityNotMappedPrecheck.CloudRun), also
 // sent as its "reason" detail.
 const (
-	cloudRunRefusalNotAttachable  = "cloudrun_account_not_attachable"
-	cloudRunRefusalNoBlockAccount = "cloudrun_block_account_missing"
-	cloudRunRefusalPassthrough    = "cloudrun_passthrough_unavailable"
-	cloudRunRefusalUnsupported    = "cloudrun_native_identity_unsupported"
-	cloudRunRefusalBrokerUpgrade  = "cloudrun_broker_upgrade_required"
-	cloudRunRefusalProfileUnknown = "cloudrun_profile_unknown"
-	cloudRunRefusalReportStale    = "cloudrun_report_not_current"
+	CloudRunRefusalNotAttachable  = "cloudrun_account_not_attachable"
+	CloudRunRefusalNoBlockAccount = "cloudrun_block_account_missing"
+	CloudRunRefusalPassthrough    = "cloudrun_passthrough_unavailable"
+	CloudRunRefusalUnsupported    = "cloudrun_native_identity_unsupported"
+	CloudRunRefusalBrokerUpgrade  = "cloudrun_broker_upgrade_required"
+	CloudRunRefusalProfileUnknown = "cloudrun_profile_unknown"
+	CloudRunRefusalReportStale    = "cloudrun_report_not_current"
 )
 
 // translateCloudRun builds the client-facing form of a Cloud Run refusal.
 // It names the agent, the profile and the broker, says who can fix it, and
 // never names a service account.
-func (e *identityNotMappedPrecheck) translateCloudRun() identityMappingError {
+func (e *IdentityNotMappedPrecheck) translateCloudRun() IdentityMappingError {
 	details := map[string]interface{}{
-		"checkedBy":                identityCheckedByHubReport,
+		"checkedBy":                IdentityCheckedByHubReport,
 		"reason":                   e.CloudRun,
 		api.BrokerErrDetailProfile: e.Profile,
 	}
 	if e.Broker != "" {
 		details[api.BrokerErrDetailBroker] = e.Broker
 	}
-	scope := identityMappingScopeText(e.Profile, "", e.Broker)
+	scope := IdentityMappingScopeText(e.Profile, "", e.Broker)
 	var msg string
 	switch e.CloudRun {
-	case cloudRunRefusalNotAttachable:
+	case CloudRunRefusalNotAttachable:
 		msg = fmt.Sprintf("agent %q: GCP identity mode %q on Cloud Run Instances: the agent's service account is not attachable on %s; "+
 			"the broker's latest report does not list it in cloudrun.assignable_service_accounts. "+
 			"A broker operator adds it to that list in the broker's global settings, or assign the agent an account the broker can attach",
 			e.Agent, store.GCPMetadataModeAssign, scope)
-	case cloudRunRefusalNoBlockAccount:
+	case CloudRunRefusalNoBlockAccount:
 		msg = fmt.Sprintf("agent %q: GCP identity mode %q on Cloud Run Instances needs a block service account, and %s reports none. "+
 			"A broker operator sets cloudrun.block_service_account in the broker's global settings",
 			e.Agent, store.GCPMetadataModeBlock, scope)
@@ -228,10 +228,10 @@ func (e *identityNotMappedPrecheck) translateCloudRun() identityMappingError {
 				"A broker operator sets cloudrun.block_service_account in the broker's global settings, or assign the agent an account",
 				e.Agent, store.GCPMetadataModeBlock, scope)
 		}
-	case cloudRunRefusalPassthrough:
+	case CloudRunRefusalPassthrough:
 		msg = fmt.Sprintf("agent %q on %s: passthrough is not available on Cloud Run Instances; assign an account or use block",
 			e.Agent, scope)
-	case cloudRunRefusalProfileUnknown:
+	case CloudRunRefusalProfileUnknown:
 		where := fmt.Sprintf("the agent's profile on broker %q", e.Broker)
 		if e.Profile != "" {
 			where = fmt.Sprintf("profile %q of broker %q", e.Profile, e.Broker)
@@ -239,20 +239,20 @@ func (e *identityNotMappedPrecheck) translateCloudRun() identityMappingError {
 		msg = fmt.Sprintf("agent %q: %s is not known to the hub, and that broker runs Cloud Run Instances with assigned identities while the %s experiment is on, "+
 			"so the hub cannot tell how the agent's GCP identity would run. Re-register the broker so the hub records its profiles, or set a profile the hub knows",
 			e.Agent, where, experiments.CloudRunNativeIdentity)
-	case cloudRunRefusalReportStale:
+	case CloudRunRefusalReportStale:
 		msg = fmt.Sprintf("agent %q: the latest Cloud Run report of %s is stale or incomplete (broker report stale or broker downgraded), "+
 			"so the hub cannot check this agent's GCP identity while the %s experiment is on; check that the broker is running a current version and reporting, or turn the experiment off",
 			e.Agent, scope, experiments.CloudRunNativeIdentity)
-	case cloudRunRefusalUnsupported:
+	case CloudRunRefusalUnsupported:
 		msg = fmt.Sprintf("agent %q: %s does not support assigned identities on Cloud Run Instances (only a runtimes.<entry>.cloudrun entry does) while the %s experiment is on; "+
 			"use a profile that does, or turn the experiment off",
 			e.Agent, scope, experiments.CloudRunNativeIdentity)
 	default:
 		msg = fmt.Sprintf("agent %q: %s has not reported Cloud Run identity support at service account report version %d or later, "+
 			"so it cannot run this agent's GCP identity while the %s experiment is on; upgrade the broker or turn the experiment off",
-			e.Agent, scope, cloudRunSAReportMinVersion, experiments.CloudRunNativeIdentity)
+			e.Agent, scope, CloudRunSAReportMinVersion, experiments.CloudRunNativeIdentity)
 	}
-	return identityMappingError{Code: ErrCodeIdentityNotMapped, Message: msg, Details: details}
+	return IdentityMappingError{Code: api.BrokerErrCodeIdentityNotMapped, Message: msg, Details: details}
 }
 
 // SA mapping decision states (SAMappingDecision.State). "mapped" means the
@@ -299,11 +299,11 @@ type SAMappingDecision struct {
 	Namespace string
 }
 
-// profileSAMappingDecisionWithCreate decides, from the hub's stored copy of broker's
+// ProfileSAMappingDecisionWithCreate decides, from the hub's stored copy of broker's
 // per-profile service account report, whether account is mapped (or creatable,
 // when allowCreate is true) on
-// profileName. It is the one decision behind the dispatch refusal
-// (kubernetesIdentityNotMappedWithCreate refuses only on not_mapped), the assign
+// ProfileName. It is the one decision behind the dispatch refusal
+// (KubernetesIdentityNotMappedWithCreate refuses only on not_mapped), the assign
 // picker's assignStatus and the per-account status view, so they agree for
 // the same inputs.
 //
@@ -315,8 +315,8 @@ type SAMappingDecision struct {
 //   - the profile's Type is Kubernetes (gated on the type, not on whether a
 //     report exists: a profile switched away from Kubernetes can keep an
 //     old report);
-//   - the report is complete, was confirmed within profileSAReportFreshFor,
-//     and is at kubernetesSAReportMinVersion or later (a report below it
+//   - the report is complete, was confirmed within ProfileSAReportFreshFor,
+//     and is at KubernetesSAReportMinVersion or later (a report below it
 //     may be complete for a profile dispatch would not use);
 //   - the account is not ambiguous (more than one annotated KSA: the broker
 //     decides).
@@ -325,7 +325,7 @@ type SAMappingDecision struct {
 // no mapping and gives not_required. Any other non-Kubernetes Type is
 // unknown: a custom runtime key can name a Kubernetes runtime the hub
 // cannot see.
-func profileSAMappingDecisionWithCreate(broker *store.RuntimeBroker, profileName, account string, allowCreate bool, now time.Time) SAMappingDecision {
+func ProfileSAMappingDecisionWithCreate(broker *store.RuntimeBroker, profileName, account string, allowCreate bool, now time.Time) SAMappingDecision {
 	d := SAMappingDecision{
 		State:   SAMappingStateUnknown,
 		Account: strings.ToLower(strings.TrimSpace(account)),
@@ -347,7 +347,7 @@ func profileSAMappingDecisionWithCreate(broker *store.RuntimeBroker, profileName
 	ksaCreation, ksaNamespace := brokerProfileKSACreation(broker, profileName)
 	for i := range broker.Profiles {
 		if broker.Profiles[i].Name == profileName {
-			return profileSAMappingDecisionOnWithCreate(broker.Name, &broker.Profiles[i], account, allowCreate, ksaCreation, ksaNamespace, now)
+			return ProfileSAMappingDecisionOnWithCreate(broker.Name, &broker.Profiles[i], account, allowCreate, ksaCreation, ksaNamespace, now)
 		}
 	}
 	d.Reason = SAMappingReasonProfileNotOnBroker
@@ -355,7 +355,7 @@ func profileSAMappingDecisionWithCreate(broker *store.RuntimeBroker, profileName
 }
 
 // brokerProfileKSACreation reports whether broker's stored
-// WorkloadIdentityTargets marks profileName with KSACreation, and the
+// WorkloadIdentityTargets marks ProfileName with KSACreation, and the
 // reported namespace for that target.
 func brokerProfileKSACreation(broker *store.RuntimeBroker, profileName string) (bool, string) {
 	if broker == nil || profileName == "" {
@@ -369,13 +369,13 @@ func brokerProfileKSACreation(broker *store.RuntimeBroker, profileName string) (
 	return false, ""
 }
 
-// profileSAMappingDecisionOnWithCreate is profileSAMappingDecisionWithCreate
+// ProfileSAMappingDecisionOnWithCreate is ProfileSAMappingDecisionWithCreate
 // for a profile the caller already holds, on the broker named brokerName. The
 // per-account status view and the not-mapped warnings use it on the profile
 // rows they collected, so they apply the same rule as the dispatch refusal. A
 // nil profile is unknown with reason no_profile: there is no profile to decide
 // on.
-func profileSAMappingDecisionOnWithCreate(
+func ProfileSAMappingDecisionOnWithCreate(
 	brokerName string,
 	profile *store.BrokerProfile,
 	account string,
@@ -397,8 +397,8 @@ func profileSAMappingDecisionOnWithCreate(
 		d.Reason = SAMappingReasonNoAccount
 		return d
 	}
-	if !isKubernetesRuntimeType(profile.Type) {
-		if localOnlyProfileTypes[profile.Type] {
+	if !IsKubernetesRuntimeType(profile.Type) {
+		if LocalOnlyProfileTypes[profile.Type] {
 			d.State = SAMappingStateNotRequired
 			return d
 		}
@@ -413,14 +413,14 @@ func profileSAMappingDecisionOnWithCreate(
 		d.Reason = SAMappingReasonReportIncomplete
 		return d
 	}
-	// A report below kubernetesSAReportMinVersion may be complete while
+	// A report below KubernetesSAReportMinVersion may be complete while
 	// dispatch would not use the profile's entries (for example under
 	// ForceRuntime), so it is unknown.
-	if profile.MappingsReportVersion < kubernetesSAReportMinVersion {
+	if profile.MappingsReportVersion < KubernetesSAReportMinVersion {
 		d.Reason = SAMappingReasonReportOldVersion
 		return d
 	}
-	if profile.MappingsReportedAt == nil || now.Sub(*profile.MappingsReportedAt) > profileSAReportFreshFor {
+	if profile.MappingsReportedAt == nil || now.Sub(*profile.MappingsReportedAt) > ProfileSAReportFreshFor {
 		d.Reason = SAMappingReasonReportStale
 		return d
 	}
@@ -455,20 +455,20 @@ func profileSAMappingDecisionOnWithCreate(
 	return d
 }
 
-// kubernetesIdentityNotMappedWithCreate decides whether a dispatch for an
-// agent with gcpID on profileName is certain to be refused by the broker
+// KubernetesIdentityNotMappedWithCreate decides whether a dispatch for an
+// agent with gcpID on ProfileName is certain to be refused by the broker
 // because the GCP service account is not mapped (or creatable) there. It
 // returns nil, meaning dispatch and let the broker decide, unless the mode is
-// "assign" and profileSAMappingDecisionWithCreate says not_mapped.
-func kubernetesIdentityNotMappedWithCreate(broker *store.RuntimeBroker, profileName string, gcpID *store.GCPIdentityConfig, allowCreate bool, now time.Time) *identityNotMappedPrecheck {
+// "assign" and ProfileSAMappingDecisionWithCreate says not_mapped.
+func KubernetesIdentityNotMappedWithCreate(broker *store.RuntimeBroker, profileName string, gcpID *store.GCPIdentityConfig, allowCreate bool, now time.Time) *IdentityNotMappedPrecheck {
 	if gcpID == nil || gcpID.MetadataMode != store.GCPMetadataModeAssign {
 		return nil
 	}
-	d := profileSAMappingDecisionWithCreate(broker, profileName, gcpID.ServiceAccountEmail, allowCreate, now)
+	d := ProfileSAMappingDecisionWithCreate(broker, profileName, gcpID.ServiceAccountEmail, allowCreate, now)
 	if d.State != SAMappingStateNotMapped {
 		return nil
 	}
-	return &identityNotMappedPrecheck{
+	return &IdentityNotMappedPrecheck{
 		Account:   d.Account,
 		Profile:   d.Profile,
 		Broker:    d.Broker,
@@ -476,12 +476,12 @@ func kubernetesIdentityNotMappedWithCreate(broker *store.RuntimeBroker, profileN
 	}
 }
 
-// kubernetesIdentityPrecheck returns the hub's identity_not_mapped refusal
+// KubernetesIdentityPrecheck returns the hub's identity_not_mapped refusal
 // for agent's next dispatch when its broker's recent, complete report for
 // the agent's Kubernetes profile does not include the agent's GCP service
 // account, and nil otherwise (kubernetesIdentityNotMapped). A broker that
 // cannot be read is left to the dispatch itself.
-func kubernetesIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Logger, agent *store.Agent, allowCreateFn func() bool) error {
+func KubernetesIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Logger, agent *store.Agent, allowCreateFn func() bool) error {
 	if agent == nil || agent.AppliedConfig == nil || agent.RuntimeBrokerID == "" || st == nil {
 		return nil
 	}
@@ -497,7 +497,7 @@ func kubernetesIdentityPrecheck(ctx context.Context, st store.Store, log *slog.L
 	if allowCreateFn != nil {
 		allowCreate = allowCreateFn()
 	}
-	if refusal := kubernetesIdentityNotMappedWithCreate(broker, agent.AppliedConfig.Profile, gcpID, allowCreate, time.Now()); refusal != nil {
+	if refusal := KubernetesIdentityNotMappedWithCreate(broker, agent.AppliedConfig.Profile, gcpID, allowCreate, time.Now()); refusal != nil {
 		if log != nil {
 			log.Info("refusing dispatch: GCP service account not in the broker profile's service account report",
 				"agent_id", agent.ID, "broker", broker.ID, "profile", refusal.Profile, "service_account", refusal.Account)
@@ -507,35 +507,35 @@ func kubernetesIdentityPrecheck(ctx context.Context, st store.Store, log *slog.L
 	return nil
 }
 
-// isCloudRunProfileType reports whether a stored profile Type is a Cloud
+// IsCloudRunProfileType reports whether a stored profile Type is a Cloud
 // Run Instances runtime: "cloudrun" (the runtimes.<entry>.cloudrun form) or
 // "cloudrun-instances". The broker runs both through the same runtime, so
 // both are checked before a dispatch; only "cloudrun" can report native
 // identity support. cloudrun-sandbox is a separate runtime and is not
 // included.
-func isCloudRunProfileType(t string) bool {
-	return t == cloudRunProfileType || t == "cloudrun-instances"
+func IsCloudRunProfileType(t string) bool {
+	return t == CloudRunProfileType || t == "cloudrun-instances"
 }
 
-// cloudRunIdentityRefusal decides, from the hub's stored copy of broker's
+// CloudRunIdentityRefusal decides, from the hub's stored copy of broker's
 // service account reports, whether a dispatch with gcpID for the agent on
-// profileName is refused before it reaches the broker. The caller calls it
+// ProfileName is refused before it reaches the broker. The caller calls it
 // only while the hub.cloudrun_native_identity experiment is on. In order:
 //
-//   - the profile does not resolve (resolveAgentRuntimeProfileType) on a
-//     broker that runs native Cloud Run (brokerRunsNativeCloudRun):
-//     refused (cloudRunRefusalProfileUnknown), since the broker may resolve
+//   - the profile does not resolve (ResolveAgentRuntimeProfileType) on a
+//     broker that runs native Cloud Run (BrokerRunsNativeCloudRun):
+//     refused (CloudRunRefusalProfileUnknown), since the broker may resolve
 //     it to a native entry the hub cannot check; on any other broker it is
 //     left to the broker;
 //   - the resolved profile's Type is not a Cloud Run type
-//     (isCloudRunProfileType): left to the broker (and the Kubernetes
+//     (IsCloudRunProfileType): left to the broker (and the Kubernetes
 //     check);
-//   - the report is missing or below cloudRunSAReportMinVersion: refused
-//     for every mode (cloudRunRefusalBrokerUpgrade), since such a broker
+//   - the report is missing or below CloudRunSAReportMinVersion: refused
+//     for every mode (CloudRunRefusalBrokerUpgrade), since such a broker
 //     would run the instance as its configured account;
 //   - the report is not complete, or was not confirmed within
-//     profileSAReportFreshFor: refused for every mode
-//     (cloudRunRefusalReportStale), since a downgraded broker can leave a
+//     ProfileSAReportFreshFor: refused for every mode
+//     (CloudRunRefusalReportStale), since a downgraded broker can leave a
 //     version-3 report behind that no heartbeat renews;
 //   - otherwise passthrough is refused; a profile without native identity
 //     support refuses assign and block; assign is refused for an account
@@ -548,7 +548,7 @@ func isCloudRunProfileType(t string) bool {
 // start gate. Flat Cloud Run brokers publish no per-profile service account
 // report, so they skip this profile-report check and decide fail-closed at
 // the broker.
-func cloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName string, gcpID *store.GCPIdentityConfig, now time.Time) *identityNotMappedPrecheck {
+func CloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName string, gcpID *store.GCPIdentityConfig, now time.Time) *IdentityNotMappedPrecheck {
 	if broker == nil || isFlatCloudRunBroker(broker) {
 		return nil
 	}
@@ -559,14 +559,14 @@ func cloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName
 			mode = store.GCPMetadataModeBlock
 		}
 	}
-	name, typ, ok := resolveAgentRuntimeProfileType(broker, profileName)
+	name, typ, ok := ResolveAgentRuntimeProfileType(broker, profileName)
 	if !ok {
-		if brokerRunsNativeCloudRun(broker) {
-			return &identityNotMappedPrecheck{Profile: profileName, Broker: broker.Name, CloudRun: cloudRunRefusalProfileUnknown, Agent: agentName, Mode: mode}
+		if BrokerRunsNativeCloudRun(broker) {
+			return &IdentityNotMappedPrecheck{Profile: profileName, Broker: broker.Name, CloudRun: CloudRunRefusalProfileUnknown, Agent: agentName, Mode: mode}
 		}
 		return nil
 	}
-	if !isCloudRunProfileType(typ) {
+	if !IsCloudRunProfileType(typ) {
 		return nil
 	}
 	var profile *store.BrokerProfile
@@ -579,20 +579,20 @@ func cloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName
 	if profile == nil {
 		return nil
 	}
-	refuse := func(reason string) *identityNotMappedPrecheck {
-		return &identityNotMappedPrecheck{Profile: name, Broker: broker.Name, CloudRun: reason, Agent: agentName, Mode: mode}
+	refuse := func(reason string) *IdentityNotMappedPrecheck {
+		return &IdentityNotMappedPrecheck{Profile: name, Broker: broker.Name, CloudRun: reason, Agent: agentName, Mode: mode}
 	}
-	if !profile.MappingsReported || profile.MappingsReportVersion < cloudRunSAReportMinVersion {
-		return refuse(cloudRunRefusalBrokerUpgrade)
+	if !profile.MappingsReported || profile.MappingsReportVersion < CloudRunSAReportMinVersion {
+		return refuse(CloudRunRefusalBrokerUpgrade)
 	}
-	if !profile.MappingsComplete || profile.MappingsReportedAt == nil || now.Sub(*profile.MappingsReportedAt) > profileSAReportFreshFor {
-		return refuse(cloudRunRefusalReportStale)
+	if !profile.MappingsComplete || profile.MappingsReportedAt == nil || now.Sub(*profile.MappingsReportedAt) > ProfileSAReportFreshFor {
+		return refuse(CloudRunRefusalReportStale)
 	}
 	if mode == store.GCPMetadataModePassthrough {
-		return refuse(cloudRunRefusalPassthrough)
+		return refuse(CloudRunRefusalPassthrough)
 	}
 	if !profile.CloudRunNativeIdentity {
-		return refuse(cloudRunRefusalUnsupported)
+		return refuse(CloudRunRefusalUnsupported)
 	}
 	if mode == store.GCPMetadataModeAssign {
 		account := strings.TrimSpace(gcpID.ServiceAccountEmail)
@@ -604,20 +604,20 @@ func cloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName
 				return nil
 			}
 		}
-		return refuse(cloudRunRefusalNotAttachable)
+		return refuse(CloudRunRefusalNotAttachable)
 	}
 	if !profile.CloudRunBlockAccount {
-		return refuse(cloudRunRefusalNoBlockAccount)
+		return refuse(CloudRunRefusalNoBlockAccount)
 	}
 	return nil
 }
 
-// cloudRunIdentityPrecheck returns the hub's refusal of agent's next
-// dispatch from cloudRunIdentityRefusal while the
+// CloudRunIdentityPrecheck returns the hub's refusal of agent's next
+// dispatch from CloudRunIdentityRefusal while the
 // hub.cloudrun_native_identity experiment is in the dispatch experiments,
 // and nil otherwise. With the experiment off it reads nothing. A broker
 // that cannot be read is left to the dispatch itself.
-func cloudRunIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Logger, agent *store.Agent, dispatchExperiments []string) error {
+func CloudRunIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Logger, agent *store.Agent, dispatchExperiments []string) error {
 	if agent == nil || agent.RuntimeBrokerID == "" || st == nil {
 		return nil
 	}
@@ -634,7 +634,7 @@ func cloudRunIdentityPrecheck(ctx context.Context, st store.Store, log *slog.Log
 		profileName = agent.AppliedConfig.Profile
 		gcpID = agent.AppliedConfig.GCPIdentity
 	}
-	refusal := cloudRunIdentityRefusal(broker, profileName, agent.Name, gcpID, time.Now())
+	refusal := CloudRunIdentityRefusal(broker, profileName, agent.Name, gcpID, time.Now())
 	if refusal == nil {
 		return nil
 	}

@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
@@ -6577,7 +6578,7 @@ func (s *Server) SetGCPServiceAccountAdmin(a GCPServiceAccountAdmin) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gcpIAMAdmin = a
-	s.wiRoleMembersCache.clear()
+	s.wiRoleMembersCache.Clear()
 }
 
 // DenyUnknownFailOpen returns the configured deny-unknown fallback policy.
@@ -6626,7 +6627,7 @@ func (s *Server) SetHookIdentityChecker(c store.CallerPermissionChecker) {
 // No-op for actAs checkers that do not support invalidation (e.g.
 // DisabledCallerPermissionChecker when gcpIamCheckMode=off).
 func (s *Server) invalidateActAsCache(saEmail string) {
-	s.wiRoleMembersCache.invalidate(saEmail)
+	s.wiRoleMembersCache.Invalidate(saEmail)
 
 	s.mu.RLock()
 	assignChecker := s.saAssignChecker
@@ -7864,7 +7865,7 @@ func (s *Server) applyScheduledProjectDefaultGCPIdentity(ctx context.Context, ag
 		}
 		agent.AppliedConfig.GCPIdentity = cfg
 		slog.Debug("GCP identity chosen by default", "source", "project-broker-default",
-			"project_id", agent.ProjectID, "agent", agent.Name, "broker_id", agent.RuntimeBrokerID, "broker", tier.brokerLabel(), "sa_id", cfg.ServiceAccountID)
+			"project_id", agent.ProjectID, "agent", agent.Name, "broker_id", agent.RuntimeBrokerID, "broker", tier.BrokerLabel(), "sa_id", cfg.ServiceAccountID)
 		return store.SAAssignmentOriginScheduledProjectBrokerDefault, nil
 	}
 	// A per-profile default for the profile this agent runs under wins over
@@ -7917,7 +7918,7 @@ func (s *Server) applyScheduledProjectDefaultGCPIdentity(ctx context.Context, ag
 			return "", nil
 		}
 		cfg, err := s.resolveDefaultSAAssignmentCore(ctx, nil, agent.ProjectID,
-			projectSettings.DefaultGCPIdentityServiceAccountID, SurfaceProjectDefault, defaultTierProject)
+			projectSettings.DefaultGCPIdentityServiceAccountID, SurfaceProjectDefault, gcp.DefaultTierProject)
 		if err != nil {
 			return "", err
 		}
@@ -7993,7 +7994,7 @@ func (s *Server) applyScheduledProjectDefaultGCPIdentity(ctx context.Context, ag
 				return "", nil
 			}
 			cfg, err := s.resolveDefaultSAAssignmentCore(ctx, nil, agent.ProjectID,
-				hubDefaults.DefaultGCPIdentityServiceAccountID, SurfaceHubDefault, defaultTierHub)
+				hubDefaults.DefaultGCPIdentityServiceAccountID, SurfaceHubDefault, gcp.DefaultTierHub)
 			if err != nil {
 				return "", err
 			}

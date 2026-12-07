@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -131,7 +132,7 @@ func TestGCPDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	wNilStanding := httptest.NewRecorder()
 	assert.True(t, nilDeps.AgentStandingForbidden(ctx, wNilStanding, "agent-1"))
 	assert.Equal(t, http.StatusForbidden, wNilStanding.Code)
-	assert.Equal(t, standingReason(errGCPServiceUnavailable), nilDeps.StandingReason(errGCPServiceUnavailable))
+	assert.Equal(t, standingReason(gcp.ErrGCPServiceUnavailable), nilDeps.StandingReason(gcp.ErrGCPServiceUnavailable))
 
 	wNilCR := httptest.NewRecorder()
 	assert.True(t, nilDeps.RefuseCloudRunNativeMint(ctx, wNilCR, &store.Agent{ID: "agent-1"}))
@@ -504,13 +505,13 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		{
 			name: "nil_receiver",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				(*gcpService)(nil).handleAdminGCPQuota(w, r)
+				(*gcpService)(nil).HandleAdminGCPQuota(w, r)
 			},
 		},
 		{
 			name: "nil_deps",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				nilDepsSvc.handleAdminGCPQuota(w, r)
+				nilDepsSvc.HandleAdminGCPQuota(w, r)
 			},
 		},
 		{
@@ -542,9 +543,9 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 	sa := &store.GCPServiceAccount{ID: "sa-1", Email: "worker@proj.iam.gserviceaccount.com"}
 
 	t.Run("p2a_reserved_and_resolve_fail_closed", func(t *testing.T) {
-		_, _, _, err := (*gcpService)(nil).gcpServiceAccountEmailRefusal(ctx, sa.Email)
+		_, _, _, err := (*gcpService)(nil).GcpServiceAccountEmailRefusal(ctx, sa.Email)
 		require.Error(t, err)
-		_, _, _, err = nilDepsSvc.gcpServiceAccountRefusal(ctx, sa)
+		_, _, _, err = nilDepsSvc.GcpServiceAccountRefusal(ctx, sa)
 		require.Error(t, err)
 		_, err = (*gcpService)(nil).ScanReservedGCPServiceAccounts(ctx)
 		require.Error(t, err)
@@ -558,39 +559,39 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 
 	t.Run("p2a_status_remove_assign_fail_closed", func(t *testing.T) {
 		wStatus := httptest.NewRecorder()
-		(*gcpService)(nil).getGCPServiceAccountStatus(wStatus, req, "p1", "sa-1")
+		(*gcpService)(nil).GetGCPServiceAccountStatus(wStatus, req, "p1", "sa-1")
 		assert.Equal(t, http.StatusServiceUnavailable, wStatus.Code)
 
 		wRemove := httptest.NewRecorder()
-		nilDepsSvc.removeGCPServiceAccount(wRemove, req, sa)
+		nilDepsSvc.RemoveGCPServiceAccount(wRemove, req, sa)
 		assert.Equal(t, http.StatusServiceUnavailable, wRemove.Code)
 
 		wAssign := httptest.NewRecorder()
-		assert.False(t, (*gcpService)(nil).authorizeAssignStatus(wAssign, req, "p1"))
+		assert.False(t, (*gcpService)(nil).AuthorizeAssignStatus(wAssign, req, "p1"))
 		assert.Equal(t, http.StatusServiceUnavailable, wAssign.Code)
 
-		agents := (*gcpService)(nil).gcpServiceAccountAgents(ctx, "p1", "sa-1")
+		agents := (*gcpService)(nil).GcpServiceAccountAgents(ctx, "p1", "sa-1")
 		assert.Empty(t, agents.Names)
 		assert.Zero(t, agents.Count)
 	})
 
 	t.Run("p2c_default_identity_fail_closed", func(t *testing.T) {
-		prof, saID := (*gcpService)(nil).projectProfileDefaultSA(ctx, "b1", &store.Project{ID: "p1"}, "dev")
+		prof, saID := (*gcpService)(nil).ProjectProfileDefaultSA(ctx, "b1", &store.Project{ID: "p1"}, "dev")
 		assert.Empty(t, prof)
 		assert.Empty(t, saID)
 
-		_, err := (*gcpService)(nil).resolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, defaultTierProject)
+		_, err := (*gcpService)(nil).ResolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, gcp.DefaultTierProject)
 		require.Error(t, err)
-		_, err = nilDepsSvc.resolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, defaultTierProject)
+		_, err = nilDepsSvc.ResolveDefaultSAAssignmentCore(ctx, req, "p1", "sa-1", SurfaceProjectDefault, gcp.DefaultTierProject)
 		require.Error(t, err)
 
 		wResolve := httptest.NewRecorder()
-		cfg, ok := (*gcpService)(nil).resolveDefaultSAAssignment(ctx, wResolve, req, "p1", "sa-1", SurfaceProjectDefault, defaultTierProject)
+		cfg, ok := (*gcpService)(nil).ResolveDefaultSAAssignment(ctx, wResolve, req, "p1", "sa-1", SurfaceProjectDefault, gcp.DefaultTierProject)
 		assert.Nil(t, cfg)
 		assert.False(t, ok)
 		assert.Equal(t, http.StatusServiceUnavailable, wResolve.Code)
 
-		allowed, p := (*gcpService)(nil).hubDefaultPassthroughAllowed(ctx, "b1", "p1", "a1", "dev")
+		allowed, p := (*gcpService)(nil).HubDefaultPassthroughAllowed(ctx, "b1", "p1", "a1", "dev")
 		assert.False(t, allowed)
 		assert.Empty(t, p)
 
@@ -598,7 +599,7 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		assert.False(t, allowed)
 		assert.Empty(t, p)
 
-		allowed, p = (*gcpService)(nil).projectDefaultPassthroughAllowed(ctx, req, "b1", "p1", "a1", "dev")
+		allowed, p = (*gcpService)(nil).ProjectDefaultPassthroughAllowed(ctx, req, "b1", "p1", "a1", "dev")
 		assert.False(t, allowed)
 		assert.Empty(t, p)
 
@@ -606,7 +607,7 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		assert.False(t, allowed)
 		assert.Empty(t, p)
 
-		allowed, p = (*gcpService)(nil).hubDefaultRuntimeAllowed(ctx, "b1", "dev", "a1", "p1")
+		allowed, p = (*gcpService)(nil).HubDefaultRuntimeAllowed(ctx, "b1", "dev", "a1", "p1")
 		assert.False(t, allowed)
 		assert.Empty(t, p)
 	})
@@ -620,13 +621,13 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 			{
 				name: "nil_receiver",
 				call: func(w http.ResponseWriter, r *http.Request) {
-					(*gcpService)(nil).handleGCSObject(w, r)
+					(*gcpService)(nil).HandleGCSObject(w, r)
 				},
 			},
 			{
 				name: "nil_deps",
 				call: func(w http.ResponseWriter, r *http.Request) {
-					nilDepsSvc.handleGCSObject(w, r)
+					nilDepsSvc.HandleGCSObject(w, r)
 				},
 			},
 			{
@@ -653,23 +654,23 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 			})
 		}
 
-		assert.Nil(t, (*gcpService)(nil).resolveSenderAgent(ctx, &store.Message{Sender: "agent:a", SenderID: "a1"}))
-		assert.Nil(t, nilDepsSvc.resolveSenderAgent(ctx, &store.Message{Sender: "agent:a", SenderID: "a1"}))
+		assert.Nil(t, (*gcpService)(nil).ResolveSenderAgent(ctx, &store.Message{Sender: "agent:a", SenderID: "a1"}))
+		assert.Nil(t, nilDepsSvc.ResolveSenderAgent(ctx, &store.Message{Sender: "agent:a", SenderID: "a1"}))
 
-		gotSA, reason := (*gcpService)(nil).resolveCurrentSA(ctx, &store.Agent{ID: "a1"})
+		gotSA, reason := (*gcpService)(nil).ResolveCurrentSA(ctx, &store.Agent{ID: "a1"})
 		assert.Nil(t, gotSA)
 		assert.Equal(t, GCSLinkReasonSALookupFailed, reason)
 
-		gotSA, reason = nilDepsSvc.resolveCurrentSA(ctx, &store.Agent{ID: "a1"})
+		gotSA, reason = nilDepsSvc.ResolveCurrentSA(ctx, &store.Agent{ID: "a1"})
 		assert.Nil(t, gotSA)
 		assert.Equal(t, GCSLinkReasonSALookupFailed, reason)
 
-		_, rel, err := (*gcpService)(nil).gcsObjectSourceFor(ctx, "sa@proj.iam.gserviceaccount.com")
-		require.ErrorIs(t, err, errGCSLinkNoTokenGenerator)
+		_, rel, err := (*gcpService)(nil).GcsObjectSourceFor(ctx, "sa@proj.iam.gserviceaccount.com")
+		require.ErrorIs(t, err, gcp.ErrGCSLinkNoTokenGenerator)
 		rel()
 
-		_, rel, err = nilDepsSvc.gcsObjectSourceFor(ctx, "sa@proj.iam.gserviceaccount.com")
-		require.ErrorIs(t, err, errGCSLinkNoTokenGenerator)
+		_, rel, err = nilDepsSvc.GcsObjectSourceFor(ctx, "sa@proj.iam.gserviceaccount.com")
+		require.ErrorIs(t, err, gcp.ErrGCSLinkNoTokenGenerator)
 		rel()
 	})
 
@@ -677,26 +678,26 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 		agent := &store.Agent{ID: "agent-1", ProjectID: "p1"}
 		gcpID := &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: sa.ID, ServiceAccountEmail: sa.Email}
 
-		assert.False(t, (*gcpService)(nil).authorizeAgentGCPMint(ctx, agent, gcpID))
-		assert.False(t, nilDepsSvc.authorizeAgentGCPMint(ctx, agent, gcpID))
-		assert.False(t, (*gcpService)(nil).authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
-		assert.False(t, nilDepsSvc.authorizeGCSLinkServiceAccountUse(ctx, agent, sa))
-		assert.False(t, (*gcpService)(nil).parentSourceActAsAllows(ctx, Decision{Allowed: true}, agent.ID, sa, SurfaceAgentGCPTokenMint))
-		_, err := (*gcpService)(nil).parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: "u1"})
+		assert.False(t, (*gcpService)(nil).AuthorizeAgentGCPMint(ctx, agent, gcpID))
+		assert.False(t, nilDepsSvc.AuthorizeAgentGCPMint(ctx, agent, gcpID))
+		assert.False(t, (*gcpService)(nil).AuthorizeGCSLinkServiceAccountUse(ctx, agent, sa))
+		assert.False(t, nilDepsSvc.AuthorizeGCSLinkServiceAccountUse(ctx, agent, sa))
+		assert.False(t, (*gcpService)(nil).ParentSourceActAsAllows(ctx, Decision{Allowed: true}, agent.ID, sa, SurfaceAgentGCPTokenMint))
+		_, err := (*gcpService)(nil).ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: "u1"})
 		require.Error(t, err)
-		_, err = (*gcpService)(nil).admissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
+		_, err = (*gcpService)(nil).AdmissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
 		require.Error(t, err)
-		_, err = nilDepsSvc.admissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
+		_, err = nilDepsSvc.AdmissibleGCPServiceAccount(ctx, gcpID, "p1", "b1")
 		require.Error(t, err)
 
 		postTokenReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/gcp-token", nil)
 		wTok := httptest.NewRecorder()
-		(*gcpService)(nil).handleAgentGCPToken(wTok, postTokenReq)
+		(*gcpService)(nil).HandleAgentGCPToken(wTok, postTokenReq)
 		assert.Equal(t, http.StatusServiceUnavailable, wTok.Code)
 
 		postIDTokReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/gcp-identity-token", nil)
 		wIDTok := httptest.NewRecorder()
-		nilDepsSvc.handleAgentGCPIdentityToken(wIDTok, postIDTokReq)
+		nilDepsSvc.HandleAgentGCPIdentityToken(wIDTok, postIDTokReq)
 		assert.Equal(t, http.StatusServiceUnavailable, wIDTok.Code)
 
 		wList := httptest.NewRecorder()

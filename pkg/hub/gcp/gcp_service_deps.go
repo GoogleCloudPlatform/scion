@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -23,17 +23,19 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// errGCPServiceUnavailable is returned by non-HTTP gcpService methods when the
+// ErrGCPServiceUnavailable is returned by non-HTTP Service methods when the
 // service receiver or its dependencies are nil (fail closed).
-var errGCPServiceUnavailable = errors.New("GCP service unavailable")
+var ErrGCPServiceUnavailable = errors.New("GCP service unavailable")
 
 // GCPConfig is a per-call value snapshot of the ServerConfig fields consumed
-// by gcpService. It is built fresh on each Config() call so tests that mutate
+// by Service. It is built fresh on each Config() call so tests that mutate
 // Server.config after New() are observed immediately.
 type GCPConfig struct {
 	GCPProjectID         string
@@ -44,14 +46,14 @@ type GCPConfig struct {
 }
 
 // AgentClaimsView is a value copy of the agent token claims fields consumed
-// by gcpService token-mint handlers.
+// by Service token-mint handlers.
 type AgentClaimsView struct {
 	Subject string
-	Scopes  []AgentTokenScope
+	Scopes  []principal.AgentTokenScope
 }
 
 // HasScope reports whether the agent claims include scope.
-func (v AgentClaimsView) HasScope(scope AgentTokenScope) bool {
+func (v AgentClaimsView) HasScope(scope principal.AgentTokenScope) bool {
 	for _, s := range v.Scopes {
 		if s == scope {
 			return true
@@ -68,7 +70,7 @@ type GCSLinkRuntime struct {
 	BaseTransport           *http.Transport
 	RateLimiter             *GCPTokenRateLimiter
 	Sem                     chan struct{}
-	SourceFactory           gcsSourceFactory
+	SourceFactory           GcsSourceFactory
 	RequestDeadlineOverride time.Duration
 	EndpointOverride        string
 }
@@ -96,7 +98,7 @@ func (v EmbeddedBrokerView) Has(brokerID string) bool {
 	return false
 }
 
-// SAAssignOutcome is the value-type result of gcpServiceDeps.EvaluateSAAssignment,
+// SAAssignOutcome is the value-type result of Deps.EvaluateSAAssignment,
 // decoupling G3 from the unexported saAssignDenial type in sa_assign_gate.go.
 // When Allowed is false, StatusCode, Code, Message, Details, and ErrorText carry
 // the exact HTTP response and non-HTTP error text to emit.
@@ -154,29 +156,29 @@ func (o SAAssignOutcome) Write(w http.ResponseWriter) {
 	apierr.WriteError(w, o.StatusCode, o.Code, o.Message, o.Details)
 }
 
-// gcpAuthz is the narrow authorization decider consumed by gcpService:
+// GcpAuthz is the narrow authorization decider consumed by Service:
 // authz.Decider plus DecideStoredAgentServiceAccountUse. *AuthzService
 // satisfies it.
-type gcpAuthz interface {
+type GcpAuthz interface {
 	authz.Decider
-	DecideStoredAgentServiceAccountUse(ctx context.Context, a *store.Agent, sa *store.GCPServiceAccount) Decision
-	ResolveListScopes(ctx context.Context, identity Identity, permissionID string) (ListScopeResult, error)
+	DecideStoredAgentServiceAccountUse(ctx context.Context, a *store.Agent, sa *store.GCPServiceAccount) authz.Decision
+	ResolveListScopes(ctx context.Context, identity principal.Identity, permissionID string) (authz.ListScopeResult, error)
 	IsCurrentHubMember(ctx context.Context, userID string) (bool, error)
-	ComputeCapabilities(ctx context.Context, identity Identity, resource Resource) *Capabilities
-	ComputeCapabilitiesBatch(ctx context.Context, identity Identity, resources []Resource, resourceType string) []*Capabilities
-	ComputeScopeCapabilities(ctx context.Context, identity Identity, scopeType, scopeID, resourceType string) *Capabilities
+	ComputeCapabilities(ctx context.Context, identity principal.Identity, resource authzkernel.Resource) *authz.Capabilities
+	ComputeCapabilitiesBatch(ctx context.Context, identity principal.Identity, resources []authzkernel.Resource, resourceType string) []*authz.Capabilities
+	ComputeScopeCapabilities(ctx context.Context, identity principal.Identity, scopeType, scopeID, resourceType string) *authz.Capabilities
 }
 
-// gcpServiceDeps is the hub-side dependency boundary for gcpService
+// Deps is the hub-side dependency boundary for Service
 // (ptone/scion#4280, R2-1). Methods are added only when a consumer in the
 // moved GCP cluster calls them.
 //
 // Production code implements this interface solely via gcpDeps in
 // pkg/hub/deps_gcp.go (enforced by gcp_deps_guard_test.go).
-type gcpServiceDeps interface {
+type Deps interface {
 	// Core hub state & clients
 	Store() store.Store
-	Authz() gcpAuthz
+	Authz() GcpAuthz
 	Callers() hubdeps.Callers
 	Classifier() hubdeps.IdentityClassifier
 	HubID() string
@@ -194,13 +196,13 @@ type gcpServiceDeps interface {
 	SAAssignmentAudit() store.SAAssignmentAuditSink
 
 	// Authorization, standing & list-read helpers staying in hub
-	Authorize(w http.ResponseWriter, r *http.Request, resource Resource, action Action) bool
-	AuthorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource Resource, action Action, evidence TargetScopeEvidence) bool
+	Authorize(w http.ResponseWriter, r *http.Request, resource authzkernel.Resource, action authzkernel.Action) bool
+	AuthorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource authzkernel.Resource, action authzkernel.Action, evidence authz.TargetScopeEvidence) bool
 	AgentStanding(ctx context.Context, agentID string) error
 	AgentStandingForbidden(ctx context.Context, w http.ResponseWriter, agentID string) bool
 	StandingReason(err error) string
 	RefuseCloudRunNativeMint(ctx context.Context, w http.ResponseWriter, agent *store.Agent) bool
-	ReadableAgentRows(ctx context.Context, identity Identity, items []store.Agent) ([]store.Agent, error)
+	ReadableAgentRows(ctx context.Context, identity principal.Identity, items []store.Agent) ([]store.Agent, error)
 
 	// Hub events & SA-assignment / cache helpers staying in hub
 	PublishProjectUpdated(ctx context.Context, project *store.Project)
@@ -219,34 +221,34 @@ type gcpServiceDeps interface {
 	MatchProjectProviderBroker(ctx context.Context, providers []store.ProjectProvider, ref string) (string, *store.RuntimeBroker, error, bool)
 
 	// Server-owned GCP caches (state stays on *Server per design §3.5)
-	WIRoleMembers() *wiRoleMembersCache
-	HubSAMappingCache() *hubSAMappingViewCache
+	WIRoleMembers() *WiRoleMembersCache
+	HubSAMappingCache() *HubSAMappingViewCache
 
 	// GCS link proxy (state stays on *Server per design §3.5; helpers stay in hub)
 	GCSLink() GCSLinkRuntime
-	CanUserReadMessage(ctx context.Context, user Identity, msg *store.Message) bool
+	CanUserReadMessage(ctx context.Context, user principal.Identity, msg *store.Message) bool
 	SetUntrustedContentHeaders(w http.ResponseWriter)
 	AgentCloudRunNativelyAssigned(ctx context.Context, agent *store.Agent) (bool, error)
 }
 
-// gcpService holds GCP identity and quota handlers decoupled from *Server via
-// gcpServiceDeps. It is a stateless value struct; all mutable state stays on
-// *Server and is read live through gcpServiceDeps. A nil receiver or nil deps
+// Service holds GCP identity and quota handlers decoupled from *Server via
+// Deps. It is a stateless value struct; all mutable state stays on
+// *Server and is read live through Deps. A nil receiver or nil deps
 // fails closed on every method.
-type gcpService struct {
-	d gcpServiceDeps
+type Service struct {
+	d Deps
 }
 
-// newGCPService constructs a gcpService backed by d. In production code this
+// New constructs a Service backed by d. In production code this
 // constructor is called solely by (*Server).gcpSvc in pkg/hub/deps_gcp.go
 // (enforced by gcp_deps_guard_test.go).
-func newGCPService(d gcpServiceDeps) gcpService {
-	return gcpService{d: d}
+func New(d Deps) Service {
+	return Service{d: d}
 }
 
 // agentIdentityFromContext returns the authenticated agent identity from ctx
-// via gcpServiceDeps.Callers(), stripping typed-nil identities.
-func (s *gcpService) agentIdentityFromContext(ctx context.Context) AgentIdentity {
+// via Deps.Callers(), stripping typed-nil identities.
+func (s *Service) agentIdentityFromContext(ctx context.Context) principal.AgentIdentity {
 	if s == nil || s.d == nil {
 		return nil
 	}
@@ -255,20 +257,20 @@ func (s *gcpService) agentIdentityFromContext(ctx context.Context) AgentIdentity
 		return nil
 	}
 	identity := callers.Identity(ctx)
-	if isNilIdentity(identity) {
+	if principal.IsNilIdentity(identity) {
 		return nil
 	}
-	if agent, ok := identity.(AgentIdentity); ok {
+	if agent, ok := identity.(principal.AgentIdentity); ok {
 		return agent
 	}
 	return nil
 }
 
 // checkAgentReadScope enforces that agent callers hold ScopeProjectRead.
-func (s *gcpService) checkAgentReadScope(w http.ResponseWriter, r *http.Request) bool {
+func (s *Service) checkAgentReadScope(w http.ResponseWriter, r *http.Request) bool {
 	if agentIdent := s.agentIdentityFromContext(r.Context()); agentIdent != nil {
-		if !agentIdent.HasScope(ScopeProjectRead) {
-			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+		if !agentIdent.HasScope(principal.ScopeProjectRead) {
+			apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
 				"Missing required scope: project:read", nil)
 			return false
 		}

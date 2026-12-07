@@ -38,11 +38,11 @@ func kubernetesIdentityNotMapped(broker *store.RuntimeBroker, profileName string
 }
 
 func kubernetesProfileMappingDecision(p kubernetesProfileMappings, account string, now time.Time) SAMappingDecision {
-	return p.decisionFor(account, false, now)
+	return p.DecisionFor(account, false, now)
 }
 
 func mappingViewWarningsAt(v projectSAMappingView, sas []*store.GCPServiceAccount, now time.Time) []string {
-	return v.warningsAtWithExperiment(sas, false, now)
+	return v.WarningsAtWithExperiment(sas, false, now)
 }
 
 func gcpSAProfileMappings(email string, profiles []kubernetesProfileMappings, now time.Time) []GCPServiceAccountProfileMapping {

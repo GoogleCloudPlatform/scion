@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -38,7 +38,7 @@ import (
 //   - For GSAs minted by this hub (sa.Managed), the per-account status view
 //     reads the GSA's resource-level IAM policy (roles/iam.workloadIdentityUser),
 //     cached for 60s by email, and reports bound or not_bound per target from
-//     the P1 target computation (workloadIdentityMintPlanFor).
+//     the P1 target computation (WorkloadIdentityMintPlanFor).
 //   - Bring-your-own GSAs stay unknown with reason "not minted by this hub".
 //   - List views never read IAM policies.
 //   - Stored broker targets are not presented as current when a broker has
@@ -46,9 +46,9 @@ import (
 //     heartbeat is stale.
 
 const (
-	// gcpSAWIBindingCacheTTL is how long a minted GSA's Workload Identity
+	// GcpSAWIBindingCacheTTL is how long a minted GSA's Workload Identity
 	// role members are cached for the per-account status view (design §3.7).
-	gcpSAWIBindingCacheTTL = 60 * time.Second
+	GcpSAWIBindingCacheTTL = 60 * time.Second
 
 	// defaultWIBindingReadTimeout bounds a single getIamPolicy read in the
 	// per-account status view so a slow IAM backend degrades to "unknown"
@@ -76,13 +76,13 @@ const (
 	GCPSABindingReasonBrokerTooOld = "broker_too_old"
 )
 
-// gcpSAWIBindingNow is the clock for the Workload Identity binding cache and
+// GcpSAWIBindingNow is the clock for the Workload Identity binding cache and
 // target freshness checks; a variable so tests can advance it.
-var gcpSAWIBindingNow = time.Now
+var GcpSAWIBindingNow = time.Now
 
-// gcpSAWIBindingReadTimeout bounds a single IAM RoleMembers read; a variable
+// GcpSAWIBindingReadTimeout bounds a single IAM RoleMembers read; a variable
 // so unit tests can exercise timeout degradation quickly.
-var gcpSAWIBindingReadTimeout = defaultWIBindingReadTimeout
+var GcpSAWIBindingReadTimeout = defaultWIBindingReadTimeout
 
 // GCPServiceAccountBindingTarget is the Workload Identity binding state of one
 // Kubernetes runtime target (pool and namespace) as last reported by the
@@ -118,9 +118,9 @@ type wiRoleMembersCacheEntry struct {
 	expires time.Time
 }
 
-// wiRoleMembersCache caches roles/iam.workloadIdentityUser member sets per
+// WiRoleMembersCache caches roles/iam.workloadIdentityUser member sets per
 // minted GSA email. mu guards the map only and is never held across an IAM RPC.
-type wiRoleMembersCache struct {
+type WiRoleMembersCache struct {
 	mu      sync.Mutex
 	entries map[string]wiRoleMembersCacheEntry
 }
@@ -129,7 +129,7 @@ func wiCacheKey(saEmail string) string {
 	return strings.ToLower(strings.TrimSpace(saEmail))
 }
 
-func (c *wiRoleMembersCache) get(saEmail string, now time.Time) (map[string]bool, bool) {
+func (c *WiRoleMembersCache) get(saEmail string, now time.Time) (map[string]bool, bool) {
 	if c == nil {
 		return nil, false
 	}
@@ -146,7 +146,7 @@ func (c *wiRoleMembersCache) get(saEmail string, now time.Time) (map[string]bool
 	return entry.members, true
 }
 
-func (c *wiRoleMembersCache) put(saEmail string, members map[string]bool, now time.Time) {
+func (c *WiRoleMembersCache) Put(saEmail string, members map[string]bool, now time.Time) {
 	if c == nil {
 		return
 	}
@@ -177,11 +177,11 @@ func (c *wiRoleMembersCache) put(saEmail string, members map[string]bool, now ti
 	}
 	c.entries[key] = wiRoleMembersCacheEntry{
 		members: members,
-		expires: now.Add(gcpSAWIBindingCacheTTL),
+		expires: now.Add(GcpSAWIBindingCacheTTL),
 	}
 }
 
-func (c *wiRoleMembersCache) invalidate(saEmail string) {
+func (c *WiRoleMembersCache) Invalidate(saEmail string) {
 	if c == nil {
 		return
 	}
@@ -191,7 +191,7 @@ func (c *wiRoleMembersCache) invalidate(saEmail string) {
 	delete(c.entries, key)
 }
 
-func (c *wiRoleMembersCache) clear() {
+func (c *WiRoleMembersCache) Clear() {
 	if c == nil {
 		return
 	}
@@ -200,22 +200,22 @@ func (c *wiRoleMembersCache) clear() {
 	c.entries = nil
 }
 
-// cachedWorkloadIdentityMembers reads the unconditional members of
+// CachedWorkloadIdentityMembers reads the unconditional members of
 // roles/iam.workloadIdentityUser on saEmail, reusing a cached result for up to
-// gcpSAWIBindingCacheTTL. Failed reads are never cached, and expired entries
+// GcpSAWIBindingCacheTTL. Failed reads are never cached, and expired entries
 // are never served.
-func (s *gcpService) cachedWorkloadIdentityMembers(ctx context.Context, saEmail string) (map[string]bool, error) {
+func (s *Service) CachedWorkloadIdentityMembers(ctx context.Context, saEmail string) (map[string]bool, error) {
 	if s == nil || s.d == nil || s.d.IAMAdmin() == nil {
 		return nil, errors.New("GCP IAM admin client is not configured")
 	}
 	cache := s.d.WIRoleMembers()
-	now := gcpSAWIBindingNow()
+	now := GcpSAWIBindingNow()
 	if cached, ok := cache.get(saEmail, now); ok {
 		return cached, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, gcpSAWIBindingReadTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, GcpSAWIBindingReadTimeout)
 	defer cancel()
-	list, err := s.d.IAMAdmin().RoleMembers(readCtx, saEmail, roleWorkloadIdentityUser)
+	list, err := s.d.IAMAdmin().RoleMembers(readCtx, saEmail, RoleWorkloadIdentityUser)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (s *gcpService) cachedWorkloadIdentityMembers(ctx context.Context, saEmail 
 	for _, m := range list {
 		set[m] = true
 	}
-	cache.put(saEmail, set, gcpSAWIBindingNow())
+	cache.Put(saEmail, set, GcpSAWIBindingNow())
 	return set, nil
 }
 
@@ -263,7 +263,7 @@ func brokerWITargetFreshness(b *store.RuntimeBroker, now time.Time) (lastHeartbe
 		return nil, true, GCPSABindingTargetStaleBrokerHeartbeat
 	}
 	hb := b.LastHeartbeat
-	if now.Sub(hb) > profileSAReportFreshFor {
+	if now.Sub(hb) > ProfileSAReportFreshFor {
 		return &hb, true, GCPSABindingTargetStaleBrokerHeartbeat
 	}
 	return &hb, false, ""
@@ -309,10 +309,10 @@ func validStoredWITarget(t store.WorkloadIdentityTarget) (store.WorkloadIdentity
 	return t, true
 }
 
-// evaluateWorkloadIdentityStatus computes WorkloadIdentityBinding for the
+// EvaluateWorkloadIdentityStatus computes WorkloadIdentityBinding for the
 // status view and populates WorkloadIdentityBinding on each entry of mappings
 // (called only when hub.k8s_workload_identity_setup is enabled).
-func (s *gcpService) evaluateWorkloadIdentityStatus(
+func (s *Service) EvaluateWorkloadIdentityStatus(
 	ctx context.Context,
 	sa *store.GCPServiceAccount,
 	brokers []*store.RuntimeBroker,
@@ -416,9 +416,9 @@ func (s *gcpService) evaluateWorkloadIdentityStatus(
 		sanitized = append(sanitized, &cp)
 	}
 
-	plan := workloadIdentityMintPlanFor(sanitized)
+	plan := WorkloadIdentityMintPlanFor(sanitized)
 
-	if plan.empty() {
+	if plan.Empty() {
 		for i := range mappings {
 			mappings[i].WorkloadIdentityBinding = &GCPServiceAccountProfileBinding{
 				State:  GCPSABindingUnknown,
@@ -475,7 +475,7 @@ func (s *gcpService) evaluateWorkloadIdentityStatus(
 		}
 	}
 
-	members, err := s.cachedWorkloadIdentityMembers(ctx, sa.Email)
+	members, err := s.CachedWorkloadIdentityMembers(ctx, sa.Email)
 	if err != nil {
 		slog.WarnContext(ctx, "GCP SA status: reading IAM policy failed", "sa_email", sa.Email, "error", err)
 		reason := GCPSABindingReasonIAMReadFailed
@@ -499,7 +499,7 @@ func (s *gcpService) evaluateWorkloadIdentityStatus(
 			boundCount++
 		} else {
 			entry.State = GCPSABindingNotBound
-			entry.ManualStep = workloadIdentityManualStep(sa.Email, entry.Member)
+			entry.ManualStep = WorkloadIdentityManualStep(sa.Email, entry.Member)
 		}
 		if entry.Stale {
 			staleCount++
@@ -530,7 +530,7 @@ func (s *gcpService) evaluateWorkloadIdentityStatus(
 		if members[profMember] {
 			profState = GCPSABindingBound
 		} else {
-			manualStep = workloadIdentityManualStep(sa.Email, profMember)
+			manualStep = WorkloadIdentityManualStep(sa.Email, profMember)
 		}
 		mappings[i].WorkloadIdentityBinding = &GCPServiceAccountProfileBinding{
 			State:       profState,
@@ -582,8 +582,8 @@ func (s *gcpService) evaluateWorkloadIdentityStatus(
 	}
 }
 
-func wiMissingStatusReason(why workloadIdentityMissingReason) string {
-	if why == wiMissingTooOld {
+func wiMissingStatusReason(why WorkloadIdentityMissingReason) string {
+	if why == WiMissingTooOld {
 		return GCPSABindingReasonBrokerTooOld
 	}
 	return GCPSABindingReasonNoPool
@@ -616,7 +616,7 @@ func setProfileBindingsUnknown(mappings []GCPServiceAccountProfileMapping, profi
 	}
 }
 
-func countMissingTargetProfiles(missing []workloadIdentityMissing) int {
+func countMissingTargetProfiles(missing []WorkloadIdentityMissing) int {
 	n := 0
 	for _, m := range missing {
 		n += len(m.profiles)

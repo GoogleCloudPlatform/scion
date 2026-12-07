@@ -1020,16 +1020,24 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 	var found, helperValues []resourceTypeLiteral
 	var unresolved, receivers, unfollowed []string
 	helperCalls, helperTagged, helperUnresolved := map[string]int{}, map[string]int{}, map[string]int{}
-	// Scan subpackages before "." so Resource constructors moved to
-	// internal/authz or internal/authorize (aliased in zz_alias_*.go or
-	// called directly as authz.* / authorize.*) are available when resolving
-	// ComputeCapabilities arguments in pkg/hub.
-	sort.Slice(pkgs, func(i, j int) bool {
-		if pkgs[i] == "." {
-			return false
+	// Scan internal/authz and internal/authorize first so Resource constructors
+	// moved there (aliased in zz_alias_*.go or called directly as authz.* /
+	// authorize.*) are available when resolving ComputeCapabilities arguments
+	// in both area subpackages (such as pkg/hub/gcp) and pkg/hub (".").
+	pkgRank := func(p string) int {
+		switch p {
+		case "internal/authz", "internal/authorize":
+			return 0
+		case ".":
+			return 2
+		default:
+			return 1
 		}
-		if pkgs[j] == "." {
-			return true
+	}
+	sort.Slice(pkgs, func(i, j int) bool {
+		ri, rj := pkgRank(pkgs[i]), pkgRank(pkgs[j])
+		if ri != rj {
+			return ri < rj
 		}
 		return pkgs[i] < pkgs[j]
 	})
@@ -1042,7 +1050,7 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 			}
 		}
 		var ext map[string][]resourceTypeLiteral
-		if pkg == "." {
+		if pkg != "internal/authz" && pkg != "internal/authorize" {
 			ext = externalCtors
 		}
 		scan := collectResourceTypeLiteralsWithExternalCtors(fset, byPkg[pkg], localConsts, permConsts, otherComputeCapabilitiesReceivers, ext)

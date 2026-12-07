@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -37,57 +37,57 @@ import (
 // SA registration, the project SA list, and scion doctor say so up front.
 // They only ever produce warnings: nothing here fails a request.
 
-// loadEmbeddedBrokerMappingSettings loads the settings the embedded
+// LoadEmbeddedBrokerMappingSettings loads the settings the embedded
 // (co-located) broker resolves its mappings from at dispatch: the global
 // settings plus the DB-backed overlay. The embedded broker runs in this
 // process, so the Hub reads them live instead of using registration data.
 // A variable so tests can substitute settings.
-var loadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
+var LoadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
 	vs, _, err := config.LoadGlobalSettingsWithOverlay()
 	return vs, err
 }
 
-// projectSAMappingView is what a set of brokers (a project's providers, or
+// ProjectSAMappingView is what a set of brokers (a project's providers, or
 // every broker on the hub) reports about their Kubernetes profiles' GSA
 // mappings.
-type projectSAMappingView struct {
+type ProjectSAMappingView struct {
 	// where names the broker set in warnings: "this project" or "this hub".
 	where string
 	// profiles are the Kubernetes profile rows of the broker set. Each
 	// account is decided on them when warnings are asked for
-	// (kubernetesProfileMappings.decision), so the warnings apply the same
+	// (KubernetesProfileMappings.decision), so the warnings apply the same
 	// rule as the status view and the dispatch refusal.
-	profiles []kubernetesProfileMappings
+	profiles []KubernetesProfileMappings
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (v projectSAMappingView) profileMappings() []kubernetesProfileMappings {
+func (v ProjectSAMappingView) ProfileMappings() []KubernetesProfileMappings {
 	return v.profiles
 }
 
-// isKubernetesBrokerProfile reports whether a stored profile p is a
+// IsKubernetesBrokerProfile reports whether a stored profile p is a
 // Kubernetes profile for this check: its runtime key names Kubernetes
-// (isKubernetesRuntimeType), or it reported mappings. Brokers report
+// (IsKubernetesRuntimeType), or it reported mappings. Brokers report
 // mappings for Kubernetes profiles (by resolved runtime type), so a custom
 // runtime key such as "gke" with type kubernetes counts once its broker
-// reports. A Cloud Run profile (isCloudRunProfileType) reports its
+// reports. A Cloud Run profile (IsCloudRunProfileType) reports its
 // assignable accounts in the same fields and is never counted.
-func isKubernetesBrokerProfile(p store.BrokerProfile) bool {
-	if isCloudRunProfileType(p.Type) {
+func IsKubernetesBrokerProfile(p store.BrokerProfile) bool {
+	if IsCloudRunProfileType(p.Type) {
 		return false
 	}
-	return isKubernetesRuntimeType(p.Type) || p.MappingsReported || len(p.ServiceAccountMappings) > 0
+	return IsKubernetesRuntimeType(p.Type) || p.MappingsReported || len(p.ServiceAccountMappings) > 0
 }
 
-// localOnlyProfileTypes are runtime keys that are never Kubernetes. The
+// LocalOnlyProfileTypes are runtime keys that are never Kubernetes. The
 // embedded broker's live settings are not loaded for profiles keyed by them.
-var localOnlyProfileTypes = map[string]bool{"docker": true, "podman": true, "container": true}
+var LocalOnlyProfileTypes = map[string]bool{"docker": true, "podman": true, "container": true}
 
-// kubernetesProfileMappings is what one Kubernetes broker profile of a
+// KubernetesProfileMappings is what one Kubernetes broker profile of a
 // project reports about its GSA mappings. It is the per-profile row the
 // per-account status view shows; projectSAMappings aggregates the same rows
 // for the warnings.
-type kubernetesProfileMappings struct {
+type KubernetesProfileMappings struct {
 	brokerID   string
 	brokerName string
 	profile    string
@@ -115,8 +115,8 @@ type kubernetesProfileMappings struct {
 	ksaNamespace string
 }
 
-// decisionFor decides account on the row with the dispatch refusal's rule
-// (profileSAMappingDecisionOnWithCreate) on its stored report. On the embedded
+// DecisionFor decides account on the row with the dispatch refusal's rule
+// (ProfileSAMappingDecisionOnWithCreate) on its stored report. On the embedded
 // broker, an explicit mapping in the live settings is mapped whatever the
 // stored report says: the broker resolves explicit mappings from those
 // settings at dispatch, and the stored report catches up on its next
@@ -133,41 +133,41 @@ type kubernetesProfileMappings struct {
 //     while the refusal still reads that entry as mapped and leaves the
 //     dispatch to the broker, which refuses it. This is the safe direction:
 //     the hub never refuses a dispatch the broker would accept.
-func (p kubernetesProfileMappings) decisionFor(account string, allowCreate bool, now time.Time) SAMappingDecision {
+func (p KubernetesProfileMappings) DecisionFor(account string, allowCreate bool, now time.Time) SAMappingDecision {
 	if key := strings.ToLower(strings.TrimSpace(account)); key != "" && p.liveExplicit[key] {
 		return SAMappingDecision{
 			State: SAMappingStateMapped, Account: key, Profile: p.profile, Broker: p.brokerName,
 			Namespace: p.entries[key].Namespace,
 		}
 	}
-	return profileSAMappingDecisionOnWithCreate(p.brokerName, &p.report, account, allowCreate, p.ksaCreation, p.ksaNamespace, now)
+	return ProfileSAMappingDecisionOnWithCreate(p.brokerName, &p.report, account, allowCreate, p.ksaCreation, p.ksaNamespace, now)
 }
 
-// label names the profile as "broker/profile".
-func (p kubernetesProfileMappings) label() string {
+// Label names the profile as "broker/profile".
+func (p KubernetesProfileMappings) Label() string {
 	return p.brokerName + "/" + p.profile
 }
 
-// profileName returns the broker profile name for this mapping row.
-func (p kubernetesProfileMappings) profileName() string {
+// ProfileName returns the broker profile name for this mapping row.
+func (p KubernetesProfileMappings) ProfileName() string {
 	return p.profile
 }
 
-// projectKubernetesProfileMappings collects the Kubernetes profiles of every
+// ProjectKubernetesProfileMappings collects the Kubernetes profiles of every
 // provider broker of projectID with their mappings, in provider then profile
 // order. Errors reading providers or brokers are logged and skipped: the
 // result feeds warnings and a read-only view only.
-func (s *gcpService) projectKubernetesProfileMappings(ctx context.Context, projectID string) []kubernetesProfileMappings {
-	brokers, _ := s.projectProviderBrokers(ctx, projectID)
-	return s.brokerKubernetesProfileMappings(brokers)
+func (s *Service) ProjectKubernetesProfileMappings(ctx context.Context, projectID string) []KubernetesProfileMappings {
+	brokers, _ := s.ProjectProviderBrokers(ctx, projectID)
+	return s.BrokerKubernetesProfileMappings(brokers)
 }
 
-// projectProviderBrokers returns the provider brokers of projectID that
+// ProjectProviderBrokers returns the provider brokers of projectID that
 // could be read, in provider order. complete is false when the provider
 // list or any provider's broker could not be read, so the result may miss
 // a broker. Errors are logged and skipped: callers use the result for
 // warnings and read-only views only.
-func (s *gcpService) projectProviderBrokers(ctx context.Context, projectID string) (brokers []*store.RuntimeBroker, complete bool) {
+func (s *Service) ProjectProviderBrokers(ctx context.Context, projectID string) (brokers []*store.RuntimeBroker, complete bool) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
 		return nil, false
 	}
@@ -191,15 +191,15 @@ func (s *gcpService) projectProviderBrokers(ctx context.Context, projectID strin
 	return brokers, complete
 }
 
-// brokerKubernetesProfileMappings collects the Kubernetes profiles of brokers
+// BrokerKubernetesProfileMappings collects the Kubernetes profiles of brokers
 // with their mappings, in broker then profile order. It serves both the
 // project view (a project's providers) and the hub view (every broker).
 //
 // A broker with no profiles contributes nothing. This includes flat
 // Runtime Broker rows, which never persist profiles (see the flat Runtime
 // Brokers contract), so they are never read as "nothing mapped".
-func (s *gcpService) brokerKubernetesProfileMappings(brokers []*store.RuntimeBroker) []kubernetesProfileMappings {
-	var out []kubernetesProfileMappings
+func (s *Service) BrokerKubernetesProfileMappings(brokers []*store.RuntimeBroker) []KubernetesProfileMappings {
+	var out []KubernetesProfileMappings
 	var embeddedState EmbeddedBrokerView
 	if s != nil && s.d != nil {
 		embeddedState = s.d.EmbeddedBrokerSnapshot()
@@ -211,15 +211,15 @@ func (s *gcpService) brokerKubernetesProfileMappings(brokers []*store.RuntimeBro
 		var live *config.VersionedSettings
 		liveLoaded, liveOK := false, false
 		for _, p := range broker.Profiles {
-			row := kubernetesProfileMappings{
+			row := KubernetesProfileMappings{
 				brokerID: broker.ID, brokerName: broker.Name, profile: p.Name,
 				entries: map[string]store.BrokerProfileSAMapping{},
 			}
 			row.ksaCreation, row.ksaNamespace = brokerProfileKSACreation(broker, p.Name)
-			if embedded && !localOnlyProfileTypes[p.Type] {
+			if embedded && !LocalOnlyProfileTypes[p.Type] {
 				if !liveLoaded {
 					liveLoaded = true
-					if vs, err := loadEmbeddedBrokerMappingSettings(); err != nil {
+					if vs, err := LoadEmbeddedBrokerMappingSettings(); err != nil {
 						slog.Debug("SA mapping warning: loading embedded broker settings failed", "broker", broker.ID, "error", err)
 					} else {
 						live, liveOK = vs, true
@@ -279,7 +279,7 @@ func (s *gcpService) brokerKubernetesProfileMappings(brokers []*store.RuntimeBro
 					// profile): fall back to the stored record below.
 				}
 			}
-			if !isKubernetesBrokerProfile(p) {
+			if !IsKubernetesBrokerProfile(p) {
 				continue
 			}
 			row.report = p
@@ -308,68 +308,68 @@ func storedProfileSAEntries(p store.BrokerProfile) map[string]store.BrokerProfil
 	return out
 }
 
-// projectSAMappings aggregates projectKubernetesProfileMappings for the
+// projectSAMappings aggregates ProjectKubernetesProfileMappings for the
 // warnings.
-func (s *gcpService) projectSAMappings(ctx context.Context, projectID string) projectSAMappingView {
-	return projectSAMappingViewFrom(s.projectKubernetesProfileMappings(ctx, projectID))
+func (s *Service) projectSAMappings(ctx context.Context, projectID string) ProjectSAMappingView {
+	return ProjectSAMappingViewFrom(s.ProjectKubernetesProfileMappings(ctx, projectID))
 }
 
-// projectSAMappingViewFrom aggregates a project's per-profile rows into the
+// ProjectSAMappingViewFrom aggregates a project's per-profile rows into the
 // union view.
-func projectSAMappingViewFrom(profiles []kubernetesProfileMappings) projectSAMappingView {
-	return mappingViewFrom("this project", profiles)
+func ProjectSAMappingViewFrom(profiles []KubernetesProfileMappings) ProjectSAMappingView {
+	return MappingViewFrom("this project", profiles)
 }
 
-// mappingViewFrom wraps per-profile rows in a view; where names the broker
+// MappingViewFrom wraps per-profile rows in a view; where names the broker
 // set in warnings.
-func mappingViewFrom(where string, profiles []kubernetesProfileMappings) projectSAMappingView {
-	return projectSAMappingView{where: where, profiles: profiles}
+func MappingViewFrom(where string, profiles []KubernetesProfileMappings) ProjectSAMappingView {
+	return ProjectSAMappingView{where: where, profiles: profiles}
 }
 
 // hubSAMappingBrokerPageSize bounds each page of the broker listing behind
-// hubSAMappings.
+// HubSAMappings.
 const hubSAMappingBrokerPageSize = 200
 
-// hubSAMappingCacheTTL is how long a hub-wide mapping view is reused. The
+// HubSAMappingCacheTTL is how long a hub-wide mapping view is reused. The
 // view feeds advisory warnings only, and brokers report mapping changes on
 // a heartbeat measured in minutes, so a few seconds of reuse loses nothing
 // a caller could act on while sparing repeated list, register and verify
 // calls a walk over every broker each.
-const hubSAMappingCacheTTL = 30 * time.Second
+const HubSAMappingCacheTTL = 30 * time.Second
 
-// hubSAMappingViewCache is the Server's single cached hub-wide view. mu
+// HubSAMappingViewCache is the Server's single cached hub-wide view. mu
 // guards the fields only; it is never held across the broker walk.
-type hubSAMappingViewCache struct {
+type HubSAMappingViewCache struct {
 	mu      sync.Mutex
-	view    projectSAMappingView
+	view    ProjectSAMappingView
 	loaded  bool // view holds a successfully loaded view
 	expires time.Time
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (c *hubSAMappingViewCache) isLoaded() bool {
+func (c *HubSAMappingViewCache) IsLoaded() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.loaded
 }
 
 //nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
-func (c *hubSAMappingViewCache) probeLockFree() {
+func (c *HubSAMappingViewCache) ProbeLockFree() {
 	c.mu.Lock()
 	c.mu.Unlock() //nolint:staticcheck // probing that the lock is free
 }
 
-// hubSAMappingNow is the clock for the cache; a variable so tests can move it.
-var hubSAMappingNow = time.Now
+// HubSAMappingNow is the clock for the cache; a variable so tests can move it.
+var HubSAMappingNow = time.Now
 
-// hubSAMappings returns the Kubernetes profile mappings of every broker on
+// HubSAMappings returns the Kubernetes profile mappings of every broker on
 // the hub. A hub-scoped account is assignable from every project, so the
 // question for it is whether any broker maps it, not one project's
 // providers; the hub-scope routes have no project to narrow the brokers to.
 //
-// The view is cached on the Server for hubSAMappingCacheTTL, so the brokers
+// The view is cached on the Server for HubSAMappingCacheTTL, so the brokers
 // are walked about once per window however many hub-scope requests arrive,
-// and a request computes it at most once (hubSAMappingWarnings reads it
+// and a request computes it at most once (HubSAMappingWarnings reads it
 // once for all its accounts). Only the hub-scope routes (list, register,
 // mint, verify-by-id) read it, and only when the response holds a
 // hub-scoped account.
@@ -379,9 +379,9 @@ var hubSAMappingNow = time.Now
 // each walk, which is harmless for an advisory view. A failed listing is
 // not cached: the last good view answers instead, or the partial view when
 // none has loaded yet.
-func (s *gcpService) hubSAMappings(ctx context.Context) projectSAMappingView {
+func (s *Service) HubSAMappings(ctx context.Context) ProjectSAMappingView {
 	if s == nil || s.d == nil {
-		return mappingViewFrom("this hub", nil)
+		return MappingViewFrom("this hub", nil)
 	}
 	c := s.d.HubSAMappingCache()
 	if c == nil {
@@ -389,7 +389,7 @@ func (s *gcpService) hubSAMappings(ctx context.Context) projectSAMappingView {
 		return view
 	}
 	c.mu.Lock()
-	if hubSAMappingNow().Before(c.expires) {
+	if HubSAMappingNow().Before(c.expires) {
 		view := c.view
 		c.mu.Unlock()
 		return view
@@ -401,7 +401,7 @@ func (s *gcpService) hubSAMappings(ctx context.Context) projectSAMappingView {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if ok {
-		c.view, c.loaded, c.expires = view, true, hubSAMappingNow().Add(hubSAMappingCacheTTL)
+		c.view, c.loaded, c.expires = view, true, HubSAMappingNow().Add(HubSAMappingCacheTTL)
 		return view
 	}
 	if c.loaded {
@@ -413,7 +413,7 @@ func (s *gcpService) hubSAMappings(ctx context.Context) projectSAMappingView {
 // hubRuntimeBrokers returns every Runtime Broker on the hub, paged by
 // hubSAMappingBrokerPageSize. complete is false when a listing page failed;
 // the brokers read before the failure are still returned.
-func (s *gcpService) hubRuntimeBrokers(ctx context.Context) (brokers []*store.RuntimeBroker, complete bool) {
+func (s *Service) hubRuntimeBrokers(ctx context.Context) (brokers []*store.RuntimeBroker, complete bool) {
 	if s == nil || s.d == nil || s.d.Store() == nil {
 		return nil, false
 	}
@@ -441,9 +441,9 @@ func (s *gcpService) hubRuntimeBrokers(ctx context.Context) (brokers []*store.Ru
 
 // loadHubSAMappings walks every broker on the hub. ok is false when a
 // listing page failed; the partial view is still returned for this call.
-func (s *gcpService) loadHubSAMappings(ctx context.Context) (projectSAMappingView, bool) {
+func (s *Service) loadHubSAMappings(ctx context.Context) (ProjectSAMappingView, bool) {
 	brokers, ok := s.hubRuntimeBrokers(ctx)
-	return mappingViewFrom("this hub", s.brokerKubernetesProfileMappings(brokers)), ok
+	return MappingViewFrom("this hub", s.BrokerKubernetesProfileMappings(brokers)), ok
 }
 
 // saMappingCheck is the outcome of deciding one account on every profile
@@ -459,15 +459,15 @@ type saMappingCheck struct {
 	unknown int
 }
 
-// checkFor decides gsaEmail on every profile of the view at now.
-func (v projectSAMappingView) checkFor(gsaEmail string, allowCreate bool, now time.Time) saMappingCheck {
+// CheckFor decides gsaEmail on every profile of the view at now.
+func (v ProjectSAMappingView) CheckFor(gsaEmail string, allowCreate bool, now time.Time) saMappingCheck {
 	var c saMappingCheck
 	for _, p := range v.profiles {
-		switch p.decisionFor(gsaEmail, allowCreate, now).State {
+		switch p.DecisionFor(gsaEmail, allowCreate, now).State {
 		case SAMappingStateMapped, SAMappingStateCreatable:
 			c.mapped = true
 		case SAMappingStateNotMapped:
-			c.notMapped = append(c.notMapped, p.label())
+			c.notMapped = append(c.notMapped, p.Label())
 		case SAMappingStateUnknown:
 			c.unknown++
 		}
@@ -477,16 +477,16 @@ func (v projectSAMappingView) checkFor(gsaEmail string, allowCreate bool, now ti
 	return c
 }
 
-// warns reports whether a warning applies: no profile maps the account and
+// Warns reports whether a warning applies: no profile maps the account and
 // at least one profile's decision is not_mapped. A profile whose decision
 // is unknown never makes a warning on its own.
-func (c saMappingCheck) warns() bool {
+func (c saMappingCheck) Warns() bool {
 	return !c.mapped && len(c.notMapped) > 0
 }
 
-// context is the parenthesised list of the profiles checked, and the count
+// Context is the parenthesised list of the profiles checked, and the count
 // of profiles that could not be checked.
-func (c saMappingCheck) context() string {
+func (c saMappingCheck) Context() string {
 	msg := fmt.Sprintf(" (profiles checked: %s", strings.Join(c.notMapped, ", "))
 	if c.unknown > 0 {
 		msg += fmt.Sprintf("; %d other Kubernetes profile(s) could not be checked", c.unknown)
@@ -495,36 +495,36 @@ func (c saMappingCheck) context() string {
 }
 
 // warningFor returns the warning text for an unmapped gsaEmail, without
-// the context (saMappingCheck.context).
-func (v projectSAMappingView) warningFor(gsaEmail string) string {
+// the context (saMappingCheck.Context).
+func (v ProjectSAMappingView) warningFor(gsaEmail string) string {
 	return fmt.Sprintf(
 		"GCP service account %s is not mapped to a Kubernetes ServiceAccount on any checked Kubernetes broker profile of %s; "+
 			"agents assigned it on those profiles fail to start until a broker operator adds it to kubernetes_service_account_mappings",
 		strings.ToLower(gsaEmail), v.where)
 }
 
-// projectSAMappingWarnings returns one warning per service account in sas
+// ProjectSAMappingWarnings returns one warning per service account in sas
 // that projectID's agents can be assigned -- its own project-scoped accounts
 // and every hub-scoped one -- that no Kubernetes broker profile of the
-// project maps and at least one has decided not_mapped (saMappingCheck.warns).
+// project maps and at least one has decided not_mapped (saMappingCheck.Warns).
 // The first warning also lists the profiles checked, so the set is not
 // repeated per account. Nil when there is nothing to warn about.
-func (s *gcpService) projectSAMappingWarnings(ctx context.Context, projectID string, sas ...*store.GCPServiceAccount) []string {
+func (s *Service) ProjectSAMappingWarnings(ctx context.Context, projectID string, sas ...*store.GCPServiceAccount) []string {
 	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	return projectSAMappingWarningsFromWithExperiment(projectID,
 		expOn,
-		func() projectSAMappingView { return s.projectSAMappings(ctx, projectID) }, sas...)
+		func() ProjectSAMappingView { return s.projectSAMappings(ctx, projectID) }, sas...)
 }
 
-// projectSAMappingWarningsFrom is projectSAMappingWarnings with the view
+// projectSAMappingWarningsFrom is ProjectSAMappingWarnings with the view
 // supplied by the caller, so a handler that already read the profiles does
 // not read them again. view is called only when an account needs checking.
-func (s *gcpService) projectSAMappingWarningsFrom(projectID string, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
+func (s *Service) projectSAMappingWarningsFrom(projectID string, view func() ProjectSAMappingView, sas ...*store.GCPServiceAccount) []string {
 	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	return projectSAMappingWarningsFromWithExperiment(projectID, expOn, view, sas...)
 }
 
-func projectSAMappingWarningsFromWithExperiment(projectID string, expOn bool, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
+func projectSAMappingWarningsFromWithExperiment(projectID string, expOn bool, view func() ProjectSAMappingView, sas ...*store.GCPServiceAccount) []string {
 	var candidates []*store.GCPServiceAccount
 	for _, sa := range sas {
 		if sa == nil {
@@ -537,27 +537,27 @@ func projectSAMappingWarningsFromWithExperiment(projectID string, expOn bool, vi
 	if len(candidates) == 0 {
 		return nil
 	}
-	return view().warningsAtWithExperiment(candidates, expOn, time.Now())
+	return view().WarningsAtWithExperiment(candidates, expOn, time.Now())
 }
 
-// hubSAMappingWarnings returns one warning per hub-scoped service account in
+// HubSAMappingWarnings returns one warning per hub-scoped service account in
 // sas that no Kubernetes broker profile on the hub maps and at least one has
-// decided not_mapped (saMappingCheck.warns), for the hub-scope
+// decided not_mapped (saMappingCheck.Warns), for the hub-scope
 // routes, which have no project to narrow the brokers to. Project-scoped
 // accounts are skipped. Nil when there is nothing to warn about.
-func (s *gcpService) hubSAMappingWarnings(ctx context.Context, sas ...*store.GCPServiceAccount) []string {
-	return s.hubSAMappingWarningsFrom(func() projectSAMappingView { return s.hubSAMappings(ctx) }, sas...)
+func (s *Service) HubSAMappingWarnings(ctx context.Context, sas ...*store.GCPServiceAccount) []string {
+	return s.hubSAMappingWarningsFrom(func() ProjectSAMappingView { return s.HubSAMappings(ctx) }, sas...)
 }
 
-// hubSAMappingWarningsFrom is hubSAMappingWarnings with the view supplied by
+// hubSAMappingWarningsFrom is HubSAMappingWarnings with the view supplied by
 // the caller, so a handler that already walked the brokers does not walk them
 // again. view is called only when an account needs checking.
-func (s *gcpService) hubSAMappingWarningsFrom(view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
+func (s *Service) hubSAMappingWarningsFrom(view func() ProjectSAMappingView, sas ...*store.GCPServiceAccount) []string {
 	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	return hubSAMappingWarningsFromWithExperiment(expOn, view, sas...)
 }
 
-func hubSAMappingWarningsFromWithExperiment(expOn bool, view func() projectSAMappingView, sas ...*store.GCPServiceAccount) []string {
+func hubSAMappingWarningsFromWithExperiment(expOn bool, view func() ProjectSAMappingView, sas ...*store.GCPServiceAccount) []string {
 	var candidates []*store.GCPServiceAccount
 	for _, sa := range sas {
 		if sa != nil && sa.Scope == store.ScopeHub {
@@ -567,23 +567,23 @@ func hubSAMappingWarningsFromWithExperiment(expOn bool, view func() projectSAMap
 	if len(candidates) == 0 {
 		return nil
 	}
-	return view().warningsAtWithExperiment(candidates, expOn, time.Now())
+	return view().WarningsAtWithExperiment(candidates, expOn, time.Now())
 }
 
-// warningsAtWithExperiment returns the warning for each account in sas whose
-// check warns (saMappingCheck.warns) at now. The profiles checked are added to
+// WarningsAtWithExperiment returns the warning for each account in sas whose
+// check warns (saMappingCheck.Warns) at now. The profiles checked are added to
 // the first warning, and to a later one only when they differ from the last
 // listed.
-func (v projectSAMappingView) warningsAtWithExperiment(sas []*store.GCPServiceAccount, expOn bool, now time.Time) []string {
+func (v ProjectSAMappingView) WarningsAtWithExperiment(sas []*store.GCPServiceAccount, expOn bool, now time.Time) []string {
 	var out []string
 	lastContext := ""
 	for _, sa := range sas {
-		c := v.checkFor(sa.Email, expOn && sa.Managed, now)
-		if !c.warns() {
+		c := v.CheckFor(sa.Email, expOn && sa.Managed, now)
+		if !c.Warns() {
 			continue
 		}
 		msg := v.warningFor(sa.Email)
-		if ctx := c.context(); ctx != lastContext {
+		if ctx := c.Context(); ctx != lastContext {
 			msg += ctx
 			lastContext = ctx
 		}
@@ -595,9 +595,9 @@ func (v projectSAMappingView) warningsAtWithExperiment(sas []*store.GCPServiceAc
 // verificationWarnings is the mapping warning for the verify routes: the
 // project's when a project route verified sa, and for a hub-scoped account
 // verified through the parentless route (projectID ""), the hub's.
-func (s *gcpService) verificationWarnings(ctx context.Context, projectID string, sa *store.GCPServiceAccount) []string {
+func (s *Service) verificationWarnings(ctx context.Context, projectID string, sa *store.GCPServiceAccount) []string {
 	if projectID == "" {
-		return s.hubSAMappingWarnings(ctx, sa)
+		return s.HubSAMappingWarnings(ctx, sa)
 	}
-	return s.projectSAMappingWarnings(ctx, projectID, sa)
+	return s.ProjectSAMappingWarnings(ctx, projectID, sa)
 }

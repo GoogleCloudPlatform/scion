@@ -682,39 +682,39 @@ func TestParentSourceActAsPrincipal(t *testing.T) {
 	ctx := context.Background()
 	svc := f.Server.gcpSvc()
 
-	p, err := svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
+	p, err := svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
 	require.NoError(t, err)
 	assert.Equal(t, store.Principal{Kind: store.PrincipalUser, ID: f.UserID, Email: "source-principal@test.com"}, p)
 
-	p, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	p, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	require.NoError(t, err)
 	assert.Equal(t, store.PrincipalAgent, p.Kind)
 	assert.Equal(t, f.SA.Email, p.ServiceAccountEmail, "an assign-mode agent acts as its own account")
 
 	f.mutateAgent(t, func(a *store.Agent) { a.AppliedConfig.GCPIdentity.MetadataMode = store.GCPMetadataModePassthrough })
-	p, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	p, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	require.NoError(t, err)
 	assert.Empty(t, p.ServiceAccountEmail, "a passthrough agent has no account of its own")
 
 	f.softDeleteAgent(t)
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
 	assert.Error(t, err)
 
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
 	assert.Error(t, err)
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
 	assert.Error(t, err)
-	_, err = svc.parentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
+	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
 	assert.Error(t, err)
 }
 
 // TestAgentGCPToken_EndpointsCallMintAuthority pins that both mint handlers
-// call authorizeAgentGCPMint, so neither can drift from the other.
+// call AuthorizeAgentGCPMint, so neither can drift from the other.
 func TestAgentGCPToken_EndpointsCallMintAuthority(t *testing.T) {
-	src, err := os.ReadFile("handlers_gcp_identity.go")
+	src, err := os.ReadFile("gcp/handlers_gcp_identity.go")
 	require.NoError(t, err)
 	fset := gotoken.NewFileSet()
-	file, err := parser.ParseFile(fset, "handlers_gcp_identity.go", src, 0)
+	file, err := parser.ParseFile(fset, "gcp/handlers_gcp_identity.go", src, 0)
 	require.NoError(t, err)
 	bodies := map[string]string{}
 	for _, decl := range file.Decls {
@@ -724,9 +724,9 @@ func TestAgentGCPToken_EndpointsCallMintAuthority(t *testing.T) {
 		}
 		bodies[fn.Name.Name] = string(src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset])
 	}
-	for _, name := range []string{"handleAgentGCPToken", "handleAgentGCPIdentityToken"} {
+	for _, name := range []string{"HandleAgentGCPToken", "HandleAgentGCPIdentityToken"} {
 		body, ok := bodies[name]
 		require.True(t, ok, "%s exists", name)
-		assert.Contains(t, body, "svc.authorizeAgentGCPMint(", "%s calls the mint authority", name)
+		assert.Contains(t, body, "svc.AuthorizeAgentGCPMint(", "%s calls the mint authority", name)
 	}
 }

@@ -501,7 +501,7 @@ func TestGCPSAStatus_WIBinding_HubScopedMintAndDeleteInvalidatesCache(t *testing
 
 	// Seed a stale empty entry for hubEmail before minting: hubWorkloadIdentityBindings
 	// and addWorkloadIdentityMembers must invalidate it.
-	srv.wiRoleMembersCache.put(hubEmail, map[string]bool{}, *now)
+	srv.wiRoleMembersCache.Put(hubEmail, map[string]bool{}, *now)
 
 	minted, _ := mintHubForWI(t, srv, admin)
 	require.Equal(t, hubEmail, minted.Email)

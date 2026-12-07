@@ -264,7 +264,7 @@ func TestAgentGCPToken_MetadataModeNotAssignedDenied(t *testing.T) {
 func TestResolveAgentGCPMintFacts_NilIdentityDenied(t *testing.T) {
 	srv, _ := testServer(t)
 	svc := srv.gcpSvc()
-	allowed := svc.resolveAgentGCPMintFacts(context.Background(), nil, "some-project", "")
+	allowed := svc.ResolveAgentGCPMintFacts(context.Background(), nil, "some-project", "")
 	require.False(t, allowed)
 }
 

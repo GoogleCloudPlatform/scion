@@ -501,7 +501,7 @@ func TestGCPSAImpact_AgentCallerGetsNoAgentNames(t *testing.T) {
 
 	svc := srv.gcpSvc()
 	agentCtx := contextWithIdentity(ctx, newAgentIdentityFromStore(ref))
-	impact, err := svc.gcpServiceAccountImpact(agentCtx, sa)
+	impact, err := svc.GcpServiceAccountImpact(agentCtx, sa)
 	require.NoError(t, err)
 	assert.Empty(t, impact.Agents)
 	assert.Equal(t, 1, impact.AgentCount)
@@ -509,7 +509,7 @@ func TestGCPSAImpact_AgentCallerGetsNoAgentNames(t *testing.T) {
 	assert.Equal(t, []int{1}, impact.HiddenAgentCounts)
 
 	userCtx := contextWithIdentity(ctx, NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, string(ClientTypeWeb)))
-	impact, err = svc.gcpServiceAccountImpact(userCtx, sa)
+	impact, err = svc.GcpServiceAccountImpact(userCtx, sa)
 	require.NoError(t, err)
 	require.Len(t, impact.Agents, 1, "the project owner, a user who may read the agent, sees its name")
 	assert.Equal(t, ref.ID, impact.Agents[0].ID)

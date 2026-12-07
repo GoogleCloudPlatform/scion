@@ -51,6 +51,7 @@ leaf        unitdrift               # imported by maintenance
 area        analyticsexport
 area        appbinding projecttransfer
 area        authz/accessconstraint
+area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint
 area        maintenance

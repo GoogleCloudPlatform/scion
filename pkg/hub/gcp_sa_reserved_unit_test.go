@@ -99,7 +99,7 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	svcNoGen := srvNoGen.gcpSvc()
 	assert.False(t, srvNoGen.isHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
 	assert.False(t, srvNoGen.isHubOwnServiceAccountEmail(""))
-	_, _, refused, err := svcNoGen.gcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
+	_, _, refused, err := svcNoGen.GcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
 	assert.NoError(t, err)
 	assert.False(t, refused)
 
@@ -110,7 +110,7 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	svcEmptyEmail := srvEmptyEmail.gcpSvc()
 	assert.False(t, srvEmptyEmail.isHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
 	assert.False(t, srvEmptyEmail.isHubOwnServiceAccountEmail(""))
-	_, _, refused, err = svcEmptyEmail.gcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
+	_, _, refused, err = svcEmptyEmail.GcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
 	assert.NoError(t, err)
 	assert.False(t, refused)
 
@@ -122,7 +122,7 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	assert.True(t, srvKnown.isHubOwnServiceAccountEmail("  Hub-SA@My-Proj.IAM.GServiceAccount.COM "))
 	assert.False(t, srvKnown.isHubOwnServiceAccountEmail("worker@my-proj.iam.gserviceaccount.com"))
 
-	code, msg, refused, err := svcKnown.gcpServiceAccountEmailRefusal(ctx, "HUB-SA@MY-PROJ.IAM.GSERVICEACCOUNT.COM")
+	code, msg, refused, err := svcKnown.GcpServiceAccountEmailRefusal(ctx, "HUB-SA@MY-PROJ.IAM.GSERVICEACCOUNT.COM")
 	assert.NoError(t, err)
 	assert.True(t, refused)
 	assert.Equal(t, ErrCodeIdentityReserved, code)

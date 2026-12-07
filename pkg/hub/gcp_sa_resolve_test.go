@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -150,7 +151,7 @@ func TestResolveGCPServiceAccountRef(t *testing.T) {
 		assert.Equal(t, []gcpSACandidate{
 			{ID: projSA.ID, Scope: store.ScopeProject},
 			{ID: hubSA.ID, Scope: store.ScopeHub},
-		}, amb.candidateList())
+		}, amb.CandidateList())
 		assert.Contains(t, amb.Error(), projSA.ID)
 		assert.Contains(t, amb.Error(), hubSA.ID)
 	})
@@ -162,7 +163,7 @@ func TestResolveGCPServiceAccountRef(t *testing.T) {
 		_, err := srv.resolveGCPServiceAccountRef(ctx, proj, "twin")
 		var amb *errGCPSAAmbiguous
 		require.ErrorAs(t, err, &amb)
-		assert.Len(t, amb.candidateList(), 2)
+		assert.Len(t, amb.CandidateList(), 2)
 	})
 
 	t.Run("another project's accounts are never matched by email or name", func(t *testing.T) {
@@ -192,7 +193,7 @@ func TestResolveGCPServiceAccountRef(t *testing.T) {
 }
 
 func candidateIDs(amb *errGCPSAAmbiguous) []string {
-	candidates := amb.candidateList()
+	candidates := amb.CandidateList()
 	out := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		out = append(out, c.ID)
@@ -567,7 +568,7 @@ func TestDefaultSAAssignment_StoreErrorIs500(t *testing.T) {
 
 	resolve := func(ref string) (int, string) {
 		rec := httptest.NewRecorder()
-		_, ok := srv.resolveDefaultSAAssignment(ctx, rec, nil, proj, ref, SurfaceProjectDefault, defaultTierProject)
+		_, ok := srv.resolveDefaultSAAssignment(ctx, rec, nil, proj, ref, SurfaceProjectDefault, gcp.DefaultTierProject)
 		require.False(t, ok)
 		return rec.Code, rec.Body.String()
 	}
@@ -590,7 +591,7 @@ func TestDefaultSAAssignment_StoreErrorIs500(t *testing.T) {
 
 	// The core returns the store error itself, so the scheduled-dispatch
 	// path does not report it as an unusable default either.
-	_, err := srv.resolveDefaultSAAssignmentCore(ctx, nil, proj, sa.Email, SurfaceProjectDefault, defaultTierProject)
+	_, err := srv.resolveDefaultSAAssignmentCore(ctx, nil, proj, sa.Email, SurfaceProjectDefault, gcp.DefaultTierProject)
 	assert.ErrorIs(t, err, errSALookupFault)
 	var unusable *defaultSAUnusableError
 	assert.False(t, errors.As(err, &unusable))

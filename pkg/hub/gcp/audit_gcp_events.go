@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -111,8 +111,8 @@ type GCPTokenEventLogger interface {
 	LogGCPTokenEvent(ctx context.Context, event *GCPTokenEvent) error
 }
 
-// GCPAuditSink is the narrow audit boundary exposed to gcpService via
-// gcpServiceDeps.Audit().
+// GCPAuditSink is the narrow audit boundary exposed to Service via
+// Deps.Audit().
 type GCPAuditSink interface {
 	LogGCPTokenEvent(ctx context.Context, e *GCPTokenEvent) error
 	LogGCSLinkFetchEvent(ctx context.Context, e *GCSLinkFetchEvent) error

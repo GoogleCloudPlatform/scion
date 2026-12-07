@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import "github.com/GoogleCloudPlatform/scion/pkg/store"
 
@@ -56,11 +56,11 @@ const (
 	ErrCodeIdentityReserved = "identity_reserved"
 )
 
-// identityVerifyRemedy is the remedy shared by every not-verified message.
+// IdentityVerifyRemedy is the remedy shared by every not-verified message.
 // The token-creator grant is what verification probes, so it is the fix. The
 // admin who acts depends on the account's scope; scope "" (unknown) names
 // both.
-func identityVerifyRemedy(scope string) string {
+func IdentityVerifyRemedy(scope string) string {
 	var who, verify string
 	switch scope {
 	case store.ScopeHub:

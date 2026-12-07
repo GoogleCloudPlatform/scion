@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/googleapi"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -73,9 +74,9 @@ func (a *wiReadStubAdmin) RoleMembers(ctx context.Context, saEmail, role string)
 func withWIBindingClock(t *testing.T, start time.Time) *time.Time {
 	t.Helper()
 	now := start
-	prev := gcpSAWIBindingNow
-	gcpSAWIBindingNow = func() time.Time { return now }
-	t.Cleanup(func() { gcpSAWIBindingNow = prev })
+	prev := gcp.GcpSAWIBindingNow
+	gcp.GcpSAWIBindingNow = func() time.Time { return now }
+	t.Cleanup(func() { gcp.GcpSAWIBindingNow = prev })
 	return &now
 }
 
@@ -94,7 +95,7 @@ func TestWIRoleMembersCache_TTLKeyAndInvalidation(t *testing.T) {
 	svc := s.gcpSvc()
 	ctx := context.Background()
 
-	got, err := svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	got, err := svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/scion-foo]"])
 	require.Len(t, admin.readCalls, 1)
@@ -103,28 +104,28 @@ func TestWIRoleMembersCache_TTLKeyAndInvalidation(t *testing.T) {
 	// Within 60s and case-insensitive: served from cache without calling IAM.
 	*now = now.Add(59 * time.Second)
 	current = []string{"serviceAccount:p.svc.id.goog[agents/changed-not-yet-seen]"}
-	got, err = svc.cachedWorkloadIdentityMembers(ctx, strings.ToUpper(wiTestGSA))
+	got, err = svc.CachedWorkloadIdentityMembers(ctx, strings.ToUpper(wiTestGSA))
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/scion-foo]"])
 	assert.Len(t, admin.readCalls, 1)
 
 	// Another email does not share the entry.
-	otherGot, err := svc.cachedWorkloadIdentityMembers(ctx, "scion-other@hub-proj.iam.gserviceaccount.com")
+	otherGot, err := svc.CachedWorkloadIdentityMembers(ctx, "scion-other@hub-proj.iam.gserviceaccount.com")
 	require.NoError(t, err)
 	assert.True(t, otherGot["serviceAccount:p.svc.id.goog[agents/scion-other]"])
 	assert.Len(t, admin.readCalls, 2)
 
 	// At 60s the entry expires and IAM is read again.
 	*now = now.Add(2 * time.Second)
-	got, err = svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	got, err = svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/changed-not-yet-seen]"])
 	assert.Len(t, admin.readCalls, 3)
 
 	// A policy write through addWorkloadIdentityMembers invalidates that email's cache entry.
 	current = []string{"serviceAccount:p.svc.id.goog[agents/after-grant]"}
-	require.NoError(t, svc.addWorkloadIdentityMembers(ctx, wiTestGSA, []string{"serviceAccount:p.svc.id.goog[agents/after-grant]"}))
-	got, err = svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	require.NoError(t, svc.AddWorkloadIdentityMembers(ctx, wiTestGSA, []string{"serviceAccount:p.svc.id.goog[agents/after-grant]"}))
+	got, err = svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/after-grant]"])
 	assert.Len(t, admin.readCalls, 4)
@@ -134,8 +135,8 @@ func TestWIRoleMembersCache_TTLKeyAndInvalidation(t *testing.T) {
 	// stale member set for 60s.
 	admin.writeErr = &googleapi.Error{Code: http.StatusInternalServerError, Message: "partial failure"}
 	current = []string{"serviceAccount:p.svc.id.goog[agents/after-partial-failure]"}
-	require.Error(t, svc.addWorkloadIdentityMembers(ctx, wiTestGSA, []string{"serviceAccount:p.svc.id.goog[agents/after-partial-failure]"}))
-	got, err = svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	require.Error(t, svc.AddWorkloadIdentityMembers(ctx, wiTestGSA, []string{"serviceAccount:p.svc.id.goog[agents/after-partial-failure]"}))
+	got, err = svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/after-partial-failure]"])
 	assert.Len(t, admin.readCalls, 5)
@@ -145,10 +146,10 @@ func TestWIRoleMembersCache_TTLKeyAndInvalidation(t *testing.T) {
 	// still within its 60s TTL at t+61s) stays cached.
 	current = []string{"serviceAccount:p.svc.id.goog[agents/reminted]"}
 	s.invalidateActAsCache(wiTestGSA)
-	_, err = svc.cachedWorkloadIdentityMembers(ctx, "scion-other@hub-proj.iam.gserviceaccount.com")
+	_, err = svc.CachedWorkloadIdentityMembers(ctx, "scion-other@hub-proj.iam.gserviceaccount.com")
 	require.NoError(t, err)
 	assert.Len(t, admin.readCalls, 5, "other SA remains cached")
-	got, err = svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	got, err = svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/reminted]"])
 	assert.Len(t, admin.readCalls, 6, "deleted SA's cache entry was invalidated")
@@ -169,13 +170,13 @@ func TestWIRoleMembersCache_ErrorNotCachedAndExpiredNotServed(t *testing.T) {
 	svc := s.gcpSvc()
 	ctx := context.Background()
 
-	_, err := svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	_, err := svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.Error(t, err)
 	assert.Len(t, admin.readCalls, 1)
 
 	// Immediate retry after fixing permissions succeeds without waiting 60s.
 	fail = false
-	got, err := svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	got, err := svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.NoError(t, err)
 	assert.True(t, got["serviceAccount:p.svc.id.goog[agents/scion-foo]"])
 	assert.Len(t, admin.readCalls, 2)
@@ -184,7 +185,7 @@ func TestWIRoleMembersCache_ErrorNotCachedAndExpiredNotServed(t *testing.T) {
 	// the expired entry is NOT served as still bound.
 	*now = now.Add(gcpSAWIBindingCacheTTL + time.Second)
 	fail = true
-	_, err = svc.cachedWorkloadIdentityMembers(ctx, wiTestGSA)
+	_, err = svc.CachedWorkloadIdentityMembers(ctx, wiTestGSA)
 	require.Error(t, err)
 	assert.Len(t, admin.readCalls, 3)
 }
@@ -234,7 +235,7 @@ func TestGCPServiceAccountWIBinding_TargetStaleness(t *testing.T) {
 	brokers := []*store.RuntimeBroker{freshBroker, downgraded, staleHBBroker}
 	mappings := gcpSAProfileMappings(sa.Email, s.brokerKubernetesProfileMappings(brokers), base)
 
-	binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, brokers, mappings, base)
+	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, brokers, mappings, base)
 	assert.Equal(t, GCPSABindingNotBound, binding.State)
 	assert.Contains(t, binding.Reason, "3 of 4 targets bound")
 	assert.Contains(t, binding.Reason, "3 targets from stale broker reports")
@@ -288,7 +289,7 @@ func TestGCPServiceAccountWIBinding_TargetStaleness(t *testing.T) {
 	// "Nothing missing".
 	staleOnlyBrokers := []*store.RuntimeBroker{downgraded}
 	staleOnlyMappings := []GCPServiceAccountProfileMapping{{BrokerID: downgraded.ID, BrokerName: downgraded.Name, Profile: "gke-old", State: GCPSAMappingMapped}}
-	staleOnlyBinding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, staleOnlyBrokers, staleOnlyMappings, base)
+	staleOnlyBinding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, staleOnlyBrokers, staleOnlyMappings, base)
 	assert.Equal(t, GCPSABindingBound, staleOnlyBinding.State)
 	assert.Equal(t, "2 targets from stale broker reports", staleOnlyBinding.Reason)
 	step := gcpSANextStepForBinding(true, staleOnlyMappings, nil, staleOnlyBinding)
@@ -335,7 +336,7 @@ func TestGCPServiceAccountWIBinding_MissingReasonsAndPartialUnknown(t *testing.T
 		{BrokerID: current.ID, BrokerName: current.Name, Profile: "gke-nopool", State: GCPSAMappingMapped},
 		{BrokerID: tooOld.ID, BrokerName: tooOld.Name, Profile: "k8s", State: GCPSAMappingMapped},
 	}
-	binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, brokers, mappings, base)
+	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, brokers, mappings, base)
 	assert.Equal(t, GCPSABindingUnknown, binding.State, "O2: cannot be overall bound while Kubernetes targets report no pool")
 	assert.Contains(t, binding.Reason, "1 reported target bound")
 	assert.Contains(t, binding.Reason, "4 Kubernetes targets report no pool")
@@ -373,7 +374,7 @@ func TestGCPServiceAccountWIBinding_MissingReasonsAndPartialUnknown(t *testing.T
 		{BrokerID: "a", BrokerName: "a", Profile: "gke-nopool", State: GCPSAMappingMapped},
 		{BrokerID: tooOld.ID, BrokerName: tooOld.Name, Profile: "k8s", State: GCPSAMappingMapped},
 	}
-	noPoolBinding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, noPoolBrokers, noPoolMappings, base)
+	noPoolBinding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, noPoolBrokers, noPoolMappings, base)
 	assert.Equal(t, GCPSABindingUnknown, noPoolBinding.State)
 	require.Len(t, noPoolBinding.Targets, 4)
 	assert.Equal(t, "no_workload_identity_pool", noPoolBinding.Targets[0].Reason)
@@ -389,9 +390,9 @@ func TestGCPServiceAccountWIBinding_MissingReasonsAndPartialUnknown(t *testing.T
 func TestWIRoleMembersCache_PolicyReadTimeoutDegradesToUnknown(t *testing.T) {
 	base := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	withWIBindingClock(t, base)
-	prevTimeout := gcpSAWIBindingReadTimeout
-	gcpSAWIBindingReadTimeout = 25 * time.Millisecond
-	t.Cleanup(func() { gcpSAWIBindingReadTimeout = prevTimeout })
+	prevTimeout := gcp.GcpSAWIBindingReadTimeout
+	gcp.GcpSAWIBindingReadTimeout = 25 * time.Millisecond
+	t.Cleanup(func() { gcp.GcpSAWIBindingReadTimeout = prevTimeout })
 
 	var sawDeadline bool
 	admin := &wiReadStubAdmin{
@@ -417,7 +418,7 @@ func TestWIRoleMembersCache_PolicyReadTimeoutDegradesToUnknown(t *testing.T) {
 	sa := &store.GCPServiceAccount{ID: "sa-1", Email: wiTestGSA, Managed: true}
 	mappings := []GCPServiceAccountProfileMapping{{BrokerID: b.ID, BrokerName: b.Name, Profile: "gke", State: GCPSAMappingMapped}}
 
-	binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
+	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
 	assert.True(t, sawDeadline, "RoleMembers must be called with a bounded context deadline")
 	assert.Equal(t, GCPSABindingUnknown, binding.State)
 	assert.Equal(t, GCPSABindingReasonIAMReadFailed, binding.Reason)
@@ -429,7 +430,7 @@ func TestWIRoleMembersCache_PolicyReadTimeoutDegradesToUnknown(t *testing.T) {
 	assert.Contains(t, step.Message, "could not be checked (IAM policy read failed)")
 
 	// Timeout error is not cached: subsequent read within 60s retries and succeeds.
-	bindingAfter := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
+	bindingAfter := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
 	assert.Equal(t, GCPSABindingBound, bindingAfter.State)
 	assert.Len(t, admin.readCalls, 2)
 }
@@ -460,7 +461,7 @@ func TestGCPServiceAccountWIBinding_MixedConventionalAndMappedKSAOnSamePool(t *t
 		{BrokerID: b.ID, BrokerName: b.Name, Profile: "gke-custom", State: GCPSAMappingMapped, KubernetesServiceAccount: "custom-ksa", Namespace: "agents"},
 	}
 
-	binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
+	binding := svc.EvaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, base)
 	assert.Equal(t, GCPSABindingNotBound, binding.State)
 	assert.Equal(t, "1 of 2 targets bound", binding.Reason)
 	require.Len(t, binding.Targets, 2)

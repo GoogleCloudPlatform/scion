@@ -180,12 +180,20 @@ scan() {
       rc=1
     fi
   fi
+  if [[ -d "$root/pkg/hub/gcp" ]]; then
+    local gcp_count
+    gcp_count="$(count_dir_embeds "$root" "pkg/hub/gcp" "$internal_pattern")"
+    if [[ "$gcp_count" -gt 0 ]]; then
+      echo "$name: pkg/hub/gcp must have 0 store.Store embeds (found ${gcp_count})" >&2
+      rc=1
+    fi
+  fi
   return "$rc"
 }
 
 self_test() {
   local dir="$work/fixture" failed=0 rc out
-  mkdir -p "$dir/pkg/hub/subpkg" "$dir/pkg/hub/internal/hubtest" "$dir/pkg/hub/internal/hubtestutil" "$dir/pkg/hub/internal/hubstorefakes"
+  mkdir -p "$dir/pkg/hub/subpkg" "$dir/pkg/hub/gcp" "$dir/pkg/hub/internal/hubtest" "$dir/pkg/hub/internal/hubtestutil" "$dir/pkg/hub/internal/hubstorefakes"
 
   cat >"$dir/pkg/hub/internal/hubtest/env.go" <<'EOF'
 package hubtest
@@ -315,6 +323,13 @@ EOF
   [[ $rc -eq 1 && "$out" == *"hubstorefakes must have at most 1"* ]] ||
     { echo "self-test FAIL: hubstorefakes embed cap: rc=$rc (want 1 with cap error)" >&2; failed=1; }
   rm -f "$dir/pkg/hub/internal/hubstorefakes/extra.go"
+
+  # pkg/hub/gcp must stay at 0 store.Store / HookStore embeds.
+  printf 'package gcp\ntype bad struct {\n\tstore.Store\n}\n' >"$dir/pkg/hub/gcp/bad_test.go"
+  rc=0; out="$(scan "$dir" "$dir/baseline" fixture 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"pkg/hub/gcp must have 0"* ]] ||
+    { echo "self-test FAIL: pkg/hub/gcp embed cap: rc=$rc (want 1 with cap error)" >&2; failed=1; }
+  rm -f "$dir/pkg/hub/gcp/bad_test.go"
 
   # Clean again after removing internal violations.
   rc=0; scan "$dir" "$dir/baseline" fixture 2>/dev/null || rc=$?

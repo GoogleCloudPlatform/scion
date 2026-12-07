@@ -150,7 +150,8 @@ var requestPathSites = []requestPathSite{
 	{"handlers_chat_v2.go", "Server.handleChatConversationRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"handlers_chat_v2.go", "Server.handleChatSpaceRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"handlers_chat_v2.go", "Server.handleChatTopicRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
-	{"handlers_gcp_identity_scoped.go", "gcpService.handleGCPServiceAccountByID", "URL.Path", 1, "routing: extracts ids and sub-routes"},
+	// pkgmove:ref-ok requestPathSites keys on filepath.Base; requestPathScanDirs scans pkg/hub/gcp via hack/area-dirs.txt.
+	{"handlers_gcp_identity_scoped.go", "Service.HandleGCPServiceAccountByID", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"handlers_github_app.go", "parseInstallationIDFromPath", "URL.Path", 1, "routing: extracts the installation id"},
 	{"handlers_github_app.go", "Server.handleGitHubAppInstallationByIDRead", "URL.Path", 1, "routing: selects the association-report sub-route (compared with a constant; not logged or returned)"},
 	{"handlers_groups.go", "Server.handleGroupRoutes", "URL.Path", 1, "routing: extracts ids and sub-routes"},
