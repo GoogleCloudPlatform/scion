@@ -1318,3 +1318,146 @@ func TestHandleFireRetryItem_DetachedForwardsHistoryAudit(t *testing.T) {
 	assert.Equal(t, 512, records[0].HistoryBytes)
 	assert.True(t, records[0].HistoryTruncated)
 }
+
+// failedRereadAfterZeroClaimStore wraps a TriggerStore to inject a 0-row
+// ClaimWaitingTriggerFire followed immediately by a transient (non-NotFound)
+// GetTriggerFire error on the post-claim re-read, then delegates normally on
+// subsequent passes.
+type failedRereadAfterZeroClaimStore struct {
+	store.TriggerStore
+	mu           sync.Mutex
+	zeroClaimed  bool
+	failNextRead bool
+	rereadErr    error
+}
+
+func (s *failedRereadAfterZeroClaimStore) ClaimWaitingTriggerFire(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error) {
+	s.mu.Lock()
+	if !s.zeroClaimed {
+		s.zeroClaimed = true
+		s.failNextRead = true
+		s.mu.Unlock()
+		return false, nil
+	}
+	s.mu.Unlock()
+	return s.TriggerStore.ClaimWaitingTriggerFire(ctx, id, attempts, leaseUntil)
+}
+
+func (s *failedRereadAfterZeroClaimStore) GetTriggerFire(ctx context.Context, id string) (*store.TriggerFire, error) {
+	s.mu.Lock()
+	if s.failNextRead {
+		s.failNextRead = false
+		err := s.rereadErr
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.mu.Unlock()
+	return s.TriggerStore.GetTriggerFire(ctx, id)
+}
+
+// TestHandleFireRetryItem_ZeroRowClaimFailedRereadRetriesWithBackoff pins
+// ptone/scion#10870: when ClaimWaitingTriggerFire matches 0 rows and the
+// subsequent GetTriggerFire re-read fails with a non-NotFound store error,
+// HandleFireRetryItem must retry with normal backoff (not return Done: true
+// and strand the waiting fire), must perform no delivery, and the next pass
+// must re-read and deliver the fire normally.
+func TestHandleFireRetryItem_ZeroRowClaimFailedRereadRetriesWithBackoff(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	ms := newMemTriggerStore()
+	targetID := uuid.NewString()
+
+	tr := store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     uuid.NewString(),
+		Name:          "reread-error-retry",
+		SourceKind:    store.TriggerSourceKindWebhook,
+		SourceID:      uuid.NewString(),
+		MatchTypes:    []string{"webhook.received"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"` + targetID + `","message":"hello after reread error","offline":"queue","queueTtlSeconds":3600}`,
+		Status:        store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+		CreatedAt: now,
+	}
+	ms.triggers = append(ms.triggers, &tr)
+
+	ev := store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  tr.ProjectID,
+		SourceKind: tr.SourceKind,
+		SourceID:   tr.SourceID,
+		Type:       "webhook.received",
+		Subject:    "webhook:reread-err",
+		ReceivedAt: now.Add(-time.Minute),
+		Status:     store.TriggerEventStatusProcessed,
+	}
+	ms.events[ev.ID] = &ev
+
+	waitUntil := now.Add(time.Hour)
+	fire := store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     tr.ProjectID,
+		TriggerID:     tr.ID,
+		EventID:       ev.ID,
+		Subject:       ev.Subject,
+		ActionType:    store.TriggerActionMessage,
+		Status:        store.TriggerFireStatusWaiting,
+		TargetAgentID: targetID,
+		WaitUntil:     &waitUntil,
+		Attempts:      1,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+	}
+	ms.byFireID[fire.ID] = &fire
+
+	wrapped := &failedRereadAfterZeroClaimStore{
+		TriggerStore: ms,
+		rereadErr:    errors.New("transient store read failure"),
+	}
+	core := &fakeRetryCore{
+		targetState: trigger.RetryTargetDeliverable,
+		fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired, ResultRef: "msg-reread-ok", TargetAgentID: targetID}
+		},
+	}
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:  core,
+		Store: wrapped,
+		Now:   func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	qp, err := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+	require.NoError(t, err)
+	item := durablequeue.Item{
+		Seq:       1,
+		Kind:      trigger.FireRetryQueueKind,
+		DedupKey:  trigger.FireRetryDedupPrefix + fire.ID,
+		ProjectID: tr.ProjectID,
+		Payload:   qp,
+		Attempts:  2,
+	}
+
+	// Pass 1: 0-row claim + failing re-read must retry with normal backoff,
+	// leave the fire waiting, and perform no delivery.
+	res1 := disp.HandleFireRetryItem(ctx, item, nil)
+	assert.False(t, res1.Done, "0-row claim followed by non-NotFound re-read error must NOT mark queue item done")
+	assert.NoError(t, res1.Err)
+	assert.Equal(t, now.Add(trigger.FireRetryBackoff(item.Attempts)), res1.RetryAt,
+		"queue item must be retried with normal backoff")
+	assert.Equal(t, int32(0), core.fireCalls.Load(), "no delivery may occur when claim fails")
+	assert.Equal(t, store.TriggerFireStatusWaiting, ms.byFireID[fire.ID].Status, "fire must remain waiting")
+
+	// Pass 2: once the transient store error clears, the next pass claims and
+	// delivers the fire normally.
+	item.Attempts++
+	res2 := disp.HandleFireRetryItem(ctx, item, nil)
+	assert.True(t, res2.Done, "subsequent pass must finish the fire")
+	assert.NoError(t, res2.Err)
+	assert.Equal(t, int32(1), core.fireCalls.Load(), "subsequent pass must deliver once")
+	assert.Equal(t, store.TriggerFireStatusFired, ms.byFireID[fire.ID].Status, "fire must transition to fired")
+}
