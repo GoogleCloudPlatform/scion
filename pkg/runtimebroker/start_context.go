@@ -2451,6 +2451,12 @@ func (s *Server) tryProvisionWorktree(ctx context.Context, in startContextInputs
 		return false, "", fmt.Errorf("worktree-per-agent: the existing worktree for agent %q is missing its provisioning marker or the shared base's .git; refusing to provision to avoid replacing it", in.AgentID)
 	}
 
+	if result.ProvisionInput.Resolved.Backend == "local" && in.ProjectPath != "" {
+		if handled, err := config.EnsurePrivateStateDir(in.ProjectPath, 0o755); handled && err != nil {
+			return false, "", fmt.Errorf("worktree-per-agent: failed to prepare project directory: %w", err)
+		}
+	}
+
 	if err := provisionSharedWorktree(result.ProvisionInput); err != nil {
 		// A clone URL that provisioning refuses fails the dispatch, with
 		// the refusal as its error. It never falls back to the in-container
@@ -2866,6 +2872,23 @@ func mkdirUnderGlobalDir(targetDir string) error {
 	return dir.Close()
 }
 
+// logMkdirUnderGlobalDirErr logs scionfs.ErrOwnership policy refusals from
+// mkdirUnderGlobalDir at ERROR with actionable remediation so permission or
+// ownership violations on private-state roots are never silently swallowed.
+func logMkdirUnderGlobalDirErr(logger *slog.Logger, targetDir string, err error) {
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, scionfs.ErrOwnership) {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error("private-state directory failed ownership or permission policy check; run \"scion doctor\" on this host for remediation",
+		"path", targetDir, "error", err)
+}
+
 // withHubAgentDefaults attaches the hub's operational agent_defaults from a
 // create request to the provisioning context, so ProvisionAgent can apply them
 // at its own low-precedence tier (below template and inline config, above this
@@ -2973,7 +2996,7 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 	if isSharedHubProjectRoot(in.ProjectPath) {
 		scionDir := filepath.Join(in.ProjectPath, config.DotScion)
 		if root, err := config.AgentsRootForProject(scionDir, false, in.ProjectID); err == nil {
-			_ = mkdirUnderGlobalDir(root)
+			logMkdirUnderGlobalDirErr(s.agentLifecycleLog, root, mkdirUnderGlobalDir(root))
 		}
 		return
 	}
@@ -3025,10 +3048,10 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 							"agent_id", in.AgentID, "old_id", oldID, "new_id", in.ProjectID, "path", scionPath)
 					}
 					if extAgents, err := config.GetGitProjectExternalAgentsDir(scionPath); err == nil && extAgents != "" {
-						_ = mkdirUnderGlobalDir(extAgents)
+						logMkdirUnderGlobalDirErr(s.agentLifecycleLog, extAgents, mkdirUnderGlobalDir(extAgents))
 					}
 					if extConfig, err := config.GetGitProjectExternalConfigDir(scionPath); err == nil && extConfig != "" {
-						_ = mkdirUnderGlobalDir(extConfig)
+						logMkdirUnderGlobalDirErr(s.agentLifecycleLog, extConfig, mkdirUnderGlobalDir(extConfig))
 					}
 					if s.config.Debug {
 						s.agentLifecycleLog.Debug("Initialized git project with split storage",
@@ -3048,9 +3071,15 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 				"agent_id", in.AgentID, "project_id", in.ProjectID, "path", in.ProjectPath)
 			return
 		}
-		if err := os.MkdirAll(in.ProjectPath, 0755); err != nil {
+		var mkProjectErr error
+		if handled, err := config.EnsurePrivateStateDir(in.ProjectPath, 0o755); handled {
+			mkProjectErr = err
+		} else {
+			mkProjectErr = os.MkdirAll(in.ProjectPath, 0o755)
+		}
+		if mkProjectErr != nil {
 			s.agentLifecycleLog.Warn("Failed to create project dir for hub-managed project",
-				"agent_id", in.AgentID, "slug", in.ProjectSlug, "path", in.ProjectPath, "error", err)
+				"agent_id", in.AgentID, "slug", in.ProjectSlug, "path", in.ProjectPath, "error", mkProjectErr)
 		} else if in.ProjectSlug == "" && config.IsGlobalProjectDir(in.ProjectPath) {
 			// The global project's dispatch carries no slug (see
 			// splitHubGlobalSlug); globalDirProjectConflict has already
@@ -3094,7 +3123,7 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 					}
 				}
 			}
-			ensureProjectExternalDirs(in.ProjectSlug, in.ProjectID)
+			ensureProjectExternalDirs(s.agentLifecycleLog, in.ProjectSlug, in.ProjectID)
 			if s.config.Debug {
 				s.agentLifecycleLog.Debug("Initialized hub-managed project with broker-private split storage",
 					"agent_id", in.AgentID, "slug", in.ProjectSlug, "project_id", in.ProjectID, "path", in.ProjectPath)
@@ -3106,13 +3135,14 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 // ensureProjectExternalDirs creates the external split storage directories
 // (<project-configs>/<slug>__<id>/.scion and its agents dir). A project
 // without a slug gets none: "__<id>" names no project.
-func ensureProjectExternalDirs(slug, projectID string) {
+func ensureProjectExternalDirs(logger *slog.Logger, slug, projectID string) {
 	if slug == "" || projectID == "" {
 		return
 	}
 	marker := config.ProjectMarker{ProjectID: projectID, ProjectSlug: slug}
 	if extPath, err := marker.ExternalProjectPath(); err == nil && extPath != "" {
-		_ = mkdirUnderGlobalDir(filepath.Join(extPath, "agents"))
+		agentsDir := filepath.Join(extPath, "agents")
+		logMkdirUnderGlobalDirErr(logger, agentsDir, mkdirUnderGlobalDir(agentsDir))
 	}
 }
 

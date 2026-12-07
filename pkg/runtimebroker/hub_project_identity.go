@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 )
 
@@ -282,6 +283,20 @@ func identityErrorAttrs(err error) []any {
 		return []any{"op", pathErr.Op, "error", fmt.Sprint(pathErr.Err)}
 	case errors.As(err, &linkErr):
 		return []any{"op", linkErr.Op, "error", fmt.Sprint(linkErr.Err)}
+	case errors.Is(err, scionfs.ErrNotDirectory):
+		return []any{"op", "open", "error", scionfs.ErrNotDirectory.Error()}
+	case errors.Is(err, scionfs.ErrSymlink):
+		return []any{"op", "open", "error", scionfs.ErrSymlink.Error()}
+	case errors.Is(err, scionfs.ErrOwnership):
+		return []any{"op", "open", "error", scionfs.ErrOwnership.Error()}
+	case errors.Is(err, scionfs.ErrNotRegular):
+		return []any{"op", "open", "error", scionfs.ErrNotRegular.Error()}
+	case errors.Is(err, scionfs.ErrHardLinked):
+		return []any{"op", "open", "error", scionfs.ErrHardLinked.Error()}
+	case errors.Is(err, scionfs.ErrEscape):
+		return []any{"op", "open", "error", scionfs.ErrEscape.Error()}
+	case errors.Is(err, scionfs.ErrTooLarge):
+		return []any{"op", "open", "error", scionfs.ErrTooLarge.Error()}
 	default:
 		return []any{"error", "not a filesystem error"}
 	}

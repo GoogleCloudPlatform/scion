@@ -4323,7 +4323,13 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 			newConfigDir := filepath.Dir(newConfigPath)
 			if _, statErr := os.Stat(oldConfigDir); statErr == nil {
 				if _, statErr := os.Stat(newConfigDir); os.IsNotExist(statErr) {
-					if err := os.MkdirAll(filepath.Dir(newConfigDir), 0755); err == nil {
+					var mkErr error
+					if handled, err := config.EnsurePrivateStateDir(filepath.Dir(newConfigDir), 0o755); handled {
+						mkErr = err
+					} else {
+						mkErr = os.MkdirAll(filepath.Dir(newConfigDir), 0755)
+					}
+					if mkErr == nil {
 						if err := os.Rename(oldConfigDir, newConfigDir); err != nil {
 							s.projectsLogger().Warn("failed to rename project config directory",
 								"project_id", project.ID, "old_path", oldConfigDir, "new_path", newConfigDir, "error", err)

@@ -2851,7 +2851,13 @@ func (s *Server) downloadWorkspaceFromGCS(ctx context.Context, req CreateAgentRe
 		return s.finishWorkspaceBootstrap(req, opts, workspaceDir), "", "", nil
 	}
 
-	if mkErr := os.MkdirAll(workspaceDir, 0755); mkErr != nil {
+	var mkErr error
+	if handled, err := config.EnsurePrivateStateDir(workspaceDir, 0o755); handled {
+		mkErr = err
+	} else {
+		mkErr = os.MkdirAll(workspaceDir, 0755)
+	}
+	if mkErr != nil {
 		attemptMsg, httpMessage, err = s.workspaceBootstrapFailed(req, opCreateWorkspaceDir, mkErr)
 		return opts, attemptMsg, httpMessage, err
 	}

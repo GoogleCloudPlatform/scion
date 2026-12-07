@@ -457,7 +457,7 @@ func createSCMImportStagingDir(fetchURI string) (string, error) {
 		return "", fmt.Errorf("failed to get cache directory: %w", err)
 	}
 	cacheDir := filepath.Join(globalDir, "cache", "remote-templates")
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+	if _, err := config.EnsurePrivateStateDir(cacheDir, 0o755); err != nil {
 		return "", fmt.Errorf("failed to create cache directory: %w", err)
 	}
 	hash := sha256.Sum256([]byte(fetchURI))

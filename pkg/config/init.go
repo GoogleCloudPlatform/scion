@@ -394,7 +394,11 @@ func initInRepoProject(projectDir string, opt InitProjectOpts) error {
 // ensureProjectSettingsFile creates settings.yaml in configDir if it doesn't exist.
 // It does not create templates/ (used where templates live in the workspace .scion/ dir).
 func ensureProjectSettingsFile(configDir string, opt InitProjectOpts) error {
-	if err := os.MkdirAll(configDir, 0755); err != nil {
+	if handled, err := EnsurePrivateStateDir(configDir, 0o755); handled {
+		if err != nil {
+			return fmt.Errorf("failed to create project config directory: %w", err)
+		}
+	} else if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create project config directory: %w", err)
 	}
 
@@ -525,7 +529,7 @@ func InitMachine(harnesses []api.Harness, opts ...InitMachineOpts) error {
 		return err
 	}
 
-	if err := os.MkdirAll(globalDir, 0755); err != nil {
+	if _, err := EnsurePrivateStateDir(globalDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create global directory: %w", err)
 	}
 
@@ -592,7 +596,7 @@ func InitMachine(harnesses []api.Harness, opts ...InitMachineOpts) error {
 	agentsDir := filepath.Join(globalDir, "agents")
 	harnessConfigsDir := filepath.Join(globalDir, harnessConfigsDirName)
 
-	if err := os.MkdirAll(agentsDir, 0755); err != nil {
+	if _, err := EnsurePrivateStateDir(agentsDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create global agents directory: %w", err)
 	}
 

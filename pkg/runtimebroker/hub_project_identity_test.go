@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -425,8 +426,8 @@ func TestCreateAgent_BrokerRecordFailureLogDescribesErrorWithoutPath(t *testing.
 
 	out := logs.String()
 	assert.Contains(t, out, "Failed to write broker workspace record")
-	assert.Contains(t, out, "op=mkdir")
-	assert.Contains(t, out, syscall.ENOTDIR.Error())
+	assert.Contains(t, out, "op=open")
+	assert.Contains(t, out, scionfs.ErrNotDirectory.Error())
 	assert.NotContains(t, out, home)
 }
 

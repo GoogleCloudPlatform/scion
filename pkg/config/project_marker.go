@@ -17,14 +17,15 @@ package config
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // ProjectMarker holds the project identity fields used to derive a project's
@@ -172,35 +173,30 @@ func checkedProjectID(path, id string) (string, error) {
 	return id, nil
 }
 
-// mkdirUnderProjectConfigs creates dir and any missing parents. dir must be
-// below ~/.scion/project-configs. The first element below that directory
-// (the <slug>__<short-uuid> project dir) is created through an os.Root opened
-// on it, so it is created inside project-configs; an existing entry of that
-// name, including a symlink, is accepted as is. The rest of dir is then
-// created with os.MkdirAll.
+// mkdirUnderProjectConfigs creates dir and any missing parents under
+// ~/.scion/project-configs through scionfs.OpenCreate under PolicyPrivateState,
+// refusing symlinks and group/world-writable directories at every component.
 func mkdirUnderProjectConfigs(dir string, perm os.FileMode) error {
-	home, err := os.UserHomeDir()
+	globalDir, err := GetGlobalDir()
 	if err != nil {
 		return err
 	}
-	parent := filepath.Join(home, GlobalDir, ProjectConfigsDir)
-	rel, err := filepath.Rel(parent, dir)
+	cleanGlobal := filepath.Clean(globalDir)
+	parent := filepath.Join(cleanGlobal, ProjectConfigsDir)
+	rel, err := filepath.Rel(parent, filepath.Clean(dir))
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return fmt.Errorf("directory %s is not below %s", dir, parent)
 	}
-	if err := os.MkdirAll(parent, perm); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(parent)
+	d, err := scionfs.OpenCreate(
+		filepath.Dir(cleanGlobal),
+		path.Join(filepath.Base(cleanGlobal), ProjectConfigsDir, filepath.ToSlash(rel)),
+		perm,
+		scionfs.Options{Policy: scionfs.PolicyPrivateState},
+	)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	first, _, _ := strings.Cut(rel, string(filepath.Separator))
-	if err := root.Mkdir(first, perm); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	return os.MkdirAll(dir, perm)
+	return d.Close()
 }
 
 // WriteProjectID writes a project-id file to a git project's .scion directory.

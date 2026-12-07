@@ -564,14 +564,16 @@ func ProvisionShared(in ProvisionInput) error {
 	slog.Info("ProvisionShared: provisioning workspace",
 		"project_id", in.ProjectID, "host_path", in.Resolved.HostPath)
 
+	dirPerm := provisionDirPerm(in.Resolved.Backend)
+
 	// Create workspace directory.
-	if err := os.MkdirAll(in.Resolved.HostPath, 0770); err != nil {
+	if err := os.MkdirAll(in.Resolved.HostPath, dirPerm); err != nil {
 		return fmt.Errorf("ProvisionShared: mkdir workspace %s: %w", in.Resolved.HostPath, err)
 	}
 
 	// Create shared-dir directories.
 	for name, sd := range in.Resolved.SharedDirs {
-		if err := os.MkdirAll(sd.HostPath, 0770); err != nil {
+		if err := os.MkdirAll(sd.HostPath, dirPerm); err != nil {
 			return fmt.Errorf("ProvisionShared: mkdir shared-dir %q %s: %w", name, sd.HostPath, err)
 		}
 	}
@@ -944,8 +946,21 @@ func fileLockWait(in ProvisionInput) time.Duration {
 // doubles as the shared medium for a filesystem-based mutex. The k8s init
 // container has no Hub/DB connection at all (see the package doc above), so
 // a filesystem lock is the coordination medium available to every caller.
+// provisionDirPerm returns the directory creation mode for workspace and
+// sentinel directories. Local-backend paths may reside under the broker's
+// private-state roots (~/.scion/projects/<slug>, ~/.scion/project-configs/*),
+// which PolicyPrivateState requires to be non-group/world-writable (0o755).
+// Shared storage backends (NFS, cloudrun-volume, gke-shared-volume) use 0o770
+// so container and host processes sharing a group can collaborate.
+func provisionDirPerm(backend string) os.FileMode {
+	if backend == "local" {
+		return 0o755
+	}
+	return 0o770
+}
+
 func acquireProvisionLock(ctx context.Context, in ProvisionInput, sentinelDir string) (heldLock, error) {
-	return acquireFileLockWithin(ctx, sentinelDir, fileLockWait(in))
+	return acquireFileLockWithinMode(ctx, sentinelDir, fileLockWait(in), provisionDirPerm(in.Resolved.Backend))
 }
 
 // acquireOrderedFileLocks takes the file lock in each of dirs, in order,
@@ -1324,7 +1339,11 @@ func defaultFileLockWait() time.Duration {
 // acquireFileLockWithin is acquireFileLock with an explicit overall wait
 // budget instead of defaultFileLockWait().
 func acquireFileLockWithin(ctx context.Context, dir string, wait time.Duration) (heldLock, error) {
-	if err := os.MkdirAll(dir, 0770); err != nil {
+	return acquireFileLockWithinMode(ctx, dir, wait, 0o770)
+}
+
+func acquireFileLockWithinMode(ctx context.Context, dir string, wait time.Duration, dirPerm os.FileMode) (heldLock, error) {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return heldLock{}, fmt.Errorf("acquireFileLock: mkdir %s: %w", dir, err)
 	}
 	// Best-effort, once per acquisition attempt (not per retry tick, to

@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerconvert"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // acquireConvertStartLock is the server start check against
@@ -32,7 +33,11 @@ import (
 var acquireConvertStartLock = acquireServerConvertStartLock
 
 func acquireServerConvertStartLock(globalDir string) (*brokerconvert.HostLock, error) {
-	if err := os.MkdirAll(globalDir, 0o755); err != nil {
+	if handled, err := config.EnsurePrivateStateDir(globalDir, 0o755); handled {
+		if err != nil {
+			return nil, fmt.Errorf("failed to create global directory: %w", err)
+		}
+	} else if err := os.MkdirAll(globalDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create global directory: %w", err)
 	}
 	return brokerconvert.AcquireServerStartLock(globalDir)

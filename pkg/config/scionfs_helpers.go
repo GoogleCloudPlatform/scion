@@ -25,6 +25,68 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
+// openCreatePrivateStateDir opens or creates targetDir through
+// scionfs.OpenCreate under PolicyPrivateState when targetDir is the global
+// scion directory or lies beneath it. It returns (dir, true, nil) on success,
+// (nil, false, nil) when targetDir is outside the global scion directory, and
+// (nil, true, err) if targetDir is inside the global scion directory and
+// scionfs refused or failed to create it.
+func openCreatePrivateStateDir(targetDir string, perm fs.FileMode) (*scionfs.Dir, bool, error) {
+	globalDir, err := GetGlobalDir()
+	if err != nil || globalDir == "" {
+		return nil, false, nil
+	}
+	cleanGlobal := filepath.Clean(globalDir)
+	cleanTarget := filepath.Clean(targetDir)
+	trustedBase := filepath.Dir(cleanGlobal)
+	ensureTrustedBase := func() error {
+		if _, statErr := os.Lstat(trustedBase); errors.Is(statErr, fs.ErrNotExist) {
+			return os.MkdirAll(trustedBase, 0o755)
+		}
+		return nil
+	}
+	if cleanTarget == cleanGlobal {
+		if err := ensureTrustedBase(); err != nil {
+			return nil, true, err
+		}
+		d, err := scionfs.OpenCreate(
+			trustedBase,
+			filepath.Base(cleanGlobal),
+			perm,
+			scionfs.Options{Policy: scionfs.PolicyPrivateState},
+		)
+		return d, true, err
+	}
+	rel, relErr := filepath.Rel(cleanGlobal, cleanTarget)
+	if relErr != nil || rel == "." || !filepath.IsLocal(rel) {
+		return nil, false, nil
+	}
+	if err := ensureTrustedBase(); err != nil {
+		return nil, true, err
+	}
+	d, err := scionfs.OpenCreate(
+		trustedBase,
+		path.Join(filepath.Base(cleanGlobal), filepath.ToSlash(rel)),
+		perm,
+		scionfs.Options{Policy: scionfs.PolicyPrivateState},
+	)
+	return d, true, err
+}
+
+// EnsurePrivateStateDir creates targetDir (and any missing parents below the
+// global scion directory's parent) through scionfs.OpenCreate under
+// PolicyPrivateState when targetDir is the global scion directory or lies
+// beneath it. Returns (true, err) when targetDir is within the global scion
+// directory, or (false, nil) when targetDir is outside it (for example an
+// in-repo .scion directory or shared NFS storage).
+func EnsurePrivateStateDir(targetDir string, perm fs.FileMode) (bool, error) {
+	d, ok, err := openCreatePrivateStateDir(targetDir, perm)
+	if err != nil || !ok {
+		return ok, err
+	}
+	return true, d.Close()
+}
+
 // openCreateScionDir opens dirPath as a confined *scionfs.Dir, creating any
 // missing trailing components below the deepest existing ancestor without
 // following symbolic links at or below that ancestor.
