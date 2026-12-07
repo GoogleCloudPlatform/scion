@@ -1770,16 +1770,20 @@ func runHubProjectsDelete(cmd *cobra.Command, args []string) error {
 	if err := client.Projects().Delete(ctx, project.ID, &hubclient.DeleteProjectOptions{Force: hubProjectsDeleteForce}); err != nil {
 		if msg, details, ok := projectHasAgentsMessage(err); ok {
 			if isJSONOutput() {
+				resDetails := map[string]interface{}{
+					"projectId":   project.ID,
+					"projectName": project.Name,
+					"agents":      details["agents"],
+					"truncated":   details["truncated"],
+				}
+				if docsURL, _ := details["placementDocsUrl"].(string); docsURL != "" {
+					resDetails["placementDocsUrl"] = docsURL
+				}
 				return outputJSONResult(ActionResult{
 					Status:  "error",
 					Command: "hub projects delete",
 					Message: msg,
-					Details: map[string]interface{}{
-						"projectId":   project.ID,
-						"projectName": project.Name,
-						"agents":      details["agents"],
-						"truncated":   details["truncated"],
-					},
+					Details: resDetails,
 				}, true, msg)
 			}
 			return errors.New(msg)
@@ -3196,8 +3200,10 @@ func hubProjectCloneURLLabel(gitURL string) string {
 }
 
 // projectHasAgentsMessage formats the hub's 409 refusal of a project delete
-// whose agents remain (details.agents), listing the agents and the --force
-// hint, and returns the refusal's details. ok is false for any other error.
+// whose agents remain (details.agents), listing the agents (including any
+// per-agent placementRefusal flag), the placement docs link when present, and
+// the --force hint, and returns the refusal's details. ok is false for any
+// other error.
 func projectHasAgentsMessage(err error) (string, map[string]interface{}, bool) {
 	var apiErr *apiclient.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
@@ -3209,6 +3215,7 @@ func projectHasAgentsMessage(err error) (string, map[string]interface{}, bool) {
 	}
 	var b strings.Builder
 	b.WriteString("failed to delete project: it still has agents that are not deleted:")
+	var hasPlacementRefusal bool
 	for _, raw := range agents {
 		a, _ := raw.(map[string]interface{})
 		slug, _ := a["slug"].(string)
@@ -3217,9 +3224,22 @@ func projectHasAgentsMessage(err error) (string, map[string]interface{}, bool) {
 		if st, _ := a["deletionState"].(string); st != "" {
 			fmt.Fprintf(&b, ", delete %s", st)
 		}
+		if pr, _ := a["placementRefusal"].(string); pr != "" {
+			fmt.Fprintf(&b, ", inconsistent placement (%s)", pr)
+			hasPlacementRefusal = true
+		}
 	}
 	if truncated, _ := apiErr.Details["truncated"].(bool); truncated {
 		b.WriteString("\n  - ... and more")
+	}
+	docsURL, _ := apiErr.Details["placementDocsUrl"].(string)
+	if hasPlacementRefusal {
+		b.WriteString("\nAgents with inconsistent saved placement cannot be deleted individually")
+		if docsURL != "" {
+			fmt.Fprintf(&b, "; see %s", docsURL)
+		}
+	} else if docsURL != "" {
+		fmt.Fprintf(&b, "\nSee %s", docsURL)
 	}
 	b.WriteString("\nDelete these agents first, or use --force to delete the project anyway (agent runtime deletes are then best-effort).")
 	return b.String(), apiErr.Details, true
