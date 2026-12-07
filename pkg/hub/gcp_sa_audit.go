@@ -117,16 +117,6 @@ func gcpServiceAccountAuditLevel(e *GCPServiceAccountAuditEvent) slog.Level {
 	return slog.LevelWarn
 }
 
-// LogGCPServiceAccountEvent logs a registry audit event. A nil receiver is
-// safe (see LogMaterialSelectionEvent for why that matters).
-func (l *LogAuditLogger) LogGCPServiceAccountEvent(ctx context.Context, e *GCPServiceAccountAuditEvent) error {
-	if l == nil || e == nil {
-		return nil
-	}
-	l.logger().LogAttrs(ctx, gcpServiceAccountAuditLevel(e), "GCP service account audit event", gcpServiceAccountAuditAttrs(e)...)
-	return nil
-}
-
 // logGCPServiceAccountAudit records one registry operation on sa by the
 // caller in ctx. Best effort: an audit sink error is logged, never returned,
 // matching the other log-based audit events.
