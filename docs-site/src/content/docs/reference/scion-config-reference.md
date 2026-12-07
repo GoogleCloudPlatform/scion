@@ -11,7 +11,6 @@ Scion uses a multi-layered configuration system to manage orchestrator behavior,
 | :--- | :--- | :--- | :--- |
 | `settings.yaml` | **Orchestrator Settings**. Defines profiles, runtimes, and harness configurations. | Global (`~`) or Project (`.scion`) | [Orchestrator Settings](/scion/reference/orchestrator-settings/) |
 | `scion-agent.yaml` | **Agent Blueprint**. Defines the configuration for a specific agent or template. | Template or Agent | [Agent Configuration](/scion/reference/agent-config/) |
-| `state.yaml` | **Runtime State**. Tracks system state like sync timestamps. | Project (`.scion`) | N/A (Managed by Scion) |
 
 :::note[YAML or JSON]
 Scion accepts both YAML and JSON for `settings` and `scion-agent` files. YAML is preferred: `scion init` writes `settings.yaml`, and when several files coexist the loader resolves them in the order `settings.yaml` → `settings.yml` → `settings.json` (the same precedence applies to `scion-agent.*`). Use whichever format you prefer, but keep the content valid for that format — do not place JSON objects inside a `.yaml` file. Both formats validate against the [settings JSON schema](https://github.com/GoogleCloudPlatform/scion/blob/main/pkg/config/schemas/settings-v1.schema.json).
@@ -39,8 +38,6 @@ Key configuration areas include:
 - **General Settings**: The project's description, default branch, and external Git repository URLs for template synchronization.
 - **Agent Limits**: Defines maximum resource constraints for agents in the project, including maximum concurrency, runtime duration limits, and maximum workspace storage. These values pre-populate the agent creation form.
 - **Resources & Plugins**: Defines authorized Runtime Brokers and configures Message Broker plugins for the project.
-
-When a project is exported or managed locally in a standalone environment, some of these settings may be serialized into `.scion/state.yaml` or related project files.
 
 ## Configuration Hierarchy
 
