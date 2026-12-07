@@ -129,11 +129,40 @@ func (m *GCPTokenMetrics) GetSnapshot() *GCPTokenMetricsSnapshot {
 	if len(m.iamLatencies) > 0 {
 		sorted := make([]time.Duration, len(m.iamLatencies))
 		copy(sorted, m.iamLatencies)
-		sortDurations(sorted)
-		snap.IAMLatencyP50Ms = float64(percentile(sorted, 0.50)) / float64(time.Millisecond)
-		snap.IAMLatencyP95Ms = float64(percentile(sorted, 0.95)) / float64(time.Millisecond)
-		snap.IAMLatencyP99Ms = float64(percentile(sorted, 0.99)) / float64(time.Millisecond)
+		gcpSortDurations(sorted)
+		snap.IAMLatencyP50Ms = float64(gcpPercentile(sorted, 0.50)) / float64(time.Millisecond)
+		snap.IAMLatencyP95Ms = float64(gcpPercentile(sorted, 0.95)) / float64(time.Millisecond)
+		snap.IAMLatencyP99Ms = float64(gcpPercentile(sorted, 0.99)) / float64(time.Millisecond)
 	}
 	m.mu.RUnlock()
 	return snap
+}
+
+// gcpSortDurations sorts a slice of durations in place.
+func gcpSortDurations(d []time.Duration) {
+	// Simple insertion sort for small slices
+	for i := 1; i < len(d); i++ {
+		key := d[i]
+		j := i - 1
+		for j >= 0 && d[j] > key {
+			d[j+1] = d[j]
+			j--
+		}
+		d[j+1] = key
+	}
+}
+
+// gcpPercentile returns the value at the given percentile (0-1).
+func gcpPercentile(sorted []time.Duration, p float64) time.Duration {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := int(float64(len(sorted)-1) * p)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	return sorted[idx]
 }
