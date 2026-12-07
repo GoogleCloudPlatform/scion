@@ -40,11 +40,12 @@ const (
 	// for a mistakenly space-separated duration argument (e.g. --wait 2m).
 	// Must be printable: pflag uses NUL ("\x00") as its internal usage column
 	// separator, so a NUL sentinel corrupts --help output.
-	messageWaitDefaultSentinel  = "default"
-	messageWaitMaxDuration      = 10 * time.Minute
-	messageWaitInitialInterval  = 1 * time.Second
-	messageWaitMaxInterval      = 5 * time.Second
-	messageWaitFinalPollTimeout = 1 * time.Second
+	messageWaitDefaultSentinel     = "default"
+	messageWaitMaxDuration         = 10 * time.Minute
+	messageWaitInitialInterval     = 1 * time.Second
+	messageWaitMaxInterval         = 5 * time.Second
+	messageWaitFinalPollTimeout    = 1 * time.Second
+	messageWaitRetryNoticeInterval = 30 * time.Second
 
 	exitCodeDeliveryDelivered    = 0
 	exitCodeDeliveryError        = 1
@@ -222,7 +223,7 @@ func runMessageStatus(cmd *cobra.Command, args []string) error {
 	}
 
 	if waitEnabled {
-		status, timedOut, err := waitForMessageDelivery(cmdContext(cmd), client, args[0], waitDur)
+		status, timedOut, err := waitForMessageDelivery(cmdContext(cmd), client, args[0], waitDur, cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
@@ -280,12 +281,17 @@ func sleepAndBackoff(ctx context.Context, interval *time.Duration, remaining tim
 // waitForMessageDelivery polls GET /api/v1/messages/{id}/delivery starting at
 // 1s and backing off exponentially to 5s until deliveryStatus is no longer
 // "accepted" or timeout elapses. Transient poll errors (5xx, 429, network)
-// are retried with the same backoff until the deadline; 401/403/404 and
-// non-agent recipients stop immediately.
-func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messageID string, timeout time.Duration) (*hubclient.MessageDeliveryStatus, bool, error) {
+// are retried with the same backoff until the deadline, writing a rate-limited
+// notice to errOut while retrying; 401/403/404 and non-agent recipients stop
+// immediately.
+func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messageID string, timeout time.Duration, errOut io.Writer) (*hubclient.MessageDeliveryStatus, bool, error) {
+	if errOut == nil {
+		errOut = os.Stderr
+	}
 	deadline := messageWaitClock().Add(timeout)
 	interval := messageWaitInitialInterval
 	var lastStatus *hubclient.MessageDeliveryStatus
+	var lastRetryNotice time.Time
 
 	for {
 		remaining := deadline.Sub(messageWaitClock())
@@ -305,12 +311,17 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 			if isTerminalDeliveryPollError(err) {
 				return nil, false, formatMessageStatusError(err)
 			}
-			remaining = deadline.Sub(messageWaitClock())
+			now := messageWaitClock()
+			remaining = deadline.Sub(now)
 			if remaining <= 0 {
 				if lastStatus != nil {
 					return lastStatus, true, nil
 				}
 				return nil, false, formatMessageStatusError(err)
+			}
+			if lastRetryNotice.IsZero() || now.Sub(lastRetryNotice) >= messageWaitRetryNoticeInterval {
+				_, _ = fmt.Fprintf(errOut, "Hub unreachable, retrying until %s: %v\n", clitime.Format(deadline, clitime.Clock), err)
+				lastRetryNotice = now
 			}
 			if serr := sleepAndBackoff(ctx, &interval, remaining); serr != nil {
 				return nil, false, serr

@@ -107,7 +107,7 @@ func finishMessageSend(hubCtx *HubContext, messageID string, jsonPayload any, em
 	if messageID == "" {
 		waitErr = fmt.Errorf("cannot wait for delivery: Hub did not return a message ID")
 	} else {
-		st, timedOut, waitErr = waitForMessageDelivery(activeMessageWaitContext(), hubCtx.Client, messageID, msgWaitDuration)
+		st, timedOut, waitErr = waitForMessageDelivery(activeMessageWaitContext(), hubCtx.Client, messageID, msgWaitDuration, os.Stderr)
 	}
 
 	if isJSONOutput() {
