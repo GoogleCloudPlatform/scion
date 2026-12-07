@@ -93,6 +93,18 @@ func newSCIMTestFixtureWithStore(t *testing.T, s store.Store, mutCfg func(*Serve
 	t.Cleanup(func() { ev.Close() })
 	srv.SetEventPublisher(ev)
 
+	// Persist configured access lists (admin_emails, authorized_domains) in
+	// hub_settings before OperationalSettings initializes/refreshes, since
+	// ApplySnapshot on DB tier is strictly DB-authoritative.
+	if len(cfg.AdminEmails) > 0 || len(cfg.AuthorizedDomains) > 0 {
+		accessDoc, err := json.Marshal(opsettings.AccessSettings{
+			AdminEmails:       cfg.AdminEmails,
+			AuthorizedDomains: cfg.AuthorizedDomains,
+		})
+		require.NoError(t, err)
+		_, err = st.UpsertHubSetting(context.Background(), "access", accessDoc, "seed", -1, "seeded")
+		require.NoError(t, err)
+	}
 	enableSCIMExperimentOnStore(t, srv, st)
 	sink := attachSCIMCaptureSink(t, srv)
 	// Also persist scim enabled=true in DB settings so OperationalSettings snapshot stays enabled.

@@ -38,37 +38,41 @@ const authorizedDomainsPinnedReason = "Saved; a deployment setting on this Hub p
 const authorizedDomainsLockoutMessage = "This authorized_domains list would refuse sign-in for your account. " +
 	"Include your email domain, or add your email to admin_emails."
 
-// snapshotPinsAuthorizedDomains reports whether a SCION_SERVER_* variable
-// on this node pins authorized_domains, so a DB-backed snapshot's value
-// does not apply (ptone/scion#6000). File snapshots already fold the
-// variable into their value.
-func snapshotPinsAuthorizedDomains(snap Layer1Snapshot) bool {
-	return snap.FromOperationalSettings && slices.Contains(snap.EnvOverrides, authorizedDomainsKey)
-}
-
 // authorizedDomainsForSnapshot returns the authorized domain list the hub
-// runs with for snap (ptone/scion#6000). startup is the list the hub
-// started with (settings.yaml and SCION_SERVER_*).
-//
-// Precedence on a DB-backed hub: a SCION_SERVER_* pin on this node, then
-// the saved value, then settings.yaml and the seed. A DB-backed snapshot
-// with an empty list (cleared, or never set in the stored access row; a
-// cleared list is stored without the key) uses the startup value, so a
-// save never allows more domains than the deployment does. A file
-// snapshot is the loaded configuration and applies as it is.
+// runs with for snap. Domains come solely from the snapshot (which already
+// falls back to seed bootstrap when the DB access row is absent).
 //
 // The list is applied as loaded (copied, not otherwise normalised), as at
 // startup: the matcher lowercases both sides, and dropping blank entries
 // could turn a list that matches nothing into an empty one, which allows
 // every domain.
-func authorizedDomainsForSnapshot(snap Layer1Snapshot, startup []string) []string {
-	if !snap.FromOperationalSettings {
-		return slices.Clone(snap.AuthorizedDomains)
-	}
-	if snapshotPinsAuthorizedDomains(snap) || len(snap.AuthorizedDomains) == 0 {
-		return slices.Clone(startup)
-	}
+func authorizedDomainsForSnapshot(snap Layer1Snapshot) []string {
 	return slices.Clone(snap.AuthorizedDomains)
+}
+
+// LogAuthorizedDomains logs one startup INFO record naming the effective source
+// and value of server.auth.authorized_domains.
+func (s *Server) LogAuthorizedDomains(snap Layer1Snapshot) {
+	source := "default"
+	if ops := s.GetOperationalSettings(); ops != nil {
+		ops.mu.RLock()
+		if st, ok := ops.cache["access"]; ok {
+			if st.Origin != "" {
+				source = st.Origin
+			} else {
+				source = "managed"
+			}
+		} else if len(snap.AuthorizedDomains) > 0 {
+			source = "seed"
+		}
+		ops.mu.RUnlock()
+	} else if len(snap.AuthorizedDomains) > 0 {
+		source = "file"
+	}
+	slog.Info("Hub authorized_domains in effect",
+		"source", source,
+		"authorized_domains", snap.AuthorizedDomains,
+		"count", len(snap.AuthorizedDomains))
 }
 
 // sameDomainSet reports whether two domain lists hold the same entries,
@@ -100,12 +104,8 @@ func (s *Server) WarnAuthorizedDomainsDrift(snap Layer1Snapshot) {
 	if sameDomainSet(snap.AuthorizedDomains, startup) {
 		return
 	}
-	winner := "saved"
-	if snapshotPinsAuthorizedDomains(snap) {
-		winner = "deployment_pin"
-	}
 	slog.Warn("authorized_domains: the saved value differs from the deployment value",
-		"in_effect", winner,
+		"in_effect", "saved",
 		"saved_count", len(snap.AuthorizedDomains),
 		"deployment_count", len(startup))
 }
@@ -133,46 +133,26 @@ func authorizedDomainsLockout(email string, domains, admins []string) bool {
 // accessListsAfterDBSave returns the authorized domains and admin emails a
 // DB-backed hub applies after saving the access document merged (the
 // request merged on the stored row), worked out as ApplySnapshot does:
-// domains from authorizedDomainsForSnapshot (a pin on this node, else the
-// saved list, else the startup value), and admin_emails from the saved
-// list, else the running one (ApplySnapshot keeps the running list when
-// the saved one is empty).
-func (s *Server) accessListsAfterDBSave(merged opsettings.AccessSettings, pinned bool) (domains, admins []string) {
-	s.mu.RLock()
-	startup := slices.Clone(s.startupLayer1.AuthorizedDomains)
-	running := slices.Clone(s.config.AdminEmails)
-	s.mu.RUnlock()
+// both domains and admin_emails come directly from the merged DB document.
+func (s *Server) accessListsAfterDBSave(merged opsettings.AccessSettings, _ bool) (domains, admins []string) {
 	snap := Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: merged.AuthorizedDomains}
-	if pinned {
-		snap.EnvOverrides = []string{authorizedDomainsKey}
-	}
-	domains = authorizedDomainsForSnapshot(snap, startup)
-	admins = running
-	if len(merged.AdminEmails) > 0 {
-		admins = config.SanitizeEmailList(merged.AdminEmails)
-	}
+	domains = authorizedDomainsForSnapshot(snap)
+	admins = config.SanitizeEmailList(merged.AdminEmails)
 	return domains, admins
 }
 
 // accessListsAfterFileSave returns the authorized domains and admin emails
 // a file-mode hub applies after a save that sends the given values
 // (sentDomains/sentAdmins report whether each key was sent). An unsent key
-// keeps the loaded value, which is the running one. When a SCION_SERVER_*
-// variable sets authorized_domains, the reloaded configuration keeps the
-// variable's value, the startup one. An empty admin_emails keeps the
-// running list, as ApplySnapshot does.
-func (s *Server) accessListsAfterFileSave(domainsSent bool, sentDomains []string, adminsSent bool, sentAdmins []string, pinned bool) (domains, admins []string) {
+// keeps the loaded value, which is the running one.
+func (s *Server) accessListsAfterFileSave(domainsSent bool, sentDomains []string, adminsSent bool, sentAdmins []string, _ bool) (domains, admins []string) {
 	s.mu.RLock()
-	startup := slices.Clone(s.startupLayer1.AuthorizedDomains)
 	runningDomains := slices.Clone(s.config.AuthorizedDomains)
 	running := slices.Clone(s.config.AdminEmails)
 	s.mu.RUnlock()
-	switch {
-	case pinned:
-		domains = startup
-	case domainsSent:
+	if domainsSent {
 		domains = slices.Clone(sentDomains)
-	default:
+	} else {
 		domains = runningDomains
 	}
 	admins = running
@@ -216,8 +196,7 @@ func (s *Server) rejectFileAccessLockout(w http.ResponseWriter, r *http.Request,
 	serverFP := top.nestedPresence("server")
 	domainsSent := serverFP.nestedPresence("auth").has("authorized_domains")
 	adminsSent := serverFP.nestedPresence("hub").has("admin_emails")
-	pinned := config.LoadEnvKoanf().Exists(authorizedDomainsKey)
-	if !adminsSent && (!domainsSent || pinned) {
+	if !adminsSent && !domainsSent {
 		return false
 	}
 	var sentDomains, sentAdmins []string
@@ -231,7 +210,7 @@ func (s *Server) rejectFileAccessLockout(w http.ResponseWriter, r *http.Request,
 	if caller := GetUserIdentityFromContext(r.Context()); caller != nil {
 		email = caller.Email()
 	}
-	domains, admins := s.accessListsAfterFileSave(domainsSent, sentDomains, adminsSent, sentAdmins, pinned)
+	domains, admins := s.accessListsAfterFileSave(domainsSent, sentDomains, adminsSent, sentAdmins, false)
 	return s.rejectAuthorizedDomainsLockout(r.Context(), w, email, domains, admins)
 }
 
@@ -271,12 +250,5 @@ func (s *Server) rejectAccessResetLockout(ctx context.Context, w http.ResponseWr
 		email = caller.Email()
 	}
 	domains, admins := s.accessListsAfterDBSave(boot, false)
-	if s.rejectAuthorizedDomainsLockout(ctx, w, email, domains, admins) {
-		return true
-	}
-	if slices.Contains(ops.EnvOverriddenKeys(), authorizedDomainsKey) {
-		domains, admins = s.accessListsAfterDBSave(boot, true)
-		return s.rejectAuthorizedDomainsLockout(ctx, w, email, domains, admins)
-	}
-	return false
+	return s.rejectAuthorizedDomainsLockout(ctx, w, email, domains, admins)
 }

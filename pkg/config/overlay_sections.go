@@ -179,7 +179,14 @@ func bootstrapSection(k *koanf.Koanf, section string, out any) bool {
 // seed material never carries them. The server and the rebuild preflight both
 // use it.
 func LoadServerSeedBootstrapKoanf(serverConfigPath string, profileTimezones []LegacyProfileTimezone) *koanf.Koanf {
-	k := loadBootstrapKoanf(serverConfigPath, true, true)
+	return LoadServerSeedBootstrapKoanfWithAdminEmails(serverConfigPath, profileTimezones, nil)
+}
+
+// LoadServerSeedBootstrapKoanfWithAdminEmails is LoadServerSeedBootstrapKoanf
+// with optional --admin-emails CLI seed input merged directly above
+// SCION_SEED_* and below settings.yaml / --config.
+func LoadServerSeedBootstrapKoanfWithAdminEmails(serverConfigPath string, profileTimezones []LegacyProfileTimezone, seedAdminEmails []string) *koanf.Koanf {
+	k := loadBootstrapKoanfWithSeedAdminEmails(serverConfigPath, true, true, seedAdminEmails)
 	DeleteLegacyProfileTimezones(k, profileTimezones)
 	return k
 }

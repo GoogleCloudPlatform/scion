@@ -53,12 +53,6 @@ hub:
   # default.
   webPort: 9090
 
-  # The two variables configmap-env.yaml emits conditionally. In every other
-  # permutation the `with` blocks are false, so neither name appears in any
-  # golden and neither is on any check's radar.
-  adminMode: "false"
-  maintenanceMessage: "Scheduled maintenance window: Sunday 02:00 UTC."
-
   # The env append path. No other permutation renders a container-level `env`
   # entry at all, so the whole of it - including the interaction with the
   # ConfigMap's envFrom - is untested by the goldens without this.

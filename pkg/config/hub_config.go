@@ -2861,6 +2861,10 @@ func LoadFileOnlyKoanf(configPath string) *koanf.Koanf {
 //
 // SCION_SERVER_* is never merged into the seed bootstrap.
 func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.Koanf {
+	return loadBootstrapKoanfWithSeedAdminEmails(configPath, withSeed, withDefaults, nil)
+}
+
+func loadBootstrapKoanfWithSeedAdminEmails(configPath string, withSeed, withDefaults bool, seedAdminEmails []string) *koanf.Koanf {
 	k := koanf.New(".")
 	if withDefaults {
 		loadBootstrapDefaults(k)
@@ -2870,6 +2874,13 @@ func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.K
 	if withSeed {
 		seedK := LoadSeedEnvKoanf()
 		_ = k.Merge(seedK)
+		// 2b. --admin-emails CLI flag (D4a): merged directly above SCION_SEED_*
+		// and below settings.yaml / --config so it acts as a seed input only.
+		if cleaned := SanitizeEmailList(seedAdminEmails); len(cleaned) > 0 {
+			_ = k.Load(confmap.Provider(map[string]interface{}{
+				"server.hub.admin_emails": cleaned,
+			}, "."), nil)
+		}
 	}
 
 	// 3. settings.yaml (+ legacy server.yaml).

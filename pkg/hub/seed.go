@@ -650,15 +650,16 @@ func projectVisitorPermissionIDs() []string {
 // authorization decisions route through the AK1 kernel using role
 // bindings — no legacy policy seeding is needed.
 func seedDefaultGroupsAndBindings(ctx context.Context, s store.Store) {
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, s, "", false)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, s, "", false, false)
 }
 
 // seedDefaultGroupsAndBindingsWithDefaultRole creates the canonical hub-members
 // group if missing, migrates any legacy per-user SystemDefaultRoleCreatedBy
-// bindings back to hub-members membership, and reconciles the hub-members
-// group's system-scope role binding to match defaultRole (falling back to
-// hub-member with a warning when custom default role resolution fails).
-func seedDefaultGroupsAndBindingsWithDefaultRole(ctx context.Context, s store.Store, defaultRole string, customEnabled bool) {
+// bindings back to hub-members membership, and (unless deferRoleBinding is
+// true) reconciles the hub-members group's system-scope role binding to match
+// defaultRole (falling back to hub-member with a warning when custom default
+// role resolution fails).
+func seedDefaultGroupsAndBindingsWithDefaultRole(ctx context.Context, s store.Store, defaultRole string, customEnabled, deferRoleBinding bool) {
 	// 1. Create hub-members group (skip if already exists)
 	group, err := s.GetGroupBySlug(ctx, "hub-members")
 	if err != nil {
@@ -687,8 +688,12 @@ func seedDefaultGroupsAndBindingsWithDefaultRole(ctx context.Context, s store.St
 
 	// 3. Ensure the hub-members group holds exactly one system-scope RoleBinding
 	// matching the effective default_user_role (custom role when enabled and
-	// eligible, otherwise built-in hub-member).
-	seedHubMemberRoleBinding(ctx, s, group.ID, defaultRole, customEnabled)
+	// eligible, otherwise built-in hub-member). Skipped when deferRoleBinding is
+	// true so ReconcileStartupAdminBindings after ApplySnapshot is the single
+	// startup writer on DB tier.
+	if !deferRoleBinding {
+		seedHubMemberRoleBinding(ctx, s, group.ID, defaultRole, customEnabled)
+	}
 }
 
 // seedHubMemberRoleBinding reconciles the hub-members group's system-scoped

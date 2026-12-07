@@ -194,13 +194,6 @@ hub:
   # targets.
   webPort: 8080
 
-  # Optional. Truthy values are "true", "1" and "yes". Read by a literal
-  # os.Getenv, so no name mapper stands between this value and the hub's.
-  adminMode: ""
-
-  # Optional. Banner text shown to users. Empty means no banner.
-  maintenanceMessage: ""
-
   # Extra environment variables for the hub container, as a list of Kubernetes
   # EnvVar objects.
   #

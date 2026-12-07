@@ -157,10 +157,6 @@ data:
   # go back to false in the same change - tests/chart-integrity.sh section E
   # asserts exactly that pairing, in both directions.
   SCION_REQUIRE_STABLE_SIGNING_KEY: "false"
-
-  # Truthy values are true, 1 and yes.
-  SCION_SERVER_ADMIN_MODE: "false"
-  SCION_SERVER_MAINTENANCE_MESSAGE: "Scheduled maintenance window: Sunday 02:00 UTC."
 ---
 # Source: scion-hub/templates/rbac-clusterrole.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -275,7 +271,7 @@ spec:
         team: platform
       annotations:
         scion.io/hub-id: "ci-varied"
-        checksum/env-config: 4769406357584f47a7d9dc65774946b58e075069d1cf6f71579ae011b94297fc
+        checksum/env-config: 14944c83819b7d8576cd6593e78529e9a0acccfbdb6a0095cf28efb662fd1b85
         checksum/settings: 3b4698e3f01a90cb71a8ddfbaf450878fde18110ca3d5c6152e462f73f6117b0
     spec:
       serviceAccountName: scion-scion-hub

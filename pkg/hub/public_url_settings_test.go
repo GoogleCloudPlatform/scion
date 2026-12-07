@@ -223,7 +223,7 @@ func newManagedPublicURLServer(t *testing.T, bootURL, savedURL, pin string) (*Se
 	if pin != "" {
 		source = "env"
 	}
-	srv.config.HubEndpoints = &HubEndpoints{Operator: bootURL, OperatorSource: source, Pin: pin, Public: bootURL, PublicSource: source}
+	srv.config.HubEndpoints = &HubEndpoints{Operator: bootURL, OperatorSource: source, Public: bootURL, PublicSource: source}
 	srv.SetOperationalSettings(ops)
 	return srv, ops
 }

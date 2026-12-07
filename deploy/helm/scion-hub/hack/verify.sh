@@ -281,7 +281,12 @@ NO_RENDERED_SETTINGS=(existing-secret)
 # 10 -> 1s, full-manifest separate relay pod 45 -> 35s / 60 -> 50s,
 # relay.extraEnv SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE override, and
 # assertRelayExtraEnv still rejecting other SCION_SERVER_HUB_CONDUIT_* vars).
-EXPECTED_TOTAL=385
+# 385 -> 384 for ptone/scion#11139 (Phase 2): removed hub.adminMode and
+# hub.maintenanceMessage (-2 shadow checks for SCION_SERVER_ADMIN_MODE and
+# SCION_SERVER_MAINTENANCE_MESSAGE, -1 extraEnv acceptance check for
+# SCION_SERVER_ADMIN_MODE, +2 rejection checks for hub.adminMode and
+# hub.maintenanceMessage).
+EXPECTED_TOTAL=384
 
 failures=0
 assertions=0
@@ -914,11 +919,10 @@ mapfile -t shadow_names < <(
 # it. The pod-name-default step below pins both halves of that.
 #
 # Vacuity guard, and the number is deliberate: HOME, KUBECONFIG,
-# SCION_SERVER_BASE_URL, SCION_REQUIRE_STABLE_SIGNING_KEY,
-# SCION_SERVER_ADMIN_MODE, SCION_SERVER_MAINTENANCE_MESSAGE, POD_NAMESPACE.
+# SCION_SERVER_BASE_URL, SCION_REQUIRE_STABLE_SIGNING_KEY, POD_NAMESPACE.
 # An extraction that silently returned two names would leave this whole step
 # reporting success on nothing.
-if [[ ${#shadow_names[@]} -lt 7 ]]; then
+if [[ ${#shadow_names[@]} -lt 5 ]]; then
   fail "only ${#shadow_names[@]} environment variable names were extracted from the rendered chart (${shadow_names[*]:-none}) - the shadow checks below would be testing almost nothing"
 else
   pass "extracted ${#shadow_names[@]} chart-set environment variables to check the guard against"
@@ -944,19 +948,20 @@ SHADOWTRY
     printf '          %s\n' "$(tr '\n' ' ' <<<"$out" | cut -c1-200)"
   fi
 done
-# The twin for the conditional half. When the chart does NOT emit
-# SCION_SERVER_ADMIN_MODE - hub.adminMode unset, which is the default - there is
-# nothing to shadow and the name must be accepted. This is what distinguishes a
-# derived list from a hardcoded one: a hardcoded list rejects it in both cases,
-# and the rejection in the second case is a refusal with nothing behind it.
-if "$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
-    "${BASE[@]}" \
-    --set 'hub.extraEnv[0].name=SCION_SERVER_ADMIN_MODE' \
-    --set-string 'hub.extraEnv[0].value=true' >/dev/null 2>&1; then
-  pass "hub.extraEnv accepts SCION_SERVER_ADMIN_MODE when the chart emits no such variable"
-else
-  fail "hub.extraEnv rejected SCION_SERVER_ADMIN_MODE with hub.adminMode unset - the guard is matching a remembered name rather than what the chart actually emits"
-fi
+# Removed maintenance values: setting hub.adminMode or hub.maintenanceMessage
+# must fail chart rendering with a pointer to Admin → Maintenance in the Web UI.
+for removed_maint_key in "hub.adminMode=true" "hub.maintenanceMessage=down"; do
+  if out=$("$HELM" template "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" \
+      "${BASE[@]}" \
+      --set-string "$removed_maint_key" 2>&1); then
+    fail "chart accepted removed key $removed_maint_key"
+  elif grep -qF "Admin → Maintenance" <<<"$out"; then
+    pass "chart rejects removed key $removed_maint_key with Web UI guidance"
+  else
+    fail "chart rejected $removed_maint_key without pointing to Admin → Maintenance"
+    printf '          %s\n' "$(tr '\n' ' ' <<<"$out" | cut -c1-200)"
+  fi
+done
 
 # --------------------------------------------------------------------------
 step "pod-name-default: POD_NAME comes from the pod unless hub.extraEnv sets it"

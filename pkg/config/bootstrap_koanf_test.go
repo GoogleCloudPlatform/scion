@@ -288,6 +288,40 @@ server:
 	}
 }
 
+// TestLoadServerSeedBootstrapKoanfWithAdminEmails_SeedPrecedence verifies D4(a):
+// --admin-emails merges directly above SCION_SEED_* and below settings.yaml.
+func TestLoadServerSeedBootstrapKoanfWithAdminEmails_SeedPrecedence(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	scionDir := filepath.Join(tmpDir, ".scion")
+	if err := os.MkdirAll(scionDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	t.Setenv("SCION_SEED_SERVER_HUB_ADMINEMAILS", "seed@example.com")
+
+	// 1. Flag beats SCION_SEED_* when settings.yaml does not set admin_emails.
+	k1 := LoadServerSeedBootstrapKoanfWithAdminEmails("", nil, []string{"Flag@Example.com"})
+	if got := k1.Strings("server.hub.admin_emails"); len(got) != 1 || got[0] != "flag@example.com" {
+		t.Fatalf("--admin-emails should beat SCION_SEED_*: got %v, want [flag@example.com]", got)
+	}
+
+	// 2. settings.yaml beats --admin-emails.
+	settingsContent := `schema_version: "1"
+server:
+  hub:
+    admin_emails:
+      - yaml@example.com
+`
+	if err := os.WriteFile(filepath.Join(scionDir, "settings.yaml"), []byte(settingsContent), 0644); err != nil {
+		t.Fatalf("write settings.yaml: %v", err)
+	}
+	k2 := LoadServerSeedBootstrapKoanfWithAdminEmails("", nil, []string{"flag@example.com"})
+	if got := k2.Strings("server.hub.admin_emails"); len(got) != 1 || got[0] != "yaml@example.com" {
+		t.Fatalf("settings.yaml should beat --admin-emails: got %v, want [yaml@example.com]", got)
+	}
+}
+
 // TestLoadServerSeedBootstrapKoanf_ServerDoesNotOverrideYaml verifies that
 // SCION_SERVER_* is excluded from the seed bootstrap merge.
 func TestLoadServerSeedBootstrapKoanf_ServerDoesNotOverrideYaml(t *testing.T) {

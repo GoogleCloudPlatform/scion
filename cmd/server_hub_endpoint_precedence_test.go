@@ -41,9 +41,9 @@ func setServerEndpointFlags(t *testing.T, hubOn, webOn bool, port int, baseURL s
 // endpoint order flag > environment > file (ptone/scion#5362) end to end:
 // the server config is loaded from settings.yaml and the environment as at
 // startup, then the endpoint in effect is resolved against a value stored
-// in the settings database. It checks the source label, the pin, the
-// endpoint in effect and the OIDC issuer and transport audience defaults
-// derived from it.
+// in the settings database (which wins over the operator endpoint). It checks
+// the source label, the endpoint in effect, and the OIDC issuer and transport
+// audience defaults derived from it.
 func TestResolveHubEndpointFrom_OperatorPrecedence(t *testing.T) {
 	const (
 		fileURL    = "https://file.example.com"
@@ -59,44 +59,44 @@ func TestResolveHubEndpointFrom_OperatorPrecedence(t *testing.T) {
 		envBase, flag, db   string
 		wantOperator        string
 		wantSource          hubEndpointSource
-		wantLabel, wantPin  string
+		wantLabel           string
 		wantPublic, wantPub string // endpoint in effect and its source
 	}{
 		{name: "file only", file: fileURL,
-			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "file", wantPin: "",
+			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "file",
 			wantPublic: fileURL, wantPub: "file"},
 		{name: "file, database value replaces it", file: fileURL, db: dbURL,
-			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "file", wantPin: "",
+			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "file",
 			wantPublic: dbURL, wantPub: "database"},
 		{name: "flag outranks file", file: fileURL, flag: flagURL,
-			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag", wantPin: "--base-url",
+			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag",
 			wantPublic: flagURL, wantPub: "flag"},
-		{name: "flag outranks file and pins against the database", file: fileURL, flag: flagURL, db: dbURL,
-			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag", wantPin: "--base-url",
-			wantPublic: flagURL, wantPub: "flag"},
+		{name: "flag outranks file, database value still wins", file: fileURL, flag: flagURL, db: dbURL,
+			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag",
+			wantPublic: dbURL, wantPub: "database"},
 		{name: "flag trailing slash trimmed", file: fileURL, flag: flagURL + "/",
-			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag", wantPin: "--base-url",
+			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag",
 			wantPublic: flagURL, wantPub: "flag"},
-		{name: "SCION_SERVER_BASE_URL outranks file", file: fileURL, envBase: envBaseURL, db: dbURL,
-			wantOperator: envBaseURL, wantSource: hubEndpointSourceBaseURLEnv, wantLabel: "env", wantPin: "SCION_SERVER_BASE_URL",
-			wantPublic: envBaseURL, wantPub: "env"},
-		{name: "SCION_SERVER_HUB_ENDPOINT ignored by LoadGlobalConfig (file stays)", file: fileURL, envHub: envHubURL, db: dbURL,
-			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "env", wantPin: "SCION_SERVER_HUB_ENDPOINT",
-			wantPublic: fileURL, wantPub: "env"},
+		{name: "SCION_SERVER_BASE_URL outranks file, database value still wins", file: fileURL, envBase: envBaseURL, db: dbURL,
+			wantOperator: envBaseURL, wantSource: hubEndpointSourceBaseURLEnv, wantLabel: "env",
+			wantPublic: dbURL, wantPub: "database"},
+		{name: "SCION_SERVER_HUB_ENDPOINT ignored by LoadGlobalConfig (file stays, database wins)", file: fileURL, envHub: envHubURL, db: dbURL,
+			wantOperator: fileURL, wantSource: hubEndpointSourceConfig, wantLabel: "env",
+			wantPublic: dbURL, wantPub: "database"},
 		{name: "SCION_SERVER_BASE_URL wins over ignored SCION_SERVER_HUB_ENDPOINT", envHub: envHubURL, envBase: envBaseURL,
-			wantOperator: envBaseURL, wantSource: hubEndpointSourceBaseURLEnv, wantLabel: "env", wantPin: "SCION_SERVER_HUB_ENDPOINT",
+			wantOperator: envBaseURL, wantSource: hubEndpointSourceBaseURLEnv, wantLabel: "env",
 			wantPublic: envBaseURL, wantPub: "env"},
-		{name: "flag outranks SCION_SERVER_HUB_ENDPOINT", envHub: envHubURL, flag: flagURL, db: dbURL,
-			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag", wantPin: "--base-url",
-			wantPublic: flagURL, wantPub: "flag"},
-		{name: "flag outranks every other input", file: fileURL, envHub: envHubURL, envBase: envBaseURL, flag: flagURL, db: dbURL,
-			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag", wantPin: "--base-url",
-			wantPublic: flagURL, wantPub: "flag"},
+		{name: "flag outranks SCION_SERVER_HUB_ENDPOINT, database value still wins", envHub: envHubURL, flag: flagURL, db: dbURL,
+			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag",
+			wantPublic: dbURL, wantPub: "database"},
+		{name: "flag outranks every operator input, database value still wins", file: fileURL, envHub: envHubURL, envBase: envBaseURL, flag: flagURL, db: dbURL,
+			wantOperator: flagURL, wantSource: hubEndpointSourceBaseURLFlag, wantLabel: "flag",
+			wantPublic: dbURL, wantPub: "database"},
 		{name: "workstation default: nothing configured, the localhost fallback is in effect",
-			wantOperator: localURL, wantSource: hubEndpointSourceLocalhost, wantLabel: "localhost", wantPin: "",
+			wantOperator: localURL, wantSource: hubEndpointSourceLocalhost, wantLabel: "localhost",
 			wantPublic: localURL, wantPub: "localhost"},
 		{name: "no operator value, database value replaces the localhost fallback", db: dbURL,
-			wantOperator: localURL, wantSource: hubEndpointSourceLocalhost, wantLabel: "localhost", wantPin: "",
+			wantOperator: localURL, wantSource: hubEndpointSourceLocalhost, wantLabel: "localhost",
 			wantPublic: dbURL, wantPub: "database"},
 	}
 	for _, tt := range tests {
@@ -127,7 +127,6 @@ func TestResolveHubEndpointFrom_OperatorPrecedence(t *testing.T) {
 			}
 			e, err := resolveHubEndpoints(context.Background(), st, op)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantPin, e.Pin, "pin")
 			assert.Equal(t, tt.wantPublic, e.Public, "endpoint in effect")
 			assert.Equal(t, tt.wantPub, e.PublicSource, "source of the endpoint in effect")
 			assert.Equal(t, tt.wantPublic, e.For(hub.HubEndpointForOIDCIssuer), "OIDC issuer default")

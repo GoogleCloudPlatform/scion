@@ -31,15 +31,12 @@ import (
 
 // The hub resolves two endpoint values at startup (ptone/scion#3905):
 //
-//   - The operator endpoint: resolved from the environment, startup flags
-//     and settings.yaml, with the existing fallbacks (ServerConfig.HubEndpoint).
-//     The settings database is never consulted for it.
-//   - The public endpoint: server.hub.public_url resolved with operator pins
-//     first, then the settings database, then settings.yaml. When any operator
-//     pin is set (SCION_SERVER_HUB_ENDPOINT, --base-url or
-//     SCION_SERVER_BASE_URL) it is the operator endpoint. Otherwise a valid
-//     value saved in the settings database wins, and with none it is the
-//     operator endpoint.
+//   - The operator endpoint: resolved from the environment (SCION_SERVER_BASE_URL),
+//     startup flags (--base-url) and settings.yaml, with the existing fallbacks
+//     (ServerConfig.HubEndpoint). The settings database is never consulted for it.
+//   - The public endpoint: server.hub.public_url resolved from the settings
+//     database first when a valid value is saved, falling back to the operator
+//     endpoint as a Layer-0 default beneath the database value.
 //
 // hubEndpointUses decides which of the two each use gets.
 
@@ -139,10 +136,6 @@ type HubEndpoints struct {
 	// "file", or a fallback label ("settings", "iap-audience",
 	// "localhost").
 	OperatorSource string
-	// Pin names the operator setting that pins the public endpoint
-	// (SCION_SERVER_HUB_ENDPOINT, SCION_SERVER_BASE_URL or --base-url), or
-	// "" when none is set.
-	Pin string
 	// Public is the public endpoint.
 	Public string
 	// PublicSource is HubEndpointSourceDatabase when the database value
@@ -197,7 +190,7 @@ func hubEndpointsFromConfig(cfg ServerConfig) HubEndpoints {
 }
 
 // ResolveHubEndpoints computes the public endpoint from the operator
-// endpoint fields of base (Operator, OperatorSource, Pin) and dbValue, the
+// endpoint fields of base (Operator, OperatorSource) and dbValue, the
 // server.hub.public_url stored in the settings database ("" when none), and
 // logs the result: one line for each endpoint, plus a line when the database
 // value replaces a settings.yaml value. An invalid database value is logged
@@ -213,11 +206,6 @@ func ResolveHubEndpoints(base HubEndpoints, dbValue string, logger *slog.Logger)
 
 	switch {
 	case dbValue == "":
-	case base.Pin != "":
-		if !samePublicURL(dbValue, base.Operator) {
-			logger.Info("Hub public URL saved in the settings database is not used: an operator setting pins the hub endpoint",
-				"pinned_by", base.Pin)
-		}
 	case samePublicURL(dbValue, base.Operator):
 		// The stored value is the operator value (for example a row seeded
 		// from settings.yaml); it is not an override.
@@ -239,9 +227,6 @@ func ResolveHubEndpoints(base HubEndpoints, dbValue string, logger *slog.Logger)
 	opAttrs := []any{"source", e.OperatorSource, "endpoint", e.Operator}
 	logger.Info("Hub operator endpoint (environment, flags and settings.yaml)", opAttrs...)
 	pubAttrs := []any{"source", e.PublicSource, "endpoint", e.Public}
-	if e.Pin != "" {
-		pubAttrs = append(pubAttrs, "pinned_by", e.Pin)
-	}
 	logger.Info("Hub endpoint in effect", pubAttrs...)
 	return e
 }

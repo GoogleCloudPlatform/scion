@@ -2088,8 +2088,16 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	}
 
 	// Admin emails — sanitize (TrimSpace + ToLower, drop empties) to match
-	// the normalization the user store applies (D11-fix).
-	if len(snap.AdminEmails) > 0 {
+	// the normalization the user store applies (D11-fix). On DB tier, always
+	// assign snap.AdminEmails even when empty (never fall back to the startup
+	// list).
+	if snap.FromOperationalSettings {
+		sanitized := config.SanitizeEmailList(snap.AdminEmails)
+		if !slices.Equal(s.config.AdminEmails, sanitized) {
+			applied = append(applied, "admin_emails")
+		}
+		s.config.AdminEmails = sanitized
+	} else if len(snap.AdminEmails) > 0 {
 		s.config.AdminEmails = config.SanitizeEmailList(snap.AdminEmails)
 		applied = append(applied, "admin_emails")
 	}
@@ -2192,10 +2200,9 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		applied = append(applied, gcpIAMSection)
 	}
 
-	// Authorized domains (ptone/scion#6000): a SCION_SERVER_* pin on this
-	// node, then the saved list, then the startup value
-	// (authorizedDomainsForSnapshot).
-	domains := authorizedDomainsForSnapshot(snap, s.startupLayer1.AuthorizedDomains)
+	// Authorized domains: snapshot only (DB row, else seed bootstrap when
+	// absent).
+	domains := authorizedDomainsForSnapshot(snap)
 	if !slices.Equal(s.config.AuthorizedDomains, domains) {
 		applied = append(applied, "authorized_domains")
 	}
@@ -2718,23 +2725,7 @@ func ApplyMaintenanceFromSnapshot(s *Server, snap Layer1Snapshot) {
 	}
 	s.settingsApply.recordLocked(snap)
 
-	if s.maintenanceBreakGlass() {
-		_, msg := s.maintenance.State()
-		if snap.MaintenanceMessage != "" {
-			msg = snap.MaintenanceMessage
-		}
-		s.maintenance.Set(true, msg)
-		return
-	}
 	s.maintenance.Set(snap.AdminMode, snap.MaintenanceMessage)
-}
-
-// maintenanceBreakGlass reports whether a workstation hub was started in
-// admin mode (SCION_SERVER_ADMIN_MODE=true or settings.yaml admin_mode: true).
-// That startup state wins over a DB maintenance row; on hosted hubs the row
-// wins.
-func (s *Server) maintenanceBreakGlass() bool {
-	return s.workstation && s.config.AdminMode
 }
 
 // ProjectDefaultScratchpad returns whether the default scratchpad shared

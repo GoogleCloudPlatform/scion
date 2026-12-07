@@ -86,6 +86,14 @@ type Env struct {
 	// DB reads the hub database. Optional: a check that needs it and finds
 	// it nil cannot run.
 	DB ReadOnlyQueries
+	// Environ is the process environment to inspect (KEY=VALUE pairs). When
+	// nil, checks that inspect the environment fall back to os.Environ().
+	Environ []string
+	// Role is the server role (--role: "hub" or "relay"). Empty means "hub".
+	Role string
+	// HubDisabled reports a non-hub process (e.g. broker-only). When true or
+	// Role == "relay", Layer-1 SCION_SERVER_* checks warn instead of blocking.
+	HubDisabled bool
 }
 
 // ReportVersion is the version of Report. Adding optional fields keeps it;
@@ -127,6 +135,7 @@ func NewSettingsRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(BrokerPrivateStatePermissionsCheck())
 	r.Register(BrokerRetiredMarkersCheck())
+	r.Register(Layer1ServerEnvCheck())
 	r.Register(TransportProxyCheck())
 	return r
 }
