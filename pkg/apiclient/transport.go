@@ -63,10 +63,10 @@ func WithTimeout(d time.Duration) TransportOption {
 // WithRetry configures automatic retry behavior for Do: up to maxRetries
 // further attempts after a transport error or a 5xx response, waiting wait
 // between attempts. Retries are off by default (MaxRetries 0); negative
-// values also disable retries, without skipping the initial request. A retry
-// replays the whole request, body included, so only enable this for
-// transports whose Do callers are idempotent; DoNoRetry is never retried.
-// Pinning non-idempotent callers is tracked in ptone/scion#2955.
+// values also disable retries, without skipping the initial request. Only
+// idempotent HTTP methods (GET, HEAD, PUT, DELETE, OPTIONS) with rewindable
+// bodies are retried; non-idempotent methods such as POST and PATCH are
+// sent once, and DoNoRetry is never retried.
 func WithRetry(maxRetries int, wait time.Duration) TransportOption {
 	return func(t *Transport) {
 		t.MaxRetries = maxRetries
@@ -132,17 +132,19 @@ func requestTimeoutFrom(ctx context.Context) (time.Duration, bool) {
 // Handles retries, timeout, and wraps errors.
 //
 // With MaxRetries > 0 (WithRetry), a transport error or a 5xx response is
-// retried. Each retry re-sends the full request body, rewound from
-// req.GetBody (which http.NewRequest populates for *bytes.Reader,
-// *bytes.Buffer and *strings.Reader bodies). A request whose body cannot be
-// rewound (non-empty Body, nil GetBody) is sent exactly once: its first
-// response is returned as-is, and its first transport error is returned
-// wrapped as "request failed: %w".
+// retried for idempotent HTTP methods (GET, HEAD, PUT, DELETE, OPTIONS, or
+// empty method treated as GET). Non-idempotent methods (such as POST and
+// PATCH) are sent exactly once. Each retry re-sends the full request body,
+// rewound from req.GetBody (which http.NewRequest populates for
+// *bytes.Reader, *bytes.Buffer and *strings.Reader bodies). A request whose
+// body cannot be rewound (non-empty Body, nil GetBody) is sent exactly once:
+// its first response is returned as-is, and its first transport error is
+// returned wrapped as "request failed: %w".
 // Canceling ctx interrupts the wait between attempts and returns ctx.Err().
 //
-// A retry replays the request, so Do must only be used with retries enabled
-// for idempotent operations. Non-idempotent operations should use DoNoRetry
-// (or a *NoRetry helper such as PostNoRetry) instead.
+// Operations that must also never follow HTTP redirects (or idempotent
+// methods that must not be retried even when WithRetry is enabled) should
+// use DoNoRetry (or a *NoRetry helper such as PostNoRetry) instead.
 func (t *Transport) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
 	if err := t.prepare(req); err != nil {
 		return nil, err
@@ -156,7 +158,7 @@ func (t *Transport) Do(ctx context.Context, req *http.Request) (*http.Response, 
 	if d, ok := requestTimeoutFrom(ctx); ok {
 		client.Timeout = d
 	}
-	canRewind := bodyRewindable(req)
+	canRetry := isIdempotentMethod(req.Method) && bodyRewindable(req)
 	for i := 0; ; i++ {
 		if i > 0 {
 			timer := time.NewTimer(t.RetryWait)
@@ -183,7 +185,7 @@ func (t *Transport) Do(ctx context.Context, req *http.Request) (*http.Response, 
 		}
 
 		resp, err = client.Do(attempt)
-		retry := i < t.MaxRetries && canRewind
+		retry := i < t.MaxRetries && canRetry
 		if err != nil {
 			// Check if context was cancelled
 			if ctx.Err() != nil {
@@ -321,6 +323,17 @@ func (rt *redirectHopRoundTripper) CloseIdleConnections() {
 	}
 	if closer, ok := other.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
+	}
+}
+
+// isIdempotentMethod reports whether an HTTP method is safe to retry by
+// default. An empty method means GET in net/http.
+func isIdempotentMethod(method string) bool {
+	switch method {
+	case "", http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions:
+		return true
+	default:
+		return false
 	}
 }
 

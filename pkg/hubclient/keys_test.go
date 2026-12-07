@@ -235,12 +235,12 @@ func TestSendKeys_NoReplay_ConnectionLoss(t *testing.T) {
 		"connection loss must not be replayed even with WithRetry configured: expected exactly 1 RoundTrip call")
 }
 
-// TestSendKeys_ConnectionLoss_WouldBeRetried_IfRoutedThroughPost is
+// TestSendKeys_ConnectionLoss_WouldBeRetried_IfRoutedThroughIdempotentMethod is
 // TestSendKeys_NoReplay_ConnectionLoss's mutation control: the same
-// RoundTripper/assertion machinery, but going through the client's plain
-// (retrying) post path, proves the counting approach actually distinguishes
-// retried from not-retried — it must observe more than one call.
-func TestSendKeys_ConnectionLoss_WouldBeRetried_IfRoutedThroughPost(t *testing.T) {
+// RoundTripper/assertion machinery, going through an idempotent write (put),
+// proves the counting approach actually distinguishes retried from not-retried
+// — it must observe more than one call — while plain post stays single-attempt.
+func TestSendKeys_ConnectionLoss_WouldBeRetried_IfRoutedThroughIdempotentMethod(t *testing.T) {
 	rt := &countingErrorRoundTripper{err: errors.New("simulated connection refused")}
 	c, err := New("http://127.0.0.1:0",
 		WithHTTPClient(&http.Client{Transport: rt}),
@@ -248,10 +248,20 @@ func TestSendKeys_ConnectionLoss_WouldBeRetried_IfRoutedThroughPost(t *testing.T
 	require.NoError(t, err)
 	impl := c.(*client)
 
-	_, err = impl.post(context.Background(), "/api/v1/agents/agent-1/message", map[string]string{"message": "hi"}, nil)
+	_, err = impl.put(context.Background(), "/api/v1/agents/agent-1", map[string]string{"name": "agent-1"}, nil)
 	require.Error(t, err)
 	assert.EqualValues(t, 4, atomic.LoadInt32(&rt.calls),
-		"the retrying post path should make 4 RoundTrip calls (1 original + 3 retries), proving this counting approach would have caught a SendKeys-through-post mutation")
+		"the retrying idempotent put path should make 4 RoundTrip calls (1 original + 3 retries), proving this counting approach distinguishes retried from non-retried paths")
+
+	postRT := &countingErrorRoundTripper{err: errors.New("simulated connection refused")}
+	cPost, err := New("http://127.0.0.1:0",
+		WithHTTPClient(&http.Client{Transport: postRT}),
+		WithRetry(3, time.Millisecond))
+	require.NoError(t, err)
+	_, err = cPost.(*client).post(context.Background(), "/api/v1/agents/agent-1/message", map[string]string{"message": "hi"}, nil)
+	require.Error(t, err)
+	assert.EqualValues(t, 1, atomic.LoadInt32(&postRT.calls),
+		"plain post must stay single-attempt even with WithRetry configured")
 }
 
 // TestSendKeys_NoReplay_5xx proves a 5xx response is returned as-is on the
