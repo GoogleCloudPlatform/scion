@@ -584,6 +584,62 @@ func TestBrokerContainerHubConfig(t *testing.T) {
 	}
 }
 
+func TestBrokerContainerHubConfig_ForceHostNetworkEnvValues(t *testing.T) {
+	origEnableHub, origEnableWeb, origWebPort := enableHub, enableWeb, webPort
+	defer func() { enableHub, enableWeb, webPort = origEnableHub, origEnableWeb, origWebPort }()
+	enableHub, enableWeb, webPort = true, true, 8080
+
+	bridgeWant := containerHubEndpointResult{
+		Endpoint:                     "http://scion-hub.internal:8080",
+		ColocatedPublicHubEndpoint:   testIAPCloudRunURL,
+		ColocatedRuntimeHubEndpoints: iapTargets("http://scion-hub.internal:8080"),
+		HubListenPort:                8080,
+	}
+	hostWant := containerHubEndpointResult{
+		Endpoint:                     "http://host.docker.internal:8080",
+		ColocatedPublicHubEndpoint:   testIAPCloudRunURL,
+		ColocatedRuntimeHubEndpoints: iapTargets("http://host.docker.internal:8080"),
+		HubListenPort:                8080,
+	}
+
+	tests := []struct {
+		val        string
+		wantProbed bool
+		want       containerHubEndpointResult
+	}{
+		{"true", false, hostWant},
+		{"TRUE", false, hostWant},
+		{"1", false, hostWant},
+		{"yes", false, hostWant},
+		{"false", true, bridgeWant},
+		{"FALSE", true, bridgeWant},
+		{"0", true, bridgeWant},
+		{"no", true, bridgeWant},
+		{"off", true, bridgeWant},
+		{"", true, bridgeWant},
+		{"invalid", true, bridgeWant},
+	}
+
+	for _, tt := range tests {
+		t.Run("val="+tt.val, func(t *testing.T) {
+			t.Setenv(runtime.ForceHostNetworkEnvVar, tt.val)
+			probed := false
+			got := brokerContainerHubConfig(&config.GlobalConfig{}, brokerContainerHubParams{
+				RuntimeName:             "docker",
+				BrokerHubEndpoint:       "http://localhost:8080",
+				PublicHubEndpoint:       testIAPCloudRunURL,
+				PublicHubEndpointSource: hubEndpointSourceIAPAudience,
+				HostGatewayProbe: func() bool {
+					probed = true
+					return true
+				},
+			}, nil)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantProbed, probed, "host-gateway probe called")
+		})
+	}
+}
+
 func TestContainerHubEndpointResultApplyTo(t *testing.T) {
 	cfg := runtimebroker.ServerConfig{BrokerID: "keep"}
 	containerHubEndpointResult{

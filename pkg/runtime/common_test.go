@@ -2312,6 +2312,81 @@ func TestResolveHostNetworking(t *testing.T) {
 	}
 }
 
+func TestForceHostNetworking(t *testing.T) {
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv(ForceHostNetworkEnvVar, "")
+		if ForceHostNetworking() {
+			t.Error("ForceHostNetworking() = true for empty value, want false")
+		}
+	})
+
+	tests := []struct {
+		val  string
+		want bool
+	}{
+		{"true", true},
+		{"TRUE", true},
+		{"True", true},
+		{"1", true},
+		{"yes", true},
+		{"YES", true},
+		{"y", true},
+		{"on", true},
+		{" true ", true},
+		{"false", false},
+		{"FALSE", false},
+		{"False", false},
+		{"0", false},
+		{"no", false},
+		{"NO", false},
+		{"n", false},
+		{"off", false},
+		{"", false},
+		{"   ", false},
+		{"invalid", false},
+	}
+
+	for _, tt := range tests {
+		t.Run("val="+tt.val, func(t *testing.T) {
+			t.Setenv(ForceHostNetworkEnvVar, tt.val)
+			if got := ForceHostNetworking(); got != tt.want {
+				t.Errorf("ForceHostNetworking() with %s=%q = %v, want %v", ForceHostNetworkEnvVar, tt.val, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveHostNetworking_ForceHostNetworkEnvValues(t *testing.T) {
+	tests := []struct {
+		val      string
+		wantMode string
+	}{
+		{"true", "host"},
+		{"TRUE", "host"},
+		{"1", "host"},
+		{"yes", "host"},
+		{"false", ""},
+		{"FALSE", ""},
+		{"0", ""},
+		{"no", ""},
+		{"off", ""},
+		{"", ""},
+		{"invalid", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run("val="+tt.val, func(t *testing.T) {
+			t.Setenv(ForceHostNetworkEnvVar, tt.val)
+			env := map[string]string{
+				"SCION_HUB_ENDPOINT": "https://hub.example.com",
+			}
+			if got := ResolveHostNetworking("docker", env); got != tt.wantMode {
+				t.Errorf("ResolveHostNetworking(docker) with %s=%q = %q, want %q", ForceHostNetworkEnvVar, tt.val, got, tt.wantMode)
+			}
+		})
+	}
+}
+
 func TestBuildCommonRunArgs_NetworkMode(t *testing.T) {
 	config := RunConfig{
 		Harness:      &harness.Generic{},
