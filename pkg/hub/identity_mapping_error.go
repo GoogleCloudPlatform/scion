@@ -32,19 +32,6 @@ const (
 	ErrCodeIdentityKSAConflict = api.BrokerErrCodeIdentityKSAConflict
 )
 
-// kubernetesIdentityMappingDocsURL links the docs section on mapping a GCP
-// service account to a Kubernetes ServiceAccount.
-const kubernetesIdentityMappingDocsURL = "https://googlecloudplatform.github.io/scion/" +
-	"hosted/ha/kubernetes/#gcp-identity-mode-assign-workload-identity-mapping"
-
-// identityMappingError is a broker identity mapping refusal translated into
-// the hub's client-facing form.
-type identityMappingError struct {
-	Code    string
-	Message string
-	Details map[string]interface{}
-}
-
 // identityMappingDispatchError recognises a broker's identity_not_mapped or
 // identity_ksa_mismatch refusal in err by its status (400) and error code,
 // never by its text, or the hub's own identity_not_mapped refusal before
@@ -228,24 +215,6 @@ func identityDiscoveryText(result, namespace string) string {
 	default:
 		return ""
 	}
-}
-
-// identityMappingScopeText names where the mapping was looked up: the
-// profile when one was selected, else the runtime entry, and the broker.
-func identityMappingScopeText(profile, runtimeEntry, broker string) string {
-	var where string
-	switch {
-	case profile != "":
-		where = fmt.Sprintf("profile %q", profile)
-	case runtimeEntry != "":
-		where = fmt.Sprintf("runtime entry %q", runtimeEntry)
-	default:
-		where = "the default runtime"
-	}
-	if broker == "" {
-		return where + " of the selected broker"
-	}
-	return fmt.Sprintf("%s of broker %q", where, broker)
 }
 
 // relayIdentityMappingError writes a broker identity mapping refusal as an
