@@ -495,9 +495,9 @@ export class ScionAdminSCIMTokens extends LitElement {
     const trimmedDays = this.createExpiresInDays.trim();
     if (trimmedDays !== '') {
       const days = Number(trimmedDays);
-      if (!Number.isInteger(days) || days < 1) {
+      if (!Number.isInteger(days) || days < 1 || days > this.tokenMaxExpiryDays) {
         this.createFieldErrors = {
-          expires_in_days: 'Expires in days must be a positive whole number',
+          expires_in_days: `Expires in days must be between 1 and ${this.tokenMaxExpiryDays}`,
         };
         return;
       }

@@ -195,11 +195,6 @@ var hubSCIMTokensDeleteCmd = &cobra.Command{
 Prompts for confirmation unless --yes/-y or --force is passed.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		svc, _, ctx, cancel, err := hubSCIMClient(cmd)
-		if err != nil {
-			return err
-		}
-		defer cancel()
 		confirm := scimDeleteConfirm{
 			Yes:            autoConfirm,
 			Force:          hubSCIMTokenDeleteForce,
@@ -207,6 +202,15 @@ Prompts for confirmation unless --yes/-y or --force is passed.`,
 			Interactive:    isInteractiveTerminal(),
 			Ask:            func(prompt string) bool { return hubsync.ConfirmAction(prompt, false, false) },
 		}
+		if err := confirmSCIMTokenDelete(args[0], confirm); err != nil {
+			return err
+		}
+		confirm.Yes = true
+		svc, _, ctx, cancel, err := hubSCIMClient(cmd)
+		if err != nil {
+			return err
+		}
+		defer cancel()
 		return runHubSCIMTokensDelete(ctx, svc, args[0], confirm, cmd.OutOrStdout())
 	},
 }
@@ -535,18 +539,26 @@ type scimDeleteConfirm struct {
 
 var errSCIMDeleteNeedsConfirmation = errors.New("not deleted: deleting a SCIM bearer token requires confirmation; pass --yes or --force")
 
+func confirmSCIMTokenDelete(id string, confirm scimDeleteConfirm) error {
+	if confirm.Yes || confirm.Force {
+		return nil
+	}
+	if confirm.NonInteractive || !confirm.Interactive {
+		return errSCIMDeleteNeedsConfirmation
+	}
+	if confirm.Ask == nil || !confirm.Ask(fmt.Sprintf("Permanently delete SCIM bearer token %s? This cannot be undone.", id)) {
+		return errors.New("deletion cancelled")
+	}
+	return nil
+}
+
 func runHubSCIMTokensDelete(ctx context.Context, svc hubclient.SCIMService, id string, confirm scimDeleteConfirm, out io.Writer) error {
 	format, err := scimOutputFormat()
 	if err != nil {
 		return err
 	}
-	if !confirm.Yes && !confirm.Force {
-		if confirm.NonInteractive || !confirm.Interactive {
-			return errSCIMDeleteNeedsConfirmation
-		}
-		if confirm.Ask == nil || !confirm.Ask(fmt.Sprintf("Permanently delete SCIM bearer token %s? This cannot be undone.", id)) {
-			return errors.New("deletion cancelled")
-		}
+	if err := confirmSCIMTokenDelete(id, confirm); err != nil {
+		return err
 	}
 	if err := svc.DeleteToken(ctx, id); err != nil {
 		return formatSCIMTokenItemError(err)

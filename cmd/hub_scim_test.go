@@ -38,17 +38,17 @@ type stubSCIMService struct {
 	updateCfgErr  error
 	lastUpdateReq *hubclient.UpdateSCIMConfigRequest
 
-	listResp       *hubclient.ListSCIMTokensResponse
-	listErr        error
-	lastListOpts   *hubclient.ListSCIMTokensOptions
-	createResp     *hubclient.CreateSCIMTokenResponse
-	createErr      error
-	lastCreateReq  *hubclient.CreateSCIMTokenRequest
-	revokeErr      error
-	lastRevokeID   string
-	deleteErr      error
-	lastDeleteID   string
-	deleteCalls    int
+	listResp      *hubclient.ListSCIMTokensResponse
+	listErr       error
+	lastListOpts  *hubclient.ListSCIMTokensOptions
+	createResp    *hubclient.CreateSCIMTokenResponse
+	createErr     error
+	lastCreateReq *hubclient.CreateSCIMTokenRequest
+	revokeErr     error
+	lastRevokeID  string
+	deleteErr     error
+	lastDeleteID  string
+	deleteCalls   int
 }
 
 func (s *stubSCIMService) GetConfig(_ context.Context) (*hubclient.SCIMConfig, error) {

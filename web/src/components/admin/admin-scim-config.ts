@@ -321,6 +321,8 @@ export class ScionAdminSCIMConfig extends LitElement {
     raw: string,
     field: string,
     label: string,
+    min: number,
+    max: number,
     errors: Record<string, string>
   ): number | null {
     const trimmed = raw.trim();
@@ -331,6 +333,10 @@ export class ScionAdminSCIMConfig extends LitElement {
     const parsed = Number(trimmed);
     if (!Number.isInteger(parsed)) {
       errors[field] = `${label} must be a whole number`;
+      return null;
+    }
+    if (parsed < min || parsed > max) {
+      errors[field] = `${label} must be between ${min} and ${max}`;
       return null;
     }
     return parsed;
@@ -348,18 +354,24 @@ export class ScionAdminSCIMConfig extends LitElement {
       this.maxTokensInput,
       'max_tokens',
       'Max active tokens',
+      1,
+      50,
       errors
     );
     const tokenMaxExpiryDays = this.parseIntegerInput(
       this.tokenMaxExpiryDaysInput,
       'token_max_expiry_days',
       'Max token expiry (days)',
+      1,
+      365,
       errors
     );
     const rateLimitPerMinute = this.parseIntegerInput(
       this.rateLimitPerMinuteInput,
       'rate_limit_per_minute',
       'Rate limit (requests/min)',
+      1,
+      10000,
       errors
     );
 
