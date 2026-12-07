@@ -77,6 +77,7 @@ func TestService_BatchReincarnate_RunningScopeConcurrencyAndHandoff(t *testing.T
 	tmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
 	svc.deps.Now = func() time.Time { return fixedNow }
@@ -196,6 +197,7 @@ func TestService_BatchReincarnate_FailureYieldsWarningsAndNoRollback(t *testing.
 	tmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
 	svc.deps.Now = func() time.Time { return fixedNow }
@@ -246,6 +248,7 @@ func TestService_BatchReincarnate_PermissionSkipIsSkippedNotFailed(t *testing.T)
 	tmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
 	svc.deps.Now = func() time.Time { return fixedNow }
@@ -507,6 +510,7 @@ func TestService_BatchReincarnate_PanicRecovery(t *testing.T) {
 	tmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
 	svc.deps.Now = func() time.Time { return fixedNow }
@@ -558,6 +562,7 @@ func TestService_ReincarnateBatch_AggregateOutcomeAcrossBatches(t *testing.T) {
 	tmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
 	svc.deps.Now = func() time.Time { return fixedNow }
@@ -631,6 +636,7 @@ func TestService_ReincarnateBatch_DeletedFailedAgentClearsWarnings(t *testing.T)
 	tmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	svc.deps.BrokerOS = func(string) string { return "linux" }
 
 	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
 	svc.deps.Now = func() time.Time { return fixedNow }
@@ -807,6 +813,7 @@ func TestService_BatchReincarnate_RenewsLeaseAcrossTicks(t *testing.T) {
 		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 		svc.deps.SyncExecution = true
 		svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+		svc.deps.BrokerOS = func(string) string { return "linux" }
 		svc.deps.LeaseRenewInterval = 10 * time.Millisecond
 		svc.deps.LeaseTTL = 50 * time.Millisecond
 
@@ -854,6 +861,7 @@ func TestService_BatchReincarnate_RenewsLeaseAcrossTicks(t *testing.T) {
 		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
 		svc.deps.SyncExecution = true
 		svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+		svc.deps.BrokerOS = func(string) string { return "linux" }
 		svc.deps.LeaseRenewInterval = 10 * time.Millisecond
 		svc.deps.LeaseTTL = 50 * time.Millisecond
 
@@ -1046,5 +1054,178 @@ func TestReconcile_RollForwardWithReincarnateScopeSkipsUnauthenticatedBatch(t *t
 	}
 	if !strings.Contains(got.ErrorDetail, "POST") || !strings.Contains(got.ErrorDetail, "/reincarnate") {
 		t.Fatalf("ErrorDetail = %q, want guidance referencing POST .../{mid}/reincarnate", got.ErrorDetail)
+	}
+}
+
+func TestReconcile_LocalBackendMovingFinalizeMoveSkipsUnauthenticatedBatch(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, true)
+	svc := newTestService(ms, paths, nil)
+
+	// Seed agent state under Source/.scion/agents/alpha before simulating a
+	// crash right after os.Rename (before FinalizeMove copied .scion back).
+	agentStateDir := filepath.Join(paths.Source, ".scion", "agents", "alpha", "home")
+	if err := os.MkdirAll(agentStateDir, 0o755); err != nil {
+		t.Fatalf("mkdir agentStateDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentStateDir, "state.txt"), []byte("live-agent-state"), 0o644); err != nil {
+		t.Fatalf("write state.txt: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.Dest), 0o755); err != nil {
+		t.Fatalf("mkdir dest parent: %v", err)
+	}
+	if err := os.Rename(paths.Source, paths.Dest); err != nil {
+		t.Fatalf("rename source->dest: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+	mig := &store.ProjectWorkspaceMigration{
+		ID:               "m-resume-local-finalize",
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        "https://github.com/org/repo",
+		DefaultBranch:    "main",
+		PreserveAs:       DefaultPreserveAs,
+		State:            store.WorkspaceMigrationStateMoving,
+		Step:             store.WorkspaceMigrationStateMoving,
+		ReincarnateScope: ReincarnateScopeRunning,
+		LeaseOwner:       "crashed-hub",
+		LeaseExpiresAt:   &expiredAt,
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("seed migration: %v", err)
+	}
+	ms.agents["a1"] = &store.Agent{
+		ID:        "a1",
+		Slug:      "alpha",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "docker",
+		StartedAt: now.Add(-time.Hour),
+	}
+
+	var reincarnatorCalls atomic.Int32
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, _ store.Agent, _ string) ReincarnateResult {
+			reincarnatorCalls.Add(1)
+			return ReincarnateResult{Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "Unauthorized"}
+		},
+	}
+
+	n, err := svc.Reconcile(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+	}
+	if reincarnatorCalls.Load() != 0 {
+		t.Fatalf("Reincarnator called %d times during FinalizeMove roll-forward, want 0", reincarnatorCalls.Load())
+	}
+
+	// Verify FinalizeMove ran: .scion/agents/alpha moved back to Source, Dest/.scion/agents left empty.
+	data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", "alpha", "home", "state.txt"))
+	if err != nil || string(data) != "live-agent-state" {
+		t.Fatalf("Source agent state = (%q, %v), want live-agent-state", string(data), err)
+	}
+	destAgents, err := os.ReadDir(filepath.Join(paths.Dest, ".scion", "agents"))
+	if err != nil || len(destAgents) != 0 {
+		t.Fatalf("Dest/.scion/agents = (%v, %v), want empty dir", destAgents, err)
+	}
+
+	got, err := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+	if err != nil {
+		t.Fatalf("GetProjectWorkspaceMigration: %v", err)
+	}
+	if got.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("state = %q, want completed_with_warnings", got.State)
+	}
+	if got.LeaseOwner != "" || got.LeaseExpiresAt != nil {
+		t.Fatalf("lease not cleared: owner=%q expires=%v", got.LeaseOwner, got.LeaseExpiresAt)
+	}
+	if got.ErrorCode != "reincarnate_requires_user" {
+		t.Fatalf("ErrorCode = %q, want reincarnate_requires_user", got.ErrorCode)
+	}
+}
+
+func TestService_BatchReincarnate_LocalBackendCopyAndLeaveWithRunningDocker(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, true)
+	svc := newTestService(ms, paths, nil)
+	svc.deps.SyncExecution = true
+	svc.deps.SupportedRunningRuntimes = SupportedRunningRuntimesForStorage(nil)
+
+	agentStateDir := filepath.Join(paths.Source, ".scion", "agents", "alpha", "home")
+	if err := os.MkdirAll(agentStateDir, 0o755); err != nil {
+		t.Fatalf("mkdir agentStateDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentStateDir, "state.txt"), []byte("agent-home-data"), 0o644); err != nil {
+		t.Fatalf("write state.txt: %v", err)
+	}
+
+	fixedNow := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+	ms.agents["a1"] = &store.Agent{
+		ID:              "a1",
+		Slug:            "alpha",
+		ProjectID:       proj.ID,
+		Phase:           string(state.PhaseRunning),
+		Runtime:         "docker",
+		RuntimeBrokerID: "broker-local",
+		StartedAt:       fixedNow.Add(-time.Hour),
+	}
+
+	// Non-Linux BrokerOS must still block preflight even when reincarnate=running is requested.
+	svc.deps.BrokerOS = func(string) string { return "darwin" }
+	resDarwin, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if !errors.Is(err, ErrPreflightBlocked) {
+		t.Fatalf("Start on darwin broker err = %v, want ErrPreflightBlocked", err)
+	}
+	if resDarwin.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
+		t.Fatalf("darwin BlockCode = %q, want %q", resDarwin.Preflight.BlockCode, CheckRunningUnsupportedRuntime)
+	}
+
+	// On Linux co-located broker, migration proceeds, .scion/agents/* stays in Source,
+	// Dest preserves workspace with empty Dest/.scion/agents, and alpha is reincarnated.
+	svc.deps.BrokerOS = func(string) string { return "linux" }
+	var capturedHandoff string
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, handoff string) ReincarnateResult {
+			capturedHandoff = handoff
+			return ReincarnateResult{
+				ReincarnationID: "r-local-" + ag.ID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+
+	resLinux, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start on linux local backend: %v", err)
+	}
+	if resLinux.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state = %q, want completed (error=%s: %s)", resLinux.Migration.State, resLinux.Migration.ErrorCode, resLinux.Migration.ErrorDetail)
+	}
+	if capturedHandoff != HandoffNote(DefaultPreserveAs, "alpha") {
+		t.Fatalf("handoff = %q, want %q", capturedHandoff, HandoffNote(DefaultPreserveAs, "alpha"))
+	}
+	data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", "alpha", "home", "state.txt"))
+	if err != nil || string(data) != "agent-home-data" {
+		t.Fatalf("Source agent state = (%q, %v), want agent-home-data", string(data), err)
+	}
+	destAgents, err := os.ReadDir(filepath.Join(paths.Dest, ".scion", "agents"))
+	if err != nil || len(destAgents) != 0 {
+		t.Fatalf("Dest/.scion/agents = (%v, %v), want empty dir", destAgents, err)
+	}
+	preserved, err := os.ReadFile(filepath.Join(paths.Dest, "hello.txt"))
+	if err != nil || string(preserved) != "hello world" {
+		t.Fatalf("Dest/hello.txt = (%q, %v), want hello world", string(preserved), err)
 	}
 }

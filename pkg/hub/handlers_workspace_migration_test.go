@@ -2421,6 +2421,7 @@ func setupBatchReincarnateBrokerAndProject(t *testing.T, srv *Server, s store.St
 	if err := s.CreateRuntimeBroker(ctx, broker); err != nil {
 		t.Fatalf("CreateRuntimeBroker: %v", err)
 	}
+	srv.SetEmbeddedBrokerID(broker.ID)
 
 	proj := &store.Project{
 		ID:                     uuid.New().String(),
@@ -2458,6 +2459,7 @@ func TestProjectWorkspaceMigration_BatchReincarnate(t *testing.T) {
 	srv, s := testServer(t)
 	shareRoot := configureSharedStorageForMigrationTest(t, srv)
 	srv.workspaceMigrateSupportedRuntimes = map[string]bool{"docker": true}
+	srv.workspaceMigrateTestHostOS = "linux"
 	srv.workspaceMigrateReincarnatePollInterval = 5 * time.Millisecond
 
 	baseDisp := &reincarnateTestDispatcher{}
