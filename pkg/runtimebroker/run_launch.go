@@ -847,7 +847,7 @@ func (s *Server) cleanupLaunchFiles(ctx context.Context, rec *launchRecord, opts
 		rec.ownedRunMu.Lock()
 		projectID := rec.ownedRun.projectID
 		rec.ownedRunMu.Unlock()
-		rec.filesRemoved.Store(projectID != "" && s.filesRemovedAfterCleanup(projectID, slug, opts.ProjectPath, opts.HubProjectID))
+		rec.filesRemoved.Store(projectID != "" && s.filesRemovedAfterCleanup(projectID, slug, opts.Name, opts.ProjectPath, opts.HubProjectID))
 	}
 	return nil
 }

@@ -15,6 +15,7 @@
 package runtimebroker
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -366,19 +367,20 @@ func reserve(t *testing.T, s *Server, agentID, slug, runID, projectPath string) 
 func TestOwnedFilesProof(t *testing.T) {
 	root := abandonProject(t)
 	docker, k8s := abandonServer(t, "docker"), abandonServer(t, "kubernetes")
-	assert.Equal(t, agent.FilesAbsent, docker.ownedFilesProof(abandonProjectID, "worker", root, abandonProjectID))
-	assert.Equal(t, agent.FilesAbsent, docker.ownedFilesProof(abandonProjectID, "worker", "", abandonProjectID), "an empty path resolves to the one hub-managed project")
-	assert.Equal(t, agent.FilesUnknown, k8s.ownedFilesProof(abandonProjectID, "worker", root, abandonProjectID), "never absent on Kubernetes")
-	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof("0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b", "worker", root, ""), "the path must identify as the project")
-	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof(abandonProjectID, "worker", t.TempDir(), abandonProjectID))
+	assert.Equal(t, agent.FilesAbsent, docker.ownedFilesProof(abandonProjectID, "worker", "worker", root, abandonProjectID))
+	assert.Equal(t, agent.FilesAbsent, docker.ownedFilesProof(abandonProjectID, "worker", "worker", "", abandonProjectID), "an empty path resolves to the one hub-managed project")
+	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof(abandonProjectID, "worker", "Worker", root, abandonProjectID), "name differing from slug is never proven absent")
+	assert.Equal(t, agent.FilesUnknown, k8s.ownedFilesProof(abandonProjectID, "worker", "worker", root, abandonProjectID), "never absent on Kubernetes")
+	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof("0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b", "worker", "worker", root, ""), "the path must identify as the project")
+	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof(abandonProjectID, "worker", "worker", t.TempDir(), abandonProjectID))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, config.DotScion, "agents", "worker"), 0o755))
-	assert.Equal(t, agent.FilesPresent, docker.ownedFilesProof(abandonProjectID, "worker", root, abandonProjectID))
+	assert.Equal(t, agent.FilesPresent, docker.ownedFilesProof(abandonProjectID, "worker", "worker", root, abandonProjectID))
 	// Storage blocks are global-only (Layer-0, ptone/scion#5821): a project's
 	// own settings.yaml cannot place storage, so the nfs backend is set in the
 	// broker's global settings.
 	newTestGlobalSettings(t, "schema_version: \"1\"\nserver:\n  project_storage:\n    backend: nfs\n")
 	require.NoError(t, os.RemoveAll(filepath.Join(root, config.DotScion, "agents", "worker")))
-	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof(abandonProjectID, "worker", root, abandonProjectID), "an nfs-backed project is never proven absent")
+	assert.Equal(t, agent.FilesUnknown, docker.ownedFilesProof(abandonProjectID, "worker", "worker", root, abandonProjectID), "an nfs-backed project is never proven absent")
 }
 
 // TestAbandonOwnedCreate_RuntimeAwareProof: a request that did not create
@@ -494,13 +496,85 @@ func TestRetireEndedCreate_RuntimeAware(t *testing.T) {
 			s := abandonServer(t, tc.target)
 			a := reserve(t, s, "agent-a", "worker", "run-1", root)
 			endRun(t, s.ownership, "agent-a", "run-1")
-			removed := s.filesRemovedAfterCleanup(abandonProjectID, "worker", root, abandonProjectID)
+			removed := s.filesRemovedAfterCleanup(abandonProjectID, "worker", "worker", root, abandonProjectID)
 			assert.Equal(t, tc.retired, removed)
 			s.retireEndedCreate(a.key, removed, a.hold)
 			_, ok := recordOf(t, s.ownership, "agent-a")
 			assert.Equal(t, !tc.retired, ok)
 		})
 	}
+}
+
+// TestAbandonOwnedCreate_NameDiffersFromSlug verifies that a flat create whose
+// name differs from its slug refuses to release the slug reservation and logs
+// the refusal, whether it fails before or after writing files (ptone/scion#5958).
+func TestAbandonOwnedCreate_NameDiffersFromSlug(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		markWriting bool
+		createFiles bool
+		resend      bool
+	}{
+		{name: "before_writing"},
+		{name: "after_writing_with_name_files", markWriting: true, createFiles: true},
+		{name: "resend", resend: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := abandonProject(t)
+			s := abandonServer(t, "docker")
+			var logBuf bytes.Buffer
+			s.agentLifecycleLog = slog.New(slog.NewTextHandler(&logBuf, nil))
+
+			a := reserve(t, s, "agent-a", "worker-one", "run-1", root)
+			a.name = "Worker One"
+			if tc.resend {
+				a.hold.release()
+				a = reserve(t, s, "agent-a", "worker-one", "run-1", root)
+				a.name = "Worker One"
+				require.False(t, a.began.created)
+			}
+			if tc.markWriting {
+				a.markWriting()
+			}
+			if tc.createFiles {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, config.DotScion, "agents", a.name), 0o755))
+			}
+
+			s.abandonOwnedCreate(context.Background(), a)
+
+			rec, ok := recordOf(t, s.ownership, "agent-a")
+			require.True(t, ok, "record must stay reserved when create name differs from slug")
+			assert.Equal(t, OwnershipStateActive, rec.State)
+			assert.Nil(t, rec.Run("run-1"), "only the provisioning run is removed")
+			assert.Equal(t, "agent-a", holderOf(t, s.ownership, "worker-one"))
+			assert.Contains(t, logBuf.String(), "refusing to release slug")
+		})
+	}
+}
+
+// TestRetireEndedCreate_NameDiffersFromSlug verifies that failed-create
+// cleanup retirement refuses to release the slug when the create's name
+// differs from its slug, even when agents/<slug> is absent (ptone/scion#5958).
+func TestRetireEndedCreate_NameDiffersFromSlug(t *testing.T) {
+	root := abandonProject(t)
+	s := abandonServer(t, "docker")
+	var logBuf bytes.Buffer
+	s.agentLifecycleLog = slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	a := reserve(t, s, "agent-a", "worker-one", "run-1", root)
+	a.name = "Worker One"
+	require.NoError(t, os.MkdirAll(filepath.Join(root, config.DotScion, "agents", a.name), 0o755))
+	endRun(t, s.ownership, "agent-a", "run-1")
+
+	removed := s.filesRemovedAfterCleanup(abandonProjectID, a.slug, a.name, root, abandonProjectID)
+	assert.False(t, removed, "files proof must fail closed when name differs from slug")
+	assert.Contains(t, logBuf.String(), "refusing to retire ownership record")
+
+	s.retireEndedCreate(a.key, removed, a.hold)
+	rec, ok := recordOf(t, s.ownership, "agent-a")
+	require.True(t, ok, "record must stay reserved when create name differs from slug")
+	assert.Equal(t, OwnershipStateActive, rec.State)
+	assert.Equal(t, "agent-a", holderOf(t, s.ownership, "worker-one"))
 }
 
 // Keep api imported for handle's kinds.
