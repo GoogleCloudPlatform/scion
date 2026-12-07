@@ -202,10 +202,10 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	// The OIDC handler denies on OIDCCallerAgent.CanRequestIdentityToken,
 	// which the hub adapter evaluates from the agent's identity-token scope.
 	"agent.identity_token": {{"deps_oidckeys.go", "oidcDeps.CallerAgent"}},
-	// Both GCP token mint endpoints decide it through authorizeAgentGCPMint;
+	// Both GCP token mint endpoints decide it through AuthorizeAgentGCPMint;
 	// the GCS link proxy decides it for the stored sending agent.
 	"gcp_service_account.use": {
-		{"handlers_gcp_identity_mint_authority.go", "gcpService.authorizeAgentGCPMint"},
+		{"gcp/handlers_gcp_identity_mint_authority.go", "Service.AuthorizeAgentGCPMint"},
 		{"internal/authz/authz_resource_parent_ceiling.go", "AuthzService.DecideStoredAgentServiceAccountUse"},
 	},
 	"github_trigger.comment": {

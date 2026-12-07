@@ -709,12 +709,12 @@ func TestParentSourceActAsPrincipal(t *testing.T) {
 }
 
 // TestAgentGCPToken_EndpointsCallMintAuthority pins that both mint handlers
-// call authorizeAgentGCPMint, so neither can drift from the other.
+// call AuthorizeAgentGCPMint, so neither can drift from the other.
 func TestAgentGCPToken_EndpointsCallMintAuthority(t *testing.T) {
-	src, err := os.ReadFile("handlers_gcp_identity.go")
+	src, err := os.ReadFile("gcp/handlers_gcp_identity.go")
 	require.NoError(t, err)
 	fset := gotoken.NewFileSet()
-	file, err := parser.ParseFile(fset, "handlers_gcp_identity.go", src, 0)
+	file, err := parser.ParseFile(fset, "gcp/handlers_gcp_identity.go", src, 0)
 	require.NoError(t, err)
 	bodies := map[string]string{}
 	for _, decl := range file.Decls {
@@ -724,9 +724,9 @@ func TestAgentGCPToken_EndpointsCallMintAuthority(t *testing.T) {
 		}
 		bodies[fn.Name.Name] = string(src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset])
 	}
-	for _, name := range []string{"handleAgentGCPToken", "handleAgentGCPIdentityToken"} {
+	for _, name := range []string{"HandleAgentGCPToken", "HandleAgentGCPIdentityToken"} {
 		body, ok := bodies[name]
 		require.True(t, ok, "%s exists", name)
-		assert.Contains(t, body, "svc.authorizeAgentGCPMint(", "%s calls the mint authority", name)
+		assert.Contains(t, body, "svc.AuthorizeAgentGCPMint(", "%s calls the mint authority", name)
 	}
 }

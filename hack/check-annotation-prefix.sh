@@ -162,7 +162,7 @@ allowed_paths=(
 
   # Default GCP identity: documents that identity resolution does not trust
   # the scion.io/broker-role label, since broker labels are writable.
-  "^pkg/hub/default_gcp_identity.go$"
+  "^pkg/hub/gcp/default_gcp_identity.go$"
 
   # --- pkg/brokerownership/ ---
   # Backfill attribution: defines LabelBrokerRole = "scion.io/broker-role" to
