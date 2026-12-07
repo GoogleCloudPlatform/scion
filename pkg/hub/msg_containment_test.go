@@ -682,7 +682,7 @@ func TestC1_FireEvent_DenialRecordsErrorOnEvent(t *testing.T) {
 	srv.SetDispatcher(spy)
 
 	// Create a Scheduler and register the message handler.
-	sched := NewScheduler(ms, slog.Default())
+	sched := NewScheduler(ms.asStore(), slog.Default())
 	sched.srv = srv
 	sched.RegisterAction(&messageAction{srv: srv})
 
@@ -748,7 +748,7 @@ func TestC1_FireEvent_SuccessRecordsFiredNoError(t *testing.T) {
 	srv := containmentTestServer(ms)
 	srv.SetDispatcher(spy)
 
-	sched := NewScheduler(ms, slog.Default())
+	sched := NewScheduler(ms.asStore(), slog.Default())
 	sched.srv = srv
 	sched.RegisterAction(&messageAction{srv: srv})
 
@@ -792,7 +792,7 @@ func TestC1_FireEvent_TargetDeletedRecordsError(t *testing.T) {
 	srv := containmentTestServer(ms)
 	srv.SetDispatcher(spy)
 
-	sched := NewScheduler(ms, slog.Default())
+	sched := NewScheduler(ms.asStore(), slog.Default())
 	sched.srv = srv
 	sched.RegisterAction(&messageAction{srv: srv})
 
@@ -828,7 +828,7 @@ func TestC1_FireEvent_DispatchAgentHandlerFailure(t *testing.T) {
 	// dispatch_agent handler needs a Server with the authorization wired.
 	srv := containmentTestServer(ms)
 
-	sched := NewScheduler(ms, slog.Default())
+	sched := NewScheduler(ms.asStore(), slog.Default())
 	sched.srv = srv
 	sched.RegisterAction(&dispatchAgentAction{srv: srv})
 
@@ -891,7 +891,7 @@ func TestC1_FireEvent_StatusWriteFailureIsNotRetried(t *testing.T) {
 	srv := containmentTestServer(ms)
 	srv.SetDispatcher(spy)
 
-	sched := NewScheduler(ms, slog.Default())
+	sched := NewScheduler(ms.asStore(), slog.Default())
 	sched.srv = srv
 	sched.RegisterAction(&messageAction{srv: srv})
 

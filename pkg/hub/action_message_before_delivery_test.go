@@ -66,7 +66,7 @@ func TestMessageAction_BeforeDelivery_OfflineLeavesMarkerUnset(t *testing.T) {
 
 	const projectID = "proj-before-delivery-offline"
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	disp := &countingBeforeDeliveryDispatcher{}
 	srv.SetDispatcher(disp)
 
@@ -130,7 +130,7 @@ func TestMessageAction_BeforeDelivery_LeaseLostHasNoSideEffect(t *testing.T) {
 
 	const projectID = "proj-before-delivery-leaselost"
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	disp := &countingBeforeDeliveryDispatcher{}
 	srv.SetDispatcher(disp)
 
@@ -197,7 +197,7 @@ func TestFireCore_BeforeDelivery_NonMessageActionLeaseLostHasNoSideEffect(t *tes
 
 	const projectID = "proj-before-delivery-nonmsg"
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	userID := seedEventHandlerMessageUser(ms, projectID)
 	evt := withSessionRevision(store.ScheduledEvent{ID: "fire-3", ProjectID: projectID}, userID)
 
@@ -242,7 +242,7 @@ func TestFireCore_MessageAction_BeforeDeliveryRouting(t *testing.T) {
 		ctx := context.Background()
 		const projectID = "proj-core-msg-bd"
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		disp := &countingBeforeDeliveryDispatcher{}
 		srv.SetDispatcher(disp)
 

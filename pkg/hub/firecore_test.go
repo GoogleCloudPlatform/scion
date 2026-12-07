@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -99,7 +100,7 @@ func TestFireCoreOutcomeMapping(t *testing.T) {
 
 	t.Run("unknown action type returns failed", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		out := srv.fireAction(context.Background(), hubfire.FireRequest{
 			ProjectID:  projectID,
 			Authority:  newFireCoreTestAuthority(ms, projectID),
@@ -111,7 +112,7 @@ func TestFireCoreOutcomeMapping(t *testing.T) {
 
 	t.Run("fired propagates ResultRef AfterRecord and ExecutorContext", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		rec := newFireCoreTestAuthority(ms, projectID)
 
 		var seenExec hubfire.ExecutorContext
@@ -166,7 +167,7 @@ func TestFireCoreOutcomeMapping(t *testing.T) {
 
 	t.Run("unrecorded authority returns refused with remedy text", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		srv.RegisterAction(&fakeFireAction{
 			actionType: "message",
 			permission: scheduledMessagePermission,
@@ -184,7 +185,7 @@ func TestFireCoreOutcomeMapping(t *testing.T) {
 
 	t.Run("denied authority returns generic refusal per action type", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		srv.RegisterAction(&fakeFireAction{
 			actionType: "message",
 			permission: scheduledMessagePermission,
@@ -222,7 +223,7 @@ func TestFireCoreOutcomeMapping(t *testing.T) {
 
 	t.Run("Authorize refusal vs operational error", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		rec := newFireCoreTestAuthority(ms, projectID)
 
 		fireCalled := false
@@ -264,7 +265,7 @@ func TestFireCoreOutcomeMapping(t *testing.T) {
 
 	t.Run("Fire skipped outcome skip sentinel failed error and Detached", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		rec := newFireCoreTestAuthority(ms, projectID)
 
 		srv.RegisterAction(&fakeFireAction{
@@ -334,7 +335,7 @@ func TestFireCorePayloadValidatedBeforeAuthority(t *testing.T) {
 
 	t.Run("fake FirePayloadValidator short-circuits before authority", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 
 		authorizeCalled := false
 		srv.RegisterAction(&fakeFireAction{
@@ -367,7 +368,7 @@ func TestFireCorePayloadValidatedBeforeAuthority(t *testing.T) {
 
 	t.Run("real messageAction validates payload before unrecorded authority refusal", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		srv.registerFireActions()
 
 		unrecorded := hubfire.RecordedAuthority{
@@ -439,7 +440,7 @@ func TestFireCorePayloadValidatedBeforeAuthority(t *testing.T) {
 
 	t.Run("real execAction validates payload before unrecorded authority refusal", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		setFireCoreExperiments(t, srv, map[string]bool{
 			conduitExperiment:         true,
 			experiments.ExecSchedules: true,
@@ -514,7 +515,7 @@ func TestFireCorePayloadValidatedBeforeAuthority(t *testing.T) {
 func TestFireCoreTracker(t *testing.T) {
 	// Not t.Parallel: subtest captures process-default slog logger.
 	t.Run("Detach survives caller cancel and observes fire abort", func(t *testing.T) {
-		srv := newEventHandlerTestServer(newMockStore())
+		srv := newEventHandlerTestServer(newMockStore().asStore())
 		tracker := newScheduledFireTracker(srv, "evt-detach")
 
 		abortCtx, cancelAbort := context.WithCancel(context.Background())
@@ -534,7 +535,7 @@ func TestFireCoreTracker(t *testing.T) {
 	})
 
 	t.Run("Admit registers with scheduledDetachedFires and refuses after stop", func(t *testing.T) {
-		srv := newEventHandlerTestServer(newMockStore())
+		srv := newEventHandlerTestServer(newMockStore().asStore())
 		tracker := newScheduledFireTracker(srv, "evt-admit")
 
 		admittedCtx, done, ok := tracker.Admit(context.Background())
@@ -757,13 +758,17 @@ func (b *fireCoreLogBuffer) String() string {
 	return b.buf.String()
 }
 
-type heldAgentMockStore struct {
-	*mockScheduledEventStore
-	heldID string
-}
-
-func (s *heldAgentMockStore) HasActiveAgentHold(_ context.Context, agentID string) (bool, error) {
-	return agentID == s.heldID, nil
+func newHeldAgentMockStore(ms *mockScheduledEventStore, heldID string) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnHasActiveAgentHold: func(_ context.Context, agentID string) (bool, error) {
+			return agentID == heldID, nil
+		},
+	}
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 func TestFireCoreRefusalLogging(t *testing.T) {
@@ -776,7 +781,7 @@ func TestFireCoreRefusalLogging(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	ms := newMockStore()
-	hs := &heldAgentMockStore{mockScheduledEventStore: ms, heldID: "agent-held"}
+	hs := newHeldAgentMockStore(ms, "agent-held")
 	srv := newEventHandlerTestServer(hs)
 	srv.RegisterAction(&fakeFireAction{
 		actionType: "custom_hook",
@@ -841,7 +846,7 @@ func TestFireCoreAuthorityMissingRuleDenialText(t *testing.T) {
 
 	const projectID = "project-missing-rule"
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	rec := newFireCoreTestAuthority(ms, projectID)
 
 	_, _, err := srv.resolveRecordedAuthority(context.Background(), rec, projectID, "")
@@ -868,6 +873,7 @@ func TestFireCoreAuthorityMissingRuleDenialText(t *testing.T) {
 
 type fireCoreScheduleStore struct {
 	*mockScheduledEventStore
+	hook                *hubstorefakes.HookStore
 	advanceCalls        int
 	afterRunCalls       int
 	recordRunCalls      int
@@ -875,6 +881,24 @@ type fireCoreScheduleStore struct {
 	unadmittedExecCalls int
 	lastRunErr          string
 }
+
+func newFireCoreScheduleStore(ms *mockScheduledEventStore) *fireCoreScheduleStore {
+	fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
+	fs.hook = &hubstorefakes.HookStore{
+		Store:                          ms.asStore(),
+		OnAdvanceScheduleNextRun:       fs.AdvanceScheduleNextRun,
+		OnUpdateScheduleAfterRun:       fs.UpdateScheduleAfterRun,
+		OnRecordScheduleRun:            fs.RecordScheduleRun,
+		OnCompleteFiringScheduledEvent: fs.CompleteFiringScheduledEvent,
+		OnCompleteUnadmittedExecEvent:  fs.CompleteUnadmittedExecEvent,
+	}
+	fs.hook.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(fs.hook)
+	}
+	return fs
+}
+
+func (s *fireCoreScheduleStore) asStore() store.Store { return s.hook }
 
 func (s *fireCoreScheduleStore) AdvanceScheduleNextRun(_ context.Context, id string, nextRunAt time.Time) error {
 	s.mu.Lock()
@@ -1004,8 +1028,8 @@ func TestFireCoreSchedulerAdapters(t *testing.T) {
 
 	t.Run("one-shot fireEvent dispatches Server.actions outcomes AfterRecord and Detached", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
-		sched := NewScheduler(ms, slog.Default())
+		srv := newEventHandlerTestServer(ms.asStore())
+		sched := NewScheduler(ms.asStore(), slog.Default())
 		sched.srv = srv
 		srv.scheduler = sched
 
@@ -1107,10 +1131,10 @@ func TestFireCoreSchedulerAdapters(t *testing.T) {
 
 	t.Run("single registry: Server.RegisterAction overrides default legacy registration for scheduler and evaluator", func(t *testing.T) {
 		ms := newMockStore()
-		fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
-		srv := newEventHandlerTestServer(fs)
+		fs := newFireCoreScheduleStore(ms)
+		srv := newEventHandlerTestServer(fs.asStore())
 		srv.registerFireActions()
-		sched := NewScheduler(fs, slog.Default())
+		sched := NewScheduler(fs.asStore(), slog.Default())
 		sched.srv = srv
 		srv.scheduler = sched
 		srv.registerSchedulerHandlers()
@@ -1156,9 +1180,9 @@ func TestFireCoreSchedulerAdapters(t *testing.T) {
 
 	t.Run("recurring runScheduleFire dispatches FireAction outcomes AfterRecord and Detached", func(t *testing.T) {
 		ms := newMockStore()
-		fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
-		srv := newEventHandlerTestServer(fs)
-		srv.scheduler = NewScheduler(fs, slog.Default())
+		fs := newFireCoreScheduleStore(ms)
+		srv := newEventHandlerTestServer(fs.asStore())
+		srv.scheduler = NewScheduler(fs.asStore(), slog.Default())
 		srv.scheduler.srv = srv
 
 		rec := newFireCoreTestAuthority(ms, projectID)
@@ -1286,7 +1310,7 @@ func TestFireCoreActionDetaches(t *testing.T) {
 func TestFireCoreExecActionValidate(t *testing.T) {
 	t.Parallel()
 
-	act := &execAction{srv: newEventHandlerTestServer(newMockStore())}
+	act := &execAction{srv: newEventHandlerTestServer(newMockStore().asStore())}
 	assert.Equal(t, scheduledEventTypeExec, act.Type())
 	assert.Equal(t, scheduledExecPermission, act.Permission())
 
@@ -1305,7 +1329,7 @@ func TestFireCoreMessageActionValidate(t *testing.T) {
 
 	const projectID = "project-msg-validate"
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	userID := seedEventHandlerMessageUser(ms, projectID)
 	user, err := ms.GetUser(context.Background(), userID)
 	require.NoError(t, err)
@@ -1345,16 +1369,20 @@ func TestFireCoreMessageActionValidate(t *testing.T) {
 	assert.Empty(t, normalized)
 }
 
-type dispatchDenyEdgeStore struct {
-	*mockScheduledEventStore
-	edge *store.DelegationEdge
-}
-
-func (s *dispatchDenyEdgeStore) GetDelegationEdgesForDelegate(_ context.Context, _, id string) ([]*store.DelegationEdge, error) {
-	if s.edge != nil && s.edge.DelegateID == id {
-		return []*store.DelegationEdge{s.edge}, nil
+func newDispatchDenyEdgeStore(ms *mockScheduledEventStore, edge *store.DelegationEdge) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnGetDelegationEdgesForDelegate: func(_ context.Context, _, id string) ([]*store.DelegationEdge, error) {
+			if edge != nil && edge.DelegateID == id {
+				return []*store.DelegationEdge{edge}, nil
+			}
+			return nil, nil
+		},
 	}
-	return nil, nil
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 func TestFireCoreDispatchAgentAction(t *testing.T) {
@@ -1392,7 +1420,7 @@ func TestFireCoreDispatchAgentAction(t *testing.T) {
 
 	t.Run("Validate refuses in Stage 1 and Detaches is false", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		act := &dispatchAgentAction{srv: srv}
 
 		assert.Equal(t, "dispatch_agent", act.Type())
@@ -1415,7 +1443,7 @@ func TestFireCoreDispatchAgentAction(t *testing.T) {
 	})
 
 	t.Run("ValidatePayload rejects invalid JSON missing agentName and non-name template", func(t *testing.T) {
-		act := &dispatchAgentAction{srv: newEventHandlerTestServer(newMockStore())}
+		act := &dispatchAgentAction{srv: newEventHandlerTestServer(newMockStore().asStore())}
 		require.ErrorContains(t, act.ValidatePayload(hubfire.FireRequest{Payload: `{bad`}), "invalid dispatch_agent payload")
 		require.ErrorContains(t, act.ValidatePayload(hubfire.FireRequest{Payload: `{}`}), "agentName is required")
 		require.ErrorContains(t, act.ValidatePayload(hubfire.FireRequest{
@@ -1454,34 +1482,31 @@ func TestFireCoreDispatchAgentAction(t *testing.T) {
 				ms.projects[projectID] = &store.Project{ID: projectID, Name: projectID, Slug: projectID}
 				creatorID := seedFullRoleDispatchCreator(ms, projectID)
 				ms.roleDefinitions["rd-creator-member"].Permissions = []string{"agent.read", "agent.create"}
-				st := &dispatchDenyEdgeStore{
-					mockScheduledEventStore: ms,
-					edge: &store.DelegationEdge{
-						ID:            "edge-creator",
-						DelegatorType: store.DelegationPrincipalUser,
-						DelegatorID:   "creator-owner",
-						DelegateType:  store.DelegationPrincipalAgent,
-						DelegateID:    creatorID,
-						ScopeType:     store.RoleScopeProject,
-						ScopeID:       projectID,
-						Role:          string(AgentRoleFull),
-						Active:        true,
-						AuthorityProvenance: store.AuthorityProvenance{
-							ProvenanceVersion:    store.ProvenanceVersionV1,
-							SourcePrincipalKind:  store.DelegationPrincipalUser,
-							SourcePrincipalID:    "creator-owner",
-							SourceCredentialKind: store.SourceCredentialUAT,
-							SourceCredentialID:   "uat-narrow",
-						},
-						EffectCeiling: store.EffectCeiling{
-							Kind:              store.EffectCeilingBounded,
-							Version:           permissions.CeilingVersionV1,
-							PermissionIDs:     []string{"agent.create"},
-							BoundaryKind:      string(permissions.BoundaryKindProject),
-							BoundaryProjectID: projectID,
-						},
+				st := newDispatchDenyEdgeStore(ms, &store.DelegationEdge{
+					ID:            "edge-creator",
+					DelegatorType: store.DelegationPrincipalUser,
+					DelegatorID:   "creator-owner",
+					DelegateType:  store.DelegationPrincipalAgent,
+					DelegateID:    creatorID,
+					ScopeType:     store.RoleScopeProject,
+					ScopeID:       projectID,
+					Role:          string(AgentRoleFull),
+					Active:        true,
+					AuthorityProvenance: store.AuthorityProvenance{
+						ProvenanceVersion:    store.ProvenanceVersionV1,
+						SourcePrincipalKind:  store.DelegationPrincipalUser,
+						SourcePrincipalID:    "creator-owner",
+						SourceCredentialKind: store.SourceCredentialUAT,
+						SourceCredentialID:   "uat-narrow",
 					},
-				}
+					EffectCeiling: store.EffectCeiling{
+						Kind:              store.EffectCeilingBounded,
+						Version:           permissions.CeilingVersionV1,
+						PermissionIDs:     []string{"agent.create"},
+						BoundaryKind:      string(permissions.BoundaryKindProject),
+						BoundaryProjectID: projectID,
+					},
+				})
 				srv := newEventHandlerTestServer(st)
 				srv.registerFireActions()
 				evt := withMockAgentRevision(store.ScheduledEvent{ID: "fire-deny", ProjectID: projectID, CreatedBy: creatorID}, creatorID)
@@ -1518,7 +1543,7 @@ func TestFireCoreDispatchAgentAction(t *testing.T) {
 
 	t.Run("Fire creates detached owned agent and returns ResultRef", func(t *testing.T) {
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		srv.registerFireActions()
 		userID := seedDispatchUser(ms,
 			"agent.create",
@@ -1570,7 +1595,7 @@ func TestFireCoreDispatchAgentAction(t *testing.T) {
 		} {
 			t.Run(defKind, func(t *testing.T) {
 				ms := newMockStore()
-				srv := newEventHandlerTestServer(ms)
+				srv := newEventHandlerTestServer(ms.asStore())
 				srv.registerFireActions()
 				userID := seedDispatchUser(ms,
 					"agent.create",
@@ -1745,9 +1770,9 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 
 			ms := newMockStore()
 			ms.schedules = make(map[string]*store.Schedule)
-			fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
-			srv := newEventHandlerTestServer(fs)
-			sched := NewScheduler(fs, slog.Default())
+			fs := newFireCoreScheduleStore(ms)
+			srv := newEventHandlerTestServer(fs.asStore())
+			sched := NewScheduler(fs.asStore(), slog.Default())
 			sched.srv = srv
 			srv.scheduler = sched
 
@@ -1857,9 +1882,9 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 	t.Run("8a. recurring exec admitted detaches pre-advances next_run_at and leaves write to exec tracker", func(t *testing.T) {
 		ms := newMockStore()
 		ms.schedules = make(map[string]*store.Schedule)
-		fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
-		srv := newEventHandlerTestServer(fs)
-		sched := NewScheduler(fs, slog.Default())
+		fs := newFireCoreScheduleStore(ms)
+		srv := newEventHandlerTestServer(fs.asStore())
+		sched := NewScheduler(fs.asStore(), slog.Default())
 		sched.srv = srv
 		srv.scheduler = sched
 
@@ -1926,10 +1951,10 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 	t.Run("8b. recurring exec unadmitted skip and refusal record via CompleteUnadmittedExecEvent without rewinding next_run_at", func(t *testing.T) {
 		ms := newMockStore()
 		ms.schedules = make(map[string]*store.Schedule)
-		fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
-		srv := newEventHandlerTestServer(fs)
+		fs := newFireCoreScheduleStore(ms)
+		srv := newEventHandlerTestServer(fs.asStore())
 		srv.registerFireActions()
-		sched := NewScheduler(fs, slog.Default())
+		sched := NewScheduler(fs.asStore(), slog.Default())
 		sched.srv = srv
 		srv.scheduler = sched
 
@@ -1985,9 +2010,9 @@ func TestFireCoreAdapterDetachesMatrix(t *testing.T) {
 
 	t.Run("8c. one-shot exec stays non-detaching for both admitted and unadmitted outcomes", func(t *testing.T) {
 		ms := newMockStore()
-		fs := &fireCoreScheduleStore{mockScheduledEventStore: ms}
-		srv := newEventHandlerTestServer(fs)
-		sched := NewScheduler(fs, slog.Default())
+		fs := newFireCoreScheduleStore(ms)
+		srv := newEventHandlerTestServer(fs.asStore())
+		sched := NewScheduler(fs.asStore(), slog.Default())
 		sched.srv = srv
 		srv.scheduler = sched
 
@@ -2042,13 +2067,17 @@ func setFireCoreExperiments(t *testing.T, srv *Server, on map[string]bool) {
 	srv.SetOperationalSettings(ops)
 }
 
-type agentLookupErrStore struct {
-	*mockScheduledEventStore
-	err error
-}
-
-func (s *agentLookupErrStore) GetAgent(_ context.Context, _ string) (*store.Agent, error) {
-	return nil, s.err
+func newAgentLookupErrStore(ms *mockScheduledEventStore, err error) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnGetAgent: func(_ context.Context, _ string) (*store.Agent, error) {
+			return nil, err
+		},
+	}
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 func TestFireCoreExecActionPreauthorizeAndAuthorize(t *testing.T) {
@@ -2058,7 +2087,7 @@ func TestFireCoreExecActionPreauthorizeAndAuthorize(t *testing.T) {
 	setupFixture := func(t *testing.T) (*mockScheduledEventStore, *Server, hubfire.RecordedAuthority, FireAuthority, Identity, *store.Agent) {
 		t.Helper()
 		ms := newMockStore()
-		srv := newEventHandlerTestServer(ms)
+		srv := newEventHandlerTestServer(ms.asStore())
 		setFireCoreExperiments(t, srv, map[string]bool{
 			conduitExperiment:         true,
 			experiments.ExecSchedules: true,
@@ -2190,7 +2219,7 @@ func TestFireCoreExecActionPreauthorizeAndAuthorize(t *testing.T) {
 		assert.Equal(t, execReasonRefused, refusal.Reason)
 
 		// 4. Target store lookup error fails closed with generic refusal text.
-		errStore := &agentLookupErrStore{mockScheduledEventStore: ms, err: errors.New("secret-db-internal-detail")}
+		errStore := newAgentLookupErrStore(ms, errors.New("secret-db-internal-detail"))
 		errSrv := newEventHandlerTestServer(errStore)
 		errAct := &execAction{srv: errSrv}
 		authorized, refusal, err = errAct.Authorize(context.Background(), baseReq, auth, identity)
@@ -2236,10 +2265,7 @@ func TestFireCoreExecActionPreauthorizeAndAuthorize(t *testing.T) {
 		assert.Equal(t, execReasonRefused, refusal.Reason)
 
 		// 8. Held target (fireStanding denial).
-		heldSrv := newEventHandlerTestServer(&heldAgentMockStore{
-			mockScheduledEventStore: ms,
-			heldID:                  target.ID,
-		})
+		heldSrv := newEventHandlerTestServer(newHeldAgentMockStore(ms, target.ID))
 		heldAct := &execAction{srv: heldSrv}
 		authorized, refusal, err = heldAct.Authorize(context.Background(), baseReq, auth, identity)
 		require.NoError(t, err)
@@ -2378,7 +2404,7 @@ func TestFireCoreTriggerGenericErrorText(t *testing.T) {
 
 	const projectID = "proj-n4-generic"
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	rec := newFireCoreTestAuthority(ms, projectID)
 
 	cases := []struct {
@@ -2500,8 +2526,23 @@ func TestFireCoreTriggerGenericErrorText(t *testing.T) {
 
 type countingGetScheduleStore struct {
 	*mockScheduledEventStore
+	hook             *hubstorefakes.HookStore
 	getScheduleCalls atomic.Int32
 }
+
+func newCountingGetScheduleStore(ms *mockScheduledEventStore) *countingGetScheduleStore {
+	cs := &countingGetScheduleStore{mockScheduledEventStore: ms}
+	cs.hook = &hubstorefakes.HookStore{
+		Store:         ms.asStore(),
+		OnGetSchedule: cs.GetSchedule,
+	}
+	cs.hook.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(cs.hook)
+	}
+	return cs
+}
+
+func (s *countingGetScheduleStore) asStore() store.Store { return s.hook }
 
 func (s *countingGetScheduleStore) GetSchedule(ctx context.Context, id string) (*store.Schedule, error) {
 	s.getScheduleCalls.Add(1)
@@ -2520,10 +2561,10 @@ func TestFireCoreDetaches_NoScheduleLookup(t *testing.T) {
 			EventType: "message",
 		},
 	}
-	cs := &countingGetScheduleStore{mockScheduledEventStore: ms}
-	srv := newEventHandlerTestServer(cs)
+	cs := newCountingGetScheduleStore(ms)
+	srv := newEventHandlerTestServer(cs.asStore())
 	srv.registerFireActions()
-	sched := NewScheduler(cs, slog.Default())
+	sched := NewScheduler(cs.asStore(), slog.Default())
 	sched.srv = srv
 	srv.scheduler = sched
 

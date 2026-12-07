@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -40,20 +41,31 @@ type containmentDispatchSpy struct {
 }
 
 func newContainmentMockStore() *containmentMockStore {
-	return &containmentMockStore{
-		mockScheduledEventStore: *newMockStore(),
+	ms := newMockStore()
+	c := &containmentMockStore{
+		mockScheduledEventStore: ms,
 		memberships:             make(map[string]*store.ProjectMembership),
 	}
+	c.hook = &hubstorefakes.HookStore{
+		Store:                        ms.asStore(),
+		OnGetProjectMembership:       c.GetProjectMembership,
+		OnGetEffectiveGroupsForAgent: c.GetEffectiveGroupsForAgent,
+	}
+	c.hook.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(c.hook)
+	}
+	return c
 }
 
 // containmentTestServer creates a minimal Server with authzService wired up
 // for fire-time containment tests.
 func containmentTestServer(ms *containmentMockStore) *Server {
+	st := ms.asStore()
 	srv := &Server{
-		store:             ms,
+		store:             st,
 		agentLifecycleLog: slog.Default(),
 	}
-	srv.authzService = NewAuthzService(ms, slog.Default())
+	srv.authzService = NewAuthzService(st, slog.Default())
 	return srv
 }
 
@@ -297,9 +309,12 @@ func (b *capturingBus) published() []*messages.StructuredMessage {
 // containmentMockStore extends mockScheduledEventStore with additional methods
 // needed for messaging authorization (GetProjectMembership, etc).
 type containmentMockStore struct {
-	mockScheduledEventStore
+	*mockScheduledEventStore
+	hook        *hubstorefakes.HookStore
 	memberships map[string]*store.ProjectMembership // key: projectID+":"+userID
 }
+
+func (m *containmentMockStore) asStore() store.Store { return m.hook }
 
 // userMessageSSECounter counts user.message SSE events for one user.
 // ChannelEventPublisher sends synchronously (non-blocking) into the

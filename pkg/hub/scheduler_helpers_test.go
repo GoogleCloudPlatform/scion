@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -42,10 +43,10 @@ func newEventHandlerTestServer(st store.Store) *Server {
 }
 
 // mockScheduledEventStore is a minimal in-memory store for testing one-shot
-// timer scheduling. It only implements the ScheduledEventStore methods needed
-// by the Scheduler; all other Store interface methods panic if called.
+// timer scheduling. It delegates through a named hubstorefakes.HookStore field
+// (avoiding a common-set store.Store embed); unhooked methods panic if called.
 type mockScheduledEventStore struct {
-	store.Store     // embed to satisfy the interface; unused methods panic
+	hook            *hubstorefakes.HookStore
 	mu              sync.Mutex
 	events          map[string]*store.ScheduledEvent
 	agents          map[string]*store.Agent
@@ -63,8 +64,10 @@ type mockScheduledEventStore struct {
 	saAssignments map[string][]store.AgentServiceAccountAssignment
 }
 
+func (m *mockScheduledEventStore) asStore() store.Store { return m.hook }
+
 func newMockStore() *mockScheduledEventStore {
-	return &mockScheduledEventStore{
+	m := &mockScheduledEventStore{
 		events:          make(map[string]*store.ScheduledEvent),
 		agents:          make(map[string]*store.Agent),
 		projects:        make(map[string]*store.Project),
@@ -72,6 +75,63 @@ func newMockStore() *mockScheduledEventStore {
 		roleDefinitions: make(map[string]*store.RoleDefinition),
 		messages:        make(map[string]*store.Message),
 	}
+	m.hook = &hubstorefakes.HookStore{
+		OnGetSchedule:                             m.GetSchedule,
+		OnCreateNotification:                      m.CreateNotification,
+		OnHasActiveAgentHold:                      m.HasActiveAgentHold,
+		OnCreateMessage:                           m.CreateMessage,
+		OnGetMessage:                              m.GetMessage,
+		OnListMessages:                            m.ListMessages,
+		OnMarkMessageFailed:                       m.MarkMessageFailed,
+		OnPrepareOrHoldMessage:                    m.PrepareOrHoldMessage,
+		OnHasAgentDeliveryHold:                    m.HasAgentDeliveryHold,
+		OnCreateScheduledEvent:                    m.CreateScheduledEvent,
+		OnGetScheduledEvent:                       m.GetScheduledEvent,
+		OnListPendingScheduledEvents:              m.ListPendingScheduledEvents,
+		OnUpdateScheduledEventStatus:              m.UpdateScheduledEventStatus,
+		OnCompleteFiringScheduledEvent:            m.CompleteFiringScheduledEvent,
+		OnListFiringScheduledEvents:               m.ListFiringScheduledEvents,
+		OnCancelScheduledEvent:                    m.CancelScheduledEvent,
+		OnCancelScheduledEventWithReason:          m.CancelScheduledEventWithReason,
+		OnListScheduledEvents:                     m.ListScheduledEvents,
+		OnPurgeOldScheduledEvents:                 m.PurgeOldScheduledEvents,
+		OnGetActiveProjectPreStartHook:            m.GetActiveProjectPreStartHook,
+		OnGetActiveHubPreStartHook:                m.GetActiveHubPreStartHook,
+		OnGetAgent:                                m.GetAgent,
+		OnMarkAgentDelivery:                       m.MarkAgentDelivery,
+		OnGetUser:                                 m.GetUser,
+		OnGetAgentBySlug:                          m.GetAgentBySlug,
+		OnGetProject:                              m.GetProject,
+		OnGetProjectForUpdate:                     m.GetProjectForUpdate,
+		OnGetActiveProjectWorkspaceMigration:      m.GetActiveProjectWorkspaceMigration,
+		OnGetProjectProviders:                     m.GetProjectProviders,
+		OnGetProjectProvider:                      m.GetProjectProvider,
+		OnGetRuntimeBroker:                        m.GetRuntimeBroker,
+		OnCreateAgent:                             m.CreateAgent,
+		OnWithTx:                                  m.WithTx,
+		OnReplaceAgentIdentityKeys:                m.ReplaceAgentIdentityKeys,
+		OnCreateDelegationEdge:                    m.CreateDelegationEdge,
+		OnGetActiveAgentServiceAccountAssignments: m.GetActiveAgentServiceAccountAssignments,
+		OnReplaceAgentServiceAccountAssignment:    m.ReplaceAgentServiceAccountAssignment,
+		OnCreateMutationAudit:                     m.CreateMutationAudit,
+		OnGetTemplate:                             m.GetTemplate,
+		OnGetTemplateBySlug:                       m.GetTemplateBySlug,
+		OnGetHarnessConfigBySlug:                  m.GetHarnessConfigBySlug,
+		OnGetEnvVar:                               m.GetEnvVar,
+		OnGetSecret:                               m.GetSecret,
+		OnListGCPServiceAccounts:                  m.ListGCPServiceAccounts,
+		OnGetHubSetting:                           m.GetHubSetting,
+		OnListSkillInjections:                     m.ListSkillInjections,
+		OnGetEffectiveGroups:                      m.GetEffectiveGroups,
+		OnGetEffectiveGroupsForAgent:              m.GetEffectiveGroupsForAgent,
+		OnGetDelegationEdgesForDelegate:           m.GetDelegationEdgesForDelegate,
+		OnListAccessConstraints:                   m.ListAccessConstraints,
+		OnListRoleBindingsForPrincipals:           m.ListRoleBindingsForPrincipals,
+		OnListRoleBindingsForPrincipal:            m.ListRoleBindingsForPrincipal,
+		OnGetRoleDefinition:                       m.GetRoleDefinition,
+		OnGetRoleDefinitionsByIDs:                 m.GetRoleDefinitionsByIDs,
+	}
+	return m
 }
 
 func seedFullRoleDispatchCreator(ms *mockScheduledEventStore, projectID string) string {
@@ -98,11 +158,45 @@ func seedFullRoleDispatchCreator(ms *mockScheduledEventStore, projectID string) 
 	return creatorID
 }
 
-// resolvingTemplateStore is mockScheduledEventStore with the one change that
-// used to detonate it: a template getter that actually returns a template.
-// Everything else is inherited.
-type resolvingTemplateStore struct {
-	*mockScheduledEventStore
+// newResolvingTemplateStore wraps ms with the one change that used to detonate
+// it: a template getter that actually returns a template. Everything else
+// delegates to ms.
+func newResolvingTemplateStore(ms *mockScheduledEventStore) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnGetTemplateBySlug: func(_ context.Context, slug, _, _ string) (*store.Template, error) {
+			return &store.Template{
+				ID:      "tmpl-resolvable",
+				Slug:    slug,
+				Name:    slug,
+				Harness: "claude",
+				// A declared harness config, not just a harness type: since
+				// ptone/scion#601 item 2 only DefaultHarnessConfig feeds the
+				// harness-config slot, and the panic trap below needs the slot
+				// filled so populateAgentConfig reaches GetHarnessConfigBySlug.
+				// Distinct from Harness so assertions prove which field supplied it.
+				DefaultHarnessConfig: "claude-declared",
+				ContentHash:          "d00dfeed",
+				Status:               "active",
+				// Scope: global — these tests exercise the scheduler dispatch
+				// mechanics (which rung wins, applied-config precedence), not store
+				// scope filtering, so this stub always resolves regardless of the
+				// scope/scopeID arguments it's called with. It stands in for the
+				// hub-wide default template these tests reference (e.g.
+				// DefaultTemplate), so it must be scoped as such: ptone/scion#1916's
+				// authorizeResolvedTemplate gate (handlers_agent_create_helpers.go)
+				// treats a resolved candidate's scope as authoritative, and a
+				// delegate agent's scheduled dispatch — like any principal without a
+				// hub-member-equivalent grant of its own — can only pass that gate on
+				// a global-scope template.
+				Scope: store.TemplateScopeGlobal,
+			}, nil
+		},
+	}
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 func (m *mockScheduledEventStore) GetSchedule(_ context.Context, id string) (*store.Schedule, error) {
@@ -481,7 +575,7 @@ func (m *mockScheduledEventStore) CreateAgent(_ context.Context, agent *store.Ag
 // call panics on the embedded nil store.Store, same as any other unhandled
 // method here.
 func (m *mockScheduledEventStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return fn(m)
+	return fn(m.hook)
 }
 
 // ReplaceAgentIdentityKeys is a no-op: this mock has no identity-key
@@ -642,33 +736,4 @@ func (m *mockScheduledEventStore) getEvent(id string) *store.ScheduledEvent {
 	}
 	cp := *evt
 	return &cp
-}
-
-func (r *resolvingTemplateStore) GetTemplateBySlug(_ context.Context, slug, _, _ string) (*store.Template, error) {
-	return &store.Template{
-		ID:      "tmpl-resolvable",
-		Slug:    slug,
-		Name:    slug,
-		Harness: "claude",
-		// A declared harness config, not just a harness type: since
-		// ptone/scion#601 item 2 only DefaultHarnessConfig feeds the
-		// harness-config slot, and the panic trap below needs the slot
-		// filled so populateAgentConfig reaches GetHarnessConfigBySlug.
-		// Distinct from Harness so assertions prove which field supplied it.
-		DefaultHarnessConfig: "claude-declared",
-		ContentHash:          "d00dfeed",
-		Status:               "active",
-		// Scope: global — these tests exercise the scheduler dispatch
-		// mechanics (which rung wins, applied-config precedence), not store
-		// scope filtering, so this stub always resolves regardless of the
-		// scope/scopeID arguments it's called with. It stands in for the
-		// hub-wide default template these tests reference (e.g.
-		// DefaultTemplate), so it must be scoped as such: ptone/scion#1916's
-		// authorizeResolvedTemplate gate (handlers_agent_create_helpers.go)
-		// treats a resolved candidate's scope as authoritative, and a
-		// delegate agent's scheduled dispatch — like any principal without a
-		// hub-member-equivalent grant of its own — can only pass that gate on
-		// a global-scope template.
-		Scope: store.TemplateScopeGlobal,
-	}, nil
 }
