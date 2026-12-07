@@ -118,9 +118,8 @@ func TestWindowsGate_RefusesServerAndBroker(t *testing.T) {
 		{[]string{"expose"}, "expose"},
 		{[]string{"server"}, "server"},
 		// Commands with required flags or flag groups, given none: the
-		// refusal, not a required-flag error. hub secret migrate-names
-		// also writes the local hub database; hub secret migrate is
-		// disabled everywhere but stays gated.
+		// refusal, not a required-flag error. hub secret migrate and
+		// hub secret migrate-names both write the local hub database.
 		{[]string{"hub", "secret", "migrate"}, "hub secret migrate"},
 		{[]string{"hub", "secret", "migrate-names"}, "hub secret migrate-names"},
 		{[]string{"server", "migrate"}, "server migrate"},

@@ -280,14 +280,24 @@ func printMigrateNamesHubID(cmd *cobra.Command, hubID, prefix string) {
 // Rather than derive a value that might not match whatever a real run ends
 // up persisting, this fails closed and asks for --hub-id.
 func resolveMigrateNamesHubID(cfg *config.GlobalConfig, dryRun bool) (string, error) {
-	if migrateNamesHubID != "" {
-		return migrateNamesHubID, nil
+	return resolveSecretMigrateHubID(migrateNamesHubID, cfg, dryRun)
+}
+
+// resolveSecretMigrateHubID resolves the hub ID from an explicit flag value,
+// then settings server.hub.hub_id, then the server's environment/hostname
+// fallback (read-only under dryRun so --dry-run never writes ~/.scion/hub-id).
+func resolveSecretMigrateHubID(flagHubID string, cfg *config.GlobalConfig, dryRun bool) (string, error) {
+	if flagHubID != "" {
+		return flagHubID, nil
 	}
-	if cfg.Hub.HubID != "" {
+	if cfg != nil && cfg.Hub.HubID != "" {
 		return cfg.Hub.HubID, nil
 	}
 	if !dryRun {
-		return cfg.Hub.ResolveHubID(), nil
+		if cfg != nil {
+			return cfg.Hub.ResolveHubID(), nil
+		}
+		return config.ResolveHubIDFromEnv(), nil
 	}
 	id, ok := config.ResolveHubIDFromEnvReadOnly()
 	if !ok {

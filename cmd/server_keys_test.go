@@ -304,3 +304,9 @@ func TestSQLiteDSNPath(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadKeyringFromConfig_NilConfig(t *testing.T) {
+	k, err := loadKeyringFromConfig(nil)
+	require.NoError(t, err)
+	assert.Nil(t, k)
+}

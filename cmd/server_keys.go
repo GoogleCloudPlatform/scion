@@ -125,6 +125,50 @@ func loadKeysSettings(cmd *cobra.Command) (keysSettings, error) {
 	return keysSettings{cfg: cfg, path: cfg.KeyringFile}, nil
 }
 
+// loadKeyringFromConfig loads and validates the configured keyring file with
+// the same checks a starting Hub applies (loadServerKeyring and
+// validateKeyringConfig): an unambiguous path, no legacy session secret
+// alongside it, the loader's validation, and hub.CheckKeyringFile. It
+// returns nil in legacy mode (no keyring file). Errors carry no key material.
+func loadKeyringFromConfig(cfg *config.GlobalConfig) (*keyring.Keyring, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	path := cfg.KeyringFile
+	if path != strings.TrimSpace(path) {
+		return nil, fmt.Errorf("%s has leading or trailing whitespace (or is only whitespace); set the exact path or unset it", config.KeyringFileKey)
+	}
+	if path == "" {
+		return nil, nil
+	}
+	if sessionSecretFromEnv() != "" {
+		return nil, fmt.Errorf("%s cannot be combined with a legacy session secret (%s or %s); remove the legacy secret: the keyring's %q entry replaces it",
+			config.KeyringFileKey, sessionSecretEnv, legacySessionSecretEnv, keyring.LegacyID)
+	}
+	k, err := keyring.LoadFileWith(path, keyring.LoadOptions{AllowWorldReadable: cfg.KeyringFileAllowWorldReadable})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", config.KeyringFileKey, err)
+	}
+	if err := hub.CheckKeyringFile(k); err != nil {
+		return nil, fmt.Errorf("%s: %w", config.KeyringFileKey, err)
+	}
+	return k, nil
+}
+
+// buildLocalValueCipher builds the cipher a Hub with this configuration uses
+// (buildServerValueCipher): from the keyring file, else the legacy cipher
+// over the session secret in the environment. Errors carry no key material.
+func buildLocalValueCipher(k *keyring.Keyring) (*secret.ValueCipher, error) {
+	if k != nil {
+		c, err := secret.NewValueCipher(k)
+		if err != nil {
+			return nil, fmt.Errorf("%s: encryption ring: %w", config.KeyringFileKey, err)
+		}
+		return c, nil
+	}
+	return secret.NewLegacyValueCipher(sessionSecretFromEnv()), nil
+}
+
 // loadKeysKeyring loads and validates the configured keyring file with
 // the same checks a starting Hub applies (loadServerKeyring and
 // validateKeyringConfig): an unambiguous path, no legacy session secret
@@ -132,23 +176,18 @@ func loadKeysSettings(cmd *cobra.Command) (keysSettings, error) {
 // returns nil in legacy mode (no keyring file). Every error is exit 2 and
 // carries no key material.
 func loadKeysKeyring(s keysSettings) (*keyring.Keyring, error) {
-	path := s.path
-	if path != strings.TrimSpace(path) {
-		return nil, keysInvalid(fmt.Errorf("%s has leading or trailing whitespace (or is only whitespace); set the exact path or unset it", config.KeyringFileKey))
+	cfg := s.cfg
+	if cfg == nil {
+		cfg = &config.GlobalConfig{}
 	}
-	if path == "" {
-		return nil, nil
+	if cfg.KeyringFile != s.path {
+		copyCfg := *cfg
+		copyCfg.KeyringFile = s.path
+		cfg = &copyCfg
 	}
-	if sessionSecretFromEnv() != "" {
-		return nil, keysInvalid(fmt.Errorf("%s cannot be combined with a legacy session secret (%s or %s); remove the legacy secret: the keyring's %q entry replaces it",
-			config.KeyringFileKey, sessionSecretEnv, legacySessionSecretEnv, keyring.LegacyID))
-	}
-	k, err := keyring.LoadFileWith(path, keyring.LoadOptions{AllowWorldReadable: s.cfg.KeyringFileAllowWorldReadable})
+	k, err := loadKeyringFromConfig(cfg)
 	if err != nil {
-		return nil, keysInvalid(fmt.Errorf("%s: %w", config.KeyringFileKey, err))
-	}
-	if err := hub.CheckKeyringFile(k); err != nil {
-		return nil, keysInvalid(fmt.Errorf("%s: %w", config.KeyringFileKey, err))
+		return nil, keysInvalid(err)
 	}
 	return k, nil
 }
@@ -157,14 +196,11 @@ func loadKeysKeyring(s keysSettings) (*keyring.Keyring, error) {
 // (buildServerValueCipher): from the keyring file, else the legacy cipher
 // over the session secret in the environment.
 func keysValueCipher(k *keyring.Keyring) (*secret.ValueCipher, error) {
-	if k != nil {
-		c, err := secret.NewValueCipher(k)
-		if err != nil {
-			return nil, keysInvalid(fmt.Errorf("%s: encryption ring: %w", config.KeyringFileKey, err))
-		}
-		return c, nil
+	c, err := buildLocalValueCipher(k)
+	if err != nil {
+		return nil, keysInvalid(err)
 	}
-	return secret.NewLegacyValueCipher(sessionSecretFromEnv()), nil
+	return c, nil
 }
 
 // errKeysNoDatabase is returned when status needs a database and none is
