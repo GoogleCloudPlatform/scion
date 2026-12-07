@@ -1188,6 +1188,85 @@ export function knownMentionSlugsKey(set: ReadonlySet<string>): string {
   return [...set].sort().join('\n');
 }
 
+/**
+ * Content key for the subset of `set` that can affect mention rendering in
+ * `text` (non-email `@<slug>` tokens in prose or inline code spans). Roster
+ * churn that only adds or removes handles absent from `text` yields the same
+ * key so bubbles skip needless markdown re-renders.
+ */
+function relevantKnownMentionSlugsKey(text: string, set: ReadonlySet<string>): string {
+  if (!text || !text.includes('@')) return '';
+  let hasCandidate = false;
+  const matched: string[] = [];
+  let seen: Set<string> | null = null;
+  let cursor = 0;
+
+  const recordIfKnown = (candidate: string): void => {
+    if (!candidate || !set.has(candidate)) return;
+    if (!seen) seen = new Set<string>();
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      matched.push(candidate);
+    }
+  };
+
+  while (cursor < text.length) {
+    const atIndex = text.indexOf('@', cursor);
+    if (atIndex < 0) break;
+
+    if (!isValidMentionStart(text, atIndex)) {
+      cursor = atIndex + 1;
+      continue;
+    }
+
+    const tokenStart = atIndex + 1;
+    if (tokenStart >= text.length || !isAsciiWordOrUnderscore(text.charCodeAt(tokenStart))) {
+      cursor = tokenStart;
+      continue;
+    }
+
+    let localEnd = tokenStart + 1;
+    while (localEnd < text.length && isEmailLocalContinue(text.charCodeAt(localEnd))) {
+      localEnd++;
+    }
+
+    if (localEnd < text.length && text.charCodeAt(localEnd) === 0x40 /* '@' */) {
+      // Email mention (`@<local>@<domain>`): gated by `knownUsersByEmail`, not `knownMentionSlugs`.
+      let domainEnd = localEnd + 1;
+      while (
+        domainEnd < text.length &&
+        (isEmailLocalContinue(text.charCodeAt(domainEnd)) ||
+          text.charCodeAt(domainEnd) === 0x40) /* '@' */
+      ) {
+        domainEnd++;
+      }
+      cursor = domainEnd;
+      continue;
+    }
+
+    let slugEnd = tokenStart + 1;
+    while (slugEnd < text.length && isMentionSlugContinue(text.charCodeAt(slugEnd))) {
+      slugEnd++;
+    }
+    const trimmedSlugEnd = trimTrailingDots(text, tokenStart, slugEnd);
+    cursor = slugEnd;
+    if (trimmedSlugEnd <= tokenStart) continue;
+
+    hasCandidate = true;
+    const lowerSlug = text.slice(tokenStart, trimmedSlugEnd).toLowerCase();
+    recordIfKnown(lowerSlug);
+    if (lowerSlug.endsWith('_')) {
+      recordIfKnown(lowerSlug.replace(/_+$/, ''));
+    }
+  }
+
+  if (!hasCandidate) return '';
+  if (set.size === 0) return '0:';
+  if (matched.length === 0) return '1:';
+  matched.sort();
+  return `1:${matched.join('\n')}`;
+}
+
 const CODE_SPAN_BOUNDARY_WORD_RE = /[\p{L}\p{N}_-]/u;
 
 const BLOCK_BOUNDARY_TAGS = new Set([
@@ -3484,7 +3563,10 @@ export class ScionChatMessage extends LitElement {
     if (codeSpans !== this.renderedCodeSpanMentions || cardMode !== this.renderedCardMode) {
       this.renderedCodeSpanMentions = codeSpans;
       this.renderedCardMode = cardMode;
-      this.renderedKnownMentionSlugsKey = knownMentionSlugsKey(this.effectiveKnownMentionSlugs());
+      this.renderedKnownMentionSlugsKey = relevantKnownMentionSlugsKey(
+        this.displayBody,
+        this.effectiveKnownMentionSlugs()
+      );
       void this.renderContent();
     }
     this.refreshAllShellBlockToolbars();
@@ -3512,7 +3594,10 @@ export class ScionChatMessage extends LitElement {
     this.renderedCodeSpanMentions = codeSpanMentionsEnabled();
     this.renderedChatReactions = chatReactionsEnabled();
     this.renderedKnownUsersKey = knownUsersByEmailKey(this.effectiveKnownUsersByEmail());
-    this.renderedKnownMentionSlugsKey = knownMentionSlugsKey(this.effectiveKnownMentionSlugs());
+    this.renderedKnownMentionSlugsKey = relevantKnownMentionSlugsKey(
+      this.displayBody,
+      this.effectiveKnownMentionSlugs()
+    );
     this.syncSecretRequestCard();
     this.syncCommandRequestCard();
     void this.renderContent();
@@ -3681,7 +3766,10 @@ export class ScionChatMessage extends LitElement {
       this.showsDecisionCard || this.showsSecretRequestCard || this.showsCommandRequestCard;
     const codeSpans = codeSpanMentionsEnabled();
     const knownUsersKey = knownUsersByEmailKey(this.effectiveKnownUsersByEmail());
-    const knownMentionSlugsKeyNow = knownMentionSlugsKey(this.effectiveKnownMentionSlugs());
+    const knownMentionSlugsKeyNow = relevantKnownMentionSlugsKey(
+      this.displayBody,
+      this.effectiveKnownMentionSlugs()
+    );
     if (
       changed.has('body') ||
       changed.has('decisionIntro') ||

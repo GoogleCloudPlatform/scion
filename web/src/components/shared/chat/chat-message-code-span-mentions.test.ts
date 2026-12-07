@@ -157,4 +157,40 @@ describe('scion-chat-message code-span mentions (shared vectors + real marked)',
     const el = await mountWithRoster('Not foo_`@alice`_ or _`@bob`_bar.');
     expect(renderedMentionSlugs(el)).toEqual([]);
   });
+
+  it('re-renders markdown only when knownMentionSlugs changes for a handle referenced in the body', async () => {
+    setFeatureFlag(CODE_SPAN_MENTIONS_FLAG, false);
+    const el = await mountWithRoster('Ping @coordinator and @helper.');
+    const mdBefore = el.shadowRoot?.querySelector('.md-content');
+    expect(mdBefore).toBeTruthy();
+    expect(renderedMentionSlugs(el)).toEqual(['coordinator']);
+
+    // Adding an unrelated handle keeps the existing `.md-content` DOM node.
+    el.knownMentionSlugs = new Set([...knownMentionSlugs, 'unrelated-agent']);
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(el.shadowRoot?.querySelector('.md-content')).toBe(mdBefore);
+
+    // Adding `@helper` triggers a re-render and upgrades `@helper` to a pill.
+    el.knownMentionSlugs = new Set([...knownMentionSlugs, 'unrelated-agent', 'helper']);
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    const mdAfterAdd = el.shadowRoot?.querySelector('.md-content');
+    expect(mdAfterAdd).toBeTruthy();
+    expect(mdAfterAdd).not.toBe(mdBefore);
+    expect(renderedMentionSlugs(el)).toEqual(['coordinator', 'helper']);
+
+    // Removing `@coordinator` (e.g. handle became ambiguous) drops its pill.
+    const withoutCoordinator = new Set(el.knownMentionSlugs);
+    withoutCoordinator.delete('coordinator');
+    el.knownMentionSlugs = withoutCoordinator;
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    const mdAfterRemove = el.shadowRoot?.querySelector('.md-content');
+    expect(mdAfterRemove).toBeTruthy();
+    expect(mdAfterRemove).not.toBe(mdAfterAdd);
+    expect(renderedMentionSlugs(el)).toEqual(['helper']);
+  });
 });
