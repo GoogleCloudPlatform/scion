@@ -74,18 +74,13 @@ const (
 	// AttrSubjectClass is a published subject with its resource ids
 	// removed, for example agent.status for agent.<id>.status.
 	AttrSubjectClass = "subject_class"
-	// AttrTrigger is what caused a publish: TriggerHeartbeat or
-	// TriggerChange.
+	// AttrTrigger is what caused a publish (TriggerChange).
 	AttrTrigger = "trigger"
 )
 
 // AttrTrigger values.
 const (
-	// TriggerHeartbeat marks an agent status event published for a
-	// heartbeat (an agent heartbeat report with nothing else in it, or a
-	// Runtime Broker heartbeat).
-	TriggerHeartbeat = "heartbeat"
-	// TriggerChange marks every other publish.
+	// TriggerChange marks a state-change publish.
 	TriggerChange = "change"
 )
 
