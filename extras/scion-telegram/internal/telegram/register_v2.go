@@ -102,9 +102,10 @@ func NewRegistrationHandler(store Store, api *TelegramAPIClient, hubURL, registe
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
-	registerBaseURL = strings.TrimSpace(registerBaseURL)
+	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
+	registerBaseURL = strings.TrimRight(strings.TrimSpace(registerBaseURL), "/")
 	if registerBaseURL == "" {
-		registerBaseURL = strings.TrimSpace(hubURL)
+		registerBaseURL = hubURL
 	}
 	return &RegistrationHandler{
 		store:           store,
@@ -187,11 +188,7 @@ func (h *RegistrationHandler) HandleRegister(msg *TGMessage) {
 	h.pending[telegramUserID] = reg
 	h.mu.Unlock()
 
-	linkBase := strings.TrimRight(h.registerBaseURL, "/")
-	if linkBase == "" {
-		linkBase = strings.TrimRight(h.hubURL, "/")
-	}
-	hubLink := fmt.Sprintf("%s/profile/telegram?code=%s", linkBase, code)
+	hubLink := fmt.Sprintf("%s/profile/telegram?code=%s", h.registerBaseURL, code)
 
 	text := "To link your Telegram and Scion accounts, tap and hold the button below and choose \"Open in ...\" your authenticated browser.\n\n" +
 		"(Link expires in 15 minutes.)"
@@ -486,7 +483,7 @@ func (h *RegistrationHandler) registerCodeWithHub(ctx context.Context, code, tel
 		return fmt.Errorf("marshal linking code request: %w", err)
 	}
 
-	url := strings.TrimRight(h.hubURL, "/") + "/api/v1/telegram/link"
+	url := h.hubURL + "/api/v1/telegram/link"
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create linking code request: %w", err)
@@ -513,7 +510,7 @@ func (h *RegistrationHandler) registerCodeWithHub(ctx context.Context, code, tel
 
 // checkLinkingStatus checks with the hub whether a linking code was confirmed.
 func (h *RegistrationHandler) checkLinkingStatus(ctx context.Context, telegramUserID string) (*linkingStatusResponse, error) {
-	url := fmt.Sprintf("%s/api/v1/telegram/link/status?telegram_user_id=%s", strings.TrimRight(h.hubURL, "/"), telegramUserID)
+	url := fmt.Sprintf("%s/api/v1/telegram/link/status?telegram_user_id=%s", h.hubURL, telegramUserID)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create linking status request: %w", err)

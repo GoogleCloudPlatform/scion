@@ -217,7 +217,7 @@ func TestV2_ReconfigureUpdatesRegisterBaseURL(t *testing.T) {
 		"public_url":   "https://public.example.com/",
 		"db_path":      dbPath,
 	}))
-	assert.Equal(t, "https://public.example.com/", b.gen.registration.registerBaseURL)
+	assert.Equal(t, "https://public.example.com", b.gen.registration.registerBaseURL)
 
 	// 3. Live reconfigure removing both falls back to hub_url.
 	require.NoError(t, b.Configure(map[string]string{
