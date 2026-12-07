@@ -107,14 +107,14 @@ func isEmailInSet(set map[string]struct{}, email string) bool {
 // Under gcpIamCheckMode=off, an unprivileged hub-member's self-registered
 // non-AdminManaged broker does not reserve its configured email hub-wide,
 // preventing cross-tenant DoS against other projects' service accounts.
-func brokerConfiguredHostSAAuthorityBacked(b *store.RuntimeBroker, embedded embeddedBrokerState, enforceMode bool) bool {
+func brokerConfiguredHostSAAuthorityBacked(b *store.RuntimeBroker, embedded EmbeddedBrokerView, enforceMode bool) bool {
 	if b == nil {
 		return false
 	}
 	if b.AdminManaged || b.GCPHostSource == store.GCPHostSourceDetected || enforceMode {
 		return true
 	}
-	if embedded.has(b.ID) {
+	if embedded.Has(b.ID) {
 		return true
 	}
 	return b.Labels[store.BrokerRoleLabel] == brokerownership.BrokerRoleEmbedded
@@ -126,23 +126,30 @@ func brokerConfiguredHostSAAuthorityBacked(b *store.RuntimeBroker, embedded embe
 // When the Hub's own identity is unknown (for example when no GCP token
 // generator is configured or the Hub is not running on GCP and its metadata
 // email is empty), this returns false so non-GCP deployments are unaffected.
-func (s *Server) isHubOwnServiceAccountEmail(email string) bool {
-	return gcpServiceAccountEmailsEqual(email, s.hubSAEmail())
+func (s *gcpService) isHubOwnServiceAccountEmail(email string) bool {
+	if s == nil || s.d == nil {
+		return false
+	}
+	return gcpServiceAccountEmailsEqual(email, s.d.HubSAEmail())
 }
 
 // forEachReservedBrokerHostEmail paginates all Runtime Brokers without holding
 // s.mu across store calls and invokes fn for each normalized (lower-cased,
 // trimmed) reserved broker host GCP service account email. Stops early when
 // fn returns false.
-func (s *Server) forEachReservedBrokerHostEmail(ctx context.Context, fn func(email string) bool) error {
-	if s.store == nil {
+func (s *gcpService) forEachReservedBrokerHostEmail(ctx context.Context, fn func(email string) bool) error {
+	if s == nil || s.d == nil {
+		return errGCPServiceUnavailable
+	}
+	st := s.d.Store()
+	if st == nil {
 		return nil
 	}
-	embedded := s.embeddedBrokerSnapshot()
-	enforceMode := s.saAssignCheckModeValue() == SAAssignCheckEnforce
+	embedded := s.d.EmbeddedBrokerSnapshot()
+	enforceMode := s.d.SAAssignCheckMode() == SAAssignCheckEnforce
 	cursor := ""
 	for {
-		page, err := s.store.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{
+		page, err := st.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{
 			Limit:          reservedSAListPageSize,
 			Cursor:         cursor,
 			SkipTotalCount: true,
@@ -178,9 +185,12 @@ func (s *Server) forEachReservedBrokerHostEmail(ctx context.Context, fn func(ema
 // Runtime Broker host GCP service account (case-insensitive, trimmed): any
 // observed HostObservation.Email, or any authority-backed broker's configured
 // GCPHostServiceAccountEmail.
-func (s *Server) isBrokerHostServiceAccountEmail(ctx context.Context, email string) (bool, error) {
+func (s *gcpService) isBrokerHostServiceAccountEmail(ctx context.Context, email string) (bool, error) {
+	if s == nil || s.d == nil {
+		return false, errGCPServiceUnavailable
+	}
 	norm := normalizeGCPSAEmail(email)
-	if norm == "" || s.store == nil {
+	if norm == "" || s.d.Store() == nil {
 		return false, nil
 	}
 	matched := false
@@ -202,8 +212,11 @@ func (s *Server) isBrokerHostServiceAccountEmail(ctx context.Context, email stri
 // Callers checking many service accounts (such as ScanReservedGCPServiceAccounts
 // and project clone) call this once to avoid N+1 store queries. Does not hold
 // s.mu across store calls.
-func (s *Server) brokerHostServiceAccountEmailSet(ctx context.Context) (map[string]struct{}, error) {
-	if s.store == nil {
+func (s *gcpService) brokerHostServiceAccountEmailSet(ctx context.Context) (map[string]struct{}, error) {
+	if s == nil || s.d == nil {
+		return nil, errGCPServiceUnavailable
+	}
+	if s.d.Store() == nil {
 		return nil, nil
 	}
 	emails := make(map[string]struct{})
@@ -226,7 +239,10 @@ func (s *Server) brokerHostServiceAccountEmailSet(ctx context.Context) (map[stri
 // Returns ("", "", false, nil) when email is allowed, including when no Hub
 // identity or broker host identities are known. Returns a non-nil error if
 // Runtime Brokers cannot be queried so callers fail closed.
-func (s *Server) gcpServiceAccountEmailRefusal(ctx context.Context, email string) (code, msg string, refused bool, err error) {
+func (s *gcpService) gcpServiceAccountEmailRefusal(ctx context.Context, email string) (code, msg string, refused bool, err error) {
+	if s == nil || s.d == nil {
+		return "", "", false, errGCPServiceUnavailable
+	}
 	if s.isHubOwnServiceAccountEmail(email) {
 		return ErrCodeIdentityReserved, gcpSAHubIdentityRefusalMsg, true, nil
 	}
@@ -248,7 +264,10 @@ func (s *Server) gcpServiceAccountEmailRefusal(ctx context.Context, email string
 // (store.IsHostSATranslationRecord), whose email equals their bound broker's
 // host SA and which carry their own dedicated refusals on direct-reference
 // surfaces.
-func (s *Server) gcpServiceAccountRefusal(ctx context.Context, sa *store.GCPServiceAccount) (code, msg string, refused bool, err error) {
+func (s *gcpService) gcpServiceAccountRefusal(ctx context.Context, sa *store.GCPServiceAccount) (code, msg string, refused bool, err error) {
+	if s == nil || s.d == nil {
+		return "", "", false, errGCPServiceUnavailable
+	}
 	if sa == nil {
 		return "", "", false, nil
 	}
@@ -273,11 +292,15 @@ func (s *Server) gcpServiceAccountRefusal(ctx context.Context, sa *store.GCPServ
 // identity or a Runtime Broker's host identity). Returns true after writing
 // the 400 identity_reserved response (or error response on store failure);
 // lookup errors on the SA itself are left to lifecyclehooks.ValidateHook.
-func (s *Server) refuseReservedHookExecutionIdentity(w http.ResponseWriter, ctx context.Context, executionIdentity string) bool {
+func (s *gcpService) refuseReservedHookExecutionIdentity(w http.ResponseWriter, ctx context.Context, executionIdentity string) bool {
 	if executionIdentity == "" {
 		return false
 	}
-	sa, err := s.store.GetGCPServiceAccount(ctx, executionIdentity)
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Service unavailable", nil)
+		return true
+	}
+	sa, err := s.d.Store().GetGCPServiceAccount(ctx, executionIdentity)
 	if err != nil || sa == nil {
 		return false
 	}
@@ -306,8 +329,11 @@ func (s *Server) refuseReservedHookExecutionIdentity(w http.ResponseWriter, ctx 
 // calls, and no server lock is held across store calls. When neither the Hub's
 // own identity nor any broker host identity is known, this returns (0, nil)
 // without querying or modifying GCP service account rows.
-func (s *Server) ScanReservedGCPServiceAccounts(ctx context.Context) (int, error) {
-	hubKnown := strings.TrimSpace(s.hubSAEmail()) != ""
+func (s *gcpService) ScanReservedGCPServiceAccounts(ctx context.Context) (int, error) {
+	if s == nil || s.d == nil {
+		return 0, errGCPServiceUnavailable
+	}
+	hubKnown := strings.TrimSpace(s.d.HubSAEmail()) != ""
 	brokerHostEmails, err := s.brokerHostServiceAccountEmailSet(ctx)
 	if err != nil {
 		slog.Warn("startup scan for reserved GCP service accounts failed to list runtime brokers", "error", err)
@@ -317,7 +343,11 @@ func (s *Server) ScanReservedGCPServiceAccounts(ctx context.Context) (int, error
 		return 0, nil
 	}
 
-	all, err := s.store.ListGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{})
+	st := s.d.Store()
+	if st == nil {
+		return 0, errGCPServiceUnavailable
+	}
+	all, err := st.ListGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{})
 	if err != nil {
 		slog.Warn("startup scan for reserved GCP service accounts failed to list accounts", "error", err)
 		return 0, fmt.Errorf("list GCP service accounts: %w", err)
@@ -352,7 +382,7 @@ func (s *Server) ScanReservedGCPServiceAccounts(ctx context.Context) (int, error
 		sa.Verified = false
 		sa.VerificationStatus = store.GCPVerificationFailed
 		sa.VerificationError = flagErr
-		if err := s.store.UpdateGCPServiceAccount(ctx, &sa); err != nil {
+		if err := st.UpdateGCPServiceAccount(ctx, &sa); err != nil {
 			slog.Warn("startup scan failed to flag reserved GCP service account",
 				"sa_id", sa.ID,
 				"scope", sa.Scope,

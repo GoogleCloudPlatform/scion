@@ -193,19 +193,23 @@ type GCPServiceAccountNextStep struct {
 // Authorization is the same as reading the account on the nested GET, plus:
 // an agent requires project:read and may read only from its own project, and a
 // user must be able to read the project.
-func (s *Server) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.Request, projectID, ref string) {
-	if !checkAgentReadScope(w, r) {
+func (s *gcpService) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.Request, projectID, ref string) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Service unavailable", nil)
+		return
+	}
+	if !s.checkAgentReadScope(w, r) {
 		return
 	}
 
 	ctx := r.Context()
 
-	if agent := GetAgentIdentityFromContext(ctx); agent != nil && agent.ProjectID() != projectID {
+	if agent := s.agentIdentityFromContext(ctx); agent != nil && agent.ProjectID() != projectID {
 		NotFound(w, "GCP Service Account")
 		return
 	}
 
-	project, err := s.store.GetProject(ctx, projectID)
+	project, err := s.d.Store().GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			NotFound(w, "Project")
@@ -216,8 +220,8 @@ func (s *Server) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.Reque
 	}
 	// Project read for user callers. Agent callers are gated by project:read
 	// and own-project isolation above.
-	if GetAgentIdentityFromContext(ctx) == nil {
-		if !s.authorize(w, r, projectResource(project), ActionRead) {
+	if s.agentIdentityFromContext(ctx) == nil {
+		if !s.d.Authorize(w, r, projectResource(project), ActionRead) {
 			return
 		}
 	}
@@ -240,7 +244,7 @@ func (s *Server) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.Reque
 	}
 	// Hub-scoped accounts additionally run authorizeGCPServiceAccount.
 	if sa.Scope == store.ScopeHub {
-		if !s.authorizeGCPServiceAccount(w, r, sa, ActionRead) {
+		if !s.d.AuthorizeGCPServiceAccount(w, r, sa, ActionRead) {
 			return
 		}
 	}
@@ -253,9 +257,9 @@ func (s *Server) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.Reque
 
 // buildGCPServiceAccountStatus assembles every section except agents, which
 // needs the caller's identity.
-func (s *Server) buildGCPServiceAccountStatus(ctx context.Context, project *store.Project, sa *store.GCPServiceAccount, brokers []*store.RuntimeBroker) GCPServiceAccountStatus {
+func (s *gcpService) buildGCPServiceAccountStatus(ctx context.Context, project *store.Project, sa *store.GCPServiceAccount, brokers []*store.RuntimeBroker) GCPServiceAccountStatus {
 	now := gcpSAWIBindingNow()
-	expOn := s.experimentEnabled(experiments.K8sWorkloadIdentitySetup)
+	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
 	allowCreate := expOn && sa.Managed
 	profiles := s.brokerKubernetesProfileMappings(brokers)
 	mappings := gcpSAProfileMappingsFor(sa.Email, allowCreate, profiles, now)
@@ -397,7 +401,7 @@ func gcpSAMappedCountFor(email string, allowCreate bool, profiles []kubernetesPr
 // gcpSADefaultsFor lists the defaults that name saID: the project default
 // (when its mode is assign), each per-profile project default, and the hub
 // default (when its mode is assign).
-func (s *Server) gcpSADefaultsFor(project *store.Project, saID string) []GCPServiceAccountDefault {
+func (s *gcpService) gcpSADefaultsFor(project *store.Project, saID string) []GCPServiceAccountDefault {
 	out := []GCPServiceAccountDefault{}
 	if ps := projectSettingsFromAnnotations(project); ps.DefaultGCPIdentityMode == store.GCPMetadataModeAssign &&
 		ps.DefaultGCPIdentityServiceAccountID == saID {
@@ -414,9 +418,11 @@ func (s *Server) gcpSADefaultsFor(project *store.Project, saID string) []GCPServ
 	for _, profile := range profiles {
 		out = append(out, GCPServiceAccountDefault{Kind: GCPSADefaultProfile, Profile: profile})
 	}
-	if hd := s.hubAgentDefaults(); hd.DefaultGCPIdentityMode == store.GCPMetadataModeAssign &&
-		hd.DefaultGCPIdentityServiceAccountID == saID {
-		out = append(out, GCPServiceAccountDefault{Kind: GCPSADefaultHub})
+	if s != nil && s.d != nil {
+		if hd := s.d.HubAgentDefaults(); hd.DefaultGCPIdentityMode == store.GCPMetadataModeAssign &&
+			hd.DefaultGCPIdentityServiceAccountID == saID {
+			out = append(out, GCPServiceAccountDefault{Kind: GCPSADefaultHub})
+		}
 	}
 	return out
 }
@@ -564,9 +570,18 @@ func gcpSANotMappedStep(m *GCPServiceAccountProfileMapping) GCPServiceAccountNex
 // identity is saID, limited to the agents the caller may list. A failure to
 // resolve the caller's scope yields an empty result: this section is
 // informational and must not disclose agents on an authorization error.
-func (s *Server) gcpServiceAccountAgents(ctx context.Context, projectID, saID string) GCPServiceAccountAgents {
+func (s *gcpService) gcpServiceAccountAgents(ctx context.Context, projectID, saID string) GCPServiceAccountAgents {
 	out := GCPServiceAccountAgents{Names: []string{}}
-	identity := GetIdentityFromContext(ctx)
+	if s == nil || s.d == nil {
+		return out
+	}
+	callers := s.d.Callers()
+	authzSvc := s.d.Authz()
+	st := s.d.Store()
+	if callers == nil || authzSvc == nil || st == nil {
+		return out
+	}
+	identity := callers.Identity(ctx)
 	if identity == nil {
 		return out
 	}
@@ -574,12 +589,12 @@ func (s *Server) gcpServiceAccountAgents(ctx context.Context, projectID, saID st
 	// route refuses agent tokens lacking project:read before calling this
 	// helper, and the helper itself returns an empty section for any agent
 	// context without project:read.
-	if agent := GetAgentIdentityFromContext(ctx); agent != nil && !agent.HasScope(ScopeProjectRead) {
+	if agent := s.agentIdentityFromContext(ctx); agent != nil && !agent.HasScope(ScopeProjectRead) {
 		return out
 	}
-	scopeResult, err := s.authzService.ResolveListScopes(ctx, identity, "agent.list")
+	scopeResult, err := authzSvc.ResolveListScopes(ctx, identity, "agent.list")
 	if err != nil {
-		logAuthzCheckFault(ctx, nil, "gcp_sa_agents_scope",
+		logAuthzCheckFaultWith(ctx, callers, nil, "gcp_sa_agents_scope",
 			"GCP SA status: agent scope resolution failed", err)
 		return out
 	}
@@ -593,7 +608,7 @@ func (s *Server) gcpServiceAccountAgents(ctx context.Context, projectID, saID st
 	if len(scopeResult.ExcludedProjectIDs) > 0 {
 		filter.ExcludedProjectIDs = canonicalizeStringSlice(append([]string{}, scopeResult.ExcludedProjectIDs...))
 	}
-	res, err := s.store.ListAgents(ctx, filter, store.ListOptions{Limit: gcpSAStatusAgentNameLimit})
+	res, err := st.ListAgents(ctx, filter, store.ListOptions{Limit: gcpSAStatusAgentNameLimit})
 	if err != nil {
 		slog.WarnContext(ctx, "GCP SA status: listing agents failed", "error", err)
 		return out
@@ -621,8 +636,9 @@ type GCPServiceAccountMappingSummary struct {
 }
 
 // annotateGCPSAMappings sets the mapping summary on every listed account.
-func (s *Server) annotateGCPSAMappings(items []GCPServiceAccountWithCapabilities, profiles []kubernetesProfileMappings) {
-	annotateGCPSAMappingsWithExperiment(items, profiles, s.experimentEnabled(experiments.K8sWorkloadIdentitySetup))
+func (s *gcpService) annotateGCPSAMappings(items []GCPServiceAccountWithCapabilities, profiles []kubernetesProfileMappings) {
+	expOn := s != nil && s.d != nil && s.d.ExperimentEnabled(experiments.K8sWorkloadIdentitySetup)
+	annotateGCPSAMappingsWithExperiment(items, profiles, expOn)
 }
 
 func annotateGCPSAMappingsWithExperiment(items []GCPServiceAccountWithCapabilities, profiles []kubernetesProfileMappings, expOn bool) {

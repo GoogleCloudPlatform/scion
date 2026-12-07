@@ -90,13 +90,17 @@ func writeGCPSAAmbiguous(w http.ResponseWriter, err error) bool {
 // lookups only ever see accounts reachable from projectID (the project's own
 // and hub-scoped ones), so neither result discloses another project's
 // accounts.
-func (s *Server) resolveGCPServiceAccountRef(ctx context.Context, projectID, ref string) (*store.GCPServiceAccount, error) {
+func (s *gcpService) resolveGCPServiceAccountRef(ctx context.Context, projectID, ref string) (*store.GCPServiceAccount, error) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		return nil, errGCPServiceUnavailable
+	}
+	st := s.d.Store()
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil, store.ErrNotFound
 	}
 	if _, err := uuid.Parse(ref); err == nil {
-		return s.store.GetGCPServiceAccount(ctx, ref)
+		return st.GetGCPServiceAccount(ctx, ref)
 	}
 
 	filter := store.GCPServiceAccountFilter{
@@ -110,7 +114,7 @@ func (s *Server) resolveGCPServiceAccountRef(ctx context.Context, projectID, ref
 	// through filter.Email, whose match is exact: registration does not
 	// normalize case, and an address typed in a different case must still
 	// match rather than read as "not available".
-	all, err := s.store.ListGCPServiceAccounts(ctx, filter)
+	all, err := st.ListGCPServiceAccounts(ctx, filter)
 	if err != nil {
 		return nil, err
 	}

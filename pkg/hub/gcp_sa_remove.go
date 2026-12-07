@@ -151,7 +151,11 @@ type DeleteGCPServiceAccountResponse struct {
 
 // removeGCPServiceAccount is the delete body shared by the nested and flat
 // routes. The caller has located the account and authorized ActionDelete.
-func (s *Server) removeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount) {
+func (s *gcpService) removeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Service unavailable", nil)
+		return
+	}
 	ctx := r.Context()
 
 	force := false
@@ -191,7 +195,7 @@ func (s *Server) removeGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	if err := s.store.DeleteGCPServiceAccount(ctx, sa.ID); err != nil {
+	if err := s.d.Store().DeleteGCPServiceAccount(ctx, sa.ID); err != nil {
 		s.logGCPServiceAccountAudit(ctx, GCPSAAuditDelete, sa, false, gcpSAAuditOutcomeDeleteFailed,
 			map[string]string{"force": strconv.FormatBool(force), "defaults_cleared": strconv.Itoa(len(cleared))})
 		writeGCPSARemoveFailure(w, err, cleared)
@@ -200,7 +204,7 @@ func (s *Server) removeGCPServiceAccount(w http.ResponseWriter, r *http.Request,
 
 	// Invalidate cached actAs decisions for the deleted SA so that any
 	// subsequent check against this email goes to the inner checker.
-	s.invalidateActAsCache(sa.Email)
+	s.d.InvalidateActAsCache(sa.Email)
 
 	s.logGCPServiceAccountAudit(ctx, GCPSAAuditDelete, sa, true, gcpSAAuditOutcomeDeleted, map[string]string{
 		"force":            strconv.FormatBool(force),
@@ -310,7 +314,7 @@ func allDefaultsBlocked(defaults []GCPServiceAccountImpactDefault) bool {
 //
 // Agents are found with the store's AgentFilter.GCPServiceAccountID filter
 // (the applied identity naming the account).
-func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServiceAccount) (GCPServiceAccountImpact, error) {
+func (s *gcpService) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServiceAccount) (GCPServiceAccountImpact, error) {
 	impact := GCPServiceAccountImpact{
 		ServiceAccountID:  sa.ID,
 		Agents:            []GCPServiceAccountImpactAgent{},
@@ -319,10 +323,17 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 		BrokerMappings:    []GCPServiceAccountImpactMapping{},
 		Managed:           sa.Managed,
 	}
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		return impact, errGCPServiceUnavailable
+	}
+	st := s.d.Store()
 	projectScoped := sa.Scope == store.ScopeProject
 
 	// Agents. Names are listed only for agents the caller may read.
-	identity := GetIdentityFromContext(ctx)
+	var identity Identity
+	if callers := s.d.Callers(); callers != nil {
+		identity = callers.Identity(ctx)
+	}
 	hiddenByProject := map[string]int{}
 	// GCPServiceAccountID narrows the scan in the store; the per-row check
 	// below stays as a guard.
@@ -332,7 +343,7 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 	}
 	cursor := ""
 	for {
-		page, err := s.store.ListAgents(ctx, agentFilter, store.ListOptions{
+		page, err := st.ListAgents(ctx, agentFilter, store.ListOptions{
 			Limit: gcpSAImpactPageSize, Cursor: cursor, SkipTotalCount: true,
 		})
 		if err != nil {
@@ -355,7 +366,7 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 			// turn into hub-wide agent names here.
 			readable := map[string]bool{}
 			if _, isUser := identity.(UserIdentity); isUser {
-				rows, err := s.readableAgentRows(ctx, identity, matched)
+				rows, err := s.d.ReadableAgentRows(ctx, identity, matched)
 				if err != nil {
 					return impact, fmt.Errorf("authorizing agents for the impact report: %w", err)
 				}
@@ -391,7 +402,7 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 
 	// Project and per-profile defaults.
 	if projectScoped {
-		project, err := s.store.GetProject(ctx, sa.ScopeID)
+		project, err := st.GetProject(ctx, sa.ScopeID)
 		switch {
 		case err == nil:
 			impact.Defaults = append(impact.Defaults, projectDefaultsReferencing(project, sa.ID)...)
@@ -402,7 +413,7 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 	} else {
 		cursor = ""
 		for {
-			page, err := s.store.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{
+			page, err := st.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{
 				Limit: gcpSAImpactPageSize, Cursor: cursor, SkipTotalCount: true,
 			})
 			if err != nil {
@@ -420,7 +431,7 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 
 	// Hub default. Checked for every scope: the settings PUT only accepts a
 	// hub-scoped account, but a file-mode settings.yaml is not validated.
-	if s.hubAgentDefaults().DefaultGCPIdentityServiceAccountID == sa.ID {
+	if s.d.HubAgentDefaults().DefaultGCPIdentityServiceAccountID == sa.ID {
 		impact.Defaults = append(impact.Defaults, GCPServiceAccountImpactDefault{Tier: GCPSADefaultTierHub})
 	}
 	impact.HiddenDefaultCount = s.applyCallerViewToDefaults(ctx, impact.Defaults)
@@ -461,15 +472,19 @@ func (s *Server) gcpServiceAccountImpact(ctx context.Context, sa *store.GCPServi
 
 // gcpSAImpactBrokers returns the brokers whose profiles could map sa: the
 // project's providers for a project-scoped account, every broker otherwise.
-func (s *Server) gcpSAImpactBrokers(ctx context.Context, sa *store.GCPServiceAccount) ([]store.RuntimeBroker, error) {
+func (s *gcpService) gcpSAImpactBrokers(ctx context.Context, sa *store.GCPServiceAccount) ([]store.RuntimeBroker, error) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		return nil, errGCPServiceUnavailable
+	}
+	st := s.d.Store()
 	if sa.Scope == store.ScopeProject {
-		providers, err := s.store.GetProjectProviders(ctx, sa.ScopeID)
+		providers, err := st.GetProjectProviders(ctx, sa.ScopeID)
 		if err != nil {
 			return nil, fmt.Errorf("listing project providers for the impact report: %w", err)
 		}
 		var brokers []store.RuntimeBroker
 		for _, p := range providers {
-			b, err := s.store.GetRuntimeBroker(ctx, p.BrokerID)
+			b, err := st.GetRuntimeBroker(ctx, p.BrokerID)
 			if err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					continue
@@ -485,7 +500,7 @@ func (s *Server) gcpSAImpactBrokers(ctx context.Context, sa *store.GCPServiceAcc
 	var brokers []store.RuntimeBroker
 	cursor := ""
 	for {
-		page, err := s.store.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{
+		page, err := st.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{
 			Limit: gcpSAImpactPageSize, Cursor: cursor, SkipTotalCount: true,
 		})
 		if err != nil {
@@ -547,8 +562,17 @@ func projectDefaultsReferencing(project *store.Project, saID string) []GCPServic
 // permission the project settings PUT requires) and redacted when the caller
 // may not read its project. The hub default is never clearable. Only a user
 // caller is granted either. It returns the number of redacted entries.
-func (s *Server) applyCallerViewToDefaults(ctx context.Context, defaults []GCPServiceAccountImpactDefault) int {
-	user, _ := GetIdentityFromContext(ctx).(UserIdentity)
+func (s *gcpService) applyCallerViewToDefaults(ctx context.Context, defaults []GCPServiceAccountImpactDefault) int {
+	var user UserIdentity
+	var authzSvc gcpAuthz
+	var st store.Store
+	if s != nil && s.d != nil {
+		if callers := s.d.Callers(); callers != nil {
+			user = callers.User(ctx)
+		}
+		authzSvc = s.d.Authz()
+		st = s.d.Store()
+	}
 	type access struct{ read, update bool }
 	cache := map[string]access{}
 	projectAccess := func(projectID string) access {
@@ -556,13 +580,15 @@ func (s *Server) applyCallerViewToDefaults(ctx context.Context, defaults []GCPSe
 			return a
 		}
 		var a access
-		if user != nil && s.authzService != nil {
+		if user != nil && authzSvc != nil {
 			res := Resource{Type: "project", ID: projectID}
-			if p, err := s.store.GetProject(ctx, projectID); err == nil && p != nil {
-				res.OwnerID = p.OwnerID
+			if st != nil {
+				if p, err := st.GetProject(ctx, projectID); err == nil && p != nil {
+					res.OwnerID = p.OwnerID
+				}
 			}
-			a.update = s.authzService.CheckAccess(ctx, user, res, ActionUpdate).Allowed
-			a.read = a.update || s.authzService.CheckAccess(ctx, user, res, ActionRead).Allowed
+			a.update = authzSvc.CheckAccess(ctx, user, res, ActionUpdate).Allowed
+			a.read = a.update || authzSvc.CheckAccess(ctx, user, res, ActionRead).Allowed
 		}
 		cache[projectID] = a
 		return a
@@ -592,7 +618,11 @@ func (s *Server) applyCallerViewToDefaults(ctx context.Context, defaults []GCPSe
 // that still name saID, re-reading each project so a concurrent settings
 // change is not overwritten. It returns the defaults it actually cleared.
 // The hub default is never touched (see the file comment).
-func (s *Server) clearGCPServiceAccountDefaults(ctx context.Context, saID string, defaults []GCPServiceAccountImpactDefault) ([]GCPServiceAccountImpactDefault, error) {
+func (s *gcpService) clearGCPServiceAccountDefaults(ctx context.Context, saID string, defaults []GCPServiceAccountImpactDefault) ([]GCPServiceAccountImpactDefault, error) {
+	if s == nil || s.d == nil || s.d.Store() == nil {
+		return nil, errGCPServiceUnavailable
+	}
+	st := s.d.Store()
 	var projectIDs []string
 	seen := map[string]bool{}
 	for _, d := range defaults {
@@ -605,7 +635,7 @@ func (s *Server) clearGCPServiceAccountDefaults(ctx context.Context, saID string
 
 	var cleared []GCPServiceAccountImpactDefault
 	for _, projectID := range projectIDs {
-		project, err := s.store.GetProject(ctx, projectID)
+		project, err := st.GetProject(ctx, projectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				continue
@@ -629,7 +659,7 @@ func (s *Server) clearGCPServiceAccountDefaults(ctx context.Context, saID string
 		// existing "no longer available" error at the next agent start, so
 		// force does not guarantee zero dangling defaults.
 		clearProjectDefaultsReferencing(project, saID)
-		updated, err := s.store.UpdateProjectSettings(ctx, project.ID, project.Annotations, nil)
+		updated, err := st.UpdateProjectSettings(ctx, project.ID, project.Annotations, nil)
 		if err != nil {
 			return cleared, fmt.Errorf("clearing defaults of project %s: %w", projectID, err)
 		}
@@ -638,7 +668,7 @@ func (s *Server) clearGCPServiceAccountDefaults(ctx context.Context, saID string
 		}
 		// Same event a settings PUT publishes, so open settings views and
 		// other subscribers drop the stale default.
-		s.events.PublishProjectUpdated(ctx, project)
+		s.d.PublishProjectUpdated(ctx, project)
 		cleared = append(cleared, current...)
 	}
 	return cleared, nil

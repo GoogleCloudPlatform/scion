@@ -96,9 +96,10 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	// When no GCP token generator is configured (e.g. non-GCP deployment),
 	// the Hub identity is unknown; the helper returns false without erroring.
 	srvNoGen := &Server{}
+	svcNoGen := srvNoGen.gcpSvc()
 	assert.False(t, srvNoGen.isHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
 	assert.False(t, srvNoGen.isHubOwnServiceAccountEmail(""))
-	_, _, refused, err := srvNoGen.gcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
+	_, _, refused, err := svcNoGen.gcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
 	assert.NoError(t, err)
 	assert.False(t, refused)
 
@@ -106,20 +107,22 @@ func TestServer_IsHubOwnServiceAccountEmail_UnknownIdentity(t *testing.T) {
 	// (e.g. running outside GCE/Cloud Run without a metadata server),
 	// the Hub identity is unknown; the helper returns false without erroring.
 	srvEmptyEmail := &Server{gcpTokenGenerator: &stubHubEmailGenerator{email: ""}}
+	svcEmptyEmail := srvEmptyEmail.gcpSvc()
 	assert.False(t, srvEmptyEmail.isHubOwnServiceAccountEmail("hub@proj.iam.gserviceaccount.com"))
 	assert.False(t, srvEmptyEmail.isHubOwnServiceAccountEmail(""))
-	_, _, refused, err = srvEmptyEmail.gcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
+	_, _, refused, err = svcEmptyEmail.gcpServiceAccountEmailRefusal(ctx, "hub@proj.iam.gserviceaccount.com")
 	assert.NoError(t, err)
 	assert.False(t, refused)
 
 	// When the Hub identity is known, matching emails (including mixed-case
 	// and surrounding whitespace) are refused with ErrCodeIdentityReserved.
 	srvKnown := &Server{gcpTokenGenerator: &stubHubEmailGenerator{email: "hub-sa@my-proj.iam.gserviceaccount.com"}}
+	svcKnown := srvKnown.gcpSvc()
 	assert.True(t, srvKnown.isHubOwnServiceAccountEmail("hub-sa@my-proj.iam.gserviceaccount.com"))
 	assert.True(t, srvKnown.isHubOwnServiceAccountEmail("  Hub-SA@My-Proj.IAM.GServiceAccount.COM "))
 	assert.False(t, srvKnown.isHubOwnServiceAccountEmail("worker@my-proj.iam.gserviceaccount.com"))
 
-	code, msg, refused, err := srvKnown.gcpServiceAccountEmailRefusal(ctx, "HUB-SA@MY-PROJ.IAM.GSERVICEACCOUNT.COM")
+	code, msg, refused, err := svcKnown.gcpServiceAccountEmailRefusal(ctx, "HUB-SA@MY-PROJ.IAM.GSERVICEACCOUNT.COM")
 	assert.NoError(t, err)
 	assert.True(t, refused)
 	assert.Equal(t, ErrCodeIdentityReserved, code)

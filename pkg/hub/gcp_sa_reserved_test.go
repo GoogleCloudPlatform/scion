@@ -1357,7 +1357,8 @@ func TestGCPServiceAccount_BrokerHostCheck_NoNPlusOneAndFailsClosed(t *testing.T
 
 	// Arm fault: refusal must fail closed (never silently allow on store error).
 	fault.Arm()
-	_, _, refused, err := srv.gcpServiceAccountEmailRefusal(ctx, "worker@host-proj.iam.gserviceaccount.com")
+	svc := srv.gcpSvc()
+	_, _, refused, err := svc.gcpServiceAccountEmailRefusal(ctx, "worker@host-proj.iam.gserviceaccount.com")
 	require.Error(t, err)
 	assert.False(t, refused)
 
@@ -1537,7 +1538,8 @@ func TestGCPServiceAccount_BrokerHostAuthorityBacked_OffMode(t *testing.T) {
 		{"observed", observedEmail},
 	} {
 		t.Run("reserved_"+tc.name, func(t *testing.T) {
-			code, _, isRefused, err := srv.gcpServiceAccountEmailRefusal(ctx, tc.email)
+			svc := srv.gcpSvc()
+			code, _, isRefused, err := svc.gcpServiceAccountEmailRefusal(ctx, tc.email)
 			require.NoError(t, err)
 			assert.True(t, isRefused, "expected %s to be reserved in off mode", tc.name)
 			assert.Equal(t, ErrCodeIdentityReserved, code)

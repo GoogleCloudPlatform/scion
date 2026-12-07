@@ -178,7 +178,8 @@ func TestProjectSAMappingWarnings_Matrix(t *testing.T) {
 				addProviderBroker(t, s, projectID, fmt.Sprintf("b%d", i), profiles...)
 			}
 			sa := mappingTestSA(t, s, projectID, tc.email)
-			got := srv.projectSAMappingWarnings(context.Background(), projectID, sa)
+			svc := srv.gcpSvc()
+			got := svc.projectSAMappingWarnings(context.Background(), projectID, sa)
 			if tc.want == nil {
 				assert.Empty(t, got)
 				return
@@ -207,7 +208,8 @@ func TestProjectSAMappingWarnings_HubScopedAccountWarned(t *testing.T) {
 		ID: tid("other-sa"), Scope: store.ScopeProject, ScopeID: "some-other-project",
 		Email: "other@p.iam.gserviceaccount.com", ProjectID: "p", Verified: true,
 	}
-	warnings := srv.projectSAMappingWarnings(context.Background(), projectID, hubSA, hubMapped, otherProject)
+	svc := srv.gcpSvc()
+	warnings := svc.projectSAMappingWarnings(context.Background(), projectID, hubSA, hubMapped, otherProject)
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0], unmappedGSA)
 	assert.Contains(t, warnings[0], "of this project")
@@ -236,7 +238,8 @@ func TestHubSAMappingWarnings_ChecksEveryBroker(t *testing.T) {
 		Email: "proj@p.iam.gserviceaccount.com", ProjectID: "p", Verified: true,
 	}
 
-	warnings := srv.hubSAMappingWarnings(context.Background(), hubUnmapped, hubMapped, projectScoped)
+	svc := srv.gcpSvc()
+	warnings := svc.hubSAMappingWarnings(context.Background(), hubUnmapped, hubMapped, projectScoped)
 	require.Len(t, warnings, 1, "only the hub-scoped account no broker maps is warned about")
 	assert.Contains(t, warnings[0], unmappedGSA)
 	assert.Contains(t, warnings[0], "of this hub")
@@ -259,15 +262,16 @@ func TestHubSAMappingWarnings_ViewCachedForTTL(t *testing.T) {
 	hubSAMappingNow = func() time.Time { return now }
 	t.Cleanup(func() { hubSAMappingNow = orig })
 
-	require.Len(t, srv.hubSAMappingWarnings(context.Background(), hubSA), 1)
+	svc := srv.gcpSvc()
+	require.Len(t, svc.hubSAMappingWarnings(context.Background(), hubSA), 1)
 
 	// A second broker maps the account. Within the window the cached view
 	// still answers; past it the walk runs again and sees the mapping.
 	addProviderBroker(t, s, projectID, "b2", authoritativeProfile("k8s", unmappedGSA))
 	now = now.Add(hubSAMappingCacheTTL - time.Second)
-	assert.Len(t, srv.hubSAMappingWarnings(context.Background(), hubSA), 1, "cached view reused within the TTL")
+	assert.Len(t, svc.hubSAMappingWarnings(context.Background(), hubSA), 1, "cached view reused within the TTL")
 	now = now.Add(2 * time.Second)
-	assert.Empty(t, srv.hubSAMappingWarnings(context.Background(), hubSA), "view reloaded after the TTL")
+	assert.Empty(t, svc.hubSAMappingWarnings(context.Background(), hubSA), "view reloaded after the TTL")
 }
 
 // hubBrokerListStore lets a test hold or fail the broker listing behind
@@ -326,7 +330,10 @@ func TestHubSAMappings_LockNotHeldDuringLoad(t *testing.T) {
 	fault.Arm()
 
 	done := make(chan projectSAMappingView, 1)
-	go func() { done <- srv.hubSAMappings(context.Background()) }()
+	go func() {
+		svc := srv.gcpSvc()
+		done <- svc.hubSAMappings(context.Background())
+	}()
 	<-hold.started
 
 	locked := make(chan struct{})
@@ -362,20 +369,21 @@ func TestHubSAMappings_FailureReturnsLastGoodView(t *testing.T) {
 	hubSAMappingNow = func() time.Time { return now }
 	t.Cleanup(func() { hubSAMappingNow = orig })
 
-	require.Len(t, srv.hubSAMappingWarnings(context.Background(), hubSA), 1)
+	svc := srv.gcpSvc()
+	require.Len(t, svc.hubSAMappingWarnings(context.Background(), hubSA), 1)
 
 	// Past the TTL the walk fails: the last good view still answers.
 	flaky.fail.Store(true)
 	now = now.Add(hubSAMappingCacheTTL + time.Second)
-	assert.Len(t, srv.hubSAMappingWarnings(context.Background(), hubSA), 1, "last good view used on failure")
-	last := srv.hubSAMappings(context.Background()).profiles
+	assert.Len(t, svc.hubSAMappingWarnings(context.Background(), hubSA), 1, "last good view used on failure")
+	last := svc.hubSAMappings(context.Background()).profiles
 	require.Len(t, last, 1)
 	assert.Equal(t, "b1/k8s", last[0].label())
 
 	// The failure was not cached: the next walk succeeds and sees a new mapping.
 	flaky.fail.Store(false)
 	addProviderBroker(t, s, projectID, "b2", authoritativeProfile("k8s", unmappedGSA))
-	assert.Empty(t, srv.hubSAMappingWarnings(context.Background(), hubSA), "view reloaded once the walk succeeds")
+	assert.Empty(t, svc.hubSAMappingWarnings(context.Background(), hubSA), "view reloaded once the walk succeeds")
 }
 
 // With no good view yet, a failed walk answers with its partial view.
@@ -384,7 +392,8 @@ func TestHubSAMappings_FailureWithoutPriorViewReturnsPartial(t *testing.T) {
 	addProviderBroker(t, s, projectID, "b1", authoritativeProfile("k8s"))
 	flaky.fail.Store(true)
 	fault.Arm()
-	assert.Empty(t, srv.hubSAMappings(context.Background()).profiles)
+	svc := srv.gcpSvc()
+	assert.Empty(t, svc.hubSAMappings(context.Background()).profiles)
 	assert.False(t, srv.hubSAMappingCache.loaded, "failed walk not cached")
 }
 
@@ -395,7 +404,8 @@ func TestHubSAMappingWarnings_NoKubernetesBrokers(t *testing.T) {
 	hubSA := &store.GCPServiceAccount{
 		ID: tid("hub-sa"), Scope: store.ScopeHub, ScopeID: "hub", Email: unmappedGSA, ProjectID: "p", Verified: true,
 	}
-	assert.Empty(t, srv.hubSAMappingWarnings(context.Background(), hubSA))
+	svc := srv.gcpSvc()
+	assert.Empty(t, svc.hubSAMappingWarnings(context.Background(), hubSA))
 }
 
 // The embedded broker runs in the hub process, so its mappings are read live
@@ -433,7 +443,8 @@ func TestProjectSAMappingWarnings_EmbeddedBrokerReadsLiveSettings(t *testing.T) 
 		return live, nil
 	}
 
-	rows := srv.projectKubernetesProfileMappings(context.Background(), projectID)
+	svc := srv.gcpSvc()
+	rows := svc.projectKubernetesProfileMappings(context.Background(), projectID)
 	assert.Equal(t, 1, loads, "live settings are loaded once per broker")
 	labels := []string{}
 	byLabel := map[string]kubernetesProfileMappings{}
@@ -453,7 +464,8 @@ func TestProjectSAMappingWarnings_EmbeddedBrokerReadsLiveSettings(t *testing.T) 
 
 	mapped := mappingTestSA(t, s, projectID, mappedGSA)
 	unmapped := mappingTestSA(t, s, projectID, unmappedGSA)
-	assert.Empty(t, srv.projectSAMappingWarnings(context.Background(), projectID, mapped, unmapped),
+	svc := srv.gcpSvc()
+	assert.Empty(t, svc.projectSAMappingWarnings(context.Background(), projectID, mapped, unmapped),
 		"without a current, complete stored report every unmapped decision is unknown")
 
 	// Unreadable live settings: fall back to the records, none of which
@@ -461,7 +473,7 @@ func TestProjectSAMappingWarnings_EmbeddedBrokerReadsLiveSettings(t *testing.T) 
 	loadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
 		return nil, errors.New("boom")
 	}
-	assert.Empty(t, srv.projectSAMappingWarnings(context.Background(), projectID, unmapped))
+	assert.Empty(t, svc.projectSAMappingWarnings(context.Background(), projectID, unmapped))
 }
 
 // A live profile that names no runtime entry is unknown: it falls back to
@@ -486,7 +498,8 @@ func TestProjectSAMappingWarnings_EmbeddedProfileWithoutRuntimeIsUnknown(t *test
 			},
 		}, nil
 	}
-	got := srv.projectSAMappingWarnings(context.Background(), projectID, mappingTestSA(t, s, projectID, unmappedGSA))
+	svc := srv.gcpSvc()
+	got := svc.projectSAMappingWarnings(context.Background(), projectID, mappingTestSA(t, s, projectID, unmappedGSA))
 	require.Len(t, got, 1)
 	assert.Contains(t, got[0], "profiles checked: embedded/k8s;")
 	assert.Contains(t, got[0], "1 other Kubernetes profile(s) could not be checked")
@@ -504,7 +517,8 @@ func TestProjectSAMappingWarnings_EmbeddedBrokerLoadsLazily(t *testing.T) {
 		t.Fatal("live settings must not be loaded without a possible Kubernetes profile")
 		return nil, nil
 	}
-	assert.Empty(t, srv.projectSAMappingWarnings(context.Background(), projectID, mappingTestSA(t, s, projectID, unmappedGSA)))
+	svc := srv.gcpSvc()
+	assert.Empty(t, svc.projectSAMappingWarnings(context.Background(), projectID, mappingTestSA(t, s, projectID, unmappedGSA)))
 }
 
 // The profiles checked are listed once per response, not per warning.
@@ -513,7 +527,8 @@ func TestProjectSAMappingWarnings_ContextListedOnce(t *testing.T) {
 	addProviderBroker(t, s, projectID, "b", authoritativeProfile("k8s"))
 	a := mappingTestSA(t, s, projectID, "a@p.iam.gserviceaccount.com")
 	c := mappingTestSA(t, s, projectID, "c@p.iam.gserviceaccount.com")
-	got := srv.projectSAMappingWarnings(context.Background(), projectID, a, c)
+	svc := srv.gcpSvc()
+	got := svc.projectSAMappingWarnings(context.Background(), projectID, a, c)
 	require.Len(t, got, 2)
 	assert.Contains(t, got[0], "profiles checked: b/k8s")
 	assert.NotContains(t, got[1], "profiles checked")
@@ -716,7 +731,8 @@ func TestBrokerHeartbeat_ProfileSAMappingsPersisted(t *testing.T) {
 	srv, s, projectID := newMappingProject(t)
 	b := addProviderBroker(t, s, projectID, "b", k8sProfile("k8s", false))
 	sa := mappingTestSA(t, s, projectID, unmappedGSA)
-	assert.Empty(t, srv.projectSAMappingWarnings(context.Background(), projectID, sa), "unknown before any report")
+	svc := srv.gcpSvc()
+	assert.Empty(t, svc.projectSAMappingWarnings(context.Background(), projectID, sa), "unknown before any report")
 
 	postHeartbeat(t, srv, b.ID, brokerHeartbeatRequest{
 		Status: "online",
@@ -730,7 +746,7 @@ func TestBrokerHeartbeat_ProfileSAMappingsPersisted(t *testing.T) {
 	require.Len(t, stored.Profiles, 1)
 	assert.True(t, stored.Profiles[0].MappingsReported)
 	assert.Equal(t, []store.BrokerProfileSAMapping{{GSA: mappedGSA}}, stored.Profiles[0].ServiceAccountMappings)
-	assert.Len(t, srv.projectSAMappingWarnings(context.Background(), projectID, sa), 1, "the report drives the warning")
+	assert.Len(t, svc.projectSAMappingWarnings(context.Background(), projectID, sa), 1, "the report drives the warning")
 
 	// An older broker (or an unchanged report) sends no field.
 	postHeartbeat(t, srv, b.ID, brokerHeartbeatRequest{Status: "online"})

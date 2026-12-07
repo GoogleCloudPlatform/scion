@@ -232,9 +232,10 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 			},
 		}
 		srv := &Server{gcpIAMAdmin: admin}
+		svc := srv.gcpSvc()
 		rows := srv.brokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
 		mappings := gcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-		binding := srv.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
+		binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
 		step := gcpSANextStepForBinding(true, mappings, defaults, binding)
 
 		assign := assignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
@@ -268,9 +269,10 @@ func TestStatusView_CreatableProfile_WorkloadIdentityBoundAndNotBound(t *testing
 			},
 		}
 		srv := &Server{gcpIAMAdmin: admin}
+		svc := srv.gcpSvc()
 		rows := srv.brokerKubernetesProfileMappings([]*store.RuntimeBroker{b})
 		mappings := gcpSAProfileMappingsFor(mintedGSA, true, rows, now)
-		binding := srv.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
+		binding := svc.evaluateWorkloadIdentityStatus(context.Background(), sa, []*store.RuntimeBroker{b}, mappings, now)
 		step := gcpSANextStepForBinding(true, mappings, defaults, binding)
 
 		assign := assignStatusForWithCreate(ab, "gke", mintedGSA, true, now)
