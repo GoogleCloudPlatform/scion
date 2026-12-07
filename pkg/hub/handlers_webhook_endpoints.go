@@ -601,11 +601,11 @@ func (s *Server) createWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 		if !ok {
 			return
 		}
-		actionPayload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, store.TriggerSourceKindWebhook, &actionSpec)
+		ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionCreate)
 		if !ok {
 			return
 		}
-		ceiling, _, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionCreate)
+		actionPayload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, store.TriggerSourceKindWebhook, &ep, &actionSpec, ceiling, prov)
 		if !ok {
 			return
 		}

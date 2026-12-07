@@ -1915,6 +1915,7 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 	ctx context.Context,
 	req hubfire.FireRequest,
 	da *dispatchAgentAuthorized,
+	beforeCreate ...func(context.Context) error,
 ) (hubfire.FireOutcome, error) {
 	ev := req.Event
 	if ev == nil {
@@ -2177,6 +2178,14 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 		return nil
 	}
 
+	if len(beforeCreate) > 0 && beforeCreate[0] != nil {
+		if bdErr := beforeCreate[0](ctx); bdErr != nil {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusLeaseLost,
+			}, nil
+		}
+	}
+
 	resolvedRole := da.resolvedRole
 	candidate := baseSlug
 	for attempt := 0; ; attempt++ {
@@ -2220,6 +2229,7 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			return hubfire.FireOutcome{
 				Status:        hubfire.FireStatusFired,
 				ResultRef:     agentID,
+				DeliveredVia:  store.TriggerFireDeliveredViaDispatchAgent,
 				TargetAgentID: agentID,
 				AfterRecord:   afterRecord,
 			}, nil

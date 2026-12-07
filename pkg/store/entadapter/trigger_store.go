@@ -2795,6 +2795,7 @@ func entTriggerFireToStore(e *ent.TriggerFire) *store.TriggerFire {
 		CounterFlushed:    e.CounterFlushed,
 		Error:             e.Error,
 		ResultRef:         e.ResultRef,
+		DeliveredVia:      e.DeliveredVia,
 		WaitUntil:         e.WaitUntil,
 		Attempts:          e.Attempts,
 		MatchedThrough:    e.MatchedThrough,
@@ -3363,17 +3364,21 @@ func (s *TriggerStore) FinishPendingTriggerFire(ctx context.Context, id, status,
 }
 
 func (s *TriggerStore) FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
-	return s.finishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, nil)
+	return s.finishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, nil, "")
 }
 
-func (s *TriggerStore) FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+func (s *TriggerStore) FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int, deliveredVia ...string) (bool, error) {
 	if expectedAttempts < 0 {
 		return false, store.ErrInvalidInput
 	}
-	return s.finishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts)
+	dv := ""
+	if len(deliveredVia) > 0 {
+		dv = deliveredVia[0]
+	}
+	return s.finishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts, dv)
 }
 
-func (s *TriggerStore) finishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int) (bool, error) {
+func (s *TriggerStore) finishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int, deliveredVia string) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
@@ -3393,6 +3398,11 @@ func (s *TriggerStore) finishTriggerFire(ctx context.Context, id, status, result
 		u.SetResultRef(resultRef)
 	} else {
 		u.ClearResultRef()
+	}
+	if deliveredVia != "" {
+		u.SetDeliveredVia(deliveredVia)
+	} else {
+		u.ClearDeliveredVia()
 	}
 	if targetAgentID != "" {
 		taid, err := parseUUID(targetAgentID)
@@ -3511,6 +3521,7 @@ func (s *TriggerStore) FinishWaitingTriggerFire(
 	id, status, resultRef, targetAgentID, errMsg string,
 	finishedAt time.Time,
 	attempts int,
+	deliveredVia ...string,
 ) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
@@ -3527,6 +3538,11 @@ func (s *TriggerStore) FinishWaitingTriggerFire(
 		u.SetResultRef(resultRef)
 	} else {
 		u.ClearResultRef()
+	}
+	if len(deliveredVia) > 0 && deliveredVia[0] != "" {
+		u.SetDeliveredVia(deliveredVia[0])
+	} else {
+		u.ClearDeliveredVia()
 	}
 	if targetAgentID != "" {
 		taid, err := parseUUID(targetAgentID)

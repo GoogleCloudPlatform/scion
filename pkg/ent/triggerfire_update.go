@@ -266,6 +266,26 @@ func (_u *TriggerFireUpdate) ClearResultRef() *TriggerFireUpdate {
 	return _u
 }
 
+// SetDeliveredVia sets the "delivered_via" field.
+func (_u *TriggerFireUpdate) SetDeliveredVia(v string) *TriggerFireUpdate {
+	_u.mutation.SetDeliveredVia(v)
+	return _u
+}
+
+// SetNillableDeliveredVia sets the "delivered_via" field if the given value is not nil.
+func (_u *TriggerFireUpdate) SetNillableDeliveredVia(v *string) *TriggerFireUpdate {
+	if v != nil {
+		_u.SetDeliveredVia(*v)
+	}
+	return _u
+}
+
+// ClearDeliveredVia clears the value of the "delivered_via" field.
+func (_u *TriggerFireUpdate) ClearDeliveredVia() *TriggerFireUpdate {
+	_u.mutation.ClearDeliveredVia()
+	return _u
+}
+
 // SetMatchedThrough sets the "matched_through" field.
 func (_u *TriggerFireUpdate) SetMatchedThrough(v string) *TriggerFireUpdate {
 	_u.mutation.SetMatchedThrough(v)
@@ -573,6 +593,11 @@ func (_u *TriggerFireUpdate) check() error {
 			return &ValidationError{Name: "rate_decision", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.rate_decision": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.DeliveredVia(); ok {
+		if err := triggerfire.DeliveredViaValidator(v); err != nil {
+			return &ValidationError{Name: "delivered_via", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.delivered_via": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.MatchedThrough(); ok {
 		if err := triggerfire.MatchedThroughValidator(v); err != nil {
 			return &ValidationError{Name: "matched_through", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.matched_through": %w`, err)}
@@ -671,6 +696,12 @@ func (_u *TriggerFireUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if _u.mutation.ResultRefCleared() {
 		_spec.ClearField(triggerfire.FieldResultRef, field.TypeString)
+	}
+	if value, ok := _u.mutation.DeliveredVia(); ok {
+		_spec.SetField(triggerfire.FieldDeliveredVia, field.TypeString, value)
+	}
+	if _u.mutation.DeliveredViaCleared() {
+		_spec.ClearField(triggerfire.FieldDeliveredVia, field.TypeString)
 	}
 	if value, ok := _u.mutation.MatchedThrough(); ok {
 		_spec.SetField(triggerfire.FieldMatchedThrough, field.TypeString, value)
@@ -1026,6 +1057,26 @@ func (_u *TriggerFireUpdateOne) ClearResultRef() *TriggerFireUpdateOne {
 	return _u
 }
 
+// SetDeliveredVia sets the "delivered_via" field.
+func (_u *TriggerFireUpdateOne) SetDeliveredVia(v string) *TriggerFireUpdateOne {
+	_u.mutation.SetDeliveredVia(v)
+	return _u
+}
+
+// SetNillableDeliveredVia sets the "delivered_via" field if the given value is not nil.
+func (_u *TriggerFireUpdateOne) SetNillableDeliveredVia(v *string) *TriggerFireUpdateOne {
+	if v != nil {
+		_u.SetDeliveredVia(*v)
+	}
+	return _u
+}
+
+// ClearDeliveredVia clears the value of the "delivered_via" field.
+func (_u *TriggerFireUpdateOne) ClearDeliveredVia() *TriggerFireUpdateOne {
+	_u.mutation.ClearDeliveredVia()
+	return _u
+}
+
 // SetMatchedThrough sets the "matched_through" field.
 func (_u *TriggerFireUpdateOne) SetMatchedThrough(v string) *TriggerFireUpdateOne {
 	_u.mutation.SetMatchedThrough(v)
@@ -1346,6 +1397,11 @@ func (_u *TriggerFireUpdateOne) check() error {
 			return &ValidationError{Name: "rate_decision", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.rate_decision": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.DeliveredVia(); ok {
+		if err := triggerfire.DeliveredViaValidator(v); err != nil {
+			return &ValidationError{Name: "delivered_via", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.delivered_via": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.MatchedThrough(); ok {
 		if err := triggerfire.MatchedThroughValidator(v); err != nil {
 			return &ValidationError{Name: "matched_through", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.matched_through": %w`, err)}
@@ -1461,6 +1517,12 @@ func (_u *TriggerFireUpdateOne) sqlSave(ctx context.Context) (_node *TriggerFire
 	}
 	if _u.mutation.ResultRefCleared() {
 		_spec.ClearField(triggerfire.FieldResultRef, field.TypeString)
+	}
+	if value, ok := _u.mutation.DeliveredVia(); ok {
+		_spec.SetField(triggerfire.FieldDeliveredVia, field.TypeString, value)
+	}
+	if _u.mutation.DeliveredViaCleared() {
+		_spec.ClearField(triggerfire.FieldDeliveredVia, field.TypeString)
 	}
 	if value, ok := _u.mutation.MatchedThrough(); ok {
 		_spec.SetField(triggerfire.FieldMatchedThrough, field.TypeString, value)

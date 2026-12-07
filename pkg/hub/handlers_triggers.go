@@ -55,9 +55,41 @@ func actionRequiresReplayProtection(actionType string) bool {
 	return actionType == store.TriggerActionDispatchAgent || actionType == store.TriggerActionExec
 }
 
+func actionIsOfflineStartMessage(a store.TriggerAction) bool {
+	if a.Type != store.TriggerActionMessage || a.Payload == "" {
+		return false
+	}
+	var p struct {
+		Offline string `json:"offline"`
+	}
+	return json.Unmarshal([]byte(a.Payload), &p) == nil && p.Offline == MessageOfflineStart
+}
+
+func actionSpecIsOfflineStartMessage(s TriggerActionSpec) bool {
+	return strings.TrimSpace(s.Type) == store.TriggerActionMessage && strings.TrimSpace(s.Offline) == MessageOfflineStart
+}
+
 func actionsRequireReplayProtection(actions []store.TriggerAction) bool {
 	for _, a := range actions {
-		if actionRequiresReplayProtection(a.Type) {
+		if actionRequiresReplayProtection(a.Type) || actionIsOfflineStartMessage(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func actionsHasReusableAction(actions []store.TriggerAction) bool {
+	for _, a := range actions {
+		if a.Type == store.TriggerActionDispatchAgent || actionIsOfflineStartMessage(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func actionSpecsHasReusableAction(specs []TriggerActionSpec) bool {
+	for _, s := range specs {
+		if strings.TrimSpace(s.Type) == store.TriggerActionDispatchAgent || actionSpecIsOfflineStartMessage(s) {
 			return true
 		}
 	}
@@ -270,7 +302,7 @@ func (s *Server) authorizeTriggerActionSpecs(
 		)
 		switch actionType {
 		case store.TriggerActionMessage:
-			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
+			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
 		case store.TriggerActionDispatchAgent:
 			pairing := pairings[i]
 			var changed bool
@@ -728,10 +760,11 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 	var badField string
 	switch actionType {
 	case store.TriggerActionMessage:
+		isOfflineStart := strings.TrimSpace(spec.Offline) == MessageOfflineStart
 		switch {
 		case spec.NameConflict != "":
 			badField = "nameConflict"
-		case spec.Template != "":
+		case spec.Template != "" && !isOfflineStart:
 			badField = "template"
 		case spec.Task != "":
 			badField = "task"
@@ -741,17 +774,17 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "labels"
 		case spec.Ephemeral:
 			badField = "ephemeral"
-		case spec.GithubToken != "":
+		case spec.GithubToken != "" && !isOfflineStart:
 			badField = "githubToken"
-		case spec.AgentRole != "":
+		case spec.AgentRole != "" && !isOfflineStart:
 			badField = "agentRole"
-		case spec.AgentRoleSource != "":
+		case spec.AgentRoleSource != "" && !isOfflineStart:
 			badField = "agentRoleSource"
 		case spec.ReuseMessage != "":
 			badField = "reuseMessage"
 		case spec.AckComment != nil:
 			badField = "ackComment"
-		case spec.NoAuth:
+		case spec.NoAuth && !isOfflineStart:
 			badField = "noAuth"
 		case spec.Body != "":
 			badField = "body"
@@ -1047,14 +1080,14 @@ func (s *Server) createTriggerCore(
 	if !ok {
 		return nil, false
 	}
-	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasType(actionSpecs, store.TriggerActionDispatchAgent), ceiling, prov) {
+	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasReusableAction(actionSpecs), ceiling, prov) {
 		return nil, false
 	}
 	actions, _, ok := s.authorizeTriggerActionSpecs(w, r, projectID, "", sourceKind, ep, matchTypes, subjectMode, actionSpecs, ceiling, prov)
 	if !ok {
 		return nil, false
 	}
-	if err := validateTriggerLimits(actionsHasType(actions, store.TriggerActionDispatchAgent), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
+	if err := validateTriggerLimits(actionsHasReusableAction(actions), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
 		ValidationError(w, err.Error(), nil)
 		return nil, false
 	}
@@ -1276,7 +1309,7 @@ func (s *Server) authorizeStoredTriggerAction(
 	spec := buildTriggerActionSpecRaw(actionType, rawPayload)
 	switch actionType {
 	case store.TriggerActionMessage:
-		payload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
+		payload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
 		return payload, nil, ok
 	case store.TriggerActionDispatchAgent:
 		var prev *DispatchAgentEventPayload
@@ -1635,9 +1668,9 @@ func (s *Server) updateTriggerCore(
 	if fields.MaxFiresPerMinute || fields.MaxConcurrentDispatches || updatingActions {
 		hasDispatch := false
 		if updatingActions {
-			hasDispatch = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
+			hasDispatch = actionSpecsHasReusableAction(reqActionSpecs)
 		} else if oldActionsErr == nil {
-			hasDispatch = actionsHasType(oldActions, store.TriggerActionDispatchAgent)
+			hasDispatch = actionsHasReusableAction(oldActions)
 		}
 		if err := validateTriggerLimits(hasDispatch, tr.MaxFiresPerMinute, tr.MaxConcurrentDispatches); err != nil {
 			ValidationError(w, err.Error(), nil)
@@ -1742,9 +1775,9 @@ func (s *Server) updateTriggerCore(
 		if !ok {
 			return nil, false
 		}
-		hasDispatchAgent := actionsHasType(oldActions, store.TriggerActionDispatchAgent)
+		hasDispatchAgent := actionsHasReusableAction(oldActions)
 		if updatingActions {
-			hasDispatchAgent = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
+			hasDispatchAgent = actionSpecsHasReusableAction(reqActionSpecs)
 		}
 		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, hasDispatchAgent, ceiling, prov) {
 			return nil, false
@@ -2190,7 +2223,7 @@ func (s *Server) resumeTriggerCore(
 		writeCorruptTriggerActionsError(w)
 		return nil, false
 	}
-	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasType(storedActions, store.TriggerActionDispatchAgent), ceiling, prov) {
+	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasReusableAction(storedActions), ceiling, prov) {
 		return nil, false
 	}
 	normalizedActions, _, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)

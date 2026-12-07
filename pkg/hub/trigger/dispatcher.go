@@ -1234,11 +1234,12 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					}
 
 				case store.TriggerSubjectModeReuse:
-					// Stage 3 §6.2 (rev 1.16), §6.5, action-arrays §3.2 & ptone/scion#9135:
-					// reuse (claim lookup, deferral, wake delivery) applies only to
-					// dispatch_agent at its own action_index; a reuse on a dispatch action
-					// never blocks a message or other sibling action.
-					if act.Type != store.TriggerActionDispatchAgent {
+					// Stage 3 §6.2 (rev 1.16), §6.5, action-arrays §3.2, ptone/scion#9135 &
+					// ptone/scion#10795: reuse (claim lookup, deferral, wake delivery) applies
+					// to dispatch_agent and message actions with offline="start" at their own
+					// action_index; a reuse on one action never blocks a sibling action.
+					isOfflineStartMsg := actionSupportsOfflineStart(act)
+					if act.Type != store.TriggerActionDispatchAgent && !isOfflineStartMsg {
 						out = d.core.Fire(fireCtx, req)
 						break
 					}
@@ -1262,7 +1263,11 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 							deferAgent = claim.AgentID
 							break
 						}
-						out = d.fireReuseMessage(fireCtx, req, claim.AgentID)
+						if isOfflineStartMsg {
+							out = d.fireOfflineStartReuseMessage(fireCtx, req, claim.AgentID)
+						} else {
+							out = d.fireReuseMessage(fireCtx, req, claim.AgentID)
+						}
 						if out.TargetAgentID == "" {
 							out.TargetAgentID = claim.AgentID
 						}
@@ -1360,6 +1365,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						Status:         statusStr,
 						MatchedThrough: fire.MatchedThrough,
 						DecidedDialect: fire.DecidedDialect,
+						DeliveredVia:   out.DeliveredVia,
 					})
 				}
 				if out.AfterRecord != nil {
@@ -1373,7 +1379,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				finishErr error
 			)
 			tracker.record(func() {
-				finished, finishErr = d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts)
+				finished, finishErr = d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts, out.DeliveredVia)
 			})
 			if finishErr != nil {
 				cancelWrite()
@@ -1399,6 +1405,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						Status:         statusStr,
 						MatchedThrough: fire.MatchedThrough,
 						DecidedDialect: fire.DecidedDialect,
+						DeliveredVia:   out.DeliveredVia,
 					})
 				}
 				d.notifyFireOutcome(writeCtx, tr, &fire, statusStr, out.Error)
@@ -1686,6 +1693,38 @@ func (d *Dispatcher) fireReuseMessage(ctx context.Context, req hubfire.FireReque
 	msgReq := req
 	msgReq.ActionType = store.TriggerActionMessage
 	msgReq.Payload = string(rawMsg)
+	return d.core.Fire(ctx, msgReq)
+}
+
+func actionSupportsOfflineStart(act store.TriggerAction) bool {
+	if act.Type != store.TriggerActionMessage || act.Payload == "" {
+		return false
+	}
+	var p struct {
+		Offline string `json:"offline"`
+	}
+	if err := json.Unmarshal([]byte(act.Payload), &p); err != nil {
+		return false
+	}
+	return p.Offline == "start"
+}
+
+func (d *Dispatcher) fireOfflineStartReuseMessage(ctx context.Context, req hubfire.FireRequest, agentID string) hubfire.FireOutcome {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(req.Payload), &raw); err != nil || raw == nil {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
+	}
+	raw["agentId"] = agentID
+	delete(raw, "agentName")
+	raw["offline"] = "skip"
+	raw["wake"] = true
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
+	}
+	msgReq := req
+	msgReq.ActionType = store.TriggerActionMessage
+	msgReq.Payload = string(encoded)
 	return d.core.Fire(ctx, msgReq)
 }
 

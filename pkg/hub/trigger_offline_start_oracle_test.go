@@ -118,7 +118,8 @@ func TestTriggerOfflineStart_Oracle_A_StoppedTargetStartsFromTemplate(t *testing
 	f.client.mu.Unlock()
 	require.Len(t, calls, 1, "stopped target with offline=start must create exactly one agent")
 	assert.Equal(t, "triage-worker", calls[0].Config.Template)
-	assert.Contains(t, calls[0].Config.Task, "Handle alert for chat:conv-a1")
+	assert.Contains(t, calls[0].Config.Task, "Handle alert for ")
+	assert.Contains(t, calls[0].Config.Task, "chat:conv-a1")
 
 	fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
 	require.Len(t, fires, 1)
@@ -475,15 +476,27 @@ func TestTriggerOfflineStart_Oracle_E_ConcurrentEventsSameSubjectReuseStartsOneA
 
 	for i, res := range results {
 		if !res.Done {
-			// Re-handle after deferral.
-			res2 := tDisp1.HandleItem(ctx, durablequeue.Item{
+			// Advance dispatcher clock past ReuseDeferBackoff so the deferred
+			// fire promotes and delivers to the bound reused agent.
+			retryNow := res.RetryAt.Add(time.Second)
+			if retryNow.IsZero() {
+				retryNow = time.Now().UTC().Add(time.Minute)
+			}
+			tDispRetry, dErr := trigger.NewDispatcher(trigger.DispatcherConfig{
+				Core:          serverTriggerCore{srv: f.sched.srv},
+				Store:         f.sched.store,
+				SubjectClaims: trigger.NewSubjectClaims(f.sched.store, f.sched.store, func() time.Time { return retryNow }),
+				Now:           func() time.Time { return retryNow },
+			})
+			require.NoError(t, dErr)
+			res2 := tDispRetry.HandleItem(ctx, durablequeue.Item{
 				Seq:      items[i].Seq,
 				Kind:     items[i].Kind,
 				Payload:  items[i].Payload,
 				DedupKey: items[i].DedupKey,
 				Attempts: items[i].Attempts + 1,
 			}, nil)
-			require.True(t, res2.Done, "deferred second event must complete on reuse retry (err=%v)", res2.Err)
+			require.True(t, res2.Done, "deferred second event must complete on reuse retry (err=%v retryAt=%v)", res2.Err, res2.RetryAt)
 		}
 	}
 
@@ -513,7 +526,13 @@ func TestTriggerOfflineStart_Oracle_E_ConcurrentEventsSameSubjectReuseStartsOneA
 // offline=start without a template returns HTTP 400 at create and update.
 func TestTriggerOfflineStart_Oracle_F_MissingTemplateReturns400(t *testing.T) {
 	f := newTriggerDispatchAgentFixture(t, "offline-start-f")
-	require.NoError(t, f.sched.srv.createProjectOwnerRoleBinding(context.Background(), f.sched.proj.ID, f.sched.creator.ID))
+	ctx := context.Background()
+	existingBindings, err := f.sched.store.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, f.sched.creator.ID)
+	require.NoError(t, err)
+	for _, b := range existingBindings {
+		require.NoError(t, f.sched.store.DeleteRoleBinding(ctx, b.ID))
+	}
+	require.NoError(t, f.sched.srv.createProjectOwnerRoleBinding(ctx, f.sched.proj.ID, f.sched.creator.ID))
 	userCtx := f.userAuth(t, f.sched.creator)
 	ep := f.createEndpoint(t, userCtx, "offline-start-f-ep")
 

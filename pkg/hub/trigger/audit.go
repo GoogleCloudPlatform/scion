@@ -232,6 +232,7 @@ type FireAuditRecord struct {
 	Status         string // "fired" | "skipped" | "refused" | "failed"
 	MatchedThrough string
 	DecidedDialect string
+	DeliveredVia   string // optional: "message" | "dispatch_agent"
 	Reason         string // optional closed content-free reason token
 }
 
@@ -298,6 +299,9 @@ func (s *SlogAuditSink) RecordFire(ctx context.Context, rec FireAuditRecord) {
 	}
 	if rec.DecidedDialect != "" {
 		attrs = append(attrs, slog.String("decided_dialect", triggerrule.SafeDialectName(rec.DecidedDialect)))
+	}
+	if rec.DeliveredVia != "" {
+		attrs = append(attrs, slog.String("delivered_via", rec.DeliveredVia))
 	}
 	if rec.Reason != "" {
 		attrs = append(attrs, slog.String("reason", rec.Reason))

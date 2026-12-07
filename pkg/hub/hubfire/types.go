@@ -181,6 +181,7 @@ type FireOutcome struct {
 	Status        FireStatus
 	Error         string // generic text for the history row; "" when fired
 	ResultRef     string // message id, created agent id, or exec run id
+	DeliveredVia  string // optional delivery mechanism ("message" | "dispatch_agent")
 	TargetAgentID string // optional created/targeted agent UUID (trigger_fires.target_agent_id)
 	// AfterRecord runs after the caller has persisted the fire outcome (and its
 	// own audit and notification bookkeeping). It executes on the drainer's

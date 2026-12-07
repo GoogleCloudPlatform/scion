@@ -580,8 +580,17 @@ func (s *Server) resolveTriggerMessageTarget(
 // self-only targeting for agent callers on github triggers (Stage 3 §8.1),
 // updating spec with the authoritative AgentID and display AgentName, and
 // returning the canonical JSON action_payload.
-func (s *Server) authorizeTriggerMessageAuthoring(w http.ResponseWriter, r *http.Request, projectID, sourceKind string, spec *TriggerActionSpec) (string, bool) {
-	identity := GetIdentityFromContext(r.Context())
+func (s *Server) authorizeTriggerMessageAuthoring(
+	w http.ResponseWriter,
+	r *http.Request,
+	projectID, sourceKind string,
+	ep *store.WebhookEndpoint,
+	spec *TriggerActionSpec,
+	ceiling store.EffectCeiling,
+	prov store.AuthorityProvenance,
+) (string, bool) {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
 		return "", false
@@ -596,15 +605,80 @@ func (s *Server) authorizeTriggerMessageAuthoring(w http.ResponseWriter, r *http
 		Wake:            spec.Wake,
 		Offline:         spec.Offline,
 		QueueTTLSeconds: spec.QueueTTLSeconds,
+		Template:        spec.Template,
+		GithubToken:     spec.GithubToken,
+		AgentRole:       spec.AgentRole,
+		AgentRoleSource: spec.AgentRoleSource,
+		NoAuth:          spec.NoAuth,
 		UntrustedVars:   spec.UntrustedVars,
 	}, "github trigger message authoring")
 	if !ok {
 		return "", false
 	}
+
+	if resolved.Offline == MessageOfflineStart {
+		if !trigger.SourceReplayProtected(sourceKind, ep) {
+			writeError(w, http.StatusBadRequest, "source_not_replay_protected",
+				"message triggers with offline \"start\" require a replay-protected source", nil)
+			return "", false
+		}
+		effToken := resolveEffectiveDispatchGitHubToken(resolved.GithubToken, sourceKind)
+		if resolved.GithubToken == "" {
+			if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Dispatch != nil && reg.Dispatch.DefaultCredentialModeOnAuthoring != "" {
+				resolved.GithubToken = reg.Dispatch.DefaultCredentialModeOnAuthoring
+			} else {
+				resolved.GithubToken = DispatchAgentGitHubTokenUserPreferred
+			}
+			effToken = resolved.GithubToken
+		}
+		roleSource := resolved.AgentRoleSource
+		if roleSource == "" {
+			if resolved.NoAuth || resolved.AgentRole != "" {
+				roleSource = AgentRoleSourceExplicit
+			}
+		}
+		effectiveRole, authErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, identity, projectID, AgentRole(resolved.AgentRole), resolved.NoAuth, effToken, roleSource, &ceiling, &prov,
+		)
+		if authErr != nil {
+			var ve *dispatchAgentValidationError
+			if errors.As(authErr, &ve) {
+				writeError(w, ve.status, ve.code, ve.message, ve.details)
+				return "", false
+			}
+			InternalError(w)
+			return "", false
+		}
+		if resolved.NoAuth {
+			resolved.AgentRole = string(AgentRoleNone)
+			resolved.AgentRoleSource = AgentRoleSourceExplicit
+		} else {
+			resolved.AgentRole = string(effectiveRole)
+			if roleSource == AgentRoleSourceExplicit {
+				resolved.AgentRoleSource = AgentRoleSourceExplicit
+			} else if effToken == DispatchAgentGitHubTokenInstallation {
+				resolved.AgentRoleSource = AgentRoleSourceInstallationDefault
+			} else {
+				resolved.AgentRoleSource = AgentRoleSourceLadder
+			}
+		}
+		reencoded, mErr := json.Marshal(resolved)
+		if mErr != nil {
+			InternalError(w)
+			return "", false
+		}
+		normalized = string(reencoded)
+	}
+
 	spec.AgentID = resolved.AgentID
 	spec.AgentName = resolved.AgentName
 	spec.Offline = resolved.Offline
 	spec.QueueTTLSeconds = resolved.QueueTTLSeconds
+	spec.Template = resolved.Template
+	spec.GithubToken = resolved.GithubToken
+	spec.AgentRole = resolved.AgentRole
+	spec.AgentRoleSource = resolved.AgentRoleSource
+	spec.NoAuth = resolved.NoAuth
 	spec.UntrustedVars = resolved.UntrustedVars
 	return normalized, true
 }

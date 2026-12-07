@@ -271,6 +271,7 @@ type TriggerFireResponse struct {
 	ActionType     string            `json:"actionType,omitempty"`
 	Status         string            `json:"status"`
 	ResultRef      string            `json:"resultRef,omitempty"`
+	DeliveredVia   string            `json:"deliveredVia,omitempty"`
 	TargetAgentID  string            `json:"targetAgentId,omitempty"`
 	WaitUntil      *time.Time        `json:"waitUntil,omitempty"`
 	Attempts       int               `json:"attempts,omitempty"`
@@ -515,6 +516,11 @@ func buildTriggerActionSpec(rev *execRevealer, actionType, rawPayload string) Tr
 			spec.Wake = p.Wake
 			spec.Offline = p.Offline
 			spec.QueueTTLSeconds = p.QueueTTLSeconds
+			spec.Template = p.Template
+			spec.GithubToken = p.GithubToken
+			spec.AgentRole = p.AgentRole
+			spec.AgentRoleSource = p.AgentRoleSource
+			spec.NoAuth = p.NoAuth
 			if len(p.UntrustedVars) > 0 {
 				spec.UntrustedVars = append([]string(nil), p.UntrustedVars...)
 			}
@@ -766,6 +772,7 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 		ActionType:     tf.ActionType,
 		Status:         tf.Status,
 		ResultRef:      tf.ResultRef,
+		DeliveredVia:   tf.DeliveredVia,
 		TargetAgentID:  tf.TargetAgentID,
 		WaitUntil:      tf.WaitUntil,
 		Attempts:       tf.Attempts,

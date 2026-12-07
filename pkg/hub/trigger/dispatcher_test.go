@@ -593,12 +593,16 @@ func (m *memTriggerStore) FinishPendingTriggerFire(_ context.Context, id, status
 	return true, nil
 }
 func (m *memTriggerStore) FinishTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error) {
-	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, nil)
+	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, nil, "")
 }
-func (m *memTriggerStore) FinishClaimedTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
-	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts)
+func (m *memTriggerStore) FinishClaimedTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int, deliveredVia ...string) (bool, error) {
+	dv := ""
+	if len(deliveredVia) > 0 {
+		dv = deliveredVia[0]
+	}
+	return m.finishTriggerFire(id, status, resultRef, targetAgentID, errMsg, finishedAt, &expectedAttempts, dv)
 }
-func (m *memTriggerStore) finishTriggerFire(id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int) (bool, error) {
+func (m *memTriggerStore) finishTriggerFire(id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int, deliveredVia string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
@@ -610,6 +614,7 @@ func (m *memTriggerStore) finishTriggerFire(id, status, resultRef, targetAgentID
 	}
 	f.Status = status
 	f.ResultRef = resultRef
+	f.DeliveredVia = deliveredVia
 	if targetAgentID != "" {
 		f.TargetAgentID = targetAgentID
 	}
@@ -652,7 +657,7 @@ func (m *memTriggerStore) ParkTriggerFireWaiting(_ context.Context, id, projectI
 	f.FinishedAt = nil
 	return true, false, nil
 }
-func (m *memTriggerStore) FinishWaitingTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, attempts int) (bool, error) {
+func (m *memTriggerStore) FinishWaitingTriggerFire(_ context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, attempts int, deliveredVia ...string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.byFireID[id]
@@ -661,6 +666,11 @@ func (m *memTriggerStore) FinishWaitingTriggerFire(_ context.Context, id, status
 	}
 	f.Status = status
 	f.ResultRef = resultRef
+	if len(deliveredVia) > 0 {
+		f.DeliveredVia = deliveredVia[0]
+	} else {
+		f.DeliveredVia = ""
+	}
 	if targetAgentID != "" {
 		f.TargetAgentID = targetAgentID
 	}

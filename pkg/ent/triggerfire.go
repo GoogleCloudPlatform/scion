@@ -55,6 +55,8 @@ type TriggerFire struct {
 	Error string `json:"error,omitempty"`
 	// ResultRef holds the value of the "result_ref" field.
 	ResultRef string `json:"result_ref,omitempty"`
+	// DeliveredVia holds the value of the "delivered_via" field.
+	DeliveredVia string `json:"delivered_via,omitempty"`
 	// MatchedThrough holds the value of the "matched_through" field.
 	MatchedThrough string `json:"matched_through,omitempty"`
 	// DecidedDialect holds the value of the "decided_dialect" field.
@@ -122,7 +124,7 @@ func (*TriggerFire) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case triggerfire.FieldAttributionVersion, triggerfire.FieldAuthorizationRevision, triggerfire.FieldActionIndex, triggerfire.FieldAttempts:
 			values[i] = new(sql.NullInt64)
-		case triggerfire.FieldInitiatorPrincipalKind, triggerfire.FieldInitiatorPrincipalID, triggerfire.FieldInitiatorCredentialKind, triggerfire.FieldInitiatorCredentialID, triggerfire.FieldInitiatorCredentialSnapshot, triggerfire.FieldSubject, triggerfire.FieldActionType, triggerfire.FieldStatus, triggerfire.FieldRateDecision, triggerfire.FieldError, triggerfire.FieldResultRef, triggerfire.FieldMatchedThrough, triggerfire.FieldDecidedDialect, triggerfire.FieldRuleTrace, triggerfire.FieldExecutorKind, triggerfire.FieldExecutorID:
+		case triggerfire.FieldInitiatorPrincipalKind, triggerfire.FieldInitiatorPrincipalID, triggerfire.FieldInitiatorCredentialKind, triggerfire.FieldInitiatorCredentialID, triggerfire.FieldInitiatorCredentialSnapshot, triggerfire.FieldSubject, triggerfire.FieldActionType, triggerfire.FieldStatus, triggerfire.FieldRateDecision, triggerfire.FieldError, triggerfire.FieldResultRef, triggerfire.FieldDeliveredVia, triggerfire.FieldMatchedThrough, triggerfire.FieldDecidedDialect, triggerfire.FieldRuleTrace, triggerfire.FieldExecutorKind, triggerfire.FieldExecutorID:
 			values[i] = new(sql.NullString)
 		case triggerfire.FieldWaitUntil, triggerfire.FieldLeaseUntil, triggerfire.FieldNotBefore, triggerfire.FieldDeferredAt, triggerfire.FieldStartedAt, triggerfire.FieldDeliveryStartedAt, triggerfire.FieldFinishedAt, triggerfire.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -263,6 +265,12 @@ func (_m *TriggerFire) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field result_ref", values[i])
 			} else if value.Valid {
 				_m.ResultRef = value.String
+			}
+		case triggerfire.FieldDeliveredVia:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field delivered_via", values[i])
+			} else if value.Valid {
+				_m.DeliveredVia = value.String
 			}
 		case triggerfire.FieldMatchedThrough:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -468,6 +476,9 @@ func (_m *TriggerFire) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("result_ref=")
 	builder.WriteString(_m.ResultRef)
+	builder.WriteString(", ")
+	builder.WriteString("delivered_via=")
+	builder.WriteString(_m.DeliveredVia)
 	builder.WriteString(", ")
 	builder.WriteString("matched_through=")
 	builder.WriteString(_m.MatchedThrough)

@@ -237,6 +237,20 @@ func (_c *TriggerFireCreate) SetNillableResultRef(v *string) *TriggerFireCreate 
 	return _c
 }
 
+// SetDeliveredVia sets the "delivered_via" field.
+func (_c *TriggerFireCreate) SetDeliveredVia(v string) *TriggerFireCreate {
+	_c.mutation.SetDeliveredVia(v)
+	return _c
+}
+
+// SetNillableDeliveredVia sets the "delivered_via" field if the given value is not nil.
+func (_c *TriggerFireCreate) SetNillableDeliveredVia(v *string) *TriggerFireCreate {
+	if v != nil {
+		_c.SetDeliveredVia(*v)
+	}
+	return _c
+}
+
 // SetMatchedThrough sets the "matched_through" field.
 func (_c *TriggerFireCreate) SetMatchedThrough(v string) *TriggerFireCreate {
 	_c.mutation.SetMatchedThrough(v)
@@ -581,6 +595,11 @@ func (_c *TriggerFireCreate) check() error {
 	if _, ok := _c.mutation.CounterFlushed(); !ok {
 		return &ValidationError{Name: "counter_flushed", err: errors.New(`ent: missing required field "TriggerFire.counter_flushed"`)}
 	}
+	if v, ok := _c.mutation.DeliveredVia(); ok {
+		if err := triggerfire.DeliveredViaValidator(v); err != nil {
+			return &ValidationError{Name: "delivered_via", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.delivered_via": %w`, err)}
+		}
+	}
 	if v, ok := _c.mutation.MatchedThrough(); ok {
 		if err := triggerfire.MatchedThroughValidator(v); err != nil {
 			return &ValidationError{Name: "matched_through", err: fmt.Errorf(`ent: validator failed for field "TriggerFire.matched_through": %w`, err)}
@@ -721,6 +740,10 @@ func (_c *TriggerFireCreate) createSpec() (*TriggerFire, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ResultRef(); ok {
 		_spec.SetField(triggerfire.FieldResultRef, field.TypeString, value)
 		_node.ResultRef = value
+	}
+	if value, ok := _c.mutation.DeliveredVia(); ok {
+		_spec.SetField(triggerfire.FieldDeliveredVia, field.TypeString, value)
+		_node.DeliveredVia = value
 	}
 	if value, ok := _c.mutation.MatchedThrough(); ok {
 		_spec.SetField(triggerfire.FieldMatchedThrough, field.TypeString, value)
@@ -1057,6 +1080,24 @@ func (u *TriggerFireUpsert) UpdateResultRef() *TriggerFireUpsert {
 // ClearResultRef clears the value of the "result_ref" field.
 func (u *TriggerFireUpsert) ClearResultRef() *TriggerFireUpsert {
 	u.SetNull(triggerfire.FieldResultRef)
+	return u
+}
+
+// SetDeliveredVia sets the "delivered_via" field.
+func (u *TriggerFireUpsert) SetDeliveredVia(v string) *TriggerFireUpsert {
+	u.Set(triggerfire.FieldDeliveredVia, v)
+	return u
+}
+
+// UpdateDeliveredVia sets the "delivered_via" field to the value that was provided on create.
+func (u *TriggerFireUpsert) UpdateDeliveredVia() *TriggerFireUpsert {
+	u.SetExcluded(triggerfire.FieldDeliveredVia)
+	return u
+}
+
+// ClearDeliveredVia clears the value of the "delivered_via" field.
+func (u *TriggerFireUpsert) ClearDeliveredVia() *TriggerFireUpsert {
+	u.SetNull(triggerfire.FieldDeliveredVia)
 	return u
 }
 
@@ -1590,6 +1631,27 @@ func (u *TriggerFireUpsertOne) UpdateResultRef() *TriggerFireUpsertOne {
 func (u *TriggerFireUpsertOne) ClearResultRef() *TriggerFireUpsertOne {
 	return u.Update(func(s *TriggerFireUpsert) {
 		s.ClearResultRef()
+	})
+}
+
+// SetDeliveredVia sets the "delivered_via" field.
+func (u *TriggerFireUpsertOne) SetDeliveredVia(v string) *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetDeliveredVia(v)
+	})
+}
+
+// UpdateDeliveredVia sets the "delivered_via" field to the value that was provided on create.
+func (u *TriggerFireUpsertOne) UpdateDeliveredVia() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateDeliveredVia()
+	})
+}
+
+// ClearDeliveredVia clears the value of the "delivered_via" field.
+func (u *TriggerFireUpsertOne) ClearDeliveredVia() *TriggerFireUpsertOne {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearDeliveredVia()
 	})
 }
 
@@ -2326,6 +2388,27 @@ func (u *TriggerFireUpsertBulk) UpdateResultRef() *TriggerFireUpsertBulk {
 func (u *TriggerFireUpsertBulk) ClearResultRef() *TriggerFireUpsertBulk {
 	return u.Update(func(s *TriggerFireUpsert) {
 		s.ClearResultRef()
+	})
+}
+
+// SetDeliveredVia sets the "delivered_via" field.
+func (u *TriggerFireUpsertBulk) SetDeliveredVia(v string) *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.SetDeliveredVia(v)
+	})
+}
+
+// UpdateDeliveredVia sets the "delivered_via" field to the value that was provided on create.
+func (u *TriggerFireUpsertBulk) UpdateDeliveredVia() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.UpdateDeliveredVia()
+	})
+}
+
+// ClearDeliveredVia clears the value of the "delivered_via" field.
+func (u *TriggerFireUpsertBulk) ClearDeliveredVia() *TriggerFireUpsertBulk {
+	return u.Update(func(s *TriggerFireUpsert) {
+		s.ClearDeliveredVia()
 	})
 }
 

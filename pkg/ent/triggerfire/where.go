@@ -146,6 +146,11 @@ func ResultRef(v string) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldEQ(FieldResultRef, v))
 }
 
+// DeliveredVia applies equality check predicate on the "delivered_via" field. It's identical to DeliveredViaEQ.
+func DeliveredVia(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldDeliveredVia, v))
+}
+
 // MatchedThrough applies equality check predicate on the "matched_through" field. It's identical to MatchedThroughEQ.
 func MatchedThrough(v string) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldEQ(FieldMatchedThrough, v))
@@ -1274,6 +1279,81 @@ func ResultRefEqualFold(v string) predicate.TriggerFire {
 // ResultRefContainsFold applies the ContainsFold predicate on the "result_ref" field.
 func ResultRefContainsFold(v string) predicate.TriggerFire {
 	return predicate.TriggerFire(sql.FieldContainsFold(FieldResultRef, v))
+}
+
+// DeliveredViaEQ applies the EQ predicate on the "delivered_via" field.
+func DeliveredViaEQ(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEQ(FieldDeliveredVia, v))
+}
+
+// DeliveredViaNEQ applies the NEQ predicate on the "delivered_via" field.
+func DeliveredViaNEQ(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNEQ(FieldDeliveredVia, v))
+}
+
+// DeliveredViaIn applies the In predicate on the "delivered_via" field.
+func DeliveredViaIn(vs ...string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIn(FieldDeliveredVia, vs...))
+}
+
+// DeliveredViaNotIn applies the NotIn predicate on the "delivered_via" field.
+func DeliveredViaNotIn(vs ...string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotIn(FieldDeliveredVia, vs...))
+}
+
+// DeliveredViaGT applies the GT predicate on the "delivered_via" field.
+func DeliveredViaGT(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGT(FieldDeliveredVia, v))
+}
+
+// DeliveredViaGTE applies the GTE predicate on the "delivered_via" field.
+func DeliveredViaGTE(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldGTE(FieldDeliveredVia, v))
+}
+
+// DeliveredViaLT applies the LT predicate on the "delivered_via" field.
+func DeliveredViaLT(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLT(FieldDeliveredVia, v))
+}
+
+// DeliveredViaLTE applies the LTE predicate on the "delivered_via" field.
+func DeliveredViaLTE(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldLTE(FieldDeliveredVia, v))
+}
+
+// DeliveredViaContains applies the Contains predicate on the "delivered_via" field.
+func DeliveredViaContains(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldContains(FieldDeliveredVia, v))
+}
+
+// DeliveredViaHasPrefix applies the HasPrefix predicate on the "delivered_via" field.
+func DeliveredViaHasPrefix(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldHasPrefix(FieldDeliveredVia, v))
+}
+
+// DeliveredViaHasSuffix applies the HasSuffix predicate on the "delivered_via" field.
+func DeliveredViaHasSuffix(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldHasSuffix(FieldDeliveredVia, v))
+}
+
+// DeliveredViaIsNil applies the IsNil predicate on the "delivered_via" field.
+func DeliveredViaIsNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldIsNull(FieldDeliveredVia))
+}
+
+// DeliveredViaNotNil applies the NotNil predicate on the "delivered_via" field.
+func DeliveredViaNotNil() predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldNotNull(FieldDeliveredVia))
+}
+
+// DeliveredViaEqualFold applies the EqualFold predicate on the "delivered_via" field.
+func DeliveredViaEqualFold(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldEqualFold(FieldDeliveredVia, v))
+}
+
+// DeliveredViaContainsFold applies the ContainsFold predicate on the "delivered_via" field.
+func DeliveredViaContainsFold(v string) predicate.TriggerFire {
+	return predicate.TriggerFire(sql.FieldContainsFold(FieldDeliveredVia, v))
 }
 
 // MatchedThroughEQ applies the EQ predicate on the "matched_through" field.
