@@ -76,6 +76,14 @@ type workloadIdentityTargetDrops struct {
 	overCap int
 }
 
+func newWorkloadIdentityTargetDrops(profiles, invalid, overCap int) workloadIdentityTargetDrops {
+	return workloadIdentityTargetDrops{profiles: profiles, invalid: invalid, overCap: overCap}
+}
+
+func (d workloadIdentityTargetDrops) counts() (profiles, invalid, overCap int) {
+	return d.profiles, d.invalid, d.overCap
+}
+
 // normalizeWorkloadIdentityTargets returns the targets to store from a
 // heartbeat's reported list. The hub does not trust what a broker sends:
 // the pool and namespace end up in an IAM member and in the gcloud command
@@ -137,12 +145,28 @@ type workloadIdentityMintTarget struct {
 	profiles  []string
 }
 
+func newWorkloadIdentityMintTarget(pool, namespace string, profiles []string) workloadIdentityMintTarget {
+	return workloadIdentityMintTarget{pool: pool, namespace: namespace, profiles: profiles}
+}
+
+func (t workloadIdentityMintTarget) profileNames() []string {
+	return t.profiles
+}
+
 // workloadIdentityMissing is one broker whose Kubernetes runtime targets
 // report no Workload Identity pool.
 type workloadIdentityMissing struct {
 	profiles []string
 	// why says why no pool is reported.
 	why workloadIdentityMissingReason
+}
+
+func newWorkloadIdentityMissing(profiles []string, why workloadIdentityMissingReason) workloadIdentityMissing {
+	return workloadIdentityMissing{profiles: profiles, why: why}
+}
+
+func (m workloadIdentityMissing) profileNames() []string {
+	return m.profiles
 }
 
 // workloadIdentityMissingReason is why a broker's Kubernetes targets report
@@ -163,6 +187,18 @@ const (
 type workloadIdentityMintPlan struct {
 	targets []workloadIdentityMintTarget
 	missing []workloadIdentityMissing
+}
+
+func newWorkloadIdentityMintPlan(targets []workloadIdentityMintTarget, missing []workloadIdentityMissing) workloadIdentityMintPlan {
+	return workloadIdentityMintPlan{targets: targets, missing: missing}
+}
+
+func (p workloadIdentityMintPlan) planTargets() []workloadIdentityMintTarget {
+	return p.targets
+}
+
+func (p workloadIdentityMintPlan) planMissing() []workloadIdentityMissing {
+	return p.missing
 }
 
 // empty reports whether the plan has nothing to report (no Kubernetes

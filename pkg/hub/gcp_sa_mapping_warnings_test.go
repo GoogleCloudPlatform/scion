@@ -338,8 +338,7 @@ func TestHubSAMappings_LockNotHeldDuringLoad(t *testing.T) {
 
 	locked := make(chan struct{})
 	go func() {
-		srv.hubSAMappingCache.mu.Lock()
-		srv.hubSAMappingCache.mu.Unlock() //nolint:staticcheck // probing that the lock is free
+		srv.hubSAMappingCache.probeLockFree()
 		close(locked)
 	}()
 	select {
@@ -350,8 +349,8 @@ func TestHubSAMappings_LockNotHeldDuringLoad(t *testing.T) {
 
 	close(hold.release)
 	view := <-done
-	require.Len(t, view.profiles, 1)
-	assert.Equal(t, "b1/k8s", view.profiles[0].label())
+	require.Len(t, view.profileMappings(), 1)
+	assert.Equal(t, "b1/k8s", view.profileMappings()[0].label())
 }
 
 // A failed walk is not cached and does not replace the last good view: the
@@ -376,7 +375,7 @@ func TestHubSAMappings_FailureReturnsLastGoodView(t *testing.T) {
 	flaky.fail.Store(true)
 	now = now.Add(hubSAMappingCacheTTL + time.Second)
 	assert.Len(t, svc.hubSAMappingWarnings(context.Background(), hubSA), 1, "last good view used on failure")
-	last := svc.hubSAMappings(context.Background()).profiles
+	last := svc.hubSAMappings(context.Background()).profileMappings()
 	require.Len(t, last, 1)
 	assert.Equal(t, "b1/k8s", last[0].label())
 
@@ -393,8 +392,8 @@ func TestHubSAMappings_FailureWithoutPriorViewReturnsPartial(t *testing.T) {
 	flaky.fail.Store(true)
 	fault.Arm()
 	svc := srv.gcpSvc()
-	assert.Empty(t, svc.hubSAMappings(context.Background()).profiles)
-	assert.False(t, srv.hubSAMappingCache.loaded, "failed walk not cached")
+	assert.Empty(t, svc.hubSAMappings(context.Background()).profileMappings())
+	assert.False(t, srv.hubSAMappingCache.isLoaded(), "failed walk not cached")
 }
 
 // No Kubernetes profile anywhere on the hub: nothing to warn about.
@@ -456,8 +455,8 @@ func TestProjectSAMappingWarnings_EmbeddedBrokerReadsLiveSettings(t *testing.T) 
 		"gke counts as Kubernetes by its live runtime type; the synthetic default falls back to its record")
 	now := time.Now()
 	gke := byLabel["embedded/gke"]
-	assert.Equal(t, SAMappingStateMapped, gke.decision(mappedGSA, now).State, "the live explicit mapping wins")
-	d := gke.decision(unmappedGSA, now)
+	assert.Equal(t, SAMappingStateMapped, kubernetesProfileMappingDecision(gke, mappedGSA, now).State, "the live explicit mapping wins")
+	d := kubernetesProfileMappingDecision(gke, unmappedGSA, now)
 	assert.Equal(t, SAMappingStateUnknown, d.State, "a mapping keyed by the profile's Type is not read")
 	assert.Equal(t, SAMappingReasonRuntimeUnrecognized, d.Reason,
 		"the stored type is a custom runtime key, which the shared decision (like the refusal) cannot tell is Kubernetes")

@@ -42,6 +42,10 @@ type errGCPSAAmbiguous struct {
 	candidates []gcpSACandidate
 }
 
+func (e *errGCPSAAmbiguous) candidateList() []gcpSACandidate {
+	return e.candidates
+}
+
 func (e *errGCPSAAmbiguous) Error() string {
 	parts := make([]string, 0, len(e.candidates))
 	for _, c := range e.candidates {

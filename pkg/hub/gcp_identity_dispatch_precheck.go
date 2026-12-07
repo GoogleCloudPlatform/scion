@@ -27,6 +27,51 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+// profileSAReportConfirmInterval is the least time between two writes that
+// only move a profile's MappingsReportedAt forward because a heartbeat's
+// hash confirmed the stored report, so confirmations do not write the
+// broker row on every heartbeat.
+const profileSAReportConfirmInterval = 5 * time.Minute
+
+// cloudRunProfileType is the stored profile Type of a Cloud Run profile on
+// the runtimes.<entry>.cloudrun form, the only form that can report native
+// identity support.
+const cloudRunProfileType = "cloudrun"
+
+// cloudRunProfileReportsNativeIdentity reports whether p is a Cloud Run
+// profile (Type cloudrun) whose broker reported, at report version
+// cloudRunSAReportMinVersion or later, that it runs instances as the
+// identity in their dispatch. The report's age does not matter here: a
+// stale report that says so still means the hub withholds and refuses
+// GCP tokens.
+func cloudRunProfileReportsNativeIdentity(p *store.BrokerProfile) bool {
+	return p != nil &&
+		p.Type == cloudRunProfileType &&
+		p.MappingsReported &&
+		p.MappingsReportVersion >= cloudRunSAReportMinVersion &&
+		p.CloudRunNativeIdentity
+}
+
+// brokerRunsNativeCloudRun reports whether any of broker's profiles reports
+// native identity support (cloudRunProfileReportsNativeIdentity).
+func brokerRunsNativeCloudRun(broker *store.RuntimeBroker) bool {
+	if broker == nil {
+		return false
+	}
+	for i := range broker.Profiles {
+		if cloudRunProfileReportsNativeIdentity(&broker.Profiles[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isFlatCloudRunBroker reports whether broker is a flat Runtime Broker bound to
+// a canonical Cloud Run runtime target.
+func isFlatCloudRunBroker(broker *store.RuntimeBroker) bool {
+	return broker != nil && broker.IsFlat() && broker.RuntimeTarget != nil && broker.RuntimeTarget.Type == cloudRunProfileType
+}
+
 // kubernetesIdentityMappingDocsURL links the docs section on mapping a GCP
 // service account to a Kubernetes ServiceAccount.
 const kubernetesIdentityMappingDocsURL = "https://googlecloudplatform.github.io/scion/" +
@@ -504,7 +549,7 @@ func isCloudRunProfileType(t string) bool {
 // report, so they skip this profile-report check and decide fail-closed at
 // the broker.
 func cloudRunIdentityRefusal(broker *store.RuntimeBroker, profileName, agentName string, gcpID *store.GCPIdentityConfig, now time.Time) *identityNotMappedPrecheck {
-	if broker == nil || flatCloudRunBroker(broker) {
+	if broker == nil || isFlatCloudRunBroker(broker) {
 		return nil
 	}
 	mode := ""

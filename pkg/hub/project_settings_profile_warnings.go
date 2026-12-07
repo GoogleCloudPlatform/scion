@@ -99,7 +99,7 @@ func (s *Server) profileDefaultSAWarnings(ctx context.Context, projectID string,
 		}
 		var profileRows []kubernetesProfileMappings
 		for _, row := range rows {
-			if row.profile == profile {
+			if row.profileName() == profile {
 				profileRows = append(profileRows, row)
 			}
 		}

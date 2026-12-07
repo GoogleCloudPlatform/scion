@@ -581,7 +581,7 @@ func TestSAMappingDecision_StatusViewWarningsAndRefusalAgree(t *testing.T) {
 			}
 
 			sa := &store.GCPServiceAccount{Scope: store.ScopeProject, ScopeID: "p1", Email: account}
-			warnings := mappingViewFrom("this project", rows).warningsAt([]*store.GCPServiceAccount{sa}, now)
+			warnings := mappingViewWarningsAt(mappingViewFrom("this project", rows), []*store.GCPServiceAccount{sa}, now)
 			if d.State == SAMappingStateNotMapped {
 				require.Len(t, warnings, 1, "not_mapped warns")
 				assert.Contains(t, warnings[0], "broker-a/gke")

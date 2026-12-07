@@ -112,15 +112,15 @@ func TestWorkloadIdentityMintPlanFor(t *testing.T) {
 		wiFlatBroker("flat-docker", "docker", true, nil),
 		nil,
 	})
-	require.Len(t, plan.targets, 2)
-	assert.Equal(t, workloadIdentityMintTarget{pool: "p1.svc.id.goog", namespace: "agents", profiles: []string{"a/gke", "flat"}}, plan.targets[0])
-	assert.Equal(t, workloadIdentityMintTarget{pool: "p1.svc.id.goog", namespace: "dev", profiles: []string{"a/gke-dev"}}, plan.targets[1])
+	require.Len(t, plan.planTargets(), 2)
+	assert.Equal(t, newWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", []string{"a/gke", "flat"}), plan.planTargets()[0])
+	assert.Equal(t, newWorkloadIdentityMintTarget("p1.svc.id.goog", "dev", []string{"a/gke-dev"}), plan.planTargets()[1])
 	assert.Equal(t, []workloadIdentityMissing{
-		{profiles: []string{"a/gke-nopool"}, why: wiMissingNotConfigured},
-		{profiles: []string{"flat-nopool"}, why: wiMissingNotConfigured},
-		{profiles: []string{"flat-old"}, why: wiMissingTooOld},
-		{profiles: []string{"old/k8s"}, why: wiMissingTooOld},
-	}, plan.missing)
+		newWorkloadIdentityMissing([]string{"a/gke-nopool"}, wiMissingNotConfigured),
+		newWorkloadIdentityMissing([]string{"flat-nopool"}, wiMissingNotConfigured),
+		newWorkloadIdentityMissing([]string{"flat-old"}, wiMissingTooOld),
+		newWorkloadIdentityMissing([]string{"old/k8s"}, wiMissingTooOld),
+	}, plan.planMissing())
 
 	assert.True(t, workloadIdentityMintPlanFor([]*store.RuntimeBroker{
 		wiLegacyBroker("docker-only", true, []store.WorkloadIdentityTarget{}, store.BrokerProfile{Name: "local", Type: "docker"}),
@@ -130,13 +130,13 @@ func TestWorkloadIdentityMintPlanFor(t *testing.T) {
 func TestGrantWorkloadIdentityBestEffort_AllBoundInOneWrite(t *testing.T) {
 	admin := &wiStubAdmin{}
 	s := &Server{gcpIAMAdmin: admin}
-	plan := workloadIdentityMintPlan{
-		targets: []workloadIdentityMintTarget{
-			{pool: "p1.svc.id.goog", namespace: "agents", profiles: []string{"a/gke"}},
-			{pool: "p2.svc.id.goog", namespace: "team", profiles: []string{"flat"}},
+	plan := newWorkloadIdentityMintPlan(
+		[]workloadIdentityMintTarget{
+			newWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", []string{"a/gke"}),
+			newWorkloadIdentityMintTarget("p2.svc.id.goog", "team", []string{"flat"}),
 		},
-		missing: []workloadIdentityMissing{{profiles: []string{"old/k8s"}, why: wiMissingTooOld}},
-	}
+		[]workloadIdentityMissing{newWorkloadIdentityMissing([]string{"old/k8s"}, wiMissingTooOld)},
+	)
 	svc := s.gcpSvc()
 	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, plan)
 
@@ -164,9 +164,10 @@ func TestGrantWorkloadIdentityBestEffort_NoTargetsNoIAMCall(t *testing.T) {
 	admin := &wiStubAdmin{}
 	s := &Server{gcpIAMAdmin: admin}
 	svc := s.gcpSvc()
-	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, workloadIdentityMintPlan{
-		missing: []workloadIdentityMissing{{profiles: []string{"a/gke"}}},
-	})
+	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, newWorkloadIdentityMintPlan(
+		nil,
+		[]workloadIdentityMissing{newWorkloadIdentityMissing([]string{"a/gke"}, 0)},
+	))
 	assert.Empty(t, admin.calls)
 	require.Len(t, got, 1)
 	assert.Contains(t, got[0].Detail, "no workload_identity_pool is configured")
@@ -178,9 +179,9 @@ func TestGrantWorkloadIdentityBestEffort_PermissionDeniedSkipsAll(t *testing.T) 
 	}}
 	s := &Server{gcpIAMAdmin: admin}
 	svc := s.gcpSvc()
-	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, workloadIdentityMintPlan{targets: []workloadIdentityMintTarget{
-		{pool: "p1.svc.id.goog", namespace: "agents"}, {pool: "p2.svc.id.goog", namespace: "agents"},
-	}})
+	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, newWorkloadIdentityMintPlan([]workloadIdentityMintTarget{
+		newWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", nil), newWorkloadIdentityMintTarget("p2.svc.id.goog", "agents", nil),
+	}, nil))
 	assert.Len(t, admin.calls, 1, "no per-member fallback when permission is denied")
 	for _, b := range got {
 		assert.Equal(t, api.WorkloadIdentityBindingSkipped, b.State)
@@ -205,9 +206,9 @@ func TestGrantWorkloadIdentityBestEffort_PoolNotFoundFallsBackPerMember(t *testi
 	s := &Server{gcpIAMAdmin: admin}
 	svc := s.gcpSvc()
 	start := time.Now()
-	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, workloadIdentityMintPlan{targets: []workloadIdentityMintTarget{
-		{pool: "good-project.svc.id.goog", namespace: "agents"}, {pool: "nope-project.svc.id.goog", namespace: "agents"},
-	}})
+	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, newWorkloadIdentityMintPlan([]workloadIdentityMintTarget{
+		newWorkloadIdentityMintTarget("good-project.svc.id.goog", "agents", nil), newWorkloadIdentityMintTarget("nope-project.svc.id.goog", "agents", nil),
+	}, nil))
 	assert.Less(t, time.Since(start), 900*time.Millisecond, "a missing pool is not retried")
 	assert.Len(t, admin.calls, 3, "the batch, then one call per member")
 	require.Len(t, got, 2)
@@ -224,9 +225,9 @@ func TestGrantWorkloadIdentityBestEffort_OtherErrorIsFailed(t *testing.T) {
 	}}
 	s := &Server{gcpIAMAdmin: admin}
 	svc := s.gcpSvc()
-	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, workloadIdentityMintPlan{targets: []workloadIdentityMintTarget{
-		{pool: "p1.svc.id.goog", namespace: "agents"},
-	}})
+	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, newWorkloadIdentityMintPlan([]workloadIdentityMintTarget{
+		newWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", nil),
+	}, nil))
 	require.Len(t, got, 1)
 	assert.Equal(t, api.WorkloadIdentityBindingFailed, got[0].State)
 	assert.Equal(t, api.WorkloadIdentityReasonIAMError, got[0].Reason)
@@ -244,9 +245,9 @@ func TestGrantWorkloadIdentityBestEffort_EtagConflictRetried(t *testing.T) {
 		}}
 		s := &Server{gcpIAMAdmin: admin}
 		svc := s.gcpSvc()
-		got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, workloadIdentityMintPlan{targets: []workloadIdentityMintTarget{
-			{pool: "p1.svc.id.goog", namespace: "agents"}, {pool: "p2.svc.id.goog", namespace: "agents"},
-		}})
+		got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, newWorkloadIdentityMintPlan([]workloadIdentityMintTarget{
+			newWorkloadIdentityMintTarget("p1.svc.id.goog", "agents", nil), newWorkloadIdentityMintTarget("p2.svc.id.goog", "agents", nil),
+		}, nil))
 		assert.Len(t, admin.calls, 2, "code %d", code)
 		for _, b := range got {
 			assert.Equal(t, api.WorkloadIdentityBindingBound, b.State, "code %d", code)
@@ -331,7 +332,8 @@ func TestNormalizeWorkloadIdentityTargets(t *testing.T) {
 	assert.Equal(t, []store.WorkloadIdentityTarget{{Profile: "gke", Pool: "p-project.svc.id.goog", Namespace: "agents"}}, got)
 
 	got, drops = normalizeWorkloadIdentityTargets(in, true)
-	assert.Equal(t, 1, drops.profiles, "a flat row has no profiles")
+	gotProfiles, _, _ := drops.counts()
+	assert.Equal(t, 1, gotProfiles, "a flat row has no profiles")
 	assert.Equal(t, []store.WorkloadIdentityTarget{{Pool: "p-project.svc.id.goog", Namespace: "agents"}}, got)
 
 	empty, _ := normalizeWorkloadIdentityTargets(nil, false)
@@ -358,7 +360,8 @@ func TestNormalizeWorkloadIdentityTargets_RejectsMalformed(t *testing.T) {
 	} {
 		got, drops := normalizeWorkloadIdentityTargets([]store.WorkloadIdentityTarget{bad, good}, false)
 		assert.Equal(t, []store.WorkloadIdentityTarget{good}, got, name)
-		assert.Equal(t, 1, drops.invalid, name)
+		_, gotInvalid, _ := drops.counts()
+		assert.Equal(t, 1, gotInvalid, name)
 	}
 }
 
@@ -369,7 +372,8 @@ func TestNormalizeWorkloadIdentityTargets_Capped(t *testing.T) {
 	}
 	got, drops := normalizeWorkloadIdentityTargets(in, false)
 	assert.Len(t, got, maxWorkloadIdentityTargets)
-	assert.Equal(t, 5, drops.overCap)
+	_, _, gotOverCap := drops.counts()
+	assert.Equal(t, 5, gotOverCap)
 }
 
 // The manual step single-quotes its arguments: nothing in them is expanded
@@ -389,9 +393,9 @@ func TestGrantWorkloadIdentityBestEffort_FailedDetailIsSanitized(t *testing.T) {
 	}}
 	s := &Server{gcpIAMAdmin: admin}
 	svc := s.gcpSvc()
-	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, workloadIdentityMintPlan{targets: []workloadIdentityMintTarget{
-		{pool: "p1-project.svc.id.goog", namespace: "agents"},
-	}})
+	got := svc.grantWorkloadIdentityBestEffort(context.Background(), wiTestGSA, newWorkloadIdentityMintPlan([]workloadIdentityMintTarget{
+		newWorkloadIdentityMintTarget("p1-project.svc.id.goog", "agents", nil),
+	}, nil))
 	require.Len(t, got, 1)
 	b := got[0]
 	assert.Equal(t, api.WorkloadIdentityBindingFailed, b.State)

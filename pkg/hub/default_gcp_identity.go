@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,122 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// Default GCP identity project setting annotation keys.
+const (
+	projectSettingDefaultGCPIdentityMode = "scion.io/default-gcp-identity-mode"
+	projectSettingDefaultGCPIdentitySAID = "scion.io/default-gcp-identity-service-account-id"
+	// JSON object: broker profile name -> registered SA ID.
+	projectSettingDefaultGCPIdentitySAIDByProfile = "scion.io/default-gcp-identity-service-account-id-by-profile"
+	// JSON object: flat Runtime Broker ID -> registered SA ID.
+	projectSettingDefaultGCPIdentitySAIDByBroker = "scion.io/default-gcp-identity-service-account-id-by-broker"
+)
+
+// profileDefaultSAIDsFromAnnotations decodes the per-profile default service
+// account annotation. A missing, empty or malformed value yields nil (the
+// annotation is written only by setProfileDefaultSAIDsAnnotation, so a
+// malformed value means a hand edit; it is logged and ignored).
+func profileDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
+	raw := annotations[projectSettingDefaultGCPIdentitySAIDByProfile]
+	if raw == "" {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		slog.Warn("ignoring malformed per-profile default GCP service account annotation",
+			"annotation", projectSettingDefaultGCPIdentitySAIDByProfile, "error", err)
+		return nil
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// setProfileDefaultSAIDsAnnotation stores m as the per-profile default
+// service account annotation, or deletes the annotation when m is empty.
+func setProfileDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
+	if annotations == nil {
+		// Callers initialize the map; nothing can be stored without one.
+		return
+	}
+	if len(m) == 0 {
+		delete(annotations, projectSettingDefaultGCPIdentitySAIDByProfile)
+		return
+	}
+	// encoding/json sorts map keys, so the stored value is stable.
+	b, err := json.Marshal(m)
+	if err != nil {
+		// A map[string]string always marshals; keep the stored value rather
+		// than writing a partial one.
+		return
+	}
+	annotations[projectSettingDefaultGCPIdentitySAIDByProfile] = string(b)
+}
+
+// brokerDefaultSAIDsFromAnnotations decodes the per-broker default service
+// account annotation. A missing, empty or malformed value yields nil.
+func brokerDefaultSAIDsFromAnnotations(annotations map[string]string) map[string]string {
+	raw := annotations[projectSettingDefaultGCPIdentitySAIDByBroker]
+	if raw == "" {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		slog.Warn("ignoring malformed per-broker default GCP service account annotation",
+			"annotation", projectSettingDefaultGCPIdentitySAIDByBroker, "error", err)
+		return nil
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// setBrokerDefaultSAIDsAnnotation stores m as the per-broker default service
+// account annotation, or deletes the annotation when m is empty.
+func setBrokerDefaultSAIDsAnnotation(annotations map[string]string, m map[string]string) {
+	if annotations == nil {
+		return
+	}
+	if len(m) == 0 {
+		delete(annotations, projectSettingDefaultGCPIdentitySAIDByBroker)
+		return
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	annotations[projectSettingDefaultGCPIdentitySAIDByBroker] = string(b)
+}
+
+// isKubernetesRuntimeType reports whether a BrokerProfile.Type names the
+// Kubernetes runtime, under any spelling the runtime factory accepts
+// (pkg/runtime/factory.go): "kubernetes" itself, the "k8s" alias, and
+// "remote" (normalized to "kubernetes" before dispatch). Phase 1
+// (pkg/runtimebroker/start_context.go, ptone/scion#2338) classifies by this
+// same string set, checked against the resolved runtime's Name() rather than
+// a stored profile field, so the two cannot drift on which spellings count.
+//
+// A profile's Type is the profile's resolved runtime type: the explicit
+// `type:` of the runtime entry the profile's `runtime:` field references,
+// else that entry's key (cmd/broker.go buildBrokerProfiles and
+// cmd/server_broker.go buildStoreBrokerProfiles, the same rule as the
+// broker's /info in pkg/runtimebroker/handlers.go). So `runtimes.gke-prod:
+// {type: kubernetes}` referenced by `runtime: gke-prod` reports Type
+// "kubernetes", and a key spelled "docker" with `type: kubernetes` reports
+// "kubernetes" too. Profile names are never inspected. A record registered
+// by an older broker, or by a broker that could not load its settings,
+// still carries the runtime key as Type and is classified by that key, as
+// before, until the broker registers again.
+func isKubernetesRuntimeType(t string) bool {
+	switch t {
+	case "kubernetes", "k8s", "remote":
+		return true
+	default:
+		return false
+	}
+}
 
 // Default-tier labels for the agent-creation GCP identity ladder (explicit
 // request -> per-broker default -> per-profile default -> project default ->
@@ -192,7 +309,7 @@ func (s *gcpService) projectProfileDefaultSA(ctx context.Context, runtimeBrokerI
 	if s == nil || s.d == nil || project == nil {
 		return "", ""
 	}
-	byProfile := projectSettingsFromAnnotations(project).DefaultGCPIdentityServiceAccountIDByProfile
+	byProfile := profileDefaultSAIDsFromAnnotations(project.Annotations)
 	if len(byProfile) == 0 {
 		return "", ""
 	}
@@ -235,36 +352,6 @@ func pinResolvedProfile(ac *store.AgentAppliedConfig, profile string) {
 	if ac.CreateInputs != nil && ac.CreateInputs.Profile == "" {
 		ac.CreateInputs.Profile = profile
 	}
-}
-
-// pinResolvedCreateProfile records the Hub project's active runtime profile
-// (scion.io/active-profile) onto both AppliedConfig.Profile and
-// CreateInputs.Profile when the create request did not name one explicitly
-// (ptone/scion#5149).
-//
-// It deliberately does NOT resolve or pin the Runtime Broker's global
-// DefaultProfile or sole registered profile before dispatch: when neither the
-// request nor the Hub project names a profile, the create dispatch carries an
-// empty profile so the broker stays authoritative for its project-effective
-// active_profile (such as a linked project's .scion/settings.yaml). The
-// broker's create answer then echoes the profile it resolved, and
-// store.ApplyBrokerAgentConfig records it onto both AppliedConfig.Profile and
-// CreateInputs.Profile.
-//
-// Flat/pinned agents and hub-direct managed agents never take a Runtime Broker
-// profile. Called right after buildAppliedConfig — before GCP identity
-// resolution, passthrough translation, and deriveAgentConfig — so the stored
-// profile and every decision derived from it use the same profile and cannot
-// diverge, and so later starts, restarts and reincarnations keep the
-// create-time profile even if the project's active profile changes.
-func pinResolvedCreateProfile(agent *store.Agent, project *store.Project, broker *store.RuntimeBroker, managed bool) {
-	if agent == nil || agent.AppliedConfig == nil || agent.AppliedConfig.Profile != "" {
-		return
-	}
-	if managed || isManagedAgentRuntime(agent.Runtime) || agent.IsPinned() || (broker != nil && broker.IsFlat()) {
-		return
-	}
-	pinResolvedProfile(agent.AppliedConfig, effectiveRuntimeProfileName("", project))
 }
 
 // resolveDefaultSAAssignmentCore is the transport-independent body shared by
@@ -685,11 +772,8 @@ func effectiveRuntimeProfileName(requestProfile string, project *store.Project) 
 	if requestProfile != "" {
 		return requestProfile
 	}
-	if project == nil {
+	if project == nil || project.Annotations == nil {
 		return ""
 	}
-	if p := projectSettingsFromAnnotations(project).ActiveProfile; p != nil {
-		return *p
-	}
-	return ""
+	return project.Annotations[store.AnnotationProjectActiveProfile]
 }
