@@ -113,6 +113,7 @@ func (s *Server) wakeFireTarget(ctx context.Context, fireID, scheduleID string, 
 	defer cancelDetached()
 	wakeCtx, cancel := context.WithTimeout(detached, scheduledWakeBudget)
 	defer cancel()
+	wakeCtx = withWakeResumeCause(wakeCtx, WakeResumeCause{Kind: "a scheduled message"})
 
 	if state.Phase(agent.Phase) == state.PhaseStarting {
 		slog.Info("Scheduler: scheduled message target is already starting; waiting for it to become ready",

@@ -605,6 +605,7 @@ var allowedTriggerActivities = []string{
 	NotificationStatusQuotaExhausted,
 	NotificationStatusDegenerateOutput,
 	NotificationStatusHalted,
+	NotificationStatusResumed,
 	"SUSPENDED",
 	"STOPPED",
 	"DELETED",

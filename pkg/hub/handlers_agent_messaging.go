@@ -2912,7 +2912,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		defer cancelWakeSend()
 		endWakeDelivery := s.beginWakeDelivery(agent.ID)
 		defer endWakeDelivery()
-		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(ctx, agent)
+		wakeCtx := withWakeResumeCause(ctx, WakeResumeCause{Sender: wakeSenderLabel(GetIdentityFromContext(ctx))})
+		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(wakeCtx, agent)
 		if dmErr != nil {
 			WriteAgentDMError(w, dmErr)
 			return
@@ -2940,7 +2941,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		defer cancelWakeSend()
 		endWakeDelivery := s.beginWakeDelivery(agent.ID)
 		defer endWakeDelivery()
-		wakeResult, wakeErr := s.wakeAgentForDMAuthorized(ctx, agent, s.explicitWakeAuthorize(ctx, GetIdentityFromContext(ctx)))
+		wakeCtx := withWakeResumeCause(ctx, WakeResumeCause{Sender: wakeSenderLabel(GetIdentityFromContext(ctx))})
+		wakeResult, wakeErr := s.wakeAgentForDMAuthorized(wakeCtx, agent, s.explicitWakeAuthorize(wakeCtx, GetIdentityFromContext(ctx)))
 		if wakeErr != nil {
 			WriteAgentDMError(w, wakeErr)
 			return
@@ -3819,6 +3821,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 					s.extendWriteDeadlineForDMWake(ctx, w)
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
+					wctx = withWakeResumeCause(wctx, WakeResumeCause{
+						MessageID: persistedMsgID,
+						Sender:    wakeSenderLabel(GetIdentityFromContext(ctx)),
+					})
 					endWakeDelivery := s.beginWakeDelivery(target.ID)
 					if err := s.syncWakeForDM(wctx, target, req.Wake, GetIdentityFromContext(ctx)); err != nil {
 						if errors.Is(err, errWakeStillInitializing) {

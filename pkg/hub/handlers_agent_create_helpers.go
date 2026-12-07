@@ -1294,7 +1294,7 @@ func newNotifySubscription(projectID, notifySubscriberType, notifySubscriberID, 
 		SubscriberType:    notifySubscriberType,
 		SubscriberID:      notifySubscriberID,
 		ProjectID:         projectID,
-		TriggerActivities: []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", NotificationStatusHarnessError, NotificationStatusQuotaExhausted, NotificationStatusDegenerateOutput, NotificationStatusHalted, "SUSPENDED"},
+		TriggerActivities: []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", NotificationStatusHarnessError, NotificationStatusQuotaExhausted, NotificationStatusDegenerateOutput, NotificationStatusHalted, "SUSPENDED", NotificationStatusResumed},
 		CreatedAt:         time.Now(),
 		CreatedBy:         createdBy,
 	}

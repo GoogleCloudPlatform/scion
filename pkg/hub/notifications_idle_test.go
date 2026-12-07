@@ -1906,3 +1906,177 @@ func TestNotificationDispatcher_ClaimStateChangeNotice_RateLimitsCleanup(t *test
 	_, expired2StillPresent = nd.recentNotices[expiredKey2]
 	assert.False(t, expired2StillPresent, "expired entry should be evicted after cleanup interval elapses")
 }
+
+// TestNotificationDispatcher_SyncWakeWithMessage_EmitsResumedNotice verifies
+// that waking a suspended agent with an inbound DM emits a distinct RESUMED
+// notification explaining why the agent resumed instead of a bare "Harness
+// started" or stale IDLE notice (ptone/scion#11244).
+func TestNotificationDispatcher_SyncWakeWithMessage_EmitsResumedNotice(t *testing.T) {
+	tests := []struct {
+		name           string
+		explicitWake   bool
+		hubIdleSuspend bool
+	}{
+		{
+			name:           "sync_auto_wake_dm_idle_suspended",
+			explicitWake:   false,
+			hubIdleSuspend: true,
+		},
+		{
+			name:         "explicit_wake_dm",
+			explicitWake: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+			ctx := context.Background()
+
+			if tc.hubIdleSuspend {
+				setIdleSuspendExperiment(t, srv, true)
+				require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:         string(state.PhaseSuspended),
+					SuspendReason: string(state.SuspendReasonIdle),
+				}))
+				target = mustGetAgent(t, s, target.ID)
+			}
+
+			defaultSub := newNotifySubscription(target.ProjectID, store.SubscriberTypeAgent, sender.Slug, sender.Slug)
+			require.NotNil(t, defaultSub)
+			defaultSub.AgentID = target.ID
+			defaultSub.CreatedAt = time.Now().Add(-time.Minute)
+			require.NoError(t, s.CreateNotificationSubscription(ctx, defaultSub))
+
+			pub := NewChannelEventPublisher()
+			t.Cleanup(pub.Close)
+			srv.SetEventPublisher(pub)
+
+			disp := &syncWakeIdleTestDispatcher{}
+			disp.onStart = func() {
+				_ = s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityIdle),
+					Message:  "Harness started",
+				})
+				if updated, err := s.GetAgent(ctx, target.ID); err == nil {
+					srv.events.PublishAgentStatus(ctx, updated)
+				}
+			}
+			srv.SetDispatcher(disp)
+			srv.StartNotificationDispatcher()
+
+			senderNotifCalls := func() []dispatchCall {
+				var out []dispatchCall
+				for _, c := range disp.getCalls() {
+					if c.Agent != nil && c.Agent.ID == sender.ID {
+						out = append(out, c)
+					}
+				}
+				return out
+			}
+
+			res, dmErr := srv.ExecuteAgentDM(ctx, &AgentDMInput{
+				SenderAgent:    sender,
+				TargetAgent:    target,
+				Msg:            "please investigate issue 11244",
+				Type:           messages.TypeInstruction,
+				Wake:           tc.explicitWake,
+				ProjectID:      sender.ProjectID,
+				SenderIdentity: wakeDMSenderIdentity(sender, ScopeProjectRead, ScopeAgentLifecycle),
+			})
+			require.Nil(t, dmErr)
+			require.NotNil(t, res)
+
+			require.Eventually(t, func() bool {
+				return len(senderNotifCalls()) == 1
+			}, 2*time.Second, 20*time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
+			calls := senderNotifCalls()
+			require.Len(t, calls, 1, "expected exactly one RESUMED notice and no stale IDLE notice")
+			wantMsg := target.Slug + " RESUMED to handle a message from agent:" + sender.Slug
+			assert.Equal(t, wantMsg, calls[0].Message)
+			assert.NotContains(t, calls[0].Message, "Harness started")
+			require.NotNil(t, calls[0].StructuredMessage)
+			assert.Equal(t, NotificationStatusResumed, calls[0].StructuredMessage.Status)
+
+			notifs, err := s.GetNotifications(ctx, store.SubscriberTypeAgent, sender.Slug, false)
+			require.NoError(t, err)
+			require.Len(t, notifs, 1)
+			assert.Equal(t, NotificationStatusResumed, notifs[0].Status)
+			assert.Equal(t, wantMsg, notifs[0].Message)
+
+			// Once the target works and later becomes genuinely idle, IDLE still fires.
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityWorking),
+			}))
+			srv.events.PublishAgentStatus(ctx, mustGetAgent(t, s, target.ID))
+
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityIdle),
+			}))
+			srv.events.PublishAgentStatus(ctx, mustGetAgent(t, s, target.ID))
+
+			require.Eventually(t, func() bool {
+				return len(senderNotifCalls()) == 2
+			}, 2*time.Second, 20*time.Millisecond)
+			assert.Equal(t, target.Slug+" is IDLE", senderNotifCalls()[1].Message)
+		})
+	}
+}
+
+func TestNotificationDispatcher_DispatchResumed_CauseAndRepeatedResume(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{NotificationStatusResumed}))
+
+	// Overlapping project-scoped subscription for the same subscriber must deduplicate.
+	require.NoError(t, env.store.CreateNotificationSubscription(ctx, &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeProject,
+		ProjectID:         env.project.ID,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      env.subscriber.Slug,
+		TriggerActivities: []string{NotificationStatusResumed},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         env.subscriber.Slug,
+	}))
+
+	// Subscriber without RESUMED trigger must not receive RESUMED.
+	otherSub := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "idle-only-sub",
+		Name:            "Idle Only",
+		ProjectID:       env.project.ID,
+		RuntimeBrokerID: env.watched.RuntimeBrokerID,
+		Phase:           string(state.PhaseRunning),
+	}
+	require.NoError(t, env.store.CreateAgent(ctx, otherSub))
+	require.NoError(t, env.store.CreateNotificationSubscription(ctx, &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeAgent,
+		AgentID:           env.watched.ID,
+		ProjectID:         env.project.ID,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      otherSub.Slug,
+		TriggerActivities: []string{"IDLE"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         otherSub.Slug,
+	}))
+
+	env.nd.dispatchResumed(ctx, env.watched, WakeResumeCause{MessageID: "msg-1", Sender: "agent:lead"})
+	calls := env.dispatcher.getCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, env.subscriber.ID, calls[0].Agent.ID)
+	assert.Equal(t, "watched-agent RESUMED to handle message msg-1 from agent:lead", calls[0].Message)
+
+	// A second wake for a later message must also notify (not suppressed by last-status dedup).
+	env.nd.dispatchResumed(ctx, env.watched, WakeResumeCause{MessageID: "msg-2", Sender: "agent:lead"})
+	calls = env.dispatcher.getCalls()
+	require.Len(t, calls, 2)
+	assert.Equal(t, "watched-agent RESUMED to handle message msg-2 from agent:lead", calls[1].Message)
+}

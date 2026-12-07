@@ -538,6 +538,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 		// must not be painted over (design ptone/scion#2483 note F). On the
 		// launch context: a sender that left must not suppress it.
 		s.publishAgentStatusFresh(launchCtx, agent)
+		s.onAgentResumedForMessage(launchCtx, agent, wakeResumeCauseFromContext(ctx))
 
 		return &WakeResult{Outcome: WakeResumed, StillInitializing: stillInitializing}, nil
 

@@ -617,12 +617,16 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			defer cancelWakeSend()
 			endWakeDelivery := s.beginWakeDelivery(input.TargetAgent.ID)
 			defer endWakeDelivery()
+			wakeCtx := ctx
+			if input.SenderAgent != nil && input.SenderAgent.Slug != "" {
+				wakeCtx = withWakeResumeCause(wakeCtx, WakeResumeCause{Sender: "agent:" + input.SenderAgent.Slug})
+			}
 			if autoWake {
 				// The hub's own wakes (other new work for this agent) are
 				// routine and the sender cannot know about them: wait for
 				// a start already in progress and deliver to it, instead
 				// of keeping the message deferred (wakeOrAwaitStart).
-				stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(ctx, input.TargetAgent)
+				stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(wakeCtx, input.TargetAgent)
 				if dmErr != nil {
 					return nil, dmErr
 				}
@@ -634,7 +638,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 				}
 				break
 			}
-			wakeResult, wakeErr := s.wakeAgentForDMAuthorized(ctx, input.TargetAgent, s.explicitWakeAuthorize(ctx, input.SenderIdentity))
+			wakeResult, wakeErr := s.wakeAgentForDMAuthorized(wakeCtx, input.TargetAgent, s.explicitWakeAuthorize(wakeCtx, input.SenderIdentity))
 			if wakeErr != nil {
 				if wakeErr.Code == ErrCodeForbidden {
 					LogDMAdmission(DMAuditEntryForDenial(input, wakeErr.Code, wakeErr.Message))
@@ -1020,6 +1024,12 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 					}
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
+					var cause WakeResumeCause
+					cause.MessageID = msgID
+					if input.SenderAgent != nil && input.SenderAgent.Slug != "" {
+						cause.Sender = "agent:" + input.SenderAgent.Slug
+					}
+					wctx = withWakeResumeCause(wctx, cause)
 					endWakeDelivery := s.beginWakeDelivery(target.ID)
 					if err := s.syncWakeForDM(wctx, target, input.Wake, input.SenderIdentity); err != nil {
 						if errors.Is(err, errWakeStillInitializing) && msgID != "" {

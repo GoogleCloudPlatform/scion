@@ -1216,6 +1216,150 @@ const NotificationStatusQuotaExhausted = "QUOTA_EXHAUSTED"
 // (activity degenerate_output, ptone/scion#8368).
 const NotificationStatusDegenerateOutput = "DEGENERATE_OUTPUT"
 
+// NotificationStatusResumed is the notification trigger and status of a
+// suspended agent that was resumed to handle an inbound message
+// (ptone/scion#11244).
+const NotificationStatusResumed = "RESUMED"
+
+// resumedDispatchTimeout bounds the background delivery of one wake-resume
+// notification (matching haltedDispatchTimeout).
+const resumedDispatchTimeout = 5 * time.Minute
+
+// WakeResumeCause describes why a suspended agent was resumed to handle
+// inbound work, for the RESUMED notification (ptone/scion#11244).
+type WakeResumeCause struct {
+	// MessageID is the persisted hub message ID that woke the agent, when known.
+	MessageID string
+	// Sender is the human-readable sender identifier (e.g. "agent:lead" or
+	// "user:alice@example.com"), when known.
+	Sender string
+	// Kind describes non-DM inbound work when no specific message ID is
+	// available (e.g. "a parked notification", "a scheduled message").
+	Kind string
+}
+
+type wakeResumeCauseKey struct{}
+
+// withWakeResumeCause attaches cause to ctx so wakeAgentForDMAuthorized can
+// include why the agent resumed in its RESUMED notification.
+func withWakeResumeCause(ctx context.Context, cause WakeResumeCause) context.Context {
+	if cause.MessageID == "" && cause.Sender == "" && cause.Kind == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, wakeResumeCauseKey{}, cause)
+}
+
+// wakeResumeCauseFromContext returns the WakeResumeCause attached to ctx,
+// falling back to dispatchMessageIDFromContext when present.
+func wakeResumeCauseFromContext(ctx context.Context) WakeResumeCause {
+	if ctx == nil {
+		return WakeResumeCause{}
+	}
+	var cause WakeResumeCause
+	if v, ok := ctx.Value(wakeResumeCauseKey{}).(WakeResumeCause); ok {
+		cause = v
+	}
+	if cause.MessageID == "" {
+		cause.MessageID = dispatchMessageIDFromContext(ctx)
+	}
+	return cause
+}
+
+func wakeSenderLabel(id Identity) string {
+	if id == nil {
+		return ""
+	}
+	if u, ok := id.(UserIdentity); ok {
+		if email := u.Email(); email != "" {
+			return "user:" + email
+		}
+		if name := u.DisplayName(); name != "" {
+			return "user:" + name
+		}
+		if uid := u.ID(); uid != "" {
+			return "user:" + uid
+		}
+	}
+	if id.ID() != "" {
+		return id.ID()
+	}
+	return ""
+}
+
+// onAgentResumedForMessage emits a distinct RESUMED notification in the
+// background when a suspended agent is woken to handle inbound work
+// (ptone/scion#11244).
+func (s *Server) onAgentResumedForMessage(ctx context.Context, agent *store.Agent, cause WakeResumeCause) {
+	if s == nil || agent == nil || agent.ID == "" {
+		return
+	}
+	s.mu.RLock()
+	nd := s.notificationDispatcher
+	s.mu.RUnlock()
+	if nd == nil {
+		return
+	}
+	snapshot := *agent
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.agentLifecycleLog.Error("resumed agent notification panicked",
+					"agent_id", snapshot.ID, "panic_type", fmt.Sprintf("%T", rec))
+			}
+		}()
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resumedDispatchTimeout)
+		defer cancel()
+		nd.dispatchResumed(dctx, &snapshot, cause)
+	}()
+}
+
+// dispatchResumed sends a RESUMED notification to every subscriber watching
+// NotificationStatusResumed for agent (agent-scoped or project-scoped),
+// deduplicated per subscriber. Last-status dedup is not consulted because an
+// agent may be suspended and resumed multiple times across its lifetime.
+func (nd *NotificationDispatcher) dispatchResumed(ctx context.Context, agent *store.Agent, cause WakeResumeCause) {
+	if nd == nil || agent == nil || agent.ID == "" {
+		return
+	}
+	agentSubs, err := nd.store.GetNotificationSubscriptions(ctx, agent.ID)
+	if err != nil {
+		nd.log.Error("Failed to get agent notification subscriptions for resumed agent",
+			"agent_id", agent.ID, "error", err)
+		agentSubs = nil
+	}
+	var projectSubs []store.NotificationSubscription
+	if agent.ProjectID != "" {
+		projectSubs, err = nd.store.GetNotificationSubscriptionsByProjectScope(ctx, agent.ProjectID)
+		if err != nil {
+			nd.log.Error("Failed to get project notification subscriptions for resumed agent",
+				"project_id", agent.ProjectID, "error", err)
+			projectSubs = nil
+		}
+	}
+	allSubs := append(agentSubs, projectSubs...)
+	if len(allSubs) == 0 {
+		return
+	}
+
+	evt := AgentStatusEvent{
+		AgentID:   agent.ID,
+		ProjectID: agent.ProjectID,
+		Phase:     string(state.PhaseRunning),
+		Activity:  NotificationStatusResumed,
+	}
+	message := formatResumedNotificationMessage(agent, cause)
+	seen := make(map[string]bool)
+	for i := range allSubs {
+		sub := &allSubs[i]
+		dedupeKey := sub.SubscriberType + ":" + sub.SubscriberID
+		if seen[dedupeKey] || !sub.MatchesActivity(NotificationStatusResumed) {
+			continue
+		}
+		seen[dedupeKey] = true
+		nd.storeAndDispatchMessage(ctx, sub, evt, agent, message)
+	}
+}
+
 // formatNotificationMessage formats a notification message based on agent state and status.
 func formatNotificationMessage(agent *store.Agent, status string) string {
 	upper := strings.ToUpper(status)
@@ -1291,6 +1435,8 @@ func formatNotificationMessage(agent *store.Agent, status string) string {
 		return fmt.Sprintf("%s has been DELETED", agent.Slug)
 	case NotificationStatusHalted:
 		return haltedNotificationMessage(agent)
+	case NotificationStatusResumed:
+		return formatResumedNotificationMessage(agent, WakeResumeCause{})
 	case "DELIVERY_FAILED":
 		msg := fmt.Sprintf("Message delivery to %s failed", agent.Slug)
 		if agent.Message != "" {
@@ -1299,6 +1445,25 @@ func formatNotificationMessage(agent *store.Agent, status string) string {
 		return msg
 	default:
 		return fmt.Sprintf("%s has reached status: %s", agent.Slug, upper)
+	}
+}
+
+// formatResumedNotificationMessage formats a RESUMED notification explaining
+// why a suspended agent was woken (ptone/scion#11244).
+func formatResumedNotificationMessage(agent *store.Agent, cause WakeResumeCause) string {
+	switch {
+	case cause.MessageID != "" && cause.Sender != "":
+		return fmt.Sprintf("%s RESUMED to handle message %s from %s", agent.Slug, cause.MessageID, cause.Sender)
+	case cause.MessageID != "":
+		return fmt.Sprintf("%s RESUMED to handle message %s", agent.Slug, cause.MessageID)
+	case cause.Kind != "" && cause.Sender != "":
+		return fmt.Sprintf("%s RESUMED to handle %s from %s", agent.Slug, cause.Kind, cause.Sender)
+	case cause.Kind != "":
+		return fmt.Sprintf("%s RESUMED to handle %s", agent.Slug, cause.Kind)
+	case cause.Sender != "":
+		return fmt.Sprintf("%s RESUMED to handle a message from %s", agent.Slug, cause.Sender)
+	default:
+		return fmt.Sprintf("%s RESUMED to handle a message", agent.Slug)
 	}
 }
 

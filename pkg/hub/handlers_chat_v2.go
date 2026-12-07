@@ -2096,6 +2096,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			defer cancelSend()
 		}
 		wakeCtx, cancelWake := context.WithTimeout(ctx, chatWakeResumeBudget)
+		wakeCtx = withWakeResumeCause(wakeCtx, WakeResumeCause{Sender: wakeSenderLabel(user)})
 		endWakeDelivery := s.beginWakeDelivery(primaryAgent.ID)
 		defer endWakeDelivery()
 		// wakeAgentForDM reports managed runtimes, a missing broker, the
@@ -2462,6 +2463,10 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 							baseCtx = context.WithoutCancel(ctx)
 						}
 						wakeCtx, cancelWake := context.WithTimeout(baseCtx, chatWakeResumeBudget)
+						wakeCtx = withWakeResumeCause(wakeCtx, WakeResumeCause{
+							MessageID: storeMsg.ID,
+							Sender:    wakeSenderLabel(user),
+						})
 						endWakeDelivery := s.beginWakeDelivery(target.ID)
 						var stillInit bool
 						var dmErr *AgentDMError
