@@ -898,6 +898,50 @@ describe('scion-admin-decision-retention', () => {
       }
     });
 
+    it('counts 2xx JSON objects missing a string status toward the poll error cap', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-decision-retention');
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        const badPayloads: unknown[] = [
+          {},
+          { message: 'Gateway Timeout' },
+          { status: 502 },
+          { status: '' },
+          {},
+        ];
+        apiFetch.mockImplementation((path, init) => {
+          if (path === '/api/v1/projects') return Promise.resolve(json({ projects: PROJECTS }));
+          if (path.endsWith('/decision-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'run-missing-status', status: 'running' }));
+          }
+          if (path.includes('/runs/run-missing-status')) {
+            const payload = badPayloads[pollCalls] ?? {};
+            pollCalls++;
+            return Promise.resolve(json(payload, 200));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(12000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.op-error')?.textContent).toContain(
+          'Failed to check preview status (invalid response).'
+        );
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('paginates /api/v1/projects following nextCursor for the override picker', async () => {
       apiFetch.mockImplementation((path, init) => {
         if (path === '/api/v1/projects') {

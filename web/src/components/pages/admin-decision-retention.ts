@@ -87,7 +87,11 @@ export async function pollMaintenanceOperationStep(opts: {
       } catch {
         parsed = null;
       }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const status =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as { status?: unknown }).status
+          : undefined;
+      if (typeof status !== 'string' || status === '') {
         nextErrors++;
         if (nextErrors >= OP_POLL_MAX_ERRORS) {
           error = `Failed to check ${label} status (invalid response).`;
@@ -96,7 +100,7 @@ export async function pollMaintenanceOperationStep(opts: {
       } else {
         nextErrors = 0;
         const run = parsed as {
-          status?: string;
+          status: string;
           result?: unknown;
           error?: string;
           log?: string;
