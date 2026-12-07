@@ -206,7 +206,15 @@ func hubDeletePendingReason(o hubDeleteOutcome) string {
 		switch {
 		case errors.Is(err, errDeleteResultUnknown):
 			return err.Error()
-		case err == nil, apiclient.IsForbiddenError(err), apiclient.IsUnauthorizedError(err), apiclient.IsNotFoundError(err):
+		case apiclient.IsNotFoundError(err):
+			// Project-scoped GET returns 404 both for a missing agent and for
+			// a read denial (ptone/scion#2084), and agent.delete and agent.read
+			// are separate permissions. On a first-poll 404, WaitForAgentDeletion
+			// fails closed as DeletionUnobservable because the client cannot
+			// tell whether the delete already finished or this caller lacks read
+			// permission.
+			return "the agent was not found: it may already be deleted, or this caller cannot read it"
+		case err == nil, apiclient.IsForbiddenError(err), apiclient.IsUnauthorizedError(err):
 			return "the Hub did not allow reading the agent"
 		default:
 			return fmt.Sprintf("the Hub rejected reading the agent: %v", err)

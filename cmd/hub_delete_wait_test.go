@@ -415,8 +415,9 @@ func TestDeleteAgentsViaHub_202PendingNotice(t *testing.T) {
 		replies    []getReply
 		wantReason string
 	}{
+		{"401", []getReply{{body: replyDeleting}, {status: http.StatusUnauthorized}}, "(the Hub did not allow reading the agent)"},
 		{"403", []getReply{{body: replyDeleting}, {status: http.StatusForbidden}}, "(the Hub did not allow reading the agent)"},
-		{"404 before read", []getReply{{status: http.StatusNotFound}}, "(the Hub did not allow reading the agent)"},
+		{"404 before read", []getReply{{status: http.StatusNotFound}}, "(the agent was not found: it may already be deleted, or this caller cannot read it)"},
 		{"timeout", []getReply{{body: replyDeleting}}, "(still running when the wait ended)"},
 		{"timeout after poll errors", []getReply{{status: http.StatusBadGateway}}, "(could not read the agent when the wait ended: "},
 		{"other 4xx", []getReply{{status: http.StatusGone}}, "(the Hub rejected reading the agent: "},
@@ -428,6 +429,7 @@ func TestDeleteAgentsViaHub_202PendingNotice(t *testing.T) {
 			})
 			assert.Contains(t, stderr, "Agent 'slow-agent': the Hub is still deleting it; waiting for the delete to finish...")
 			assert.Contains(t, stderr, "Agent 'slow-agent': delete accepted; cannot observe completion; local worktree kept "+tc.wantReason)
+			assert.True(t, env.dirExists())
 		})
 		t.Run(tc.name+"/json", func(t *testing.T) {
 			env := setupAsyncDelete(t, "slow-agent", tc.replies...)
@@ -560,5 +562,15 @@ func TestStopAgentViaHub_RmPendingNotice(t *testing.T) {
 		assert.Equal(t, true, out.Details["removalPending"])
 		assert.Equal(t, false, out.Details["removed"])
 		assert.Contains(t, out.Message, "removal accepted; cannot observe completion (the Hub did not allow reading the agent)")
+	})
+	t.Run("404 before read/text", func(t *testing.T) {
+		env := setupAsyncDelete(t, "stop-agent", getReply{status: http.StatusNotFound})
+		setStopRm(t)
+		_, stderr := captureStdIO(t, func() {
+			require.NoError(t, stopAgentViaHub(env.hubCtx, "stop-agent"))
+		})
+		assert.Contains(t, stderr, "Agent 'stop-agent' stopped via Hub; removal accepted; cannot observe completion (the agent was not found: it may already be deleted, or this caller cannot read it).")
+		assert.NotContains(t, stderr, "did not allow reading")
+		assert.True(t, env.dirExists())
 	})
 }
