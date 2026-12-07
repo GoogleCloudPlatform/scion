@@ -531,7 +531,7 @@ A Hub-managed project created in the `shared-plain` workspace sharing mode (eith
 2. Enter the **Git remote URL** (shown read-only if the project already has one) and an optional **Default branch** (if omitted, the Hub resolves the remote's `HEAD` branch, falling back to the project's `default-branch` label or `main`). If a shared directory named `orig-workspace` already exists, a **Preserve workspace as** field appears prefilled with `orig-workspace-2`.
 3. Review the live preflight checks. Blocking checks appear in red with fix links (such as the project's credentials pages, a rename field, or a retry prompt); warnings appear in amber.
 4. Under **After migrating, reincarnate:**, choose whether to batch-reincarnate running agents, all agents, or none (the dialog defaults to **running** when any agent is running, and **none** otherwise).
-5. Check the confirmation box and click **Migrate**. A progress stepper tracks checking, moving workspace, updating project, and (if chosen) reincarnating agents, then reloads the project once complete.
+5. Check the confirmation box and click **Migrate**. A progress stepper tracks checking, moving workspace, updating project, and (if chosen) reincarnating agents, then reloads the project once complete. While a migration is running, the project page also shows a **Workspace migration in progress** banner with a **View progress** button.
 
 ### Migrating from the CLI
 
@@ -565,9 +565,9 @@ Key flags:
 | `--reincarnate <scope>` | Post-commit batch reincarnation scope: `none` (CLI default), `running`, or `all`. With `--reincarnate-stale`, accepts `running` (default) or `all`. |
 | `--reincarnate-stale` | Batch-reincarnate running agents still on the old workspace from the latest completed migration. Cannot be combined with `--dry-run`, `--to`, `--git-remote`, `--branch`, or `--preserve-as`. |
 | `--dry-run` | Run preflight checks and print the preflight table without migrating. |
-| `-y`, `--yes` | Skip the interactive confirmation prompt (required when non-interactive or with `--format json`). |
+| `-y`, `--yes` | Skip the interactive confirmation prompt (required when non-interactive or with `--json` / `--format json`). |
 | `--no-wait` | Return as soon as the Hub accepts the migration instead of polling to completion. |
-| `--format json` | Emit structured JSON output. |
+| `--json`, `--format json` | Emit structured JSON output. |
 
 Exit codes:
 
@@ -576,7 +576,7 @@ Exit codes:
 | `0` | Migration completed, accepted with `--no-wait`, or `--dry-run` passed with no blocking checks. |
 | `1` | General error (invalid flags, authentication or network failure, or `hub.workspace_migration` disabled). |
 | `2` | Preflight blocked (HTTP `409`, or a blocking check during `--dry-run`). |
-| `3` | Migration completed with warnings (`completed_with_warnings`, e.g., some agent reincarnations failed). |
+| `3` | Migration completed with warnings (`completed_with_warnings`). Prints `Error Code`, `Error Detail`, and any per-agent reincarnation table; when `Error Code` is `reincarnate_requires_user`, prints a `Next Step` hint to run `scion project migrate-workspace --reincarnate-stale`. |
 | `4` | Migration failed and rolled back (`failed`). |
 | `5` | Migration requires administrator attention (`needs_attention`). |
 
@@ -584,14 +584,17 @@ Exit codes:
 
 - **Stopped and suspended agents:** their stored workspace configuration is rewritten when the migration commits. On their next start, resume, or reincarnation, each agent receives a fresh clone on `scion/<agent-name>` with `/scion-volumes/orig-workspace` mounted while keeping its agent home and history.
 - **Transitioning agents:** any agent currently starting, stopping, suspending, deleting, or reincarnating blocks preflight with `agents_transitioning` (and aborts the migration if detected after the claim is taken). Wait a few seconds for transitions to settle and retry. While a migration claim is active, new agent creates, starts, restarts, and reincarnations are rejected with HTTP `409 workspace_migration_in_progress`.
-- **Running agents:** on supported runtimes, running agents stay running on their existing mount (which becomes `orig-workspace` on disk) and switch to a fresh clone on their next restart or reincarnation, reporting a `running_agents` warning in preflight. For v1, migrating with agents running is supported only on the Kubernetes runtime with a shared NFS backend where the workspace is mounted via NFS `subPath`. Docker, Podman, Cloud Run, and Kubernetes on Filestore or NFSv4.1 are not supported: preflight blocks running agents on those runtimes with `running_unsupported_runtime`, so stop them before migrating.
+- **Running agents:** on supported runtime and storage combinations, running agents stay running on their existing `/workspace` mount (which becomes `orig-workspace` on disk, so their reads and writes continue there) until their next restart or reincarnation, reporting a `running_agents` warning in preflight. On the `local` backend, the Hub copies `.scion` back to the project's local path while leaving `.scion` (and an empty `.scion/agents`) inside `orig-workspace` so running container mounts stay attached. Migrating with agents running is supported only for:
+  - **Docker and Podman** on the `local` storage backend (without legacy split storage flags) or on a shared `nfs` backend positively identified as **NFSv3** (empty `server.project_storage.nfs.mount_options`, which uses Scion's built-in `vers=3` default, or custom `mount_options` explicitly setting `vers=3` / `nfsvers=3` with no other NFS version, and a non-empty `mount_root`), **only when the agent's Runtime Broker host OS is known to be Linux** (currently reported only for the Hub's co-located embedded Runtime Broker; macOS/darwin, unknown, and remote Runtime Brokers fail closed).
+  - **Kubernetes** on a shared `nfs` backend positively identified as **NFSv3** where every declared share specifies a `pv_name` (claim-backed PVC `subPath` mount).
+  - Every other runtime or storage configuration (Cloud Run, Apple Container, `cloudrun-volume`, `gke-shared-volume` / Filestore CSI, NFSv4.x, custom NFS `mount_options` omitting `vers=3`/`nfsvers=3`, legacy split storage flags, or non-Linux / unknown-OS Runtime Brokers) fails closed and blocks preflight with `running_unsupported_runtime`, so stop those running agents before migrating.
 
 ### Batch reincarnation and "still on the old workspace"
 
 When you opt into batch reincarnation (`running` or `all`), the Hub runs a post-commit step (up to 4 agents concurrently) that stops each target agent, re-resolves its configuration, and starts a new generation with the same agent ID and slug. Each reincarnated agent receives a handoff note pointing to `/scion-volumes/<preserveAs>` for its previous workspace and noting that `/workspace` is now a fresh clone on `scion/<agent-name>`.
 
 - Agents you do not have lifecycle permission to reincarnate are skipped and reported rather than failing the batch.
-- A failed reincarnation never rolls back a committed migration. The migration finishes in state `completed_with_warnings`, lists the affected agents, and offers a **Retry** button in the dialog.
+- A failed reincarnation never rolls back a committed migration. The migration finishes in state `completed_with_warnings`, lists the affected agents, and offers a **Retry** button in the dialog. On the project page, a `completed_with_warnings` migration shows a **Workspace migration completed with warnings** banner (with **View details** and **Retry** buttons) when no stale running agents remain, or a **Workspace migration completed; batch reincarnation needs your confirmation** banner (with a **Reincarnate** button) if background recovery committed the migration without a user context (`reincarnate_requires_user`).
 - Any running agent whose container started before the migration's `completed_at` timestamp is tracked as **still on the old workspace**. While any such agents remain, the project page shows a **Reincarnate N agents still on the old workspace** banner with a **Reincarnate** button, and the CLI offers `scion project migrate-workspace --reincarnate-stale`.
 
 ### Preflight checks and fixes
@@ -608,7 +611,7 @@ When you opt into batch reincarnation (`running` or `all`), the Hub runs a post-
 | `migration_active` | Another workspace migration is already active on this project. | Wait for the active migration to finish, or resolve it if it is in `needs_attention`. |
 | `storage_migration_running` | A Hub project storage migration is currently running. | Retry after the storage migration completes. |
 | `agents_transitioning` | One or more agents are starting, stopping, suspending, deleting, or reincarnating (or have a failed deletion). | Wait for transitions to finish (or clear failed deletions) and retry. |
-| `running_unsupported_runtime` | One or more agents are running on a runtime that does not support in-place migration while running (only Kubernetes with a shared NFS `subPath` mount is supported in v1; Docker, Podman, Cloud Run, and Kubernetes on Filestore or NFSv4.1 are not). | Stop the listed running agents before migrating. |
+| `running_unsupported_runtime` | One or more agents are running on a runtime or storage configuration that does not support in-place migration while running (only Linux co-located Docker/Podman on `local` or NFSv3-identified `nfs` with `mount_root`, and Kubernetes on NFSv3 with claim-backed `pv_name` shares, are supported). | Stop the listed running agents before migrating. |
 | `preserve_dir_conflict` | A shared directory named `orig-workspace` (or your `--preserve-as` value) is already declared on the project or exists on disk. | Choose a different name with **Preserve workspace as** / `--preserve-as` (for example `orig-workspace-2`). |
 | `source_missing` | The project's shared workspace directory does not exist on disk. | Verify the project's storage layout before retrying. |
 | `cross_filesystem` | The project workspace and `shared-dirs/` directory sit on different filesystems. | Cross-filesystem migration is not supported in v1; ensure both paths reside on the same filesystem. |
@@ -619,7 +622,7 @@ When you opt into batch reincarnation (`running` or `all`), the Hub runs a post-
 | --- | --- |
 | `uncommitted_changes` | The git shared workspace has uncommitted files. All files are preserved in `orig-workspace`; nothing is pushed. |
 | `unpushed_commits` | The git shared workspace has commits not pushed to its upstream branch. Local git history is preserved in `orig-workspace`; nothing is pushed. |
-| `workspace_git_inspect_skipped` | Read-only git inspection of the workspace was skipped or could not run, so uncommitted changes and unpushed commits could not be verified. On git projects, preflight skips this check while any agent is running or transitioning; non-git projects do not run it. |
+| `workspace_git_inspect_skipped` | Read-only git inspection of the workspace was skipped or could not run, so uncommitted changes and unpushed commits could not be verified. Emitted for non-git projects (which never run hub-side `git status`), for git projects while any agent is running, transitioning, or has a failed/held deletion, or when inspection cannot run. |
 | `credentials_unverified` | Only a user-scoped git secret is configured (resolved at agent dispatch), so the Hub could not verify remote reachability ahead of time. |
 | `running_agents` | Lists running agents that will keep using the old workspace mount (now `orig-workspace`) until they restart or are reincarnated. |
 | `local_backend_single_broker` | On the `local` storage backend, `orig-workspace` exists only on the Hub host and its co-located Runtime Broker (see caveat below). |
@@ -627,8 +630,8 @@ When you opt into batch reincarnation (`running` or `all`), the Hub runs a post-
 
 ### Failure, rollback, and `needs_attention`
 
-- **Automatic rollback before commit:** if an error occurs before the database commit succeeds, the Hub renames `<preserveAs>` back to the original workspace path (and restores `.scion` on the `local` backend) and marks the migration `failed` with no lasting changes.
-- **Crash recovery:** if the Hub restarts mid-migration, its startup and periodic reconciler picks up expired leases and deterministically rolls forward if the filesystem move already completed, or rolls back if it did not.
+- **Automatic rollback before commit:** if an error occurs before the database commit succeeds, the Hub renames `<preserveAs>` back to the original workspace path (and cleans up the copied `.scion` on the `local` backend) and marks the migration `failed` with no lasting changes.
+- **Leases and crash recovery:** active migration workers hold a renewable lease (30-second default TTL, renewed every 10 seconds); another Hub replica never touches a row with a live lease. If a Hub restarts or crashes mid-migration, the startup and periodic reconciler acquires expired leases and inspects on-disk state to deterministically roll forward (finalizing the move and committing if the rename already completed), roll back (if the rename did not start or failed during rollback), or escalate to `needs_attention` (`resume_ambiguous_state`) if the on-disk state is ambiguous. When background recovery rolls forward a migration that requested batch reincarnation (`running` or `all`), it has no caller identity for per-agent authorization and settles directly to `completed_with_warnings` with error code `reincarnate_requires_user` so an authorized user can trigger reincarnation via the UI banner or `scion project migrate-workspace --reincarnate-stale`.
 - **No automatic rollback after commit:** once the database commit succeeds, the project is in `clone-per-agent` mode.
 - **`needs_attention`:** if rollback itself fails, the migration enters `needs_attention` and **keeps the project's migration claim held** so no agent can start and no project mutation can run against a half-migrated layout. The project page displays a **Workspace migration needs administrator attention** banner showing both paths.
 - **Resolving `needs_attention`:** an operator with an interactive user session and the `hub.maintenance.execute` permission can resolve the migration via the banner's **Retry** / **Abandon** buttons or `POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve` (`{"action":"retry"}` to re-attempt rollback, or `{"action":"abandon"}` to release the claim and mark the migration `failed` after manual recovery). Note that the `hub-admin` role does **not** hold `hub.maintenance.execute`; resolving requires a role that grants `hub.maintenance.execute` (such as super-admin).
