@@ -67,6 +67,12 @@ The `hub.async_agent_start` [experiment](/scion/reference/experiments/#server-ex
 - **Multi-node upgrade from a version before the `hub_instances` registry:** replicas on a version that does not register in `hub_instances` are not visible to that capability check. Set an explicit override turning `hub.async_agent_start` **off** before upgrading the first replica (`scion hub experiments disable hub.async_agent_start` or in **Admin -> Operations Settings -> Experiments**), upgrade every Hub replica, and then reset the override (`scion hub experiments reset hub.async_agent_start`). Single-node Hubs need no extra step.
 - **Before downgrading a Hub node:** turn `hub.async_agent_start` **off** and wait `launch_timeout` (`server.hub.async_launch.launch_timeout`, default `2m` or `5m` for Kubernetes) plus 15 seconds so every in-flight asynchronous start settles before an older binary runs.
 
+### `launch_commit_quota_v1` (multi-node upgrade and downgrade)
+
+Launch-commit quota reservation omits create-time reservations for never-started `created` and `provisioning` agents (`ProvisionOnly`, workspace-bootstrap, and `GatherEnv` `202`) and reserves `max_agents_per_broker` and `max_agents_per_project` inside the launch claim instead. During a multi-replica rolling upgrade, newer Hub replicas keep create-time reservations and pre-dispatch capacity counting active automatically while any live Hub replica in `hub_instances` lacks `launch_commit_quota_v1`. Once every live replica advertises `launch_commit_quota_v1`, new never-started rows hold zero reservations and hourly reconciliation cleans up stale pre-dispatch reservations.
+
+- **No direct rollback to a pre-`launch_commit_quota_v1` binary:** once all live replicas advertise `launch_commit_quota_v1` and unreserved `created` or `provisioning` rows have been created, rolling back directly to an older Hub binary that lacks `launch_commit_quota_v1` (and does not reserve inside `POST /api/v1/projects/:projectId/agents/:agentId/env` or `POST /:id/workspace/sync-to/finalize`) is unsupported. Consistent with the one-way upgrade policy above, restore a pre-upgrade database backup if returning to a pre-`launch_commit_quota_v1` build.
+
 ### `tokenomics.usage_ledger` (hourly rollups during rolling upgrade or rollback)
 
 When a Hub build with `usage_rollups_hourly` ingests its first usage batch, it records a write-once UTC hour-aligned coverage marker (`system.usage_rollups_hourly_coverage`) set to the next complete UTC hour (`ceil_hour(DB now)`).
