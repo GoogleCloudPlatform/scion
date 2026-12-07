@@ -48,10 +48,72 @@ const PREVIEW_RUN_PATH = `/api/v1/admin/maintenance/operations/${PREVIEW_OP}/run
 const MANUAL_RUN_PATH = `/api/v1/admin/maintenance/operations/${MANUAL_RUN_OP}/run`;
 
 /** How often a started preview or manual run is checked, and for how long at most. */
-const OP_POLL_MS = 2000;
-const OP_POLL_MAX = 900;
+export const OP_POLL_MS = 2000;
+export const OP_POLL_MAX = 900;
 /** Stop polling with an error after this many consecutive non-2xx/network failures. */
-const OP_POLL_MAX_ERRORS = 5;
+export const OP_POLL_MAX_ERRORS = 5;
+
+export interface MaintenanceOperationPollResult {
+  running: boolean;
+  consecutiveErrors: number;
+  error?: string;
+}
+
+/**
+ * Execute one poll check for a running maintenance operation, applying the
+ * consecutive-error cap (OP_POLL_MAX_ERRORS) and resetting the count on any
+ * 2xx response.
+ */
+export async function pollMaintenanceOperationStep(opts: {
+  op: string;
+  runId: string;
+  attempt: number;
+  consecutiveErrors: number;
+  label: string;
+  failedFallback?: string;
+}): Promise<MaintenanceOperationPollResult> {
+  const { op, runId, attempt, label, failedFallback } = opts;
+  let running = attempt + 1 < OP_POLL_MAX;
+  let nextErrors = opts.consecutiveErrors;
+  let error: string | undefined;
+  try {
+    const res = await apiFetch(
+      `/api/v1/admin/maintenance/operations/${op}/runs/${encodeURIComponent(runId)}`
+    );
+    if (res.ok) {
+      nextErrors = 0;
+      const run = (await res.json().catch(() => null)) as {
+        status?: string;
+        result?: unknown;
+        error?: string;
+        log?: string;
+      } | null;
+      if (run?.status === 'failed') {
+        if (failedFallback !== undefined) {
+          error = maintenanceRunFailureMessage(run, failedFallback);
+        }
+        running = false;
+      } else {
+        running = running && run?.status === 'running';
+      }
+    } else {
+      nextErrors++;
+      if (nextErrors >= OP_POLL_MAX_ERRORS) {
+        error = `Failed to check ${label} status (HTTP ${res.status}).`;
+        running = false;
+      }
+    }
+  } catch {
+    nextErrors++;
+    if (nextErrors >= OP_POLL_MAX_ERRORS) {
+      error = `Lost contact while checking ${label} status.`;
+      running = false;
+    }
+  }
+  return error !== undefined
+    ? { running, consecutiveErrors: nextErrors, error }
+    : { running, consecutiveErrors: nextErrors };
+}
 
 /** Sweep tuning, as pkg/hub/admin_decision_retention.go sends it. */
 export interface DecisionRetentionSweep {
@@ -959,50 +1021,20 @@ export class ScionAdminDecisionRetention extends LitElement {
       if (isPreview) this.previewPoll = null;
       else this.manualRunPoll = null;
       void (async () => {
-        let running = attempt + 1 < OP_POLL_MAX;
-        let nextErrors = consecutiveErrors;
-        try {
-          const res = await apiFetch(
-            `/api/v1/admin/maintenance/operations/${op}/runs/${encodeURIComponent(runId)}`
-          );
-          if (res.ok) {
-            nextErrors = 0;
-            const run = (await res.json().catch(() => null)) as {
-              status?: string;
-              result?: unknown;
-              error?: string;
-              log?: string;
-            } | null;
-            if (run?.status === 'failed') {
-              this.opError = maintenanceRunFailureMessage(
-                run,
-                isPreview ? 'Preview failed.' : 'Decision retention run failed.'
-              );
-              running = false;
-            } else {
-              running = running && run?.status === 'running';
-            }
-          } else {
-            nextErrors++;
-            if (nextErrors >= OP_POLL_MAX_ERRORS) {
-              this.opError = isPreview
-                ? `Failed to check preview status (HTTP ${res.status}).`
-                : `Failed to check decision retention run status (HTTP ${res.status}).`;
-              running = false;
-            }
-          }
-        } catch {
-          nextErrors++;
-          if (nextErrors >= OP_POLL_MAX_ERRORS) {
-            this.opError = isPreview
-              ? 'Lost contact while checking preview status.'
-              : 'Lost contact while checking decision retention run status.';
-            running = false;
-          }
-        }
+        const result = await pollMaintenanceOperationStep({
+          op,
+          runId,
+          attempt,
+          consecutiveErrors,
+          label: isPreview ? 'preview' : 'decision retention run',
+          failedFallback: isPreview ? 'Preview failed.' : 'Decision retention run failed.',
+        });
         if (!this.isConnected) return;
-        if (running) {
-          this.pollOperation(op, runId, attempt + 1, nextErrors);
+        if (result.error) {
+          this.opError = result.error;
+        }
+        if (result.running) {
+          this.pollOperation(op, runId, attempt + 1, result.consecutiveErrors);
           return;
         }
         if (isPreview) this.previewRunning = false;
