@@ -1434,11 +1434,16 @@ func (s *Server) publishSkillVersionMultipart(w http.ResponseWriter, r *http.Req
 	// i) Compute content hash (v1: skill versions are pinned by it).
 	contentHash := computeSkillContentHash(manifest)
 
-	// j) Update version to published.
+	// j) Update version to published and touch parent skill Updated/UpdatedBy
+	// atomically so list and overview views reflect the newly published version.
 	sv.Status = store.SkillVersionStatusPublished
 	sv.Files = manifest
 	sv.ContentHash = contentHash
-	if err := s.store.UpdateSkillVersion(ctx, sv); err != nil {
+	updatedBy := ""
+	if identity := GetIdentityFromContext(ctx); identity != nil {
+		updatedBy = identity.ID()
+	}
+	if err := s.publishSkillVersionAndTouchParent(ctx, sv, updatedBy); err != nil {
 		_ = s.store.DeleteSkillVersion(ctx, sv.ID)
 		writeErrorFromErr(w, err, "")
 		return
@@ -1660,17 +1665,37 @@ func (s *Server) handleSkillFinalize(w http.ResponseWriter, r *http.Request, ski
 		return
 	}
 
-	// Update version to published
+	// Update version to published and touch parent skill Updated/UpdatedBy
+	// atomically so list and overview views reflect the newly published version.
 	sv.Files = req.Manifest.Files
 	sv.ContentHash = contentHash
 	sv.Status = store.SkillVersionStatusPublished
 
-	if err := s.store.UpdateSkillVersion(ctx, sv); err != nil {
+	if err := s.publishSkillVersionAndTouchParent(ctx, sv, identity.ID()); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, s.withSkillContentHashV2(sv))
+}
+
+// publishSkillVersionAndTouchParent persists a skill version's transition to
+// published and updates its parent skill's Updated timestamp and UpdatedBy
+// actor in the same store transaction.
+func (s *Server) publishSkillVersionAndTouchParent(ctx context.Context, sv *store.SkillVersion, updatedBy string) error {
+	return s.store.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.UpdateSkillVersion(ctx, sv); err != nil {
+			return err
+		}
+		parent, err := tx.GetSkill(ctx, sv.SkillID)
+		if err != nil {
+			return err
+		}
+		if updatedBy != "" {
+			parent.UpdatedBy = updatedBy
+		}
+		return tx.UpdateSkill(ctx, parent)
+	})
 }
 
 // handleSkillDownload returns signed URLs for downloading skill version files.
