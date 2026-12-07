@@ -473,7 +473,7 @@ describe('scion-workspace-migration-dialog', () => {
     });
   });
 
-  it('renders failed error mapping and needs_attention update event', async () => {
+  it('renders failed error mapping with hub-emitted step==state and needs_attention update event', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(() =>
@@ -481,7 +481,7 @@ describe('scion-workspace-migration-dialog', () => {
           jsonResponse({
             migration: makeMigration({
               state: 'failed',
-              step: 'moving',
+              step: 'failed',
               errorCode: 'move_failed',
               errorDetail: 'rename EACCES',
             }),
@@ -499,8 +499,14 @@ describe('scion-workspace-migration-dialog', () => {
     expect(failedText).toContain('Moving the workspace directory failed.');
     expect(failedText).toContain('rename EACCES');
     expect(failedText).toContain('Nothing was changed.');
+    expect(
+      el.shadowRoot?.querySelector('[data-step="checking"]')?.getAttribute('data-step-status')
+    ).toBe('done');
+    expect(
+      el.shadowRoot?.querySelector('[data-step="moving"]')?.getAttribute('data-step-status')
+    ).toBe('error');
 
-    // Now test needs_attention
+    // Now test needs_attention (hub emits step: 'needs_attention')
     const updatedSpy = vi.fn();
     el.addEventListener(WORKSPACE_MIGRATION_UPDATED_EVENT, updatedSpy);
     vi.stubGlobal(
@@ -510,6 +516,7 @@ describe('scion-workspace-migration-dialog', () => {
           jsonResponse({
             migration: makeMigration({
               state: 'needs_attention',
+              step: 'needs_attention',
               errorCode: 'rollback_failed',
               errorDetail: 'src=/a dest=/b',
             }),
@@ -524,6 +531,9 @@ describe('scion-workspace-migration-dialog', () => {
     expect(el.shadowRoot?.querySelector('[data-migration-needs-attention]')?.textContent).toContain(
       'src=/a dest=/b'
     );
+    expect(
+      el.shadowRoot?.querySelector('[data-step="moving"]')?.getAttribute('data-step-status')
+    ).toBe('error');
     expect(
       el.shadowRoot?.querySelector('[data-migration-progress]')?.getAttribute('aria-live')
     ).toBe('polite');
@@ -660,5 +670,164 @@ describe('scion-workspace-migration-dialog', () => {
     expect(alertText).toContain('background recovery without a user context');
     expect(alertText).toContain('trigger batch reincarnation manually');
     expect(el.shadowRoot?.querySelector('[data-retry-reincarnate]')).not.toBeNull();
+  });
+
+  it('dispatches WORKSPACE_MIGRATION_UPDATED_EVENT on 202 start and active state transitions', async () => {
+    const pollStates: ProjectWorkspaceMigration[] = [
+      makeMigration({ state: 'moving', step: 'moving' }),
+      makeMigration({ state: 'committing', step: 'committing' }),
+    ];
+    let pollIdx = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (href.endsWith('/workspace-migrations') && init?.method === 'POST') {
+          const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+            dryRun?: boolean;
+          };
+          if (body.dryRun) {
+            return Promise.resolve(jsonResponse({ preflight: [] }));
+          }
+          return Promise.resolve(
+            jsonResponse({ migration: makeMigration({ state: 'claimed', step: 'claimed' }) }, 202)
+          );
+        }
+        if (href.endsWith('/workspace-migrations/latest')) {
+          const next = pollStates[Math.min(pollIdx++, pollStates.length - 1)];
+          return Promise.resolve(jsonResponse({ migration: next }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const el = await mountDialog({});
+    const observedStates: string[] = [];
+    el.addEventListener(WORKSPACE_MIGRATION_UPDATED_EVENT, (e: Event) => {
+      const detail = (e as CustomEvent<{ migration: ProjectWorkspaceMigration }>).detail;
+      observedStates.push(detail.migration.state);
+    });
+
+    el.show();
+    await el.updateComplete;
+    const remoteInput = el.shadowRoot?.querySelector('[data-remote-input]') as HTMLInputElement;
+    remoteInput.value = 'https://github.com/org/repo';
+    remoteInput.dispatchEvent(new Event('sl-input'));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('.status-ok')).not.toBeNull();
+    });
+    const checkbox = el.shadowRoot?.querySelector('[data-confirm-checkbox]') as HTMLInputElement;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    (el.shadowRoot?.querySelector('[data-migrate-submit]') as HTMLElement).click();
+
+    await vi.waitFor(
+      () => {
+        expect(observedStates).toEqual(['claimed', 'moving', 'committing']);
+      },
+      { timeout: 3000 }
+    );
+    el.hide();
+  });
+
+  it('infers failed step from commit_* errorCode and from last observed active step for unknown errorCode', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            migration: makeMigration({
+              state: 'failed',
+              step: 'failed',
+              errorCode: 'commit_failed',
+              errorDetail: 'db deadlock',
+            }),
+          })
+        )
+      )
+    );
+    const el = await mountDialog({});
+    el.show(makeMigration({ state: 'committing' }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-migration-failed]')).not.toBeNull();
+    });
+    expect(
+      el.shadowRoot?.querySelector('[data-step="moving"]')?.getAttribute('data-step-status')
+    ).toBe('done');
+    expect(
+      el.shadowRoot?.querySelector('[data-step="committing"]')?.getAttribute('data-step-status')
+    ).toBe('error');
+
+    // Unknown errorCode falls back to last active step observed while polling ('committing')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            migration: makeMigration({
+              state: 'failed',
+              step: 'failed',
+              errorCode: 'unexpected_hub_error',
+            }),
+          })
+        )
+      )
+    );
+    el.show(makeMigration({ state: 'committing' }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-migration-failed]')?.textContent).toContain(
+        'Unexpected hub error'
+      );
+    });
+    expect(
+      el.shadowRoot?.querySelector('[data-step="committing"]')?.getAttribute('data-step-status')
+    ).toBe('error');
+  });
+
+  it('re-runs dryRun automatically once after auto-prefilling orig-workspace-2 on preserve_dir_conflict', async () => {
+    const requestedPreserveAs: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          preserveAs?: string;
+        };
+        const name = body.preserveAs ?? 'orig-workspace';
+        requestedPreserveAs.push(name);
+        if (name === 'orig-workspace') {
+          return Promise.resolve(
+            jsonResponse({
+              preflight: [
+                {
+                  check: 'preserve_dir_conflict',
+                  status: 'block',
+                  detail: 'orig-workspace exists',
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            preflight: [{ check: 'preserve_dir_conflict', status: 'ok' }],
+          })
+        );
+      })
+    );
+
+    const el = await mountDialog({});
+    el.show();
+    await el.updateComplete;
+    const remoteInput = el.shadowRoot?.querySelector('[data-remote-input]') as HTMLInputElement;
+    remoteInput.value = 'https://github.com/org/repo';
+    remoteInput.dispatchEvent(new Event('sl-input'));
+
+    await vi.waitFor(() => {
+      expect(requestedPreserveAs).toEqual(['orig-workspace', 'orig-workspace-2']);
+      expect(el.shadowRoot?.querySelector('[data-passed-checks-disclosure]')).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-actionable-checks]')).toBeNull();
   });
 });

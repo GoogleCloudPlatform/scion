@@ -429,4 +429,107 @@ describe('project-detail workspace migration menu and banners', () => {
       expect(scopes).toEqual(['all']);
     });
   });
+
+  it('prioritizes reincarnate_requires_user banner over stale-agents banner when staleAgentCount > 0 and preserves scope all', async () => {
+    setFeatureFlag(WORKSPACE_MIGRATION_FLAG, true);
+    const mig: ProjectWorkspaceMigration = {
+      id: 'mig-78',
+      projectId: PROJECT_ID,
+      fromMode: 'shared-plain',
+      toMode: 'clone-per-agent',
+      gitRemote: 'https://github.com/org/repo',
+      defaultBranch: 'main',
+      preserveAs: 'orig-workspace',
+      state: 'completed_with_warnings',
+      reincarnateScope: 'all',
+      errorCode: 'reincarnate_requires_user',
+      errorDetail: 'migration committed during background recovery without a user context',
+      staleAgentCount: 2,
+      staleAgentIds: ['a-1', 'a-2'],
+      createdAt: '2026-12-07T08:00:00Z',
+      updatedAt: '2026-12-07T08:01:00Z',
+      completedAt: '2026-12-07T08:01:00Z',
+    };
+
+    const scopes: string[] = [];
+    const { el } = await mountProjectDetail({
+      latestMigration: mig,
+      onReincarnate: (scope) => {
+        scopes.push(scope);
+        return {
+          ...mig,
+          state: 'completed',
+          staleAgentCount: 0,
+          errorCode: undefined,
+          errorDetail: undefined,
+        };
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-migration-reincarnate-requires-user-banner]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-migration-stale-agents-banner]')).toBeNull();
+    const banner = el.shadowRoot?.querySelector(
+      '[data-migration-reincarnate-requires-user-banner]'
+    );
+    expect(banner?.textContent).toContain('2 running agents still on the old workspace');
+    expect(banner?.textContent).toContain('background recovery without a user context');
+
+    const btn = el.shadowRoot?.querySelector('[data-reincarnate-requires-user-btn]') as HTMLElement;
+    btn.click();
+    await vi.waitFor(() => {
+      expect(scopes).toEqual(['all']);
+    });
+  });
+
+  it('renders fallback warning banner for completed_with_warnings (reincarnation_failed) when staleAgentCount is 0', async () => {
+    setFeatureFlag(WORKSPACE_MIGRATION_FLAG, true);
+    const mig: ProjectWorkspaceMigration = {
+      id: 'mig-79',
+      projectId: PROJECT_ID,
+      fromMode: 'shared-plain',
+      toMode: 'clone-per-agent',
+      gitRemote: 'https://github.com/org/repo',
+      defaultBranch: 'main',
+      preserveAs: 'orig-workspace',
+      state: 'completed_with_warnings',
+      reincarnateScope: 'all',
+      errorCode: 'reincarnation_failed',
+      errorDetail: '1 agent failed to reincarnate',
+      staleAgentCount: 0,
+      reincarnations: [{ agentId: 'ag-stopped', outcome: 'failed', detail: 'broker error' }],
+      createdAt: '2026-12-07T08:00:00Z',
+      updatedAt: '2026-12-07T08:01:00Z',
+      completedAt: '2026-12-07T08:01:00Z',
+    };
+
+    const scopes: string[] = [];
+    const { el } = await mountProjectDetail({
+      latestMigration: mig,
+      onReincarnate: (scope) => {
+        scopes.push(scope);
+        return { ...mig, state: 'completed', errorCode: undefined, errorDetail: undefined };
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-migration-completed-with-warnings-banner]')
+      ).not.toBeNull();
+    });
+    const banner = el.shadowRoot?.querySelector('[data-migration-completed-with-warnings-banner]');
+    expect(banner?.textContent).toContain('1 agent failed to reincarnate');
+    expect(el.shadowRoot?.querySelector('[data-migration-view-warnings-btn]')).not.toBeNull();
+
+    const retryBtn = el.shadowRoot?.querySelector(
+      '[data-migration-retry-warnings-btn]'
+    ) as HTMLElement;
+    retryBtn.click();
+    await vi.waitFor(() => {
+      expect(scopes).toEqual(['all']);
+    });
+  });
 });

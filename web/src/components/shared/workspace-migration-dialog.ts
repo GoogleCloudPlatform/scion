@@ -140,6 +140,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollAbort: AbortController | null = null;
   private pollSeq = 0;
+  private lastActiveStep: StepDef['id'] | null = null;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -483,6 +484,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
     this.confirmed = false;
     this.submitting = false;
     this.retryingReincarnate = false;
+    this.lastActiveStep = null;
 
     if (
       existingMigration &&
@@ -490,6 +492,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
         existingMigration.state === 'completed_with_warnings')
     ) {
       this.migration = existingMigration;
+      this.recordActiveStep(existingMigration.state);
       this.view = 'progress';
       this.open = true;
       if (isWorkspaceMigrationActiveState(existingMigration.state)) {
@@ -643,7 +646,8 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
       if (result.migration?.defaultBranch) {
         this.resolvedBranchHint = result.migration.defaultBranch;
       }
-      // Design §3: on preserve_dir_conflict, reveal the rename field prefilled with orig-workspace-2.
+      // Design §3: on preserve_dir_conflict, reveal the rename field prefilled with orig-workspace-2
+      // and re-run dryRun once so displayed checks match the prefilled directory name.
       const hasConflict = result.preflight.some(
         (c) => c.check === 'preserve_dir_conflict' && c.status === 'block'
       );
@@ -651,6 +655,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
         this.showPreserveAsField = true;
         if (this.preserveAsInput.trim() === DEFAULT_PRESERVE_AS) {
           this.preserveAsInput = `${DEFAULT_PRESERVE_AS}-2`;
+          this.scheduleDryRun();
         }
       }
     } catch (err) {
@@ -672,9 +677,8 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
 
     try {
       const res = await startWorkspaceMigration(this.project.id, this.buildRequestPayload());
-      this.migration = res.migration;
       this.view = 'progress';
-      this.handleMigrationStateTransition(res.migration);
+      this.handleMigrationStateTransition(res.migration, true);
     } catch (err) {
       if (err instanceof WorkspaceMigrationBlockedError) {
         this.preflightChecks = err.preflight;
@@ -688,11 +692,58 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
     }
   }
 
-  private handleMigrationStateTransition(mig: ProjectWorkspaceMigration): void {
+  private recordActiveStep(state: string): void {
+    const activeMap: Record<string, StepDef['id']> = {
+      claimed: 'checking',
+      moving: 'moving',
+      committing: 'committing',
+      reincarnating: 'reincarnating',
+    };
+    const step = activeMap[state];
+    if (step) {
+      this.lastActiveStep = step;
+    }
+  }
+
+  private inferFailedStep(mig: ProjectWorkspaceMigration): StepDef['id'] {
+    const stepMap: Record<string, StepDef['id']> = {
+      claimed: 'checking',
+      moving: 'moving',
+      committing: 'committing',
+      reincarnating: 'reincarnating',
+    };
+    if (mig.step && stepMap[mig.step]) {
+      return stepMap[mig.step];
+    }
+    const code = mig.errorCode ?? '';
+    if (code.startsWith('move_') || code === 'rollback_failed' || code.startsWith('resume_')) {
+      return 'moving';
+    }
+    if (code.startsWith('commit_')) {
+      return 'committing';
+    }
+    if (code.startsWith('reincarnation_') || code.startsWith('reincarnate_')) {
+      return 'reincarnating';
+    }
+    return this.lastActiveStep ?? 'checking';
+  }
+
+  private handleMigrationStateTransition(mig: ProjectWorkspaceMigration, forceEmit = false): void {
+    const prevState = this.migration?.state;
     this.migration = mig;
     this.pollError = '';
+    this.recordActiveStep(mig.state);
 
     if (isWorkspaceMigrationActiveState(mig.state)) {
+      if (forceEmit || mig.state !== prevState) {
+        this.dispatchEvent(
+          new CustomEvent(WORKSPACE_MIGRATION_UPDATED_EVENT, {
+            detail: { migration: mig },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
       this.schedulePoll();
       return;
     }
@@ -1142,7 +1193,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
     }
 
     if (mig.state === 'failed' || mig.state === 'needs_attention' || mig.state === 'rolling_back') {
-      const failStep = (mig.step && stateToStep[mig.step]) || 'checking';
+      const failStep = this.inferFailedStep(mig);
       const failIdx = order.indexOf(failStep);
       const curIdx = order.indexOf(stepId);
       if (curIdx < failIdx) return 'done';

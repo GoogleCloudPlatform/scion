@@ -2157,6 +2157,52 @@ export class ScionPageProjectDetail extends LitElement {
 
     if (
       can(this.project?._capabilities, 'update') &&
+      mig.state === 'completed_with_warnings' &&
+      mig.errorCode === 'reincarnate_requires_user'
+    ) {
+      const targetScope = mig.reincarnateScope === 'all' ? 'all' : 'running';
+      const staleCount = mig.staleAgentCount ?? 0;
+      return html`
+        <sl-alert
+          variant="warning"
+          open
+          class="migration-banner-alert"
+          data-migration-reincarnate-requires-user-banner
+        >
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <div class="migration-banner-row">
+            <div class="migration-banner-text">
+              <strong
+                >Workspace migration completed; batch reincarnation needs your confirmation</strong
+              >
+              <span>
+                ${describeWorkspaceMigrationError(mig.errorCode)}${staleCount > 0
+                  ? ` ${staleCount} running agent${staleCount === 1 ? '' : 's'} still on the old workspace.`
+                  : ''}
+              </span>
+              ${mig.errorDetail
+                ? html`<span class="migration-banner-detail">${mig.errorDetail}</span>`
+                : nothing}
+            </div>
+            <div class="migration-banner-actions">
+              <sl-button
+                size="small"
+                variant="warning"
+                ?loading=${this.migrationReincarnateLoading}
+                ?disabled=${this.migrationReincarnateLoading}
+                data-reincarnate-requires-user-btn
+                @click=${() => void this.handleReincarnateStaleAgents(targetScope)}
+              >
+                Reincarnate
+              </sl-button>
+            </div>
+          </div>
+        </sl-alert>
+      `;
+    }
+
+    if (
+      can(this.project?._capabilities, 'update') &&
       (mig.state === 'completed' || mig.state === 'completed_with_warnings') &&
       (mig.staleAgentCount ?? 0) > 0
     ) {
@@ -2196,26 +2242,24 @@ export class ScionPageProjectDetail extends LitElement {
       `;
     }
 
-    if (
-      can(this.project?._capabilities, 'update') &&
-      mig.state === 'completed_with_warnings' &&
-      mig.errorCode === 'reincarnate_requires_user'
-    ) {
+    if (can(this.project?._capabilities, 'update') && mig.state === 'completed_with_warnings') {
       const targetScope = mig.reincarnateScope === 'all' ? 'all' : 'running';
       return html`
         <sl-alert
           variant="warning"
           open
           class="migration-banner-alert"
-          data-migration-reincarnate-requires-user-banner
+          data-migration-completed-with-warnings-banner
         >
           <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
           <div class="migration-banner-row">
             <div class="migration-banner-text">
-              <strong
-                >Workspace migration completed; batch reincarnation needs your confirmation</strong
-              >
-              <span>${describeWorkspaceMigrationError(mig.errorCode)}</span>
+              <strong>Workspace migration completed with warnings</strong>
+              <span>
+                ${mig.errorCode
+                  ? describeWorkspaceMigrationError(mig.errorCode)
+                  : 'Some agents could not be reincarnated onto the new workspace.'}
+              </span>
               ${mig.errorDetail
                 ? html`<span class="migration-banner-detail">${mig.errorDetail}</span>`
                 : nothing}
@@ -2223,13 +2267,21 @@ export class ScionPageProjectDetail extends LitElement {
             <div class="migration-banner-actions">
               <sl-button
                 size="small"
+                variant="default"
+                data-migration-view-warnings-btn
+                @click=${() => this.openWorkspaceMigrationDialog(mig)}
+              >
+                View details
+              </sl-button>
+              <sl-button
+                size="small"
                 variant="warning"
                 ?loading=${this.migrationReincarnateLoading}
                 ?disabled=${this.migrationReincarnateLoading}
-                data-reincarnate-requires-user-btn
+                data-migration-retry-warnings-btn
                 @click=${() => void this.handleReincarnateStaleAgents(targetScope)}
               >
-                Reincarnate
+                Retry
               </sl-button>
             </div>
           </div>
