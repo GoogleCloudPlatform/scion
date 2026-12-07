@@ -1402,3 +1402,130 @@ func TestLaunchCommitPR1_R2_UniformInClaimDelegation(t *testing.T) {
 		}
 	})
 }
+
+// TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace covers Round 3 R1
+// (removal of Exception 2 from startDispatch.rollback):
+//   - When in-claim POST /start on a PhaseStopped agent hits a definite
+//     pre-launch error (errStartRequestNotSent), startDispatch.rollback restores
+//     PhaseStarting -> PhaseStopped. If a PhaseRunning broker heartbeat lands
+//     immediately after the Restore write (heartbeatPhaseGuarded does not guard
+//     PhaseRunning), startDispatch.rollback must NOT release reservations in-claim
+//     via ExpectedClaimID; delegating to run.finish(startReleased) ->
+//     releaseSlotIfIdle() evaluates the fresh locked DB row, sees PhaseRunning,
+//     keeps both reservations, and blocks a second agent at cap=1 with 429.
+//   - When no heartbeat lands (row remains PhaseStopped), run.finish(startReleased)
+//     -> releaseSlotIfIdle() still frees both broker and project slots immediately.
+func TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace(t *testing.T) {
+	t.Run("PhaseRunning heartbeat after Restore keeps both slots and enforces cap=1", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r3-rollback-hb")
+		ag1 := newQuotaTestAgent(t, s, broker, proj, "r3-rollback-hb-1", state.PhaseStopped)
+		ag2 := newQuotaTestAgent(t, s, broker, proj, "r3-rollback-hb-2", state.PhaseStopped)
+
+		var startCalls atomic.Int32
+		srv.SetDispatcher(&lcPR1Dispatcher{
+			onStart: func(_ context.Context, a *store.Agent, _ string, _ bool) error {
+				startCalls.Add(1)
+				if a.ID == ag1.ID {
+					return errStartRequestNotSent
+				}
+				return nil
+			},
+		})
+
+		// Hook UpdateAgentStatus so immediately after startDispatch.rollback's
+		// Restore (PhaseStarting -> PhaseStopped) succeeds, a broker heartbeat
+		// writes PhaseRunning (preserving RunID and StartClaimID) and runs
+		// reconcile*QuotaOnPhaseChange (which no-ops since slots are still active).
+		var hbFired atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnUpdateAgentStatus: func(hctx context.Context, id string, su store.AgentStatusUpdate) error {
+					err := inner.UpdateAgentStatus(hctx, id, su)
+					if err == nil && sw.Active() && id == ag1.ID && su.Restore && su.IfPhase == string(state.PhaseStarting) && hbFired.CompareAndSwap(false, true) {
+						require.NoError(t, inner.UpdateAgentStatus(hctx, ag1.ID, store.AgentStatusUpdate{
+							Phase:           string(state.PhaseRunning),
+							ContainerStatus: "Up 1s",
+							Heartbeat:       true,
+						}))
+						cur, gerr := inner.GetAgent(hctx, ag1.ID)
+						require.NoError(t, gerr)
+						srv.reconcileBrokerQuotaOnPhaseChange(hctx, cur, string(state.PhaseStopped), string(state.PhaseRunning))
+						srv.reconcileProjectQuotaOnPhaseChange(hctx, cur, string(state.PhaseStopped), string(state.PhaseRunning))
+					}
+					return err
+				},
+			}
+		})
+		fault.Arm()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag1.ID+"/start", nil)
+		require.NotEqual(t, http.StatusOK, rec.Code)
+		require.True(t, hbFired.Load(), "heartbeat hook after Restore must have fired")
+
+		got, err := s.GetAgent(ctx, ag1.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Empty(t, got.StartClaimID, "definite pre-launch failure must release start claim")
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag1.ID), "R3/R1: startDispatch.rollback must not strip broker slot of PhaseRunning agent after Restore")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag1.ID), "R3/R1: startDispatch.rollback must not strip project slot of PhaseRunning agent after Restore")
+
+		rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag2.ID+"/start", nil)
+		assert.Equal(t, http.StatusTooManyRequests, rec2.Code, "R3/R1: cap=1 must block second agent when ag1 is PhaseRunning")
+	})
+
+	t.Run("still-stopped agent frees both slots via run.finish releaseSlotIfIdle", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r3-rollback-idle")
+		ag := newQuotaTestAgent(t, s, broker, proj, "r3-rollback-idle-1", state.PhaseStopped)
+
+		srv.SetDispatcher(&lcPR1Dispatcher{
+			onStart: func(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+				return errStartRequestNotSent
+			},
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.NotEqual(t, http.StatusOK, rec.Code)
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase)
+		assert.Empty(t, got.StartClaimID)
+		assert.False(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "still-stopped agent must free broker slot via releaseSlotIfIdle")
+		assert.False(t, lcPR1HasActive(t, s, projectDef, ag.ID), "still-stopped agent must free project slot via releaseSlotIfIdle")
+	})
+
+	t.Run("Exception 3 createUnderClaim: pre-reserved provisioning row keeps slots even if PhaseRunning heartbeat lands", func(t *testing.T) {
+		// In PR 1, createAgentInProject/submitAgentEnv/handleWorkspaceSyncToFinalize
+		// already hold create-time reservations (brokerReserved==false, projectReserved==false),
+		// so createUnderClaim's rollbackQuota is a no-op even if a PhaseRunning heartbeat
+		// lands before dispatch returns a definite error. Only brand-new headless rows
+		// (never dispatched to any broker) have brokerReserved/projectReserved==true.
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r3-ex3-prereserved")
+		ag := newQuotaTestAgent(t, s, broker, proj, "r3-ex3-ag", state.PhaseProvisioning)
+		lcPR1SeedReservation(t, s, brokerDef, store.QuotaScopeBroker, broker.ID, ag.ID)
+		lcPR1SeedReservation(t, s, projectDef, store.QuotaScopeProject, proj.ID, ag.ID)
+
+		_, err := srv.createUnderClaim(ctx, ag, createClaimOpts{ReserveQuota: true}, func(dctx context.Context) (*CreateDispatchResult, error) {
+			require.NoError(t, s.UpdateAgentStatus(dctx, ag.ID, store.AgentStatusUpdate{
+				Phase:           string(state.PhaseRunning),
+				ContainerStatus: "Up 1s",
+				Heartbeat:       true,
+			}))
+			return nil, errStartRequestNotSent
+		})
+		require.ErrorIs(t, err, errStartRequestNotSent)
+
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "pre-reserved broker slot must survive")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "pre-reserved project slot must survive")
+	})
+}

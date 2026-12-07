@@ -144,9 +144,12 @@ var errStartingWrite = errors.New("record starting phase before dispatch")
 //     row to stopping, and the delete engine's rollback restores stopped for
 //     a prior of starting with no start in flight.
 //   - rollback releases the reservation conditionally when this call created
-//     it (guarded on ExpectedRunID + NoStartKindClaim + NotCounted for
-//     pre-claim callers, or ExpectedRunID + ExpectedClaimID when d.marked and
-//     phase restoration succeeded for in-claim callers).
+//     it: for pre-claim callers (claimID == ""), guarded on ExpectedRunID +
+//     NoStartKindClaim + NotCounted when phase restoration succeeded; for
+//     in-claim callers (claimID != ""), only for explicit delete-held
+//     PhaseStopping rows (ExpectedRunID + ExpectedClaimID), while all other
+//     in-claim rollbacks delegate to run.finish(startReleased) ->
+//     releaseSlotIfIdle() on the fresh locked DB row.
 //
 // The caller must hold a lifecycle op (beginLifecycleOp) for agent from
 // before this call until its final status write, or until rollback.
@@ -401,8 +404,15 @@ func (d *startDispatch) rollback(ctx context.Context) {
 			d.s.expireHeldMessagesForAgent(rctx, d.agent.ID, holdFailReasonAgentStopped)
 		}
 	}
+	// Uniform in-claim rule (ptone/scion#2028 R2/R3): when running under a held
+	// start claim (claimID != ""), release in-claim ONLY for an explicit
+	// delete-held PhaseStopping row (allowInClaimDeleteRelease). All other
+	// in-claim rollbacks — including after UpdateAgentStatus(Restore) succeeds,
+	// since a PhaseRunning heartbeat can land before release*QuotaIf runs —
+	// delegate to withStartClaim's run.finish(startReleased) ->
+	// releaseSlotIfIdle(), which evaluates the fresh locked DB row.
 	allowInClaimDeleteRelease := claimID != "" && d.marked && phaseMismatched && d.s.deleteHoldsRow(ctx, d.agent.ID)
-	canRelease := (phaseRestored && (claimID == "" || d.marked)) || allowInClaimDeleteRelease
+	canRelease := (claimID == "" && phaseRestored) || allowInClaimDeleteRelease
 	if canRelease && (d.reserved || d.projectReserved) {
 		cond := store.AgentReleaseCond{
 			ExpectedRunID:    d.agent.RunID,
