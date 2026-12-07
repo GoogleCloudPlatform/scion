@@ -87,10 +87,6 @@ const PassthroughTranslationReviewKey = "passthrough-translation-review"
 // project storage migration.
 const ProjectStorageMigrateKey = "project-storage-migrate"
 
-// ChatStarReconcileKey is the maintenance operation key of the starred
-// messages reconciliation.
-const ChatStarReconcileKey = "chat-star-reconcile"
-
 // ChatRetentionPreviewKey is the maintenance operation key of the chat
 // retention preview (a dry run of the chat retention sweep).
 const ChatRetentionPreviewKey = "chat-retention-preview"
@@ -175,12 +171,6 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 		Key:         PassthroughTranslationReviewKey,
 		Title:       "Sandbox Passthrough Translation Review",
 		Description: `When to run: run on Hubs with gcpIamCheckMode=enforce after broker IAM or role changes to audit cloudrun-sandbox agents whose GCP identity passthrough was translated to the broker's host service account (annotated scion.dev/gcp-identity-translated-from=passthrough with a translation service account record). What it changes: nothing in default report-only mode (including runs from the UI); via API with {"params":{"block":"true"}}, sets each failing agent's GCP identity to block, deactivates its service account assignment, and adds scion.dev/gcp-identity-review=blocked (recreate the agent to restore). Agents with error or skipped outcomes are never changed. Dry run: default mode is report-only. Re-run safety: safe to re-run.`,
-		Category:    store.MaintenanceCategoryOperation,
-	},
-	{
-		Key:         ChatStarReconcileKey,
-		Title:       "Starred Messages Reconciliation",
-		Description: `Checks every starred message association in batches until a full pass finds nothing to change. A star whose message moved to another conversation (a direct message promoted by an older release) is updated to the message's current conversation and project, keeping its owner and save time. A star whose owner, message, project or conversation no longer exists, or whose message or conversation was deleted, is removed. Permissions and account status are never considered, so a star hidden by an access change is kept. The hub does the same work in small steps every 10 minutes; run this to completion before enabling the starred messages experiment again after the hub ran an older release. The run fails, and should be run again, if stars were still changing after 3 full passes. Works with the experiment on or off. Takes no parameters. Safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
@@ -274,6 +264,7 @@ var retiredMaintenanceOperationKeys = []string{
 	"applied-config-env-cleanup",
 	"applied-config-tz-cleanup",
 	"auto-expose-env-normalize",
+	"chat-star-reconcile",
 	"group-participant-mode-cleanup",
 }
 

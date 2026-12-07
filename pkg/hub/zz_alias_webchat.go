@@ -69,8 +69,6 @@ type (
 	WebChatThread                = webchat.WebChatThread
 	WebChatTopic                 = webchat.WebChatTopic
 	WebChatUserPrefs             = webchat.WebChatUserPrefs
-	messageStarReconcileLimits   = webchat.MessageStarReconcileLimits
-	messageStarSweep             = webchat.MessageStarSweep
 	pgWebChatStore               = webchat.PgWebChatStore
 )
 
@@ -120,10 +118,6 @@ func messageReactionStoreFrom(p0 webchat.WebChatStore) webchat.MessageReactionSt
 
 func parseStarActivityKey(p0 string) (time.Time, error) {
 	return webchat.ParseStarActivityKey(p0)
-}
-
-func reconcileMessageStars(p0 context.Context, p1 webchat.MessageStarStore, p2 webchat.MessageStarReconcileLimits, p3 func(int, webchat.MessageStarSweep)) (webchat.MessageStarReconcileReport, error) {
-	return webchat.ReconcileMessageStars(p0, p1, p2, p3)
 }
 
 func registerDMParticipants(p0 context.Context, p1 webchat.WebChatStore, p2 string) {

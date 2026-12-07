@@ -834,6 +834,38 @@ func TestSeedMaintenanceOperations_PrunesRetiredOperationsOnUpgrade(t *testing.T
 	assert.Len(t, ops, len(defaultSeedOperations))
 }
 
+// TestSeedMaintenanceOperations_PrunesRetiredChatStarReconcile verifies that a
+// pre-existing chat-star-reconcile row seeded by an older release is deleted by
+// SeedMaintenanceOperations on startup, while active operations remain seeded.
+func TestSeedMaintenanceOperations_PrunesRetiredChatStarReconcile(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+
+	_, err := s.client.MaintenanceOperation.Create().
+		SetKey("chat-star-reconcile").
+		SetTitle("Starred Messages Reconciliation").
+		SetDescription("Legacy seeded description").
+		SetCategory(store.MaintenanceCategoryOperation).
+		SetStatus(store.MaintenanceStatusPending).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	ops, err := s.ListMaintenanceOperations(ctx)
+	require.NoError(t, err)
+	assert.Len(t, ops, len(defaultSeedOperations))
+
+	_, err = s.GetMaintenanceOperation(ctx, "chat-star-reconcile")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Re-running SeedMaintenanceOperations is idempotent.
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+	ops, err = s.ListMaintenanceOperations(ctx)
+	require.NoError(t, err)
+	assert.Len(t, ops, len(defaultSeedOperations))
+}
+
 func TestClaimMaintenanceOperationRunning(t *testing.T) {
 	s := newTestMaintenanceStore(t)
 	ctx := context.Background()

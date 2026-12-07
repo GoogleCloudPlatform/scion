@@ -174,12 +174,25 @@ describe('scion-page-admin-maintenance card visibility', () => {
         makeOp('decision-retention-preview', 'Decision Retention Preview', { applicable: true }),
         makeOp('decision-retention-run', 'Decision Retention Run', { applicable: true }),
         makeOp('update-binary', 'Update Binary', { applicable: true }),
-        makeOp('template-blob-gc', 'Template Blob GC', { applicable: true }),
+        makeOp('pull-images', 'Pull Container Images', { applicable: true }),
       ],
     });
 
     const opsSection = sectionByTitle(el, 'Routine Operations');
-    expect(cardTitlesIn(opsSection)).toEqual(['Template Blob GC']);
+    expect(cardTitlesIn(opsSection)).toEqual(['Pull Container Images']);
+  });
+
+  it('hides automated API-only operations template-blob-gc and nfs-orphan-scan from Routine Operations', async () => {
+    el = await mount({
+      operations: [
+        makeOp('template-blob-gc', 'Template Blob Garbage Collection', { applicable: true }),
+        makeOp('nfs-orphan-scan', 'NFS Orphan Agent Directory Scan', { applicable: true }),
+        makeOp('pull-images', 'Pull Container Images', { applicable: true }),
+      ],
+    });
+
+    const opsSection = sectionByTitle(el, 'Routine Operations');
+    expect(cardTitlesIn(opsSection)).toEqual(['Pull Container Images']);
   });
 
   it('shows local-workstation operations and hides GCP/shared-storage-only operations', async () => {

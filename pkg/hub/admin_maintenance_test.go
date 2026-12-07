@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1551,5 +1552,147 @@ func TestListMaintenanceOperations_UpgradedHubPrunesRetiredMigrations(t *testing
 		if runRR.Code != http.StatusNotFound {
 			t.Errorf("expected 404 for retired migration %q, got %d: %s", rk.key, runRR.Code, runRR.Body.String())
 		}
+	}
+}
+
+func TestListMaintenanceOperations_UpgradedHubPrunesChatStarReconcile(t *testing.T) {
+	srv, s := newTestServerWithStore(t)
+	ctx := context.Background()
+
+	// Simulate an upgraded Hub whose database still contains the retired
+	// chat-star-reconcile operation row seeded by an older release.
+	db, _ := srv.storeDB()
+	if db == nil {
+		t.Fatal("expected SQL handle from test store")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO maintenance_operations (id, key, title, description, category, status, claimed_by_instance, metadata, created) VALUES (?, ?, ?, ?, ?, ?, '', '{}', ?)`,
+		"44444444-4444-4444-4444-444444444444", "chat-star-reconcile", "Starred Messages Reconciliation", "Legacy description", store.MaintenanceCategoryOperation, store.MaintenanceStatusPending, now,
+	); err != nil {
+		t.Fatalf("insert retired chat-star-reconcile row: %v", err)
+	}
+
+	// Simulate Hub startup migration / seeding on the upgraded binary.
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate failed: %v", err)
+	}
+
+	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations", nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var body struct {
+		Operations []struct {
+			Key string `json:"key"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	for _, op := range body.Operations {
+		if op.Key == "chat-star-reconcile" {
+			t.Fatal("retired operation chat-star-reconcile should not be listed after upgrade")
+		}
+	}
+
+	// Direct GET and POST /run must return 404.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations/chat-star-reconcile", nil)
+	getReq = getReq.WithContext(contextWithIdentity(getReq.Context(), admin))
+	getRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(getRR, getReq)
+	if getRR.Code != http.StatusNotFound {
+		t.Errorf("GET retired chat-star-reconcile: expected 404, got %d: %s", getRR.Code, getRR.Body.String())
+	}
+
+	runReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/operations/chat-star-reconcile/run", nil)
+	runReq = runReq.WithContext(contextWithIdentity(runReq.Context(), admin))
+	runRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(runRR, runReq)
+	if runRR.Code != http.StatusNotFound {
+		t.Errorf("POST retired chat-star-reconcile/run: expected 404, got %d: %s", runRR.Code, runRR.Body.String())
+	}
+}
+
+func TestMaintenanceOperations_HiddenAutomatedTriggersWorkForAuthorizedCallers(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	// Enable runtime_orphan_reconcile so nfs-orphan-scan is available.
+	setExperimentOverrides(t, srv, map[string]bool{experiments.RuntimeOrphanReconcile: true})
+
+	guarded := srv.guarded("/api/v1/admin/maintenance/operations/", srv.handleAdminMaintenanceOps)
+	adminID := tid("maint-hidden-admin")
+	memberID := tid("maint-hidden-member")
+	createTestUserWithRole(t, s, adminID, "admin@example.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+	createTestUserWithRole(t, s, memberID, "member@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	admin := NewAuthenticatedUser(adminID, "admin@example.com", "Admin", store.UserRoleAdmin, "web")
+	member := NewAuthenticatedUser(memberID, "member@example.com", "Member", store.UserRoleMember, "web")
+
+	waitRunTerminal := func(t *testing.T, runID string) *store.MaintenanceOperationRun {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			run, err := s.GetMaintenanceRun(ctx, runID)
+			if err == nil && (run.Status == store.MaintenanceStatusCompleted || run.Status == store.MaintenanceStatusFailed) {
+				return run
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("run %s did not reach a terminal status before deadline", runID)
+		return nil
+	}
+
+	for _, key := range []string{entadapter.TemplateBlobGCKey, entadapter.NFSOrphanScanKey} {
+		t.Run(key, func(t *testing.T) {
+			runPath := "/api/v1/admin/maintenance/operations/" + key + "/run"
+
+			// Unauthenticated caller is rejected (401).
+			unauthReq := httptest.NewRequest(http.MethodPost, runPath, nil)
+			unauthRR := httptest.NewRecorder()
+			guarded(unauthRR, unauthReq)
+			if unauthRR.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated POST %s: got %d, want 401", runPath, unauthRR.Code)
+			}
+
+			// Non-admin caller is forbidden (403).
+			memberReq := httptest.NewRequest(http.MethodPost, runPath, nil)
+			memberReq = memberReq.WithContext(contextWithIdentity(memberReq.Context(), member))
+			memberRR := httptest.NewRecorder()
+			guarded(memberRR, memberReq)
+			if memberRR.Code != http.StatusForbidden {
+				t.Fatalf("non-admin POST %s: got %d, want 403", runPath, memberRR.Code)
+			}
+
+			// Authorized admin caller can trigger the hidden operation on demand.
+			adminReq := httptest.NewRequest(http.MethodPost, runPath, nil)
+			adminReq = adminReq.WithContext(contextWithIdentity(adminReq.Context(), admin))
+			adminRR := httptest.NewRecorder()
+			guarded(adminRR, adminReq)
+			if adminRR.Code != http.StatusOK {
+				t.Fatalf("admin POST %s: got %d (%s), want 200", runPath, adminRR.Code, adminRR.Body.String())
+			}
+
+			var resp struct {
+				RunID  string `json:"runId"`
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(adminRR.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal run response: %v", err)
+			}
+			if resp.RunID == "" {
+				t.Fatalf("expected non-empty runId for %s, got %s", key, adminRR.Body.String())
+			}
+
+			run := waitRunTerminal(t, resp.RunID)
+			if run.Status != store.MaintenanceStatusCompleted {
+				t.Errorf("run %s (%s) status = %q, want %q (log=%q, result=%q)", run.ID, key, run.Status, store.MaintenanceStatusCompleted, run.Log, run.Result)
+			}
+		})
 	}
 }
