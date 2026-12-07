@@ -2641,6 +2641,135 @@ describe('chat page — late space lookups', () => {
     expect(el._restoredPanel).toBeNull();
     expect(el._routeOpenPending).toBe(false);
   });
+
+  function renderedRailProjectId(el: any): string {
+    el.v2SpaceRailLoaded = true;
+    const host = document.createElement('div');
+    render(el.renderV2Rail(), host);
+    return host.querySelector('scion-chat-space-rail')?.getAttribute('selectedProjectId') ?? '';
+  }
+
+  it('on mobile, a cold load by space slug drives selectedProjectId on the rail even before the rail mounts', async () => {
+    vi.mocked(apiFetch).mockImplementation((path: string) => {
+      if (path.startsWith('/api/v1/projects?slug=beta')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ projects: [{ id: 'p-beta', slug: 'beta' }] }), {
+            status: 200,
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const el = createPage();
+    el.isMobileLayout = true;
+    Object.defineProperty(el, 'isConnected', { get: () => true, configurable: true });
+    // Before the rail mounts, shadowRoot has no scion-chat-space-rail yet.
+    Object.defineProperty(el, 'shadowRoot', {
+      get: () => ({ querySelector: () => null }),
+      configurable: true,
+    });
+    const lookups = trackAsyncCalls(el, 'resolveSlugAndOpenSpace', 'selectSpaceBySlug');
+    window.history.replaceState({}, '', '/chat/beta');
+
+    el.parseV2Route();
+    await lookups.settled();
+
+    expect(renderedRailProjectId(el)).toBe('p-beta');
+    expect(el.mobilePanel).toBe('left');
+  });
+
+  it('on mobile, switching to another space by slug updates selectedProjectId and clears a previous space thread', () => {
+    const el = createSpacePage(true);
+    el._slugToProjectId.set('alpha', 'p-alpha');
+    el._projectIdToSlug.set('p-alpha', 'alpha');
+    el._slugToProjectId.set('beta', 'p-beta');
+    el._projectIdToSlug.set('p-beta', 'beta');
+
+    // Start with a thread open in alpha so selectedProjectId is p-alpha.
+    el.v2Conversation = {
+      conversationKey: 'topic-alpha-1',
+      projectId: 'p-alpha',
+      projectSlug: 'alpha',
+      threadName: 'general',
+      defaultAgent: '',
+      isDM: false,
+      peerName: '',
+      peerId: '',
+      peerKind: 'user',
+    };
+    expect(renderedRailProjectId(el)).toBe('p-alpha');
+
+    // Navigate to space beta on mobile.
+    window.history.replaceState({}, '', '/chat/beta');
+    el.parseV2Route();
+
+    expect(renderedRailProjectId(el)).toBe('p-beta');
+    expect(el.v2Conversation).toBeNull();
+    expect(el.rail.expandSpace).toHaveBeenCalledWith('p-beta');
+    expect(el.mobilePanel).toBe('left');
+
+    // Switching back to alpha updates selectedProjectId to p-alpha.
+    window.history.replaceState({}, '', '/chat/alpha');
+    el.parseV2Route();
+
+    expect(renderedRailProjectId(el)).toBe('p-alpha');
+    expect(el.rail.expandSpace).toHaveBeenCalledWith('p-alpha');
+
+    // Resetting to /chat clears selectedProjectId.
+    window.history.replaceState({}, '', '/chat');
+    el.parseV2Route();
+    expect(renderedRailProjectId(el)).toBe('');
+  });
+
+  it('on mobile, opening a DM after a space route clears the space selection from selectedProjectId', () => {
+    const el = createSpacePage(true);
+    el._slugToProjectId.set('beta', 'p-beta');
+    el._projectIdToSlug.set('p-beta', 'beta');
+    window.history.replaceState({}, '', '/chat/beta');
+
+    el.parseV2Route();
+    expect(renderedRailProjectId(el)).toBe('p-beta');
+
+    // Opening a DM should not keep p-beta as the rail's selectedProjectId.
+    const prev = el.v2Conversation;
+    el.v2Conversation = {
+      conversationKey:
+        'dm:user:11111111-1111-1111-1111-111111111111:user:22222222-2222-2222-2222-222222222222',
+      projectId: 'p-beta',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'Bob',
+      peerId: '22222222-2222-2222-2222-222222222222',
+      peerKind: 'user',
+    };
+    el.willUpdate(new Map([['v2Conversation', prev]]));
+
+    expect(renderedRailProjectId(el)).toBe('');
+  });
+
+  it('on desktop, a cold load by space slug still opens #general without using mobile space-only expansion', async () => {
+    const releases = holdSpaceLookups();
+    releases.threads();
+    const el = createSpacePage(false);
+    const lookups = trackAsyncCalls(el, 'resolveSlugAndOpenSpace', 'selectSpaceBySlug');
+    window.history.replaceState({}, '', '/chat/alpha');
+
+    el.parseV2Route();
+    releases.slug();
+    await lookups.settled();
+
+    expect(el.rail.expandSpace).not.toHaveBeenCalled();
+    expect(navigateTo).toHaveBeenCalledWith('/chat/alpha/general-1');
+    expect(el.v2Conversation).toMatchObject({
+      conversationKey: 'general-1',
+      projectId: 'p1',
+      projectSlug: 'alpha',
+    });
+    expect(renderedRailProjectId(el)).toBe('p1');
+  });
 });
 
 describe('chat page — rail reload after a message', () => {
