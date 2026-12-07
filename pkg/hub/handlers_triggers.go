@@ -51,10 +51,6 @@ func triggerActions(tr store.Trigger) ([]store.TriggerAction, error) {
 	return trigger.Actions(tr)
 }
 
-func actionRequiresReplayProtection(a store.TriggerAction) bool {
-	return trigger.ActionRequiresReplayProtection(a)
-}
-
 func actionSpecIsDispatchClass(s TriggerActionSpec) bool {
 	switch strings.TrimSpace(s.Type) {
 	case store.TriggerActionDispatchAgent:
