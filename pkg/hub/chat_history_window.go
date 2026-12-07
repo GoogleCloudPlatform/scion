@@ -260,10 +260,11 @@ func attachDispatchedChatHistory(
 	// Message-list parity notes (994-rescope §6.12 N1):
 	//   - Policy-rejected messages are refused pre-persist (422) and never stored.
 	//   - store.Message has no soft-deletion marker; deleted messages are hard-deleted.
-	//   - Held rows (HoldKind) are real messages in conversation listings; we drop
-	//     awaiting_session rows in-memory below so undelivered session-holds do not
-	//     appear prematurely, making this exclusion set a superset of both
-	//     handleConvListMessages and chat-v2 handleConversationHistory.
+	//   - Held rows (HoldKind) are real messages in conversation listings; we
+	//     intentionally exclude all awaiting_session rows in-memory below (covering
+	//     all hold kinds: session, ready, and suspended) so undelivered held
+	//     messages do not appear prematurely, making this exclusion set a superset
+	//     of both handleConvListMessages and chat-v2 handleConversationHistory.
 	//   - Reaction (TypeReaction), reaction-notice (TypeReactionNotice), system
 	//     (TypeSystem), and fanout-copy rows are excluded.
 	filter := store.MessageFilter{

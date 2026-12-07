@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
@@ -1350,4 +1351,137 @@ func TestH1Oracle_SecurityLow_RedriveNormalizedPayload(t *testing.T) {
 	require.Empty(t, failReason)
 	assert.Contains(t, string(sm.Event), "redrive-normalized-history-msg",
 		"enrichHeldTriggerMessage must use trigger.Actions(*tr) normalized payload so legacy scalar triggers attach history")
+}
+
+// TestH1Oracle_SecurityLow_MasksCallerAuthzMemo pins O2 (and kills mutant M5):
+// attachDispatchedChatHistory masks any caller-installed AuthzInputMemo and
+// DelegationEdgesMemo on ctx via maskAllAuthzMemo(ctx) so caller authz memos
+// are never observed by target-agent authorization or message reads.
+func TestH1Oracle_SecurityLow_MasksCallerAuthzMemo(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	var (
+		getProjectCalls        int
+		getProjectSawInputMemo bool
+		getProjectSawEdgesMemo bool
+		listMessagesCalls      int
+		listMessagesSawInput   bool
+		listMessagesSawEdges   bool
+	)
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetProject: func(callCtx context.Context, id string) (*store.Project, error) {
+				getProjectCalls++
+				if authzInputMemoFromContext(callCtx) != nil {
+					getProjectSawInputMemo = true
+				}
+				if delegationEdgesMemoFromContext(callCtx) != nil {
+					getProjectSawEdgesMemo = true
+				}
+				return inner.GetProject(callCtx, id)
+			},
+			OnListMessages: func(callCtx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error) {
+				listMessagesCalls++
+				if authzInputMemoFromContext(callCtx) != nil {
+					listMessagesSawInput = true
+				}
+				if delegationEdgesMemoFromContext(callCtx) != nil {
+					listMessagesSawEdges = true
+				}
+				return inner.ListMessages(callCtx, filter, opts)
+			},
+		}
+	})
+
+	projA := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "H1 Memo Project",
+		Slug:    "h1-memo-project",
+		Created: now,
+		Updated: now,
+	}
+	require.NoError(t, s.CreateProject(ctx, projA))
+
+	owner := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "h1-memo-owner@example.com",
+		DisplayName: "H1 Memo Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+		Created:     now,
+	}
+	require.NoError(t, s.CreateUser(ctx, owner))
+
+	targetAgent := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "h1-memo-target",
+		Name:            "H1 Memo Target",
+		ProjectID:       projA.ID,
+		Phase:           "running",
+		Activity:        "idle",
+		RuntimeBrokerID: "broker-h1",
+		Created:         now,
+		Updated:         now,
+	}
+	require.NoError(t, s.CreateAgent(ctx, targetAgent))
+
+	conv := &store.Conversation{
+		ID:          uuid.NewString(),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + projA.ID + ":h1-memo-group",
+		ProjectID:   &projA.ID,
+		DriftState:  "active",
+		CreatedAt:   now.Add(-10 * time.Minute),
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now.Add(-10 * time.Minute),
+	}))
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projA.ID,
+		ConversationID: conv.ID,
+		Sender:         "user:alice",
+		SenderID:       owner.ID,
+		Recipient:      "conversation:" + conv.ID,
+		RecipientID:    conv.ID,
+		Msg:            "memo-masked-history-msg",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		CreatedAt:      now.Add(-2 * time.Minute),
+	}))
+
+	// Install a caller authz memo on ctx and prove non-vacuity before calling.
+	mctx := withAuthzInputMemo(ctx)
+	require.NotNil(t, authzInputMemoFromContext(mctx), "non-vacuity: caller ctx must carry AuthzInputMemo")
+	require.NotNil(t, delegationEdgesMemoFromContext(mctx), "non-vacuity: caller ctx must carry DelegationEdgesMemo")
+
+	evID := uuid.NewString()
+	req := hubfire.FireRequest{
+		ProjectID: projA.ID,
+		Authority: hubfire.RecordedAuthority{DefinitionKind: hubfire.DefinitionKindTrigger, FireID: uuid.NewString()},
+		Event: &hubfire.FireEvent{
+			ID: evID, ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: conv.ID,
+			Type: "chat.message.text", OccurredAt: now, Payload: []byte(`{"body":"hi"}`),
+		},
+	}
+	sm := messages.NewSystemMessage("trigger", "agent:"+targetAgent.Slug, "hi", messages.SystemCategoryTrigger)
+	require.NoError(t, ApplyDispatchedEventEnvelope(sm, req))
+
+	fault.Arm()
+	inc, _, _ := attachDispatchedChatHistory(mctx, srv, targetAgent, MessageEventPayload{
+		AgentID: targetAgent.ID, Message: "hi", History: &MessageHistorySpec{Messages: 5},
+	}, req, sm)
+
+	assert.Equal(t, 1, inc, "participant target agent must receive the 1 history message")
+	require.GreaterOrEqual(t, getProjectCalls, 1, "non-vacuity: authorizeConversationReadChecked must call GetProject")
+	require.Equal(t, 1, listMessagesCalls, "non-vacuity: attachDispatchedChatHistory must call ListMessages")
+	assert.False(t, getProjectSawInputMemo, "authorizeConversationReadChecked must not observe caller AuthzInputMemo")
+	assert.False(t, getProjectSawEdgesMemo, "authorizeConversationReadChecked must not observe caller DelegationEdgesMemo")
+	assert.False(t, listMessagesSawInput, "ListMessages must not observe caller AuthzInputMemo")
+	assert.False(t, listMessagesSawEdges, "ListMessages must not observe caller DelegationEdgesMemo")
 }
