@@ -166,29 +166,21 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 	}
 	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
 	if err != nil {
-		if reserved {
-			claimID := startClaimIDFromContext(ctx)
-			// When running in-claim (claimID != ""), only release via
-			// ExpectedClaimID if needsStarting is true: an already-running
-			// agent (!needsStarting) must keep the broker slot we just created
-			// (N3), and ExpectedClaimID must not be combined with NotCounted: true
-			// because PR 2 counts non-stop start claims in AgentHoldsBrokerCapacity.
-			if claimID == "" || needsStarting {
-				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-				cond := store.AgentReleaseCond{
-					ExpectedRunID:    agent.RunID,
-					NoStartKindClaim: true,
-					NotCounted:       true,
-				}
-				if claimID != "" {
-					cond = store.AgentReleaseCond{
-						ExpectedRunID:   agent.RunID,
-						ExpectedClaimID: claimID,
-					}
-				}
-				_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
-				cancel()
-			}
+		// Uniform in-claim rule (ptone/scion#2028 R2): when running under a
+		// held start claim (claimID != ""), never release on a possibly-stale
+		// in-memory snapshot (needsStarting). Returning the quota error maps
+		// to startReleased in startOutcomeOf, so withStartClaim's run.finish()
+		// -> releaseSlotIfIdle() evaluates {ExpectedRunID, NoStartKindClaim,
+		// NotCounted} on the fresh locked DB row once the claim clears. Only
+		// pre-claim callers (claimID == "", e.g. POST /restart) release here.
+		if reserved && startClaimIDFromContext(ctx) == "" {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			_, _ = s.releaseBrokerQuotaIf(rctx, agent, store.AgentReleaseCond{
+				ExpectedRunID:    agent.RunID,
+				NoStartKindClaim: true,
+				NotCounted:       true,
+			})
+			cancel()
 		}
 		return nil, err
 	}
@@ -206,15 +198,18 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 			Phase:   string(state.PhaseStarting),
 			IfPhase: agent.Phase,
 		}); err != nil {
-			// ctx may be done (the caller's start abandoned, a client gone):
-			// release conditionally on a detached, bounded context, as rollback
-			// does, so a racing start that reused the slot keeps it (N1).
-			// When running under an active start claim we hold (claimID != ""),
-			// never combine ExpectedClaimID with NotCounted: true (PR 2 counts
-			// non-stop start claims in AgentHoldsBrokerCapacity). On
-			// ErrPhaseMismatch without a delete hold (e.g. a heartbeat moved
-			// the row to running), skip in-claim release and let run.finish()
-			// -> releaseSlotIfIdle() decide once the claim clears.
+			// Uniform in-claim rule (ptone/scion#2028 R2): when running under a
+			// held start claim (claimID != ""), release in-claim ONLY for an
+			// explicit delete-held PhaseStopping row (deleteHeld ||
+			// ErrDeleteInProgress), where PhaseStopping is counted so
+			// releaseSlotIfIdle() would keep the slot until deletion completes.
+			// For all other errors (ErrPhaseMismatch without delete-hold OR any
+			// transient DB error, where a running heartbeat may have moved the
+			// row), skip in-claim release and let withStartClaim's
+			// run.finish(startReleased) -> releaseSlotIfIdle() evaluate the
+			// fresh locked DB row once the claim clears. Never combine
+			// ExpectedClaimID with NotCounted: true (PR 2 counts non-stop start
+			// claims in AgentHoldsBrokerCapacity).
 			deleteHeld := errors.Is(err, store.ErrPhaseMismatch) && s.deleteHoldsRow(ctx, agent.ID)
 			claimID := startClaimIDFromContext(ctx)
 			canRelease := true
@@ -224,7 +219,7 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 				NotCounted:       true,
 			}
 			if claimID != "" {
-				if errors.Is(err, store.ErrPhaseMismatch) && !deleteHeld && !errors.Is(err, store.ErrDeleteInProgress) {
+				if !deleteHeld && !errors.Is(err, store.ErrDeleteInProgress) {
 					canRelease = false
 				} else {
 					cond = store.AgentReleaseCond{

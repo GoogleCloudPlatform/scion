@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -745,6 +746,10 @@ func TestLaunchCommitPR1_F6_N5_QuotaRefusal429AndHeadlessEnforcement(t *testing.
 			})
 		}
 	})
+
+	t.Run("N5 homeFilesEnvGatherDeferredError classifies as startReleased", func(t *testing.T) {
+		assert.Equal(t, startReleased, startOutcomeOf(&homeFilesEnvGatherDeferredError{needs: []string{"FOO"}}))
+	})
 }
 
 // TestLaunchCommitPR1_F7_V2_4a_CreateUnderClaimRollbackGuards covers F7 and V2-4(a):
@@ -1181,5 +1186,219 @@ func TestLaunchCommitPR1_ConcurrentRaces_F4_N1_F7(t *testing.T) {
 		require.Error(t, errA)
 		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "F7 race: successor claim's broker slot must survive")
 		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "F7 race: successor claim's project slot must survive")
+	})
+}
+
+// TestLaunchCommitPR1_R2_UniformInClaimDelegation covers Round 2 R2 and the
+// uniform in-claim release rule:
+//   - Path A: in-claim beginStartDispatch project-reserve failure skips in-claim
+//     release (never trusts stale needsStarting) and delegates to run.finish() ->
+//     releaseSlotIfIdle(). If a running heartbeat landed before project-reserve
+//     failure, the broker slot stays held; if the row is still stopped, it is freed.
+//   - Path B: in-claim beginStartDispatch PhaseStarting-write failure releases
+//     in-claim ONLY on deleteHeld || ErrDeleteInProgress; all other errors
+//     (ErrPhaseMismatch or transient DB error) delegate to run.finish() ->
+//     releaseSlotIfIdle(), preserving slots when a running heartbeat landed and
+//     freeing them when the row is still stopped.
+//   - startOutcomeOf maps every error beginStartDispatch can return to startReleased
+//     so run.finish(startReleased) always clears the claim and runs releaseSlotIfIdle().
+func TestLaunchCommitPR1_R2_UniformInClaimDelegation(t *testing.T) {
+	t.Run("Path A: stale needsStarting heartbeat race keeps PhaseRunning broker slot", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-a-hb")
+		other := newQuotaTestAgent(t, s, broker, proj, "r2-path-a-other", state.PhaseRunning)
+		lcPR1SeedReservation(t, s, projectDef, store.QuotaScopeProject, proj.ID, other.ID)
+
+		ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-a-ag", state.PhaseStopped)
+		srv.SetDispatcher(&lcPR1Dispatcher{})
+
+		// Hook ClaimAgentStart so immediately after the claim is acquired (while the
+		// caller's in-memory agent.Phase is still PhaseStopped -> needsStarting==true),
+		// a broker heartbeat moves the DB row from stopped -> running while preserving
+		// RunID and StartClaimID (heartbeatPhaseGuarded does not guard PhaseRunning).
+		// Then beginStartDispatch creates broker slot R1 and fails project quota with 429.
+		var fired atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnClaimAgentStart: func(hctx context.Context, agentID, opID string, kind store.StartClaimKind, owner string, lease time.Duration) (store.StartClaim, error) {
+					claim, err := inner.ClaimAgentStart(hctx, agentID, opID, kind, owner, lease)
+					if err == nil && sw.Active() && agentID == ag.ID && fired.CompareAndSwap(false, true) {
+						require.NoError(t, inner.UpdateAgentStatus(hctx, ag.ID, store.AgentStatusUpdate{
+							Phase:           string(state.PhaseRunning),
+							ContainerStatus: "Up 1s",
+							Heartbeat:       true,
+						}))
+					}
+					return claim, err
+				},
+			}
+		})
+		fault.Arm()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.True(t, fired.Load(), "heartbeat hook must have fired")
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Empty(t, got.StartClaimID, "Path A quota refusal must release start claim")
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path A: in-claim beginStartDispatch must not strip PhaseRunning broker slot on stale needsStarting")
+	})
+
+	t.Run("Path A: still-stopped agent releases broker slot via run.finish releaseSlotIfIdle", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-a-idle")
+		other := newQuotaTestAgent(t, s, broker, proj, "r2-path-a-idle-other", state.PhaseRunning)
+		lcPR1SeedReservation(t, s, projectDef, store.QuotaScopeProject, proj.ID, other.ID)
+
+		ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-a-idle-ag", state.PhaseStopped)
+		srv.SetDispatcher(&lcPR1Dispatcher{})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase)
+		assert.Empty(t, got.StartClaimID)
+		assert.False(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path A: run.finish -> releaseSlotIfIdle must free broker slot for still-stopped agent")
+	})
+
+	t.Run("Path B: transient PhaseStarting write error after running heartbeat keeps both slots", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-b-transient")
+		ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-b-ag", state.PhaseStopped)
+		srv.SetDispatcher(&lcPR1Dispatcher{})
+
+		var fired atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnUpdateAgentStatus: func(hctx context.Context, id string, su store.AgentStatusUpdate) error {
+					if sw.Active() && id == ag.ID && su.Phase == string(state.PhaseStarting) && fired.CompareAndSwap(false, true) {
+						require.NoError(t, inner.UpdateAgentStatus(hctx, ag.ID, store.AgentStatusUpdate{
+							Phase:           string(state.PhaseRunning),
+							ContainerStatus: "Up 1s",
+							Heartbeat:       true,
+						}))
+						return errors.New("simulated transient DB error writing starting")
+					}
+					return inner.UpdateAgentStatus(hctx, id, su)
+				},
+			}
+		})
+		fault.Arm()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		require.True(t, fired.Load(), "transient PhaseStarting hook must have fired")
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Empty(t, got.StartClaimID, "Path B errStartingWrite must release start claim (startReleased)")
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path B: transient PhaseStarting error must not strip PhaseRunning broker slot")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: transient PhaseStarting error must not strip PhaseRunning project slot")
+	})
+
+	t.Run("Path B: ErrPhaseMismatch after running heartbeat keeps both slots and clears claim", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-b-mismatch")
+		ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-b-mm-ag", state.PhaseStopped)
+		srv.SetDispatcher(&lcPR1Dispatcher{})
+
+		var fired atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnUpdateAgentStatus: func(hctx context.Context, id string, su store.AgentStatusUpdate) error {
+					if sw.Active() && id == ag.ID && su.Phase == string(state.PhaseStarting) && fired.CompareAndSwap(false, true) {
+						require.NoError(t, inner.UpdateAgentStatus(hctx, ag.ID, store.AgentStatusUpdate{
+							Phase:           string(state.PhaseRunning),
+							ContainerStatus: "Up 1s",
+							Heartbeat:       true,
+						}))
+					}
+					return inner.UpdateAgentStatus(hctx, id, su)
+				},
+			}
+		})
+		fault.Arm()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		require.True(t, fired.Load())
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Empty(t, got.StartClaimID, "Path B ErrPhaseMismatch must release start claim")
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path B: ErrPhaseMismatch must keep PhaseRunning broker slot")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: ErrPhaseMismatch must keep PhaseRunning project slot")
+	})
+
+	t.Run("Path B: transient PhaseStarting write error on still-stopped agent frees both slots via releaseSlotIfIdle", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "r2-path-b-idle")
+		ag := newQuotaTestAgent(t, s, broker, proj, "r2-path-b-idle-ag", state.PhaseStopped)
+		srv.SetDispatcher(&lcPR1Dispatcher{})
+
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnUpdateAgentStatus: func(hctx context.Context, id string, su store.AgentStatusUpdate) error {
+					if sw.Active() && id == ag.ID && su.Phase == string(state.PhaseStarting) {
+						return errors.New("simulated transient DB error")
+					}
+					return inner.UpdateAgentStatus(hctx, id, su)
+				},
+			}
+		})
+		fault.Arm()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase)
+		assert.Empty(t, got.StartClaimID)
+		assert.False(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "Path B: run.finish -> releaseSlotIfIdle must free broker slot for still-stopped agent")
+		assert.False(t, lcPR1HasActive(t, s, projectDef, ag.ID), "Path B: run.finish -> releaseSlotIfIdle must free project slot for still-stopped agent")
+	})
+
+	t.Run("startOutcomeOf maps every beginStartDispatch error to startReleased", func(t *testing.T) {
+		cases := []struct {
+			name string
+			err  error
+		}{
+			{"startQuotaError(ErrQuotaExceeded)", &startQuotaError{err: store.ErrQuotaExceeded}},
+			{"startQuotaError(ErrQuotaLockContention)", &startQuotaError{err: ErrQuotaLockContention}},
+			{"direct store.ErrQuotaExceeded", store.ErrQuotaExceeded},
+			{"direct ErrQuotaLockContention", ErrQuotaLockContention},
+			{"errStartingWrite(ErrPhaseMismatch)", fmt.Errorf("%w: %w", errStartingWrite, store.ErrPhaseMismatch)},
+			{"errStartingWrite(transient)", fmt.Errorf("%w: %w", errStartingWrite, errors.New("db hiccup"))},
+			{"errStartingWrite(ErrDeleteInProgress)", fmt.Errorf("%w: %w: %w", errStartingWrite, store.ErrDeleteInProgress, store.ErrPhaseMismatch)},
+			{"errStartingWrite(ErrWorkspaceMigrationInProgress)", fmt.Errorf("%w: %w", errStartingWrite, store.ErrWorkspaceMigrationInProgress)},
+			{"direct store.ErrDeleteInProgress", store.ErrDeleteInProgress},
+			{"direct store.ErrWorkspaceMigrationInProgress", store.ErrWorkspaceMigrationInProgress},
+			{"homeFilesEnvGatherDeferredError", &homeFilesEnvGatherDeferredError{needs: []string{"FOO"}}},
+			{"errStartClaimLost", errStartClaimLost},
+		}
+		for _, tc := range cases {
+			assert.Equal(t, startReleased, startOutcomeOf(tc.err), "startOutcomeOf(%s) must return startReleased so run.finish runs releaseSlotIfIdle", tc.name)
+		}
 	})
 }
