@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -127,7 +128,7 @@ func TestSendKeys_ArgvExactness(t *testing.T) {
 			if last.argv != wantArgv {
 				t.Errorf("argv = %q, want %q", last.argv, wantArgv)
 			}
-			wantStdin := sendKeysScript(keysTarget, tc.keys)
+			wantStdin := sendKeysScript(tmuxdeliver.Target, tc.keys)
 			if last.stdin != wantStdin {
 				t.Errorf("stdin = %q, want %q", last.stdin, wantStdin)
 			}
@@ -138,7 +139,7 @@ func TestSendKeys_ArgvExactness(t *testing.T) {
 			// requirement is "no payload, and no reversible encoding of it, in
 			// argv," not merely "no raw payload."
 			encoded := tmuxOctalEscape(tc.keys)
-			script := sendKeysScript(keysTarget, tc.keys)
+			script := sendKeysScript(tmuxdeliver.Target, tc.keys)
 			for _, c := range captured {
 				if c.argv == "tmux send-keys -t scion:0 Enter" {
 					t.Errorf("SendKeys must never send an implicit Enter, but got: %v", captured)
@@ -439,7 +440,7 @@ func TestSendKeys_StdinTransportFailureIsAmbiguous(t *testing.T) {
 	if errors.Is(err, agentkeys.ErrTargetNotFound) || errors.Is(err, agentkeys.ErrAgentNotRunning) || errors.Is(err, agentkeys.ErrTerminalNotReady) || errors.Is(err, ErrKeysNotStarted) {
 		t.Fatalf("a stdin-transport failure must never be reported as one of the proven-before-execution sentinels, got: %v", err)
 	}
-	if gotStdin != sendKeysScript(keysTarget, "C-c") {
+	if gotStdin != sendKeysScript(tmuxdeliver.Target, "C-c") {
 		t.Fatalf("ExecWithStdin received stdin %q, want the generated script", gotStdin)
 	}
 }
@@ -839,7 +840,7 @@ func TestSendKeys_StdinScriptForSpecialCharacters(t *testing.T) {
 			if last.argv != "tmux source-file -" {
 				t.Errorf("argv = %q, want the fixed argv carrying no payload", last.argv)
 			}
-			want := sendKeysScript(keysTarget, keys)
+			want := sendKeysScript(tmuxdeliver.Target, keys)
 			if last.stdin != want {
 				t.Errorf("stdin = %q, want %q", last.stdin, want)
 			}

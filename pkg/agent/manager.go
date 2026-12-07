@@ -798,10 +798,6 @@ func (m *AgentManager) RuntimeName() string {
 	return m.Runtime.Name()
 }
 
-// keysTarget is the tmux target every injection primitive in this file
-// addresses — the single window every agent harness runs in.
-const keysTarget = "scion:0"
-
 // injectionMutex is a per-target mutex whose Lock respects a context's
 // deadline/cancellation, so a caller waiting for a target whose injection
 // critical section is already held (a concurrent SendKeys, interrupt, or
@@ -1285,7 +1281,7 @@ func (m *AgentManager) sendKeysCore(ctx context.Context, scope keysScope, agentS
 	// contract requires. Run against the same target.ContainerID the
 	// original resolution proved, not a fresh lookup.
 	probeCtx := runtime.WithResolvedContainerID(runtime.WithSensitiveExec(ctx))
-	if _, err := m.Runtime.Exec(probeCtx, target.ContainerID, []string{"tmux", "has-session", "-t", keysTarget}); err != nil {
+	if _, err := m.Runtime.Exec(probeCtx, target.ContainerID, []string{"tmux", "has-session", "-t", tmuxdeliver.Target}); err != nil {
 		// The admission deadline may have fired during the probe itself,
 		// rather than the session genuinely being unready — that is a
 		// pre-delivery expiry (contract §2.5: "expired admission" →
@@ -1334,7 +1330,7 @@ func (m *AgentManager) sendKeysCore(ctx context.Context, scope keysScope, agentS
 	}
 
 	sendCtx := runtime.WithResolvedContainerID(runtime.WithSensitiveExec(ctx))
-	script := sendKeysScript(keysTarget, keys)
+	script := sendKeysScript(tmuxdeliver.Target, keys)
 	cmd := []string{"tmux", "source-file", "-"}
 	if _, err := m.Runtime.ExecWithStdin(sendCtx, target.ContainerID, cmd, strings.NewReader(script)); err != nil {
 		// Not %w, and not %v of err itself: once this call has been made, a

@@ -167,16 +167,14 @@ func TestUpdateAgentStatus_ReincarnationInFlight_PostedMessageDiscarded(t *testi
 	assert.Equal(t, "starting", final.Phase, "Phase must also stay blocked")
 }
 
-// TestUpdateAgentStatus_DispatchReadyAndHarnessReadyTiming is a table-driven
-// regression test for the two real sources of activity=working, plus the
-// adjacent startup_ms metadata parsing (see ptone/scion#2519). A no-auth /
-// drop-to-shell agent never runs a harness session, so the SessionStart hook
-// never fires and "Session started" never reaches this handler — the only
-// phase=running/activity=working report such an agent ever sends is
-// sciontool init's own "Agent started" status, carrying
-// Metadata["startup_ms"] (see cmd/sciontool/commands/init.go). The cases
-// cover both message sources, plus malformed and absent startup_ms, so a
-// broken match or an unparseable value reaching the log fails the test.
+// TestUpdateAgentStatus_DispatchReadyAndHarnessReadyTiming is a regression test
+// for the real startup/readiness status reports and adjacent startup_ms
+// metadata parsing (see ptone/scion#2519, ptone/scion#4483, ptone/scion#4831):
+//   - sciontool init sends running/initializing "Agent started" with
+//     Metadata["startup_ms"] (see cmd/sciontool/commands/init.go).
+//   - the harness SessionStart hook sends running/working "Session started".
+//   - watchHarnessReady sends running/working (or running/idle when promptless)
+//     "Harness ready" (hook mode) or "Harness started" (settle mode).
 func TestUpdateAgentStatus_DispatchReadyAndHarnessReadyTiming(t *testing.T) {
 	var logBuf bytes.Buffer
 	prevLogger := slog.Default()
@@ -214,15 +212,15 @@ func TestUpdateAgentStatus_DispatchReadyAndHarnessReadyTiming(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
 
-	t.Run("Agent started with valid startup_ms logs dispatch-ready and startup timing", func(t *testing.T) {
+	t.Run("Agent started with initializing and valid startup_ms logs dispatch-ready and startup timing", func(t *testing.T) {
 		logBuf.Reset()
 		agent := newAgent(t, "started")
 
-		// Real wire shape of sciontool init's initial running report,
-		// confirmed against the live hybval int2 journal.
+		// Real wire shape of sciontool init's initial running report since
+		// ptone/scion#4483 (cmd/sciontool/commands/init.go).
 		post(t, agent.ID, store.AgentStatusUpdate{
 			Phase:    string(state.PhaseRunning),
-			Activity: string(state.ActivityWorking),
+			Activity: string(state.ActivityInitializing),
 			Message:  "Agent started",
 			Metadata: map[string]string{"startup_ms": "358"},
 		})
@@ -231,10 +229,25 @@ func TestUpdateAgentStatus_DispatchReadyAndHarnessReadyTiming(t *testing.T) {
 		assert.Contains(t, logged, "agent reported startup timing", "startup_ms line must fire")
 		assert.Contains(t, logged, "startup_ms=358")
 		assert.Contains(t, logged, "dispatch ready: Agent started status received",
-			"the dispatch-ready since_create_ms line must fire on the Agent started report")
+			"the dispatch-ready since_create_ms line must fire on the initializing Agent started report")
 		assert.Contains(t, logged, "since_create_ms=")
 		assert.NotContains(t, logged, "harness ready",
-			"the harness-ready (SessionStart) line must not fire for an Agent started report")
+			"the harness-ready line must not fire for an Agent started report")
+	})
+
+	t.Run("Agent started with working activity does not log dispatch-ready", func(t *testing.T) {
+		logBuf.Reset()
+		agent := newAgent(t, "started-working")
+
+		post(t, agent.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityWorking),
+			Message:  "Agent started",
+		})
+
+		logged := logBuf.String()
+		assert.NotContains(t, logged, "dispatch ready")
+		assert.NotContains(t, logged, "harness ready")
 	})
 
 	t.Run("Session started logs harness-ready, not dispatch-ready", func(t *testing.T) {
@@ -258,6 +271,34 @@ func TestUpdateAgentStatus_DispatchReadyAndHarnessReadyTiming(t *testing.T) {
 			"the dispatch-ready (Agent started) line must not fire for a Session started report")
 		assert.NotContains(t, logged, "agent reported startup timing")
 	})
+
+	for _, tc := range []struct {
+		suffix   string
+		activity state.Activity
+		message  string
+	}{
+		{"harness-ready-working", state.ActivityWorking, "Harness ready"},
+		{"harness-ready-idle", state.ActivityIdle, "Harness ready"},
+		{"harness-started-working", state.ActivityWorking, "Harness started"},
+		{"harness-started-idle", state.ActivityIdle, "Harness started"},
+	} {
+		t.Run(tc.suffix+" logs harness-ready, not dispatch-ready", func(t *testing.T) {
+			logBuf.Reset()
+			agent := newAgent(t, tc.suffix)
+
+			post(t, agent.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(tc.activity),
+				Message:  tc.message,
+			})
+
+			logged := logBuf.String()
+			assert.Contains(t, logged, "harness ready: "+tc.message+" status received",
+				"the harness-ready since_create_ms line must fire on "+tc.message)
+			assert.Contains(t, logged, "since_create_ms=")
+			assert.NotContains(t, logged, "dispatch ready")
+		})
+	}
 
 	for i, malformed := range []string{"abc", "", "12x"} {
 		t.Run(fmt.Sprintf("malformed startup_ms %q never logs the raw value", malformed), func(t *testing.T) {

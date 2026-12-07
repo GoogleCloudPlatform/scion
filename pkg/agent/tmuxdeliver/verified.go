@@ -135,8 +135,8 @@ const (
 )
 
 var (
-	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{session_created}"}
-	hasSessionArgv     = []string{"tmux", "has-session", "-t", "scion"}
+	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", Session + ":", "#{session_created}"}
+	hasSessionArgv     = []string{"tmux", "has-session", "-t", Session}
 	capturePaneArgv    = []string{"tmux", "capture-pane", "-p", "-t", Target}
 )
 

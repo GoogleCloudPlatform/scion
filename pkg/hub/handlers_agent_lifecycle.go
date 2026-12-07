@@ -127,33 +127,40 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		}
 		before = agent
 
-		// Observability only: start-time attribution from agent.Created to the
-		// first "running"/"working" status report, logged at whichever of two
-		// known sources actually reaches here first. A no-auth/drop-to-shell
+		// Observability only: start-time attribution from agent.Created to
+		// init-ready and harness-ready status reports. A no-auth/drop-to-shell
 		// agent never runs a harness session, so it never emits SessionStart
 		// and only ever reaches the first case below (see ptone/scion#2519):
 		//
-		//  - "Agent started": sciontool init's own report, right after the
-		//    supervised child process starts (same request that carries
-		//    Metadata["startup_ms"] above). Fires for every agent, including
-		//    no-auth/drop-to-shell ones. This is the dispatch-to-init-ready
-		//    number.
-		//  - "Session started": the harness's SessionStart hook (see
-		//    ReportState's one call site for EventSessionStart in
+		//  - "Agent started" (activity=initializing): sciontool init's own
+		//    report, right after the supervised child process starts (same
+		//    request that carries Metadata["startup_ms"] above; activity
+		//    changed from working to initializing in ptone/scion#4483). Fires
+		//    for every agent, including no-auth/drop-to-shell ones. This is
+		//    the dispatch-to-init-ready number.
+		//  - "Session started" (activity=working): the harness's SessionStart
+		//    hook (see ReportState's one call site for EventSessionStart in
 		//    pkg/sciontool/hooks/handlers/hub.go). Only fires once a real
 		//    harness session starts, i.e. when credentials are configured.
 		//    This is the dispatch-to-harness-ready number.
+		//  - "Harness ready" / "Harness started" (activity=working or idle):
+		//    watchHarnessReady's transition out of initializing once the hook
+		//    marker or settle window completes (cmd/sciontool/commands/init_ready_watch.go).
 		//
 		// Logging every time a matching report arrives, rather than tracking
 		// a persisted "first report" flag — testers take the earliest line
 		// per agent and source as the number.
-		if status.Phase == string(state.PhaseRunning) && status.Activity == string(state.ActivityWorking) && !agent.Created.IsZero() {
-			switch status.Message {
-			case "Agent started":
+		if status.Phase == string(state.PhaseRunning) && !agent.Created.IsZero() {
+			switch {
+			case status.Activity == string(state.ActivityInitializing) && status.Message == "Agent started":
 				s.agentLifecycleLog.Info("dispatch ready: Agent started status received",
 					"agent_id", id, "since_create_ms", time.Since(agent.Created).Milliseconds())
-			case "Session started":
+			case status.Activity == string(state.ActivityWorking) && status.Message == "Session started":
 				s.agentLifecycleLog.Info("harness ready: SessionStart status received",
+					"agent_id", id, "since_create_ms", time.Since(agent.Created).Milliseconds())
+			case (status.Activity == string(state.ActivityWorking) || status.Activity == string(state.ActivityIdle)) &&
+				(status.Message == "Harness ready" || status.Message == "Harness started"):
+				s.agentLifecycleLog.Info("harness ready: "+status.Message+" status received",
 					"agent_id", id, "since_create_ms", time.Since(agent.Created).Milliseconds())
 			}
 		}
