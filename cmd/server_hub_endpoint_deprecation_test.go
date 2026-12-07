@@ -15,12 +15,9 @@
 package cmd
 
 import (
-	"bytes"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -260,19 +257,16 @@ func TestWarnDeprecatedServerHubEndpoint_Sources(t *testing.T) {
 // set it logs nothing.
 func TestResolveServerHubEndpoint_StartupWarning(t *testing.T) {
 	savedHub, savedBroker, savedWeb, savedHosted, savedPort, savedBase := enableHub, enableRuntimeBroker, enableWeb, hostedMode, webPort, webBaseURL
+	savedLogf := serverHubEndpointDeprecationLogf
 	t.Cleanup(func() {
 		enableHub, enableRuntimeBroker, enableWeb, hostedMode, webPort, webBaseURL = savedHub, savedBroker, savedWeb, savedHosted, savedPort, savedBase
+		serverHubEndpointDeprecationLogf = savedLogf
 	})
 	enableHub, enableRuntimeBroker, enableWeb, hostedMode, webPort, webBaseURL = true, true, true, true, 8080, ""
 
-	var buf bytes.Buffer
-	savedOut, savedFlags := log.Writer(), log.Flags()
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	t.Cleanup(func() { log.SetOutput(savedOut); log.SetFlags(savedFlags) })
-
 	t.Run("legacy env value", func(t *testing.T) {
-		buf.Reset()
+		logf, lines := collectLogf()
+		serverHubEndpointDeprecationLogf = logf
 		isolateServerHubEndpointEnv(t)
 		t.Setenv("SCION_HUB_ENDPOINT", "https://hub.example.com")
 		settings, err := config.LoadSettings("")
@@ -281,11 +275,11 @@ func TestResolveServerHubEndpoint_StartupWarning(t *testing.T) {
 		endpoint, src := resolveServerHubEndpoint(newDeprecationTestConfig(), settings)
 		assert.Equal(t, "https://hub.example.com", endpoint)
 		assert.Equal(t, hubEndpointSourceSettings, src)
-		assert.Equal(t, serverHubEndpointDeprecationWarning+"\n", buf.String())
-		assert.Equal(t, 1, strings.Count(buf.String(), "deprecated:"))
+		assert.Equal(t, []string{serverHubEndpointDeprecationWarning}, *lines)
 	})
 	t.Run("server.hub.public_url set", func(t *testing.T) {
-		buf.Reset()
+		logf, lines := collectLogf()
+		serverHubEndpointDeprecationLogf = logf
 		isolateServerHubEndpointEnv(t)
 		t.Setenv("SCION_HUB_ENDPOINT", "https://hub.example.com")
 		settings, err := config.LoadSettings("")
@@ -295,7 +289,7 @@ func TestResolveServerHubEndpoint_StartupWarning(t *testing.T) {
 
 		endpoint, _ := resolveServerHubEndpoint(cfg, settings)
 		assert.Equal(t, "https://public.example.com", endpoint)
-		assert.Empty(t, buf.String())
+		assert.Empty(t, *lines)
 	})
 }
 
