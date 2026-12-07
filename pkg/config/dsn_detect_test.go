@@ -77,6 +77,11 @@ func TestDetectDatabaseDriver(t *testing.T) {
 			wantDriver: "postgres",
 		},
 		{
+			name:       "keyword value form-feed and vertical-tab whitespace",
+			dsn:        "host\f=localhost\vport=5432 dbname=scion",
+			wantDriver: "postgres",
+		},
+		{
 			name:       "keyword value single-quoted password with spaces and escape",
 			dsn:        `host=db.internal user=scion password='my \'quoted\' pass' dbname=scion`,
 			wantDriver: "postgres",

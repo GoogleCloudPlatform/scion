@@ -122,7 +122,7 @@ func DetectDatabaseDriver(dsn string) (string, error) {
 	// Strings containing "=" may be a libpq keyword/value DSN or a filesystem
 	// path whose directory/filename happens to include "=".
 	if eqIdx := strings.IndexByte(trimmed, '='); eqIdx >= 0 {
-		firstKey := strings.TrimRight(trimmed[:eqIdx], " \t\r\n")
+		firstKey := strings.TrimRight(trimmed[:eqIdx], " \t\r\n\f\v")
 		if !isLibpqKeywordIdent(firstKey) {
 			// Prefix before "=" is not a libpq keyword (e.g. "/tmp/a=b/hub.db"
 			// or "./a=b.db"), so treat it as a SQLite file path.
