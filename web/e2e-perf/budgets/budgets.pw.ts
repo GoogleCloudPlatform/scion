@@ -16,8 +16,8 @@
  * Browser counter budgets for the project agent page: grid, list and graph
  * views at 100 generated agents (fixture.mjs, see mock-api.ts).
  *
- * Per view: one warm-up load (not measured; it lets the dev server
- * transform and cache the modules), then LOADS measured loads, then one
+ * Per view: one warm-up load (not measured; it warms the browser and static
+ * file caches), then LOADS measured loads, then one
  * load with the CPU slowed SLOW_CPU_RATE times, each in a fresh browser
  * context. A load is measured once the view has written its readiness mark
  * (READY_MARK, turned on in the mocked page data), has rendered its agents
