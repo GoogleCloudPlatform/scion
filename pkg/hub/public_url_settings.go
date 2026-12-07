@@ -221,6 +221,10 @@ func (s *Server) auditEndpointURLChange(ctx context.Context, key, surface, befor
 	if s.store == nil {
 		return errors.New("no store for the audit record")
 	}
+	if key == config.PublicURLKey || key == config.ContentURLKey {
+		before = endpointURLForAudit(before)
+		after = endpointURLForAudit(after)
+	}
 	rec := &store.MutationAuditRecord{
 		MutationType:  gcpIAMAuditMutation, // hub_setting_update
 		TargetType:    gcpIAMAuditTarget,   // hub_setting
@@ -255,6 +259,10 @@ func (s *Server) auditEndpointURLChange(ctx context.Context, key, surface, befor
 // permission-check settings. A failed record is logged and does not change
 // the response.
 func (s *Server) auditEndpointURLNotApplied(ctx context.Context, key, surface, before, after string, cause error) {
+	if key == config.PublicURLKey || key == config.ContentURLKey {
+		before = endpointURLForAudit(before)
+		after = endpointURLForAudit(after)
+	}
 	slog.Error("Hub endpoint setting change was recorded but not written",
 		"key", key, "new", after, "error", cause)
 	s.emitMutationAuditSync(ctx, &store.MutationAuditRecord{

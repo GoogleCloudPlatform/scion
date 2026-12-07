@@ -487,6 +487,72 @@ func TestPublicURLWrites_AuditRedactsStoredValue(t *testing.T) {
 	}
 }
 
+// TestAuditEndpointURLChange_SummarizesRawValues checks that calling
+// auditEndpointURLChange and auditEndpointURLNotApplied directly with raw URL
+// values still summarizes public_url and content_url in both audit records and
+// logs, while preserving non-URL boolean values for content_url_allow_same_site.
+func TestAuditEndpointURLChange_SummarizesRawValues(t *testing.T) {
+	const (
+		beforePass = "fake-before-pass"
+		beforeTok  = "fake-before-tok"
+		afterPass  = "fake-after-pass"
+		afterTok   = "fake-after-tok"
+		rawBefore  = "https://ops:" + beforePass + "@old.example.com:8443/oldpath?token=" + beforeTok
+		rawAfter   = "https://ops:" + afterPass + "@new.example.com:8443/newpath?token=" + afterTok
+		wantBefore = "https://old.example.com:8443"
+		wantAfter  = "https://new.example.com:8443"
+	)
+
+	actorCtx := func() context.Context {
+		return adminRequest(http.MethodPut, "/api/v1/admin/server-config", "").Context()
+	}
+
+	for _, key := range []string{config.PublicURLKey, config.ContentURLKey} {
+		t.Run(key, func(t *testing.T) {
+			srv, _, _, st, _ := publicURLAuditFixture(t)
+			logs := captureSlogDefault(t)
+
+			err := srv.auditEndpointURLChange(actorCtx(), key, gcpIAMSurfaceSave, rawBefore, rawAfter)
+			require.NoError(t, err)
+			srv.auditEndpointURLNotApplied(actorCtx(), key, gcpIAMSurfaceSave, rawBefore, rawAfter, errors.New("write failed"))
+
+			applied, _, err := st.ListMutationAudits(context.Background(), store.MutationAuditFilter{MutationType: gcpIAMAuditMutation})
+			require.NoError(t, err)
+			require.Len(t, applied, 1)
+			assert.Equal(t, wantBefore, applied[0].BeforeSummary)
+			assert.Equal(t, wantAfter, applied[0].AfterSummary)
+
+			notApplied, _, err := st.ListMutationAudits(context.Background(), store.MutationAuditFilter{MutationType: gcpIAMNotAppliedMutation})
+			require.NoError(t, err)
+			require.Len(t, notApplied, 1)
+			assert.Equal(t, wantBefore, notApplied[0].BeforeSummary)
+			assert.Equal(t, wantAfter, notApplied[0].AfterSummary)
+
+			logOut := logs.String()
+			assert.Contains(t, logOut, "old="+wantBefore)
+			assert.Contains(t, logOut, "new="+wantAfter)
+			for _, forbidden := range []string{beforePass, beforeTok, afterPass, afterTok, "/oldpath", "/newpath", rawBefore, rawAfter} {
+				assert.NotContains(t, logOut, forbidden)
+			}
+		})
+	}
+
+	t.Run(config.ContentURLAllowSameSiteKey+"_preserved", func(t *testing.T) {
+		srv, _, _, st, _ := publicURLAuditFixture(t)
+		logs := captureSlogDefault(t)
+
+		err := srv.auditEndpointURLChange(actorCtx(), config.ContentURLAllowSameSiteKey, gcpIAMSurfaceSave, "false", "true")
+		require.NoError(t, err)
+
+		applied, _, err := st.ListMutationAudits(context.Background(), store.MutationAuditFilter{MutationType: gcpIAMAuditMutation})
+		require.NoError(t, err)
+		require.Len(t, applied, 1)
+		assert.Equal(t, "false", applied[0].BeforeSummary)
+		assert.Equal(t, "true", applied[0].AfterSummary)
+		assert.Contains(t, logs.String(), "old=false new=true")
+	})
+}
+
 // TestPublicURLWrites_ConflictRecordsNotApplied checks that a save that
 // hits a revision conflict leaves the change recorded as not applied, as
 // the GCP permission-check settings do.

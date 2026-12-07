@@ -6870,7 +6870,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	if agentHubEndpoint := s.HubEndpointFor(HubEndpointForAgents); agentHubEndpoint != "" {
 		dispatcher.SetHubEndpoint(agentHubEndpoint)
 		if s.config.Debug {
-			slog.Debug("Dispatcher hub endpoint configured", "endpoint", agentHubEndpoint)
+			slog.Debug("Dispatcher hub endpoint configured", "endpoint", endpointURLForAudit(agentHubEndpoint))
 		}
 	} else if s.config.Debug {
 		slog.Warn("No hub.endpoint configured - agents won't know how to reach Hub")
@@ -6886,7 +6886,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	if s.config.AgentEndpoint != "" {
 		dispatcher.SetAgentEndpoint(s.config.AgentEndpoint)
 		slog.Info("server.hub.agent_endpoint is set: agents on every broker attached to this Hub, including remote brokers, will report to this URL instead of the hub's regular endpoint",
-			"agent_endpoint", s.config.AgentEndpoint, "hub_endpoint", s.HubEndpointFor(HubEndpointForAgents))
+			"agent_endpoint", endpointURLForAudit(s.config.AgentEndpoint), "hub_endpoint", endpointURLForAudit(s.HubEndpointFor(HubEndpointForAgents)))
 	}
 
 	// Set Hub name so agent log entries carry the hub label.
