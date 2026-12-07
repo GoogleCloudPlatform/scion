@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 )
 
 // Recurring schedule limits (server.hub.schedules): a minimum interval
@@ -51,7 +53,7 @@ func (s *Server) checkScheduleFrequency(w http.ResponseWriter, expr string) bool
 // writeScheduleQuotaError writes the 429 for an exec or recurring schedule
 // quota refusal and reports whether err was one.
 func writeScheduleQuotaError(w http.ResponseWriter, err error) bool {
-	if errors.Is(err, errScheduledExecQuota) || errors.Is(err, errScheduleQuota) {
+	if errors.Is(err, errScheduledExecQuota) || errors.Is(err, schedcron.ErrScheduleQuota) {
 		writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded, err.Error(), nil)
 		return true
 	}

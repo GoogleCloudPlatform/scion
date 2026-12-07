@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package schedcron
 
 import (
 	"testing"
@@ -31,28 +31,28 @@ func TestParseScheduleCron(t *testing.T) {
 		"TZ=Asia/Tokyo 0 9 * * *",
 	}
 	for _, expr := range prefixedExprs {
-		_, err := parseScheduleCron(expr)
-		assert.ErrorIs(t, err, errCronZonePrefix, expr)
+		_, err := ParseScheduleCron(expr)
+		assert.ErrorIs(t, err, ErrCronZonePrefix, expr)
 	}
 
 	// robfig's own prefix check is case-sensitive; a lowercase prefix is not
 	// a zone prefix, just an invalid expression.
-	_, err := parseScheduleCron("cron_tz=Asia/Tokyo 0 9 * * *")
+	_, err := ParseScheduleCron("cron_tz=Asia/Tokyo 0 9 * * *")
 	require.Error(t, err)
-	assert.NotErrorIs(t, err, errCronZonePrefix)
+	assert.NotErrorIs(t, err, ErrCronZonePrefix)
 
 	// Descriptors have never been enabled at the hub parse sites; that is
 	// unchanged.
 	for _, expr := range []string{"@every 1h", "@daily"} {
-		_, err := parseScheduleCron(expr)
+		_, err := ParseScheduleCron(expr)
 		require.Error(t, err, expr)
-		assert.NotErrorIs(t, err, errCronZonePrefix, expr)
+		assert.NotErrorIs(t, err, ErrCronZonePrefix, expr)
 		assert.Contains(t, err.Error(), "parser does not accept descriptors", expr)
 	}
 
 	// Plain expressions evaluate in UTC whatever the zone of the time passed
 	// to Next (robfig would otherwise use that zone for a time.Local spec).
-	sched, err := parseScheduleCron("0 9 * * *")
+	sched, err := ParseScheduleCron("0 9 * * *")
 	require.NoError(t, err)
 	for _, zone := range []string{"UTC", "Asia/Tokyo", "Asia/Kathmandu", "America/New_York"} {
 		loc, err := time.LoadLocation(zone)
@@ -78,8 +78,8 @@ func TestCronMinGap(t *testing.T) {
 		{"0,55 0,23 * * *", 5 * time.Minute}, // 23:55 -> 00:00
 		{"30 2 1 1 *", 24 * time.Hour},       // lower bound: day fields ignored
 	} {
-		sched, err := parseScheduleCron(tc.expr)
+		sched, err := ParseScheduleCron(tc.expr)
 		require.NoError(t, err, tc.expr)
-		assert.Equal(t, tc.want, cronMinGap(sched), tc.expr)
+		assert.Equal(t, tc.want, CronMinGap(sched), tc.expr)
 	}
 }

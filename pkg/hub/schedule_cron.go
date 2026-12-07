@@ -22,6 +22,7 @@ import (
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/cronzone"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -132,7 +133,7 @@ func writeScheduleTimingError(w http.ResponseWriter, err error) {
 // writeCronParseError writes the 400 response for a cron expression that
 // parseScheduleCron rejected.
 func writeCronParseError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errCronZonePrefix) {
+	if errors.Is(err, schedcron.ErrCronZonePrefix) {
 		ValidationError(w, cronZonePrefixMessage, nil)
 		return
 	}

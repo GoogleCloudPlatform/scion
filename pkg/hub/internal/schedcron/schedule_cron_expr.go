@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package schedcron
 
 import (
 	"errors"
@@ -25,39 +25,39 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-// cronZonePrefixMessage is the user-facing error for a cron expression that
+// CronZonePrefixMessage is the user-facing error for a cron expression that
 // carries a zone prefix. The zone is a separate schedule field instead.
-const cronZonePrefixMessage = "zone prefixes (CRON_TZ=, TZ=) are not supported in cron expressions — remove the prefix and set the schedule's time zone instead"
+const CronZonePrefixMessage = "zone prefixes (CRON_TZ=, TZ=) are not supported in cron expressions — remove the prefix and set the schedule's time zone instead"
 
-// errCronZonePrefix is returned by parseScheduleCron for an expression that
+// ErrCronZonePrefix is returned by ParseScheduleCron for an expression that
 // begins with a CRON_TZ= or TZ= zone prefix.
-var errCronZonePrefix = errors.New(cronZonePrefixMessage)
+var ErrCronZonePrefix = errors.New(CronZonePrefixMessage)
 
 // scheduleCronParser is the standard 5-field parser used for every recurring
 // schedule. Descriptors (@every, @daily, ...) are not enabled.
 var scheduleCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
-// hasCronZonePrefix reports whether expr begins with a zone prefix. The check
+// HasCronZonePrefix reports whether expr begins with a zone prefix. The check
 // mirrors robfig/cron v3.0.1 Parser.Parse exactly: a case-sensitive
 // strings.HasPrefix on the untrimmed expression.
-func hasCronZonePrefix(expr string) bool {
+func HasCronZonePrefix(expr string) bool {
 	return strings.HasPrefix(expr, "CRON_TZ=") || strings.HasPrefix(expr, "TZ=")
 }
 
-// parseScheduleCron parses a recurring schedule's cron expression. It is the
+// ParseScheduleCron parses a recurring schedule's cron expression. It is the
 // only parser for schedule expressions in the hub: every create, update,
 // enable, resume and evaluation goes through it.
 //
-// A zone prefix is rejected with errCronZonePrefix; the zone is the
+// A zone prefix is rejected with ErrCronZonePrefix; the zone is the
 // schedule's separate time zone field. The returned schedule is pinned to
 // UTC: cronzone.Next uses it as a naive wall clock and maps the result into
-// the schedule's zone (scheduleNextRun). Pinning also keeps the result
+// the schedule's zone (ScheduleNextRun). Pinning also keeps the result
 // independent of the process zone: robfig/cron captures time.Local when no
 // prefix is given, and a time.Local schedule evaluates in the zone of the
 // time passed to Next.
-func parseScheduleCron(expr string) (cron.Schedule, error) {
-	if hasCronZonePrefix(expr) {
-		return nil, errCronZonePrefix
+func ParseScheduleCron(expr string) (cron.Schedule, error) {
+	if HasCronZonePrefix(expr) {
+		return nil, ErrCronZonePrefix
 	}
 	sched, err := scheduleCronParser.Parse(expr)
 	if err != nil {
@@ -69,10 +69,10 @@ func parseScheduleCron(expr string) (cron.Schedule, error) {
 	return sched, nil
 }
 
-// normalizeScheduleTimeZone validates a schedule time zone name and returns
+// NormalizeScheduleTimeZone validates a schedule time zone name and returns
 // the value to store: "" for UTC (an empty name or "UTC"), otherwise the
 // name as given. Every error matches cronzone.ErrInvalidZone.
-func normalizeScheduleTimeZone(name string) (string, error) {
+func NormalizeScheduleTimeZone(name string) (string, error) {
 	loc, err := cronzone.ValidateZone(name)
 	if err != nil {
 		return "", err
@@ -83,14 +83,14 @@ func normalizeScheduleTimeZone(name string) (string, error) {
 	return name, nil
 }
 
-// scheduleNextRun returns the first run of a recurring schedule strictly
+// ScheduleNextRun returns the first run of a recurring schedule strictly
 // after `after`, as a UTC instant. The expression goes through
-// parseScheduleCron (so zone prefixes stay refused) and is evaluated in the
+// ParseScheduleCron (so zone prefixes stay refused) and is evaluated in the
 // schedule's time zone; an empty zone is UTC and gives exactly the UTC-only
-// result. The error is a parseScheduleCron error or a zone error matching
+// result. The error is a ParseScheduleCron error or a zone error matching
 // cronzone.ErrInvalidZone; writeScheduleTimingError writes either.
-func scheduleNextRun(expr, zone string, after time.Time) (time.Time, error) {
-	sched, err := parseScheduleCron(expr)
+func ScheduleNextRun(expr, zone string, after time.Time) (time.Time, error) {
+	sched, err := ParseScheduleCron(expr)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -101,11 +101,11 @@ func scheduleNextRun(expr, zone string, after time.Time) (time.Time, error) {
 	return cronzone.Next(sched, loc, after), nil
 }
 
-// errScheduleQuota refuses another active recurring schedule in a project
+// ErrScheduleQuota refuses another active recurring schedule in a project
 // that is at the hub's limit.
-var errScheduleQuota = errors.New("recurring schedule quota exceeded")
+var ErrScheduleQuota = errors.New("recurring schedule quota exceeded")
 
-// cronMinGap returns a lower bound on the time between two consecutive
+// CronMinGap returns a lower bound on the time between two consecutive
 // fires of sched, from its minute and hour fields alone: the smallest gap
 // between the times of day it can fire at, including the gap from the last
 // one of a day to the first one of the next. Day-of-month, month and
@@ -113,7 +113,7 @@ var errScheduleQuota = errors.New("recurring schedule quota exceeded")
 // is never shorter. The gap is on the schedule's wall clock; a daylight
 // saving jump can shorten one fire's interval once. A schedule that is not
 // a standard cron spec returns 0.
-func cronMinGap(sched cron.Schedule) time.Duration {
+func CronMinGap(sched cron.Schedule) time.Duration {
 	spec, ok := sched.(*cron.SpecSchedule)
 	if !ok {
 		return 0
@@ -142,13 +142,13 @@ func cronMinGap(sched cron.Schedule) time.Duration {
 	return time.Duration(minGap) * time.Minute
 }
 
-// scheduleQuotaCheck refuses another active recurring schedule when the
+// ScheduleQuotaCheck refuses another active recurring schedule when the
 // project already has the hub's maximum (0: no maximum). snap holds the
 // project's other active recurring schedules of every kind
 // (ActiveSchedulesAllKinds), read under the per-project quota lock.
-func scheduleQuotaCheck(snap store.ScheduledExecQuotaSnapshot, maxActive int) error {
+func ScheduleQuotaCheck(snap store.ScheduledExecQuotaSnapshot, maxActive int) error {
 	if maxActive > 0 && snap.ActiveSchedulesAllKinds >= maxActive {
-		return fmt.Errorf("%w: at most %d active recurring schedules per project (server.hub.schedules.max_active_per_project)", errScheduleQuota, maxActive)
+		return fmt.Errorf("%w: at most %d active recurring schedules per project (server.hub.schedules.max_active_per_project)", ErrScheduleQuota, maxActive)
 	}
 	return nil
 }
