@@ -4493,6 +4493,10 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			return
 		}
 		span.SetStatus(codes.Error, startContextSpanText(err))
+		if isProfileUnresolvedError(err) {
+			s.writeStartProfileUnresolved(ctx, w, err, id, projectID)
+			return
+		}
 		s.writeStartContextError(w, err, "start agent", "agent_id", id)
 		return
 	}
@@ -4553,7 +4557,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			return
 		}
 		span.SetStatus(codes.Error, err.Error())
-		writeProfileUnresolved(w, err)
+		s.writeStartProfileUnresolved(ctx, w, err, id, projectID)
 		return
 	}
 	recheckHubDefaultPassthrough(opts.Env, sc.EnvClassifications, resolvedRuntimeType)
@@ -5679,6 +5683,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		OwnershipAgentID: restartReq.ResolvedEnv["SCION_AGENT_ID"],
 	})
 	if err != nil {
+		if isProfileUnresolvedError(err) {
+			s.writeStartProfileUnresolved(ctx, w, err, id, projectID)
+			return
+		}
 		s.writeStartContextError(w, err, "restart agent", "agent_id", id)
 		return
 	}
@@ -5723,7 +5731,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	res = res.forExistingAgent(id)
 	mgr, resolvedRuntimeType := res.Manager, res.RuntimeType
 	if err != nil {
-		writeProfileUnresolved(w, err)
+		s.writeStartProfileUnresolved(ctx, w, err, id, projectID)
 		return
 	}
 	recheckHubDefaultPassthrough(opts.Env, sc.EnvClassifications, resolvedRuntimeType)
@@ -8890,6 +8898,31 @@ func (s *Server) logSavedProfileUnresolved(opts api.StartOptions, projectDir str
 	s.agentLifecycleLog.Warn("saved runtime profile cannot be resolved; refusing to use the broker default runtime", attrs...)
 }
 
+// isProfileUnresolvedError reports whether err is one of the profile-resolution
+// refusal sentinels handled by writeProfileUnresolved.
+func isProfileUnresolvedError(err error) bool {
+	return errors.Is(err, errSavedProfileUnresolved) ||
+		errors.Is(err, errDefaultProfileUnresolved) ||
+		errors.Is(err, errProfileUnresolved) ||
+		errors.Is(err, errProfileRuntimeUnresolved)
+}
+
+// writeStartProfileUnresolved writes a profile-unresolved 503 for a start or
+// restart refusal, adding startAttempted=false and, when a container entry
+// exists on a listed runtime, the current run ID (ptone/scion#5589). That
+// tells the hub no start was attempted and which run the runtime still holds,
+// so failed-run settling records the runtime's run instead of keeping the
+// newly minted one.
+func (s *Server) writeStartProfileUnresolved(ctx context.Context, w http.ResponseWriter, err error, id, projectID string) {
+	extra := map[string]interface{}{
+		api.BrokerErrorDetailStartAttempted: false,
+	}
+	if current, ok := s.currentRunID(ctx, nil, id, projectID); ok {
+		extra[api.BrokerErrorDetailCurrentRunID] = current
+	}
+	writeProfileUnresolvedWithDetails(w, err, extra)
+}
+
 // writeProfileUnresolved writes errSavedProfileUnresolved,
 // errDefaultProfileUnresolved, errProfileUnresolved or
 // errProfileRuntimeUnresolved as a retryable 503 (runtime_unavailable,
@@ -8900,6 +8933,10 @@ func (s *Server) logSavedProfileUnresolved(opts api.StartOptions, projectDir str
 // api.BrokerErrorReasonProfileUnresolved and the profile, so the Hub can
 // write its own text naming it (ptone/scion#4955).
 func writeProfileUnresolved(w http.ResponseWriter, err error) {
+	writeProfileUnresolvedWithDetails(w, err, nil)
+}
+
+func writeProfileUnresolvedWithDetails(w http.ResponseWriter, err error, extra map[string]interface{}) {
 	suffix := "; the agent's runtime is not available on this broker, retry once its profile is configured"
 	var spu *settingsProfileUnresolvedError
 	isSettingsErr := errors.As(err, &spu)
@@ -8925,8 +8962,17 @@ func writeProfileUnresolved(w http.ResponseWriter, err error) {
 			suffix = "; retry once the profile's runtime is one of the hub's stored runtimes, or choose another profile"
 		}
 	}
+	details := storedProfileErrorDetails(err)
+	if len(extra) > 0 {
+		if details == nil {
+			details = make(map[string]interface{}, len(extra))
+		}
+		for k, v := range extra {
+			details[k] = v
+		}
+	}
 	w.Header().Set("Retry-After", recordedRuntimeRetryAfterSeconds)
-	writeError(w, http.StatusServiceUnavailable, ErrCodeRuntimeUnavailable, err.Error()+suffix, storedProfileErrorDetails(err))
+	writeError(w, http.StatusServiceUnavailable, ErrCodeRuntimeUnavailable, err.Error()+suffix, details)
 }
 
 // storedProfileErrorDetails returns the profile_unresolved details for a

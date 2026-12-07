@@ -113,6 +113,52 @@ func TestReincarnateAgent_ProfileUnresolved503_RestoresConfigAndRevertsRunID(t *
 	}
 }
 
+// TestReincarnateAgent_ProfileUnresolved503_CurrentRunIDSettlesToRuntimeRun
+// covers ptone/scion#5589: when the broker refuses the post-reprovision start
+// with 503 runtime_unavailable carrying startAttempted=false and the runtime's
+// currentRunId, failed-run settling records the runtime's run ID (clearing
+// previous runs) rather than keeping the minted run, reincarnate restores the
+// previous config, and credential revocation semantics stay unchanged.
+func TestReincarnateAgent_ProfileUnresolved503_CurrentRunIDSettlesToRuntimeRun(t *testing.T) {
+	startErr := &brokerStatusError{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       `{"error":{"code":"runtime_unavailable","message":"saved runtime profile cannot be resolved","details":{"reason":"profile_unresolved","profile":"gone","startAttempted":false,"currentRunId":"run-runtime-held"}}}`,
+		RetryAfter: "30",
+	}
+	assert.False(t, brokerStartAttempted(startErr), "startAttempted=false must not be treated as attempted")
+	gotCurrent, ok := brokerCurrentRunID(startErr)
+	require.True(t, ok)
+	assert.Equal(t, "run-runtime-held", gotCurrent)
+	assert.True(t, reincarnationStartLeftNoContainer(startErr))
+	assert.False(t, isConfirmedBrokerRejection(startErr))
+	assert.False(t, isConfirmedStartNotActedOnError(startErr))
+
+	srv, s, agent, gen, reprovisions := setupHTTPReincarnateStartFailure(t, startErr)
+	self := agentIdentityFor(agent.ID, agent.ProjectID)
+
+	rec := httptest.NewRecorder()
+	srv.handleReincarnateAgent(rec, reincarnateRequest(t, agent.ID, self, ReincarnateAgentRequest{
+		Handoff: "switch to v2",
+	}), agent.ID)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+	r := waitForReincarnationSettled(t, s, agent.ID)
+	require.Equal(t, store.AgentReincarnationStateFailed, r.State)
+	assert.Equal(t, int32(2), reprovisions.Load(), "the previous config must be re-rendered after a profile-unresolved 503")
+
+	final, err := s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, final.Generation, "generation stays at 1")
+	assert.Equal(t, "old-image:v1", final.AppliedConfig.Image, "previous config image is restored on the row")
+	assert.Equal(t, "run-runtime-held", final.RunID, "row must settle to the currentRunId reported by the broker, not the minted run")
+	assert.Empty(t, final.PreviousRunIDs, "settling to the broker's currentRunId clears previous runs")
+
+	require.NotEmpty(t, gen.jtis)
+	for _, jti := range gen.jtis {
+		assert.Nil(t, getTestAgentCredential(t, s, jti).RevokedAt, "credential revocation behavior is unchanged")
+	}
+}
+
 // TestDispatchAgentStart_RuntimeUnavailable503_RevertsRunWithoutRevokingCredential
 // pins the narrow predicate split for ptone/scion#3818: a 503
 // runtime_unavailable reverts the minted run ID and counts as not started for
