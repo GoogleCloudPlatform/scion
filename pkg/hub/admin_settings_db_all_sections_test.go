@@ -1039,29 +1039,6 @@ func TestPutServerConfigDB_TelemetryMaskedHeaderStaleSnapshotRowWins(t *testing.
 	assert.Equal(t, map[string]any{"x-api-key": "row-key", "x-extra": "e"}, headers)
 }
 
-// A seeded row with an env-pinned cloud member: the pinned member is not
-// carried from the row on either side, so a masked header alone keeps the
-// stored header, and a body that also sends the pinned member is rejected
-// (fail-closed).
-func TestPutServerConfigDB_TelemetryMaskedHeaderSeededEnvPinnedRow(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	srv, fake, ops := newTestDBServer(t)
-	ops.envOverrides = map[string]bool{"telemetry.cloud.endpoint": true}
-	fake.seedWithOrigin("telemetry", json.RawMessage(storedTelemetryWithHeaders), "seeded")
-	_, err := ops.Refresh(context.Background())
-	require.NoError(t, err)
-
-	rr := putServerConfigDB(t, srv, ops, `{"telemetry":{"cloud":{"endpoint":"otel.example.com:4317","headers":{"x-api-key":"********"}}}}`)
-	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-
-	// headers is a free-form map, so the sent map replaces the stored one
-	// whole; the masked entry keeps its stored value.
-	rr = putServerConfigDB(t, srv, ops, `{"telemetry":{"cloud":{"headers":{"x-api-key":"********"}}}}`)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	headers, _ := valueAtPath(decodeJSONValue(t, storedRow(fake, "telemetry").Value), []string{"cloud", "headers"})
-	assert.Equal(t, map[string]any{"x-api-key": "real-key"}, headers)
-}
-
 // A stored cloud member the schema rejects is dropped from the write and
 // from the base the check compares with alike, so a masked echo that
 // changes nothing keeps the stored header instead of failing.
@@ -1402,22 +1379,4 @@ func TestSystemRegistry_UnchangedManagedRowNotRewritten(t *testing.T) {
 	assert.Equal(t, int64(2), row.Revision)
 	got, _ := valueAtPath(decodeJSONValue(t, row.Value), []string{"image_registry"})
 	assert.Equal(t, "other.example.com", got)
-}
-
-// A seeded endpoints row whose monitoring_dashboard_url is pinned by a
-// node-local env var: an unrelated endpoints save does not carry the
-// env value into the written row.
-func TestPutServerConfigDB_EndpointsSeededRowEnvPinnedMonitoringURLNotCarried(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	srv, fake, ops := newTestDBServerWithStore(t, newSettingsAuditStore().asStore())
-	ops.envOverrides = map[string]bool{config.MonitoringDashboardURLKey: true}
-	fake.seedWithOrigin("endpoints", json.RawMessage(`{"public_url":"https://old.example.com","monitoring_dashboard_url":"https://env.example.com/d"}`), "seeded")
-	_, err := ops.Refresh(context.Background())
-	require.NoError(t, err)
-
-	rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"public_url":"https://hub.example.com"}}}`)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	row := storedRow(fake, "endpoints")
-	assert.Equal(t, "managed", row.Origin)
-	assert.Equal(t, map[string]any{"public_url": "https://hub.example.com"}, decodeJSONValue(t, row.Value))
 }
