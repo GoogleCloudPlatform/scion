@@ -18,8 +18,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -43,9 +45,10 @@ type GCPConfig struct {
 // IDs contains only server-recorded embedded broker IDs (never writable broker
 // labels).
 type EmbeddedBrokerView struct {
-	IDs     []string
-	RegErr  string
-	Pending bool
+	IDs         []string
+	RegErr      string
+	Pending     bool
+	WaitTimeout time.Duration
 }
 
 // Has reports whether brokerID is an embedded broker of this process.
@@ -59,6 +62,64 @@ func (v EmbeddedBrokerView) Has(brokerID string) bool {
 		}
 	}
 	return false
+}
+
+// SAAssignOutcome is the value-type result of gcpServiceDeps.EvaluateSAAssignment,
+// decoupling G3 from the unexported saAssignDenial type in sa_assign_gate.go.
+// When Allowed is false, StatusCode, Code, Message, Details, and ErrorText carry
+// the exact HTTP response and non-HTTP error text to emit.
+type SAAssignOutcome struct {
+	Allowed    bool
+	StatusCode int
+	Code       string
+	Message    string
+	Details    map[string]interface{}
+	ErrorText  string
+	// Err optionally carries the underlying hub-side error (e.g. *saAssignDenial)
+	// so staying hub callers using errors.As remain compatible.
+	Err error
+}
+
+// Error returns the non-HTTP error text for a denied assignment.
+func (o *SAAssignOutcome) Error() string {
+	if o == nil || o.Allowed {
+		return ""
+	}
+	if o.ErrorText != "" {
+		return o.ErrorText
+	}
+	if o.Message != "" {
+		return "service-account assignment denied: " + o.Message
+	}
+	return "service-account assignment denied: insufficient permissions"
+}
+
+// Unwrap returns the underlying error, if any, for errors.As / errors.Is.
+func (o *SAAssignOutcome) Unwrap() error {
+	if o == nil {
+		return nil
+	}
+	return o.Err
+}
+
+// Write renders a denied SAAssignOutcome via apierr.WriteError.
+func (o SAAssignOutcome) Write(w http.ResponseWriter) {
+	if o.Allowed {
+		return
+	}
+	if o.StatusCode == 0 {
+		code := o.Code
+		if code == "" {
+			code = ErrCodeIdentityAssignDenied
+		}
+		msg := o.Message
+		if msg == "" {
+			msg = "Insufficient permissions"
+		}
+		apierr.WriteError(w, http.StatusForbidden, code, msg, o.Details)
+		return
+	}
+	apierr.WriteError(w, o.StatusCode, o.Code, o.Message, o.Details)
 }
 
 // gcpAuthz is the narrow authorization decider consumed by gcpService:
@@ -101,9 +162,12 @@ type gcpServiceDeps interface {
 	InvalidateActAsCache(saEmail string)
 	HubSAEmail() string
 	SAAssignCheckMode() string
+	EvaluateSAAssignment(ctx context.Context, r *http.Request, sa *store.GCPServiceAccount, projectID, surface string) SAAssignOutcome
+	EvaluatePassthroughIdentity(ctx context.Context, r *http.Request, broker *store.RuntimeBroker, projectID, surface string) (allowed bool, denialMsg string)
 
 	// Broker & settings helpers staying in hub
 	EmbeddedBrokerSnapshot() EmbeddedBrokerView
+	WaitForEmbeddedBroker(ctx context.Context) EmbeddedBrokerView
 	HubAgentDefaults() opsettings.AgentDefaultsSettings
 	MatchProjectProviderBroker(ctx context.Context, providers []store.ProjectProvider, ref string) (string, *store.RuntimeBroker, error, bool)
 
