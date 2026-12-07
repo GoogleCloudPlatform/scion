@@ -1214,7 +1214,14 @@ function relevantKnownMentionSlugsKey(text: string, set: ReadonlySet<string>): s
     const atIndex = text.indexOf('@', cursor);
     if (atIndex < 0) break;
 
-    if (!isValidMentionStart(text, atIndex)) {
+    // Step backward over Markdown backtick delimiters so inline code-span
+    // mentions (e.g. `` `@slug` ``, `` ``@slug`` ``) are not rejected by
+    // `MENTION_NON_BOUNDARY_PREV_RE` (which excludes `` ` `` in rendered text).
+    let boundaryPos = atIndex;
+    while (boundaryPos > 0 && text.charCodeAt(boundaryPos - 1) === 0x60 /* '`' */) {
+      boundaryPos--;
+    }
+    if (!isValidMentionStart(text, boundaryPos)) {
       cursor = atIndex + 1;
       continue;
     }
