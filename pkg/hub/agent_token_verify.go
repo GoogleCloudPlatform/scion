@@ -132,17 +132,19 @@ func verifyAgentTokenCredential(ctx context.Context, cfg AuthConfig, log *slog.L
 // writeAgentTokenRefused for all causes except agentTokenCauseRefreshSuspended,
 // which returns 403 "agent is suspended".
 const (
-	agentTokenCauseRevoked            = "revoked"              // credential revoked
-	agentTokenCauseUnrecorded         = "unrecorded"           // credential not found in store
-	agentTokenCauseMissingJTI         = "missing_jti"          // token carries no jti claim
-	agentTokenCauseHeld               = "held"                 // agent held
-	agentTokenCauseInvalidSubject     = "invalid_subject"      // subject names no agent
-	agentTokenCauseInvalidToken       = "invalid_token"        // X-Scion-Agent-Token failed validation
-	agentTokenCauseHeaderNotValidated = "header_not_validated" // X-Scion-Agent-Token reached dev auth unvalidated
-	agentTokenCauseRefreshRevoked     = "refresh_revoked"      // token refresh found the credential revoked
-	agentTokenCauseRefreshUnrecorded  = "refresh_unrecorded"   // token refresh found no recorded credential
-	agentTokenCauseRefreshMissingJTI  = "refresh_missing_jti"  // token refresh received a token without jti
-	agentTokenCauseRefreshSuspended   = "refresh_suspended"    // token refresh refused because the agent is suspended
+	agentTokenCauseRevoked                           = "revoked"                              // credential revoked
+	agentTokenCauseUnrecorded                        = "unrecorded"                           // credential not found in store
+	agentTokenCauseMissingJTI                        = "missing_jti"                          // token carries no jti claim
+	agentTokenCauseHeld                              = "held"                                 // agent held
+	agentTokenCauseInvalidSubject                    = "invalid_subject"                      // subject names no agent
+	agentTokenCauseInvalidToken                      = "invalid_token"                        // X-Scion-Agent-Token failed validation
+	agentTokenCauseHeaderNotValidated                = "header_not_validated"                 // X-Scion-Agent-Token reached dev auth unvalidated
+	agentTokenCauseRefreshRevoked                    = "refresh_revoked"                      // token refresh found the credential revoked
+	agentTokenCauseRefreshUnrecorded                 = "refresh_unrecorded"                   // token refresh found no recorded credential
+	agentTokenCauseRefreshMissingJTI                 = "refresh_missing_jti"                  // token refresh received a token without jti
+	agentTokenCauseRefreshSuspended                  = "refresh_suspended"                    // token refresh refused because the agent is suspended
+	agentTokenCauseDelegationManageCredentialInvalid = "delegation_manage_credential_invalid" // delegation management found the agent credential invalid
+	agentTokenCauseConduitAgentGone                  = "conduit_agent_gone"                   // conduit handshake found the agent no longer exists
 )
 
 // agentTokenRefusedLogMessage is the message of the log line for a

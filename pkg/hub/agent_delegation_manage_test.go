@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -236,19 +237,40 @@ func TestAgentDelegationManagement_BoundAgentToken(t *testing.T) {
 		adtAssertAPIError(t, f.readGrant(t, noRow, f.agentA.ID, grant.ID), http.StatusUnauthorized, agentTokenRefusedCode)
 		adtAssertAPIError(t, f.revokeGrant(t, noRow, f.agentA.ID, grant.ID), http.StatusUnauthorized, agentTokenRefusedCode)
 
-		// An expired row: refused in the handler.
+		// An expired row: refused in the handler with the shared agent-token
+		// refusal response byte for byte, with the cause logged server-side only.
+		logs := &captureHandler{}
+		prevLogger := f.srv.authConfig.Logger
+		f.srv.authConfig.Logger = slog.New(logs)
+		t.Cleanup(func() { f.srv.authConfig.Logger = prevLogger })
+
 		expired, ac, err := f.srv.SignAgentToken(tokenGrant, stored.RunID)
 		require.NoError(t, err)
 		ac.ExpiresAt = time.Now().Add(-time.Minute)
 		require.NoError(t, f.store.CreateAgentCredential(ctx, ac))
-		adtAssertAPIError(t, f.readGrant(t, expired, f.agentA.ID, grant.ID), http.StatusUnauthorized, errCodeAgentCredentialInvalid)
+		expiredRec := f.readGrant(t, expired, f.agentA.ID, grant.ID)
+		want := httptest.NewRecorder()
+		writeAgentTokenRefused(want)
+		adtAssertAPIError(t, expiredRec, http.StatusUnauthorized, agentTokenRefusedCode)
+		assert.Equal(t, want.Body.Bytes(), expiredRec.Body.Bytes())
+		assert.Equal(t, agentTokenRefusedBody, expiredRec.Body.String())
+		assert.Equal(t, want.Header().Get("WWW-Authenticate"), expiredRec.Header().Get("WWW-Authenticate"))
+		assert.Equal(t, want.Header().Get("Content-Type"), expiredRec.Header().Get("Content-Type"))
+
+		recs := logs.records(agentTokenRefusedLogMessage)
+		require.Len(t, recs, 1)
+		assert.Equal(t, agentTokenCauseDelegationManageCredentialInvalid, recs[0].attrs["cause"])
+		assert.Equal(t, f.agentA.ID, recs[0].attrs["agent_id"])
+		assert.Equal(t, "expired", recs[0].attrs["reason"])
 
 		// A revoked row: refused by the agent token middleware.
 		revoked, ac, err := f.srv.SignAgentToken(tokenGrant, stored.RunID)
 		require.NoError(t, err)
 		require.NoError(t, f.store.CreateAgentCredential(ctx, ac))
 		require.NoError(t, f.store.RevokeAgentCredential(ctx, ac.ID, "test", "test"))
-		adtAssertAPIError(t, f.readGrant(t, revoked, f.agentA.ID, grant.ID), http.StatusUnauthorized, agentTokenRefusedCode)
+		revokedRec := f.readGrant(t, revoked, f.agentA.ID, grant.ID)
+		adtAssertAPIError(t, revokedRec, http.StatusUnauthorized, agentTokenRefusedCode)
+		assert.Equal(t, revokedRec.Body.Bytes(), expiredRec.Body.Bytes())
 
 		g, err := f.store.GetAgentDelegationGrant(ctx, grant.ID)
 		require.NoError(t, err)
