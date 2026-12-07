@@ -748,6 +748,7 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 					spec.Template = existingFirst.Template
 					spec.GithubToken = existingFirst.GithubToken
 					spec.AgentRole = existingFirst.AgentRole
+					spec.NoAuth = existingFirst.NoAuth
 					if existingFirst.UntrustedVars != nil {
 						spec.UntrustedVars = append([]string(nil), existingFirst.UntrustedVars...)
 					}
@@ -790,6 +791,7 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 						spec.Template = ""
 						spec.GithubToken = ""
 						spec.AgentRole = ""
+						spec.NoAuth = false
 					}
 				}
 				if flags.Changed("template") {

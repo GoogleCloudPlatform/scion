@@ -355,4 +355,59 @@ describe('scion-trigger-action-editor', () => {
     const role3 = el.shadowRoot?.querySelector('[data-action-effective-role="3"]');
     expect(role3).toBeNull();
   });
+
+  it('clears agentRoleSource and dispatch fields when switching message offline away from start (R4)', async () => {
+    const el = document.createElement('scion-trigger-action-editor') as ScionTriggerActionEditor;
+    let latest: TriggerActionSpec[] = [];
+    el.addEventListener('actions-changed', (e: Event) => {
+      latest = (e as CustomEvent<{ actions: TriggerActionSpec[] }>).detail.actions;
+    });
+    const baseStartAction: TriggerActionSpec = {
+      type: 'message',
+      agentName: 'triage-agent',
+      message: 'Handle event',
+      offline: 'start',
+      template: 'triage-worker',
+      githubToken: 'user_preferred',
+      agentRole: 'baseline',
+      agentRoleSource: 'ladder',
+      noAuth: false,
+    };
+    el.actions = [baseStartAction];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const offlineSelect = el.shadowRoot?.querySelector(
+      '[data-action-offline="0"]'
+    ) as HTMLSelectElement;
+    expect(offlineSelect).toBeTruthy();
+
+    // Switch start -> queue
+    offlineSelect.value = 'queue';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].offline).toBe('queue');
+    expect(latest[0].template).toBeUndefined();
+    expect(latest[0].githubToken).toBeUndefined();
+    expect(latest[0].agentRole).toBeUndefined();
+    expect(latest[0].agentRoleSource).toBeUndefined();
+    expect(latest[0].noAuth).toBeUndefined();
+
+    // Reset to start and switch start -> skip
+    el.actions = [baseStartAction];
+    await el.updateComplete;
+    offlineSelect.value = 'skip';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].offline).toBe('skip');
+    expect(latest[0].template).toBeUndefined();
+    expect(latest[0].githubToken).toBeUndefined();
+    expect(latest[0].agentRole).toBeUndefined();
+    expect(latest[0].agentRoleSource).toBeUndefined();
+    expect(latest[0].noAuth).toBeUndefined();
+  });
 });

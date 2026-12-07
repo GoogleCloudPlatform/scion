@@ -183,11 +183,11 @@ func (c serverTriggerCore) NotifyFireOutcome(ctx context.Context, tr *store.Trig
 	c.srv.notifyTriggerFire(ctx, tr, fire, outcome)
 }
 
-func (c serverTriggerCore) PreFireRefusal(ctx context.Context, tr *store.Trigger, actionType string, ev *hubfire.FireEvent) (string, string, bool) {
+func (c serverTriggerCore) PreFireRefusal(ctx context.Context, tr *store.Trigger, act store.TriggerAction, ev *hubfire.FireEvent) (string, string, bool) {
 	if c.srv == nil || tr == nil || ev == nil {
 		return "", "", false
 	}
-	if !trigger.ActionSubjectToPreFireGuards(actionType) {
+	if !trigger.ActionSubjectToPreFireGuards(act) {
 		return "", "", false
 	}
 	if refusal, auditReason := c.srv.githubBotSenderRefusal(ctx, ev); refusal != nil {
@@ -371,7 +371,7 @@ func (s *Server) checkTriggerFireLimits(ctx context.Context, req hubfire.FireReq
 		}
 	}
 
-	if req.ActionType != store.TriggerActionDispatchAgent {
+	if !trigger.ActionIsDispatchClass(store.TriggerAction{Type: req.ActionType, Payload: req.Payload}) {
 		return "", nil
 	}
 
@@ -625,8 +625,8 @@ func (c serverTriggerCore) Experiment(name string) bool {
 	return c.srv.experimentEnabled(name)
 }
 
-func (s *Server) preFireRefusal(ctx context.Context, triggerID, actionType string, ev *hubfire.FireEvent) (string, string, bool) {
-	return (serverTriggerCore{srv: s}).PreFireRefusal(ctx, &store.Trigger{ID: triggerID}, actionType, ev)
+func (s *Server) preFireRefusal(ctx context.Context, triggerID string, act store.TriggerAction, ev *hubfire.FireEvent) (string, string, bool) {
+	return (serverTriggerCore{srv: s}).PreFireRefusal(ctx, &store.Trigger{ID: triggerID}, act, ev)
 }
 
 func (c serverTriggerCore) OnEventEvaluated(ctx context.Context, ev *store.TriggerEvent, outcome trigger.EventEvaluationOutcome, attempts int) {

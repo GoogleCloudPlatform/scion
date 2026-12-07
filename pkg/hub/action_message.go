@@ -118,6 +118,9 @@ func (a *messageAction) authorizeOfflineStart(
 	dispatchReq.Payload = string(rawDispatch)
 
 	dispatchAct := &dispatchAgentAction{srv: a.srv}
+	if preRefusal, preErr := dispatchAct.Preauthorize(ctx, dispatchReq); preErr != nil || preRefusal != nil {
+		return nil, preRefusal, preErr
+	}
 	authorized, refusal, err := dispatchAct.Authorize(ctx, dispatchReq, auth, identity)
 	if err != nil || refusal != nil {
 		return nil, refusal, err

@@ -178,7 +178,7 @@ func TestTriggerOfflineStart_Oracle_B_SuspendedTargetUnchanged(t *testing.T) {
 			defer close(doneWatch)
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
-				if f.client.startCalled {
+				if f.client.StartCalled() {
 					_ = f.sched.store.UpdateAgentStatus(ctx, suspTarget.ID, store.AgentStatusUpdate{
 						Phase:    string(state.PhaseRunning),
 						Activity: string(state.ActivityIdle),
@@ -899,4 +899,499 @@ func TestTriggerOfflineStart_Oracle_C2_ChatSourceAcceptedAndNonReplayWebhookRefu
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), "source_not_replay_protected")
 	})
+}
+
+// TestTriggerOfflineStart_Oracle_R2_WebhookDowngradeRefusedWith409 verifies R2:
+// downgrading a replay-protected webhook endpoint's signatureMode to a
+// non-replay-protected mode while an active message+offline:start trigger
+// depends on it returns 409 replay_protected_triggers_exist. Pausing the
+// trigger allows the downgrade; attempting to resume it then fails with 400
+// source_not_replay_protected.
+func TestTriggerOfflineStart_Oracle_R2_WebhookDowngradeRefusedWith409(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-r2")
+	ctx := context.Background()
+	r2Role, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          api.NewUUID(),
+		Name:        "r2-ep-admin-" + api.NewUUID()[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"webhook_endpoint.update", "trigger.update"},
+	})
+	require.NoError(t, err)
+	_, err = f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: r2Role.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      f.sched.creator.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.sched.proj.ID,
+	})
+	require.NoError(t, err)
+	userCtx := f.userAuth(t, f.sched.creator)
+	ep := f.createEndpoint(t, userCtx, "offline-start-r2-ep")
+
+	stoppedTarget := seedOfflineStartTargetAgent(t, f, "r2-worker", state.PhaseStopped)
+
+	rec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "offline-start-r2-trig",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Handle event",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+			},
+		})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var tr TriggerResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+	// Attempt to downgrade signatureMode while trigger is active -> 409.
+	patchRec := f.doJSON(t, userCtx, http.MethodPatch,
+		fmt.Sprintf("/api/v1/projects/%s/webhook-endpoints/%s", f.sched.proj.ID, ep.ID),
+		map[string]any{"signatureMode": store.WebhookSignatureModeGitHubV1})
+	require.Equal(t, http.StatusConflict, patchRec.Code, patchRec.Body.String())
+	assert.Contains(t, patchRec.Body.String(), "replay_protected_triggers_exist")
+
+	// Pause the trigger -> downgrade must now succeed.
+	pauseRec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.sched.proj.ID, tr.ID),
+		nil)
+	require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+
+	patchRec2 := f.doJSON(t, userCtx, http.MethodPatch,
+		fmt.Sprintf("/api/v1/projects/%s/webhook-endpoints/%s", f.sched.proj.ID, ep.ID),
+		map[string]any{"signatureMode": store.WebhookSignatureModeGitHubV1})
+	require.Equal(t, http.StatusOK, patchRec2.Code, patchRec2.Body.String())
+
+	// Attempting to resume the trigger on the downgraded endpoint -> 400 source_not_replay_protected.
+	resumeRec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.sched.proj.ID, tr.ID),
+		nil)
+	require.Equal(t, http.StatusBadRequest, resumeRec.Code, resumeRec.Body.String())
+	assert.Contains(t, resumeRec.Body.String(), "source_not_replay_protected")
+}
+
+// TestTriggerOfflineStart_Oracle_R3_GitHubOwnAppBotSenderRefused verifies R3:
+// an own-App bot sender event on a GitHub trigger with message+offline:start
+// is refused by the action-keyed PreFireRefusal / githubBotSenderRefusal guard
+// with 0 agents created and the exact same audited refusal outcome as
+// dispatch_agent.
+func TestTriggerOfflineStart_Oracle_R3_GitHubOwnAppBotSenderRefused(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-r3")
+	ctx := context.Background()
+	userCtx := f.userAuth(t, f.sched.creator)
+
+	// Enable hub.triggers and hub.github_triggers and configure own GitHub App identity.
+	var active []experiments.Experiment
+	for _, e := range f.sched.srv.experimentRegistry().All() {
+		if e.Name == experiments.Triggers || e.Name == experiments.GitHubTriggers {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	f.sched.srv.experiments = reg
+
+	f.sched.srv.config.GitHubAppConfig.AppID = 778899
+	f.sched.srv.config.GitHubAppConfig.AppSlug = "scion-bot"
+	f.sched.srv.config.GitHubAppConfig.WebhooksEnabled = true
+
+	const instID int64 = 8301
+	createAssocInstallation(t, f.sched.store, instID, "acme", "acme/widgets")
+	admin := createAssocAdmin(t, f.sched.store, "r3-admin")
+	proj, err := f.sched.store.GetProject(ctx, f.sched.proj.ID)
+	require.NoError(t, err)
+	const remote = "https://github.com/acme/widgets"
+	proj.GitRemote = remote
+	instCopy := instID
+	proj.GitHubInstallationID = &instCopy
+	proj.GitHubAppStatus = &store.GitHubAppProjectStatus{
+		State:       store.GitHubAppStateOK,
+		LastChecked: time.Now().UTC(),
+	}
+	require.NoError(t, f.sched.store.UpdateProject(ctx, proj))
+	setAdminBinding(t, f.sched.store, proj, instID, "github.com/acme/widgets", admin.ID)
+	f.sched.srv.invalidateGitHubAssociation(proj.ID)
+
+	stoppedTarget := seedOfflineStartTargetAgent(t, f, "r3-stopped-worker", state.PhaseStopped)
+
+	rec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "gh-offline-start-bot-guard",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub, ID: ""},
+			Match:  &TriggerMatchSpec{Types: []string{"github.issue_comment.created"}},
+			Action: TriggerActionSpec{
+				Type:        store.TriggerActionMessage,
+				AgentID:     stoppedTarget.ID,
+				Message:     "Handle issue comment",
+				Offline:     MessageOfflineStart,
+				Template:    "triage-worker",
+				GithubToken: DispatchAgentGitHubTokenInstallation,
+			},
+		})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var tr TriggerResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+	// Enqueue a GitHub event authored by the Hub's own GitHub App bot.
+	evID := api.NewUUID()
+	now := time.Now().UTC().Truncate(time.Second)
+	ev := &store.TriggerEvent{
+		ID:           evID,
+		ProjectID:    f.sched.proj.ID,
+		SourceKind:   store.TriggerSourceKindGitHub,
+		SourceID:     "8301",
+		Type:         "github.issue_comment.created",
+		Subject:      "github:acme/widgets#42",
+		DedupKey:     "gh-deliv-r3-1",
+		BodySHA256:   "sha-r3-1",
+		Payload:      `{"action":"created"}`,
+		PayloadBytes: 20,
+		Attributes: map[string]string{
+			"sender_type":          "Bot",
+			"sender":               "scion-bot[bot]",
+			"performed_via_app_id": "778899",
+		},
+		OccurredAt: now,
+		ReceivedAt: now,
+	}
+	require.NoError(t, f.sched.store.CreateTriggerEvent(ctx, ev))
+	rawQPayload, err := json.Marshal(trigger.EventQueuePayload{
+		Version: trigger.EventQueuePayloadVersion,
+		EventID: ev.ID,
+	})
+	require.NoError(t, err)
+	dqStore, ok := f.sched.store.(store.DurableQueueStore)
+	require.True(t, ok)
+	_, err = dqStore.EnqueueDurableItem(ctx, nil, store.DurableQueueRow{
+		Kind:          trigger.EventQueueKind,
+		DedupKey:      ev.ID,
+		ProjectID:     f.sched.proj.ID,
+		Payload:       rawQPayload,
+		CreatedAt:     now,
+		NotBefore:     now,
+		NextAttemptAt: now,
+	})
+	require.NoError(t, err)
+
+	f.client.mu.Lock()
+	beforeCreates := len(f.client.calls)
+	f.client.mu.Unlock()
+
+	f.drainOneTriggerEvent(t)
+
+	f.client.mu.Lock()
+	afterCreates := len(f.client.calls)
+	f.client.mu.Unlock()
+	assert.Equal(t, beforeCreates, afterCreates, "own-App bot sender must create zero agents")
+
+	fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+	require.Len(t, fires, 1)
+	assert.Equal(t, store.TriggerFireStatusRefused, fires[0].Status)
+	assert.Equal(t, "github own app event", fires[0].Error)
+	assert.Empty(t, fires[0].DeliveredVia)
+}
+
+// TestTriggerOfflineStart_Oracle_SkipModeConcurrentStartsOneAgent verifies
+// skip-mode concurrency for message+offline:start: two concurrent events on the
+// same subject with subject_mode=skip serialize via persistent subject claims
+// so exactly one agent is created and the second fire is skipped (subject busy).
+func TestTriggerOfflineStart_Oracle_SkipModeConcurrentStartsOneAgent(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-skip-conc")
+	userCtx := f.userAuth(t, f.sched.creator)
+	ep := f.createEndpoint(t, userCtx, "offline-start-skip-conc-ep")
+
+	stoppedTarget := seedOfflineStartTargetAgent(t, f, "skip-conc-worker", state.PhaseStopped)
+
+	rec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "offline-start-skip-conc",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Subject: &TriggerSubjectSpec{
+				Mode: store.TriggerSubjectModeSkip,
+			},
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Skip-mode concurrent event",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+			},
+		})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var tr TriggerResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+	const subj = "chat:conv-skip-conc-1"
+	h1 := f.postSignedWebhook(t, ep, "deliv-skip-1", "received", subj, []byte(`{"seq":1}`))
+	require.Equal(t, http.StatusAccepted, h1.Code, h1.Body.String())
+	h2 := f.postSignedWebhook(t, ep, "deliv-skip-2", "received", subj, []byte(`{"seq":2}`))
+	require.Equal(t, http.StatusAccepted, h2.Code, h2.Body.String())
+
+	ctx := context.Background()
+	q := f.sched.srv.TriggerEventQueue()
+	require.NotNil(t, q)
+	dqStore, ok := f.sched.store.(store.DurableQueueStore)
+	require.True(t, ok)
+
+	tDisp1, err := f.sched.srv.newTriggerDispatcher(q)
+	require.NoError(t, err)
+	tDisp2, err := f.sched.srv.newTriggerDispatcher(q)
+	require.NoError(t, err)
+
+	nowClaim := time.Now().UTC()
+	items, err := dqStore.ClaimDurableItems(
+		ctx,
+		trigger.EventQueueKind,
+		"oracle-skip-conc",
+		nowClaim,
+		nowClaim.Add(time.Minute),
+		2,
+		0,
+	)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+
+	f.client.mu.Lock()
+	beforeCreates := len(f.client.calls)
+	f.client.mu.Unlock()
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i, it := range items {
+		wg.Add(1)
+		disp := tDisp1
+		if i == 1 {
+			disp = tDisp2
+		}
+		go func(d *trigger.Dispatcher, qItem store.DurableQueueRow) {
+			defer wg.Done()
+			<-start
+			_ = d.HandleItem(ctx, durablequeue.Item{
+				Seq:      qItem.Seq,
+				Kind:     qItem.Kind,
+				Payload:  qItem.Payload,
+				DedupKey: qItem.DedupKey,
+				Attempts: qItem.Attempts,
+			}, nil)
+		}(disp, it)
+	}
+	close(start)
+	wg.Wait()
+
+	f.client.mu.Lock()
+	newCalls := append([]*RemoteCreateAgentRequest(nil), f.client.calls[beforeCreates:]...)
+	f.client.mu.Unlock()
+	require.Len(t, newCalls, 1, "two concurrent skip-mode events on same subject must start exactly one agent")
+
+	fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+	require.Len(t, fires, 2)
+	var firedCount, skippedCount int
+	for _, fr := range fires {
+		switch fr.Status {
+		case store.TriggerFireStatusFired:
+			firedCount++
+			assert.Equal(t, store.TriggerFireDeliveredViaDispatchAgent, fr.DeliveredVia)
+		case store.TriggerFireStatusSkipped:
+			skippedCount++
+			assert.Equal(t, trigger.ErrFireSubjectBusy, fr.Error)
+		default:
+			t.Fatalf("unexpected fire status %q (error=%q)", fr.Status, fr.Error)
+		}
+	}
+	assert.Equal(t, 1, firedCount, "exactly one fire must succeed")
+	assert.Equal(t, 1, skippedCount, "second concurrent fire must be skipped as subject busy")
+}
+
+// TestTriggerOfflineStart_Oracle_O1_AuthoringRefusedWithoutAgentCreate verifies O1:
+// a caller holding trigger.create/update + agent.message but NOT agent.create
+// is refused across create, update, and resume for message+offline:start.
+func TestTriggerOfflineStart_Oracle_O1_AuthoringRefusedWithoutAgentCreate(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-o1")
+	ctx := context.Background()
+	ownerCtx := f.userAuth(t, f.sched.creator)
+	ep := f.createEndpoint(t, ownerCtx, "offline-start-o1-ep")
+	stoppedTarget := seedOfflineStartTargetAgent(t, f, "o1-worker", state.PhaseStopped)
+
+	// Create a non-owner user with trigger + message permissions, but NO agent.create.
+	limitedUser := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "limited-o1@example.com",
+		DisplayName: "Limited O1 User",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, f.sched.store.CreateUser(ctx, limitedUser))
+	limitedRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:        api.NewUUID(),
+		Name:      "trigger-msg-no-agent-create-" + api.NewUUID()[:8],
+		ScopeType: store.RoleScopeProject,
+		Permissions: []string{
+			"project.read",
+			"webhook_endpoint.read",
+			"trigger.read",
+			"trigger.create",
+			"trigger.update",
+			"agent.read",
+			"agent.message",
+		},
+	})
+	require.NoError(t, err)
+	_, err = f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: limitedRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      limitedUser.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.sched.proj.ID,
+	})
+	require.NoError(t, err)
+	limitedCtx := f.userAuth(t, limitedUser)
+
+	// (1) CREATE with offline=start -> 403 Forbidden.
+	createRec := f.doJSON(t, limitedCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "o1-create-offline-start",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Should be refused on create",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+			},
+		})
+	assert.Equal(t, http.StatusForbidden, createRec.Code, createRec.Body.String())
+
+	// (2) UPDATE an existing offline=skip trigger to offline=start -> 403 Forbidden.
+	skipRec := f.doJSON(t, limitedCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "o1-skip-then-upgrade",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Action: TriggerActionSpec{
+				Type:    store.TriggerActionMessage,
+				AgentID: stoppedTarget.ID,
+				Message: "Initially skip",
+				Offline: MessageOfflineSkip,
+			},
+		})
+	require.Equal(t, http.StatusCreated, skipRec.Code, skipRec.Body.String())
+	var skipTrig TriggerResponse
+	require.NoError(t, json.Unmarshal(skipRec.Body.Bytes(), &skipTrig))
+
+	updateRec := f.doJSON(t, limitedCtx, http.MethodPatch,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.sched.proj.ID, skipTrig.ID),
+		UpdateTriggerRequest{
+			Action: &TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Upgrade to start",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+			},
+		})
+	assert.Equal(t, http.StatusForbidden, updateRec.Code, updateRec.Body.String())
+
+	// (3) RESUME a paused offline=start trigger (created by owner) -> 403 Forbidden.
+	ownerTrigRec := f.doJSON(t, ownerCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "o1-owner-offline-start",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Owner created",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+			},
+		})
+	require.Equal(t, http.StatusCreated, ownerTrigRec.Code, ownerTrigRec.Body.String())
+	var ownerTrig TriggerResponse
+	require.NoError(t, json.Unmarshal(ownerTrigRec.Body.Bytes(), &ownerTrig))
+
+	pauseRec := f.doJSON(t, limitedCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s/pause", f.sched.proj.ID, ownerTrig.ID),
+		nil)
+	require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+
+	resumeRec := f.doJSON(t, limitedCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers/%s/resume", f.sched.proj.ID, ownerTrig.ID),
+		nil)
+	assert.Equal(t, http.StatusForbidden, resumeRec.Code, resumeRec.Body.String())
+}
+
+// TestTriggerOfflineStart_Oracle_O2_ReuseModeFailureReleasesSubjectClaim verifies O2:
+// when a reuse-mode message+offline:start fire fails after acquiring the
+// subject claim (e.g. template render error inside fireTriggerDispatchAgent),
+// the subject claim is released so a subsequent event on the same subject can
+// proceed instead of stalling on an orphaned unbound claim.
+func TestTriggerOfflineStart_Oracle_O2_ReuseModeFailureReleasesSubjectClaim(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-o2")
+	ctx := context.Background()
+	userCtx := f.userAuth(t, f.sched.creator)
+	ep := f.createEndpoint(t, userCtx, "offline-start-o2-ep")
+
+	stoppedTarget := seedOfflineStartTargetAgent(t, f, "o2-worker", state.PhaseStopped)
+
+	// Template uses ${event.payload.req_field}; event 1 omits it so template render
+	// refuses AFTER claims.Claim is acquired inside fireTriggerDispatchAgent.
+	rec := f.doJSON(t, userCtx, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+		CreateTriggerRequest{
+			Name:   "offline-start-o2-reuse",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Subject: &TriggerSubjectSpec{
+				Mode: store.TriggerSubjectModeReuse,
+			},
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionMessage,
+				AgentID:  stoppedTarget.ID,
+				Message:  "Handle ${event.payload.req_field}",
+				Offline:  MessageOfflineStart,
+				Template: "triage-worker",
+			},
+		})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var tr TriggerResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+	const subj = "chat:conv-o2-1"
+
+	// Event 1: missing req_field -> refused after claim acquisition -> claim must be released.
+	h1 := f.postSignedWebhook(t, ep, "deliv-o2-1", "received", subj, []byte(`{}`))
+	require.Equal(t, http.StatusAccepted, h1.Code, h1.Body.String())
+	f.drainOneTriggerEvent(t)
+
+	// Verify no active subject claim remains after the refused fire.
+	claim, err := f.sched.store.GetActiveTriggerSubjectClaim(ctx, tr.ID, 0, subj)
+	if err != nil {
+		require.ErrorIs(t, err, store.ErrNotFound, "unexpected error looking up subject claim")
+	}
+	assert.Nil(t, claim, "refused/failed reuse-mode offline:start must release its subject claim")
+
+	// Event 2: includes req_field -> must succeed and start one agent (not deferred on orphaned claim).
+	f.client.mu.Lock()
+	beforeCreates := len(f.client.calls)
+	f.client.mu.Unlock()
+
+	h2 := f.postSignedWebhook(t, ep, "deliv-o2-2", "received", subj, []byte(`{"req_field":"ok"}`))
+	require.Equal(t, http.StatusAccepted, h2.Code, h2.Body.String())
+	f.drainOneTriggerEvent(t)
+
+	f.client.mu.Lock()
+	newCalls := append([]*RemoteCreateAgentRequest(nil), f.client.calls[beforeCreates:]...)
+	f.client.mu.Unlock()
+	require.Len(t, newCalls, 1, "subsequent event on same subject must proceed after claim release")
 }

@@ -419,6 +419,7 @@ export class ScionTriggerActionEditor extends LitElement {
                 delete copy.template;
                 delete copy.githubToken;
                 delete copy.agentRole;
+                delete copy.agentRoleSource;
                 delete copy.noAuth;
                 return copy;
               });
@@ -439,6 +440,7 @@ export class ScionTriggerActionEditor extends LitElement {
                 delete copy.template;
                 delete copy.githubToken;
                 delete copy.agentRole;
+                delete copy.agentRoleSource;
                 delete copy.noAuth;
                 return copy;
               });

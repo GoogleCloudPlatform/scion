@@ -51,49 +51,40 @@ func triggerActions(tr store.Trigger) ([]store.TriggerAction, error) {
 	return trigger.Actions(tr)
 }
 
-func actionRequiresReplayProtection(actionType string) bool {
-	return actionType == store.TriggerActionDispatchAgent || actionType == store.TriggerActionExec
+func actionRequiresReplayProtection(a store.TriggerAction) bool {
+	return trigger.ActionRequiresReplayProtection(a)
 }
 
-func actionIsOfflineStartMessage(a store.TriggerAction) bool {
-	if a.Type != store.TriggerActionMessage || a.Payload == "" {
+func actionSpecIsDispatchClass(s TriggerActionSpec) bool {
+	switch strings.TrimSpace(s.Type) {
+	case store.TriggerActionDispatchAgent:
+		return true
+	case store.TriggerActionMessage:
+		return strings.TrimSpace(s.Offline) == MessageOfflineStart
+	default:
 		return false
 	}
-	var p struct {
-		Offline string `json:"offline"`
-	}
-	return json.Unmarshal([]byte(a.Payload), &p) == nil && p.Offline == MessageOfflineStart
 }
 
-func actionSpecIsOfflineStartMessage(s TriggerActionSpec) bool {
-	return strings.TrimSpace(s.Type) == store.TriggerActionMessage && strings.TrimSpace(s.Offline) == MessageOfflineStart
+func actionSpecsHaveDispatchClass(specs []TriggerActionSpec) bool {
+	for _, s := range specs {
+		if actionSpecIsDispatchClass(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func actionsRequireReplayProtection(actions []store.TriggerAction) bool {
-	for _, a := range actions {
-		if actionRequiresReplayProtection(a.Type) || actionIsOfflineStartMessage(a) {
-			return true
-		}
-	}
-	return false
+	return trigger.ActionsRequireReplayProtection(actions)
 }
 
 func actionsHasReusableAction(actions []store.TriggerAction) bool {
-	for _, a := range actions {
-		if a.Type == store.TriggerActionDispatchAgent || actionIsOfflineStartMessage(a) {
-			return true
-		}
-	}
-	return false
+	return trigger.ActionsHaveDispatchClass(actions)
 }
 
 func actionSpecsHasReusableAction(specs []TriggerActionSpec) bool {
-	for _, s := range specs {
-		if strings.TrimSpace(s.Type) == store.TriggerActionDispatchAgent || actionSpecIsOfflineStartMessage(s) {
-			return true
-		}
-	}
-	return false
+	return actionSpecsHaveDispatchClass(specs)
 }
 
 func actionsHasType(actions []store.TriggerAction, actionType string) bool {

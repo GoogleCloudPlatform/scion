@@ -194,10 +194,11 @@ func (a *providerFireAction) Preauthorize(ctx context.Context, req hubfire.FireR
 	if req.Event != nil && req.Event.Attributes["stale"] == "true" {
 		return &FireRefusal{Reason: "stale event"}, nil
 	}
-	if a.subjectToPreFireGuards && !trigger.ActionSubjectToPreFireGuards(a.Type()) {
+	act := store.TriggerAction{Type: a.Type(), Payload: req.Payload}
+	if a.subjectToPreFireGuards && !trigger.ActionSubjectToPreFireGuards(act) {
 		return &FireRefusal{Reason: refusedText}, nil
 	}
-	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, a.Type(), req.Event); refused {
+	if reason, _, refused := a.srv.preFireRefusal(ctx, req.Authority.DefinitionID, act, req.Event); refused {
 		return &FireRefusal{Reason: reason}, nil
 	}
 	return nil, nil

@@ -1160,22 +1160,43 @@ func (s *Server) updateWebhookEndpoint(w http.ResponseWriter, r *http.Request, p
 			next.BoundLifetime = effectiveLifetime
 		}
 
-		// Stage 2 §7.3: refuse any PATCH that would leave the endpoint without
-		// replay protection while active agent-creating / command-executing
-		// triggers depend on it.
+		// Stage 2 §7.3 & ptone/scion#10795: refuse any PATCH that would leave the
+		// endpoint without replay protection while active agent-creating /
+		// command-executing triggers (including message with offline="start")
+		// depend on it.
 		if !trigger.SourceReplayProtected(store.TriggerSourceKindWebhook, &next) {
-			activeProtected, cErr := tx.CountTriggers(ctx, store.TriggerFilter{
-				ProjectID:   projectID,
-				SourceKind:  store.TriggerSourceKindWebhook,
-				SourceID:    ep.ID,
-				Status:      store.TriggerStatusActive,
-				ActionTypes: []string{store.TriggerActionDispatchAgent, store.TriggerActionExec},
-			})
-			if cErr != nil {
-				return cErr
-			}
-			if activeProtected > 0 {
-				return errReplayProtectedTriggersExist
+			cursor := ""
+			for {
+				page, lErr := tx.ListTriggers(ctx, store.TriggerFilter{
+					ProjectID:  projectID,
+					SourceKind: store.TriggerSourceKindWebhook,
+					SourceID:   ep.ID,
+					Status:     store.TriggerStatusActive,
+				}, store.ListOptions{
+					Limit:          200,
+					Cursor:         cursor,
+					SkipTotalCount: true,
+				})
+				if lErr != nil {
+					return lErr
+				}
+				if page == nil {
+					break
+				}
+				for i := range page.Items {
+					acts, aErr := triggerActions(page.Items[i])
+					if aErr != nil {
+						// Fail closed on corrupt action arrays.
+						return errReplayProtectedTriggersExist
+					}
+					if actionsRequireReplayProtection(acts) {
+						return errReplayProtectedTriggersExist
+					}
+				}
+				if page.NextCursor == "" || len(page.Items) == 0 {
+					break
+				}
+				cursor = page.NextCursor
 			}
 		}
 

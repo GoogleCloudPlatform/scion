@@ -226,7 +226,7 @@ func validateGitHubTriggerSourceChangeWithoutActions(
 ) bool {
 	if oldSourceKind != store.TriggerSourceKindGitHub &&
 		tr.SourceKind == store.TriggerSourceKindGitHub &&
-		actionsHasType(oldActions, store.TriggerActionDispatchAgent) {
+		trigger.ActionsHaveDispatchClass(oldActions) {
 		writeError(w, http.StatusBadRequest, "github_token_required",
 			"set action.githubToken explicitly to installation or user_preferred when changing a dispatch_agent trigger source to github without an action payload",
 			map[string]any{"field": "action.githubToken"})

@@ -785,7 +785,7 @@ func TestProviderFireAction_PreauthorizeFailsClosedWhenPreFireGuardPolicyUnregis
 	ctx := context.Background()
 
 	const kind = "test.unregistered_prefire_guard"
-	require.False(t, trigger.ActionSubjectToPreFireGuards(kind), "precondition: kind must not be registered")
+	require.False(t, trigger.ActionSubjectToPreFireGuards(store.TriggerAction{Type: kind}), "precondition: kind must not be registered")
 
 	action := &providerFireAction{
 		srv:                    f.srv,

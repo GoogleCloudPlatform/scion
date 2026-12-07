@@ -1017,7 +1017,7 @@ func previewCandidateSubject(
 	// the first action (index 0) or first dispatch_agent action.
 	actionIdx := 0
 	for i, a := range actions {
-		if a.Type == store.TriggerActionDispatchAgent {
+		if ActionIsDispatchClass(a) {
 			actionIdx = i
 			break
 		}
@@ -1050,7 +1050,7 @@ func previewCandidateSubject(
 	}
 	if !live && deps.Store != nil {
 		includeFiring := true
-		if actionIdx < len(actions) && actions[actionIdx].Type == store.TriggerActionDispatchAgent {
+		if actionIdx < len(actions) && ActionIsDispatchClass(actions[actionIdx]) {
 			includeFiring = false
 		}
 		if hasLiveFire, err := deps.Store.HasLiveTriggerFireForSubjectExcluding(ctx, tr.ID, actionIdx, fireSubject, "", includeFiring, now); err == nil && hasLiveFire {
@@ -1084,7 +1084,7 @@ func previewCandidateActions(
 	out := make([]CandidateActionTrace, 0, len(actions))
 	for actionIdx, act := range actions {
 		// Stale event pre-fire guard (Stage 3 §4.4).
-		if ActionSubjectToPreFireGuards(act.Type) && baseEvent.Attributes["stale"] == "true" {
+		if ActionSubjectToPreFireGuards(act) && baseEvent.Attributes["stale"] == "true" {
 			replayProtected, rpErr := checkEventSourceReplayProtected(ctx, deps.Store, storedEv, webhookEPChecked, webhookEP)
 			if rpErr == nil && replayProtected {
 				out = append(out, CandidateActionTrace{
@@ -1099,7 +1099,7 @@ func previewCandidateActions(
 		}
 
 		// Source-specific pre-fire refusal guard (e.g. GitHub own-App bot guard).
-		if ActionSubjectToPreFireGuards(act.Type) && deps.PreFireRefuser == nil {
+		if ActionSubjectToPreFireGuards(act) && deps.PreFireRefuser == nil {
 			// O5: missing PreFireRefuser in dry run yields "unknown", never "ok".
 			out = append(out, CandidateActionTrace{
 				Index:     actionIdx,
@@ -1111,7 +1111,7 @@ func previewCandidateActions(
 			continue
 		}
 		if deps.PreFireRefuser != nil {
-			if reason, _, refused := deps.PreFireRefuser.PreFireRefusal(ctx, tr, act.Type, baseEvent); refused {
+			if reason, _, refused := deps.PreFireRefuser.PreFireRefusal(ctx, tr, act, baseEvent); refused {
 				out = append(out, CandidateActionTrace{
 					Index:     actionIdx,
 					Type:      act.Type,

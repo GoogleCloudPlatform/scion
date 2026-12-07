@@ -567,13 +567,7 @@ func (l dryRunLimitsPreviewer) PreviewLimits(
 		}
 	}
 
-	hasDispatch := false
-	for _, a := range actions {
-		if a.Type == store.TriggerActionDispatchAgent {
-			hasDispatch = true
-			break
-		}
-	}
+	hasDispatch := trigger.ActionsHaveDispatchClass(actions)
 	if hasDispatch {
 		out.Concurrency = trigger.LimitPreviewOK
 		maxConc := triggerMaxConcurrentDispatches(&hubfire.FireTriggerRef{

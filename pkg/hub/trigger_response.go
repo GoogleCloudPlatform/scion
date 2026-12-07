@@ -589,7 +589,7 @@ func buildTriggerResponse(rev *execRevealer, tr store.Trigger) TriggerResponse {
 	respActions := make([]TriggerActionSpec, len(normActions))
 	for i, a := range normActions {
 		spec := buildTriggerActionSpec(rev, a.Type, a.Payload)
-		if spec.Type == store.TriggerActionDispatchAgent {
+		if actionSpecIsDispatchClass(spec) {
 			// Condition A (ptone/scion#9837): the Hub is the single source of
 			// truth for githubToken normalization; GET/LIST/POST/PATCH/resume
 			// return the effective token so clients echo verbatim.

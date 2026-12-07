@@ -856,7 +856,7 @@ func (s *Server) validateTriggerCreateProposalSubmission(w http.ResponseWriter, 
 	if !validateTriggerActionSpecsSubmissionOnly(w, actionSpecs) {
 		return false
 	}
-	if err := validateTriggerLimits(actionSpecsHasType(actionSpecs, store.TriggerActionDispatchAgent), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
+	if err := validateTriggerLimits(actionSpecsHaveDispatchClass(actionSpecs), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
 		ValidationError(w, err.Error(), nil)
 		return false
 	}
@@ -975,9 +975,9 @@ func (s *Server) validateTriggerUpdateProposalSubmission(w http.ResponseWriter, 
 		}
 		hasDispatch := false
 		if updatingActions {
-			hasDispatch = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
+			hasDispatch = actionSpecsHaveDispatchClass(reqActionSpecs)
 		} else if oldActs, err := triggerActions(*tr); err == nil {
-			hasDispatch = actionsHasType(oldActs, store.TriggerActionDispatchAgent)
+			hasDispatch = trigger.ActionsHaveDispatchClass(oldActs)
 		}
 		if err := validateTriggerLimits(hasDispatch, maxFires, maxConc); err != nil {
 			ValidationError(w, err.Error(), nil)
