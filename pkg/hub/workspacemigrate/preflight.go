@@ -20,10 +20,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // ValidateRequest normalizes defaults and validates static request fields.
@@ -41,8 +44,10 @@ func ValidateRequest(req *Request) error {
 	if req.TargetMode != string(store.SharingModeClonePerAgent) {
 		return fmt.Errorf("%w: targetMode must be %q", ErrInvalidRequest, store.SharingModeClonePerAgent)
 	}
-	if req.DefaultBranch == "" {
-		req.DefaultBranch = DefaultBranch
+	if req.DefaultBranch != "" {
+		if err := validateDefaultBranch(req.DefaultBranch); err != nil {
+			return fmt.Errorf("%w: defaultBranch: %v", ErrInvalidRequest, err)
+		}
 	}
 	if req.PreserveAs == "" {
 		req.PreserveAs = DefaultPreserveAs
@@ -174,8 +179,12 @@ func (r *PreflightResult) add(c PreflightCheck) {
 	}
 }
 
-// Preflight evaluates all Slice 1 preflight checks without mutating state.
+// Preflight evaluates all workspace migration preflight checks without mutating state.
 func (s *Service) Preflight(ctx context.Context, project *store.Project, req Request) (PreflightResult, Paths, error) {
+	return s.preflight(ctx, project, "", req)
+}
+
+func (s *Service) preflight(ctx context.Context, project *store.Project, initiatorID string, req Request) (PreflightResult, Paths, error) {
 	var res PreflightResult
 	var paths Paths
 
@@ -211,35 +220,150 @@ func (s *Service) Preflight(ctx context.Context, project *store.Project, req Req
 		})
 	}
 
-	// 3. Slice 1 scope: git shared-workspace projects are blocked with a clear
-	// message until slice 2 adds git probe & dirty/unpushed checks.
+	// 3. Remote validity and existing-remote matching (§1 API, §2).
+	rawRemote := req.GitRemote
 	if project.GitRemote != "" {
-		res.add(PreflightCheck{
-			Check:  CheckGitSharedUnsupported,
-			Status: CheckStatusBlock,
-			Detail: "migrating git shared-workspace projects is not yet supported in this version; only non-git hub-managed projects are supported",
-		})
+		if rawRemote == "" {
+			if cl := strings.TrimSpace(project.Labels[store.LabelCloneURL]); cl != "" {
+				rawRemote = cl
+			} else {
+				rawRemote = project.GitRemote
+			}
+		} else if isSchemelessCanonicalRemote(rawRemote) {
+			// Canonical schemeless remote (including host:port/org/repo)
+			// supplied on an existing git project: preserve the project's
+			// clone-url label (e.g. SSH) if it matches.
+			if cl := strings.TrimSpace(project.Labels[store.LabelCloneURL]); cl != "" &&
+				normalizeRemoteForCompare(rawRemote) == normalizeRemoteForCompare(project.GitRemote) {
+				rawRemote = cl
+			}
+		}
 	}
 
-	// 4. Remote validity check (no network in slice 1).
-	if req.GitRemote == "" {
+	remoteValid := false
+	var normRemote string
+	var probeCloneURL string
+	if rawRemote == "" {
 		res.add(PreflightCheck{
 			Check:  CheckRemoteInvalid,
 			Status: CheckStatusBlock,
 			Detail: "gitRemote is required for non-git projects",
 		})
 	} else if s.deps.ValidateGitRemote != nil {
-		if msg := s.deps.ValidateGitRemote(req.GitRemote); msg != "" {
+		if msg := s.deps.ValidateGitRemote(rawRemote); msg != "" {
 			res.add(PreflightCheck{
 				Check:  CheckRemoteInvalid,
 				Status: CheckStatusBlock,
 				Detail: msg,
 			})
 		} else {
+			remoteValid = true
+		}
+	} else {
+		remoteValid = true
+	}
+
+	if remoteValid {
+		normRemote = normalizeRemoteForCompare(rawRemote)
+		if project.GitRemote != "" {
+			existingNorm := normalizeRemoteForCompare(project.GitRemote)
+			if normRemote != existingNorm {
+				remoteValid = false
+				res.add(PreflightCheck{
+					Check:  CheckRemoteInvalid,
+					Status: CheckStatusBlock,
+					Detail: fmt.Sprintf("gitRemote %q must match the project's existing remote %q", normRemote, existingNorm),
+				})
+			}
+		}
+	}
+
+	if remoteValid {
+		res.add(PreflightCheck{
+			Check:  CheckRemoteInvalid,
+			Status: CheckStatusOK,
+		})
+		if s.deps.DeriveGitConfig != nil {
+			var cloneCfg *api.GitCloneConfig
+			normRemote, _, cloneCfg = s.deps.DeriveGitConfig(rawRemote, req.DefaultBranch)
+			if cloneCfg != nil && cloneCfg.URL != "" {
+				probeCloneURL = cloneCfg.URL
+			}
+		}
+		if probeCloneURL == "" {
+			probeCloneURL = rawRemote
+		}
+		res.ResolvedGitRemote = normRemote
+		res.ResolvedRawRemote = rawRemote
+	}
+
+	// 4. Remote reachability and default branch resolution (§1 API, §2).
+	fallbackBranch := req.DefaultBranch
+	if fallbackBranch == "" {
+		if b := strings.TrimSpace(project.Labels[store.LabelDefaultBranch]); b != "" {
+			fallbackBranch = b
+		} else {
+			fallbackBranch = DefaultBranch
+		}
+	}
+	res.ResolvedDefaultBranch = fallbackBranch
+
+	if remoteValid && s.deps.GitProbe != nil {
+		probeRes, pErr := s.deps.GitProbe.ProbeRemote(ctx, RemoteProbeInput{
+			Project:          project,
+			InitiatorID:      initiatorID,
+			RemoteURL:        probeCloneURL,
+			NormalizedRemote: normRemote,
+			Branch:           req.DefaultBranch,
+		})
+		if pErr != nil {
+			return res, paths, fmt.Errorf("probe git remote: %w", pErr)
+		}
+		if probeRes.CredentialsUnverified {
+			detail := probeRes.Detail
+			if detail == "" {
+				detail = "remote reachability could not be verified because only a user-scoped git secret is configured (resolved at agent dispatch)"
+			}
 			res.add(PreflightCheck{
-				Check:  CheckRemoteInvalid,
+				Check:  CheckCredentialsUnverified,
+				Status: CheckStatusWarn,
+				Detail: detail,
+			})
+			if probeRes.ResolvedBranch != "" {
+				res.ResolvedDefaultBranch = probeRes.ResolvedBranch
+			}
+		} else if !probeRes.Reachable {
+			detail := probeRes.Detail
+			if detail == "" {
+				detail = fmt.Sprintf("git remote %s is unreachable", normRemote)
+			}
+			res.add(PreflightCheck{
+				Check:  CheckRemoteUnreachable,
+				Status: CheckStatusBlock,
+				Detail: detail,
+			})
+		} else {
+			res.add(PreflightCheck{
+				Check:  CheckRemoteUnreachable,
 				Status: CheckStatusOK,
 			})
+			resolvedBranch := probeRes.ResolvedBranch
+			if resolvedBranch == "" {
+				resolvedBranch = fallbackBranch
+			}
+			res.ResolvedDefaultBranch = resolvedBranch
+			if !probeRes.BranchExists {
+				res.add(PreflightCheck{
+					Check:  CheckBranchMissing,
+					Status: CheckStatusBlock,
+					Detail: fmt.Sprintf("branch %q was not found on remote %s (the remote must already have the default branch)", resolvedBranch, normRemote),
+				})
+			} else {
+				res.add(PreflightCheck{
+					Check:  CheckBranchMissing,
+					Status: CheckStatusOK,
+				})
+			}
 		}
 	}
 
@@ -414,6 +538,64 @@ func (s *Service) Preflight(ctx context.Context, project *store.Project, req Req
 					})
 				}
 			}
+
+			// Read-only git workspace inspection for dirty files and unpushed
+			// commits (§1, §2). Only run on git shared-workspace projects when
+			// no agents are active (running or transitioning). Non-git projects
+			// never run hub-side git status.
+			if s.deps.GitProbe != nil {
+				switch {
+				case project.GitRemote == "":
+					res.add(PreflightCheck{
+						Check:  CheckWorkspaceGitInspectSkipped,
+						Status: CheckStatusWarn,
+						Detail: "workspace git inspection skipped for non-git project",
+					})
+				case project.SharingMode() != store.SharingModeSharedPlain || project.IsLinkedOrigin() || project.ProjectType == store.ProjectTypeLinked:
+					res.add(PreflightCheck{
+						Check:  CheckWorkspaceGitInspectSkipped,
+						Status: CheckStatusWarn,
+						Detail: "workspace git inspection skipped because project is not a hub-managed shared-plain workspace",
+					})
+				case len(cls.running) > 0 || len(cls.transitioning) > 0 || len(cls.blockedDeletions) > 0:
+					res.add(PreflightCheck{
+						Check:  CheckWorkspaceGitInspectSkipped,
+						Status: CheckStatusWarn,
+						Detail: "workspace git inspection skipped while agents are active; uncommitted changes and unpushed commits could not be verified",
+					})
+				default:
+					wsStatus, wsErr := s.deps.GitProbe.InspectWorkspace(ctx, paths.Source)
+					if wsErr != nil {
+						res.add(PreflightCheck{
+							Check:  CheckWorkspaceGitInspectSkipped,
+							Status: CheckStatusWarn,
+							Detail: "workspace git inspection skipped; uncommitted changes and unpushed commits could not be verified",
+						})
+					} else if wsStatus.IsGitRepo {
+						if wsStatus.InspectSkippedReason != "" {
+							res.add(PreflightCheck{
+								Check:  CheckWorkspaceGitInspectSkipped,
+								Status: CheckStatusWarn,
+								Detail: fmt.Sprintf("workspace git inspection skipped (%s); uncommitted changes and unpushed commits could not be verified", wsStatus.InspectSkippedReason),
+							})
+						}
+						if wsStatus.UncommittedChanges > 0 {
+							res.add(PreflightCheck{
+								Check:  CheckUncommittedChanges,
+								Status: CheckStatusWarn,
+								Detail: fmt.Sprintf("workspace has %d uncommitted change(s); all files will be preserved in %s (nothing is pushed)", wsStatus.UncommittedChanges, req.PreserveAs),
+							})
+						}
+						if wsStatus.UnpushedCommits > 0 {
+							res.add(PreflightCheck{
+								Check:  CheckUnpushedCommits,
+								Status: CheckStatusWarn,
+								Detail: fmt.Sprintf("workspace has %d unpushed commit(s); local git history will be preserved in %s (nothing is pushed)", wsStatus.UnpushedCommits, req.PreserveAs),
+							})
+						}
+					}
+				}
+			}
 		}
 
 		if paths.LocalBackend {
@@ -452,4 +634,55 @@ func (s *Service) listAllProjectAgents(ctx context.Context, projectID string) ([
 		}
 		cursor = page.NextCursor
 	}
+}
+
+// normalizeRemoteForCompare strips embedded URL credentials before trimming and
+// normalizing so preflight matching, Step 1 rechecks, and replay checks agree
+// with DeriveGitConfig (e.g. "https://git@github.com:8443/org/repo" normalizes
+// to "github.com:8443/org/repo", never "github.com/8443/org/repo").
+func normalizeRemoteForCompare(raw string) string {
+	return util.NormalizeGitRemote(util.StripGitURLCredentials(strings.TrimSpace(raw)))
+}
+
+// isSchemelessCanonicalRemote reports whether raw is a schemeless canonical
+// remote (such as "github.com/org/repo" or "git.example.com:8443/org/repo"),
+// distinguishing it from scheme URLs ("https://...", "ssh://...") and SCP-style
+// SSH remotes ("git@host:org/repo").
+func isSchemelessCanonicalRemote(raw string) bool {
+	if strings.Contains(raw, "://") {
+		return false
+	}
+	if prefix, _, hasColon := strings.Cut(raw, ":"); hasColon {
+		if !strings.Contains(prefix, "/") && strings.Contains(prefix, "@") {
+			return false
+		}
+	}
+	return true
+}
+
+// validateDefaultBranch checks that a non-empty branch name is a safe git
+// branch name (accepting valid non-ASCII UTF-8) without control/whitespace
+// characters, glob characters, or ref-traversal syntax.
+func validateDefaultBranch(branch string) error {
+	if len(branch) > 255 {
+		return fmt.Errorf("exceeds 255 characters")
+	}
+	if !utf8.ValidString(branch) {
+		return fmt.Errorf("must be valid UTF-8")
+	}
+	for _, r := range branch {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return fmt.Errorf("contains disallowed control or whitespace characters")
+		}
+	}
+	if strings.ContainsAny(branch, "*?[\\~^:") {
+		return fmt.Errorf("contains disallowed git ref characters")
+	}
+	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.Contains(branch, "//") {
+		return fmt.Errorf("contains disallowed ref sequence")
+	}
+	if branch == "@" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
+		return fmt.Errorf("invalid git branch name")
+	}
+	return nil
 }

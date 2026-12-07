@@ -64,20 +64,27 @@ func (s *Service) DryRun(ctx context.Context, project *store.Project, initiatorI
 	if err := ValidateRequest(&req); err != nil {
 		return nil, err
 	}
-	preflight, _, err := s.Preflight(ctx, project, req)
+	preflight, _, err := s.preflight(ctx, project, initiatorID, req)
 	if err != nil {
 		return nil, err
 	}
-	normRemote := req.GitRemote
-	if s.deps.DeriveGitConfig != nil && req.GitRemote != "" {
-		normRemote, _, _ = s.deps.DeriveGitConfig(req.GitRemote, req.DefaultBranch)
+	normRemote := preflight.ResolvedGitRemote
+	if normRemote == "" {
+		normRemote = req.GitRemote
+		if s.deps.DeriveGitConfig != nil && req.GitRemote != "" {
+			normRemote, _, _ = s.deps.DeriveGitConfig(req.GitRemote, preflight.ResolvedDefaultBranch)
+		}
+	}
+	resolvedBranch := preflight.ResolvedDefaultBranch
+	if resolvedBranch == "" {
+		resolvedBranch = DefaultBranch
 	}
 	preview := &store.ProjectWorkspaceMigration{
 		ProjectID:        project.ID,
 		FromMode:         string(project.SharingMode()),
 		ToMode:           req.TargetMode,
 		GitRemote:        normRemote,
-		DefaultBranch:    req.DefaultBranch,
+		DefaultBranch:    resolvedBranch,
 		PreserveAs:       req.PreserveAs,
 		State:            "dry_run",
 		ReincarnateScope: req.Reincarnate,
@@ -97,26 +104,43 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		return nil, err
 	}
 
-	normRemote := req.GitRemote
-	if s.deps.DeriveGitConfig != nil && req.GitRemote != "" {
-		normRemote, _, _ = s.deps.DeriveGitConfig(req.GitRemote, req.DefaultBranch)
+	effectiveRaw := req.GitRemote
+	if effectiveRaw == "" && project != nil {
+		effectiveRaw = project.GitRemote
+	}
+	replayRemote := effectiveRaw
+	if replayRemote != "" {
+		replayRemote = normalizeRemoteForCompare(replayRemote)
 	}
 
 	// Check for idempotent replay of an active migration with identical params.
 	if active, err := s.deps.Migrations.GetActiveProjectWorkspaceMigration(ctx, project.ID); err == nil && active != nil {
-		if sameParams(active, req, normRemote) {
+		if sameParams(active, req, replayRemote) {
 			return &StartResult{Migration: active, Replay: true}, nil
 		}
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("check active migration: %w", err)
 	}
 
-	preflight, paths, err := s.Preflight(ctx, project, req)
+	preflight, paths, err := s.preflight(ctx, project, initiatorID, req)
 	if err != nil {
 		return nil, err
 	}
 	if preflight.Blocked {
 		return &StartResult{Preflight: preflight}, ErrPreflightBlocked
+	}
+
+	normRemote := preflight.ResolvedGitRemote
+	if normRemote == "" {
+		normRemote = replayRemote
+	}
+	rawRemote := preflight.ResolvedRawRemote
+	if rawRemote == "" {
+		rawRemote = effectiveRaw
+	}
+	resolvedBranch := preflight.ResolvedDefaultBranch
+	if resolvedBranch == "" {
+		resolvedBranch = DefaultBranch
 	}
 
 	now := s.now()
@@ -125,7 +149,7 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		FromMode:         string(project.SharingMode()),
 		ToMode:           req.TargetMode,
 		GitRemote:        normRemote,
-		DefaultBranch:    req.DefaultBranch,
+		DefaultBranch:    resolvedBranch,
 		PreserveAs:       req.PreserveAs,
 		State:            store.WorkspaceMigrationStateClaimed,
 		Step:             store.WorkspaceMigrationStateClaimed,
@@ -153,28 +177,30 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 	}
 
 	if s.deps.SyncExecution {
-		s.execute(ctx, project, mig, paths)
+		s.execute(ctx, project, mig, paths, rawRemote)
 		if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && fresh != nil {
 			mig = fresh
 		}
 	} else {
 		bgCtx := context.WithoutCancel(ctx)
-		go s.execute(bgCtx, project, mig, paths)
+		go s.execute(bgCtx, project, mig, paths, rawRemote)
 	}
 
 	return &StartResult{Migration: mig, Preflight: preflight}, nil
 }
 
 func sameParams(active *store.ProjectWorkspaceMigration, req Request, normRemote string) bool {
+	branchMatch := req.DefaultBranch == "" || active.DefaultBranch == req.DefaultBranch
+	remoteMatch := normalizeRemoteForCompare(active.GitRemote) == normRemote || (req.GitRemote != "" && active.GitRemote == req.GitRemote)
 	return active.ToMode == req.TargetMode &&
-		(active.GitRemote == normRemote || active.GitRemote == req.GitRemote) &&
-		active.DefaultBranch == req.DefaultBranch &&
+		remoteMatch &&
+		branchMatch &&
 		active.PreserveAs == req.PreserveAs &&
 		active.ReincarnateScope == req.Reincarnate
 }
 
 // execute runs steps 1–4 of the workspace migration state machine (§1).
-func (s *Service) execute(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths) {
+func (s *Service) execute(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
 	// Step 1 (claimed): re-read the project and re-read agent phases/states
 	// using the same classification helper as preflight. Any failure here
 	// exits cleanly with no filesystem side effects.
@@ -188,9 +214,25 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 			s.markFailed(ctx, mig, "project_changed", fmt.Sprintf("project slug changed from %q to %q before move; retry migration", project.Slug, freshProj.Slug))
 			return
 		}
-		if freshProj.GitRemote != "" {
-			s.markFailed(ctx, mig, CheckGitSharedUnsupported, "project git_remote was set before move; migrating git shared-workspace projects is not yet supported")
-			return
+		snapRemote := strings.TrimSpace(project.GitRemote)
+		freshRemote := strings.TrimSpace(freshProj.GitRemote)
+		if snapRemote == "" {
+			if freshRemote != "" {
+				s.markFailed(ctx, mig, CheckRemoteInvalid, fmt.Sprintf("project git_remote was added (%q) before move; retry migration", normalizeRemoteForCompare(freshRemote)))
+				return
+			}
+		} else {
+			if freshRemote == "" {
+				s.markFailed(ctx, mig, CheckRemoteInvalid, "project git_remote was removed before move; retry migration")
+				return
+			}
+			normFresh := normalizeRemoteForCompare(freshRemote)
+			normSnap := normalizeRemoteForCompare(snapRemote)
+			normMig := normalizeRemoteForCompare(mig.GitRemote)
+			if normFresh != normSnap || normFresh != normMig {
+				s.markFailed(ctx, mig, CheckRemoteInvalid, fmt.Sprintf("project git_remote changed to %q before move (expected %q); retry migration", normFresh, normSnap))
+				return
+			}
 		}
 		if freshProj.SharingMode() != store.SharingModeSharedPlain {
 			s.markFailed(ctx, mig, CheckNotSharedWorkspace, fmt.Sprintf("project workspace mode changed to %q before move", freshProj.SharingMode()))
@@ -263,7 +305,11 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		store.LabelDefaultBranch: mig.DefaultBranch,
 	}, (*api.GitCloneConfig)(nil)
 	if s.deps.DeriveGitConfig != nil {
-		normRemote, labels, cloneCfg = s.deps.DeriveGitConfig(mig.GitRemote, mig.DefaultBranch)
+		deriveInput := rawRemote
+		if deriveInput == "" {
+			deriveInput = mig.GitRemote
+		}
+		normRemote, labels, cloneCfg = s.deps.DeriveGitConfig(deriveInput, mig.DefaultBranch)
 	}
 
 	completedAt := s.now()

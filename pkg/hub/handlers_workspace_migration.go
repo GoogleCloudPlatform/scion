@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
@@ -54,6 +55,10 @@ func (s *Server) checkWorkspaceMigrationClaim(ctx context.Context, projectID str
 }
 
 func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
+	gitProbe := s.workspaceMigrateTestProbe
+	if gitProbe == nil {
+		gitProbe = &hubWorkspaceMigrationGitProbe{srv: s}
+	}
 	return workspacemigrate.NewService(workspacemigrate.Deps{
 		Projects:   s.store,
 		Agents:     s.store,
@@ -90,14 +95,44 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 			return runtime.GOOS
 		},
 		Mover:         s.workspaceMigrateTestMover,
+		GitProbe:      gitProbe,
 		SyncExecution: s.workspaceMigrateSync,
 	})
 }
 
+// isRawSSHRemote reports whether raw is an explicit SSH remote URL (ssh://,
+// git+ssh://, ssh+git://) or an SCP-style login@host:path address. Schemeless
+// canonical remotes with a port (e.g. git.example.com:8443/org/repo) return false.
+func isRawSSHRemote(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if scheme, _, ok := strings.Cut(u, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "ssh", "git+ssh", "ssh+git":
+			return true
+		}
+		return false
+	}
+	_, _, _, ok := splitSCPRemote(u)
+	return ok
+}
+
+// normalizeRawSSHScheme lowercases an explicit scheme prefix (e.g. SSH:// -> ssh://)
+// while leaving SCP-style addresses unchanged.
+func normalizeRawSSHScheme(raw string) string {
+	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
+		return strings.ToLower(scheme) + "://" + rest
+	}
+	return raw
+}
+
 func deriveWorkspaceMigrationGitConfig(rawRemote, defaultBranch string) (string, map[string]string, *api.GitCloneConfig) {
-	normRemote := util.NormalizeGitRemote(rawRemote)
+	strippedRaw := util.StripGitURLCredentials(strings.TrimSpace(rawRemote))
+	normRemote := util.NormalizeGitRemote(strippedRaw)
 	cloneURL := util.ToHTTPSCloneURL(normRemote)
-	sourceURL := util.SanitizeGitSourceURL(rawRemote)
+	if isRawSSHRemote(strippedRaw) {
+		cloneURL = normalizeRawSSHScheme(strippedRaw)
+	}
+	sourceURL := util.SanitizeGitSourceURL(normRemote)
 	if defaultBranch == "" {
 		defaultBranch = workspacemigrate.DefaultBranch
 	}

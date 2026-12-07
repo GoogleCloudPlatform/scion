@@ -18,11 +18,18 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,8 +41,28 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
+
+type stubWorkspaceMigrateProbe struct{}
+
+func (stubWorkspaceMigrateProbe) ProbeRemote(_ context.Context, in workspacemigrate.RemoteProbeInput) (workspacemigrate.RemoteProbeResult, error) {
+	branch := in.Branch
+	if branch == "" {
+		branch = workspacemigrate.DefaultBranch
+	}
+	return workspacemigrate.RemoteProbeResult{
+		Reachable:      true,
+		BranchExists:   true,
+		ResolvedBranch: branch,
+	}, nil
+}
+
+func (stubWorkspaceMigrateProbe) InspectWorkspace(_ context.Context, _ string) (workspacemigrate.WorkspaceGitStatus, error) {
+	return workspacemigrate.WorkspaceGitStatus{}, nil
+}
 
 type failMoveMover struct {
 	workspacemigrate.OSMover
@@ -68,12 +95,14 @@ func configureSharedStorageForMigrationTest(t *testing.T, srv *Server) string {
 		},
 	}
 	srv.workspaceMigrateSync = true
+	srv.workspaceMigrateTestProbe = stubWorkspaceMigrateProbe{}
 	return shareRoot
 }
 
 func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
+	srv.workstation = true
 	shareRoot := configureSharedStorageForMigrationTest(t, srv)
 
 	proj := &store.Project{
@@ -1137,6 +1166,7 @@ func TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4B
 		Backend: config.WorkspaceStorageBackendLocal,
 	}
 	srv.workspaceMigrateSync = true
+	srv.workspaceMigrateTestProbe = stubWorkspaceMigrateProbe{}
 	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
 
 	proj := &store.Project{
@@ -1308,5 +1338,801 @@ func TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4B
 	}
 	if data, err := os.ReadFile(filepath.Join(wsDir, ".scion", "agents", "ag-docker", "home", "token.txt")); err != nil || string(data) != "secret-tok" {
 		t.Fatalf("restored agent token = (%q, %v), want secret-tok", string(data), err)
+	}
+}
+
+func TestProjectWorkspaceMigration_GitSharedProjectFullFlow(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.workstation = true
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	// Use the REAL hub git probe (not the stub) against a local bare repo.
+	srv.workspaceMigrateTestProbe = nil
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	backend := secret.NewLocalBackend(s, "wm-git-hub", "wm-git-secret")
+	srv.SetSecretBackend(backend)
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	// Build a local bare repo with one commit on main, served over local TLS.
+	httpRoot := t.TempDir()
+	bareDir := filepath.Join(httpRoot, "org", "repo.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatalf("mkdir bareDir: %v", err)
+	}
+	runGit(bareDir, "init", "--bare", "-b", "main")
+
+	seedDir := t.TempDir()
+	runGit(seedDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seedDir, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatalf("write app.txt: %v", err)
+	}
+	runGit(seedDir, "add", "app.txt")
+	runGit(seedDir, "commit", "-m", "initial commit")
+	runGit(seedDir, "remote", "add", "origin", "file://"+bareDir)
+	runGit(seedDir, "push", "-u", "origin", "main")
+	runGit(bareDir, "update-server-info")
+
+	const projToken = "wm-project-token-123"
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+projToken))
+	requireToken := true
+	files := http.FileServer(http.Dir(httpRoot))
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requireToken && r.Header.Get("Authorization") != wantAuth {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	caDir := t.TempDir()
+	caFile := filepath.Join(caDir, "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatalf("write ca.pem: %v", err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+
+	remoteURL := tlsSrv.URL + "/org/repo.git"
+	normRemote := util.NormalizeGitRemote(remoteURL)
+
+	// Create a git shared-workspace project.
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "Git Shared Project",
+		Slug:      "git-shared-proj",
+		GitRemote: normRemote,
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+			store.LabelWorkspaceMode: store.WorkspaceModeShared,
+			store.LabelCloneURL:      remoteURL,
+			store.LabelDefaultBranch: "main",
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Provision the shared workspace as a git clone with dirty files and 2 unpushed commits.
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(filepath.Dir(wsDir), 0o755); err != nil {
+		t.Fatalf("mkdir ws parent: %v", err)
+	}
+	runGit(filepath.Dir(wsDir), "clone", "file://"+bareDir, wsDir)
+	for _, msg := range []string{"unpushed-1", "unpushed-2"} {
+		if err := os.WriteFile(filepath.Join(wsDir, "app.txt"), []byte(msg+"\n"), 0o644); err != nil {
+			t.Fatalf("write app.txt: %v", err)
+		}
+		runGit(wsDir, "add", "app.txt")
+		runGit(wsDir, "commit", "-m", msg)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "app.txt"), []byte("dirty-work-in-progress\n"), 0o644); err != nil {
+		t.Fatalf("write dirty app.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "untracked.log"), []byte("keep me\n"), 0o644); err != nil {
+		t.Fatalf("write untracked.log: %v", err)
+	}
+
+	// 1. Auth required + no project secret + no user secret -> 409 remote_unreachable.
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("no credentials: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var blockResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRemoteUnreachable {
+		t.Fatalf("no credentials block code = %q, want %q (body=%s)", blockResp.Code, workspacemigrate.CheckRemoteUnreachable, rec.Body.String())
+	}
+
+	// 2a. User-scope GITHUB_TOKEN on a NON-ALLOWED host (default github.com !=
+	//     127.0.0.1:<port>) must still BLOCK with remote_unreachable.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "user-only-token", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set user secret: %v", err)
+	}
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("user-secret non-allowed host: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRemoteUnreachable {
+		t.Fatalf("user-secret non-allowed host code = %q, want %q", blockResp.Code, workspacemigrate.CheckRemoteUnreachable)
+	}
+
+	// 2b. Once tlsSrv.URL is the configured GitHub host, HTTP 401 with user-scope
+	//     GITHUB_TOKEN (no project secret) warns credentials_unverified (not blocked!).
+	srv.config.GitHubAppConfig.APIBaseURL = tlsSrv.URL
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user-secret dryRun: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var dryResp struct {
+		Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode user-secret dryRun: %v", err)
+	}
+	foundUnverified := false
+	for _, c := range dryResp.Preflight {
+		if c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected block with user-scope secret: %+v", c)
+		}
+		if c.Check == workspacemigrate.CheckCredentialsUnverified && c.Status == workspacemigrate.CheckStatusWarn {
+			foundUnverified = true
+		}
+	}
+	if !foundUnverified {
+		t.Fatalf("expected credentials_unverified warn, got %+v", dryResp.Preflight)
+	}
+
+	// 2c. Transport failure (connection refused) on an ALLOWED host with a
+	//     user-scope secret must still BLOCK with remote_unreachable, never warn.
+	deadSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	deadURL := deadSrv.URL + "/org/repo.git"
+	deadSrv.Close()
+	deadProbe := &hubWorkspaceMigrationGitProbe{srv: srv}
+	origAPIBase := srv.config.GitHubAppConfig.APIBaseURL
+	srv.config.GitHubAppConfig.APIBaseURL = deadSrv.URL
+	deadRes, deadErr := deadProbe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      DevUserID,
+		RemoteURL:        deadURL,
+		NormalizedRemote: util.NormalizeGitRemote(deadURL),
+		Branch:           "main",
+	})
+	srv.config.GitHubAppConfig.APIBaseURL = origAPIBase
+	if deadErr != nil {
+		t.Fatalf("deadProbe.ProbeRemote err: %v", deadErr)
+	}
+	if deadRes.Reachable || deadRes.CredentialsUnverified {
+		t.Fatalf("connection refused on allowed host = %+v, want Reachable=false CredentialsUnverified=false", deadRes)
+	}
+
+	// 3. Add project-scope GITHUB_TOKEN so authenticated ls-remote succeeds.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: projToken, SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeProject, ScopeID: proj.ID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set project secret: %v", err)
+	}
+
+	// 4. Missing branch -> 409 branch_missing.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":    "clone-per-agent",
+		"defaultBranch": "no-such-branch",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("missing branch: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckBranchMissing {
+		t.Fatalf("missing branch code = %q, want %q", blockResp.Code, workspacemigrate.CheckBranchMissing)
+	}
+
+	// 5. Mismatched gitRemote -> 409 remote_invalid.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/other/repo",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("mismatched remote: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRemoteInvalid {
+		t.Fatalf("mismatched remote code = %q, want %q", blockResp.Code, workspacemigrate.CheckRemoteInvalid)
+	}
+
+	// 6. Dry-run with omitted gitRemote and omitted defaultBranch reports
+	//    uncommitted_changes and unpushed_commits warnings and no blocks.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("git dryRun: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	dryResp.Preflight = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode git dryRun: %v", err)
+	}
+	warns := map[string]string{}
+	for _, c := range dryResp.Preflight {
+		if c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected block in git dryRun: %+v", c)
+		}
+		if c.Status == workspacemigrate.CheckStatusWarn {
+			warns[c.Check] = c.Detail
+		}
+	}
+	if !strings.Contains(warns[workspacemigrate.CheckUncommittedChanges], "2 uncommitted") {
+		t.Fatalf("uncommitted_changes warn = %q, want count 2", warns[workspacemigrate.CheckUncommittedChanges])
+	}
+	if !strings.Contains(warns[workspacemigrate.CheckUnpushedCommits], "2 unpushed") {
+		t.Fatalf("unpushed_commits warn = %q, want count 2", warns[workspacemigrate.CheckUnpushedCommits])
+	}
+
+	// 7. Execute migration -> 202 -> completed.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST git migrate: status=%d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	latest, err := s.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("latest migration = (%+v, %v), want completed", latest, err)
+	}
+
+	// Verify orig-workspace holds byte-identical content including .git, dirty
+	// file, untracked file, and both unpushed commits, while remote was NOT pushed.
+	destDir := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	if b, err := os.ReadFile(filepath.Join(destDir, "app.txt")); err != nil || string(b) != "dirty-work-in-progress\n" {
+		t.Fatalf("orig-workspace/app.txt = (%q, %v)", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(destDir, "untracked.log")); err != nil || string(b) != "keep me\n" {
+		t.Fatalf("orig-workspace/untracked.log = (%q, %v)", string(b), err)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, ".git", "HEAD")); err != nil {
+		t.Fatalf("orig-workspace/.git missing: %v", err)
+	}
+	if gotCount := runGit(destDir, "rev-list", "--count", "HEAD"); gotCount != "3" {
+		t.Fatalf("orig-workspace commit count = %q, want 3 (1 pushed + 2 unpushed)", gotCount)
+	}
+	if remoteCount := runGit(bareDir, "rev-list", "--count", "refs/heads/main"); remoteCount != "1" {
+		t.Fatalf("remote bare repo commit count = %q, want 1 (nothing must be pushed)", remoteCount)
+	}
+
+	// Verify project transitioned to clone-per-agent and a newly created agent's
+	// applied config clones the remote.
+	migratedProj, err := s.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if migratedProj.SharingMode() != store.SharingModeClonePerAgent {
+		t.Fatalf("SharingMode = %q, want clone-per-agent", migratedProj.SharingMode())
+	}
+	newAg := &store.Agent{
+		ID:            uuid.New().String(),
+		Slug:          "post-migrate-agent",
+		Name:          "post-migrate-agent",
+		ProjectID:     migratedProj.ID,
+		AppliedConfig: &store.AgentAppliedConfig{},
+	}
+	if err := srv.populateAgentConfig(ctx, newAg, migratedProj, nil); err != nil {
+		t.Fatalf("populateAgentConfig on migrated project: %v", err)
+	}
+	if newAg.AppliedConfig.Workspace != "" || newAg.AppliedConfig.GitClone == nil ||
+		newAg.AppliedConfig.GitClone.URL != remoteURL || newAg.AppliedConfig.GitClone.Branch != "main" {
+		t.Fatalf("new agent AppliedConfig = %+v (GitClone=%+v), want clone of %s@main",
+			newAg.AppliedConfig, newAg.AppliedConfig.GitClone, remoteURL)
+	}
+}
+
+func TestDeriveWorkspaceMigrationGitConfig_SSHCredentialsAndHostPort(t *testing.T) {
+	// (a) Schemeless host:port/org/repo must NOT be misclassified as SSH.
+	norm, labels, cloneCfg := deriveWorkspaceMigrationGitConfig("git.example.com:8443/org/repo", "main")
+	if norm != "git.example.com:8443/org/repo" {
+		t.Fatalf("host:port norm = %q, want git.example.com:8443/org/repo", norm)
+	}
+	if labels[store.LabelCloneURL] != "https://git.example.com:8443/org/repo.git" {
+		t.Fatalf("host:port LabelCloneURL = %q, want https://git.example.com:8443/org/repo.git", labels[store.LabelCloneURL])
+	}
+	if cloneCfg == nil || cloneCfg.URL != "https://git.example.com:8443/org/repo.git" {
+		t.Fatalf("host:port GitClone.URL = %+v, want https://git.example.com:8443/org/repo.git", cloneCfg)
+	}
+
+	// (b) ssh:// URL with embedded password must strip password everywhere.
+	_, sshLabels, sshCloneCfg := deriveWorkspaceMigrationGitConfig("ssh://git:supersecret@github.com/org/repo.git", "main")
+	for k, v := range sshLabels {
+		if strings.Contains(v, "supersecret") {
+			t.Fatalf("SSH secret leaked into label %s = %q", k, v)
+		}
+	}
+	if sshLabels[store.LabelCloneURL] != "ssh://git@github.com/org/repo.git" {
+		t.Fatalf("SSH LabelCloneURL = %q, want ssh://git@github.com/org/repo.git", sshLabels[store.LabelCloneURL])
+	}
+	if sshCloneCfg == nil || sshCloneCfg.URL != "ssh://git@github.com/org/repo.git" || strings.Contains(sshCloneCfg.URL, "supersecret") {
+		t.Fatalf("SSH GitClone.URL = %+v, want ssh://git@github.com/org/repo.git without secret", sshCloneCfg)
+	}
+
+	// (c) Uppercase SSH:// scheme is lowercased and credentials are stripped.
+	_, upperLabels, upperCloneCfg := deriveWorkspaceMigrationGitConfig("SSH://git:supersecret@github.com/org/repo.git", "main")
+	if upperLabels[store.LabelCloneURL] != "ssh://git@github.com/org/repo.git" || upperCloneCfg.URL != "ssh://git@github.com/org/repo.git" {
+		t.Fatalf("uppercase SSH:// = (%q, %+v), want ssh://git@github.com/org/repo.git", upperLabels[store.LabelCloneURL], upperCloneCfg)
+	}
+
+	// (d) SCP-style SSH remote is preserved as SSH.
+	_, scpLabels, scpCloneCfg := deriveWorkspaceMigrationGitConfig("git@github.com:org/repo.git", "main")
+	if scpLabels[store.LabelCloneURL] != "git@github.com:org/repo.git" || scpCloneCfg.URL != "git@github.com:org/repo.git" {
+		t.Fatalf("SCP SSH = (%q, %+v), want git@github.com:org/repo.git", scpLabels[store.LabelCloneURL], scpCloneCfg)
+	}
+}
+
+func TestIsLsRemoteAuthOrPrivateRepoError(t *testing.T) {
+	authCases := []string{
+		"fatal: Authentication failed for 'https://github.com/org/repo.git/'",
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+		"remote: Repository not found.",
+		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 401",
+		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403",
+		"Permission denied (publickey).",
+		// Multi-line GitLab-style banner preceding fatal auth error.
+		"remote: Warning: notice banner\nremote: HTTP Basic: Access denied. If a password was provided...\nfatal: Authentication failed for 'https://gitlab.com/org/repo.git/'\n",
+	}
+	for _, msg := range authCases {
+		if !isLsRemoteAuthOrPrivateRepoError(msg) {
+			t.Errorf("isLsRemoteAuthOrPrivateRepoError(%q) = false, want true", msg)
+		}
+	}
+
+	transportCases := []string{
+		"",
+		"fatal: unable to access 'https://githbu.com/org/repo.git/': Could not resolve host: githbu.com",
+		"fatal: unable to access 'https://127.0.0.1:9999/org/repo.git/': Failed to connect to 127.0.0.1 port 9999: Connection refused",
+		"fatal: unable to access 'https://github.com/org/repo.git/': SSL certificate problem: self-signed certificate",
+		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 502",
+		"context deadline exceeded",
+		// Multi-line banner preceding transport failure must still block.
+		"remote: proxy banner\nfatal: unable to access 'https://gitlab.com/org/repo.git/': Could not resolve host: gitlab.com\n",
+	}
+	for _, msg := range transportCases {
+		if isLsRemoteAuthOrPrivateRepoError(msg) {
+			t.Errorf("isLsRemoteAuthOrPrivateRepoError(%q) = true, want false", msg)
+		}
+	}
+}
+
+func TestHasUserScopeGitSecret_FiltersNonProvisionSecretType(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	backend := secret.NewLocalBackend(s, "wm-type-hub", "wm-type-secret")
+	srv.SetSecretBackend(backend)
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		GitRemote: "github.com/org/repo",
+		CreatedBy: DevUserID,
+	}
+
+	// Internal secret type must NOT qualify as a user-scope git credential.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "internal-val", SecretType: store.SecretTypeInternal,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set internal secret: %v", err)
+	}
+	if srv.hasUserScopeGitSecret(ctx, proj, DevUserID) {
+		t.Fatalf("hasUserScopeGitSecret = true for internal secret type, want false")
+	}
+
+	// Environment secret type qualifies on an allowed host.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "env-val", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set environment secret: %v", err)
+	}
+	if !srv.hasUserScopeGitSecret(ctx, proj, DevUserID) {
+		t.Fatalf("hasUserScopeGitSecret = false for environment secret on allowed host, want true")
+	}
+}
+
+func TestProjectWorkspaceMigration_LegacyProjectTokenHostBoundary(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	srv, s := testServer(t)
+	// Workstation mode allows loopback so destination vetting does not short-circuit
+	// the probe, isolating legacy project GITHUB_TOKEN host scoping.
+	srv.workstation = true
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	srv.workspaceMigrateTestProbe = nil
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	backend := secret.NewLocalBackend(s, "wm-h1-hub", "wm-h1-secret")
+	srv.SetSecretBackend(backend)
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "Non-Git With Token",
+		Slug:      "nongit-with-token",
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	const projectTok = "project-secret-do-not-send-to-other-host"
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: projectTok, SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeProject, ScopeID: proj.ID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set project GITHUB_TOKEN: %v", err)
+	}
+
+	var mu sync.Mutex
+	var authSeen []string
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := r.Header.Get("Authorization"); h != "" {
+			mu.Lock()
+			authSeen = append(authSeen, h)
+			mu.Unlock()
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatalf("write ca.pem: %v", err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+
+	// 1. Default configured GitHub host is github.com; caller supplies a non-GitHub
+	//    remote on a non-git project. No Authorization header may be offered.
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  tlsSrv.URL + "/org/repo.git",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dryRun non-GitHub host: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotAuth := append([]string(nil), authSeen...)
+	mu.Unlock()
+	if len(gotAuth) != 0 {
+		t.Fatalf("legacy project GITHUB_TOKEN was offered to non-GitHub host: auth headers = %v", gotAuth)
+	}
+
+	// 2. When the remote matches the configured GitHub host, the project token IS offered.
+	srv.config.GitHubAppConfig.APIBaseURL = tlsSrv.URL
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  tlsSrv.URL + "/org/repo.git",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dryRun configured GitHub host: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotAuth = append([]string(nil), authSeen...)
+	mu.Unlock()
+	if len(gotAuth) == 0 {
+		t.Fatalf("expected project GITHUB_TOKEN to be offered when destination matches configured GitHub host")
+	}
+}
+
+func TestProjectWorkspaceMigration_HostedDestinationVetting(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	srv, s := testServer(t)
+	// Hosted mode (workstation=false).
+	srv.workstation = false
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	srv.workspaceMigrateTestProbe = nil
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "Hosted Non-Git",
+		Slug:      "hosted-nongit",
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+
+	// Build a local bare repo served over local TLS.
+	httpRoot := t.TempDir()
+	bareDir := filepath.Join(httpRoot, "org", "repo.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(bareDir, "init", "--bare", "-b", "main")
+	seedDir := t.TempDir()
+	runGit(seedDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seedDir, "f.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seedDir, "add", "f.txt")
+	runGit(seedDir, "commit", "-m", "init")
+	runGit(seedDir, "remote", "add", "origin", "file://"+bareDir)
+	runGit(seedDir, "push", "-u", "origin", "main")
+	runGit(bareDir, "update-server-info")
+
+	var mu sync.Mutex
+	hits := 0
+	files := http.FileServer(http.Dir(httpRoot))
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+
+	blockedRemotes := []string{
+		tlsSrv.URL + "/org/repo.git",
+		"https://[::1]:8443/org/repo.git",
+		"https://169.254.169.254/org/repo.git",
+		"https://10.0.0.1/org/repo.git",
+		"https://192.168.1.10/org/repo.git",
+		"https://172.16.0.5/org/repo.git",
+		"https://localhost/org/repo.git",
+		"https://metadata.internal.invalid/org/repo.git",
+		"ssh://git@127.0.0.1/org/repo.git",
+		"git@10.0.0.1:org/repo.git",
+	}
+
+	for _, remote := range blockedRemotes {
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+			"targetMode": "clone-per-agent",
+			"gitRemote":  remote,
+		})
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("hosted remote %q: status=%d, want 409 (body=%s)", remote, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Code      string                            `json:"code"`
+			Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode hosted %q: %v", remote, err)
+		}
+		if resp.Code != workspacemigrate.CheckRemoteUnreachable {
+			t.Fatalf("hosted remote %q: code=%q, want %q", remote, resp.Code, workspacemigrate.CheckRemoteUnreachable)
+		}
+		for _, c := range resp.Preflight {
+			if c.Check == workspacemigrate.CheckRemoteUnreachable {
+				if c.Detail != "remote unreachable" {
+					t.Fatalf("hosted remote %q: detail=%q, want fixed category %q", remote, c.Detail, "remote unreachable")
+				}
+			}
+		}
+	}
+
+	mu.Lock()
+	hostedHits := hits
+	mu.Unlock()
+	if hostedHits != 0 {
+		t.Fatalf("hosted destination vetting allowed %d outbound HTTP hit(s) to loopback TLS server, want 0", hostedHits)
+	}
+
+	// On a workstation hub, local loopback remote is allowed and reaches the bare repo.
+	srv.workstation = true
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  tlsSrv.URL + "/org/repo.git",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("workstation dryRun loopback: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var dryResp struct {
+		Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode workstation dryRun: %v", err)
+	}
+	for _, c := range dryResp.Preflight {
+		if c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("workstation loopback unexpectedly blocked: %+v", c)
+		}
+	}
+	mu.Lock()
+	wsHits := hits
+	mu.Unlock()
+	if wsHits == 0 {
+		t.Fatalf("expected workstation hub to probe local bare repo, got 0 hits")
+	}
+}
+
+// TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed verifies that unexpected
+// store/DB errors during SSH probe setup are returned as internal errors rather
+// than copied verbatim into RemoteProbeResult.Detail, while known SSH policy
+// sentinels keep their fixed user-facing messages.
+func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
+	ctx := context.Background()
+	rawDBErr := errors.New("sqlite3: unable to open database file /var/lib/scion/hub.db")
+	srv, s := testServer(t)
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetProjectGitSSHKey: func(_ context.Context, _ string) (*store.ProjectGitSSHKey, error) {
+				return nil, rawDBErr
+			},
+		}
+	})
+	srv.workstation = true
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, true)
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Slug:      "ssh-fault-proj",
+		Name:      "SSH Fault Project",
+		GitRemote: "github.com/org/repo",
+		Labels:    map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeShared},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Known sentinel (no project SSH key) returns fixed Detail with nil error.
+	probe := &hubWorkspaceMigrationGitProbe{srv: srv}
+	res, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("known sentinel returned unexpected err: %v", err)
+	}
+	if res.Reachable || res.Detail != errSSHCloneURLNoKey.Error() {
+		t.Fatalf("known sentinel: got Reachable=%v Detail=%q, want false / %q", res.Reachable, res.Detail, errSSHCloneURLNoKey.Error())
+	}
+
+	// Unexpected store error must propagate as err (scrubbed 500 at HTTP layer),
+	// never copied into RemoteProbeResult.Detail.
+	fault.Arm()
+	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+	})
+	if !errors.Is(err, rawDBErr) {
+		t.Fatalf("store fault: got err=%v, want %v", err, rawDBErr)
+	}
+	if res.Detail != "" {
+		t.Fatalf("store fault leaked detail into RemoteProbeResult.Detail: %q", res.Detail)
+	}
+}
+
+// TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6 verifies
+// vetRemoteHost rejects multi-record DNS responses containing any private IP,
+// zone-scoped IP addresses, and IPv4-mapped IPv6 literals on hosted hubs, while
+// allowing purely public resolutions.
+func TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := testServer(t)
+	srv.workstation = false
+
+	// 1. Multi-record DNS: one public IP + one private IP -> blocked.
+	probeMixed := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34")},
+				{IP: net.ParseIP("10.0.0.1")},
+			}, nil
+		},
+	}
+	if err := probeMixed.vetRemoteHost(ctx, "https://mixed.example.com/org/repo.git"); err == nil {
+		t.Fatalf("expected host with public + private IP records to be blocked")
+	}
+
+	// 2. Zone-scoped IP returned by resolver -> blocked.
+	probeZone := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34"), Zone: "eth0"},
+			}, nil
+		},
+	}
+	if err := probeZone.vetRemoteHost(ctx, "https://zoned.example.com/org/repo.git"); err == nil {
+		t.Fatalf("expected zone-scoped IP address to be blocked")
+	}
+
+	// 3. IPv4-mapped IPv6 literal -> blocked.
+	if err := probeMixed.vetRemoteHost(ctx, "https://[::ffff:127.0.0.1]/org/repo.git"); err == nil {
+		t.Fatalf("expected IPv4-mapped IPv6 loopback literal to be blocked")
+	}
+
+	// 4. Purely public IP resolution -> allowed.
+	probePublic := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34")},
+			}, nil
+		},
+	}
+	if err := probePublic.vetRemoteHost(ctx, "https://public.example.com/org/repo.git"); err != nil {
+		t.Fatalf("expected purely public host to be allowed, got: %v", err)
 	}
 }
