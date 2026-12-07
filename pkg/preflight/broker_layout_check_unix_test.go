@@ -18,10 +18,12 @@ package preflight
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -126,5 +128,79 @@ func TestBrokerLayoutChecks_RealFilesystemReadOnly(t *testing.T) {
 	}
 	if len(rep.Findings) != 3 {
 		t.Fatalf("len(findings) = %d, want 3 (%+v)", len(rep.Findings), rep.Findings)
+	}
+}
+
+func TestBrokerLayoutChecks_RealMarkerAndRecordContentsNeverLeak(t *testing.T) {
+	globalDir := filepath.Join(t.TempDir(), ".scion")
+	for _, d := range []string{
+		globalDir,
+		filepath.Join(globalDir, "projects"),
+		filepath.Join(globalDir, "projects", "p-invalid"),
+		filepath.Join(globalDir, "projects", "p-mismatch"),
+		filepath.Join(globalDir, "projects", "p-conflict"),
+		filepath.Join(globalDir, "broker-workspaces"),
+		filepath.Join(globalDir, "project-configs", "p-conflict__12345678", ".scion"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{
+		filepath.Join(globalDir, "project-configs"),
+		filepath.Join(globalDir, "project-configs", "p-conflict__12345678"),
+	} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Invalid project-id containing secret marker value.
+	if err := os.WriteFile(filepath.Join(globalDir, "projects", "p-invalid", ".scion"),
+		[]byte("project-id: SECRET_MARKER_VALUE\nproject-slug: p-invalid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Slug mismatch containing secret slug value.
+	if err := os.WriteFile(filepath.Join(globalDir, "projects", "p-mismatch", ".scion"),
+		[]byte("project-id: 12345678-1234-1234-1234-1234567890ab\nproject-slug: SECRET_SLUG_VALUE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Record conflict containing distinct marker ID and record ID.
+	if err := os.WriteFile(filepath.Join(globalDir, "projects", "p-conflict", ".scion"),
+		[]byte("project-id: 12345678-1234-1234-1234-1234567890ab\nproject-slug: p-conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalDir, "broker-workspaces", "p-conflict"),
+		[]byte("SECRET_RECORD_VALUE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry()
+	reg.Register(BrokerPrivateStatePermissionsCheck())
+	reg.Register(BrokerRetiredMarkersCheck())
+
+	rep := reg.RunAll(context.Background(), Env{GlobalDir: globalDir})
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(raw)
+
+	for _, forbidden := range []string{
+		"SECRET_MARKER_VALUE",
+		"SECRET_SLUG_VALUE",
+		"SECRET_RECORD_VALUE",
+		"12345678-1234-1234-1234-1234567890ab",
+		globalDir,
+	} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("preflight JSON output leaked %q:\n%s", forbidden, out)
+		}
+	}
+	if rep.Blocking != 1 {
+		t.Fatalf("blocking = %d, want 1 (report: %s)", rep.Blocking, out)
 	}
 }

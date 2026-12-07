@@ -1264,7 +1264,7 @@ func TestBareRootDebrisAdvisoryAndNeverDeleted(t *testing.T) {
 			if f.Scope != ScopeProject(slug) {
 				t.Errorf("finding[%d].Scope = %+v, want project:%s", i, f.Scope, slug)
 			}
-			wantRem := fmt.Sprintf("after confirming the agent was re-created, rm -rf %s", shellQuote(wantPath))
+			wantRem := fmt.Sprintf("after confirming the agent was re-created, rm -rf -- %s", shellQuote(wantPath))
 			if f.Remediation != wantRem {
 				t.Errorf("finding[%d].Remediation = %q, want %q", i, f.Remediation, wantRem)
 			}
@@ -1341,6 +1341,79 @@ func TestBareRootDebrisAdvisoryAndNeverDeleted(t *testing.T) {
 		}
 		if len(rep.Findings) != 0 {
 			t.Fatalf("expected no findings without record or migratable marker, got %+v", rep.Findings)
+		}
+	})
+
+	t.Run("ignores symlinked agents dir and symlinked child entries", func(t *testing.T) {
+		globalDir := makeCleanGlobalDir(t)
+		externalTarget := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(externalTarget, "outside-agent"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(globalDir, "broker-workspaces"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case 1: projects/proj-sym-dir/agents is a symlink.
+		projSymDir := filepath.Join(globalDir, "projects", "proj-sym-dir")
+		if err := os.MkdirAll(projSymDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(externalTarget, filepath.Join(projSymDir, "agents")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "broker-workspaces", "proj-sym-dir"), []byte(projID), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case 2: projects/proj-sym-child/agents contains a symlinked agent dir.
+		projSymChild := filepath.Join(globalDir, "projects", "proj-sym-child", "agents")
+		if err := os.MkdirAll(projSymChild, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(externalTarget, filepath.Join(projSymChild, "linked-agent")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "broker-workspaces", "proj-sym-child"), []byte(projID), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Scan(globalDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Findings) != 0 {
+			t.Fatalf("symlinks must not be followed or reported as bare_root_debris, got %+v", rep.Findings)
+		}
+	})
+
+	t.Run("safely shell-quotes agent dir names with shell metacharacters", func(t *testing.T) {
+		globalDir := makeCleanGlobalDir(t)
+		slug := "proj-meta"
+		evilName := "bad'$(touch pwn);name"
+		debrisPath := filepath.Join(globalDir, "projects", slug, "agents", evilName)
+		for _, d := range []string{debrisPath, filepath.Join(globalDir, "broker-workspaces")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "broker-workspaces", slug), []byte(projID), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Scan(globalDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Findings) != 1 {
+			t.Fatalf("got %d findings (%+v), want 1", len(rep.Findings), rep.Findings)
+		}
+		wantRem := fmt.Sprintf("after confirming the agent was re-created, rm -rf -- %s", shellQuote(debrisPath))
+		if rep.Findings[0].Remediation != wantRem {
+			t.Fatalf("Remediation = %q, want %q", rep.Findings[0].Remediation, wantRem)
+		}
+		if !strings.Contains(rep.Findings[0].Remediation, `'\''$(touch pwn);name'`) {
+			t.Errorf("Remediation did not single-quote metacharacters safely: %q", rep.Findings[0].Remediation)
 		}
 	})
 }

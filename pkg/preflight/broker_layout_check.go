@@ -80,7 +80,6 @@ func runBrokerPrivateStatePermissionsCheck(_ context.Context, env Env) ([]Findin
 
 	var repairableSubjects []string
 	var unrepairableSubjects []string
-	var unrepairableRemediations []string
 
 	for _, f := range rep.Findings {
 		if f.Kind != brokerlayout.KindPrivateStateMode {
@@ -92,9 +91,6 @@ func runBrokerPrivateStatePermissionsCheck(_ context.Context, env Env) ([]Findin
 			repairableSubjects = append(repairableSubjects, subj)
 		case brokerlayout.Unrepairable:
 			unrepairableSubjects = append(unrepairableSubjects, subj)
-			if f.Remediation != "" {
-				unrepairableRemediations = append(unrepairableRemediations, f.Remediation)
-			}
 		}
 	}
 
@@ -111,15 +107,11 @@ func runBrokerPrivateStatePermissionsCheck(_ context.Context, env Env) ([]Findin
 	}
 	if len(unrepairableSubjects) > 0 {
 		unrepairableSubjects = uniqueSortedStrings(unrepairableSubjects)
-		remediation := joinUniqueStrings(unrepairableRemediations, "; ")
-		if remediation == "" {
-			remediation = "run 'scion doctor' on this host to inspect and fix private-state directory permissions"
-		}
 		out = append(out, Finding{
 			Code:        BrokerPrivateStatePermissionsCheckName + ".unrepairable",
 			Severity:    SeverityBlock,
 			Message:     fmt.Sprintf("%d private-state directory(ies) have unsafe ownership, type, or permissions that cannot be auto-repaired", len(unrepairableSubjects)),
-			Remediation: remediation,
+			Remediation: "run 'scion doctor' on this host to inspect the affected private-state directories and apply the reported ownership or permission fix",
 			Subjects:    unrepairableSubjects,
 		})
 	}
@@ -143,9 +135,7 @@ func runBrokerRetiredMarkersCheck(_ context.Context, env Env) ([]Finding, error)
 
 	var migratableSubjects []string
 	var unrepairableSubjects []string
-	var unrepairableRemediations []string
 	var debrisSubjects []string
-	var debrisRemediations []string
 
 	for _, f := range rep.Findings {
 		switch f.Kind {
@@ -159,16 +149,10 @@ func runBrokerRetiredMarkersCheck(_ context.Context, env Env) ([]Finding, error)
 				migratableSubjects = append(migratableSubjects, subj)
 			case brokerlayout.Unrepairable:
 				unrepairableSubjects = append(unrepairableSubjects, subj)
-				if f.Remediation != "" {
-					unrepairableRemediations = append(unrepairableRemediations, f.Remediation)
-				}
 			}
 		case brokerlayout.KindBareRootDebris:
 			if f.Disposition == brokerlayout.Advisory {
 				debrisSubjects = append(debrisSubjects, brokerSubjectPath(env.GlobalDir, f.Path))
-				if f.Remediation != "" {
-					debrisRemediations = append(debrisRemediations, f.Remediation)
-				}
 			}
 		}
 	}
@@ -186,29 +170,21 @@ func runBrokerRetiredMarkersCheck(_ context.Context, env Env) ([]Finding, error)
 	}
 	if len(unrepairableSubjects) > 0 {
 		unrepairableSubjects = uniqueSortedStrings(unrepairableSubjects)
-		remediation := joinUniqueStrings(unrepairableRemediations, "; ")
-		if remediation == "" {
-			remediation = "run 'scion doctor' on this host to inspect and reconcile retired project markers"
-		}
 		out = append(out, Finding{
 			Code:        BrokerRetiredMarkersCheckName + ".unrepairable",
 			Severity:    SeverityBlock,
 			Message:     fmt.Sprintf("%d project(s) have retired .scion markers that cannot be automatically migrated", len(unrepairableSubjects)),
-			Remediation: remediation,
+			Remediation: "run 'scion doctor' on this host to inspect and reconcile the unrepairable retired project markers listed in subjects",
 			Subjects:    unrepairableSubjects,
 		})
 	}
 	if len(debrisSubjects) > 0 {
 		debrisSubjects = uniqueSortedStrings(debrisSubjects)
-		remediation := joinUniqueStrings(debrisRemediations, "; ")
-		if remediation == "" {
-			remediation = "after confirming agents were re-created, remove the listed bare-root directories under projects/*/agents"
-		}
 		out = append(out, Finding{
 			Code:        BrokerRetiredMarkersCheckName + ".bare_root_debris",
 			Severity:    SeverityInfo,
 			Message:     fmt.Sprintf("%d bare-root agent debris directory(ies) found under projects/*/agents; remove manually after confirming agents were re-created", len(debrisSubjects)),
-			Remediation: remediation,
+			Remediation: "after confirming agents were re-created under project-configs, run 'scion doctor' on this host for the exact cleanup commands for the listed bare-root directories",
 			Subjects:    debrisSubjects,
 		})
 	}
@@ -251,8 +227,4 @@ func uniqueSortedStrings(in []string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func joinUniqueStrings(in []string, sep string) string {
-	return strings.Join(uniqueSortedStrings(in), sep)
 }

@@ -32,7 +32,7 @@ import (
 
 const (
 	defaultSettingsCheckProbeTimeout = 10 * time.Second
-	defaultSettingsCheckRunTimeout   = 15 * time.Second
+	defaultSettingsCheckRunTimeout   = 30 * time.Second
 	defaultSettingsCheckWaitDelay    = 5 * time.Second
 )
 

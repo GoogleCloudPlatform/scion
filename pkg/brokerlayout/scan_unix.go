@@ -471,13 +471,15 @@ func (s *scanner) auditProjectEntry(projectsDir *scionfs.Dir, projectsRootPath, 
 	// Check for bare-root debris: projects/<slug>/agents/<agent>/ exists when
 	// the project resolves (or will resolve after migration) to an external
 	// config dir (§7.3).
-	hasRecord := false
-	if recID, exists, err := s.readWorkspaceRecord(slug); err == nil && exists && config.ValidateProjectID(recID) == nil {
-		hasRecord = true
-	}
-	if hasRecord || markerMigratesOrRedundant {
-		if agentsDir, err := projDir.OpenDir("agents"); err == nil {
-			if entries, err := agentsDir.ReadDir("."); err == nil {
+	if agentsDir, err := projDir.OpenDir("agents"); err == nil {
+		resolvesExternal := markerMigratesOrRedundant
+		if !resolvesExternal {
+			if recID, exists, rerr := s.readWorkspaceRecord(slug); rerr == nil && exists && config.ValidateProjectID(recID) == nil {
+				resolvesExternal = true
+			}
+		}
+		if resolvesExternal {
+			if entries, rerr := agentsDir.ReadDir("."); rerr == nil {
 				var agentNames []string
 				for _, entry := range entries {
 					name := entry.Name()
@@ -498,12 +500,12 @@ func (s *scanner) auditProjectEntry(projectsDir *scionfs.Dir, projectsRootPath, 
 						Path:        debrisPath,
 						Root:        config.ProjectsDir,
 						Scope:       scope,
-						Remediation: fmt.Sprintf("after confirming the agent was re-created, rm -rf %s", shellQuote(debrisPath)),
+						Remediation: fmt.Sprintf("after confirming the agent was re-created, rm -rf -- %s", shellQuote(debrisPath)),
 					})
 				}
 			}
-			_ = agentsDir.Close()
 		}
+		_ = agentsDir.Close()
 	}
 }
 

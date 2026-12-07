@@ -187,3 +187,98 @@ func TestBrokerLayoutChecks_SubjectsCappedAtMaxSubjects(t *testing.T) {
 		t.Errorf("SubjectCount = %d, want %d", f.SubjectCount, MaxSubjects+5)
 	}
 }
+
+func TestBrokerLayoutChecks_NoFileContentsOrUncappedRemediations(t *testing.T) {
+	origScan := scanBrokerLayout
+	t.Cleanup(func() { scanBrokerLayout = origScan })
+
+	globalDir := filepath.Join(string(filepath.Separator), "srv", "secret-host-path", ".scion")
+	secrets := []string{
+		"SECRET_MARKER_VALUE",
+		"SECRET_SLUG_VALUE",
+		"SECRET_REC_ID",
+		"SECRET_MARKER_ID",
+		"secret-host-path",
+	}
+
+	var findings []brokerlayout.Finding
+	// Synthetic unrepairable marker findings carrying raw file contents in Remediation.
+	findings = append(findings,
+		brokerlayout.Finding{
+			Kind:        brokerlayout.KindRetiredMarker,
+			Disposition: brokerlayout.Unrepairable,
+			Reason:      brokerlayout.ReasonMarkerInvalidID,
+			Path:        filepath.Join(globalDir, "projects", "p-invalid", ".scion"),
+			Scope:       brokerlayout.ScopeProject("p-invalid"),
+			Remediation: `inspect marker '/srv/secret-host-path/.scion/projects/p-invalid/.scion': invalid project-id "SECRET_MARKER_VALUE"`,
+		},
+		brokerlayout.Finding{
+			Kind:        brokerlayout.KindRetiredMarker,
+			Disposition: brokerlayout.Unrepairable,
+			Reason:      brokerlayout.ReasonMarkerSlugMismatch,
+			Path:        filepath.Join(globalDir, "projects", "p-mismatch", ".scion"),
+			Scope:       brokerlayout.ScopeProject("p-mismatch"),
+			Remediation: `inspect marker '/srv/secret-host-path/.scion/projects/p-mismatch/.scion': project-slug "SECRET_SLUG_VALUE" does not match directory name "p-mismatch"`,
+		},
+		brokerlayout.Finding{
+			Kind:        brokerlayout.KindRetiredMarker,
+			Disposition: brokerlayout.Unrepairable,
+			Reason:      brokerlayout.ReasonRecordConflict,
+			Path:        filepath.Join(globalDir, "projects", "p-conflict", ".scion"),
+			Scope:       brokerlayout.ScopeProject("p-conflict"),
+			Remediation: `workspace record '/srv/secret-host-path/.scion/broker-workspaces/p-conflict' ("SECRET_REC_ID") disagrees with marker '/srv/secret-host-path/.scion/projects/p-conflict/.scion' ("SECRET_MARKER_ID")`,
+		},
+	)
+	// MaxSubjects + 5 distinct unrepairable permissions and bare-root debris findings.
+	for i := 0; i < MaxSubjects+5; i++ {
+		findings = append(findings,
+			brokerlayout.Finding{
+				Kind:        brokerlayout.KindPrivateStateMode,
+				Disposition: brokerlayout.Unrepairable,
+				Reason:      brokerlayout.ReasonWorldWritable,
+				Path:        filepath.Join(globalDir, "project-configs", fmt.Sprintf("proj-%02d__12345678", i), ".scion"),
+				Scope:       brokerlayout.ScopeProject(fmt.Sprintf("proj-%02d", i)),
+				Remediation: fmt.Sprintf("inspect '%s/project-configs/proj-%02d__12345678/.scion', then chmod o-w", globalDir, i),
+			},
+			brokerlayout.Finding{
+				Kind:        brokerlayout.KindBareRootDebris,
+				Disposition: brokerlayout.Advisory,
+				Reason:      brokerlayout.ReasonBareRootDebris,
+				Path:        filepath.Join(globalDir, "projects", fmt.Sprintf("proj-%02d", i), "agents", fmt.Sprintf("agent-%02d", i)),
+				Scope:       brokerlayout.ScopeProject(fmt.Sprintf("proj-%02d", i)),
+				Remediation: fmt.Sprintf("after confirming the agent was re-created, rm -rf -- '%s/projects/proj-%02d/agents/agent-%02d'", globalDir, i, i),
+			},
+		)
+	}
+
+	scanBrokerLayout = func(string) (*brokerlayout.Report, error) {
+		return &brokerlayout.Report{Findings: findings}, nil
+	}
+
+	reg := NewRegistry()
+	reg.Register(BrokerPrivateStatePermissionsCheck())
+	reg.Register(BrokerRetiredMarkersCheck())
+	rep := reg.RunAll(context.Background(), Env{GlobalDir: globalDir})
+
+	if len(rep.Findings) != 3 {
+		t.Fatalf("expected 3 findings, got %d (%+v)", len(rep.Findings), rep.Findings)
+	}
+	for _, f := range rep.Findings {
+		if len(f.Remediation) > 256 {
+			t.Errorf("%s remediation is unexpectedly large (%d bytes): %q", f.Code, len(f.Remediation), f.Remediation)
+		}
+		for _, secret := range secrets {
+			if strings.Contains(f.Message, secret) {
+				t.Errorf("%s Message leaked %q: %q", f.Code, secret, f.Message)
+			}
+			if strings.Contains(f.Remediation, secret) {
+				t.Errorf("%s Remediation leaked %q: %q", f.Code, secret, f.Remediation)
+			}
+			for _, subj := range f.Subjects {
+				if strings.Contains(subj, secret) {
+					t.Errorf("%s Subject leaked %q: %q", f.Code, secret, subj)
+				}
+			}
+		}
+	}
+}
