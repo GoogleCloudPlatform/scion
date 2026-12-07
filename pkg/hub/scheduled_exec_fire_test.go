@@ -19,7 +19,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,9 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/control"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/google/uuid"
@@ -40,159 +37,6 @@ import (
 // Exec event fires through the real exec-start and exec-status routes on
 // the agent's Conduit session (ptone/scion#7883): sciontool's control
 // handler runs in-process and executes the commands on this host.
-
-// execRouteFixture is the PTY conduit fixture with exec schedules on, the
-// launched agent running and owned by the fixture owner, and fast tracker
-// polls.
-type execRouteFixture struct {
-	*ptyConduitFixture
-	capture *execCapture
-	opts    control.Options
-	ca      *controlAgent
-	owner   Identity
-}
-
-func newExecRouteFixture(t *testing.T) *execRouteFixture {
-	t.Helper()
-	return newExecRouteFixtureWith(t, nil)
-}
-
-// newExecRouteFixtureWith is newExecRouteFixture with srvMod applied to the
-// server before it serves (for example installStoreFault).
-func newExecRouteFixtureWith(t *testing.T, srvMod func(*Server)) *execRouteFixture {
-	t.Helper()
-	setExecTiming(t, &scheduledExecPollInitial, 20*time.Millisecond)
-	setExecTiming(t, &scheduledExecPollMax, 50*time.Millisecond)
-	f := newPTYConduitFixtureServer(t, srvMod)
-	enableExecSchedules(t, f.srv)
-	ctx := context.Background()
-	a, err := f.store.GetAgent(ctx, f.launched.ID)
-	require.NoError(t, err)
-	a.Phase = "running"
-	require.NoError(t, f.store.UpdateAgent(ctx, a))
-	require.NoError(t, f.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running"}))
-	got, err := f.store.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	require.Equal(t, f.launched.RunID, got.RunID)
-	f.launched = got
-	owner, err := f.store.GetUser(ctx, got.OwnerID)
-	require.NoError(t, err)
-	// The scheduler is created by StartBackgroundServices, which test
-	// servers do not run: attach one to f.srv so it dispatches through the
-	// server's native *execAction registration from registerFireActions().
-	sched := NewScheduler(f.store, slog.Default())
-	sched.srv = f.srv
-	f.srv.mu.Lock()
-	f.srv.scheduler = sched
-	f.srv.mu.Unlock()
-	return &execRouteFixture{
-		ptyConduitFixture: f,
-		capture:           &execCapture{},
-		opts:              execControlOptions(t),
-		owner:             authUser(owner),
-	}
-}
-
-// setExecTiming sets a duration test seam for the test.
-func setExecTiming(t *testing.T, v *time.Duration, d time.Duration) {
-	t.Helper()
-	scheduledExecSeamMu.Lock()
-	prev := *v
-	*v = d
-	scheduledExecSeamMu.Unlock()
-	t.Cleanup(func() {
-		scheduledExecSeamMu.Lock()
-		*v = prev
-		scheduledExecSeamMu.Unlock()
-	})
-}
-
-// startAgent runs the agent's session with the exec routes registered and
-// advertised.
-func (f *execRouteFixture) startAgent(t *testing.T) {
-	t.Helper()
-	f.ca = f.startControlAgentWithOptions(t, f.public.URL, true, f.opts, f.capture.wrap)
-}
-
-// event stores a pending one-shot exec event on the launched agent with
-// the owner's session revision.
-func (f *execRouteFixture) event(t *testing.T, timeout int, argv ...string) store.ScheduledEvent {
-	t.Helper()
-	p := scheduledExecPayload{AgentID: f.launched.ID, AgentName: f.launched.Slug, Command: argv, TimeoutSeconds: timeout}
-	raw, err := p.encode()
-	require.NoError(t, err)
-	evt := withSessionRevision(store.ScheduledEvent{
-		ID:        api.NewUUID(),
-		ProjectID: f.launched.ProjectID,
-		EventType: scheduledEventTypeExec,
-		Payload:   raw,
-		Status:    store.ScheduledEventPending,
-		CreatedBy: f.launched.OwnerID,
-		FireAt:    time.Now(),
-	}, f.launched.OwnerID)
-	require.NoError(t, f.store.CreateScheduledEvent(context.Background(), &evt))
-	return evt
-}
-
-// fire runs the scheduler's one-shot fire of evt (claim, handler, record).
-func (f *execRouteFixture) fire(evt store.ScheduledEvent) {
-	f.srv.scheduler.fireEvent(context.Background(), evt, false)
-}
-
-func (f *execRouteFixture) getEvent(t *testing.T, id string) *store.ScheduledEvent {
-	t.Helper()
-	evt, err := f.store.GetScheduledEvent(context.Background(), id)
-	require.NoError(t, err)
-	return evt
-}
-
-func (f *execRouteFixture) getRun(t *testing.T, id string) *store.ScheduledExecRun {
-	t.Helper()
-	run, err := f.store.GetScheduledExecRun(context.Background(), id)
-	require.NoError(t, err)
-	return run
-}
-
-// waitFinished waits for the run of event id to record its outcome.
-func (f *execRouteFixture) waitFinished(t *testing.T, id string) *store.ScheduledExecRun {
-	t.Helper()
-	var run *store.ScheduledExecRun
-	require.Eventually(t, func() bool {
-		r, err := f.store.GetScheduledExecRun(context.Background(), id)
-		if err != nil || r.FinishedAt == nil {
-			return false
-		}
-		run = r
-		return true
-	}, 20*time.Second, 10*time.Millisecond, "run %s never finished", id)
-	return run
-}
-
-// waitUntracked waits until no tracker of this replica owns event id.
-func (f *execRouteFixture) waitUntracked(t *testing.T, id string) {
-	t.Helper()
-	require.Eventually(t, func() bool { return !f.srv.execRuns.owns(id) }, 10*time.Second, 10*time.Millisecond)
-}
-
-// waitAgentFinished polls exec-status directly until the agent reports the
-// run finished.
-func (f *execRouteFixture) waitAgentFinished(t *testing.T, id string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		res, err := f.srv.AgentExecRunStatus(context.Background(), f.launched.ID, f.launched.RunID, id, "")
-		return err == nil && res.Finished()
-	}, 20*time.Second, 20*time.Millisecond)
-}
-
-func intp(v int) *int { return &v }
-
-// owns reports whether a fire or tracker of this replica owns eventID.
-func (t *scheduledExecRunTracker) owns(eventID string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	_, ok := t.owned[eventID]
-	return ok
-}
 
 // TestScheduledExecFire_RealRoutes_Outcomes (AC5, D6): exit 0 fires; a
 // non-zero exit, a timeout and a start failure fail the event with their
