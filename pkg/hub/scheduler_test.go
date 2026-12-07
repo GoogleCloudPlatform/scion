@@ -1584,7 +1584,7 @@ func TestAuthorizeScheduledAgentCreate_UserSuccessReturnsAllowed(t *testing.T) {
 	})
 
 	srv := newEventHandlerTestServer(ms.asStore())
-	srv.authzService = NewAuthzService(ms, slog.Default())
+	srv.authzService = NewAuthzService(ms.asStore(), slog.Default())
 
 	allowed, err := authorizeDispatchAgentForTest(context.Background(), srv, withSessionRevision(store.ScheduledEvent{
 		ID:        "dispatch-admin-user",
@@ -1613,7 +1613,7 @@ func TestDispatchAgentEventHandler_SuspendedUserCreatorDenied(t *testing.T) {
 	}
 
 	srv := newEventHandlerTestServer(ms.asStore())
-	srv.authzService = NewAuthzService(ms, slog.Default())
+	srv.authzService = NewAuthzService(ms.asStore(), slog.Default())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
