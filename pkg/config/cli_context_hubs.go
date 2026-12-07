@@ -224,8 +224,21 @@ func redactTextURL(m string) string {
 	tail, _ := strings.CutPrefix(rest, trimmed)
 	// The whole URL, not its authority cut at the first '/', '?' or
 	// '#': user info containing one of those ends the authority early.
-	if full := authority + trimmed; urlredact.Undelimited(full) {
+	full := authority + trimmed
+	if urlredact.Undelimited(full) {
 		return urlredact.MaskWhole(full, urlredact.Mask) + tail
+	}
+	// textURLRe also stops the authority at a JSON-escaped slash (\u002f),
+	// which has no literal '/' so Undelimited still sees the whole user
+	// info. When '@' appears in trimmed before the first literal '/', '?'
+	// or '#', part of the user info landed in trimmed; redact the whole
+	// URL so none of it is left exposed.
+	beforePath := trimmed
+	if i := strings.IndexAny(beforePath, "/?#"); i >= 0 {
+		beforePath = beforePath[:i]
+	}
+	if strings.Contains(beforePath, "@") {
+		return urlredact.RedactUserInfoIn(RedactURL(full), urlredact.Mask) + tail
 	}
 	if strings.Contains(authority, "@") {
 		authority = RedactURL(authority)

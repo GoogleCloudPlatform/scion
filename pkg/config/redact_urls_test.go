@@ -53,6 +53,13 @@ func TestRedactURLsIn(t *testing.T) {
 		{"text 16", `"https://tok3n\u00e9@hub.example.com"`, `"https://xxxxx@hub.example.com"`},
 		{"text 17", "hub at https://t'ok3n@hub.example.com is down", "hub at https://xxxxx@hub.example.com is down"},
 		{"text 18", `Get \"https://tok3n@hub.example.com\": refused`, `Get \"https://xxxxx@hub.example.com\": refused`},
+		{"json escaped unicode slash in password", `{"url":"https://alice:s3\u002fcret@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped uppercase unicode slash in password", `{"url":"https://alice:s3\u002Fcret@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped unicode slash in token", `{"url":"https://tok3n\u002fpart@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped unicode slash in userinfo with path param", `{"url":"https://alice:s3\u002fcret@hub.example.com\u002fapp;jsessionid=s3cret"}`, `{"url":"https://xxxxx@hub.example.com\u002fapp;jsessionid=xxxxx"}`},
+		{"json escaped unicode slash in userinfo with port", `{"url":"https://alice:s3\u002fcret@hub.example.com:8080/api"}`, `{"url":"https://xxxxx@hub.example.com:8080/api"}`},
+		{"json escaped unicode slash in userinfo with second at", `{"url":"https://a@s3\u002fcret@hub.example.com/api"}`, `{"url":"https://xxxxx@hub.example.com/api"}`},
+		{"json escaped slash in password", `{"url":"https://alice:s3\/cret@hub.example.com/api"}`, `{"url":"https://xxxxx"}`},
 	}
 	for _, tc := range tests {
 		got := RedactURLsIn(tc.in)
