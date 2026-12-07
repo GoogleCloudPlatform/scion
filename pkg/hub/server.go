@@ -7753,11 +7753,21 @@ type MessageEventPayload struct {
 	// authorization revision (authorizeScheduledWake).
 	Wake bool `json:"wake,omitempty"`
 	// Offline configures behavior when a trigger's target agent is offline:
-	// "skip" (default; Stage 1 behavior) or "queue" (Stage 2 §6.1).
+	// "skip" (default; Stage 1 behavior), "queue" (Stage 2 §6.1), or "start"
+	// (ptone/scion#10795: start from Template when target is stopped or absent).
 	Offline string `json:"offline,omitempty"`
 	// QueueTTLSeconds bounds how long an offline-queued trigger message waits
 	// for its target agent before expiring (60..172800, default 86400; §6.1).
 	QueueTTLSeconds int `json:"queueTtlSeconds,omitempty"`
+	// Template is the named agent template used when Offline is "start"
+	// (ptone/scion#10795). Required when Offline is "start"; disallowed otherwise.
+	Template string `json:"template,omitempty"`
+	// GithubToken, AgentRole, AgentRoleSource, and NoAuth mirror dispatch_agent
+	// role/credential ladder fields when Offline is "start" (ptone/scion#10795).
+	GithubToken     string `json:"githubToken,omitempty"`
+	AgentRole       string `json:"agentRole,omitempty"`
+	AgentRoleSource string `json:"agentRoleSource,omitempty"`
+	NoAuth          bool   `json:"noAuth,omitempty"`
 	// UntrustedVars lists untrusted event variable paths (or trailing ".*"
 	// prefixes) explicitly opted in for message-slot template rendering (§5.7).
 	UntrustedVars []string `json:"untrustedVars,omitempty"`

@@ -211,6 +211,37 @@ func hasDispatchAgentFlagValues(v *dispatchAgentFlagValues) (string, bool) {
 	}
 }
 
+func hasDisallowedDispatchFlagsForMessage(v *dispatchAgentFlagValues, offline string) (string, bool) {
+	if offline != "start" {
+		return hasDispatchAgentFlagValues(v)
+	}
+	if v == nil {
+		return "", false
+	}
+	switch {
+	case v.task != "":
+		return "--task", true
+	case strings.TrimSpace(v.taskFile) != "":
+		return "--task-file", true
+	case strings.TrimSpace(v.agentName) != "":
+		return "--agent-name", true
+	case strings.TrimSpace(v.onNameConflict) != "":
+		return "--on-name-conflict", true
+	case strings.TrimSpace(v.branch) != "":
+		return "--branch", true
+	case len(v.labels) > 0:
+		return "--label", true
+	case v.ephemeral:
+		return "--ephemeral", true
+	case v.reuseMessage != "":
+		return "--reuse-message", true
+	case v.ackComment != "":
+		return "--ack-comment", true
+	default:
+		return "", false
+	}
+}
+
 func hasMessageFlagValues(agent, message string, interrupt, wake, plain bool) (string, bool) {
 	switch {
 	case strings.TrimSpace(agent) != "":
@@ -228,17 +259,25 @@ func hasMessageFlagValues(agent, message string, interrupt, wake, plain bool) (s
 	}
 }
 
-func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string) error {
+func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string, allowOfflineStartFlags bool) error {
 	if flags == nil {
 		return nil
 	}
 	var disallowed []string
 	switch targetType {
 	case "message":
-		disallowed = []string{
-			"template", "task", "task-file", "agent-name", "on-name-conflict",
-			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-			"github-token", "agent-role", "comment", "reply-in-thread",
+		if allowOfflineStartFlags {
+			disallowed = []string{
+				"task", "task-file", "agent-name", "on-name-conflict",
+				"branch", "label", "ephemeral", "reuse-message", "ack-comment",
+				"comment", "reply-in-thread",
+			}
+		} else {
+			disallowed = []string{
+				"template", "task", "task-file", "agent-name", "on-name-conflict",
+				"branch", "label", "ephemeral", "reuse-message", "ack-comment",
+				"github-token", "agent-role", "comment", "reply-in-thread",
+			}
 		}
 	case "dispatch_agent":
 		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "comment", "reply-in-thread"}
@@ -686,7 +725,11 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 				targetType = normalized
 			}
 
-			if err := validateUpdateCrossActionFlags(flags, targetType); err != nil {
+			effectiveOffline := existingFirst.Offline
+			if flags.Changed("offline") {
+				effectiveOffline = strings.TrimSpace(triggerUpdateOffline)
+			}
+			if err := validateUpdateCrossActionFlags(flags, targetType, effectiveOffline == "start"); err != nil {
 				return err
 			}
 
@@ -702,6 +745,10 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 					spec.Wake = existingFirst.Wake
 					spec.Offline = existingFirst.Offline
 					spec.QueueTTLSeconds = existingFirst.QueueTTLSeconds
+					spec.Template = existingFirst.Template
+					spec.GithubToken = existingFirst.GithubToken
+					spec.AgentRole = existingFirst.AgentRole
+					spec.NoAuth = existingFirst.NoAuth
 					if existingFirst.UntrustedVars != nil {
 						spec.UntrustedVars = append([]string(nil), existingFirst.UntrustedVars...)
 					}
@@ -733,13 +780,31 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 				}
 				if flags.Changed("offline") {
 					offline := strings.TrimSpace(triggerUpdateOffline)
-					if offline != "" && offline != "skip" && offline != "queue" {
-						return newUsageError("invalid --offline %q (supported: skip, queue)", triggerTerminalText(offline, false))
+					if offline != "" && offline != "skip" && offline != "queue" && offline != "start" {
+						return newUsageError("invalid --offline %q (supported: skip, queue, start)", triggerTerminalText(offline, false))
 					}
 					spec.Offline = offline
 					if offline != "queue" {
 						spec.QueueTTLSeconds = 0
 					}
+					if offline != "start" {
+						spec.Template = ""
+						spec.GithubToken = ""
+						spec.AgentRole = ""
+						spec.NoAuth = false
+					}
+				}
+				if flags.Changed("template") {
+					spec.Template = strings.TrimSpace(triggerUpdateDispatch.template)
+				}
+				if flags.Changed("github-token") {
+					spec.GithubToken = strings.TrimSpace(triggerUpdateDispatch.githubToken)
+				}
+				if flags.Changed("agent-role") {
+					spec.AgentRole = strings.TrimSpace(triggerUpdateDispatch.agentRole)
+				}
+				if spec.Offline == "start" && strings.TrimSpace(spec.Template) == "" {
+					return newUsageError("--template is required when --offline start is set")
 				}
 				if flags.Changed("queue-ttl") {
 					rawTTL := strings.TrimSpace(triggerUpdateQueueTTL)

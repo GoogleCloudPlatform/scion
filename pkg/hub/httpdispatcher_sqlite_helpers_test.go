@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,6 +137,7 @@ type mockRuntimeBrokerClient struct {
 	lastDeleteProjectPathQuery string
 	createCalled               bool
 	startCalled                bool
+	startCalledAtomic          atomic.Bool
 	stopCalled                 bool
 	lastStopRunID              string
 	lastStopAgentIDQuery       string
@@ -377,8 +379,13 @@ func (m *mockRuntimeBrokerClient) CreateAgent(ctx context.Context, brokerID, bro
 	}, nil
 }
 
+func (m *mockRuntimeBrokerClient) StartCalled() bool {
+	return m.startCalledAtomic.Load()
+}
+
 func (m *mockRuntimeBrokerClient) StartAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, error) {
 	m.startCalled = true
+	m.startCalledAtomic.Store(true)
 	m.lastBrokerID = brokerID
 	m.lastEndpoint = brokerEndpoint
 	m.lastAgentID = agentID

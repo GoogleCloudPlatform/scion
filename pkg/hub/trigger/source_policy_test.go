@@ -56,11 +56,41 @@ func TestSourceKindPolicy_RegisterLookupAndActionPolicy(t *testing.T) {
 	assert.True(t, p.RequiresAssociationAuth)
 	assert.True(t, p.MatchesAnySourceID)
 
-	assert.True(t, trigger.ActionSubjectToPreFireGuards(store.TriggerActionDispatchAgent))
-	assert.False(t, trigger.ActionSubjectToPreFireGuards(store.TriggerActionMessage))
+	assert.True(t, trigger.ActionSubjectToPreFireGuards(store.TriggerAction{Type: store.TriggerActionDispatchAgent}))
+	assert.False(t, trigger.ActionSubjectToPreFireGuards(store.TriggerAction{Type: store.TriggerActionMessage}))
+	assert.False(t, trigger.ActionSubjectToPreFireGuards(store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"offline":"queue"}`,
+	}))
+	assert.True(t, trigger.ActionSubjectToPreFireGuards(store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"offline":"start","template":"triage"}`,
+	}))
+
+	assert.True(t, trigger.ActionIsDispatchClass(store.TriggerAction{Type: store.TriggerActionDispatchAgent}))
+	assert.True(t, trigger.ActionIsDispatchClass(store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"offline":"start","template":"triage"}`,
+	}))
+	assert.False(t, trigger.ActionIsDispatchClass(store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"offline":"skip"}`,
+	}))
+	assert.False(t, trigger.ActionIsDispatchClass(store.TriggerAction{Type: store.TriggerActionExec}))
+
+	assert.True(t, trigger.ActionRequiresReplayProtection(store.TriggerAction{Type: store.TriggerActionDispatchAgent}))
+	assert.True(t, trigger.ActionRequiresReplayProtection(store.TriggerAction{Type: store.TriggerActionExec}))
+	assert.True(t, trigger.ActionRequiresReplayProtection(store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"offline":"start","template":"triage"}`,
+	}))
+	assert.False(t, trigger.ActionRequiresReplayProtection(store.TriggerAction{
+		Type:    store.TriggerActionMessage,
+		Payload: `{"offline":"queue"}`,
+	}))
 
 	trigger.RegisterTestActionPolicy(t, "jira.comment", trigger.ActionPolicy{SubjectToPreFireGuards: true})
-	assert.True(t, trigger.ActionSubjectToPreFireGuards("jira.comment"))
+	assert.True(t, trigger.ActionSubjectToPreFireGuards(store.TriggerAction{Type: "jira.comment"}))
 }
 
 func TestDispatcher_SourceKindPolicyDrivesNonGitHubProvider(t *testing.T) {

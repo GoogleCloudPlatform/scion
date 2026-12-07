@@ -72,6 +72,9 @@ func (TriggerFire) Fields() []ent.Field {
 			Optional(),
 		field.String("result_ref").
 			Optional(),
+		field.String("delivered_via").
+			MaxLen(32).
+			Optional(),
 		field.String("matched_through").
 			MaxLen(16).
 			Optional(),

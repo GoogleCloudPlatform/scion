@@ -553,7 +553,7 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 		cancelWrite()
 		return durablequeue.Result{Done: true}
 	}
-	if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, statusStr, out.ResultRef, targetID, out.Error, finishedAt, out.AfterRecord); fErr != nil {
+	if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, statusStr, out.ResultRef, targetID, out.Error, finishedAt, out.AfterRecord, out.DeliveredVia); fErr != nil {
 		return durablequeue.Result{Err: errors.New("trigger: finish waiting fire failed")}
 	}
 	return durablequeue.Result{Done: true}
@@ -702,11 +702,12 @@ func (d *Dispatcher) finishFiringRetryFire(
 	status, resultRef, targetAgentID, errMsg string,
 	finishedAt time.Time,
 	afterRecord func(context.Context),
+	deliveredVia ...string,
 ) error {
 	writeCtx, cancelWrite := storeWriteContext(ctx)
 	defer cancelWrite()
 
-	finished, err := d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
+	finished, err := d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts, deliveredVia...)
 	if err != nil {
 		d.logger.Warn("trigger: failed to finish claimed retry fire",
 			"fireID", fire.ID, "triggerID", fire.TriggerID, "status", status, "error", err)
@@ -715,7 +716,11 @@ func (d *Dispatcher) finishFiringRetryFire(
 	if !finished {
 		return nil
 	}
-	d.recordWaitingFireTerminal(writeCtx, fire, status, errMsg, finishedAt)
+	dv := ""
+	if len(deliveredVia) > 0 {
+		dv = deliveredVia[0]
+	}
+	d.recordWaitingFireTerminal(writeCtx, fire, status, errMsg, finishedAt, dv)
 	if afterRecord != nil {
 		afterRecord(writeCtx)
 	}
@@ -763,6 +768,7 @@ func (d *Dispatcher) recordWaitingFireTerminal(
 	fire *store.TriggerFire,
 	status, errMsg string,
 	finishedAt time.Time,
+	deliveredVia ...string,
 ) {
 	d.recordFireMetric(fire.ActionType, status, errMsg)
 	if rErr := d.store.FlushTriggerEventCounters(ctx, fire.TriggerID, fire.EventID, finishedAt, status, errMsg); rErr != nil {
@@ -772,6 +778,10 @@ func (d *Dispatcher) recordWaitingFireTerminal(
 		}
 	}
 	if d.fireAudit != nil {
+		dv := ""
+		if len(deliveredVia) > 0 {
+			dv = deliveredVia[0]
+		}
 		d.fireAudit.RecordFire(ctx, FireAuditRecord{
 			ProjectID:      fire.ProjectID,
 			TriggerID:      fire.TriggerID,
@@ -782,6 +792,7 @@ func (d *Dispatcher) recordWaitingFireTerminal(
 			Status:         status,
 			MatchedThrough: fire.MatchedThrough,
 			DecidedDialect: fire.DecidedDialect,
+			DeliveredVia:   dv,
 		})
 	}
 	d.notifyFireOutcome(ctx, nil, fire, status, errMsg)

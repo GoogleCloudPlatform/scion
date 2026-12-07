@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -100,65 +101,93 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 		return p, nil
 	}
 
-	resolveAction := func(tr *store.Trigger, rawPayload string, proj *store.Project) (updatedPayload string, role AgentRole, source string, githubToken string, changed bool, skipReason string) {
-		var p DispatchAgentEventPayload
-		if err := json.Unmarshal([]byte(rawPayload), &p); err != nil {
-			return rawPayload, "", "", "", false, "invalid_payload"
+	resolveAction := func(tr *store.Trigger, act store.TriggerAction, proj *store.Project) (updatedPayload string, role AgentRole, source string, githubToken string, changed bool, skipReason string) {
+		rawPayload := act.Payload
+		var (
+			dispatchP DispatchAgentEventPayload
+			msgP      MessageEventPayload
+			isMsg     = act.Type == store.TriggerActionMessage
+		)
+		var (
+			ghTokenField    *string
+			agentRoleField  *string
+			roleSourceField *string
+			noAuth          bool
+			marshalUpdated  func() ([]byte, error)
+		)
+		if isMsg {
+			if err := json.Unmarshal([]byte(rawPayload), &msgP); err != nil {
+				return rawPayload, "", "", "", false, "invalid_payload"
+			}
+			ghTokenField = &msgP.GithubToken
+			agentRoleField = &msgP.AgentRole
+			roleSourceField = &msgP.AgentRoleSource
+			noAuth = msgP.NoAuth
+			marshalUpdated = func() ([]byte, error) { return json.Marshal(msgP) }
+		} else {
+			if err := json.Unmarshal([]byte(rawPayload), &dispatchP); err != nil {
+				return rawPayload, "", "", "", false, "invalid_payload"
+			}
+			ghTokenField = &dispatchP.GithubToken
+			agentRoleField = &dispatchP.AgentRole
+			roleSourceField = &dispatchP.AgentRoleSource
+			noAuth = dispatchP.NoAuth
+			marshalUpdated = func() ([]byte, error) { return json.Marshal(dispatchP) }
 		}
-		effectiveToken := resolveEffectiveDispatchGitHubToken(p.GithubToken, tr.SourceKind)
+		effectiveToken := resolveEffectiveDispatchGitHubToken(*ghTokenField, tr.SourceKind)
 		tokenNormalized := false
-		if p.GithubToken == "" {
-			p.GithubToken = effectiveToken
+		if *ghTokenField == "" {
+			*ghTokenField = effectiveToken
 			tokenNormalized = true
 		}
 
 		// Legacy explicit roles (non-empty agentRole or noAuth with empty
 		// agentRoleSource) are stamped to "explicit" so empty source disappears
-		// across all dispatch_agent rules (ptone/scion#9837 R1), and empty
+		// across all dispatch-class rules (ptone/scion#9837 R1), and empty
 		// githubToken is normalized on legacy rows so stored "" disappears (RQ1).
-		if p.NoAuth {
+		if noAuth {
 			roleChanged := false
-			if p.AgentRoleSource == "" {
-				p.AgentRoleSource = AgentRoleSourceExplicit
+			if *roleSourceField == "" {
+				*roleSourceField = AgentRoleSourceExplicit
 				roleChanged = true
 			}
 			if !roleChanged && !tokenNormalized {
 				return rawPayload, "", "", "", false, ""
 			}
-			encoded, err := json.Marshal(p)
+			encoded, err := marshalUpdated()
 			if err != nil {
 				return rawPayload, "", "", "", false, "marshal_error"
 			}
-			effective := AgentRole(p.AgentRole)
+			effective := AgentRole(*agentRoleField)
 			if effective == "" {
 				effective = AgentRoleNone
 			}
-			return string(encoded), effective, p.AgentRoleSource, p.GithubToken, true, ""
+			return string(encoded), effective, *roleSourceField, *ghTokenField, true, ""
 		}
-		if p.AgentRole != "" {
+		if *agentRoleField != "" {
 			roleChanged := false
-			if p.AgentRoleSource == "" {
-				p.AgentRoleSource = AgentRoleSourceExplicit
+			if *roleSourceField == "" {
+				*roleSourceField = AgentRoleSourceExplicit
 				roleChanged = true
 			}
 			if !roleChanged && !tokenNormalized {
 				return rawPayload, "", "", "", false, ""
 			}
-			encoded, err := json.Marshal(p)
+			encoded, err := marshalUpdated()
 			if err != nil {
 				return rawPayload, "", "", "", false, "marshal_error"
 			}
-			return string(encoded), AgentRole(p.AgentRole), p.AgentRoleSource, p.GithubToken, true, ""
+			return string(encoded), AgentRole(*agentRoleField), *roleSourceField, *ghTokenField, true, ""
 		}
 		if effectiveToken != DispatchAgentGitHubTokenInstallation {
 			if !tokenNormalized {
 				return rawPayload, "", "", "", false, ""
 			}
-			encoded, err := json.Marshal(p)
+			encoded, err := marshalUpdated()
 			if err != nil {
 				return rawPayload, "", "", "", false, "marshal_error"
 			}
-			return string(encoded), "", p.AgentRoleSource, p.GithubToken, true, ""
+			return string(encoded), "", *roleSourceField, *ghTokenField, true, ""
 		}
 		if proj == nil {
 			return rawPayload, "", "", "", false, "project_not_found"
@@ -178,13 +207,13 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 			effectiveRole = capped
 		}
 
-		p.AgentRole = string(effectiveRole)
-		p.AgentRoleSource = AgentRoleSourceInstallationDefault
-		encoded, err := json.Marshal(p)
+		*agentRoleField = string(effectiveRole)
+		*roleSourceField = AgentRoleSourceInstallationDefault
+		encoded, err := marshalUpdated()
 		if err != nil {
 			return rawPayload, "", "", "", false, "marshal_error"
 		}
-		return string(encoded), effectiveRole, AgentRoleSourceInstallationDefault, p.GithubToken, true, ""
+		return string(encoded), effectiveRole, AgentRoleSourceInstallationDefault, *ghTokenField, true, ""
 	}
 
 	cursor := ""
@@ -222,14 +251,14 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 				nextActions := make([]store.TriggerAction, len(tr.Actions))
 				copy(nextActions, tr.Actions)
 				for idx, act := range nextActions {
-					if act.Type != store.TriggerActionDispatchAgent {
+					if !trigger.ActionIsDispatchClass(act) {
 						continue
 					}
 					proj, pErr := loadProject(tr.ProjectID)
 					if pErr != nil {
 						return res, fmt.Errorf("load project %q for trigger %q: %w", tr.ProjectID, tr.ID, pErr)
 					}
-					nextPayload, role, roleSource, ghToken, changed, sr := resolveAction(&tr, act.Payload, proj)
+					nextPayload, role, roleSource, ghToken, changed, sr := resolveAction(&tr, act, proj)
 					if sr != "" {
 						res.Skipped = append(res.Skipped, TriggerInstallationRoleBackfillSkip{
 							TriggerID: tr.ID,
@@ -251,12 +280,12 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 					tr.Actions = nextActions
 					mask.Actions = true
 				}
-			} else if tr.ActionType == store.TriggerActionDispatchAgent && tr.ActionPayload != "" {
+			} else if scalarAct := (store.TriggerAction{Type: tr.ActionType, Payload: tr.ActionPayload}); trigger.ActionIsDispatchClass(scalarAct) && tr.ActionPayload != "" {
 				proj, pErr := loadProject(tr.ProjectID)
 				if pErr != nil {
 					return res, fmt.Errorf("load project %q for trigger %q: %w", tr.ProjectID, tr.ID, pErr)
 				}
-				nextPayload, role, roleSource, ghToken, changed, sr := resolveAction(&tr, tr.ActionPayload, proj)
+				nextPayload, role, roleSource, ghToken, changed, sr := resolveAction(&tr, scalarAct, proj)
 				if sr != "" {
 					res.Skipped = append(res.Skipped, TriggerInstallationRoleBackfillSkip{
 						TriggerID: tr.ID,

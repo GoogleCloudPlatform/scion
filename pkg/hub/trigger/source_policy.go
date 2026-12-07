@@ -16,6 +16,7 @@ package trigger
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -290,12 +291,63 @@ func RegisterActionPolicy(actionType string, p ActionPolicy) {
 	actionPolicyMu.Unlock()
 }
 
-// ActionSubjectToPreFireGuards reports whether actionType is subject to
-// pre-fire replay/loop guards (such as stale-event refusal and source
-// PreFireRefuser checks). Passive notification actions (message) return false.
-func ActionSubjectToPreFireGuards(actionType string) bool {
+// ActionIsDispatchClass reports whether act can create an agent (either a
+// dispatch_agent action or a message action with offline="start").
+func ActionIsDispatchClass(act store.TriggerAction) bool {
+	switch strings.TrimSpace(act.Type) {
+	case store.TriggerActionDispatchAgent:
+		return true
+	case store.TriggerActionMessage:
+		if strings.TrimSpace(act.Payload) == "" {
+			return false
+		}
+		var p struct {
+			Offline string `json:"offline"`
+		}
+		return json.Unmarshal([]byte(act.Payload), &p) == nil && strings.TrimSpace(p.Offline) == "start"
+	default:
+		return false
+	}
+}
+
+// ActionsHaveDispatchClass reports whether any action in actions is dispatch-class.
+func ActionsHaveDispatchClass(actions []store.TriggerAction) bool {
+	for _, a := range actions {
+		if ActionIsDispatchClass(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// ActionRequiresReplayProtection reports whether act requires a replay-protected
+// event source (dispatch-class actions and exec actions).
+func ActionRequiresReplayProtection(act store.TriggerAction) bool {
+	return ActionIsDispatchClass(act) || strings.TrimSpace(act.Type) == store.TriggerActionExec
+}
+
+// ActionsRequireReplayProtection reports whether any action in actions requires
+// a replay-protected event source.
+func ActionsRequireReplayProtection(actions []store.TriggerAction) bool {
+	for _, a := range actions {
+		if ActionRequiresReplayProtection(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// ActionSubjectToPreFireGuards reports whether act is subject to pre-fire
+// replay/loop guards (such as stale-event refusal and source PreFireRefuser
+// checks). Dispatch-class actions (including message with offline="start") are
+// always guarded; passive notification actions (message without offline="start")
+// return false.
+func ActionSubjectToPreFireGuards(act store.TriggerAction) bool {
+	if ActionIsDispatchClass(act) {
+		return true
+	}
 	actionPolicyMu.RLock()
-	p := actionPolicies[actionType]
+	p := actionPolicies[act.Type]
 	actionPolicyMu.RUnlock()
 	return p.SubjectToPreFireGuards
 }

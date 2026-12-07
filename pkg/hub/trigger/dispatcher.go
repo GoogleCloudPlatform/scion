@@ -287,7 +287,7 @@ type ReuseMessageRenderer interface {
 // Returning refused == true records the fire as refused with the sanitized
 // reason (and optional auditReason) and skips claiming, coalescing, and reuse.
 type PreFireRefuser interface {
-	PreFireRefusal(ctx context.Context, tr *store.Trigger, actionType string, ev *hubfire.FireEvent) (reason, auditReason string, refused bool)
+	PreFireRefusal(ctx context.Context, tr *store.Trigger, act store.TriggerAction, ev *hubfire.FireEvent) (reason, auditReason string, refused bool)
 }
 
 // FireOutcomeNotifier is an optional interface Core implementations may satisfy
@@ -905,7 +905,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			// receive stale events. Checked per action before coalescing or
 			// subject reuse so stale deliveries never coalesce, wake, or dispatch,
 			// while passive sibling actions still run.
-			if ActionSubjectToPreFireGuards(act.Type) && ev.Attributes["stale"] == "true" {
+			if ActionSubjectToPreFireGuards(act) && ev.Attributes["stale"] == "true" {
 				replayProtected, rpErr := d.isEventSourceReplayProtected(ctx, ev, &webhookEPChecked, &webhookEP)
 				if rpErr != nil {
 					flushTrigCounters()
@@ -936,7 +936,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 			// bot guards) run per action after stale refusal so refusal reasons stay
 			// deterministic, and before claiming, coalescing, deferral, or subject reuse.
 			if refuser, ok := d.core.(PreFireRefuser); ok {
-				if reason, auditReason, refused := refuser.PreFireRefusal(ctx, tr, act.Type, &baseEvent); refused {
+				if reason, auditReason, refused := refuser.PreFireRefusal(ctx, tr, act, &baseEvent); refused {
 					claimedDirect, rErr := d.recordActionDirectFire(
 						ctx, tr, ev, actionIdx, act.Type, fireSubject,
 						store.TriggerFireStatusRefused, reason,
@@ -1057,7 +1057,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				// persistent subject claims (§5.6, P8) inside their action Fire so the
 				// claim outlives the firing row for the lifetime of the agent or exec run.
 				if tr.SubjectMode == store.TriggerSubjectModeSkip &&
-					act.Type != store.TriggerActionDispatchAgent &&
+					!ActionIsDispatchClass(act) &&
 					act.Type != store.TriggerActionExec {
 					claimed, skippedBusy, existing, cErr = d.store.ClaimTriggerFireSubjectSkip(ctx, &fire, ErrFireSubjectBusy, claimNow)
 				} else {
@@ -1220,8 +1220,8 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					// firing|coalescing rows and live subject claims per (trigger, actionIdx, subject);
 					// dispatch_agent's atomic Claim inside Fire remains the backstop
 					// for concurrent replicas.
-					if act.Type == store.TriggerActionDispatchAgent || promoted {
-						includeFiring := act.Type != store.TriggerActionDispatchAgent
+					if ActionIsDispatchClass(act) || promoted {
+						includeFiring := !ActionIsDispatchClass(act)
 						live, _, lErr := d.subjectLive(fireCtx, tr.ID, actionIdx, fireSubject, fire.ID, includeFiring)
 						if lErr != nil {
 							d.logger.Warn("trigger: subjectLive check failed",
@@ -1237,14 +1237,15 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					}
 
 				case store.TriggerSubjectModeReuse:
-					// Stage 3 §6.2 (rev 1.16), §6.5, action-arrays §3.2 & ptone/scion#9135:
-					// reuse (claim lookup, deferral, wake delivery) applies only to
-					// dispatch_agent at its own action_index; a reuse on a dispatch action
-					// never blocks a message or other sibling action.
-					if act.Type != store.TriggerActionDispatchAgent {
+					// Stage 3 §6.2 (rev 1.16), §6.5, action-arrays §3.2, ptone/scion#9135 &
+					// ptone/scion#10795: reuse (claim lookup, deferral, wake delivery) applies
+					// to dispatch_agent and message actions with offline="start" at their own
+					// action_index; a reuse on one action never blocks a sibling action.
+					if !ActionIsDispatchClass(act) {
 						out = d.core.Fire(fireCtx, req)
 						break
 					}
+					isOfflineStartMsg := act.Type == store.TriggerActionMessage
 					_, claim, lErr := d.subjectLive(fireCtx, tr.ID, actionIdx, fireSubject, fire.ID, false)
 					var (
 						deferFire   bool
@@ -1265,7 +1266,11 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 							deferAgent = claim.AgentID
 							break
 						}
-						out = d.fireReuseMessage(fireCtx, req, claim.AgentID)
+						if isOfflineStartMsg {
+							out = d.fireOfflineStartReuseMessage(fireCtx, req, claim.AgentID)
+						} else {
+							out = d.fireReuseMessage(fireCtx, req, claim.AgentID)
+						}
 						if out.TargetAgentID == "" {
 							out.TargetAgentID = claim.AgentID
 						}
@@ -1363,6 +1368,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						Status:         statusStr,
 						MatchedThrough: fire.MatchedThrough,
 						DecidedDialect: fire.DecidedDialect,
+						DeliveredVia:   out.DeliveredVia,
 					})
 				}
 				if out.AfterRecord != nil {
@@ -1376,7 +1382,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 				finishErr error
 			)
 			tracker.record(func() {
-				finished, finishErr = d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts)
+				finished, finishErr = d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, statusStr, out.ResultRef, out.TargetAgentID, out.Error, finishedAt, fire.Attempts, out.DeliveredVia)
 			})
 			if finishErr != nil {
 				cancelWrite()
@@ -1402,6 +1408,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 						Status:         statusStr,
 						MatchedThrough: fire.MatchedThrough,
 						DecidedDialect: fire.DecidedDialect,
+						DeliveredVia:   out.DeliveredVia,
 					})
 				}
 				d.notifyFireOutcome(writeCtx, tr, &fire, statusStr, out.Error)
@@ -1689,6 +1696,25 @@ func (d *Dispatcher) fireReuseMessage(ctx context.Context, req hubfire.FireReque
 	msgReq := req
 	msgReq.ActionType = store.TriggerActionMessage
 	msgReq.Payload = string(rawMsg)
+	return d.core.Fire(ctx, msgReq)
+}
+
+func (d *Dispatcher) fireOfflineStartReuseMessage(ctx context.Context, req hubfire.FireRequest, agentID string) hubfire.FireOutcome {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(req.Payload), &raw); err != nil || raw == nil {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
+	}
+	raw["agentId"] = agentID
+	delete(raw, "agentName")
+	raw["offline"] = "skip"
+	raw["wake"] = true
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
+	}
+	msgReq := req
+	msgReq.ActionType = store.TriggerActionMessage
+	msgReq.Payload = string(encoded)
 	return d.core.Fire(ctx, msgReq)
 }
 

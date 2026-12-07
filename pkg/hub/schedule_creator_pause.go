@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -478,6 +479,9 @@ func triggerTargetsAgent(tr store.Trigger, agentID string) bool {
 	for _, act := range actions {
 		switch act.Type {
 		case store.TriggerActionMessage:
+			if trigger.ActionIsDispatchClass(act) {
+				continue
+			}
 			var p MessageEventPayload
 			if err := json.Unmarshal([]byte(act.Payload), &p); err != nil {
 				continue

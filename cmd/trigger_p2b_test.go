@@ -105,6 +105,28 @@ func TestBuildCreateTriggerRequest_MessageOfflineAndTemplateAllow(t *testing.T) 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid --offline")
 	})
+
+	t.Run("offline start requires template", func(t *testing.T) {
+		reset()
+		triggerOffline = "start"
+
+		_, _, err := buildCreateTriggerRequestWithAllow(false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--template is required when --offline start is set")
+	})
+
+	t.Run("offline start with template succeeds", func(t *testing.T) {
+		reset()
+		triggerOffline = "start"
+		triggerDispatch.template = "triage-worker"
+		triggerDispatch.agentRole = "baseline"
+
+		req, _, err := buildCreateTriggerRequestWithAllow(false)
+		require.NoError(t, err)
+		assert.Equal(t, "start", req.Action.Offline)
+		assert.Equal(t, "triage-worker", req.Action.Template)
+		assert.Equal(t, "baseline", req.Action.AgentRole)
+	})
 }
 
 func TestTriggerHistory_ShowsWaitingExpiredAndWaitUntil(t *testing.T) {

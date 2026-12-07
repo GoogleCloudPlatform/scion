@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
@@ -215,7 +216,7 @@ func (s *Server) validateMessageAuthoringTarget(
 				message:    "action.message exceeds maximum length of 16384 bytes",
 			}
 		}
-		// Validate offline queue policy (Stage 2 §6.1).
+		// Validate offline policy (Stage 2 §6.1, ptone/scion#10795).
 		switch parsed.Offline {
 		case "", MessageOfflineSkip:
 			if parsed.QueueTTLSeconds != 0 {
@@ -224,6 +225,14 @@ func (s *Server) validateMessageAuthoringTarget(
 					code:       "invalid_value",
 					message:    "queueTtlSeconds is only valid when offline is \"queue\"",
 					details:    map[string]interface{}{"field": "queueTtlSeconds"},
+				}
+			}
+			if strings.TrimSpace(parsed.Template) != "" {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    "template is only valid when offline is \"start\"",
+					details:    map[string]interface{}{"field": "template"},
 				}
 			}
 		case MessageOfflineQueue:
@@ -237,11 +246,82 @@ func (s *Server) validateMessageAuthoringTarget(
 					details:    map[string]interface{}{"field": "queueTtlSeconds"},
 				}
 			}
+			if strings.TrimSpace(parsed.Template) != "" {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    "template is only valid when offline is \"start\"",
+					details:    map[string]interface{}{"field": "template"},
+				}
+			}
+		case MessageOfflineStart:
+			if parsed.QueueTTLSeconds != 0 {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    "queueTtlSeconds is only valid when offline is \"queue\"",
+					details:    map[string]interface{}{"field": "queueTtlSeconds"},
+				}
+			}
+			parsed.Template = strings.TrimSpace(parsed.Template)
+			if parsed.Template == "" {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    "template is required when offline is \"start\"",
+					details:    map[string]interface{}{"field": "template"},
+				}
+			}
+			if strings.Contains(parsed.Template, "${") {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_template",
+					message:    "template must be a literal template name and cannot contain template placeholders",
+					details: map[string]interface{}{
+						"slot":    "template",
+						"offset":  strings.Index(parsed.Template, "${"),
+						"message": "template placeholders are not allowed in template",
+					},
+				}
+			}
+			if !templateRefAllowed(parsed.Template) {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       ErrCodeValidationError,
+					message:    templateRefRefusal,
+				}
+			}
+			switch parsed.GithubToken {
+			case "", DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation:
+			default:
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    fmt.Sprintf("unsupported githubToken %q (supported: %s, %s)", parsed.GithubToken, DispatchAgentGitHubTokenInstallation, DispatchAgentGitHubTokenUserPreferred),
+					details:    map[string]interface{}{"field": "githubToken"},
+				}
+			}
+			if parsed.AgentRole != "" && !ValidAgentRole(AgentRole(parsed.AgentRole)) {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    fmt.Sprintf("invalid agentRole %q", parsed.AgentRole),
+					details:    map[string]interface{}{"field": "agentRole"},
+				}
+			}
+			if parsed.NoAuth && parsed.AgentRole != "" && AgentRole(parsed.AgentRole) != AgentRoleNone {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    fmt.Sprintf("cannot request agentRole %q together with noAuth", parsed.AgentRole),
+					details:    map[string]interface{}{"field": "agentRole"},
+				}
+			}
 		default:
 			return "", &messageAuthoringError{
 				httpStatus: http.StatusBadRequest,
 				code:       "invalid_value",
-				message:    fmt.Sprintf("unsupported offline policy %q (supported: %s, %s)", parsed.Offline, MessageOfflineSkip, MessageOfflineQueue),
+				message:    fmt.Sprintf("unsupported offline policy %q (supported: %s, %s, %s)", parsed.Offline, MessageOfflineSkip, MessageOfflineQueue, MessageOfflineStart),
 				details:    map[string]interface{}{"field": "offline"},
 			}
 		}
@@ -371,6 +451,48 @@ func (s *Server) validateMessageAuthoringTarget(
 
 	if err != nil || agent == nil || !agent.DeletedAt.IsZero() ||
 		(targetAgentID != "" && targetAgentName != "" && targetAgentName != agent.Slug) {
+		// When offline="start" targets a named agent that does not exist yet
+		// (absent target, ptone/scion#10795), allow authoring if agentName is a
+		// valid canonical slug and agentId was not specified.
+		if isTrigger && parsed.Offline == MessageOfflineStart && targetAgentID == "" && targetAgentName != "" &&
+			(errors.Is(err, store.ErrNotFound) || agent == nil || !agent.DeletedAt.IsZero()) {
+			if _, dErr := api.ValidateDisplayName(targetAgentName); dErr != nil {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    fmt.Sprintf("invalid agentName: %v", dErr),
+					details:    map[string]interface{}{"field": "agentName"},
+				}
+			}
+			slug, aErr := api.ValidateAgentName(targetAgentName)
+			if aErr != nil {
+				return "", &messageAuthoringError{
+					httpStatus: http.StatusBadRequest,
+					code:       "invalid_value",
+					message:    fmt.Sprintf("invalid agentName: %v", aErr),
+					details:    map[string]interface{}{"field": "agentName"},
+				}
+			}
+			encoded, mErr := json.Marshal(MessageEventPayload{
+				AgentName:       slug,
+				Message:         parsed.Message,
+				Interrupt:       parsed.Interrupt,
+				Plain:           parsed.Plain,
+				Wake:            parsed.Wake,
+				Offline:         parsed.Offline,
+				QueueTTLSeconds: parsed.QueueTTLSeconds,
+				Template:        parsed.Template,
+				GithubToken:     parsed.GithubToken,
+				AgentRole:       parsed.AgentRole,
+				AgentRoleSource: parsed.AgentRoleSource,
+				NoAuth:          parsed.NoAuth,
+				UntrustedVars:   parsed.UntrustedVars,
+			})
+			if mErr != nil {
+				return "", &messageAuthoringError{httpStatus: http.StatusInternalServerError}
+			}
+			return string(encoded), nil
+		}
 		return "", &messageAuthoringError{httpStatus: http.StatusNotFound, notFoundResource: "Agent"}
 	}
 
@@ -472,6 +594,11 @@ func (s *Server) validateMessageAuthoringTarget(
 			Wake:            parsed.Wake,
 			Offline:         parsed.Offline,
 			QueueTTLSeconds: parsed.QueueTTLSeconds,
+			Template:        parsed.Template,
+			GithubToken:     parsed.GithubToken,
+			AgentRole:       parsed.AgentRole,
+			AgentRoleSource: parsed.AgentRoleSource,
+			NoAuth:          parsed.NoAuth,
 			UntrustedVars:   parsed.UntrustedVars,
 		})
 		if err != nil {

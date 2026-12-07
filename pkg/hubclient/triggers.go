@@ -538,6 +538,7 @@ type TriggerFire struct {
 	Subject        string            `json:"subject,omitempty"`
 	Status         string            `json:"status"`
 	ResultRef      string            `json:"resultRef,omitempty"`
+	DeliveredVia   string            `json:"deliveredVia,omitempty"`
 	TargetAgentID  string            `json:"targetAgentId,omitempty"`
 	WaitUntil      *time.Time        `json:"waitUntil,omitempty"`
 	Attempts       int               `json:"attempts,omitempty"`

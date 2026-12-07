@@ -51,6 +51,8 @@ const (
 	FieldError = "error"
 	// FieldResultRef holds the string denoting the result_ref field in the database.
 	FieldResultRef = "result_ref"
+	// FieldDeliveredVia holds the string denoting the delivered_via field in the database.
+	FieldDeliveredVia = "delivered_via"
 	// FieldMatchedThrough holds the string denoting the matched_through field in the database.
 	FieldMatchedThrough = "matched_through"
 	// FieldDecidedDialect holds the string denoting the decided_dialect field in the database.
@@ -115,6 +117,7 @@ var Columns = []string{
 	FieldCounterFlushed,
 	FieldError,
 	FieldResultRef,
+	FieldDeliveredVia,
 	FieldMatchedThrough,
 	FieldDecidedDialect,
 	FieldRuleTrace,
@@ -157,6 +160,8 @@ var (
 	RateDecisionValidator func(string) error
 	// DefaultCounterFlushed holds the default value on creation for the "counter_flushed" field.
 	DefaultCounterFlushed bool
+	// DeliveredViaValidator is a validator for the "delivered_via" field. It is called by the builders before save.
+	DeliveredViaValidator func(string) error
 	// MatchedThroughValidator is a validator for the "matched_through" field. It is called by the builders before save.
 	MatchedThroughValidator func(string) error
 	// DecidedDialectValidator is a validator for the "decided_dialect" field. It is called by the builders before save.
@@ -271,6 +276,11 @@ func ByError(opts ...sql.OrderTermOption) OrderOption {
 // ByResultRef orders the results by the result_ref field.
 func ByResultRef(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldResultRef, opts...).ToFunc()
+}
+
+// ByDeliveredVia orders the results by the delivered_via field.
+func ByDeliveredVia(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDeliveredVia, opts...).ToFunc()
 }
 
 // ByMatchedThrough orders the results by the matched_through field.

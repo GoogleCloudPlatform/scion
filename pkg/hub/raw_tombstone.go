@@ -338,6 +338,16 @@ func unsupportedScheduledMessageField(p MessageEventPayload) string {
 		return "offline"
 	case p.QueueTTLSeconds != 0:
 		return "queueTtlSeconds"
+	case p.Template != "":
+		return "template"
+	case p.GithubToken != "":
+		return "githubToken"
+	case p.AgentRole != "":
+		return "agentRole"
+	case p.AgentRoleSource != "":
+		return "agentRoleSource"
+	case p.NoAuth:
+		return "noAuth"
 	case p.UntrustedVars != nil:
 		return "untrustedVars"
 	default:

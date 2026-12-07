@@ -261,7 +261,17 @@ scion trigger create --name ci-alerts --webhook deploys \
 ```
 
 - **Message templating:** `--message` supports the `${<path>}` / `${<path>?}` placeholder grammar described below. When untrusted placeholders are expanded, the delivered envelope includes `event.templated_vars` listing the **untrusted paths only** (never values). Passing `--plain` (no envelope framing) together with untrusted placeholders is refused (`400 plain_with_untrusted`).
-- **Offline queuing (`--offline queue`):** by default (`--offline skip`), a fire targeting a non-running agent is `skipped` (except that an agent suspended by the Hub via idle-suspend is auto-woken automatically without `--wake` or the wake permission, and `--wake` attempts to resume other suspended targets first). With `--offline queue`, if the target is in `suspended`, `stopped`, `provisioning`, `starting`, `created`, or `stopping` phase, the fire enters `waiting` and is retried with exponential backoff (30 s → 5 min cap) up to `--queue-ttl` (default `24h`, range `60s`–`48h`). When the target transitions into `running`, the Hub nudges its waiting fires for prompt delivery.
+- **Offline policy (`--offline`):**
+
+  | Value | Behaviour when target is not running | Extra flags |
+  |---|---|---|
+  | `skip` (default) | Fire finishes `skipped` (except hub idle-suspended targets auto-wake automatically, and `--wake` attempts to resume other suspended targets first). | — |
+  | `queue` | If the target is in `suspended`, `stopped`, `provisioning`, `starting`, `created`, or `stopping` phase, the fire enters `waiting` and retries with exponential backoff (30 s → 5 min cap) up to `--queue-ttl` (default `24h`, range `60s`–`48h`). When the target transitions into `running`, the Hub nudges its waiting fires for prompt delivery. | `--queue-ttl` |
+  | `start` | When the target is `stopped` or absent, starts a new agent from the required named `--template` (applying the same replay-protection and installation/role ladder rules as `dispatch_agent`) and delivers the event as its first message. A `suspended` target keeps existing `--wake` behaviour unchanged (no new agent is started). A start refused by lifecycle or delegation permission finishes as an audited terminal `refused` outcome and never enters the `fire_retry` backoff queue. With `--on-subject reuse`, concurrent events on the same subject (e.g. `chat:<conversation>`) serialize via subject claims so only one agent is started. | `--template` (required), optional `--agent-role`, `--github-token` |
+
+  Each fired `message` row records `deliveredVia` (`message` or `dispatch_agent`) in fire history and `delivered_via` in fire audit logs.
+
+- **Offline queue details (`--offline queue`):**
   - Every retry re-runs full recorded-authority, standing, and live authorization checks. If the trigger is paused, deleted, or edited (`authorization_revision` changed), the waiting fire finishes `skipped` (`trigger changed`).
   - If the target enters `error` or `halted`, or is deleted, the waiting fire finishes `skipped`.
   - If `--queue-ttl` elapses before delivery, the fire finishes `expired` (`offline queue expired`), which counts as a trigger error and triggers failure notifications.

@@ -1333,6 +1333,72 @@ func TestTriggerFire_RuleEvalMetadataRoundTrip(t *testing.T) {
 	assert.Equal(t, traceJSON, listed.Items[0].RuleTrace)
 }
 
+func TestTriggerStore_DeliveredViaClosedSet(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	projID := uuid.NewString()
+	trID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	claimNew := func(tag string) *store.TriggerFire {
+		evID := uuid.NewString()
+		f := &store.TriggerFire{
+			ID:           uuid.NewString(),
+			ProjectID:    projID,
+			TriggerID:    trID,
+			EventID:      evID,
+			Subject:      "subj:" + tag,
+			ActionType:   store.TriggerActionMessage,
+			Status:       store.TriggerFireStatusFiring,
+			ExecutorKind: "trigger_drainer",
+			ExecutorID:   "trigger_event:" + evID,
+			LeaseUntil:   now.Add(10 * time.Minute),
+			StartedAt:    now,
+			CreatedAt:    now,
+		}
+		ok, _, err := cs.ClaimTriggerFire(ctx, f)
+		require.NoError(t, err)
+		require.True(t, ok)
+		return f
+	}
+
+	// Reject unknown delivered_via at FinishClaimedTriggerFire boundary.
+	fBad := claimNew("bad-claimed")
+	ok, err := cs.FinishClaimedTriggerFire(ctx, fBad.ID, store.TriggerFireStatusFired, "ref-1", "", "", now.Add(time.Second), 0, "bogus")
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
+	assert.False(t, ok)
+
+	// Accept closed-set values: "message", "dispatch_agent", and "".
+	for _, dv := range []string{store.TriggerFireDeliveredViaMessage, store.TriggerFireDeliveredViaDispatchAgent, ""} {
+		f := claimNew("ok-" + dv)
+		ok, err := cs.FinishClaimedTriggerFire(ctx, f.ID, store.TriggerFireStatusFired, "ref-ok", "", "", now.Add(time.Second), 0, dv)
+		require.NoError(t, err)
+		require.True(t, ok)
+		got, err := cs.GetTriggerFire(ctx, f.ID)
+		require.NoError(t, err)
+		assert.Equal(t, dv, got.DeliveredVia)
+	}
+
+	// Reject unknown delivered_via at FinishWaitingTriggerFire boundary.
+	fWait := claimNew("bad-waiting")
+	targetID := uuid.NewString()
+	parked, capExc, err := cs.ParkTriggerFireWaiting(ctx, fWait.ID, projID, targetID, "target not running", now.Add(time.Hour), 100, 1000)
+	require.NoError(t, err)
+	require.True(t, parked)
+	require.False(t, capExc)
+
+	ok, err = cs.FinishWaitingTriggerFire(ctx, fWait.ID, store.TriggerFireStatusFired, "ref-w", targetID, "", now.Add(2*time.Second), 1, "unknown_via")
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
+	assert.False(t, ok)
+
+	ok, err = cs.FinishWaitingTriggerFire(ctx, fWait.ID, store.TriggerFireStatusFired, "ref-w", targetID, "", now.Add(2*time.Second), 1, store.TriggerFireDeliveredViaMessage)
+	require.NoError(t, err)
+	require.True(t, ok)
+	gotWait, err := cs.GetTriggerFire(ctx, fWait.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireDeliveredViaMessage, gotWait.DeliveredVia)
+}
+
 func TestListTriggers_SourceIDsFilterForGitHubAndWebhookIsolation(t *testing.T) {
 	ctx := context.Background()
 	cs := newTestCompositeStore(t)

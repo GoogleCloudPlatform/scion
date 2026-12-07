@@ -17,7 +17,11 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import './action-editor.js';
 import type { ScionTriggerActionEditor } from './action-editor.js';
-import type { TriggerActionSpec } from './types.js';
+import {
+  OFFLINE_START_ACTION_FIELDS,
+  stripOfflineStartFields,
+  type TriggerActionSpec,
+} from './types.js';
 
 describe('scion-trigger-action-editor', () => {
   afterEach(() => {
@@ -65,6 +69,27 @@ describe('scion-trigger-action-editor', () => {
 
     expect(latest[0].offline).toBe('queue');
     expect(el.shadowRoot?.querySelector('[data-action-queue-ttl="0"]')).toBeTruthy();
+
+    offlineSelect.value = 'start';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest[0].offline).toBe('start');
+    expect(latest[0].queueTtlSeconds).toBeUndefined();
+    const tmplInput = el.shadowRoot?.querySelector(
+      '[data-action-offline-template="0"]'
+    ) as HTMLInputElement;
+    expect(tmplInput).toBeTruthy();
+    tmplInput.value = 'triage-worker';
+    tmplInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    expect(latest[0].template).toBe('triage-worker');
+
+    offlineSelect.value = 'skip';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    expect(latest[0].offline).toBe('skip');
+    expect(latest[0].template).toBeUndefined();
 
     const typeGroup = el.shadowRoot?.querySelector('[data-action-type="0"]') as HTMLInputElement;
     typeGroup.value = 'dispatch_agent';
@@ -333,5 +358,114 @@ describe('scion-trigger-action-editor', () => {
     // 3: neither effectiveAgentRole nor agentRole -> row hidden
     const role3 = el.shadowRoot?.querySelector('[data-action-effective-role="3"]');
     expect(role3).toBeNull();
+  });
+
+  it('clears agentRoleSource and dispatch fields when switching message offline away from start (R4)', async () => {
+    const el = document.createElement('scion-trigger-action-editor') as ScionTriggerActionEditor;
+    let latest: TriggerActionSpec[] = [];
+    el.addEventListener('actions-changed', (e: Event) => {
+      latest = (e as CustomEvent<{ actions: TriggerActionSpec[] }>).detail.actions;
+    });
+    const baseStartAction: TriggerActionSpec = {
+      type: 'message',
+      agentName: 'triage-agent',
+      message: 'Handle event',
+      offline: 'start',
+      template: 'triage-worker',
+      githubToken: 'user_preferred',
+      agentRole: 'baseline',
+      agentRoleSource: 'ladder',
+      noAuth: false,
+    };
+    el.actions = [baseStartAction];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const offlineSelect = el.shadowRoot?.querySelector(
+      '[data-action-offline="0"]'
+    ) as HTMLSelectElement;
+    expect(offlineSelect).toBeTruthy();
+
+    // Switch start -> queue
+    offlineSelect.value = 'queue';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].offline).toBe('queue');
+    expect(latest[0].template).toBeUndefined();
+    expect(latest[0].githubToken).toBeUndefined();
+    expect(latest[0].agentRole).toBeUndefined();
+    expect(latest[0].agentRoleSource).toBeUndefined();
+    expect(latest[0].noAuth).toBeUndefined();
+
+    // Reset to start and switch start -> skip
+    el.actions = [baseStartAction];
+    await el.updateComplete;
+    offlineSelect.value = 'skip';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest).toHaveLength(1);
+    expect(latest[0].offline).toBe('skip');
+    expect(latest[0].template).toBeUndefined();
+    expect(latest[0].githubToken).toBeUndefined();
+    expect(latest[0].agentRole).toBeUndefined();
+    expect(latest[0].agentRoleSource).toBeUndefined();
+    expect(latest[0].noAuth).toBeUndefined();
+    expect(latest[0].queueTtlSeconds).toBeUndefined();
+  });
+});
+
+describe('stripOfflineStartFields', () => {
+  it('removes exactly OFFLINE_START_ACTION_FIELDS and preserves all other fields including queueTtlSeconds', () => {
+    expect(Object.isFrozen(OFFLINE_START_ACTION_FIELDS)).toBe(true);
+    expect([...OFFLINE_START_ACTION_FIELDS]).toEqual([
+      'template',
+      'githubToken',
+      'agentRole',
+      'agentRoleSource',
+      'noAuth',
+    ]);
+
+    const input: TriggerActionSpec = {
+      type: 'message',
+      agentName: 'triage-agent',
+      message: 'Handle event',
+      offline: 'queue',
+      queueTtlSeconds: 3600,
+      wake: true,
+      interrupt: false,
+      plain: true,
+      template: 'triage-worker',
+      githubToken: 'user_preferred',
+      agentRole: 'baseline',
+      agentRoleSource: 'ladder',
+      noAuth: false,
+    };
+
+    const stripped = stripOfflineStartFields(input);
+
+    // Returns a new object without mutating input.
+    expect(stripped).not.toBe(input);
+    expect(input.template).toBe('triage-worker');
+    expect(input.githubToken).toBe('user_preferred');
+
+    // Every field in OFFLINE_START_ACTION_FIELDS is deleted (not merely undefined).
+    for (const field of OFFLINE_START_ACTION_FIELDS) {
+      expect(Object.prototype.hasOwnProperty.call(stripped, field)).toBe(false);
+    }
+
+    // All non-start fields, including queueTtlSeconds, remain intact.
+    expect(stripped).toEqual({
+      type: 'message',
+      agentName: 'triage-agent',
+      message: 'Handle event',
+      offline: 'queue',
+      queueTtlSeconds: 3600,
+      wake: true,
+      interrupt: false,
+      plain: true,
+    });
   });
 });

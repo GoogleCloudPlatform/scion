@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -32,10 +33,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Message action offline policy constants (Stage 2 §6.1).
+// Message action offline policy constants (Stage 2 §6.1, ptone/scion#10795).
 const (
 	MessageOfflineSkip  = "skip"
 	MessageOfflineQueue = "queue"
+	MessageOfflineStart = "start"
 )
 
 // messageAction implements FireAction and FirePayloadValidator for deferred
@@ -60,6 +62,90 @@ type messageAuthorized struct {
 	autoWake     bool
 	wake         bool
 	SelfDelivery bool
+	offlineStart bool
+	dispatchAuth *dispatchAgentAuthorized
+}
+
+// isOfflineStartTarget reports whether agent qualifies for offline: start
+// fallback (ptone/scion#10795): only when the target is absent (nil or
+// soft-deleted) or in the stopped phase (never when suspended or under an
+// active idle-suspend claim, where wake semantics remain unchanged).
+func isOfflineStartTarget(agent *store.Agent) bool {
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		return true
+	}
+	if agent.IdleSuspendClaimActive {
+		return false
+	}
+	return state.Phase(store.EffectiveRestingPhase(agent)) == state.PhaseStopped
+}
+
+func marshalOfflineStartDispatchPayload(payload MessageEventPayload, target *store.Agent) ([]byte, error) {
+	agentName := payload.AgentName
+	if target != nil && target.Slug != "" {
+		agentName = target.Slug
+	}
+	// Forward the stored, authoring-resolved AgentRole/AgentRoleSource verbatim
+	// into the wire JSON for dispatchAgentAction.Authorize at fire time.
+	return json.Marshal(struct {
+		AgentName       string   `json:"agentName,omitempty"`
+		Template        string   `json:"template"`
+		Task            string   `json:"task,omitempty"`
+		GithubToken     string   `json:"githubToken,omitempty"`
+		AgentRole       string   `json:"agentRole,omitempty"`
+		AgentRoleSource string   `json:"agentRoleSource,omitempty"`
+		NoAuth          bool     `json:"noAuth,omitempty"`
+		UntrustedVars   []string `json:"untrustedVars,omitempty"`
+	}{
+		AgentName:       agentName,
+		Template:        payload.Template,
+		Task:            payload.Message,
+		GithubToken:     payload.GithubToken,
+		AgentRole:       payload.AgentRole,
+		AgentRoleSource: payload.AgentRoleSource,
+		NoAuth:          payload.NoAuth,
+		UntrustedVars:   payload.UntrustedVars,
+	})
+}
+
+func (a *messageAction) authorizeOfflineStart(
+	ctx context.Context,
+	req hubfire.FireRequest,
+	auth FireAuthority,
+	identity Identity,
+	payload MessageEventPayload,
+	target *store.Agent,
+) (FireAuthorized, *FireRefusal, error) {
+	if strings.TrimSpace(payload.Template) == "" {
+		return nil, &FireRefusal{Reason: "dispatch_agent refused"}, nil
+	}
+	rawDispatch, err := marshalOfflineStartDispatchPayload(payload, target)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal offline start dispatch payload: %w", err)
+	}
+	dispatchReq := req
+	dispatchReq.ActionType = store.TriggerActionDispatchAgent
+	dispatchReq.Payload = string(rawDispatch)
+
+	dispatchAct := &dispatchAgentAction{srv: a.srv}
+	if preRefusal, preErr := dispatchAct.Preauthorize(ctx, dispatchReq); preErr != nil || preRefusal != nil {
+		return nil, preRefusal, preErr
+	}
+	authorized, refusal, err := dispatchAct.Authorize(ctx, dispatchReq, auth, identity)
+	if err != nil || refusal != nil {
+		return nil, refusal, err
+	}
+	da, ok := authorized.(*dispatchAgentAuthorized)
+	if !ok || da == nil {
+		return nil, nil, errors.New("message offline start: missing dispatch_agent authorized state")
+	}
+	return &messageAuthorized{
+		payload:      payload,
+		agent:        target,
+		auth:         auth,
+		offlineStart: true,
+		dispatchAuth: da,
+	}, nil, nil
 }
 
 // scheduledMessageSelfDelivery classifies a deferred message fire as
@@ -183,13 +269,27 @@ func (a *messageAction) Authorize(
 	}
 	fireID := req.Authority.FireID
 
+	isOfflineStart := isDispatchedEventFire(req) && payload.Offline == MessageOfflineStart
+
 	var agent *store.Agent
 	if payload.AgentID != "" {
 		agent, err = s.store.GetAgent(ctx, payload.AgentID)
+		if isOfflineStart && payload.AgentName != "" && req.ProjectID != "" &&
+			((err != nil && errors.Is(err, store.ErrNotFound)) ||
+				(err == nil && (agent == nil || !agent.DeletedAt.IsZero()))) {
+			// Bound agent ID is absent or soft-deleted (ptone/scion#10795 R5):
+			// re-resolve by slug in the trigger's project before starting so a
+			// running agent with that slug (e.g. started by an earlier event)
+			// receives the message instead of colliding on name.
+			agent, err = s.store.GetAgentBySlug(ctx, req.ProjectID, payload.AgentName)
+		}
 	} else {
 		agent, err = s.store.GetAgentBySlug(ctx, req.ProjectID, payload.AgentName)
 	}
 	if err != nil {
+		if isOfflineStart && errors.Is(err, store.ErrNotFound) {
+			return a.authorizeOfflineStart(ctx, req, auth, identity, payload, nil)
+		}
 		// The returned refusal text is persisted on the fire record, which
 		// project readers can see. A missing target, a lookup failure, and an
 		// authorization refusal below all record errScheduledMessageRefused;
@@ -213,6 +313,9 @@ func (a *messageAction) Authorize(
 		return nil, &FireRefusal{Reason: errScheduledMessageRefused.Error()}, nil
 	}
 	if agent == nil || !agent.DeletedAt.IsZero() {
+		if isOfflineStart {
+			return a.authorizeOfflineStart(ctx, req, auth, identity, payload, nil)
+		}
 		if !isDryRunPreview(ctx) {
 			slog.Warn("Scheduler: target agent no longer exists",
 				"eventID", fireID,
@@ -258,6 +361,12 @@ func (a *messageAction) Authorize(
 	// resume handling.
 	if reincarnationInFlight(agent) {
 		return nil, nil, fmt.Errorf("target agent is reincarnating")
+	}
+
+	// Offline start fallback (ptone/scion#10795): applies ONLY when the target
+	// is stopped or absent. A suspended target falls through to wake unchanged.
+	if isOfflineStart && isOfflineStartTarget(agent) {
+		return a.authorizeOfflineStart(ctx, req, auth, identity, payload, agent)
 	}
 
 	// Wake (ptone/scion#7734): after authorization, standing, and the migration
@@ -462,6 +571,12 @@ func (s *Server) offlineQueueOutcomeForAgent(ctx context.Context, agent *store.A
 }
 
 func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireRequest, ma *messageAuthorized) (hubfire.FireOutcome, error) {
+	if ma.offlineStart && ma.dispatchAuth != nil {
+		dispatchReq := req
+		dispatchReq.ActionType = store.TriggerActionDispatchAgent
+		dispatchAct := &dispatchAgentAction{srv: s}
+		return dispatchAct.fireTriggerDispatchAgent(ctx, dispatchReq, ma.dispatchAuth, req.BeforeDelivery)
+	}
 	payload := ma.payload
 	agent := ma.agent
 	auth := ma.auth
@@ -877,6 +992,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	return hubfire.FireOutcome{
 		Status:        hubfire.FireStatusFired,
 		ResultRef:     holdMsgID,
+		DeliveredVia:  store.TriggerFireDeliveredViaMessage,
 		TargetAgentID: agent.ID,
 	}, nil
 }

@@ -153276,6 +153276,7 @@ type TriggerFireMutation struct {
 	counter_flushed               *bool
 	error                         *string
 	result_ref                    *string
+	delivered_via                 *string
 	matched_through               *string
 	decided_dialect               *string
 	rule_trace                    *string
@@ -154231,6 +154232,55 @@ func (m *TriggerFireMutation) ResetResultRef() {
 	delete(m.clearedFields, triggerfire.FieldResultRef)
 }
 
+// SetDeliveredVia sets the "delivered_via" field.
+func (m *TriggerFireMutation) SetDeliveredVia(s string) {
+	m.delivered_via = &s
+}
+
+// DeliveredVia returns the value of the "delivered_via" field in the mutation.
+func (m *TriggerFireMutation) DeliveredVia() (r string, exists bool) {
+	v := m.delivered_via
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeliveredVia returns the old "delivered_via" field's value of the TriggerFire entity.
+// If the TriggerFire object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerFireMutation) OldDeliveredVia(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeliveredVia is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeliveredVia requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeliveredVia: %w", err)
+	}
+	return oldValue.DeliveredVia, nil
+}
+
+// ClearDeliveredVia clears the value of the "delivered_via" field.
+func (m *TriggerFireMutation) ClearDeliveredVia() {
+	m.delivered_via = nil
+	m.clearedFields[triggerfire.FieldDeliveredVia] = struct{}{}
+}
+
+// DeliveredViaCleared returns if the "delivered_via" field was cleared in this mutation.
+func (m *TriggerFireMutation) DeliveredViaCleared() bool {
+	_, ok := m.clearedFields[triggerfire.FieldDeliveredVia]
+	return ok
+}
+
+// ResetDeliveredVia resets all changes to the "delivered_via" field.
+func (m *TriggerFireMutation) ResetDeliveredVia() {
+	m.delivered_via = nil
+	delete(m.clearedFields, triggerfire.FieldDeliveredVia)
+}
+
 // SetMatchedThrough sets the "matched_through" field.
 func (m *TriggerFireMutation) SetMatchedThrough(s string) {
 	m.matched_through = &s
@@ -154981,7 +155031,7 @@ func (m *TriggerFireMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerFireMutation) Fields() []string {
-	fields := make([]string, 0, 33)
+	fields := make([]string, 0, 34)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, triggerfire.FieldInitiatorPrincipalKind)
 	}
@@ -155035,6 +155085,9 @@ func (m *TriggerFireMutation) Fields() []string {
 	}
 	if m.result_ref != nil {
 		fields = append(fields, triggerfire.FieldResultRef)
+	}
+	if m.delivered_via != nil {
+		fields = append(fields, triggerfire.FieldDeliveredVia)
 	}
 	if m.matched_through != nil {
 		fields = append(fields, triggerfire.FieldMatchedThrough)
@@ -155125,6 +155178,8 @@ func (m *TriggerFireMutation) Field(name string) (ent.Value, bool) {
 		return m.Error()
 	case triggerfire.FieldResultRef:
 		return m.ResultRef()
+	case triggerfire.FieldDeliveredVia:
+		return m.DeliveredVia()
 	case triggerfire.FieldMatchedThrough:
 		return m.MatchedThrough()
 	case triggerfire.FieldDecidedDialect:
@@ -155200,6 +155255,8 @@ func (m *TriggerFireMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldError(ctx)
 	case triggerfire.FieldResultRef:
 		return m.OldResultRef(ctx)
+	case triggerfire.FieldDeliveredVia:
+		return m.OldDeliveredVia(ctx)
 	case triggerfire.FieldMatchedThrough:
 		return m.OldMatchedThrough(ctx)
 	case triggerfire.FieldDecidedDialect:
@@ -155364,6 +155421,13 @@ func (m *TriggerFireMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetResultRef(v)
+		return nil
+	case triggerfire.FieldDeliveredVia:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeliveredVia(v)
 		return nil
 	case triggerfire.FieldMatchedThrough:
 		v, ok := value.(string)
@@ -155578,6 +155642,9 @@ func (m *TriggerFireMutation) ClearedFields() []string {
 	if m.FieldCleared(triggerfire.FieldResultRef) {
 		fields = append(fields, triggerfire.FieldResultRef)
 	}
+	if m.FieldCleared(triggerfire.FieldDeliveredVia) {
+		fields = append(fields, triggerfire.FieldDeliveredVia)
+	}
 	if m.FieldCleared(triggerfire.FieldMatchedThrough) {
 		fields = append(fields, triggerfire.FieldMatchedThrough)
 	}
@@ -155645,6 +155712,9 @@ func (m *TriggerFireMutation) ClearField(name string) error {
 		return nil
 	case triggerfire.FieldResultRef:
 		m.ClearResultRef()
+		return nil
+	case triggerfire.FieldDeliveredVia:
+		m.ClearDeliveredVia()
 		return nil
 	case triggerfire.FieldMatchedThrough:
 		m.ClearMatchedThrough()
@@ -155734,6 +155804,9 @@ func (m *TriggerFireMutation) ResetField(name string) error {
 		return nil
 	case triggerfire.FieldResultRef:
 		m.ResetResultRef()
+		return nil
+	case triggerfire.FieldDeliveredVia:
+		m.ResetDeliveredVia()
 		return nil
 	case triggerfire.FieldMatchedThrough:
 		m.ResetMatchedThrough()

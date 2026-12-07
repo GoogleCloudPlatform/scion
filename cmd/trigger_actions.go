@@ -242,7 +242,7 @@ func bindGroupedTriggerActionFlags(
 		"Deliver message text without sender prefix (message action)",
 		func(v bool) { g := c.current(); g.plain = v; g.markChanged("plain") })
 	bindGroupedString(fs, offlineTarget, "offline", "",
-		"Offline target policy for message actions (skip or queue; default skip)",
+		"Offline target policy for message actions (skip, queue, or start; default skip)",
 		func(v string) { g := c.current(); g.offline = v; g.markChanged("offline") })
 	bindGroupedString(fs, queueTTLTarget, "queue-ttl", "",
 		"Maximum wait duration when --offline queue is set (e.g. 30m, 24h; 60s..48h, default 24h)",
@@ -337,7 +337,11 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 	allowExplicit := g.changed["allow"]
 	switch actionKind {
 	case "message":
-		if badFlag, ok := hasDispatchAgentFlagValues(&g.dispatch); ok {
+		offline := strings.TrimSpace(g.offline)
+		if offline != "" && offline != "skip" && offline != "queue" && offline != "start" {
+			return hubclient.TriggerActionSpec{}, nil, newUsageError("invalid --offline %q (supported: skip, queue, start)", triggerTerminalText(offline, false))
+		}
+		if badFlag, ok := hasDisallowedDispatchFlagsForMessage(&g.dispatch, offline); ok {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action message", badFlag)
 		}
 		if ackCommentExplicit {
@@ -350,10 +354,6 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 		if strings.TrimSpace(g.message) == "" {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("--message is required")
 		}
-		offline := strings.TrimSpace(g.offline)
-		if offline != "" && offline != "skip" && offline != "queue" {
-			return hubclient.TriggerActionSpec{}, nil, newUsageError("invalid --offline %q (supported: skip, queue)", triggerTerminalText(offline, false))
-		}
 		var queueTTLSeconds int
 		if rawTTL := strings.TrimSpace(g.queueTTL); rawTTL != "" {
 			if offline != "queue" {
@@ -365,6 +365,15 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 			}
 			queueTTLSeconds = secs
 		}
+		var tmplName, ghToken, agRole string
+		if offline == "start" {
+			tmplName = strings.TrimSpace(g.dispatch.template)
+			if tmplName == "" {
+				return hubclient.TriggerActionSpec{}, nil, newUsageError("--template is required when --offline start is set")
+			}
+			ghToken = strings.TrimSpace(g.dispatch.githubToken)
+			agRole = strings.TrimSpace(g.dispatch.agentRole)
+		}
 		action := hubclient.TriggerActionSpec{
 			Type:            "message",
 			Message:         g.message,
@@ -373,6 +382,9 @@ func buildActionSpecFromGroup(g *triggerActionGroup, isGitHubSource bool) (hubcl
 			Plain:           g.plain,
 			Offline:         offline,
 			QueueTTLSeconds: queueTTLSeconds,
+			Template:        tmplName,
+			GithubToken:     ghToken,
+			AgentRole:       agRole,
 		}
 		if allowExplicit || len(g.dispatch.allow) > 0 {
 			action.UntrustedVars = append([]string(nil), g.dispatch.allow...)

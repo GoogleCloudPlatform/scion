@@ -5162,6 +5162,7 @@ var (
 		{Name: "counter_flushed", Type: field.TypeBool, Default: false},
 		{Name: "error", Type: field.TypeString, Nullable: true},
 		{Name: "result_ref", Type: field.TypeString, Nullable: true},
+		{Name: "delivered_via", Type: field.TypeString, Nullable: true, Size: 32},
 		{Name: "matched_through", Type: field.TypeString, Nullable: true, Size: 16},
 		{Name: "decided_dialect", Type: field.TypeString, Nullable: true, Size: 32},
 		{Name: "rule_trace", Type: field.TypeString, Nullable: true, Size: 4096},
@@ -5187,7 +5188,7 @@ var (
 			{
 				Name:    "triggerfire_trigger_id_created",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerFiresColumns[9], TriggerFiresColumns[33]},
+				Columns: []*schema.Column{TriggerFiresColumns[9], TriggerFiresColumns[34]},
 			},
 			{
 				Name:    "triggerfire_event_id_trigger_id_action_index",
@@ -5202,12 +5203,12 @@ var (
 			{
 				Name:    "triggerfire_status_lease_until",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerFiresColumns[14], TriggerFiresColumns[27]},
+				Columns: []*schema.Column{TriggerFiresColumns[14], TriggerFiresColumns[28]},
 			},
 			{
 				Name:    "triggerfire_target_agent_id_status",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerFiresColumns[22], TriggerFiresColumns[14]},
+				Columns: []*schema.Column{TriggerFiresColumns[23], TriggerFiresColumns[14]},
 			},
 			{
 				Name:    "triggerfire_project_id_status",

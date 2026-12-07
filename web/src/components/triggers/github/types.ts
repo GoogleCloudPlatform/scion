@@ -393,6 +393,12 @@ export function sanitizeCommandActionForSave(action: TriggerActionSpec): Record<
       if (typeof action.queueTtlSeconds === 'number' && action.queueTtlSeconds > 0) {
         out['queueTtlSeconds'] = action.queueTtlSeconds;
       }
+    } else if (action.offline === 'start') {
+      out['offline'] = 'start';
+      copyNonEmptyString('template');
+      copyNonEmptyString('githubToken');
+      copyNonEmptyString('agentRole');
+      copyTrueBool('noAuth');
     }
   } else if (action.type === 'dispatch_agent') {
     copyNonEmptyString('agentName');

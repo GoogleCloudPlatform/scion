@@ -51,17 +51,36 @@ func triggerActions(tr store.Trigger) ([]store.TriggerAction, error) {
 	return trigger.Actions(tr)
 }
 
-func actionRequiresReplayProtection(actionType string) bool {
-	return actionType == store.TriggerActionDispatchAgent || actionType == store.TriggerActionExec
+func actionSpecIsDispatchClass(s TriggerActionSpec) bool {
+	switch strings.TrimSpace(s.Type) {
+	case store.TriggerActionDispatchAgent:
+		return true
+	case store.TriggerActionMessage:
+		return strings.TrimSpace(s.Offline) == MessageOfflineStart
+	default:
+		return false
+	}
 }
 
-func actionsRequireReplayProtection(actions []store.TriggerAction) bool {
-	for _, a := range actions {
-		if actionRequiresReplayProtection(a.Type) {
+func actionSpecsHaveDispatchClass(specs []TriggerActionSpec) bool {
+	for _, s := range specs {
+		if actionSpecIsDispatchClass(s) {
 			return true
 		}
 	}
 	return false
+}
+
+func actionsRequireReplayProtection(actions []store.TriggerAction) bool {
+	return trigger.ActionsRequireReplayProtection(actions)
+}
+
+func actionsHasReusableAction(actions []store.TriggerAction) bool {
+	return trigger.ActionsHaveDispatchClass(actions)
+}
+
+func actionSpecsHasReusableAction(specs []TriggerActionSpec) bool {
+	return actionSpecsHaveDispatchClass(specs)
 }
 
 func actionsHasType(actions []store.TriggerAction, actionType string) bool {
@@ -104,15 +123,6 @@ func isZeroTriggerActionSpec(s TriggerActionSpec) bool {
 		!s.CommandRedacted &&
 		s.Argc == 0 &&
 		s.CommandSHA256 == ""
-}
-
-func actionSpecsHasType(specs []TriggerActionSpec, actionType string) bool {
-	for _, s := range specs {
-		if strings.TrimSpace(s.Type) == actionType {
-			return true
-		}
-	}
-	return false
 }
 
 func validateTriggerLimits(hasDispatchAgent bool, maxFiresPerMinute, maxConcurrentDispatches int) error {
@@ -270,7 +280,21 @@ func (s *Server) authorizeTriggerActionSpecs(
 		)
 		switch actionType {
 		case store.TriggerActionMessage:
-			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
+			pairing := pairings[i]
+			var changed bool
+			var cause dispatchRoleChangeCause
+			actionPayload, changed, cause, ok = s.authorizeTriggerMessageAuthoring(
+				w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, pairing.Prev, pairing.Mode,
+			)
+			if ok && actionSpecIsDispatchClass(spec) {
+				roleChanges = append(roleChanges, dispatchRoleChangeRecord{
+					ActionIndex: i,
+					Prev:        pairing.Prev,
+					Mode:        pairing.Mode,
+					Changed:     changed,
+					Cause:       cause,
+				})
+			}
 		case store.TriggerActionDispatchAgent:
 			pairing := pairings[i]
 			var changed bool
@@ -728,10 +752,11 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 	var badField string
 	switch actionType {
 	case store.TriggerActionMessage:
+		isOfflineStart := strings.TrimSpace(spec.Offline) == MessageOfflineStart
 		switch {
 		case spec.NameConflict != "":
 			badField = "nameConflict"
-		case spec.Template != "":
+		case spec.Template != "" && !isOfflineStart:
 			badField = "template"
 		case spec.Task != "":
 			badField = "task"
@@ -741,17 +766,17 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "labels"
 		case spec.Ephemeral:
 			badField = "ephemeral"
-		case spec.GithubToken != "":
+		case spec.GithubToken != "" && !isOfflineStart:
 			badField = "githubToken"
-		case spec.AgentRole != "":
+		case spec.AgentRole != "" && !isOfflineStart:
 			badField = "agentRole"
-		case spec.AgentRoleSource != "":
+		case spec.AgentRoleSource != "" && !isOfflineStart:
 			badField = "agentRoleSource"
 		case spec.ReuseMessage != "":
 			badField = "reuseMessage"
 		case spec.AckComment != nil:
 			badField = "ackComment"
-		case spec.NoAuth:
+		case spec.NoAuth && !isOfflineStart:
 			badField = "noAuth"
 		case spec.Body != "":
 			badField = "body"
@@ -1047,14 +1072,14 @@ func (s *Server) createTriggerCore(
 	if !ok {
 		return nil, false
 	}
-	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasType(actionSpecs, store.TriggerActionDispatchAgent), ceiling, prov) {
+	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasReusableAction(actionSpecs), ceiling, prov) {
 		return nil, false
 	}
 	actions, _, ok := s.authorizeTriggerActionSpecs(w, r, projectID, "", sourceKind, ep, matchTypes, subjectMode, actionSpecs, ceiling, prov)
 	if !ok {
 		return nil, false
 	}
-	if err := validateTriggerLimits(actionsHasType(actions, store.TriggerActionDispatchAgent), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
+	if err := validateTriggerLimits(actionsHasReusableAction(actions), req.MaxFiresPerMinute, req.MaxConcurrentDispatches); err != nil {
 		ValidationError(w, err.Error(), nil)
 		return nil, false
 	}
@@ -1276,8 +1301,28 @@ func (s *Server) authorizeStoredTriggerAction(
 	spec := buildTriggerActionSpecRaw(actionType, rawPayload)
 	switch actionType {
 	case store.TriggerActionMessage:
-		payload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
-		return payload, nil, ok
+		var prev *DispatchAgentEventPayload
+		if trigger.ActionIsDispatchClass(store.TriggerAction{Type: actionType, Payload: rawPayload}) {
+			var p DispatchAgentEventPayload
+			if json.Unmarshal([]byte(rawPayload), &p) == nil {
+				prev = &p
+			}
+		}
+		payload, changed, cause, ok := s.authorizeTriggerMessageAuthoring(
+			w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, prev, dispatchPairByIndex,
+		)
+		if !ok {
+			return "", nil, false
+		}
+		if prev == nil {
+			return payload, nil, true
+		}
+		return payload, &dispatchRoleChangeRecord{
+			Prev:    prev,
+			Mode:    dispatchPairByIndex,
+			Changed: changed,
+			Cause:   cause,
+		}, true
 	case store.TriggerActionDispatchAgent:
 		var prev *DispatchAgentEventPayload
 		var p DispatchAgentEventPayload
@@ -1635,9 +1680,9 @@ func (s *Server) updateTriggerCore(
 	if fields.MaxFiresPerMinute || fields.MaxConcurrentDispatches || updatingActions {
 		hasDispatch := false
 		if updatingActions {
-			hasDispatch = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
+			hasDispatch = actionSpecsHasReusableAction(reqActionSpecs)
 		} else if oldActionsErr == nil {
-			hasDispatch = actionsHasType(oldActions, store.TriggerActionDispatchAgent)
+			hasDispatch = actionsHasReusableAction(oldActions)
 		}
 		if err := validateTriggerLimits(hasDispatch, tr.MaxFiresPerMinute, tr.MaxConcurrentDispatches); err != nil {
 			ValidationError(w, err.Error(), nil)
@@ -1742,9 +1787,9 @@ func (s *Server) updateTriggerCore(
 		if !ok {
 			return nil, false
 		}
-		hasDispatchAgent := actionsHasType(oldActions, store.TriggerActionDispatchAgent)
+		hasDispatchAgent := actionsHasReusableAction(oldActions)
 		if updatingActions {
-			hasDispatchAgent = actionSpecsHasType(reqActionSpecs, store.TriggerActionDispatchAgent)
+			hasDispatchAgent = actionSpecsHasReusableAction(reqActionSpecs)
 		}
 		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, hasDispatchAgent, ceiling, prov) {
 			return nil, false
@@ -2190,7 +2235,7 @@ func (s *Server) resumeTriggerCore(
 		writeCorruptTriggerActionsError(w)
 		return nil, false
 	}
-	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasType(storedActions, store.TriggerActionDispatchAgent), ceiling, prov) {
+	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasReusableAction(storedActions), ceiling, prov) {
 		return nil, false
 	}
 	normalizedActions, _, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)

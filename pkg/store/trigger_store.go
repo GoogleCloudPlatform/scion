@@ -133,7 +133,23 @@ const (
 	TriggerFireStatusRefused    = "refused"
 	TriggerFireStatusSkipped    = "skipped"
 	TriggerFireStatusExpired    = "expired"
+
+	// TriggerFireDeliveredVia* record the delivery mechanism actually used by a
+	// fired trigger row (ptone/scion#10795).
+	TriggerFireDeliveredViaMessage       = "message"
+	TriggerFireDeliveredViaDispatchAgent = "dispatch_agent"
 )
+
+// IsValidTriggerFireDeliveredVia reports whether v is in the closed set of
+// trigger_fires.delivered_via values ("", "message", "dispatch_agent").
+func IsValidTriggerFireDeliveredVia(v string) bool {
+	switch v {
+	case "", TriggerFireDeliveredViaMessage, TriggerFireDeliveredViaDispatchAgent:
+		return true
+	default:
+		return false
+	}
+}
 
 // TriggerFire rate-limit decision markers (action-arrays §3.5).
 // Persisted once per (trigger_id, event_id) inside LockTriggerQuota so all
@@ -448,6 +464,7 @@ type TriggerFire struct {
 	CounterFlushed    bool       `json:"-"`
 	Error             string     `json:"error,omitempty"`
 	ResultRef         string     `json:"resultRef,omitempty"`
+	DeliveredVia      string     `json:"deliveredVia,omitempty"`
 	TargetAgentID     string     `json:"targetAgentId,omitempty"`
 	WaitUntil         *time.Time `json:"waitUntil,omitempty"`
 	Attempts          int        `json:"attempts,omitempty"`
@@ -598,12 +615,12 @@ type TriggerStore interface {
 	DeferTriggerFire(ctx context.Context, id string, deferredAt, notBefore, leaseUntil time.Time, errMsg string) (bool, error)
 	FinishPendingTriggerFire(ctx context.Context, id, status, errMsg, matchedThrough, decidedDialect, ruleTrace string, finishedAt time.Time) (bool, error)
 	FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error)
-	FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error)
+	FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int, deliveredVia ...string) (bool, error)
 	ParkTriggerFireWaiting(ctx context.Context, id, projectID, targetAgentID, errMsg string, waitUntil time.Time, maxPerTarget, maxPerProject int) (parked bool, capExceeded bool, err error)
 	ClaimWaitingTriggerFire(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error)
 	StartTriggerFireDelivery(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error)
 	ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error)
-	FinishWaitingTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, attempts int) (bool, error)
+	FinishWaitingTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, attempts int, deliveredVia ...string) (bool, error)
 	ListWaitingFiresForTarget(ctx context.Context, targetAgentID string, limit int) ([]string, error)
 	GetTriggerFire(ctx context.Context, id string) (*TriggerFire, error)
 	ListTriggerFires(ctx context.Context, filter TriggerFireFilter, opts ListOptions) (*ListResult[TriggerFire], error)
