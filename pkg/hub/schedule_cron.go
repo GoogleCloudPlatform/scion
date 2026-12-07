@@ -190,14 +190,6 @@ func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
 	}
 }
 
-// startScheduler pauses zone-prefixed schedules and then starts the
-// scheduler, so the evaluator's first tick never sees an active prefixed row.
-func (s *Server) startScheduler(ctx context.Context) {
-	s.pauseZonePrefixedSchedules(ctx)
-	s.recoverAbandonedDetachedFiresOnStart(ctx)
-	s.scheduler.Start(ctx)
-}
-
 // writeScheduleTimingError writes the 400 response for an error from
 // scheduleNextRun or normalizeScheduleTimeZone.
 func writeScheduleTimingError(w http.ResponseWriter, err error) {

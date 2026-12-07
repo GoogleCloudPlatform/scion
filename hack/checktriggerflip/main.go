@@ -67,7 +67,7 @@ var nonAuthoringTriggerWriteAllowed = map[string]map[string]bool{
 		"(*Server).purgeFixtureWebhookEndpoint": true,
 	},
 	// System cascade on source/target/principal deletion; fixed pause with system reason.
-	"schedule_creator_pause.go": {
+	"trigger_creator_pause.go": {
 		"(*Server).pauseTriggerWithReason": true,
 	},
 	// Boot/startup installation-role backfill command only.

@@ -49,7 +49,7 @@ var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	{file: "pkg/hub/handlers_triggers.go", fn: "actionSpecIsDispatchClass"}: "authoring TriggerActionSpec twin of ActionIsDispatchClass",
 
 	// SQL prefilter complement-set sites (must filter out dispatch-class message actions in Go).
-	{file: "pkg/hub/schedule_creator_pause.go", fn: "(*Server).pauseTriggersTargetingAgent"}: "SQL prefilter lists message triggers; triggerTargetsAgent skips dispatch-class message actions via trigger.ActionIsDispatchClass",
+	{file: "pkg/hub/trigger_creator_pause.go", fn: "(*Server).pauseTriggersTargetingAgent"}: "SQL prefilter lists message triggers; triggerTargetsAgent skips dispatch-class message actions via trigger.ActionIsDispatchClass",
 
 	// Trigger authoring dispatch switches (payload decoding & per-type validation).
 	{file: "pkg/hub/handlers_triggers.go", fn: "(*Server).authorizeTriggerActionSpecs"}:  "routes dispatch_agent specs to dispatch_agent authoring validator; message case handles offline=start separately",
