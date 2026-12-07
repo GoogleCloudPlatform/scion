@@ -378,7 +378,7 @@ func (s *Server) writeConvReadError(w http.ResponseWriter, r *http.Request, err 
 		Forbidden(w)
 		return
 	}
-	writeErrorFromErr(w, err, "Conversation")
+	writeStoreErr(w, err, "Conversation")
 }
 
 // normalizeFeedPrincipalKind maps Hub identity types to the canonical message
