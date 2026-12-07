@@ -30,6 +30,21 @@ import (
 	"github.com/google/uuid"
 )
 
+// mcpAuthStartGraceWindow bounds how long an unacknowledged start
+// (BrokerEventSeq == 0 in starting/checking) treats broker ErrSessionLost as
+// transient while StartMCPAuthAttempt is still in flight to the broker.
+const mcpAuthStartGraceWindow = 15 * time.Second
+
+func (s *Server) mcpAuthStartGrace() time.Duration {
+	s.mu.RLock()
+	override := s.mcpAuthStartGraceOverride
+	s.mu.RUnlock()
+	if override > 0 {
+		return override
+	}
+	return mcpAuthStartGraceWindow
+}
+
 // SetMCPAuthBrokerClient overrides the broker client used by MCP client auth
 // handlers (tests only). In production, the Server's brokerClient is used.
 func (s *Server) SetMCPAuthBrokerClient(c mcpauth.BrokerClient) {
@@ -499,6 +514,13 @@ func (s *Server) handleMCPAuthCreateAttempt(w http.ResponseWriter, r *http.Reque
 	}
 
 	row = s.applyBrokerReceipt(ctx, row, receipt)
+	if row != nil && row.State.IsTerminal() && (receipt == nil || !receipt.State.IsTerminal()) {
+		cancelAttempt := *row
+		if receipt != nil && receipt.ContainerID != "" {
+			cancelAttempt.ContainerID = receipt.ContainerID
+		}
+		s.bestEffortBrokerCancel(ctx, agent, &cancelAttempt)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, row.ToSanitized())
 }
@@ -941,6 +963,11 @@ func (s *Server) reconcileMCPAuthAttempt(ctx context.Context, agent *store.Agent
 		var be *mcpauth.BrokerError
 		if errors.As(err, &be) {
 			if be.ErrorCode == mcpauth.ErrSessionLost {
+				if attempt.BrokerEventSeq == 0 &&
+					(attempt.State == mcpauth.StateStarting || attempt.State == mcpauth.StateChecking) &&
+					now.Sub(attempt.CreatedAt) < s.mcpAuthStartGrace() {
+					return attempt
+				}
 				return s.failSingleAttempt(ctx, attempt, mcpauth.ErrSessionLost, now)
 			}
 			if be.ErrorCode == mcpauth.ErrPlacementChanged {

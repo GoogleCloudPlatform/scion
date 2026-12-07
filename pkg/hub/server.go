@@ -2845,6 +2845,8 @@ type Server struct {
 	// mcpAuthBrokerClient optionally overrides the broker client for MCP client
 	// auth operations in tests; nil uses the server's dispatcher broker client.
 	mcpAuthBrokerClient mcpauth.BrokerClient
+	// mcpAuthStartGraceOverride optionally overrides mcpAuthStartGraceWindow in tests.
+	mcpAuthStartGraceOverride time.Duration
 	// scheduledExecLimiterOnce creates scheduledExecAuthoringLimiter, the
 	// per-principal exec authoring rate limiter.
 	scheduledExecLimiterOnce      sync.Once
