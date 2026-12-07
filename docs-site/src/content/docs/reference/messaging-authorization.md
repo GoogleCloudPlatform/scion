@@ -200,18 +200,6 @@ agent adder (even in the same creation tree) is always refused.
 `none` agents never post to group conversations, and agents or other users
 cannot add them. A refused post or add returns 403 `message_denied`.
 
-Group conversations can hold agent participant rows written before these
-rules. The optional `group-participant-mode-cleanup` maintenance migration
-marks as left the active agent rows in group conversations whose agent is
-in `none`, `owner`, `direct`, or `tree` mode (or an unrecognized mode), or is
-deleted or missing. Older rows do not record who added them, so `owner`,
-`direct`, and `tree` rows a human added are removed as well. Only `owner`,
-`direct`, and `tree` agents can be added back this way, by a human allowed to
-message them: `scion conversation join conv:<conversation-id> agent <agent-id>`; a
-`none` mode agent cannot. The migration only reports
-until it is run with `{"params":{"apply":"true"}}` (`apply` must be the
-string `"true"`; a boolean `true` is ignored).
-
 ### System to Agent
 
 | Source | Target mode | Result |

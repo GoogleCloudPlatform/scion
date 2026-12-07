@@ -75,14 +75,6 @@ func IsPreDecodeSecretMigration(op *store.MaintenanceOperation) bool {
 	return op != nil && op.Key == SecretHubIDMigrationKey && op.Description == SecretHubIDMigrationPreDecodeDescription
 }
 
-// AppliedConfigTZCleanupKey is the maintenance operation key of the
-// applied-config TZ cleanup.
-const AppliedConfigTZCleanupKey = "applied-config-tz-cleanup"
-
-// AutoExposeEnvNormalizeKey is the maintenance operation key of the
-// auto-expose env normalization.
-const AutoExposeEnvNormalizeKey = "auto-expose-env-normalize"
-
 // TemplateBlobGCKey is the maintenance operation key of the template blob
 // garbage collection (ptone/scion#4221).
 const TemplateBlobGCKey = "template-blob-gc"
@@ -90,11 +82,6 @@ const TemplateBlobGCKey = "template-blob-gc"
 // PassthroughTranslationReviewKey is the maintenance operation key of the
 // sandbox passthrough translation review.
 const PassthroughTranslationReviewKey = "passthrough-translation-review"
-
-// GroupParticipantModeCleanupKey is the maintenance operation key of the
-// one-time cleanup of legacy group conversation participant rows
-// (ptone/scion#5520).
-const GroupParticipantModeCleanupKey = "group-participant-mode-cleanup"
 
 // ProjectStorageMigrateKey is the maintenance operation key of the one-shot
 // project storage migration.
@@ -137,27 +124,9 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 		Category:    store.MaintenanceCategoryMigration,
 	},
 	{
-		Key:         AppliedConfigTZCleanupKey,
-		Title:       "Applied Config TZ Cleanup",
-		Description: `Optional. Converts the TZ that older hubs saved in agent.appliedConfig.env into an explicit timezone pin (source "legacy") in one pass and reports how many agents it converted. On its own, skipping this changes nothing, because the hub already does this for each agent the next time that agent's timezone is read; it matters only relative to applied-config-env-cleanup. Safe to re-run; a second run converts 0. A re-run replaces the stored result of the previous run, including its list of adopted agents; adopted pins stay identifiable by timezone source "legacy". Order with applied-config-env-cleanup: both orders are safe. Run this first to keep every saved TZ as a pin. If applied-config-env-cleanup runs first, it removes saved TZ values that match no live plain source (for example a TZ copied in from a runtime profile or the hub default); those agents then follow the user, project or hub timezone settings instead of being pinned. A TZ that matches the agent's explicit config is kept by that cleanup and converted here.`,
-		Category:    store.MaintenanceCategoryMigration,
-	},
-	{
-		Key:         AutoExposeEnvNormalizeKey,
-		Title:       "Auto-Expose Env Normalize",
-		Description: `Re-derives SCION_AUTO_EXPOSE_PORTS for agents whose inline config still holds a value an older hub stamped there (the agent's create inputs do not set it). The stamp is removed from the agent's inline and applied env, then the project annotation or template value, if any, is applied exactly as reincarnate would; with neither, the agent inherits the hub default at its next start. Explicit values, agents created before create inputs were recorded, and every other env key are left untouched. A running agent's container keeps the old value until the agent is next provisioned or reincarnated. Safe to re-run; a second run changes nothing.`,
-		Category:    store.MaintenanceCategoryMigration,
-	},
-	{
 		Key:         UTCTimestampNormalizeKey,
 		Title:       "UTC Timestamp Normalize",
 		Description: `Rewrites stored timestamps to UTC so that ordering and paging are exact: on SQLite, every ent time column, every webchat time column except webchat_message_star.starred_at (a fixed-width column that keeps its nine fraction digits) and the times embedded in JSON fields; on Postgres, the JSON-embedded times. Tables that cannot be read because of rows written in a numeric-abbreviation zone (for example Asia/Kathmandu) are repaired automatically at hub start, after a snapshot of the database; on SQLite the hub also runs this operation once at start, after the same snapshot, when other stored timestamps are not canonical. It rewrites the remaining non-canonical values, including such rows written later. Back up the database before a manual run. Run it only on this release or later. Safe to re-run; canonical values are left untouched and values are never logged.`,
-		Category:    store.MaintenanceCategoryMigration,
-	},
-	{
-		Key:         GroupParticipantModeCleanupKey,
-		Title:       "Group Conversation Participant Cleanup",
-		Description: `One-time cleanup of legacy conversation participant rows. In group conversations it removes active agent participant rows whose agent's message mode does not allow group membership without a human adding the agent (none, lineage, branch, or an unrecognized mode), and rows of agents that are deleted or missing. Rows of lineage and branch agents are removed even if a human added them, because older rows do not record who added them. Project and hub mode agents, users, direct conversations and rows already left are untouched. A removed row is marked as left, as when a participant leaves. Only lineage and branch agents can be added back this way, by a human allowed to message them: scion conversation join conv:<conversation-id> agent <agent-id> (or POST /api/v1/conversations/{id}/participants); a none mode agent cannot. Report only by default: the log lists each matching conversation and agent ID and counts by reason, and a run without dryRun is still marked completed. To remove the rows, run it through the API with {"params":{"apply":"true"}}; apply must be the string "true" (a boolean true is ignored and the run only reports). Safe to re-run; a second applied run removes 0.`,
 		Category:    store.MaintenanceCategoryMigration,
 	},
 	{
@@ -293,13 +262,19 @@ func entMaintenanceRunToStore(e *ent.MaintenanceOperationRun) *store.Maintenance
 // ============================================================================
 
 // retiredMaintenanceOperationKeys lists built-in maintenance operation keys
-// that have been retired (for example, converted to automatic boot migrations)
-// and should be pruned from existing databases during
-// SeedMaintenanceOperations. Pruning uses an explicit KeyIn list rather than
+// that have been retired (for example, converted to automatic boot migrations
+// or obsolete one-off cleanups) and should be pruned from existing databases
+// during SeedMaintenanceOperations so upgraded Hubs do not surface dead cards
+// without an executor. Pruning uses an explicit KeyIn list rather than
 // KeyNotIn(defaultSeedOperations) so that an older replica booting during an
-// HA rolling upgrade cannot delete newly introduced operations.
+// HA rolling upgrade cannot delete newly introduced operations. Deleting rows
+// is downgrade-safe because older binaries re-seed missing keys via
+// ON CONFLICT (key) DO NOTHING.
 var retiredMaintenanceOperationKeys = []string{
 	"applied-config-env-cleanup",
+	"applied-config-tz-cleanup",
+	"auto-expose-env-normalize",
+	"group-participant-mode-cleanup",
 }
 
 // SeedMaintenanceOperations inserts the built-in operations and migrations that
@@ -343,12 +318,8 @@ func (s *MaintenanceStore) SeedMaintenanceOperations(ctx context.Context) error 
 		Exec(ctx); err != nil {
 		return err
 	}
-	if len(retiredMaintenanceOperationKeys) > 0 {
-		if _, err := s.client.MaintenanceOperation.Delete().
-			Where(maintenanceoperation.KeyIn(retiredMaintenanceOperationKeys...)).
-			Exec(ctx); err != nil {
-			return err
-		}
+	if err := s.pruneRetiredMaintenanceOperations(ctx); err != nil {
+		return err
 	}
 	if err := s.reopenPreDecodeSecretMigration(ctx); err != nil {
 		return err
@@ -396,6 +367,21 @@ func (s *MaintenanceStore) syncMaintenanceOperationCatalog(ctx context.Context) 
 			Save(ctx); err != nil {
 			return fmt.Errorf("syncing maintenance operation %q catalog text: %w", op.Key, mapError(err))
 		}
+	}
+	return nil
+}
+
+// pruneRetiredMaintenanceOperations removes rows for retired built-in
+// operations that older releases seeded so upgraded Hubs do not surface dead
+// cards without an executor.
+func (s *MaintenanceStore) pruneRetiredMaintenanceOperations(ctx context.Context) error {
+	if len(retiredMaintenanceOperationKeys) == 0 {
+		return nil
+	}
+	if _, err := s.client.MaintenanceOperation.Delete().
+		Where(maintenanceoperation.KeyIn(retiredMaintenanceOperationKeys...)).
+		Exec(ctx); err != nil {
+		return fmt.Errorf("pruning retired maintenance operations: %w", mapError(err))
 	}
 	return nil
 }

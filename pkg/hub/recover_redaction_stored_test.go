@@ -318,7 +318,7 @@ func TestRecoverRedaction_ReincarnationWorker(t *testing.T) {
 // Site 3: pkg/hub/admin_maintenance.go — (*Server).executeMigration
 func TestRecoverRedaction_ExecuteMigration(t *testing.T) {
 	const secret = "ghp_SUPERSECRET_MIGRATION_PANIC_9876543210"
-	const key = entadapter.AppliedConfigTZCleanupKey
+	const key = entadapter.ProjectStorageMigrateKey
 
 	for _, tc := range storedPanicSentinelCases(secret) {
 		t.Run(tc.name, func(t *testing.T) {
@@ -327,12 +327,13 @@ func TestRecoverRedaction_ExecuteMigration(t *testing.T) {
 				return &hubstorefakes.HookStore{
 					Store: inner,
 					Fault: f,
-					OnListAgents: func(context.Context, store.AgentFilter, store.ListOptions) (*store.ListResult[store.Agent], error) {
+					OnListProjects: func(context.Context, store.ProjectFilter, store.ListOptions) (*store.ListResult[store.Project], error) {
 						panic(tc.val)
 					},
 				}
 			})
 			_ = wrapped
+			srv.config.ProjectStorageConfig = projectStorageFromWorkspace(nfsConfig(t.TempDir()))
 			ctx := context.Background()
 
 			// Ensure the migration operation starts in pending state.
