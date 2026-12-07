@@ -15,6 +15,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"strings"
 	"testing"
 
 	smpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -46,6 +49,79 @@ func TestSecretPayloadData(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("secretPayloadData() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeSigningKey(t *testing.T) {
+	validKey := bytes.Repeat([]byte{0x42}, 32)
+	validB64 := base64.StdEncoding.EncodeToString(validKey)
+	invalidSentinel := "not-valid-base64-payload!!!"
+
+	tests := []struct {
+		name      string
+		raw       string
+		want      []byte
+		wantErr   bool
+		errSubstr string
+	}{
+		{
+			name:      "empty payload",
+			raw:       "",
+			wantErr:   true,
+			errSubstr: "empty",
+		},
+		{
+			name:      "whitespace-only payload",
+			raw:       "  \t\r\n  ",
+			wantErr:   true,
+			errSubstr: "empty",
+		},
+		{
+			name:      "newline-only payload",
+			raw:       "\r\n",
+			wantErr:   true,
+			errSubstr: "empty",
+		},
+		{
+			name:      "invalid base64",
+			raw:       invalidSentinel,
+			wantErr:   true,
+			errSubstr: "base64",
+		},
+		{
+			name: "valid base64 key",
+			raw:  validB64,
+			want: validKey,
+		},
+		{
+			name: "valid base64 key with surrounding whitespace",
+			raw:  " \n" + validB64 + "\r\n\t ",
+			want: validKey,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := decodeSigningKey(tt.raw)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("decodeSigningKey() returned len=%d, nil; want error", len(got))
+				}
+				if tt.errSubstr != "" && !strings.Contains(err.Error(), tt.errSubstr) {
+					t.Fatalf("decodeSigningKey() error = %q, want substring %q", err.Error(), tt.errSubstr)
+				}
+				if tt.raw == invalidSentinel && strings.Contains(err.Error(), invalidSentinel) {
+					t.Fatalf("decodeSigningKey() error leaked input payload")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decodeSigningKey() unexpected error: %v", err)
+			}
+			if !bytes.Equal(got, tt.want) {
+				t.Fatalf("decodeSigningKey() decoded key mismatch (got len=%d, want len=%d)", len(got), len(tt.want))
 			}
 		})
 	}

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/extras/scion-chat-app/internal/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -53,6 +54,41 @@ func newTestMapper(t *testing.T, users []hubclient.User) *Mapper {
 
 	client := &fakeHubClient{users: users}
 	return NewMapper(store, client, "http://hub.test", minter, slog.Default())
+}
+
+func TestNewTokenMinter_KeyValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		key     []byte
+		wantErr bool
+	}{
+		{name: "nil key", key: nil, wantErr: true},
+		{name: "empty key", key: []byte{}, wantErr: true},
+		{name: "valid key", key: make([]byte, 32), wantErr: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			minter, err := NewTokenMinter(tt.key)
+			if tt.wantErr {
+				if err == nil {
+					tok, mintErr := minter.MintToken("user-1", "u@example.com", "admin", time.Minute)
+					t.Fatalf("NewTokenMinter() succeeded unexpectedly (MintToken err=%v, token_len=%d); want error", mintErr, len(tok))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewTokenMinter() unexpected error: %v", err)
+			}
+			tok, err := minter.MintToken("user-1", "u@example.com", "admin", time.Minute)
+			if err != nil {
+				t.Fatalf("MintToken() unexpected error: %v", err)
+			}
+			if tok == "" {
+				t.Fatal("MintToken() returned empty token")
+			}
+		})
+	}
 }
 
 func TestAutoRegister_EmailMatch(t *testing.T) {

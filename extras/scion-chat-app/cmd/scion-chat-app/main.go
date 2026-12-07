@@ -124,9 +124,9 @@ func main() {
 		signingKeyB64 = strings.TrimSpace(val)
 		log.Info("auto-discovered signing key from Secret Manager", "secret", secretName)
 	}
-	signingKey, err := base64.StdEncoding.DecodeString(signingKeyB64)
+	signingKey, err := decodeSigningKey(signingKeyB64)
 	if err != nil {
-		log.Error("failed to decode hub signing key (expected base64)", "error", err)
+		log.Error("invalid hub signing key", "error", err)
 		os.Exit(1)
 	}
 
@@ -596,6 +596,20 @@ func discoverSigningKey(ctx context.Context, projectID string) (value, resourceN
 		return "", "", fmt.Errorf("accessing secret %s: %w", chosen.Name, err)
 	}
 	return data, chosen.Name, nil
+}
+
+// decodeSigningKey trims surrounding whitespace and base64-decodes a hub
+// signing key payload. It rejects invalid base64 and payloads that decode to
+// an empty key without including key material in the returned error.
+func decodeSigningKey(raw string) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode hub signing key (expected base64): %w", err)
+	}
+	if len(key) == 0 {
+		return nil, errors.New("hub signing key is empty")
+	}
+	return key, nil
 }
 
 // secretPayloadData returns the secret value of a successful
