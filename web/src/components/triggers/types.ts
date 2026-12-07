@@ -118,7 +118,7 @@ export interface TriggerActionSpec {
   interrupt?: boolean;
   plain?: boolean;
   wake?: boolean;
-  /** 'skip' | 'queue' */
+  /** 'skip' | 'queue' | 'start' */
   offline?: string;
   queueTtlSeconds?: number;
   /** 'suffix' | 'skip' */
@@ -270,6 +270,7 @@ export interface TriggerFire {
   /** 'coalescing' | 'deferred' | 'firing' | 'waiting' | 'fired' | 'failed' | 'refused' | 'skipped' | 'expired' */
   status: string;
   resultRef?: string;
+  deliveredVia?: string;
   targetAgentId?: string;
   waitUntil?: string;
   attempts?: number;

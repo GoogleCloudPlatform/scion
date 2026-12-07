@@ -3379,6 +3379,9 @@ func (s *TriggerStore) FinishClaimedTriggerFire(ctx context.Context, id, status,
 }
 
 func (s *TriggerStore) finishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts *int, deliveredVia string) (bool, error) {
+	if !store.IsValidTriggerFireDeliveredVia(deliveredVia) {
+		return false, store.ErrInvalidInput
+	}
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
@@ -3523,6 +3526,13 @@ func (s *TriggerStore) FinishWaitingTriggerFire(
 	attempts int,
 	deliveredVia ...string,
 ) (bool, error) {
+	dv := ""
+	if len(deliveredVia) > 0 {
+		dv = deliveredVia[0]
+	}
+	if !store.IsValidTriggerFireDeliveredVia(dv) {
+		return false, store.ErrInvalidInput
+	}
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, err
@@ -3539,8 +3549,8 @@ func (s *TriggerStore) FinishWaitingTriggerFire(
 	} else {
 		u.ClearResultRef()
 	}
-	if len(deliveredVia) > 0 && deliveredVia[0] != "" {
-		u.SetDeliveredVia(deliveredVia[0])
+	if dv != "" {
+		u.SetDeliveredVia(dv)
 	} else {
 		u.ClearDeliveredVia()
 	}

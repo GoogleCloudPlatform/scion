@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -584,5 +585,300 @@ func TestTriggerOfflineStart_Oracle_F_MissingTemplateReturns400(t *testing.T) {
 			})
 		require.Equal(t, http.StatusBadRequest, patchRec.Code, patchRec.Body.String())
 		assert.Contains(t, patchRec.Body.String(), "template")
+	})
+}
+
+// TestTriggerOfflineStart_Oracle_C1_AbsentBySlug verifies arch contract condition C1:
+// offline:start with a target named by slug:
+//   - (i) an absent target is created in the trigger's project under that name;
+//   - (ii) a soft-deleted agent with the same slug is NOT resurrected (its deleted_at
+//     remains non-zero and a brand-new agent with a new UUID is created under that slug);
+//   - (iii) a running agent with the same slug gets a normal message (delivered_via=message).
+func TestTriggerOfflineStart_Oracle_C1_AbsentBySlug(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-c1")
+	ctx := context.Background()
+	userCtx := f.userAuth(t, f.sched.creator)
+	ep := f.createEndpoint(t, userCtx, "offline-start-c1-ep")
+
+	t.Run("(i) absent target named by slug creates agent in trigger project under that name", func(t *testing.T) {
+		rec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "offline-start-c1-absent",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Match:  &TriggerMatchSpec{Types: []string{"webhook.c1_absent"}},
+				Action: TriggerActionSpec{
+					Type:      store.TriggerActionMessage,
+					AgentName: "absent-slug-bot",
+					Message:   "Hello absent slug ${event.subject}",
+					Offline:   MessageOfflineStart,
+					Template:  "triage-worker",
+				},
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		assert.Empty(t, tr.Action.AgentID)
+		assert.Equal(t, "absent-slug-bot", tr.Action.AgentName)
+
+		f.client.mu.Lock()
+		beforeCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+
+		hookRec := f.postSignedWebhook(t, ep, "deliv-c1-1", "c1_absent", "chat:conv-c1-1", []byte(`{}`))
+		require.Equal(t, http.StatusAccepted, hookRec.Code, hookRec.Body.String())
+		f.drainOneTriggerEvent(t)
+
+		f.client.mu.Lock()
+		newCalls := append([]*RemoteCreateAgentRequest(nil), f.client.calls[beforeCreates:]...)
+		f.client.mu.Unlock()
+		require.Len(t, newCalls, 1)
+		assert.Equal(t, "absent-slug-bot", newCalls[0].Slug)
+		assert.Equal(t, "triage-worker", newCalls[0].Config.Template)
+
+		fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+		require.Len(t, fires, 1)
+		assert.Equal(t, store.TriggerFireStatusFired, fires[0].Status)
+		assert.Equal(t, store.TriggerFireDeliveredViaDispatchAgent, fires[0].DeliveredVia)
+
+		created, err := f.sched.store.GetAgent(ctx, fires[0].TargetAgentID)
+		require.NoError(t, err)
+		assert.Equal(t, f.sched.proj.ID, created.ProjectID)
+		assert.Equal(t, "absent-slug-bot", created.Slug)
+	})
+
+	t.Run("(ii) soft-deleted agent with same slug is NOT resurrected; new agent is created", func(t *testing.T) {
+		deletedAgent := seedOfflineStartTargetAgent(t, f, "softdel-slug-bot", state.PhaseStopped)
+		deletedAt := time.Now().UTC().Truncate(time.Second)
+		markAgentSoftDeletedAt(t, ctx, f.sched.store, deletedAgent.ID, deletedAt)
+
+		rec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "offline-start-c1-softdel",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Match:  &TriggerMatchSpec{Types: []string{"webhook.c1_softdel"}},
+				Action: TriggerActionSpec{
+					Type:      store.TriggerActionMessage,
+					AgentName: "softdel-slug-bot",
+					Message:   "Start fresh for soft-deleted slug",
+					Offline:   MessageOfflineStart,
+					Template:  "triage-worker",
+				},
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		assert.Empty(t, tr.Action.AgentID, "soft-deleted target must not be bound by ID")
+
+		f.client.mu.Lock()
+		beforeCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+
+		hookRec := f.postSignedWebhook(t, ep, "deliv-c1-2", "c1_softdel", "chat:conv-c1-2", []byte(`{}`))
+		require.Equal(t, http.StatusAccepted, hookRec.Code, hookRec.Body.String())
+		f.drainOneTriggerEvent(t)
+
+		f.client.mu.Lock()
+		newCalls := append([]*RemoteCreateAgentRequest(nil), f.client.calls[beforeCreates:]...)
+		f.client.mu.Unlock()
+		require.Len(t, newCalls, 1)
+
+		fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+		require.Len(t, fires, 1)
+		assert.Equal(t, store.TriggerFireStatusFired, fires[0].Status)
+		assert.Equal(t, store.TriggerFireDeliveredViaDispatchAgent, fires[0].DeliveredVia)
+		assert.NotEqual(t, deletedAgent.ID, fires[0].TargetAgentID, "must create a new agent row, not resurrect the soft-deleted agent")
+
+		// Confirm the soft-deleted row remains soft-deleted.
+		oldRow, err := f.sched.store.GetAgent(ctx, deletedAgent.ID)
+		require.NoError(t, err)
+		assert.False(t, oldRow.DeletedAt.IsZero(), "soft-deleted agent row must remain soft-deleted")
+
+		// Confirm the new agent exists in the trigger's project. Because the
+		// soft-deleted row still holds the (project_id, slug) uniqueness slot,
+		// NameConflict defaults to suffix and creates a brand-new suffixed slug.
+		newRow, err := f.sched.store.GetAgent(ctx, fires[0].TargetAgentID)
+		require.NoError(t, err)
+		assert.True(t, newRow.DeletedAt.IsZero())
+		assert.Equal(t, f.sched.proj.ID, newRow.ProjectID)
+		assert.True(t, newRow.Slug == "softdel-slug-bot" || len(newRow.Slug) > len("softdel-slug-bot-") && newRow.Slug[:len("softdel-slug-bot-")] == "softdel-slug-bot-",
+			"expected new agent slug to be softdel-slug-bot or softdel-slug-bot-<hex>, got %q", newRow.Slug)
+	})
+
+	t.Run("(iii) running agent with same slug gets a normal message", func(t *testing.T) {
+		runningAgent := seedOfflineStartTargetAgent(t, f, "running-slug-bot", state.PhaseRunning)
+
+		rec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "offline-start-c1-running",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Match:  &TriggerMatchSpec{Types: []string{"webhook.c1_running"}},
+				Action: TriggerActionSpec{
+					Type:      store.TriggerActionMessage,
+					AgentName: "running-slug-bot",
+					Message:   "Deliver directly to running slug",
+					Offline:   MessageOfflineStart,
+					Template:  "triage-worker",
+				},
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+		f.client.mu.Lock()
+		beforeCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+
+		hookRec := f.postSignedWebhook(t, ep, "deliv-c1-3", "c1_running", "chat:conv-c1-3", []byte(`{}`))
+		require.Equal(t, http.StatusAccepted, hookRec.Code, hookRec.Body.String())
+		f.drainOneTriggerEvent(t)
+
+		f.client.mu.Lock()
+		afterCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+		assert.Equal(t, beforeCreates, afterCreates, "running target by slug must not create a new agent")
+
+		fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+		require.Len(t, fires, 1)
+		assert.Equal(t, store.TriggerFireStatusFired, fires[0].Status)
+		assert.Equal(t, store.TriggerFireDeliveredViaMessage, fires[0].DeliveredVia)
+		assert.Equal(t, runningAgent.ID, fires[0].TargetAgentID)
+	})
+}
+
+// TestTriggerOfflineStart_Oracle_C2_ChatSourceAcceptedAndNonReplayWebhookRefused verifies arch
+// contract condition C2:
+//   - offline:start is ACCEPTED on a chat-source trigger (chat is ReplayProtected) and fires
+//     end-to-end on a chat event;
+//   - offline:start is REFUSED with 400 source_not_replay_protected (same as dispatch_agent)
+//     on a non-replay-protected webhook endpoint.
+func TestTriggerOfflineStart_Oracle_C2_ChatSourceAcceptedAndNonReplayWebhookRefused(t *testing.T) {
+	f := newTriggerDispatchAgentFixture(t, "offline-start-c2")
+	ctx := context.Background()
+	userCtx := f.userAuth(t, f.sched.creator)
+
+	// Enable both hub.triggers and hub.chat_triggers.
+	var active []experiments.Experiment
+	for _, e := range f.sched.srv.experimentRegistry().All() {
+		if e.Name == experiments.Triggers || e.Name == experiments.ChatTriggers {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	f.sched.srv.experiments = reg
+
+	t.Run("chat-source trigger accepts offline=start and fires on chat event", func(t *testing.T) {
+		projID := f.sched.proj.ID
+		conv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Kind:        "group",
+			Surface:     "native",
+			DisplayName: "ops-chat",
+			ProjectID:   &projID,
+		}
+		require.NoError(t, f.sched.store.CreateConversation(ctx, conv))
+		require.NoError(t, f.sched.store.AddParticipant(ctx, &store.ConversationParticipant{
+			ID:             api.NewUUID(),
+			ConversationID: conv.ID,
+			PrincipalKind:  "user",
+			PrincipalID:    f.sched.creator.ID,
+			Role:           "member",
+			JoinedAt:       time.Now().UTC(),
+		}))
+		require.NoError(t, f.sched.store.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+			ID:             api.NewUUID(),
+			ProjectID:      projID,
+			ConversationID: conv.ID,
+			BoundBy:        f.sched.creator.ID,
+			CreatedAt:      time.Now().UTC(),
+		}))
+
+		stoppedTarget := seedOfflineStartTargetAgent(t, f, "chat-stopped-bot", state.PhaseStopped)
+
+		rec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", projID),
+			CreateTriggerRequest{
+				Name:   "chat-offline-start",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindChat, ID: conv.ID},
+				Match:  &TriggerMatchSpec{Types: []string{"chat.message.text"}},
+				Action: TriggerActionSpec{
+					Type:     store.TriggerActionMessage,
+					AgentID:  stoppedTarget.ID,
+					Message:  "Chat alert on ${event.subject}",
+					Offline:  MessageOfflineStart,
+					Template: "triage-worker",
+				},
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		assert.Equal(t, MessageOfflineStart, tr.Action.Offline)
+		assert.Equal(t, "triage-worker", tr.Action.Template)
+
+		// Emit a real chat trigger event through the production emission adapter and drain it.
+		now := time.Now().UTC().Truncate(time.Second)
+		f.sched.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+			ProjectID:      projID,
+			ConversationID: conv.ID,
+			MessageID:      api.NewUUID(),
+			CreatedAt:      now,
+			MessageType:    "chat",
+			Body:           "prod is down",
+			SenderKind:     "user",
+			SenderID:       f.sched.creator.ID,
+			SenderName:     f.sched.creator.DisplayName,
+		})
+
+		f.client.mu.Lock()
+		beforeCreates := len(f.client.calls)
+		f.client.mu.Unlock()
+
+		f.drainOneTriggerEvent(t)
+
+		f.client.mu.Lock()
+		newCalls := append([]*RemoteCreateAgentRequest(nil), f.client.calls[beforeCreates:]...)
+		f.client.mu.Unlock()
+		require.Len(t, newCalls, 1, "chat-driven offline=start fire must start one agent")
+		assert.Equal(t, "triage-worker", newCalls[0].Config.Template)
+
+		fires := getTriggerHistoryJSON(t, f, userCtx, tr.ID)
+		require.Len(t, fires, 1)
+		assert.Equal(t, store.TriggerFireStatusFired, fires[0].Status)
+		assert.Equal(t, store.TriggerFireDeliveredViaDispatchAgent, fires[0].DeliveredVia)
+	})
+
+	t.Run("non-replay-protected webhook endpoint refuses offline=start with 400 source_not_replay_protected", func(t *testing.T) {
+		// Create a webhook endpoint with signatureMode="github_v1" (HMAC body-only, non-replay-protected).
+		epRec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/webhook-endpoints", f.sched.proj.ID),
+			map[string]any{
+				"name":          "no-replay-ep",
+				"signatureMode": store.WebhookSignatureModeGitHubV1,
+			})
+		require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+		var ep WebhookEndpointCreatedResponse
+		require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+
+		target := seedOfflineStartTargetAgent(t, f, "noreplay-target", state.PhaseRunning)
+
+		rec := f.doJSON(t, userCtx, http.MethodPost,
+			fmt.Sprintf("/api/v1/projects/%s/triggers", f.sched.proj.ID),
+			CreateTriggerRequest{
+				Name:   "offline-start-no-replay",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+				Action: TriggerActionSpec{
+					Type:     store.TriggerActionMessage,
+					AgentID:  target.ID,
+					Message:  "Should be refused on non-replay endpoint",
+					Offline:  MessageOfflineStart,
+					Template: "triage-worker",
+				},
+			})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "source_not_replay_protected")
 	})
 }

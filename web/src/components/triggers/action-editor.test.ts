@@ -66,6 +66,27 @@ describe('scion-trigger-action-editor', () => {
     expect(latest[0].offline).toBe('queue');
     expect(el.shadowRoot?.querySelector('[data-action-queue-ttl="0"]')).toBeTruthy();
 
+    offlineSelect.value = 'start';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    expect(latest[0].offline).toBe('start');
+    expect(latest[0].queueTtlSeconds).toBeUndefined();
+    const tmplInput = el.shadowRoot?.querySelector(
+      '[data-action-offline-template="0"]'
+    ) as HTMLInputElement;
+    expect(tmplInput).toBeTruthy();
+    tmplInput.value = 'triage-worker';
+    tmplInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    expect(latest[0].template).toBe('triage-worker');
+
+    offlineSelect.value = 'skip';
+    offlineSelect.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+    expect(latest[0].offline).toBe('skip');
+    expect(latest[0].template).toBeUndefined();
+
     const typeGroup = el.shadowRoot?.querySelector('[data-action-type="0"]') as HTMLInputElement;
     typeGroup.value = 'dispatch_agent';
     typeGroup.dispatchEvent(new Event('sl-change', { bubbles: true }));

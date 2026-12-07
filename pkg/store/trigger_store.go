@@ -140,6 +140,17 @@ const (
 	TriggerFireDeliveredViaDispatchAgent = "dispatch_agent"
 )
 
+// IsValidTriggerFireDeliveredVia reports whether v is in the closed set of
+// trigger_fires.delivered_via values ("", "message", "dispatch_agent").
+func IsValidTriggerFireDeliveredVia(v string) bool {
+	switch v {
+	case "", TriggerFireDeliveredViaMessage, TriggerFireDeliveredViaDispatchAgent:
+		return true
+	default:
+		return false
+	}
+}
+
 // TriggerFire rate-limit decision markers (action-arrays §3.5).
 // Persisted once per (trigger_id, event_id) inside LockTriggerQuota so all
 // sibling actions across dispatcher passes share the exact same rate decision

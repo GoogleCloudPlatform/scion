@@ -409,15 +409,37 @@ export class ScionTriggerActionEditor extends LitElement {
           @sl-change=${(e: Event) => {
             const val = (e.target as HTMLSelectElement).value;
             if (val === 'queue') {
-              this.updateAction(index, {
-                offline: val,
-                queueTtlSeconds: action.queueTtlSeconds || 86400,
+              const next = this.actions.map((a, i) => {
+                if (i !== index) return a;
+                const copy = {
+                  ...a,
+                  offline: val,
+                  queueTtlSeconds: a.queueTtlSeconds || 86400,
+                };
+                delete copy.template;
+                delete copy.githubToken;
+                delete copy.agentRole;
+                delete copy.noAuth;
+                return copy;
               });
+              this.emitActions(next);
+            } else if (val === 'start') {
+              const next = this.actions.map((a, i) => {
+                if (i !== index) return a;
+                const copy = { ...a, offline: val };
+                delete copy.queueTtlSeconds;
+                return copy;
+              });
+              this.emitActions(next);
             } else {
               const next = this.actions.map((a, i) => {
                 if (i !== index) return a;
                 const copy = { ...a, offline: val };
                 delete copy.queueTtlSeconds;
+                delete copy.template;
+                delete copy.githubToken;
+                delete copy.agentRole;
+                delete copy.noAuth;
                 return copy;
               });
               this.emitActions(next);
@@ -426,6 +448,7 @@ export class ScionTriggerActionEditor extends LitElement {
         >
           <sl-option value="skip">Skip if offline</sl-option>
           <sl-option value="queue">Queue while offline</sl-option>
+          <sl-option value="start">Start from template if stopped/absent</sl-option>
         </sl-select>
       </div>
 
@@ -445,6 +468,26 @@ export class ScionTriggerActionEditor extends LitElement {
                 const n = parseInt((e.target as HTMLInputElement).value, 10);
                 this.updateAction(index, {
                   queueTtlSeconds: Number.isFinite(n) ? n : 86400,
+                });
+              }}
+            ></sl-input>
+          `
+        : nothing}
+
+      ${action.offline === 'start'
+        ? html`
+            <sl-input
+              label="Fallback template"
+              size="small"
+              required
+              placeholder="e.g. default"
+              help-text="Required when offline is start. Used to start a new agent if the target is stopped or absent (suspended targets keep wake behavior)."
+              ?readonly=${this.readonly}
+              .value=${action.template || ''}
+              data-action-offline-template=${index}
+              @sl-input=${(e: Event) => {
+                this.updateAction(index, {
+                  template: (e.target as HTMLInputElement).value,
                 });
               }}
             ></sl-input>

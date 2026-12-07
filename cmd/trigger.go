@@ -612,7 +612,11 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 
 		switch actionKind {
 		case "message":
-			if badFlag, ok := hasDispatchAgentFlagValues(&triggerDispatch); ok {
+			offline := strings.TrimSpace(triggerOffline)
+			if offline != "" && offline != "skip" && offline != "queue" && offline != "start" {
+				return nil, nil, newUsageError("invalid --offline %q (supported: skip, queue, start)", triggerTerminalText(offline, false))
+			}
+			if badFlag, ok := hasDisallowedDispatchFlagsForMessage(&triggerDispatch, offline); ok {
 				return nil, nil, newUsageError("%s cannot be used with --action message", badFlag)
 			}
 			if ackCommentExplicit {
@@ -625,10 +629,6 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			if strings.TrimSpace(triggerMessage) == "" {
 				return nil, nil, newUsageError("--message is required")
 			}
-			offline := strings.TrimSpace(triggerOffline)
-			if offline != "" && offline != "skip" && offline != "queue" {
-				return nil, nil, newUsageError("invalid --offline %q (supported: skip, queue)", triggerTerminalText(offline, false))
-			}
 			var queueTTLSeconds int
 			if rawTTL := strings.TrimSpace(triggerQueueTTL); rawTTL != "" {
 				if offline != "queue" {
@@ -640,6 +640,15 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 				}
 				queueTTLSeconds = secs
 			}
+			var tmplName, ghToken, agRole string
+			if offline == "start" {
+				tmplName = strings.TrimSpace(triggerDispatch.template)
+				if tmplName == "" {
+					return nil, nil, newUsageError("--template is required when --offline start is set")
+				}
+				ghToken = strings.TrimSpace(triggerDispatch.githubToken)
+				agRole = strings.TrimSpace(triggerDispatch.agentRole)
+			}
 			action = hubclient.TriggerActionSpec{
 				Type:            "message",
 				Message:         triggerMessage,
@@ -648,6 +657,9 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 				Plain:           triggerPlain,
 				Offline:         offline,
 				QueueTTLSeconds: queueTTLSeconds,
+				Template:        tmplName,
+				GithubToken:     ghToken,
+				AgentRole:       agRole,
 			}
 			if allowExplicit || len(triggerDispatch.allow) > 0 {
 				action.UntrustedVars = append([]string(nil), triggerDispatch.allow...)
