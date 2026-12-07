@@ -34,7 +34,8 @@ type conversationParticipantView struct {
 	MessageMode string `json:"messageMode,omitempty"`
 }
 
-// conversationGetResponse is the body of GET /api/v1/conversations/{id}.
+// conversationGetResponse is the body of GET /api/v1/conversations/{id}
+// and POST /api/v1/conversations.
 // It matches conversationResponse on the wire, with participants carrying
 // the message mode of agents in the conversation's project (for a
 // conversation without a project, a DM or legacy group, the calling agent's

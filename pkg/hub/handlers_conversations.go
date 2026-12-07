@@ -71,6 +71,11 @@ type createConversationRequest struct {
 	// group of its project (ptone/scion#4424). It is validated before the
 	// conversation is minted.
 	ThreadGroupID string `json:"threadGroupId,omitempty"`
+	// Participants optionally lists initial participants to add to the new
+	// group conversation (ptone/scion#11236). Each entry is validated and
+	// resolved before the conversation is minted so a failed call leaves
+	// nothing behind.
+	Participants []addParticipantRequest `json:"participants,omitempty"`
 }
 
 // setDefaultAgentRequest is the request body for setting the default agent.
@@ -954,6 +959,14 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		threadGroup = g
 	}
 
+	// Validate and resolve any requested initial participants before anything
+	// is minted, so an unknown, unauthorized, or disallowed participant leaves
+	// nothing behind (ptone/scion#11236).
+	initialParticipants, ok := s.resolveCreateConversationParticipants(w, r, identity, req.ProjectID, req.Participants)
+	if !ok {
+		return
+	}
+
 	// kind == "group" from here (direct was rejected above). Route creation
 	// through the same atomic topic-creation path every other native group
 	// mint site uses (design doc: chat-thread-bridge §3), instead of a bare
@@ -1009,14 +1022,119 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	for _, rp := range initialParticipants {
+		participant := &store.ConversationParticipant{
+			ID:             api.NewUUID(),
+			ConversationID: conv.ID,
+			PrincipalKind:  rp.kind,
+			PrincipalID:    rp.id,
+			Role:           "member",
+			JoinedAt:       time.Now().UTC(),
+		}
+		if err := s.store.AddParticipant(ctx, participant); err != nil {
+			if errors.Is(err, store.ErrAlreadyExists) {
+				continue
+			}
+			slog.ErrorContext(ctx, "handleCreateConversation: AddParticipant failed for initial participant after topic commit",
+				"conversationID", conv.ID, "principalKind", rp.kind, "principalID", rp.id, "error", err)
+			continue
+		}
+		participants = append(participants, *participant)
+	}
+
 	if threadGroup != nil {
 		s.fileNewConversation(ctx, threadGroup, conv.ID, identity.ID())
 	}
 
-	writeJSON(w, http.StatusCreated, conversationResponse{
+	writeJSON(w, http.StatusCreated, conversationGetResponse{
 		Conversation: *conv,
-		Participants: participants,
+		Participants: s.conversationParticipantViews(ctx, conv, participants),
 	})
+}
+
+const maxCreateConversationParticipants = 100
+
+type resolvedInitialParticipant struct {
+	kind string
+	id   string
+}
+
+// resolveCreateConversationParticipants validates and resolves the optional
+// initial participants list on POST /api/v1/conversations before the
+// conversation is created. It applies the same agent and user resolution and
+// message-mode join checks as handleAddParticipant, deduplicating entries and
+// omitting the creator (who is auto-added). On failure it writes the HTTP error
+// response and returns (nil, false).
+func (s *Server) resolveCreateConversationParticipants(
+	w http.ResponseWriter, r *http.Request, identity Identity, projectID string, requested []addParticipantRequest,
+) ([]resolvedInitialParticipant, bool) {
+	if len(requested) == 0 {
+		return nil, true
+	}
+	if len(requested) > maxCreateConversationParticipants {
+		BadRequest(w, fmt.Sprintf("at most %d initial participants are allowed", maxCreateConversationParticipants))
+		return nil, false
+	}
+
+	ctx := r.Context()
+	syntheticConv := &store.Conversation{ProjectID: &projectID}
+	resolved := make([]resolvedInitialParticipant, 0, len(requested))
+	seen := make(map[resolvedInitialParticipant]struct{}, len(requested)+1)
+	if identity.Type() != "dev" {
+		seen[resolvedInitialParticipant{kind: identity.Type(), id: identity.ID()}] = struct{}{}
+	}
+
+	for _, p := range requested {
+		rawPrincipal := strings.TrimSpace(p.PrincipalID)
+		principalRef := strings.TrimPrefix(rawPrincipal, "@")
+		if p.PrincipalKind == "" || principalRef == "" {
+			BadRequest(w, "principalKind and principalId are required")
+			return nil, false
+		}
+		if p.PrincipalKind != "user" && p.PrincipalKind != "agent" {
+			BadRequest(w, "principalKind must be 'user' or 'agent'")
+			return nil, false
+		}
+
+		var entry resolvedInitialParticipant
+		entry.kind = p.PrincipalKind
+
+		if p.PrincipalKind == "agent" {
+			agent, resErr, err := s.resolveAddParticipantAgent(ctx, r, identity, syntheticConv, principalRef)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return nil, false
+			}
+			if resErr != nil {
+				writeError(w, resErr.status, resErr.code, resErr.message, nil)
+				return nil, false
+			}
+			if joinOK, joinReason := s.groupAgentJoinAllowed(ctx, identity, agent); !joinOK {
+				writeGroupModeDenied(w, joinReason, agent.MessageMode)
+				return nil, false
+			}
+			entry.id = agent.ID
+		} else {
+			userID, resErr, err := s.resolveAddParticipantProjectUser(ctx, projectID, principalRef)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return nil, false
+			}
+			if resErr != nil {
+				writeError(w, resErr.status, resErr.code, resErr.message, nil)
+				return nil, false
+			}
+			entry.id = userID
+		}
+
+		if _, exists := seen[entry]; exists {
+			continue
+		}
+		seen[entry] = struct{}{}
+		resolved = append(resolved, entry)
+	}
+
+	return resolved, true
 }
 
 // handleSetDefaultAgent handles PUT /api/v1/conversations/{id}/default-agent.

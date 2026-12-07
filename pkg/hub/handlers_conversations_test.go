@@ -3326,3 +3326,292 @@ func TestConversationHandlers_StoreErrorShape(t *testing.T) {
 		assertErrorResponse(t, rr, http.StatusInternalServerError, ErrCodeInternalError, "Internal server error")
 	})
 }
+
+func TestCreateConversation_WithInitialParticipants(t *testing.T) {
+	srv, s := testServer(t)
+	wireSharedWebChatStore(t, srv, s)
+	ctx := context.Background()
+	project, callerAgent, _ := setupConvTestData(t, s)
+	grantAgentProjectAccess(t, s, callerAgent.ID, project.ID)
+
+	peerAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Name:        "Peer Worker",
+		Slug:        "peer-worker",
+		ProjectID:   project.ID,
+		Phase:       "running",
+		MessageMode: "project",
+	}
+	require.NoError(t, s.CreateAgent(ctx, peerAgent))
+
+	memberUserID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, memberUserID, "alice@example.com", project.ID, store.ProjectRoleMember)
+	storedUser, err := s.GetUser(ctx, memberUserID)
+	require.NoError(t, err)
+	storedUser.DisplayName = "Alice Example"
+	require.NoError(t, s.UpdateUser(ctx, storedUser))
+
+	handleUserID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, handleUserID, "bob.jones@example.com", project.ID, store.ProjectRoleMember)
+	storedBob, err := s.GetUser(ctx, handleUserID)
+	require.NoError(t, err)
+	storedBob.DisplayName = "Bob Jones"
+	require.NoError(t, s.UpdateUser(ctx, storedBob))
+
+	body := createConversationRequest{
+		DisplayName: "Team Sync",
+		ProjectID:   project.ID,
+		Kind:        "group",
+		Participants: []addParticipantRequest{
+			{PrincipalKind: "agent", PrincipalID: "peer-worker"},
+			{PrincipalKind: "agent", PrincipalID: callerAgent.Slug}, // self-creator: deduplicated
+			{PrincipalKind: "user", PrincipalID: "alice@example.com"},
+			{PrincipalKind: "user", PrincipalID: "alice-example"}, // duplicate of alice: deduplicated
+			{PrincipalKind: "user", PrincipalID: "bob-jones"},
+		},
+	}
+	bodyBytes, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(agentContextWithScopes(callerAgent.ID, project.ID, []AgentTokenScope{ScopeProjectRead}))
+	rr := httptest.NewRecorder()
+	srv.handleCreateConversation(rr, req)
+
+	require.Equal(t, http.StatusCreated, rr.Code, "body: %s", rr.Body.String())
+
+	var result conversationGetResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+	require.Len(t, result.Participants, 4)
+
+	gotKeys := make([]string, 0, len(result.Participants))
+	modesByKey := make(map[string]string, len(result.Participants))
+	for _, p := range result.Participants {
+		key := p.PrincipalKind + ":" + p.PrincipalID
+		gotKeys = append(gotKeys, key)
+		modesByKey[key] = p.MessageMode
+	}
+	require.ElementsMatch(t, []string{
+		"agent:" + callerAgent.ID,
+		"agent:" + peerAgent.ID,
+		"user:" + memberUserID,
+		"user:" + handleUserID,
+	}, gotKeys)
+	require.Equal(t, "project", modesByKey["agent:"+peerAgent.ID])
+	require.Empty(t, modesByKey["user:"+memberUserID])
+	require.Empty(t, modesByKey["user:"+handleUserID])
+
+	storedParticipants, err := s.ListParticipants(ctx, result.ID)
+	require.NoError(t, err)
+	require.Len(t, storedParticipants, 4)
+}
+
+func TestCreateConversation_WithInitialParticipants_UserCaller(t *testing.T) {
+	srv, s := testServer(t)
+	wireSharedWebChatStore(t, srv, s)
+	ctx := context.Background()
+	project, _, _ := setupConvTestData(t, s)
+
+	callerUserID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, callerUserID, "owner@example.com", project.ID, store.ProjectRoleMember)
+
+	peerUserID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, peerUserID, "teammate@example.com", project.ID, store.ProjectRoleMember)
+
+	ownedAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Name:        "Owned Worker",
+		Slug:        "owned-worker",
+		ProjectID:   project.ID,
+		OwnerID:     callerUserID,
+		Ancestry:    []string{callerUserID},
+		Phase:       "running",
+		MessageMode: store.MessageModeOwner,
+	}
+	require.NoError(t, s.CreateAgent(ctx, ownedAgent))
+
+	body := createConversationRequest{
+		DisplayName: "Owner Sync",
+		ProjectID:   project.ID,
+		Kind:        "group",
+		Participants: []addParticipantRequest{
+			{PrincipalKind: "agent", PrincipalID: ownedAgent.Slug},
+			{PrincipalKind: "user", PrincipalID: "owner@example.com"}, // self-creator: deduplicated
+			{PrincipalKind: "user", PrincipalID: "teammate@example.com"},
+		},
+	}
+	bodyBytes, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(contextWithIdentity(ctx, NewAuthenticatedUser(callerUserID, "owner@example.com", "Owner", "member", "cli")))
+	rr := httptest.NewRecorder()
+	srv.handleCreateConversation(rr, req)
+
+	require.Equal(t, http.StatusCreated, rr.Code, "body: %s", rr.Body.String())
+
+	var result conversationGetResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+	require.Len(t, result.Participants, 3)
+
+	gotKeys := make([]string, 0, len(result.Participants))
+	modesByKey := make(map[string]string, len(result.Participants))
+	for _, p := range result.Participants {
+		key := p.PrincipalKind + ":" + p.PrincipalID
+		gotKeys = append(gotKeys, key)
+		modesByKey[key] = p.MessageMode
+	}
+	require.ElementsMatch(t, []string{
+		"user:" + callerUserID,
+		"user:" + peerUserID,
+		"agent:" + ownedAgent.ID,
+	}, gotKeys)
+	require.Equal(t, store.MessageModeOwner, modesByKey["agent:"+ownedAgent.ID])
+	require.Empty(t, modesByKey["user:"+callerUserID])
+	require.Empty(t, modesByKey["user:"+peerUserID])
+
+	storedParticipants, err := s.ListParticipants(ctx, result.ID)
+	require.NoError(t, err)
+	require.Len(t, storedParticipants, 3)
+}
+
+func TestCreateConversation_InvalidInitialParticipantLeavesNothingBehind(t *testing.T) {
+	srv, s := testServer(t)
+	wireSharedWebChatStore(t, srv, s)
+	ctx := context.Background()
+	project, callerAgent, _ := setupConvTestData(t, s)
+	grantAgentProjectAccess(t, s, callerAgent.ID, project.ID)
+
+	otherProject := &store.Project{
+		ID:   api.NewUUID(),
+		Name: "other-project",
+		Slug: "other-project",
+	}
+	require.NoError(t, s.CreateProject(ctx, otherProject))
+
+	crossAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Name:        "cross-agent",
+		Slug:        "cross-agent",
+		ProjectID:   otherProject.ID,
+		Phase:       "running",
+		MessageMode: "project",
+	}
+	require.NoError(t, s.CreateAgent(ctx, crossAgent))
+
+	restrictedAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Name:        "restricted-agent",
+		Slug:        "restricted-agent",
+		ProjectID:   project.ID,
+		Phase:       "running",
+		MessageMode: "none",
+	}
+	require.NoError(t, s.CreateAgent(ctx, restrictedAgent))
+
+	validAgent := &store.Agent{
+		ID:          api.NewUUID(),
+		Name:        "valid-agent",
+		Slug:        "valid-agent",
+		ProjectID:   project.ID,
+		Phase:       "running",
+		MessageMode: "project",
+	}
+	require.NoError(t, s.CreateAgent(ctx, validAgent))
+
+	outsiderUserID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, outsiderUserID, "outsider@example.com", otherProject.ID, store.ProjectRoleMember)
+
+	tooManyValid := make([]addParticipantRequest, maxCreateConversationParticipants+1)
+	tooManyUnknown := make([]addParticipantRequest, maxCreateConversationParticipants+1)
+	for i := range tooManyValid {
+		tooManyValid[i] = addParticipantRequest{PrincipalKind: "agent", PrincipalID: validAgent.Slug}
+		tooManyUnknown[i] = addParticipantRequest{PrincipalKind: "agent", PrincipalID: "no-such-agent"}
+	}
+
+	beforeConvs, err := s.ListConversations(ctx, store.ConversationFilter{ProjectID: project.ID}, store.ListOptions{})
+	require.NoError(t, err)
+	baselineCount := len(beforeConvs.Items)
+
+	tests := []struct {
+		name         string
+		participants []addParticipantRequest
+		wantStatus   int
+	}{
+		{
+			name:         "unknown agent",
+			participants: []addParticipantRequest{{PrincipalKind: "agent", PrincipalID: "no-such-agent"}},
+			wantStatus:   http.StatusNotFound,
+		},
+		{
+			name: "mixed valid and unknown agent",
+			participants: []addParticipantRequest{
+				{PrincipalKind: "agent", PrincipalID: validAgent.Slug},
+				{PrincipalKind: "agent", PrincipalID: "no-such-agent"},
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:         "cross-project agent",
+			participants: []addParticipantRequest{{PrincipalKind: "agent", PrincipalID: crossAgent.ID}},
+			wantStatus:   http.StatusNotFound,
+		},
+		{
+			name:         "agent disallowed by message mode",
+			participants: []addParticipantRequest{{PrincipalKind: "agent", PrincipalID: restrictedAgent.Slug}},
+			wantStatus:   http.StatusForbidden,
+		},
+		{
+			name:         "unknown user",
+			participants: []addParticipantRequest{{PrincipalKind: "user", PrincipalID: "nobody@example.com"}},
+			wantStatus:   http.StatusBadRequest,
+		},
+		{
+			name:         "non-member user",
+			participants: []addParticipantRequest{{PrincipalKind: "user", PrincipalID: "outsider@example.com"}},
+			wantStatus:   http.StatusBadRequest,
+		},
+		{
+			name:         "invalid principal kind",
+			participants: []addParticipantRequest{{PrincipalKind: "bot", PrincipalID: "helper"}},
+			wantStatus:   http.StatusBadRequest,
+		},
+		{
+			name:         "too many initial participants (repeated valid agent)",
+			participants: tooManyValid,
+			wantStatus:   http.StatusBadRequest,
+		},
+		{
+			name:         "too many initial participants (rejected before resolution)",
+			participants: tooManyUnknown,
+			wantStatus:   http.StatusBadRequest,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := createConversationRequest{
+				DisplayName:  "Should Not Exist " + tc.name,
+				ProjectID:    project.ID,
+				Kind:         "group",
+				Participants: tc.participants,
+			}
+			bodyBytes, err := json.Marshal(body)
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations", bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(agentContextWithScopes(callerAgent.ID, project.ID, []AgentTokenScope{ScopeProjectRead}))
+			rr := httptest.NewRecorder()
+			srv.handleCreateConversation(rr, req)
+
+			require.Equal(t, tc.wantStatus, rr.Code, "body: %s", rr.Body.String())
+
+			afterConvs, err := s.ListConversations(ctx, store.ConversationFilter{ProjectID: project.ID}, store.ListOptions{})
+			require.NoError(t, err)
+			require.Len(t, afterConvs.Items, baselineCount, "failed create must not leave a conversation behind")
+		})
+	}
+}

@@ -45,6 +45,8 @@ var (
 	convArchivedOnly    bool
 	convIncludeArchived bool
 
+	convCreateParticipants []string
+
 	convMsgLimit  int
 	convMsgAll    bool
 	convMsgBefore string
@@ -148,9 +150,17 @@ Examples:
   scion conversation create "Sprint Planning" --project <project-id>
   scion conversation create "Debug Thread" --json
   scion conversation create "release-notes" --group Release
+  scion conversation create "team-sync" --participant agent:my-agent --participant user:alice@example.com
+  scion conversation create "team-sync" --participant @my-agent --participant user:alice-smith
 
 --group files the new conversation into a thread group of the same project
-(a group ID, or a name resolved within the project).`,
+(a group ID, or a name resolved within the project).
+
+--participant adds initial participants when creating the conversation
+(repeatable). Specify agent:<ref> (or @<agent>) for an agent ID, slug, or name,
+and user:<ref> (or <email>) for a user ID, email, or handle (display name,
+hyphenated display-name slug, or email local part). Unknown or inaccessible
+participants are rejected before the conversation is created.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runConversationCreate,
 }
@@ -308,6 +318,7 @@ func init() {
 
 	// Create flags
 	conversationCreateCmd.Flags().StringVar(&convProject, "project", "", "Project ID (defaults to current project)")
+	conversationCreateCmd.Flags().StringArrayVar(&convCreateParticipants, "participant", nil, "Initial participant to add (agent:<ref>, user:<ref>, @<agent>, or <email>; repeatable)")
 
 	// Get flags
 	conversationGetMessageCmd.Flags().BoolVar(&convGetMessageBody, "body", false, "Print only the message body to stdout (no added bytes)")
@@ -481,6 +492,10 @@ func runConversationMessages(cmd *cobra.Command, args []string) error {
 }
 
 func runConversationCreate(cmd *cobra.Command, args []string) error {
+	participants, err := parseConversationCreateParticipants(convCreateParticipants)
+	if err != nil {
+		return err
+	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {
@@ -509,9 +524,10 @@ func runConversationCreate(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	req := &hubclient.CreateConversationRequest{
-		DisplayName: args[0],
-		ProjectID:   convProject,
-		Kind:        "group",
+		DisplayName:  args[0],
+		ProjectID:    convProject,
+		Kind:         "group",
+		Participants: participants,
 	}
 
 	// --group resolves within the same project the conversation is created
@@ -568,7 +584,79 @@ func runConversationCreate(cmd *cobra.Command, args []string) error {
 	if group != nil {
 		fmt.Printf("  Group:   %s\n", group.Name)
 	}
+	if len(participants) > 0 && len(conv.Participants) > 0 {
+		writeConversationGetParticipants(os.Stdout, conv.Participants)
+	}
 	return nil
+}
+
+// parseConversationCreateParticipants parses repeatable --participant flag
+// values into AddParticipantRequest entries. Accepted forms:
+//   - agent:<principal> (or agent:@<principal>)
+//   - user:<principal>  (or user:@<principal>)
+//   - @<agent>          (agent reference, no second '@')
+//   - <email> / @<email> (user email, contains '@')
+func parseConversationCreateParticipants(rawValues []string) ([]hubclient.AddParticipantRequest, error) {
+	if len(rawValues) == 0 {
+		return nil, nil
+	}
+	out := make([]hubclient.AddParticipantRequest, 0, len(rawValues))
+	for _, raw := range rawValues {
+		p, err := parseConversationCreateParticipant(raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func parseConversationCreateParticipant(raw string) (hubclient.AddParticipantRequest, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return hubclient.AddParticipantRequest{}, newUsageError("invalid --participant %q: value cannot be empty (expected agent:<principal> or user:<principal>)", raw)
+	}
+
+	if kind, ref, ok := strings.Cut(trimmed, ":"); ok {
+		kind = strings.ToLower(strings.TrimSpace(kind))
+		ref = strings.TrimPrefix(strings.TrimSpace(ref), "@")
+		if kind != "agent" && kind != "user" {
+			return hubclient.AddParticipantRequest{}, newUsageError("invalid --participant %q: principal kind must be 'agent' or 'user' (expected agent:<principal> or user:<principal>)", raw)
+		}
+		if ref == "" {
+			return hubclient.AddParticipantRequest{}, newUsageError("invalid --participant %q: principal cannot be empty (expected %s:<principal>)", raw, kind)
+		}
+		return hubclient.AddParticipantRequest{
+			PrincipalKind: kind,
+			PrincipalID:   ref,
+		}, nil
+	}
+
+	if strings.HasPrefix(trimmed, "@") {
+		val := strings.TrimPrefix(trimmed, "@")
+		if val == "" {
+			return hubclient.AddParticipantRequest{}, newUsageError("invalid --participant %q: principal cannot be empty (expected @<agent>, agent:<principal>, or user:<principal>)", raw)
+		}
+		if strings.Contains(val, "@") {
+			return hubclient.AddParticipantRequest{
+				PrincipalKind: "user",
+				PrincipalID:   val,
+			}, nil
+		}
+		return hubclient.AddParticipantRequest{
+			PrincipalKind: "agent",
+			PrincipalID:   val,
+		}, nil
+	}
+
+	if strings.Contains(trimmed, "@") {
+		return hubclient.AddParticipantRequest{
+			PrincipalKind: "user",
+			PrincipalID:   trimmed,
+		}, nil
+	}
+
+	return hubclient.AddParticipantRequest{}, newUsageError("invalid --participant %q: specify kind as agent:<principal> or user:<principal> (or @<agent> / <email>)", raw)
 }
 
 // isThreadGroupsDisabledCreateError reports whether err is an older hub's
