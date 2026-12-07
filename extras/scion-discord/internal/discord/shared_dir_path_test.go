@@ -288,3 +288,74 @@ func TestAttachmentFailureText(t *testing.T) {
 	assert.Equal(t, sharedDirUnavailableText("a.txt"), unavailable)
 	assert.NotContains(t, unavailable, "/")
 }
+
+// --- Resolver results that must not be used as a path ---
+
+// stubEmptyResolvedPath makes the resolver succeed with an empty Path.
+func stubEmptyResolvedPath(t *testing.T) {
+	t.Helper()
+	orig := resolveSharedDirHost
+	resolveSharedDirHost = func(*config.VersionedSettings, string, string, string, string) (scionruntime.SharedDirHostPath, error) {
+		return scionruntime.SharedDirHostPath{}, nil
+	}
+	t.Cleanup(func() { resolveSharedDirHost = orig })
+}
+
+func assertDirEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "%s should have no entries", dir)
+}
+
+func TestResolveSharedDirHostPath_EmptyPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stubSharedDirSettings(t, &config.VersionedSettings{})
+	stubEmptyResolvedPath(t)
+
+	got, err := resolveSharedDirHostPath(home, "my-project", sharedDirTestProjectID, "scratchpad")
+	require.Error(t, err)
+	assert.True(t, isSharedDirStorageUnavailable(err), "err = %v", err)
+	assert.Empty(t, got)
+}
+
+func TestTranslateContainerPath_EmptyResolvedPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubSharedDirSettings(t, &config.VersionedSettings{})
+	stubEmptyResolvedPath(t)
+
+	got, err := translateContainerPath("/scion-volumes/scratchpad/out/report.md", "my-project", sharedDirTestProjectID)
+	require.Error(t, err)
+	assert.True(t, isSharedDirStorageUnavailable(err), "err = %v", err)
+	assert.Empty(t, got)
+}
+
+func TestResolveSharedDirAttachmentPath_EmptyResolvedPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stubSharedDirSettings(t, &config.VersionedSettings{})
+	stubEmptyResolvedPath(t)
+
+	b := &DiscordBroker{
+		log:            discardLogger(),
+		projectSlugMap: map[string]string{sharedDirTestProjectID: "my-project"},
+	}
+	assert.Empty(t, b.resolveSharedDirAttachmentPath(context.Background(), "/scion-volumes/scratchpad/a.png", sharedDirTestProjectID))
+	assert.Empty(t, b.resolveSharedDirAttachmentPath(context.Background(), "/scion-volumes/scratchpad", sharedDirTestProjectID))
+}
+
+func TestDownloadDiscordAttachment_EmptyResolvedPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stubSharedDirSettings(t, &config.VersionedSettings{})
+	stubEmptyResolvedPath(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	_, err := downloadTestAttachment(t)
+	require.Error(t, err)
+	assert.True(t, isSharedDirStorageUnavailable(err), "err = %v", err)
+	assertDirEmpty(t, cwd)
+	_, statErr := os.Stat(localSharedDir(home, "scratchpad"))
+	assert.True(t, os.IsNotExist(statErr), "must not fall back to the local shared dir")
+}
