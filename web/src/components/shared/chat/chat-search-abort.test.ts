@@ -68,6 +68,7 @@ describe('searchErrorMessage', () => {
   it('maps the body error code first and falls back to the status', () => {
     expect(mod.searchErrorMessage(503, 'SEARCH_TIMEOUT')).toBe(mod.SEARCH_TIMEOUT_MESSAGE);
     expect(mod.searchErrorMessage(429, 'SEARCH_BUSY')).toBe(mod.SEARCH_BUSY_MESSAGE);
+    expect(mod.searchErrorMessage(409, 'SEARCH_PREEMPTED')).toBe(mod.SEARCH_PREEMPTED_MESSAGE);
     // A maintenance or proxy 503 with another code is a plain failure.
     expect(mod.searchErrorMessage(503, 'MAINTENANCE')).toBe(mod.SEARCH_FAILED_MESSAGE);
     expect(mod.searchErrorMessage(400, 'VALIDATION_ERROR')).toBe(mod.SEARCH_FAILED_MESSAGE);
@@ -298,5 +299,132 @@ describe('a superseded request writes no error (round-5 item R5-03)', () => {
     expect(el.loadMoreError).toBe('');
     expect(el.errorMsg).toBe('');
     expect(el.results).toEqual([{ messageId: 'm1' }]);
+  });
+});
+
+describe('scope switch cancellation and stale-result suppression (ptone/scion#11292)', () => {
+  it('aborts the in-flight request and clears pending debounce when toggling scope', async () => {
+    vi.useFakeTimers();
+    try {
+      apiFetch.mockImplementation(pendingUntilAborted);
+      const el = makeSearch('needle');
+      el.conversationKey = 'topic-1';
+      el.scopeAll = false;
+
+      const first = el.performSearch();
+      const firstSignal = apiFetch.mock.calls[0][1]?.signal as AbortSignal;
+      expect(apiFetch.mock.calls[0][0]).toContain('key=topic-1');
+
+      // Queue a debounce timer, then immediately switch scope before debounce fires.
+      el.handleInput({ target: { value: 'needles' } } as unknown as Event);
+      el.toggleScope(true);
+
+      expect(firstSignal.aborted).toBe(true);
+      await first;
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+      expect(apiFetch.mock.calls[1][0]).not.toContain('key=');
+      expect(apiFetch.mock.calls[1][0]).toContain('q=needles');
+
+      // Advancing past the debounce interval must not fire a duplicate search.
+      await vi.advanceTimersByTimeAsync(400);
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+
+      el.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never displays late results from a superseded request that resolves out of order', async () => {
+    let resolveFirst!: (res: Response) => void;
+    let resolveSecond!: (res: Response) => void;
+
+    apiFetch
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            // Deliberately ignore signal.abort to simulate a response arriving
+            // right as abort fires (or resolving out of order).
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const el = makeSearch('first');
+    const first = el.performSearch();
+    const firstSignal = apiFetch.mock.calls[0][1]?.signal as AbortSignal;
+
+    el.query = 'second';
+    const second = el.performSearch();
+    expect(firstSignal.aborted).toBe(true);
+
+    // Second (latest) request settles first with the desired results.
+    resolveSecond(
+      new Response(
+        JSON.stringify({
+          results: [{ messageId: 'latest-1', snippet: 'second match' }],
+          nextCursor: 'cursor-latest',
+        }),
+        { status: 200 }
+      )
+    );
+    await second;
+    expect(el.results).toEqual([{ messageId: 'latest-1', snippet: 'second match' }]);
+    expect(el.nextCursor).toBe('cursor-latest');
+    expect(el.noResults).toBe(false);
+
+    // First (stale) request resolves late: must be completely ignored.
+    resolveFirst(
+      new Response(
+        JSON.stringify({
+          results: [{ messageId: 'stale-1', snippet: 'first match' }],
+          nextCursor: 'cursor-stale',
+        }),
+        { status: 200 }
+      )
+    );
+    await first;
+    expect(el.results).toEqual([{ messageId: 'latest-1', snippet: 'second match' }]);
+    expect(el.nextCursor).toBe('cursor-latest');
+    expect(el.noResults).toBe(false);
+    expect(el.errorMsg).toBe('');
+  });
+
+  it('drops a late non-AbortError rejection from a superseded request', async () => {
+    let rejectFirst!: (err: unknown) => void;
+    apiFetch
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            results: [{ messageId: 'fresh-1', snippet: 'fresh' }],
+            nextCursor: '',
+          }),
+          { status: 200 }
+        )
+      );
+
+    const el = makeSearch('first');
+    const first = el.performSearch();
+
+    el.query = 'second';
+    const second = el.performSearch();
+    await second;
+    expect(el.results).toEqual([{ messageId: 'fresh-1', snippet: 'fresh' }]);
+
+    rejectFirst(new TypeError('Failed to fetch'));
+    await first;
+    expect(el.errorMsg).toBe('');
+    expect(el.results).toEqual([{ messageId: 'fresh-1', snippet: 'fresh' }]);
   });
 });

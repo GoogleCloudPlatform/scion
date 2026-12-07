@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // Chat search isolate-and-bound tests (ptone/scion#7586; design v3 sections
@@ -269,24 +272,126 @@ func TestSearchChatMessages_ReadOnlyHandle(t *testing.T) {
 
 func TestSearchGate(t *testing.T) {
 	g := newSearchGate(2)
-	relA, ok := g.tryAcquire("alice")
-	require.True(t, ok)
-	_, ok = g.tryAcquire("alice")
-	assert.False(t, ok, "a second search by the same principal is refused")
-	relB, ok := g.tryAcquire("bob")
-	require.True(t, ok, "another principal is not blocked by alice's search")
-	_, ok = g.tryAcquire("carol")
-	assert.False(t, ok, "the global cap is honoured")
-	relA()
-	relA() // idempotent
-	relC, ok := g.tryAcquire("carol")
-	require.True(t, ok, "a released slot is reusable")
-	_, ok = g.tryAcquire("dave")
-	assert.False(t, ok, "the double release did not free a second slot")
-	relB()
-	relC()
+	keyAlpha := chatSearchKey{query: "alpha", projectID: "proj-1", limit: 50}
+	keyBeta := chatSearchKey{query: "beta", projectID: "proj-1", limit: 50}
+	keyGamma := chatSearchKey{query: "gamma", projectID: "proj-1", limit: 50}
+
+	fA1, st, finA1 := g.acquire(context.Background(), "alice", keyAlpha, true)
+	require.Equal(t, searchAcquired, st)
+
+	// Same principal + identical key joins without taking a second slot.
+	fAJoin, st, leaveAJoin := g.acquire(context.Background(), "alice", keyAlpha, true)
+	require.Equal(t, searchJoined, st)
+	assert.Same(t, fA1, fAJoin)
+	assert.Len(t, g.slots, 1, "joining must not consume a second global slot")
+	leaveAJoin(nil)
+
+	// Another principal is unaffected and takes the second global slot.
+	fB, st, finB := g.acquire(context.Background(), "bob", keyBeta, true)
+	require.Equal(t, searchAcquired, st)
+
+	// Third principal hits the global cap.
+	_, st, _ = g.acquire(context.Background(), "carol", keyBeta, true)
+	assert.Equal(t, searchBusy, st, "the global cap is honoured")
+
+	// Same principal + different key preempts alice's first flight and waits
+	// for it to unwind before acquiring the slot; bob is unaffected.
+	preemptDone := make(chan struct{})
+	var (
+		fA2   *searchFlight
+		stA2  searchAcquireStatus
+		finA2 func(*chatSearchFlightResult)
+	)
+	go func() {
+		defer close(preemptDone)
+		fA2, stA2, finA2 = g.acquire(context.Background(), "alice", keyGamma, true)
+	}()
+
+	// Wait for alice's first flight to be canceled by preemption.
+	select {
+	case <-fA1.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for alice's first search to be preempted")
+	}
+	assert.True(t, fA1.preempted.Load(), "alice's first flight must be marked preempted")
+	assert.NoError(t, fB.ctx.Err(), "bob's flight must be unaffected by alice's preemption")
+
+	// Release alice's first flight (idempotent); alice's second flight now acquires the slot.
+	finA1(nil)
+	finA1(nil) // idempotent
+	select {
+	case <-preemptDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for alice's second search to acquire")
+	}
+	require.Equal(t, searchAcquired, stA2)
+	assert.NotSame(t, fA1, fA2)
+	assert.NoError(t, fB.ctx.Err(), "bob's flight is still unaffected")
+
+	// Global cap is still honoured (alice + bob hold 2 slots).
+	_, st, _ = g.acquire(context.Background(), "dave", keyBeta, true)
+	assert.Equal(t, searchBusy, st, "the double release did not free a second slot")
+
+	finA2(nil)
+	finB(nil)
 	assert.Len(t, g.slots, 0)
 	assert.Empty(t, g.inFlight)
+	assert.Empty(t, g.activeSlot)
+}
+
+func TestSearchGate_DoesNotJoinCanceledFlight(t *testing.T) {
+	g := newSearchGate(2)
+	keyAlpha := chatSearchKey{query: "alpha", projectID: "proj-1", limit: 50}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	f1, st1, fin1 := g.acquire(ctx1, "alice", keyAlpha, true)
+	require.Equal(t, searchAcquired, st1)
+
+	// Owner disconnects; f1 is canceled while it still holds the slot and
+	// remains in inFlight until fin1 runs.
+	cancel1()
+	select {
+	case <-f1.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canceled flight context")
+	}
+
+	// An identical search arriving while f1 is unwinding must not join the
+	// canceled flight; it waits for f1 to release the slot and acquires a fresh flight.
+	done2 := make(chan struct{})
+	var (
+		f2   *searchFlight
+		st2  searchAcquireStatus
+		fin2 func(*chatSearchFlightResult)
+	)
+	go func() {
+		defer close(done2)
+		f2, st2, fin2 = g.acquire(context.Background(), "alice", keyAlpha, true)
+	}()
+
+	require.Eventually(t, func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		cur := g.inFlight["alice"]
+		return cur != nil && cur != f1
+	}, 2*time.Second, 5*time.Millisecond, "new caller should replace canceled flight instead of joining it")
+
+	assert.False(t, f1.preempted.Load(), "already-canceled flight must not be marked preempted")
+
+	fin1(nil)
+	select {
+	case <-done2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for second search to acquire")
+	}
+	require.Equal(t, searchAcquired, st2)
+	assert.NotSame(t, f1, f2)
+	assert.NoError(t, f2.ctx.Err())
+
+	fin2(nil)
+	assert.Len(t, g.slots, 0)
+	assert.Empty(t, g.inFlight)
+	assert.Empty(t, g.activeSlot)
 }
 
 // setupSearchServer returns a server with a web chat store, alice and bob,
@@ -323,13 +428,15 @@ func TestChatSearch_QueryLengthLimit(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "at most 256 characters")
 }
 
-// TestChatSearch_PerPrincipalCap checks design 9.9: a second concurrent
-// search by the same principal gets 429 with Retry-After: 1, and another
-// principal is not blocked by it.
+// TestChatSearch_PerPrincipalCap checks that when other principals fill the
+// hub-wide cap a new caller gets 429 with Retry-After: 1, and when a slot is
+// free another principal is not blocked.
 func TestChatSearch_PerPrincipalCap(t *testing.T) {
 	srv, wcs, alice, bob, project := setupSearchServer(t)
-	release, ok := srv.chatSearchGateFor(wcs).tryAcquire(alice.ID)
-	require.True(t, ok)
+	_, st1, fin1 := srv.chatSearchGateFor(wcs).acquire(context.Background(), "other-1", chatSearchKey{query: "x"}, true)
+	require.Equal(t, searchAcquired, st1)
+	_, st2, fin2 := srv.chatSearchGateFor(wcs).acquire(context.Background(), "other-2", chatSearchKey{query: "y"}, true)
+	require.Equal(t, searchAcquired, st2)
 	path := "/api/v1/chat/search?q=needle&projectId=" + project.ID
 
 	rec := doRequestAsUser(t, srv, alice, http.MethodGet, path, nil)
@@ -337,14 +444,448 @@ func TestChatSearch_PerPrincipalCap(t *testing.T) {
 	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
 	assert.Contains(t, rec.Body.String(), "SEARCH_BUSY")
 
-	// bob cannot read alice's project; his unscoped search still passes
-	// the gate and answers 200.
+	// Free one slot: bob is not blocked by the other principal.
+	fin1(nil)
 	rec = doRequestAsUser(t, srv, bob, http.MethodGet, "/api/v1/chat/search?q=needle", nil)
-	assert.Equal(t, http.StatusOK, rec.Code, "bob is not blocked by alice: %s", rec.Body.String())
+	assert.Equal(t, http.StatusOK, rec.Code, "bob is not blocked: %s", rec.Body.String())
 
-	release()
+	fin2(nil)
 	rec = doRequestAsUser(t, srv, alice, http.MethodGet, path, nil)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// coordinatedSearchStore lets tests synchronize on SearchChatMessages calls,
+// track per-user concurrency, and unblock or cancel individual searches.
+type coordinatedSearchStore struct {
+	WebChatStore
+	mu             sync.Mutex
+	calls          int
+	inFlightByUser map[string]int
+	maxByUser      map[string]int
+	onEnter        func(filter ChatSearchFilter) (release <-chan struct{})
+}
+
+func (c *coordinatedSearchStore) SearchChatMessages(ctx context.Context, f ChatSearchFilter) ([]ChatSearchResult, string, error) {
+	c.mu.Lock()
+	c.calls++
+	if c.inFlightByUser == nil {
+		c.inFlightByUser = make(map[string]int)
+		c.maxByUser = make(map[string]int)
+	}
+	c.inFlightByUser[f.DMParticipantUserID]++
+	if cur := c.inFlightByUser[f.DMParticipantUserID]; cur > c.maxByUser[f.DMParticipantUserID] {
+		c.maxByUser[f.DMParticipantUserID] = cur
+	}
+	onEnter := c.onEnter
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		c.inFlightByUser[f.DMParticipantUserID]--
+		c.mu.Unlock()
+	}()
+
+	if onEnter != nil {
+		if rel := onEnter(f); rel != nil {
+			select {
+			case <-rel:
+			case <-ctx.Done():
+				return nil, "", searchError(ctx, "search messages", ctx.Err())
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, "", searchError(ctx, "search messages", ctx.Err())
+	}
+	return c.WebChatStore.SearchChatMessages(ctx, f)
+}
+
+func collectChatSearchOutcomes(t *testing.T, reader *sdkmetric.ManualReader) (outcomes map[string]uint64, busy int64) {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	outcomes = make(map[string]uint64)
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case "hub.chat.search.duration":
+				hist, ok := m.Data.(metricdata.Histogram[float64])
+				require.True(t, ok)
+				for _, dp := range hist.DataPoints {
+					if v, ok := dp.Attributes.Value("outcome"); ok {
+						outcomes[v.AsString()] += dp.Count
+					}
+				}
+			case "hub.chat.search.busy":
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok)
+				for _, dp := range sum.DataPoints {
+					busy += dp.Value
+				}
+			}
+		}
+	}
+	return outcomes, busy
+}
+
+// TestChatSearch_PreemptOnChangedQuery checks ptone/scion#11292: a new search
+// from the same user with a different query cancels and replaces their
+// in-flight search, keeps per-user concurrency at 1, and records outcome=preempted.
+func TestChatSearch_PreemptOnChangedQuery(t *testing.T) {
+	srv, wcs, alice, _, project := setupSearchServer(t)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewOTelChatSearchMetrics(mp)
+	require.NoError(t, err)
+	srv.SetChatSearchMetrics(metrics)
+
+	firstEntered := make(chan struct{})
+	firstBlock := make(chan struct{})
+	cs := &coordinatedSearchStore{
+		WebChatStore: wcs,
+		onEnter: func(f ChatSearchFilter) <-chan struct{} {
+			if f.Query == "first" {
+				close(firstEntered)
+				return firstBlock
+			}
+			return nil
+		},
+	}
+	srv.SetWebChatStore(cs)
+	buf := captureSlog(t)
+
+	rec1Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec1Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=first&projectId="+project.ID, nil)
+	}()
+
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search did not enter store")
+	}
+
+	// Second search with a different query preempts the first and succeeds.
+	rec2 := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=needle&projectId="+project.ID, nil)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	assert.Contains(t, rec2.Body.String(), "needle text")
+
+	rec1 := <-rec1Ch
+	assert.Equal(t, http.StatusConflict, rec1.Code, rec1.Body.String())
+	assert.Contains(t, rec1.Body.String(), "SEARCH_PREEMPTED")
+	assert.NotContains(t, buf.String(), "chat search slow", "preempted search must not log a slow-search warning")
+
+	cs.mu.Lock()
+	maxConc := cs.maxByUser[alice.ID]
+	cs.mu.Unlock()
+	assert.Equal(t, 1, maxConc, "per-user concurrency limit must remain 1")
+
+	outcomes, busy := collectChatSearchOutcomes(t, reader)
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomePreempted])
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeOK])
+	assert.Zero(t, busy)
+}
+
+// TestChatSearch_PreemptOnChangedScope checks ptone/scion#11292: switching
+// search scope (e.g. conversation -> all conversations) for the same query
+// preempts the in-flight search instead of returning 429 SEARCH_BUSY.
+func TestChatSearch_PreemptOnChangedScope(t *testing.T) {
+	srv, wcs, alice, _, project := setupSearchServer(t)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewOTelChatSearchMetrics(mp)
+	require.NoError(t, err)
+	srv.SetChatSearchMetrics(metrics)
+
+	firstEntered := make(chan struct{})
+	firstBlock := make(chan struct{})
+	cs := &coordinatedSearchStore{
+		WebChatStore: wcs,
+		onEnter: func(f ChatSearchFilter) <-chan struct{} {
+			if f.ProjectID == project.ID && len(f.ProjectIDs) == 0 {
+				close(firstEntered)
+				return firstBlock
+			}
+			return nil
+		},
+	}
+	srv.SetWebChatStore(cs)
+
+	rec1Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec1Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=needle&projectId="+project.ID, nil)
+	}()
+
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scoped search did not enter store")
+	}
+
+	// Switch to "All conversations" (unscoped) for the same query.
+	rec2 := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=needle", nil)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	assert.Contains(t, rec2.Body.String(), "needle text")
+
+	rec1 := <-rec1Ch
+	assert.Equal(t, http.StatusConflict, rec1.Code, rec1.Body.String())
+	assert.Contains(t, rec1.Body.String(), "SEARCH_PREEMPTED")
+
+	outcomes, busy := collectChatSearchOutcomes(t, reader)
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomePreempted])
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeOK])
+	assert.Zero(t, busy)
+}
+
+// TestChatSearch_JoinIdenticalQuery checks ptone/scion#11292: an identical
+// concurrent search from the same user joins the in-progress search, runs the
+// store query only once, and delivers the same result to both callers.
+func TestChatSearch_JoinIdenticalQuery(t *testing.T) {
+	srv, wcs, alice, _, project := setupSearchServer(t)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewOTelChatSearchMetrics(mp)
+	require.NoError(t, err)
+	srv.SetChatSearchMetrics(metrics)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	cs := &coordinatedSearchStore{
+		WebChatStore: wcs,
+		onEnter: func(ChatSearchFilter) <-chan struct{} {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			return release
+		},
+	}
+	srv.SetWebChatStore(cs)
+
+	path := "/api/v1/chat/search?q=needle&projectId=" + project.ID
+	rec1Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec1Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, path, nil)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search did not enter store")
+	}
+
+	rec2Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec2Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, path, nil)
+	}()
+
+	// Wait until the second caller has attached as a waiter on alice's flight.
+	gate := srv.chatSearchGateFor(cs)
+	require.Eventually(t, func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		f := gate.inFlight[alice.ID]
+		return f != nil && f.waiters == 2
+	}, 2*time.Second, 5*time.Millisecond, "second identical search should join in-flight search")
+
+	close(release)
+
+	rec1 := <-rec1Ch
+	rec2 := <-rec2Ch
+	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	assert.Contains(t, rec1.Body.String(), "needle text")
+	assert.Equal(t, rec1.Body.String(), rec2.Body.String())
+
+	cs.mu.Lock()
+	calls := cs.calls
+	cs.mu.Unlock()
+	assert.Equal(t, 1, calls, "joined search must not execute a second store query")
+
+	outcomes, busy := collectChatSearchOutcomes(t, reader)
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeOK])
+	assert.Zero(t, outcomes[chatSearchOutcomePreempted])
+	assert.Zero(t, busy)
+}
+
+// slowUnwindSearchStore holds its first SearchChatMessages call until
+// firstRelease closes (even after ctx is canceled) so tests can exercise a
+// new caller arriving while a canceled flight is still unwinding.
+type slowUnwindSearchStore struct {
+	WebChatStore
+	calls        atomic.Int32
+	firstEntered chan struct{}
+	firstRelease chan struct{}
+}
+
+func (s *slowUnwindSearchStore) SearchChatMessages(ctx context.Context, f ChatSearchFilter) ([]ChatSearchResult, string, error) {
+	if s.calls.Add(1) == 1 {
+		close(s.firstEntered)
+		<-s.firstRelease
+		if ctx.Err() != nil {
+			return nil, "", searchError(ctx, "search messages", ctx.Err())
+		}
+	}
+	return s.WebChatStore.SearchChatMessages(ctx, f)
+}
+
+// TestChatSearch_DoesNotJoinCanceledFlight verifies that a new identical search
+// arriving while the user's previous flight has been canceled (its caller left)
+// and is still unwinding does not join the dying flight and receive an empty
+// canceled response.
+func TestChatSearch_DoesNotJoinCanceledFlight(t *testing.T) {
+	srv, wcs, alice, _, project := setupSearchServer(t)
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	metrics, err := NewOTelChatSearchMetrics(mp)
+	require.NoError(t, err)
+	srv.SetChatSearchMetrics(metrics)
+
+	firstEntered := make(chan struct{})
+	firstRelease := make(chan struct{})
+	ss := &slowUnwindSearchStore{
+		WebChatStore: wcs,
+		firstEntered: firstEntered,
+		firstRelease: firstRelease,
+	}
+	srv.SetWebChatStore(ss)
+
+	token, _, _, err := srv.userTokenService.GenerateTokenPair(alice.ID, alice.Email, alice.DisplayName, alice.Role, ClientTypeWeb)
+	require.NoError(t, err)
+	path := "/api/v1/chat/search?q=needle&projectId=" + project.ID
+
+	reqCtx1, cancel1 := context.WithCancel(context.Background())
+	req1 := httptest.NewRequest(http.MethodGet, path, nil).WithContext(reqCtx1)
+	req1.Header.Set("Authorization", "Bearer "+token)
+	rec1 := httptest.NewRecorder()
+	req1Done := make(chan struct{})
+	go func() {
+		defer close(req1Done)
+		srv.Handler().ServeHTTP(rec1, req1)
+	}()
+
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search did not enter store")
+	}
+
+	gate := srv.chatSearchGateFor(ss)
+	gate.mu.Lock()
+	f1 := gate.inFlight[alice.ID]
+	gate.mu.Unlock()
+	require.NotNil(t, f1)
+
+	// Cancel the first request while its store call is still unwinding.
+	cancel1()
+	select {
+	case <-f1.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first flight to cancel")
+	}
+
+	// Send an identical search while f1 is still unwinding.
+	rec2Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec2Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, path, nil)
+	}()
+
+	require.Eventually(t, func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		cur := gate.inFlight[alice.ID]
+		return cur != nil && cur != f1
+	}, 2*time.Second, 5*time.Millisecond, "second search should not join canceled flight")
+
+	close(firstRelease)
+	<-req1Done
+
+	rec2 := <-rec2Ch
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	assert.Contains(t, rec2.Body.String(), "needle text")
+	assert.Equal(t, int32(2), ss.calls.Load())
+
+	outcomes, busy := collectChatSearchOutcomes(t, reader)
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeCanceled])
+	assert.Equal(t, uint64(1), outcomes[chatSearchOutcomeOK])
+	assert.Zero(t, outcomes[chatSearchOutcomePreempted])
+	assert.Zero(t, busy)
+}
+
+// TestChatSearch_AnotherUserUnaffected checks ptone/scion#11292: one user
+// preempting their own in-flight search does not cancel or block another
+// user's concurrent search.
+func TestChatSearch_AnotherUserUnaffected(t *testing.T) {
+	srv, wcs, alice, bob, project := setupSearchServer(t)
+
+	bobEntered := make(chan struct{})
+	bobRelease := make(chan struct{})
+	aliceFirstEntered := make(chan struct{})
+	aliceFirstBlock := make(chan struct{})
+	cs := &coordinatedSearchStore{
+		WebChatStore: wcs,
+		onEnter: func(f ChatSearchFilter) <-chan struct{} {
+			switch {
+			case f.DMParticipantUserID == bob.ID:
+				close(bobEntered)
+				return bobRelease
+			case f.DMParticipantUserID == alice.ID && f.Query == "first":
+				close(aliceFirstEntered)
+				return aliceFirstBlock
+			default:
+				return nil
+			}
+		},
+	}
+	srv.SetWebChatStore(cs)
+
+	// Give bob his own project so his scoped search reaches SearchChatMessages.
+	bobProject := &store.Project{
+		ID:        tid("proj-bob"),
+		Name:      "bob-proj",
+		Slug:      "bob-proj",
+		OwnerID:   bob.ID,
+		CreatedBy: bob.ID,
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	require.NoError(t, srv.store.CreateProject(context.Background(), bobProject))
+	srv.seedProjectCreatorMembership(context.Background(), bobProject)
+	bobRecCh := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		bobRecCh <- doRequestAsUser(t, srv, bob, http.MethodGet, "/api/v1/chat/search?q=bobterm&projectId="+bobProject.ID, nil)
+	}()
+
+	select {
+	case <-bobEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bob's search did not enter store")
+	}
+
+	// Alice starts a search and preempts it with a second search while bob is still running.
+	aliceRec1Ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		aliceRec1Ch <- doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=first&projectId="+project.ID, nil)
+	}()
+
+	select {
+	case <-aliceFirstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("alice's first search did not enter store")
+	}
+
+	aliceRec2 := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/search?q=needle&projectId="+project.ID, nil)
+	require.Equal(t, http.StatusOK, aliceRec2.Code, aliceRec2.Body.String())
+	assert.Contains(t, aliceRec2.Body.String(), "needle text")
+
+	aliceRec1 := <-aliceRec1Ch
+	assert.Equal(t, http.StatusConflict, aliceRec1.Code, aliceRec1.Body.String())
+
+	// Release bob's search: it must still succeed unaffected.
+	close(bobRelease)
+	bobRec := <-bobRecCh
+	assert.Equal(t, http.StatusOK, bobRec.Code, "bob's search must succeed unaffected: %s", bobRec.Body.String())
 }
 
 // blockingSearchStore wraps a WebChatStore; its search waits for the
@@ -420,6 +961,7 @@ func TestRecordChatSearch_OKFastIsSilent(t *testing.T) {
 	srv.recordChatSearch(context.Background(), logger, chatSearchShape{outcome: chatSearchOutcomeOK, duration: time.Millisecond})
 	srv.recordChatSearchBusy(context.Background(), chatSearchShape{backend: "sqlite"})
 	srv.recordChatSearch(context.Background(), logger, chatSearchShape{outcome: chatSearchOutcomeCanceled, duration: 5 * time.Second})
+	srv.recordChatSearch(context.Background(), logger, chatSearchShape{outcome: chatSearchOutcomePreempted, duration: 5 * time.Second})
 	assert.Empty(t, buf.String())
 	srv.recordChatSearch(context.Background(), logger, chatSearchShape{outcome: chatSearchOutcomeOK, duration: time.Second})
 	assert.Contains(t, buf.String(), "chat search slow")
@@ -488,13 +1030,14 @@ func TestChatSearchGate_PostgresPoolFive(t *testing.T) {
 	srv.config.DatabaseMaxOpenConns = 5
 	g := srv.chatSearchGateFor(&pgWebChatStore{})
 	assert.Equal(t, 1, cap(g.slots))
-	release, ok := g.tryAcquire("alice")
-	require.True(t, ok)
-	_, ok = g.tryAcquire("bob")
-	assert.False(t, ok, "a second principal is refused while the one Postgres slot is held")
-	release()
-	_, ok = g.tryAcquire("bob")
-	assert.True(t, ok)
+	_, st, finishA := g.acquire(context.Background(), "alice", chatSearchKey{query: "a"}, true)
+	require.Equal(t, searchAcquired, st)
+	_, st, _ = g.acquire(context.Background(), "bob", chatSearchKey{query: "b"}, true)
+	assert.Equal(t, searchBusy, st, "a second principal is refused while the one Postgres slot is held")
+	finishA(nil)
+	_, st, finishB := g.acquire(context.Background(), "bob", chatSearchKey{query: "b"}, true)
+	assert.Equal(t, searchAcquired, st)
+	finishB(nil)
 }
 
 // stallingListStore makes ListProjects wait for its context to end while
