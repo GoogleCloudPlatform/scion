@@ -295,25 +295,16 @@ CREATE INDEX IF NOT EXISTS scion_event_payloads_created_at_idx
 	return nil
 }
 
-// wireSinks wires publish into eventBuilder: as the sink, and, counting
-// the event as trigger=heartbeat, as the heartbeat sink.
+// wireSinks wires publish into eventBuilder as the sink.
 func (p *PostgresEventPublisher) wireSinks() {
 	p.sink = p.publish
-	p.heartbeatSink = func(subject string, event interface{}) {
-		p.publishTriggered(subject, event, ssemetrics.TriggerHeartbeat)
-	}
 }
 
 // publish is the sink wired into eventBuilder. It marshals and NOTIFYs on the
-// pool (autocommit). Errors are logged rather than returned because the
-// EventPublisher Publish* methods are fire-and-forget.
+// pool (autocommit) and counts the published event on
+// scion.hub.events.published. Errors are logged rather than returned because
+// the EventPublisher Publish* methods are fire-and-forget.
 func (p *PostgresEventPublisher) publish(subject string, event interface{}) {
-	p.publishTriggered(subject, event, ssemetrics.TriggerChange)
-}
-
-// publishTriggered is publish, counting a published event on
-// scion.hub.events.published with the given trigger.
-func (p *PostgresEventPublisher) publishTriggered(subject string, event interface{}, trigger string) {
 	// Bound the publish so a saturated event pool surfaces a logged error instead
 	// of blocking the calling (often request-handler) goroutine forever. See
 	// publishTimeout.
@@ -327,7 +318,7 @@ func (p *PostgresEventPublisher) publishTriggered(subject string, event interfac
 		p.log.Error("Failed to publish event via NOTIFY", "subject", subject, "error", err)
 		return
 	}
-	p.published.Count(subject, trigger)
+	p.published.Count(subject, ssemetrics.TriggerChange)
 }
 
 // PublishTx publishes an event using a caller-supplied executor, giving an

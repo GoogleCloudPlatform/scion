@@ -531,10 +531,6 @@ type DispatchDoneEvent struct {
 // one place guarantees both backends publish identical subjects and payloads.
 type eventBuilder struct {
 	sink func(subject string, event interface{})
-	// heartbeatSink, when set, is the sink for agent status events
-	// published with an eventstreams.WithHeartbeatTrigger context: it
-	// delivers exactly like sink and counts the event as trigger=heartbeat.
-	heartbeatSink func(subject string, event interface{})
 	// published counts scion.hub.events.published; the embedding
 	// publisher calls it once per event it publishes.
 	published eventstreams.PublishCounter
@@ -670,14 +666,6 @@ func (p *eventBuilder) clearAgentWaiting(agentID string) {
 // (ptone/scion#5228). Nil disables it.
 func (p *eventBuilder) SetPublishMetrics(rec ssemetrics.Recorder) {
 	p.published.SetMetrics(rec)
-}
-
-// statusSink returns the sink for an agent status event published with ctx.
-func (p *eventBuilder) statusSink(ctx context.Context) func(subject string, event interface{}) {
-	if p.heartbeatSink != nil && eventstreams.Trigger(ctx) == ssemetrics.TriggerHeartbeat {
-		return p.heartbeatSink
-	}
-	return p.sink
 }
 
 const (
@@ -852,9 +840,6 @@ func NewChannelEventPublisherWithOptions(opts ...ChannelEventPublisherOption) *C
 		}
 	}
 	p.sink = p.publish
-	p.heartbeatSink = func(subject string, event interface{}) {
-		p.publishTriggered(subject, event, ssemetrics.TriggerHeartbeat)
-	}
 	return p
 }
 
@@ -947,12 +932,6 @@ func (p *ChannelEventPublisher) removeSubscriberLocked(sub *channelSubscriber) {
 // publish marshals the event to JSON and fans out to matching subscribers.
 // Sends are non-blocking: events are dropped if a subscriber's buffer is full.
 func (p *ChannelEventPublisher) publish(subject string, event interface{}) {
-	p.publishTriggered(subject, event, ssemetrics.TriggerChange)
-}
-
-// publishTriggered is publish, counting the event on
-// scion.hub.events.published with the given trigger.
-func (p *ChannelEventPublisher) publishTriggered(subject string, event interface{}, trigger string) {
 	data, err := json.Marshal(event)
 	if err != nil {
 		p.logger().Error("Failed to marshal event", "subject", subject, "error", err)
@@ -961,7 +940,7 @@ func (p *ChannelEventPublisher) publishTriggered(subject string, event interface
 
 	evt := Event{Subject: subject, Data: data}
 
-	matched, toEvict := p.fanOut(subject, evt, trigger)
+	matched, toEvict := p.fanOut(subject, evt)
 
 	if len(toEvict) > 0 {
 		p.evictSubscribers(toEvict)
@@ -976,14 +955,14 @@ func (p *ChannelEventPublisher) publishTriggered(subject string, event interface
 // lock and returns the number of delivered sends plus any opt-in subscribers
 // that crossed eviction thresholds. Using a helper with defer p.mu.RUnlock()
 // ensures a panic inside fan-out never leaks the read lock.
-func (p *ChannelEventPublisher) fanOut(subject string, evt Event, trigger string) (matched int, toEvict []evictionCandidate) {
+func (p *ChannelEventPublisher) fanOut(subject string, evt Event) (matched int, toEvict []evictionCandidate) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
 	if p.closed {
 		return 0, nil
 	}
-	p.published.Count(subject, trigger)
+	p.published.Count(subject, ssemetrics.TriggerChange)
 
 	// Deduplicate multi-pattern subscribers so overlapping or repeated patterns
 	// deliver each published event at most once and never inflate drop or
@@ -1072,7 +1051,7 @@ func (p *ChannelEventPublisher) fanOut(subject string, evt Event, trigger string
 }
 
 // evictSubscribers removes stalled opt-in subscribers and closes their channels
-// under the exclusive write lock so no concurrent publishTriggered can send to
+// under the exclusive write lock so no concurrent publish can send to
 // a closed channel and no concurrent unsubscribe/Close can double-close it.
 // Each candidate is rechecked under the write lock so a subscriber that drained
 // and recovered between RUnlock and Lock is not evicted.
@@ -1241,21 +1220,14 @@ func agentStatusVisiblyChanged(before, after *store.Agent) bool {
 
 // PublishAgentStatus publishes an agent status event to both agent-specific
 // and project-scoped subjects (dual-publish pattern).
-//
-// An event published with an eventstreams.WithHeartbeatTrigger context
-// counts as trigger=heartbeat on scion.hub.events.published. Since
-// ptone/scion#5233 no production caller sets it (heartbeats that change
-// nothing visible publish nothing), so that series stays at zero as a
-// regression signal.
 func (p *eventBuilder) PublishAgentStatus(ctx context.Context, agent *store.Agent) {
 	evt := agentStatusEvent(agent, time.Now())
 	if lifecycleSuspendForcedFromContext(ctx) {
 		evt.Forced = true
 	}
-	sink := p.statusSink(ctx)
-	sink("agent."+agent.ID+".status", evt)
+	p.sink("agent."+agent.ID+".status", evt)
 	if agent.ProjectID != "" {
-		sink("project."+agent.ProjectID+".agent.status", evt)
+		p.sink("project."+agent.ProjectID+".agent.status", evt)
 	}
 	isWaiting := agent.Activity == string(state.ActivityWaitingForInput)
 	wasWaiting := p.trackAgentWaiting(agent.ID, isWaiting)

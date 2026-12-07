@@ -23,25 +23,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
 )
 
-func TestTrigger(t *testing.T) {
-	ctx := context.Background()
-	if got := Trigger(ctx); got != ssemetrics.TriggerChange {
-		t.Errorf("Trigger(plain) = %q, want %q", got, ssemetrics.TriggerChange)
-	}
-	if got := Trigger(WithHeartbeatTrigger(ctx)); got != ssemetrics.TriggerHeartbeat {
-		t.Errorf("Trigger(heartbeat) = %q, want %q", got, ssemetrics.TriggerHeartbeat)
-	}
-	type other struct{}
-	derived := context.WithValue(WithHeartbeatTrigger(ctx), other{}, 1)
-	if got := Trigger(derived); got != ssemetrics.TriggerHeartbeat {
-		t.Errorf("Trigger(derived) = %q, want %q", got, ssemetrics.TriggerHeartbeat)
-	}
-	//nolint:staticcheck // a nil context must not panic
-	if got := Trigger(nil); got != ssemetrics.TriggerChange {
-		t.Errorf("Trigger(nil) = %q, want %q", got, ssemetrics.TriggerChange)
-	}
-}
-
 func TestSubjectClass(t *testing.T) {
 	for subject, want := range map[string]string{
 		"agent.a1.status":                "agent.status",
