@@ -364,12 +364,33 @@ var plainErrorCommands = map[string]bool{
 	"vscode":     true,
 }
 
+// preformattedCLIError marks a locally-constructed CLI error message that
+// intentionally embeds ANSI styling (such as the agent-container banner).
+// Callers constructing a preformattedCLIError must sanitize any untrusted
+// values interpolated into msg.
+type preformattedCLIError struct {
+	msg string
+}
+
+func (e *preformattedCLIError) Error() string { return e.msg }
+
 // formatCLIError renders a failed command's error for f. The error banner is
 // coloured only when f is a terminal and NO_COLOR is unset; otherwise every
-// ANSI escape sequence is removed, including any carried in the error text
-// itself, so piped stderr stays plain.
+// ANSI escape sequence is removed, including any carried in a locally styled
+// banner error, so piped stderr stays plain. Error text is routed through the
+// shared CLI output sanitizer before banner formatting by default so control
+// characters, escape sequences, and Unicode bidi/format overrides cannot
+// reach the terminal even when colour is enabled.
 func formatCLIError(f *os.File, err error) string {
-	return util.ColorFor(f, fmt.Sprintf("\n%s%s%sError: %s%s\n\n", util.BgRed, util.White, util.Bold, config.RedactURLsIn(err.Error()), util.Reset))
+	return util.ColorFor(f, formatCLIErrorBanner(err))
+}
+
+func formatCLIErrorBanner(err error) string {
+	msg := config.RedactURLsIn(err.Error())
+	if _, ok := err.(*preformattedCLIError); !ok {
+		msg = safeMultilineText(msg)
+	}
+	return fmt.Sprintf("\n%s%s%sError: %s%s\n\n", util.BgRed, util.White, util.Bold, msg, util.Reset)
 }
 
 // configureDebugOutput sets up CLI debug output for one invocation. An
@@ -696,10 +717,10 @@ func checkAgentContainerContext(cmd *cobra.Command) error {
 
 	reason := "no Hub endpoint is configured"
 	if endpoint != "" {
-		reason = fmt.Sprintf("the Hub endpoint (%s) points to localhost, which is not reachable from inside this container", config.RedactURL(endpoint))
+		reason = fmt.Sprintf("the Hub endpoint (%s) points to localhost, which is not reachable from inside this container", safeText(config.RedactURL(endpoint)))
 	}
 
-	return fmt.Errorf(
+	return &preformattedCLIError{msg: fmt.Sprintf(
 		"%s%s╔══════════════════════════════════════════════════════════════════╗%s\n"+
 			"%s%s║  SCION CLI — Running inside an agent container                 ║%s\n"+
 			"%s%s╠══════════════════════════════════════════════════════════════════╣%s\n"+
@@ -726,7 +747,7 @@ func checkAgentContainerContext(cmd *cobra.Command) error {
 		util.Bold, util.Yellow, util.Reset,
 		util.Bold, util.Yellow, util.Reset,
 		util.Bold, util.Yellow, util.Reset,
-	)
+	)}
 }
 
 // usesWorktrees returns true if the given command (or its parent) creates git

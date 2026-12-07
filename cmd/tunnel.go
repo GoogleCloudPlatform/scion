@@ -111,10 +111,11 @@ func reportPlainError(w io.Writer, err error) int {
 	return code
 }
 
-// plainErrorLine removes ANSI sequences and folds the message onto one line.
+// plainErrorLine removes ANSI sequences, sanitizes remaining control and
+// format characters through safeText, and folds the message onto one line.
 func plainErrorLine(s string) string {
 	s = util.StripANSI(s)
-	return strings.Join(strings.Fields(s), " ")
+	return safeText(strings.Join(strings.Fields(s), " "))
 }
 
 // tunnelTransportSource is the transport resolver (a test seam).

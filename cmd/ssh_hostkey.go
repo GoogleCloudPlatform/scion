@@ -175,9 +175,10 @@ func classifySSHHubError(endpoint string, err error) *tunnelclient.Error {
 }
 
 // sshOneLine collapses s onto a single line for stderr output that lands in ssh
-// and editor logs. URLs in s are shown without their user info.
+// and editor logs. URLs in s are shown without their user info, and control
+// or format characters are sanitized through plainErrorLine.
 func sshOneLine(s string) string {
-	return strings.Join(strings.Fields(config.RedactURLsIn(s)), " ")
+	return plainErrorLine(config.RedactURLsIn(s))
 }
 
 // resolveSSHProjectID returns the hub project id for a project slug or id.

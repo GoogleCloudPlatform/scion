@@ -178,7 +178,7 @@ func TestFormatCLIError_PlainWhenNotTerminal(t *testing.T) {
 	defer func() { _ = f.Close() }()
 
 	// The error text itself may carry colour (the agent-container banner).
-	got := formatCLIError(f, errors.New(util.Yellow+"boom"+util.Reset))
+	got := formatCLIError(f, &preformattedCLIError{msg: util.Yellow + "boom" + util.Reset})
 	assert.Equal(t, "\nError: boom\n\n", got)
 }
 
