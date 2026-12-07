@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,6 +77,7 @@ func TestNeverAPIWritable_KeyringFileRefusedInDBAndWorkstationMode(t *testing.T)
 
 func writeKeyringFileSettings(t *testing.T) string {
 	t.Helper()
+	isolateLogLevelState(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".scion", "settings.yaml")
@@ -179,6 +182,7 @@ func TestNeverAPIWritable_KeyringAllowWorldReadableRefusedInDBAndWorkstationMode
 }
 
 func TestNeverAPIWritable_GetDoesNotShowKeyringAllowWorldReadable(t *testing.T) {
+	isolateLogLevelState(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".scion", "settings.yaml")
@@ -242,4 +246,24 @@ func TestNeverAPIWritable_EnvOverridesHideNeverWritableKeys(t *testing.T) {
 	assert.Equal(t, []string{"server.log_level"}, withoutNeverAPIWritableKeys([]string{
 		"server.keyring_file", "server.keyring_file_allow_world_readable", "server.log_level", "server.hub.conduit.peer_secret",
 	}))
+}
+
+// writeKeyringFileSettings writes log_level: warn, which file-mode echo PUTs
+// apply via reloadSettings(). Verify the helper restores the previous log level
+// when the test ends (ptone/scion#6855).
+func TestWriteKeyringFileSettings_RestoresLogLevel(t *testing.T) {
+	isolateLogLevelState(t)
+	t.Run("echo warn", func(t *testing.T) {
+		writeKeyringFileSettings(t)
+		srv := &Server{}
+		getRR := httptest.NewRecorder()
+		srv.handleGetServerConfig(getRR)
+		require.Equal(t, http.StatusOK, getRR.Code, getRR.Body.String())
+
+		echo := httptest.NewRecorder()
+		srv.handleAdminServerConfig(echo, adminRequest(http.MethodPut, "/api/v1/admin/server-config", getRR.Body.String()))
+		require.Equal(t, http.StatusOK, echo.Code, echo.Body.String())
+		require.Equal(t, slog.LevelWarn, loglevel.Effective(""), "expected warn level inside subtest")
+	})
+	assert.Equal(t, slog.LevelInfo, loglevel.Effective(""), "writeKeyringFileSettings must restore process log level after subtest ends")
 }
