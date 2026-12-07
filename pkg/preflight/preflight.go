@@ -122,10 +122,11 @@ func NewDefaultRegistry() *Registry {
 }
 
 // NewSettingsRegistry returns a registry holding every built-in check that
-// inspects server settings without opening the hub database: the checks
-// "scion server preflight --settings-only" runs.
+// needs no database: the checks "scion server preflight --settings-only" runs.
 func NewSettingsRegistry() *Registry {
 	r := NewRegistry()
+	r.Register(BrokerPrivateStatePermissionsCheck())
+	r.Register(BrokerRetiredMarkersCheck())
 	r.Register(TransportProxyCheck())
 	return r
 }

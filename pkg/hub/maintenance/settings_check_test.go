@@ -305,3 +305,87 @@ exit 1
 		}
 	})
 }
+
+func TestBinaryUpdate_CandidateSettingsCheck_BrokerBlockGating(t *testing.T) {
+	tests := []struct {
+		name        string
+		exitCode    int
+		report      string
+		wantBlocked bool
+		wantErrSub  string
+	}{
+		{
+			name:        "blocks before swap on broker.private_state_permissions.unrepairable",
+			exitCode:    3,
+			report:      `{"version":1,"checks":["broker.private_state_permissions"],"findings":[{"check":"broker.private_state_permissions","code":"broker.private_state_permissions.unrepairable","severity":"block","message":"1 private-state directory is world-writable","remediation":"chmod o-w /var/lib/scion"}],"blocking":1,"warnings":0}`,
+			wantBlocked: true,
+			wantErrSub:  "broker.private_state_permissions.unrepairable",
+		},
+		{
+			name:        "blocks before swap on broker.retired_markers.unrepairable",
+			exitCode:    3,
+			report:      `{"version":1,"checks":["broker.retired_markers"],"findings":[{"check":"broker.retired_markers","code":"broker.retired_markers.unrepairable","severity":"block","message":"1 project has conflicting marker","remediation":"reconcile marker"}],"blocking":1,"warnings":0}`,
+			wantBlocked: true,
+			wantErrSub:  "broker.retired_markers.unrepairable",
+		},
+		{
+			name:        "warns and continues on broker.* warn and info findings",
+			exitCode:    0,
+			report:      `{"version":1,"checks":["broker.private_state_permissions","broker.retired_markers"],"findings":[{"check":"broker.private_state_permissions","code":"broker.private_state_permissions.repairable","severity":"warn","message":"1 repairable dir"},{"check":"broker.retired_markers","code":"broker.retired_markers.bare_root_debris","severity":"info","message":"1 debris dir"}],"blocking":0,"warnings":1}`,
+			wantBlocked: false,
+		},
+		{
+			name:        "warns and continues on non-broker block finding",
+			exitCode:    3,
+			report:      `{"version":1,"checks":["settings.transport_proxy"],"findings":[{"check":"settings.transport_proxy","code":"settings.transport_proxy.rejected","severity":"block","message":"non-broker block"}],"blocking":1,"warnings":0}`,
+			wantBlocked: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "version" ]; then
+  echo '{"version":"nightly-20261023"}'
+  exit 0
+fi
+if [ "$1" = "server" ] && [ "$2" = "preflight" ]; then
+  if [ "$3" = "--help" ]; then
+    echo "Usage: scion server preflight --settings-only"
+    exit 0
+  fi
+  echo '%s'
+  exit %d
+fi
+exit 1
+`, tc.report, tc.exitCode)
+			addReleaseWithScript(t, gh, "nightly-20261023", "2026-10-23T04:00:00Z", script)
+
+			inst := &fakeInstaller{}
+			e := newTestExecutor(gh, inst, "nightly-20261022")
+
+			var log bytes.Buffer
+			err := e.Run(context.Background(), &log, map[string]string{"target_version": "nightly-20261023"})
+			calls := strings.Join(inst.calls, ",")
+			if tc.wantBlocked {
+				if err == nil {
+					t.Fatalf("expected error blocking update, got nil\nlog:\n%s", log.String())
+				}
+				if !strings.Contains(err.Error(), tc.wantErrSub) {
+					t.Errorf("error = %q, want substring %q", err.Error(), tc.wantErrSub)
+				}
+				if strings.Contains(calls, "install") || strings.Contains(calls, "restart") {
+					t.Errorf("blocked update must fail before install/restart, got installer calls: %v", inst.calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v\nlog:\n%s", err, log.String())
+			}
+			if !strings.Contains(calls, "restart") {
+				t.Errorf("non-blocking update did not complete restart: %v", inst.calls)
+			}
+		})
+	}
+}

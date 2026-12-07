@@ -134,9 +134,21 @@ Sections:
                    permission (hub admins). Without it the section shows
                    "requires hub.health.read" and the Hub Health section
                    checks brokers and agents from the lists you can see.
-  Runtime          The active container runtime. For Kubernetes runtimes
-                   this includes cluster connectivity, namespace access,
-                   RBAC permissions and CSI driver availability.
+  Runtime          The active container runtime, plus read-only Runtime Broker
+                   layout checks on this host (broker-private-state and
+                   broker-retired-markers). For Kubernetes runtimes this
+                   includes cluster connectivity, namespace access, RBAC
+                   permissions and CSI driver availability.
+
+Broker layout and manual downgrade reversal:
+  Automatic broker layout repair runs at agent launch time while experiment
+  broker.layout_repair is enabled, backing up each removed retired .scion
+  marker to <globalDir>/project-configs/<slug>__<id8>/.scion/retired-workspace-marker.
+  If you manually downgrade to a binary older than the downgrade floor that
+  still requires regular-file markers, restore each project's marker with:
+
+    cp <globalDir>/project-configs/<slug>__<id8>/.scion/retired-workspace-marker \
+      <globalDir>/projects/<slug>/.scion
 
 Use --section (repeatable or comma-separated: general, hub, platform, runtime)
 to run only selected sections. Without --section, all sections run.
@@ -561,6 +573,7 @@ func defaultDoctorDeps() doctorDeps {
 			resolved, err := resolveActiveProjectPath()
 			if err != nil {
 				r.addNoProjectCheck()
+				r.brokerLayoutChecks()
 				return
 			}
 
@@ -585,6 +598,7 @@ func defaultDoctorDeps() doctorDeps {
 				}
 			}
 			r.runtimeSection(rt.Name(), diag, opts)
+			r.brokerLayoutChecks()
 		},
 	}
 }

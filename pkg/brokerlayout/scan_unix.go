@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -467,25 +468,44 @@ func (s *scanner) auditProjectEntry(projectsDir *scionfs.Dir, projectsRootPath, 
 		markerMigratesOrRedundant = s.auditRetiredMarker(projDir, projPath, slug)
 	}
 
-	// Check for bare-root debris: projects/<slug>/agents exists when the
-	// project resolves (or will resolve after migration) to an external config dir (§7.3).
-	if agentsInfo, err := projDir.Lstat("agents"); err == nil && agentsInfo.IsDir() {
-		hasRecord := false
-		if recID, exists, err := s.readWorkspaceRecord(slug); err == nil && exists && config.ValidateProjectID(recID) == nil {
-			hasRecord = true
+	// Check for bare-root debris: projects/<slug>/agents/<agent>/ exists when
+	// the project resolves (or will resolve after migration) to an external
+	// config dir (§7.3).
+	if agentsDir, err := projDir.OpenDir("agents"); err == nil {
+		resolvesExternal := markerMigratesOrRedundant
+		if !resolvesExternal {
+			if recID, exists, rerr := s.readWorkspaceRecord(slug); rerr == nil && exists && config.ValidateProjectID(recID) == nil {
+				resolvesExternal = true
+			}
 		}
-		if hasRecord || markerMigratesOrRedundant {
-			debrisPath := filepath.Join(projPath, "agents")
-			s.report.Findings = append(s.report.Findings, Finding{
-				Kind:        KindBareRootDebris,
-				Disposition: Advisory,
-				Reason:      ReasonBareRootDebris,
-				Path:        debrisPath,
-				Root:        config.ProjectsDir,
-				Scope:       scope,
-				Remediation: fmt.Sprintf("after confirming agents were re-created under project-configs, remove bare-root debris: rm -rf %s", shellQuote(debrisPath)),
-			})
+		if resolvesExternal {
+			if entries, rerr := agentsDir.ReadDir("."); rerr == nil {
+				var agentNames []string
+				for _, entry := range entries {
+					name := entry.Name()
+					if strings.HasPrefix(name, ".") {
+						continue
+					}
+					if info, lerr := agentsDir.Lstat(name); lerr == nil && info.IsDir() {
+						agentNames = append(agentNames, name)
+					}
+				}
+				sort.Strings(agentNames)
+				for _, agentName := range agentNames {
+					debrisPath := filepath.Join(projPath, "agents", agentName)
+					s.report.Findings = append(s.report.Findings, Finding{
+						Kind:        KindBareRootDebris,
+						Disposition: Advisory,
+						Reason:      ReasonBareRootDebris,
+						Path:        debrisPath,
+						Root:        config.ProjectsDir,
+						Scope:       scope,
+						Remediation: fmt.Sprintf("after confirming the agent was re-created, rm -rf -- %s", shellQuote(debrisPath)),
+					})
+				}
+			}
 		}
+		_ = agentsDir.Close()
 	}
 }
 

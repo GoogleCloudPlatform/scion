@@ -32,7 +32,7 @@ import (
 
 const (
 	defaultSettingsCheckProbeTimeout = 10 * time.Second
-	defaultSettingsCheckRunTimeout   = 15 * time.Second
+	defaultSettingsCheckRunTimeout   = 30 * time.Second
 	defaultSettingsCheckWaitDelay    = 5 * time.Second
 )
 
@@ -40,11 +40,12 @@ const (
 // database-free settings check (`scion server preflight --settings-only
 // --format json`) before install and writes its findings to logger.
 //
-// It is warn-only (ptone/scion#7653): findings, timeouts, or errors from the
-// candidate binary are logged as warnings and never fail the update. When the
+// Most findings, timeouts, or errors from the candidate binary are logged as
+// warnings and never fail the update (ptone/scion#7653). As an exception
+// (D5, ptone/scion#11167), a `block` finding whose code starts with "broker."
+// fails the update before the binary swap so nothing changes on disk. When the
 // candidate is an older binary that does not support `--settings-only`, it
-// falls back to the running binary's SettingsCheck (when configured). Only
-// cancellation of the parent run context returns an error.
+// falls back to the running binary's SettingsCheck (when configured).
 func (e *BinaryUpdateExecutor) runCandidateSettingsCheck(ctx context.Context, logger io.Writer, bin string) error {
 	probeTimeout := e.settingsCheckProbeTimeout
 	if probeTimeout <= 0 {
@@ -108,6 +109,15 @@ func (e *BinaryUpdateExecutor) runCandidateSettingsCheck(ctx context.Context, lo
 	var rep preflight.Report
 	if !stdoutCap.Oversize() && len(stdoutCap.Bytes()) > 0 && json.Unmarshal(stdoutCap.Bytes(), &rep) == nil && rep.Version == preflight.ReportVersion {
 		preflight.WriteSettingsCheck(logger, rep.Findings)
+		var brokerBlocks []string
+		for _, f := range rep.Findings {
+			if f.Severity == preflight.SeverityBlock && strings.HasPrefix(f.Code, "broker.") {
+				brokerBlocks = append(brokerBlocks, f.Code)
+			}
+		}
+		if len(brokerBlocks) > 0 {
+			return fmt.Errorf("update blocked by broker layout check (%s); resolve the findings above before retrying", strings.Join(brokerBlocks, ", "))
+		}
 		return nil
 	}
 

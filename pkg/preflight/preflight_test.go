@@ -240,20 +240,31 @@ func TestProfileFindingSeverity(t *testing.T) {
 	}
 }
 
-// TestNewDefaultRegistry pins the built-in check list: exactly the
-// settings.profiles and settings.transport_proxy checks run.
+// TestNewDefaultRegistry pins the built-in check list: all no-database checks
+// plus settings.profiles run.
 func TestNewDefaultRegistry(t *testing.T) {
 	rep := NewDefaultRegistry().RunAll(context.Background(), Env{})
-	if len(rep.Checks) != 2 || rep.Checks[0] != ProfilesCheckName || rep.Checks[1] != TransportProxyCheckName {
-		t.Fatalf("checks = %v, want exactly [%s %s]", rep.Checks, ProfilesCheckName, TransportProxyCheckName)
+	want := []string{
+		BrokerPrivateStatePermissionsCheckName,
+		BrokerRetiredMarkersCheckName,
+		ProfilesCheckName,
+		TransportProxyCheckName,
+	}
+	if strings.Join(rep.Checks, ",") != strings.Join(want, ",") {
+		t.Fatalf("checks = %v, want exactly %v", rep.Checks, want)
 	}
 }
 
-// TestNewSettingsRegistry pins the no-database settings check list.
+// TestNewSettingsRegistry pins the no-database check list.
 func TestNewSettingsRegistry(t *testing.T) {
 	rep := NewSettingsRegistry().RunAll(context.Background(), Env{})
-	if len(rep.Checks) != 1 || rep.Checks[0] != TransportProxyCheckName {
-		t.Fatalf("checks = %v, want exactly [%s]", rep.Checks, TransportProxyCheckName)
+	want := []string{
+		BrokerPrivateStatePermissionsCheckName,
+		BrokerRetiredMarkersCheckName,
+		TransportProxyCheckName,
+	}
+	if strings.Join(rep.Checks, ",") != strings.Join(want, ",") {
+		t.Fatalf("checks = %v, want exactly %v", rep.Checks, want)
 	}
 	if rep.Blocking != 0 {
 		t.Fatalf("blocking = %d, want 0 (findings: %+v)", rep.Blocking, rep.Findings)
