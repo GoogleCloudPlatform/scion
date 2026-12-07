@@ -21,13 +21,14 @@ import { chromiumLaunchOptions } from '../../playwright-chromium.js';
 /**
  * Browser counter budgets for the project agent views (grid, list, graph).
  *
- * Follows the e2e/chat-mobile pattern: the Vite dev server serves the app
- * and every API request is answered by `page.route` mocks (mock-api.ts), so
- * no hub or Go build is needed. The responses come from a deterministic
- * 100-agent generator (fixture.mjs) whose field names are checked against
- * the hub's real responses (fixture-schema.json). Chromium only; one
- * worker, so loads do not compete for CPU. Baselines and margins are in
- * budgets.pw.ts.
+ * Builds the production client bundle once (`npm run build`) and serves
+ * `dist/client` from a static HTTP server (`serve-dist.mjs`) with no file
+ * watchers, while every API request is answered by `page.route` mocks
+ * (mock-api.ts), so no hub or Go build is needed. The responses come from a
+ * deterministic 100-agent generator (fixture.mjs) whose field names are
+ * checked against the hub's real responses (fixture-schema.json). Chromium
+ * only; one worker, so loads do not compete for CPU. Baselines and margins
+ * are in budgets.pw.ts.
  */
 
 const CI = !!process.env.CI;
@@ -54,11 +55,11 @@ export default defineConfig({
     launchOptions: chromiumLaunchOptions(),
   },
   webServer: {
-    command: `npm run dev -- --host 127.0.0.1 --port ${PORT} --strictPort`,
+    command: `npm run build && node e2e-perf/budgets/serve-dist.mjs --host 127.0.0.1 --port ${PORT}`,
     cwd: fileURLToPath(new URL('../../', import.meta.url)),
     url: `http://127.0.0.1:${PORT}/`,
     reuseExistingServer: false,
-    // A cold Vite start on a CI runner can take longer than the default.
-    timeout: 120_000,
+    // Covers a cold production build plus static server startup on CI runners.
+    timeout: 180_000,
   },
 });
