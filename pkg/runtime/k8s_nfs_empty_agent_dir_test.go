@@ -126,3 +126,22 @@ func TestBuildPod_NFSEmptyAgentDir_FlagAloneIgnored(t *testing.T) {
 		t.Errorf("init container env differs: %s", diffK8sEnvVars(base.Spec.InitContainers[0].Env, pod.Spec.InitContainers[0].Env))
 	}
 }
+
+// When nfsBackend.Resolve already resolved NFSSubPath to the agent's own
+// workspace (projects/<pid>/agents/<slug>/workspace), buildPod mounts that
+// exact workspace for the agent container and its parent agent directory for
+// the init container.
+func TestBuildPod_NFSEmptyAgentDir_ResolvedAgentSubPath(t *testing.T) {
+	cfg := nfsEmptyAgentDirConfig("epa-resolved")
+	cfg.NFSSubPath = "projects/proj-123/agents/agent-1/workspace"
+	pod, err := newNFSTestK8sRuntime().buildPod("default", cfg)
+	require.NoError(t, err)
+
+	assert.Equal(t, []corev1.VolumeMount{
+		{Name: "workspace", MountPath: "/workspace", SubPath: "projects/proj-123/agents/agent-1/workspace"},
+	}, pod.Spec.Containers[0].VolumeMounts)
+	require.Len(t, pod.Spec.InitContainers, 1)
+	assert.Equal(t, []corev1.VolumeMount{
+		{Name: "workspace", MountPath: "/workspace", SubPath: "projects/proj-123/agents/agent-1"},
+	}, pod.Spec.InitContainers[0].VolumeMounts)
+}

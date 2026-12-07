@@ -168,7 +168,12 @@ func TestNFSAgentDirSubPath(t *testing.T) {
 	got, err := NFSAgentDirSubPath("projects/p/workspace", "agent-1")
 	require.NoError(t, err)
 	assert.Equal(t, "projects/p/agents/agent-1", got)
-	for _, sub := range []string{"", "workspace", "/projects/p/workspace", "../p/workspace", "projects/p/other"} {
+
+	got, err = NFSAgentDirSubPath("projects/p/agents/agent-1/workspace", "agent-1")
+	require.NoError(t, err)
+	assert.Equal(t, "projects/p/agents/agent-1", got)
+
+	for _, sub := range []string{"", "workspace", "/projects/p/workspace", "../p/workspace", "projects/p/other", "projects/p/agents/other-agent/workspace"} {
 		_, err := NFSAgentDirSubPath(sub, "agent-1")
 		assert.Error(t, err, "subPath %q", sub)
 	}

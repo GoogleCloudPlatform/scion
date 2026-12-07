@@ -74,6 +74,11 @@ type ResolveInput struct {
 	// AgentID is the agent's stable UUID (used for worktree-per-agent paths).
 	AgentID string
 
+	// AgentSlug is the agent's slug (used for per-agent directory paths on NFS,
+	// such as empty-per-agent: <SubPathRoot>/<ProjectID>/agents/<AgentSlug>/workspace).
+	// When empty, nfsBackend.Resolve falls back to AgentID.
+	AgentSlug string
+
 	// ProjectSlug is the project's slug (used by localBackend for path resolution).
 	ProjectSlug string
 
@@ -144,10 +149,9 @@ type MountDescriptor struct {
 // configuration and workspace sharing mode. The selection rules (design §3.1):
 //
 //   - nfsBackend when cfg.Backend == "nfs" AND mode is SharedPlain, WorktreePerAgent
-//     or EmptyPerAgent. For EmptyPerAgent the resolved path is still the
-//     project's workspace path; the caller mounts the agent's own directory
-//     next to it (<project>/agents/<agent name>/workspace) and must never
-//     mount the resolved path itself (design #2703 P3).
+//     or EmptyPerAgent. For EmptyPerAgent, nfsBackend.Resolve returns the
+//     agent's own directory (<SubPathRoot>/<projectID>/agents/<agent>/workspace)
+//     rather than the project's shared workspace (design #2703 P3).
 //   - cloudrunVolumeBackend when cfg.Backend == "cloudrun-volume" AND mode is SharedPlain or WorktreePerAgent.
 //   - gkeSharedVolumeBackend when cfg.Backend == "gke-shared-volume" AND mode is SharedPlain or WorktreePerAgent.
 //   - localBackend otherwise — including ClonePerAgent even when Backend is a shared type

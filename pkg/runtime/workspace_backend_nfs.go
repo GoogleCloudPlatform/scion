@@ -21,6 +21,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // nfsBackend resolves workspace and shared-dir paths onto an NFS-backed
@@ -30,6 +31,7 @@ import (
 // Layout under the NFS mount (design §3):
 //
 //	<MountRoot>/<shareID>/<SubPathRoot>/<projectID>/workspace
+//	<MountRoot>/<shareID>/<SubPathRoot>/<projectID>/agents/<agent>/workspace (empty-per-agent)
 //	<MountRoot>/<shareID>/<SubPathRoot>/<projectID>/shared-dirs/<name>
 //
 // Provision and Realize are stubs in N1-1; full implementations land in
@@ -51,8 +53,12 @@ func (b *nfsBackend) Name() string { return "nfs" }
 // Cloud Run server path) and the full host path (for Docker bind mounts).
 //
 // The first configured share is used by default. ProjectID is required.
+// For SharingModeEmptyPerAgent, an agent slug (AgentSlug, falling back to
+// AgentID) is required and the resolved workspace is the agent's own directory
+// (<SubPathRoot>/<projectID>/agents/<agent>/workspace); shared modes resolve to
+// the project's workspace (<SubPathRoot>/<projectID>/workspace).
 //
-// Paths are deterministic: same (ProjectID, ShareID, SubPathRoot) → same path.
+// Paths are deterministic: same (ProjectID, Agent, Mode, ShareID, SubPathRoot) → same path.
 // No I/O, no DB lookup.
 func (b *nfsBackend) Resolve(in ResolveInput) (ResolvedWorkspace, error) {
 	if in.ProjectID == "" {
@@ -66,8 +72,20 @@ func (b *nfsBackend) Resolve(in ResolveInput) (ResolvedWorkspace, error) {
 	}
 	project := projectfs.Project{ID: in.ProjectID}
 
-	// Workspace: <SubPathRoot>/<projectID>/workspace under <MountRoot>/<shareID>.
-	ws, err := layout.Resolve(project, "", projectfs.WorkspaceMount(projectfs.Mode(in.Mode), ""))
+	// Workspace: <SubPathRoot>/<projectID>/workspace under <MountRoot>/<shareID>
+	// for shared modes, or <SubPathRoot>/<projectID>/agents/<agent>/workspace
+	// for empty-per-agent.
+	agent := ""
+	if in.Mode == store.SharingModeEmptyPerAgent {
+		agent = in.AgentSlug
+		if agent == "" {
+			agent = in.AgentID
+		}
+		if agent == "" {
+			return ResolvedWorkspace{}, fmt.Errorf("nfsBackend.Resolve: agent slug is required for mode %q", in.Mode)
+		}
+	}
+	ws, err := layout.Resolve(project, agent, projectfs.WorkspaceMount(projectfs.Mode(in.Mode), ""))
 	if err != nil {
 		return ResolvedWorkspace{}, fmt.Errorf("nfsBackend.Resolve: %w", err)
 	}
