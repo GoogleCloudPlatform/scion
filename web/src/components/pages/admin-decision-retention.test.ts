@@ -79,6 +79,14 @@ function json(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
+function malformedJson(status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+  } as unknown as Response;
+}
+
 function settings(over: Partial<Settings> = {}): Settings {
   return {
     enabled: false,
@@ -775,6 +783,158 @@ describe('scion-admin-decision-retention', () => {
 
         expect(pollCalls).toBe(5);
         expect(q(el, '.op-error')?.textContent).toContain('HTTP 500');
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops polling with an error after repeated malformed 2xx poll responses', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-decision-retention');
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path === '/api/v1/projects') return Promise.resolve(json({ projects: PROJECTS }));
+          if (path.endsWith('/decision-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'run-bad-json', status: 'running' }));
+          }
+          if (path.includes('/runs/run-bad-json')) {
+            pollCalls++;
+            return Promise.resolve(malformedJson(200));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(12000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.op-error')?.textContent).toContain(
+          'Failed to check preview status (invalid response).'
+        );
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers polling after a transient malformed 2xx poll response', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-decision-retention');
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path === '/api/v1/projects') return Promise.resolve(json({ projects: PROJECTS }));
+          if (path.endsWith('/decision-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'run-transient-bad', status: 'running' }));
+          }
+          if (path.includes('/runs/run-transient-bad')) {
+            pollCalls++;
+            if (pollCalls === 1) return Promise.resolve(malformedJson(200));
+            return Promise.resolve(json({ status: 'ok' }));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(6000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(2);
+        expect(q(el, '.op-error')).toBeNull();
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('counts malformed 2xx responses cumulatively with prior non-2xx errors toward the cap', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-decision-retention');
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path === '/api/v1/projects') return Promise.resolve(json({ projects: PROJECTS }));
+          if (path.endsWith('/decision-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'run-mixed', status: 'running' }));
+          }
+          if (path.includes('/runs/run-mixed')) {
+            pollCalls++;
+            if (pollCalls <= 3) return Promise.resolve(json({ error: 'err' }, 502));
+            return Promise.resolve(malformedJson(200));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(12000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.op-error')?.textContent).toContain(
+          'Failed to check preview status (invalid response).'
+        );
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('counts 2xx JSON objects missing a string status toward the poll error cap', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-decision-retention');
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        const badPayloads: unknown[] = [
+          {},
+          { message: 'Gateway Timeout' },
+          { status: 502 },
+          { status: '' },
+          {},
+        ];
+        apiFetch.mockImplementation((path, init) => {
+          if (path === '/api/v1/projects') return Promise.resolve(json({ projects: PROJECTS }));
+          if (path.endsWith('/decision-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'run-missing-status', status: 'running' }));
+          }
+          if (path.includes('/runs/run-missing-status')) {
+            const payload = badPayloads[pollCalls] ?? {};
+            pollCalls++;
+            return Promise.resolve(json(payload, 200));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(12000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.op-error')?.textContent).toContain(
+          'Failed to check preview status (invalid response).'
+        );
         expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
         el.remove();
       } finally {

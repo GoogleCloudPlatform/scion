@@ -736,6 +736,7 @@ export class ScionAdminChatRetention extends LitElement {
           attempt,
           consecutiveErrors,
           label: 'preview',
+          failedFallback: 'Preview failed.',
         });
         if (!this.isConnected) return;
         if (result.error) {
