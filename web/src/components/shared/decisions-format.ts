@@ -384,15 +384,18 @@ export function conversationDisplayLabel(chatKey: string, conversationLabel: str
 export function conversationHref(
   chatKey: string,
   available: boolean,
-  projectId: string | undefined
+  projectId?: string
 ): string | null {
-  if (!available || !projectId) return null;
-  return chatConversationPath({ conversationKey: chatKey, projectId });
+  if (!available) return null;
+  return chatConversationPath({
+    conversationKey: chatKey,
+    ...(projectId ? { projectId } : {}),
+  });
 }
 
 export function replyHrefForEntry(
   e: ProjectDecisionLogEntryView,
-  projectId: string | undefined
+  projectId?: string
 ): string | null {
   if (!e.sourceMessageId || !e.sourceMessageAvailable || !e.conversationAvailable) {
     return null;

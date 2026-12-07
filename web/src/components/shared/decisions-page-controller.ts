@@ -1630,11 +1630,11 @@ export class DecisionsPageController implements ReactiveController {
   ): void => {
     if (!prompt.conversationAvailable) return;
     const targetMsgId = e.detail?.messageId?.trim();
+    if (!targetMsgId) return;
     const projectId = this.adapter.resolvePromptProjectId(prompt);
-    if (!targetMsgId || !projectId) return;
     const base = chatConversationPath({
       conversationKey: prompt.chatKey,
-      projectId,
+      ...(projectId ? { projectId } : {}),
     });
     if (!base) return;
     navigateTo(`${base}#msg-${encodeURIComponent(targetMsgId)}`);
