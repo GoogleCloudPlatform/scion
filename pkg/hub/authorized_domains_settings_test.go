@@ -86,18 +86,15 @@ func appliedKeys(res map[string]interface{}) []string {
 }
 
 func TestAuthorizedDomainsForSnapshot(t *testing.T) {
-	startup := []string{"startup.example"}
-	pinned := []string{authorizedDomainsKey}
 	for _, tc := range []struct {
 		name string
 		snap Layer1Snapshot
 		want []string
 	}{
 		{"db saved list applies", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{"saved.example"}}, []string{"saved.example"}},
-		{"db empty list uses startup", Layer1Snapshot{FromOperationalSettings: true}, startup},
-		{"db explicit empty list uses startup", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{}}, startup},
-		{"db env pin keeps startup", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{"saved.example"}, EnvOverrides: pinned}, startup},
-		{"other env override does not pin", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{"saved.example"}, EnvOverrides: []string{"server.hub.admin_emails"}}, []string{"saved.example"}},
+		{"db empty list stays empty", Layer1Snapshot{FromOperationalSettings: true}, nil},
+		{"db explicit empty list stays empty", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{}}, []string{}},
+		{"db ignores env overrides", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{"saved.example"}, EnvOverrides: []string{authorizedDomainsKey}}, []string{"saved.example"}},
 		{"file list applies", Layer1Snapshot{AuthorizedDomains: []string{"file.example"}}, []string{"file.example"}},
 		{"file empty list applies as loaded", Layer1Snapshot{}, nil},
 		// A blank entry is kept: dropping it would turn a list that
@@ -105,7 +102,7 @@ func TestAuthorizedDomainsForSnapshot(t *testing.T) {
 		{"blank entry kept", Layer1Snapshot{FromOperationalSettings: true, AuthorizedDomains: []string{" "}}, []string{" "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := authorizedDomainsForSnapshot(tc.snap, startup)
+			got := authorizedDomainsForSnapshot(tc.snap)
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("authorizedDomainsForSnapshot = %v, want %v", got, tc.want)
 			}
@@ -113,15 +110,16 @@ func TestAuthorizedDomainsForSnapshot(t *testing.T) {
 	}
 }
 
-// A saved list is applied to the running hub and enforced at sign-in; a row
-// without a list returns to the startup value.
+// A saved list is applied to the running hub and enforced at sign-in; clearing
+// the list in the DB row clears the running list (no startup fallback on DB tier).
 func TestApplySnapshot_AuthorizedDomainsSavedAppliesLive(t *testing.T) {
-	srv, _, ops := newDomainsDBServer(t, []string{"startup.example"}, nil, nil)
+	bootK := newFileKoanf(t, map[string]any{authorizedDomainsKey: []any{"startup.example"}})
+	srv, _, ops := newDomainsDBServer(t, []string{"startup.example"}, bootK, nil)
 	ctx := context.Background()
 
 	applyOps(srv, ops)
 	if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"startup.example"}) {
-		t.Fatalf("no row: running = %v, want the startup list", got)
+		t.Fatalf("no row: running = %v, want the seed bootstrap list", got)
 	}
 
 	saveAccess(t, ops, `{"authorized_domains":["saved.example"]}`)
@@ -144,12 +142,12 @@ func TestApplySnapshot_AuthorizedDomainsSavedAppliesLive(t *testing.T) {
 		t.Errorf("unchanged apply reported authorized_domains: %v", appliedKeys(res))
 	}
 
-	// A row without the key (a cleared list is stored that way) returns to
-	// the startup list rather than allowing every domain.
+	// A managed row without authorized_domains clears the list on DB tier
+	// (no startup fallback).
 	saveAccess(t, ops, `{"admin_emails":["a@saved.example"]}`)
 	applyOps(srv, ops)
-	if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"startup.example"}) {
-		t.Errorf("cleared: running = %v, want the startup list", got)
+	if got := srv.AuthorizedDomains(); len(got) != 0 {
+		t.Errorf("cleared: running = %v, want empty", got)
 	}
 }
 
@@ -409,17 +407,20 @@ func TestPutServerConfigDB_AuthorizedDomainsLockout(t *testing.T) {
 		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["root@other.example"]}}}`)
 		assertLockoutRefusal(t, rr, "other.example")
 	})
-	t.Run("clearing to a startup list without the admin is refused", func(t *testing.T) {
+	t.Run("clearing authorized_domains on DB tier succeeds without startup fallback", func(t *testing.T) {
 		srv, _, ops := newDomainsDBServer(t, []string{"startup.example"}, nil, nil)
 		saveAccess(t, ops, `{"authorized_domains":["example.com"]}`)
 		applyOps(srv, ops)
 		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":[]}}}`)
-		assertLockoutRefusal(t, rr, "startup.example")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+		applyOps(srv, ops)
+		if got := srv.AuthorizedDomains(); len(got) != 0 {
+			t.Errorf("running = %v, want empty", got)
+		}
 	})
-	// On a pinning node the saved list is still checked: it is stored in
-	// the shared database, applies on unpinned replicas, and applies here
-	// once the pin is removed (scr3 R-1).
-	t.Run("pinned node still checks the saved list", func(t *testing.T) {
+	t.Run("non-matching saved list is refused", func(t *testing.T) {
 		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
 		srv, fakeStore, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
 		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
@@ -447,14 +448,6 @@ func TestPutServerConfigDB_AuthorizedDomainsLockout(t *testing.T) {
 			t.Errorf("stored authorized_domains = %v, want [example.com]", access.AuthorizedDomains)
 		}
 	})
-	t.Run("pinned list still checks admin_emails", func(t *testing.T) {
-		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
-		srv, _, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
-		saveAccess(t, ops, `{"admin_emails":["admin@example.com"]}`)
-		applyOps(srv, ops)
-		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["root@env.example"]}}}`)
-		assertLockoutRefusal(t, rr, "env.example")
-	})
 	t.Run("principal without an email is not checked", func(t *testing.T) {
 		srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
 		r := httptest.NewRequest(http.MethodPut, "/api/v1/admin/server-config",
@@ -470,28 +463,34 @@ func TestPutServerConfigDB_AuthorizedDomainsLockout(t *testing.T) {
 	})
 }
 
-// GET shows the running (startup) list while none is saved, and sending it
-// back is an echo: nothing is stored and the lockout check does not run.
+// GET shows the seed bootstrap list while no DB row exists; saving a list
+// that excludes the caller is refused by the lockout check (422), while saving
+// a list that includes the caller succeeds.
 func TestServerConfigDB_AuthorizedDomainsUnsetShowsRunningValue(t *testing.T) {
-	srv, fakeStore, ops := newDomainsDBServer(t, []string{"startup.example"}, nil, nil)
+	bootK := newFileKoanf(t, map[string]any{authorizedDomainsKey: []any{"startup.example"}})
+	srv, fakeStore, ops := newDomainsDBServer(t, []string{"startup.example"}, bootK, nil)
 	applyOps(srv, ops)
 
 	resp := getServerConfigDB(t, srv, ops)
 	if resp.Server == nil || resp.Server.Auth == nil || !slices.Equal(resp.Server.Auth.AuthorizedDomains, []string{"startup.example"}) {
-		t.Fatalf("GET authorized_domains = %+v, want the running [startup.example]", resp.Server)
+		t.Fatalf("GET authorized_domains = %+v, want the seed bootstrap [startup.example]", resp.Server)
 	}
 
-	// admin@example.com is outside startup.example: a stored value would
-	// be refused, so a 200 shows the echo was recognised.
+	// admin@example.com is outside startup.example: saving it is refused (422).
 	rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":["startup.example"]}}}`)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("echo PUT status = %d, want 200: %s", rr.Code, rr.Body.String())
-	}
+	assertLockoutRefusal(t, rr, "startup.example")
 	if !accessRowAbsent(t, fakeStore) {
-		access, _ := readAccessRow(t, fakeStore)
-		if len(access.AuthorizedDomains) != 0 {
-			t.Errorf("echo stored authorized_domains = %v", access.AuthorizedDomains)
-		}
+		t.Errorf("refused PUT wrote an access row")
+	}
+
+	// Saving a list that includes admin@example.com succeeds.
+	rr = putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":["example.com"]}}}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("allowed PUT status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	access, _ := readAccessRow(t, fakeStore)
+	if !slices.Equal(access.AuthorizedDomains, []string{"example.com"}) {
+		t.Errorf("stored authorized_domains = %v, want [example.com]", access.AuthorizedDomains)
 	}
 }
 
@@ -602,8 +601,9 @@ func resetAccessSection(srv *Server) *httptest.ResponseRecorder {
 // save, it may not leave access settings that refuse sign-in for the
 // account making it (scr3 F-1). The saving admin is admin@example.com.
 func TestResetAccessSection_AuthorizedDomainsLockout(t *testing.T) {
-	t.Run("refused when the startup list excludes the admin; row kept", func(t *testing.T) {
-		srv, fakeStore, ops := newDomainsDBServer(t, []string{"startup.example"}, nil, nil)
+	t.Run("refused when the seed bootstrap list excludes the admin; row kept", func(t *testing.T) {
+		bootK := newFileKoanf(t, map[string]any{authorizedDomainsKey: []any{"startup.example"}})
+		srv, fakeStore, ops := newDomainsDBServer(t, []string{"startup.example"}, bootK, nil)
 		saveAccess(t, ops, `{"authorized_domains":["example.com"]}`)
 		applyOps(srv, ops)
 		rr := resetAccessSection(srv)
@@ -646,23 +646,16 @@ func TestResetAccessSection_AuthorizedDomainsLockout(t *testing.T) {
 			t.Error("access row not deleted")
 		}
 	})
-	t.Run("pinned node: refused when the pinned list excludes the admin", func(t *testing.T) {
-		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
-		srv, fakeStore, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
+	t.Run("refused when bootstrap domains exclude the admin and bootstrap admin_emails is empty", func(t *testing.T) {
+		bootK := newFileKoanf(t, map[string]any{authorizedDomainsKey: []any{"env.example"}})
+		srv, fakeStore, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, nil)
 		saveAccess(t, ops, `{"admin_emails":["admin@example.com"]}`)
 		applyOps(srv, ops)
-		// Running admin_emails holds the admin, but the reset's lists come
-		// from the bootstrap section; with no bootstrap admin_emails the
-		// running list is kept, so the admin stays allowed: a control.
-		if rr := resetAccessSection(srv); rr.Code != http.StatusOK && rr.Code != http.StatusNoContent {
-			t.Fatalf("control: status = %d, want success: %s", rr.Code, rr.Body.String())
-		}
-
-		srv, fakeStore, ops = newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
-		saveAccess(t, ops, `{"authorized_domains":["example.com"]}`)
-		applyOps(srv, ops)
+		// On DB tier, reset drops the managed admin_emails row too (no startup
+		// admin_emails fallback), so resetting to bootstrap domains that exclude
+		// admin@example.com must be refused.
 		rr := resetAccessSection(srv)
-		assertLockoutRefusal(t, rr, "env.example", "example.com")
+		assertLockoutRefusal(t, rr, "env.example")
 		if accessRowAbsent(t, fakeStore) {
 			t.Error("access row deleted on refusal")
 		}

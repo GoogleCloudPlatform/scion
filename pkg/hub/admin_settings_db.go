@@ -3577,27 +3577,13 @@ func (s *Server) handleGetMaintenanceDB(w http.ResponseWriter, ops *OperationalS
 		"enabled": enabled,
 		"message": maintenanceMessageOrDefault(message),
 	}
-	// break_glass: a workstation hub started in admin mode stays in
-	// maintenance whatever the DB row says.
-	if s.maintenanceBreakGlass() {
-		resp["break_glass"] = true
-	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // maintenanceBaseline returns the maintenance state the DB-backed handlers
 // report and build a partial PUT on. With a maintenance row that is the row
 // (ApplyMaintenanceFromSnapshot has made it the live state too). With no row
-// (the section is never seeded) the live MaintenanceState is authoritative:
-// it was set at startup from SCION_SERVER_ADMIN_MODE or settings.yaml, and
-// the empty snapshot would wrongly report, and a message-only PUT would
-// wrongly write, admin_mode=false.
-//
-// The PUT baseline is the row even during a workstation break-glass, so a
-// message-only PUT does not copy the forced admin_mode=true into the row
-// (which would keep the hub in maintenance after a restart without the
-// break-glass). With no row, a message-only PUT does persist the live
-// admin_mode (documented in admin-settings.md).
+// (the section is never seeded) the live MaintenanceState is authoritative.
 func (s *Server) maintenanceBaseline(ops *OperationalSettings) (enabled bool, message string) {
 	snap := ops.Snapshot()
 	if s.maintenance != nil && !snap.HasMaintenanceRow {
@@ -3606,13 +3592,8 @@ func (s *Server) maintenanceBaseline(ops *OperationalSettings) (enabled bool, me
 	return snap.AdminMode, snap.MaintenanceMessage
 }
 
-// maintenanceReported is the state GET reports: the live state during a
-// workstation break-glass (the hub is in maintenance whatever the row says),
-// else the PUT baseline.
+// maintenanceReported is the state GET reports.
 func (s *Server) maintenanceReported(ops *OperationalSettings) (enabled bool, message string) {
-	if s.maintenance != nil && s.maintenanceBreakGlass() {
-		return s.maintenance.State()
-	}
 	return s.maintenanceBaseline(ops)
 }
 
@@ -3683,15 +3664,10 @@ func (s *Server) handlePutMaintenanceDB(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	// The Update call already self-applies via ApplySnapshot + ApplyMaintenanceFromSnapshot,
-	// but read the final state from the server's MaintenanceState to reflect
-	// a workstation break-glass.
+	// The Update call already self-applies via ApplySnapshot + ApplyMaintenanceFromSnapshot.
 	resp := map[string]interface{}{
 		"enabled": s.maintenance.IsEnabled(),
 		"message": s.maintenance.Message(),
-	}
-	if s.maintenanceBreakGlass() {
-		resp["break_glass"] = true
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

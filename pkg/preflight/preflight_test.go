@@ -243,10 +243,11 @@ func TestProfileFindingSeverity(t *testing.T) {
 // TestNewDefaultRegistry pins the built-in check list: all no-database checks
 // plus settings.profiles run.
 func TestNewDefaultRegistry(t *testing.T) {
-	rep := NewDefaultRegistry().RunAll(context.Background(), Env{})
+	rep := NewDefaultRegistry().RunAll(context.Background(), Env{Environ: []string{}})
 	want := []string{
 		BrokerPrivateStatePermissionsCheckName,
 		BrokerRetiredMarkersCheckName,
+		Layer1ServerEnvCheckName,
 		ProfilesCheckName,
 		TransportProxyCheckName,
 	}
@@ -257,10 +258,11 @@ func TestNewDefaultRegistry(t *testing.T) {
 
 // TestNewSettingsRegistry pins the no-database check list.
 func TestNewSettingsRegistry(t *testing.T) {
-	rep := NewSettingsRegistry().RunAll(context.Background(), Env{})
+	rep := NewSettingsRegistry().RunAll(context.Background(), Env{Environ: []string{}})
 	want := []string{
 		BrokerPrivateStatePermissionsCheckName,
 		BrokerRetiredMarkersCheckName,
+		Layer1ServerEnvCheckName,
 		TransportProxyCheckName,
 	}
 	if strings.Join(rep.Checks, ",") != strings.Join(want, ",") {

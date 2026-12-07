@@ -541,7 +541,7 @@ func TestMaintenanceBreakGlass_ByMode(t *testing.T) {
 		workstation bool
 		wantEnabled bool
 	}{
-		{"workstation: startup admin mode wins", true, true},
+		{"workstation: DB row wins", true, false},
 		{"hosted: DB row wins", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -549,7 +549,6 @@ func TestMaintenanceBreakGlass_ByMode(t *testing.T) {
 			srv, _, ops := newSQLiteHubInMode(t, tc.workstation, map[string]string{
 				"maintenance": `{"admin_mode":false,"maintenance_message":"from db"}`,
 			})
-			// As at startup with SCION_SERVER_ADMIN_MODE=true.
 			srv.config.AdminMode = true
 			srv.maintenance = NewMaintenanceState(true, "")
 			ApplyMaintenanceFromSnapshot(srv, ops.Snapshot()) // as initOperationalSettings does
@@ -574,8 +573,8 @@ func TestMaintenanceBreakGlass_ByMode(t *testing.T) {
 			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.Enabled != tc.wantEnabled || got.BreakGlass != tc.workstation {
-				t.Errorf("GET = %+v, want enabled=%v break_glass=%v", got, tc.wantEnabled, tc.workstation)
+			if got.Enabled != tc.wantEnabled || got.BreakGlass {
+				t.Errorf("GET = %+v, want enabled=%v break_glass=false", got, tc.wantEnabled)
 			}
 		})
 	}

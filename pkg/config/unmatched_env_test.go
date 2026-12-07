@@ -116,6 +116,9 @@ func TestDirectServerEnvNames_MatchGetenvCallSites(t *testing.T) {
 				"which would silence the startup warning for a name that does nothing", name, file)
 			continue
 		}
+		if _, layer1Direct := layer1DirectServerEnv[name]; layer1Direct {
+			continue
+		}
 		if directServerEnvNames[name] || serverEnvMatches(name, noLayer1) {
 			continue
 		}

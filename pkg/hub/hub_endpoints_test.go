@@ -35,9 +35,9 @@ func resolveForTest(t *testing.T, base HubEndpoints, dbValue string) (HubEndpoin
 }
 
 // TestResolveHubEndpoints_Precedence covers the precedence of
-// server.hub.public_url at startup: an operator pin (env or flag) first,
-// then a valid database value, then settings.yaml and the existing fallbacks
-// (ptone/scion#3905).
+// server.hub.public_url at startup: a valid database value first, then the
+// operator endpoint (flags, SCION_SERVER_BASE_URL, settings.yaml, fallbacks)
+// as a Layer-0 default beneath the DB value.
 func TestResolveHubEndpoints_Precedence(t *testing.T) {
 	const (
 		fileURL = "https://file.example.com"
@@ -52,13 +52,11 @@ func TestResolveHubEndpoints_Precedence(t *testing.T) {
 		wantSource string
 	}{
 		{"file only", HubEndpoints{Operator: fileURL, OperatorSource: "file"}, "", fileURL, "file"},
-		{"env only", HubEndpoints{Operator: envURL, OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT"}, "", envURL, "env"},
+		{"env only", HubEndpoints{Operator: envURL, OperatorSource: "env"}, "", envURL, "env"},
 		{"database only", HubEndpoints{Operator: "http://localhost:8080", OperatorSource: "localhost"}, dbURL, dbURL, HubEndpointSourceDatabase},
 		{"database over file", HubEndpoints{Operator: fileURL, OperatorSource: "file"}, dbURL, dbURL, HubEndpointSourceDatabase},
-		{"env over database", HubEndpoints{Operator: envURL, OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT"}, dbURL, envURL, "env"},
-		{"env over database and file", HubEndpoints{Operator: envURL, OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT"}, dbURL, envURL, "env"},
-		{"flag over database", HubEndpoints{Operator: "https://flag.example.com", OperatorSource: "flag", Pin: "--base-url"}, dbURL, "https://flag.example.com", "flag"},
-		{"base URL env pins a file value", HubEndpoints{Operator: fileURL, OperatorSource: "file", Pin: "SCION_SERVER_BASE_URL"}, dbURL, fileURL, "file"},
+		{"database over env", HubEndpoints{Operator: envURL, OperatorSource: "env"}, dbURL, dbURL, HubEndpointSourceDatabase},
+		{"database over flag", HubEndpoints{Operator: "https://flag.example.com", OperatorSource: "flag"}, dbURL, dbURL, HubEndpointSourceDatabase},
 		{"database value normalized", HubEndpoints{Operator: fileURL, OperatorSource: "file"}, "HTTPS://db.example.com/", dbURL, HubEndpointSourceDatabase},
 		{"database value equal to operator", HubEndpoints{Operator: "http://hub.internal:8080", OperatorSource: "file"}, "http://hub.internal:8080/", "http://hub.internal:8080", "file"},
 		{"database value differing only in case", HubEndpoints{Operator: "https://hub.example.com", OperatorSource: "file"}, "HTTPS://hub.example.com/", "https://hub.example.com", "file"},
@@ -127,21 +125,6 @@ func TestResolveHubEndpoints_LogLines(t *testing.T) {
 	}
 	if n := strings.Count(logged, `msg="Hub endpoint in effect"`); n != 1 {
 		t.Errorf("logged the endpoint in effect %d times, want once", n)
-	}
-
-	_, logged = resolveForTest(t, HubEndpoints{Operator: "https://env.example.com", OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT"}, "https://db.example.com")
-	if !strings.Contains(logged, `source=env endpoint=https://env.example.com pinned_by=SCION_SERVER_HUB_ENDPOINT`) {
-		t.Errorf("pinned log line missing, got:\n%s", logged)
-	}
-	if strings.Contains(logged, "overrides the settings.yaml value") {
-		t.Errorf("a pinned endpoint must not log a database override, got:\n%s", logged)
-	}
-
-	// A pinned endpoint whose saved value is the same URL logs nothing about
-	// the saved value.
-	_, logged = resolveForTest(t, HubEndpoints{Operator: "https://env.example.com", OperatorSource: "env", Pin: "SCION_SERVER_HUB_ENDPOINT"}, "HTTPS://env.example.com/")
-	if strings.Contains(logged, "is not used") {
-		t.Errorf("a saved value equal to the pinned endpoint must not be reported as ignored, got:\n%s", logged)
 	}
 
 	_, logged = resolveForTest(t, HubEndpoints{Operator: "http://localhost:8080", OperatorSource: "localhost"}, "https://db.example.com")

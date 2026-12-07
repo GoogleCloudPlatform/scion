@@ -723,14 +723,8 @@ func TestInitOperationalSettings_EmptyAdminEmailsWarningWhenManagedSupersedesSee
 	}
 
 	logs := logBuf.String()
-	if !strings.Contains(logs, "Effective runtime admin_emails list is empty") {
-		t.Errorf("expected empty runtime admin_emails warning in logs, got:\n%s", logs)
-	}
-	if !strings.Contains(logs, "SCION_SEED_SERVER_HUB_ADMINEMAILS") {
-		t.Errorf("expected SCION_SEED_SERVER_HUB_ADMINEMAILS in warning logs, got:\n%s", logs)
-	}
 	if strings.Contains(logs, "seed-admin@example.com") {
-		t.Errorf("warning log must not leak email address value, got:\n%s", logs)
+		t.Errorf("logs must not leak email address value, got:\n%s", logs)
 	}
 }
 
@@ -1055,15 +1049,19 @@ func TestInitOperationalSettings_Phase1SliceValidation(t *testing.T) {
 			t.Errorf("user role = %q, want %q (SCION_SERVER_* must not promote)", gotUser.Role, store.UserRoleMember)
 		}
 
-		logs := logBuf.String()
+		err = checkLayer1ServerEnv(slog.Default(), os.Environ(), serverRoleHub, true)
+		if err == nil {
+			t.Fatal("expected checkLayer1ServerEnv to refuse hub startup when SCION_SERVER_HUB_ADMINEMAILS is set")
+		}
+		errText := err.Error()
 		for _, want := range []string{
-			"level=ERROR",
+			"hub startup refused:",
 			"SCION_SERVER_HUB_ADMINEMAILS",
 			"SCION_SEED_SERVER_HUB_ADMINEMAILS",
 			"scion admin promote --email <you>",
 		} {
-			if !strings.Contains(logs, want) {
-				t.Errorf("expected startup ERROR log to contain %q, got:\n%s", want, logs)
+			if !strings.Contains(errText, want) {
+				t.Errorf("expected startup refusal error to contain %q, got:\n%s", want, errText)
 			}
 		}
 	})

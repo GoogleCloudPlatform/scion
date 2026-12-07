@@ -31,36 +31,6 @@ func setWebBaseURL(t *testing.T, v string) {
 	t.Cleanup(func() { webBaseURL = saved })
 }
 
-// TestHubEndpointPin checks that every operator source pins the hub
-// endpoint: --base-url, SCION_SERVER_HUB_ENDPOINT and SCION_SERVER_BASE_URL
-// (ptone/scion#3905). With several set, the pin is named in the order the
-// operator endpoint resolves: flag, then environment (ptone/scion#5362).
-func TestHubEndpointPin(t *testing.T) {
-	t.Setenv("SCION_SERVER_HUB_ENDPOINT", "")
-	t.Setenv("SCION_SERVER_BASE_URL", "")
-	setWebBaseURL(t, "")
-	if got := hubEndpointPin(); got != "" {
-		t.Errorf("no pin set: hubEndpointPin() = %q, want \"\"", got)
-	}
-
-	t.Setenv("SCION_SERVER_BASE_URL", "https://base.example.com")
-	if got := hubEndpointPin(); got != "SCION_SERVER_BASE_URL" {
-		t.Errorf("hubEndpointPin() = %q, want SCION_SERVER_BASE_URL", got)
-	}
-	setWebBaseURL(t, "https://flag.example.com")
-	if got := hubEndpointPin(); got != "--base-url" {
-		t.Errorf("hubEndpointPin() = %q, want --base-url", got)
-	}
-	t.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://env.example.com")
-	if got := hubEndpointPin(); got != "--base-url" {
-		t.Errorf("flag and env set: hubEndpointPin() = %q, want --base-url", got)
-	}
-	setWebBaseURL(t, "")
-	if got := hubEndpointPin(); got != "SCION_SERVER_HUB_ENDPOINT" {
-		t.Errorf("both env vars set: hubEndpointPin() = %q, want SCION_SERVER_HUB_ENDPOINT", got)
-	}
-}
-
 // TestOperatorHubEndpointSourceLabel checks the source names logged and
 // shown in the admin view for the operator endpoint.
 func TestOperatorHubEndpointSourceLabel(t *testing.T) {
@@ -155,17 +125,20 @@ func TestResolveHubEndpoints_StartupSplit(t *testing.T) {
 		t.Errorf("transport audience default = %q, want the saved public URL", got)
 	}
 
-	// A pin keeps the operator endpoint everywhere.
-	t.Setenv("SCION_SERVER_HUB_ENDPOINT", "https://file.example.com")
+	// SCION_SERVER_BASE_URL / --base-url do not pin against the database value;
+	// the saved public URL remains in effect (operator endpoint is a default
+	// beneath the DB value).
+	t.Setenv("SCION_SERVER_BASE_URL", "https://base.example.com")
+	setWebBaseURL(t, "https://flag.example.com")
 	e, err = resolveHubEndpoints(context.Background(), st, op)
 	if err != nil {
 		t.Fatalf("resolveHubEndpoints: %v", err)
 	}
-	if got := e.For(hub.HubEndpointForAgents); got != "https://file.example.com" {
-		t.Errorf("pinned: For(agents) = %q, want the operator endpoint", got)
+	if got := e.For(hub.HubEndpointForAgents); got != "https://db.example.com" {
+		t.Errorf("with base URL set: For(agents) = %q, want the saved public URL", got)
 	}
-	if e.Pin != "SCION_SERVER_HUB_ENDPOINT" || e.PublicSource != "env" {
-		t.Errorf("pinned: Pin = %q, PublicSource = %q; want SCION_SERVER_HUB_ENDPOINT, env", e.Pin, e.PublicSource)
+	if e.PublicSource != hub.HubEndpointSourceDatabase {
+		t.Errorf("with base URL set: PublicSource = %q, want %q", e.PublicSource, hub.HubEndpointSourceDatabase)
 	}
 
 	// A broker-only process never reads the database value.

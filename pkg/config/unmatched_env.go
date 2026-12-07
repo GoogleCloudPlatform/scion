@@ -49,13 +49,10 @@ var directSeedEnvNames = map[string]bool{
 // Keep this list in step with the os.Getenv call sites it names;
 // TestDirectServerEnvNames_MatchGetenvCallSites guards the drift.
 var directServerEnvNames = map[string]bool{
-	"SCION_SERVER_ADMIN_MODE":          true, // cmd/server_foreground.go (break-glass admin mode)
-	"SCION_SERVER_MAINTENANCE_MESSAGE": true, // cmd/server_foreground.go
-	"SCION_SERVER_BASE_URL":            true, // cmd/server_foreground.go (hub endpoint, OAuth redirects)
-	"SCION_SERVER_SESSION_SECRET":      true, // cmd/server_foreground.go (web session secret)
-	"SCION_SERVER_HUB_HUBNAME":         true, // cmd/server_foreground.go, also a settings key
-	"SCION_SERVER_HUB_HUBID":           true, // pkg/config/hub_config.go, also a settings key
-	"SCION_SERVER_REQUEST_LOG_PATH":    true, // pkg/util/logging/request_log.go
+	"SCION_SERVER_BASE_URL":         true, // cmd/server_foreground.go (hub endpoint, OAuth redirects)
+	"SCION_SERVER_SESSION_SECRET":   true, // cmd/server_foreground.go (web session secret)
+	"SCION_SERVER_HUB_HUBID":        true, // pkg/config/hub_config.go, also a settings key
+	"SCION_SERVER_REQUEST_LOG_PATH": true, // pkg/util/logging/request_log.go
 
 	// Retired; read only so the hub can warn that it is ignored
 	// (pkg/config/retired_settings.go, ptone/scion#4991).

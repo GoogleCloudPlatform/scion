@@ -350,7 +350,7 @@ func TestCustomDefaultUserRole_StartupSeedAndMigration(t *testing.T) {
 	require.Len(t, grantTestHubMembersSystemBindings(t, st), 2)
 
 	// Run startup seeding with defaultRole=customRD.Name, customEnabled=true.
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, true, false)
 
 	// Legacy member is migrated into hub-members and all sentinel bindings are deleted.
 	grantTestAssertHubMemberWithoutSentinel(t, st, legacyMember.ID)
@@ -366,19 +366,19 @@ func TestCustomDefaultUserRole_StartupSeedAndMigration(t *testing.T) {
 	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
 
 	// Re-running startup seeding (restart) is idempotent and keeps customRD without re-adding hub-member.
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, true, false)
 	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
 
 	// Restart with experiment disabled falls back to built-in hub-member (single binding).
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, false)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, false, false)
 	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
 
 	// Restart with custom role enabled again converges back to customRD.
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRD.Name, true, false)
 	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
 
 	// Restart with missing custom role falls back to hub-member (single binding).
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, "does-not-exist", true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, "does-not-exist", true, false)
 	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
 }
 
@@ -390,7 +390,7 @@ func TestCustomDefaultUserRole_AllProvisioningPaths(t *testing.T) {
 	customRole := grantTestSeedRole(t, st, "custom-all-paths", store.RoleScopeSystem, []string{"user.read", "broker.read"})
 	srv.config.DefaultUserRole = customRole.Name
 	srv.config.UserAccessMode = "open"
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRole.Name, true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRole.Name, true, false)
 	grantTestAssertHubMembersBoundTo(t, st, customRole.ID)
 
 	resolver := NewGoogleIdentityResolver(
@@ -486,7 +486,7 @@ func TestCustomDefaultUserRole_AdminDemotion(t *testing.T) {
 	srv.config.AdminEmails = []string{"keep-admin@example.com"}
 	srv.config.UserAccessMode = "open"
 	srv.demotionSafe.Store(true)
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRole.Name, true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRole.Name, true, false)
 
 	keepAdmin := &store.User{
 		ID: generateID(), Email: "keep-admin@example.com", DisplayName: "Keep",
@@ -568,7 +568,7 @@ func TestCustomDefaultUserRole_AdminOverride(t *testing.T) {
 	customRole := grantTestSeedRole(t, st, "custom-override", store.RoleScopeSystem, []string{"user.read"})
 	srv.config.DefaultUserRole = customRole.Name
 	srv.config.UserAccessMode = "open"
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRole.Name, true)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, st, customRole.Name, true, false)
 
 	u1, err := srv.provisionUser(ctx, &ExternalUserInfo{Email: "override1@example.com", DisplayName: "Override 1"})
 	require.NoError(t, err)

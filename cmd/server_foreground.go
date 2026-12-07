@@ -249,15 +249,10 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// 3. Resolve admin mode settings
+	// 3. Resolve admin mode settings (file tier uses settings.yaml; DB tier
+	// applies the maintenance section from the operational settings snapshot).
 	adminMode := cfg.AdminMode
-	if os.Getenv("SCION_SERVER_ADMIN_MODE") != "" {
-		adminMode = parseBoolEnv("SCION_SERVER_ADMIN_MODE")
-	}
 	maintenanceMessage := cfg.MaintenanceMessage
-	if v := os.Getenv("SCION_SERVER_MAINTENANCE_MESSAGE"); v != "" {
-		maintenanceMessage = v
-	}
 
 	// 4. Ensure global directory exists
 	globalDir, err := config.GetGlobalDir()
@@ -1687,6 +1682,14 @@ func loadAndReconcileConfig(cmd *cobra.Command) (*config.GlobalConfig, error) {
 		}
 	}
 
+	// Reject Layer-1 SCION_SERVER_* variables on hub-enabled processes before
+	// opening the database or binding listeners; log one WARN on broker-only
+	// and --role relay processes (accepting SCION_SERVER_HUB_ENDPOINT on
+	// broker-only processes).
+	if err := checkLayer1ServerEnv(slog.Default(), os.Environ(), serverRole, enableHub); err != nil {
+		return nil, err
+	}
+
 	// Override with command-line flags
 	if cmd.Flags().Changed("port") {
 		cfg.Hub.Port = hubPort
@@ -2841,24 +2844,6 @@ func (e operatorHubEndpoint) sourceLabel() string {
 // server.hub.public_url (GlobalConfig hub.endpoint).
 const hubEndpointEnvVar = "SCION_SERVER_HUB_ENDPOINT"
 
-// hubEndpointPin returns the operator setting that pins the hub's public
-// endpoint, or "" when none is set. Any of --base-url,
-// SCION_SERVER_HUB_ENDPOINT and SCION_SERVER_BASE_URL pins it: the hub then
-// uses its operator endpoint and ignores a server.hub.public_url saved in
-// the settings database (ptone/scion#3905). With several set, it names the
-// one resolveHubEndpointFrom takes the endpoint from (ptone/scion#5362).
-func hubEndpointPin() string {
-	switch {
-	case webBaseURL != "":
-		return "--base-url"
-	case os.Getenv(hubEndpointEnvVar) != "":
-		return hubEndpointEnvVar
-	case os.Getenv("SCION_SERVER_BASE_URL") != "":
-		return "SCION_SERVER_BASE_URL"
-	}
-	return ""
-}
-
 // resolveHubEndpoints reads the server.hub.public_url saved in the settings
 // database (hub processes only) and resolves the hub's endpoints from it and
 // the operator endpoint (hub.ResolveHubEndpoints), logging the result.
@@ -2866,7 +2851,6 @@ func resolveHubEndpoints(ctx context.Context, s store.Store, operator operatorHu
 	base := hub.HubEndpoints{
 		Operator:       operator.URL,
 		OperatorSource: operator.sourceLabel(),
-		Pin:            hubEndpointPin(),
 	}
 	if !enableHub {
 		base.Public, base.PublicSource = base.Operator, base.OperatorSource
@@ -3001,10 +2985,6 @@ func resolveHubEndpointFrom(cfg *config.GlobalConfig, m serverEndpointMode, lega
 		return hubEndpoint, hubEndpointSourceBaseURLFlag
 	}
 
-	if os.Getenv(hubEndpointEnvVar) != "" && cfg.Hub.Endpoint != "" {
-		return cfg.Hub.Endpoint, hubEndpointSourceConfig
-	}
-
 	if baseURL := os.Getenv("SCION_SERVER_BASE_URL"); baseURL != "" {
 		hubEndpoint := strings.TrimRight(baseURL, "/")
 		if m.debug {
@@ -3077,11 +3057,16 @@ func iapAudienceToCloudRunURL(audience string) string {
 	return fmt.Sprintf("https://%s-%s.%s.run.app", service, projectNumber, region)
 }
 
-// parseAdminEmails parses admin emails from the flag or config.
+// parseAdminEmails parses admin emails from config or the --admin-emails seed
+// flag (settings.yaml > --admin-emails, matching D4a seed precedence on file
+// tier; on DB tier, OperationalSettings and ReconcileStartupAdminBindings are
+// authoritative).
 func parseAdminEmails(cfg *config.GlobalConfig) []string {
-	adminEmailList := splitCommaList(adminEmails)
-	if len(adminEmailList) == 0 && len(cfg.Hub.AdminEmails) > 0 {
+	var adminEmailList []string
+	if cfg != nil && len(cfg.Hub.AdminEmails) > 0 {
 		adminEmailList = cfg.Hub.AdminEmails
+	} else {
+		adminEmailList = splitCommaList(adminEmails)
 	}
 	// D11-fix: normalize (TrimSpace + ToLower, drop empties) so matchers
 	// compare against the same normalization the user store applies.
@@ -3115,15 +3100,10 @@ func warnNonConformingHubName(name string) bool {
 }
 
 // resolveHubNameFromEnv resolves the hub name (a lowercase DNS label matching
-// config.HubNamePattern, used in log labels, telemetry and secret labels) from
-// environment variables, falling back to os.Hostname(). This is used during early
-// logging init before the full config is loaded. SCION_SERVER_HUB_HUBNAME (the
-// standard koanf-derived name) takes precedence; SCION_HUB_NAME is accepted as a
-// shorter fallback for simple setups.
+// config.HubNamePattern, used in log labels, telemetry and secret labels) for
+// early logging init before the full config is loaded, using SCION_HUB_NAME
+// (Layer-0 log label) and falling back to os.Hostname().
 func resolveHubNameFromEnv() string {
-	if v := os.Getenv("SCION_SERVER_HUB_HUBNAME"); v != "" {
-		return v
-	}
 	return config.ResolveHubNameOrDefault(os.Getenv("SCION_HUB_NAME"))
 }
 
@@ -4259,12 +4239,8 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	envKoanf := config.LoadEnvKoanf()
 	// Seed material never carries SCION_SERVER_* or the removed profile
 	// timezone key, so the every-boot sync only seeds from defaults,
-	// SCION_SEED_*, and settings.yaml.
-	bootstrapKoanf := config.LoadServerSeedBootstrapKoanf(serverConfigPath, tzScan.ProfileTimezones)
-
-	// Log an ERROR for any Layer-1 SCION_SERVER_* variables set in the
-	// environment (interim log-and-ignore state before fail-fast enforcement).
-	logIgnoredLayer1ServerEnv(slog.Default(), os.Environ())
+	// SCION_SEED_*, --admin-emails (D4a), and settings.yaml.
+	bootstrapKoanf := config.LoadServerSeedBootstrapKoanfWithAdminEmails(serverConfigPath, tzScan.ProfileTimezones, splitCommaList(adminEmails))
 
 	// Resolve startup experiment override seeds (server.hub.experiments +
 	// SCION_SEED_SERVER_HUB_EXPERIMENTS) before syncing hub_settings. Unknown
@@ -4376,13 +4352,6 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// effective operational settings (including DB rows and SCION_SEED_*
 	// values) have been applied, before any HTTP listener binds.
 	hubSrv.ReconcileStartupAdminBindings(ctx)
-	if len(hubSrv.AdminEmails()) == 0 &&
-		strings.TrimSpace(os.Getenv("SCION_SERVER_HUB_ADMINEMAILS")) == "" &&
-		strings.TrimSpace(os.Getenv("SCION_SEED_SERVER_HUB_ADMINEMAILS")) != "" {
-		slog.Warn("Effective runtime admin_emails list is empty despite SCION_SEED_SERVER_HUB_ADMINEMAILS being set — seed values may be superseded (e.g. by a managed access row in the database) or sanitize to empty; admin reconciliation is disabled",
-			"seed_env_var", "SCION_SEED_SERVER_HUB_ADMINEMAILS",
-			"server_env_var", "SCION_SERVER_HUB_ADMINEMAILS")
-	}
 
 	// One-time image_registry warnings (ptone/scion#3916): a maintenance
 	// registry that no longer applies to agent images, and settings-file
@@ -4394,6 +4363,8 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// set while hub.image_tag_setting is off (it then also suppresses the
 	// version default).
 	hubSrv.LogImageTag()
+	// Log the effective authorized_domains source and value once at startup.
+	hubSrv.LogAuthorizedDomains(snap)
 	// A saved authorized_domains that differs from the deployment value
 	// (before ptone/scion#6000 a saved list was not enforced).
 	hubSrv.WarnAuthorizedDomainsDrift(snap)
@@ -4408,32 +4379,55 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// off (ptone/scion#9080).
 	hubSrv.WarnStoredAccessConstraintsExperimentOff(ctx)
 
-	if envKeys := ops.EnvOverriddenKeys(); len(envKeys) > 0 {
-		slog.Warn("Layer-1 settings overridden by SCION_SERVER_* env vars on this node — these values diverge from the shared DB",
-			"keys", envKeys)
-	}
-
 	return nil
 }
 
-// logIgnoredLayer1ServerEnv logs an ERROR listing every Layer-1 SCION_SERVER_*
-// variable set in environ, using FormatLayer1EnvError for remediation guidance.
-func logIgnoredLayer1ServerEnv(logger *slog.Logger, environ []string) {
-	if logger == nil {
-		logger = slog.Default()
-	}
+// hubEnabledForRole reports whether this server process runs the Hub.
+// Only serverRoleHub ("hub") with hubEnabled==true runs the Hub; broker-only
+// processes and serverRoleRelay ("relay") do not.
+func hubEnabledForRole(role string, hubEnabled bool) bool {
+	return role == serverRoleHub && hubEnabled
+}
+
+// checkLayer1ServerEnv enforces the Layer-1 SCION_SERVER_* startup contract:
+//   - On hub-enabled processes (hubEnabledForRole), any Layer-1 SCION_SERVER_*
+//     variable fails startup with FormatLayer1EnvError.
+//   - On broker-only and --role relay processes, startup proceeds with one WARN
+//     naming the ignored variables (excluding SCION_SERVER_HUB_ENDPOINT on
+//     broker-only processes, where it remains accepted as the Hub URL).
+func checkLayer1ServerEnv(logger *slog.Logger, environ []string, role string, hubEnabled bool) error {
 	violations := config.Layer1ServerEnv(environ, opsettings.IsLayer1Key, opsettings.IsSeedableKey)
 	if len(violations) == 0 {
-		return
+		return nil
+	}
+	if hubEnabledForRole(role, hubEnabled) {
+		return config.FormatLayer1EnvError(violations)
+	}
+	if role != serverRoleRelay {
+		filtered := violations[:0]
+		for _, v := range violations {
+			if strings.EqualFold(v.Name, hubEndpointEnvVar) {
+				continue
+			}
+			filtered = append(filtered, v)
+		}
+		violations = filtered
+	}
+	if len(violations) == 0 {
+		return nil
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 	names := make([]string, len(violations))
 	for i, v := range violations {
 		names[i] = v.Name
 	}
-	logger.Error("Layer-1 SCION_SERVER_* variables are ignored",
+	logger.Warn("Ignoring Layer-1 SCION_SERVER_* variables on non-hub process",
+		"role", role,
 		"env_vars", names,
-		"details", config.FormatLayer1EnvError(violations).Error(),
 	)
+	return nil
 }
 
 // startSettingsPropagation wires the event publisher into the OperationalSettings

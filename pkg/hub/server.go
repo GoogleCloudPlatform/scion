@@ -4629,11 +4629,18 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	builtInMembershipRoleRowsNotSystem(ctx, s)
 
 	// PG1: Seed the hub-members group, migrate any legacy per-user
-	// SystemDefaultRoleCreatedBy bindings, and reconcile the hub-members
-	// system-scope RoleBinding to the configured default_user_role (or built-in
-	// hub-member).
-	startupDefaultRole, startupCustomDefaultEnabled := startupDefaultUserRoleConfig(ctx, s, srv, cfg.DefaultUserRole)
-	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, s, startupDefaultRole, startupCustomDefaultEnabled)
+	// SystemDefaultRoleCreatedBy bindings, and (on file tier only) reconcile
+	// the hub-members system-scope RoleBinding to the configured
+	// default_user_role (or built-in hub-member). When DeferAdminReconciliation
+	// is set (DB tier), skip hub-members binding seeding here so
+	// ReconcileStartupAdminBindings after ApplySnapshot is the single startup
+	// writer.
+	var startupDefaultRole string
+	var startupCustomDefaultEnabled bool
+	if !cfg.DeferAdminReconciliation {
+		startupDefaultRole, startupCustomDefaultEnabled = startupDefaultUserRoleConfig(ctx, s, srv, cfg.DefaultUserRole)
+	}
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, s, startupDefaultRole, startupCustomDefaultEnabled, cfg.DeferAdminReconciliation)
 
 	// Seed system limit definitions for the quota/limits subsystem (Phase 2B).
 	// Shipped with unlimited defaults (DefaultValue=0) per sponsor decision OQ-2.
