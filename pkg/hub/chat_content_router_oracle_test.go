@@ -375,6 +375,46 @@ func TestChatContentRouter_Oracle_B_ExistingBindingFiresEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, fires.Items, 1)
 	assert.Equal(t, store.TriggerFireStatusFired, fires.Items[0].Status)
+
+	// Post a non-matching group message and verify the trigger does not fire again.
+	nonMatchRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, sendPath, map[string]any{
+		"content": "Just checking in on staging",
+	})
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, nonMatchRR.Code, "non-matching group send must succeed; body=%s", nonMatchRR.Body.String())
+
+	evsAfter, err := s.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, evsAfter.Items, 2)
+
+	var nonMatchEventID string
+	for _, ev := range evsAfter.Items {
+		if ev.ID != evs.Items[0].ID {
+			nonMatchEventID = ev.ID
+			break
+		}
+	}
+	require.NotEmpty(t, nonMatchEventID, "expected distinct trigger event for non-matching post")
+
+	nonMatchPayload, err := json.Marshal(trigger.EventQueuePayload{
+		Version: trigger.EventQueuePayloadVersion,
+		EventID: nonMatchEventID,
+	})
+	require.NoError(t, err)
+	nonMatchRes := disp.HandleItem(ctx, durablequeue.Item{
+		Seq:       2,
+		Kind:      trigger.EventQueueKind,
+		DedupKey:  nonMatchEventID,
+		ProjectID: projA.ID,
+		Payload:   nonMatchPayload,
+	}, nil)
+	require.True(t, nonMatchRes.Done, "HandleItem for non-matching post must succeed; err=%v", nonMatchRes.Err)
+
+	firesAfter, err := s.ListTriggerFires(ctx, store.TriggerFireFilter{
+		ProjectID: projA.ID,
+		TriggerID: createdTr.ID,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Len(t, firesAfter.Items, 1, "non-matching group post must not produce a new trigger fire")
 }
 
 // TestChatContentRouter_Oracle_C_PresetRegistrationAndV3Compile is Oracle (c)

@@ -303,9 +303,15 @@ export class ScionChatPresetForm extends LitElement {
     for (const f of schema.fields) {
       const raw = this.fieldValues[f.name];
       if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed !== '') {
-          out[f.name] = trimmed;
+        if (f.name === 'pattern') {
+          if (raw.trim() !== '') {
+            out[f.name] = raw;
+          }
+        } else {
+          const trimmed = raw.trim();
+          if (trimmed !== '') {
+            out[f.name] = trimmed;
+          }
         }
       } else if (raw !== undefined && raw !== null) {
         out[f.name] = raw;

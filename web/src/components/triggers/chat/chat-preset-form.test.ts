@@ -162,4 +162,70 @@ describe('<scion-chat-preset-form>', () => {
     });
     expect(outputs[outputs.length - 1]?.valid).toBe(false);
   });
+
+  it('preserves leading and trailing spaces in pattern while trimming conversation_id', async () => {
+    const compileBodies: Array<{ preset: string; fields: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const p = new URL(url, 'http://localhost').pathname + new URL(url, 'http://localhost').search;
+      if (p === '/api/v1/trigger-presets?source=chat') {
+        return Promise.resolve(jsonResponse(CHAT_PRESET_CATALOG));
+      }
+      if (p === '/api/v1/trigger-presets/compile' && init?.method === 'POST') {
+        expect(typeof init.body).toBe('string');
+        compileBodies.push(JSON.parse(init.body as string));
+        return Promise.resolve(
+          jsonResponse({
+            match: {
+              types: ['chat.message.text'],
+              rules: [{ dialect: 'cel', expr: 'event.message.body.matches("  deploy prod  ")' }],
+            },
+            subject: { mode: 'reuse', expr: 'event.subject' },
+            form: {
+              preset: 'chat.content_router',
+              version: 1,
+              fields: {
+                pattern: '  deploy prod  ',
+                conversation_id: '11111111-1111-1111-1111-111111111111',
+                event_type: 'chat.message.text',
+                subject_mode: 'reuse',
+              },
+            },
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = document.createElement('scion-chat-preset-form') as ScionChatPresetForm;
+    el.projectId = 'proj-chat';
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="chat-preset-form"]')).not.toBeNull();
+    });
+
+    const convInput = el.shadowRoot?.querySelector(
+      '[data-chat-preset-field="conversation_id"] sl-input'
+    ) as HTMLInputElement | null;
+    expect(convInput).not.toBeNull();
+    convInput!.value = '  11111111-1111-1111-1111-111111111111  ';
+    convInput!.dispatchEvent(new Event('sl-input', { bubbles: true }));
+
+    const patternInput = el.shadowRoot?.querySelector(
+      '[data-chat-preset-field="pattern"] sl-input'
+    ) as HTMLInputElement | null;
+    expect(patternInput).not.toBeNull();
+    patternInput!.value = '  deploy prod  ';
+    patternInput!.dispatchEvent(new Event('sl-input', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(compileBodies.length).toBeGreaterThan(0);
+    });
+
+    const lastBody = compileBodies[compileBodies.length - 1];
+    expect(lastBody.fields.pattern).toBe('  deploy prod  ');
+    expect(lastBody.fields.conversation_id).toBe('11111111-1111-1111-1111-111111111111');
+  });
 });
