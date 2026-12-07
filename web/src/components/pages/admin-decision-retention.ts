@@ -50,7 +50,7 @@ const MANUAL_RUN_PATH = `/api/v1/admin/maintenance/operations/${MANUAL_RUN_OP}/r
 /** How often a started preview or manual run is checked, and for how long at most. */
 export const OP_POLL_MS = 2000;
 export const OP_POLL_MAX = 900;
-/** Stop polling with an error after this many consecutive non-2xx/network failures. */
+/** Stop polling with an error after this many consecutive non-2xx, malformed, or network failures. */
 export const OP_POLL_MAX_ERRORS = 5;
 
 export interface MaintenanceOperationPollResult {
@@ -62,7 +62,7 @@ export interface MaintenanceOperationPollResult {
 /**
  * Execute one poll check for a running maintenance operation, applying the
  * consecutive-error cap (OP_POLL_MAX_ERRORS) and resetting the count on any
- * 2xx response.
+ * valid 2xx response.
  */
 export async function pollMaintenanceOperationStep(opts: {
   op: string;
@@ -81,20 +81,34 @@ export async function pollMaintenanceOperationStep(opts: {
       `/api/v1/admin/maintenance/operations/${op}/runs/${encodeURIComponent(runId)}`
     );
     if (res.ok) {
-      nextErrors = 0;
-      const run = (await res.json().catch(() => null)) as {
-        status?: string;
-        result?: unknown;
-        error?: string;
-        log?: string;
-      } | null;
-      if (run?.status === 'failed') {
-        if (failedFallback !== undefined) {
-          error = maintenanceRunFailureMessage(run, failedFallback);
+      let parsed: unknown;
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        nextErrors++;
+        if (nextErrors >= OP_POLL_MAX_ERRORS) {
+          error = `Failed to check ${label} status (invalid response).`;
+          running = false;
         }
-        running = false;
       } else {
-        running = running && run?.status === 'running';
+        nextErrors = 0;
+        const run = parsed as {
+          status?: string;
+          result?: unknown;
+          error?: string;
+          log?: string;
+        };
+        if (run.status === 'failed') {
+          if (failedFallback !== undefined) {
+            error = maintenanceRunFailureMessage(run, failedFallback);
+          }
+          running = false;
+        } else {
+          running = running && run.status === 'running';
+        }
       }
     } else {
       nextErrors++;

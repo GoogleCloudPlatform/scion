@@ -69,6 +69,14 @@ function json(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
+function malformedJson(status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+  } as unknown as Response;
+}
+
 function settings(over: Partial<Settings> = {}): Settings {
   return {
     enabled: false,
@@ -1124,6 +1132,141 @@ describe('scion-admin-chat-retention', () => {
         expect(pollCalls).toBe(2);
         expect(q(el, '.manual-run-error')).toBeNull();
         expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('surfaces an asynchronous preview failure in preview-error as well as the runs table', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollFinished = false;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-fail', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-fail')) {
+            pollFinished = true;
+            return Promise.resolve(
+              json({
+                id: 'prev-fail',
+                operationKey: 'chat-retention-preview',
+                status: 'failed',
+                startedAt: '2026-12-06T12:00:00Z',
+                completedAt: '2026-12-06T12:00:05Z',
+                result: JSON.stringify({
+                  error: 'preview query timed out',
+                }),
+                log: 'Counting eligible messages\n',
+              })
+            );
+          }
+          if (path === '/api/v1/admin/chat-retention' && pollFinished) {
+            return Promise.resolve(
+              json(
+                settings({
+                  runs: [
+                    run({
+                      id: 'prev-fail',
+                      status: 'failed',
+                      error: 'preview query timed out',
+                    }),
+                  ],
+                  last_preview: run({
+                    id: 'prev-fail',
+                    status: 'failed',
+                    error: 'preview query timed out',
+                  }),
+                })
+              )
+            );
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(2100);
+        await el.updateComplete;
+
+        expect(q(el, '.preview-error')?.textContent).toContain('preview query timed out');
+        expect(q(el, '.preview-error')?.textContent).not.toContain('Counting eligible messages');
+        expect(q(el, '.run-status')?.textContent?.trim()).toBe('Failed');
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops polling preview with an error after 5 consecutive malformed 2xx responses', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-bad-json', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-bad-json')) {
+            pollCalls++;
+            return Promise.resolve(malformedJson(200));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(16000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(5);
+        expect(q(el, '.preview-error')?.textContent).toContain(
+          'Failed to check preview status (invalid response).'
+        );
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('recovers preview polling after a transient malformed 2xx response', async () => {
+      vi.useFakeTimers();
+      try {
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        let pollCalls = 0;
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-preview/run')) {
+            return Promise.resolve(json({ runId: 'prev-bad-once', status: 'running' }));
+          }
+          if (path.includes('/runs/prev-bad-once')) {
+            pollCalls++;
+            if (pollCalls === 1) return Promise.resolve(malformedJson(200));
+            return Promise.resolve(json({ status: 'ok' }));
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-preview')?.click();
+        await vi.advanceTimersByTimeAsync(6000);
+        await el.updateComplete;
+
+        expect(pollCalls).toBe(2);
+        expect(q(el, '.preview-error')).toBeNull();
+        expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(false);
         el.remove();
       } finally {
         vi.useRealTimers();
