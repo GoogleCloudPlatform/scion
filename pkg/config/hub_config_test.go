@@ -2145,6 +2145,7 @@ func TestLoadGlobalConfig_OIDCLoginEnvOverride(t *testing.T) {
 				"SCION_SERVER_OIDC_LOGIN_ISSUER_URL":    "https://alias.example.com",
 				"SCION_SERVER_OIDC_LOGIN_CLIENT_ID":     "alias-client-id",
 				"SCION_SERVER_OIDC_LOGIN_CLIENT_SECRET": "alias-client-secret",
+				"SCION_SERVER_OIDC_LOGIN_SCOPES":        "openid, email, profile",
 			},
 			want: OIDCLoginConfig{
 				Enabled:      true,
@@ -2152,6 +2153,23 @@ func TestLoadGlobalConfig_OIDCLoginEnvOverride(t *testing.T) {
 				IssuerURL:    "https://alias.example.com",
 				ClientID:     "alias-client-id",
 				ClientSecret: "alias-client-secret",
+				Scopes:       []string{"openid", "email", "profile"},
+			},
+		},
+		{
+			name:   "comma-separated scopes override file values",
+			legacy: legacyFile,
+			v1:     v1File,
+			env: map[string]string{
+				"SCION_SERVER_OIDCLOGIN_SCOPES": "openid,email,profile",
+			},
+			want: OIDCLoginConfig{
+				Enabled:      true,
+				DisplayName:  "File SSO",
+				IssuerURL:    "https://file.example.com/oidc",
+				ClientID:     "file-client-id",
+				ClientSecret: "file-client-secret",
+				Scopes:       []string{"openid", "email", "profile"},
 			},
 		},
 	}
@@ -2181,4 +2199,19 @@ func TestLoadGlobalConfig_OIDCLoginEnvOverride(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("DecodeSettingsKey splits comma-separated scopes from env", func(t *testing.T) {
+		t.Setenv("SCION_SERVER_OIDCLOGIN_SCOPES", "openid,email,profile")
+		vs, err := DecodeSettingsKey(LoadEnvKoanf(), "server.oidc_login.scopes")
+		if err != nil {
+			t.Fatalf("DecodeSettingsKey failed: %v", err)
+		}
+		want := []string{"openid", "email", "profile"}
+		if vs.Server == nil || vs.Server.OIDCLogin == nil {
+			t.Fatalf("decoded Server/OIDCLogin is nil: %#v", vs.Server)
+		}
+		if !reflect.DeepEqual(vs.Server.OIDCLogin.Scopes, want) {
+			t.Errorf("decoded scopes = %#v, want %#v", vs.Server.OIDCLogin.Scopes, want)
+		}
+	})
 }
