@@ -104,8 +104,8 @@ server:
 | Setting | Environment variable |
 | :--- | :--- |
 | `app_id`, `api_base_url`, `webhooks_enabled`, `installation_url`, `private_key_path`, `extra_repos_policy` (seed values for the Layer-1 section) | `SCION_SEED_SERVER_GITHUBAPP_APPID`, `SCION_SEED_SERVER_GITHUBAPP_APIBASEURL`, `SCION_SEED_SERVER_GITHUBAPP_WEBHOOKSENABLED`, `SCION_SEED_SERVER_GITHUBAPP_INSTALLATIONURL`, `SCION_SEED_SERVER_GITHUBAPP_PRIVATEKEYPATH`, `SCION_SEED_SERVER_GITHUBAPP_EXTRAREPOSPOLICY` |
-| `private_key` (PEM contents) | `SCION_SERVER_GITHUBAPP_PRIVATEKEY` |
-| `webhook_secret` | `SCION_SERVER_GITHUBAPP_WEBHOOKSECRET` |
+| `private_key` (PEM contents) | `SCION_SEED_SERVER_GITHUBAPP_PRIVATEKEY` (or upload in **Admin → Integrations → GitHub** / `private_key_path`) |
+| `webhook_secret` | `SCION_SEED_SERVER_GITHUBAPP_WEBHOOKSECRET` (or save in **Admin → Integrations → GitHub**) |
 
 The non-secret values seed the `github_app` section until an admin saves it in the UI; after that the database value wins (see [Admin Settings Model](/scion/reference/admin-settings/)). `private_key` and `webhook_secret` are read only at startup and are never written to the database.
 
@@ -118,7 +118,7 @@ Administrators can also set optional trigger mention settings in the `github_app
 - **Storage**: with an external secret backend (such as GCP Secret Manager, `server.secrets.backend`), the two secrets are stored there. Otherwise the default `local` backend stores them in the Hub database, encrypted with the Hub's value cipher. The cipher is keyed from the keyring's `encryption` ring when [`server.keyring_file`](/scion/reference/server-config/#environment-variables) is set, and otherwise from the legacy key derived from the session secret. The secrets are stored as plaintext only when the Hub has neither a keyring file nor a session secret.
 
 :::caution[Choose one source for each secret]
-Because a startup value wins, a key set by `private_key_path` or `SCION_SERVER_GITHUBAPP_PRIVATEKEY` replaces a key uploaded in the UI at the next restart. When that happens, **Admin → Integrations → GitHub** shows an override warning along with the active key source. Configure each secret in one place only, and rotate it in that same place.
+Because a startup value wins, a key set by `private_key_path` or `settings.yaml` replaces a key uploaded in the UI at the next restart. When that happens, **Admin → Integrations → GitHub** shows an override warning along with the active key source. Configure each secret in one place only, and rotate it in that same place.
 :::
 
 ### Restart once after the first configuration
@@ -254,7 +254,7 @@ If GitHub cannot reach the Hub, leave the App's webhook inactive. The Hub then l
 GitHub allows several active private keys per App, so you can rotate without downtime:
 
 1. In the App's settings on GitHub, generate a new private key.
-2. Give the Hub the new key where the current one is configured: paste it into **Private Key (PEM)** on **Admin → Integrations → GitHub** and click **Save GitHub App Configuration** (applied immediately), or replace the file at `private_key_path` or the `SCION_SERVER_GITHUBAPP_PRIVATEKEY` value and restart the Hub.
+2. Give the Hub the new key where the current one is configured: paste it into **Private Key (PEM)** on **Admin → Integrations → GitHub** and click **Save GitHub App Configuration** (applied immediately), or replace the file at `private_key_path` (or `private_key` in `settings.yaml`) and restart the Hub.
 3. Click **Recheck Status** on a project's GitHub page, or click **Sync Permissions** in **Installations**, to confirm that the Hub authenticates with the new key.
 4. Delete the old key on GitHub.
 
@@ -266,7 +266,7 @@ GitHub accepts only one webhook secret per App, so deliveries fail with `401` be
 
 1. Generate a new secret.
 2. Save it on GitHub (**Webhook secret** in the App's general settings).
-3. Immediately save the same value as **Webhook Secret** on **Admin → Integrations → GitHub** (applied without a restart), or update `SCION_SERVER_GITHUBAPP_WEBHOOKSECRET` or `webhook_secret` in `settings.yaml` and restart the Hub.
+3. Immediately save the same value as **Webhook Secret** on **Admin → Integrations → GitHub** (applied without a restart), or update `webhook_secret` in `settings.yaml` and restart the Hub.
 4. In **Recent Deliveries** on GitHub, redeliver any delivery that failed during the change, or click **Discover from GitHub** to resynchronize installations.
 
 ## See also

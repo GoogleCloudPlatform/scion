@@ -278,8 +278,8 @@ The hub list is CLI configuration only. A Scion server or Runtime Broker takes i
 
 | Value | Setting | Environment variable |
 | :--- | :--- | :--- |
-| The hub's public URL, which agents and links use | `server.hub.public_url` | `SCION_SERVER_HUB_ENDPOINT` |
-| The hub a Runtime Broker reports to | `server.broker.hub_endpoint` | `SCION_SERVER_RUNTIMEBROKER_HUBENDPOINT` |
+| The hub's public URL, which agents and links use | `server.hub.public_url` | `SCION_SEED_SERVER_HUB_ENDPOINT` (initial seed; managed in **Admin → Server Config**; `SCION_SERVER_BASE_URL` is the Layer-0 fallback) |
+| The hub a Runtime Broker reports to | `server.broker.hub_endpoint` | `SCION_SERVER_RUNTIMEBROKER_HUBENDPOINT` (broker-only processes also accept `SCION_SERVER_HUB_ENDPOINT`) |
 
 A workstation combo server needs neither: it uses its own loopback address. `scion runtime-broker register` and `join` save `server.broker.hub_endpoint` when it is not set, except on a host that runs a local workstation hub.
 
