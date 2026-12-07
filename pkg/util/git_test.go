@@ -999,10 +999,21 @@ func TestToHTTPSCloneURL(t *testing.T) {
 		// ssh:// → HTTPS
 		{"ssh://git@github.com/org/repo", "https://github.com/org/repo.git"},
 		{"ssh://git@github.com/org/repo.git", "https://github.com/org/repo.git"},
+		{"ssh://git@gitlab.example.com:2222/g/r.git", "https://gitlab.example.com/g/r.git"},
+		{"ssh://git@gitlab.example.com:2222/g/r", "https://gitlab.example.com/g/r.git"},
+		{"ssh://git@gerrit.example.com:29418/project/repo.git", "https://gerrit.example.com/project/repo.git"},
+		{"ssh://user@gerrit.example.com:29418/project/repo", "https://gerrit.example.com/project/repo.git"},
+		{"ssh://gerrit.example.com:29418/project/repo.git", "https://gerrit.example.com/project/repo.git"},
+		{"ssh://git@github.com:22/org/repo.git", "https://github.com/org/repo.git"},
+		{"ssh://git@[::1]:2222/org/repo", "https://[::1]/org/repo.git"},
+		{"ssh://git@[::1]/org/repo.git", "https://[::1]/org/repo.git"},
+		{"SSH://git@gitlab.example.com:2222/g/r.git", "https://gitlab.example.com/g/r.git"},
 
 		// HTTPS passthrough
 		{"https://github.com/org/repo.git", "https://github.com/org/repo.git"},
 		{"https://github.com/org/repo", "https://github.com/org/repo.git"},
+		{"https://git.example.com:8443/org/repo", "https://git.example.com:8443/org/repo.git"},
+		{"https://git@git.example.com:8443/org/repo", "https://git.example.com:8443/org/repo.git"},
 
 		// git:// → HTTPS
 		{"git://github.com/org/repo.git", "https://github.com/org/repo.git"},
@@ -1019,8 +1030,9 @@ func TestToHTTPSCloneURL(t *testing.T) {
 		// ADO via visualstudio.com (with and without .git)
 		{"https://myorg.visualstudio.com/project/_git/repo", "https://myorg.visualstudio.com/project/_git/repo"},
 		{"https://myorg.visualstudio.com/project/_git/repo.git", "https://myorg.visualstudio.com/project/_git/repo"},
-		// ADO SSH shorthand
+		// ADO SSH shorthand and ssh:// with port
 		{"git@ssh.dev.azure.com:v3/org/project/repo.git", "https://ssh.dev.azure.com/v3/org/project/repo"},
+		{"ssh://git@ssh.dev.azure.com:22/v3/org/project/repo.git", "https://ssh.dev.azure.com/v3/org/project/repo"},
 
 		// Empty
 		{"", ""},
@@ -1075,6 +1087,17 @@ func TestNormalizeGitRemote(t *testing.T) {
 		{"uppercase host", "https://GitHub.COM/org/repo.git", "github.com/org/repo"},
 		{"https trailing slash", "https://github.com/org/repo/", "github.com/org/repo"},
 		{"https trailing slash with .git", "https://github.com/org/repo.git/", "github.com/org/repo"},
+		{"ssh scheme with port", "ssh://git@gitlab.example.com:2222/g/r.git", "gitlab.example.com:2222/g/r"},
+		{"ssh scheme with port no .git", "ssh://git@gitlab.example.com:2222/g/r", "gitlab.example.com:2222/g/r"},
+		{"ssh scheme gerrit port", "ssh://git@gerrit.example.com:29418/project/repo.git", "gerrit.example.com:29418/project/repo"},
+		{"ssh scheme non-git user with port", "ssh://user@gerrit.example.com:29418/project/repo.git", "gerrit.example.com:29418/project/repo"},
+		{"ssh scheme no user with port", "ssh://gerrit.example.com:29418/project/repo.git", "gerrit.example.com:29418/project/repo"},
+		{"ssh scheme default port 22", "ssh://git@github.com:22/org/repo.git", "github.com:22/org/repo"},
+		{"ssh scheme ipv6 with port", "ssh://git@[::1]:2222/g/r.git", "[::1]:2222/g/r"},
+		{"ssh scheme password with port", "ssh://git:secret@gitlab.example.com:2222/g/r.git", "gitlab.example.com:2222/g/r"},
+		{"ssh scheme uppercase with port and trailing slash", "SSH://Git@GitLab.Example.COM:2222/Org/Repo.GIT/", "gitlab.example.com:2222/org/repo"},
+		{"https with port", "https://git.example.com:8443/org/repo.git", "git.example.com:8443/org/repo"},
+		{"https with git user and port", "https://git@git.example.com:8443/org/repo.git", "git.example.com:8443/org/repo"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
