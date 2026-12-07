@@ -60,6 +60,7 @@ type projectSAMappingView struct {
 	profiles []kubernetesProfileMappings
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (v projectSAMappingView) profileMappings() []kubernetesProfileMappings {
 	return v.profiles
 }
@@ -345,12 +346,14 @@ type hubSAMappingViewCache struct {
 	expires time.Time
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (c *hubSAMappingViewCache) isLoaded() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.loaded
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (c *hubSAMappingViewCache) probeLockFree() {
 	c.mu.Lock()
 	c.mu.Unlock() //nolint:staticcheck // probing that the lock is free

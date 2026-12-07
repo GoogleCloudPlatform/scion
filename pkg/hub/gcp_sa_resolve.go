@@ -42,6 +42,7 @@ type errGCPSAAmbiguous struct {
 	candidates []gcpSACandidate
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (e *errGCPSAAmbiguous) candidateList() []gcpSACandidate {
 	return e.candidates
 }

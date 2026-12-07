@@ -55,6 +55,7 @@ type gcsClientSource struct {
 	client *storage.Client
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func newGCSClientSource(client *storage.Client) *gcsClientSource {
 	return &gcsClientSource{client: client}
 }

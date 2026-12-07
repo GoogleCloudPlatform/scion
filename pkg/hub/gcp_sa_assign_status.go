@@ -113,6 +113,7 @@ type assignStatusBroker struct {
 	missingMessage string
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func assignStatusBrokerFor(b *store.RuntimeBroker) assignStatusBroker {
 	return assignStatusBroker{broker: b}
 }

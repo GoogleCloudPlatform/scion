@@ -76,6 +76,7 @@ type workloadIdentityTargetDrops struct {
 	overCap int
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func newWorkloadIdentityTargetDrops(profiles, invalid, overCap int) workloadIdentityTargetDrops {
 	return workloadIdentityTargetDrops{profiles: profiles, invalid: invalid, overCap: overCap}
 }
@@ -145,10 +146,12 @@ type workloadIdentityMintTarget struct {
 	profiles  []string
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func newWorkloadIdentityMintTarget(pool, namespace string, profiles []string) workloadIdentityMintTarget {
 	return workloadIdentityMintTarget{pool: pool, namespace: namespace, profiles: profiles}
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (t workloadIdentityMintTarget) profileNames() []string {
 	return t.profiles
 }
@@ -161,10 +164,12 @@ type workloadIdentityMissing struct {
 	why workloadIdentityMissingReason
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func newWorkloadIdentityMissing(profiles []string, why workloadIdentityMissingReason) workloadIdentityMissing {
 	return workloadIdentityMissing{profiles: profiles, why: why}
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (m workloadIdentityMissing) profileNames() []string {
 	return m.profiles
 }
@@ -189,14 +194,17 @@ type workloadIdentityMintPlan struct {
 	missing []workloadIdentityMissing
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func newWorkloadIdentityMintPlan(targets []workloadIdentityMintTarget, missing []workloadIdentityMissing) workloadIdentityMintPlan {
 	return workloadIdentityMintPlan{targets: targets, missing: missing}
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (p workloadIdentityMintPlan) planTargets() []workloadIdentityMintTarget {
 	return p.targets
 }
 
+//nolint:unused // used by staying pkg/hub tests across the pkg/hub/gcp boundary
 func (p workloadIdentityMintPlan) planMissing() []workloadIdentityMissing {
 	return p.missing
 }
