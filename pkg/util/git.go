@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1437,6 +1438,7 @@ func ExtractRepoName(remoteURL string) string {
 //   - git@github.com:org/repo.git -> github.com/org/repo
 //   - https://x-access-token:TOKEN@github.com/org/repo.git -> github.com/org/repo
 //   - ssh://git@github.com/org/repo.git -> github.com/org/repo
+//   - ssh://git@gitlab.example.com:2222/org/repo.git -> gitlab.example.com:2222/org/repo
 func NormalizeGitRemote(remote string) string {
 	if remote == "" {
 		return ""
@@ -1445,11 +1447,27 @@ func NormalizeGitRemote(remote string) string {
 	// Lowercase for consistent prefix/suffix matching
 	remote = strings.ToLower(remote)
 
+	// Parse ssh:// URLs with net/url before stripping schemes so that an
+	// authority with a port (ssh://git@host:2222/org/repo.git) is not
+	// misinterpreted as SCP shorthand (git@host:path).
+	if strings.HasPrefix(remote, "ssh://") {
+		if u, err := url.Parse(remote); err == nil && u.Host != "" {
+			remote = strings.ToLower(u.Host + u.EscapedPath())
+			remote = strings.TrimRight(remote, "/")
+			remote = strings.TrimSuffix(remote, ".git")
+			return remote
+		}
+	}
+
 	// Remove protocol prefix
-	remote = strings.TrimPrefix(remote, "https://")
-	remote = strings.TrimPrefix(remote, "http://")
-	remote = strings.TrimPrefix(remote, "ssh://")
-	remote = strings.TrimPrefix(remote, "git://")
+	hasScheme := false
+	for _, scheme := range []string{"https://", "http://", "ssh://", "git://"} {
+		if strings.HasPrefix(remote, scheme) {
+			remote = strings.TrimPrefix(remote, scheme)
+			hasScheme = true
+			break
+		}
+	}
 
 	// Handle SSH shorthand format (git@host:path → host/path). A bracketed
 	// IPv6 host (git@[::1]:path) is split after its closing ']'; one followed
@@ -1459,7 +1477,7 @@ func NormalizeGitRemote(remote string) string {
 	// below, so any '@' in it remains (callers that persist the result refuse
 	// a normalized remote with '@').
 	malformedBracket := false
-	if strings.HasPrefix(remote, "git@") {
+	if !hasScheme && strings.HasPrefix(remote, "git@") {
 		remote = strings.TrimPrefix(remote, "git@")
 		if strings.HasPrefix(remote, "[") {
 			end := strings.Index(remote, "]")
@@ -1646,11 +1664,12 @@ func isHostAndPort(s string) bool {
 }
 
 // ToHTTPSCloneURL converts any git URL to HTTPS clone form with a .git suffix.
-// SSH shorthand and ssh:// URLs are converted; HTTPS URLs are passed through
-// (with .git appended if missing). Azure DevOps URLs (dev.azure.com,
-// visualstudio.com, or paths containing /_git/) are an exception: .git is
-// never appended and is stripped if already present, because ADO encodes the
-// repository via the /_git/<repo> path segment.
+// SSH shorthand and ssh:// URLs are converted (with ssh:// ports dropped, as
+// they belong to the SSH daemon rather than the HTTPS server); HTTPS URLs are
+// passed through (with .git appended if missing). Azure DevOps URLs
+// (dev.azure.com, visualstudio.com, or paths containing /_git/) are an
+// exception: .git is never appended and is stripped if already present,
+// because ADO encodes the repository via the /_git/<repo> path segment.
 func ToHTTPSCloneURL(gitURL string) string {
 	if gitURL == "" {
 		return ""
@@ -1658,18 +1677,36 @@ func ToHTTPSCloneURL(gitURL string) string {
 
 	result := gitURL
 
-	// Strip known schemes
-	for _, scheme := range []string{"https://", "http://", "ssh://", "git://"} {
-		if strings.HasPrefix(strings.ToLower(result), scheme) {
-			result = result[len(scheme):]
-			break
+	// Parse ssh:// URLs with net/url before stripping schemes so that an
+	// authority with a port (ssh://git@host:2222/org/repo.git) is not
+	// misinterpreted as SCP shorthand (git@host:path), and drop the SSH port
+	// since it belongs to the SSH daemon, not the HTTPS server.
+	if strings.HasPrefix(strings.ToLower(result), "ssh://") {
+		if u, err := url.Parse(result); err == nil && u.Hostname() != "" {
+			host := u.Hostname()
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			result = host + u.EscapedPath()
+		} else {
+			result = result[len("ssh://"):]
 		}
-	}
+	} else {
+		// Strip known schemes
+		hasScheme := false
+		for _, scheme := range []string{"https://", "http://", "git://"} {
+			if strings.HasPrefix(strings.ToLower(result), scheme) {
+				result = result[len(scheme):]
+				hasScheme = true
+				break
+			}
+		}
 
-	// Handle SSH shorthand: git@host:org/repo
-	if strings.HasPrefix(result, "git@") {
-		result = strings.TrimPrefix(result, "git@")
-		result = strings.Replace(result, ":", "/", 1)
+		// Handle SSH shorthand: git@host:org/repo
+		if !hasScheme && strings.HasPrefix(result, "git@") {
+			result = strings.TrimPrefix(result, "git@")
+			result = strings.Replace(result, ":", "/", 1)
+		}
 	}
 
 	// Strip optional user@ prefix (for ssh://git@host/path after scheme removal)
