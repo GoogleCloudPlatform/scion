@@ -98,12 +98,12 @@ const webLogSubsystem = "hub.web"
 
 // Session key constants for storing values in the gorilla session map.
 const (
-	sessKeyUserID = "uid"
+	sessKeyUserID    = "uid"
 	sessKeyUserEmail = "email"
 	// sessKeyUserName is a login-time display-name hint stored in the session
 	// cookie. It is not rewritten on PATCH /api/v1/users/{id}; readers (/auth/me,
 	// prefetchPageData, JWT middleware) prefer the authoritative users row.
-	sessKeyUserName = "name"
+	sessKeyUserName          = "name"
 	sessKeyUserAvatar        = "avatar"
 	sessKeyUserRole          = "role"
 	sessKeyReturnTo          = "returnTo"

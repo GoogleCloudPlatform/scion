@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -37,7 +38,7 @@ func TestPatchUserDisplayName_ValidationNormalizationNoopAndAudit(t *testing.T) 
 	ctx := context.Background()
 
 	alice := &store.User{
-		ID:          "user-dn-alice",
+		ID:          "11111111-0000-4000-8000-000000000001",
 		Email:       "alice@example.com",
 		DisplayName: "Alice Initial",
 		Role:        store.UserRoleMember,
@@ -125,7 +126,7 @@ func TestPatchUserDisplayName_AuthZAndSCIM(t *testing.T) {
 	ctx := context.Background()
 
 	alice := &store.User{
-		ID:          "user-dn-authz-alice",
+		ID:          "11111111-0000-4000-8000-000000000002",
 		Email:       "dn-alice@example.com",
 		DisplayName: "Alice",
 		Role:        store.UserRoleMember,
@@ -133,7 +134,7 @@ func TestPatchUserDisplayName_AuthZAndSCIM(t *testing.T) {
 		Created:     time.Now(),
 	}
 	bob := &store.User{
-		ID:          "user-dn-authz-bob",
+		ID:          "11111111-0000-4000-8000-000000000003",
 		Email:       "dn-bob@example.com",
 		DisplayName: "Bob",
 		Role:        store.UserRoleMember,
@@ -141,7 +142,7 @@ func TestPatchUserDisplayName_AuthZAndSCIM(t *testing.T) {
 		Created:     time.Now(),
 	}
 	scimUser := &store.User{
-		ID:          "user-dn-authz-scim",
+		ID:          "11111111-0000-4000-8000-000000000004",
 		Email:       "dn-scim@example.com",
 		DisplayName: "SCIM Managed",
 		Role:        store.UserRoleMember,
@@ -170,8 +171,11 @@ func TestPatchUserDisplayName_AuthZAndSCIM(t *testing.T) {
 
 	// UAT on self returns 403.
 	ensureHubMembership(ctx, s, alice.ID)
+	uatProj := &store.Project{ID: api.NewUUID(), Slug: "dn-uat-" + api.NewUUID()[:8], Name: "DN UAT"}
+	require.NoError(t, s.CreateProject(ctx, uatProj))
+	createTestUserWithProjectRole(t, s, alice.ID, alice.Email, uatProj.ID, store.ProjectRoleOwner)
 	uatKey, _, err := srv.uatService.CreateToken(
-		rs4MintContext(alice.ID), alice.ID, "self-dn-uat", "", []string{string(store.UATScopeProjectRead)}, nil,
+		rs4MintContext(alice.ID), alice.ID, "self-dn-uat", uatProj.ID, []string{string(store.UATScopeProjectRead)}, nil,
 	)
 	require.NoError(t, err)
 	recUAT := doRequestWithUAT(t, srv, uatKey, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
@@ -190,6 +194,9 @@ func TestPatchUserDisplayName_AuthZAndSCIM(t *testing.T) {
 	scimReg, err := experiments.NewRegistry(activeExps, nil)
 	require.NoError(t, err)
 	srv.experiments = scimReg
+	srv.mu.Lock()
+	srv.config.SCIMConfig.Enabled = true
+	srv.mu.Unlock()
 	recSCIM := doRequestAsUser(t, srv, scimUser, http.MethodPatch, "/api/v1/users/"+scimUser.ID, map[string]any{
 		"displayName": "Local Rename Attempt",
 	})
@@ -204,7 +211,7 @@ func TestPatchUserDisplayName_InvalidatesProxyUserCache(t *testing.T) {
 	ctx := context.Background()
 
 	alice := &store.User{
-		ID:          "user-dn-cache-alice",
+		ID:          "11111111-0000-4000-8000-000000000005",
 		Email:       "dn-cache@example.com",
 		DisplayName: "Old Cache Name",
 		Role:        store.UserRoleMember,
@@ -241,7 +248,7 @@ func TestDisplayName_LiveRowFreshness(t *testing.T) {
 		ctx := context.Background()
 
 		alice := &store.User{
-			ID:          "user-dn-fresh-jwt",
+			ID:          "11111111-0000-4000-8000-000000000006",
 			Email:       "dn-fresh-jwt@example.com",
 			DisplayName: "Stale Token Name",
 			Role:        store.UserRoleMember,
