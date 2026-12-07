@@ -1027,6 +1027,274 @@ func TestWaitForMessages_ShutdownBeforeAndDuringHeadCapture(t *testing.T) {
 			t.Fatalf("expected tool error when head capture fails, got %+v", res)
 		}
 	})
+
+	t.Run("head_capture_hub_shutdown_503_still_returns_tool_error", func(t *testing.T) {
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/auth/me" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-o1c", "email": "o1c@example.com"})
+				return
+			}
+			w.Header().Set("Retry-After", "10")
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "unavailable",
+					"message": "the server is shutting down; retry shortly",
+				},
+			})
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, MaxStreamsPerPrincipal: 2})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cl := mcp.NewClient(&mcp.Implementation{Name: "o1c-client", Version: "1.0"}, nil)
+		sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: ts.URL + "/mcp",
+			HTTPClient: &http.Client{
+				Transport: &staticHeaderTransport{
+					base:    &http.Transport{DisableKeepAlives: true},
+					headers: map[string]string{"Authorization": "Bearer scion_pat_o1c"},
+				},
+			},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "wait_for_messages",
+			Arguments: map[string]any{
+				"conversation_id": "conv-o1c",
+				"timeout_seconds": 30,
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected transport error: %v", err)
+		}
+		if res == nil || !res.IsError {
+			t.Fatalf("expected tool error when head capture gets Hub shutdown 503, got %+v", res)
+		}
+	})
+}
+
+// TestWaitForMessages_HubShuttingDownBetweenWatchCalls verifies that when the
+// Hub begins shutting down between the call-start head-capture /watch and the
+// blocking /watch (or when a standalone MCP server hits a draining Hub on its
+// blocking /watch), wait_for_messages drains gracefully with the captured
+// cursor and TimedOut=true — while non-shutdown 503s and other Hub errors still
+// surface as tool errors.
+func TestWaitForMessages_HubShuttingDownBetweenWatchCalls(t *testing.T) {
+	t.Run("hub_shutdown_503_drains_gracefully", func(t *testing.T) {
+		var blockingCalls atomic.Int32
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/api/v1/auth/me":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-shut", "email": "shut@example.com"})
+			case strings.HasSuffix(r.URL.Path, "/watch"):
+				if r.URL.Query().Get("wait") == "0s" || r.URL.Query().Get("wait") == "0" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"events":     []any{},
+						"nextCursor": "v1.conv-shut.9",
+						"timedOut":   false,
+					})
+					return
+				}
+				blockingCalls.Add(1)
+				// Exact response contract emitted by pkg/hub/shutdown_state.go
+				// (refuseDuringShutdown -> writeShuttingDownWithMessageID).
+				w.Header().Set("Retry-After", "10")
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{
+						"code":    "unavailable",
+						"message": "the server is shutting down; retry shortly",
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, MaxStreamsPerPrincipal: 2})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cl := mcp.NewClient(&mcp.Implementation{Name: "shut-client", Version: "1.0"}, nil)
+		sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: ts.URL + "/mcp",
+			HTTPClient: &http.Client{
+				Transport: &staticHeaderTransport{
+					base:    &http.Transport{DisableKeepAlives: true},
+					headers: map[string]string{"Authorization": "Bearer scion_pat_shut"},
+				},
+			},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "wait_for_messages",
+			Arguments: map[string]any{
+				"conversation_id": "conv-shut",
+				"timeout_seconds": 30,
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected transport error: %v", err)
+		}
+		if res == nil || res.IsError {
+			t.Fatalf("expected graceful drain result on Hub shutdown 503, got tool error: %+v", res)
+		}
+		if blockingCalls.Load() != 1 {
+			t.Fatalf("expected 1 blocking /watch call, got %d", blockingCalls.Load())
+		}
+		var out WaitForMessagesOutput
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(out.Messages) != 0 || out.NextCursor != "v1.conv-shut.9" || !out.TimedOut || out.Truncated {
+			t.Fatalf("got %+v, want empty Messages, NextCursor=v1.conv-shut.9, TimedOut=true, Truncated=false", out)
+		}
+	})
+
+	nonShutdownCases := []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+	}{
+		{
+			name:        "non_shutdown_503_unavailable_message",
+			status:      http.StatusServiceUnavailable,
+			contentType: "application/json",
+			body:        `{"error":{"code":"unavailable","message":"hub services not available"}}`,
+		},
+		{
+			name:        "non_shutdown_503_plain_text_proxy",
+			status:      http.StatusServiceUnavailable,
+			contentType: "text/plain",
+			body:        "Service Unavailable",
+		},
+		{
+			name:        "non_shutdown_503_other_code",
+			status:      http.StatusServiceUnavailable,
+			contentType: "application/json",
+			body:        `{"error":{"code":"internal_error","message":"the server is shutting down; retry shortly"}}`,
+		},
+		{
+			name:        "hub_500_internal_error",
+			status:      http.StatusInternalServerError,
+			contentType: "application/json",
+			body:        `{"error":{"code":"internal_error","message":"database error"}}`,
+		},
+	}
+
+	for _, tc := range nonShutdownCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/auth/me":
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-err", "email": "err@example.com"})
+				case strings.HasSuffix(r.URL.Path, "/watch"):
+					if r.URL.Query().Get("wait") == "0s" || r.URL.Query().Get("wait") == "0" {
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"events":     []any{},
+							"nextCursor": "v1.conv-err.3",
+							"timedOut":   false,
+						})
+						return
+					}
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+
+			backend := NewBackend(BackendOptions{
+				HubBaseURL: "http://in-process",
+				Transport:  &InProcessTransport{Handler: fakeHub},
+				ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+					return true, nil
+				},
+				DisableTransportAuth: true,
+			})
+			srv, err := New(Options{Backend: backend, MaxStreamsPerPrincipal: 2})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cl := mcp.NewClient(&mcp.Implementation{Name: "err-client", Version: "1.0"}, nil)
+			sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+				Endpoint: ts.URL + "/mcp",
+				HTTPClient: &http.Client{
+					Transport: &staticHeaderTransport{
+						base:    &http.Transport{DisableKeepAlives: true},
+						headers: map[string]string{"Authorization": "Bearer scion_pat_err"},
+					},
+				},
+			}, nil)
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			defer func() { _ = sess.Close() }()
+
+			res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "wait_for_messages",
+				Arguments: map[string]any{
+					"conversation_id": "conv-err",
+					"timeout_seconds": 30,
+				},
+			})
+			if err != nil {
+				t.Fatalf("unexpected transport error: %v", err)
+			}
+			if res == nil || !res.IsError {
+				t.Fatalf("expected tool error for %s, got %+v", tc.name, res)
+			}
+		})
+	}
 }
 
 // TestResources_ErrorCodeMapping covers the resource error-code nit:
