@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -24,7 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
 
 // hubRelayedBrokerMessage is the message the Hub sends (as a 502
@@ -349,6 +352,66 @@ func TestWrapHubError_CurrentHubText(t *testing.T) {
 			}
 			assert.NotContains(t, msg, "runtime broker returned error")
 			assert.NotContains(t, msg, "scion hub status")
+		})
+	}
+}
+
+func TestWrapHubError_BrokerLayoutRefusalPassThroughAndFallback(t *testing.T) {
+	cases := []struct {
+		code string
+		msg  string
+	}{
+		{
+			code: api.LaunchCodePrivateStatePermissions,
+			msg:  "broker state directories are group or world writable; run scion doctor on the broker host",
+		},
+		{
+			code: api.LaunchCodeRetiredProjectLayout,
+			msg:  "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("relayed_412_"+tc.code, func(t *testing.T) {
+			apiErr := &apiclient.APIError{
+				StatusCode: http.StatusPreconditionFailed,
+				Code:       tc.code,
+				Message:    tc.msg,
+				Details:    map[string]any{"experiment": experiments.BrokerLayoutRepair},
+				RequestID:  "req-412",
+			}
+			wrapped := wrapHubError(fmt.Errorf("failed to start agent via Hub: %w", apiErr))
+			require.Error(t, wrapped)
+			text := wrapped.Error()
+			assert.Contains(t, text, tc.code)
+			assert.Contains(t, text, tc.msg)
+			assert.Contains(t, text, "status: 412")
+			assert.Contains(t, text, "request: req-412")
+			assert.NotContains(t, text, "the runtime broker reported")
+			assert.NotContains(t, text, "scion hub status")
+
+			var got *apiclient.APIError
+			require.True(t, errors.As(wrapped, &got))
+			assert.Equal(t, tc.code, got.Code)
+			assert.Equal(t, http.StatusPreconditionFailed, got.StatusCode)
+			assert.Equal(t, experiments.BrokerLayoutRepair, got.Details["experiment"])
+		})
+
+		t.Run("legacy_502_fallback_"+tc.code, func(t *testing.T) {
+			apiErr := &apiclient.APIError{
+				StatusCode: http.StatusBadGateway,
+				Code:       "runtime_error",
+				Message:    fmt.Sprintf("Failed to dispatch to runtime broker: runtime broker returned error 412 (%s)", tc.code),
+				RequestID:  "req-502",
+			}
+			wrapped := wrapHubError(fmt.Errorf("failed to start agent via Hub: %w", apiErr))
+			require.Error(t, wrapped)
+			text := wrapped.Error()
+			assert.Contains(t, text, tc.msg)
+			assert.Contains(t, text, "broker code: "+tc.code)
+			assert.Contains(t, text, "broker status: 412")
+			assert.NotContains(t, text, "the runtime broker reported")
+			assert.NotContains(t, text, "scion hub status")
 		})
 	}
 }

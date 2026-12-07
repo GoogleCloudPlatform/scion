@@ -141,6 +141,8 @@ func brokerFailureCategory(bf brokerFailure) string {
 		return "the agent is in a conflicting state on the runtime broker"
 	case api.BrokerErrCodeReloadUnconfirmed:
 		return api.ReloadUnconfirmedMessage
+	case api.LaunchCodePrivateStatePermissions, api.LaunchCodeRetiredProjectLayout:
+		return launchCodeLabel(bf.Code)
 	case api.BrokerErrCodeLocalWorktreeRefused:
 		// The broker's reason is built from fixed templates that name the
 		// cause and the fix, filled in with paths, remotes (shown without
