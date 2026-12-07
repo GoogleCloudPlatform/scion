@@ -225,6 +225,8 @@ func scanTreeForRawDispatchAgentChecks(
 	observed = make(map[seamCallerSite]int)
 	fset := token.NewFileSet()
 
+	// pkgmove:scan-covers pkg/hub/...
+	// recursive walk of pkg/hub (non-test files, skipping only testdata): covers pkg/hub, pkg/hub/trigger, and every subdirectory below pkg/hub.
 	walkErr := filepath.WalkDir(scanRoot, func(path string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
