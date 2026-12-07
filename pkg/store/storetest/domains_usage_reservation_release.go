@@ -395,6 +395,20 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			require.NoError(t, err)
 			assert.True(t, released, "legacy row at exactly 30m00s must release")
 			assert.False(t, legacy.active(t, ctx))
+
+			// L2: With Now zero and a row older than LegacyRunningGrace,
+			// ReleaseReservationIfAgent must read entTxStoreNow inside the tx
+			// and release (kills the mutant that skips entTxStoreNow).
+			legacyExpiredTx := newReleaseFixture(t, ctx, s, "running", "created", "run-1")
+			time.Sleep(15 * time.Millisecond)
+			released, err = s.ReleaseReservationIfAgent(ctx, legacyExpiredTx.def, legacyExpiredTx.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:      "run-1",
+				NotCounted:         true,
+				LegacyRunningGrace: time.Millisecond,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "expired legacy row with zero Now must release via entTxStoreNow")
+			assert.False(t, legacyExpiredTx.active(t, ctx))
 		})
 
 		t.Run("reservation ID limits the release to that row", func(t *testing.T) {

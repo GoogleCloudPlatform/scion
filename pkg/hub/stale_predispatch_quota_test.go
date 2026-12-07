@@ -955,3 +955,81 @@ func TestLaunchCommitPR2_R1_StartDispatchRollbackPreservesLegacyLastSeen(t *test
 		})
 	}
 }
+
+// TestLaunchCommitPR2_L1_StopClaimRollbackPreservesLegacyLastSeen verifies
+// Round 2 L1: claimStopStopping and rollbackStopStopping (agent_delete_guards.go)
+// both set PreserveLastSeen: true so a failed POST /stop leg on an expired
+// (>=30m) legacy Phase=running + ContainerStatus="created" + zero LastSeen row
+// preserves zero LastSeen and allows LegacyRunningGrace to reclaim both broker
+// and project slots at 30m00s (while keeping them at 29m59s).
+func TestLaunchCommitPR2_L1_StopClaimRollbackPreservesLegacyLastSeen(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		age      time.Duration
+		wantHeld bool
+	}{
+		{name: "29m59s keeps both reservations", age: legacyRunningCreatedGrace - time.Second, wantHeld: true},
+		{name: "30m00s releases both reservations", age: legacyRunningCreatedGrace, wantHeld: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s := testServer(t)
+			ctx := context.Background()
+			broker, proj := newQuotaTestBrokerAndProject(t, s, "l1-stop-ls")
+			bDef, pDef := lcPR2QuotaSetup(t, s, 5, 5)
+
+			ag := &store.Agent{
+				ID:              uuid.NewString(),
+				Slug:            "l1-stop-legacy",
+				Name:            "l1-stop-legacy",
+				ProjectID:       proj.ID,
+				RuntimeBrokerID: broker.ID,
+				Phase:           string(state.PhaseRunning),
+				ContainerStatus: "created",
+				RunID:           "run-legacy-stop",
+			}
+			require.NoError(t, s.CreateAgent(ctx, ag))
+			ag, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			require.True(t, ag.LastSeen.IsZero())
+
+			lcPR2SeedReservation(t, s, bDef, store.QuotaScopeBroker, broker.ID, ag.ID)
+			lcPR2SeedReservation(t, s, pDef, store.QuotaScopeProject, proj.ID, ag.ID)
+
+			evalNow := ag.Created.Add(tc.age)
+			_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnStoreClock: func(context.Context) (time.Time, error) {
+						return evalNow, nil
+					},
+				}
+			})
+			fault.Arm()
+
+			// Step 1: claimStopStopping moves row to PhaseStopping with PreserveLastSeen: true.
+			priorPhase, claimed := srv.claimStopStopping(ctx, ag, ag.RunID)
+			require.True(t, claimed, "claimStopStopping must claim running legacy row")
+			require.Equal(t, string(state.PhaseRunning), priorPhase)
+
+			mid, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseStopping), mid.Phase)
+			assert.True(t, mid.LastSeen.IsZero(), "L1: claimStopStopping must preserve zero LastSeen")
+
+			// Step 2: rollbackStopStopping restores PhaseRunning with PreserveLastSeen: true.
+			srv.rollbackStopStopping(ctx, ag.ID, priorPhase, ag.RunID)
+
+			after, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseRunning), after.Phase)
+			assert.True(t, after.LastSeen.IsZero(), "L1: rollbackStopStopping must preserve zero LastSeen")
+
+			// Step 3: reconcile evaluates LegacyRunningGrace at evalNow (29m59s vs 30m00s).
+			srv.ReconcileStaleBrokerQuotaReservations(ctx)
+			srv.ReconcileStaleProjectQuotaReservations(ctx)
+			assert.Equal(t, tc.wantHeld, lcPR2HasActive(t, s, bDef, ag.ID), "broker slot after failed stop leg")
+			assert.Equal(t, tc.wantHeld, lcPR2HasActive(t, s, pDef, ag.ID), "project slot after failed stop leg")
+		})
+	}
+}
