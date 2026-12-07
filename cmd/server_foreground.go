@@ -1863,12 +1863,15 @@ func validateHostedHAPreflight(cfg *config.GlobalConfig) error {
 
 	// --- Universal HA consistency checks (all auth modes) ---
 
-	// Require an explicitly configured hub_id so all instances share the same
-	// GCS prefix, secret scopes, and DB lookups. Without this, each Cloud Run
-	// instance derives a different hubId from its hostname, causing divergent
-	// state (audit finding C1).
+	// Require an explicitly configured hub_id so GCS prefixes, secret scopes,
+	// and DB lookups stay pinned and portable across deployments. On Cloud Run,
+	// config.ResolveHubIDFromEnv derives a hash of K_SERVICE — shared across
+	// instances of one service, but implicit, tied to the service name, and not
+	// portable across renames, redeployments, or other deployments. On other
+	// multi-instance runtimes without K_SERVICE (such as GKE), the fallback
+	// derives from the host.
 	if cfg.Hub.IsHubIDUnconfigured() {
-		return fmt.Errorf("hosted HA deployment requires an explicit server.hub.hub_id; without it each instance derives a different ID from its hostname, causing divergent GCS prefixes and secret scopes")
+		return fmt.Errorf("hosted HA deployment requires an explicit server.hub.hub_id; a derived hub ID is implicit, tied to the service name (or host), and not portable across renames or redeployments, risking mismatched GCS prefixes and secret scopes")
 	}
 
 	if !strings.EqualFold(cfg.Database.Driver, "postgres") {

@@ -120,6 +120,23 @@ func TestValidateHostedHAPreflightRejectsUnsafeBackends(t *testing.T) {
 	}
 }
 
+func TestValidateHostedHAPreflightMissingHubIDMessage(t *testing.T) {
+	withHostedHAGuards(t)
+	t.Setenv("K_SERVICE", "scion-hub")
+
+	cfg := validHostedHAConfig()
+	cfg.Hub.HubID = ""
+
+	err := validateHostedHAPreflight(cfg)
+	require.Error(t, err)
+	msg := err.Error()
+	require.Contains(t, msg, "requires an explicit server.hub.hub_id")
+	require.Contains(t, msg, "implicit")
+	require.Contains(t, msg, "service name")
+	require.Contains(t, msg, "not portable")
+	require.NotContains(t, msg, "each instance derives a different ID from its hostname")
+}
+
 func TestValidateHostedHAPreflightAcceptsGCLBAudience(t *testing.T) {
 	withHostedHAGuards(t)
 	cfg := validHostedHAConfig()
