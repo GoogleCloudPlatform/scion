@@ -21,11 +21,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -1024,6 +1026,153 @@ func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.wantEnabled, enabled)
 				assert.Equal(t, tc.wantDur, d)
+			})
+		}
+	})
+}
+
+func TestWaitForMessageDelivery_RetryNoticeRateLimited(t *testing.T) {
+	clitime.SetZone(time.UTC)
+	t.Cleanup(func() { clitime.SetZone(nil) })
+
+	nonEmptyLines := func(s string) []string {
+		var out []string
+		for _, line := range strings.Split(s, "\n") {
+			if line != "" {
+				out = append(out, line)
+			}
+		}
+		return out
+	}
+
+	t.Run("short transient outage emits single notice and keeps JSON stdout clean", func(t *testing.T) {
+		_, _ = withFakeWaitClock(t)
+		var polls atomic.Int32
+		verified := true
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if polls.Add(1) <= 4 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"restarting"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(hubclient.MessageDeliveryStatus{
+				ID:             "msg-short-503",
+				ConversationID: "conv-1",
+				RecipientKind:  "agent",
+				DeliveryStatus: store.DeliveryStatusDelivered,
+				DispatchState:  store.MessageDispatchDelivered,
+				Verified:       &verified,
+			})
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var stderrBuf bytes.Buffer
+		st, timedOut, err := waitForMessageDelivery(context.Background(), client, "msg-short-503", 30*time.Second, &stderrBuf)
+		require.NoError(t, err)
+		assert.False(t, timedOut)
+		require.NotNil(t, st)
+		assert.Equal(t, int32(5), polls.Load())
+
+		lines := nonEmptyLines(stderrBuf.String())
+		require.Len(t, lines, 1, "expected 1 rate-limited stderr notice across 4 failed attempts, got: %q", stderrBuf.String())
+		assert.Contains(t, lines[0], "Hub unreachable, retrying until 12:00:30 UTC")
+
+		origFmt := outputFormat
+		outputFormat = "json"
+		defer func() { outputFormat = origFmt }()
+		var stdoutBuf bytes.Buffer
+		require.NoError(t, outputAndReturnMessageDeliveryWaitTo(&stdoutBuf, st, timedOut))
+		var decoded hubclient.MessageDeliveryStatus
+		require.NoError(t, json.Unmarshal(stdoutBuf.Bytes(), &decoded))
+		assert.Equal(t, "msg-short-503", decoded.ID)
+		assert.NotContains(t, stdoutBuf.String(), "Hub unreachable")
+	})
+
+	t.Run("long unreachable Hub outage rate-limits notices across retry interval", func(t *testing.T) {
+		_, _ = withFakeWaitClock(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		closedURL := srv.URL
+		srv.Close()
+
+		client, err := hubclient.New(closedURL)
+		require.NoError(t, err)
+
+		var stderrBuf bytes.Buffer
+		// Backoff sleeps over 70s: 1, 2, 4, 5, 5, 5, 5, 5 (=32s), 5, 5, 5, 5, 5, 5 (=62s), 5 (=67s), 3 (=70s).
+		// Notices should fire at t=0s, t=32s, and t=62s (3 total, not at every poll or at t=70s deadline).
+		st, timedOut, err := waitForMessageDelivery(context.Background(), client, "msg-unreachable", 70*time.Second, &stderrBuf)
+		require.Error(t, err)
+		assert.False(t, timedOut)
+		assert.Nil(t, st)
+
+		lines := nonEmptyLines(stderrBuf.String())
+		require.Len(t, lines, 3, "expected 3 rate-limited stderr notices over 70s outage, got: %q", stderrBuf.String())
+		for _, line := range lines {
+			assert.Contains(t, line, "Hub unreachable, retrying until 12:01:10 UTC")
+		}
+	})
+
+	t.Run("terminal error and healthy polling emit no retry notice", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			status   int
+			body     string
+			wantErr  bool
+			wantPoll int32
+		}{
+			{
+				name:     "404 terminal",
+				status:   http.StatusNotFound,
+				body:     `{"error":{"code":"not_found","message":"missing"}}`,
+				wantErr:  true,
+				wantPoll: 1,
+			},
+			{
+				name:     "healthy accepted then delivered",
+				status:   http.StatusOK,
+				wantErr:  false,
+				wantPoll: 2,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _ = withFakeWaitClock(t)
+				var polls atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					n := polls.Add(1)
+					if tc.status != http.StatusOK {
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(tc.body))
+						return
+					}
+					ds := store.DeliveryStatusAccepted
+					if n >= 2 {
+						ds = store.DeliveryStatusDelivered
+					}
+					_ = json.NewEncoder(w).Encode(hubclient.MessageDeliveryStatus{
+						ID:             "msg-clean",
+						RecipientKind:  "agent",
+						DeliveryStatus: ds,
+					})
+				}))
+				defer srv.Close()
+
+				client, err := hubclient.New(srv.URL)
+				require.NoError(t, err)
+
+				var stderrBuf bytes.Buffer
+				_, _, err = waitForMessageDelivery(context.Background(), client, "msg-clean", 30*time.Second, &stderrBuf)
+				if tc.wantErr {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.wantPoll, polls.Load())
+				assert.Empty(t, stderrBuf.String())
 			})
 		}
 	})
