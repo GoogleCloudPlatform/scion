@@ -169,6 +169,24 @@ func isoRegisterDeliverSession(t *testing.T, regStore registry.Store, relayInsta
 	require.NoError(t, err)
 }
 
+// isoWaitHeldMessageRedriveIdle waits until all in-flight held-message redrive
+// workers (including maybeScheduleHeldMessageRedriveIfConnected and coalesced
+// scheduleHeldMessageRedrive passes) on srv have completed.
+func isoWaitHeldMessageRedriveIdle(t *testing.T, srv *Server) {
+	t.Helper()
+	rt := srv.holdRuntime()
+	done := make(chan struct{})
+	go func() {
+		rt.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for held-message redrive workers to settle")
+	}
+}
+
 func isoSetupIdleAgent(t *testing.T, s store.Store, name string, activity string) (*store.Project, *store.RuntimeBroker, *store.Agent) {
 	t.Helper()
 	ctx := context.Background()
@@ -1591,7 +1609,8 @@ func TestIdleSuspend_HeldMessagesSurviveAndRedriveOnResumeAndAutoWake(t *testing
 		assert.Equal(t, resumed.RunID, reboundMsg.HoldLaunchID)
 
 		isoRegisterDeliverSession(t, regStore, "iso-relay-1", resumed)
-		srvB.redriveAgentHeldMessagesOnce(ctx, agent.ID)
+		srvB.scheduleHeldMessageRedrive(agent.ID)
+		isoWaitHeldMessageRedriveIdle(t, srvB)
 		deliveredMsg, err := s.GetMessage(ctx, heldMsg.ID)
 		require.NoError(t, err)
 		assert.Equal(t, store.MessageDispatchDelivered, deliveredMsg.DispatchState)
@@ -1638,8 +1657,11 @@ func TestIdleSuspend_HeldMessagesSurviveAndRedriveOnResumeAndAutoWake(t *testing
 		isoRegisterDeliverSession(t, regStore, "iso-relay-1", wokenTarget)
 
 		// Both heldMsg (rebound from old run) and res.MessageID (queued behind heldMsg on active hold)
-		// now share the woken RunID; redriving delivers them in FIFO order!
-		srvB.redriveAgentHeldMessagesOnce(ctx, target.ID)
+		// now share the woken RunID; schedule through the coalesced production entry point and wait
+		// for all holdRuntime workers to drain so background auto-wake / hold nudges cannot contend
+		// on the per-agent redrive lease with a direct redriveAgentHeldMessagesOnce call.
+		srvB.scheduleHeldMessageRedrive(target.ID)
+		isoWaitHeldMessageRedriveIdle(t, srvB)
 
 		gotFirst, err := s.GetMessage(ctx, heldMsg.ID)
 		require.NoError(t, err)
