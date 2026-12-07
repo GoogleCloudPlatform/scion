@@ -120,13 +120,7 @@ func (s *objectUploadSink) Finalize(ctx context.Context, sess *store.UploadSessi
 		return nil, err
 	}
 
-	raw, err := json.Marshal(attachmentUploadResult{
-		ID:       info.ID,
-		Name:     info.Name,
-		MimeType: info.MediaType,
-		Size:     info.Size,
-		URL:      "/api/v1/chat/attachments/" + info.ID,
-	})
+	raw, err := json.Marshal(attachmentUploadResultFromInfo(info))
 	if err != nil {
 		return nil, err
 	}

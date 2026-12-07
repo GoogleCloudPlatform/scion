@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -434,4 +435,36 @@ func dmAgentParties(conv *store.Conversation) ([]string, error) {
 		out = append(out, idB)
 	}
 	return out, nil
+}
+
+// storeAttachmentArtifact stores one validated, classified attachment through
+// the artifact service as an unsent upload of the caller in ctx, mapping
+// attachment validation errors to attachmentRejection. When maxFile > 0, an
+// ErrAttachmentTooLarge rejection includes the byte limit in its message.
+func (s *Server) storeAttachmentArtifact(ctx context.Context, name, mimeType string, body io.Reader, maxFile int64) (attachmentUploadResult, error) {
+	info, err := s.attachmentService().CreateAttachment(ctx, name, mimeType, body)
+	switch {
+	case errors.Is(err, artifacts.ErrAttachmentTooLarge):
+		if maxFile > 0 {
+			return attachmentUploadResult{}, rejectAttachment("file exceeds the maximum size of %d bytes", maxFile)
+		}
+		return attachmentUploadResult{}, rejectAttachment("file exceeds the maximum size")
+	case errors.Is(err, artifacts.ErrAttachmentName):
+		return attachmentUploadResult{}, rejectAttachment("invalid filename")
+	case err != nil:
+		return attachmentUploadResult{}, fmt.Errorf("save attachment: %w", err)
+	}
+	return attachmentUploadResultFromInfo(info), nil
+}
+
+// attachmentUploadResultFromInfo builds the HTTP upload response entry for a
+// stored attachment artifact.
+func attachmentUploadResultFromInfo(info artifacts.AttachmentInfo) attachmentUploadResult {
+	return attachmentUploadResult{
+		ID:       info.ID,
+		Name:     info.Name,
+		MimeType: info.MediaType,
+		Size:     info.Size,
+		URL:      "/api/v1/chat/attachments/" + info.ID,
+	}
 }
