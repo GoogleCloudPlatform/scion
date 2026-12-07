@@ -21,26 +21,32 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
-// TestPersistedRowEffectEnumeration uses go/ast to find every call site of
-// externally visible effects that require a persisted message row in non-test
-// .go files under pkg/hub. Each site must appear in the "guarded" set (the
-// call only executes when CreateMessage has already succeeded). Any unaccounted
-// site causes a hard failure.
+// TestPersistedRowEffectEnumeration uses go/packages + go/types to find every
+// call site of externally visible effects that require a persisted message row
+// in non-test .go files under pkg/hub (and guardScanSubdirs). Each site must
+// appear in the "guarded" set (the call only executes when CreateMessage has
+// already succeeded). Any unaccounted site causes a hard failure.
 //
 // Effect categories in scope:
-//   - SSE publish: the event publisher's PublishUserMessage (a 4-argument
-//     call on an `events` field or variable). Every one must be in the
-//     guarded set. Every other PublishUserMessage call must be one of the
-//     broker proxy calls listed in proxyExcluded (by file, function and
-//     receiver, exactly once each): persistence for those is handled by
-//     the deliverToUser callback, not by the caller. A PublishUserMessage
-//     selector that is not called directly (a method value or method
-//     expression) is reported as unclassified. See scanPublishUserMessage.
+//   - SSE publish: EventPublisher.PublishUserMessage (any call whose receiver
+//     type implements EventPublisher). Every one must be in the guarded set.
+//     Every (*MessageBrokerProxy).PublishUserMessage call must be listed in
+//     proxyExcluded (by file, function and receiver, exactly once each):
+//     persistence for those is handled by the deliverToUser callback, not by
+//     the caller. Any other PublishUserMessage call (for example on an
+//     unrelated type) or any PublishUserMessage selector that is not called
+//     directly (a method value or method expression) is reported as
+//     unclassified. See scanPublishUserMessage.
 //
 // Effect categories deliberately NOT enumerated:
 //   - Watermark updates (TouchDMActivity, TouchTopicActivity): currently
@@ -174,43 +180,13 @@ func TestPersistedRowEffectEnumeration(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------
-	// Parse all non-test .go files under pkg/hub and find
-	// PublishUserMessage call sites.
+	// Load all non-test .go files under pkg/hub (and guardScanSubdirs)
+	// with go/types information and find PublishUserMessage call sites.
 	// -------------------------------------------------------------------
-	hubDir := findHubDir(t)
-	fset := token.NewFileSet()
-
-	// pkgmove:scan-covers pkg/hub/apierr
-	// scanned through guardScanSubdirs; guards PublishUserMessage and fan-out publish sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards PublishUserMessage and fan-out publish sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards PublishUserMessage and fan-out publish sites.
-	entries, err := readGuardScanDirs(hubDir)
-	if err != nil {
-		t.Fatalf("failed to read hub directory: %v", err)
-	}
-
-	var sites []publishCallSite
-	var proxyCalls []proxyCall
-	var unclassified []string
-
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-
-		fullPath := filepath.Join(hubDir, name)
-		f, err := parser.ParseFile(fset, fullPath, nil, 0)
-		if err != nil {
-			t.Fatalf("failed to parse %s: %v", name, err)
-		}
-		ev, px, un := scanPublishUserMessage(fset, f, name)
-		sites = append(sites, ev...)
-		proxyCalls = append(proxyCalls, px...)
-		unclassified = append(unclassified, un...)
-	}
+	scan := loadHubPublishScan(t)
+	sites := scan.sites
+	proxyCalls := scan.proxyCalls
+	unclassified := scan.unclassified
 
 	for _, u := range unclassified {
 		t.Errorf("unclassified PublishUserMessage use at %s: a PublishUserMessage selector that is not "+
@@ -350,8 +326,9 @@ func TestPersistedRowEffectEnumeration(t *testing.T) {
 
 // publishCallSite is one event publish call found by the scanner.
 type publishCallSite struct {
-	file     string // base filename
+	file     string // slash path relative to pkg/hub (base name for pkg/hub itself)
 	line     int
+	offset   int
 	funcName string // enclosing function name
 	target   string // "publish" (the only enumerated target today)
 }
@@ -363,41 +340,263 @@ type proxyCallKey struct {
 }
 
 // proxyCall is one non-event PublishUserMessage call found by the scanner.
+// isProxy is true only when go/types resolved the receiver to
+// *MessageBrokerProxy (or MessageBrokerProxy); any other receiver type
+// (publishCallOther) is rejected by checkProxyCalls even if its receiver
+// expression text matches an entry in proxyExcluded.
 type proxyCall struct {
-	key  proxyCallKey
-	line int
+	key      proxyCallKey
+	line     int
+	isProxy  bool
+	recvType string
 }
 
-// scanPublishUserMessage finds, in one parsed file, every event publish
-// call (classifyPublishUserMessageCall == publishCallEvent), every other
-// PublishUserMessage call with its receiver expression, and every
-// PublishUserMessage selector that is not the function of a call (a method
-// value such as f := s.events.PublishUserMessage, or a method expression),
-// which a call-based scan could not see and so is reported as
+type fanoutSite struct {
+	file   string
+	fn     string
+	offset int
+	line   int
+}
+
+type hubPublishScanResult struct {
+	sites        []publishCallSite
+	proxyCalls   []proxyCall
+	unclassified []string
+	fanouts      []fanoutSite
+	firstPublish map[string]int // "file:func" -> earliest event-publish byte offset
+}
+
+var (
+	hubPublishScanOnce sync.Once
+	hubPublishScanData hubPublishScanResult
+	hubPublishScanErr  error
+)
+
+// loadHubPublishScan type-checks pkg/hub and every existing guardScanSubdirs
+// package once per test binary, extracts the lightweight publish/proxy/fanout
+// call sites, and releases all AST and go/types memory before returning.
+func loadHubPublishScan(t *testing.T) hubPublishScanResult {
+	t.Helper()
+	hubDir := findHubDir(t)
+	hubPublishScanOnce.Do(func() {
+		hubPublishScanData, hubPublishScanErr = runHubPublishScan(hubDir)
+	})
+	if hubPublishScanErr != nil {
+		t.Fatalf("failed to scan hub packages for PublishUserMessage: %v", hubPublishScanErr)
+	}
+	return hubPublishScanData
+}
+
+func runHubPublishScan(hubDir string) (hubPublishScanResult, error) {
+	prevGOGC := debug.SetGCPercent(25)
+	defer func() {
+		debug.SetGCPercent(prevGOGC)
+		runtime.GC()
+		debug.FreeOSMemory()
+	}()
+
+	dirs, err := guardScanDirs(hubDir)
+	if err != nil {
+		return hubPublishScanResult{}, fmt.Errorf("list guard scan dirs: %w", err)
+	}
+	patterns := make([]string, 0, len(dirs))
+	for _, rel := range dirs {
+		if rel == "." {
+			patterns = append(patterns, ".")
+		} else {
+			patterns = append(patterns, "./"+filepath.ToSlash(rel))
+		}
+	}
+
+	cfg := &packages.Config{
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:   hubDir,
+		Env:   guardPackagesEnv(),
+		Tests: false,
+	}
+	// pkgmove:scan-covers guardScanSubdirs
+	// Type-checks pkg/hub and every existing guardScanSubdirs package via go/packages.
+	pkgs, err := packages.Load(cfg, patterns...)
+	if err != nil {
+		return hubPublishScanResult{}, fmt.Errorf("packages.Load %v: %w", patterns, err)
+	}
+	var loadErrs []string
+	for _, pkg := range pkgs {
+		for _, e := range pkg.Errors {
+			loadErrs = append(loadErrs, e.Error())
+		}
+	}
+	if len(loadErrs) > 0 {
+		return hubPublishScanResult{}, fmt.Errorf("package load errors: %s", strings.Join(loadErrs, "; "))
+	}
+
+	var hubTypesPkg *types.Package
+	for _, pkg := range pkgs {
+		if pkg.Name == "hub" && pkg.Types != nil {
+			hubTypesPkg = pkg.Types
+			break
+		}
+	}
+	classifier, err := newPublishClassifier(hubTypesPkg)
+	if err != nil {
+		return hubPublishScanResult{}, err
+	}
+
+	res := hubPublishScanResult{
+		firstPublish: make(map[string]int),
+	}
+
+	for i, pkg := range pkgs {
+		if pkg.TypesInfo == nil || pkg.Fset == nil {
+			pkgs[i] = nil
+			continue
+		}
+		for _, f := range pkg.Syntax {
+			filename := pkg.Fset.Position(f.Pos()).Filename
+			rel, relErr := filepath.Rel(hubDir, filename)
+			if relErr != nil {
+				return hubPublishScanResult{}, fmt.Errorf("relative path for %s: %w", filename, relErr)
+			}
+			name := filepath.ToSlash(rel)
+			ev, px, un := scanPublishUserMessage(pkg.Fset, f, pkg.TypesInfo, classifier, name)
+			res.sites = append(res.sites, ev...)
+			res.proxyCalls = append(res.proxyCalls, px...)
+			res.unclassified = append(res.unclassified, un...)
+
+			for _, s := range ev {
+				key := name + ":" + s.funcName
+				if off, seen := res.firstPublish[key]; !seen || s.offset < off {
+					res.firstPublish[key] = s.offset
+				}
+			}
+			res.fanouts = append(res.fanouts, scanFanoutCalls(pkg.Fset, f, name)...)
+		}
+		// Release per-package AST and go/types graphs immediately so the
+		// deferred GC + FreeOSMemory returns the heap to the OS before
+		// subsequent shard tests run.
+		pkg.Syntax = nil
+		pkg.TypesInfo = nil
+		pkg.Types = nil
+		pkg.Fset = nil
+		pkgs[i] = nil
+	}
+	pkgs = nil
+	classifier = nil
+	return res, nil
+}
+
+func scanFanoutCalls(fset *token.FileSet, f *ast.File, name string) []fanoutSite {
+	var fanouts []fanoutSite
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := unwrapParens(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "fanOutThreadMessageToMembersAsync", "recordThreadMembersThenFanOutAsync", "recordThreadMembersThenFanOutStagedAsync", "memberFanout":
+			pos := fset.Position(call.Pos())
+			fn := enclosingFuncName(fset, f, pos.Offset)
+			fanouts = append(fanouts, fanoutSite{file: name, fn: fn, offset: pos.Offset, line: pos.Line})
+		}
+		return true
+	})
+	return fanouts
+}
+
+// publishClassifier resolves PublishUserMessage calls against the hub
+// package's EventPublisher interface and MessageBrokerProxy named type.
+type publishClassifier struct {
+	eventPublisher *types.Interface
+	brokerProxy    *types.Named
+}
+
+func newPublishClassifier(hubPkg *types.Package) (*publishClassifier, error) {
+	if hubPkg == nil {
+		return nil, fmt.Errorf("hub package is nil")
+	}
+	scope := hubPkg.Scope()
+	epObj := scope.Lookup("EventPublisher")
+	if epObj == nil {
+		return nil, fmt.Errorf("EventPublisher not found in %s", hubPkg.Path())
+	}
+	epIface, ok := epObj.Type().Underlying().(*types.Interface)
+	if !ok {
+		return nil, fmt.Errorf("EventPublisher in %s has underlying type %T, want *types.Interface", hubPkg.Path(), epObj.Type().Underlying())
+	}
+	bpObj := scope.Lookup("MessageBrokerProxy")
+	if bpObj == nil {
+		return nil, fmt.Errorf("MessageBrokerProxy not found in %s", hubPkg.Path())
+	}
+	bpNamed, ok := bpObj.Type().(*types.Named)
+	if !ok {
+		return nil, fmt.Errorf("MessageBrokerProxy in %s has type %T, want *types.Named", hubPkg.Path(), bpObj.Type())
+	}
+	return &publishClassifier{
+		eventPublisher: epIface,
+		brokerProxy:    bpNamed,
+	}, nil
+}
+
+func unwrapParens(expr ast.Expr) ast.Expr {
+	for {
+		p, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = p.X
+	}
+}
+
+// scanPublishUserMessage finds, in one type-checked file, every event publish
+// call (receiver implements EventPublisher), every non-event PublishUserMessage
+// call (distinguishing *MessageBrokerProxy calls from calls on unrelated
+// types), and every PublishUserMessage selector that is not the function of a
+// call (a method value such as f := s.events.PublishUserMessage, or a method
+// expression), which a call-based scan could not see and so is reported as
 // unclassified ("file:func (line N)").
-func scanPublishUserMessage(fset *token.FileSet, f *ast.File, name string) (events []publishCallSite, proxies []proxyCall, unclassified []string) {
+func scanPublishUserMessage(fset *token.FileSet, f *ast.File, info *types.Info, classifier *publishClassifier, name string) (events []publishCallSite, proxies []proxyCall, unclassified []string) {
 	calledFuns := map[ast.Expr]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
 			// Pre-order: a call is visited before its Fun, so the selector
-			// check below already knows which selectors are called.
-			calledFuns[x.Fun] = true
-			kind := classifyPublishUserMessageCall(x)
+			// check below already knows which selectors are called (including
+			// parenthesised calls like (s.events.PublishUserMessage)(...)).
+			fun := unwrapParens(x.Fun)
+			calledFuns[fun] = true
+			kind, recvType := classifier.classifyCall(info, x)
 			if kind == publishCallNone {
 				return true
 			}
 			pos := fset.Position(x.Pos())
 			funcName := enclosingFuncName(fset, f, pos.Offset)
 			if kind == publishCallEvent {
-				events = append(events, publishCallSite{file: name, line: pos.Line, funcName: funcName, target: "publish"})
+				events = append(events, publishCallSite{file: name, line: pos.Line, offset: pos.Offset, funcName: funcName, target: "publish"})
 				return true
 			}
 			receiver := ""
-			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+			if sel, ok := fun.(*ast.SelectorExpr); ok {
 				receiver = types.ExprString(sel.X)
 			}
-			proxies = append(proxies, proxyCall{key: proxyCallKey{file: name, funcName: funcName, receiver: receiver}, line: pos.Line})
+			recvTypeStr := "<unknown>"
+			if recvType != nil {
+				recvTypeStr = types.TypeString(recvType, func(p *types.Package) string {
+					if p == nil {
+						return ""
+					}
+					return p.Name()
+				})
+			}
+			proxies = append(proxies, proxyCall{
+				key:      proxyCallKey{file: name, funcName: funcName, receiver: receiver},
+				line:     pos.Line,
+				isProxy:  kind == publishCallProxy,
+				recvType: recvTypeStr,
+			})
 		case *ast.SelectorExpr:
 			if x.Sel.Name == "PublishUserMessage" && !calledFuns[x] {
 				pos := fset.Position(x.Pos())
@@ -410,30 +609,45 @@ func scanPublishUserMessage(fset *token.FileSet, f *ast.File, name string) (even
 }
 
 // checkProxyCalls compares the non-event PublishUserMessage calls found
-// with the expected ones (key -> exact count) and returns one error per
-// difference: a call whose file, function and receiver is not listed (for
-// example an aliased event publisher inside a listed function), a listed
-// call that occurs a different number of times, or one that is missing.
+// with the expected broker proxy ones (key -> exact count) and returns one
+// error per difference: a call whose receiver is not *MessageBrokerProxy
+// (publishCallOther), a broker proxy call whose file, function and receiver
+// is not listed, a listed call that occurs a different number of times, or
+// one that is missing.
 func checkProxyCalls(found []proxyCall, expected map[proxyCallKey]int) []string {
-	lines := map[proxyCallKey][]int{}
+	type otherKey struct {
+		proxyCallKey
+		recvType string
+	}
+	proxyLines := map[proxyCallKey][]int{}
+	otherLines := map[otherKey][]int{}
 	for _, c := range found {
-		lines[c.key] = append(lines[c.key], c.line)
+		if c.isProxy {
+			proxyLines[c.key] = append(proxyLines[c.key], c.line)
+		} else {
+			ok := otherKey{proxyCallKey: c.key, recvType: c.recvType}
+			otherLines[ok] = append(otherLines[ok], c.line)
+		}
 	}
 	var errs []string
-	for key, ls := range lines {
+	for key, ls := range otherLines {
+		errs = append(errs, fmt.Sprintf("unclassified PublishUserMessage call at %s:%s on receiver %q (type %s, lines %v): "+
+			"receiver is neither EventPublisher nor *MessageBrokerProxy. "+
+			"Add it to guarded (as an event publish) or to proxyExcluded.", key.file, key.funcName, key.receiver, key.recvType, ls))
+	}
+	for key, ls := range proxyLines {
 		want, listed := expected[key]
 		switch {
 		case !listed:
 			errs = append(errs, fmt.Sprintf("unclassified PublishUserMessage call at %s:%s on receiver %q (lines %v): "+
-				"neither the event publish (a 4-argument call on an `events` field or variable) nor a listed broker "+
-				"proxy call. Add it to guarded (as an event publish) or to proxyExcluded.", key.file, key.funcName, key.receiver, ls))
+				"broker proxy call is not listed in proxyExcluded.", key.file, key.funcName, key.receiver, ls))
 		case len(ls) != want:
 			errs = append(errs, fmt.Sprintf("broker proxy call %s:%s on receiver %q occurs %d times (lines %v), "+
 				"proxyExcluded expects exactly %d.", key.file, key.funcName, key.receiver, len(ls), ls, want))
 		}
 	}
 	for key := range expected {
-		if len(lines[key]) == 0 {
+		if len(proxyLines[key]) == 0 {
 			errs = append(errs, fmt.Sprintf("broker proxy call %s:%s on receiver %q is listed in proxyExcluded but was "+
 				"not found in source. The function may have been renamed, moved, or deleted.", key.file, key.funcName, key.receiver))
 		}
@@ -448,56 +662,97 @@ type publishCallKind int
 const (
 	// publishCallNone: not a PublishUserMessage call.
 	publishCallNone publishCallKind = iota
-	// publishCallEvent: the event publisher's PublishUserMessage.
+	// publishCallEvent: EventPublisher.PublishUserMessage (receiver implements EventPublisher).
 	publishCallEvent
-	// publishCallOther: any other PublishUserMessage call. The scanner
-	// requires each to be a listed broker proxy call (proxyExcluded).
+	// publishCallProxy: (*MessageBrokerProxy).PublishUserMessage.
+	publishCallProxy
+	// publishCallOther: any other PublishUserMessage call (for example a
+	// same-named method on an unrelated type, a bare function call, or a
+	// selector whose receiver type could not be resolved).
 	publishCallOther
 )
 
-// classifyPublishUserMessageCall classifies every call named
-// PublishUserMessage. The event publish is a method call on an `events`
-// field or variable (s.events, p.events, nd.events, events) with the event
-// publish signature's 4 arguments (ctx, msg, attachments, artifactRefs),
-// optionally followed by ChatEventOptions (a decision prompt's or response's
-// chat payload). Every other PublishUserMessage call, whatever its receiver
-// or arity, is
-// publishCallOther: the broker proxy's PublishUserMessage (ctx, projectID,
-// userID, msg) on bp, p or nd.brokerProxy, but equally an event publisher
-// held under another name (ep), which the scanner then reports as
-// unclassified rather than ignoring.
-func classifyPublishUserMessageCall(call *ast.CallExpr) publishCallKind {
-	switch fn := call.Fun.(type) {
+// classifyCall classifies every call named PublishUserMessage by its resolved
+// receiver type in go/types:
+//   - receiver implements EventPublisher (EventPublisher itself, *eventBuilder,
+//     noopEventPublisher, or any wrapper/interface implementing EventPublisher)
+//     -> publishCallEvent;
+//   - receiver is *MessageBrokerProxy (or MessageBrokerProxy)
+//     -> publishCallProxy;
+//   - any other PublishUserMessage call (bare function, unrelated receiver
+//     type, or unresolved selection) -> publishCallOther.
+func (c *publishClassifier) classifyCall(info *types.Info, call *ast.CallExpr) (publishCallKind, types.Type) {
+	fun := unwrapParens(call.Fun)
+	switch fn := fun.(type) {
 	case *ast.Ident:
 		if fn.Name == "PublishUserMessage" {
-			return publishCallOther
+			return publishCallOther, nil
 		}
-		return publishCallNone
+		return publishCallNone, nil
 	case *ast.SelectorExpr:
 		if fn.Sel.Name != "PublishUserMessage" {
-			return publishCallNone
+			return publishCallNone, nil
 		}
-		if len(call.Args) >= 4 {
-			switch recv := fn.X.(type) {
-			case *ast.SelectorExpr:
-				if recv.Sel.Name == "events" {
-					return publishCallEvent
-				}
-			case *ast.Ident:
-				if recv.Name == "events" {
-					return publishCallEvent
-				}
-			}
-		}
-		return publishCallOther
+		recvType := selectionReceiverType(info, fn)
+		return c.classifyReceiverType(recvType), recvType
 	}
-	return publishCallNone
+	return publishCallNone, nil
 }
 
-// isPublishUserMessageCall reports whether call is the event publisher's
-// PublishUserMessage (see classifyPublishUserMessageCall).
-func isPublishUserMessageCall(call *ast.CallExpr) bool {
-	return classifyPublishUserMessageCall(call) == publishCallEvent
+func selectionReceiverType(info *types.Info, sel *ast.SelectorExpr) types.Type {
+	if info == nil || sel == nil {
+		return nil
+	}
+	s := info.Selections[sel]
+	if s == nil {
+		return nil
+	}
+	if s.Kind() != types.MethodVal && s.Kind() != types.MethodExpr {
+		return nil
+	}
+	return s.Recv()
+}
+
+func (c *publishClassifier) classifyReceiverType(recvType types.Type) publishCallKind {
+	if recvType == nil || c == nil {
+		return publishCallOther
+	}
+	if c.isEventPublisher(recvType) {
+		return publishCallEvent
+	}
+	if c.isBrokerProxy(recvType) {
+		return publishCallProxy
+	}
+	return publishCallOther
+}
+
+func (c *publishClassifier) isEventPublisher(t types.Type) bool {
+	if t == nil || c.eventPublisher == nil {
+		return false
+	}
+	t = types.Unalias(t)
+	if types.Implements(t, c.eventPublisher) {
+		return true
+	}
+	if _, isPtr := t.(*types.Pointer); !isPtr {
+		if _, isIface := t.Underlying().(*types.Interface); !isIface {
+			if types.Implements(types.NewPointer(t), c.eventPublisher) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *publishClassifier) isBrokerProxy(t types.Type) bool {
+	if t == nil || c.brokerProxy == nil {
+		return false
+	}
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	return types.Identical(t, c.brokerProxy)
 }
 
 // persistedRowDisambiguationSuffixes returns candidate suffixes for multi-call
@@ -545,75 +800,18 @@ func TestMemberFanoutFollowsPublish(t *testing.T) {
 		"decisions_answer.go:publishDecisionResponse":            true,
 		"decisions_batch.go:publishDecisionResponseSet":          true,
 	}
-	isFanoutCall := func(call *ast.CallExpr) bool {
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		switch sel.Sel.Name {
-		case "fanOutThreadMessageToMembersAsync", "recordThreadMembersThenFanOutAsync", "recordThreadMembersThenFanOutStagedAsync", "memberFanout":
-			return true
-		}
-		return false
-	}
 
-	hubDir := findHubDir(t)
-	// pkgmove:scan-covers pkg/hub/apierr
-	// scanned through guardScanSubdirs; guards PublishUserMessage and fan-out publish sites.
-	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards PublishUserMessage and fan-out publish sites.
-	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards PublishUserMessage and fan-out publish sites.
-	entries, err := readGuardScanDirs(hubDir)
-	if err != nil {
-		t.Fatalf("failed to read hub directory: %v", err)
-	}
+	scan := loadHubPublishScan(t)
 	found := make(map[string]bool)
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for _, site := range scan.fanouts {
+		key := site.file + ":" + site.fn
+		found[key] = true
+		if !allowed[key] {
+			t.Errorf("unlisted member fan-out call at %s (line %d)", key, site.line)
 			continue
 		}
-		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, filepath.Join(hubDir, name), nil, 0)
-		if err != nil {
-			t.Fatalf("failed to parse %s: %v", name, err)
-		}
-		// Earliest PublishUserMessage offset per enclosing function.
-		firstPublish := make(map[string]int)
-		type fanoutSite struct {
-			fn     string
-			offset int
-			line   int
-		}
-		var fanouts []fanoutSite
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			pos := fset.Position(call.Pos())
-			fn := enclosingFuncName(fset, f, pos.Offset)
-			switch {
-			case isPublishUserMessageCall(call):
-				if off, seen := firstPublish[fn]; !seen || pos.Offset < off {
-					firstPublish[fn] = pos.Offset
-				}
-			case isFanoutCall(call):
-				fanouts = append(fanouts, fanoutSite{fn: fn, offset: pos.Offset, line: pos.Line})
-			}
-			return true
-		})
-		for _, site := range fanouts {
-			key := name + ":" + site.fn
-			found[key] = true
-			if !allowed[key] {
-				t.Errorf("unlisted member fan-out call at %s (line %d)", key, site.line)
-				continue
-			}
-			if off, ok := firstPublish[site.fn]; !ok || off > site.offset {
-				t.Errorf("member fan-out at %s (line %d) does not follow a PublishUserMessage call", key, site.line)
-			}
+		if off, ok := scan.firstPublish[key]; !ok || off > site.offset {
+			t.Errorf("member fan-out at %s (line %d) does not follow a PublishUserMessage call", key, site.line)
 		}
 	}
 	for key := range allowed {
@@ -623,71 +821,240 @@ func TestMemberFanoutFollowsPublish(t *testing.T) {
 	}
 }
 
+// typeCheckPublishFixture parses and type-checks a self-contained synthetic
+// package hub fixture with go/types, returning the file set, AST, type info,
+// and publishClassifier.
+func typeCheckPublishFixture(t *testing.T, filename, src string) (*token.FileSet, *ast.File, *types.Info, *publishClassifier) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		t.Fatalf("parse fixture %s: %v", filename, err)
+	}
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	conf := types.Config{}
+	pkg, err := conf.Check("hub", fset, []*ast.File{f}, info)
+	if err != nil {
+		t.Fatalf("type-check fixture %s: %v", filename, err)
+	}
+	classifier, err := newPublishClassifier(pkg)
+	if err != nil {
+		t.Fatalf("newPublishClassifier(%s): %v", filename, err)
+	}
+	return fset, f, info, classifier
+}
+
 // TestClassifyPublishUserMessageCall pins how the persisted-row scanners
-// classify PublishUserMessage calls: only a 4-argument call on an `events`
-// field or variable is the event publish. Every other PublishUserMessage
-// call, the broker proxy's 4-argument calls included, is "other", which
-// TestPersistedRowEffectEnumeration accepts only for a listed broker proxy
-// call (proxyExcluded); an event publisher held under another name (ep) is
-// therefore reported as unclassified, not ignored. A rename of the events
-// field would also fail loudly, since every listed guarded site must then
-// be found.
+// classify PublishUserMessage calls by receiver type:
+//   - any receiver whose type implements EventPublisher (regardless of
+//     variable name, including renamed aliases, concrete *eventBuilder,
+//     method expressions, and parenthesised calls) -> publishCallEvent;
+//   - *MessageBrokerProxy (and MessageBrokerProxy) -> publishCallProxy;
+//   - any other PublishUserMessage call (same-named method on an unrelated
+//     type, even if the variable is named `events` or `bp`, or a bare
+//     function) -> publishCallOther;
+//   - other methods -> publishCallNone.
 func TestClassifyPublishUserMessageCall(t *testing.T) {
-	for src, want := range map[string]publishCallKind{
-		`s.events.PublishUserMessage(ctx, msg, attachments, refs)`:                     publishCallEvent,
-		`p.events.PublishUserMessage(ctx, msg, refs, artifactRefs)`:                    publishCallEvent,
-		`nd.events.PublishUserMessage(ctx, msg, nil, nil)`:                             publishCallEvent,
-		`s.events.PublishUserMessage(ctx, msg, nil, nil, opt)`:                         publishCallEvent,
-		`s.events.PublishUserMessage(ctx, msg, refs, artifactRefs, opts...)`:           publishCallEvent,
-		`events.PublishUserMessage(ctx, msg, nil, nil)`:                                publishCallEvent,
-		`bp.PublishUserMessage(ctx, agent.ProjectID, result.RecipientID, msg)`:         publishCallOther,
-		`p.PublishUserMessage(ctx, projectID, r.Name, &recipMsg)`:                      publishCallOther,
-		`nd.brokerProxy.PublishUserMessage(ctx, sub.ProjectID, sub.SubscriberID, msg)`: publishCallOther,
-		`ep.PublishUserMessage(ctx, msg, nil, nil)`:                                    publishCallOther,
-		`pub.PublishUserMessage(ctx, msg, nil, nil)`:                                   publishCallOther,
-		`(*eventBuilder).PublishUserMessage(p, ctx, msg, nil, nil)`:                    publishCallOther,
-		`s.events.PublishUserMessage(ctx, msg, attachments)`:                           publishCallOther,
-		`PublishUserMessage(ctx, msg, nil, nil)`:                                       publishCallOther,
-		`s.events.PublishChatMemberMessage(ctx, msg, nil, nil, ids)`:                   publishCallNone,
-		`s.events.PublishUserNotification(ctx, n)`:                                     publishCallNone,
-	} {
-		expr, err := parser.ParseExpr(src)
-		if err != nil {
-			t.Fatalf("%s: %v", src, err)
+	const src = `package hub
+
+type EventPublisher interface {
+	PublishUserMessage(a, b, c, d int, opts ...int)
+	PublishChatMemberMessage(a, b, c, d, e int)
+	PublishUserNotification(a, b int)
+}
+
+type eventBuilder struct{}
+
+func (*eventBuilder) PublishUserMessage(a, b, c, d int, opts ...int) {}
+func (*eventBuilder) PublishChatMemberMessage(a, b, c, d, e int)     {}
+func (*eventBuilder) PublishUserNotification(a, b int)               {}
+
+type noopEventPublisher struct{}
+
+func (noopEventPublisher) PublishUserMessage(a, b, c, d int, opts ...int) {}
+func (noopEventPublisher) PublishChatMemberMessage(a, b, c, d, e int)     {}
+func (noopEventPublisher) PublishUserNotification(a, b int)               {}
+
+type MessageBrokerProxy struct {
+	events EventPublisher
+}
+
+func (*MessageBrokerProxy) PublishUserMessage(a, b, c, d int) error { return nil }
+
+type Server struct {
+	events EventPublisher
+}
+
+type NotificationDispatcher struct {
+	events      EventPublisher
+	brokerProxy *MessageBrokerProxy
+}
+
+// unrelatedPublisher has a same-named 4-arg PublishUserMessage method but does
+// NOT implement EventPublisher and is NOT *MessageBrokerProxy.
+type unrelatedPublisher struct{}
+
+func (*unrelatedPublisher) PublishUserMessage(a, b, c, d int) {}
+
+func PublishUserMessage(a, b, c, d int) {}
+
+func exercise(
+	s *Server,
+	p *MessageBrokerProxy,
+	nd *NotificationDispatcher,
+	bp *MessageBrokerProxy,
+	ep EventPublisher,
+	eb *eventBuilder,
+	noop noopEventPublisher,
+	unrelated *unrelatedPublisher,
+) {
+	s.events.PublishUserMessage(1, 2, 3, 4)
+	p.events.PublishUserMessage(1, 2, 3, 4)
+	nd.events.PublishUserMessage(1, 2, 3, 4)
+	s.events.PublishUserMessage(1, 2, 3, 4, 5)
+	(s.events.PublishUserMessage)(1, 2, 3, 4)
+	ep.PublishUserMessage(1, 2, 3, 4)
+	eb.PublishUserMessage(1, 2, 3, 4)
+	noop.PublishUserMessage(1, 2, 3, 4)
+	(*eventBuilder).PublishUserMessage(eb, 1, 2, 3, 4)
+	bp.PublishUserMessage(1, 2, 3, 4)
+	p.PublishUserMessage(1, 2, 3, 4)
+	nd.brokerProxy.PublishUserMessage(1, 2, 3, 4)
+	(bp.PublishUserMessage)(1, 2, 3, 4)
+	// Same-named method on an unrelated type even when variable is named events or bp:
+	// name-based classification would misclassify these as EventPublisher / proxy.
+	events := unrelated
+	events.PublishUserMessage(1, 2, 3, 4)
+	PublishUserMessage(1, 2, 3, 4)
+	s.events.PublishChatMemberMessage(1, 2, 3, 4, 5)
+	s.events.PublishUserNotification(1, 2)
+}
+`
+	fset, f, info, classifier := typeCheckPublishFixture(t, "classify_fixture.go", src)
+
+	wantOrder := []struct {
+		expr string
+		kind publishCallKind
+	}{
+		{"s.events.PublishUserMessage(1, 2, 3, 4)", publishCallEvent},
+		{"p.events.PublishUserMessage(1, 2, 3, 4)", publishCallEvent},
+		{"nd.events.PublishUserMessage(1, 2, 3, 4)", publishCallEvent},
+		{"s.events.PublishUserMessage(1, 2, 3, 4, 5)", publishCallEvent},
+		{"(s.events.PublishUserMessage)(1, 2, 3, 4)", publishCallEvent},
+		{"ep.PublishUserMessage(1, 2, 3, 4)", publishCallEvent},
+		{"eb.PublishUserMessage(1, 2, 3, 4)", publishCallEvent},
+		{"noop.PublishUserMessage(1, 2, 3, 4)", publishCallEvent},
+		{"(*eventBuilder).PublishUserMessage(eb, 1, 2, 3, 4)", publishCallEvent},
+		{"bp.PublishUserMessage(1, 2, 3, 4)", publishCallProxy},
+		{"p.PublishUserMessage(1, 2, 3, 4)", publishCallProxy},
+		{"nd.brokerProxy.PublishUserMessage(1, 2, 3, 4)", publishCallProxy},
+		{"(bp.PublishUserMessage)(1, 2, 3, 4)", publishCallProxy},
+		{"events.PublishUserMessage(1, 2, 3, 4)", publishCallOther},
+		{"PublishUserMessage(1, 2, 3, 4)", publishCallOther},
+		{"s.events.PublishChatMemberMessage(1, 2, 3, 4, 5)", publishCallNone},
+		{"s.events.PublishUserNotification(1, 2)", publishCallNone},
+	}
+
+	var calls []*ast.CallExpr
+	ast.Inspect(f, func(n ast.Node) bool {
+		if fn, ok := n.(*ast.FuncDecl); ok && fn.Name.Name == "exercise" {
+			ast.Inspect(fn.Body, func(bn ast.Node) bool {
+				if c, ok := bn.(*ast.CallExpr); ok {
+					calls = append(calls, c)
+				}
+				return true
+			})
+			return false
 		}
-		call, ok := expr.(*ast.CallExpr)
-		if !ok {
-			t.Fatalf("%s: not a call", src)
-		}
-		if got := classifyPublishUserMessageCall(call); got != want {
-			t.Errorf("classifyPublishUserMessageCall(%s) = %v, want %v", src, got, want)
+		return true
+	})
+
+	if len(calls) != len(wantOrder) {
+		t.Fatalf("found %d calls in exercise(), want %d", len(calls), len(wantOrder))
+	}
+	for i, want := range wantOrder {
+		got, _ := classifier.classifyCall(info, calls[i])
+		if got != want.kind {
+			pos := fset.Position(calls[i].Pos())
+			t.Errorf("line %d (%s): classifyCall = %v, want %v", pos.Line, want.expr, got, want.kind)
 		}
 	}
 }
 
-// TestScanPublishUserMessageFixtures runs the scanner and the broker proxy
-// check over fixture source, so each way a new publish could hide is pinned:
-// an aliased event publisher inside a listed function, a second call on a
-// listed receiver, a missing listed call, a method value and a method
-// expression.
+// TestScanPublishUserMessageFixtures runs the type-based scanner and the
+// broker proxy check over fixture source, pinning both the original guard
+// invariants and the improvements over name-based matching:
+//   - a renamed receiver variable holding EventPublisher (pub := s.events) is
+//     classified as an event publish (not misclassified as non-event);
+//   - rebinding a listed proxy receiver name (bp) to EventPublisher inside a
+//     proxyExcluded function is classified as an event publish and does NOT
+//     satisfy proxyExcluded (closes ptone/scion#4355 rebinding gap);
+//   - a same-named method on an unrelated type held in a variable named
+//     `events` is NOT misclassified as an event publish, and instead is
+//     reported as unclassified;
+//   - a parenthesised event publish call (s.events.PublishUserMessage)(...) is
+//     classified as an event publish rather than an unclassified selector;
+//   - a second call on a listed proxy receiver is counted, not collapsed;
+//   - a missing listed proxy call is reported;
+//   - uncalled method values and method expressions are reported as
+//     unclassified.
 func TestScanPublishUserMessageFixtures(t *testing.T) {
 	const src = `package hub
 
-func (s *Server) handleAgentOutboundMessage() {
-	bp.PublishUserMessage(ctx, projectID, userID, msg)
+type EventPublisher interface {
+	PublishUserMessage(a, b, c, d int, opts ...int)
+}
+
+type eventBuilder struct{}
+
+func (*eventBuilder) PublishUserMessage(a, b, c, d int, opts ...int) {}
+
+type MessageBrokerProxy struct{}
+
+func (*MessageBrokerProxy) PublishUserMessage(a, b, c, d int) error { return nil }
+
+type Server struct {
+	events EventPublisher
+}
+
+type unrelatedType struct{}
+
+func (*unrelatedType) PublishUserMessage(a, b, c, d int) {}
+
+func (s *Server) handleAgentOutboundMessage(bp *MessageBrokerProxy) {
+	bp.PublishUserMessage(1, 2, 3, 4)
 	pub := s.events
-	pub.PublishUserMessage(ctx, msg, nil, nil)
-	s.events.PublishUserMessage(ctx, msg, nil, nil)
+	pub.PublishUserMessage(1, 2, 3, 4)
+	(s.events.PublishUserMessage)(1, 2, 3, 4)
+}
+
+// reboundProxyName demonstrates the ptone/scion#4355 gap: bp is listed in
+// proxyExcluded for this function, but bp is actually an EventPublisher.
+func (s *Server) reboundProxyName() {
+	bp := s.events
+	bp.PublishUserMessage(1, 2, 3, 4)
+}
+
+// unrelatedNamedEvents demonstrates a name-based false positive: the receiver
+// variable is named "events" with 4 args, but its type is unrelatedType.
+func unrelatedNamedEvents(u *unrelatedType) {
+	events := u
+	events.PublishUserMessage(1, 2, 3, 4)
 }
 
 func (p *MessageBrokerProxy) PublishToGroup() {
-	p.PublishUserMessage(ctx, projectID, a, msg)
-	p.PublishUserMessage(ctx, projectID, b, msg)
+	p.PublishUserMessage(1, 2, 3, 4)
+	p.PublishUserMessage(1, 2, 3, 4)
 }
 
 func (s *Server) methodValue() {
 	f := s.events.PublishUserMessage
-	f(ctx, msg, nil, nil)
+	f(1, 2, 3, 4)
 }
 
 func methodExpr() {
@@ -695,31 +1062,49 @@ func methodExpr() {
 	_ = g
 }
 `
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	events, proxies, unclassified := scanPublishUserMessage(fset, f, "fixture.go")
+	fset, f, info, classifier := typeCheckPublishFixture(t, "fixture.go", src)
+	events, proxies, unclassified := scanPublishUserMessage(fset, f, info, classifier, "fixture.go")
 
-	if len(events) != 1 || events[0].funcName != "handleAgentOutboundMessage" || events[0].line != 7 {
-		t.Errorf("event publish sites = %+v, want the one s.events call at line 7", events)
+	// Event publish sites: pub.PublishUserMessage, (s.events.PublishUserMessage),
+	// and rebound bp.PublishUserMessage.
+	// Notably, unrelatedNamedEvents's `events.PublishUserMessage` is NOT here.
+	var gotEvents []string
+	for _, ev := range events {
+		gotEvents = append(gotEvents, fmt.Sprintf("%s:%d", ev.funcName, ev.line))
 	}
-	if want := []string{"fixture.go:methodValue (line 16)", "fixture.go:methodExpr (line 21)"}; strings.Join(unclassified, "|") != strings.Join(want, "|") {
-		t.Errorf("unclassified = %v, want %v", unclassified, want)
+	wantEvents := []string{
+		"handleAgentOutboundMessage:26",
+		"handleAgentOutboundMessage:27",
+		"reboundProxyName:34",
+	}
+	if strings.Join(gotEvents, "|") != strings.Join(wantEvents, "|") {
+		t.Errorf("event publish sites = %v, want %v", gotEvents, wantEvents)
+	}
+
+	// Only uncalled methodValue and methodExpr selectors are unclassified;
+	// parenthesised (s.events.PublishUserMessage)(...) is NOT unclassified.
+	wantUnclassified := []string{
+		"fixture.go:methodValue (line 50)",
+		"fixture.go:methodExpr (line 55)",
+	}
+	if strings.Join(unclassified, "|") != strings.Join(wantUnclassified, "|") {
+		t.Errorf("unclassified = %v, want %v", unclassified, wantUnclassified)
 	}
 
 	expected := map[proxyCallKey]int{
 		{"fixture.go", "handleAgentOutboundMessage", "bp"}:  1,
+		{"fixture.go", "reboundProxyName", "bp"}:            1,
 		{"fixture.go", "PublishToGroup", "p"}:               1,
 		{"fixture.go", "publishToBroker", "nd.brokerProxy"}: 1,
 	}
 	errs := strings.Join(checkProxyCalls(proxies, expected), "\n")
 	for _, want := range []string{
-		// The alias inside a listed function is not hidden by the listed bp call.
-		`unclassified PublishUserMessage call at fixture.go:handleAgentOutboundMessage on receiver "pub" (lines [6])`,
+		// Rebinding bp to EventPublisher does not satisfy proxyExcluded for reboundProxyName.
+		`broker proxy call fixture.go:reboundProxyName on receiver "bp" is listed in proxyExcluded but was not found`,
+		// Unrelated type named "events" is reported as unclassified with its type.
+		`unclassified PublishUserMessage call at fixture.go:unrelatedNamedEvents on receiver "events" (type *hub.unrelatedType, lines [41])`,
 		// A second call on a listed receiver is counted, not collapsed.
-		`broker proxy call fixture.go:PublishToGroup on receiver "p" occurs 2 times (lines [11 12])`,
+		`broker proxy call fixture.go:PublishToGroup on receiver "p" occurs 2 times (lines [45 46])`,
 		// A listed call that is gone is reported.
 		`broker proxy call fixture.go:publishToBroker on receiver "nd.brokerProxy" is listed in proxyExcluded but was not found`,
 	} {
@@ -727,15 +1112,16 @@ func methodExpr() {
 			t.Errorf("checkProxyCalls errors missing %q; got:\n%s", want, errs)
 		}
 	}
-	if strings.Contains(errs, `receiver "bp"`) {
-		t.Errorf("the listed bp call must pass; got:\n%s", errs)
+	if strings.Contains(errs, `handleAgentOutboundMessage`) {
+		t.Errorf("the listed bp call in handleAgentOutboundMessage must pass; got:\n%s", errs)
 	}
 
 	// The real proxy calls pass exactly.
 	if errs := checkProxyCalls([]proxyCall{
-		{key: proxyCallKey{"fixture.go", "handleAgentOutboundMessage", "bp"}, line: 4},
-		{key: proxyCallKey{"fixture.go", "PublishToGroup", "p"}, line: 11},
-		{key: proxyCallKey{"fixture.go", "publishToBroker", "nd.brokerProxy"}, line: 30},
+		{key: proxyCallKey{"fixture.go", "handleAgentOutboundMessage", "bp"}, line: 24, isProxy: true, recvType: "*hub.MessageBrokerProxy"},
+		{key: proxyCallKey{"fixture.go", "reboundProxyName", "bp"}, line: 34, isProxy: true, recvType: "*hub.MessageBrokerProxy"},
+		{key: proxyCallKey{"fixture.go", "PublishToGroup", "p"}, line: 45, isProxy: true, recvType: "*hub.MessageBrokerProxy"},
+		{key: proxyCallKey{"fixture.go", "publishToBroker", "nd.brokerProxy"}, line: 60, isProxy: true, recvType: "*hub.MessageBrokerProxy"},
 	}, expected); len(errs) != 0 {
 		t.Errorf("an exact match must pass; got %v", errs)
 	}
