@@ -899,6 +899,15 @@ var principalContextSetterFiles = map[string]map[string]bool{
 		// user, so uploads are owned by, and ids are checked against, the
 		// sender, never the broker. The credential context stays the broker's.
 		"broker_inbound_sender.go": true,
+		// Trigger chat-history window read for a target agent recipient
+		// (resolveTriggerChatHistoryWindow; ptone/scion#10794): the recipient
+		// identity is built from the hub's own agent row with minted,
+		// ceiling-filtered scopes after masking the caller authz memo, and is
+		// substituted solely for authorizeConversationReadChecked and
+		// isConversationParticipant on the event's conversation. There is no
+		// credential record, and no standing memo is consulted on this read
+		// path (so withStandingMemo is not needed).
+		"chat_history_window.go": true,
 	},
 	"contextWithCredentialContext": {
 		"internal/principal/identity.go": true, "zz_alias_principal.go": true,
