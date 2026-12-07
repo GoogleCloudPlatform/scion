@@ -88,6 +88,7 @@
 - [project.app.upgrade](#projectappupgrade) — Plan or apply a Scion Application upgrade on a bound project (human-only; 404 while project.applications or project.template_bundles is off)
 - [project.app.rollback](#projectapprollback) — Plan or apply a Scion Application rollback from retained binding history (human-only; 404 while project.applications or project.template_bundles is off)
 - [project.app.detach](#projectappdetach) — Detach a Scion Application binding from a project, clearing managed_by on all app rows in one transaction (human-only; 404 while project.applications or project.template_bundles is off)
+- [project.app.sync](#projectappsync) — Plan or apply a workstation-local Scion Application re-snapshot from disk (human-only; workstation-only; 404 while project.applications or project.template_bundles is off)
 - [schedule.event.list](#scheduleeventlist) — List scheduled events or recurring schedules in a project
 - [schedule.event.read](#scheduleeventread) — Read a scheduled event, a recurring schedule or a schedule's run history
 - [schedule.event.create](#scheduleeventcreate) — Create a scheduled event or recurring schedule of any event type. A user access token needs scheduled_event:create and passes the event type's target checks
@@ -3953,6 +3954,48 @@
 
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestProjectApp_AllKindsGuardsAndDetach_AC8`
+
+---
+
+## project.app.sync
+
+**Domain:** project
+
+**Description:** Plan or apply a workstation-local Scion Application re-snapshot from disk (human-only; workstation-only; 404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/app/sync` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectApp_LocalSyncAndHostedRefusal_P85`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `project.app.sync`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** from_commit, from_digest
+- **After Fields:** to_commit, to_digest, hook_changed, bin_changed
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit event emitted immediately after CAS binding commit (matching project.import and project.app.upgrade).
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_LocalSyncAndHostedRefusal_P85`
 
 ---
 

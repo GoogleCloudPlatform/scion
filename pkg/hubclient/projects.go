@@ -66,6 +66,10 @@ type ProjectService interface {
 	// projectID (GET /api/v1/projects/{id}/app).
 	GetApp(ctx context.Context, projectID string) (*ProjectAppResponse, error)
 
+	// SyncApp re-snapshots a workstation-local (source_kind=local) Scion
+	// Application from disk (POST /api/v1/projects/{id}/app/sync).
+	SyncApp(ctx context.Context, projectID string, req *ProjectAppSyncRequest) (*ProjectAppSyncResponse, error)
+
 	// ListAgents returns agents in a project.
 	ListAgents(ctx context.Context, projectID string, opts *ListAgentsOptions) (*ListAgentsResponse, error)
 

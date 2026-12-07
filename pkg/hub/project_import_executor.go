@@ -355,9 +355,13 @@ func (s *Server) executeProjectImport(
 	// ── Step 9b: Bind Scion Application (inside the same rollback stack) ─
 	var createdBinding *store.ProjectAppBinding
 	if appInstall != nil && appInstall.Snapshot != nil {
+		sourceKind := appInstall.SourceKind
+		if sourceKind == "" {
+			sourceKind = store.AppSourceKindSCM
+		}
 		binding, bindErr := s.appBindingService().BindProject(ctx, &store.ProjectAppBinding{
 			ProjectID:      project.ID,
-			SourceKind:     store.AppSourceKindSCM,
+			SourceKind:     sourceKind,
 			SourceURL:      appInstall.SourceURL,
 			Ref:            appInstall.SourceRef,
 			Commit:         appInstall.SourceCommit,

@@ -150,6 +150,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		sourceCommit string
 		sanitizedURL string
 		sourceRef    string
+		appSrcKind   = store.AppSourceKindSCM
 		bundleSource = "upload"
 	)
 	defer func() {
@@ -206,57 +207,107 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Enforce remote import source policy via #1421 seam (S5, AC-S7).
-		if s.workstation {
-			if !config.IsRemoteURI(sourceURL) {
-				BadRequest(w, "sourceUrl must be a remote URI (http://, https://, or rclone)")
+		requestedAppSourceKind := ""
+		if req.Application != nil {
+			requestedAppSourceKind = strings.TrimSpace(req.Application.SourceKind)
+			if requestedAppSourceKind != "" &&
+				requestedAppSourceKind != store.AppSourceKindSCM &&
+				requestedAppSourceKind != store.AppSourceKindLocal {
+				ValidationError(w, "application.sourceKind must be \"scm\" or \"local\"",
+					map[string]interface{}{"field": "application.sourceKind"})
 				return
 			}
-		} else if s.refuseImportSource(w, sourceURL) {
-			return
 		}
 
-		fetched, fetchErr := s.fetchRemoteForImportWithResult(ctx, store.TemplateScopeProject, "", sourceURL)
-		if fetchErr != nil {
-			s.writeRemoteProjectImportFetchError(w, fetchErr)
-			return
-		}
-		fetchedDir = fetched.Path
-		sourceCommit = fetched.Commit
-		sanitizedURL = util.StripGitURLCredentials(sourceURL)
-		sourceRef = fetched.Ref
-		if sourceRef == "" {
-			sourceRef = appbinding.ExtractSourceRef(sanitizedURL)
-		}
-		bundleSource = sanitizeBundleSourceProvenance(sourceURL, sourceCommit)
+		isLocalAppBind := isAppBind &&
+			(requestedAppSourceKind == store.AppSourceKindLocal ||
+				(requestedAppSourceKind == "" && appbinding.IsLocalSourceRef(sourceURL)))
 
-		if isAppBind {
-			if sourceCommit == "" {
-				writeError(w, http.StatusUnprocessableEntity, ErrCodeAppSourceUnpinnable,
-					"application.bind requires an SCM source that resolves to a pinned commit SHA", nil)
+		if isLocalAppBind {
+			// Security control A6 / AC-7: source_kind=local is workstation-only.
+			if !s.workstation {
+				writeError(w, http.StatusForbidden, ErrCodeAppLocalSourceRefused,
+					"Local application sources (source_kind=local) are only supported on workstation Hubs", nil)
 				return
 			}
-			b, idx, readErr := projectbundle.ReadSourceDir(fetchedDir, projectbundle.DefaultSourceLimits())
+			localDir, localErr := appbinding.ResolveLocalSourceDir(sourceURL)
+			if localErr != nil {
+				ValidationError(w, localErr.Error(), map[string]interface{}{"field": "sourceUrl"})
+				return
+			}
+			b, idx, readErr := projectbundle.ReadSourceDir(localDir, projectbundle.DefaultSourceLimits())
 			if readErr != nil {
 				if writeBundleError(w, readErr) {
 					return
 				}
-				BadRequest(w, "Failed to read application source from remote repository")
+				BadRequest(w, "Failed to read application source from local directory")
+				return
+			}
+			if b.Manifest.Application == nil {
+				_ = b.Close()
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+					"Local source directory does not declare a v1alpha2 application section", nil)
 				return
 			}
 			bundle = b
 			sourceIdx = idx
 			hasSourceIdx = true
+			appSrcKind = store.AppSourceKindLocal
+			sanitizedURL = localDir
+			bundleSource = "local:" + escapeBundleControlChars(localDir)
 		} else {
-			b, readErr := projectbundle.ReadDir(fetchedDir, limits)
-			if readErr != nil {
-				if writeBundleError(w, readErr) {
+			// Enforce remote import source policy via #1421 seam (S5, AC-S7).
+			if s.workstation {
+				if !config.IsRemoteURI(sourceURL) {
+					BadRequest(w, "sourceUrl must be a remote URI (http://, https://, or rclone)")
 					return
 				}
-				BadRequest(w, "Failed to read bundle from remote source")
+			} else if s.refuseImportSource(w, sourceURL) {
 				return
 			}
-			bundle = b
+
+			fetched, fetchErr := s.fetchRemoteForImportWithResult(ctx, store.TemplateScopeProject, "", sourceURL)
+			if fetchErr != nil {
+				s.writeRemoteProjectImportFetchError(w, fetchErr)
+				return
+			}
+			fetchedDir = fetched.Path
+			sourceCommit = fetched.Commit
+			sanitizedURL = util.StripGitURLCredentials(sourceURL)
+			sourceRef = fetched.Ref
+			if sourceRef == "" {
+				sourceRef = appbinding.ExtractSourceRef(sanitizedURL)
+			}
+			bundleSource = sanitizeBundleSourceProvenance(sourceURL, sourceCommit)
+
+			if isAppBind {
+				if sourceCommit == "" {
+					writeError(w, http.StatusUnprocessableEntity, ErrCodeAppSourceUnpinnable,
+						"application.bind requires an SCM source that resolves to a pinned commit SHA", nil)
+					return
+				}
+				b, idx, readErr := projectbundle.ReadSourceDir(fetchedDir, projectbundle.DefaultSourceLimits())
+				if readErr != nil {
+					if writeBundleError(w, readErr) {
+						return
+					}
+					BadRequest(w, "Failed to read application source from remote repository")
+					return
+				}
+				bundle = b
+				sourceIdx = idx
+				hasSourceIdx = true
+			} else {
+				b, readErr := projectbundle.ReadDir(fetchedDir, limits)
+				if readErr != nil {
+					if writeBundleError(w, readErr) {
+						return
+					}
+					BadRequest(w, "Failed to read bundle from remote source")
+					return
+				}
+				bundle = b
+			}
 		}
 
 	case "multipart/form-data":
@@ -406,6 +457,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 		appInstall = &appInstallOptions{
 			ManagedBy:    store.ManagedByApp,
+			SourceKind:   appSrcKind,
 			Snapshot:     snapRes,
 			SourceURL:    sanitizedURL,
 			SourceRef:    sourceRef,

@@ -118,21 +118,28 @@ type ExportProjectBundleResult struct {
 	ContentType string
 }
 
+// ImportProjectAppOptions configures binding a Scion Application during import.
+type ImportProjectAppOptions struct {
+	Bind       bool   `json:"bind,omitempty"`
+	SourceKind string `json:"sourceKind,omitempty"`
+}
+
 // ImportProjectBundleRequest is the JSON request body (for sourceUrl) or
 // multipart request part (for file upload) for POST /api/v1/projects/import.
 type ImportProjectBundleRequest struct {
-	DryRun                       bool                    `json:"dryRun,omitempty"`
-	SourceURL                    string                  `json:"sourceUrl,omitempty"`
-	Name                         string                  `json:"name,omitempty"`
-	Slug                         string                  `json:"slug,omitempty"`
-	AsTemplate                   bool                    `json:"asTemplate,omitempty"`
-	GitRemote                    string                  `json:"gitRemote,omitempty"`
-	WorkspaceMode                string                  `json:"workspaceMode,omitempty"`
-	Selection                    *ProjectBundleSelection `json:"selection,omitempty"`
-	Resolutions                  map[string]string       `json:"resolutions,omitempty"`
-	AcknowledgeExecutableContent bool                    `json:"acknowledgeExecutableContent,omitempty"`
-	ExpectedDigest               string                  `json:"expectedDigest,omitempty"`
-	ExpectedSourceCommit         string                  `json:"expectedSourceCommit,omitempty"`
+	DryRun                       bool                     `json:"dryRun,omitempty"`
+	SourceURL                    string                   `json:"sourceUrl,omitempty"`
+	Name                         string                   `json:"name,omitempty"`
+	Slug                         string                   `json:"slug,omitempty"`
+	AsTemplate                   bool                     `json:"asTemplate,omitempty"`
+	GitRemote                    string                   `json:"gitRemote,omitempty"`
+	WorkspaceMode                string                   `json:"workspaceMode,omitempty"`
+	Selection                    *ProjectBundleSelection  `json:"selection,omitempty"`
+	Resolutions                  map[string]string        `json:"resolutions,omitempty"`
+	AcknowledgeExecutableContent bool                     `json:"acknowledgeExecutableContent,omitempty"`
+	ExpectedDigest               string                   `json:"expectedDigest,omitempty"`
+	ExpectedSourceCommit         string                   `json:"expectedSourceCommit,omitempty"`
+	Application                  *ImportProjectAppOptions `json:"application,omitempty"`
 }
 
 // ImportProjectBundleManifestSummary is the manifest summary in an import plan.
@@ -221,6 +228,7 @@ type ImportProjectBundleViolation struct {
 // ImportProjectBundlePlan is returned by POST /api/v1/projects/import when dryRun=true.
 type ImportProjectBundlePlan struct {
 	Digest           string                               `json:"digest"`
+	SnapshotDigest   string                               `json:"snapshotDigest,omitempty"`
 	SourceCommit     string                               `json:"sourceCommit,omitempty"`
 	Name             string                               `json:"name"`
 	Slug             string                               `json:"slug"`
@@ -239,11 +247,13 @@ type ImportProjectBundlePlan struct {
 
 // ImportProjectBundleResponse is returned on 201 Created for a real import.
 type ImportProjectBundleResponse struct {
-	Project      *Project                           `json:"project"`
-	Digest       string                             `json:"digest"`
-	SourceCommit string                             `json:"sourceCommit,omitempty"`
-	Checklist    []ImportProjectBundleChecklistItem `json:"checklist,omitempty"`
-	Warnings     []string                           `json:"warnings,omitempty"`
+	Project        *Project                           `json:"project"`
+	Digest         string                             `json:"digest"`
+	SnapshotDigest string                             `json:"snapshotDigest,omitempty"`
+	SourceCommit   string                             `json:"sourceCommit,omitempty"`
+	AppBinding     *ProjectAppBinding                 `json:"appBinding,omitempty"`
+	Checklist      []ImportProjectBundleChecklistItem `json:"checklist,omitempty"`
+	Warnings       []string                           `json:"warnings,omitempty"`
 }
 
 // ImportProjectBundleChecklistResponse is returned by GET /api/v1/projects/{id}/import-checklist.

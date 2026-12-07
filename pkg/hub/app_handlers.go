@@ -52,12 +52,18 @@ const (
 	// ErrCodeAppApplyIncomplete is returned (409) when an agent create/start is
 	// attempted while a project's app binding apply_state != ok.
 	ErrCodeAppApplyIncomplete = "app_apply_incomplete"
+
+	// ErrCodeAppLocalSourceRefused is returned (403) when a source_kind=local
+	// application install, upgrade, or sync is attempted on a hosted Hub
+	// (design-app.md §4.10 A6, AC-7).
+	ErrCodeAppLocalSourceRefused = "app_local_source_refused"
 )
 
 // appInstallOptions carries application-binding inputs from handleProjectImport
 // into executeProjectImport when req.Application.Bind is true.
 type appInstallOptions struct {
 	ManagedBy    string
+	SourceKind   string
 	Snapshot     *appsnapshot.BuildResult
 	SourceURL    string // sanitized
 	SourceRef    string
@@ -128,6 +134,9 @@ func (s *Server) handleProjectApp(w http.ResponseWriter, r *http.Request, projec
 		return
 	case "detach":
 		s.handleProjectAppDetach(w, r, projectID)
+		return
+	case "sync":
+		s.handleProjectAppSync(w, r, projectID)
 		return
 	default:
 		NotFound(w, "route")

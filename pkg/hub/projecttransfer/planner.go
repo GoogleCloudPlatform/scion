@@ -73,7 +73,8 @@ type TargetFacts struct {
 // ApplicationImportOptions configures binding a Scion Application during
 // POST /api/v1/projects/import (ptone/scion#11027).
 type ApplicationImportOptions struct {
-	Bind bool `json:"bind,omitempty"`
+	Bind       bool   `json:"bind,omitempty"`
+	SourceKind string `json:"sourceKind,omitempty"`
 }
 
 // PlannedApplication summarizes the bound Scion Application in an ImportPlan.

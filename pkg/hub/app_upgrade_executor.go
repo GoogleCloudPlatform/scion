@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
@@ -77,9 +78,20 @@ type ProjectAppDetachRequest struct {
 	ExpectedRevision int64 `json:"expectedRevision,omitempty"`
 }
 
-// ProjectAppUpgradeResponse is the JSON response for upgrade and rollback.
+// ProjectAppSyncRequest is the JSON request body for
+// POST /api/v1/projects/{id}/app/sync (workstation editable mode, P8.5).
+type ProjectAppSyncRequest struct {
+	DryRun                       bool              `json:"dryRun,omitempty"`
+	ExpectedRevision             int64             `json:"expectedRevision,omitempty"`
+	ExpectedDigest               string            `json:"expectedDigest,omitempty"`
+	AcknowledgeExecutableContent bool              `json:"acknowledgeExecutableContent,omitempty"`
+	Resolutions                  map[string]string `json:"resolutions,omitempty"`
+}
+
+// ProjectAppUpgradeResponse is the JSON response for upgrade, rollback, and sync.
 type ProjectAppUpgradeResponse struct {
 	DryRun         bool                         `json:"dryRun,omitempty"`
+	Unchanged      bool                         `json:"unchanged,omitempty"`
 	SnapshotDigest string                       `json:"snapshotDigest"`
 	SourceCommit   string                       `json:"sourceCommit,omitempty"`
 	Plan           *projecttransfer.UpgradePlan `json:"plan"`
@@ -177,6 +189,16 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	if binding.SourceKind == store.AppSourceKindLocal {
+		if !s.workstation {
+			writeError(w, http.StatusForbidden, ErrCodeAppLocalSourceRefused,
+				"Local application sources (source_kind=local) are only supported on workstation Hubs", nil)
+			return
+		}
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeAppSourceUnpinnable,
+			"Local application bindings are updated via /app/sync (scion project app sync)", nil)
+		return
+	}
 	if binding.SourceKind == store.AppSourceKindUpload || strings.TrimSpace(binding.SourceURL) == "" {
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeAppSourceUnpinnable,
 			"Uploaded application bindings have no live upgrade source", nil)
@@ -334,7 +356,169 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 	nextBinding.DefaultsDigest = projecttransfer.ComputeDefaultsDigest(newBundle.Manifest)
 
 	s.executeAppUpgrade(w, ctx, project, userIdent.ID(), binding, &nextBinding,
-		req.ExpectedRevision, oldBundle, oldIdx, newBundle, newIdx, plan, false)
+		req.ExpectedRevision, oldBundle, oldIdx, newBundle, newIdx, plan, "project.app.upgrade")
+}
+
+// handleProjectAppSync serves POST /api/v1/projects/{id}/app/sync.
+// Re-snapshots a workstation-local (source_kind=local) application directory
+// from disk into a new immutable read-only snapshot and applies updates through
+// the standard upgrade/re-apply path (design-app.md §8 P8.5, §4.10 A2/A6, AC-7).
+func (s *Server) handleProjectAppSync(w http.ResponseWriter, r *http.Request, projectID string) {
+	project, userIdent, binding, ok := s.authorizeProjectAppWrite(w, r, projectID)
+	if !ok {
+		return
+	}
+	if !s.workstation {
+		writeError(w, http.StatusForbidden, ErrCodeAppLocalSourceRefused,
+			"Local application sync (source_kind=local) is only supported on workstation Hubs", nil)
+		return
+	}
+	if binding.SourceKind != store.AppSourceKindLocal {
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+			"Only local (source_kind=local) application bindings can be synced from disk", nil)
+		return
+	}
+
+	var req ProjectAppSyncRequest
+	if !decodeStrictJSONBody(w, r, true, &req) {
+		return
+	}
+
+	localDir, localErr := appbinding.ResolveLocalSourceDir(binding.SourceURL)
+	if localErr != nil {
+		ValidationError(w, localErr.Error(), map[string]interface{}{"field": "sourceUrl"})
+		return
+	}
+
+	newBundle, newIdx, readErr := projectbundle.ReadSourceDir(localDir, projectbundle.DefaultSourceLimits())
+	if readErr != nil {
+		if writeBundleError(w, readErr) {
+			return
+		}
+		BadRequest(w, "Failed to read application source from local directory")
+		return
+	}
+	defer func() { _ = newBundle.Close() }()
+
+	if newBundle.Manifest.Application == nil {
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+			"Local source directory does not declare a v1alpha2 application section", nil)
+		return
+	}
+
+	newSnap, snapErr := s.appBindingService().PlanSnapshot(newBundle, newIdx)
+	if snapErr != nil {
+		slog.Error("app sync: failed to plan target snapshot", "project_id", project.ID, "error", snapErr)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build target snapshot", nil)
+		return
+	}
+
+	ctx := r.Context()
+	oldBundle, oldIdx, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
+	if err != nil {
+		slog.Error("app sync: failed to load current snapshot", "project_id", project.ID, "digest", binding.Digest, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to load current application snapshot", nil)
+		return
+	}
+	defer oldCleanup()
+
+	fromRef := projecttransfer.SnapshotRef{
+		Digest:  binding.Digest,
+		Commit:  binding.Commit,
+		Version: binding.Version,
+	}
+	toRef := projecttransfer.SnapshotRef{
+		Digest:  newSnap.Digest,
+		Version: newBundle.Manifest.Metadata.Version,
+	}
+
+	facts, err := s.buildUpgradeFacts(ctx, project, fromRef, toRef, req.Resolutions, newSnap.BinaryPaths)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	plan, err := projecttransfer.PlanUpgrade(oldBundle, oldIdx, newBundle, newIdx, facts)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	s.validateUpgradeImportPlan(ctx, newBundle, plan)
+	if writeUpgradePlanViolations(w, plan) {
+		return
+	}
+
+	unchanged := newSnap.Digest == binding.Digest && binding.ApplyState == store.AppApplyStateOK
+
+	if req.DryRun {
+		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
+			DryRun:         true,
+			Unchanged:      unchanged,
+			SnapshotDigest: newSnap.Digest,
+			Plan:           plan,
+		})
+		return
+	}
+
+	if req.ExpectedRevision <= 0 {
+		ValidationError(w, "expectedRevision is required for non-dryRun sync", map[string]interface{}{"field": "expectedRevision"})
+		return
+	}
+	if strings.TrimSpace(req.ExpectedDigest) == "" {
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+			"expectedDigest is required for non-dryRun sync", map[string]interface{}{"field": "expectedDigest"})
+		return
+	}
+	if req.ExpectedDigest != newSnap.Digest {
+		writeError(w, http.StatusConflict, projectbundle.ErrCodeIntegrityMismatch,
+			"Target snapshot digest does not match expectedDigest",
+			map[string]interface{}{
+				"expectedDigest": escapeBundleControlChars(req.ExpectedDigest),
+				"actualDigest":   newSnap.Digest,
+			})
+		return
+	}
+
+	if unchanged {
+		if req.ExpectedRevision != binding.Revision {
+			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
+				"Concurrent application modification detected. Refresh and retry.", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
+			DryRun:         false,
+			Unchanged:      true,
+			SnapshotDigest: binding.Digest,
+			Plan:           plan,
+			Binding:        binding,
+		})
+		return
+	}
+
+	if !s.validateUpgradeApplyPreconditions(w, ctx, project, plan, req.AcknowledgeExecutableContent) {
+		return
+	}
+
+	if err := s.appBindingService().PersistSnapshot(ctx, newBundle, newSnap, localDir, ""); err != nil {
+		slog.Error("app sync: failed to store target snapshot", "project_id", project.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to store target application snapshot", nil)
+		return
+	}
+
+	nextBinding := *binding
+	nextBinding.SourceKind = store.AppSourceKindLocal
+	nextBinding.SourceURL = localDir
+	nextBinding.Ref = ""
+	nextBinding.Commit = ""
+	nextBinding.Digest = newSnap.Digest
+	nextBinding.Name = newBundle.Manifest.Metadata.Name
+	nextBinding.Version = newBundle.Manifest.Metadata.Version
+	nextBinding.MountName = newBundle.Manifest.Application.EffectiveMountName(newBundle.Manifest.Metadata.Name)
+	nextBinding.PathOnPATH = newBundle.Manifest.Application.PathEnabled()
+	nextBinding.DefaultsDigest = projecttransfer.ComputeDefaultsDigest(newBundle.Manifest)
+
+	s.executeAppUpgrade(w, ctx, project, userIdent.ID(), binding, &nextBinding,
+		req.ExpectedRevision, oldBundle, oldIdx, newBundle, newIdx, plan, "project.app.sync")
 }
 
 // handleProjectAppRollback serves POST /api/v1/projects/{id}/app/rollback.
@@ -470,7 +654,7 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 	nextBinding.DefaultsDigest = projecttransfer.ComputeDefaultsDigest(targetBundle.Manifest)
 
 	s.executeAppUpgrade(w, ctx, project, userIdent.ID(), binding, &nextBinding,
-		req.ExpectedRevision, oldBundle, oldIdx, targetBundle, targetIdx, plan, true)
+		req.ExpectedRevision, oldBundle, oldIdx, targetBundle, targetIdx, plan, "project.app.rollback")
 }
 
 // handleProjectAppDetach serves POST /api/v1/projects/{id}/app/detach.
@@ -776,7 +960,7 @@ func (s *Server) executeAppUpgrade(
 	targetBundle *projectbundle.Bundle,
 	targetIdx projectbundle.Index,
 	plan *projecttransfer.UpgradePlan,
-	isRollback bool,
+	eventName string,
 ) {
 	// CAS #1: transition apply_state -> applying on expectedRevision.
 	applying := *oldBinding
@@ -857,9 +1041,8 @@ func (s *Server) executeAppUpgrade(
 		return
 	}
 
-	eventName := "project.app.upgrade"
-	if isRollback {
-		eventName = "project.app.rollback"
+	if eventName == "" {
+		eventName = "project.app.upgrade"
 	}
 	hookChanged, binChanged := execChangeFlags(plan.ExecutableChanges)
 	slog.InfoContext(ctx, "audit: "+eventName,
