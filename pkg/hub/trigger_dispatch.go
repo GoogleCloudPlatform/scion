@@ -569,7 +569,7 @@ func sanitizeTriggerFireError(ctx context.Context, action FireAction, req hubfir
 		execReasonMissingDeliveryID:
 		return raw
 	}
-	if req.ActionType == "dispatch_agent" && rawErr != nil {
+	if trigger.ActionIsDispatchClass(store.TriggerAction{Type: req.ActionType, Payload: req.Payload}) && rawErr != nil {
 		var missingEnv *HeadlessMissingEnvError
 		var blocked *scheduleBlockedAgentError
 		if errors.As(rawErr, &missingEnv) || errors.As(rawErr, &blocked) {

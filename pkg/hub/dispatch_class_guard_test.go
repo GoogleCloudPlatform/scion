@@ -15,7 +15,9 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -28,6 +30,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -60,7 +63,7 @@ var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	{file: "pkg/hub/handlers_trigger_render.go", fn: "(*Server).renderTrigger"}:      "decodes DispatchAgentEventPayload for dry-run template render",
 	{file: "pkg/hub/trigger_response.go", fn: "buildTriggerActionSpec"}:              "decodes DispatchAgentEventPayload into API TriggerActionSpec",
 	{file: "pkg/hub/trigger_metrics.go", fn: "normalizeTriggerActionLabel"}:          "normalizes Prometheus action_type metric label cardinality",
-	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:            "presentation/error-text: sanitizes raw fire error text per action type",
+	{file: "pkg/hub/trigger_dispatch.go", fn: "sanitizeTriggerFireError"}:            "presentation/error-text: fallback generic error text switch per action type (HeadlessMissingEnvError/scheduleBlockedAgentError passthrough uses trigger.ActionIsDispatchClass)",
 	{file: "pkg/hub/firecore_action.go", fn: "fireAuthorityRefusalText"}:             "formats scheduled-event refusal text for dispatch_agent schedules",
 
 	// Scheduled events & schedules (separate feature's eventType values, not trigger actions).
@@ -494,6 +497,90 @@ func TestActionSpecIsDispatchClass_ParityWithTriggerActionIsDispatchClass(t *tes
 			assert.Equal(t, tc.want, gotSpec, "actionSpecIsDispatchClass mismatch")
 			assert.Equal(t, tc.want, gotStored, "trigger.ActionIsDispatchClass mismatch")
 			assert.Equal(t, gotSpec, gotStored, "parity mismatch between actionSpecIsDispatchClass and trigger.ActionIsDispatchClass")
+		})
+	}
+}
+
+func TestSanitizeTriggerFireError_DispatchClassPassthrough(t *testing.T) {
+	ctx := context.Background()
+	missingEnvErr := &HeadlessMissingEnvError{Count: 2}
+	blockedErr := &scheduleBlockedAgentError{msg: "agent worker is in error state; delete it to unblock"}
+	otherErr := errors.New("broker HTTP 500 internal detail")
+
+	startPayload, err := json.Marshal(MessageEventPayload{
+		AgentName: "worker",
+		Message:   "hello",
+		Offline:   MessageOfflineStart,
+		Template:  "triage-worker",
+	})
+	require.NoError(t, err)
+	queuePayload, err := json.Marshal(MessageEventPayload{
+		AgentName: "worker",
+		Message:   "hello",
+		Offline:   MessageOfflineQueue,
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name       string
+		actionType string
+		payload    string
+		rawErr     error
+		want       string
+	}{
+		{
+			name:       "dispatch_agent_missing_env_passes_through",
+			actionType: store.TriggerActionDispatchAgent,
+			payload:    `{"template":"triage-worker"}`,
+			rawErr:     missingEnvErr,
+			want:       missingEnvErr.Error(),
+		},
+		{
+			name:       "dispatch_agent_blocked_passes_through",
+			actionType: store.TriggerActionDispatchAgent,
+			payload:    `{"template":"triage-worker"}`,
+			rawErr:     blockedErr,
+			want:       blockedErr.Error(),
+		},
+		{
+			name:       "message_offline_start_missing_env_passes_through",
+			actionType: store.TriggerActionMessage,
+			payload:    string(startPayload),
+			rawErr:     missingEnvErr,
+			want:       missingEnvErr.Error(),
+		},
+		{
+			name:       "message_offline_start_blocked_passes_through",
+			actionType: store.TriggerActionMessage,
+			payload:    string(startPayload),
+			rawErr:     blockedErr,
+			want:       blockedErr.Error(),
+		},
+		{
+			name:       "message_offline_queue_missing_env_maps_generic",
+			actionType: store.TriggerActionMessage,
+			payload:    string(queuePayload),
+			rawErr:     missingEnvErr,
+			want:       "message delivery failed",
+		},
+		{
+			name:       "message_offline_start_other_error_maps_generic",
+			actionType: store.TriggerActionMessage,
+			payload:    string(startPayload),
+			rawErr:     otherErr,
+			want:       "message delivery failed",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := hubfire.FireRequest{
+				ProjectID:  "proj-1",
+				ActionType: tc.actionType,
+				Payload:    tc.payload,
+			}
+			got := sanitizeTriggerFireError(ctx, nil, req, hubfire.FireStatusFailed, tc.rawErr.Error(), tc.rawErr)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

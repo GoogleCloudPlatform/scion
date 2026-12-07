@@ -17,9 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -1642,9 +1644,15 @@ func TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDeliver
 		userCtx := f.userAuth(t, f.sched.creator)
 		ep := f.createEndpoint(t, userCtx, "offline-start-r5-authz-ep")
 
-		// Create a non-owner author who has trigger + agent.create + agent.message
-		// at authoring time, then revoke agent.message before firing after target
-		// replacement so authorizeMessageFire refuses the slug-resolved agent.
+		// Create a non-owner author with TWO project role bindings:
+		//   1) baseRole: project admission + trigger/agent authoring + agent.create
+		//   2) msgRole:  agent.message only
+		// Deleting only the agent.message binding keeps project admission AND
+		// agent.create intact so resolveRecordedAuthority succeeds, Authorize
+		// enters the C3(b) slug re-resolve to replacement, and authorizeMessageFire
+		// refuses the fire (whereas bypassing slug re-resolve would fall through
+		// to authorizeOfflineStart and succeed because authorUser still has
+		// agent.create).
 		authorUser := &store.User{
 			ID:          api.NewUUID(),
 			Email:       "r5-authz-author@example.com",
@@ -1654,9 +1662,9 @@ func TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDeliver
 			Created:     time.Now().UTC(),
 		}
 		require.NoError(t, f.sched.store.CreateUser(ctx, authorUser))
-		authorRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		baseRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
 			ID:        api.NewUUID(),
-			Name:      "r5-author-role-" + api.NewUUID()[:8],
+			Name:      "r5-author-base-role-" + api.NewUUID()[:8],
 			ScopeType: store.RoleScopeProject,
 			Permissions: []string{
 				"project.read",
@@ -1665,13 +1673,28 @@ func TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDeliver
 				"trigger.create",
 				"agent.read",
 				"agent.create",
-				"agent.message",
 			},
 		})
 		require.NoError(t, err)
-		binding, err := f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		_, err = f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
 			ID:               api.NewUUID(),
-			RoleDefinitionID: authorRole.ID,
+			RoleDefinitionID: baseRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      authorUser.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.sched.proj.ID,
+		})
+		require.NoError(t, err)
+		msgRole, err := f.sched.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID:          api.NewUUID(),
+			Name:        "r5-author-msg-role-" + api.NewUUID()[:8],
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{"agent.message"},
+		})
+		require.NoError(t, err)
+		msgBinding, err := f.sched.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               api.NewUUID(),
+			RoleDefinitionID: msgRole.ID,
 			PrincipalType:    store.RoleBindingPrincipalUser,
 			PrincipalID:      authorUser.ID,
 			ScopeType:        store.RoleScopeProject,
@@ -1710,8 +1733,15 @@ func TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDeliver
 		}, 5*time.Second, 10*time.Millisecond)
 		replacement := seedOfflineStartTargetAgent(t, f, slug, state.PhaseRunning)
 
-		// Revoke the author's role binding so authorizeMessageFire denies sending to replacement.
-		require.NoError(t, f.sched.store.DeleteRoleBinding(ctx, binding.ID))
+		// Revoke ONLY agent.message (keeping project admission and agent.create)
+		// so resolveRecordedAuthority passes and authorizeMessageFire denies
+		// sending to the slug-resolved replacement agent.
+		require.NoError(t, f.sched.store.DeleteRoleBinding(ctx, msgBinding.ID))
+
+		var logBuf r5LockedLogBuffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 		f.client.mu.Lock()
 		beforeCreates := len(f.client.calls)
@@ -1730,7 +1760,32 @@ func TestTriggerOfflineStart_Oracle_R5_DeletedIDBoundTargetStartsOnceThenDeliver
 		require.Len(t, fires, 1)
 		assert.Equal(t, store.TriggerFireStatusRefused, fires[0].Status,
 			"slug re-resolve must run authorizeMessageFire on replacement agent %s and refuse revoked author", replacement.ID)
+		assert.Equal(t, errScheduledMessageRefused.Error(), fires[0].Error)
+		logs := logBuf.String()
+		assert.Contains(t, logs, "Scheduler: scheduled message refused at fire time",
+			"refusal must originate from authorizeMessageFire inside messageAction.Authorize")
+		assert.Contains(t, logs, "agent_id="+replacement.ID,
+			"authorizeMessageFire refusal must target the slug-resolved replacement agent")
+		assert.NotContains(t, logs, "lacks admission to the project",
+			"authorUser must retain project admission so resolveRecordedAuthority does not short-circuit")
 	})
+}
+
+type r5LockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *r5LockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *r5LockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // TestTriggerOfflineStart_Oracle_C5_AgentRoleSourceAndAuditParity verifies C5:
