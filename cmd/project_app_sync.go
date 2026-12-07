@@ -321,6 +321,7 @@ type appSyncWatchTimer interface {
 type appSyncWatchClock interface {
 	NewTicker(d time.Duration) (ch <-chan time.Time, stop func())
 	NewTimer(d time.Duration) appSyncWatchTimer
+	PollDone()
 }
 
 type realAppSyncWatchClock struct{}
@@ -333,6 +334,8 @@ func (realAppSyncWatchClock) NewTicker(d time.Duration) (<-chan time.Time, func(
 func (realAppSyncWatchClock) NewTimer(d time.Duration) appSyncWatchTimer {
 	return &realAppSyncWatchTimer{t: time.NewTimer(d)}
 }
+
+func (realAppSyncWatchClock) PollDone() {}
 
 type realAppSyncWatchTimer struct {
 	t *time.Timer
@@ -430,16 +433,13 @@ func watchLocalAppDirWithClock(
 		case <-ctx.Done():
 			return nil
 		case <-pollCh:
-			fp, fpErr := fingerprintLocalAppDir(dir)
-			if fpErr != nil {
-				// Directory may be momentarily unavailable during atomic editor saves;
-				// skip this tick and retry on the next poll.
-				continue
-			}
-			if fp != lastFP {
+			if fp, fpErr := fingerprintLocalAppDir(dir); fpErr == nil && fp != lastFP {
 				lastFP = fp
 				resetDebounce()
 			}
+			// If fpErr != nil, directory may be momentarily unavailable during atomic
+			// editor saves; skip this tick and retry on the next poll.
+			clock.PollDone()
 		case <-debounceCh:
 			debounceCh = nil
 			if !dirty {

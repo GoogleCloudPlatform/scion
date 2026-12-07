@@ -252,6 +252,7 @@ func TestRunProjectAppSyncOnce_UnchangedTextAndJSON(t *testing.T) {
 
 type fakeAppSyncWatchClock struct {
 	tickCh         chan time.Time
+	pollDone       chan struct{}
 	tickerCreated  chan time.Duration
 	tickerStopped  chan struct{}
 	debounceCh     chan time.Time
@@ -262,6 +263,7 @@ type fakeAppSyncWatchClock struct {
 func newFakeAppSyncWatchClock() *fakeAppSyncWatchClock {
 	return &fakeAppSyncWatchClock{
 		tickCh:         make(chan time.Time),
+		pollDone:       make(chan struct{}, 1),
 		tickerCreated:  make(chan time.Duration, 1),
 		tickerStopped:  make(chan struct{}, 1),
 		debounceCh:     make(chan time.Time),
@@ -283,6 +285,10 @@ func (c *fakeAppSyncWatchClock) NewTicker(d time.Duration) (<-chan time.Time, fu
 func (c *fakeAppSyncWatchClock) NewTimer(d time.Duration) appSyncWatchTimer {
 	c.debounceResets <- d
 	return &fakeAppSyncWatchTimer{clock: c}
+}
+
+func (c *fakeAppSyncWatchClock) PollDone() {
+	c.pollDone <- struct{}{}
 }
 
 type fakeAppSyncWatchTimer struct {
@@ -308,6 +314,11 @@ func (c *fakeAppSyncWatchClock) tick(t *testing.T) {
 	case c.tickCh <- time.Now():
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out sending poll tick")
+	}
+	select {
+	case <-c.pollDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for poll completion")
 	}
 }
 
@@ -376,8 +387,6 @@ func TestWatchLocalAppDir_DebounceIgnoresGitAndCancelsCleanly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("git-noise"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Two synchronous ticks ensure the first poll completed before assertions.
-	clock.tick(t)
 	clock.tick(t)
 	select {
 	case d := <-clock.debounceResets:
@@ -417,7 +426,6 @@ func TestWatchLocalAppDir_DebounceIgnoresGitAndCancelsCleanly(t *testing.T) {
 	}
 
 	// Confirm no extra duplicate sync is scheduled from the burst.
-	clock.tick(t)
 	clock.tick(t)
 	select {
 	case d := <-clock.debounceResets:
@@ -492,7 +500,7 @@ func TestWatchLocalAppDir_RealClockSmoke(t *testing.T) {
 	// Write with a retry ticker so the test does not race against the watcher's
 	// initial directory fingerprint on a slow runner.
 	deadline := time.After(5 * time.Second)
-	retry := time.NewTicker(50 * time.Millisecond)
+	retry := time.NewTicker(100 * time.Millisecond)
 	defer retry.Stop()
 	for attempt := 1; ; attempt++ {
 		if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte(strings.Repeat("y", attempt)), 0o644); err != nil {
