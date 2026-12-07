@@ -67,6 +67,7 @@ var windowsAllowed = map[string]bool{
 	"conversation.unarchive":    true,
 	"conversation.get":          true,
 	"conversation.get-message":  true,
+	"conversation.link":         true,
 	"conversation.set-default":  true,
 	"conversation.participants": true,
 	"conversation.join":         true,
