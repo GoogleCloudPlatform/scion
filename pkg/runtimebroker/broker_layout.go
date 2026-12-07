@@ -258,25 +258,25 @@ func brokerLayoutRefusal(findings []brokerlayout.Finding, repairDisabled bool) *
 	}
 
 	if hasPerm {
-		msg := "broker state directories are group or world writable; run scion doctor on the broker host"
+		msg := launchFailureText[api.LaunchCodePrivateStatePermissions]
 		if repairDisabled {
 			msg = fmt.Sprintf("broker state directories are group or world writable; automatic repair is disabled on this hub (experiment %s); run scion doctor on the broker host", experiments.BrokerLayoutRepair)
 		}
 		return &startContextError{
 			Status:  http.StatusPreconditionFailed,
-			Code:    "private_state_permissions",
+			Code:    api.LaunchCodePrivateStatePermissions,
 			Message: msg,
 			Details: map[string]interface{}{"experiment": experiments.BrokerLayoutRepair},
 		}
 	}
 
-	msg := "the project directory on this broker uses a retired layout; run scion doctor on the broker host"
+	msg := launchFailureText[api.LaunchCodeRetiredProjectLayout]
 	if repairDisabled {
 		msg = fmt.Sprintf("the project directory on this broker uses a retired layout; automatic repair is disabled on this hub (experiment %s); run scion doctor on the broker host", experiments.BrokerLayoutRepair)
 	}
 	return &startContextError{
 		Status:  http.StatusPreconditionFailed,
-		Code:    "retired_project_layout",
+		Code:    api.LaunchCodeRetiredProjectLayout,
 		Message: msg,
 		Details: map[string]interface{}{"experiment": experiments.BrokerLayoutRepair},
 	}

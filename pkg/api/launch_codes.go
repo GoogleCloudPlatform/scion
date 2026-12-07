@@ -210,4 +210,10 @@ const (
 	// LaunchCodeAppCacheFull: the broker-local application snapshot cache
 	// cannot fit the requested snapshot after evicting all unleased entries.
 	LaunchCodeAppCacheFull = "app_cache_full"
+	// LaunchCodeRetiredProjectLayout: the project directory on the runtime
+	// broker still holds a retired regular-file .scion marker (ptone/scion#11151).
+	LaunchCodeRetiredProjectLayout = "retired_project_layout"
+	// LaunchCodePrivateStatePermissions: broker private-state directories are
+	// group- or world-writable and fail scionfs.PolicyPrivateState (ptone/scion#11152).
+	LaunchCodePrivateStatePermissions = "private_state_permissions"
 )

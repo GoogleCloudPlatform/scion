@@ -15,6 +15,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -352,8 +353,10 @@ func TestFindProjectRoot_HubContextNoScion_Disabled(t *testing.T) {
 }
 
 func TestFindProjectRoot_MarkerWithHubFallback(t *testing.T) {
-	// When a .scion marker file exists but the external project-configs path
-	// doesn't, and hub context is available, FindProjectRoot should succeed.
+	// A retired regular-file .scion marker must fail fast even in hub context:
+	// FindProjectRoot returns ("", false) and ResolveProjectPath/RequireProjectPath
+	// return ErrRetiredProjectMarker rather than falling back to the synthetic
+	// hub-context path (which applies to the not-found case only).
 	tmpDir := t.TempDir()
 
 	origWd, _ := os.Getwd()
@@ -364,8 +367,7 @@ func TestFindProjectRoot_MarkerWithHubFallback(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("SCION_HUB_ENDPOINT", "http://hub.example.com")
 
-	// Write a regular .scion file (ignored now that markers are retired; hub context
-	// still falls back to the synthetic workspace .scion path).
+	// Write a regular .scion file (retired project marker).
 	_ = os.WriteFile(filepath.Join(tmpDir, ".scion"), []byte("project-id: test-project-id-1234\nproject-slug: test-project\n"), 0644)
 
 	if err := os.Chdir(tmpDir); err != nil {
@@ -373,15 +375,14 @@ func TestFindProjectRoot_MarkerWithHubFallback(t *testing.T) {
 	}
 
 	got, found := FindProjectRoot()
-	if !found {
-		t.Fatal("expected FindProjectRoot to succeed with marker + hub context")
+	if found || got != "" {
+		t.Fatalf("FindProjectRoot() = (%q, %v), want (\"\", false) on retired marker even in hub context", got, found)
 	}
-
-	// External project path doesn't exist on this filesystem, so with hub
-	// context we should fall back to the synthetic workspace .scion path.
-	expectedPath := filepath.Join(tmpDir, ".scion")
-	if got != expectedPath {
-		t.Errorf("FindProjectRoot() = %q, want %q", got, expectedPath)
+	if _, _, err := ResolveProjectPath(""); !errors.Is(err, ErrRetiredProjectMarker) {
+		t.Fatalf("ResolveProjectPath(\"\") = %v, want ErrRetiredProjectMarker", err)
+	}
+	if _, _, err := RequireProjectPath(""); !errors.Is(err, ErrRetiredProjectMarker) {
+		t.Fatalf("RequireProjectPath(\"\") = %v, want ErrRetiredProjectMarker", err)
 	}
 }
 

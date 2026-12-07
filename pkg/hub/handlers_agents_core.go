@@ -7891,6 +7891,14 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 		// host-networking metadata policy). The broker's text is fixed or
 		// bounded public text, never a host path or raw runtime error.
 	case se.StatusCode == http.StatusPreconditionFailed && code == api.BrokerErrCodeUnsupportedCapability:
+	case se.StatusCode == http.StatusPreconditionFailed &&
+		(code == api.LaunchCodePrivateStatePermissions || code == api.LaunchCodeRetiredProjectLayout):
+		// Broker on-disk layout refusal (ptone/scion#11151, ptone/scion#11152).
+		// Relay only known path-free messages and the allowlisted
+		// details.experiment key so host paths or internal broker markers never
+		// leak to clients.
+		writeError(w, se.StatusCode, code, brokerLayoutRefusalMessage(code, se.brokerErrorMessage()), brokerLayoutClientDetails(se.brokerErrorDetails()))
+		return true
 	case se.StatusCode == http.StatusUnprocessableEntity && code == harnessConfigUnusableErrorCode:
 	case se.StatusCode == http.StatusUnprocessableEntity && code == storageMigrationRequiredErrorCode:
 	case se.StatusCode == http.StatusUnprocessableEntity && code == api.BrokerErrCodeGitConfigRefused:
@@ -7975,6 +7983,42 @@ func skillResolutionClientDetails(details map[string]interface{}) map[string]int
 		}
 	}
 	return out
+}
+
+// brokerLayoutRefusalMessage returns msg when it is one of the Runtime Broker's
+// known path-free refusal texts for a layout refusal code
+// (private_state_permissions or retired_project_layout), and the fixed default
+// text for code otherwise. This guarantees no host path can leak through the
+// Hub even from an unexpected or older broker message.
+func brokerLayoutRefusalMessage(code, msg string) string {
+	switch code {
+	case api.LaunchCodePrivateStatePermissions:
+		const defaultMsg = "broker state directories are group or world writable; run scion doctor on the broker host"
+		disabledMsg := fmt.Sprintf("broker state directories are group or world writable; automatic repair is disabled on this hub (experiment %s); run scion doctor on the broker host", experiments.BrokerLayoutRepair)
+		if msg == defaultMsg || msg == disabledMsg {
+			return msg
+		}
+		return defaultMsg
+	case api.LaunchCodeRetiredProjectLayout:
+		const defaultMsg = "the project directory on this broker uses a retired layout; run scion doctor on the broker host"
+		disabledMsg := fmt.Sprintf("the project directory on this broker uses a retired layout; automatic repair is disabled on this hub (experiment %s); run scion doctor on the broker host", experiments.BrokerLayoutRepair)
+		if msg == defaultMsg || msg == disabledMsg {
+			return msg
+		}
+		return defaultMsg
+	default:
+		return "broker layout check failed; run scion doctor on the broker host"
+	}
+}
+
+// brokerLayoutClientDetails keeps only the allowlisted details.experiment key
+// (when it names experiments.BrokerLayoutRepair) from a broker layout refusal,
+// dropping internal markers such as startAttempted or runId.
+func brokerLayoutClientDetails(details map[string]interface{}) map[string]interface{} {
+	if exp, ok := details["experiment"].(string); ok && exp == experiments.BrokerLayoutRepair {
+		return map[string]interface{}{"experiment": exp}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------

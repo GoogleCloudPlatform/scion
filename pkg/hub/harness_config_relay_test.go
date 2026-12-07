@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -261,4 +262,114 @@ func TestDispatchCreateErrorResponse_ProjectStorageMessageFiltered(t *testing.T)
 	assert.Equal(t, "project_storage_unavailable", resp.Error.Code)
 	assert.Equal(t, projectStorageRefusalFallback, resp.Error.Message)
 	assert.NotContains(t, w.Body.String(), "/mnt/nfs", "an older broker's mount path must not reach the client")
+}
+
+func TestDispatchCreateErrorResponse_RelaysBrokerLayoutRefusal(t *testing.T) {
+	makeLayoutErr := func(status int, code, msg string, details map[string]any) error {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{
+			"code":    code,
+			"message": msg,
+			"details": details,
+		}})
+		return &brokerStatusError{StatusCode: status, Body: string(body)}
+	}
+
+	known := []struct {
+		name string
+		code string
+		msg  string
+	}{
+		{
+			name: "private_state_permissions default",
+			code: api.LaunchCodePrivateStatePermissions,
+			msg:  "broker state directories are group or world writable; run scion doctor on the broker host",
+		},
+		{
+			name: "private_state_permissions repair disabled",
+			code: api.LaunchCodePrivateStatePermissions,
+			msg:  "broker state directories are group or world writable; automatic repair is disabled on this hub (experiment " + experiments.BrokerLayoutRepair + "); run scion doctor on the broker host",
+		},
+		{
+			name: "retired_project_layout default",
+			code: api.LaunchCodeRetiredProjectLayout,
+			msg:  "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
+		},
+		{
+			name: "retired_project_layout repair disabled",
+			code: api.LaunchCodeRetiredProjectLayout,
+			msg:  "the project directory on this broker uses a retired layout; automatic repair is disabled on this hub (experiment " + experiments.BrokerLayoutRepair + "); run scion doctor on the broker host",
+		},
+	}
+
+	for _, tc := range known {
+		t.Run(tc.name, func(t *testing.T) {
+			err := makeLayoutErr(http.StatusPreconditionFailed, tc.code, tc.msg, map[string]any{
+				"experiment":     experiments.BrokerLayoutRepair,
+				"startAttempted": true,
+				"runId":          "run-1",
+				"path":           "/var/secret/host/.scion",
+			})
+			w := httptest.NewRecorder()
+			dispatchCreateErrorResponse(w, err, "")
+			require.Equal(t, http.StatusPreconditionFailed, w.Code, w.Body.String())
+
+			var resp ErrorResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal(t, tc.code, resp.Error.Code)
+			assert.Equal(t, tc.msg, resp.Error.Message)
+			assert.Equal(t, map[string]any{"experiment": experiments.BrokerLayoutRepair}, resp.Error.Details)
+			assert.NotContains(t, w.Body.String(), "startAttempted")
+			assert.NotContains(t, w.Body.String(), "run-1")
+			assert.NotContains(t, w.Body.String(), "/var/secret/host")
+		})
+	}
+
+	t.Run("unknown message and unknown experiment do not leak host paths", func(t *testing.T) {
+		err := makeLayoutErr(
+			http.StatusPreconditionFailed,
+			api.LaunchCodePrivateStatePermissions,
+			"/home/scion/.scion/project-configs is mode 0775",
+			map[string]any{"experiment": "/secret/exp"},
+		)
+		w := httptest.NewRecorder()
+		dispatchCreateErrorResponse(w, err, "")
+		require.Equal(t, http.StatusPreconditionFailed, w.Code, w.Body.String())
+
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, api.LaunchCodePrivateStatePermissions, resp.Error.Code)
+		assert.Equal(t, "broker state directories are group or world writable; run scion doctor on the broker host", resp.Error.Message)
+		assert.Nil(t, resp.Error.Details)
+		assert.NotContains(t, w.Body.String(), "/home/scion")
+		assert.NotContains(t, w.Body.String(), "/secret/exp")
+	})
+
+	t.Run("non-412 stays 502", func(t *testing.T) {
+		err := makeLayoutErr(http.StatusInternalServerError, api.LaunchCodePrivateStatePermissions, "boom", map[string]any{
+			"experiment": experiments.BrokerLayoutRepair,
+		})
+		w := httptest.NewRecorder()
+		dispatchCreateErrorResponse(w, err, "")
+		require.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+	})
+
+	t.Run("lifecycle start relays 412 with experiment detail", func(t *testing.T) {
+		msg := "broker state directories are group or world writable; run scion doctor on the broker host"
+		disp := &skillFailDispatcher{
+			startErr: makeLayoutErr(http.StatusPreconditionFailed, api.LaunchCodePrivateStatePermissions, msg, map[string]any{
+				"experiment": experiments.BrokerLayoutRepair,
+			}),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		agent := createLifecycleTestAgent(t, s, project, "lc-layout-412", state.PhaseStopped)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/start", nil)
+		require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
+
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, api.LaunchCodePrivateStatePermissions, resp.Error.Code)
+		assert.Equal(t, msg, resp.Error.Message)
+		assert.Equal(t, map[string]any{"experiment": experiments.BrokerLayoutRepair}, resp.Error.Details)
+	})
 }

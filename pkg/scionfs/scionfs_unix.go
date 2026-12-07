@@ -193,7 +193,7 @@ func checkDirPolicy(st *unix.Stat_t, policy TrustPolicy, target string) error {
 		return fmt.Errorf("%w: %s owned by uid %d", ErrOwnership, target, st.Uid)
 	}
 	if policy.RejectGroupWorldWritable && st.Mode&0o022 != 0 {
-		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrOwnership, target, st.Mode&0o7777)
+		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrModeTooOpen, target, st.Mode&0o7777)
 	}
 	return nil
 }
@@ -222,7 +222,7 @@ func checkEntryDeletePolicy(st *unix.Stat_t, policy TrustPolicy, target string) 
 	// Symlinks have fixed 0777 mode bits on Unix, so only check write bits on
 	// non-symlink entries.
 	if st.Mode&unix.S_IFMT != unix.S_IFLNK && policy.RejectGroupWorldWritable && st.Mode&0o022 != 0 {
-		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrOwnership, target, st.Mode&0o7777)
+		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrModeTooOpen, target, st.Mode&0o7777)
 	}
 	return nil
 }
@@ -242,7 +242,7 @@ func checkRegularFilePolicy(st *unix.Stat_t, policy TrustPolicy, target string) 
 		return fmt.Errorf("%w: %s owned by uid %d", ErrOwnership, target, st.Uid)
 	}
 	if policy.RejectGroupWorldWritable && st.Mode&0o022 != 0 {
-		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrOwnership, target, st.Mode&0o7777)
+		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrModeTooOpen, target, st.Mode&0o7777)
 	}
 	return nil
 }

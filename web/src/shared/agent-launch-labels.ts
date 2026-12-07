@@ -110,6 +110,10 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
   app_mount_name_conflict: 'the bound application mount name collides with a shared directory',
   app_mount_unsupported: 'this runtime and storage backend cannot mount an application snapshot',
   app_cache_full: 'the runtime broker application snapshot cache is full',
+  retired_project_layout:
+    'the project directory on this broker uses a retired layout; run scion doctor on the broker host',
+  private_state_permissions:
+    'broker state directories are group or world writable; run scion doctor on the broker host',
 };
 
 function fallbackLabel(key: string): string {

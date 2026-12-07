@@ -98,6 +98,8 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeAppMountNameConflict:                 "the bound application mount name collides with a shared directory",
 	api.LaunchCodeAppMountUnsupported:                  "this runtime and storage backend cannot mount an application snapshot",
 	api.LaunchCodeAppCacheFull:                         "the runtime broker application snapshot cache is full",
+	api.LaunchCodeRetiredProjectLayout:                 "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
+	api.LaunchCodePrivateStatePermissions:              "broker state directories are group or world writable; run scion doctor on the broker host",
 }
 
 // launchStepLabel returns the label for a launch step. A step this CLI does
