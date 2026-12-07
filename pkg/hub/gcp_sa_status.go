@@ -244,7 +244,7 @@ func (s *gcpService) getGCPServiceAccountStatus(w http.ResponseWriter, r *http.R
 	}
 	// Hub-scoped accounts additionally run authorizeGCPServiceAccount.
 	if sa.Scope == store.ScopeHub {
-		if !s.d.AuthorizeGCPServiceAccount(w, r, sa, ActionRead) {
+		if !s.authorizeGCPServiceAccount(w, r, sa, ActionRead) {
 			return
 		}
 	}

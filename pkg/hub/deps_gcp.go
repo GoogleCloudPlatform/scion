@@ -106,11 +106,15 @@ func (d gcpDeps) Callers() hubdeps.Callers {
 	return baseDeps{}
 }
 
-func (d gcpDeps) TokenGenerator() gcpclient.GCPTokenGenerator {
-	if d.s == nil || d.s.gcpTokenGenerator == nil {
-		return nil
+func (d gcpDeps) Classifier() hubdeps.IdentityClassifier {
+	return baseDeps{}
+}
+
+func (d gcpDeps) HubID() string {
+	if d.s == nil {
+		return ""
 	}
-	return d.s.gcpTokenGenerator
+	return d.s.HubID()
 }
 
 func (d gcpDeps) IAMAdmin() gcpclient.GCPServiceAccountAdmin {
@@ -118,6 +122,27 @@ func (d gcpDeps) IAMAdmin() gcpclient.GCPServiceAccountAdmin {
 		return nil
 	}
 	return d.s.gcpIAMAdmin
+}
+
+func (d gcpDeps) TokenGenerator() gcpclient.GCPTokenGenerator {
+	if d.s == nil || d.s.gcpTokenGenerator == nil {
+		return nil
+	}
+	return d.s.gcpTokenGenerator
+}
+
+func (d gcpDeps) TokenMetrics() GCPTokenMetricsRecorder {
+	if d.s == nil || d.s.gcpTokenMetrics == nil {
+		return nil
+	}
+	return d.s.gcpTokenMetrics
+}
+
+func (d gcpDeps) TokenRateLimiter() *GCPTokenRateLimiter {
+	if d.s == nil {
+		return nil
+	}
+	return d.s.gcpTokenRateLimiter
 }
 
 func (d gcpDeps) Config() GCPConfig {
@@ -128,7 +153,20 @@ func (d gcpDeps) Config() GCPConfig {
 		GCPProjectID:         d.s.config.GCPProjectID,
 		GCPMintCapGlobal:     d.s.config.GCPMintCapGlobal,
 		GCPMintCapPerProject: d.s.config.GCPMintCapPerProject,
+		GCPMintCapPerHub:     d.s.config.GCPMintCapPerHub,
+		HubID:                d.s.config.HubID,
 	}
+}
+
+func (d gcpDeps) AgentClaims(ctx context.Context) (AgentClaimsView, bool) {
+	c := GetAgentFromContext(ctx)
+	if c == nil {
+		return AgentClaimsView{}, false
+	}
+	return AgentClaimsView{
+		Subject: c.Subject,
+		Scopes:  c.Scopes,
+	}, true
 }
 
 func (d gcpDeps) ExperimentEnabled(name string) bool {
@@ -149,6 +187,17 @@ func (d gcpDeps) AuditActor(ctx context.Context) GCPAuditActor {
 	return gcpAuditActorFromContext(ctx)
 }
 
+func (d gcpDeps) SAAssignmentAudit() store.SAAssignmentAuditSink {
+	if d.s == nil {
+		return nil
+	}
+	l := d.s.GetAuditLogger()
+	if l == nil {
+		return nil
+	}
+	return l
+}
+
 func (d gcpDeps) Authorize(w http.ResponseWriter, r *http.Request, resource Resource, action Action) bool {
 	if d.s == nil {
 		Forbidden(w)
@@ -157,12 +206,39 @@ func (d gcpDeps) Authorize(w http.ResponseWriter, r *http.Request, resource Reso
 	return d.s.authorize(w, r, resource, action)
 }
 
-func (d gcpDeps) AuthorizeGCPServiceAccount(w http.ResponseWriter, r *http.Request, sa *store.GCPServiceAccount, action Action) bool {
+func (d gcpDeps) AuthorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource Resource, action Action, evidence TargetScopeEvidence) bool {
 	if d.s == nil {
 		Forbidden(w)
 		return false
 	}
-	return d.s.authorizeGCPServiceAccount(w, r, sa, action)
+	return d.s.authorizeWithEvidence(w, r, resource, action, evidence)
+}
+
+func (d gcpDeps) AgentStanding(ctx context.Context, agentID string) error {
+	if d.s == nil {
+		return errGCPServiceUnavailable
+	}
+	return d.s.agentStanding(ctx, agentID)
+}
+
+func (d gcpDeps) AgentStandingForbidden(ctx context.Context, w http.ResponseWriter, agentID string) bool {
+	if d.s == nil {
+		Forbidden(w)
+		return true
+	}
+	return d.s.agentStandingForbidden(ctx, w, agentID)
+}
+
+func (d gcpDeps) StandingReason(err error) string {
+	return standingReason(err)
+}
+
+func (d gcpDeps) RefuseCloudRunNativeMint(ctx context.Context, w http.ResponseWriter, agent *store.Agent) bool {
+	if d.s == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "GCP service unavailable", nil)
+		return true
+	}
+	return d.s.refuseCloudRunNativeMint(ctx, w, agent)
 }
 
 func (d gcpDeps) ReadableAgentRows(ctx context.Context, identity Identity, items []store.Agent) ([]store.Agent, error) {
@@ -198,6 +274,24 @@ func (d gcpDeps) SAAssignCheckMode() string {
 		return ""
 	}
 	return d.s.saAssignCheckModeValue()
+}
+
+func (d gcpDeps) SAAssignChecker() store.CallerPermissionChecker {
+	if d.s == nil {
+		return nil
+	}
+	c := d.s.saAssignCheckerFor()
+	if c == nil {
+		return nil
+	}
+	return c
+}
+
+func (d gcpDeps) WithSAProjectAccessWarning(ctx context.Context, warnings []string, sa *store.GCPServiceAccount) []string {
+	if d.s == nil {
+		return warnings
+	}
+	return d.s.withSAProjectAccessWarning(ctx, warnings, sa)
 }
 
 func saAssignStructuredDetails(resourceType string, cause DenyCause) map[string]interface{} {
@@ -494,4 +588,61 @@ func (s *Server) projectDefaultPassthroughAllowed(ctx context.Context, r *http.R
 func (s *Server) handleGCSObject(w http.ResponseWriter, r *http.Request) {
 	svc := s.gcpSvc()
 	svc.handleGCSObject(w, r)
+}
+
+// handlers_gcp_identity.go / handlers_gcp_identity_scoped.go forwarders
+// (staying callers: server.go routes, handlers_projects_core.go,
+// handlers_agent_create_helpers.go, handlers_agent_lifecycle.go,
+// handlers_agent_reincarnate.go)
+
+func (s *Server) handleProjectGCPServiceAccounts(w http.ResponseWriter, r *http.Request, projectID string) {
+	svc := s.gcpSvc()
+	svc.handleProjectGCPServiceAccounts(w, r, projectID)
+}
+
+func (s *Server) handleProjectGCPServiceAccountByID(w http.ResponseWriter, r *http.Request, projectID, saPath string) {
+	svc := s.gcpSvc()
+	svc.handleProjectGCPServiceAccountByID(w, r, projectID, saPath)
+}
+
+func (s *Server) handleAgentGCPToken(w http.ResponseWriter, r *http.Request) {
+	svc := s.gcpSvc()
+	svc.handleAgentGCPToken(w, r)
+}
+
+func (s *Server) handleAgentGCPIdentityToken(w http.ResponseWriter, r *http.Request) {
+	svc := s.gcpSvc()
+	svc.handleAgentGCPIdentityToken(w, r)
+}
+
+func (s *Server) handleGCPServiceAccounts(w http.ResponseWriter, r *http.Request) {
+	svc := s.gcpSvc()
+	svc.handleGCPServiceAccounts(w, r)
+}
+
+func (s *Server) handleGCPServiceAccountByID(w http.ResponseWriter, r *http.Request) {
+	svc := s.gcpSvc()
+	svc.handleGCPServiceAccountByID(w, r)
+}
+
+func (s *Server) handleGCPServiceAccountsMint(w http.ResponseWriter, r *http.Request) {
+	svc := s.gcpSvc()
+	svc.handleGCPServiceAccountsMint(w, r)
+}
+
+func (s *Server) gcpIdentityStartRefusal(ctx context.Context, w http.ResponseWriter, agent *store.Agent, action string) bool {
+	svc := s.gcpSvc()
+	return svc.gcpIdentityStartRefusal(ctx, w, agent, action)
+}
+
+// Temporary P2b->P2d forwarders for gcs_link.go until P2d bridges are dropped in P3.
+
+func (s *Server) admissibleGCPServiceAccount(ctx context.Context, gcpID *store.GCPIdentityConfig, agentProjectID, agentBrokerID string) (*store.GCPServiceAccount, error) {
+	svc := s.gcpSvc()
+	return svc.admissibleGCPServiceAccount(ctx, gcpID, agentProjectID, agentBrokerID)
+}
+
+func (s *Server) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
+	svc := s.gcpSvc()
+	return svc.authorizeGCSLinkServiceAccountUse(ctx, sender, sa)
 }

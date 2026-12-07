@@ -64,22 +64,29 @@ var errParentSourceUnresolved = errors.New("recorded source cannot be resolved")
 //     layer of step 1 alone applies, as at assignment.
 //
 // Every lookup error denies. It writes no response; the caller writes 403.
-func (s *Server) authorizeAgentGCPMint(ctx context.Context, agentRecord *store.Agent, gcpID *store.GCPIdentityConfig) bool {
-	if s.authzService == nil || agentRecord == nil || gcpID == nil || gcpID.ServiceAccountID == "" {
+func (svc *gcpService) authorizeAgentGCPMint(ctx context.Context, agentRecord *store.Agent, gcpID *store.GCPIdentityConfig) bool {
+	if svc == nil || svc.d == nil || agentRecord == nil || gcpID == nil || gcpID.ServiceAccountID == "" {
 		return false
 	}
-	ident, ok := GetIdentityFromContext(ctx).(AgentIdentity)
+	authzSvc := svc.d.Authz()
+	st := svc.d.Store()
+	callers := svc.d.Callers()
+	classifier := svc.d.Classifier()
+	if authzSvc == nil || st == nil || callers == nil || classifier == nil {
+		return false
+	}
+	ident, ok := callers.Identity(ctx).(AgentIdentity)
 	if !ok || ident == nil || ident.ID() != agentRecord.ID {
 		return false
 	}
-	sa, err := s.store.GetGCPServiceAccount(ctx, gcpID.ServiceAccountID)
+	sa, err := st.GetGCPServiceAccount(ctx, gcpID.ServiceAccountID)
 	if err != nil || sa == nil {
 		return false
 	}
 
-	d := s.authzService.Decide(ctx, AuthzRequest{
-		Principal:  principalContextForIdentity(ident),
-		Credential: credentialContextForIdentity(ident),
+	d := authzSvc.Decide(ctx, AuthzRequest{
+		Principal:  ClassifyPrincipal(ident, classifier),
+		Credential: ClassifyCredential(ident, classifier),
 		Resource:   gcpServiceAccountResource(sa),
 		Action:     ActionUse,
 		Permission: permissions.PermissionGCPServiceAccountUse,
@@ -90,7 +97,7 @@ func (s *Server) authorizeAgentGCPMint(ctx context.Context, agentRecord *store.A
 		return false
 	}
 
-	return s.parentSourceActAsAllows(ctx, d, agentRecord.ID, sa, SurfaceAgentGCPTokenMint)
+	return svc.parentSourceActAsAllows(ctx, d, agentRecord.ID, sa, SurfaceAgentGCPTokenMint)
 }
 
 // authorizeGCSLinkServiceAccountUse is the same authorization event for the
@@ -107,22 +114,26 @@ func (s *Server) authorizeAgentGCPMint(ctx context.Context, agentRecord *store.A
 // runs in enforce mode. sa must already have passed resolveCurrentSA for
 // sender. Every lookup error denies. The caller answers every refusal with
 // the proxy's uniform not-found response, never the token handlers' 403.
-func (s *Server) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
-	if s.authzService == nil || sender == nil || sa == nil {
+func (svc *gcpService) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *store.Agent, sa *store.GCPServiceAccount) bool {
+	if svc == nil || svc.d == nil || sender == nil || sa == nil {
 		return false
 	}
-	if err := s.agentStanding(ctx, sender.ID); err != nil {
+	authzSvc := svc.d.Authz()
+	if authzSvc == nil {
+		return false
+	}
+	if err := svc.d.AgentStanding(ctx, sender.ID); err != nil {
 		slog.Info("GCS link fetch refused: sending agent not in good standing",
-			"agent_id", sender.ID, "sa_id", sa.ID, "standing", standingReason(err))
+			"agent_id", sender.ID, "sa_id", sa.ID, "standing", svc.d.StandingReason(err))
 		return false
 	}
-	d := s.authzService.DecideStoredAgentServiceAccountUse(ctx, sender, sa)
+	d := authzSvc.DecideStoredAgentServiceAccountUse(ctx, sender, sa)
 	if !d.Allowed {
 		slog.Info("GCS link fetch refused: service account use not authorized",
 			"agent_id", sender.ID, "sa_id", sa.ID, "deny_cause", string(d.DenyCause), "reason", d.Reason)
 		return false
 	}
-	return s.parentSourceActAsAllows(ctx, d, sender.ID, sa, SurfaceGCSLinkFetch)
+	return svc.parentSourceActAsAllows(ctx, d, sender.ID, sa, SurfaceGCSLinkFetch)
 }
 
 // parentSourceActAsAllows is the actAs layer shared by authorizeAgentGCPMint
@@ -133,11 +144,11 @@ func (s *Server) authorizeGCSLinkServiceAccountUse(ctx context.Context, sender *
 // the Hub policy layer of d alone applies, as at assignment. The actAs
 // check writes its own audit record, separate from the decision audit
 // record of d.
-func (s *Server) parentSourceActAsAllows(ctx context.Context, d Decision, agentID string, sa *store.GCPServiceAccount, surface string) bool {
-	if !d.Allowed {
+func (svc *gcpService) parentSourceActAsAllows(ctx context.Context, d Decision, agentID string, sa *store.GCPServiceAccount, surface string) bool {
+	if svc == nil || svc.d == nil || !d.Allowed {
 		return false
 	}
-	if s.saAssignCheckModeValue() != SAAssignCheckEnforce {
+	if svc.d.SAAssignCheckMode() != SAAssignCheckEnforce {
 		return true
 	}
 	proof := d.ParentProof()
@@ -148,17 +159,17 @@ func (s *Server) parentSourceActAsAllows(ctx context.Context, d Decision, agentI
 			"agent_id", agentID, "sa_id", sa.ID, "surface", surface)
 		return false
 	}
-	caller, err := s.parentSourceActAsPrincipal(ctx, proof.SourcePrincipal)
+	caller, err := svc.parentSourceActAsPrincipal(ctx, proof.SourcePrincipal)
 	if err != nil {
 		slog.Warn("service account use refused: recorded source cannot be checked for actAs",
 			"agent_id", agentID, "sa_id", sa.ID, "surface", surface, "error", err)
 		return false
 	}
 	result, err := store.EvaluateActAs(ctx, store.ActAsGate{
-		Checker: s.saAssignCheckerFor(),
+		Checker: svc.d.SAAssignChecker(),
 		Caller:  caller,
 		Surface: surface,
-		Audit:   s.GetAuditLogger(),
+		Audit:   svc.d.SAAssignmentAudit(),
 	}, sa)
 	if err != nil {
 		// No verdict; EvaluateActAs has forced Indeterminate, which denies.
@@ -179,13 +190,20 @@ func (s *Server) parentSourceActAsAllows(ctx context.Context, d Decision, agentI
 // user with its email, an agent with its own assign-mode account email (a
 // passthrough or block agent has none). A lookup error or a deleted source
 // returns an error, which the caller treats as a deny.
-func (s *Server) parentSourceActAsPrincipal(ctx context.Context, src ProvenancePrincipal) (store.Principal, error) {
+func (svc *gcpService) parentSourceActAsPrincipal(ctx context.Context, src ProvenancePrincipal) (store.Principal, error) {
+	if svc == nil || svc.d == nil {
+		return store.Principal{}, errGCPServiceUnavailable
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return store.Principal{}, errGCPServiceUnavailable
+	}
 	if src.ID == "" {
 		return store.Principal{}, errParentSourceUnresolved
 	}
 	switch src.Kind {
 	case store.DelegationPrincipalUser:
-		user, err := s.store.GetUser(ctx, src.ID)
+		user, err := st.GetUser(ctx, src.ID)
 		if err != nil {
 			return store.Principal{}, fmt.Errorf("source user lookup: %w", err)
 		}
@@ -194,7 +212,7 @@ func (s *Server) parentSourceActAsPrincipal(ctx context.Context, src ProvenanceP
 		}
 		return store.Principal{Kind: store.PrincipalUser, ID: user.ID, Email: user.Email}, nil
 	case store.DelegationPrincipalAgent:
-		agent, err := s.store.GetAgent(ctx, src.ID)
+		agent, err := st.GetAgent(ctx, src.ID)
 		if err != nil {
 			return store.Principal{}, fmt.Errorf("source agent lookup: %w", err)
 		}
@@ -202,8 +220,8 @@ func (s *Server) parentSourceActAsPrincipal(ctx context.Context, src ProvenanceP
 			return store.Principal{}, errParentSourceUnresolved
 		}
 		p := store.Principal{Kind: store.PrincipalAgent, ID: agent.ID}
-		if agentHasAssignModeIdentity(agent) {
-			p.ServiceAccountEmail = agent.AppliedConfig.GCPIdentity.ServiceAccountEmail
+		if gcpID, ok := svc.resolveAgentGCPAssignment(agent); ok {
+			p.ServiceAccountEmail = gcpID.ServiceAccountEmail
 		}
 		return p, nil
 	default:
