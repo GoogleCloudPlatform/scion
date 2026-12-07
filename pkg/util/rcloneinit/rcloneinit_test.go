@@ -23,7 +23,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/GoogleCloudPlatform/scion/internal/rcloneinit"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit"
 	rcloneconfig "github.com/rclone/rclone/fs/config"
 )
 
@@ -78,7 +78,7 @@ type helperReport struct {
 }
 
 // TestHelper_Process is invoked as a subprocess by the tests below so each
-// case runs in a fresh process where internal/rcloneinit.init() and
+// case runs in a fresh process where pkg/util/rcloneinit.init() and
 // github.com/rclone/rclone/fs/config.init() execute against controlled
 // HOME/XDG_CONFIG_HOME/APPDATA/RCLONE_CONFIG values.
 func TestHelper_Process(t *testing.T) {

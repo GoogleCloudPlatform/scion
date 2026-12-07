@@ -45,7 +45,6 @@
 ./hack/hubshard
 ./hack/hubshard/extract
 ./internal/fixturegen
-./internal/rcloneinit
 ./internal/settingslockhook
 ./internal/writesonread
 ./pkg/agent/state
@@ -117,6 +116,7 @@
 ./pkg/util/logging
 ./pkg/util/logging/loglevel
 ./pkg/util/otlptls
+./pkg/util/rcloneinit
 ./pkg/util/urlredact
 ./pkg/version/update
 ./pkg/wsprotocol

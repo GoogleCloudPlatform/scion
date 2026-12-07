@@ -55,10 +55,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin/grpcbroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit"
 	brokerv1 "github.com/GoogleCloudPlatform/scion/proto/broker/v1"
 )
 
 func main() {
+	rcloneinit.Restore()
+
 	standalone := flag.Bool("standalone", false, "Run in standalone mode with Postgres store and gRPC broker")
 	configPath := flag.String("config", "scion-a2a-bridge.yaml", "Path to configuration file")
 	flag.Parse()

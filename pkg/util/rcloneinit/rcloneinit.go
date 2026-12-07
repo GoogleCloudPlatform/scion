@@ -26,7 +26,7 @@
 // Importing this package from main guarantees its init runs before
 // github.com/rclone/rclone/fs/config's init: this package imports only the
 // standard library, and its import path
-// ("github.com/GoogleCloudPlatform/scion/internal/rcloneinit") sorts
+// ("github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit") sorts
 // lexicographically before "github.com/rclone/rclone/fs/config" under Go's
 // deterministic package initialization order.
 //

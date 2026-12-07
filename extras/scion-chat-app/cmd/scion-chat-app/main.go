@@ -43,9 +43,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/extras/scion-chat-app/internal/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit"
 )
 
 func main() {
+	rcloneinit.Restore()
+
 	configPath := flag.String("config", "scion-chat-app.yaml", "Path to configuration file")
 	flag.Parse()
 
