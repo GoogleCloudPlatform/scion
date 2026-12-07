@@ -2504,10 +2504,11 @@ func TestTryReclaimIfAbandoned_VacantLockPath_ReturnsFalseWithoutActing(t *testi
 // to isolate "old enough since eviction" from "old since creation".
 func TestGarbageCollectLockLitter_RemovesOldEntriesKeepsFreshAndLive(t *testing.T) {
 	dir := t.TempDir()
-	origStale := provisionLockStaleAfter
-	provisionLockStaleAfter = 50 * time.Millisecond
-	t.Cleanup(func() { provisionLockStaleAfter = origStale })
 
+	// Runs against the production provisionLockStaleAfter (not shrunk) and
+	// back-dates timestamps via os.Chtimes so scheduling pauses cannot trip
+	// tryCreateFileLock's provisionLockStaleAfter/4 guard or age out
+	// justEvicted before GC runs.
 	livePath := filepath.Join(dir, provisionFileLockName)
 	longAgo := time.Now().Add(-time.Hour)
 
@@ -2562,9 +2563,6 @@ func TestGarbageCollectLockLitter_RemovesOldEntriesKeepsFreshAndLive(t *testing.
 func TestGarbageCollectLockLitter_SweepsOldReclaimedEntry(t *testing.T) {
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, provisionFileLockName)
-	origStale := provisionLockStaleAfter
-	provisionLockStaleAfter = 50 * time.Millisecond
-	t.Cleanup(func() { provisionLockStaleAfter = origStale })
 
 	stale := time.Now().Add(-2 * provisionLockStaleAfter)
 	tok, err := tryCreateFileLock(lockPath)
