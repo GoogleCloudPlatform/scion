@@ -799,11 +799,12 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		}
 
 		t.Run("timeout within budget fails open", func(t *testing.T) {
-			var sawCancel atomic.Bool
+			canceled := make(chan struct{})
+			var cancelOnce sync.Once
 			fg := newHTTPTestDriftGitHub(t)
 			fg.override = func(_ http.ResponseWriter, r *http.Request) bool {
 				<-r.Context().Done()
-				sawCancel.Store(true)
+				cancelOnce.Do(func() { close(canceled) })
 				return true
 			}
 			f := newFixture(t, true, "https://github.com/o/r.git", nil, fg, nil)
@@ -817,8 +818,15 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 			var resp CreateAgentResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 			assert.Empty(t, resp.Warnings)
-			assert.True(t, sawCancel.Load())
 			assert.Less(t, elapsed, 2*time.Second)
+
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-canceled:
+			case <-timer.C:
+				t.Fatal("timed out waiting for upstream GitHub request context cancellation after drift budget expiry")
+			}
 		})
 	})
 
