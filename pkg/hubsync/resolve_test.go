@@ -278,3 +278,144 @@ func TestResolveProjectOnHub_MultipleByName(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "multiple projects found")
 }
+
+func TestResolveHubProjectRef_IsGlobal(t *testing.T) {
+	const (
+		globalUUID      = "11111111-1111-1111-1111-111111111111"
+		normalUUID      = "22222222-2222-2222-2222-222222222222"
+		namedGlobalUUID = "33333333-3333-3333-3333-333333333333"
+	)
+
+	cases := []struct {
+		name         string
+		ref          string
+		cwdInProject bool
+		hubProjects  []hubclient.Project
+		wantID       string
+		wantGlobal   bool
+	}{
+		{
+			name:         "normal slug from global fallback reports IsGlobal=false",
+			ref:          "other-project",
+			cwdInProject: false,
+			hubProjects: []hubclient.Project{
+				{ID: normalUUID, Name: "Other", Slug: "other-project"},
+			},
+			wantID:     normalUUID,
+			wantGlobal: false,
+		},
+		{
+			name:         "normal slug from local project fallback reports IsGlobal=false",
+			ref:          "other-project",
+			cwdInProject: true,
+			hubProjects: []hubclient.Project{
+				{ID: normalUUID, Name: "Other", Slug: "other-project"},
+			},
+			wantID:     normalUUID,
+			wantGlobal: false,
+		},
+		{
+			name:         "Global project by UUID from local project fallback reports IsGlobal=true",
+			ref:          globalUUID,
+			cwdInProject: true,
+			hubProjects: []hubclient.Project{
+				{ID: globalUUID, Name: "Global", Slug: "global"},
+			},
+			wantID:     globalUUID,
+			wantGlobal: true,
+		},
+		{
+			name:         "Global project by name with reserved slug reports IsGlobal=true",
+			ref:          "Global",
+			cwdInProject: true,
+			hubProjects: []hubclient.Project{
+				{ID: globalUUID, Name: "Global", Slug: "global"},
+			},
+			wantID:     globalUUID,
+			wantGlobal: true,
+		},
+		{
+			name:         "non-global project named Global from global fallback reports IsGlobal=false",
+			ref:          "Global",
+			cwdInProject: false,
+			hubProjects: []hubclient.Project{
+				{ID: namedGlobalUUID, Name: "Global", Slug: "global-team"},
+			},
+			wantID:     namedGlobalUUID,
+			wantGlobal: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/healthz":
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+				case "/api/v1/projects":
+					q := r.URL.Query()
+					var matched []hubclient.Project
+					for _, p := range tc.hubProjects {
+						if slug := q.Get("slug"); slug != "" && p.Slug == slug {
+							matched = append(matched, p)
+						} else if name := q.Get("name"); name != "" && p.Name == name {
+							matched = append(matched, p)
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"projects":   matched,
+						"totalCount": len(matched),
+					})
+				default:
+					for _, p := range tc.hubProjects {
+						if r.URL.Path == "/api/v1/projects/"+p.ID {
+							_ = json.NewEncoder(w).Encode(p)
+							return
+						}
+					}
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			tmpHome := t.TempDir()
+			globalDir := filepath.Join(tmpHome, ".scion")
+			require.NoError(t, os.MkdirAll(globalDir, 0755))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(globalDir, "settings.yaml"),
+				[]byte("hub:\n  enabled: true\n  endpoint: "+server.URL+"\n"),
+				0644,
+			))
+
+			localRoot := filepath.Join(t.TempDir(), "local-proj")
+			localScion := filepath.Join(localRoot, ".scion")
+			require.NoError(t, os.MkdirAll(localScion, 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(localScion, "project-id"), []byte("local-id\n"), 0644))
+
+			t.Setenv("HOME", tmpHome)
+			setOrUnsetEnv(t, "SCION_HUB_ENDPOINT", server.URL)
+			setOrUnsetEnv(t, "SCION_HUB_URL", "")
+			setOrUnsetEnv(t, "SCION_HUB_PROJECT_ID", "")
+			setOrUnsetEnv(t, "SCION_PROJECT_ID", "")
+			setOrUnsetEnv(t, "SCION_PROJECT", "")
+			setOrUnsetEnv(t, "SCION_DEV_TOKEN", "test-dev-token")
+			setOrUnsetEnv(t, "SCION_AUTH_TOKEN", "")
+
+			if tc.cwdInProject {
+				t.Chdir(localRoot)
+			} else {
+				t.Chdir(tmpHome)
+			}
+
+			hubCtx, err := EnsureHubReady(tc.ref, EnsureHubReadyOptions{
+				AutoConfirm:     true,
+				ExplicitProject: true,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, hubCtx)
+			assert.Equal(t, tc.wantID, hubCtx.ProjectID)
+			assert.Equal(t, tc.wantGlobal, hubCtx.IsGlobal)
+		})
+	}
+}

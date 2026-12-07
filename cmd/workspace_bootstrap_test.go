@@ -85,6 +85,77 @@ func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("global project dir never collects home directory", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		globalScion := filepath.Join(home, config.DotScion)
+		if err := os.MkdirAll(globalScion, 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeWorkspaceTree(t, home, "personal.txt")
+		t.Chdir(home)
+
+		for _, explicit := range []string{"", "global", "home", "other-project"} {
+			dir, files, found, err := collectBootstrapWorkspace(globalScion, explicit)
+			if err != nil {
+				t.Fatalf("explicit=%q: %v", explicit, err)
+			}
+			if dir != "" || len(files) != 0 || found {
+				t.Errorf("collectBootstrapWorkspace(globalDir, %q) = (%q, %v, %v), want empty/false", explicit, dir, collectedPaths(files), found)
+			}
+		}
+
+		link := filepath.Join(t.TempDir(), "global-scion-link")
+		if err := os.Symlink(globalScion, link); err == nil {
+			dir, files, found, err := collectBootstrapWorkspace(link, "")
+			if err != nil {
+				t.Fatalf("symlink globalScion: %v", err)
+			}
+			if dir != "" || len(files) != 0 || found {
+				t.Errorf("collectBootstrapWorkspace(symlinkGlobalDir, \"\") = (%q, %v, %v), want empty/false", dir, collectedPaths(files), found)
+			}
+		}
+	})
+
+	t.Run("hub project ref from unrelated local project never collects local files", func(t *testing.T) {
+		workspace, projectPath := setupDirectoryLayoutProject(t)
+		t.Chdir(workspace)
+
+		refs := []struct {
+			label string
+			ref   string
+		}{
+			{label: "slug", ref: "other-project-b"},
+			{label: "uuid", ref: "11111111-2222-3333-4444-555555555555"},
+			{label: "name", ref: "Other Project"},
+			{label: "git-url", ref: "https://github.com/example/other-repo.git"},
+		}
+		for _, tc := range refs {
+			dir, files, found, err := collectBootstrapWorkspace(projectPath, tc.ref)
+			if err != nil {
+				t.Fatalf("%s (%q): %v", tc.label, tc.ref, err)
+			}
+			if dir != "" || len(files) != 0 || found {
+				t.Errorf("%s (%q): collectBootstrapWorkspace = (%q, %v, %v), want empty/false", tc.label, tc.ref, dir, collectedPaths(files), found)
+			}
+		}
+	})
+
+	t.Run("global dir lookup error skips workspace collection", func(t *testing.T) {
+		workspace, projectPath := setupDirectoryLayoutProject(t)
+		t.Chdir(workspace)
+		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
+
+		dir, files, found, err := collectBootstrapWorkspace(projectPath, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dir != "" || len(files) != 0 || found {
+			t.Errorf("collectBootstrapWorkspace with unset HOME = (%q, %v, %v), want empty/false", dir, collectedPaths(files), found)
+		}
+	})
+
 	t.Run("workspace root of another project", func(t *testing.T) {
 		_, projectPath := setupDirectoryLayoutProject(t)
 		other := filepath.Join(t.TempDir(), "other")
