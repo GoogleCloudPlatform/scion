@@ -177,10 +177,11 @@ func newDevAuthWebServer(t *testing.T, overrides ...func(*WebServerConfig)) *Web
 	// request.  This mirrors production where the store is always present.
 	devStore := newProxyAuthStore()
 	devStore.users[DevUserID] = &store.User{
-		ID:     DevUserID,
-		Email:  "dev@localhost",
-		Role:   "admin",
-		Status: store.UserStatusActive,
+		ID:          DevUserID,
+		Email:       "dev@localhost",
+		DisplayName: "Development User",
+		Role:        "admin",
+		Status:      store.UserStatusActive,
 	}
 	ws.store = devStore
 
