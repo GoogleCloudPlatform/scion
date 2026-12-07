@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -1816,4 +1817,92 @@ func TestNotificationDispatcher_SyncWakeWithMessage_SuppressesStaleIdleNotice(t 
 			assert.Equal(t, target.Slug+" is IDLE", senderNotifCalls()[0].Message)
 		})
 	}
+}
+
+func TestNotificationDispatcher_ClaimStateChangeNotice_RateLimitsCleanup(t *testing.T) {
+	nd := &NotificationDispatcher{
+		recentNotices: make(map[dispatchedNoticeKey]dispatchedNoticeRecord, 1030),
+	}
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	// Populate >1024 entries: 1025 fresh entries and 1 expired entry (>1h old).
+	expiredKey := dispatchedNoticeKey{
+		subscriberType: store.SubscriberTypeAgent,
+		subscriberID:   "sub-1",
+		agentID:        "expired-0",
+		status:         "IDLE",
+	}
+	nd.recentNotices[expiredKey] = dispatchedNoticeRecord{
+		message:      "expired-0 is IDLE",
+		dispatchedAt: base.Add(-2 * time.Hour),
+	}
+	for i := 0; i < 1025; i++ {
+		k := dispatchedNoticeKey{
+			subscriberType: store.SubscriberTypeAgent,
+			subscriberID:   "sub-1",
+			agentID:        fmt.Sprintf("fresh-%d", i),
+			status:         "IDLE",
+		}
+		nd.recentNotices[k] = dispatchedNoticeRecord{
+			message:      fmt.Sprintf("fresh-%d is IDLE", i),
+			dispatchedAt: base.Add(-5 * time.Minute),
+		}
+	}
+
+	sub := &store.NotificationSubscription{
+		SubscriberType: store.SubscriberTypeAgent,
+		SubscriberID:   "sub-1",
+	}
+
+	// First claim triggers cleanup because lastCleanupAt is zero and len > 1024.
+	ok := nd.claimStateChangeNotice(
+		sub,
+		AgentStatusEvent{AgentID: "new-1", Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)},
+		nil,
+		"new-1 is IDLE",
+		base,
+	)
+	require.True(t, ok)
+	assert.Equal(t, base, nd.lastCleanupAt)
+	_, expiredStillPresent := nd.recentNotices[expiredKey]
+	assert.False(t, expiredStillPresent, "expired entry should be evicted on first cleanup")
+
+	// Inject another expired entry while len > 1024; a claim 30s later must not re-scan.
+	expiredKey2 := dispatchedNoticeKey{
+		subscriberType: store.SubscriberTypeAgent,
+		subscriberID:   "sub-1",
+		agentID:        "expired-2",
+		status:         "IDLE",
+	}
+	nd.recentNotices[expiredKey2] = dispatchedNoticeRecord{
+		message:      "expired-2 is IDLE",
+		dispatchedAt: base.Add(-2 * time.Hour),
+	}
+
+	t30s := base.Add(30 * time.Second)
+	ok = nd.claimStateChangeNotice(
+		sub,
+		AgentStatusEvent{AgentID: "new-2", Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)},
+		nil,
+		"new-2 is IDLE",
+		t30s,
+	)
+	require.True(t, ok)
+	assert.Equal(t, base, nd.lastCleanupAt, "cleanup must be rate-limited within 1 minute")
+	_, expired2StillPresent := nd.recentNotices[expiredKey2]
+	assert.True(t, expired2StillPresent, "rate-limited claim must skip map scan")
+
+	// Once >= 1 minute has elapsed, cleanup runs again and evicts expiredKey2.
+	t61s := base.Add(61 * time.Second)
+	ok = nd.claimStateChangeNotice(
+		sub,
+		AgentStatusEvent{AgentID: "new-3", Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)},
+		nil,
+		"new-3 is IDLE",
+		t61s,
+	)
+	require.True(t, ok)
+	assert.Equal(t, t61s, nd.lastCleanupAt)
+	_, expired2StillPresent = nd.recentNotices[expiredKey2]
+	assert.False(t, expired2StillPresent, "expired entry should be evicted after cleanup interval elapses")
 }

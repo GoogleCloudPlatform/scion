@@ -87,6 +87,7 @@ type NotificationDispatcher struct {
 	recentNoticesMu  sync.Mutex
 	recentNotices    map[dispatchedNoticeKey]dispatchedNoticeRecord
 	transitionalFlap map[string]bool
+	lastCleanupAt    time.Time
 }
 
 type dispatchedNoticeKey struct {
@@ -489,7 +490,8 @@ func (nd *NotificationDispatcher) claimStateChangeNotice(
 	if nd.recentNotices == nil {
 		nd.recentNotices = make(map[dispatchedNoticeKey]dispatchedNoticeRecord)
 	}
-	if len(nd.recentNotices) > 1024 {
+	if len(nd.recentNotices) > 1024 && (nd.lastCleanupAt.IsZero() || now.Sub(nd.lastCleanupAt) >= time.Minute) {
+		nd.lastCleanupAt = now
 		cutoff := now.Add(-1 * time.Hour)
 		for k, v := range nd.recentNotices {
 			if v.dispatchedAt.Before(cutoff) {
