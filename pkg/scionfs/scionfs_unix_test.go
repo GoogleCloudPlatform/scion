@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -416,5 +417,87 @@ func TestUnixRemoveRegularFileAndSetDirMode(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o700 {
 		t.Fatalf("mode after SetDirMode = %04o, want 0700", info.Mode().Perm())
+	}
+}
+
+func TestUnixCreateMaskInvariant(t *testing.T) {
+	// Clear process umask so any unmasked group/world write bits would be
+	// written verbatim to disk. Do not call t.Parallel() because umask is
+	// process-global.
+	oldUmask := syscall.Umask(0)
+	t.Cleanup(func() {
+		syscall.Umask(oldUmask)
+	})
+
+	base := t.TempDir()
+	if err := os.Chmod(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// OpenCreate with 0o777 under PolicyPrivateState must mask g+w and o+w
+	// on every created component so the policy never creates what it refuses.
+	d, err := OpenCreate(base, "a/b", 0o777, Options{Policy: PolicyPrivateState})
+	if err != nil {
+		t.Fatalf("OpenCreate(0o777, PolicyPrivateState): %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	for _, rel := range []string{"a", filepath.Join("a", "b")} {
+		info, err := os.Lstat(filepath.Join(base, rel))
+		if err != nil {
+			t.Fatalf("Lstat(%s): %v", rel, err)
+		}
+		if got := info.Mode().Perm(); got != 0o755 {
+			t.Fatalf("OpenCreate %s mode = %04o, want 0755", rel, got)
+		}
+	}
+
+	// MkdirAll with 0o777 must also mask to 0o755.
+	if err := d.MkdirAll("sub/deep", 0o777); err != nil {
+		t.Fatalf("MkdirAll(0o777): %v", err)
+	}
+	for _, rel := range []string{"sub", "sub/deep"} {
+		info, err := d.Lstat(rel)
+		if err != nil {
+			t.Fatalf("Lstat(%s): %v", rel, err)
+		}
+		if got := info.Mode().Perm(); got != 0o755 {
+			t.Fatalf("MkdirAll %s mode = %04o, want 0755", rel, got)
+		}
+	}
+
+	// WriteFileAtomic, WriteFileNoReplace, and CreateExclusive with 0o666
+	// must mask to 0o644.
+	if err := d.WriteFileAtomic("atomic.txt", []byte("a"), 0o666); err != nil {
+		t.Fatalf("WriteFileAtomic(0o666): %v", err)
+	}
+	if err := d.WriteFileNoReplace("noreplace.txt", []byte("b"), 0o666); err != nil {
+		t.Fatalf("WriteFileNoReplace(0o666): %v", err)
+	}
+	if err := d.CreateExclusive("excl.txt", []byte("c"), 0o666); err != nil {
+		t.Fatalf("CreateExclusive(0o666): %v", err)
+	}
+	for _, name := range []string{"atomic.txt", "noreplace.txt", "excl.txt"} {
+		info, err := d.Lstat(name)
+		if err != nil {
+			t.Fatalf("Lstat(%s): %v", name, err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Fatalf("%s mode = %04o, want 0644", name, got)
+		}
+	}
+
+	// Policies without RejectGroupWorldWritable preserve caller perms.
+	openDir, err := OpenCreate(base, "shared", 0o775, Options{Policy: PolicyProjectReadOnly})
+	if err != nil {
+		t.Fatalf("OpenCreate(0o775, PolicyProjectReadOnly): %v", err)
+	}
+	defer func() { _ = openDir.Close() }()
+	info, err := os.Lstat(filepath.Join(base, "shared"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o775 {
+		t.Fatalf("PolicyProjectReadOnly dir mode = %04o, want 0775", got)
 	}
 }
