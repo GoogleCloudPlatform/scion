@@ -85,6 +85,25 @@ func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("global project dir never collects home directory", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		globalScion := filepath.Join(home, config.DotScion)
+		if err := os.MkdirAll(globalScion, 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeWorkspaceTree(t, home, "personal.txt")
+		t.Chdir(home)
+
+		dir, files, found, err := collectBootstrapWorkspace(globalScion, "other-project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dir != "" || len(files) != 0 || found {
+			t.Errorf("collectBootstrapWorkspace(globalDir, slug) = (%q, %v, %v), want empty/false", dir, collectedPaths(files), found)
+		}
+	})
+
 	t.Run("workspace root of another project", func(t *testing.T) {
 		_, projectPath := setupDirectoryLayoutProject(t)
 		other := filepath.Join(t.TempDir(), "other")

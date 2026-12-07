@@ -77,11 +77,11 @@ func resolveHubProjectRef(ref string, opts EnsureHubReadyOptions) (*HubContext, 
 	debugf("resolveHubProjectRef: ref=%s", ref)
 
 	// Load hub settings from the fallback project (current project or global)
-	fallbackPath, isGlobal, err := config.ResolveProjectPath("")
+	fallbackPath, fallbackIsGlobal, err := config.ResolveProjectPath("")
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve fallback project for hub settings: %w", err)
 	}
-	debugf("resolveHubProjectRef: fallbackPath=%s, isGlobal=%v", fallbackPath, isGlobal)
+	debugf("resolveHubProjectRef: fallbackPath=%s, fallbackIsGlobal=%v", fallbackPath, fallbackIsGlobal)
 
 	settings, err := config.LoadSettings(fallbackPath)
 	if err != nil {
@@ -121,6 +121,7 @@ func resolveHubProjectRef(ref string, opts EnsureHubReadyOptions) (*HubContext, 
 		brokerID = settings.Hub.BrokerID
 	}
 
+	isGlobal := config.IsGlobalProjectSlug(project.Slug)
 	hubCtx := &HubContext{
 		Client:    client,
 		Endpoint:  endpoint,
@@ -133,7 +134,7 @@ func resolveHubProjectRef(ref string, opts EnsureHubReadyOptions) (*HubContext, 
 		CredentialKind: credentialKind,
 	}
 
-	debugf("resolveHubProjectRef: resolved project %s (ID: %s) via hub", project.Name, project.ID)
+	debugf("resolveHubProjectRef: resolved project %s (ID: %s, isGlobal: %v) via hub", project.Name, project.ID, isGlobal)
 	return hubCtx, nil
 }
 

@@ -103,13 +103,12 @@ func TestEnsureHubReady_ProjectPrecedence(t *testing.T) {
 			wantID: fileProjectID,
 		},
 		{
-			name:  "--project <hub slug> beats env",
-			flag:  "other-project",
-			envID: envProjectID, envSlug: envProjectSlug,
-			wantID: hubOtherProjectID,
-			// IsGlobal describes the fallback settings path used for a hub
-			// project reference (here the global dir), not the target.
-			wantGlobal: true,
+			name:       "--project <hub slug> beats env",
+			flag:       "other-project",
+			envID:      envProjectID,
+			envSlug:    envProjectSlug,
+			wantID:     hubOtherProjectID,
+			wantGlobal: false,
 		},
 		// --- no flag: environment, then .scion, then global ---
 		{

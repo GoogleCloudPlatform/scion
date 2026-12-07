@@ -69,6 +69,12 @@ func collectWorkspaceFiles(root string, extra []string) ([]transfer.FileInfo, er
 // marker file that resolves to resolvedPath, or the .scion directory
 // resolvedPath names.
 func bootstrapWorkspaceDir(resolvedPath, explicitPath string) string {
+	// The global project directory (~/.scion) has no local workspace root;
+	// guard here even when HubContext.IsGlobal is false (e.g. a --project
+	// <slug> hub reference whose fallback ProjectPath is ~/.scion).
+	if config.IsGlobalProjectDir(resolvedPath) {
+		return ""
+	}
 	var starts []string
 	if explicitPath != "" && explicitPath != "global" && explicitPath != "home" {
 		starts = append(starts, explicitPath)
