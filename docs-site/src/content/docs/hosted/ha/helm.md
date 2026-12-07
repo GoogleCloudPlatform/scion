@@ -40,9 +40,13 @@ and it is the default conduit relay instance ID. If `hub.extraEnv` already sets
 
 The hub pod runs the Hub and the Runtime Broker in one process. The chart sets the
 pod's `terminationGracePeriodSeconds` to 45 (`hub.terminationGracePeriodSeconds`)
-instead of the Kubernetes default of 30. On shutdown the broker spends up to 10
-seconds ending the agent launches in progress, out of a 30-second shutdown budget, and
-the extra time lets the rest of the shutdown finish before the pod is killed. See
+instead of the Kubernetes default of 30, and renders `server.hub.conduit.shutdown_grace`
+with a 10-second margin (`35s` by default, clamped to `1s` when
+`terminationGracePeriodSeconds` is 10 or less) so the whole-process shutdown budget
+fits inside the pod grace period (respecting an explicit override in `config.extra` or
+`SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE` in `hub.extraEnv`). On shutdown the broker
+spends up to 10 seconds ending the agent launches in progress, and the extra time lets
+the rest of the shutdown finish before the pod is killed. See
 [Broker restarts during a launch](/scion/reference/server-config/#asynchronous-agent-create).
 
 The chart does **not** create an Ingress, Gateway, load balancer, IAP

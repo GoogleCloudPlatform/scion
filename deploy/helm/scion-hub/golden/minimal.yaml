@@ -86,6 +86,8 @@ stringData:
         max_idle_conns: 5
         max_open_conns: 25
       hub:
+        conduit:
+          shutdown_grace: 35s
         hub_id: ci-minimal
         hub_name: Scion Hub
       mode: hosted
@@ -269,7 +271,7 @@ spec:
       annotations:
         scion.io/hub-id: "ci-minimal"
         checksum/env-config: ea416bbbb984f5095e4169c5d94629b33d80b85936a2b7d88c9529e7f98c3256
-        checksum/settings: 7b5dd47c65d9b0cd2424b4229afd6efa5d5cbd72b67cc5909c3afeebc332947a
+        checksum/settings: 51231a6e890a959ef6915d57e1240757e8e5dd613a763e9a3d58b01411e1a9fd
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45

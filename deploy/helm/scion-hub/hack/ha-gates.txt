@@ -20,11 +20,11 @@
 #
 # GOLDEN DIGESTS (sha256, as walked)
 #   existing-secret.yaml     0cc440df7a2515807777971364450da0658506fbb88c4d5e543820e60503c752
-#   minimal.yaml             8887c056ca9d2046b45995f1f4ad42e5e8a71076b7957dc2078a21c48ec6986a
-#   session-existing.yaml    59d4605fe7ac7cc750ba7c11b3941e1b0a20ce4e29c8c22dbee87d6eef206795
-#   settings-oauth.yaml      2549e1ddeb1565a6e56575f37124e21c823b67321beef5511d748c1df597d058
-#   settings.yaml            b5a24069c3b9b223be13dc46e23a80edee20505da72fe90b3ca5e22c08e3efb5
-#   varied.yaml              9c086916f39f483cf4e4911f651dd022c380b1eeba4b6c07cc1341a7fddc9e2c
+#   minimal.yaml             0ea016acc6ba226e209bd14236c037fb4874a1eebf05b504e823356b8f36c6a6
+#   session-existing.yaml    111707507f10174a661874f028562a293d1f48211ac4b406cec8d570fef146c5
+#   settings-oauth.yaml      74ec2399f41c75afc600b3fc87bca4dec4cb87a6543265946bf7f915f03b9469
+#   settings.yaml            fec272d6a973c99bb492f1ccf5b55699721cedbacb1fe72253005d1aff961c1d
+#   varied.yaml              a4fcf6d3765d6cf606fa685672685b526517234f4c24c41bbd4f858af8a970df
 
 ===== existing-secret.yaml
 NO RENDERED settings.yaml: no "settings.yaml: |" block in this golden

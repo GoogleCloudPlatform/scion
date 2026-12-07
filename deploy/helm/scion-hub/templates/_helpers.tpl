@@ -2588,17 +2588,18 @@ server.hub.hub_name, and rbac.agentNamespace and runtime.namespace both become
 the same runtimes.kubernetes.namespace.
 */}}
 {{- define "scion-hub.existingSecretTransfers" -}}
-  auth.mode                  ->  server.auth.mode
-  auth.mode                  ->  server.auth.proxy.provider
-  database.connMaxIdleTime   ->  server.database.conn_max_idle_time
-  database.connMaxLifetime   ->  server.database.conn_max_lifetime
-  database.maxIdleConns      ->  server.database.max_idle_conns
-  database.maxOpenConns      ->  server.database.max_open_conns
-  hub.hubId                  ->  server.hub.hub_id
-  hub.name                   ->  server.hub.hub_name
-  rbac.agentNamespace        ->  runtimes.kubernetes.namespace
-  runtime.listAllNamespaces  ->  runtimes.kubernetes.list_all_namespaces
-  runtime.namespace          ->  runtimes.kubernetes.namespace
+  auth.mode                          ->  server.auth.mode
+  auth.mode                          ->  server.auth.proxy.provider
+  database.connMaxIdleTime           ->  server.database.conn_max_idle_time
+  database.connMaxLifetime           ->  server.database.conn_max_lifetime
+  database.maxIdleConns              ->  server.database.max_idle_conns
+  database.maxOpenConns              ->  server.database.max_open_conns
+  hub.hubId                          ->  server.hub.hub_id
+  hub.name                           ->  server.hub.hub_name
+  hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
+  rbac.agentNamespace                ->  runtimes.kubernetes.namespace
+  runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
+  runtime.namespace                  ->  runtimes.kubernetes.namespace
 {{- end }}
 
 {{/*
@@ -3583,10 +3584,12 @@ nothing, so it is refused rather than discarded.
 {{- $authOut = set $authOut "transport" $transportOut }}
 {{- end }}
 {{- /*
-server.hub.conduit from conduit.* and conduit.internalTls: the relay mode,
-peer authentication, inline peer secret (redacted in settingsChecksum) and
-internal TLS listener. Absent when all are at their defaults, leaving every
-other render byte-identical.
+server.hub.conduit from conduit.*, conduit.internalTls and
+hub.terminationGracePeriodSeconds: the relay mode, peer authentication,
+inline peer secret (redacted in settingsChecksum), internal TLS listener and
+whole-process shutdown_grace budget (rendered from
+hub.terminationGracePeriodSeconds minus a 10s margin, clamped to 1s, unless
+explicitly set in config.extra or hub.extraEnv).
 */}}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
@@ -3610,6 +3613,31 @@ other render byte-identical.
 {{- $conduitOut = set $conduitOut "internal_tls_key_file" (printf "%s/tls.key" $relayTls.certDir) }}
 {{- $conduitOut = set $conduitOut "internal_tls_ca_file" (printf "%s/ca.crt" $relayTls.caDir) }}
 {{- $conduitOut = set $conduitOut "internal_tls_server_name" $relayTls.serverName }}
+{{- end }}
+{{- $extraConduit := dict }}
+{{- $extraRoot := .Values.config.extra | default (dict) }}
+{{- if kindIs "map" $extraRoot }}
+{{- $extraServer := index $extraRoot "server" }}
+{{- if kindIs "map" $extraServer }}
+{{- $extraHub := index $extraServer "hub" }}
+{{- if kindIs "map" $extraHub }}
+{{- $c := index $extraHub "conduit" }}
+{{- if kindIs "map" $c }}
+{{- $extraConduit = $c }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $hasExtraShutdownGrace := hasKey $extraConduit "shutdown_grace" }}
+{{- $hasEnvShutdownGrace := false }}
+{{- range $entry := .Values.hub.extraEnv }}
+{{- if and (eq (upper (toString (dig "name" "" $entry))) "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE") (or (dig "value" "" $entry) (dig "valueFrom" "" $entry)) }}
+{{- $hasEnvShutdownGrace = true }}
+{{- end }}
+{{- end }}
+{{- if not (or $hasExtraShutdownGrace $hasEnvShutdownGrace) }}
+{{- $hubGraceSecs := int (default 45 .Values.hub.terminationGracePeriodSeconds) }}
+{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.shutdownGrace" $hubGraceSecs) }}
 {{- end }}
 {{- if gt (len $conduitOut) 0 }}
 {{- $hub = set $hub "conduit" $conduitOut }}
@@ -5262,7 +5290,7 @@ CLI arguments for `scion server start --role relay`.
 {{- $shadowable := list "HOME" "SCION_SERVER_HUB_CONDUIT_PEERSECRET" }}
 {{- range $entry := ($r.extraEnv | default (list)) }}
 {{- $name := toString (dig "name" "" $entry) }}
-{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS|RELAY)_" (upper $name)) (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) }}
+{{- if or (regexMatch "^SCION_SERVER_(DATABASE|OIDC|SECRETS|RELAY)_" (upper $name)) (and (hasPrefix "SCION_SERVER_HUB_CONDUIT_" (upper $name)) (ne (upper $name) "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE")) }}
 {{- fail (printf "relay.extraEnv may not set %s: configure relay database, conduit and server.relay settings through the chart values instead." $name) }}
 {{- end }}
 {{- if has (upper $name) (list "SCION_SERVER_SESSION_SECRET" "SESSION_SECRET" "K_SERVICE") }}
@@ -5455,6 +5483,16 @@ settings, or Runtime Broker settings.
 {{- if $conduitCfg.peerSecret }}
 {{- $conduitOut = set $conduitOut "peer_secret" $conduitCfg.peerSecret }}
 {{- end }}
+{{- $hasRelayEnvShutdownGrace := false }}
+{{- range $entry := ($r.extraEnv | default (list)) }}
+{{- if and (eq (upper (toString (dig "name" "" $entry))) "SCION_SERVER_HUB_CONDUIT_SHUTDOWNGRACE") (or (dig "value" "" $entry) (dig "valueFrom" "" $entry)) }}
+{{- $hasRelayEnvShutdownGrace = true }}
+{{- end }}
+{{- end }}
+{{- if not $hasRelayEnvShutdownGrace }}
+{{- $relayGraceSecs := int (default 45 $r.terminationGracePeriodSeconds) }}
+{{- $conduitOut = set $conduitOut "shutdown_grace" (include "scion-hub.shutdownGrace" $relayGraceSecs) }}
+{{- end }}
 {{- $hubOut := dict
     "host" "0.0.0.0"
     "port" (int ($r.port | default 8080))
@@ -5494,4 +5532,25 @@ to scion-hub.settingsChecksum so both secrets share one redaction and backstop.
 */}}
 {{- define "scion-hub.relaySettingsChecksum" -}}
 {{- include "scion-hub.settingsChecksum" (dict "root" . "_settingsTemplate" "/relay-secret-settings.yaml") -}}
+{{- end }}
+
+{{/*
+Compute server.hub.conduit.shutdown_grace from a pod's terminationGracePeriodSeconds.
+
+server-config.md documents setting shutdown_grace below the Kubernetes/systemd
+stop timeout with a 10-second margin (for example "20s" for a 30-second stop
+timeout), and --role relay adds relayShutdownPad (10s) to shutdown_grace for
+its total shutdown timeout (cmd/server_relay.go). At the chart's default
+terminationGracePeriodSeconds of 45, this renders "35s".
+
+When terminationGracePeriodSeconds is 10 or smaller, subtracting 10 would yield
+<= 0s, which the hub refuses at startup (shutdown_grace must be greater than 0).
+Clamping to 1s preserves a valid positive whole-process shutdown budget that
+still fits inside terminationGracePeriodSeconds (schema minimum is 1).
+*/}}
+{{- define "scion-hub.shutdownGrace" -}}
+{{- $grace := int . -}}
+{{- $margin := 10 -}}
+{{- $budget := max 1 (sub $grace $margin) -}}
+{{- printf "%ds" $budget -}}
 {{- end }}
