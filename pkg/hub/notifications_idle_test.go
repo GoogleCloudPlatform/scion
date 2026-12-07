@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -1583,4 +1584,236 @@ func TestNotificationDispatcher_DeduplicatesIdenticalStateChangeNotices(t *testi
 		flushNotificationDispatcher(t, env)
 		assert.Len(t, watchedAgentCalls(env), 1, "re-reporting the same ActivitySince on another subscription for the same subscriber must be deduplicated")
 	})
+
+	t.Run("multi_subscriber_same_second_wake_flap_deduped", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		// Align near the start of a wall-clock second so both idle events share the same RFC3339 timestamp.
+		if rem := time.Second - time.Duration(time.Now().Nanosecond()); rem < 400*time.Millisecond {
+			time.Sleep(rem + 10*time.Millisecond)
+		}
+
+		// First IDLE notice fires to subscriber A.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		waitWatchedCalls(t, env, 1)
+
+		// Add a second distinct subscriber B with no prior notice; place it on
+		// an agent-scoped subscription alongside subscriber A.
+		subB := &store.Agent{
+			ID:              api.NewUUID(),
+			Slug:            "subscriber-b",
+			Name:            "Subscriber B",
+			ProjectID:       env.project.ID,
+			RuntimeBrokerID: env.watched.RuntimeBrokerID,
+			Phase:           string(state.PhaseRunning),
+			Activity:        string(state.ActivityWorking),
+		}
+		require.NoError(t, env.store.CreateAgent(ctx, subB))
+		require.NoError(t, env.store.CreateNotificationSubscription(ctx, &store.NotificationSubscription{
+			ID:                api.NewUUID(),
+			Scope:             store.SubscriptionScopeAgent,
+			AgentID:           env.watched.ID,
+			ProjectID:         env.project.ID,
+			SubscriberType:    store.SubscriberTypeAgent,
+			SubscriberID:      subB.Slug,
+			TriggerActivities: []string{"IDLE"},
+			CreatedAt:         time.Now().Add(-2 * time.Minute),
+			CreatedBy:         subB.Slug,
+		}))
+
+		// Rapid wake flap through initializing back to idle within the same second.
+		// Subscriber B gets its first IDLE notice, while subscriber A's duplicate
+		// same-second notice must still be deduplicated even if B claims first.
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityInitializing))
+		reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+		flushNotificationDispatcher(t, env)
+
+		var callsA, callsB int
+		for _, c := range watchedAgentCalls(env) {
+			if c.Agent == nil {
+				continue
+			}
+			switch c.Agent.ID {
+			case env.subscriber.ID:
+				callsA++
+			case subB.ID:
+				callsB++
+			}
+		}
+		assert.Equal(t, 1, callsA, "subscriber A must not receive a duplicate same-second IDLE notice after wake flap")
+		assert.Equal(t, 1, callsB, "subscriber B must receive its initial IDLE notice")
+	})
+}
+
+type syncWakeIdleTestDispatcher struct {
+	recordingDispatcher
+	onStart func()
+}
+
+func (d *syncWakeIdleTestDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+	if d.onStart != nil {
+		d.onStart()
+	}
+	return nil
+}
+
+// TestNotificationDispatcher_SyncWakeWithMessage_SuppressesStaleIdleNotice
+// verifies that synchronous wake-with-message flows (explicit --wake DM and
+// sync auto-wake DM) do not emit a stale IDLE "Harness started" notification
+// in the window after StartClaimWake is released and wake_dm.go publishes
+// running/idle, before the waking store.Message is persisted and dispatched
+// (ptone/scion#11238).
+func TestNotificationDispatcher_SyncWakeWithMessage_SuppressesStaleIdleNotice(t *testing.T) {
+	tests := []struct {
+		name           string
+		explicitWake   bool
+		hubIdleSuspend bool
+	}{
+		{
+			name:         "explicit_wake_dm",
+			explicitWake: true,
+		},
+		{
+			name:           "sync_auto_wake_dm",
+			explicitWake:   false,
+			hubIdleSuspend: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+			ctx := context.Background()
+
+			if tc.hubIdleSuspend {
+				setIdleSuspendExperiment(t, srv, true)
+				require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:         string(state.PhaseSuspended),
+					SuspendReason: string(state.SuspendReasonIdle),
+				}))
+				target = mustGetAgent(t, s, target.ID)
+			}
+
+			sub := &store.NotificationSubscription{
+				ID:                api.NewUUID(),
+				Scope:             store.SubscriptionScopeAgent,
+				AgentID:           target.ID,
+				ProjectID:         target.ProjectID,
+				SubscriberType:    store.SubscriberTypeAgent,
+				SubscriberID:      sender.Slug,
+				TriggerActivities: []string{"IDLE"},
+				CreatedAt:         time.Now().Add(-time.Minute),
+				CreatedBy:         sender.Slug,
+			}
+			require.NoError(t, s.CreateNotificationSubscription(ctx, sub))
+
+			pub := NewChannelEventPublisher()
+			t.Cleanup(pub.Close)
+			srv.SetEventPublisher(pub)
+
+			disp := &syncWakeIdleTestDispatcher{}
+			disp.onStart = func() {
+				// Resumed harness reports running/idle ("Harness started")
+				// during waitForAgentReady so wake completes on the happy path.
+				_ = s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityIdle),
+					Message:  "Harness started",
+				})
+				if updated, err := s.GetAgent(ctx, target.ID); err == nil {
+					srv.events.PublishAgentStatus(ctx, updated)
+				}
+			}
+			srv.SetDispatcher(disp)
+			srv.StartNotificationDispatcher()
+
+			senderNotifCalls := func() []dispatchCall {
+				var out []dispatchCall
+				for _, c := range disp.getCalls() {
+					if c.Agent != nil && c.Agent.ID == sender.ID {
+						out = append(out, c)
+					}
+				}
+				return out
+			}
+			targetMsgCalls := func() []dispatchCall {
+				var out []dispatchCall
+				for _, c := range disp.getCalls() {
+					if c.Agent != nil && c.Agent.ID == target.ID {
+						out = append(out, c)
+					}
+				}
+				return out
+			}
+
+			onAdmittedRan := false
+			res, dmErr := srv.ExecuteAgentDM(ctx, &AgentDMInput{
+				SenderAgent:    sender,
+				TargetAgent:    target,
+				Msg:            "please investigate issue 11238",
+				Type:           messages.TypeInstruction,
+				Wake:           tc.explicitWake,
+				ProjectID:      sender.ProjectID,
+				SenderIdentity: wakeDMSenderIdentity(sender, ScopeProjectRead, ScopeAgentLifecycle),
+				OnAdmitted: func() {
+					onAdmittedRan = true
+					// At this exact point, wakeAgentForDMAuthorized / wakeOrAwaitStart
+					// has returned: StartClaimWake is already released and wake_dm.go
+					// has called publishAgentStatusFresh, while CreateMessage has NOT
+					// run yet.
+					reloaded := mustGetAgent(t, s, target.ID)
+					assert.Equal(t, string(state.PhaseRunning), reloaded.Phase)
+					assert.Equal(t, string(state.ActivityIdle), reloaded.Activity)
+					assert.Nil(t, store.HeldClaimFromAgent(reloaded), "StartClaimWake must already be released")
+					msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
+					require.NoError(t, err)
+					assert.Empty(t, msgs.Items, "waking message must not be persisted yet")
+					assert.True(t, srv.hasActiveAutoWake(target.ID), "synchronous wake delivery guard must remain active")
+
+					// Give NotificationDispatcher time to drain the post-claim
+					// running/idle event inside this exact pre-CreateMessage window.
+					time.Sleep(100 * time.Millisecond)
+					assert.Empty(t, senderNotifCalls(), "stale IDLE notice must be suppressed between claim release and message persist")
+				},
+			})
+			require.Nil(t, dmErr)
+			require.NotNil(t, res)
+			require.True(t, onAdmittedRan)
+			assert.False(t, srv.hasActiveAutoWake(target.ID), "synchronous wake delivery guard must be released after ExecuteAgentDM returns")
+			require.Len(t, targetMsgCalls(), 1, "waking message must be delivered to target")
+
+			// Even after ExecuteAgentDM returns and releases the in-process guard,
+			// no stale IDLE notification should have been emitted.
+			time.Sleep(100 * time.Millisecond)
+			assert.Empty(t, senderNotifCalls(), "no stale IDLE notification may fire during wake-with-message handoff")
+			lastNotif, err := s.GetLastNotification(ctx, sub.ID, target.ID)
+			require.NoError(t, err)
+			assert.Nil(t, lastNotif)
+
+			// Once the target works on the waking message and later enters a new
+			// idle period, the genuine IDLE notification must fire.
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityWorking),
+			}))
+			srv.events.PublishAgentStatus(ctx, mustGetAgent(t, s, target.ID))
+
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityIdle),
+			}))
+			srv.events.PublishAgentStatus(ctx, mustGetAgent(t, s, target.ID))
+
+			require.Eventually(t, func() bool {
+				return len(senderNotifCalls()) == 1
+			}, 2*time.Second, 20*time.Millisecond)
+			assert.Equal(t, target.Slug+" is IDLE", senderNotifCalls()[0].Message)
+		})
+	}
 }

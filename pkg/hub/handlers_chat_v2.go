@@ -2096,6 +2096,8 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			defer cancelSend()
 		}
 		wakeCtx, cancelWake := context.WithTimeout(ctx, chatWakeResumeBudget)
+		endWakeDelivery := s.beginWakeDelivery(primaryAgent.ID)
+		defer endWakeDelivery()
 		// wakeAgentForDM reports managed runtimes, a missing broker, the
 		// start gate and readiness failures as typed errors.
 		var wakeRes *WakeResult
@@ -2460,6 +2462,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 							baseCtx = context.WithoutCancel(ctx)
 						}
 						wakeCtx, cancelWake := context.WithTimeout(baseCtx, chatWakeResumeBudget)
+						endWakeDelivery := s.beginWakeDelivery(target.ID)
 						var stillInit bool
 						var dmErr *AgentDMError
 						var awaitErr error
@@ -2477,9 +2480,11 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 						}
 						cancelWake()
 						if dmErr != nil {
+							endWakeDelivery()
 							return nil, nil, &errAutoWakeRefused{dmErr: dmErr}
 						}
 						if awaitErr != nil {
+							endWakeDelivery()
 							return nil, nil, &errAutoWakeRefused{dmErr: startInProgressDMError(target, awaitErr), awaitErr: awaitErr}
 						}
 						newCtx, newCancel := context.WithTimeout(withDispatchMessageID(baseCtx, storeMsg.ID), 30*time.Second)
@@ -2487,19 +2492,25 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 							heldAfterWake, holdErr := s.holdMessageAwaitingReady(newCtx, target, storeMsg.ID, storeMsg)
 							if holdErr != nil {
 								newCancel()
+								endWakeDelivery()
 								return nil, nil, holdErr
 							}
 							if heldAfterWake {
 								newCancel()
+								endWakeDelivery()
 								return nil, nil, errHeldAfterAutoWake
 							}
 						}
 						if err := s.refreshHoldLaunchAfterWake(newCtx, target, storeMsg.ID, storeMsg); err != nil {
 							newCancel()
+							endWakeDelivery()
 							return nil, nil, err
 						}
 						emitSendProgress(ChatSendProgressSending)
-						return newCtx, newCancel, nil
+						return newCtx, func() {
+							newCancel()
+							endWakeDelivery()
+						}, nil
 					}),
 					withAdjustUrgentAfterWake(func(target *store.Agent, _ bool) bool {
 						return interrupt && state.Phase(target.Phase) == state.PhaseRunning

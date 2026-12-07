@@ -252,22 +252,57 @@ type autoWakeRun struct {
 }
 
 // autoWakeRuns holds the background wakes in flight, one per agent, so
-// concurrent items for one agent share a single resume.
+// concurrent items for one agent share a single resume, as well as a
+// refcounted set of synchronous wake-with-message deliveries in flight.
 type autoWakeRuns struct {
-	mu   sync.Mutex
-	runs map[string]*autoWakeRun
+	mu             sync.Mutex
+	runs           map[string]*autoWakeRun
+	syncDeliveries map[string]int
 }
 
-// hasActiveAutoWake reports whether a background auto-wake run is currently
-// in flight for agentID (either waking the agent or draining its queued items).
+// beginWakeDelivery marks an in-process synchronous wake-with-message flow as
+// active for agentID so NotificationDispatcher suppresses stale IDLE notices
+// emitted between StartClaimWake release (wake_dm.go) and waking-message
+// persistence/dispatch (ptone/scion#11238). The returned function is idempotent
+// and must be called (typically via defer) once delivery/persistence finishes
+// or the wake aborts.
+func (s *Server) beginWakeDelivery(agentID string) func() {
+	if s == nil || agentID == "" {
+		return func() {}
+	}
+	s.autoWakes.mu.Lock()
+	if s.autoWakes.syncDeliveries == nil {
+		s.autoWakes.syncDeliveries = make(map[string]int)
+	}
+	s.autoWakes.syncDeliveries[agentID]++
+	s.autoWakes.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.autoWakes.mu.Lock()
+			if n := s.autoWakes.syncDeliveries[agentID]; n <= 1 {
+				delete(s.autoWakes.syncDeliveries, agentID)
+			} else {
+				s.autoWakes.syncDeliveries[agentID] = n - 1
+			}
+			s.autoWakes.mu.Unlock()
+		})
+	}
+}
+
+// hasActiveAutoWake reports whether a background auto-wake run or synchronous
+// wake-with-message delivery is currently in flight for agentID.
 func (s *Server) hasActiveAutoWake(agentID string) bool {
 	if s == nil || agentID == "" {
 		return false
 	}
 	s.autoWakes.mu.Lock()
 	defer s.autoWakes.mu.Unlock()
-	_, ok := s.autoWakes.runs[agentID]
-	return ok
+	if _, ok := s.autoWakes.runs[agentID]; ok {
+		return true
+	}
+	return s.autoWakes.syncDeliveries[agentID] > 0
 }
 
 // queueAutoWake queues item behind a background wake of agent, starting

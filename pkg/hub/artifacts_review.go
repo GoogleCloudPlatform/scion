@@ -188,6 +188,8 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		}
 		wakeCtx, cancelWake := context.WithTimeout(context.WithoutCancel(ctx), chatWakeResumeBudget)
 		defer cancelWake()
+		endWakeDelivery := s.beginWakeDelivery(agent.ID)
+		defer endWakeDelivery()
 		wakeRes, wakeErr := s.wakeAgentForDMAuthorized(wakeCtx, agent, s.explicitWakeAuthorize(wakeCtx, caller))
 		if wakeErr != nil {
 			status := artifacts.ReviewDeliveryWakeFailed
@@ -203,7 +205,9 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, s.deferredReason(agent))
 			}
 			target := *agent
+			endDeferredWake := s.beginWakeDelivery(target.ID)
 			if !s.autoWakeWork.goTracked(func(bgCtx context.Context) {
+				defer endDeferredWake()
 				// A notice is best effort: a panic while waiting or sending it
 				// must not take the hub down.
 				defer func() {
@@ -227,6 +231,7 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 						"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "error", err)
 				}
 			}) {
+				endDeferredWake()
 				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "hub is shutting down; could not deliver review after wake")
 			}
 			return deliveryInfo(artifacts.ReviewDeliveryWaking, "")

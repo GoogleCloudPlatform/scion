@@ -526,6 +526,8 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		}
 		defer endTracking()
 		ctx = trackedCtx
+		endWakeDelivery := s.beginWakeDelivery(agent.ID)
+		defer endWakeDelivery()
 		var wakeErr error
 		wakeStillInitializing, wakeErr = s.wakeFireTarget(ctx, fireID, scheduleID, agent)
 		if wakeErr != nil {
@@ -728,8 +730,10 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 						ctx = trackedCtx
 						woke = true
 					}
+					endWakeDelivery := s.beginWakeDelivery(target.ID)
 					stillInit, werr := s.wakeFireTarget(ctx, fireID, scheduleID, target)
 					if werr != nil {
+						endWakeDelivery()
 						if scheduledFireAborted(ctx) {
 							return nil, nil, errScheduledWakeShutdown
 						}
@@ -743,6 +747,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 					cleanup := func() {
 						cancelRetry()
 						cancelDetached()
+						endWakeDelivery()
 					}
 					// Q2 addendum (ptone/scion#10466, R-A): every wake must be followed by
 					// a live, uncached M1/D2 authority re-check before persisting, holding,

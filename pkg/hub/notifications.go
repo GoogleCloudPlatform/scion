@@ -245,6 +245,7 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 	// Deduplicate: one notification per (subscriber_type, subscriber_id).
 	// Agent-scoped subscriptions are checked first since they are more specific.
 	seen := make(map[string]bool)
+	dispatched := false
 	for i := range allSubs {
 		sub := &allSubs[i]
 
@@ -302,8 +303,23 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 		}
 
 		seen[dedupeKey] = true
+		dispatched = true
 		nd.storeAndDispatch(ctx, sub, statusEvt)
 	}
+	if dispatched &&
+		state.Phase(statusEvt.Phase) != state.PhaseStarting &&
+		state.Activity(statusEvt.Activity) != state.ActivityInitializing {
+		nd.clearTransitionalFlap(statusEvt.AgentID)
+	}
+}
+
+func (nd *NotificationDispatcher) clearTransitionalFlap(agentID string) {
+	if agentID == "" {
+		return
+	}
+	nd.recentNoticesMu.Lock()
+	delete(nd.transitionalFlap, agentID)
+	nd.recentNoticesMu.Unlock()
 }
 
 // trackAgentTransition records whether an agent passed through a transitional
@@ -399,7 +415,7 @@ func (nd *NotificationDispatcher) shouldSuppressIdleNotification(
 		return true, "delivery_hold_active"
 	}
 
-	res, err := nd.store.ListMessages(ctx, store.MessageFilter{RecipientID: agentID}, store.ListOptions{Limit: 10})
+	res, err := nd.store.ListMessages(ctx, store.MessageFilter{RecipientID: agentID}, store.ListOptions{Limit: 10, SkipTotalCount: true})
 	if err != nil {
 		nd.log.Warn("Failed to list messages for IDLE notification suppression",
 			"agent_id", agentID, "error", err)
@@ -486,7 +502,6 @@ func (nd *NotificationDispatcher) claimStateChangeNotice(
 		message:       message,
 		dispatchedAt:  now,
 	}
-	delete(nd.transitionalFlap, evt.AgentID)
 	return true
 }
 
