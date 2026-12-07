@@ -137,35 +137,148 @@ func TestIsStaleDeleteDispatch(t *testing.T) {
 	assert.True(t, isStaleDeleteDispatch(err), "control channel 409 stale_dispatch: %v", err)
 }
 
-// A 409 stale_dispatch is not acted on: never finalized (not even with
-// force), the row stays, and the claim is abandoned.
+// A 409 stale_dispatch without force is not acted on: never finalized,
+// the row stays, and the claim is abandoned.
 func TestDeleteFence_StaleDispatchIsNotActedOn(t *testing.T) {
-	for _, force := range []bool{false, true} {
-		t.Run(map[bool]string{false: "plain", true: "force"}[force], func(t *testing.T) {
-			srv, s := testServer(t)
-			client := &mockRuntimeBrokerClient{returnErr: staleDispatchErr()}
-			srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
-			agent := setupBrokerAgentInPhase(t, s, "fence-stale-"+map[bool]string{false: "p", true: "f"}[force], state.PhaseRunning)
+	srv, s := testServer(t)
+	client := &mockRuntimeBrokerClient{returnErr: staleDispatchErr()}
+	srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
+	agent := setupBrokerAgentInPhase(t, s, "fence-stale-p", state.PhaseRunning)
 
-			path := "/api/v1/agents/" + agent.ID
-			if force {
-				path += "?force=true"
-			}
-			rec := doRequest(t, srv, http.MethodDelete, path, nil)
-			require.NotEqual(t, http.StatusNoContent, rec.Code, rec.Body.String())
-			require.True(t, client.deleteCalled)
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
+	require.NotEqual(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	require.True(t, client.deleteCalled)
 
-			got := mustGetAgent(t, s, agent.ID)
-			assert.True(t, got.DeletedAt.IsZero(), "the row was soft-deleted")
-			assert.NotEqual(t, store.DeletionStateFinalizing, got.DeletionState, "the delete was finalized")
-			view := store.ComputeAgentDeletion(got, time.Now())
-			require.NotNil(t, view)
-			assert.Equal(t, store.DeletionCodeAbandoned, view.Code, "the claim reads abandoned")
-			details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
-			assert.Equal(t, store.DeletionCodeAbandoned, details["deletionCode"])
-			assert.Contains(t, rec.Body.String(), "after its deadline", "a stale-specific message")
+	got := mustGetAgent(t, s, agent.ID)
+	assert.True(t, got.DeletedAt.IsZero(), "the row was soft-deleted")
+	assert.NotEqual(t, store.DeletionStateFinalizing, got.DeletionState, "the delete was finalized")
+	view := store.ComputeAgentDeletion(got, time.Now())
+	require.NotNil(t, view)
+	assert.Equal(t, store.DeletionCodeAbandoned, view.Code, "the claim reads abandoned")
+	details := decodeAPIError(t, rec.Body.Bytes()).Error.Details
+	assert.Equal(t, store.DeletionCodeAbandoned, details["deletionCode"])
+	assert.Contains(t, rec.Body.String(), "after its deadline", "a stale-specific message")
+}
+
+// hookDeleteClient runs onDelete on DeleteAgent and returns its error.
+type hookDeleteClient struct {
+	mockRuntimeBrokerClient
+	onDelete func(ctx context.Context) error
+}
+
+func (c *hookDeleteClient) DeleteAgent(ctx context.Context, brokerID, endpoint, agentID, projectID string, opts DeleteAgentOptions) error {
+	_ = c.mockRuntimeBrokerClient.DeleteAgent(ctx, brokerID, endpoint, agentID, projectID, opts)
+	return c.onDelete(ctx)
+}
+
+// With force=true, a 409 stale_dispatch finalizes while the claim is still
+// held (!e.isLost()), and does not finalize once the claim is lost
+// (ptone/scion#3010).
+func TestDeleteFence_ForceStaleDispatch(t *testing.T) {
+	t.Run("live claim finalizes", func(t *testing.T) {
+		srv, s := testServer(t)
+		client := &mockRuntimeBrokerClient{returnErr: staleDispatchErr()}
+		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
+		agent := setupBrokerAgentInPhase(t, s, "fence-stale-force-live", state.PhaseRunning)
+
+		rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+agent.ID+"?force=true", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		require.True(t, client.deleteCalled)
+		assert.True(t, agentGone(t, s, agent.ID), "force delete past stale_dispatch with live claim must finalize")
+	})
+
+	t.Run("lost claim via renewal does not finalize", func(t *testing.T) {
+		setDeleteKnob(t, &deleteLeaseRenewInterval, 5*time.Millisecond)
+		srv, s := testServer(t)
+		agent := setupBrokerAgentInPhase(t, s, "fence-stale-force-lost", state.PhaseRunning)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		client := &hookDeleteClient{
+			onDelete: func(ctx context.Context) error {
+				close(entered)
+				<-release
+				// Wait for the renewal goroutine to cancel e.ctx with errDeletionLost.
+				select {
+				case <-ctx.Done():
+				case <-time.After(10 * time.Second):
+					t.Error("engine ctx was never cancelled after claim loss")
+				}
+				return staleDispatchErr()
+			},
+		}
+		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
+
+		plan, err := srv.claimAgentDeletion(context.Background(), agent.ID, agentDeleteParams{force: true})
+		require.NoError(t, err)
+		require.NotNil(t, plan)
+		done := srv.runAgentDeletion(context.Background(), plan)
+
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("dispatch was never entered")
+		}
+
+		// Clear the deletion marker as a subsequent start would after lease lapse,
+		// so the engine's next lease renewal sees 0 rows and cancels with errDeletionLost.
+		none := store.DeletionStateNone
+		n, err := s.UpdateAgentDeletion(context.Background(), agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+			State:        &none,
+			ClearLeaseAt: true,
 		})
-	}
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		close(release)
+
+		select {
+		case out := <-done:
+			assert.Equal(t, deletionOutcomeLost, out.kind, "lost claim must not finalize: %+v", out)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the engine never finished")
+		}
+
+		got := mustGetAgent(t, s, agent.ID)
+		assert.True(t, got.DeletedAt.IsZero(), "the row must not be soft-deleted")
+		assert.NotEqual(t, store.DeletionStateFinalizing, got.DeletionState, "the delete must not be finalized")
+	})
+
+	t.Run("lost claim before renewal does not finalize", func(t *testing.T) {
+		srv, s := testServer(t)
+		agent := setupBrokerAgentInPhase(t, s, "fence-stale-force-cas", state.PhaseRunning)
+
+		client := &hookDeleteClient{
+			onDelete: func(context.Context) error {
+				// Another claim supersedes this engine's claim before renewal fires;
+				// the claim-pinned finalize CAS must reject finalization.
+				none := store.DeletionStateNone
+				n, err := s.UpdateAgentDeletion(context.Background(), agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+					State:        &none,
+					ClearLeaseAt: true,
+				})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+				return staleDispatchErr()
+			},
+		}
+		srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default()))
+
+		plan, err := srv.claimAgentDeletion(context.Background(), agent.ID, agentDeleteParams{force: true})
+		require.NoError(t, err)
+		require.NotNil(t, plan)
+		done := srv.runAgentDeletion(context.Background(), plan)
+
+		select {
+		case out := <-done:
+			assert.Equal(t, deletionOutcomeLost, out.kind, "superseded claim must not finalize: %+v", out)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the engine never finished")
+		}
+
+		got := mustGetAgent(t, s, agent.ID)
+		assert.True(t, got.DeletedAt.IsZero(), "the row must not be soft-deleted")
+		assert.NotEqual(t, store.DeletionStateFinalizing, got.DeletionState, "the delete must not be finalized")
+	})
 }
 
 // DispatchAgentDelete callers other than the engine send no notAfter.
