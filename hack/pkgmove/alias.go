@@ -608,6 +608,23 @@ func (a *analysis) spellableTypeParams(tps *types.TypeParamList, need map[types.
 	return true
 }
 
+// externalTypeAlias returns the generated alias target for an unmoved type
+// alias declared in the source package (e.g. a zz_alias_* entry), or nil if
+// tn is not one.
+func (a *analysis) externalTypeAlias(tn *types.TypeName) *aliasInfo {
+	if tn.Pkg() != a.pkg {
+		return nil
+	}
+	if h := a.home(tn); h != nil && h.Moved {
+		return nil
+	}
+	al := a.aliases[tn]
+	if al == nil || !al.generated || al.kind != "type" || al.pkg == nil {
+		return nil
+	}
+	return al
+}
+
 func (a *analysis) namedSpellable(tn *types.TypeName, need map[types.Object]bool) bool {
 	if tn.Pkg() == nil {
 		return true // universe: error, comparable, any
@@ -619,7 +636,7 @@ func (a *analysis) namedSpellable(tn *types.TypeName, need map[types.Object]bool
 		return tn.Exported()
 	}
 	if h := a.home(tn); h == nil || !h.Moved {
-		return false
+		return a.externalTypeAlias(tn) != nil
 	}
 	if !tn.Exported() {
 		need[tn] = true
@@ -747,13 +764,18 @@ func (a *analysis) writeType(b *strings.Builder, t types.Type, q func(*types.Pac
 }
 
 func (a *analysis) writeName(b *strings.Builder, tn *types.TypeName, args *types.TypeList, q func(*types.Package) string) {
-	if tn.Pkg() != nil {
-		b.WriteString(q(tn.Pkg()) + ".")
-	}
-	if tn.Pkg() == a.pkg {
-		b.WriteString(a.newName(tn))
+	if al := a.externalTypeAlias(tn); al != nil {
+		b.WriteString(q(al.pkg) + ".")
+		b.WriteString(al.name)
 	} else {
-		b.WriteString(tn.Name())
+		if tn.Pkg() != nil {
+			b.WriteString(q(tn.Pkg()) + ".")
+		}
+		if tn.Pkg() == a.pkg {
+			b.WriteString(a.newName(tn))
+		} else {
+			b.WriteString(tn.Name())
+		}
 	}
 	if args.Len() > 0 {
 		b.WriteString("[")

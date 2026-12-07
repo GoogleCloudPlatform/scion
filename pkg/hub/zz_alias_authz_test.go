@@ -105,7 +105,6 @@ var (
 	applyHubWideScopeFilters              = authz.ApplyHubWideScopeFilters
 	bearerGateInputsFor                   = authz.BearerGateInputsFor
 	brokerOnBehalfOfAuthorizesWith        = authz.BrokerOnBehalfOfAuthorizesWith
-	buildDecisionProvenance               = authz.BuildDecisionProvenance
 	candidateSetHasPermission             = authz.CandidateSetHasPermission
 	ceilingAllowsScope                    = authz.CeilingAllowsScope
 	ceilingReadAllowance                  = authz.CeilingReadAllowance
@@ -150,10 +149,6 @@ func authzInputMemoFromContext(p0 context.Context) *authz.AuthzInputMemo {
 
 func bearerStageAgentDelegationCode(p0 string) string {
 	return authz.BearerStageAgentDelegationCode(p0)
-}
-
-func bfsGroupPath(p0 map[string]bool, p1 string, p2 map[string][]string) []string {
-	return authz.BfsGroupPath(p0, p1, p2)
 }
 
 func bindingActivationOK(p0 *store.RoleBinding, p1 time.Time) bool {
@@ -206,10 +201,6 @@ func executionProjectRule(p0 authz.RelationshipRuleID) bool {
 
 func foldWithChain(p0 *store.DelegationEdge, p1 store.EffectCeiling, p2 authz.ChainCeiling) store.EffectCeiling {
 	return authz.FoldWithChain(p0, p1, p2)
-}
-
-func formatBoundaryScope(p0 string, p1 string) string {
-	return authz.FormatBoundaryScope(p0, p1)
 }
 
 func getDelegationCeilingCache(p0 context.Context) *authz.DelegationCeilingCache {
