@@ -91,7 +91,11 @@ func TestServerPreflight_SettingsOnly_NoDatabase(t *testing.T) {
 	t.Run("warns when https public URL has unset trusted_proxies", func(t *testing.T) {
 		rep := runSettingsOnly(t, "schema_version: \"1\"\nserver:\n  hub:\n    public_url: https://hub.example.com\n")
 		assert.Equal(t, preflight.ReportVersion, rep.Version)
-		assert.Equal(t, []string{preflight.TransportProxyCheckName}, rep.Checks)
+		assert.Equal(t, []string{
+			preflight.BrokerPrivateStatePermissionsCheckName,
+			preflight.BrokerRetiredMarkersCheckName,
+			preflight.TransportProxyCheckName,
+		}, rep.Checks)
 		assert.Equal(t, 0, rep.Blocking)
 		assert.Equal(t, 1, rep.Warnings)
 		require.Len(t, rep.Findings, 1)
