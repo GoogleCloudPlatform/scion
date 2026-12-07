@@ -235,6 +235,9 @@ type autoWakeItem struct {
 	// for the same wake is dropped (for example one drain of parked
 	// notifications covers every notification that asked for it).
 	key string
+	// cause describes why the agent is being woken, for the RESUMED
+	// notification (ptone/scion#11244).
+	cause WakeResumeCause
 	// deliver runs once the agent is woken, with the agent as re-read after
 	// the wake. stillInitializing is true when waitForAgentReady timed out
 	// while the agent was still initializing; items backed by a persisted
@@ -349,7 +352,13 @@ func (r *autoWakeRun) add(item autoWakeItem) {
 // queued while they run, until none is left; the run then ends and a later
 // item starts a new one (which finds the agent running).
 func (s *Server) runAutoWake(ctx context.Context, agent *store.Agent, run *autoWakeRun) {
-	woken, stillInit, dmErr := s.autoWakeAgent(ctx, agent)
+	s.autoWakes.mu.Lock()
+	var wakeCause WakeResumeCause
+	if len(run.items) > 0 {
+		wakeCause = run.items[0].cause
+	}
+	s.autoWakes.mu.Unlock()
+	woken, stillInit, dmErr := s.autoWakeAgent(withWakeResumeCause(ctx, wakeCause), agent)
 	if dmErr != nil {
 		s.messageLog.Warn("auto-wake: agent not woken; queued work is left as it would be without a wake",
 			"agent_id", agent.ID, "code", dmErr.Code, "error", dmErr.Message)
@@ -451,7 +460,12 @@ func (s *Server) chatSecondaryAutoWakeItem(messageID, addressee, content string,
 }
 
 func (s *Server) chatSecondaryAutoWakeItemWithLog(messageID, addressee, content string, msg *messages.StructuredMessage, recordLog *slog.Logger) autoWakeItem {
+	cause := WakeResumeCause{MessageID: messageID}
+	if msg != nil {
+		cause.Sender = msg.Sender
+	}
 	return autoWakeItem{
+		cause: cause,
 		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
 			var err error
 			var held bool
@@ -505,7 +519,8 @@ func (s *Server) autoWakeNotificationSubscriber(subscriber *store.Agent) bool {
 		return false
 	}
 	return s.queueAutoWake(subscriber, autoWakeItem{
-		key: "notifications",
+		key:   "notifications",
+		cause: WakeResumeCause{Kind: "a parked notification"},
 		deliver: func(ctx context.Context, woken *store.Agent, _ bool) {
 			s.drainUndispatchedNotifications(ctx, woken.RuntimeBrokerID)
 		},

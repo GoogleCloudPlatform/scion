@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -180,4 +181,65 @@ func TestNotificationDispatcher_FormatEventMessage_AutoSuspend(t *testing.T) {
 		agent := &store.Agent{Slug: "worker", SuspendReason: string(state.SuspendReasonIdle)}
 		assert.Equal(t, "worker was automatically SUSPENDED (idle; resume with 'scion resume worker')", plain.formatEventMessage(evt, agent))
 	})
+}
+
+func TestFormatResumedNotificationMessage(t *testing.T) {
+	agent := &store.Agent{Slug: "worker", Message: "Harness started"}
+	tests := []struct {
+		name  string
+		cause WakeResumeCause
+		want  string
+	}{
+		{
+			name:  "message ID and sender",
+			cause: WakeResumeCause{MessageID: "msg-42", Sender: "agent:lead"},
+			want:  "worker RESUMED to handle message msg-42 from agent:lead",
+		},
+		{
+			name:  "message ID only",
+			cause: WakeResumeCause{MessageID: "msg-42"},
+			want:  "worker RESUMED to handle message msg-42",
+		},
+		{
+			name:  "kind and sender",
+			cause: WakeResumeCause{Kind: "a scheduled message", Sender: "user:alice@example.com"},
+			want:  "worker RESUMED to handle a scheduled message from user:alice@example.com",
+		},
+		{
+			name:  "kind only",
+			cause: WakeResumeCause{Kind: "a parked notification"},
+			want:  "worker RESUMED to handle a parked notification",
+		},
+		{
+			name:  "sender only",
+			cause: WakeResumeCause{Sender: "agent:coordinator"},
+			want:  "worker RESUMED to handle a message from agent:coordinator",
+		},
+		{
+			name:  "empty cause falls back cleanly without Harness started",
+			cause: WakeResumeCause{},
+			want:  "worker RESUMED to handle a message",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := formatResumedNotificationMessage(agent, tt.cause)
+			assert.Equal(t, tt.want, got)
+			assert.NotContains(t, got, "Harness started")
+		})
+	}
+	assert.Equal(t, "worker RESUMED to handle a message", formatNotificationMessage(agent, NotificationStatusResumed))
+}
+
+func TestWakeResumeCauseFromContext(t *testing.T) {
+	assert.Equal(t, WakeResumeCause{}, wakeResumeCauseFromContext(context.Background()))
+
+	ctxWithCause := withWakeResumeCause(context.Background(), WakeResumeCause{Sender: "agent:lead"})
+	assert.Equal(t, WakeResumeCause{Sender: "agent:lead"}, wakeResumeCauseFromContext(ctxWithCause))
+
+	ctxWithMsgID := withDispatchMessageID(context.Background(), "msg-99")
+	assert.Equal(t, WakeResumeCause{MessageID: "msg-99"}, wakeResumeCauseFromContext(ctxWithMsgID))
+
+	ctxCombined := withWakeResumeCause(ctxWithMsgID, WakeResumeCause{Sender: "agent:lead"})
+	assert.Equal(t, WakeResumeCause{MessageID: "msg-99", Sender: "agent:lead"}, wakeResumeCauseFromContext(ctxCombined))
 }
