@@ -274,6 +274,43 @@ func TestSendMessage_MultiRuntimeSameName_UsesMatchedManager(t *testing.T) {
 	}
 }
 
+func TestSendMessage_BodyProjectID_UsesMatchedManagerAndUnverifiedMountCheck(t *testing.T) {
+	srv, defMgr, auxAMgr, auxBMgr, _, _, _, _, _, _ := newMultiRuntimeSameNameFixture(t)
+
+	// 1. Body-only projectId (no ?projectId= query param) resolves proj-c on auxBMgr
+	// rather than matching proj-a on defMgr.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/message", bytes.NewBufferString(`{"message":"hello-c","projectId":"proj-c"}`))
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("body projectId: status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if got := auxBMgr.msgCalls.Load(); got != 1 {
+		t.Fatalf("auxBMgr.Message calls = %d, want 1", got)
+	}
+	if got := defMgr.msgCalls.Load(); got != 0 {
+		t.Fatalf("defMgr.Message calls = %d, want 0", got)
+	}
+	if got := auxAMgr.msgCalls.Load(); got != 0 {
+		t.Fatalf("auxAMgr.Message calls = %d, want 0", got)
+	}
+
+	// 2. When proj-c's container is held unverified by container ID, a body-only
+	// projectId request refuses delivery rather than checking proj-a's healthy container.
+	srv.unverifiedMountTracker().Hold("kubernetes", api.AgentInfo{ContainerID: "cid-aux-c"}, "digest-c", []int{0})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents/dev/message", bytes.NewBufferString(`{"message":"blocked","projectId":"proj-c"}`))
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), ErrCodeAgentMountsUnverified) {
+		t.Fatalf("held container with body projectId: status = %d, want 409 %s; body=%s", w.Code, ErrCodeAgentMountsUnverified, w.Body.String())
+	}
+	if got := auxBMgr.msgCalls.Load(); got != 1 {
+		t.Fatalf("auxBMgr.Message calls after hold = %d, want 1", got)
+	}
+}
+
 func TestSendMessage_ListUnavailableReturns503(t *testing.T) {
 	srv, defMgr, _, _, _, _, _, _, _, _ := newMultiRuntimeSameNameFixture(t)
 	defMgr.listErr = errors.New("daemon unreachable")

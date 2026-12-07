@@ -6143,22 +6143,17 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 	// (may be on an auxiliary runtime like K8s). On a genuine ErrAgentNotFound
 	// we fall back to the default/allowed manager so conduit delivery or
 	// manager-side awaiting-session / not-found handling still runs.
-	m, lookupErr := s.lookupAgentMatch(ctx, id, projectID)
+	m, lookupErr := s.lookupAgentMatch(ctx, id, msgProjectID)
 	if lookupErr != nil && !errors.Is(lookupErr, ErrAgentNotFound) {
 		if errors.Is(lookupErr, ErrAgentListUnavailable) {
 			AgentLookupUnavailable(w, lookupErr, id, "message", "")
 			return
 		}
-		s.writeRuntimeOpError(w, ctx, "send message to agent", lookupErr, "agent_id", id, "project_id", projectID)
+		s.writeRuntimeOpError(w, ctx, "send message to agent", lookupErr, "agent_id", id, "project_id", msgProjectID)
 		return
 	}
 	if s.unverifiedMountTracker().HasAny() {
 		rt, target := m.runtime, m.containerID
-		if !m.matched && msgProjectID != projectID {
-			if t, _, r, err := s.lookupAgentTarget(ctx, id, msgProjectID); err == nil {
-				target, rt = t, r
-			}
-		}
 		if rt != nil && target != "" {
 			if s.refuseIfContainerMountsUnverified(w, "message", rt.Name(), target, id, msgProjectID) {
 				return
