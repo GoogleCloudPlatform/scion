@@ -312,6 +312,56 @@ func runProjectAppSyncWatch(ctx context.Context, projects hubclient.ProjectServi
 	})
 }
 
+type appSyncWatchTimer interface {
+	Chan() <-chan time.Time
+	Reset(d time.Duration)
+	Stop()
+}
+
+type appSyncWatchClock interface {
+	NewTicker(d time.Duration) (ch <-chan time.Time, stop func())
+	NewTimer(d time.Duration) appSyncWatchTimer
+	PollDone()
+}
+
+type realAppSyncWatchClock struct{}
+
+func (realAppSyncWatchClock) NewTicker(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTicker(d)
+	return t.C, t.Stop
+}
+
+func (realAppSyncWatchClock) NewTimer(d time.Duration) appSyncWatchTimer {
+	return &realAppSyncWatchTimer{t: time.NewTimer(d)}
+}
+
+func (realAppSyncWatchClock) PollDone() {}
+
+type realAppSyncWatchTimer struct {
+	t *time.Timer
+}
+
+func (r *realAppSyncWatchTimer) Chan() <-chan time.Time { return r.t.C }
+
+func (r *realAppSyncWatchTimer) Reset(d time.Duration) {
+	if !r.t.Stop() {
+		select {
+		case <-r.t.C:
+		default:
+		}
+	}
+	r.t.Reset(d)
+}
+
+func (r *realAppSyncWatchTimer) Stop() {
+	if !r.t.Stop() {
+		select {
+		case <-r.t.C:
+		default:
+		}
+	}
+}
+
 // watchLocalAppDir polls dir for filesystem changes (skipping .git) and invokes
 // onChange after changes settle for debounce. Exits cleanly when ctx is cancelled.
 func watchLocalAppDir(
@@ -321,11 +371,25 @@ func watchLocalAppDir(
 	debounce time.Duration,
 	onChange func(context.Context),
 ) error {
+	return watchLocalAppDirWithClock(ctx, dir, pollInterval, debounce, realAppSyncWatchClock{}, onChange)
+}
+
+func watchLocalAppDirWithClock(
+	ctx context.Context,
+	dir string,
+	pollInterval time.Duration,
+	debounce time.Duration,
+	clock appSyncWatchClock,
+	onChange func(context.Context),
+) error {
 	if pollInterval <= 0 {
 		pollInterval = defaultAppSyncWatchPollInterval
 	}
 	if debounce < 0 {
 		debounce = 0
+	}
+	if clock == nil {
+		clock = realAppSyncWatchClock{}
 	}
 
 	lastFP, err := fingerprintLocalAppDir(dir)
@@ -333,22 +397,17 @@ func watchLocalAppDir(
 		return fmt.Errorf("watch local application directory %q: %w", dir, err)
 	}
 
-	pollTicker := time.NewTicker(pollInterval)
-	defer pollTicker.Stop()
+	pollCh, stopPoll := clock.NewTicker(pollInterval)
+	defer stopPoll()
 
 	var (
-		debounceTimer *time.Timer
+		debounceTimer appSyncWatchTimer
 		debounceCh    <-chan time.Time
 		dirty         bool
 	)
 	stopDebounce := func() {
 		if debounceTimer != nil {
-			if !debounceTimer.Stop() {
-				select {
-				case <-debounceTimer.C:
-				default:
-				}
-			}
+			debounceTimer.Stop()
 		}
 		debounceCh = nil
 	}
@@ -362,34 +421,25 @@ func watchLocalAppDir(
 		}
 		dirty = true
 		if debounceTimer == nil {
-			debounceTimer = time.NewTimer(debounce)
+			debounceTimer = clock.NewTimer(debounce)
 		} else {
-			if !debounceTimer.Stop() {
-				select {
-				case <-debounceTimer.C:
-				default:
-				}
-			}
 			debounceTimer.Reset(debounce)
 		}
-		debounceCh = debounceTimer.C
+		debounceCh = debounceTimer.Chan()
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-pollTicker.C:
-			fp, fpErr := fingerprintLocalAppDir(dir)
-			if fpErr != nil {
-				// Directory may be momentarily unavailable during atomic editor saves;
-				// skip this tick and retry on the next poll.
-				continue
-			}
-			if fp != lastFP {
+		case <-pollCh:
+			if fp, fpErr := fingerprintLocalAppDir(dir); fpErr == nil && fp != lastFP {
 				lastFP = fp
 				resetDebounce()
 			}
+			// If fpErr != nil, directory may be momentarily unavailable during atomic
+			// editor saves; skip this tick and retry on the next poll.
+			clock.PollDone()
 		case <-debounceCh:
 			debounceCh = nil
 			if !dirty {
