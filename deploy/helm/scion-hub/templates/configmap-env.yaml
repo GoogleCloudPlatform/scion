@@ -91,17 +91,9 @@ data:
   # asserts exactly that pairing, in both directions.
   {{- $auth := .Values.auth | default (dict) }}
   SCION_REQUIRE_STABLE_SIGNING_KEY: {{ ternary "true" "false" ($auth.requireStableSigningKey | default false) | quote }}
-  {{- with .Values.hub.adminMode }}
-
-  # Truthy values are true, 1 and yes.
-  SCION_SERVER_ADMIN_MODE: {{ . | quote }}
+  {{- if and (hasKey .Values.hub "adminMode") (not (kindIs "invalid" .Values.hub.adminMode)) }}
+  {{- fail "hub.adminMode was removed: maintenance mode is managed in the settings database (Admin → Maintenance in the Web UI) and cannot be set via SCION_SERVER_ADMIN_MODE. Remove hub.adminMode from your Helm values." }}
   {{- end }}
-  {{- with .Values.hub.maintenanceMessage }}
-  {{- /* Free operator text, and this is a ConfigMap - readable by a wider
-  audience than any Secret, and digested into checksum/env-config on top. The
-  guard only refuses credential SHAPES (a user:password@ URL, a credential query
-  parameter, a known token prefix), so an ordinary status-page link is
-  unaffected. */}}
-  {{- include "scion-hub.assertNoCredential" (dict "value" . "source" "hub.maintenanceMessage") }}
-  SCION_SERVER_MAINTENANCE_MESSAGE: {{ . | quote }}
+  {{- if and (hasKey .Values.hub "maintenanceMessage") (not (kindIs "invalid" .Values.hub.maintenanceMessage)) }}
+  {{- fail "hub.maintenanceMessage was removed: maintenance banner text is managed in the settings database (Admin → Maintenance in the Web UI) and cannot be set via SCION_SERVER_MAINTENANCE_MESSAGE. Remove hub.maintenanceMessage from your Helm values." }}
   {{- end }}

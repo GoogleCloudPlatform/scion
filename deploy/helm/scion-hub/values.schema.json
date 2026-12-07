@@ -147,11 +147,12 @@
           "description": "The hub's home directory. settings.yaml, storage/, templates/ and scion-token all live in <home>/.scion, and this is the only lever on that path: there is no SCION_HOME and no config-path flag. Must be writable by the container's uid."
         },
         "adminMode": {
-          "type": "string",
-          "description": "Truthy values are true, 1 and yes. Empty leaves the variable unset."
+          "type": ["string", "boolean", "null"],
+          "description": "Removed: maintenance mode is managed in the settings database (Admin → Maintenance in the Web UI). Setting this key fails chart rendering."
         },
         "maintenanceMessage": {
-          "type": "string"
+          "type": ["string", "null"],
+          "description": "Removed: maintenance banner text is managed in the settings database (Admin → Maintenance in the Web UI). Setting this key fails chart rendering."
         },
         "extraEnv": {
           "type": "array",
