@@ -49,6 +49,8 @@ def temporary_home(path: str):
 
 
 CONFIG_REL = os.path.join(".config", "opencode", "opencode.json")
+TUI_CONFIG_REL = os.path.join(".config", "opencode", "tui.json")
+TUI_CONFIG_JSONC_REL = os.path.join(".config", "opencode", "tui.jsonc")
 
 
 def _seed_config(home: str, content: str, rel: str = CONFIG_REL) -> str:
@@ -61,6 +63,11 @@ def _seed_config(home: str, content: str, rel: str = CONFIG_REL) -> str:
 
 def _read_config(home: str) -> dict:
     with open(os.path.join(home, CONFIG_REL), "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _read_tui_config(home: str) -> dict:
+    with open(os.path.join(home, TUI_CONFIG_REL), "r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -539,8 +546,42 @@ class ConfigSchemaTest(unittest.TestCase):
 
     def test_seeded_home_config_uses_loaded_filename(self) -> None:
         home_dir = os.path.join(os.path.dirname(__file__), "home", ".config", "opencode")
-        self.assertTrue(os.path.isfile(os.path.join(home_dir, "opencode.json")))
+        opencode_path = os.path.join(home_dir, "opencode.json")
+        tui_path = os.path.join(home_dir, "tui.json")
+        self.assertTrue(os.path.isfile(opencode_path))
         self.assertFalse(os.path.exists(os.path.join(home_dir, ".opencode.json")))
+        self.assertTrue(os.path.isfile(tui_path))
+        with open(opencode_path, "r", encoding="utf-8") as f:
+            opencode_cfg = json.load(f)
+        self.assertNotIn("theme", opencode_cfg)
+        with open(tui_path, "r", encoding="utf-8") as f:
+            tui_cfg = json.load(f)
+        self.assertEqual(tui_cfg, {"$schema": "https://opencode.ai/tui.json", "theme": "matrix"})
+
+    def test_provision_seeds_theme_in_tui_json_not_opencode_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
+            config = _read_config(tmp)
+            tui = _read_tui_config(tmp)
+        self.assertNotIn("theme", config)
+        self.assertEqual(tui, {"$schema": "https://opencode.ai/tui.json", "theme": "matrix"})
+
+    def test_provision_does_not_clobber_existing_tui_json(self) -> None:
+        # Regular JSON file (even without theme or with custom theme), JSONC,
+        # and tui.jsonc must all be left untouched.
+        for label, rel, content in (
+            ("custom_theme", TUI_CONFIG_REL, json.dumps({"theme": "tokyonight", "diff_style": "stacked"})),
+            ("no_theme", TUI_CONFIG_REL, "{}"),
+            ("jsonc", TUI_CONFIG_REL, '{\n  // user comment\n  "theme": "system",\n}\n'),
+            ("tui_jsonc", TUI_CONFIG_JSONC_REL, '{\n  // user tui.jsonc\n  "theme": "opencode",\n}\n'),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                path = _seed_config(tmp, content, rel)
+                _invoke(tmp, env_vars=["ANTHROPIC_API_KEY"])
+                with open(path, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), content)
+                if rel == TUI_CONFIG_JSONC_REL:
+                    self.assertFalse(os.path.exists(os.path.join(tmp, TUI_CONFIG_REL)))
 
 
 def _write_secrets(home: str, values: dict[str, str]) -> dict[str, str]:

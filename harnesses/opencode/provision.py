@@ -68,6 +68,10 @@ OPENCODE_AUTH_FILE = "~/.local/share/opencode/auth.json"
 # The legacy Go-opencode ".opencode.json" is not read (ptone/scion#2679).
 OPENCODE_CONFIG_FILE = "~/.config/opencode/opencode.json"
 OPENCODE_CONFIG_SCHEMA = "https://opencode.ai/config.json"
+OPENCODE_TUI_CONFIG_FILE = "~/.config/opencode/tui.json"
+OPENCODE_TUI_CONFIG_JSONC_FILE = "~/.config/opencode/tui.jsonc"
+OPENCODE_TUI_SCHEMA = "https://opencode.ai/tui.json"
+DEFAULT_THEME = "matrix"
 LEGACY_CONFIG_FILE = "~/.config/opencode/.opencode.json"
 
 # Model IDs use opencode's provider/model form (models.dev catalog).
@@ -326,6 +330,20 @@ def _write_model_config(ctx: sh.ProvisionContext, model: str, method: str) -> bo
     return written
 
 
+def _write_tui_config() -> None:
+    """Seed ~/.config/opencode/tui.json with the default theme if absent.
+
+    opencode 1.x reads TUI settings such as "theme" from tui.json / tui.jsonc
+    rather than opencode.json (ptone/scion#2706). Existing user files (including
+    JSONC, symlinks, or custom settings) are left untouched.
+    """
+    tui_path = sh.expand_path(OPENCODE_TUI_CONFIG_FILE)
+    tui_jsonc_path = sh.expand_path(OPENCODE_TUI_CONFIG_JSONC_FILE)
+    if os.path.lexists(tui_path) or os.path.lexists(tui_jsonc_path):
+        return
+    sh.atomic_write_json(tui_path, {"$schema": OPENCODE_TUI_SCHEMA, "theme": DEFAULT_THEME})
+
+
 def _remove_legacy_seed(ctx: sh.ProvisionContext) -> None:
     """Remove the unread legacy .opencode.json if it holds only the old seed."""
     path = sh.expand_path(LEGACY_CONFIG_FILE)
@@ -401,6 +419,7 @@ def provision(ctx: sh.ProvisionContext) -> None:
 
     resolved_model = sh.resolve_model(ctx)
     model_written = _write_model_config(ctx, resolved_model, resolved.method)
+    _write_tui_config()
     _remove_legacy_seed(ctx)
 
     _prefetch_models_catalog(ctx)

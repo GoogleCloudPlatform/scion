@@ -34,6 +34,7 @@ opencode/
   cloudbuild.yaml    # Cloud Build configuration
   home/
     .config/opencode/opencode.json   # OpenCode client settings
+    .config/opencode/tui.json        # OpenCode TUI settings (theme)
 ```
 
 ## Telemetry
