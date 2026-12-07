@@ -901,7 +901,7 @@ func (s *Server) writeStartContextError(w http.ResponseWriter, err error, op str
 	// errDefaultProfileUnresolved's and errProfileUnresolved's also name
 	// the stored profile names, and errProfileRuntimeUnresolved's the
 	// stored runtime names.
-	if errors.Is(err, errSavedProfileUnresolved) || errors.Is(err, errDefaultProfileUnresolved) || errors.Is(err, errProfileUnresolved) || errors.Is(err, errProfileRuntimeUnresolved) {
+	if isProfileUnresolvedError(err) {
 		writeProfileUnresolved(w, err)
 		return http.StatusServiceUnavailable
 	}
