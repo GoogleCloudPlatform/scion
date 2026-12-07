@@ -325,6 +325,15 @@ func (s *Scheduler) fireAction(ctx context.Context, req hubfire.FireRequest) hub
 // Tick-Zero Behavior: All recurring handlers registered before Start run
 // immediately on startup (tick 0) because 0 % N == 0 for any interval N.
 // This is intentional.
+//
+// Shared Concurrency Budget: All recurring handlers share the scheduler's
+// Hub-wide MaxConcurrency semaphore (default 2 slots, shared across all ticks).
+// Each invocation runs with a 55-second timeout and holds a slot for its full
+// wall-time, so handlers should do brief, bounded work (not slow per-row
+// network I/O that occupies a slot for tens of seconds and delays every other
+// recurring job). For heavier or long-running work, process bounded batches per
+// tick or run on a dedicated loop outside the shared semaphore (see
+// RegisterLaunchReaper).
 func (s *Scheduler) RegisterRecurring(name string, intervalMinutes int, fn func(ctx context.Context)) {
 	s.registerRecurring(name, intervalMinutes, fn, false)
 }
@@ -430,6 +439,14 @@ func (s *Scheduler) ActiveContext() context.Context {
 //
 // If the store does not implement store.AdvisoryLocker, the handler runs
 // unguarded (correct for a single replica).
+//
+// Shared Concurrency Budget: Like RegisterRecurring, handlers registered here
+// share the scheduler's Hub-wide MaxConcurrency semaphore (default 2 slots,
+// shared across all ticks) and run with a 55-second timeout. Keep handler
+// wall-time short so slow per-row network I/O does not hold a slot for tens of
+// seconds and starve other recurring jobs; for long-running work, use bounded
+// batches per tick or a dedicated goroutine/ticker outside the shared semaphore
+// (see RegisterLaunchReaper).
 //
 // Like RegisterRecurring, it must be called before Start.
 func (s *Scheduler) RegisterRecurringSingleton(name string, intervalMinutes int, key store.AdvisoryLockKey, fn func(ctx context.Context)) {
