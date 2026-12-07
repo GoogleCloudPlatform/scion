@@ -252,6 +252,15 @@ type EventScheduleRef struct {
 	FireAt  string `json:"fire_at,omitempty"`
 }
 
+// EventReplyTo identifies the originating chat conversation, optional thread,
+// and message projected from a chat trigger event's stored facts snapshot so
+// the recipient agent can reply through normal messaging (T1, #10796).
+type EventReplyTo struct {
+	ConversationID string `json:"conversation_id"`
+	ThreadID       string `json:"thread_id,omitempty"`
+	MessageID      string `json:"message_id"`
+}
+
 // Canonical integrity-verification labels for ExternalPayload.Verified (§8.1a, §8.3; Stage 3 §4.3).
 const (
 	ExternalVerifiedScionV1                   = "scion-v1"
@@ -365,6 +374,7 @@ type EventBody struct {
 	TemplatedVars []string            `json:"templated_vars,omitempty"`
 	External      *ExternalPayload    `json:"external_payload,omitempty"`
 	Facts         json.RawMessage     `json:"facts,omitempty"`
+	ReplyTo       *EventReplyTo       `json:"reply_to,omitempty"`
 }
 
 // Validate checks that the EventBody has a valid Type.

@@ -1293,6 +1293,23 @@ func TestEnvelopeFromStructured_SchedulerRejectsSmuggledFacts(t *testing.T) {
 	}
 }
 
+func TestEnvelopeFromStructured_SchedulerRejectsSmuggledReplyTo(t *testing.T) {
+	old := messages.NewSystemMessage("scheduler", "agent:lead", "scheduled tick", messages.SystemCategoryScheduler)
+	old.SenderID = "SCHEDULER"
+	old.Event = []byte(`{"type":"schedule.fired","event_id":"evt-sched-reply-to","reply_to":{"conversation_id":"conv-1","message_id":"msg-1"}}`)
+
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{MessageID: "m-sched-reply-to"})
+	if err != nil {
+		t.Fatalf("EnvelopeFromStructured error: %v", err)
+	}
+	if msg.Event == nil || msg.Event.Type != EventScheduleFired {
+		t.Fatalf("expected fallback EventScheduleFired, got %+v", msg.Event)
+	}
+	if msg.Event.EventID != "" {
+		t.Fatalf("tainted scheduler EventBody with reply_to must be rejected wholesale, got %+v", msg.Event)
+	}
+}
+
 // ---------- helpers ----------
 
 func ptrIntent(i TextIntent) *TextIntent  { return &i }
