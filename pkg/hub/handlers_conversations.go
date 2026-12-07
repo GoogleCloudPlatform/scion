@@ -1046,11 +1046,13 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		s.fileNewConversation(ctx, threadGroup, conv.ID, identity.ID())
 	}
 
-	writeJSON(w, http.StatusCreated, conversationResponse{
+	writeJSON(w, http.StatusCreated, conversationGetResponse{
 		Conversation: *conv,
-		Participants: participants,
+		Participants: s.conversationParticipantViews(ctx, conv, participants),
 	})
 }
+
+const maxCreateConversationParticipants = 100
 
 type resolvedInitialParticipant struct {
 	kind string
@@ -1068,6 +1070,10 @@ func (s *Server) resolveCreateConversationParticipants(
 ) ([]resolvedInitialParticipant, bool) {
 	if len(requested) == 0 {
 		return nil, true
+	}
+	if len(requested) > maxCreateConversationParticipants {
+		BadRequest(w, fmt.Sprintf("at most %d initial participants are allowed", maxCreateConversationParticipants))
+		return nil, false
 	}
 
 	ctx := r.Context()
