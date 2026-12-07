@@ -59,7 +59,7 @@ Do not follow this with "What would you like to do now?" or similar — just sto
 
 ## Suspension
 
-An idle or completed agent may be suspended to save resources. If Scion suspends you this way, any message, mention, notification or scheduled message for you wakes you automatically, so do not signal blocked just to stay up.
+An idle or completed agent may be suspended to save resources. If Scion suspends you this way, any message, mention, notification or scheduled message for you wakes you automatically, so do not signal blocked just to stay up. Because resuming recreates the container, container-local `/tmp/` is wiped across suspend/resume — keep cross-turn scratch files, scripts, and logs in your workspace or a shared volume instead.
 
 **Important:** End every turn with `sciontool status blocked`, `idle`, `task_completed` or `ask_user`.
 
