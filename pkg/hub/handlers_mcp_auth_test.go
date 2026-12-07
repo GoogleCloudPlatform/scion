@@ -46,6 +46,7 @@ type fakeMCPAuthBrokerClient struct {
 	cancelBindings     map[string][]mcpauth.BrokerBinding
 	startCalls         int
 	startErr           error
+	beforeStartHook    func(req mcpauth.BrokerStartRequest)
 	startHook          func(f *fakeMCPAuthBrokerClient, req mcpauth.BrokerStartRequest) (*mcpauth.BrokerAttemptReceipt, error)
 	checkErr           error
 	enforceExclusivity bool
@@ -129,6 +130,12 @@ func (f *fakeMCPAuthBrokerClient) startLocked(req mcpauth.BrokerStartRequest) (*
 }
 
 func (f *fakeMCPAuthBrokerClient) StartMCPAuthAttempt(_ context.Context, _, _, _ string, req mcpauth.BrokerStartRequest) (*mcpauth.BrokerAttemptReceipt, error) {
+	f.mu.Lock()
+	before := f.beforeStartHook
+	f.mu.Unlock()
+	if before != nil {
+		before(req)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.startCalls++
@@ -1416,4 +1423,373 @@ func TestMCPAuth_DisableExperimentCancelsActiveAndPreservesReady(t *testing.T) {
 	assert.False(t, ok, "stale CAS cancel must not succeed against terminal ready")
 	assert.Equal(t, mcpauth.StateReady, raced.State)
 	assert.Equal(t, readyBefore.Version, raced.Version)
+}
+
+func TestMCPAuth_ConcurrentGetDuringInFlightStartPreservesAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		mode          mcpauth.Mode
+		initialState  mcpauth.State
+		expectedAfter mcpauth.State
+	}{
+		{mode: mcpauth.ModeLogin, initialState: mcpauth.StateStarting, expectedAfter: mcpauth.StateAwaitingAuthorization},
+		{mode: mcpauth.ModeCheck, initialState: mcpauth.StateChecking, expectedAfter: mcpauth.StateChecking},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			ctx := context.Background()
+			env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+			env.brokerClient.enforceExclusivity = true
+
+			startEntered := make(chan struct{})
+			releaseStart := make(chan struct{})
+			var enterOnce, releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseStart) }) }
+			t.Cleanup(release)
+
+			env.brokerClient.beforeStartHook = func(_ mcpauth.BrokerStartRequest) {
+				enterOnce.Do(func() {
+					close(startEntered)
+					<-releaseStart
+				})
+			}
+
+			reqID := uuid.NewString()
+			startDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				startDone <- doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+					"server_name": "auth-probe",
+					"request_id":  reqID,
+					"mode":        string(tc.mode),
+				}, env.ident, env.cred, nil)
+			}()
+
+			// Wait until the Hub DB row is committed (BrokerEventSeq=0) and
+			// StartMCPAuthAttempt is blocked before broker session registration.
+			<-startEntered
+
+			// 1. Concurrent GET /attempts (list) within startup grace window must leave
+			// the unacknowledged row untouched instead of failing it with session_lost.
+			rec := doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath+"?server_name=auth-probe", nil, env.ident, env.cred, nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var listResp struct {
+				Attempts []mcpauth.SanitizedAttempt `json:"attempts"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+			require.Len(t, listResp.Attempts, 1)
+			attemptID := listResp.Attempts[0].ID
+			assert.Equal(t, tc.initialState, listResp.Attempts[0].State)
+			assert.Nil(t, listResp.Attempts[0].ErrorCode)
+
+			// 2. Concurrent GET /attempts/{id} must also keep it in initialState.
+			rec = doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath+"/"+attemptID, nil, env.ident, env.cred, nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var got mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.Equal(t, attemptID, got.ID)
+			assert.Equal(t, tc.initialState, got.State)
+			assert.Nil(t, got.ErrorCode)
+
+			// 3. Idempotent POST retry with same request_id returns initialState (does not fail).
+			rec = doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+				"server_name": "auth-probe",
+				"request_id":  reqID,
+				"mode":        string(tc.mode),
+			}, env.ident, env.cred, nil)
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			var retryResp mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &retryResp))
+			assert.Equal(t, attemptID, retryResp.ID)
+			assert.Equal(t, tc.initialState, retryResp.State)
+
+			// 4. Concurrent competing POST with a different request_id sees the active
+			// unacknowledged row and returns 409 busy without killing the in-flight start.
+			rec = doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+				"server_name": "auth-probe",
+				"request_id":  uuid.NewString(),
+				"mode":        "login",
+			}, env.ident, env.cred, nil)
+			assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), string(mcpauth.ErrBusy))
+
+			// Unblock broker Start and verify clean transition with real ContainerID.
+			release()
+			startRec := <-startDone
+			require.Equal(t, http.StatusCreated, startRec.Code, startRec.Body.String())
+			var started mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(startRec.Body.Bytes(), &started))
+			assert.Equal(t, attemptID, started.ID)
+			assert.Equal(t, tc.expectedAfter, started.State)
+			assert.Nil(t, started.ErrorCode)
+
+			stored, err := env.store.GetMCPAuthAttempt(ctx, attemptID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedAfter, stored.State)
+			assert.Equal(t, int64(1), stored.BrokerEventSeq)
+			assert.Equal(t, "docker-cid-"+env.agent.RunID, stored.ContainerID)
+			assert.Equal(t, 0, env.brokerClient.cancelCalled[attemptID])
+		})
+	}
+}
+
+func TestMCPAuth_ConcurrentCancelDuringInFlightStartCancelsBrokerSession(t *testing.T) {
+	for _, mode := range []mcpauth.Mode{mcpauth.ModeLogin, mcpauth.ModeCheck} {
+		t.Run(string(mode), func(t *testing.T) {
+			ctx := context.Background()
+			env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+			env.brokerClient.enforceExclusivity = true
+
+			startEntered := make(chan struct{})
+			releaseStart := make(chan struct{})
+			var enterOnce, releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseStart) }) }
+			t.Cleanup(release)
+
+			env.brokerClient.beforeStartHook = func(_ mcpauth.BrokerStartRequest) {
+				enterOnce.Do(func() {
+					close(startEntered)
+					<-releaseStart
+				})
+			}
+
+			startDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				startDone <- doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+					"server_name": "auth-probe",
+					"request_id":  uuid.NewString(),
+					"mode":        string(mode),
+				}, env.ident, env.cred, nil)
+			}()
+
+			<-startEntered
+
+			// Locate the unacknowledged attempt row and cancel it before broker Start returns.
+			activeRows, err := env.store.ListActiveMCPAuthAttempts(ctx, env.agent.ID, "auth-probe")
+			require.NoError(t, err)
+			require.Len(t, activeRows, 1)
+			attemptID := activeRows[0].ID
+			attemptNonce := activeRows[0].ProcessNonce
+
+			cancelRec := doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath+"/"+attemptID+"/cancel", map[string]any{
+				"expected_version": activeRows[0].Version,
+			}, env.ident, env.cred, nil)
+			require.Equal(t, http.StatusOK, cancelRec.Code, cancelRec.Body.String())
+			var cancelled mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(cancelRec.Body.Bytes(), &cancelled))
+			assert.Equal(t, mcpauth.StateCancelled, cancelled.State)
+
+			// Unblock broker Start; applyBrokerReceipt loses CAS and returns the
+			// terminal cancelled row, which must trigger bestEffortBrokerCancel
+			// with exact attempt ID, nonce, and receipt.ContainerID.
+			release()
+			startRec := <-startDone
+			require.Equal(t, http.StatusCreated, startRec.Code, startRec.Body.String())
+			var startResp mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(startRec.Body.Bytes(), &startResp))
+			assert.Equal(t, mcpauth.StateCancelled, startResp.State)
+
+			stored, err := env.store.GetMCPAuthAttempt(ctx, attemptID)
+			require.NoError(t, err)
+			assert.Equal(t, mcpauth.StateCancelled, stored.State)
+
+			expectedCID := "docker-cid-" + env.agent.RunID
+			env.brokerClient.mu.Lock()
+			brokerReceipt := env.brokerClient.receipts[attemptID]
+			cancelBindings := append([]mcpauth.BrokerBinding(nil), env.brokerClient.cancelBindings[attemptID]...)
+			env.brokerClient.mu.Unlock()
+
+			require.NotNil(t, brokerReceipt)
+			assert.Equal(t, mcpauth.StateCancelled, brokerReceipt.State, "late-started broker session must be cancelled")
+			var sawRealBinding bool
+			for _, b := range cancelBindings {
+				if b.AttemptID == attemptID && b.ProcessNonce == attemptNonce && b.ContainerID == expectedCID {
+					sawRealBinding = true
+					break
+				}
+			}
+			assert.True(t, sawRealBinding, "bestEffortBrokerCancel must be called with exact attemptID=%q, nonce=%q, receipt.ContainerID=%q (got bindings=%+v)", attemptID, attemptNonce, expectedCID, cancelBindings)
+
+			// Subsequent Connect must succeed (not 409 busy) and must not be cancelled.
+			followUp := doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+				"server_name": "auth-probe",
+				"request_id":  uuid.NewString(),
+				"mode":        "login",
+			}, env.ident, env.cred, nil)
+			require.Equal(t, http.StatusCreated, followUp.Code, followUp.Body.String())
+			var nextAttempt mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(followUp.Body.Bytes(), &nextAttempt))
+			assert.Equal(t, mcpauth.StateAwaitingAuthorization, nextAttempt.State)
+			assert.Equal(t, 0, env.brokerClient.cancelCalled[nextAttempt.ID])
+		})
+	}
+}
+
+func TestMCPAuth_GraceExpiryBeforeLateStartFailsAndCleansUpBroker(t *testing.T) {
+	ctx := context.Background()
+	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+	env.brokerClient.enforceExclusivity = true
+	env.srv.mu.Lock()
+	env.srv.mcpAuthStartGraceOverride = 15 * time.Millisecond
+	env.srv.mu.Unlock()
+
+	startEntered := make(chan struct{})
+	releaseStart := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseStart) }) }
+	t.Cleanup(release)
+
+	env.brokerClient.beforeStartHook = func(_ mcpauth.BrokerStartRequest) {
+		enterOnce.Do(func() {
+			close(startEntered)
+			<-releaseStart
+		})
+	}
+
+	startDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		startDone <- doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+			"server_name": "auth-probe",
+			"request_id":  uuid.NewString(),
+			"mode":        "login",
+		}, env.ident, env.cred, nil)
+	}()
+
+	<-startEntered
+
+	activeRows, err := env.store.ListActiveMCPAuthAttempts(ctx, env.agent.ID, "auth-probe")
+	require.NoError(t, err)
+	require.Len(t, activeRows, 1)
+	attemptID := activeRows[0].ID
+	attemptNonce := activeRows[0].ProcessNonce
+
+	// Wait past the bounded startup grace window before polling GET.
+	time.Sleep(30 * time.Millisecond)
+
+	rec := doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath+"/"+attemptID, nil, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, mcpauth.StateFailed, got.State)
+	require.NotNil(t, got.ErrorCode)
+	assert.Equal(t, mcpauth.ErrSessionLost, *got.ErrorCode)
+
+	// Unblock late Start; Hub must preserve failed/session_lost and cancel the late-started broker session.
+	release()
+	startRec := <-startDone
+	require.Equal(t, http.StatusCreated, startRec.Code, startRec.Body.String())
+	var startResp mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(startRec.Body.Bytes(), &startResp))
+	assert.Equal(t, mcpauth.StateFailed, startResp.State)
+	require.NotNil(t, startResp.ErrorCode)
+	assert.Equal(t, mcpauth.ErrSessionLost, *startResp.ErrorCode)
+
+	expectedCID := "docker-cid-" + env.agent.RunID
+	env.brokerClient.mu.Lock()
+	brokerReceipt := env.brokerClient.receipts[attemptID]
+	cancelBindings := append([]mcpauth.BrokerBinding(nil), env.brokerClient.cancelBindings[attemptID]...)
+	env.brokerClient.mu.Unlock()
+
+	require.NotNil(t, brokerReceipt)
+	assert.Equal(t, mcpauth.StateCancelled, brokerReceipt.State, "late-started broker session after grace expiry must be cancelled")
+	var sawRealBinding bool
+	for _, b := range cancelBindings {
+		if b.AttemptID == attemptID && b.ProcessNonce == attemptNonce && b.ContainerID == expectedCID {
+			sawRealBinding = true
+			break
+		}
+	}
+	assert.True(t, sawRealBinding, "bestEffortBrokerCancel must target exact attemptID=%q, nonce=%q, receipt.ContainerID=%q (got=%+v)", attemptID, attemptNonce, expectedCID, cancelBindings)
+
+	// Subsequent Connect must succeed (not 409 busy) and stay active.
+	followUp := doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+		"server_name": "auth-probe",
+		"request_id":  uuid.NewString(),
+		"mode":        "login",
+	}, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusCreated, followUp.Code, followUp.Body.String())
+	var nextAttempt mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(followUp.Body.Bytes(), &nextAttempt))
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, nextAttempt.State)
+	assert.Equal(t, 0, env.brokerClient.cancelCalled[nextAttempt.ID])
+}
+
+func TestMCPAuth_UnacknowledgedStartPastGraceWindowFailsSessionLost(t *testing.T) {
+	ctx := context.Background()
+	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+	resolvedSrv, cfgErr := resolveMCPAuthServerConfig(env.agent, "auth-probe")
+	require.Nil(t, cfgErr)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		name         string
+		mode         mcpauth.Mode
+		initialState mcpauth.State
+	}{
+		{name: "login_starting", mode: mcpauth.ModeLogin, initialState: mcpauth.StateStarting},
+		{name: "check_checking", mode: mcpauth.ModeCheck, initialState: mcpauth.StateChecking},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, created, err := env.store.CreateMCPAuthAttempt(ctx, &store.MCPAuthAttempt{
+				ID:              uuid.NewString(),
+				ProjectID:       env.project.ID,
+				AgentID:         env.agent.ID,
+				OwnerUserID:     env.creator.ID,
+				ServerName:      "auth-probe",
+				Mode:            tc.mode,
+				BrokerID:        env.broker.ID,
+				ContainerID:     agentPlacementToken(env.agent),
+				AgentGeneration: env.agent.Generation,
+				ConfigSHA256:    resolvedSrv.ConfigSHA256,
+				RequestID:       uuid.NewString(),
+				ProcessNonce:    uuid.NewString(),
+				State:           tc.initialState,
+				BrokerEventSeq:  0,
+				CallbackPort:    mcpauth.DefaultCallbackPort,
+				CreatedAt:       now.Add(-mcpAuthStartGraceWindow - time.Second),
+				ExpiresAt:       now.Add(mcpauth.AttemptTTL),
+			})
+			require.NoError(t, err)
+			require.True(t, created)
+
+			rec := doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath+"/"+row.ID, nil, env.ident, env.cred, nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var got mcpauth.SanitizedAttempt
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.Equal(t, mcpauth.StateFailed, got.State)
+			require.NotNil(t, got.ErrorCode)
+			assert.Equal(t, mcpauth.ErrSessionLost, *got.ErrorCode)
+
+			reloaded, err := env.store.GetMCPAuthAttempt(ctx, row.ID)
+			require.NoError(t, err)
+			assert.Equal(t, mcpauth.StateFailed, reloaded.State)
+			require.NotNil(t, reloaded.ErrorCode)
+			assert.Equal(t, mcpauth.ErrSessionLost, *reloaded.ErrorCode)
+		})
+	}
+
+	// Legitimate synchronous terminal ready receipt on check Start must NOT trigger broker cancel.
+	t.Run("sync_check_ready_not_cancelled", func(t *testing.T) {
+		env2 := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+		verifiedAt := time.Now().UTC().Truncate(time.Microsecond)
+		env2.brokerClient.startHook = func(f *fakeMCPAuthBrokerClient, req mcpauth.BrokerStartRequest) (*mcpauth.BrokerAttemptReceipt, error) {
+			r, err := f.startLocked(req)
+			if err != nil {
+				return nil, err
+			}
+			r.State = mcpauth.StateReady
+			r.VerifiedAt = &verifiedAt
+			f.receipts[req.Binding.AttemptID].State = mcpauth.StateReady
+			f.receipts[req.Binding.AttemptID].VerifiedAt = &verifiedAt
+			return r, nil
+		}
+
+		rec := doMCPAuthRequest(t, env2.srv, http.MethodPost, env2.basePath, map[string]any{
+			"server_name": "auth-probe",
+			"request_id":  uuid.NewString(),
+			"mode":        "check",
+		}, env2.ident, env2.cred, nil)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var att mcpauth.SanitizedAttempt
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &att))
+		assert.Equal(t, mcpauth.StateReady, att.State)
+		assert.Equal(t, 0, env2.brokerClient.cancelCalled[att.ID], "legitimate synchronous ready check must not trigger broker cancel")
+	})
 }
