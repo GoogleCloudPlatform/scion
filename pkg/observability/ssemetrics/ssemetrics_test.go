@@ -30,7 +30,7 @@ func TestNewDisabledIsNoop(t *testing.T) {
 	r.AddEventsWritten(ctx, "view", 1)
 	r.AddBytesWritten(ctx, "view", 10)
 	r.IncCapReached(ctx, "view")
-	r.IncPublished(ctx, "agent.status", TriggerHeartbeat)
+	r.IncPublished(ctx, "agent.status", TriggerChange)
 	r.IncDropped(ctx, "project.agent.status")
 	r.IncSubscribersEvicted(ctx, EvictReasonConsecutiveDrops)
 }
@@ -117,8 +117,8 @@ func TestRecordedMetricsCarryDocumentedAttributes(t *testing.T) {
 	r.AddEventsWritten(ctx, "view", 4)
 	r.AddBytesWritten(ctx, "view", 100)
 	r.IncCapReached(ctx, "agent-feed")
-	r.IncPublished(ctx, "agent.status", TriggerHeartbeat)
-	r.IncPublished(ctx, "agent.status", TriggerHeartbeat)
+	r.IncPublished(ctx, "agent.status", TriggerChange)
+	r.IncPublished(ctx, "agent.status", TriggerChange)
 	r.IncPublished(ctx, "project.created", TriggerChange)
 	r.IncDropped(ctx, "project.agent.status")
 	r.IncDropped(ctx, "project.agent.status")
@@ -139,7 +139,7 @@ func TestRecordedMetricsCarryDocumentedAttributes(t *testing.T) {
 		{MetricEventsWritten, view, 4},
 		{MetricBytesWritten, view, 100},
 		{MetricCapReached, map[string]string{AttrKind: "agent-feed"}, 1},
-		{MetricEventsPublished, map[string]string{AttrSubjectClass: "agent.status", AttrTrigger: TriggerHeartbeat}, 2},
+		{MetricEventsPublished, map[string]string{AttrSubjectClass: "agent.status", AttrTrigger: TriggerChange}, 2},
 		{MetricEventsPublished, map[string]string{AttrSubjectClass: "project.created", AttrTrigger: TriggerChange}, 1},
 		{MetricEventsDropped, map[string]string{AttrSubjectClass: "project.agent.status"}, 2},
 		{MetricSubscribersEvicted, map[string]string{AttrReason: EvictReasonConsecutiveDrops}, 1},

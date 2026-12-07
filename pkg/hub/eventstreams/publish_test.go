@@ -64,8 +64,8 @@ func TestPublishCounter(t *testing.T) {
 	}
 	var c PublishCounter
 	c.SetMetrics(rec)
-	c.Count("agent.a1.status", ssemetrics.TriggerHeartbeat)
-	c.Count("agent.a2.status", ssemetrics.TriggerHeartbeat)
+	c.Count("agent.a1.status", ssemetrics.TriggerChange)
+	c.Count("agent.a2.status", ssemetrics.TriggerChange)
 	c.Count("project.p1.agent.status", ssemetrics.TriggerChange)
 	c.CountDropped("project.p1.agent.status")
 	c.CountDropped("project.p2.agent.status")
@@ -74,7 +74,7 @@ func TestPublishCounter(t *testing.T) {
 
 	got := int64Points(t, reader, ssemetrics.MetricEventsPublished)
 	want := map[string]int64{
-		"subject_class=agent.status,trigger=heartbeat":      2,
+		"subject_class=agent.status,trigger=change":         2,
 		"subject_class=project.agent.status,trigger=change": 1,
 	}
 	if len(got) != len(want) {
@@ -96,10 +96,10 @@ func TestPublishCounter(t *testing.T) {
 	}
 
 	c.SetMetrics(nil)
-	c.Count("agent.a1.status", ssemetrics.TriggerHeartbeat)
+	c.Count("agent.a1.status", ssemetrics.TriggerChange)
 	c.CountDropped("project.p1.agent.status")
 	c.CountSubscriberEvicted(ssemetrics.EvictReasonConsecutiveDrops)
-	if got := int64Points(t, reader, ssemetrics.MetricEventsPublished); got["subject_class=agent.status,trigger=heartbeat"] != 2 {
+	if got := int64Points(t, reader, ssemetrics.MetricEventsPublished); got["subject_class=agent.status,trigger=change"] != 2 {
 		t.Errorf("a disabled counter still counted: %v", got)
 	}
 	if got := int64Points(t, reader, ssemetrics.MetricEventsDropped); got["subject_class=project.agent.status"] != 2 {
