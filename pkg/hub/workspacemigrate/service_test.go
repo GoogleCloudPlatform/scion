@@ -45,6 +45,7 @@ type memMigrationStore struct {
 	commitThenErr error // applies commit to store, then returns error
 	onCreateClaim func()
 	commitCalls   int
+	renewCalls    int
 }
 
 func newMemStore() *memMigrationStore {
@@ -150,6 +151,135 @@ func (m *memMigrationStore) UpdateProjectWorkspaceMigration(_ context.Context, m
 	return nil
 }
 
+func (m *memMigrationStore) UpdateOwnedProjectWorkspaceMigration(_ context.Context, id, expectedLeaseOwner string, upd store.WorkspaceMigrationStateUpdate) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[id]
+	if !ok {
+		return false, nil
+	}
+	if mig.LeaseOwner != expectedLeaseOwner {
+		return false, nil
+	}
+	mig.State = upd.State
+	mig.Step = upd.Step
+	mig.ErrorCode = upd.ErrorCode
+	mig.ErrorDetail = upd.ErrorDetail
+	if upd.CompletedAt != nil {
+		t := *upd.CompletedAt
+		mig.CompletedAt = &t
+	} else {
+		mig.CompletedAt = nil
+	}
+	if upd.ClearLease {
+		mig.LeaseOwner = ""
+		mig.LeaseExpiresAt = nil
+	}
+	return true, nil
+}
+
+func isResumableState(st string) bool {
+	for _, s := range store.WorkspaceMigrationResumableStates() {
+		if s == st {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *memMigrationStore) HasActiveProjectWorkspaceMigrations(_ context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, mig := range m.migrations {
+		if isResumableState(mig.State) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *memMigrationStore) ListExpiredProjectWorkspaceMigrations(_ context.Context, now time.Time) ([]*store.ProjectWorkspaceMigration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*store.ProjectWorkspaceMigration
+	for _, id := range m.order {
+		mig := m.migrations[id]
+		if !isResumableState(mig.State) {
+			continue
+		}
+		if mig.LeaseExpiresAt == nil || !mig.LeaseExpiresAt.After(now) {
+			cp := *mig
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (m *memMigrationStore) AcquireProjectWorkspaceMigrationLease(_ context.Context, id, leaseOwner string, now, expiresAt time.Time) (*store.ProjectWorkspaceMigration, bool, error) {
+	if leaseOwner == "" {
+		return nil, false, store.ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[id]
+	if !ok || !isResumableState(mig.State) {
+		return nil, false, nil
+	}
+	if mig.LeaseExpiresAt != nil && mig.LeaseExpiresAt.After(now) {
+		return nil, false, nil
+	}
+	mig.LeaseOwner = leaseOwner
+	exp := expiresAt.UTC()
+	mig.LeaseExpiresAt = &exp
+	mig.UpdatedAt = now.UTC()
+	cp := *mig
+	return &cp, true, nil
+}
+
+func (m *memMigrationStore) RenewProjectWorkspaceMigrationLease(_ context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
+	if leaseOwner == "" {
+		return false, store.ErrInvalidInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[id]
+	if !ok || !isResumableState(mig.State) || mig.LeaseOwner != leaseOwner {
+		return false, nil
+	}
+	exp := expiresAt.UTC()
+	mig.LeaseExpiresAt = &exp
+	m.renewCalls++
+	return true, nil
+}
+
+func (m *memMigrationStore) TransitionNeedsAttentionWorkspaceMigration(_ context.Context, id, toState, leaseOwner string, leaseExpiresAt, completedAt *time.Time, errorCode, errorDetail string) (*store.ProjectWorkspaceMigration, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[id]
+	if !ok || mig.State != store.WorkspaceMigrationStateNeedsAttention {
+		return nil, false, nil
+	}
+	mig.State = toState
+	mig.Step = toState
+	mig.LeaseOwner = leaseOwner
+	if leaseExpiresAt != nil {
+		exp := leaseExpiresAt.UTC()
+		mig.LeaseExpiresAt = &exp
+	} else {
+		mig.LeaseExpiresAt = nil
+	}
+	if completedAt != nil {
+		c := completedAt.UTC()
+		mig.CompletedAt = &c
+	} else {
+		mig.CompletedAt = nil
+	}
+	mig.ErrorCode = errorCode
+	mig.ErrorDetail = errorDetail
+	cp := *mig
+	return &cp, true, nil
+}
+
 func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, in store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -164,6 +294,9 @@ func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, i
 	mig, ok := m.migrations[in.MigrationID]
 	if !ok {
 		return nil, nil, store.ErrNotFound
+	}
+	if in.LeaseOwner != "" && mig.LeaseOwner != in.LeaseOwner {
+		return nil, nil, store.ErrVersionConflict
 	}
 	p.GitRemote = in.GitRemote
 	if p.Labels == nil {
@@ -185,6 +318,8 @@ func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, i
 	}
 	mig.State = in.FinalState
 	mig.Step = in.FinalState
+	mig.LeaseOwner = ""
+	mig.LeaseExpiresAt = nil
 	mig.CompletedAt = in.CompletedAt
 	if m.commitThenErr != nil {
 		return nil, nil, m.commitThenErr

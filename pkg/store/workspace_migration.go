@@ -95,6 +95,19 @@ type ProjectWorkspaceMigration struct {
 	CompletedAt      *time.Time                        `json:"completedAt,omitempty"`
 }
 
+// WorkspaceMigrationResumableStates returns the active states whose worker
+// holds a lease and that the reconciler may resume after lease expiry.
+// "needs_attention" holds the project claim but waits for admin resolution and
+// is intentionally excluded.
+func WorkspaceMigrationResumableStates() []string {
+	return []string{
+		WorkspaceMigrationStateClaimed,
+		WorkspaceMigrationStateMoving,
+		WorkspaceMigrationStateCommitting,
+		WorkspaceMigrationStateRollingBack,
+	}
+}
+
 // WorkspaceMigrationCommitInput carries the targeted updates applied in a
 // single row-locked transaction when committing a workspace migration.
 type WorkspaceMigrationCommitInput struct {
@@ -106,6 +119,21 @@ type WorkspaceMigrationCommitInput struct {
 	AgentGitClone   *api.GitCloneConfig
 	FinalState      string
 	CompletedAt     *time.Time
+	// LeaseOwner, when non-empty, requires the migration row's current
+	// lease_owner to match before committing (fencing against stale workers).
+	LeaseOwner string
+}
+
+// WorkspaceMigrationStateUpdate carries the fields mutated by a lease-holding
+// worker during a fenced state transition. It never writes lease_expires_at
+// from an in-memory snapshot; set ClearLease when leaving resumable states.
+type WorkspaceMigrationStateUpdate struct {
+	State       string
+	Step        string
+	ErrorCode   string
+	ErrorDetail string
+	CompletedAt *time.Time
+	ClearLease  bool
 }
 
 // ProjectWorkspaceMigrationStore defines persistence operations for
@@ -130,6 +158,37 @@ type ProjectWorkspaceMigrationStore interface {
 	// UpdateProjectWorkspaceMigration persists state, step, error, lease,
 	// reincarnations, and completed_at changes on an existing migration row.
 	UpdateProjectWorkspaceMigration(ctx context.Context, m *ProjectWorkspaceMigration) error
+
+	// UpdateOwnedProjectWorkspaceMigration atomically applies upd to migration
+	// id if and only if its current lease_owner matches expectedLeaseOwner.
+	// It preserves lease_expires_at in the DB unless upd.ClearLease is true.
+	// Returns (true, nil) if updated, or (false, nil) if the lease was lost.
+	UpdateOwnedProjectWorkspaceMigration(ctx context.Context, id, expectedLeaseOwner string, upd WorkspaceMigrationStateUpdate) (bool, error)
+
+	// HasActiveProjectWorkspaceMigrations reports whether any migration row is
+	// currently in a resumable state (claimed, moving, committing, rolling_back).
+	HasActiveProjectWorkspaceMigrations(ctx context.Context) (bool, error)
+
+	// ListExpiredProjectWorkspaceMigrations returns migration rows in resumable
+	// states whose lease_expires_at is nil or <= now, ordered oldest-first.
+	ListExpiredProjectWorkspaceMigrations(ctx context.Context, now time.Time) ([]*ProjectWorkspaceMigration, error)
+
+	// AcquireProjectWorkspaceMigrationLease atomically takes over the lease on
+	// migration id if it is in a resumable state and its lease is nil or
+	// expired (<= now). Returns (row, true, nil) on success or (nil, false, nil)
+	// if another replica holds a live lease or the row is no longer resumable.
+	AcquireProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, now, expiresAt time.Time) (*ProjectWorkspaceMigration, bool, error)
+
+	// RenewProjectWorkspaceMigrationLease extends lease_expires_at if and only
+	// if id is in a resumable state and lease_owner matches. Returns false if
+	// the lease was lost or the migration left resumable states.
+	RenewProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error)
+
+	// TransitionNeedsAttentionWorkspaceMigration atomically transitions a
+	// migration row from needs_attention to toState (rolling_back for retry, or
+	// failed for abandon). Returns (row, true, nil) on success or
+	// (nil, false, nil) if the row is no longer in needs_attention.
+	TransitionNeedsAttentionWorkspaceMigration(ctx context.Context, id, toState, leaseOwner string, leaseExpiresAt, completedAt *time.Time, errorCode, errorDetail string) (*ProjectWorkspaceMigration, bool, error)
 
 	// CommitProjectWorkspaceMigration atomically locks the project row,
 	// re-reads it, updates only git_remote, the migration-owned labels, and

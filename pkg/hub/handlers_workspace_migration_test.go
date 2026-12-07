@@ -2136,3 +2136,257 @@ func TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6(t *testing
 		t.Fatalf("expected purely public host to be allowed, got: %v", err)
 	}
 }
+func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Reconcile Project",
+		Slug: "reconcile-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// 1. With experiment OFF: resolve returns 404, and reconciler skips when no active rows exist (§6).
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations/"+uuid.New().String()+"/resolve", map[string]any{
+		"action": "abandon",
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST resolve (flag off): status = %d, want 404", rec.Code)
+	}
+	if srv.shouldReconcileWorkspaceMigrations(ctx) {
+		t.Fatal("expected shouldReconcileWorkspaceMigrations=false when flag is off and no active rows exist")
+	}
+
+	// 2. Crash recovery with experiment OFF when an active expired row exists (§6):
+	// move already finished on disk -> reconciler still rolls it forward!
+	destDir := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatalf("mkdir destDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(destDir, "recovered.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatalf("write recovered.txt: %v", err)
+	}
+	expiredAt := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Microsecond)
+	crashed := &store.ProjectWorkspaceMigration{
+		ProjectID:      proj.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo",
+		DefaultBranch:  "main",
+		PreserveAs:     "orig-workspace",
+		State:          store.WorkspaceMigrationStateMoving,
+		Step:           store.WorkspaceMigrationStateMoving,
+		LeaseOwner:     "dead-replica",
+		LeaseExpiresAt: &expiredAt,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, crashed); err != nil {
+		t.Fatalf("seed crashed row: %v", err)
+	}
+	if !srv.shouldReconcileWorkspaceMigrations(ctx) {
+		t.Fatal("expected shouldReconcileWorkspaceMigrations=true when active row exists even with flag off")
+	}
+	srv.reconcileWorkspaceMigrations(ctx)
+
+	afterRec, err := s.GetProjectWorkspaceMigration(ctx, crashed.ID)
+	if err != nil || afterRec.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("after crash reconcile: got (%+v, %v), want completed", afterRec, err)
+	}
+
+	// 3. Multi-replica live lease prevents takeover.
+	projLive := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Live Lease Project",
+		Slug: "live-lease-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, projLive); err != nil {
+		t.Fatalf("CreateProject projLive: %v", err)
+	}
+	liveExp := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Microsecond)
+	liveRow := &store.ProjectWorkspaceMigration{
+		ProjectID:      projLive.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo",
+		DefaultBranch:  "main",
+		PreserveAs:     "orig-workspace",
+		State:          store.WorkspaceMigrationStateMoving,
+		Step:           store.WorkspaceMigrationStateMoving,
+		LeaseOwner:     "other-replica",
+		LeaseExpiresAt: &liveExp,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, liveRow); err != nil {
+		t.Fatalf("seed liveRow: %v", err)
+	}
+	srv.reconcileWorkspaceMigrations(ctx)
+	stillLive, err := s.GetProjectWorkspaceMigration(ctx, liveRow.ID)
+	if err != nil || stillLive.State != store.WorkspaceMigrationStateMoving || stillLive.LeaseOwner != "other-replica" {
+		t.Fatalf("live lease row was disturbed: (%+v, %v)", stillLive, err)
+	}
+
+	// 4. Enable experiment and test POST /workspace-migrations/{mid}/resolve authz and behavior.
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	projAttn := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Needs Attention Project",
+		Slug: "needs-attn-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, projAttn); err != nil {
+		t.Fatalf("CreateProject projAttn: %v", err)
+	}
+	attnDest := filepath.Join(shareRoot, "projects", projAttn.ID, "shared-dirs", "orig-workspace")
+	if err := os.MkdirAll(attnDest, 0o755); err != nil {
+		t.Fatalf("mkdir attnDest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(attnDest, "data.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write data.txt: %v", err)
+	}
+	attnRow := &store.ProjectWorkspaceMigration{
+		ProjectID:     projAttn.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateNeedsAttention,
+		Step:          store.WorkspaceMigrationStateNeedsAttention,
+		ErrorCode:     "rollback_failed",
+		ErrorDetail:   "rollback failed",
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, attnRow); err != nil {
+		t.Fatalf("seed attnRow: %v", err)
+	}
+
+	resolveURL := "/api/v1/projects/" + projAttn.ID + "/workspace-migrations/" + attnRow.ID + "/resolve"
+
+	// Authz: non-admin project owner session -> 403; admin scoped UAT -> 403 HOST_OPERATIONS.
+	ownerID := tid("wm-res-owner")
+	createTestUserWithRole(t, s, ownerID, ownerID+"@test.com", store.UserRoleMember, store.SystemRoleHubMember)
+	ownerRD, err := s.GetRoleDefinitionByName(ctx, "project-owner", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: ownerID, ScopeType: store.RoleScopeProject, ScopeID: projAttn.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind owner: %v", err)
+	}
+	ownerTok, _, _, err := srv.userTokenService.GenerateTokenPair(ownerID, ownerID+"@test.com", "Owner", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(owner): %v", err)
+	}
+	rec = doRequestWithToken(t, srv, ownerTok, http.MethodPost, resolveURL, map[string]any{"action": "retry"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin owner POST resolve: status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Scoped hub-admin (UserRoleMember + SystemRoleHubAdmin) lacks
+	// hub.maintenance.execute -> 403.
+	hubAdminID := tid("wm-res-hubadmin")
+	createTestUserWithRole(t, s, hubAdminID, hubAdminID+"@test.com", store.UserRoleMember, store.SystemRoleHubAdmin)
+	hubAdminSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(hubAdminID, hubAdminID+"@test.com", "HubAdmin", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(hub-admin): %v", err)
+	}
+	rec = doRequestWithToken(t, srv, hubAdminSessionTok, http.MethodPost, resolveURL, map[string]any{"action": "retry"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("scoped hub-admin session POST resolve: status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	adminID := tid("wm-res-admin")
+	createTestUserWithRole(t, s, adminID, adminID+"@test.com", store.UserRoleAdmin, store.SystemRoleSuperAdmin)
+	adminSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(adminID, adminID+"@test.com", "SuperAdmin", store.UserRoleAdmin, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(super-admin): %v", err)
+	}
+	adminUAT, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminID), CreateTokenParams{
+		UserID: adminID, Name: "wm-res-uat", Boundary: hubBoundary(), Scopes: []string{"project:update"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTokenWithParams: %v", err)
+	}
+	rec = doRequestWithToken(t, srv, adminUAT, http.MethodPost, resolveURL, map[string]any{"action": "retry"})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "HOST_OPERATIONS") {
+		t.Fatalf("admin scoped UAT POST resolve: status = %d, want 403 HOST_OPERATIONS (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Admin session with invalid action -> 400.
+	rec = doRequest(t, srv, http.MethodPost, resolveURL, map[string]any{"action": "noop"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid action: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Admin session with retry on needs_attention -> 200, restores workspace, transitions to failed.
+	rec = doRequest(t, srv, http.MethodPost, resolveURL, map[string]any{"action": "retry"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin retry: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var retryResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &retryResp); err != nil {
+		t.Fatalf("decode retryResp: %v", err)
+	}
+	if retryResp.Migration.State != store.WorkspaceMigrationStateFailed {
+		t.Fatalf("after retry state = %q, want failed", retryResp.Migration.State)
+	}
+	wsRestored := filepath.Join(shareRoot, "projects", projAttn.ID, "workspace", "data.txt")
+	if got, err := os.ReadFile(wsRestored); err != nil || string(got) != "keep" {
+		t.Fatalf("workspace not restored by resolve retry: (%q, %v)", string(got), err)
+	}
+
+	// Resolve outside needs_attention -> 409 Conflict.
+	rec = doRequest(t, srv, http.MethodPost, resolveURL, map[string]any{"action": "abandon"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("resolve outside needs_attention: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Real UserRoleAdmin session JWT with abandon on a second needs_attention row -> 200, transitions to failed, releases claim.
+	attnRow2 := &store.ProjectWorkspaceMigration{
+		ProjectID:     projAttn.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateNeedsAttention,
+		Step:          store.WorkspaceMigrationStateNeedsAttention,
+		ErrorCode:     "rollback_failed",
+		ErrorDetail:   "manual fix done",
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, attnRow2); err != nil {
+		t.Fatalf("seed attnRow2: %v", err)
+	}
+	rec = doRequestWithToken(t, srv, adminSessionTok, http.MethodPost, "/api/v1/projects/"+projAttn.ID+"/workspace-migrations/"+attnRow2.ID+"/resolve", map[string]any{
+		"action": "abandon",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin abandon: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var abResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &abResp); err != nil {
+		t.Fatalf("decode abResp: %v", err)
+	}
+	if abResp.Migration.State != store.WorkspaceMigrationStateFailed || abResp.Migration.ErrorCode != "abandoned_by_admin" {
+		t.Fatalf("unexpected abandon response: %+v", abResp.Migration)
+	}
+	if _, err := s.GetActiveProjectWorkspaceMigration(ctx, projAttn.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("claim not released after abandon: err=%v", err)
+	}
+}

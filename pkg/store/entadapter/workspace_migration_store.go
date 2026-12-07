@@ -342,6 +342,193 @@ func (s *ProjectWorkspaceMigrationStore) UpdateProjectWorkspaceMigration(ctx con
 	return nil
 }
 
+// UpdateOwnedProjectWorkspaceMigration atomically applies upd to migration id
+// if and only if its current lease_owner matches expectedLeaseOwner. It never
+// overwrites lease_expires_at unless upd.ClearLease is true.
+func (s *ProjectWorkspaceMigrationStore) UpdateOwnedProjectWorkspaceMigration(ctx context.Context, id, expectedLeaseOwner string, upd store.WorkspaceMigrationStateUpdate) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
+	}
+	if expectedLeaseOwner == "" {
+		return false, fmt.Errorf("%w: expectedLeaseOwner is required", store.ErrInvalidInput)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := s.client.ProjectWorkspaceMigration.Update().
+		Where(
+			projectworkspacemigration.IDEQ(uid),
+			projectworkspacemigration.LeaseOwnerEQ(expectedLeaseOwner),
+		).
+		SetState(upd.State).
+		SetStep(upd.Step).
+		SetErrorCode(upd.ErrorCode).
+		SetErrorDetail(upd.ErrorDetail).
+		SetUpdatedAt(now)
+	if upd.CompletedAt != nil {
+		q.SetCompletedAt(upd.CompletedAt.UTC().Truncate(time.Microsecond))
+	} else {
+		q.ClearCompletedAt()
+	}
+	if upd.ClearLease {
+		q.SetLeaseOwner("").ClearLeaseExpiresAt()
+	}
+	n, err := q.Save(ctx)
+	if err != nil {
+		if ent.IsConstraintError(err) {
+			return false, store.ErrWorkspaceMigrationInProgress
+		}
+		return false, mapError(err)
+	}
+	return n > 0, nil
+}
+
+// HasActiveProjectWorkspaceMigrations reports whether any migration row is in
+// a resumable state (claimed, moving, committing, rolling_back).
+func (s *ProjectWorkspaceMigrationStore) HasActiveProjectWorkspaceMigrations(ctx context.Context) (bool, error) {
+	exists, err := s.client.ProjectWorkspaceMigration.Query().
+		Where(projectworkspacemigration.StateIn(store.WorkspaceMigrationResumableStates()...)).
+		Exist(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return exists, nil
+}
+
+// ListExpiredProjectWorkspaceMigrations returns migration rows in resumable
+// states whose lease_expires_at is nil or <= now, ordered oldest-first.
+func (s *ProjectWorkspaceMigrationStore) ListExpiredProjectWorkspaceMigrations(ctx context.Context, now time.Time) ([]*store.ProjectWorkspaceMigration, error) {
+	cutoff := now.UTC().Truncate(time.Microsecond)
+	rows, err := s.client.ProjectWorkspaceMigration.Query().
+		Where(
+			projectworkspacemigration.StateIn(store.WorkspaceMigrationResumableStates()...),
+			projectworkspacemigration.Or(
+				projectworkspacemigration.LeaseExpiresAtIsNil(),
+				projectworkspacemigration.LeaseExpiresAtLTE(cutoff),
+			),
+		).
+		Order(ent.Asc(projectworkspacemigration.FieldCreatedAt), ent.Asc(projectworkspacemigration.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.ProjectWorkspaceMigration, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, workspaceMigrationFromEnt(r))
+	}
+	return out, nil
+}
+
+// AcquireProjectWorkspaceMigrationLease atomically takes over the lease on
+// migration id if it is in a resumable state and its lease is nil or expired
+// (<= now).
+func (s *ProjectWorkspaceMigrationStore) AcquireProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, now, expiresAt time.Time) (*store.ProjectWorkspaceMigration, bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
+	}
+	if leaseOwner == "" {
+		return nil, false, fmt.Errorf("%w: leaseOwner is required", store.ErrInvalidInput)
+	}
+	cutoff := now.UTC().Truncate(time.Microsecond)
+	exp := expiresAt.UTC().Truncate(time.Microsecond)
+
+	n, err := s.client.ProjectWorkspaceMigration.Update().
+		Where(
+			projectworkspacemigration.IDEQ(uid),
+			projectworkspacemigration.StateIn(store.WorkspaceMigrationResumableStates()...),
+			projectworkspacemigration.Or(
+				projectworkspacemigration.LeaseExpiresAtIsNil(),
+				projectworkspacemigration.LeaseExpiresAtLTE(cutoff),
+			),
+		).
+		SetLeaseOwner(leaseOwner).
+		SetLeaseExpiresAt(exp).
+		SetUpdatedAt(cutoff).
+		Save(ctx)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	if n == 0 {
+		return nil, false, nil
+	}
+	row, err := s.client.ProjectWorkspaceMigration.Get(ctx, uid)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	return workspaceMigrationFromEnt(row), true, nil
+}
+
+// RenewProjectWorkspaceMigrationLease extends lease_expires_at if and only if
+// id is in a resumable state and lease_owner matches.
+func (s *ProjectWorkspaceMigrationStore) RenewProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
+	}
+	if leaseOwner == "" {
+		return false, fmt.Errorf("%w: leaseOwner is required", store.ErrInvalidInput)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	exp := expiresAt.UTC().Truncate(time.Microsecond)
+
+	n, err := s.client.ProjectWorkspaceMigration.Update().
+		Where(
+			projectworkspacemigration.IDEQ(uid),
+			projectworkspacemigration.LeaseOwnerEQ(leaseOwner),
+			projectworkspacemigration.StateIn(store.WorkspaceMigrationResumableStates()...),
+		).
+		SetLeaseExpiresAt(exp).
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n > 0, nil
+}
+
+// TransitionNeedsAttentionWorkspaceMigration atomically transitions a
+// migration row from needs_attention to toState.
+func (s *ProjectWorkspaceMigrationStore) TransitionNeedsAttentionWorkspaceMigration(ctx context.Context, id, toState, leaseOwner string, leaseExpiresAt, completedAt *time.Time, errorCode, errorDetail string) (*store.ProjectWorkspaceMigration, bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	upd := s.client.ProjectWorkspaceMigration.Update().
+		Where(
+			projectworkspacemigration.IDEQ(uid),
+			projectworkspacemigration.StateEQ(store.WorkspaceMigrationStateNeedsAttention),
+		).
+		SetState(toState).
+		SetStep(toState).
+		SetLeaseOwner(leaseOwner).
+		SetErrorCode(errorCode).
+		SetErrorDetail(errorDetail).
+		SetUpdatedAt(now)
+	if leaseExpiresAt != nil {
+		upd.SetLeaseExpiresAt(leaseExpiresAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearLeaseExpiresAt()
+	}
+	if completedAt != nil {
+		upd.SetCompletedAt(completedAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearCompletedAt()
+	}
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	if n == 0 {
+		return nil, false, nil
+	}
+	row, err := s.client.ProjectWorkspaceMigration.Get(ctx, uid)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	return workspaceMigrationFromEnt(row), true, nil
+}
+
 // CommitProjectWorkspaceMigration commits a workspace migration in a single
 // row-locked transaction:
 //  1. Locks the project row (FOR UPDATE on Postgres) and re-reads it.
@@ -386,7 +573,14 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			return nil, nil, err
 		}
 
-		migRow, err := client.ProjectWorkspaceMigration.Get(ctx, migUID)
+		// Lock the migration row (agents -> project -> project_workspace_migration)
+		// so a concurrent AcquireProjectWorkspaceMigrationLease cannot race
+		// between reading lease_owner and updating the row on Postgres.
+		migQ := client.ProjectWorkspaceMigration.Query().Where(projectworkspacemigration.IDEQ(migUID))
+		if client.Driver().Dialect() == dialect.Postgres {
+			migQ = migQ.ForUpdate()
+		}
+		migRow, err := migQ.Only(ctx)
 		if err != nil {
 			return nil, nil, mapError(err)
 		}
@@ -395,6 +589,9 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 		}
 		if migRow.State != store.WorkspaceMigrationStateCommitting {
 			return nil, nil, fmt.Errorf("%w: migration is in state %q, expected committing", store.ErrVersionConflict, migRow.State)
+		}
+		if in.LeaseOwner != "" && migRow.LeaseOwner != in.LeaseOwner {
+			return nil, nil, fmt.Errorf("%w: migration lease owner is %q, expected %q", store.ErrVersionConflict, migRow.LeaseOwner, in.LeaseOwner)
 		}
 
 		// Merge only the migration-owned labels into the freshly read project labels.
@@ -483,10 +680,12 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			}
 		}
 
-		// Transition migration row to FinalState, releasing the claim atomically.
+		// Transition migration row to FinalState, releasing the claim and lease atomically.
 		migUpd := client.ProjectWorkspaceMigration.UpdateOneID(migUID).
 			SetState(finalState).
 			SetStep(finalState).
+			SetLeaseOwner("").
+			ClearLeaseExpiresAt().
 			SetUpdatedAt(now)
 		if in.CompletedAt != nil || finalState == store.WorkspaceMigrationStateCompleted || finalState == store.WorkspaceMigrationStateCompletedWithWarnings || finalState == store.WorkspaceMigrationStateReincarnating {
 			migUpd.SetCompletedAt(now)

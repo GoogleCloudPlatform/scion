@@ -28,11 +28,37 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Default values for migration requests.
+// Default values for migration requests and worker leases.
 const (
-	DefaultPreserveAs  = "orig-workspace"
-	DefaultBranch      = "main"
-	DefaultReincarnate = "none"
+	DefaultPreserveAs         = "orig-workspace"
+	DefaultBranch             = "main"
+	DefaultReincarnate        = "none"
+	DefaultLeaseTTL           = 30 * time.Second
+	DefaultLeaseRenewInterval = 10 * time.Second
+)
+
+// Actions accepted by POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve.
+const (
+	ResolveActionRetry   = "retry"
+	ResolveActionAbandon = "abandon"
+)
+
+// MoveState describes the observed on-disk state of a workspace move across
+// both shared and local backends.
+type MoveState string
+
+const (
+	// MoveStateNotStarted means the workspace is still at Source and Dest does
+	// not exist.
+	MoveStateNotStarted MoveState = "not_started"
+	// MoveStateCompleted means Dest exists and Source is either absent (shared
+	// backend or pre-.scion-restore local backend) or contains only .scion
+	// (completed local backend move).
+	MoveStateCompleted MoveState = "completed"
+	// MoveStateAmbiguous means disk state matches neither NotStarted nor
+	// Completed (e.g. both Source with user files and Dest exist, or both are
+	// missing).
+	MoveStateAmbiguous MoveState = "ambiguous"
 )
 
 // Preflight check status values.
@@ -72,7 +98,14 @@ const (
 var (
 	ErrInvalidRequest   = errors.New("invalid workspace migration request")
 	ErrPreflightBlocked = errors.New("workspace migration preflight blocked")
+	ErrInvalidState     = errors.New("workspace migration is not in a valid state for this operation")
 )
+
+// ResolveRequest is the input to
+// POST /api/v1/projects/{id}/workspace-migrations/{mid}/resolve.
+type ResolveRequest struct {
+	Action string `json:"action"`
+}
 
 // Request is the input to POST /api/v1/projects/{id}/workspace-migrations.
 type Request struct {
@@ -132,10 +165,20 @@ type Mover interface {
 	DirExists(path string) (bool, error)
 	SameFilesystem(src, dstParent string) (bool, error)
 	CountIrregularPermissions(src string, gid int) (int, error)
+	// InspectMoveState inspects paths on disk to determine whether the
+	// workspace move has not started, has completed (accounting for local
+	// backend .scion restoration), or is ambiguous.
+	InspectMoveState(ctx context.Context, paths Paths) (MoveState, error)
 	// Move renames paths.Source to paths.Dest and applies the backend contract.
 	// moved reports whether the rename itself occurred; callers must only roll
 	// back when moved is true.
 	Move(ctx context.Context, paths Paths) (moved bool, err error)
+	// FinalizeMove completes the post-rename backend contract (shared-dir leaf
+	// permissions or local-backend .scion copy-and-leave) for a move whose
+	// rename has already completed on disk. Unlike Move, FinalizeMove never
+	// renames paths.Source to paths.Dest and succeeds idempotently even after
+	// localFinalizeMarker has already been removed.
+	FinalizeMove(ctx context.Context, paths Paths) error
 	Rollback(ctx context.Context, paths Paths) error
 }
 
@@ -209,10 +252,24 @@ type Deps struct {
 	// host OS rename/mount semantics (docker, podman) fail closed unless
 	// BrokerOS returns "linux".
 	BrokerOS func(brokerID string) string
+	// SupportedRunningRuntimesFn optionally resolves the allowlist dynamically
+	// on each evaluation (e.g. when ProjectStorageConfig changes at runtime or
+	// in tests).
+	SupportedRunningRuntimesFn func() map[string]bool
 	// Now returns the current UTC time; defaults to time.Now.
 	Now func() time.Time
+	// LeaseOwner identifies this hub replica when recording and renewing
+	// migration leases. Defaults to a freshly generated UUID when empty.
+	LeaseOwner string
+	// LeaseTTL is the duration of a worker lease; defaults to DefaultLeaseTTL.
+	LeaseTTL time.Duration
+	// LeaseRenewInterval is how often an active worker renews its lease;
+	// defaults to DefaultLeaseRenewInterval (clamped below LeaseTTL).
+	LeaseRenewInterval time.Duration
 	// SyncExecution runs Execute synchronously inside Start (intended for tests).
 	SyncExecution bool
+	// SyncExecutionFn optionally overrides SyncExecution dynamically.
+	SyncExecutionFn func() bool
 }
 
 // DefaultSupportedRunningRuntimes returns the allowlist of agent runtimes

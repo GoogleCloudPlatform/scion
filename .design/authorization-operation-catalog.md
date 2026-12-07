@@ -81,6 +81,7 @@
 - [project.clone](#projectclone) — Clone a project into a new project owned by the caller. The caller needs project.update on the source and project.create as a collection-level create at the hub scope; a token also needs the project:clone selector
 - [project.export](#projectexport) — Inspect export inventory or export a project as a portable .scion-project.tgz template bundle (or manifest YAML). Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)
 - [project.workspacemigrate](#projectworkspacemigrate) — Preview (dryRun), start, or inspect an in-place project workspace mode migration (shared-plain to clone-per-agent). Requires project.update on the project; user identities only (404 while hub.workspace_migration is off)
+- [hub.workspacemigrate.resolve](#hubworkspacemigrateresolve) — Resolve a workspace migration stuck in needs_attention by retrying rollback or abandoning the claim. Admin only (hub.maintenance.execute); interactive user sessions only (404 while hub.workspace_migration is off)
 - [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)
 - [project.import.checklist](#projectimportchecklist) — Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)
 - [project.app.get](#projectappget) — Read the Scion Application binding and snapshot metadata for a project (human-only; 404 while project.applications or project.template_bundles is off)
@@ -3679,6 +3680,39 @@
 
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestProjectWorkspaceMigration_FullFlowAndGuards`
+
+---
+
+## hub.workspacemigrate.resolve
+
+**Domain:** hub
+
+**Description:** Resolve a workspace migration stuck in needs_attention by retrying rollback or abandoning the claim. Admin only (hub.maintenance.execute); interactive user sessions only (404 while hub.workspace_migration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/workspace-migrations/{mid}/resolve` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `HOST_OPERATIONS`)
+
+**Base Permission:** `hub.maintenance.execute`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectWorkspaceMigration_ResolveAndReconciler`
 
 ---
 
