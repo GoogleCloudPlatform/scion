@@ -124,7 +124,7 @@ func TestServerStartupSettings_GlobalOnlyFromProjectDir(t *testing.T) {
 //     LoadVersionedSettings, LoadEffectiveSettings, LoadEffectiveSettingsFor
 //     and GetResolvedProjectDir
 //   - runtime.GetRuntime and runtime.GetRuntimeWithRecord
-//   - requireImageRegistryForBrokerAt and imageRegistryConfiguredEnvOrFile
+//   - requireImageRegistryForBrokerAt
 //
 // and any call of requireImageRegistryForBroker (the standalone broker's
 // working-directory check).
@@ -134,7 +134,7 @@ func TestServerStartup_NoWorkingDirectorySettingsLoads(t *testing.T) {
 		"LoadVersionedSettings": true, "LoadEffectiveSettings": true, "LoadEffectiveSettingsFor": true,
 		"GetResolvedProjectDir": true,
 	}
-	localFns := map[string]bool{"requireImageRegistryForBrokerAt": true, "imageRegistryConfiguredEnvOrFile": true}
+	localFns := map[string]bool{"requireImageRegistryForBrokerAt": true}
 	// The argument that names the project path, by function.
 	pathArg := func(pkg, fn string) int {
 		if pkg == "config" && fn == "LoadEffectiveSettingsFor" {

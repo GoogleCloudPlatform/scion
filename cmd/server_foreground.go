@@ -6177,10 +6177,13 @@ func detectUpdateInstaller(ctx context.Context, mc hub.MaintenanceConfig) mainte
 }
 
 // requireImageRegistryForBroker checks that an image registry is available from
-// at least one source before starting the runtime broker. The broker needs a
-// registry to pull agent container images; without one, image pulls fail with
-// opaque 404 errors at dispatch time. This check fails fast at startup with an
-// actionable error instead.
+// at least one source before starting the runtime broker, when the broker's
+// runtime relies on registry rewriting (AgentManager.Start -> RewriteImageRegistry).
+// Without one, image pulls fail with opaque 404 errors at dispatch time; this
+// check fails fast at startup with an actionable error instead. Runtimes that
+// do not rely on registry rewriting (substrate, which requires digest-pinned
+// images, and cloudrun-sandbox, which runs the launcher's omni-image) skip the
+// requirement.
 //
 // Sources checked: the node env (SCION_IMAGE_REGISTRY) and image_registry in
 // the settings file. SCION_MAINTENANCE_IMAGE_REGISTRY applies to maintenance

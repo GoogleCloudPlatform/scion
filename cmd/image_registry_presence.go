@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 // maintenanceRegistryOnlyNote is appended to a missing-registry message when
@@ -28,22 +29,6 @@ import (
 // image registry (ptone/scion#3916).
 const maintenanceRegistryOnlyNote = config.EnvMaintenanceImageRegistry + " now applies only to maintenance builds; set " +
 	config.EnvImageRegistry + " or image_registry in settings.yaml"
-
-// imageRegistryConfiguredEnvOrFile reports whether the broker has an image
-// registry from its node env (SCION_IMAGE_REGISTRY) or its settings file
-// (resolved for projectPath, see config.LoadEffectiveSettings, for the
-// active profile). SCION_MAINTENANCE_IMAGE_REGISTRY is not a source.
-func imageRegistryConfiguredEnvOrFile(projectPath string) bool {
-	if config.ImageRegistryFromEnv() != "" {
-		return true
-	}
-	vs, _, err := config.LoadEffectiveSettings(projectPath)
-	if err != nil {
-		slog.Debug("Failed to load settings while checking image registry", "error", err)
-		return false
-	}
-	return vs != nil && vs.SettingsImageRegistry("") != ""
-}
 
 // maintenanceOnlyRegistrySet reports whether SCION_MAINTENANCE_IMAGE_REGISTRY
 // is set, so a missing-registry message names its replacement.
@@ -80,11 +65,89 @@ func brokerRegistryMissingError() error {
 	return errors.New(msg)
 }
 
+// runtimeTypeRequiresImageRegistry reports whether a broker running runtimeType
+// needs image_registry configured at startup.
+//
+// Runtimes that pull short-form container images rewritten via
+// AgentManager.Start -> config.RewriteImageRegistry (docker, podman, container,
+// kubernetes, cloudrun, cloudrun-instances) require image_registry so pulls do
+// not fail with opaque 404s at dispatch time.
+//
+// Runtimes where registry rewriting does not apply skip the startup gate:
+//   - substrate: SubstrateRuntime.Run requires digest-pinned images (@sha256:...)
+//     where RewriteImageRegistry is a no-op for fully qualified references and
+//     tag rewriting cannot satisfy digest pinning.
+//   - cloudrun-sandbox: CloudRunSandboxRuntime runs the sandbox launcher's own
+//     omni-image (rootfs /) and never pulls cfg.Image.
+//
+// Unknown or empty runtime types fail closed (return true).
+func runtimeTypeRequiresImageRegistry(runtimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtimeType)) {
+	case "substrate", "cloudrun-sandbox":
+		return false
+	default:
+		return true
+	}
+}
+
+// brokerRuntimeRequiresImageRegistry reports whether the broker's configured
+// runtime(s) in vs require image_registry at startup, along with the resolved
+// runtime type(s) for logging.
+//
+// For a flat Runtime Broker host (server.broker.instances non-empty), the gate
+// applies if any configured instance uses a runtime that requires
+// image_registry. Otherwise it inspects the active profile's resolved runtime
+// (applying Cloud Run environment overrides when applicable).
+func brokerRuntimeRequiresImageRegistry(vs *config.VersionedSettings) (bool, string) {
+	if vs != nil && vs.Server != nil && vs.Server.Broker != nil && len(vs.Server.Broker.Instances) > 0 {
+		var skipped []string
+		for _, inst := range vs.Server.Broker.Instances {
+			rtType := ""
+			if inst.RuntimeTarget != nil {
+				rtType = inst.RuntimeTarget.Type
+			}
+			if runtimeTypeRequiresImageRegistry(rtType) {
+				return true, strings.ToLower(strings.TrimSpace(rtType))
+			}
+			skipped = append(skipped, strings.ToLower(strings.TrimSpace(rtType)))
+		}
+		return false, strings.Join(skipped, ",")
+	}
+
+	rtType := "auto"
+	if vs != nil {
+		if _, resolved, err := vs.ResolveRuntime(""); err == nil && resolved != "" {
+			rtType = resolved
+		}
+	}
+	if overridden, ok := scionruntime.CloudRunEnvOverride(rtType); ok {
+		if overridden == "cloudrun-instances" && scionruntime.SandboxLauncherAvailable() {
+			rtType = "cloudrun-sandbox"
+		} else {
+			rtType = overridden
+		}
+	}
+	norm := strings.ToLower(strings.TrimSpace(rtType))
+	return runtimeTypeRequiresImageRegistry(norm), norm
+}
+
 // requireImageRegistryForBrokerAt is requireImageRegistryForBroker with the
 // settings resolved for projectPath (see config.LoadEffectiveSettings)
 // instead of the project found from the working directory.
 func requireImageRegistryForBrokerAt(projectPath string) error {
-	if imageRegistryConfiguredEnvOrFile(projectPath) {
+	if config.ImageRegistryFromEnv() != "" {
+		return nil
+	}
+	vs, _, err := config.LoadEffectiveSettings(projectPath)
+	if err != nil {
+		slog.Debug("Failed to load settings while checking image registry", "error", err)
+		return brokerRegistryMissingError()
+	}
+	if vs != nil && vs.SettingsImageRegistry("") != "" {
+		return nil
+	}
+	if required, rt := brokerRuntimeRequiresImageRegistry(vs); !required {
+		slog.Info("Skipping image_registry startup check; runtime does not require registry rewriting", "runtime", rt)
 		return nil
 	}
 	return brokerRegistryMissingError()
