@@ -301,6 +301,19 @@ func TestProjectMigrateWorkspace_TerminalStateExitCodes(t *testing.T) {
 			wantOutput:   []string{"completed with warnings", "DETAIL", "a2", "failed", "broker timeout", "a3", "skipped", "permission denied"},
 		},
 		{
+			name:         "completed_with_warnings reincarnate_requires_user exits 3 and prints errorDetail",
+			state:        hubclient.WorkspaceMigrationStateCompletedWithWarnings,
+			errorCode:    "reincarnate_requires_user",
+			errorDetail:  "migration committed during background recovery without a user context",
+			wantExitCode: exitCodeMigrationCompletedWithWarnings,
+			wantOutput: []string{
+				"completed with warnings",
+				"Error Code:   reincarnate_requires_user",
+				"Error Detail: migration committed during background recovery without a user context",
+				"scion project migrate-workspace --reincarnate-stale",
+			},
+		},
+		{
 			name:         "failed exits 4",
 			state:        hubclient.WorkspaceMigrationStateFailed,
 			errorCode:    "move_failed",

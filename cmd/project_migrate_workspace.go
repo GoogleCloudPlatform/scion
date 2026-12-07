@@ -469,9 +469,13 @@ func finishWorkspaceMigration(mig *hubclient.WorkspaceMigration, jsonOutput bool
 	case hubclient.WorkspaceMigrationStateCompleted:
 		return nil
 	case hubclient.WorkspaceMigrationStateCompletedWithWarnings:
+		msg := "workspace migration completed with warnings"
+		if mig.ErrorCode != "" {
+			msg = fmt.Sprintf("workspace migration completed with warnings (%s)", singleLine(mig.ErrorCode))
+		}
 		return newWorkspaceMigrationExitError(
 			exitCodeMigrationCompletedWithWarnings,
-			"workspace migration completed with warnings (some agent reincarnations failed or were skipped)",
+			msg,
 			jsonOutput,
 		)
 	case hubclient.WorkspaceMigrationStateFailed:
@@ -647,6 +651,15 @@ func printMigrationSummary(out io.Writer, mig *hubclient.WorkspaceMigration) {
 	case hubclient.WorkspaceMigrationStateCompletedWithWarnings:
 		_, _ = fmt.Fprintf(out, "Workspace migration %s completed with warnings (project is migrated; preserved workspace at /scion-volumes/%s).\n",
 			singleLine(mig.ID), singleLine(preserveAs))
+		if mig.ErrorCode != "" {
+			_, _ = fmt.Fprintf(out, "  Error Code:   %s\n", singleLine(mig.ErrorCode))
+		}
+		if mig.ErrorDetail != "" {
+			_, _ = fmt.Fprintf(out, "  Error Detail: %s\n", singleLine(mig.ErrorDetail))
+		}
+		if mig.ErrorCode == "reincarnate_requires_user" {
+			_, _ = fmt.Fprintln(out, "  Next Step:    run 'scion project migrate-workspace --reincarnate-stale' to reincarnate agents still on the old workspace.")
+		}
 		if len(mig.Reincarnations) > 0 {
 			printReincarnationTable(out, mig.Reincarnations)
 		}
