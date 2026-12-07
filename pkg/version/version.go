@@ -32,6 +32,9 @@ var (
 	// BuildTime is the timestamp of the build.
 	// It should be set via ldflags -X.
 	BuildTime string
+
+	// readBuildInfo is debug.ReadBuildInfo; overridden in tests.
+	readBuildInfo = debug.ReadBuildInfo
 )
 
 // Get returns the version string showing both version tag and commit hash.
@@ -71,9 +74,9 @@ func GetCommit() string {
 	if Commit != "" {
 		return Commit
 	}
-	if info, ok := debug.ReadBuildInfo(); ok {
+	if info, ok := readBuildInfo(); ok {
 		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" {
+			if setting.Key == "vcs.revision" && setting.Value != "" {
 				return setting.Value
 			}
 		}
@@ -89,9 +92,9 @@ func Short() string {
 
 	commit := Commit
 	if commit == "" {
-		if info, ok := debug.ReadBuildInfo(); ok {
+		if info, ok := readBuildInfo(); ok {
 			for _, setting := range info.Settings {
-				if setting.Key == "vcs.revision" {
+				if setting.Key == "vcs.revision" && setting.Value != "" {
 					commit = setting.Value
 				}
 			}

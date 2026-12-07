@@ -27,6 +27,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 const testRepo = "GoogleCloudPlatform/scion"
@@ -321,5 +323,35 @@ func TestCheckAllowedParams(t *testing.T) {
 	wantCode(t, err, CodeUnknownParam)
 	if !strings.Contains(err.Error(), "a, z") {
 		t.Fatalf("message = %q, want sorted unknown names", err)
+	}
+}
+
+func TestNewBinaryUpdateExecutor_DefaultsCurrentToRunningReleaseName(t *testing.T) {
+	origVer, origCommit := version.Version, version.Commit
+	t.Cleanup(func() {
+		version.Version = origVer
+		version.Commit = origCommit
+	})
+
+	cases := []struct {
+		name           string
+		ver, commit    string
+		explicitOption string
+		want           string
+	}{
+		{"release build", "nightly-20261023", testCommit, "", "nightly-20261023"},
+		{"git build", "", testCommit, "", "git-0123456789ab"},
+		{"unidentified build", "", "unknown", "", ""},
+		{"explicit option overrides package globals", "", testCommit, "v0.4.0", "v0.4.0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			version.Version = tc.ver
+			version.Commit = tc.commit
+			e := NewBinaryUpdateExecutor(BinaryUpdateOptions{CurrentVersion: tc.explicitOption})
+			if e.current != tc.want {
+				t.Fatalf("e.current = %q, want %q", e.current, tc.want)
+			}
+		})
 	}
 }
