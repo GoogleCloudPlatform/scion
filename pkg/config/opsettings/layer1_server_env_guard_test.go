@@ -217,7 +217,7 @@ func TestNoLayer1ServerEnvInScriptsDeployAndDocs(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 
 			scanner := bufio.NewScanner(f)
 			// Allow long lines (e.g., minified/generated files or long tables).
