@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -747,3 +748,191 @@ func TestSchedulerDispatch_UnresolvableTemplateDefaultHarnessConfigWarns(t *test
 
 // Note: the scheduler's dispatch_agent payload has no harness-config field, so
 // the "explicit request value wins" case has no scheduler-side equivalent.
+
+// ---------------------------------------------------------------------------
+// Inline --config default_harness_config precedence (ptone/scion#11241)
+// ---------------------------------------------------------------------------
+
+// TestCreateAgent_InlineConfigDefaultHarnessConfigBeatsHubDefault reproduces
+// ptone/scion#11241: an inline --config setting default_harness_config (without
+// --harness-config) must win over the hub operational default, project
+// annotation, and template default.
+func TestCreateAgent_InlineConfigDefaultHarnessConfigBeatsHubDefault(t *testing.T) {
+	t.Run("beats hub default alone", func(t *testing.T) {
+		disp := &capturingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc"})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "inline-default-vs-hub",
+			ProjectID: project.ID,
+			Config:    &api.ScionConfig{DefaultHarnessConfig: "inline-default-hc"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		assert.True(t, disp.dispatched, "agent should have been dispatched")
+		assert.Equal(t, "inline-default-hc", disp.dispatchedHarnessConfig,
+			"inline default_harness_config must win over the hub default at dispatch")
+
+		agent, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, agent.AppliedConfig)
+		assert.Equal(t, "inline-default-hc", agent.AppliedConfig.HarnessConfig)
+		require.NotNil(t, agent.AppliedConfig.CreateInputs)
+		assert.Equal(t, "inline-default-hc", agent.AppliedConfig.CreateInputs.HarnessConfig)
+	})
+
+	t.Run("beats project annotation, template default, and hub default", func(t *testing.T) {
+		disp := &capturingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		createHarnessTemplate(t, s, "tmpl-harness", "template-harness")
+		setProjectHarnessConfigAnnotation(t, s, project, "project-harness")
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc"})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "inline-default-vs-all",
+			ProjectID: project.ID,
+			Template:  "tmpl-harness",
+			Config:    &api.ScionConfig{DefaultHarnessConfig: "inline-default-hc"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		assert.Equal(t, "inline-default-hc", disp.dispatchedHarnessConfig)
+		agent, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, agent.AppliedConfig)
+		assert.Equal(t, "inline-default-hc", agent.AppliedConfig.HarnessConfig)
+	})
+
+	t.Run("beats inline harness_config when both are set", func(t *testing.T) {
+		disp := &capturingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc"})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "inline-default-vs-inline-hc",
+			ProjectID: project.ID,
+			Config: &api.ScionConfig{
+				DefaultHarnessConfig: "inline-default-hc",
+				HarnessConfig:        "inline-hc",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		assert.Equal(t, "inline-default-hc", disp.dispatchedHarnessConfig)
+		agent, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, agent.AppliedConfig)
+		assert.Equal(t, "inline-default-hc", agent.AppliedConfig.HarnessConfig)
+	})
+}
+
+// TestCreateAgent_CLIFlagHarnessConfigBeatsInlineConfigAndHubDefault pins that
+// an explicit CLI flag (req.HarnessConfig) outranks both inline config keys
+// (default_harness_config and harness_config) and the hub default.
+func TestCreateAgent_CLIFlagHarnessConfigBeatsInlineConfigAndHubDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		inline *api.ScionConfig
+	}{
+		{"inline default_harness_config", &api.ScionConfig{DefaultHarnessConfig: "inline-default-hc"}},
+		{"inline harness_config", &api.ScionConfig{HarnessConfig: "inline-hc"}},
+		{"both inline keys", &api.ScionConfig{DefaultHarnessConfig: "inline-default-hc", HarnessConfig: "inline-hc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disp := &capturingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+			srv, s, project := setupCreateAgentServer(t, disp)
+			ctx := context.Background()
+
+			setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc"})
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+				Name:          "cli-flag-beats-inline",
+				ProjectID:     project.ID,
+				HarnessConfig: "cli-flag-hc",
+				Config:        tc.inline,
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+			var resp CreateAgentResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+			assert.Equal(t, "cli-flag-hc", disp.dispatchedHarnessConfig,
+				"explicit CLI --harness-config must win over inline config and hub default")
+			agent, err := s.GetAgent(ctx, resp.Agent.ID)
+			require.NoError(t, err)
+			require.NotNil(t, agent.AppliedConfig)
+			assert.Equal(t, "cli-flag-hc", agent.AppliedConfig.HarnessConfig)
+		})
+	}
+}
+
+// TestCreateAgent_InlineConfigWithoutHarnessConfigFallsThroughToDefaults pins
+// that when inline --config omits harness_config and default_harness_config,
+// template defaults and hub defaults continue to apply unchanged.
+func TestCreateAgent_InlineConfigWithoutHarnessConfigFallsThroughToDefaults(t *testing.T) {
+	t.Run("hub default applies when nothing else sets one", func(t *testing.T) {
+		disp := &capturingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc"})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "inline-no-hc-hub-default",
+			ProjectID: project.ID,
+			Config:    &api.ScionConfig{Model: "medium"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		assert.Equal(t, "hub-hc", disp.dispatchedHarnessConfig)
+		agent, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, agent.AppliedConfig)
+		assert.Equal(t, "hub-hc", agent.AppliedConfig.HarnessConfig)
+	})
+
+	t.Run("template default still beats hub default", func(t *testing.T) {
+		disp := &capturingDispatcher{createAgentDispatcher: createAgentDispatcher{createPhase: string(state.PhaseRunning)}}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		ctx := context.Background()
+
+		createHarnessTemplate(t, s, "tmpl-harness", "template-harness")
+		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc"})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "inline-no-hc-template-default",
+			ProjectID: project.ID,
+			Template:  "tmpl-harness",
+			Config:    &api.ScionConfig{Model: "medium"},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+		assert.Equal(t, "template-harness", disp.dispatchedHarnessConfig)
+		agent, err := s.GetAgent(ctx, resp.Agent.ID)
+		require.NoError(t, err)
+		require.NotNil(t, agent.AppliedConfig)
+		assert.Equal(t, "template-harness", agent.AppliedConfig.HarnessConfig)
+	})
+}

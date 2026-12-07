@@ -257,9 +257,16 @@ func (s *Server) buildAppliedConfig(req CreateAgentRequest, creatorName string, 
 		ac.Model = req.Config.Model
 		ac.ThinkingLevel = req.Config.ThinkingLevel
 
-		// Extract ScionConfig-specific fields
-		if req.Config.HarnessConfig != "" {
-			ac.HarnessConfig = req.Config.HarnessConfig
+		// Extract ScionConfig-specific fields. Explicit top-level CLI flags
+		// (req.HarnessConfig) outrank inline --config values; within the inline
+		// config, default_harness_config wins over harness_config to match
+		// config.ResolveHarnessConfigName (ptone/scion#11241).
+		if ac.HarnessConfig == "" {
+			if req.Config.DefaultHarnessConfig != "" {
+				ac.HarnessConfig = req.Config.DefaultHarnessConfig
+			} else if req.Config.HarnessConfig != "" {
+				ac.HarnessConfig = req.Config.HarnessConfig
+			}
 		}
 		if req.Config.AuthSelectedType != "" {
 			ac.HarnessAuth = req.Config.AuthSelectedType

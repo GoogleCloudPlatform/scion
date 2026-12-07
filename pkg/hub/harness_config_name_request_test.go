@@ -173,6 +173,11 @@ func TestAgentCreateRefusesNonComponentHarnessConfig(t *testing.T) {
 				Name: "refused-hc-agent", ProjectID: project.ID, Config: &api.ScionConfig{HarnessConfig: name},
 			})
 			requireNameRefusal(t, rec.Code, rec.Body.String(), name, harnessConfigNameRefusal)
+
+			rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+				Name: "refused-hc-agent", ProjectID: project.ID, Config: &api.ScionConfig{DefaultHarnessConfig: name},
+			})
+			requireNameRefusal(t, rec.Code, rec.Body.String(), name, harnessConfigNameRefusal)
 		})
 	}
 	agent, err := s.GetAgentBySlug(context.Background(), project.ID, "refused-hc-agent")
