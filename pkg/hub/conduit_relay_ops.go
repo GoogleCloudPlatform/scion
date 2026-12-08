@@ -139,7 +139,7 @@ func (s *Server) recheckRelayAdmission(ctx context.Context, c conduitAdmissionCl
 		if cs == nil {
 			return unavailable("agent credential store not configured")
 		}
-		if _, err := evaluateAgentCredentialStatus(ctx, cs, c.CredentialID); err != nil {
+		if _, err := evaluateAgentCredentialStatus(ctx, cs, c.CredentialID, c.ID); err != nil {
 			switch {
 			case errors.Is(err, errAgentCredentialRevoked):
 				return deny(conduit.CloseUnauthenticated, "agent credential revoked")
@@ -147,6 +147,8 @@ func (s *Server) recheckRelayAdmission(ctx context.Context, c conduitAdmissionCl
 				return deny(conduit.CloseUnauthenticated, "agent credential not recorded")
 			case errors.Is(err, errAgentCredentialEmptyJTI):
 				return deny(conduit.CloseUnauthenticated, "agent credential missing jti")
+			case errors.Is(err, errAgentCredentialSubjectMismatch):
+				return deny(conduit.CloseUnauthenticated, "agent credential subject mismatch")
 			default:
 				return unavailable("agent credential lookup failed")
 			}

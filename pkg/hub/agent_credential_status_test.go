@@ -81,36 +81,74 @@ func (f *fakeAgentCredentialStore) GetAgentCredentialByJTIHash(ctx context.Conte
 }
 
 func TestEvaluateAgentCredentialStatus_Active(t *testing.T) {
-	cred := &store.AgentCredential{ID: "cred-1"}
+	cred := &store.AgentCredential{ID: "cred-1", AgentID: "agent-1"}
 	fake := &fakeAgentCredentialStore{cred: cred}
 
-	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti")
+	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
 	require.NoError(t, err)
 	assert.Equal(t, cred, got)
 }
 
 func TestEvaluateAgentCredentialStatus_Revoked(t *testing.T) {
 	revokedAt := time.Now()
-	cred := &store.AgentCredential{ID: "cred-1", RevokedAt: &revokedAt}
+	cred := &store.AgentCredential{ID: "cred-1", AgentID: "agent-1", RevokedAt: &revokedAt}
 	fake := &fakeAgentCredentialStore{cred: cred}
 
-	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti")
+	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
 	assert.ErrorIs(t, err, errAgentCredentialRevoked)
 	assert.Nil(t, got)
+}
+
+func TestEvaluateAgentCredentialStatus_SubjectMismatch(t *testing.T) {
+	t.Run("different agent ID rejected", func(t *testing.T) {
+		cred := &store.AgentCredential{ID: "cred-1", AgentID: "agent-other"}
+		fake := &fakeAgentCredentialStore{cred: cred}
+
+		got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
+		assert.ErrorIs(t, err, errAgentCredentialSubjectMismatch)
+		assert.Nil(t, got)
+	})
+
+	t.Run("empty subject rejected", func(t *testing.T) {
+		cred := &store.AgentCredential{ID: "cred-1", AgentID: "agent-1"}
+		fake := &fakeAgentCredentialStore{cred: cred}
+
+		got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "")
+		assert.ErrorIs(t, err, errAgentCredentialSubjectMismatch)
+		assert.Nil(t, got)
+	})
+
+	t.Run("empty credential agent ID rejected", func(t *testing.T) {
+		cred := &store.AgentCredential{ID: "cred-1", AgentID: ""}
+		fake := &fakeAgentCredentialStore{cred: cred}
+
+		got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
+		assert.ErrorIs(t, err, errAgentCredentialSubjectMismatch)
+		assert.Nil(t, got)
+	})
+
+	t.Run("both empty rejected", func(t *testing.T) {
+		cred := &store.AgentCredential{ID: "cred-1", AgentID: ""}
+		fake := &fakeAgentCredentialStore{cred: cred}
+
+		got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "")
+		assert.ErrorIs(t, err, errAgentCredentialSubjectMismatch)
+		assert.Nil(t, got)
+	})
 }
 
 func TestEvaluateAgentCredentialStatus_NotFoundRejected(t *testing.T) {
 	fake := &fakeAgentCredentialStore{err: store.ErrNotFound}
 
-	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti")
+	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
 	assert.ErrorIs(t, err, errAgentCredentialNotFound)
 	assert.Nil(t, got)
 }
 
 func TestEvaluateAgentCredentialStatus_EmptyJTIRejected(t *testing.T) {
-	fake := &fakeAgentCredentialStore{cred: &store.AgentCredential{ID: "cred-1"}}
+	fake := &fakeAgentCredentialStore{cred: &store.AgentCredential{ID: "cred-1", AgentID: "agent-1"}}
 
-	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "")
+	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "", "agent-1")
 	assert.ErrorIs(t, err, errAgentCredentialEmptyJTI)
 	assert.Nil(t, got)
 }
@@ -119,7 +157,7 @@ func TestEvaluateAgentCredentialStatus_StoreErrorIsRetryable(t *testing.T) {
 	storeErr := errors.New("credential status lookup failed")
 	fake := &fakeAgentCredentialStore{err: storeErr}
 
-	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti")
+	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
 	assert.ErrorIs(t, err, storeErr)
 	assert.False(t, errors.Is(err, errAgentCredentialRevoked))
 	assert.False(t, errors.Is(err, errAgentCredentialNotFound))
@@ -478,7 +516,7 @@ func TestAgentRefresh_DeletedAgentDenied(t *testing.T) {
 func TestEvaluateAgentCredentialStatus_NilCredentialNilErrorIsStoreFailure(t *testing.T) {
 	fake := &fakeAgentCredentialStore{}
 
-	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti")
+	got, err := evaluateAgentCredentialStatus(context.Background(), fake, "some-jti", "agent-1")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errAgentCredentialMissing)
 	assert.False(t, errors.Is(err, errAgentCredentialRevoked))

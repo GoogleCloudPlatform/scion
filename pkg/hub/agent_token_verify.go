@@ -37,6 +37,9 @@ const (
 	agentTokenUnrecorded
 	// agentTokenMissingJTI: the token carries no JTI claim.
 	agentTokenMissingJTI
+	// agentTokenSubjectMismatch: the recorded credential belongs to a different
+	// agent than the token's subject.
+	agentTokenSubjectMismatch
 	// agentTokenHeld: the agent is held.
 	agentTokenHeld
 	// agentTokenInvalidSubject: the subject names no agent.
@@ -68,7 +71,7 @@ func verifyAgentTokenCredential(ctx context.Context, cfg AuthConfig, log *slog.L
 			"agent_id", claims.Subject)
 		return ctx, agentTokenUnevaluated
 	}
-	cred, credErr := evaluateAgentCredentialStatus(ctx, cfg.CredentialStore, claims.ID)
+	cred, credErr := evaluateAgentCredentialStatus(ctx, cfg.CredentialStore, claims.ID, claims.Subject)
 	credState.evaluated = true
 	switch {
 	case errors.Is(credErr, errAgentCredentialRevoked):
@@ -77,6 +80,8 @@ func verifyAgentTokenCredential(ctx context.Context, cfg AuthConfig, log *slog.L
 		return ctx, agentTokenUnrecorded
 	case errors.Is(credErr, errAgentCredentialEmptyJTI):
 		return ctx, agentTokenMissingJTI
+	case errors.Is(credErr, errAgentCredentialSubjectMismatch):
+		return ctx, agentTokenSubjectMismatch
 	case credErr != nil:
 		// Any store error other than "not found" must not fall
 		// back to authenticating the request: it means the
@@ -135,6 +140,7 @@ const (
 	agentTokenCauseRevoked                           = "revoked"                              // credential revoked
 	agentTokenCauseUnrecorded                        = "unrecorded"                           // credential not found in store
 	agentTokenCauseMissingJTI                        = "missing_jti"                          // token carries no jti claim
+	agentTokenCauseSubjectMismatch                   = "subject_mismatch"                     // recorded credential belongs to another agent
 	agentTokenCauseHeld                              = "held"                                 // agent held
 	agentTokenCauseInvalidSubject                    = "invalid_subject"                      // subject names no agent
 	agentTokenCauseInvalidToken                      = "invalid_token"                        // X-Scion-Agent-Token failed validation
@@ -142,6 +148,7 @@ const (
 	agentTokenCauseRefreshRevoked                    = "refresh_revoked"                      // token refresh found the credential revoked
 	agentTokenCauseRefreshUnrecorded                 = "refresh_unrecorded"                   // token refresh found no recorded credential
 	agentTokenCauseRefreshMissingJTI                 = "refresh_missing_jti"                  // token refresh received a token without jti
+	agentTokenCauseRefreshSubjectMismatch            = "refresh_subject_mismatch"             // token refresh found the credential belongs to another agent
 	agentTokenCauseRefreshSuspended                  = "refresh_suspended"                    // token refresh refused because the agent is suspended
 	agentTokenCauseDelegationManageCredentialInvalid = "delegation_manage_credential_invalid" // delegation management found the agent credential invalid
 	agentTokenCauseConduitAgentGone                  = "conduit_agent_gone"                   // conduit handshake found the agent no longer exists
@@ -179,6 +186,8 @@ func writeAgentTokenRefusal(ctx context.Context, w http.ResponseWriter, log *slo
 		refuseAgentToken(ctx, w, log, agentTokenCauseUnrecorded, "agent_id", agentID)
 	case agentTokenMissingJTI:
 		refuseAgentToken(ctx, w, log, agentTokenCauseMissingJTI, "agent_id", agentID)
+	case agentTokenSubjectMismatch:
+		refuseAgentToken(ctx, w, log, agentTokenCauseSubjectMismatch, "agent_id", agentID)
 	case agentTokenHeld:
 		refuseAgentToken(ctx, w, log, agentTokenCauseHeld, "agent_id", agentID)
 	case agentTokenInvalidSubject:
