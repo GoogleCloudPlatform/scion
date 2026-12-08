@@ -18,21 +18,17 @@ package hub
 
 import (
 	"context"
-	"database/sql/driver"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	entgo "entgo.io/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hook"
-	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/google/uuid"
-	"modernc.org/sqlite"
 )
 
 // testAgentOwnerHookDisabled turns defaultTestAgentOwner off, for tests
@@ -40,80 +36,35 @@ import (
 // Tests that set it must not run in parallel.
 var testAgentOwnerHookDisabled atomic.Bool
 
-// testStoreSeq generates unique in-memory database names so each call to
-// newTestStore(t, ":memory:") gets an isolated database.
+// testStoreSeq generates unique in-memory database names for pkg/hub tests
+// that construct their own SQLite DSNs.
 var testStoreSeq atomic.Int64
 
-// newTestStore opens a fresh Ent-backed store for tests, mirroring the
-// production single-database layout (see cmd/server_foreground.go:initStore).
-// It is a drop-in replacement for the former sqlite.New: pass ":memory:" for an
-// isolated in-memory database or a file path for a persistent one. The returned
-// store is already migrated. Do not Migrate it again unless data written
-// since needs the migration's backfills: Migrate is idempotent, but a re-run
-// on a migrated store costs several times a fresh one.
-//
-// A ":memory:" store is not migrated in place: it gets a private copy of the
-// migrate-once template (testStoreTemplate), which holds the result of one
-// full Migrate, seeds and backfills included, run once per test binary. A
-// file path is migrated in place, because the file may already hold data (a
-// test that reopens a store to simulate a restart).
-//
-// The store is closed in t.Cleanup. A migrated in-memory database holds
-// several MiB of SQLite memory until its last connection closes, so a store
-// a test forgets to close stays resident for the rest of the package run;
-// enough of them tripped the pkg/hub memory guard (internal/hubtestutil/mem_guard.go).
-// Closing twice is harmless, so callers that close the store themselves (for
-// example to reopen a file-backed one) keep working.
+// newTestStore delegates to hubtestutil.NewTestStore with pkg/hub's
+// defaultTestAgentOwner hook installed.
 func newTestStore(t testing.TB, url string) (store.Store, error) {
 	t.Helper()
-	if url != ":memory:" {
-		return newTestStoreAt(t, "file:"+url+"?cache=shared")
-	}
-	s, _, err := newTestStoreWithClient(t)
-	if err != nil {
-		return nil, err
-	}
-	return s, nil
+	return hubtestutil.NewTestStore(t, url, hubtestutil.WithAgentHook(defaultTestAgentOwner))
 }
 
-// newTestStoreWithClient is newTestStore(t, ":memory:") that also returns
-// the raw ent client, for tests that write rows past the store (for
-// example a stored document the store would never write).
+// newTestStoreWithClient delegates to hubtestutil.NewTestStoreWithClient with
+// pkg/hub's defaultTestAgentOwner hook installed.
 func newTestStoreWithClient(t testing.TB) (*entadapter.CompositeStore, *ent.Client, error) {
 	t.Helper()
-	dsn := fmt.Sprintf("file:hubtest%d?mode=memory&cache=shared", testStoreSeq.Add(1))
-	client, err := openTestClient(dsn)
-	if err != nil {
-		return nil, nil, err
-	}
-	s := entadapter.NewCompositeStore(client)
-	if err := restoreTestStoreTemplate(context.Background(), s); err != nil {
-		_ = s.Close()
-		return nil, nil, err
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s, client, nil
+	return hubtestutil.NewTestStoreWithClient(t, hubtestutil.WithAgentHook(defaultTestAgentOwner))
 }
 
-// newTestStoreAt opens a fresh, migrated Ent-backed store on the given SQLite
-// DSN. Tests that need a second raw connection to the same database (for
-// example to write legacy column text) pick the DSN themselves. It always
-// runs the full Migrate on the database, since a caller-chosen DSN may name
-// a database that already holds data. Like newTestStore, it closes the store
-// in t.Cleanup.
+// newTestStoreAt delegates to hubtestutil.NewTestStoreAt with pkg/hub's
+// defaultTestAgentOwner hook installed.
 func newTestStoreAt(t testing.TB, dsn string) (store.Store, error) {
 	t.Helper()
-	client, err := openTestClient(dsn)
-	if err != nil {
-		return nil, err
-	}
-	s := entadapter.NewCompositeStore(client)
-	if err := s.Migrate(context.Background()); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s, nil
+	return hubtestutil.NewTestStoreAt(t, dsn, hubtestutil.WithAgentHook(defaultTestAgentOwner))
+}
+
+// openTestClient delegates to hubtestutil.OpenTestClient with pkg/hub's
+// defaultTestAgentOwner hook installed.
+func openTestClient(dsn string) (*ent.Client, error) {
+	return hubtestutil.OpenTestClient(dsn, hubtestutil.WithAgentHook(defaultTestAgentOwner))
 }
 
 // newTestHubServer builds a Server with New and registers srv.Shutdown in
@@ -140,119 +91,6 @@ func newTestHubServer(t testing.TB, cfg ServerConfig, s store.Store) (*Server, e
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	return srv, nil
 }
-
-// restoreTestStoreTemplate copies the migrate-once template into s's
-// (fresh, empty) database. The copy is private: s shares no database or
-// connection with the template or with any other test store.
-func restoreTestStoreTemplate(ctx context.Context, s *entadapter.CompositeStore) error {
-	if err := testStoreTemplate(ctx); err != nil {
-		return err
-	}
-	db := s.DB()
-	if db == nil {
-		return fmt.Errorf("restore test store template: store exposes no *sql.DB")
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("restore test store template: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-	return conn.Raw(func(dc any) error {
-		// Under the diagnostics wrapper, Raw yields the wrapper's conn;
-		// the modernc conn (which has NewRestore) is behind Unwrap.
-		if u, ok := dc.(interface{ Unwrap() driver.Conn }); ok {
-			dc = u.Unwrap()
-		}
-		r, ok := dc.(sqliteRestorer)
-		if !ok {
-			return fmt.Errorf("restore test store template: driver connection %T has no NewRestore", dc)
-		}
-		b, err := r.NewRestore(testStoreTemplateURI)
-		if err != nil {
-			return fmt.Errorf("restore test store template: %w", err)
-		}
-		for {
-			more, err := b.Step(-1)
-			if err != nil {
-				_ = b.Finish()
-				return fmt.Errorf("restore test store template: %w", err)
-			}
-			if !more {
-				break
-			}
-		}
-		return b.Finish()
-	})
-}
-
-// sqliteRestorer is the modernc.org/sqlite connection method that copies a
-// whole database into the connection's main database (the SQLite online
-// backup API, run in the restore direction).
-type sqliteRestorer interface {
-	NewRestore(srcURI string) (*sqlite.Backup, error)
-}
-
-// testStoreTemplate builds the migrate-once template the first time it is
-// called: it runs one full CompositeStore.Migrate (schema, backfills and
-// seeds) on the template database. Later calls return the first call's
-// error.
-func testStoreTemplate(ctx context.Context) error {
-	testStoreTemplateOnce.Do(func() {
-		holder, err := (&sqlite.Driver{}).Open(testStoreTemplateURI)
-		if err != nil {
-			testStoreTemplateErr = fmt.Errorf("open test store template: %w", err)
-			return
-		}
-		client, err := openTestClient(testStoreTemplateURI)
-		if err != nil {
-			_ = holder.Close()
-			testStoreTemplateErr = fmt.Errorf("open test store template client: %w", err)
-			return
-		}
-		s := entadapter.NewCompositeStore(client)
-		err = s.Migrate(ctx)
-		_ = s.Close()
-		if err != nil {
-			_ = holder.Close()
-			testStoreTemplateErr = fmt.Errorf("migrate test store template: %w", err)
-			return
-		}
-		testStoreTemplateHolder = holder
-	})
-	return testStoreTemplateErr
-}
-
-// testStoreTemplateURI names the shared-cache in-memory database that holds
-// the migrate-once template. testStoreTemplateHolder keeps one raw driver
-// connection to it open for the life of the test binary: an in-memory
-// database is dropped when its last connection closes. A raw driver
-// connection starts no goroutines, so the package-exit leak guard
-// (internal/hubtestutil/leak_guard.go), which counts database/sql connection
-// openers, does not see it.
-const testStoreTemplateURI = "file:hubtesttemplate?mode=memory&cache=shared"
-
-// openTestClient opens the Ent client behind every test store, with the
-// test agent-owner hook installed.
-func openTestClient(dsn string) (*ent.Client, error) {
-	// MaxOpenConns must be 1 for SQLite to serialize writes and avoid
-	// "database is locked" errors under concurrent access (e.g. the parallel
-	// per-agent writes in stop-all). This mirrors the production pool config in
-	// cmd/server_foreground.go / pkg/config.
-	// Diag runs the test store through the transaction diagnostics
-	// wrapper, as in production (output discarded).
-	client, err := entc.OpenSQLite(dsn, entc.PoolConfig{MaxOpenConns: 1, Diag: txdiag.QuietConfig()})
-	if err != nil {
-		return nil, err
-	}
-	client.Agent.Use(defaultTestAgentOwner)
-	return client, nil
-}
-
-var (
-	testStoreTemplateOnce   sync.Once
-	testStoreTemplateErr    error
-	testStoreTemplateHolder driver.Conn
-)
 
 // defaultTestAgentOwner is an Agent create hook on the test store: an agent
 // fixture created with no owner, no creator and no ancestry gets the dev user
