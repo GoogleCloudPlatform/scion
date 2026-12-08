@@ -24,10 +24,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -374,4 +376,291 @@ func TestWorkspaceSyncToFinalize_RelaysSkillResolutionError(t *testing.T) {
 		map[string]any{"manifest": map[string]any{"version": "1.0", "files": []any{}}})
 	assertSkillErrorRelayed(t, rec, http.StatusTooManyRequests, "rate_limited")
 	assert.Equal(t, "30", rec.Header().Get("Retry-After"))
+}
+
+type provisionReplayBrokerFixture struct {
+	srv      *Server
+	store    store.Store
+	project  *store.Project
+	brokerID string
+	gen      *fakeMintingTokenGenerator
+	logs     *levelCapturingHandler
+
+	mu        sync.Mutex
+	calls     int
+	reqIDs    []string
+	sawDelete bool
+}
+
+func (f *provisionReplayBrokerFixture) createCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *provisionReplayBrokerFixture) requestIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.reqIDs))
+	copy(out, f.reqIDs)
+	return out
+}
+
+func (f *provisionReplayBrokerFixture) deleteSeen() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sawDelete
+}
+
+// TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting verifies that
+// when a provision-only create fails on the replay request after the broker
+// reported its env needs (e.g. a transport drop or broker 500), the create
+// fails and rolls back the agent row, broker files, minted credentials, and
+// any quota reservations instead of answering 201 with a startable row
+// (ptone/scion#6096). A first-pass transport failure still answers 201 with a
+// warning.
+func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T) {
+	setupFakeBroker := func(t *testing.T, onCreate func(call int, w http.ResponseWriter, r *http.Request, req RemoteCreateAgentRequest)) *provisionReplayBrokerFixture {
+		t.Helper()
+		ctx := context.Background()
+
+		f := &provisionReplayBrokerFixture{}
+		fakeBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/agents/") {
+				f.mu.Lock()
+				f.sawDelete = true
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents" {
+				var req RemoteCreateAgentRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				f.mu.Lock()
+				f.calls++
+				call := f.calls
+				f.reqIDs = append(f.reqIDs, req.RequestID)
+				f.mu.Unlock()
+				onCreate(call, w, r, req)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(fakeBroker.Close)
+
+		srv, s := testServer(t)
+		project := setupCreateAgentProject(t, s)
+		brokerID := project.DefaultRuntimeBrokerID
+
+		broker, err := s.GetRuntimeBroker(ctx, brokerID)
+		require.NoError(t, err)
+		broker.Endpoint = fakeBroker.URL
+		require.NoError(t, s.UpdateRuntimeBroker(ctx, broker))
+
+		err = s.CreateEnvVar(ctx, &store.EnvVar{
+			ID:            tid("as-needed-var"),
+			Key:           "NEEDED_API_KEY",
+			Value:         "resolved-value",
+			Scope:         store.ScopeProject,
+			ScopeID:       project.ID,
+			InjectionMode: store.InjectionModeAsNeeded,
+		})
+		require.NoError(t, err)
+
+		disp := NewHTTPAgentDispatcher(s, false, slog.Default())
+		gen := &fakeMintingTokenGenerator{store: s}
+		disp.SetTokenGenerator(gen)
+		srv.SetDispatcher(disp)
+
+		logs := &levelCapturingHandler{}
+		srv.agentLifecycleLog = slog.New(logs)
+
+		f.srv = srv
+		f.store = s
+		f.project = project
+		f.brokerID = brokerID
+		f.gen = gen
+		f.logs = logs
+		return f
+	}
+
+	hijackClose := func(w http.ResponseWriter) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}
+
+	t.Run("replay transport failure fails create and rolls back", func(t *testing.T) {
+		f := setupFakeBroker(t, func(call int, w http.ResponseWriter, _ *http.Request, req RemoteCreateAgentRequest) {
+			if call == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(RemoteEnvRequirementsResponse{
+					AgentID: req.ID,
+					Needs:   []string{"NEEDED_API_KEY"},
+				})
+				return
+			}
+			hijackClose(w)
+		})
+
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "replay-transport-fail",
+			ProjectID:     f.project.ID,
+			ProvisionOnly: true,
+		})
+
+		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeRuntimeError, errResp.Error.Code)
+		assert.NotEmpty(t, errResp.Error.Message)
+
+		assert.Equal(t, 2, f.createCalls(), "pass 1 (needs) + pass 2 (replay) must both reach broker")
+		reqIDs := f.requestIDs()
+		require.Len(t, reqIDs, 2)
+		assert.NotEqual(t, reqIDs[0], reqIDs[1], "replay must use a fresh RequestID")
+		assert.True(t, f.deleteSeen(), "broker-side files must be cleaned up on replay failure")
+
+		ctx := context.Background()
+		listed, err := f.store.ListAgents(ctx, store.AgentFilter{ProjectID: f.project.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, listed.Items, "failed replay must not leave a startable agent row")
+
+		require.Len(t, f.gen.jtis, 1, "credential should have been minted before pass 1")
+		cred := getTestAgentCredential(t, f.store, f.gen.lastJTI())
+		assert.NotNil(t, cred.RevokedAt, "minted credential must be revoked on replay failure")
+
+		brokerDef, err := f.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
+		require.NoError(t, err)
+		brokerActive, err := f.store.CountActiveReservationsByScope(ctx, brokerDef.ID, store.QuotaScopeBroker)
+		require.NoError(t, err)
+		assert.Zero(t, brokerActive[f.brokerID], "no broker quota reservation may remain active")
+		projDef, err := f.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
+		require.NoError(t, err)
+		projActive, err := f.store.CountActiveReservationsByScope(ctx, projDef.ID, store.QuotaScopeProject)
+		require.NoError(t, err)
+		assert.Zero(t, projActive[f.project.ID], "no project quota reservation may remain active")
+
+		foundWarn := false
+		f.logs.mu.Lock()
+		for _, r := range f.logs.records {
+			if r.Level == slog.LevelWarn && strings.Contains(r.Message, "replay after needs-reporting failed") {
+				foundWarn = true
+			}
+		}
+		f.logs.mu.Unlock()
+		assert.True(t, foundWarn, "replay failure must be logged at WARN")
+	})
+
+	t.Run("replay broker 500 fails create and rolls back", func(t *testing.T) {
+		f := setupFakeBroker(t, func(call int, w http.ResponseWriter, _ *http.Request, req RemoteCreateAgentRequest) {
+			if call == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(RemoteEnvRequirementsResponse{
+					AgentID: req.ID,
+					Needs:   []string{"NEEDED_API_KEY"},
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":"runtime_error","message":"disk full"}}`))
+		})
+
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "replay-500-fail",
+			ProjectID:     f.project.ID,
+			ProvisionOnly: true,
+		})
+
+		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		assert.Equal(t, 2, f.createCalls())
+		assert.True(t, f.deleteSeen(), "broker-side files must be cleaned up on replay failure")
+
+		listed, err := f.store.ListAgents(context.Background(), store.AgentFilter{ProjectID: f.project.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, listed.Items, "failed replay must not leave a startable agent row")
+
+		require.Len(t, f.gen.jtis, 1, "credential should have been minted before pass 1")
+		cred := getTestAgentCredential(t, f.store, f.gen.lastJTI())
+		assert.NotNil(t, cred.RevokedAt, "minted credential must be revoked on replay failure")
+	})
+
+	t.Run("first-pass transport failure still returns 201 warning", func(t *testing.T) {
+		f := setupFakeBroker(t, func(_ int, w http.ResponseWriter, _ *http.Request, _ RemoteCreateAgentRequest) {
+			hijackClose(w)
+		})
+
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "first-pass-transport-fail",
+			ProjectID:     f.project.ID,
+			ProvisionOnly: true,
+		})
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, f.createCalls())
+		assert.False(t, f.deleteSeen(), "first-pass warning must not delete broker files")
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		require.NotNil(t, resp.Provisioned)
+		assert.False(t, *resp.Provisioned)
+		require.NotEmpty(t, resp.Warnings)
+		assert.True(t, strings.HasPrefix(resp.Warnings[0], api.ProvisionFailedWarningPrefix))
+
+		got, err := f.store.GetAgent(context.Background(), resp.Agent.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseCreated), got.Phase)
+		require.NotNil(t, got.AppliedConfig)
+		assert.True(t, got.AppliedConfig.ProvisionFailed)
+	})
+}
+
+// TestProvisionReplayFailedError_UnwrapPreservesCauseAndClassification pins the
+// unwrap contract of provisionReplayFailedError: errors.Is and errors.As must
+// reach the wrapped replay cause through both provisionReplayFailedError and
+// the outer provisionSentError wrapper, and the handler's error classification
+// must preserve non-502 status codes rather than falling back to 502.
+func TestProvisionReplayFailedError_UnwrapPreservesCauseAndClassification(t *testing.T) {
+	sentinel := errors.New("replay transport sentinel")
+	wrappedSentinel := provisionReplayFailed(sentinel)
+	assert.True(t, errors.Is(wrappedSentinel, errProvisionReplayFailed))
+	assert.True(t, errors.Is(wrappedSentinel, sentinel), "errors.Is must traverse provisionReplayFailedError.Unwrap")
+	assert.Equal(t, sentinel.Error(), wrappedSentinel.Error())
+
+	brokerErr := &brokerStatusError{
+		StatusCode: http.StatusNotFound,
+		Body:       `{"error":{"code":"not_found","message":"template missing"}}`,
+	}
+	wrapped := provisionSent(provisionReplayFailed(brokerErr))
+	assert.True(t, errors.Is(wrapped, errProvisionSent))
+	assert.True(t, errors.Is(wrapped, errProvisionReplayFailed))
+
+	var gotBrokerErr *brokerStatusError
+	require.True(t, errors.As(wrapped, &gotBrokerErr), "errors.As must reach *brokerStatusError through provisionReplayFailedError.Unwrap")
+	assert.Equal(t, http.StatusNotFound, gotBrokerErr.StatusCode)
+
+	rec := httptest.NewRecorder()
+	dispatchCreateErrorResponseForBroker(rec, wrapped, "agent-1", nil, "", nil)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	var resp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, ErrCodeNotFound, resp.Error.Code)
+	assert.Contains(t, resp.Error.Message, "template missing")
+
+	skillWrapped := provisionSent(provisionReplayFailed(brokerSkillError(http.StatusNotFound, "not_found", "")))
+	assert.True(t, isSkillResolutionDispatchError(skillWrapped), "handler skill-error classification must see through provisionReplayFailedError.Unwrap")
 }

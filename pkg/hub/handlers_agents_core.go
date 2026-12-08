@@ -4075,6 +4075,20 @@ func (s *Server) createAgentInProject(
 					})
 					return
 				}
+				if errors.Is(err, errProvisionReplayFailed) {
+					// The broker reported env needs and the replay request
+					// failed: fail the create and roll back the row, broker
+					// files, and any create-time quotas instead of returning
+					// 201 with a startable created row (ptone/scion#6096).
+					// DispatchAgentProvision already revoked any credential it
+					// minted on this error return.
+					s.agentLifecycleLog.Warn("Provision-only create failed: replay after needs-reporting failed",
+						"agent_id", agent.ID, "agent", agent.Name, "broker", agent.RuntimeBrokerID, "error", err)
+					failCreate(createRollback{Stage: createStageProvision, Cause: err, DeleteRuntime: dispatchDeleteFailedCreate(s.store, dispatcher, agent)}, func() {
+						dispatchCreateErrorResponseForBroker(w, err, agent.ID, defaultIdentityTier, defaultIdentityMode, resolvedBroker)
+					})
+					return
+				}
 				// A Kubernetes identity mapping refusal reads as the
 				// hub's coded message, not the raw broker body
 				// (ptone/scion#4024).

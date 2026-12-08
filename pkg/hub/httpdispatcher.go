@@ -2614,6 +2614,24 @@ func (d *HTTPAgentDispatcher) DispatchAgentReprovision(ctx context.Context, agen
 	return d.dispatchProvision(ctx, agent, "DispatchAgentReprovision", true, "", "", opts)
 }
 
+// errProvisionReplayFailed marks an error returned by the second-pass replay
+// in dispatchProvisionWithWorkspaceSource after the broker has already
+// reported its env needs. errors.Is matches it through
+// provisionReplayFailedError, which preserves the wrapped error's text and
+// unwrap chain (so callers such as DispatchAgentReprovision and
+// DispatchAgentProvisionForMove see unchanged error messages and types).
+var errProvisionReplayFailed = errors.New("provision replay after needs-reporting failed")
+
+type provisionReplayFailedError struct{ err error }
+
+func (e provisionReplayFailedError) Error() string        { return e.err.Error() }
+func (e provisionReplayFailedError) Unwrap() error        { return e.err }
+func (e provisionReplayFailedError) Is(target error) bool { return target == errProvisionReplayFailed }
+
+func provisionReplayFailed(err error) error {
+	return provisionReplayFailedError{err: err}
+}
+
 // dispatchProvision is the shared implementation behind DispatchAgentProvision
 // and DispatchAgentReprovision: build a provision-only create request, dispatch
 // it with the GatherEnv two-pass mechanism, and merge any resolved storage env
@@ -2812,7 +2830,7 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 				}
 			}
 			if err2 != nil {
-				return err2
+				return provisionReplayFailed(err2)
 			}
 			takeTZGatherNeed(envReqs2)
 			if envReqs2 != nil && len(envReqs2.Needs) > 0 {
