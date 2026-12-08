@@ -1898,7 +1898,8 @@ describe('scion-trigger-list', () => {
       'fetch',
       vi.fn().mockImplementation((url: string, init?: RequestInit) => {
         if (init?.method === 'PATCH') {
-          const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+          const raw = typeof init.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(raw) as Record<string, unknown>;
           patchCalls.push({ url, body });
           // Enforce real Hub CAS semantics: reject if expectedRevision != revision.
           const target = url.includes('tr-ac10-detach') ? detachRule : editableRule;
