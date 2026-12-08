@@ -1568,7 +1568,7 @@ func TestDispatcher_Reuse_NonDispatchActionRunsOwnActionDespiteLiveClaim(t *test
 	commentPayload := `{"body":"automated comment"}`
 	tr.ActionType = store.TriggerActionGitHubComment
 	tr.ActionPayload = commentPayload
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{ActionType: true, ActionPayload: true}, 1, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{ActionType: true, ActionPayload: true}, tr.Revision, nil))
 	ev2 := mkEv("del-non-dispatch-ghcomment")
 	res2 := disp.HandleItem(ctx, makeEventItem(ev2, projID), nil)
 	assert.True(t, res2.Done)
