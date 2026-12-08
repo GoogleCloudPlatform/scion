@@ -48,7 +48,12 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 import '../shared/status-badge.js';
 import { apiFetch, parseApiError } from '../../client/api.js';
 import { navigateTo, pushRoute, replaceRoute, stateManager } from '../../client/main.js';
-import { browserPath, replaceSearch, stripBasePath } from '../../client/navigation.js';
+import {
+  browserPath,
+  openInNewTab,
+  replaceSearch,
+  stripBasePath,
+} from '../../client/navigation.js';
 import { agentIndexOf, agentStore } from '../../client/agent-store.js';
 import {
   RAIL_FILTER_STORAGE_KEY,
@@ -8413,7 +8418,7 @@ export class ScionPageChat extends LitElement {
     e.preventDefault();
     // Keep the menu from selecting the item, which would also navigate here.
     e.stopPropagation();
-    window.open(href, '_blank', 'noopener');
+    openInNewTab(href);
     const dropdown = (e.currentTarget as HTMLElement).closest('sl-dropdown');
     void (dropdown as (HTMLElement & { hide?: () => Promise<void> }) | null)?.hide?.();
   }

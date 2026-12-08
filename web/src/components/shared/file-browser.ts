@@ -29,6 +29,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { openInNewTab } from '../../client/navigation.js';
 import {
   getUploadLimits,
   legacyWorkspaceMaxFileSize,
@@ -1291,17 +1292,17 @@ export class ScionFileBrowser extends LitElement {
       );
       return;
     }
-    window.open(this.dataSource.getPreviewUrl(filePath), '_blank');
+    openInNewTab(this.dataSource.getPreviewUrl(filePath));
   }
 
   private handleDownload(filePath: string): void {
     if (!this.dataSource) return;
-    window.open(this.dataSource.getDownloadUrl(filePath), '_blank');
+    openInNewTab(this.dataSource.getDownloadUrl(filePath));
   }
 
   private handleArchiveDownload(): void {
     const url = this.dataSource?.getArchiveUrl?.();
-    if (url) window.open(url, '_blank');
+    if (url) openInNewTab(url);
   }
 
   private handleEdit(filePath: string): void {

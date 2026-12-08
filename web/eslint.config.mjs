@@ -25,24 +25,64 @@ import tseslint from 'typescript-eslint';
 
 const tsconfigRootDir = import.meta.dirname;
 
-// Full-page navigations go through loadPage() or navigateTo() in
-// src/client/navigation.ts (ptone/scion#5535): writing a path to
-// window.location (href, assign, replace) directly drops the base path the
-// UI needs when served under a proxy prefix. Any write is flagged, not only
-// a literal absolute path, since the target is often built elsewhere.
+// Matches a MemberExpression property written as `.foo`, `['foo']`, or ``[`foo`]``.
+const prop = (prefix, match) => [
+  `[${prefix}.name=${match}]`,
+  `[${prefix}.value=${match}]`,
+  `[${prefix}.type="TemplateLiteral"][${prefix}.quasis.length=1][${prefix}.quasis.0.value.cooked=${match}]`,
+];
+
+const locationWriteProps = '/^(href|pathname|search|hash)$/';
+const locationCallProps = '/^(assign|replace)$/';
+const locationGlobalObjects = '/^(window|document|globalThis|self)$/';
+const windowGlobalObjects = '/^(window|globalThis|self)$/';
+
+// Full-page navigations and new-tab opens go through loadPage(),
+// navigateTo(), or openInNewTab() in src/client/navigation.ts
+// (ptone/scion#5535, ptone/scion#5885): writing a path to window.location
+// (bare, href, pathname, search, hash, assign, replace) or calling
+// window.open() directly drops the base path the UI needs when served under
+// a proxy prefix. Any write or open is flagged, not only a literal absolute
+// path, since the target is often built elsewhere.
 // Used in several config blocks below: a later block's no-restricted-syntax
 // replaces an earlier one's, so each later block repeats these.
 const locationWriteRestrictions = [
   {
     selector: [
-      'AssignmentExpression[left.type="MemberExpression"][left.property.name="href"][left.object.name="location"]',
-      'AssignmentExpression[left.type="MemberExpression"][left.property.name="href"][left.object.property.name="location"]',
-      'AssignmentExpression[left.type="MemberExpression"][left.property.name="location"]',
-      'CallExpression[callee.type="MemberExpression"][callee.property.name=/^(assign|replace)$/][callee.object.name="location"]',
-      'CallExpression[callee.type="MemberExpression"][callee.property.name=/^(assign|replace)$/][callee.object.property.name="location"]',
+      'AssignmentExpression[left.type="Identifier"][left.name="location"]',
+      ...prop('left.property', '"location"').map(
+        (p) =>
+          `AssignmentExpression[left.type="MemberExpression"][left.object.name=${locationGlobalObjects}]${p}`
+      ),
+      ...prop('left.property', locationWriteProps).map(
+        (p) => `AssignmentExpression[left.type="MemberExpression"][left.object.name="location"]${p}`
+      ),
+      ...prop('left.object.property', '"location"').flatMap((objProp) =>
+        prop('left.property', locationWriteProps).map(
+          (p) => `AssignmentExpression[left.type="MemberExpression"]${objProp}${p}`
+        )
+      ),
+      ...prop('callee.property', locationCallProps).map(
+        (p) => `CallExpression[callee.type="MemberExpression"][callee.object.name="location"]${p}`
+      ),
+      ...prop('callee.object.property', '"location"').flatMap((objProp) =>
+        prop('callee.property', locationCallProps).map(
+          (p) => `CallExpression[callee.type="MemberExpression"]${objProp}${p}`
+        )
+      ),
     ].join(', '),
     message:
       'Use loadPage() (full page load) or navigateTo() (client-side) from client/navigation.js; a raw window.location write drops the base path.',
+  },
+  {
+    selector: prop('callee.property', '"open"')
+      .map(
+        (p) =>
+          `CallExpression[callee.type="MemberExpression"][callee.object.name=${windowGlobalObjects}]${p}`
+      )
+      .join(', '),
+    message:
+      'Use openInNewTab() from client/navigation.js; a raw window.open() call drops the base path on app URLs.',
   },
 ];
 

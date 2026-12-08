@@ -47,6 +47,7 @@ import { isFeatureEnabled } from '../../utils/feature-flags.js';
 import { TouchPrimaryController } from '../../utils/input-modality.js';
 import { apiFetch } from '../../client/api.js';
 import { onCurrentUserUpdated } from '../../client/current-user.js';
+import { openInNewTab } from '../../client/navigation.js';
 import {
   TERMINAL_SESSION_COUNT_EVENT,
   getTerminalWorkspaceSnapshot,
@@ -1003,7 +1004,7 @@ export class ScionHeader extends LitElement {
                       name="question-circle"
                       label="Help"
                       @click=${(): void => {
-                        window.open(DOCS_URL, '_blank', 'noopener,noreferrer');
+                        openInNewTab(DOCS_URL, 'noopener,noreferrer');
                       }}
                     ></sl-icon-button>
                   </sl-tooltip>
@@ -1496,7 +1497,7 @@ export class ScionHeader extends LitElement {
         break;
 
       case 'help':
-        window.open(DOCS_URL, '_blank', 'noopener,noreferrer');
+        openInNewTab(DOCS_URL, 'noopener,noreferrer');
         break;
 
       case 'theme':

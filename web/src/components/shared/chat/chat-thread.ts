@@ -8688,6 +8688,7 @@ export class ScionChatThread extends LitElement {
       return;
     }
 
+    // eslint-disable-next-line no-restricted-syntax -- blank print window needs a writable Window handle, not a URL
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
       showToast('Unable to open print window — check your popup blocker.', 'warning');

@@ -23,6 +23,7 @@ import {
   mayLeave,
   navigateTo,
   noteShownEntry,
+  openInNewTab,
   pushInPageFragment,
   pushUrl,
   replaceSearch,
@@ -98,6 +99,40 @@ describe('loadPage', () => {
       });
     }
     expect(written).toBe('/scion/projects/new');
+  });
+});
+
+describe('openInNewTab', () => {
+  it('opens an app path with the base path prefix and noopener by default', () => {
+    vi.stubEnv('BASE_URL', '/scion/');
+    const fakeWin = {} as Window;
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakeWin);
+    try {
+      const result = openInNewTab('/api/v1/agents/a1/ports/3000/proxy/');
+      expect(result).toBe(fakeWin);
+      expect(openSpy).toHaveBeenCalledWith(
+        '/scion/api/v1/agents/a1/ports/3000/proxy/',
+        '_blank',
+        'noopener'
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('leaves external URLs unchanged and forwards custom window features', () => {
+    vi.stubEnv('BASE_URL', '/scion/');
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      openInNewTab('https://example.com/docs', 'noopener,noreferrer');
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://example.com/docs',
+        '_blank',
+        'noopener,noreferrer'
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });
 
