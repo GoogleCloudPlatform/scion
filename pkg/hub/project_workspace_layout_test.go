@@ -1150,3 +1150,85 @@ func TestProvisionSharedCloneRefusesHostCloneURLs(t *testing.T) {
 		})
 	}
 }
+
+// TestLeafProvisioner_UsesRealLayoutAtAllHubSites (ptone/scion#7687):
+// leafProvisioner constructs a Provisioner with the hub's real Layout (shared-dir
+// layout for shared-dir Mounts, workspace layout for workspace Mounts, including
+// transitional split layouts), and all three hub leaf-creation sites
+// (createSharedDirLeaf, openSharedDirRoot, and agent-create shared workspace
+// leaf) create leaves at the real Layout's path.
+func TestLeafProvisioner_UsesRealLayoutAtAllHubSites(t *testing.T) {
+	t.Run("leafProvisioner selects real layout including split", func(t *testing.T) {
+		f := newWorkspaceLayoutFixture(t)
+		f.useNFS()
+
+		sdProv, err := f.srv.leafProvisioner(projectfs.Resolved{Kind: projectfs.KindSharedDir, Backend: projectfs.BackendNFS})
+		require.NoError(t, err)
+		assert.Equal(t, projectfs.BackendNFS, sdProv.Layout.Backend)
+		assert.Equal(t, f.shareBase, sdProv.Layout.HostBase)
+
+		wsProv, err := f.srv.leafProvisioner(projectfs.Resolved{Kind: projectfs.KindWorkspace, Backend: projectfs.BackendNFS})
+		require.NoError(t, err)
+		assert.Equal(t, projectfs.BackendNFS, wsProv.Layout.Backend)
+		assert.Equal(t, f.shareBase, wsProv.Layout.HostBase)
+
+		// Transitional split: local workspace + NFS shared dirs.
+		f.srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+			Backend:             config.WorkspaceStorageBackendLocal,
+			LegacySharedDirsNFS: nfsConfig(f.mountRoot).NFS,
+		}
+		sdSplit, err := f.srv.leafProvisioner(projectfs.Resolved{Kind: projectfs.KindSharedDir, Backend: projectfs.BackendNFS})
+		require.NoError(t, err)
+		assert.Equal(t, projectfs.BackendNFS, sdSplit.Layout.Backend)
+		assert.Equal(t, f.shareBase, sdSplit.Layout.HostBase)
+
+		wsSplit, err := f.srv.leafProvisioner(projectfs.Resolved{Kind: projectfs.KindWorkspace, Backend: projectfs.BackendLocal})
+		require.NoError(t, err)
+		assert.Equal(t, projectfs.BackendLocal, wsSplit.Layout.Backend)
+	})
+
+	t.Run("all three hub sites create leaves at real layout path", func(t *testing.T) {
+		f := newWorkspaceLayoutFixture(t)
+		f.useNFS()
+		ctx := context.Background()
+
+		disp := &mockDispatcher{}
+		f.srv.SetDispatcher(disp)
+		broker := &store.RuntimeBroker{ID: tid("broker-leaf-real"), Slug: "leaf-real-broker", Name: "Leaf Real Broker", Status: store.BrokerStatusOnline}
+		require.NoError(t, f.s.CreateRuntimeBroker(ctx, broker))
+		f.srv.SetEmbeddedBrokerID(broker.ID)
+
+		project := &store.Project{ID: tid("project-leaf-real"), Slug: "leaf-real", Name: "Leaf Real"}
+		require.NoError(t, f.s.CreateProject(ctx, project))
+
+		// Site 1: createSharedDirLeaf via POST /shared-dirs.
+		rec := doRequest(t, f.srv, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/shared-dirs", project.ID),
+			map[string]interface{}{"name": "outputs"})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		wantSharedDir := filepath.Join(f.shareBase, "projects", project.ID, "shared-dirs", "outputs")
+		assert.DirExists(t, wantSharedDir)
+
+		// Site 2: openSharedDirRoot(createIfMissing=true) recreates a missing leaf.
+		require.NoError(t, os.Remove(wantSharedDir))
+		require.NoDirExists(t, wantSharedDir)
+		updatedProject, err := f.s.GetProject(ctx, project.ID)
+		require.NoError(t, err)
+		res, err := f.srv.resolveSharedDirPath(ctx, updatedProject, "outputs")
+		require.NoError(t, err)
+		root, err := f.srv.openSharedDirRoot(res, true)
+		require.NoError(t, err)
+		require.NoError(t, root.Close())
+		assert.DirExists(t, wantSharedDir)
+
+		// Site 3: agent create on shared workspace with embedded broker.
+		wantWorkspace := filepath.Join(f.shareBase, "projects", project.ID, "workspace")
+		require.NoDirExists(t, wantWorkspace)
+		rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", map[string]interface{}{
+			"name": "leaf-real-agent", "projectId": project.ID, "runtimeBrokerId": broker.ID,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		assert.DirExists(t, wantWorkspace)
+		require.Len(t, disp.dispatchedAgents, 1)
+		assert.Equal(t, wantWorkspace, disp.dispatchedAgents[0].AppliedConfig.Workspace)
+	})
+}

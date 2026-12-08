@@ -60,7 +60,21 @@ var ErrStorage = errors.New("provisioner: project storage step failed")
 // EnsureLeaf creates the directory r if it is missing and reports whether
 // it already existed (projectfs.Resolved.EnsureLeaf: the leaf contract on a
 // shared backend, the directory created as before on the local backend).
+//
+// It requires p.Layout to be configured (non-empty Backend, and non-empty
+// HostBase on shared backends) and to match r's backend, so a zero-value or
+// mismatched Provisioner fails loudly rather than silently using an empty
+// Layout.
 func (p Provisioner) EnsureLeaf(r projectfs.Resolved) (existed bool, err error) {
+	if p.Layout.Backend == "" {
+		return false, errors.New("provisioner: EnsureLeaf requires a configured Layout")
+	}
+	if p.Layout.Backend.Shared() && p.Layout.HostBase == "" {
+		return false, fmt.Errorf("provisioner: EnsureLeaf requires HostBase on shared backend %q", p.Layout.Backend)
+	}
+	if r.Backend != "" && p.Layout.Backend != r.Backend {
+		return false, fmt.Errorf("provisioner: Layout backend %q does not match resolved backend %q", p.Layout.Backend, r.Backend)
+	}
 	return r.EnsureLeaf()
 }
 

@@ -23,7 +23,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
-	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/provisioner"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -223,7 +222,11 @@ func (s *Server) createSharedDirLeaf(ctx context.Context, project *store.Project
 			"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(err))
 		return
 	}
-	if _, err := (provisioner.Provisioner{}).EnsureLeaf(resolution.Resolved); err != nil {
+	p, err := s.leafProvisioner(resolution.Resolved)
+	if err == nil {
+		_, err = p.EnsureLeaf(resolution.Resolved)
+	}
+	if err != nil {
 		s.projectsLogger().Warn("failed to create the shared dir leaf at declaration; it is created on first use",
 			"project_id", project.ID, "shared_dir", sd.Name, "error", sanitizedStorageError(err))
 	}

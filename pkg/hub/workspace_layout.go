@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/provisioner"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -102,4 +103,23 @@ func (s *Server) projectWorkspaceResolved(project *store.Project) (projectfs.Res
 		p.Dir = filepath.Join(layout.HostBase, "projects", project.Slug)
 	}
 	return layout.Resolve(p, "", projectfs.WorkspaceMount(projectfs.ModeSharedPlain, ""))
+}
+
+// leafProvisioner returns the layout authority's Provisioner configured with
+// the hub's real Layout for r (the shared-dir layout for shared-dir Mounts,
+// the workspace layout otherwise).
+func (s *Server) leafProvisioner(r projectfs.Resolved) (provisioner.Provisioner, error) {
+	var (
+		layout projectfs.Layout
+		err    error
+	)
+	if r.Kind == projectfs.KindSharedDir {
+		layout, _, err = s.sharedDirLayout()
+	} else {
+		layout, err = s.workspaceLayout()
+	}
+	if err != nil {
+		return provisioner.Provisioner{}, err
+	}
+	return projectProvisioner(layout), nil
 }

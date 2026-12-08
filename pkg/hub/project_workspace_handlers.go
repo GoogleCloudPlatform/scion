@@ -37,7 +37,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
-	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/provisioner"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1276,7 +1275,11 @@ func (r *sharedDirResolution) onSharedBackend() bool {
 // brokers' leaf contract). No caller joins paths and opens them itself.
 func (s *Server) openSharedDirRoot(resolution *sharedDirResolution, createIfMissing bool) (*os.Root, error) {
 	if createIfMissing {
-		if _, err := (provisioner.Provisioner{}).EnsureLeaf(resolution.Resolved); err != nil {
+		p, err := s.leafProvisioner(resolution.Resolved)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.EnsureLeaf(resolution.Resolved); err != nil {
 			return nil, err
 		}
 	}
