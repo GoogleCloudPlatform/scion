@@ -143,12 +143,32 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.False(t, nilDeps.WriteFixtureRootError(wNilP2c, store.ErrNotFound))
 	assert.Empty(t, wNilP2c.Body.Bytes())
 
+	// Nil *Server fails closed on P2d run-now and creator-stop methods.
+	wNilP2d := httptest.NewRecorder()
+	fallbackCalled := false
+	assert.False(t, nilDeps.AuthorizeScheduledEventAccessOr(wNilP2d, req, "p1", ActionUpdate, func() bool {
+		fallbackCalled = true
+		return true
+	}), "nil *Server AuthorizeScheduledEventAccessOr must fail closed")
+	assert.False(t, fallbackCalled, "nil *Server AuthorizeScheduledEventAccessOr must not invoke fallback")
+	assert.Empty(t, wNilP2d.Body.Bytes(), "nil *Server AuthorizeScheduledEventAccessOr must write nothing")
+	assert.False(t, nilDeps.SessionCredentialAllowed(ctx), "nil *Server SessionCredentialAllowed must fail closed")
+	assert.False(t, nilDeps.ScheduleFireDetaches(store.Schedule{ID: "s1", EventType: "message"}, store.ScheduledEvent{ID: "e1", EventType: "message"}),
+		"nil *Server ScheduleFireDetaches must fail closed")
+	nilRunOutcome := nilDeps.RunScheduleNow(ctx, store.Schedule{ID: "s1"}, store.ScheduledEvent{ID: "e1"}, false)
+	assert.Equal(t, RunNowStatusUnavailable, nilRunOutcome.Status, "nil *Server RunScheduleNow must fail closed as unavailable")
+	assert.NotEmpty(t, nilRunOutcome.Message)
+
 	// Unset fields on a non-nil *Server must also return untyped nil / fail closed.
 	uninitSrv := &Server{}
 	uninitDeps := schedulerDeps{s: uninitSrv}
 	assert.True(t, uninitDeps.Store() == nil, "unset Server.store must return untyped nil")
 	assert.True(t, uninitDeps.Engine() == nil, "unset Server.scheduler must return untyped nil")
 	assert.False(t, uninitDeps.ExecSchedulesEnabled(), "unset Server must fail closed for ExecSchedulesEnabled")
+	assert.False(t, uninitDeps.ScheduleFireDetaches(store.Schedule{ID: "s1", EventType: "message"}, store.ScheduledEvent{ID: "e1", EventType: "message"}),
+		"unset Server must fail closed for ScheduleFireDetaches")
+	uninitRunOutcome := uninitDeps.RunScheduleNow(ctx, store.Schedule{ID: "s1"}, store.ScheduledEvent{ID: "e1"}, false)
+	assert.Equal(t, RunNowStatusUnavailable, uninitRunOutcome.Status, "nil-store Server RunScheduleNow must fail closed as unavailable")
 	assert.Equal(t, baseDeps{}, uninitDeps.Callers())
 	assert.Same(t, slog.Default(), uninitDeps.Logger(), "unset Server.agentLifecycleLog must fall back to slog.Default()")
 	uninitRev := uninitDeps.NewExecRevealer(ctx)
@@ -327,6 +347,17 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Equal(t, "evt-1", auditRec.TargetID)
 	assert.NoError(t, deps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", ""))
 
+	// Live delegation for P2d session credential and access-or fallback.
+	assert.False(t, deps.SessionCredentialAllowed(ctx), "context without credential kind must be rejected")
+	assert.Equal(t, sessionCredentialAllowed(devCtx), deps.SessionCredentialAllowed(devCtx))
+	wAccessOr := httptest.NewRecorder()
+	fbCalled := false
+	assert.True(t, deps.AuthorizeScheduledEventAccessOr(wAccessOr, req.WithContext(devCtx), "proj-1", ActionDelete, func() bool {
+		fbCalled = true
+		return true
+	}), "AuthorizeScheduledEventAccessOr must allow via fallback when policy denies")
+	assert.True(t, fbCalled, "AuthorizeScheduledEventAccessOr must invoke fallback on policy denial")
+
 	// Live read-after-set: Config() observes mutations to Server.config at call time.
 	assert.Equal(t, SchedulerConfig{}, deps.Config())
 	srv.config.ScheduleMinInterval = 5 * time.Minute
@@ -367,7 +398,11 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotPrevLive   bool
 		gotAgent      *store.Agent
 		gotCeiling    store.EffectCeiling
+		gotStampErr   error
+		gotRunOutcome RunNowOutcome
 	)
+	sampleSchedAlloc := store.Schedule{ID: "s1", EventType: "message"}
+	sampleEvtAlloc := store.ScheduledEvent{ID: "e1", EventType: "message"}
 	srv.agentLifecycleLog = customLog
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
@@ -398,6 +433,7 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotIsQuotaErr = deps.IsScheduledExecQuotaError(errScheduledExecQuota)
 		gotBool = nilDeps.AuthorizeScheduleAuthoringCredential(wDiscard, req)
 		gotBool = nilDeps.AuthorizeScheduledEventAccess(wDiscard, req, "proj-1", ActionCreate)
+		gotBool = nilDeps.AuthorizeScheduledEventAccessOr(wDiscard, req, "proj-1", ActionUpdate, nil)
 		gotBool = nilDeps.AuthorizeScheduledDispatchAgentAuthoring(wDiscard, req)
 		gotBool = nilDeps.AuthorizeAgentCreate(wDiscard, req, "proj-1")
 		gotBool = nilDeps.AuthorizeScheduledMessageAuthoring(wDiscard, req, "proj-1", "", "a1", "")
@@ -406,6 +442,13 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotPrevLive, gotBool = nilDeps.AuthorizeStoredExecTargetForUpdate(wDiscard, req, "proj-1", "a1")
 		gotCeiling, gotBool = nilDeps.RevisionAuthorityCeiling(wDiscard, req, "proj-1", ActionCreate)
 		gotBool = nilDeps.ValidateAndRejectScheduledPayload(wDiscard, req, "message", `{"message":"hi"}`)
+		gotStampErr = nilDeps.StampSchedule(ctx, &sampleSchedAlloc)
+		gotBool = nilDeps.WriteFixtureRootError(wDiscard, store.ErrNotFound)
+		gotBool = deps.SessionCredentialAllowed(ctx)
+		gotBool = nilDeps.SessionCredentialAllowed(ctx)
+		gotBool = deps.ScheduleFireDetaches(sampleSchedAlloc, sampleEvtAlloc)
+		gotBool = nilDeps.ScheduleFireDetaches(sampleSchedAlloc, sampleEvtAlloc)
+		gotRunOutcome = nilDeps.RunScheduleNow(ctx, sampleSchedAlloc, sampleEvtAlloc, false)
 	})
 	srv.scheduler = nil
 	assert.Equal(t, float64(0), allocs, "schedulerDeps forwarders and schedSvc() must be zero-alloc")
@@ -433,6 +476,8 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotPrevLive
 	_ = gotAgent
 	_ = gotCeiling
+	_ = gotStampErr
+	_ = gotRunOutcome
 
 	// F4 exemption: NewExecRevealer allocates a per-request revealer identically
 	// to direct Server.newExecRevealer(ctx) — assert allocation count is unchanged.
@@ -652,6 +697,18 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			},
 		},
 		{
+			name: "handleSchedules_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.handleSchedules(w, r, "proj-1", "")
+			},
+		},
+		{
+			name: "handleSchedules_nil_deps",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				nilDepsSvc.handleSchedules(w, r, "proj-1", "")
+			},
+		},
+		{
 			name: "loadScheduleForProject_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
 				sc, ok := zeroSvc.loadScheduleForProject(w, r, "proj-1", "sched-1")
@@ -660,9 +717,9 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			},
 		},
 		{
-			name: "loadScheduleForProject_nil_server_forwarder",
+			name: "loadScheduleForProject_nil_server",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				sc, ok := nilSrv.loadScheduleForProject(w, r, "proj-1", "sched-1")
+				sc, ok := nilSrv.schedSvc().loadScheduleForProject(w, r, "proj-1", "sched-1")
 				assert.Nil(t, sc)
 				assert.False(t, ok)
 			},
@@ -761,6 +818,18 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			},
 		},
 		{
+			name: "runScheduleNow_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.runScheduleNow(w, r, "proj-1", "sched-1")
+			},
+		},
+		{
+			name: "runScheduleNow_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().runScheduleNow(w, r, "proj-1", "sched-1")
+			},
+		},
+		{
 			name: "checkScheduleFrequency_zero_value",
 			call: func(w http.ResponseWriter, _ *http.Request) {
 				assert.False(t, zeroSvc.checkScheduleFrequency(w, "* * * * *"))
@@ -824,4 +893,12 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	nilSrv.pauseSchedulesTargetingAgent(ctx, sampleAgent)
 	nilSrv.pauseSchedulesAuthoredByUser(ctx, "user-1")
 	nilSrv.pauseZonePrefixedSchedules(ctx)
+
+	// scheduleCreatorMayStop must fail closed on zero-value, nil-deps, nil-server,
+	// and uninitialized-server (nil store) services.
+	for _, svc := range []schedulerService{zeroSvc, nilDepsSvc, nilSrv.schedSvc(), uninitSrv.schedSvc()} {
+		rev, ok := svc.scheduleCreatorMayStop(req.WithContext(devCtx), "proj-1", "sched-1")
+		assert.Zero(t, rev)
+		assert.False(t, ok)
+	}
 }

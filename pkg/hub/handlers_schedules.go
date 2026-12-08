@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -103,20 +102,25 @@ type ListSchedulesResponse struct {
 }
 
 // handleSchedules routes requests under /api/v1/projects/{projectId}/schedules[/{id}[/{action}]]
-func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, projectID, schedulePath string) {
+func (svc schedulerService) handleSchedules(w http.ResponseWriter, r *http.Request, projectID, schedulePath string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+
 	// Require authentication
-	identity := GetIdentityFromContext(r.Context())
+	identity := svc.identityFromContext(r.Context())
 	if identity == nil {
 		Unauthorized(w)
 		return
 	}
 
-	if !checkAgentReadScope(w, r) {
+	if !svc.checkAgentReadScope(w, r) {
 		return
 	}
 
 	// For agent identities, enforce project isolation
-	if agentIdentity := GetAgentIdentityFromContext(r.Context()); agentIdentity != nil {
+	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
 		if agentIdentity.ProjectID() != projectID {
 			Forbidden(w)
 			return
@@ -130,14 +134,14 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 	// Determine the authorization action from method and path. authoring
 	// is set for the routes that author future work (create, update and
 	// resume); pause and delete only stop future runs.
-	var authzAction Action
+	var authzAction authzkernel.Action
 	authoring := false
 	if schedulePath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			authzAction = ActionList
+			authzAction = authzkernel.ActionList
 		case http.MethodPost:
-			authzAction = ActionCreate
+			authzAction = authzkernel.ActionCreate
 			authoring = true
 		default:
 			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
@@ -153,12 +157,12 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 		case "":
 			switch r.Method {
 			case http.MethodGet:
-				authzAction = ActionRead
+				authzAction = authzkernel.ActionRead
 			case http.MethodPatch:
-				authzAction = ActionUpdate
+				authzAction = authzkernel.ActionUpdate
 				authoring = true
 			case http.MethodDelete:
-				authzAction = ActionDelete
+				authzAction = authzkernel.ActionDelete
 			default:
 				MethodNotAllowed(w, http.MethodGet, http.MethodPatch, http.MethodDelete)
 				return
@@ -168,14 +172,14 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 				MethodNotAllowed(w, http.MethodPost)
 				return
 			}
-			authzAction = ActionUpdate
+			authzAction = authzkernel.ActionUpdate
 			authoring = subAction == "resume" || subAction == "run"
 		case "history":
 			if r.Method != http.MethodGet {
 				MethodNotAllowed(w, http.MethodGet)
 				return
 			}
-			authzAction = ActionRead
+			authzAction = authzkernel.ActionRead
 		default:
 			NotFound(w, "Schedule action")
 			return
@@ -184,7 +188,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 
 	// The authoring credential gate runs before the permission check and
 	// before any schedule lookup or body read.
-	if authoring && !authorizeScheduleAuthoringCredential(w, r) {
+	if authoring && !svc.d.AuthorizeScheduleAuthoringCredential(w, r) {
 		return
 	}
 
@@ -202,7 +206,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 	var creatorRevision *int
 	if stopOnly {
 		creatorStop = func() bool {
-			rev, ok := s.scheduleCreatorMayStop(r, projectID, pathParts[0])
+			rev, ok := svc.scheduleCreatorMayStop(r, projectID, pathParts[0])
 			if ok {
 				creatorRevision = &rev
 			}
@@ -211,7 +215,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 	}
 
 	// Authorize access — fail closed for all identity types.
-	if !s.authorizeScheduledEventRowOr(w, r, projectID, authzAction, nil, creatorStop) {
+	if !svc.d.AuthorizeScheduledEventAccessOr(w, r, projectID, authzAction, creatorStop) {
 		return
 	}
 
@@ -220,9 +224,9 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 	if schedulePath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			s.schedSvc().listSchedules(w, r, projectID)
+			svc.listSchedules(w, r, projectID)
 		case http.MethodPost:
-			s.schedSvc().createSchedule(w, r, projectID)
+			svc.createSchedule(w, r, projectID)
 		}
 		return
 	}
@@ -238,20 +242,20 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 		// Individual schedule endpoint
 		switch r.Method {
 		case http.MethodGet:
-			s.schedSvc().getSchedule(w, r, projectID, scheduleID)
+			svc.getSchedule(w, r, projectID, scheduleID)
 		case http.MethodPatch:
-			s.schedSvc().updateSchedule(w, r, projectID, scheduleID)
+			svc.updateSchedule(w, r, projectID, scheduleID)
 		case http.MethodDelete:
-			s.schedSvc().deleteSchedule(w, r, projectID, scheduleID, creatorRevision)
+			svc.deleteSchedule(w, r, projectID, scheduleID, creatorRevision)
 		}
 	case "pause":
-		s.schedSvc().pauseSchedule(w, r, projectID, scheduleID, creatorRevision)
+		svc.pauseSchedule(w, r, projectID, scheduleID, creatorRevision)
 	case "resume":
-		s.schedSvc().resumeSchedule(w, r, projectID, scheduleID)
+		svc.resumeSchedule(w, r, projectID, scheduleID)
 	case "run":
-		s.runScheduleNow(w, r, projectID, scheduleID)
+		svc.runScheduleNow(w, r, projectID, scheduleID)
 	case "history":
-		s.schedSvc().getScheduleHistory(w, r, projectID, scheduleID)
+		svc.getScheduleHistory(w, r, projectID, scheduleID)
 	}
 }
 
@@ -1211,12 +1215,12 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 // It fires the recurring schedule once immediately under the caller's live
 // authority, records the materialized event with Manual=true, and leaves the
 // schedule's cron timing (NextRunAt), status, and stored attribution untouched.
-func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := s.loadScheduleForProject(w, r, projectID, scheduleID)
+func (svc schedulerService) runScheduleNow(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
-	if !s.authorizeScheduledEventRow(w, r, projectID, ActionUpdate, scheduleRow(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionUpdate, scheduleRowView(schedule)) {
 		return
 	}
 
@@ -1225,26 +1229,26 @@ func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request, projectI
 	// add an active schedule). This prevents a caller with scheduled_event.update
 	// from triggering an exec/message/dispatch_agent run under another author's
 	// broader authority.
-	var execPayload *scheduledExecPayload
+	var execPayload *firepayload.ScheduledExecPayload
 	switch schedule.EventType {
 	case "dispatch_agent":
-		if !s.authorizeScheduledDispatchAgentAuthoring(w, r) {
+		if !svc.d.AuthorizeScheduledDispatchAgentAuthoring(w, r) {
 			return
 		}
-		if !s.authorizeAgentCreate(w, r, projectID) {
+		if !svc.d.AuthorizeAgentCreate(w, r, projectID) {
 			return
 		}
 	case "message":
-		if !s.authorizeScheduledMessageAuthoring(w, r, projectID, schedule.Payload, "", "") {
+		if !svc.d.AuthorizeScheduledMessageAuthoring(w, r, projectID, schedule.Payload, "", "") {
 			return
 		}
-	case scheduledEventTypeExec:
-		if !s.execSchedulesEnabled() {
-			ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, s.supportedScheduledEventTypes()), nil)
+	case firepayload.ScheduledEventTypeExec:
+		if !svc.d.ExecSchedulesEnabled() {
+			ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.supportedScheduledEventTypes()), nil)
 			return
 		}
 		var err error
-		execPayload, err = decodeScheduledExecPayload(schedule.Payload)
+		execPayload, err = firepayload.DecodeScheduledExecPayload(schedule.Payload)
 		if err != nil {
 			BadRequest(w, err.Error())
 			return
@@ -1252,38 +1256,22 @@ func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request, projectI
 		if execPayload.AgentID != "" {
 			execPayload.AgentName = ""
 		}
-		if _, ok := s.authorizeScheduledExecAuthoringOpts(w, r, projectID, execPayload, schedule.ID, false); !ok {
+		if _, ok := svc.d.AuthorizeScheduledExecAuthoringOpts(w, r, projectID, execPayload, schedule.ID, false); !ok {
 			return
 		}
 	default:
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, s.supportedScheduledEventTypes()), nil)
+		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", schedule.EventType, svc.supportedScheduledEventTypes()), nil)
 		return
 	}
 
-	ceiling, ok := s.revisionAuthorityCeiling(w, r, projectID, ActionUpdate)
+	ceiling, ok := svc.d.RevisionAuthorityCeiling(w, r, projectID, authzkernel.ActionUpdate)
 	if !ok {
 		return
 	}
 
-	// Prevent concurrent manual runs on the same schedule from double-firing.
-	// For exec schedules, CreateScheduledExecRun also enforces a DB-level
-	// overlap lease across replicas and against concurrent cron ticks.
-	if !s.acquireManualScheduleRun(schedule.ID) {
-		Conflict(w, "a manual run is already in progress for this schedule")
-		return
-	}
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			s.releaseManualScheduleRun(schedule.ID)
-		}
-	}
-	defer release()
-
 	now := time.Now().UTC()
 	createdBy := ""
-	if identity := GetIdentityFromContext(r.Context()); identity != nil {
+	if identity := svc.identityFromContext(r.Context()); identity != nil {
 		createdBy = identity.ID()
 	}
 
@@ -1297,14 +1285,13 @@ func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request, projectI
 		CreatedBy:            createdBy,
 		ScheduleID:           schedule.ID,
 		Manual:               true,
-		InitiatorAttribution: newInitiatorAttribution(r.Context()),
+		InitiatorAttribution: svc.d.NewInitiatorAttribution(r.Context()),
 		AuthorityCeiling:     ceiling,
 	}
 
-	detachedFire := s.scheduleFireDetaches(*schedule, evt)
-	execFire := schedule.EventType == scheduledEventTypeExec
+	detachedFire := svc.d.ScheduleFireDetaches(*schedule, evt)
 	if detachedFire {
-		if execFire {
+		if schedule.EventType == firepayload.ScheduledEventTypeExec {
 			evt.Status = store.ScheduledEventFired
 			firedAt := now
 			evt.FiredAt = &firedAt
@@ -1315,60 +1302,24 @@ func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request, projectI
 		}
 	}
 
-	if err := s.store.CreateScheduledEvent(r.Context(), &evt); err != nil {
-		writeErrorFromErr(w, err, "")
-		return
-	}
-
-	log := slog.With("subsystem", "scheduler",
-		"schedule_id", schedule.ID, "schedule_name", schedule.Name,
-		"project_id", schedule.ProjectID, "manual", true, "event_id", evt.ID)
-
-	if detachedFire {
-		run := &detachedFireRun{eventID: evt.ID, scheduleID: schedule.ID, ranAt: now, isExec: execFire}
-		s.runningDetachedFires.add(run)
-		schedCopy := *schedule
-		evtCopy := evt
-		if s.scheduledDetachedFires.goTracked(func(trackCtx context.Context) {
-			defer s.releaseManualScheduleRun(schedCopy.ID)
-			defer s.runningDetachedFires.remove(run)
-			fireCtx, cancelFire := context.WithCancel(context.Background())
-			defer cancelFire()
-			stop := context.AfterFunc(trackCtx, cancelFire)
-			defer stop()
-			s.runScheduleFire(withScheduledFireAbort(fireCtx, trackCtx), log, schedCopy, evtCopy, now, time.Time{}, run)
-		}) {
-			// Ownership of the manual-run slot passed to the detached goroutine.
-			released = true
-			writeJSON(w, http.StatusAccepted, s.scheduledEventResponse(r.Context(), s.newExecRevealer(r.Context()), evt))
-			return
+	outcome := svc.d.RunScheduleNow(r.Context(), *schedule, evt, detachedFire)
+	switch outcome.Status {
+	case RunNowStatusConflict:
+		Conflict(w, "a manual run is already in progress for this schedule")
+	case RunNowStatusStoreError:
+		writeErrorFromErr(w, outcome.Err, "")
+	case RunNowStatusAccepted:
+		writeJSON(w, http.StatusAccepted, svc.scheduledEventResponse(r.Context(), svc.d.NewExecRevealer(r.Context()), outcome.Event))
+	case RunNowStatusCompleted:
+		fireCtx := context.WithoutCancel(r.Context())
+		writeJSON(w, http.StatusOK, svc.scheduledEventResponse(fireCtx, svc.d.NewExecRevealer(fireCtx), outcome.Event))
+	default:
+		msg := outcome.Message
+		if msg == "" {
+			msg = "Scheduler service unavailable"
 		}
-		s.runningDetachedFires.remove(run)
-		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(r.Context()), scheduledEventRecordTimeout)
-		defer cancelRecord()
-		if execFire {
-			log.Warn("manual schedule run: " + execReasonShuttingDown)
-			_, _ = s.store.CompleteUnadmittedExecEvent(recordCtx, evt.ID, store.ScheduledEventFailed, execReasonShuttingDown, schedule.ID, now)
-		} else {
-			msg := errScheduledWakeShuttingDown.Error()
-			log.Warn("manual schedule run: " + msg)
-			_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, now, msg, schedule.ID, now)
-		}
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "hub is shutting down", nil)
-		return
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, msg, nil)
 	}
-
-	// Detach from request cancellation so a client disconnect after the event
-	// is persisted or delivered cannot abort status/run-count recording and
-	// strand the manual event in "pending" (which loadPersistedTimers would
-	// replay on restart). Values on r.Context() are preserved.
-	fireCtx := context.WithoutCancel(r.Context())
-	s.runScheduleFire(fireCtx, log, *schedule, evt, now, time.Time{}, nil)
-	reloaded, err := s.store.GetScheduledEvent(fireCtx, evt.ID)
-	if err == nil && reloaded != nil {
-		evt = *reloaded
-	}
-	writeJSON(w, http.StatusOK, s.scheduledEventResponse(fireCtx, s.newExecRevealer(fireCtx), evt))
 }
 
 // getScheduleHistory handles GET /api/v1/projects/{projectId}/schedules/{id}/history
