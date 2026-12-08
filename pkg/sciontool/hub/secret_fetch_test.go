@@ -38,8 +38,9 @@ func contractFixturePath(t *testing.T) string {
 // types can unmarshal the contract fixture without data loss. If the hub
 // side renames a field or adds a status, this test catches the drift.
 //
-// The hub-side half of this contract test (marshal → compare) is tracked
-// as a separate issue until the #127 stack lands on main.
+// The hub-side half of this contract test (marshal -> compare) lives in
+// pkg/hub/handlers_agent_secret_fetch_test.go
+// (TestAgentSecretFetchContract_MatchesClientFixture).
 func TestSecretFetchContract_FixtureUnmarshal(t *testing.T) {
 	data, err := os.ReadFile(contractFixturePath(t))
 	require.NoError(t, err, "contract fixture must exist at pkg/sciontool/hub/testdata/agent_secret_fetch_response.json")

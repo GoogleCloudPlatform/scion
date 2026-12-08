@@ -24,6 +24,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -275,5 +278,150 @@ func TestAgentSecretFetch_NoSecretBackend(t *testing.T) {
 		"/api/v1/agent/secrets", body, agentToken)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when secret backend is nil, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAgentSecretFetchContract_MatchesClientFixture is the hub-side half of the
+// POST /api/v1/agent/secrets wire contract pinned by
+// pkg/sciontool/hub/testdata/agent_secret_fetch_response.json (the client-side
+// unmarshal half lives in pkg/sciontool/hub/secret_fetch_test.go).
+//
+// It constructs a secretFetchResponse covering all four per-key statuses,
+// marshals it to JSON, and asserts that the emitted field names, status
+// strings, and wire format match the shared fixture.
+func TestAgentSecretFetchContract_MatchesClientFixture(t *testing.T) {
+	fixturePath := filepath.Join("..", "sciontool", "hub", "testdata", "agent_secret_fetch_response.json")
+	fixtureBytes, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("failed to read contract fixture %s: %v", fixturePath, err)
+	}
+
+	var fixtureRaw map[string]any
+	if err := json.Unmarshal(fixtureBytes, &fixtureRaw); err != nil {
+		t.Fatalf("failed to unmarshal fixture raw JSON: %v", err)
+	}
+	for k := range fixtureRaw {
+		if k != "secrets" && k != "_comment" {
+			t.Errorf("fixture has unexpected top-level key %q", k)
+		}
+	}
+	fixtureSecrets, ok := fixtureRaw["secrets"].([]any)
+	if !ok {
+		t.Fatalf("fixture missing top-level \"secrets\" array")
+	}
+	if len(fixtureSecrets) != 4 {
+		t.Fatalf("expected 4 entries in fixture \"secrets\", got %d", len(fixtureSecrets))
+	}
+
+	var fixtureResp secretFetchResponse
+	if err := json.Unmarshal(fixtureBytes, &fixtureResp); err != nil {
+		t.Fatalf("failed to unmarshal fixture into secretFetchResponse: %v", err)
+	}
+	if len(fixtureResp.Secrets) != 4 {
+		t.Fatalf("expected 4 decoded secrets from fixture, got %d", len(fixtureResp.Secrets))
+	}
+
+	hubResp := secretFetchResponse{
+		Secrets: []secretFetchResult{
+			{
+				Key:    "ROW1_VALUE_RETURNED",
+				Value:  "FAKE-KEY-SENTINEL-not-a-real-credential",
+				Status: "ok",
+			},
+			{
+				Key:    "ROW2_ENTITLED_BUT_UNAVAILABLE",
+				Status: "entitled_but_unavailable",
+				Error:  "secret is entitled but its value could not be read; this may be a transient decryption or backend error",
+			},
+			{
+				Key:    "ROW3_ACCESS_WITHDRAWN",
+				Status: "access_withdrawn",
+				Error:  "access to this secret has been withdrawn since this token was issued; refresh the token to update entitlement",
+			},
+			{
+				Key:    "ROW4_NOT_IN_STORED_LIST",
+				Status: "not_found",
+				Error:  "secret not found",
+			},
+		},
+	}
+
+	marshaled, err := json.Marshal(hubResp)
+	if err != nil {
+		t.Fatalf("failed to marshal secretFetchResponse: %v", err)
+	}
+
+	var gotRaw map[string]any
+	if err := json.Unmarshal(marshaled, &gotRaw); err != nil {
+		t.Fatalf("failed to unmarshal marshaled secretFetchResponse: %v", err)
+	}
+	if len(gotRaw) != 1 {
+		t.Fatalf("expected exactly 1 top-level key (\"secrets\"), got %d: %v", len(gotRaw), gotRaw)
+	}
+	gotSecrets, ok := gotRaw["secrets"].([]any)
+	if !ok {
+		t.Fatalf("marshaled JSON missing top-level \"secrets\" array: %s", string(marshaled))
+	}
+	if len(gotSecrets) != len(fixtureSecrets) {
+		t.Fatalf("expected %d marshaled entries, got %d", len(fixtureSecrets), len(gotSecrets))
+	}
+
+	wantStatuses := []string{
+		"ok",
+		"entitled_but_unavailable",
+		"access_withdrawn",
+		"not_found",
+	}
+
+	for i := range fixtureSecrets {
+		wantRow, ok := fixtureSecrets[i].(map[string]any)
+		if !ok {
+			t.Fatalf("fixture secrets[%d] is not a JSON object", i)
+		}
+		gotRow, ok := gotSecrets[i].(map[string]any)
+		if !ok {
+			t.Fatalf("marshaled secrets[%d] is not a JSON object", i)
+		}
+
+		if gotRow["status"] != wantStatuses[i] {
+			t.Errorf("secrets[%d]: expected status %q, got %v", i, wantStatuses[i], gotRow["status"])
+		}
+
+		// Every field emitted by hub marshaling must exist in the fixture with
+		// the exact same name and value.
+		for k, gotVal := range gotRow {
+			wantVal, exists := wantRow[k]
+			if !exists {
+				t.Errorf("secrets[%d]: hub marshaled unexpected field %q (value %v) not present in fixture", i, k, gotVal)
+				continue
+			}
+			if !reflect.DeepEqual(gotVal, wantVal) {
+				t.Errorf("secrets[%d].%s: got %#v, want %#v", i, k, gotVal, wantVal)
+			}
+		}
+
+		// Every field in the fixture must either match the marshaled field or
+		// be an empty omitempty field ("value" / "error") omitted on the wire.
+		for k, wantVal := range wantRow {
+			gotVal, exists := gotRow[k]
+			if !exists {
+				if (k == "value" || k == "error") && wantVal == "" {
+					continue
+				}
+				t.Errorf("secrets[%d]: fixture field %q (value %#v) missing from hub marshaled output", i, k, wantVal)
+				continue
+			}
+			if !reflect.DeepEqual(gotVal, wantVal) {
+				t.Errorf("secrets[%d].%s: got %#v, want %#v", i, k, gotVal, wantVal)
+			}
+		}
+	}
+
+	var roundTripped secretFetchResponse
+	if err := json.Unmarshal(marshaled, &roundTripped); err != nil {
+		t.Fatalf("failed to round-trip unmarshal marshaled JSON: %v", err)
+	}
+	if !reflect.DeepEqual(roundTripped, fixtureResp) {
+		t.Errorf("round-tripped hub response does not match decoded fixture:\ngot:  %+v\nwant: %+v", roundTripped, fixtureResp)
 	}
 }
