@@ -105,6 +105,7 @@ import { KNOWN_HARNESS_NAMES, harnessDisplayName } from '../../shared/harness-ut
 import type { AccessBoundarySummary } from '../../shared/access-boundaries.js';
 import type { BoundarySummaryGroup } from '../shared/boundary-summary-notice.js';
 import { apiFetch, apiFetchAllPages, extractApiError } from '../../client/api.js';
+import { stateManager } from '../../client/state.js';
 import { getPublicSettings } from '../../client/server-feature-flags.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import '../shared/boundary-summary-notice.js';
@@ -260,6 +261,37 @@ export function parseCountLimitInput(text: string): { value: number | null; erro
 }
 
 const LABEL_DEFAULT_BRANCH = 'scion.dev/default-branch';
+const MAX_PROJECT_SLUG_LENGTH = 63;
+
+/**
+ * Derive a project slug the same way the hub's api.Slugify does: strip accents,
+ * lowercase, collapse non-alphanumerics to single hyphens, trim hyphens and
+ * cap the length at MAX_PROJECT_SLUG_LENGTH.
+ */
+export function slugifyProjectName(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_PROJECT_SLUG_LENGTH)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Client-side validation for project name edits mirroring CLI `scion project rename`.
+ */
+export function validateProjectNameInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return 'Project name cannot be empty.';
+  }
+  if (slugifyProjectName(trimmed) === '') {
+    return 'Project name must contain at least one letter or digit.';
+  }
+  return null;
+}
 
 /**
  * Client-side validation for scion.dev/default-branch mirroring pkg/gitref.ValidBranch.
@@ -354,6 +386,18 @@ export class ScionPageProjectSettings extends LitElement {
 
   @state()
   private settingsSuccess: string | null = null;
+
+  @state()
+  private projectNameInput = '';
+
+  @state()
+  private projectNameSaving = false;
+
+  @state()
+  private projectNameError: string | null = null;
+
+  @state()
+  private projectNameSuccess: string | null = null;
 
   @state()
   private defaultBranchInput = '';
@@ -967,12 +1011,14 @@ export class ScionPageProjectSettings extends LitElement {
         color: var(--sl-color-danger-600, #dc2626);
       }
 
+      .project-name-row,
       .default-branch-row {
         display: flex;
         align-items: flex-end;
         gap: 0.5rem;
       }
 
+      .project-name-row sl-input,
       .default-branch-row sl-input {
         flex: 1;
       }
@@ -1329,6 +1375,9 @@ export class ScionPageProjectSettings extends LitElement {
       }
 
       this.project = (await response.json()) as Project;
+      this.projectNameInput = this.project.name ?? '';
+      this.projectNameError = null;
+      this.projectNameSuccess = null;
       this.defaultBranchInput = this.project.labels?.[LABEL_DEFAULT_BRANCH] ?? '';
       this.defaultBranchError = null;
       this.defaultBranchSuccess = null;
@@ -3458,7 +3507,7 @@ export class ScionPageProjectSettings extends LitElement {
 
           <sl-tab-panel name="general">
             <div class="config-form">
-              ${this.renderDefaultBranchField()}
+              ${this.renderProjectNameField()} ${this.renderDefaultBranchField()}
               <div
                 class="config-field ${this.isHubDefault('scion.io/default-template')
                   ? 'hub-inherited'
@@ -4490,6 +4539,132 @@ export class ScionPageProjectSettings extends LitElement {
       this.brokersError = err instanceof Error ? err.message : 'Failed to load brokers';
     } finally {
       this.brokersLoading = false;
+    }
+  }
+
+  private renderProjectNameField(): TemplateResult | typeof nothing {
+    if (!this.project) return nothing;
+    const canUpdate = can(this.project._capabilities, 'update');
+    const stored = (this.project.name ?? '').trim();
+    const trimmed = this.projectNameInput.trim();
+    const clientError = validateProjectNameInput(this.projectNameInput);
+    const unchanged = trimmed === stored;
+    const derivedSlug = clientError === null ? slugifyProjectName(trimmed) : '';
+    const slugWillChange = derivedSlug !== '' && derivedSlug !== this.project.slug;
+
+    return html`
+      <div class="config-field project-name-field" data-testid="project-name-field">
+        <div class="project-name-row">
+          <sl-input
+            label="Project Name"
+            placeholder="Project name"
+            .value=${this.projectNameInput}
+            ?disabled=${!canUpdate || this.projectNameSaving}
+            @sl-input=${(e: Event): void => {
+              this.projectNameInput = (e.target as HTMLInputElement).value;
+              this.projectNameError = null;
+              this.projectNameSuccess = null;
+            }}
+            @keydown=${(e: KeyboardEvent): void => {
+              if (
+                e.key === 'Enter' &&
+                canUpdate &&
+                !this.projectNameSaving &&
+                !unchanged &&
+                clientError === null
+              ) {
+                e.preventDefault();
+                void this.handleSaveProjectName();
+              }
+            }}
+          ></sl-input>
+          ${canUpdate
+            ? html`
+                <sl-button
+                  variant="primary"
+                  size="small"
+                  ?loading=${this.projectNameSaving}
+                  ?disabled=${this.projectNameSaving || unchanged || clientError !== null}
+                  @click=${(): void => {
+                    void this.handleSaveProjectName();
+                  }}
+                >
+                  Save
+                </sl-button>
+              `
+            : nothing}
+        </div>
+        ${clientError
+          ? html`<span class="field-help field-help-error" role="alert">${clientError}</span>`
+          : this.projectNameError
+            ? html`<span class="field-help field-help-error" role="alert"
+                >${this.projectNameError}</span
+              >`
+            : this.projectNameSuccess
+              ? html`<span class="field-help field-help-success" role="status"
+                  >${this.projectNameSuccess}</span
+                >`
+              : slugWillChange
+                ? html`<span class="field-help"
+                    >Slug will update from <code>${this.project.slug}</code> to
+                    <code>${derivedSlug}</code>. New agents will use the updated slug; running
+                    agents keep the old slug until restarted.</span
+                  >`
+                : html`<span class="field-help"
+                    >Display name for this project (slug: <code>${this.project.slug}</code>).
+                    Renaming updates the project slug for new agents.</span
+                  >`}
+      </div>
+    `;
+  }
+
+  private async handleSaveProjectName(): Promise<void> {
+    if (!this.project) return;
+    const clientError = validateProjectNameInput(this.projectNameInput);
+    if (clientError) {
+      this.projectNameError = clientError;
+      return;
+    }
+
+    const trimmed = this.projectNameInput.trim();
+    const newSlug = slugifyProjectName(trimmed);
+    const previousSlug = this.project.slug;
+    this.projectNameSaving = true;
+    this.projectNameError = null;
+    this.projectNameSuccess = null;
+
+    try {
+      const response = await apiFetch(`/api/v1/projects/${this.projectId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmed,
+          slug: newSlug,
+        }),
+      });
+      if (!response.ok) {
+        const fallback =
+          response.status === 409
+            ? 'A project with this name or slug already exists.'
+            : 'Failed to update project name';
+        throw new Error(await extractApiError(response, fallback));
+      }
+      const updated = (await response.json()) as Project;
+      // Prefer _capabilities from the PATCH response when present; fall back to current
+      // project capabilities when the response omits them.
+      const caps = updated._capabilities ?? this.project?._capabilities;
+      this.project = caps ? { ...updated, _capabilities: caps } : updated;
+      this.projectNameInput = this.project.name ?? '';
+      stateManager.seedProjects([this.project]);
+      dispatchPageTitle(this, 'Settings', this.project.name || this.projectId);
+      this.projectNameSuccess =
+        previousSlug && this.project.slug && this.project.slug !== previousSlug
+          ? `Project renamed to ${this.project.name} (slug: ${this.project.slug}).`
+          : `Project renamed to ${this.project.name}.`;
+    } catch (err) {
+      this.projectNameError = err instanceof Error ? err.message : 'Failed to update project name';
+    } finally {
+      this.projectNameSaving = false;
     }
   }
 

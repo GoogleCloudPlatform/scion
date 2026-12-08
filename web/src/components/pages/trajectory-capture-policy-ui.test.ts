@@ -92,7 +92,7 @@ describe('Trajectory capture policy UI (P5.2b)', () => {
       ).toBeNull();
 
       const saveBtn = el.shadowRoot!.querySelector(
-        'sl-button[variant="primary"]'
+        '.config-actions sl-button[variant="primary"]'
       ) as HTMLElement | null;
       expect(saveBtn).not.toBeNull();
       saveBtn!.click();
@@ -165,7 +165,7 @@ describe('Trajectory capture policy UI (P5.2b)', () => {
       await el.updateComplete;
 
       const saveBtn = el.shadowRoot!.querySelector(
-        'sl-button[variant="primary"]'
+        '.config-actions sl-button[variant="primary"]'
       ) as HTMLElement | null;
       expect(saveBtn).not.toBeNull();
       saveBtn!.click();
@@ -245,7 +245,7 @@ describe('Trajectory capture policy UI (P5.2b)', () => {
       expect(select.getAttribute('help-text')).toContain('Enforced by Hub policy');
 
       const saveBtn = el.shadowRoot!.querySelector(
-        'sl-button[variant="primary"]'
+        '.config-actions sl-button[variant="primary"]'
       ) as HTMLElement | null;
       expect(saveBtn).not.toBeNull();
       saveBtn!.click();
