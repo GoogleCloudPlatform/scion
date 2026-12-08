@@ -272,12 +272,12 @@ export class ChatPanelHistory {
     const state = withPanelEntry(this.history.state, entry);
     if (kind === 'push') this.history.pushState(state, '');
     else this.history.replaceState(state, '');
-    this.noteEntry();
+    this.noteEntry(kind === 'push');
     this.position = entry;
   }
 
-  private noteEntry(): void {
-    if (this.history === window.history) noteShownEntry();
+  private noteEntry(pushed = false): void {
+    if (this.history === window.history) noteShownEntry(pushed);
   }
 
   private startTraversal(target: ChatPanel | null): void {
