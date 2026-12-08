@@ -15,6 +15,7 @@
 package autoexpose
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -51,8 +52,9 @@ func TestConfigFromEnv_Defaults(t *testing.T) {
 	if cfg.MinPort != DefaultMinPort {
 		t.Errorf("MinPort = %d, want %d", cfg.MinPort, DefaultMinPort)
 	}
-	if len(cfg.DeniedPorts) != 2 {
-		t.Errorf("DeniedPorts = %v, want 2 entries (9810, 18380)", cfg.DeniedPorts)
+	wantDenied := []int{9810, 18380, 18381}
+	if !slices.Equal(cfg.DeniedPorts, wantDenied) {
+		t.Errorf("DeniedPorts = %v, want %v", cfg.DeniedPorts, wantDenied)
 	}
 }
 

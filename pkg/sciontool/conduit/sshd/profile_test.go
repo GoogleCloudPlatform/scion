@@ -72,7 +72,7 @@ func TestTCPDestinationProfile(t *testing.T) {
 // refused.
 func TestTCPDestinationReservedPorts(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
-		for _, port := range []uint32{9810, 18380, 0, 65536} {
+		for _, port := range []uint32{9810, 18380, 18381, 0, 65536} {
 			if _, err := TCPDestination(host, port); err == nil {
 				t.Errorf("%s:%d allowed, want refused", host, port)
 			}

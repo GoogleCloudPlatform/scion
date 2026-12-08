@@ -263,6 +263,7 @@ func TestReconciler_DeniedPortsFiltering(t *testing.T) {
 		{Port: 8080, BindAddr: "0.0.0.0"},  // NOT denied — reverse tunnel makes it safe
 		{Port: 9810, BindAddr: "0.0.0.0"},  // denied (hub API)
 		{Port: 18380, BindAddr: "0.0.0.0"}, // denied (metadata server)
+		{Port: 18381, BindAddr: "0.0.0.0"}, // denied (startup listener)
 	}
 
 	r := newTestReconciler(client, cfg, sockets)
@@ -415,9 +416,10 @@ func TestReconciler_FilterPorts_CombinedDeniedAndDenylist(t *testing.T) {
 
 	sockets := []ListenSocket{
 		{Port: 3000, BindAddr: "0.0.0.0"},
-		{Port: 4000, BindAddr: "0.0.0.0"}, // in denylist
-		{Port: 8080, BindAddr: "0.0.0.0"}, // NOT denied — reverse tunnel makes it safe
-		{Port: 9810, BindAddr: "0.0.0.0"}, // in denied ports (hub API)
+		{Port: 4000, BindAddr: "0.0.0.0"},  // in denylist
+		{Port: 8080, BindAddr: "0.0.0.0"},  // NOT denied — reverse tunnel makes it safe
+		{Port: 9810, BindAddr: "0.0.0.0"},  // in denied ports (hub API)
+		{Port: 18381, BindAddr: "0.0.0.0"}, // in denied ports (startup listener)
 	}
 
 	r := newTestReconciler(client, cfg, sockets)

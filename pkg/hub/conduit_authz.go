@@ -38,7 +38,7 @@ import (
 //	pty, ssh     → ActionAttach (agent.attach)
 //	tcp          → ActionPortAccess (agent.port_access) AND an authorized
 //	               agent-local target {127.0.0.1, port}: an exposed port or
-//	               an operator allow-listed one, never 9810/18380
+//	               an operator allow-listed one, never 9810/18380/18381
 //	logs, events → ActionRead (agent.read)
 //
 // ActionTunnel additionally gates requests that arrive through the

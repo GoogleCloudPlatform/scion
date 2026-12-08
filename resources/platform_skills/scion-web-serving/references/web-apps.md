@@ -22,8 +22,8 @@ full app, point the person to `scion tunnel` (below).
 1. Build the page as **one self-contained HTML file** (see Build settings),
    or, if the person confirms that the Hub's page view is on, as an app that
    uses only relative URLs (see With the Hub's page view on).
-2. Serve it on `127.0.0.1` on a free port (1024 or above; 9810 and 18380
-   cannot be exposed), as `index.html` so the root URL opens it:
+2. Serve it on `127.0.0.1` on a free port (1024 or above; 9810, 18380, and
+   18381 cannot be exposed), as `index.html` so the root URL opens it:
    `python3 -m http.server <port> --bind 127.0.0.1 --directory <folder>`
 3. Run: `scion expose <port> --label "<what it is>"`
 4. Verify it (see Verifying honestly).

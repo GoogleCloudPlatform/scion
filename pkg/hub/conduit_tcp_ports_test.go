@@ -42,6 +42,7 @@ func TestAuthorizeConduitTCPTarget_AllowedPortsSemantics(t *testing.T) {
 		{name: "listed: unlisted port refused", allowed: []int{8080}, port: 4000},
 		{name: "listed: reserved hub port refused", allowed: []int{9810}, port: 9810},
 		{name: "listed: reserved metadata port refused", allowed: []int{18380}, port: 18380},
+		{name: "listed: reserved startup listener port refused", allowed: []int{18381}, port: 18381},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

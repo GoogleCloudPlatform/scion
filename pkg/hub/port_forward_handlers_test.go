@@ -153,10 +153,14 @@ func TestAgentPortRegistrationRejectsReservedPort(t *testing.T) {
 	srv, s := testServer(t)
 	agent, token := createPortForwardAgent(t, srv, s)
 
-	rec := doAgentTokenRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/ports", map[string]any{
-		"port": 18380,
-	}, token)
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	for _, port := range []int{9810, 18380, 18381} {
+		t.Run(fmt.Sprintf("port_%d", port), func(t *testing.T) {
+			rec := doAgentTokenRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/ports", map[string]any{
+				"port": port,
+			}, token)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
 }
 
 func TestAgentPortProxyNoTunnelReturns503(t *testing.T) {

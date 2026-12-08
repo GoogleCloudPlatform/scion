@@ -133,7 +133,7 @@ type HubConduitConfig struct {
 	GrantKeyActivation string `json:"grantKeyActivation,omitempty" yaml:"grantKeyActivation,omitempty" koanf:"grantKeyActivation"`
 	// TCPAllowedPorts lists additional agent-local ports a TCP stream
 	// grant may target besides the agent's exposed ports. The reserved
-	// ports (9810, 18380) are always refused. Empty: exposed ports only.
+	// ports (9810, 18380, 18381) are always refused. Empty: exposed ports only.
 	TCPAllowedPorts []int `json:"tcpAllowedPorts,omitempty" yaml:"tcpAllowedPorts,omitempty" koanf:"tcpAllowedPorts"`
 	// DisableSSH turns off the agents' SSH server; other streams still work.
 	DisableSSH bool `json:"disableSsh,omitempty" yaml:"disableSsh,omitempty" koanf:"disableSsh"`

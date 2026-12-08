@@ -222,7 +222,7 @@ func TestAgentTCPFallbackRule(t *testing.T) {
 // before any dial, so neither 127.0.0.1 nor ::1 is tried, even when the v4
 // dial would be refused.
 func TestAgentTCPReservedPortsBothFamilies(t *testing.T) {
-	for _, port := range ReservedPorts {
+	for _, port := range []int{9810, 18380, 18381} {
 		t.Run(strconv.Itoa(port), func(t *testing.T) {
 			key := newTestKey(t, "k1")
 			h := newFakeHub(t, key.public)

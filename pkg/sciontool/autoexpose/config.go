@@ -47,11 +47,12 @@ const (
 )
 
 // DefaultDeniedPorts are infrastructure ports that must never be auto-exposed.
-// Matches the hub-side deniedExposedPorts in port_forward_handlers.go.
+// Matches the hub-side deniedExposedPorts in port_forward_handlers.go and
+// localpolicy.ReservedPorts.
 // Port 8080 is intentionally excluded: the reverse tunnel architecture makes it
 // safe to expose, and in many deployments the hub API is served on a different
 // port behind a load balancer, making path-based forwarding on 8080 valid.
-var DefaultDeniedPorts = []int{9810, 18380}
+var DefaultDeniedPorts = []int{9810, 18380, 18381}
 
 // Config holds the auto-expose configuration.
 type Config struct {

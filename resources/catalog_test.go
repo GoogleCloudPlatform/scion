@@ -206,7 +206,7 @@ func TestPlatformSkillsFS_ScionWebServing(t *testing.T) {
 			"scion unexpose <port>",
 			"exactly as printed",
 			"trailing `/`",
-			"9810 and 18380 cannot be exposed",
+			"9810, 18380, and 18381 cannot be exposed",
 			"at most 10 ports exposed",
 			"may be exposed again on its next scan",
 			"WebSockets and streamed responses",

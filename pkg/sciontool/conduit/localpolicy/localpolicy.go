@@ -23,12 +23,14 @@ package localpolicy
 import "slices"
 
 // ReservedPorts are never a destination, whatever the grant or the SSH
-// client asks for: the hub API (9810) and the metadata server (18380).
-var ReservedPorts = []int{9810, 18380}
+// client asks for: the hub API (9810), the metadata server (18380), and
+// the startup listener (18381).
+var ReservedPorts = []int{9810, 18380, 18381}
 
 // ReservedSockets are Unix socket paths that are never a
-// direct-streamlocal destination. sciontool serves no Unix socket today,
-// so the list is empty; a future sciontool socket is added here.
+// direct-streamlocal destination. The list is currently empty (sciontool's
+// delegation.sock is not listed here); any socket to refuse on
+// direct-streamlocal is added here.
 var ReservedSockets = []string{}
 
 // IsReservedPort reports whether port is on the deny-list.
