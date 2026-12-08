@@ -27,7 +27,7 @@
  *   6. Parse helpers correctly identify error responses
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 
@@ -380,6 +380,196 @@ describe('parseSecurityReviewResponse', () => {
     const result = parseSecurityReviewResponse(errorBody, 'user', 'ctx');
     expect(result).not.toBeNull();
     expect(result!.boundaries).toEqual([]);
+  });
+
+  it('ignores non-string impactPreviewUrl values', async () => {
+    const { parseSecurityReviewResponse } = await import('./security-review-dialog.js');
+
+    const errorBody = {
+      error: {
+        code: 'SECURITY_REVIEW_REQUIRED',
+        message: 'Review required',
+        details: {
+          impactPreviewUrl: 12345,
+          affectedBoundaries: [],
+        },
+      },
+    };
+
+    const result = parseSecurityReviewResponse(errorBody, 'user', 'ctx');
+    expect(result).not.toBeNull();
+    expect(result!.impactPreviewUrl).toBeUndefined();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* 7. impactPreviewUrl validation & routing (ptone/scion#5886)                */
+/* -------------------------------------------------------------------------- */
+
+describe('impactPreviewUrl validation and routing', () => {
+  const ORIGINAL_LOCATION = window.location;
+  let writtenHref: string | null;
+  let navPaths: string[];
+  const onNav = (e: Event): void => {
+    navPaths.push((e as CustomEvent<{ path: string }>).detail.path);
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('BASE_URL', '/scion/');
+    writtenHref = null;
+    navPaths = [];
+    document.addEventListener('nav-click', onNav);
+
+    const fakeLocation = {
+      pathname: '/scion/projects',
+      search: '',
+      hash: '',
+      origin: 'http://localhost',
+      get href(): string {
+        return writtenHref ?? 'http://localhost/scion/projects';
+      },
+      set href(v: string) {
+        writtenHref = v;
+      },
+    };
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    document.removeEventListener('nav-click', onNav);
+    Object.defineProperty(window, 'location', {
+      value: ORIGINAL_LOCATION,
+      configurable: true,
+      writable: true,
+    });
+    vi.unstubAllEnvs();
+  });
+
+  it('classifies single-slash app paths for SPA navigation', async () => {
+    const { resolveImpactPreviewTarget } = await import('./security-review-dialog.js');
+
+    expect(resolveImpactPreviewTarget('/admin/preview/x?tab=1#top')).toEqual({
+      kind: 'spa',
+      target: '/admin/preview/x?tab=1#top',
+    });
+    // Shares prefix characters with /scion/ but is a distinct segment
+    expect(resolveImpactPreviewTarget('/scion-other/preview')).toEqual({
+      kind: 'spa',
+      target: '/scion-other/preview',
+    });
+  });
+
+  it('routes paths already under BASE_URL via full page load without doubling prefix', async () => {
+    const { resolveImpactPreviewTarget, ScionSecurityReviewDialog } =
+      await import('./security-review-dialog.js');
+
+    expect(resolveImpactPreviewTarget('/scion/admin/preview/x?a=1')).toEqual({
+      kind: 'full',
+      target: 'http://localhost/scion/admin/preview/x?a=1',
+    });
+    expect(resolveImpactPreviewTarget('/scion')).toEqual({
+      kind: 'full',
+      target: 'http://localhost/scion',
+    });
+
+    const el = new ScionSecurityReviewDialog();
+    el.detail = makeBoundaryReviewDetail({
+      canCommit: true,
+      impactPreviewUrl: '/scion/admin/preview/x?a=1',
+    });
+    (el as unknown as { handleReview(): void }).handleReview();
+
+    expect(navPaths).toEqual([]);
+    expect(writtenHref).toBe('http://localhost/scion/admin/preview/x?a=1');
+  });
+
+  it('routes same-origin absolute, protocol-relative, and relative URLs via loadPage', async () => {
+    const { ScionSecurityReviewDialog } = await import('./security-review-dialog.js');
+    const el = new ScionSecurityReviewDialog();
+    const review = (): void => (el as unknown as { handleReview(): void }).handleReview();
+
+    el.detail = makeBoundaryReviewDetail({
+      canCommit: true,
+      impactPreviewUrl: 'http://localhost/scion/admin/preview/abs',
+    });
+    review();
+    expect(writtenHref).toBe('http://localhost/scion/admin/preview/abs');
+    expect(navPaths).toEqual([]);
+
+    writtenHref = null;
+    el.detail = makeBoundaryReviewDetail({
+      canCommit: true,
+      impactPreviewUrl: '//localhost/scion/admin/preview/proto-rel',
+    });
+    review();
+    expect(writtenHref).toBe('http://localhost/scion/admin/preview/proto-rel');
+    expect(navPaths).toEqual([]);
+
+    writtenHref = null;
+    el.detail = makeBoundaryReviewDetail({
+      canCommit: true,
+      impactPreviewUrl: 'preview/rel',
+    });
+    review();
+    expect(writtenHref).toBe('http://localhost/scion/preview/rel');
+    expect(navPaths).toEqual([]);
+  });
+
+  it('rejects cross-origin, backslash-bypass, non-http(s), and empty URLs', async () => {
+    const { resolveImpactPreviewTarget } = await import('./security-review-dialog.js');
+
+    const rejected = [
+      'https://evil.example.com/admin/preview',
+      'http://evil.example.com/admin/preview',
+      'http://localhost:9999/admin/preview',
+      '//evil.example.com/admin/preview',
+      '/\\evil.example.com/admin/preview',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      '',
+      '   ',
+    ];
+
+    for (const url of rejected) {
+      expect(resolveImpactPreviewTarget(url), url).toBeNull();
+    }
+  });
+
+  it('falls back to safe boundary navigation when handleReview receives a rejected URL', async () => {
+    const { ScionSecurityReviewDialog } = await import('./security-review-dialog.js');
+    const el = new ScionSecurityReviewDialog();
+    const review = (): void => (el as unknown as { handleReview(): void }).handleReview();
+
+    el.detail = makeBoundaryReviewDetail({
+      canCommit: true,
+      impactPreviewUrl: 'https://evil.example.com/phish',
+      boundaries: [
+        {
+          boundaryId: 'b-safe',
+          name: 'Safe boundary',
+          principalCount: 1,
+          principalLabel: 'principals',
+          permissionCount: 2,
+        },
+      ],
+    });
+    review();
+    expect(writtenHref).toBeNull();
+    expect(navPaths).toEqual(['/admin/access-boundaries/b-safe']);
+
+    navPaths = [];
+    el.detail = makeBoundaryReviewDetail({
+      canCommit: true,
+      impactPreviewUrl: 'javascript:alert(1)',
+      boundaries: [],
+    });
+    review();
+    expect(writtenHref).toBeNull();
+    expect(navPaths).toEqual(['/admin/access-boundaries']);
   });
 });
 
