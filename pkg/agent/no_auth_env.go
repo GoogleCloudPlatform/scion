@@ -32,6 +32,13 @@ func noAuthModeActive(noAuth bool, cfg *config.HarnessNoAuthConfig) bool {
 	return noAuth && cfg != nil && (cfg.Behavior == "drop-to-shell" || cfg.Behavior == "allow")
 }
 
+// canFallbackToNoAuth reports whether an auth failure during Start may fall
+// back to no-auth mode: no explicit harness auth was requested and the harness
+// config declares a no_auth behavior that activates no-auth mode.
+func canFallbackToNoAuth(harnessAuth string, cfg *config.HarnessNoAuthConfig) bool {
+	return harnessAuth == "" && noAuthModeActive(true, cfg)
+}
+
 // applyNoAuthEnvTracked adds the harness-config's no-auth env (cfg.Env, read
 // from the bundle's no-auth-env.yaml) to env with origin envOriginNoAuthHC when
 // the agent launches in no-auth mode (active). Outside no-auth mode env is left
