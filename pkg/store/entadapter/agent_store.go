@@ -2205,7 +2205,16 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		if err := observe(now); err != nil {
 			return err
 		}
-		return commitTx()
+		if err := commitTx(); err != nil {
+			return err
+		}
+		if su.Result != nil {
+			*su.Result = store.AgentStatusResult{
+				PriorPhase: current.Phase,
+				RunID:      current.RunID,
+			}
+		}
+		return nil
 	}
 
 	// Restart window (epic ptone/scion#1956 item 5b), on the locked row:
@@ -2679,7 +2688,14 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		return err
 	}
 	if su.Result != nil {
-		*su.Result = store.AgentStatusResult{Halted: halting, HaltedFrom: haltedFrom, Unstalled: unstalled}
+		*su.Result = store.AgentStatusResult{
+			Halted:       halting,
+			HaltedFrom:   haltedFrom,
+			Unstalled:    unstalled,
+			PriorPhase:   current.Phase,
+			WrittenPhase: su.Phase,
+			RunID:        current.RunID,
+		}
 	}
 	return nil
 }

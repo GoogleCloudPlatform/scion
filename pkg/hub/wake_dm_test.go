@@ -636,7 +636,7 @@ func TestBrokerQuota_WakeReadinessTimeoutThenConfirmedStopReleases(t *testing.T)
 	require.EqualValues(t, 1, brokerReservationCount(t, s, target.RuntimeBrokerID))
 
 	// The broker later reports, via heartbeat, that the container actually
-	// exited. This must drive reconcileBrokerQuotaOnPhaseChange and free the
+	// exited. This must drive reconcileBrokerQuotaAfterPhaseWrite and free the
 	// slot the normal way.
 	ec := 1
 	code := sendHeartbeat(t, srv, target.RuntimeBrokerID, target.ProjectID, brokerAgentHeartbeat{

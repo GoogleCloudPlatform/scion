@@ -1683,8 +1683,8 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// them directly. Fall back to container-status derivation for
 			// backward compatibility with older brokers.
 			// ReportRunID lets the store drop a report of an older run
-			// (ptone/scion#4853); Result tells this handler whether the
-			// write halted the agent.
+			// (ptone/scion#4853); Result reports the locked-row prior and
+			// written phases, run ID, and whether the write halted the agent.
 			var statusResult store.AgentStatusResult
 			statusUpdate := store.AgentStatusUpdate{
 				ContainerStatus: agentHB.ContainerStatus,
@@ -1726,9 +1726,8 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// /start). Like the terminal case, suppress any phase change and any
 			// terminal activity (crashed, etc.) from the heartbeat. Only explicit
 			// start/stop lifecycle actions may leave the suspended phase. This is
-			// the handler-side fast path (keeping reconcileBrokerQuotaOnPhaseChange
-			// below from acting on the reported phase); UpdateAgentStatus repeats
-			// the check on the locked row (ptone/scion#8256).
+			// the handler-side fast path avoiding a phase update that
+			// UpdateAgentStatus would drop on the locked row (ptone/scion#8256).
 			agentSuspended := agent.Phase == string(state.PhaseSuspended)
 
 			// Reincarnation in flight is sticky like suspension (design §3.4
@@ -1749,11 +1748,10 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// is sticky the same way (design ptone/scion#2483 §2.1, P6.2 H3):
 			// the delete engine owns the status fields while its lease is live
 			// or while the row is held. ContainerStatus and the
-			// Heartbeat/LastSeen bump still apply. UpdateAgentStatus repeats
-			// this check inside its transaction, but suppressing the phase
-			// here is what keeps reconcileBrokerQuotaOnPhaseChange below from
-			// acting on the reported phase. (Soft-deleted rows never get here:
-			// GetAgentBySlug skips them.)
+			// Heartbeat/LastSeen bump still apply. Suppressing the phase here is
+			// the handler-side fast path avoiding a phase update that
+			// UpdateAgentStatus would drop on the locked row. (Soft-deleted rows
+			// never get here: GetAgentBySlug skips them.)
 			agentDeleting := deleteOwnsStatus(agent)
 			if agentDeleting {
 				statusUpdate.Message = ""
@@ -2193,17 +2191,6 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// (NoStartKindClaim).
 			guardRestartWindowReport(agent, &statusUpdate, statusUpdate)
 
-			// Reconcile the max_agents_per_broker reservation against the
-			// phase this heartbeat will actually persist — e.g. release on an
-			// observed crash/exit, or best-effort re-reserve on an observed
-			// out-of-band restart (ptone/scion#1963). A report of another
-			// run changes nothing (the store's run check), so it leaves the
-			// reservation alone too.
-			if !reportOfOtherRun(agentHB.RunID, agent.RunID) {
-				s.reconcileBrokerQuotaOnPhaseChange(ctx, agent, agent.Phase, statusUpdate.Phase)
-				s.reconcileProjectQuotaOnPhaseChange(ctx, agent, agent.Phase, statusUpdate.Phase)
-			}
-
 			// Update the agent's status
 			if err := s.store.UpdateAgentStatus(ctx, agent.ID, statusUpdate); err != nil {
 				// Log error but continue processing other agents
@@ -2213,6 +2200,20 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					"project_id", project.ProjectID,
 					"error", err)
 			} else {
+				// Reconcile the max_agents_per_broker and max_agents_per_project
+				// reservations against the phase the store actually persisted on
+				// the locked row — e.g. release on an observed crash/exit, or
+				// best-effort re-reserve on an observed out-of-band restart
+				// (ptone/scion#1963, ptone/scion#5788). If a store-level guard
+				// (reincarnation in flight, delete hold, run check, restart
+				// window, sticky suspended/halted) dropped the phase,
+				// WrittenPhase is empty and reservations are left untouched.
+				if statusResult.WrittenPhase != "" && statusResult.WrittenPhase != statusResult.PriorPhase {
+					reconcileAgent := *agent
+					reconcileAgent.RunID = statusResult.RunID
+					s.reconcileBrokerQuotaAfterPhaseWrite(ctx, &reconcileAgent, statusResult.PriorPhase, statusResult.WrittenPhase)
+					s.reconcileProjectQuotaAfterPhaseWrite(ctx, &reconcileAgent, statusResult.PriorPhase, statusResult.WrittenPhase)
+				}
 				// Publish SSE event so the frontend receives activity updates.
 				// A row soft-deleted between the slug lookup and this re-read
 				// (a delete finishing concurrently) publishes nothing.
