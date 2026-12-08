@@ -82,8 +82,10 @@ type LifecycleOutboxStats struct {
 type LifecycleOutboxStore interface {
 	// ClaimLifecycleOutbox leases up to limit due rows (no live lease,
 	// next_attempt_at <= now), in seq order, to owner until leaseUntil.
-	// On PostgreSQL the selection skips rows locked by another claimer.
-	ClaimLifecycleOutbox(ctx context.Context, owner string, now, leaseUntil time.Time, limit int) ([]LifecycleOutboxRow, error)
+	// When maxPermanent > 0, poisoned rows (permanent_failures >= maxPermanent)
+	// are excluded. On PostgreSQL the selection skips rows locked by another
+	// claimer.
+	ClaimLifecycleOutbox(ctx context.Context, owner string, now, leaseUntil time.Time, limit, maxPermanent int) ([]LifecycleOutboxRow, error)
 	// RenewLifecycleOutboxLease extends owner's lease on seq; false when
 	// owner no longer holds it.
 	RenewLifecycleOutboxLease(ctx context.Context, seq int64, owner string, leaseUntil time.Time) (bool, error)

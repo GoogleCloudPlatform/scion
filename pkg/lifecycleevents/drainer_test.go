@@ -456,7 +456,7 @@ func TestTrimSkipsLeasedRows(t *testing.T) {
 	h := newDrainHarness(t)
 	// Another replica holds a live lease on every row.
 	other := h.drainer("r2")
-	if _, err := h.db.ClaimLifecycleOutbox(context.Background(), "r2", h.clock.Now(), h.clock.Now().Add(time.Minute), 10); err != nil {
+	if _, err := h.db.ClaimLifecycleOutbox(context.Background(), "r2", h.clock.Now(), h.clock.Now().Add(time.Minute), 10, MaxPermanentFailures); err != nil {
 		t.Fatal(err)
 	}
 	_ = other
@@ -479,7 +479,7 @@ func TestDrainerLeaseExpiryDuplicatesSameKey(t *testing.T) {
 	h := newDrainHarness(t)
 	want := payloads(h.db.rows())
 	// r1 claims and then stalls (never completes); its lease expires.
-	if _, err := h.db.ClaimLifecycleOutbox(context.Background(), "r1", h.clock.Now(), h.clock.Now().Add(DefaultLeaseDuration), 10); err != nil {
+	if _, err := h.db.ClaimLifecycleOutbox(context.Background(), "r1", h.clock.Now(), h.clock.Now().Add(DefaultLeaseDuration), 10, MaxPermanentFailures); err != nil {
 		t.Fatal(err)
 	}
 	// r1 "emitted" both before stalling.
@@ -716,5 +716,125 @@ func TestDrainerMaintenanceCadence(t *testing.T) {
 	// The first pass maintains, and the shutdown pass is a full DrainOnce.
 	if cs.trims != 2 || cs.stats != 2 {
 		t.Errorf("trims=%d stats=%d, want 2 each (first pass + final pass)", cs.trims, cs.stats)
+	}
+}
+
+// poisonedClaimOutboxStore ignores maxPermanent on ClaimLifecycleOutbox
+// (simulating a custom store or lowered MaxPermanent) to verify Drainer.deliver's
+// defensive poison-bound guard.
+type poisonedClaimOutboxStore struct {
+	*memDB
+}
+
+func (s *poisonedClaimOutboxStore) ClaimLifecycleOutbox(ctx context.Context, owner string, now, leaseUntil time.Time, limit, _ int) ([]store.LifecycleOutboxRow, error) {
+	return s.memDB.ClaimLifecycleOutbox(ctx, owner, now, leaseUntil, limit, 0)
+}
+
+// TestDrainerPoisonedRowsNotReclaimedBeforeMaintenanceTrim verifies that once
+// rows reach MaxPermanentFailures, poll passes before the 1-minute maintenance
+// trim neither re-claim nor re-emit them (ptone/scion#10073).
+func TestDrainerPoisonedRowsNotReclaimedBeforeMaintenanceTrim(t *testing.T) {
+	h := newDrainHarness(t)
+	wantPayloads := payloads(h.db.rows())
+	h.sink.SetFailFunc(func([]byte, int) error {
+		return telemetryemit.Permanent(telemetryemit.ReasonInvalidArgument, errors.New("rejected"))
+	})
+	d := h.drainer("r1")
+	ctx := context.Background()
+
+	// Drive both rows to PermanentFailures == MaxPermanentFailures without
+	// triggering the maintenance trim after the poisoning failure.
+	for i := 0; i < MaxPermanentFailures; i++ {
+		res, err := d.drainPass(ctx, false)
+		if err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+		if res.Claimed != 2 || res.Failed != 2 {
+			t.Fatalf("pass %d: got %+v, want Claimed=2 Failed=2", i, res)
+		}
+		h.clock.Advance(backoff(i) + time.Second)
+	}
+
+	// Simulate poll ticks inside the window before the 1-minute maintenance
+	// trim (and even well past backoffMax). Poisoned rows must stay
+	// unclaimable and never be re-emitted.
+	for _, step := range []time.Duration{20 * time.Second, 30 * time.Second, backoffMax} {
+		h.clock.Advance(step)
+		res, err := d.drainPass(ctx, false)
+		if err != nil {
+			t.Fatalf("post-poison pass: %v", err)
+		}
+		if res.Claimed != 0 || res.Delivered != 0 || res.Failed != 0 {
+			t.Fatalf("poisoned rows were re-claimed before maintenance trim: %+v", res)
+		}
+	}
+	for i, p := range wantPayloads {
+		if got := h.sink.Attempts(p); got != MaxPermanentFailures {
+			t.Fatalf("payload %d emit attempts = %d, want %d", i, got, MaxPermanentFailures)
+		}
+	}
+	for _, r := range h.db.rows() {
+		if r.PermanentFailures != MaxPermanentFailures {
+			t.Fatalf("row %d permanent_failures = %d, want %d", r.Seq, r.PermanentFailures, MaxPermanentFailures)
+		}
+	}
+
+	// Next maintenance pass drops both poisoned rows.
+	res := h.drain(d)
+	if res.Dropped != 2 || res.Claimed != 0 || h.dcounter.Get(telemetryemit.MetricOutboxDropped, "poison") != 2 {
+		t.Fatalf("maintenance poison trim: %+v %s", res, h.dcounter)
+	}
+}
+
+// TestDrainerDeliverRefusesAlreadyPoisonedRow verifies Drainer.deliver's
+// defensive poison-bound check when a store returns an already-poisoned row.
+func TestDrainerDeliverRefusesAlreadyPoisonedRow(t *testing.T) {
+	h := newDrainHarness(t)
+	h.db.stateMu.Lock()
+	for s, r := range h.db.outbox {
+		r.PermanentFailures = MaxPermanentFailures
+		r.Attempts = MaxPermanentFailures
+		r.NextAttemptAt = h.clock.Now()
+		h.db.outbox[s] = r
+	}
+	h.db.stateMu.Unlock()
+
+	d := h.drainer("r1", func(c *DrainerConfig) {
+		c.Store = &poisonedClaimOutboxStore{memDB: h.db}
+	})
+	ctx := context.Background()
+
+	// Skip maintenance trim so poisonedClaimOutboxStore returns the poisoned
+	// rows directly into deliver.
+	res, err := d.drainPass(ctx, false)
+	if err != nil {
+		t.Fatalf("drainPass: %v", err)
+	}
+	if res.Claimed != 2 || res.Delivered != 0 || res.Failed != 0 {
+		t.Fatalf("unexpected drain result: %+v", res)
+	}
+	if got := h.dcounter.Get(telemetryemit.MetricEmitAttempts, ""); got != 0 {
+		t.Fatalf("emit attempts = %d, want 0", got)
+	}
+	if got := len(h.sink.Delivered()); got != 0 {
+		t.Fatalf("delivered = %d, want 0", got)
+	}
+	horizon := d.poisonHorizon(h.clock.Now())
+	for _, r := range h.db.rows() {
+		if r.LeaseOwner != "" || r.LeaseUntil != nil {
+			t.Fatalf("row %d lease was not released: owner=%q until=%v", r.Seq, r.LeaseOwner, r.LeaseUntil)
+		}
+		if r.Attempts != MaxPermanentFailures || r.PermanentFailures != MaxPermanentFailures {
+			t.Fatalf("row %d counters modified on defensive skip: %+v", r.Seq, r)
+		}
+		if r.NextAttemptAt.Before(horizon) {
+			t.Fatalf("row %d NextAttemptAt=%v not pushed past horizon %v", r.Seq, r.NextAttemptAt, horizon)
+		}
+	}
+
+	// Maintenance trim removes the released poisoned rows.
+	trimRes := h.drain(d)
+	if trimRes.Dropped != 2 || h.dcounter.Get(telemetryemit.MetricOutboxDropped, "poison") != 2 {
+		t.Fatalf("maintenance trim: %+v %s", trimRes, h.dcounter)
 	}
 }
