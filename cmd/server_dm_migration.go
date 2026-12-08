@@ -63,6 +63,7 @@ func init() {
 	serverDMMigrationCmd.Flags().BoolVar(&dmMigrationExecute, "execute", false, "Apply changes (default: dry-run)")
 	serverDMMigrationCmd.Flags().IntVar(&dmMigrationBatchSize, "batch-size", 0, "Conversations per batch (0 = default 100)")
 	serverDMMigrationCmd.Flags().StringVar(&dmMigrationDB, "db", "", "Database DSN (overrides config/env)")
+	serverDMMigrationCmd.Flags().StringVarP(&serverConfigPath, "config", "c", "", "Path to server configuration file")
 }
 
 // dmMigrationConfigFromFlags builds the DMMigrationConfig from command flags.

@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -485,4 +487,59 @@ func TestBackfillPreUpgradeCheckpointRejected(t *testing.T) {
 	require.Error(t, err, "pre-upgrade checkpoint (bare message ID) must be rejected")
 	assert.Contains(t, err.Error(), "listing messages",
 		"error should come from the store's cursor validation")
+}
+
+func TestServerMaintenanceSubcommands_HonourConfigFlag(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	keepServerConfigPath(t)
+
+	origBackfillDB := backfillDB
+	origBackfillExecute := backfillExecute
+	origDMDB := dmMigrationDB
+	origDMExecute := dmMigrationExecute
+	t.Cleanup(func() {
+		backfillDB = origBackfillDB
+		backfillExecute = origBackfillExecute
+		dmMigrationDB = origDMDB
+		dmMigrationExecute = origDMExecute
+	})
+	backfillDB = ""
+	backfillExecute = false
+	dmMigrationDB = ""
+	dmMigrationExecute = false
+
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "custom-hub.db")
+	cfgFile := filepath.Join(cfgDir, "settings.yaml")
+	cfgContent := fmt.Sprintf("schema_version: \"1\"\nserver:\n  database:\n    driver: sqlite\n    url: %q\n", dbPath)
+	require.NoError(t, os.WriteFile(cfgFile, []byte(cfgContent), 0o600))
+
+	t.Run("backfill", func(t *testing.T) {
+		serverConfigPath = ""
+		require.NoError(t, serverBackfillCmd.ParseFlags([]string{"--config", cfgFile}))
+		s, err := openBackfillStore(ctx)
+		require.NoError(t, err)
+		require.NoError(t, s.Close())
+		_, statErr := os.Stat(dbPath)
+		require.NoError(t, statErr, "openBackfillStore should have opened the SQLite DB from --config")
+	})
+
+	t.Run("attribution-report", func(t *testing.T) {
+		serverConfigPath = ""
+		require.NoError(t, serverAttributionReportCmd.ParseFlags([]string{"--config", cfgFile}))
+		s, err := openBackfillStore(ctx, true)
+		require.NoError(t, err)
+		require.NoError(t, s.Close())
+	})
+
+	t.Run("migrate-dm-keys", func(t *testing.T) {
+		serverConfigPath = ""
+		require.NoError(t, serverDMMigrationCmd.ParseFlags([]string{"--config", cfgFile}))
+		s, err := openDMMigrationStore(ctx)
+		require.NoError(t, err)
+		require.NoError(t, s.Close())
+	})
 }

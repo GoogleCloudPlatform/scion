@@ -56,6 +56,7 @@ func init() {
 	serverCmd.AddCommand(serverAttributionReportCmd)
 	serverAttributionReportCmd.Flags().StringVar(&attrReportProject, "project", "", "Report for a specific project ID (default: all)")
 	serverAttributionReportCmd.Flags().StringVar(&attrReportDB, "db", "", "Database DSN (overrides config/env)")
+	serverAttributionReportCmd.Flags().StringVarP(&serverConfigPath, "config", "c", "", "Path to server configuration file")
 }
 
 // AttributionReport holds the results of the attribution completeness scan.

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,9 +38,7 @@ const allowShadowedSchemaEnv = "SCION_SERVER_DATABASE_ALLOWSHADOWEDSCHEMA"
 // without one.
 func TestServerMigrateAllowShadowedSchema(t *testing.T) {
 	// isolate gives the test an empty HOME and working directory (config
-	// loading also reads ./server.yaml) and the real server migrate
-	// --config value, which is always empty because the flag is registered
-	// on server start only.
+	// loading also reads ./server.yaml) and an empty --config value.
 	isolate := func(t *testing.T) string {
 		t.Helper()
 		home := t.TempDir()
@@ -129,4 +128,55 @@ func TestServerMigrateRelayRole(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "tfha-gke-h3-relay", role)
 	})
+}
+
+func TestServerSubcommands_ConfigFlag(t *testing.T) {
+	cmds := []*cobra.Command{
+		serverStartCmd,
+		serverBackfillCmd,
+		serverAttributionReportCmd,
+		serverDMMigrationCmd,
+		serverMigrateCmd,
+	}
+
+	for _, c := range cmds {
+		t.Run(c.Name(), func(t *testing.T) {
+			f := c.Flags().Lookup("config")
+			require.NotNil(t, f, "--config flag must be registered on server %s", c.Name())
+			assert.Equal(t, "c", f.Shorthand)
+			assert.Equal(t, "", f.DefValue)
+
+			keepServerConfigPath(t)
+
+			wantLong := filepath.Join(t.TempDir(), "long-settings.yaml")
+			require.NoError(t, c.ParseFlags([]string{"--config", wantLong}))
+			assert.Equal(t, wantLong, serverConfigPath)
+
+			wantShort := filepath.Join(t.TempDir(), "short-settings.yaml")
+			require.NoError(t, c.ParseFlags([]string{"-c", wantShort}))
+			assert.Equal(t, wantShort, serverConfigPath)
+		})
+	}
+}
+
+func TestServerMigrate_HonoursConfigFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	keepServerConfigPath(t)
+
+	cfgDir := t.TempDir()
+	cfgFile := filepath.Join(cfgDir, "settings.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte(
+		"schema_version: \"1\"\nserver:\n  database:\n    driver: postgres\n    allow_shadowed_schema: true\n    relay_role: custom-config-relay\n"), 0o600))
+
+	require.NoError(t, serverMigrateCmd.ParseFlags([]string{"--config", cfgFile}))
+
+	allow, err := serverMigrateAllowShadowedSchema()
+	require.NoError(t, err)
+	assert.True(t, allow)
+
+	role, err := serverMigrateRelayRole()
+	require.NoError(t, err)
+	assert.Equal(t, "custom-config-relay", role)
 }
