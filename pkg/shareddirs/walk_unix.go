@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -244,7 +243,7 @@ func SetLeafFinalizationHooksForTest(chmod func(fd int, mode uint32) error, acl 
 // intermediate is checked against (warnIfIntermediateUnsafe); it changes
 // nothing.
 func createViaComponentWalk(hostBase, rel string, intermediateMode, leafCreateMode uint32, owner, expected Owner) (parentFd int, leafName string, leafFd int, alreadyExisted, leafCreated bool, err error) {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
+	parts := strings.Split(rel, "/")
 	for _, comp := range parts {
 		if comp == "" || comp == "." || comp == ".." {
 			return -1, "", -1, false, false, &confinementError{fmt.Sprintf(
