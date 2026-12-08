@@ -15,10 +15,15 @@
 package runtimebroker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -213,4 +219,199 @@ func TestRecoverLaunches_RetiresFlatCreate(t *testing.T) {
 	holder, err := srv.ownership.SlugHolder(abandonProjectID, "agent-L9")
 	require.NoError(t, err)
 	assert.Empty(t, holder, "slug released")
+}
+
+// TestDrainLaunches_WaitsForRetireEmptyOwnedLaunch verifies that
+// launchRegistry.Finish (closing rec.done) and untracking from launchDrain run
+// only after retireEmptyOwnedLaunch and releaseOwnedMirror have completed, so
+// DrainLaunches never returns while an ownership write is still in progress
+// (ptone/scion#11409).
+func TestDrainLaunches_WaitsForRetireEmptyOwnedLaunch(t *testing.T) {
+	t.Run("local_cancel_before_drain", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		f.mgr.mu.Lock()
+		f.mgr.agents[0].Phase, f.mgr.agents[0].ContainerStatus = "stopped", "Exited (0) 1 minute ago"
+		f.mgr.mu.Unlock()
+
+		var capturedRec *launchRecord
+		setHook(t, &testHookAsyncLaunchBeforeHandOff, func(_ context.Context, _ launchKey, rec *launchRecord, _ launchCtx) {
+			capturedRec = rec
+			rec.cancel()
+		})
+
+		retireEntered := make(chan struct{})
+		allowRetire := make(chan struct{})
+		var allowOnce sync.Once
+		unblockRetire := func() { allowOnce.Do(func() { close(allowRetire) }) }
+		t.Cleanup(unblockRetire)
+
+		var retireCompleted atomic.Bool
+		setHook(t, &testHookRetireEmptyOwnedLaunch, func(retire func()) {
+			close(retireEntered)
+			<-allowRetire
+			retire()
+			retireCompleted.Store(true)
+		})
+
+		w := postAsyncStart(t, f.srv, "test-agent-1",
+			"projectId="+flatTestProjectID+"&"+api.AgentIDQueryParam+"="+flatTestAgentID+"&runId=run-start",
+			map[string]any{"asyncLaunch": true, "launchId": "L-drain-cancel", "launchTimeoutSeconds": 300, "runId": "run-start",
+				"expectedRuntimeTargetId": f.identity.RuntimeTarget.ID,
+				"resolvedEnv":             map[string]any{"SCION_AGENT_ID": flatTestAgentID}})
+		require.Less(t, w.Code, 300, w.Body.String())
+		require.NotNil(t, capturedRec)
+
+		select {
+		case <-retireEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for retireEmptyOwnedLaunch to start")
+		}
+
+		// While retireEmptyOwnedLaunch is in progress, the launch must remain
+		// tracked for DrainLaunches, rec.done must remain open, and the
+		// ownership mirror must still be present.
+		f.srv.launchDrain.mu.Lock()
+		_, stillTracked := f.srv.launchDrain.active[capturedRec]
+		f.srv.launchDrain.mu.Unlock()
+		require.True(t, stillTracked, "launch must stay tracked in launchDrain until retireEmptyOwnedLaunch completes")
+
+		select {
+		case <-capturedRec.done:
+			t.Fatal("rec.done closed before retireEmptyOwnedLaunch completed")
+		default:
+		}
+		require.Equal(t, 1, ownedStartCount(f.srv), "ownership mirror released before retireEmptyOwnedLaunch completed")
+
+		drainDone := make(chan struct{})
+		go func() {
+			f.srv.DrainLaunches(context.Background(), 5*time.Second)
+			close(drainDone)
+		}()
+
+		unblockRetire()
+
+		select {
+		case <-drainDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for DrainLaunches to return after retireEmptyOwnedLaunch completed")
+		}
+
+		assert.True(t, retireCompleted.Load(), "DrainLaunches returned before retireEmptyOwnedLaunch finished")
+		assert.Equal(t, 0, ownedStartCount(f.srv), "ownership mirror not released before DrainLaunches returned")
+		got, ok, err := f.srv.ownership.Get(flatTestProjectID, flatTestAgentID)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Nil(t, got.Run("run-start"), "empty provisioning run must be retired on disk before DrainLaunches returns")
+	})
+
+	t.Run("shutdown_drain", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		f.mgr.mu.Lock()
+		f.mgr.agents[0].Phase, f.mgr.agents[0].ContainerStatus = "stopped", "Exited (0) 1 minute ago"
+		f.mgr.mu.Unlock()
+
+		claimEntered := make(chan struct{})
+		claimRelease := make(chan struct{})
+		var claimEnteredOnce sync.Once
+		t.Cleanup(func() { close(claimRelease) })
+
+		rtb := &mockRuntimeBrokerService{
+			launchReportFunc: func(req *hubclient.AgentLaunchReport) (*hubclient.AgentLaunchReportResult, error) {
+				if req.State == hubclient.AgentLaunchReportStateClaim {
+					claimEnteredOnce.Do(func() { close(claimEntered) })
+					<-claimRelease
+				}
+				return &hubclient.AgentLaunchReportResult{Result: hubclient.AgentLaunchReportResultApplied}, nil
+			},
+		}
+		f.srv.hubMu.Lock()
+		f.srv.hubConnections["hub-a"] = &HubConnection{
+			Name:      "hub-a",
+			BrokerID:  f.identity.RuntimeBrokerID,
+			HubClient: &stubBrokerHubClient{brokers: rtb},
+		}
+		f.srv.hubMu.Unlock()
+
+		var capturedRec *launchRecord
+		setHook(t, &testHookAsyncLaunchBeforeHandOff, func(_ context.Context, _ launchKey, rec *launchRecord, _ launchCtx) {
+			capturedRec = rec
+		})
+
+		retireEntered := make(chan struct{})
+		allowRetire := make(chan struct{})
+		var allowOnce sync.Once
+		unblockRetire := func() { allowOnce.Do(func() { close(allowRetire) }) }
+		t.Cleanup(unblockRetire)
+
+		var retireCompleted atomic.Bool
+		setHook(t, &testHookRetireEmptyOwnedLaunch, func(retire func()) {
+			close(retireEntered)
+			<-allowRetire
+			retire()
+			retireCompleted.Store(true)
+		})
+
+		raw, err := json.Marshal(map[string]any{
+			"asyncLaunch": true, "launchId": "L-drain-shutdown", "launchTimeoutSeconds": 300, "runId": "run-start",
+			"expectedRuntimeTargetId": f.identity.RuntimeTarget.ID,
+			"resolvedEnv":             map[string]any{"SCION_AGENT_ID": flatTestAgentID},
+		})
+		require.NoError(t, err)
+		target := "/api/v1/agents/test-agent-1/start?projectId=" + flatTestProjectID + "&" + api.AgentIDQueryParam + "=" + flatTestAgentID + "&runId=run-start"
+		req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Scion-Hub-Connection", "hub-a")
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, req)
+		require.Less(t, w.Code, 300, w.Body.String())
+		require.NotNil(t, capturedRec)
+
+		select {
+		case <-claimEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for launch to enter SendClaim")
+		}
+
+		// Trigger production shutdown drain while the launch is in flight.
+		drainDone := make(chan struct{})
+		go func() {
+			f.srv.DrainLaunches(context.Background(), 5*time.Second)
+			close(drainDone)
+		}()
+
+		select {
+		case <-retireEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for retireEmptyOwnedLaunch during shutdown drain")
+		}
+
+		select {
+		case <-capturedRec.done:
+			t.Fatal("rec.done closed before retireEmptyOwnedLaunch completed")
+		default:
+		}
+		select {
+		case <-drainDone:
+			t.Fatal("DrainLaunches returned before retireEmptyOwnedLaunch completed")
+		default:
+		}
+		require.Equal(t, 1, ownedStartCount(f.srv), "ownership mirror released before retireEmptyOwnedLaunch completed")
+
+		unblockRetire()
+
+		select {
+		case <-drainDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for DrainLaunches to return after retireEmptyOwnedLaunch completed")
+		}
+
+		assert.True(t, retireCompleted.Load(), "DrainLaunches returned before retireEmptyOwnedLaunch finished")
+		assert.Equal(t, 0, ownedStartCount(f.srv), "ownership mirror not released before DrainLaunches returned")
+		got, ok, err := f.srv.ownership.Get(flatTestProjectID, flatTestAgentID)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Nil(t, got.Run("run-start"), "empty provisioning run must be retired on disk before DrainLaunches returns")
+	})
 }
