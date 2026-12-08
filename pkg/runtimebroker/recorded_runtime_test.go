@@ -644,6 +644,7 @@ func TestKnownRuntimeNamesMatchRuntimeNames(t *testing.T) {
 		&runtime.CloudRunSandboxRuntime{},
 		&runtime.SubstrateRuntime{},
 		&runtime.KubernetesRuntime{},
+		&runtime.DockerSandboxRuntime{},
 	}
 	names := map[string]bool{}
 	for _, rt := range constructed {

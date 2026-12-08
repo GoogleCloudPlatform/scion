@@ -39,20 +39,25 @@ import (
 
 // The docker-sandbox runtime runs each agent in a Docker Sandboxes microVM
 // (https://docs.docker.com/ai/sandboxes/), driving the local sbx CLI. A
-// sandbox has its own kernel and Docker Engine, and its egress goes through
-// sbx's host proxy, which is deny-by-default.
+// sandbox has its own kernel, and its egress goes through sbx's host proxy,
+// which is deny-by-default.
 //
-// A start is four sbx calls (design: GoogleCloudPlatform/scion#6699,
+// A start is five sbx calls (design: GoogleCloudPlatform/scion#6699,
 // approach A):
 //
-//  1. sbx create: a sandbox from the agent image, with the binds and env
-//     buildCommonRunArgs built for every local runtime;
+//  1. sbx create: a sandbox from the agent image, with the directory binds
+//     and env buildCommonRunArgs built for every local runtime. sbx mounts
+//     its first (primary) path at its own host path, so that is an empty
+//     directory in the agent home (sbxPrimaryRel) and every bind follows as
+//     HOST:TARGET;
 //  2. sbx policy allow network: the Hub's host loopback port, when the agent
 //     reaches the Hub on the host;
 //  3. sbx run -d: detached, so sbx does not stop the sandbox once no session
 //     is attached;
-//  4. sbx exec -u root: start sciontool init in the background. sbx never
-//     runs the image ENTRYPOINT: PID 1 is its own keepalive.
+//  4. sbx exec -u root: prepareSandbox confines the sandbox and mounts the
+//     single-file binds and masks sbx cannot (docker_sandbox_prepare.go);
+//  5. sbx exec -u root: start sciontool init in the background, confined.
+//     sbx never runs the image ENTRYPOINT: PID 1 is its own keepalive.
 //
 // sbx has no labels, so the runtime keeps each sandbox's scion labels in a
 // broker-side records file (sbxRecordStore).
@@ -71,15 +76,15 @@ const defaultSbxCommand = "sbx"
 const (
 	sbxInitLogRel  = ".scion/sbx-init.log"
 	sbxInitExitRel = ".scion/sbx-init.exit"
+	// sbxPrimaryRel is the sandbox's primary path: an empty directory, since
+	// sbx mounts the primary path read-write at its own host path.
+	sbxPrimaryRel = ".scion/sbx-primary"
 	// sbxLogReadMax bounds GetLogs.
 	sbxLogReadMax = 8 << 20
 )
 
 // sbxListGroupTimeout bounds the detached context of a shared `sbx ls`.
 const sbxListGroupTimeout = 15 * time.Second
-
-// sbxMaskCheckTimeout bounds mounting and checking the tmpfs masks.
-const sbxMaskCheckTimeout = 30 * time.Second
 
 // sbxHostEnvKeys are the environment variables the sbx CLI itself needs from
 // the broker (to find its daemon and configuration). An agent env entry with
@@ -187,28 +192,28 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 	if err != nil {
 		return "", err
 	}
+	fileBinds, err := splitSbxMounts(spec)
+	if err != nil {
+		return "", err
+	}
+	// sciontool init realigns the agent user to SCION_HOST_UID/GID. sbx
+	// shows a mounted file as owned by whichever uid reads it, so there is
+	// nothing to align with, and sbx exec -u keeps the image's ids: the
+	// runtime passes those ids at init (sbxInitCommand) instead.
+	spec.Env = withoutSbxEnv(spec.Env, "SCION_HOST_UID", "SCION_HOST_GID")
 	containerHome := util.GetHomeDir(cfg.UnixUsername)
 	homeSrc := sbxMountSource(spec.Mounts, containerHome)
 	if homeSrc == "" {
 		return "", sbxUnsupported("an agent without a home directory")
 	}
-	createArgs, procEnv, err := sbxCreateArgs(cfg, spec)
+	if err := prepareSbxHome(homeSrc); err != nil {
+		return "", err
+	}
+	createArgs, procEnv, err := sbxCreateArgs(cfg, spec, path.Join(homeSrc, sbxPrimaryRel))
 	if err != nil {
 		return "", err
 	}
 	WriteRuntimeDebugFile(cfg, r.Command, createArgs)
-
-	// sciontool init's output and exit status go to the agent home.
-	home, err := agenthome.Open(homeSrc)
-	if err != nil {
-		return "", fmt.Errorf("docker-sandbox: open agent home: %w", err)
-	}
-	mkErr := home.MkdirAll(".scion", 0o755)
-	_ = home.Remove(sbxInitExitRel)
-	_ = home.Close()
-	if mkErr != nil {
-		return "", fmt.Errorf("docker-sandbox: prepare agent home: %w", mkErr)
-	}
 
 	workdir := spec.Workdir
 	if workdir == "" {
@@ -244,7 +249,7 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 	}
 	hooks.created(api.ResourceHandle{Kind: api.ResourceKindContainer, Name: spec.Name, UID: spec.Name})
 
-	if err := r.startSandbox(ctx, cfg, spec, homeSrc, containerHome); err != nil {
+	if err := r.startSandbox(ctx, cfg, spec, fileBinds, containerHome); err != nil {
 		r.cleanupFailedStart(spec.Name, runID)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -254,9 +259,37 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 	return spec.Name, nil
 }
 
-// startSandbox opens the Hub port, detaches and starts the sandbox, mounts
-// the masks and starts sciontool init in it.
-func (r *DockerSandboxRuntime) startSandbox(ctx context.Context, cfg RunConfig, spec *sbxSpec, homeSrc, containerHome string) error {
+// prepareSbxHome readies the files the runtime keeps in the agent home:
+// sciontool init's output and exit status, removed so that root in the
+// sandbox opens new files rather than whatever the agent left there (a link
+// included), and an empty primary directory. The agent is not running yet,
+// and agenthome refuses a linked directory on the way.
+func prepareSbxHome(homeSrc string) error {
+	home, err := agenthome.Open(homeSrc)
+	if err != nil {
+		return fmt.Errorf("docker-sandbox: open agent home: %w", err)
+	}
+	defer func() { _ = home.Close() }()
+	if err := home.MkdirAll(".scion", 0o755); err != nil {
+		return fmt.Errorf("docker-sandbox: prepare agent home: %w", err)
+	}
+	for _, rel := range []string{sbxInitLogRel, sbxInitExitRel} {
+		if err := home.Remove(rel); err != nil {
+			return fmt.Errorf("docker-sandbox: prepare agent home: %w", err)
+		}
+	}
+	if err := home.RemoveAll(sbxPrimaryRel); err != nil {
+		return fmt.Errorf("docker-sandbox: prepare agent home: %w", err)
+	}
+	if err := home.MkdirAll(sbxPrimaryRel, 0o755); err != nil {
+		return fmt.Errorf("docker-sandbox: prepare agent home: %w", err)
+	}
+	return nil
+}
+
+// startSandbox opens the Hub port, detaches and starts the sandbox,
+// prepares it and starts sciontool init in it.
+func (r *DockerSandboxRuntime) startSandbox(ctx context.Context, cfg RunConfig, spec *sbxSpec, fileBinds []sbxFileBind, containerHome string) error {
 	if hostPort := sbxHubHostPort(spec.Env); hostPort != "" {
 		if out, err := r.runSbx(ctx, nil, "policy", "allow", "network", "--sandbox", spec.Name, hostPort); err != nil {
 			return classifySbxError("sbx policy allow network", out, err)
@@ -267,11 +300,12 @@ func (r *DockerSandboxRuntime) startSandbox(ctx context.Context, cfg RunConfig, 
 	if out, err := r.runSbx(ctx, nil, "run", "-d", "--name", spec.Name); err != nil {
 		return classifySbxError("sbx run", out, err)
 	}
-	if err := r.mountMasks(ctx, spec.Name, spec.Masks); err != nil {
+	uid, gid, err := r.prepareSandbox(ctx, spec.Name, cfg.UnixUsername, spec.Masks, fileBinds)
+	if err != nil {
 		return err
 	}
 	hooks.progress(api.LaunchStepStartupGate)
-	initCmd := sbxInitCommand(spec.Command, path.Join(containerHome, sbxInitLogRel), path.Join(containerHome, sbxInitExitRel))
+	initCmd := sbxInitCommand(spec.Command, path.Join(containerHome, sbxInitLogRel), path.Join(containerHome, sbxInitExitRel), uid, gid)
 	args := []string{"exec", "-u", "root"}
 	if spec.Workdir != "" {
 		args = append(args, "-w", spec.Workdir)
@@ -285,22 +319,28 @@ func (r *DockerSandboxRuntime) startSandbox(ctx context.Context, cfg RunConfig, 
 
 // sbxInitCommand returns the shell line that starts sciontool init in the
 // background with command as its child, as the image ENTRYPOINT
-// (sciontool init --) would in a container. init's output goes to logPath
-// and its exit status to exitPath; then PID 1 is sent SIGTERM, which stops
-// the sandbox, so the sandbox stops when the agent does, as a container
-// does when its PID 1 exits.
-func sbxInitCommand(command, logPath, exitPath string) string {
-	inner := "sciontool init -- sh -c " + shellQuote(command) +
-		" >>" + shellQuote(logPath) + " 2>&1 </dev/null; echo $? >" + shellQuote(exitPath) + "; kill -TERM 1"
+// (sciontool init --) would in a container, with no_new_privs and
+// sbxAgentBoundingSet. init's output goes to logPath and its exit status to
+// exitPath, both opened before the agent starts (the agent can replace
+// either path with a link later, and the shell writing them is root); then
+// PID 1 is sent SIGTERM, which stops the sandbox, so the sandbox stops when
+// the agent does, as a container does when its PID 1 exits.
+func sbxInitCommand(command, logPath, exitPath string, uid, gid int) string {
+	inner := "exec 3>" + shellQuote(exitPath) + "; " +
+		"SCION_HOST_UID=" + strconv.Itoa(uid) + " SCION_HOST_GID=" + strconv.Itoa(gid) + " " +
+		"setpriv --no-new-privs --bounding-set " + sbxAgentBoundingSet + " -- " +
+		"sciontool init -- sh -c " + shellQuote(command) +
+		" >>" + shellQuote(logPath) + " 2>&1 </dev/null 3>&-; echo $? >&3; kill -TERM 1"
 	return "nohup sh -c " + shellQuote(inner) + " >/dev/null 2>&1 </dev/null &"
 }
 
-// sbxCreateArgs builds the `sbx create` arguments for spec and the
-// environment of the sbx process. Every agent env entry is passed as a bare
-// -e KEY whose value sbx copies from its own environment, so no value (a
-// secret included) is ever on a command line; only names in sbxHostEnvKeys,
-// which sbx needs itself, are passed as KEY=VALUE.
-func sbxCreateArgs(cfg RunConfig, spec *sbxSpec) ([]string, []string, error) {
+// sbxCreateArgs builds the `sbx create` arguments for spec, with primary as
+// the sandbox's primary path, and the environment of the sbx process. Every
+// agent env entry is passed as a bare -e KEY whose value sbx copies from its
+// own environment, so no value (a secret included) is ever on a command
+// line; only names in sbxHostEnvKeys, which sbx needs itself, are passed as
+// KEY=VALUE.
+func sbxCreateArgs(cfg RunConfig, spec *sbxSpec, primary string) ([]string, []string, error) {
 	args := []string{"create", "--name", spec.Name, "-t", spec.Image, "--pull", "missing", "--no-progress"}
 	cpus, mem, err := sbxResourceArgs(cfg.Resources)
 	if err != nil {
@@ -347,14 +387,29 @@ func sbxCreateArgs(cfg RunConfig, spec *sbxSpec) ([]string, []string, error) {
 		procEnv = append(procEnv, k+"="+v)
 	}
 
-	// The first workspace argument is the sandbox's primary workspace: the
-	// mount at the working directory when there is one.
-	mounts := orderSbxMounts(spec.Mounts, spec.Workdir)
-	args = append(args, "shell")
-	for _, m := range mounts {
+	// sbx mounts the first path, the primary one, read-write at its own host
+	// path; it cannot be read-only or mounted elsewhere.
+	args = append(args, "shell", primary)
+	for _, m := range spec.Mounts {
 		args = append(args, m.arg())
 	}
 	return args, procEnv, nil
+}
+
+// withoutSbxEnv returns env without the entries named names.
+func withoutSbxEnv(env []string, names ...string) []string {
+	out := env[:0:0]
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		drop := false
+		for _, n := range names {
+			drop = drop || k == n
+		}
+		if !drop {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // sbxBaseEnv is the part of the broker's environment the sbx CLI runs with:
@@ -372,19 +427,6 @@ func sbxBaseEnv() []string {
 		}
 	}
 	return env
-}
-
-// orderSbxMounts returns mounts with the one at workdir (if any) first.
-func orderSbxMounts(mounts []sbxMount, workdir string) []sbxMount {
-	out := make([]sbxMount, 0, len(mounts))
-	for _, m := range mounts {
-		if workdir != "" && m.Target == workdir {
-			out = append([]sbxMount{m}, out...)
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
 }
 
 // sbxResourceArgs returns the --cpus and --memory arguments for resources
@@ -480,30 +522,6 @@ func sbxHubHostPort(env []string) string {
 	return ""
 }
 
-// mountMasks mounts an empty tmpfs at each of masks inside the running
-// sandbox, as root, and checks that each is in place. The agent runs as a
-// non-root user and cannot remove them. A mask that cannot be mounted or
-// checked fails the start.
-func (r *DockerSandboxRuntime) mountMasks(ctx context.Context, name string, masks []string) error {
-	if len(masks) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, sbxMaskCheckTimeout)
-	defer cancel()
-	var script strings.Builder
-	script.WriteString("set -e")
-	for _, m := range masks {
-		q := shellQuote(m)
-		fmt.Fprintf(&script, "; mount -t tmpfs -o mode=0755 tmpfs %s", q)
-		// The mount table names the target exactly, as a tmpfs.
-		fmt.Fprintf(&script, "; awk -v t=%s '$2==t && $3==\"tmpfs\" {f=1} END {exit !f}' /proc/self/mounts", q)
-	}
-	if out, err := r.runSbx(ctx, nil, "exec", "-u", "root", name, "sh", "-c", script.String()); err != nil {
-		return sbxUnsupported("masking %s in the sandbox failed (%v: %s)", strings.Join(masks, ", "), err, strings.TrimSpace(out))
-	}
-	return nil
-}
-
 // cleanupFailedStart removes what a failed start may have left: the sandbox
 // and its record.
 func (r *DockerSandboxRuntime) cleanupFailedStart(name, runID string) {
@@ -532,6 +550,19 @@ func (r *DockerSandboxRuntime) runSbx(ctx context.Context, env []string, args ..
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+// runSbxStdin runs the sbx CLI with args and stdin, in the broker's
+// environment, and returns its combined output.
+func (r *DockerSandboxRuntime) runSbxStdin(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, r.Command, append([]string{"--no-input"}, args...)...)
+	cmd.Stdin = stdin
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// sbxNoNewPrivs prefixes a command the runtime runs in the sandbox as the
+// agent user, so that nothing it starts can gain privileges either.
+var sbxNoNewPrivs = []string{"setpriv", "--no-new-privs", "--"}
 
 // classifySbxError wraps a failed sbx call. A missing sbx CLI, and an sbx
 // that is not signed in, are runtime_unavailable; the rest are returned as
@@ -807,7 +838,8 @@ func (r *DockerSandboxRuntime) Attach(ctx context.Context, id string) error {
 	if err := r.requireRunning(ctx, id); err != nil {
 		return err
 	}
-	return runInteractiveCommand(r.Command, "exec", "-it", "-u", "scion", id, "tmux", "attach", "-t", "scion")
+	args := append([]string{"exec", "-it", "-u", "scion", id}, sbxNoNewPrivs...)
+	return runInteractiveCommand(r.Command, append(args, "tmux", "attach", "-t", "scion")...)
 }
 
 // ImageExists reports whether image is in sbx's own image store (sbx does
@@ -843,7 +875,7 @@ func (r *DockerSandboxRuntime) Exec(ctx context.Context, id string, cmd []string
 	if err := r.requireRunning(ctx, id); err != nil {
 		return "", err
 	}
-	args := append([]string{"exec", "-u", "scion", id}, cmd...)
+	args := append(append([]string{"exec", "-u", "scion", id}, sbxNoNewPrivs...), cmd...)
 	return r.runSbx(ctx, nil, args...)
 }
 
@@ -853,11 +885,8 @@ func (r *DockerSandboxRuntime) ExecWithStdin(ctx context.Context, id string, cmd
 	if err := r.requireRunning(ctx, id); err != nil {
 		return "", err
 	}
-	args := append([]string{"--no-input", "exec", "-i", "-u", "scion", id}, cmd...)
-	c := exec.CommandContext(ctx, r.Command, args...)
-	c.Stdin = stdin
-	out, err := c.CombinedOutput()
-	return string(out), err
+	args := append(append([]string{"exec", "-i", "-u", "scion", id}, sbxNoNewPrivs...), cmd...)
+	return r.runSbxStdin(ctx, stdin, args...)
 }
 
 // GetWorkspacePath returns the host path of the agent's workspace.

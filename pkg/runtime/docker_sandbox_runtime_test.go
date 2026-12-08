@@ -34,7 +34,7 @@ import (
 // each sandbox's status in a state file ("NAME STATUS" lines) that `ls
 // --json` prints.
 type mockSbx struct {
-	cli, log, env, state string
+	cli, log, env, state, stdin string
 }
 
 // newMockSbx writes the fake CLI. failOn, when set, is a subcommand that
@@ -47,6 +47,7 @@ func newMockSbx(t *testing.T, failOn string) *mockSbx {
 		log:   filepath.Join(dir, "calls.log"),
 		env:   filepath.Join(dir, "create.env"),
 		state: filepath.Join(dir, "state"),
+		stdin: filepath.Join(dir, "exec.stdin"),
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 [ "$1" = "--no-input" ] && shift
@@ -69,10 +70,13 @@ case "$1" in
     printf '['; sep=""
     while read n s; do printf '%%s{"name":"%%s","status":"%%s"}' "$sep" "$n" "$s"; sep=","; done < %[3]q
     printf ']\n' ;;
-  exec) echo "exec-output" ;;
+  exec)
+    [ "$2" = "-i" ] && cat > %[5]q
+    [ "$2 $3 $4" = "-i -u root" ] && echo "scion-sbx-ids 1000 1000"
+    echo "exec-output" ;;
 esac
 exit 0
-`, m.log, m.env, m.state, failOn)
+`, m.log, m.env, m.state, failOn, m.stdin)
 	if err := os.WriteFile(m.cli, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -147,12 +151,28 @@ func TestDockerSandboxRun_LaunchSequence(t *testing.T) {
 	create := callIndex(calls, "create ")
 	policy := callIndex(calls, "policy allow network --sandbox proj--agent1 localhost:8080")
 	run := callIndex(calls, "run -d --name proj--agent1")
+	prepare := callIndex(calls, "exec -i -u root proj--agent1 sh -c")
 	start := callIndex(calls, "exec -u root")
-	if create < 0 || policy < 0 || run < 0 || start < 0 {
+	if create < 0 || policy < 0 || run < 0 || prepare < 0 || start < 0 {
 		t.Fatalf("missing launch step in calls:\n%s", strings.Join(calls, "\n"))
 	}
-	if !(create < policy && policy < run && run < start) {
+	if !(create < policy && policy < run && run < prepare && prepare < start) {
 		t.Errorf("launch steps out of order:\n%s", strings.Join(calls, "\n"))
+	}
+	// The preparation script spans lines, so check the whole call log.
+	if log, _ := os.ReadFile(m.log); !strings.Contains(string(log), "find / -xdev -type f -perm /6000 -exec chmod ug-s {} +") {
+		t.Errorf("the sandbox is not confined before the agent starts:\n%s", log)
+	}
+	if !strings.Contains(calls[start], "setpriv --no-new-privs --bounding-set "+sbxAgentBoundingSet+" -- sciontool init") {
+		t.Errorf("sciontool init does not run confined: %s", calls[start])
+	}
+	realHome, err := filepath.EvalSymlinks(cfg.HomeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := filepath.Join(realHome, sbxPrimaryRel)
+	if fi, err := os.Stat(primary); err != nil || !fi.IsDir() {
+		t.Errorf("primary directory %s not created: %v", primary, err)
 	}
 	if !strings.Contains(calls[start], "sciontool init -- sh -c") || !strings.Contains(calls[start], "kill -TERM 1") {
 		t.Errorf("start call does not run sciontool init and stop the sandbox after it: %s", calls[start])
@@ -162,6 +182,9 @@ func TestDockerSandboxRun_LaunchSequence(t *testing.T) {
 	}
 	if !strings.Contains(calls[create], "-t example.com/scion/agent:latest") || !strings.Contains(calls[create], " shell ") {
 		t.Errorf("create call: %s", calls[create])
+	}
+	if !strings.Contains(calls[create], " shell "+primary+" ") {
+		t.Errorf("create call does not start its paths with the empty primary directory: %s", calls[create])
 	}
 	if !strings.Contains(calls[create], cfg.HomeDir+":/home/scion") {
 		t.Errorf("create call does not mount the agent home at /home/scion: %s", calls[create])
@@ -173,6 +196,12 @@ func TestDockerSandboxRun_LaunchSequence(t *testing.T) {
 		if strings.Contains(c, "s3cr3t-value") {
 			t.Fatalf("secret value on the sbx command line: %s", c)
 		}
+	}
+	if strings.Contains(calls[create], "SCION_HOST_UID") {
+		t.Errorf("create passes the broker's uid, which sbx exec -u would not match: %s", calls[create])
+	}
+	if !strings.Contains(calls[start], "SCION_HOST_UID=1000 SCION_HOST_GID=1000 setpriv") {
+		t.Errorf("sciontool init does not get the image's agent user ids: %s", calls[start])
 	}
 	if !strings.Contains(calls[create], "-e SECRET_TOKEN ") {
 		t.Errorf("create call does not pass SECRET_TOKEN by name: %s", calls[create])
@@ -362,7 +391,7 @@ func TestDockerSandboxGetLogs_RefusesALinkInTheHome(t *testing.T) {
 	}
 }
 
-func TestSbxCreateArgs_HostKeysInlineAndMountOrder(t *testing.T) {
+func TestSbxCreateArgs_HostKeysInlineAndPrimaryFirst(t *testing.T) {
 	t.Setenv("FROM_BROKER", "broker-value")
 	spec := &sbxSpec{
 		Name:    "sb",
@@ -375,12 +404,12 @@ func TestSbxCreateArgs_HostKeysInlineAndMountOrder(t *testing.T) {
 			{Source: "/h/cfg", Target: "/workspace/.scion", ReadOnly: true},
 		},
 	}
-	args, env, err := sbxCreateArgs(RunConfig{Resources: &api.ResourceSpec{Limits: api.ResourceList{CPU: "1.5", Memory: "256Mi"}}}, spec)
+	args, env, err := sbxCreateArgs(RunConfig{Resources: &api.ResourceSpec{Limits: api.ResourceList{CPU: "1.5", Memory: "256Mi"}}}, spec, "/h/home/.scion/sbx-primary")
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"-e HOME=/home/scion", "-e A ", "-e FROM_BROKER", "--cpus 2", "--memory 512m", "shell /h/ws:/workspace /h/home:/home/scion /h/cfg:/workspace/.scion:ro"} {
+	for _, want := range []string{"-e HOME=/home/scion", "-e A ", "-e FROM_BROKER", "--cpus 2", "--memory 512m", "shell /h/home/.scion/sbx-primary /h/home:/home/scion /h/ws:/workspace /h/cfg:/workspace/.scion:ro"} {
 		if !strings.Contains(joined+" ", want) {
 			t.Errorf("create args lack %q: %s", want, joined)
 		}
