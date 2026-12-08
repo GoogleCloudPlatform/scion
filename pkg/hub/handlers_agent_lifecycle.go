@@ -167,7 +167,6 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			}
 		}
 
-		oldPhase := agent.Phase
 		guardAgentPhaseTransition(agent, &status)
 		// Guard 0f applies to the agent's own reports only; a user or
 		// service with update access is not a container of some run.
@@ -177,8 +176,8 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			startLaunchGuarded = guardStartLaunchSelfReport(agent, &status, status.ReportRunID)
 			// Restart window: the store drops these fields on the locked
 			// row (store.RestartPreMint, store.RunlessAgentTokenReport);
-			// dropped here too, so the reservation reconcile below never
-			// acts on a phase the store will not write.
+			// dropped here too so an all-dropped report can return
+			// applied=false below without an unnecessary write.
 			restartWindowGuarded = guardRestartWindowReport(agent, &status, status)
 		}
 		// Guarded no-op: when a guard that owns the agent's status (Guard 0c,
@@ -217,22 +216,6 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			writeJSON(w, http.StatusOK, statusUpdateResult{Applied: false, Reason: statusUpdateReasonRestartWindow})
 			return
 		}
-		// Reconcile the max_agents_per_broker reservation against the phase
-		// this self-reported status update will actually persist (post-guard,
-		// since the guard may clear status.Phase on a regression or while
-		// suspended) — ptone/scion#1963.
-		//
-		// This runs before the store write. If a reincarnation is claimed
-		// between the read above and that write, the store's Guard 0b drops
-		// the phase, so a reservation can be released for a phase that is
-		// never persisted. The periodic quota reconciler corrects the drift,
-		// as it does for the deletion guard's equivalent window. A report of
-		// another run changes nothing (the store's run check), so it is
-		// skipped here too.
-		if !reportOfOtherRun(status.ReportRunID, agent.RunID) {
-			s.reconcileBrokerQuotaOnPhaseChange(ctx, agent, oldPhase, status.Phase)
-			s.reconcileProjectQuotaOnPhaseChange(ctx, agent, oldPhase, status.Phase)
-		}
 	}
 
 	// A reincarnation that starts after the read above must still win: the
@@ -247,6 +230,18 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	if err := s.store.UpdateAgentStatus(ctx, id, status); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
+	}
+	// Reconcile the max_agents_per_broker and max_agents_per_project
+	// reservations against the phase the store actually persisted on the
+	// locked row (ptone/scion#1963, ptone/scion#5788). If a store-level
+	// guard (Guard 0b reincarnation, Guard 0c delete hold, run check,
+	// restart window, sticky suspended/halted) dropped the phase,
+	// WrittenPhase is empty and reservations are left untouched.
+	if before != nil && result.WrittenPhase != "" && result.WrittenPhase != result.PriorPhase {
+		reconcileAgent := *before
+		reconcileAgent.RunID = result.RunID
+		s.reconcileBrokerQuotaAfterPhaseWrite(ctx, &reconcileAgent, result.PriorPhase, result.WrittenPhase)
+		s.reconcileProjectQuotaAfterPhaseWrite(ctx, &reconcileAgent, result.PriorPhase, result.WrittenPhase)
 	}
 	// A report moving the current run to limits_exceeded ends that run on
 	// its runtime (ptone/scion#7928).

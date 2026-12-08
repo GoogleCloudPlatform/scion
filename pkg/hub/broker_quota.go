@@ -508,26 +508,25 @@ func (s *Server) reportBrokerScopeConflict(site string, agent *store.Agent, held
 		"runtime_broker_id", agent.RuntimeBrokerID, "reservation_broker_id", heldBrokerID)
 }
 
-// reconcileBrokerQuotaOnPhaseChange updates agent's max_agents_per_broker
-// reservation to match an *observed* phase transition (heartbeat or agent
-// self-report status update) rather than an explicit lifecycle action. It is
-// the counterpart, for the "hub observes reality" paths, of the explicit
-// release/reserve calls in the lifecycle handlers (ptone/scion#1963).
+// reconcileBrokerQuotaAfterPhaseWrite updates agent's max_agents_per_broker
+// reservation to match an *observed* phase transition that has already been
+// persisted on the locked row (heartbeat, missing-container reconcile, or
+// agent self-report status update) rather than an explicit lifecycle action.
+// It is the counterpart, for the "hub observes reality" paths, of the explicit
+// release/reserve calls in the lifecycle handlers (ptone/scion#1963,
+// ptone/scion#5788).
 //
-//   - counted → not counted (e.g. the broker reports the container exited or
-//     crashed): release, unless a start owns the slot. The release is one
-//     conditional store write keyed on the run ID read with agent and on no
-//     start-kind claim being held (store.ReleaseReservationIfAgent), so a
-//     restart, or any start that claimed the agent or minted a run since the
-//     read, keeps its reservation; a stop-kind claim does not block it (a stop
-//     claim blocks every start). It is also skipped while a lifecycle
-//     operation for the agent runs on this replica. Countedness comes from
-//     the observed phase, not the stored row: the agent status self-report
-//     caller still runs before the phase is persisted, so
-//     reconcileBrokerQuotaOnPhaseChange omits NotCounted. Post-write callers
-//     (such as the broker heartbeat handler, ptone/scion#5788) use
-//     reconcileBrokerQuotaAfterPhaseWrite, which sets NotCounted on the
-//     locked row. A release skipped because a claim was held is completed by
+//   - counted → not counted (e.g. the broker or agent reports the container
+//     exited or crashed): release, unless a start owns the slot. The release
+//     is one conditional store write keyed on the run ID read with agent, no
+//     start-kind claim being held, and NotCounted on the locked row (with
+//     LegacyRunningGrace and CountPreDispatch) via
+//     store.ReleaseReservationIfAgent, so a restart, a start that claimed the
+//     agent or minted a run since the write, or a concurrent transition back
+//     to a counted phase on the same run ID never loses its slot; a stop-kind
+//     claim does not block it (a stop claim blocks every start). It is also
+//     skipped while a lifecycle operation for the agent runs on this replica.
+//     A release skipped because a claim was held is completed by
 //     releaseSlotIfIdle when the claim clears, or by the sweep.
 //   - not counted → counted (e.g. an operator or the runtime restarted the
 //     container out of band, and the hub only learns about it via heartbeat):
@@ -539,21 +538,7 @@ func (s *Server) reportBrokerScopeConflict(site string, agent *store.Agent, held
 // No-ops when oldPhase and newPhase agree on countedness (the overwhelmingly
 // common case — most heartbeats/status updates don't cross a counted
 // boundary), or when newPhase is empty (no phase change in this update).
-func (s *Server) reconcileBrokerQuotaOnPhaseChange(ctx context.Context, agent *store.Agent, oldPhase, newPhase string) {
-	s.reconcileBrokerQuotaOnPhaseChangeOpts(ctx, agent, oldPhase, newPhase, false)
-}
-
-// reconcileBrokerQuotaAfterPhaseWrite is reconcileBrokerQuotaOnPhaseChange
-// for callers that have already persisted newPhase (ptone/scion#5788). Because
-// the phase is already committed, the counted → not-counted release also
-// requires NotCounted on the locked row (with LegacyRunningGrace and
-// CountPreDispatch), so a concurrent transition back to a counted phase on the
-// same run ID never loses its slot.
 func (s *Server) reconcileBrokerQuotaAfterPhaseWrite(ctx context.Context, agent *store.Agent, oldPhase, newPhase string) {
-	s.reconcileBrokerQuotaOnPhaseChangeOpts(ctx, agent, oldPhase, newPhase, true)
-}
-
-func (s *Server) reconcileBrokerQuotaOnPhaseChangeOpts(ctx context.Context, agent *store.Agent, oldPhase, newPhase string, postWrite bool) {
 	if newPhase == "" || newPhase == oldPhase {
 		return
 	}
@@ -574,13 +559,11 @@ func (s *Server) reconcileBrokerQuotaOnPhaseChangeOpts(ctx context.Context, agen
 		return
 	}
 	cond := store.AgentReleaseCond{
-		ExpectedRunID:    agent.RunID,
-		NoStartKindClaim: true,
-	}
-	if postWrite {
-		cond.NotCounted = true
-		cond.LegacyRunningGrace = legacyRunningCreatedGrace
-		cond.CountPreDispatch = countPreDispatch
+		ExpectedRunID:      agent.RunID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   countPreDispatch,
 	}
 	_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
 }

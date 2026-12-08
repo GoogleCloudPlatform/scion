@@ -1683,8 +1683,8 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// them directly. Fall back to container-status derivation for
 			// backward compatibility with older brokers.
 			// ReportRunID lets the store drop a report of an older run
-			// (ptone/scion#4853); Result tells this handler whether the
-			// write halted the agent.
+			// (ptone/scion#4853); Result reports the locked-row prior and
+			// written phases, run ID, and whether the write halted the agent.
 			var statusResult store.AgentStatusResult
 			statusUpdate := store.AgentStatusUpdate{
 				ContainerStatus: agentHB.ContainerStatus,
@@ -1726,9 +1726,8 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// /start). Like the terminal case, suppress any phase change and any
 			// terminal activity (crashed, etc.) from the heartbeat. Only explicit
 			// start/stop lifecycle actions may leave the suspended phase. This is
-			// the handler-side fast path (keeping reconcileBrokerQuotaOnPhaseChange
-			// below from acting on the reported phase); UpdateAgentStatus repeats
-			// the check on the locked row (ptone/scion#8256).
+			// the handler-side fast path avoiding a phase update that
+			// UpdateAgentStatus would drop on the locked row (ptone/scion#8256).
 			agentSuspended := agent.Phase == string(state.PhaseSuspended)
 
 			// Reincarnation in flight is sticky like suspension (design §3.4
@@ -1749,11 +1748,10 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// is sticky the same way (design ptone/scion#2483 §2.1, P6.2 H3):
 			// the delete engine owns the status fields while its lease is live
 			// or while the row is held. ContainerStatus and the
-			// Heartbeat/LastSeen bump still apply. UpdateAgentStatus repeats
-			// this check inside its transaction, but suppressing the phase
-			// here is what keeps reconcileBrokerQuotaOnPhaseChange below from
-			// acting on the reported phase. (Soft-deleted rows never get here:
-			// GetAgentBySlug skips them.)
+			// Heartbeat/LastSeen bump still apply. Suppressing the phase here is
+			// the handler-side fast path avoiding a phase update that
+			// UpdateAgentStatus would drop on the locked row. (Soft-deleted rows
+			// never get here: GetAgentBySlug skips them.)
 			agentDeleting := deleteOwnsStatus(agent)
 			if agentDeleting {
 				statusUpdate.Message = ""

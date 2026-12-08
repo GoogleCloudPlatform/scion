@@ -263,28 +263,17 @@ func (s *Server) recordProjectReservationUnchecked(ctx context.Context, limitDef
 	return true, nil
 }
 
-// reconcileProjectQuotaOnPhaseChange keeps agent's max_agents_per_project
+// reconcileProjectQuotaAfterPhaseWrite keeps agent's max_agents_per_project
 // reservation in step with a phase change observed from the agent or its
-// broker, as reconcileBrokerQuotaOnPhaseChange does for the broker limit, and
-// is called beside it. Counted to not counted releases the reservation,
-// conditional on the run read and on no start-kind claim (a start in flight
-// keeps its slot), and is skipped while a lifecycle op runs on this replica.
+// broker after newPhase has been persisted on the locked row, mirroring
+// reconcileBrokerQuotaAfterPhaseWrite (ptone/scion#5788). Counted to not
+// counted releases the reservation conditional on the run read, no start-kind
+// claim, and NotCounted on the locked row (with LegacyRunningGrace and
+// CountPreDispatch), and is skipped while a lifecycle op runs on this replica.
 // Not counted to counted re-reserves best-effort with the cap check: the
 // container already runs, so a refusal is only logged, and the backfill
 // records it.
-func (s *Server) reconcileProjectQuotaOnPhaseChange(ctx context.Context, agent *store.Agent, oldPhase, newPhase string) {
-	s.reconcileProjectQuotaOnPhaseChangeOpts(ctx, agent, oldPhase, newPhase, false)
-}
-
-// reconcileProjectQuotaAfterPhaseWrite is reconcileProjectQuotaOnPhaseChange
-// for callers that have already persisted newPhase (ptone/scion#5788). It
-// mirrors reconcileBrokerQuotaAfterPhaseWrite, requiring NotCounted on the
-// locked row when releasing.
 func (s *Server) reconcileProjectQuotaAfterPhaseWrite(ctx context.Context, agent *store.Agent, oldPhase, newPhase string) {
-	s.reconcileProjectQuotaOnPhaseChangeOpts(ctx, agent, oldPhase, newPhase, true)
-}
-
-func (s *Server) reconcileProjectQuotaOnPhaseChangeOpts(ctx context.Context, agent *store.Agent, oldPhase, newPhase string, postWrite bool) {
 	if newPhase == "" || newPhase == oldPhase {
 		return
 	}
@@ -305,13 +294,11 @@ func (s *Server) reconcileProjectQuotaOnPhaseChangeOpts(ctx context.Context, age
 		return
 	}
 	cond := store.AgentReleaseCond{
-		ExpectedRunID:    agent.RunID,
-		NoStartKindClaim: true,
-	}
-	if postWrite {
-		cond.NotCounted = true
-		cond.LegacyRunningGrace = legacyRunningCreatedGrace
-		cond.CountPreDispatch = countPreDispatch
+		ExpectedRunID:      agent.RunID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   countPreDispatch,
 	}
 	_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 }

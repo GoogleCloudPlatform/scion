@@ -275,7 +275,7 @@ func TestHeartbeatQuotaReconcile_NotCountedGuardsPostWriteRace(t *testing.T) {
 // TestHeartbeatQuotaReconcile_NormalTransitions confirms that post-write
 // reconciliation still releases on counted -> not-counted, reserves on
 // not-counted -> counted, and releases when halt evidence upgrades a running
-// row with no explicit phase to PhaseHalted.
+// row reporting PhaseStopped to PhaseHalted.
 func TestHeartbeatQuotaReconcile_NormalTransitions(t *testing.T) {
 	t.Run("running-to-stopped-releases", func(t *testing.T) {
 		srv, s := testServer(t)
@@ -331,6 +331,160 @@ func TestHeartbeatQuotaReconcile_NormalTransitions(t *testing.T) {
 		})
 
 		assert.Equal(t, string(state.PhaseHalted), getAgent(t, s, ag.ID).Phase)
+		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
+		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
+	})
+}
+
+// TestHeartbeatQuotaReconcile_ConcurrentPhaseAndRunIDChange verifies that
+// handleBrokerHeartbeat passes the locked row's statusResult.PriorPhase and
+// statusResult.RunID (not the stale pre-read agent.Phase / agent.RunID) to
+// reconcile*QuotaAfterPhaseWrite: if a concurrent writer moves created ->
+// running with a new RunID between GetAgentBySlug and UpdateAgentStatus, a
+// run-less stopped heartbeat must still release both reservations.
+func TestHeartbeatQuotaReconcile_ConcurrentPhaseAndRunIDChange(t *testing.T) {
+	ctx := context.Background()
+	var broker *store.RuntimeBroker
+	var project *store.Project
+	var ag *store.Agent
+	var injected bool
+
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnUpdateAgentStatus: func(ctx context.Context, id string, status store.AgentStatusUpdate) error {
+				if !injected && ag != nil && id == ag.ID {
+					injected = true
+					require.NoError(t, inner.UpdateAgentStatus(ctx, id, store.AgentStatusUpdate{
+						Phase: string(state.PhaseRunning),
+					}))
+					_, err := inner.SetAgentRunID(ctx, id, "run-2", nil)
+					require.NoError(t, err)
+					reserveBrokerSlot(t, inner, broker, id)
+					reserveProjectSlotForHeartbeatTest(t, inner, project, ag)
+				}
+				return inner.UpdateAgentStatus(ctx, id, status)
+			},
+		}
+	})
+
+	broker, project = newQuotaTestBrokerAndProject(t, s, "hb-conc-phase-run")
+	ag = newHeartbeatQuotaAgent(t, s, broker, project, "hb-conc-phase-run", state.PhaseCreated, "", "run-1")
+
+	fault.Arm()
+	sendSingleAgentHeartbeat(t, srv, broker, project, brokerAgentHeartbeat{
+		Slug:            ag.Slug,
+		Phase:           string(state.PhaseStopped),
+		ContainerStatus: "exited",
+		RunID:           "",
+	})
+	require.True(t, injected, "UpdateAgentStatus hook must fire")
+
+	got, err := s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStopped), got.Phase)
+	assert.Equal(t, "run-2", got.RunID)
+	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID),
+		"broker reservation must be released using locked-row PriorPhase and RunID")
+	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID),
+		"project reservation must be released using locked-row PriorPhase and RunID")
+}
+
+// TestAgentStatusUpdate_QuotaReconcile pins S-F1 for ptone/scion#5788:
+// POST /api/v1/agents/{id}/status must reconcile broker and project quota
+// post-write from result.{PriorPhase,WrittenPhase,RunID} with NotCounted: true.
+func TestAgentStatusUpdate_QuotaReconcile(t *testing.T) {
+	t.Run("reincarnation-drops-phase-keeps-reservations", func(t *testing.T) {
+		ctx := context.Background()
+		var injected bool
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpdateAgentStatus: func(ctx context.Context, id string, status store.AgentStatusUpdate) error {
+					if !injected {
+						injected = true
+						cur, err := inner.GetAgent(ctx, id)
+						require.NoError(t, err)
+						cur.ReincarnationState = store.ReincarnationStateStopping
+						require.NoError(t, inner.UpdateAgent(ctx, cur))
+					}
+					return inner.UpdateAgentStatus(ctx, id, status)
+				},
+			}
+		})
+
+		broker, project := newQuotaTestBrokerAndProject(t, s, "ag-stat-reinc")
+		ag := newHeartbeatQuotaAgent(t, s, broker, project, "ag-stat-reinc", state.PhaseRunning, "", "")
+		reserveBrokerSlot(t, s, broker, ag.ID)
+		reserveProjectSlotForHeartbeatTest(t, s, project, ag)
+		require.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
+		require.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
+
+		fault.Arm()
+		rec := postAgentStatusAsAgent(t, srv, ag, `{"phase":"stopped","containerStatus":"exited"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, injected, "UpdateAgentStatus hook must fire")
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase, "Guard 0b must drop phase change")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID),
+			"broker reservation must stay active when Guard 0b drops self-report phase change")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID),
+			"project reservation must stay active when Guard 0b drops self-report phase change")
+	})
+
+	t.Run("not-counted-guards-post-write-race", func(t *testing.T) {
+		ctx := context.Background()
+		var raced bool
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnReleaseReservationIfAgent: func(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error) {
+					if !raced {
+						raced = true
+						require.NoError(t, inner.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
+							Phase: string(state.PhaseRunning),
+						}))
+					}
+					return inner.ReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
+				},
+			}
+		})
+
+		broker, project := newQuotaTestBrokerAndProject(t, s, "ag-stat-race")
+		ag := newHeartbeatQuotaAgent(t, s, broker, project, "ag-stat-race", state.PhaseRunning, "", "")
+		reserveBrokerSlot(t, s, broker, ag.ID)
+		reserveProjectSlotForHeartbeatTest(t, s, project, ag)
+
+		fault.Arm()
+		rec := postAgentStatusAsAgent(t, srv, ag, `{"phase":"stopped","containerStatus":"exited"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, raced, "ReleaseReservationIfAgent hook must fire")
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID),
+			"NotCounted must protect running row's broker reservation")
+		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID),
+			"NotCounted must protect running row's project reservation")
+	})
+
+	t.Run("normal-running-to-stopped-releases", func(t *testing.T) {
+		srv, s := testServer(t)
+		broker, project := newQuotaTestBrokerAndProject(t, s, "ag-stat-stop")
+		ag := newHeartbeatQuotaAgent(t, s, broker, project, "ag-stat-stop", state.PhaseRunning, "", "")
+		reserveBrokerSlot(t, s, broker, ag.ID)
+		reserveProjectSlotForHeartbeatTest(t, s, project, ag)
+
+		rec := postAgentStatusAsAgent(t, srv, ag, `{"phase":"stopped","containerStatus":"exited"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		assert.Equal(t, string(state.PhaseStopped), getAgent(t, s, ag.ID).Phase)
 		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
 		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
 	})

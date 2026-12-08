@@ -28,15 +28,6 @@ import (
 // agent halted by the platform (ptone/scion#4853).
 const NotificationStatusHalted = "HALTED"
 
-// reportOfOtherRun reports whether a status report from run reportRunID is
-// about a run other than the agent's current run rowRunID. The store then
-// applies nothing of it but the last-seen time (AgentStatusUpdate.ReportRunID),
-// so the handlers skip their own phase-driven side effects for it too. A
-// report without a run (an older broker or token) is not one.
-func reportOfOtherRun(reportRunID, rowRunID string) bool {
-	return reportRunID != "" && reportRunID != rowRunID
-}
-
 // haltedDispatchTimeout bounds one halt's notifications and hooks: well
 // above a subscriber agent's 30s delivery retry and the hooks' own
 // timeouts, so only a stuck store or delivery hits it.

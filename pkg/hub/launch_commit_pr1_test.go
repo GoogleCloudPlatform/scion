@@ -1500,8 +1500,8 @@ func TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace(t *testing.T) {
 						}))
 						cur, gerr := inner.GetAgent(hctx, ag1.ID)
 						require.NoError(t, gerr)
-						srv.reconcileBrokerQuotaOnPhaseChange(hctx, cur, string(state.PhaseStopped), string(state.PhaseRunning))
-						srv.reconcileProjectQuotaOnPhaseChange(hctx, cur, string(state.PhaseStopped), string(state.PhaseRunning))
+						srv.reconcileBrokerQuotaAfterPhaseWrite(hctx, cur, string(state.PhaseStopped), string(state.PhaseRunning))
+						srv.reconcileProjectQuotaAfterPhaseWrite(hctx, cur, string(state.PhaseStopped), string(state.PhaseRunning))
 					}
 					return err
 				},

@@ -276,7 +276,7 @@ func TestProjectQuota_ObservedExitFreesSlot(t *testing.T) {
 		srv, s := testServer(t)
 		broker, project := newQuotaTestBrokerAndProject(t, s, "pq-oe-back")
 		a := newCreatorAgent(t, s, broker, project, "pq-oe-back", state.PhaseStopped, tid("user-a"))
-		srv.reconcileProjectQuotaOnPhaseChange(context.Background(), a, string(state.PhaseStopped), string(state.PhaseRunning))
+		srv.reconcileProjectQuotaAfterPhaseWrite(context.Background(), a, string(state.PhaseStopped), string(state.PhaseRunning))
 		assert.True(t, hasProjectRow(t, s, a.ID), "an observed start is recorded")
 	})
 }
@@ -312,13 +312,17 @@ func TestProjectQuota_StoppedReportOfOldRunKeepsSlot(t *testing.T) {
 	_, err := s.SetAgentRunID(ctx, a.ID, "run-new", nil)
 	require.NoError(t, err)
 
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseStopped),
+	}))
+
 	stale := *a
 	stale.RunID = "run-old"
-	srv.reconcileProjectQuotaOnPhaseChange(ctx, &stale, string(state.PhaseRunning), string(state.PhaseStopped))
+	srv.reconcileProjectQuotaAfterPhaseWrite(ctx, &stale, string(state.PhaseRunning), string(state.PhaseStopped))
 	assert.True(t, hasProjectRow(t, s, a.ID), "a report read with another run releases nothing")
 
 	cur := getAgent(t, s, a.ID)
-	srv.reconcileProjectQuotaOnPhaseChange(ctx, cur, string(state.PhaseRunning), string(state.PhaseStopped))
+	srv.reconcileProjectQuotaAfterPhaseWrite(ctx, cur, string(state.PhaseRunning), string(state.PhaseStopped))
 	assert.False(t, hasProjectRow(t, s, a.ID), "control: the same report with the row's run releases it")
 }
 
