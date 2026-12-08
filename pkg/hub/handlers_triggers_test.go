@@ -4413,7 +4413,7 @@ func decodeRevisionConflictDetails(t *testing.T, body []byte) (string, int64, bo
 // two name-only PATCHes carrying the same If-Match result in 200 for the first
 // and 409 revision_conflict with currentRevision for the second.
 func TestTriggersRevision_AC2_TwoNameOnlyUpdatesSameIfMatch(t *testing.T) {
-	f := newTriggersTestFixture(t)
+	f := setupTriggersTestFixture(t)
 	ep := f.createEndpoint(t, f.ownerAuth, "ac2-ep")
 
 	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
@@ -4454,7 +4454,7 @@ func TestTriggersRevision_AC2_TwoNameOnlyUpdatesSameIfMatch(t *testing.T) {
 // authorizationRevision is unchanged on name-only edits and bumped on
 // dispatch-relevant edits.
 func TestTriggersRevision_AC4_ETagAndAuthzLineage(t *testing.T) {
-	f := newTriggersTestFixture(t)
+	f := setupTriggersTestFixture(t)
 	ep := f.createEndpoint(t, f.ownerAuth, "ac4-ep")
 
 	// Create -> ETag "1", revision 1, authz 1.
@@ -4522,7 +4522,7 @@ func TestTriggersRevision_AC4_ETagAndAuthzLineage(t *testing.T) {
 // row after the handler's initial read, 409 revision_conflict reports
 // currentRevision from a post-rollback re-read, never the stale pre-tx value.
 func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
-	f := newTriggersTestFixture(t)
+	f := setupTriggersTestFixture(t)
 	ctx := context.Background()
 	ep := f.createEndpoint(t, f.ownerAuth, "r6-ep")
 
@@ -4586,7 +4586,7 @@ func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
 // subsequent web edit and form-detach PATCHes carrying expectedRevision=revision
 // both return 200, while sending authorizationRevision returns 409.
 func TestTriggersRevision_AC10_CLIEditThenWebEditAndFormDetach(t *testing.T) {
-	f := newTriggersTestFixture(t)
+	f := setupTriggersTestFixture(t)
 	ep := f.createEndpoint(t, f.ownerAuth, "ac10-ep")
 
 	// Create trigger with a match.form preset -> revision 1, authz 1.
