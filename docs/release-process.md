@@ -348,7 +348,7 @@ published to Homebrew.
 
 ### Immutable releases
 
-The repository is meant to run with GitHub **release immutability** (Settings > General >
+The repository runs with GitHub **release immutability** (Settings > General >
 Releases > Enable release immutability; an organization policy can also enable it). It applies to
 every release published after it is enabled, nightlies included. Once a release is published,
 its tag cannot move and its assets cannot be added, replaced or removed. A release can still be
@@ -379,7 +379,8 @@ and only then does `publish-release` publish it. Consequences:
   preview snapshot for it. Before tagging an old commit (a patch release on an old line, or a
   promotion of an old preview), check that `.github/workflows/build-release.yml` at that commit
   has the `publish-release` job; if not, cherry-pick the draft flow onto the release branch
-  first.
+  first. `promote-stable.sh` requires the newest preview tag to be the branch head, so cut a new
+  preview there with `bump-preview.sh` before promoting.
 
 ### Downgrade floor guard
 
