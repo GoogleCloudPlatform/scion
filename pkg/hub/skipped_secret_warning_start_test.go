@@ -458,9 +458,11 @@ func TestSkippedSecretWarning_DispatchAgentRestartVerb(t *testing.T) {
 // round trip, not that race.
 type swOwnerNode struct {
 	*HTTPAgentDispatcher
-	s   store.Store
-	bus *ChannelEventPublisher
-	t   *testing.T
+	s                       store.Store
+	bus                     *ChannelEventPublisher
+	t                       *testing.T
+	runningBeforeRowSettles time.Duration
+	ownerDone               chan struct{}
 }
 
 func (o *swOwnerNode) publishWhenRowDone(ctx context.Context, a *store.Agent) {
@@ -486,7 +488,20 @@ func (o *swOwnerNode) publishWhenRowDone(ctx context.Context, a *store.Agent) {
 func (o *swOwnerNode) DispatchAgentStartWithOptions(ctx context.Context, a *store.Agent, task string, resume bool, opts StartDispatchOptions) (*StartDispatchResult, error) {
 	res, err := o.HTTPAgentDispatcher.DispatchAgentStartWithOptions(ctx, a, task, resume, opts)
 	if err == nil {
-		o.publishWhenRowDone(ctx, a)
+		if o.runningBeforeRowSettles > 0 {
+			// Simulate the agent reporting running before the owner returns
+			// from DispatchAgentStartWithOptions and settles the dispatch row
+			// (ptone/scion#6837).
+			running := *a
+			running.Phase = string(state.PhaseRunning)
+			o.bus.PublishAgentStatus(context.Background(), &running)
+			time.Sleep(o.runningBeforeRowSettles)
+			if o.ownerDone != nil {
+				defer close(o.ownerDone)
+			}
+		} else {
+			o.publishWhenRowDone(ctx, a)
+		}
 	}
 	return res, err
 }
@@ -517,6 +532,7 @@ type swCrossNode struct {
 	reqFB, ownerFB   *swFaultBackend
 	reqLog, ownerLog *swLog
 	ownerClient      *mockRuntimeBrokerClient
+	ownerNode        *swOwnerNode
 }
 
 func newSWCrossNode(t *testing.T, f *swFixture) *swCrossNode {
@@ -542,7 +558,8 @@ func newSWCrossNode(t *testing.T, f *swFixture) *swCrossNode {
 	od.SetHubID(f.hubID)
 	c.ownerFB = newFB()
 	od.SetSecretBackend(c.ownerFB)
-	owner.SetDispatcher(&swOwnerNode{HTTPAgentDispatcher: od, s: f.store, bus: bus, t: t})
+	c.ownerNode = &swOwnerNode{HTTPAgentDispatcher: od, s: f.store, bus: bus, t: t}
+	owner.SetDispatcher(c.ownerNode)
 	owner.execDispatch = owner.executeDispatch
 	owner.deliverMsg = owner.deliverMessage
 
@@ -599,6 +616,81 @@ func TestSkippedSecretWarning_CrossNode(t *testing.T) {
 			assertNoSWLeak(t, rec.Body.Bytes(), f.logs, c.reqLog, c.ownerLog)
 		})
 	}
+}
+
+// Regression test for ptone/scion#6837: on a cross-node synchronous start, the
+// agent can report running before the owner node settles the dispatch row with
+// its warnings. The requester waits briefly (bounded) so warnings are included
+// when the row settles in time, and falls back gracefully without failing start
+// or changing the response shape when the settle bound expires.
+func TestSkippedSecretWarning_CrossNodeRunningBeforeRowSettles(t *testing.T) {
+	t.Run("settles_within_bound", func(t *testing.T) {
+		origGrace := lifecycleResultSettleGrace
+		origPoll := lifecycleResultSettlePollInterval
+		lifecycleResultSettleGrace = 2 * time.Second
+		lifecycleResultSettlePollInterval = 20 * time.Millisecond
+		t.Cleanup(func() {
+			lifecycleResultSettleGrace = origGrace
+			lifecycleResultSettlePollInterval = origPoll
+		})
+
+		f := newSWFixture(t, "sw-xn-race-hit", swOptions{})
+		c := newSWCrossNode(t, f)
+		c.ownerNode.runningBeforeRowSettles = 60 * time.Millisecond
+
+		rec := f.lifecycle(t, f.owner, "start", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, c.ownerClient.startCalled)
+
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		assert.Equal(t, f.agent.ID, payload["id"], "start response shape must keep top-level agent id")
+		assert.Equal(t, "running", payload["phase"], "start response shape must keep top-level phase")
+		assert.Equal(t, []string{swWarning(swItemA+" (project)", "started")}, lifecycleWarnings(t, rec.Body.Bytes()),
+			"owner warnings must reach the requester when the row settles within the bound")
+	})
+
+	t.Run("timeout_is_graceful", func(t *testing.T) {
+		origGrace := lifecycleResultSettleGrace
+		origPoll := lifecycleResultSettlePollInterval
+		lifecycleResultSettleGrace = 30 * time.Millisecond
+		lifecycleResultSettlePollInterval = 10 * time.Millisecond
+		t.Cleanup(func() {
+			lifecycleResultSettleGrace = origGrace
+			lifecycleResultSettlePollInterval = origPoll
+		})
+
+		f := newSWFixture(t, "sw-xn-race-timeout", swOptions{})
+		c := newSWCrossNode(t, f)
+		c.ownerNode.runningBeforeRowSettles = 150 * time.Millisecond
+		c.ownerNode.ownerDone = make(chan struct{})
+		t.Cleanup(func() {
+			select {
+			case <-c.ownerNode.ownerDone:
+			case <-time.After(2 * time.Second):
+				return
+			}
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				out, err := f.store.HasOutstandingBrokerDispatch(context.Background(), f.agent.RuntimeBrokerID, f.agent.ID)
+				if err != nil || !out {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+
+		rec := f.lifecycle(t, f.owner, "start", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, c.ownerClient.startCalled)
+
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		assert.Equal(t, f.agent.ID, payload["id"], "start response shape must remain unchanged on settle timeout")
+		assert.Equal(t, "running", payload["phase"], "start response shape must remain unchanged on settle timeout")
+		assert.Empty(t, lifecycleWarnings(t, rec.Body.Bytes()),
+			"when the row does not settle within the bound, start still succeeds with no warnings")
+	})
 }
 
 // Test 6 (response classes): a not-found item and a missing result each

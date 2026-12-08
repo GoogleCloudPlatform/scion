@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -453,4 +454,151 @@ func TestWaitForLifecycleOutcome_RowReadCtxErrorReturnsCtxErr(t *testing.T) {
 		assert.ErrorIs(t, err, context.Canceled)
 		assert.NotErrorIs(t, err, ErrDispatchFailed)
 	})
+}
+
+// =========================================================================
+// waitForLifecycleResult tests (ptone/scion#6837)
+// =========================================================================
+
+type syncDispatchStore struct {
+	*fakeDispatchStore
+	mu sync.RWMutex
+}
+
+func newSyncDispatchStore(rows map[string]*store.BrokerDispatch) *syncDispatchStore {
+	return &syncDispatchStore{fakeDispatchStore: &fakeDispatchStore{dispatches: rows}}
+}
+
+func (s *syncDispatchStore) GetBrokerDispatch(_ context.Context, id string) (*store.BrokerDispatch, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d, ok := s.dispatches[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := *d
+	return &cp, nil
+}
+
+func (s *syncDispatchStore) setRow(id string, d *store.BrokerDispatch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dispatches[id] = d
+}
+
+func setLifecycleResultSettleTimings(t *testing.T, grace, poll time.Duration) {
+	t.Helper()
+	origGrace := lifecycleResultSettleGrace
+	origPoll := lifecycleResultSettlePollInterval
+	lifecycleResultSettleGrace = grace
+	lifecycleResultSettlePollInterval = poll
+	t.Cleanup(func() {
+		lifecycleResultSettleGrace = origGrace
+		lifecycleResultSettlePollInterval = origPoll
+	})
+}
+
+func TestWaitForLifecycleResult_AlreadyDone(t *testing.T) {
+	setLifecycleResultSettleTimings(t, 30*time.Second, 10*time.Second)
+	want := LifecycleDispatchResult{
+		Warnings:        []string{"secret A skipped"},
+		ContainerStatus: "running",
+	}
+	st := newSyncDispatchStore(map[string]*store.BrokerDispatch{
+		"d-1": {ID: "d-1", State: store.DispatchStateDone, Result: marshalLifecycleResult(want)},
+	})
+
+	start := time.Now()
+	got := waitForLifecycleResult(context.Background(), make(chan Event), st, "d-1")
+	assert.Equal(t, want, got)
+	assert.Less(t, time.Since(start), time.Second, "already-settled row should return immediately")
+}
+
+func TestWaitForLifecycleResult_SettlesViaDoneEvent(t *testing.T) {
+	setLifecycleResultSettleTimings(t, 5*time.Second, 2*time.Second)
+	want := LifecycleDispatchResult{
+		Warnings:        []string{"owner warning"},
+		ContainerStatus: "running",
+	}
+	st := newSyncDispatchStore(map[string]*store.BrokerDispatch{
+		"d-1": {ID: "d-1", State: store.DispatchStateInProgress},
+	})
+	ch := make(chan Event, 4)
+
+	go func() {
+		// Unrelated status events should be ignored without aborting the wait.
+		sendStatus(ch, "running", "", nil)
+		time.Sleep(25 * time.Millisecond)
+		st.setRow("d-1", &store.BrokerDispatch{
+			ID:     "d-1",
+			State:  store.DispatchStateDone,
+			Result: marshalLifecycleResult(want),
+		})
+		ch <- Event{Subject: "broker.dispatch.d-1.done"}
+	}()
+
+	got := waitForLifecycleResult(context.Background(), ch, st, "d-1")
+	assert.Equal(t, want, got)
+}
+
+func TestWaitForLifecycleResult_SettlesViaPollWhenEventMissed(t *testing.T) {
+	setLifecycleResultSettleTimings(t, 2*time.Second, 15*time.Millisecond)
+	want := LifecycleDispatchResult{Warnings: []string{"polled warning"}}
+	st := newSyncDispatchStore(map[string]*store.BrokerDispatch{
+		"d-1": {ID: "d-1", State: store.DispatchStateInProgress},
+	})
+	ch := make(chan Event, 4)
+
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		st.setRow("d-1", &store.BrokerDispatch{
+			ID:     "d-1",
+			State:  store.DispatchStateDone,
+			Result: marshalLifecycleResult(want),
+		})
+	}()
+
+	got := waitForLifecycleResult(context.Background(), ch, st, "d-1")
+	assert.Equal(t, want, got)
+}
+
+func TestWaitForLifecycleResult_GraceExpires(t *testing.T) {
+	setLifecycleResultSettleTimings(t, 40*time.Millisecond, 10*time.Millisecond)
+	st := newSyncDispatchStore(map[string]*store.BrokerDispatch{
+		"d-1": {ID: "d-1", State: store.DispatchStateInProgress},
+	})
+
+	start := time.Now()
+	got := waitForLifecycleResult(context.Background(), make(chan Event), st, "d-1")
+	assert.Equal(t, LifecycleDispatchResult{}, got)
+	assert.Less(t, time.Since(start), time.Second, "must return promptly after grace expires")
+}
+
+func TestWaitForLifecycleResult_ContextCanceled(t *testing.T) {
+	setLifecycleResultSettleTimings(t, 30*time.Second, 10*time.Second)
+	st := newSyncDispatchStore(map[string]*store.BrokerDispatch{
+		"d-1": {ID: "d-1", State: store.DispatchStateInProgress},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	got := waitForLifecycleResult(ctx, make(chan Event), st, "d-1")
+	assert.Equal(t, LifecycleDispatchResult{}, got)
+	assert.Less(t, time.Since(start), time.Second, "must respect context cancellation without waiting out grace")
+}
+
+func TestWaitForLifecycleResult_FailedRowReturnsImmediately(t *testing.T) {
+	setLifecycleResultSettleTimings(t, 30*time.Second, 10*time.Second)
+	st := newSyncDispatchStore(map[string]*store.BrokerDispatch{
+		"d-1": {ID: "d-1", State: store.DispatchStateFailed, Error: "boom"},
+	})
+
+	start := time.Now()
+	got := waitForLifecycleResult(context.Background(), make(chan Event), st, "d-1")
+	assert.Equal(t, LifecycleDispatchResult{}, got)
+	assert.Less(t, time.Since(start), time.Second, "terminal failed row should return immediately")
 }
