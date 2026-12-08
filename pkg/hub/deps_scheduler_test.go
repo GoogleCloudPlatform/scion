@@ -555,15 +555,15 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			},
 		},
 		{
-			name: "getScheduledEventOutput_nil_server_forwarder",
+			name: "getScheduledEventOutput_nil_server",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				nilSrv.getScheduledEventOutput(w, r, "proj-1", "evt-1")
+				nilSrv.schedSvc().getScheduledEventOutput(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "getScheduledEventOutput_uninitialized_server_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.getScheduledEventOutput(w, r, "proj-1", "evt-1")
+				uninitSrv.schedSvc().getScheduledEventOutput(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
@@ -583,9 +583,9 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			},
 		},
 		{
-			name: "loadScheduledEventForProject_nil_server_forwarder",
+			name: "loadScheduledEventForProject_nil_server",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				evt, ok := nilSrv.loadScheduledEventForProject(w, r, "proj-1", "evt-1")
+				evt, ok := nilSrv.schedSvc().loadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
 			},
@@ -593,7 +593,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "loadScheduledEventForProject_uninitialized_server_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				evt, ok := uninitSrv.loadScheduledEventForProject(w, r, "proj-1", "evt-1")
+				evt, ok := uninitSrv.schedSvc().loadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
 			},

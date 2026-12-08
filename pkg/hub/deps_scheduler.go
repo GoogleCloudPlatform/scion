@@ -274,14 +274,6 @@ func (s *Server) supportedScheduledEventTypes() string {
 	return s.schedSvc().supportedScheduledEventTypes()
 }
 
-func (s *Server) getScheduledEventOutput(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
-	s.schedSvc().getScheduledEventOutput(w, r, projectID, eventID)
-}
-
-func (s *Server) loadScheduledEventForProject(w http.ResponseWriter, r *http.Request, projectID, eventID string) (*store.ScheduledEvent, bool) {
-	return s.schedSvc().loadScheduledEventForProject(w, r, projectID, eventID)
-}
-
 func (s *Server) loadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
 	return s.schedSvc().loadScheduleForProject(w, r, projectID, scheduleID)
 }
