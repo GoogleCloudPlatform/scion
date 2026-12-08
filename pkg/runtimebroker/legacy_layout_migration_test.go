@@ -91,6 +91,9 @@ func TestLegacyLayoutMigration_FindAgentAndStopSucceed(t *testing.T) {
 	mgr := &filteringMockManager{}
 	mgr.agents = []api.AgentInfo{legacyEntry(agentName, "cid-legacy", legacyScionDir)}
 	srv, _ := newScopeTestServer(t, mgr)
+	// newScopeTestServer isolates HOME to a fresh temp dir; point it back at
+	// the migrated HOME so the broker sees its own ~/.scion/projects layout.
+	t.Setenv("HOME", home)
 
 	stopReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentName+"/stop?projectId="+projectID, nil)
 	stopRec := httptest.NewRecorder()

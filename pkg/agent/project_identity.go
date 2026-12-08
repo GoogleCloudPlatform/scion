@@ -15,6 +15,8 @@
 package agent
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
 // This file holds the one rule every project-scoped operation uses to
@@ -75,8 +78,41 @@ func ScionEntry(path string) string {
 	return filepath.Join(abs, config.DotScion)
 }
 
+// readProjectIDStrict reads <entry>/project-id without following symlinks on
+// entry itself or symlinks escaping entry. It distinguishes a missing
+// directory/file (exists=false, err=nil) from a present valid project-id
+// (exists=true, err=nil) and a present unreadable/invalid/escaping project-id
+// (exists=true, err!=nil).
+func readProjectIDStrict(entry string) (id string, exists bool, err error) {
+	if entry == "" {
+		return "", false, nil
+	}
+	info, lerr := os.Lstat(entry)
+	if lerr != nil || !info.IsDir() {
+		return "", false, nil
+	}
+	root, rerr := os.OpenRoot(entry)
+	if rerr != nil {
+		return "", false, nil
+	}
+	defer func() { _ = root.Close() }()
+	data, rerr := root.ReadFile(projectkeys.ProjectIDFile)
+	if rerr != nil {
+		if errors.Is(rerr, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", true, rerr
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if verr := config.ValidateProjectID(trimmed); verr != nil {
+		return "", true, verr
+	}
+	return trimmed, true, nil
+}
+
 // ProjectIDAtPath returns the project identity recorded at path, or "".
-// For a .scion directory it is the project-id file. For a local-backend
+// For a .scion directory it is the project-id file (read without following
+// symlinks on .scion or symlinks escaping .scion). For a local-backend
 // hub-managed project workspace (~/.scion/projects/<slug>) without a .scion
 // directory, it is the broker-private record in ~/.scion/broker-workspaces/<slug>.
 // If path is a project's external config dir, which has no project-id file,
@@ -89,10 +125,12 @@ func ProjectIDAtPath(path string) string {
 	if entry == "" {
 		return ""
 	}
-	info, err := os.Stat(entry)
-	if err == nil && info.IsDir() {
-		id, _ := config.ReadProjectID(entry)
-		return id
+	if info, err := os.Lstat(entry); err == nil && info.IsDir() {
+		id, exists, rerr := readProjectIDStrict(entry)
+		if exists && rerr == nil {
+			return id
+		}
+		return ""
 	}
 	if id, ok := config.BrokerWorkspaceProjectID(path); ok {
 		return id
@@ -106,15 +144,40 @@ func ProjectIDAtPath(path string) string {
 // ~/.scion/project-configs/<slug>__<short-id>/.scion, whose name encodes the
 // project ID (non-git linked projects record that dir as the agent's project
 // path). A projectID outside the project ID format never matches.
+//
+// When a project-id file or broker-workspace record is present at path, it is
+// authoritative: a mismatch or an unreadable/invalid project-id file never
+// falls through to short-ID matching.
 func PathIdentifiesAs(path, projectID string) bool {
 	if path == "" || config.ValidateProjectID(projectID) != nil {
 		return false
 	}
-	if ProjectIDAtPath(path) == projectID {
-		return true
+	entry := ScionEntry(path)
+	if id, exists, err := readProjectIDStrict(entry); err != nil {
+		return false
+	} else if exists {
+		return id == projectID
 	}
-	short, ok := ExternalConfigShortID(path)
-	return ok && short == (config.ProjectMarker{ProjectID: projectID}).ShortUUID()
+	if id, ok := config.BrokerWorkspaceProjectID(path); ok {
+		return id == projectID
+	}
+	slug, short, ok := externalConfigDirParts(path)
+	if !ok || short != (config.ProjectMarker{ProjectID: projectID}).ShortUUID() {
+		return false
+	}
+	// If a sibling hub-managed workspace or broker-workspace record exists
+	// for this slug and records a different project ID, refuse the short-ID
+	// match (two distinct projects can share an 8-character short ID prefix).
+	if globalDir, err := config.GetGlobalDir(); err == nil {
+		wsPath := filepath.Join(globalDir, config.ProjectsDir, slug)
+		if recID, ok := config.BrokerWorkspaceProjectID(wsPath); ok && recID != projectID {
+			return false
+		}
+		if projID, exists, err := readProjectIDStrict(filepath.Join(wsPath, config.DotScion)); err != nil || (exists && projID != projectID) {
+			return false
+		}
+	}
+	return true
 }
 
 // ExternalConfigShortID returns the short project ID encoded in path if path
@@ -125,28 +188,101 @@ func PathIdentifiesAs(path, projectID string) bool {
 // ~/.scion/grove-configs/<name> -> ../project-configs/<name>, while the
 // legacy root itself stays a real directory) still identifies as this
 // project's external config dir.
+//
+// The resolved directory must be a real directory strictly inside
+// <globalDir>/project-configs (no symlinks below project-configs), have a
+// canonical <slug>__<short-id> name, and contain scion external-config
+// structure (agents/, settings.yaml, templates/, or project-id).
 func ExternalConfigShortID(path string) (string, bool) {
+	_, short, ok := externalConfigDirParts(path)
+	return short, ok
+}
+
+func externalConfigDirParts(path string) (slug, short string, ok bool) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	abs = projectkeys.ResolvePathForCompare(abs)
 	if filepath.Base(abs) != config.DotScion {
-		return "", false
+		return "", "", false
 	}
 	globalDir, err := config.GetGlobalDir()
 	if err != nil {
-		return "", false
+		return "", "", false
+	}
+	configsDir := filepath.Join(globalDir, config.ProjectConfigsDir)
+	within, err := pathcanon.Within(configsDir, abs)
+	if err != nil || !within {
+		return "", "", false
 	}
 	projectDir := filepath.Dir(abs)
 	parent := filepath.Dir(projectDir)
-	if !projectkeys.ResolvedPathEqual(parent, filepath.Join(globalDir, config.ProjectConfigsDir)) {
-		return "", false
+	if !projectkeys.ResolvedPathEqual(parent, configsDir) {
+		return "", "", false
+	}
+	// Both <slug>__<short-id> and its .scion child must be real directories,
+	// not symlinks below project-configs.
+	if info, err := os.Lstat(projectDir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", "", false
+	}
+	if info, err := os.Lstat(abs); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", "", false
 	}
 	name := filepath.Base(projectDir)
 	i := strings.LastIndex(name, "__")
 	if i <= 0 || i+2 >= len(name) {
-		return "", false
+		return "", "", false
 	}
-	return name[i+2:], true
+	slug, short = name[:i], name[i+2:]
+	if slug == "." || strings.Contains(slug, "..") || strings.ContainsAny(slug, "/\\\x00") {
+		return "", "", false
+	}
+	if !isValidShortID(short) {
+		return "", "", false
+	}
+	if !hasExternalConfigContent(abs) {
+		return "", "", false
+	}
+	return slug, short, true
+}
+
+// isValidShortID reports whether s matches the grammar of ProjectMarker.ShortUUID
+// for a valid project ID: 1 to 8 ASCII letters or digits.
+func isValidShortID(s string) bool {
+	if len(s) == 0 || len(s) > 8 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
+// hasExternalConfigContent reports whether scionDir contains at least one
+// expected scion external-config entry (agents/, templates/, settings.yaml, or
+// project-id), checked through os.Root so symlinks escaping scionDir are not
+// accepted.
+func hasExternalConfigContent(scionDir string) bool {
+	root, err := os.OpenRoot(scionDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	for _, dirName := range []string{"agents", "templates"} {
+		if info, err := root.Lstat(dirName); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+			return true
+		}
+	}
+	for _, fileName := range []string{"settings.yaml", projectkeys.ProjectIDFile} {
+		if info, err := root.Lstat(fileName); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
