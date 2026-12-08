@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -633,7 +634,7 @@ func handleAskCallback(
 	actionID string,
 	log *slog.Logger,
 ) {
-	parts := strings.SplitN(actionID, ":", 3)
+	parts := strings.SplitN(actionID, ":", 4)
 	if len(parts) < 3 {
 		log.Warn("Malformed ask callback action_id", "action_id", actionID)
 		return
@@ -659,11 +660,18 @@ func handleAskCallback(
 		}
 		log.Info("Ask-user dismissed", "request_id", requestID, "user", callback.User.ID)
 
-	default:
-		if strings.HasPrefix(action, "opt:") {
-			// Choice option: ask:opt:<requestID> with action value
-			handleAskOption(ctx, client, store, deliverInbound, callback, requestID, log)
+	case "opt":
+		// Choice option: ask:opt:<requestID>:<index> (or legacy ask:opt:<requestID>)
+		choiceIdx := -1
+		if len(parts) == 4 {
+			idx, err := strconv.Atoi(parts[3])
+			if err != nil || idx < 0 {
+				log.Warn("Invalid index in ask:opt callback", "action_id", actionID, "error", err)
+				return
+			}
+			choiceIdx = idx
 		}
+		handleAskOption(ctx, client, store, deliverInbound, callback, requestID, choiceIdx, log)
 	}
 }
 
@@ -674,6 +682,7 @@ func handleAskOption(
 	deliverInbound func(topic string, msg *messages.StructuredMessage) *hubError,
 	callback slackapi.InteractionCallback,
 	requestID string,
+	choiceIdx int,
 	log *slog.Logger,
 ) {
 	pending, err := store.GetPendingAskUser(ctx, requestID)
@@ -688,8 +697,27 @@ func handleAskOption(
 		return
 	}
 
-	action := callback.ActionCallback.BlockActions[0]
-	choice := action.Value
+	var choice string
+	if choiceIdx >= 0 {
+		if len(pending.Choices) > 0 {
+			if choiceIdx >= len(pending.Choices) {
+				log.Warn("Choice index out of range", "request_id", requestID, "index", choiceIdx, "choices", len(pending.Choices))
+				return
+			}
+			choice = pending.Choices[choiceIdx]
+		} else if len(callback.ActionCallback.BlockActions) > 0 {
+			choice = callback.ActionCallback.BlockActions[0].Value
+		} else {
+			log.Warn("Missing block action for ask option", "request_id", requestID)
+			return
+		}
+	} else {
+		if len(callback.ActionCallback.BlockActions) == 0 {
+			log.Warn("Missing block action for ask option", "request_id", requestID)
+			return
+		}
+		choice = callback.ActionCallback.BlockActions[0].Value
+	}
 
 	if deliverInbound != nil {
 		// The response is sent as the linked user.

@@ -570,6 +570,7 @@ func (b *SlackBroker) Publish(ctx context.Context, topic string, msg *messages.S
 					ChannelID: channelID,
 					AgentSlug: senderSlug,
 					ProjectID: projectID,
+					Choices:   inputNeededChoices(msg),
 					ExpiresAt: time.Now().Add(15 * time.Minute),
 				}
 				if err := store.CreatePendingAskUser(ctx, pending); err != nil {
