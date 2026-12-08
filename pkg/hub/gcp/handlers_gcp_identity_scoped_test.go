@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -25,7 +25,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,24 +42,24 @@ import (
 // have produced a plausible-looking 200 for a question the client did not ask.
 
 func TestGCPSA_TopLevel_ListByProjectScope(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	mine, hub := seedListMix(t, ctx, s, owner, project)
+	mine, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := topLevelSAEmails(t, srv, owner,
+	emails := topLevelSAEmails(t, deps, svc, owner,
 		fmt.Sprintf("scope=project&scopeId=%s", project.ID))
 	require.ElementsMatch(t, []string{mine}, emails,
 		"scope=project must return only that project's SAs; hub-scoped %q leaked", hub)
 }
 
 func TestGCPSA_TopLevel_ListByProjectScope_IncludeHubScoped(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	mine, hub := seedListMix(t, ctx, s, owner, project)
+	mine, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := topLevelSAEmails(t, srv, owner,
+	emails := topLevelSAEmails(t, deps, svc, owner,
 		fmt.Sprintf("scope=project&scopeId=%s&includeHubScoped=true", project.ID))
 	require.ElementsMatch(t, []string{mine, hub}, emails,
 		"the union must add hub-scoped SAs without reaching other projects")
@@ -66,12 +69,12 @@ func TestGCPSA_TopLevel_ListByProjectScope_IncludeHubScoped(t *testing.T) {
 // assertion that matters is the negative half: no project-scoped account
 // appears, so hub scope is a real filter and not a synonym for "everything".
 func TestGCPSA_TopLevel_ListByHubScope_NoScopeIDRequired(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	_, hub := seedListMix(t, ctx, s, owner, project)
+	_, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := topLevelSAEmails(t, srv, owner, "scope=hub")
+	emails := topLevelSAEmails(t, deps, svc, owner, "scope=hub")
 	require.ElementsMatch(t, []string{hub}, emails,
 		"scope=hub must return hub-scoped SAs and only those")
 }
@@ -82,12 +85,12 @@ func TestGCPSA_TopLevel_ListByHubScope_NoScopeIDRequired(t *testing.T) {
 // read+list at hub scope to every user. P5's picker depends on it, so a change
 // that narrows it should fail here rather than surface as an empty dropdown.
 func TestGCPSA_TopLevel_ListByHubScope_HubMemberCanList(t *testing.T) {
-	srv, s, owner, member, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, member, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	_, hub := seedListMix(t, ctx, s, owner, project)
+	_, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := topLevelSAEmails(t, srv, member, "scope=hub")
+	emails := topLevelSAEmails(t, deps, svc, member, "scope=hub")
 	require.ElementsMatch(t, []string{hub}, emails,
 		"an ordinary hub member must be able to list hub-scoped SAs")
 }
@@ -95,10 +98,10 @@ func TestGCPSA_TopLevel_ListByHubScope_HubMemberCanList(t *testing.T) {
 // Validation. Grouped because the shared property is what matters: each of
 // these is refused rather than repaired.
 func TestGCPSA_TopLevel_ScopeValidation(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	seedListMix(t, ctx, s, owner, project)
+	seedT4aListMix(t, ctx, s, owner, project)
 
 	cases := []struct {
 		name  string
@@ -148,7 +151,7 @@ func TestGCPSA_TopLevel_ScopeValidation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := doRequestAsUser(t, srv, owner, http.MethodGet,
+			rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet,
 				"/api/v1/gcp-service-accounts?"+tc.query, nil)
 			require.Equal(t, http.StatusBadRequest, rec.Code,
 				"%s: %s (got %s)", tc.name, tc.why, rec.Body.String())
@@ -160,10 +163,10 @@ func TestGCPSA_TopLevel_ScopeValidation(t *testing.T) {
 // invisible to the caller otherwise, and a typo'd project ID reading as "this
 // project has no service accounts" is the kind of answer that gets believed.
 func TestGCPSA_TopLevel_UnknownProjectIs404(t *testing.T) {
-	srv, _, owner, _, _, _ := setupGCPAuthzTest(t)
+	deps, svc, _, owner, _, _, _ := newT4aAuthzTest(t)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodGet,
-		"/api/v1/gcp-service-accounts?scope=project&scopeId="+tid("project-does-not-exist"), nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet,
+		"/api/v1/gcp-service-accounts?scope=project&scopeId="+hubtestutil.TID("project-does-not-exist"), nil)
 	require.Equal(t, http.StatusNotFound, rec.Code,
 		"unknown project should 404, not return an empty list; got: %s", rec.Body.String())
 }
@@ -174,20 +177,20 @@ func TestGCPSA_TopLevel_UnknownProjectIs404(t *testing.T) {
 // have diverged: the nested route requires project ActionManage, so this one
 // must deny an ordinary member too.
 func TestGCPSA_TopLevel_CreateProjectScope_MatchesNestedAuthz(t *testing.T) {
-	srv, _, owner, member, _, project := setupGCPAuthzTest(t)
+	deps, svc, _, owner, member, _, project := newT4aAuthzTest(t)
 
 	body := map[string]any{
 		"email":     "new-sa@p.iam.gserviceaccount.com",
 		"projectId": "gcp-proj",
 	}
 
-	rec := doRequestAsUser(t, srv, member, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodPost,
 		fmt.Sprintf("/api/v1/gcp-service-accounts?scope=project&scopeId=%s", project.ID), body)
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"a project member must not create a project-scoped SA here, same as the nested route; got: %s",
 		rec.Body.String())
 
-	rec = doRequestAsUser(t, srv, owner, http.MethodPost,
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodPost,
 		fmt.Sprintf("/api/v1/gcp-service-accounts?scope=project&scopeId=%s", project.ID), body)
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"a project owner should be able to create through the top-level route; got: %s",
@@ -195,7 +198,7 @@ func TestGCPSA_TopLevel_CreateProjectScope_MatchesNestedAuthz(t *testing.T) {
 
 	// And it lands at project scope, not somewhere the scope parameter implied
 	// but the handler ignored.
-	emails := topLevelSAEmails(t, srv, owner, fmt.Sprintf("scope=project&scopeId=%s", project.ID))
+	emails := topLevelSAEmails(t, deps, svc, owner, fmt.Sprintf("scope=project&scopeId=%s", project.ID))
 	require.Contains(t, emails, "new-sa@p.iam.gserviceaccount.com")
 }
 
@@ -205,9 +208,9 @@ func TestGCPSA_TopLevel_CreateProjectScope_MatchesNestedAuthz(t *testing.T) {
 // members (BYO registration), guarded at assignment by mode coupling + actAs.
 
 func TestGCPSA_TopLevel_MethodNotAllowed(t *testing.T) {
-	srv, _, owner, _, _, _ := setupGCPAuthzTest(t)
+	deps, svc, _, owner, _, _, _ := newT4aAuthzTest(t)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, "/api/v1/gcp-service-accounts?scope=hub", nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete, "/api/v1/gcp-service-accounts?scope=hub", nil)
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code, rec.Body.String())
 }
 
@@ -215,22 +218,17 @@ func TestGCPSA_TopLevel_MethodNotAllowed(t *testing.T) {
 // Hub-scope mint tests
 // ============================================================================
 
-// setupHubMintTest creates a test server with minting configured, an admin user
-// (super-admin role binding, so gcp_service_account.create is granted), and a
-// regular hub member who should be denied.
-func setupHubMintTest(t *testing.T) (*Server, store.Store, *mockGCPServiceAccountAdmin, *store.User, *store.User) {
+// setupHubMintTest creates a D5=C test service with minting configured, an admin
+// user (super-admin role binding, so gcp_service_account.create is granted), and
+// a regular hub member who should be denied.
+func setupHubMintTest(t *testing.T) (*fakeDeps, *Service, store.Store, *t4aMockGCPAdmin, *store.User, *store.User) {
 	t.Helper()
 
-	srv, s := testServer(t)
-	mock := &mockGCPServiceAccountAdmin{}
-	srv.SetGCPServiceAccountAdmin(mock)
-	srv.SetGCPProjectID("test-hub-project")
-	srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"})
-
+	deps, svc, s, mock, _ := newT4aTestWithMinting(t)
 	ctx := context.Background()
 
 	admin := &store.User{
-		ID:          tid("user-hub-admin"),
+		ID:          hubtestutil.TID("user-hub-admin"),
 		Email:       "hub-admin@test.com",
 		DisplayName: "Hub Admin",
 		Role:        store.UserRoleMember,
@@ -238,7 +236,7 @@ func setupHubMintTest(t *testing.T) (*Server, store.Store, *mockGCPServiceAccoun
 		Created:     time.Now(),
 	}
 	member := &store.User{
-		ID:          tid("user-hub-member"),
+		ID:          hubtestutil.TID("user-hub-member"),
 		Email:       "hub-member@test.com",
 		DisplayName: "Hub Member",
 		Role:        store.UserRoleMember,
@@ -247,19 +245,19 @@ func setupHubMintTest(t *testing.T) (*Server, store.Store, *mockGCPServiceAccoun
 	}
 	for _, u := range []*store.User{admin, member} {
 		require.NoError(t, s.CreateUser(ctx, u))
-		ensureHubMembership(ctx, s, u.ID)
+		ensureGCPHubMember(t, s, u.ID)
 	}
 
 	// Grant super-admin to the admin user so gcp_service_account.create is available.
-	grantSuperAdminRole(t, s, admin.ID)
+	grantT4aSuperAdmin(t, s, admin.ID)
 
-	return srv, s, mock, admin, member
+	return deps, svc, s, mock, admin, member
 }
 
 func TestGCPSA_HubMint_Success(t *testing.T) {
-	srv, _, mock, admin, _ := setupHubMintTest(t)
+	deps, svc, _, mock, admin, _ := setupHubMintTest(t)
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
 
@@ -276,64 +274,64 @@ func TestGCPSA_HubMint_Success(t *testing.T) {
 }
 
 func TestGCPSA_HubMint_AuthorizationDenied(t *testing.T) {
-	srv, _, _, _, member := setupHubMintTest(t)
+	deps, svc, _, _, _, member := setupHubMintTest(t)
 
-	rec := doRequestAsUser(t, srv, member, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"non-admin hub member must be denied; got: %s", rec.Body.String())
 }
 
 func TestGCPSA_HubMint_PerHubQuota(t *testing.T) {
-	srv, _, _, admin, _ := setupHubMintTest(t)
-	srv.config.GCPMintCapPerHub = 2
+	deps, svc, _, _, admin, _ := setupHubMintTest(t)
+	deps.config.GCPMintCapPerHub = 2
 
 	// Mint first two — should succeed
 	for i := 0; i < 2; i++ {
-		rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+		rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 			"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 		require.Equal(t, http.StatusCreated, rec.Code, "mint %d: %s", i+1, rec.Body.String())
 	}
 
 	// Third mint should be rejected
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 	require.Equal(t, http.StatusConflict, rec.Code, "expected per-hub cap enforcement: %s", rec.Body.String())
 
-	var errResp ErrorResponse
+	var errResp apierr.ErrorResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
 	assert.Contains(t, errResp.Error.Message, "per-hub mint limit")
 }
 
 func TestGCPSA_HubMint_GlobalQuota(t *testing.T) {
-	srv, _, _, admin, _ := setupHubMintTest(t)
-	srv.config.GCPMintCapGlobal = 2
+	deps, svc, _, _, admin, _ := setupHubMintTest(t)
+	deps.config.GCPMintCapGlobal = 2
 
 	// Mint two at hub scope — should succeed
 	for i := 0; i < 2; i++ {
-		rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+		rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 			"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 		require.Equal(t, http.StatusCreated, rec.Code, "mint %d: %s", i+1, rec.Body.String())
 	}
 
 	// Third mint should hit global cap
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 	require.Equal(t, http.StatusConflict, rec.Code, "expected global cap enforcement: %s", rec.Body.String())
 
-	var errResp ErrorResponse
+	var errResp apierr.ErrorResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
 	assert.Contains(t, errResp.Error.Message, "global mint limit")
 }
 
 func TestGCPSA_HubMint_NotConfigured(t *testing.T) {
-	srv, s, _, _, _ := setupHubMintTest(t)
+	deps, svc, s, _, _, _ := setupHubMintTest(t)
 	// Remove the IAM admin to simulate minting not configured
-	srv.SetGCPServiceAccountAdmin(nil)
+	deps.iamAdmin = nil
 
 	ctx := context.Background()
 	admin := &store.User{
-		ID:          tid("user-hub-admin-noconfig"),
+		ID:          hubtestutil.TID("user-hub-admin-noconfig"),
 		Email:       "admin-noconfig@test.com",
 		DisplayName: "Admin NoConfig",
 		Role:        store.UserRoleMember,
@@ -341,43 +339,43 @@ func TestGCPSA_HubMint_NotConfigured(t *testing.T) {
 		Created:     time.Now(),
 	}
 	require.NoError(t, s.CreateUser(ctx, admin))
-	ensureHubMembership(ctx, s, admin.ID)
-	grantSuperAdminRole(t, s, admin.ID)
+	ensureGCPHubMember(t, s, admin.ID)
+	grantT4aSuperAdmin(t, s, admin.ID)
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code,
 		"minting not configured should return 503: %s", rec.Body.String())
 }
 
 func TestGCPSA_HubMint_ProjectScopeViaFlatRoute(t *testing.T) {
-	srv, _, _, admin, _ := setupHubMintTest(t)
+	deps, svc, _, _, admin, _ := setupHubMintTest(t)
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=project&scopeId=some-project", map[string]string{})
 	require.Equal(t, http.StatusBadRequest, rec.Code,
 		"project-scope via flat mint route should be refused: %s", rec.Body.String())
 
-	var errResp ErrorResponse
+	var errResp apierr.ErrorResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
 	assert.Contains(t, errResp.Error.Message, "use /api/v1/projects/{id}/gcp-service-accounts/mint")
 }
 
 func TestGCPSA_HubMint_MethodNotAllowed(t *testing.T) {
-	srv, _, _, admin, _ := setupHubMintTest(t)
+	deps, svc, _, _, admin, _ := setupHubMintTest(t)
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodGet,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodGet,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", nil)
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code, rec.Body.String())
 }
 
 func TestGCPSA_HubScopeList_IncludesMintQuota(t *testing.T) {
-	srv, s, _, admin, _ := setupHubMintTest(t)
+	deps, svc, s, _, admin, _ := setupHubMintTest(t)
 	ctx := context.Background()
 
 	// Seed a managed hub-scoped SA to see non-zero quota
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, &store.GCPServiceAccount{
-		ID:        tid("sa-hub-managed"),
+		ID:        hubtestutil.TID("sa-hub-managed"),
 		Scope:     store.ScopeHub,
 		ScopeID:   "test-hub-id",
 		Email:     "managed@test-hub-project.iam.gserviceaccount.com",
@@ -387,10 +385,10 @@ func TestGCPSA_HubScopeList_IncludesMintQuota(t *testing.T) {
 		Managed:   true,
 	}))
 
-	srv.config.GCPMintCapPerHub = 5
-	srv.config.GCPMintCapGlobal = 10
+	deps.config.GCPMintCapPerHub = 5
+	deps.config.GCPMintCapGlobal = 10
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodGet,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodGet,
 		"/api/v1/gcp-service-accounts?scope=hub", nil)
 	require.Equal(t, http.StatusOK, rec.Code, "list failed: %s", rec.Body.String())
 
@@ -407,17 +405,17 @@ func TestGCPSA_HubScopeList_IncludesMintQuota(t *testing.T) {
 }
 
 func TestGCPSA_HubMint_CreatePermissionDenied_NamesRole(t *testing.T) {
-	srv, _, mock, admin, _ := setupHubMintTest(t)
+	deps, svc, _, mock, admin, _ := setupHubMintTest(t)
 	mock.createErr = fmt.Errorf("creating service account: %w", &googleapi.Error{
 		Code:    http.StatusForbidden,
 		Message: "Permission 'iam.serviceAccounts.create' denied on resource (or it may not exist).",
 	})
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 	require.Equal(t, http.StatusBadGateway, rec.Code, "body: %s", rec.Body.String())
 
-	var errResp ErrorResponse
+	var errResp apierr.ErrorResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
 	assert.Contains(t, errResp.Error.Message, "the hub's own GCP service account")
 	assert.Contains(t, errResp.Error.Message, "roles/iam.serviceAccountAdmin on project test-hub-project")
@@ -442,13 +440,13 @@ func TestGCPSA_HubMint_StoreCreateFailure_CleansUpCloudSA(t *testing.T) {
 			name:       "generic store write failure triggers cleanup",
 			storeErr:   errors.New("simulated store write failure"),
 			wantStatus: http.StatusInternalServerError,
-			wantCode:   ErrCodeInternalError,
+			wantCode:   apierr.ErrCodeInternalError,
 		},
 		{
 			name:           "already exists store failure triggers cleanup and returns conflict",
 			storeErr:       store.ErrAlreadyExists,
 			wantStatus:     http.StatusConflict,
-			wantCode:       ErrCodeConflict,
+			wantCode:       apierr.ErrCodeConflict,
 			wantMsgContain: "already exists",
 		},
 		{
@@ -456,37 +454,32 @@ func TestGCPSA_HubMint_StoreCreateFailure_CleansUpCloudSA(t *testing.T) {
 			storeErr:   errors.New("simulated store write failure"),
 			deleteErr:  errors.New("simulated GCP delete failure"),
 			wantStatus: http.StatusInternalServerError,
-			wantCode:   ErrCodeInternalError,
+			wantCode:   apierr.ErrCodeInternalError,
 		},
 		{
 			name:           "already exists error preserved even when cleanup fails",
 			storeErr:       store.ErrAlreadyExists,
 			deleteErr:      errors.New("simulated GCP delete failure"),
 			wantStatus:     http.StatusConflict,
-			wantCode:       ErrCodeConflict,
+			wantCode:       apierr.ErrCodeConflict,
 			wantMsgContain: "already exists",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
-				return &hubstorefakes.HookStore{
-					Store: inner,
-					Fault: f,
-					OnCreateGCPServiceAccount: func(_ context.Context, _ *store.GCPServiceAccount) error {
-						return tc.storeErr
-					},
+			fault := &hubtestutil.StoreFaultSwitch{}
+			deps, svc, s, mock, _ := newT4aTestWithMinting(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+				h.Fault = fault
+				h.OnCreateGCPServiceAccount = func(_ context.Context, _ *store.GCPServiceAccount) error {
+					return tc.storeErr
 				}
-			})
-			mock := &mockGCPServiceAccountAdmin{deleteErr: tc.deleteErr}
-			srv.SetGCPServiceAccountAdmin(mock)
-			srv.SetGCPProjectID("test-hub-project")
-			srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"})
+			}))
+			mock.deleteErr = tc.deleteErr
 
 			ctx := context.Background()
 			admin := &store.User{
-				ID:          tid("user-hub-admin-cleanup"),
+				ID:          hubtestutil.TID("user-hub-admin-cleanup"),
 				Email:       "hub-admin-cleanup@test.com",
 				DisplayName: "Hub Admin Cleanup",
 				Role:        store.UserRoleMember,
@@ -494,17 +487,17 @@ func TestGCPSA_HubMint_StoreCreateFailure_CleansUpCloudSA(t *testing.T) {
 				Created:     time.Now(),
 			}
 			require.NoError(t, s.CreateUser(ctx, admin))
-			ensureHubMembership(ctx, s, admin.ID)
-			grantSuperAdminRole(t, s, admin.ID)
+			ensureGCPHubMember(t, s, admin.ID)
+			grantT4aSuperAdmin(t, s, admin.ID)
 
 			fault.Arm()
 
-			rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+			rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 				"/api/v1/gcp-service-accounts/mint?scope=hub", map[string]string{})
 
 			require.Equal(t, tc.wantStatus, rec.Code, "body: %s", rec.Body.String())
 
-			var errResp ErrorResponse
+			var errResp apierr.ErrorResponse
 			require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
 			assert.Equal(t, tc.wantCode, errResp.Error.Code)
 			if tc.wantMsgContain != "" {

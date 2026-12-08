@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -24,6 +24,10 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -52,12 +56,12 @@ func decodeSAWithCaps(t *testing.T, body []byte) GCPServiceAccountWithCapabiliti
 // creator on purpose -- the creator would pass through the owner short-circuit
 // in CheckAccess and prove nothing about hub scope.
 func TestGCPSA_FlatByID_Get_HubScoped(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-hub", "hubwide@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger"))
 
-	rec := doRequestAsUser(t, srv, member, http.MethodGet, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodGet, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"a hub member must be able to read a hub-scoped SA without naming a project; got: %s",
 		rec.Body.String())
@@ -79,17 +83,17 @@ func TestGCPSA_FlatByID_Get_HubScoped(t *testing.T) {
 // oracle: it takes no project, so a caller who knows nothing can probe any ID
 // and learn which ones are real.
 func TestGCPSA_FlatByID_Get_ProjectScopedIs404NotForbidden(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-project", "proj@p.iam.gserviceaccount.com",
 		store.ScopeProject, project.ID, owner.ID)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodGet, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusNotFound, rec.Code,
 		"a project-scoped SA has a nested address and must not gain a second, project-free "+
 			"one; got: %s", rec.Body.String())
 
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet,
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet,
 		"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+sa.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"the same user reading the same account nested must still succeed -- otherwise the "+
@@ -98,12 +102,12 @@ func TestGCPSA_FlatByID_Get_ProjectScopedIs404NotForbidden(t *testing.T) {
 
 // A 404 must not be reachable by way of having deleted the thing first.
 func TestGCPSA_FlatByID_Delete_ProjectScopedIs404AndDoesNotDelete(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-project-del", "projdel@p.iam.gserviceaccount.com",
 		store.ScopeProject, project.ID, owner.ID)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	require.True(t, saExists(t, s, sa.ID),
 		"the refusal must happen before the delete, not be reported after it")
@@ -114,12 +118,12 @@ func TestGCPSA_FlatByID_Delete_ProjectScopedIs404AndDoesNotDelete(t *testing.T) 
 // user-scoped account has ever had, since one is not reachable from any
 // project and the nested route therefore always 404'd it.
 func TestGCPSA_FlatByID_Get_UserScoped_CreatorCanRead(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-user", "mine@p.iam.gserviceaccount.com",
 		store.ScopeUser, member.ID, member.ID)
 
-	rec := doRequestAsUser(t, srv, member, http.MethodGet, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodGet, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"the creator of a user-scoped SA must be able to read it; got: %s", rec.Body.String())
 	require.Equal(t, store.ScopeUser, decodeSAWithCaps(t, rec.Body.Bytes()).Scope)
@@ -136,12 +140,12 @@ func TestGCPSA_FlatByID_Get_UserScoped_CreatorCanRead(t *testing.T) {
 // way. If the ruling comes back the other way, only the status changes -- do
 // not also relax who may read.
 func TestGCPSA_FlatByID_Get_UserScoped_OtherUserIs404NotForbidden(t *testing.T) {
-	srv, s, owner, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, owner, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-user-other", "theirs@p.iam.gserviceaccount.com",
 		store.ScopeUser, member.ID, member.ID)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodGet, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusNotFound, rec.Code,
 		"another user's user-scoped SA must not be confirmed to exist; got: %s", rec.Body.String())
 }
@@ -168,17 +172,17 @@ func TestGCPSA_FlatByID_Get_UserScoped_OtherUserIs404NotForbidden(t *testing.T) 
 // of hub-scoped creation narrowed it, then 404 is the newly correct answer and
 // this test should be updated to say so, with the reason.
 func TestGCPSA_FlatByID_DisclosureRule_HubIs403_UserIs404(t *testing.T) {
-	srv, s, owner, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, owner, member, _, _ := newT4aAuthzTest(t)
 
 	hubSA := mkSA(t, s, "sa-rule-hub", "rulehub@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger-rule"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger-rule"))
 	userSA := mkSA(t, s, "sa-rule-user", "ruleuser@p.iam.gserviceaccount.com",
 		store.ScopeUser, member.ID, member.ID)
 
 	// Same caller, same action, both denied by policy -- only the disclosure
 	// answer differs.
-	hubRec := doRequestAsUser(t, srv, owner, http.MethodDelete, flatSAPath+hubSA.ID, nil)
-	userRec := doRequestAsUser(t, srv, owner, http.MethodDelete, flatSAPath+userSA.ID, nil)
+	hubRec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete, flatSAPath+hubSA.ID, nil)
+	userRec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete, flatSAPath+userSA.ID, nil)
 
 	// THE DIVERGENCE IS THE SUBJECT, asserted before either specific code. For
 	// a REASONED refusal the disclosure answer tracks establishability, so these
@@ -220,20 +224,20 @@ func TestGCPSA_FlatByID_DisclosureRule_HubIs403_UserIs404(t *testing.T) {
 // defect. Both callers below are identified, which is why this test is
 // unaffected by that fix and still means what it meant.
 func TestGCPSA_Nested_StillRenders403AfterVerdictSplit(t *testing.T) {
-	srv, s, owner, member, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, member, _, project := newT4aAuthzTest(t)
 
 	projSA := mkSA(t, s, "sa-nested-403", "n403@p.iam.gserviceaccount.com",
 		store.ScopeProject, project.ID, owner.ID)
 	hubSA := mkSA(t, s, "sa-nested-403-hub", "n403hub@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger-nested"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger-nested"))
 
-	rec := doRequestAsUser(t, srv, member, http.MethodDelete,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodDelete,
 		"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+projSA.ID, nil)
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"project-scoped nested delete by a non-owner member must still be 403; got: %s",
 		rec.Body.String())
 
-	rec = doRequestAsUser(t, srv, member, http.MethodDelete,
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodDelete,
 		"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+hubSA.ID, nil)
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"hub-scoped nested delete by a plain member must still be 403; got: %s", rec.Body.String())
@@ -248,26 +252,26 @@ func TestGCPSA_Nested_StillRenders403AfterVerdictSplit(t *testing.T) {
 // visible produces a button that 403s on click, and for hub-scoped accounts
 // that caller is the common case rather than the edge one.
 func TestGCPSA_FlatByID_Get_CapabilitiesReflectAuthorityNotExistence(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-caps", "caps@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger-caps"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger-caps"))
 
-	rec := doRequestAsUser(t, srv, member, http.MethodGet, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodGet, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	got := decodeSAWithCaps(t, rec.Body.Bytes())
 	require.NotNil(t, got.Cap,
 		"the detail response must carry capabilities; without them a client has nothing to "+
 			"render affordances from except existence")
-	require.Contains(t, got.Cap.Actions, string(ActionRead))
-	require.NotContains(t, got.Cap.Actions, string(ActionDelete),
+	require.Contains(t, got.Cap.Actions, string(authzkernel.ActionRead))
+	require.NotContains(t, got.Cap.Actions, string(authzkernel.ActionDelete),
 		"a plain hub member can read a hub-scoped SA but must not be told they can delete it")
 
 	// And the capability is not merely advisory: the operation it withholds is
 	// actually refused. A capabilities list that disagrees with the endpoint is
 	// worse than none, because clients trust it.
-	rec = doRequestAsUser(t, srv, member, http.MethodDelete, flatSAPath+sa.ID, nil)
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodDelete, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"the withheld capability must match the endpoint's answer; got: %s", rec.Body.String())
 	require.True(t, saExists(t, s, sa.ID))
@@ -283,12 +287,12 @@ func TestGCPSA_FlatByID_Get_CapabilitiesReflectAuthorityNotExistence(t *testing.
 // exposure and becomes history -- but it should still pass, and the reason it
 // passes should still be the owner grant.
 func TestGCPSA_FlatByID_Delete_HubScoped_CreatorCan(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-hub-mine", "minehub@p.iam.gserviceaccount.com",
 		store.ScopeHub, "hub-instance-1", member.ID)
 
-	rec := doRequestAsUser(t, srv, member, http.MethodDelete, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodDelete, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"the creator of a hub-scoped SA can delete it -- non-admin, hub-wide credential; got: %s",
 		rec.Body.String())
@@ -299,18 +303,18 @@ func TestGCPSA_FlatByID_Delete_HubScoped_CreatorCan(t *testing.T) {
 // persisted record, not just the response, because the assign gate reads the
 // stored verification state and not what an HTTP response once said.
 func TestGCPSA_FlatByID_Verify_HubScoped(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	// The verify handler fails closed when no token generator is configured
 	// (503 "GCP token generation is not configured on this Hub"). Supply a
 	// mock so the handler reaches the verification path and succeeds.
-	srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test.iam.gserviceaccount.com"})
+	deps.tokenGenerator = &mockGCPTokenGenerator{email: "hub-sa@test.iam.gserviceaccount.com"}
 
 	sa := mkSA(t, s, "sa-flat-verify", "verify@p.iam.gserviceaccount.com",
 		store.ScopeHub, "hub-instance-1", member.ID)
 	require.False(t, sa.Verified)
 
-	rec := doRequestAsUser(t, srv, member, http.MethodPost, flatSAPath+sa.ID+"/verify", nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodPost, flatSAPath+sa.ID+"/verify", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	stored, err := s.GetGCPServiceAccount(context.Background(), sa.ID)
@@ -324,12 +328,12 @@ func TestGCPSA_FlatByID_Verify_HubScoped(t *testing.T) {
 // because verify is the one flat operation with a sub-path, so it is the one
 // most likely to be wired up bypassing the shared loader.
 func TestGCPSA_FlatByID_Verify_ProjectScopedIs404(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-verify-proj", "vproj@p.iam.gserviceaccount.com",
 		store.ScopeProject, project.ID, owner.ID)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodPost, flatSAPath+sa.ID+"/verify", nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodPost, flatSAPath+sa.ID+"/verify", nil)
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
@@ -341,7 +345,7 @@ func TestGCPSA_FlatByID_Verify_ProjectScopedIs404(t *testing.T) {
 // flat route a mint endpoint at hub scope, where the per-project mint quota it
 // is built around does not exist. This pins that the copy did not happen.
 func TestGCPSA_FlatByID_NoMintNoCreate(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-nomint", "nomint@p.iam.gserviceaccount.com",
 		store.ScopeHub, "hub-instance-1", member.ID)
@@ -350,16 +354,16 @@ func TestGCPSA_FlatByID_NoMintNoCreate(t *testing.T) {
 	require.NoError(t, err)
 
 	// /api/v1/gcp-service-accounts/mint is now a dedicated route handled by
-	// handleGCPServiceAccountsMint. Without a scope parameter, it returns 400;
+	// HandleGCPServiceAccountsMint. Without a scope parameter, it returns 400;
 	// with scope=hub, a non-admin member is denied (403). Either way, the
 	// by-id handler no longer sees "mint" as an account ID.
-	rec := doRequestAsUser(t, srv, member, http.MethodPost, flatSAPath+"mint",
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodPost, flatSAPath+"mint",
 		map[string]any{"account_id": "should-not-exist"})
 	require.Equal(t, http.StatusBadRequest, rec.Code,
 		"the dedicated /mint route requires a scope parameter; without one it "+
 			"returns 400, not 405; got: %s", rec.Body.String())
 
-	rec = doRequestAsUser(t, srv, member, http.MethodPost, flatSAPath+sa.ID, map[string]any{})
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodPost, flatSAPath+sa.ID, map[string]any{})
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code,
 		"creation belongs to the collection route; got: %s", rec.Body.String())
 
@@ -373,12 +377,12 @@ func TestGCPSA_FlatByID_NoMintNoCreate(t *testing.T) {
 // method is fine and the sub-path is not, and a 405 would advertise which
 // methods a nonexistent endpoint accepts.
 func TestGCPSA_FlatByID_UnknownAction(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 
 	sa := mkSA(t, s, "sa-flat-unknown", "unknown@p.iam.gserviceaccount.com",
 		store.ScopeHub, "hub-instance-1", member.ID)
 
-	rec := doRequestAsUser(t, srv, member, http.MethodPost, flatSAPath+sa.ID+"/impersonate", nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodPost, flatSAPath+sa.ID+"/impersonate", nil)
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
@@ -386,13 +390,13 @@ func TestGCPSA_FlatByID_UnknownAction(t *testing.T) {
 // on the body, not just the status: a message naming the scope would leak
 // exactly what the 404 is there to withhold.
 func TestGCPSA_FlatByID_RefusalsAreIndistinguishable(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 
 	real := mkSA(t, s, "sa-flat-indist", "indist@p.iam.gserviceaccount.com",
 		store.ScopeProject, project.ID, owner.ID)
 
-	realRec := doRequestAsUser(t, srv, owner, http.MethodGet, flatSAPath+real.ID, nil)
-	fakeRec := doRequestAsUser(t, srv, owner, http.MethodGet, flatSAPath+tid("sa-does-not-exist"), nil)
+	realRec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet, flatSAPath+real.ID, nil)
+	fakeRec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet, flatSAPath+hubtestutil.TID("sa-does-not-exist"), nil)
 
 	require.Equal(t, http.StatusNotFound, realRec.Code)
 	require.Equal(t, http.StatusNotFound, fakeRec.Code)
@@ -405,12 +409,12 @@ func TestGCPSA_FlatByID_RefusalsAreIndistinguishable(t *testing.T) {
 // subtree next to it is the kind of change that silently swallows the
 // collection, and the failure would look like the list route vanishing.
 func TestGCPSA_FlatByID_CollectionRouteStillReachable(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	_, hub := seedListMix(t, ctx, s, owner, project)
+	_, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := topLevelSAEmails(t, srv, owner, "scope=hub")
+	emails := topLevelSAEmails(t, deps, svc, owner, "scope=hub")
 	require.Contains(t, emails, hub,
 		"adding /api/v1/gcp-service-accounts/ must not shadow /api/v1/gcp-service-accounts")
 }
@@ -436,11 +440,11 @@ func TestGCPSA_FlatByID_CollectionRouteStillReachable(t *testing.T) {
 // the divergence in the other direction, or by a cleanup that harmonises one to
 // whatever the code happens to do; a test whose subject IS the sameness cannot.
 func TestGCPSA_FlatByID_NoIdentity_HubAndUserAreIndistinguishable(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
 	agent := &store.Agent{
-		ID:           tid("agent-flat-sa-probe"),
+		ID:           hubtestutil.TID("agent-flat-sa-probe"),
 		Slug:         "flat-sa-probe",
 		Name:         "Flat SA Probe",
 		ProjectID:    project.ID,
@@ -451,15 +455,19 @@ func TestGCPSA_FlatByID_NoIdentity_HubAndUserAreIndistinguishable(t *testing.T) 
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	agentToken := srv.generateRecordedAgentToken(t, agent.ID, project.ID, []AgentTokenScope{ScopeProjectRead}, nil)
+	agentIdent := &fakeAgentIdentity{
+		id:        agent.ID,
+		projectID: project.ID,
+		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+	}
 
 	hubSA := mkSA(t, s, "sa-flat-noid-hub", "hubwide@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger"))
 	userSA := mkSA(t, s, "sa-flat-noid-user", "personal@p.iam.gserviceaccount.com",
-		store.ScopeUser, tid("user-stranger"), tid("user-stranger"))
+		store.ScopeUser, hubtestutil.TID("user-stranger"), hubtestutil.TID("user-stranger"))
 
-	hubRec := doRequestWithAgentToken(t, srv, http.MethodGet, flatSAPath+hubSA.ID, nil, agentToken)
-	userRec := doRequestWithAgentToken(t, srv, http.MethodGet, flatSAPath+userSA.ID, nil, agentToken)
+	hubRec := doGCPRequest(t, deps, svc, agentIdent, http.MethodGet, flatSAPath+hubSA.ID, nil)
+	userRec := doGCPRequest(t, deps, svc, agentIdent, http.MethodGet, flatSAPath+userSA.ID, nil)
 
 	require.Equal(t, hubRec.Code, userRec.Code,
 		"an identity-less caller must not be able to tell a hub-scoped account from a user-scoped "+
@@ -476,8 +484,8 @@ func TestGCPSA_FlatByID_NoIdentity_HubAndUserAreIndistinguishable(t *testing.T) 
 	// SHOULD agree on this arm, so the pin was freezing a defect as if it were
 	// specified. What cannot be made green by reopening the divergence in either
 	// direction is an assertion whose subject is the sameness itself.
-	nested := doRequestWithAgentToken(t, srv, http.MethodGet,
-		"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+hubSA.ID, nil, agentToken)
+	nested := doGCPRequest(t, deps, svc, agentIdent, http.MethodGet,
+		"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+hubSA.ID, nil)
 	require.Equal(t, hubRec.Code, nested.Code,
 		"the two renderers must answer an identity-less caller alike: flat gave %d, nested gave %d (%s)",
 		hubRec.Code, nested.Code, nested.Body.String())
@@ -489,7 +497,7 @@ func TestGCPSA_FlatByID_NoIdentity_HubAndUserAreIndistinguishable(t *testing.T) 
 	// answers 404 to all three requests and every assertion above still passes.
 	// One request that must NOT 404 fixes that, on the same route, in the same
 	// test, so the instrument cannot pass by measuring nothing.
-	live := doRequestAsUser(t, srv, owner, http.MethodGet, flatSAPath+hubSA.ID, nil)
+	live := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet, flatSAPath+hubSA.ID, nil)
 	require.Equal(t, http.StatusOK, live.Code,
 		"flat GET must be reachable for an identified reader, or the 404s above prove nothing; got: %s",
 		live.Body.String())
@@ -511,11 +519,11 @@ func TestGCPSA_FlatByID_NoIdentity_HubAndUserAreIndistinguishable(t *testing.T) 
 // harmonised one at a time by a future change; the sameness cannot be restored
 // piecemeal once broken.
 func TestGCPSA_NestedByID_NoIdentity_TheFourRowsAreIndistinguishable(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
 	other := &store.Project{
-		ID:        tid("proj-elsewhere-45"),
+		ID:        hubtestutil.TID("proj-elsewhere-45"),
 		Name:      "Elsewhere",
 		Slug:      "elsewhere-45",
 		OwnerID:   owner.ID,
@@ -526,7 +534,7 @@ func TestGCPSA_NestedByID_NoIdentity_TheFourRowsAreIndistinguishable(t *testing.
 	require.NoError(t, s.CreateProject(ctx, other))
 
 	agent := &store.Agent{
-		ID:           tid("agent-nested-sa-probe"),
+		ID:           hubtestutil.TID("agent-nested-sa-probe"),
 		Slug:         "nested-sa-probe",
 		Name:         "Nested SA Probe",
 		ProjectID:    project.ID,
@@ -537,20 +545,23 @@ func TestGCPSA_NestedByID_NoIdentity_TheFourRowsAreIndistinguishable(t *testing.
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	agentToken := srv.generateRecordedAgentToken(t, agent.ID, project.ID, nil, nil)
+	agentIdent := &fakeAgentIdentity{
+		id:        agent.ID,
+		projectID: project.ID,
+	}
 
 	hubSA := mkSA(t, s, "sa-nested-45-hub", "hub45@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger"))
 	hereSA := mkSA(t, s, "sa-nested-45-here", "here45@p.iam.gserviceaccount.com",
-		store.ScopeProject, project.ID, tid("user-stranger"))
+		store.ScopeProject, project.ID, hubtestutil.TID("user-stranger"))
 	elsewhereSA := mkSA(t, s, "sa-nested-45-away", "away45@p.iam.gserviceaccount.com",
-		store.ScopeProject, other.ID, tid("user-stranger"))
+		store.ScopeProject, other.ID, hubtestutil.TID("user-stranger"))
 
 	rows := []struct {
 		what string
 		id   string
 	}{
-		{"nonexistent", tid("sa-nested-45-ghost")},
+		{"nonexistent", hubtestutil.TID("sa-nested-45-ghost")},
 		{"project-scoped in another project", elsewhereSA.ID},
 		{"project-scoped in the named project", hereSA.ID},
 		{"hub-scoped", hubSA.ID},
@@ -561,8 +572,8 @@ func TestGCPSA_NestedByID_NoIdentity_TheFourRowsAreIndistinguishable(t *testing.
 	// all four rows pass through the renderer under test.
 	codes := make(map[string]int, len(rows))
 	for _, row := range rows {
-		rec := doRequestWithAgentToken(t, srv, http.MethodDelete,
-			"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+row.id, nil, agentToken)
+		rec := doGCPRequest(t, deps, svc, agentIdent, http.MethodDelete,
+			"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+row.id, nil)
 		codes[row.what] = rec.Code
 	}
 
@@ -592,7 +603,7 @@ func TestGCPSA_NestedByID_NoIdentity_TheFourRowsAreIndistinguishable(t *testing.
 	// the harness default. A sameness pin at 404 needs one request that must
 	// succeed. The project owner deleting their own project-scoped account is
 	// that request, on the same route, in the same test.
-	ok := doRequestAsUser(t, srv, owner, http.MethodDelete,
+	ok := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete,
 		"/api/v1/projects/"+project.ID+"/gcp-service-accounts/"+hereSA.ID, nil)
 	require.Equal(t, http.StatusOK, ok.Code,
 		"nested DELETE must work for an authorized caller, or the four 404s above prove nothing; got: %s",
@@ -605,11 +616,11 @@ func TestGCPSA_NestedByID_NoIdentity_TheFourRowsAreIndistinguishable(t *testing.
 // renderer is reached by every verb. DELETE also gives an observable a status
 // cannot forge: the account is still there afterwards.
 func TestGCPSA_FlatByID_NoIdentity_DeleteIsAlsoIndistinguishable(t *testing.T) {
-	srv, s, _, member, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
 	agent := &store.Agent{
-		ID:           tid("agent-flat-sa-del"),
+		ID:           hubtestutil.TID("agent-flat-sa-del"),
 		Slug:         "flat-sa-del",
 		Name:         "Flat SA Del",
 		ProjectID:    project.ID,
@@ -620,17 +631,20 @@ func TestGCPSA_FlatByID_NoIdentity_DeleteIsAlsoIndistinguishable(t *testing.T) {
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	agentToken := srv.generateRecordedAgentToken(t, agent.ID, project.ID, nil, nil)
+	agentIdent := &fakeAgentIdentity{
+		id:        agent.ID,
+		projectID: project.ID,
+	}
 
 	hubSA := mkSA(t, s, "sa-flat-del-hub", "hubdel@p.iam.gserviceaccount.com",
-		store.ScopeHub, "hub-instance-1", tid("user-stranger"))
+		store.ScopeHub, "hub-instance-1", hubtestutil.TID("user-stranger"))
 	// Created BY member, so member can delete it below as the positive control.
 	// The identity-less assertions do not care who created it.
 	userSA := mkSA(t, s, "sa-flat-del-user", "userdel@p.iam.gserviceaccount.com",
 		store.ScopeUser, member.ID, member.ID)
 
-	hubRec := doRequestWithAgentToken(t, srv, http.MethodDelete, flatSAPath+hubSA.ID, nil, agentToken)
-	userRec := doRequestWithAgentToken(t, srv, http.MethodDelete, flatSAPath+userSA.ID, nil, agentToken)
+	hubRec := doGCPRequest(t, deps, svc, agentIdent, http.MethodDelete, flatSAPath+hubSA.ID, nil)
+	userRec := doGCPRequest(t, deps, svc, agentIdent, http.MethodDelete, flatSAPath+userSA.ID, nil)
 
 	require.Equal(t, hubRec.Code, userRec.Code,
 		"delete must not distinguish the scopes for an identity-less caller either: hub gave %d, user gave %d",
@@ -645,7 +659,7 @@ func TestGCPSA_FlatByID_NoIdentity_DeleteIsAlsoIndistinguishable(t *testing.T) {
 	// route that must succeed. The creator deleting their own user-scoped
 	// account is it, and it is the strongest available here -- a 200 delete response is not
 	// something ServeMux can produce by accident, and the account is gone after.
-	ok := doRequestAsUser(t, srv, member, http.MethodDelete, flatSAPath+userSA.ID, nil)
+	ok := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodDelete, flatSAPath+userSA.ID, nil)
 	require.Equal(t, http.StatusOK, ok.Code,
 		"flat DELETE must work for the creator, or the 404s above prove nothing; got: %s",
 		ok.Body.String())
@@ -659,7 +673,7 @@ func TestGCPSA_FlatByID_NoIdentity_DeleteIsAlsoIndistinguishable(t *testing.T) {
 // delete and let a subsequent actAs check succeed against a credential that no
 // longer exists.
 func TestGCPSA_FlatByID_Delete_InvalidatesActAsCache(t *testing.T) {
-	srv, s, _, member, _, _ := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, _ := newT4aAuthzTest(t)
 	ctx := context.Background()
 
 	saEmail := "cacheflat@p.iam.gserviceaccount.com"
@@ -668,29 +682,29 @@ func TestGCPSA_FlatByID_Delete_InvalidatesActAsCache(t *testing.T) {
 
 	// Install a cached checker and populate it with a cached decision for the
 	// SA we are about to delete.
-	inner := newCountingChecker()
+	inner := newT4aCountingChecker()
 	inner.inner.AllowTarget(saEmail)
-	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
-	srv.SetSAAssignChecker(cached)
+	cached := gcpclient.NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
+	deps.saAssignChecker = cached
 
 	// Prime the cache — inner should be called once.
 	targetSA := &store.GCPServiceAccount{ID: sa.ID, Email: saEmail, ProjectID: "gcp-proj"}
-	_, _ = cached.CanActAs(ctx, cacheCaller, targetSA)
+	_, _ = cached.CanActAs(ctx, t4aCacheCaller, targetSA)
 	require.Equal(t, 1, inner.callCount(), "setup: inner should have been called once to prime the cache")
 
 	// Verify the cache is warm — inner should NOT be called again.
-	_, _ = cached.CanActAs(ctx, cacheCaller, targetSA)
+	_, _ = cached.CanActAs(ctx, t4aCacheCaller, targetSA)
 	require.Equal(t, 1, inner.callCount(), "cache should be warm; inner must not be called a second time")
 
 	// Delete the SA via the flat route.
-	rec := doRequestAsUser(t, srv, member, http.MethodDelete, flatSAPath+sa.ID, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodDelete, flatSAPath+sa.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"creator should be able to delete their hub-scoped SA; got: %s", rec.Body.String())
 	require.False(t, saExists(t, s, sa.ID), "SA should be deleted")
 
 	// The cache for this email must have been invalidated — inner should be
 	// called again on the next CanActAs.
-	_, _ = cached.CanActAs(ctx, cacheCaller, targetSA)
+	_, _ = cached.CanActAs(ctx, t4aCacheCaller, targetSA)
 	require.Equal(t, 2, inner.callCount(),
 		"flat delete must invalidate the actAs cache; inner was not called after delete, "+
 			"meaning the stale cached decision survived")

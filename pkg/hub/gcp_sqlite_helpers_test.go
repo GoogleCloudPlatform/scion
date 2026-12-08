@@ -101,3 +101,44 @@ func createSAStatusAgent(t *testing.T, s store.Store, projectID, name, saID stri
 	require.NoError(t, s.CreateAgent(context.Background(), a))
 	return a
 }
+
+// setupHubMintTest creates a test server with minting configured, an admin user
+// (super-admin role binding, so gcp_service_account.create is granted), and a
+// regular hub member who should be denied. Kept in pkg/hub for staying tests
+// (e.g. gcp_sa_workload_identity_sqlite_test.go).
+func setupHubMintTest(t *testing.T) (*Server, store.Store, *mockGCPServiceAccountAdmin, *store.User, *store.User) {
+	t.Helper()
+
+	srv, s := testServer(t)
+	mock := &mockGCPServiceAccountAdmin{}
+	srv.SetGCPServiceAccountAdmin(mock)
+	srv.SetGCPProjectID("test-hub-project")
+	srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"})
+
+	ctx := context.Background()
+
+	admin := &store.User{
+		ID:          tid("user-hub-admin"),
+		Email:       "hub-admin@test.com",
+		DisplayName: "Hub Admin",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now(),
+	}
+	member := &store.User{
+		ID:          tid("user-hub-member"),
+		Email:       "hub-member@test.com",
+		DisplayName: "Hub Member",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     time.Now(),
+	}
+	for _, u := range []*store.User{admin, member} {
+		require.NoError(t, s.CreateUser(ctx, u))
+		ensureHubMembership(ctx, s, u.ID)
+	}
+
+	grantSuperAdminRole(t, s, admin.ID)
+
+	return srv, s, mock, admin, member
+}
