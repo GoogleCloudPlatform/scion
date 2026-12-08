@@ -721,9 +721,10 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 						"invalid access token", nil)
 					return
 				}
-				// Test identities never hold access tokens (refused at
-				// mint); this is the second layer for any token under a
-				// reserved-domain user row.
+				// Non-human account kinds (test identities, federated accounts,
+				// etc.) are refused by ValidateToken above via !user.IsHumanKind().
+				// This reserved-domain email check remains as a second layer for
+				// any token under a reserved-domain user row.
 				if isReservedTestIdentityEmail(scopedUser.Email()) {
 					logCredentialRejected(log, ctx, "reserved_test_identity", true, scopedUser.CredentialID())
 					writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
