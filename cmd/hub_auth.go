@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -429,8 +430,9 @@ const maxCallbackBrandingBodyBytes = 256 << 10
 
 // fetchHubCallbackBranding performs a best-effort unauthenticated GET to
 // /api/v1/settings/public with a 1.5s timeout to theme the localhost OAuth
-// callback page. Any network, timeout, HTTP, or parse error silently falls
-// back to nil (stock Scion defaults).
+// callback page. Only same-origin redirects (up to one hop) and Hub-origin
+// logo URLs are accepted. Any network, timeout, redirect, HTTP, or parse error
+// silently falls back to nil (stock Scion defaults).
 func fetchHubCallbackBranding(ctx context.Context, hubURL string) *auth.CallbackBranding {
 	base := strings.TrimRight(strings.TrimSpace(hubURL), "/")
 	if base == "" {
@@ -443,12 +445,19 @@ func fetchHubCallbackBranding(ctx context.Context, hubURL string) *auth.Callback
 	if err != nil {
 		return nil
 	}
+	hubOrigin, ok := callbackOriginOf(req.URL)
+	if !ok {
+		return nil
+	}
 	req.Header.Set("Accept", "application/json")
 
 	httpClient := &http.Client{
 		Timeout: callbackBrandingFetchTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
 			if len(via) >= 2 {
+				return http.ErrUseLastResponse
+			}
+			if !sameCallbackOrigin(nextReq.URL, hubOrigin) {
 				return http.ErrUseLastResponse
 			}
 			return nil
@@ -478,8 +487,8 @@ func fetchHubCallbackBranding(ctx context.Context, hubURL string) *auth.Callback
 		Attribution: b.Attribution,
 		Corners:     b.Corners,
 		FontSans:    b.FontSans,
-		LogoLight:   resolveCallbackLogoURL(base, b.LogoLight),
-		LogoDark:    resolveCallbackLogoURL(base, b.LogoDark),
+		LogoLight:   resolveCallbackLogoURL(base, hubOrigin, b.LogoLight),
+		LogoDark:    resolveCallbackLogoURL(base, hubOrigin, b.LogoDark),
 	}
 	if b.Light != nil {
 		cb.Light = auth.CallbackColors{
@@ -504,14 +513,59 @@ func fetchHubCallbackBranding(ctx context.Context, hubURL string) *auth.Callback
 	return cb
 }
 
-func resolveCallbackLogoURL(hubBaseURL, raw string) string {
+type callbackOrigin struct {
+	scheme string
+	host   string
+	port   string
+}
+
+func callbackOriginOf(u *url.URL) (callbackOrigin, bool) {
+	if u == nil {
+		return callbackOrigin{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if (scheme != "http" && scheme != "https") || host == "" {
+		return callbackOrigin{}, false
+	}
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return callbackOrigin{
+		scheme: scheme,
+		host:   host,
+		port:   port,
+	}, true
+}
+
+func sameCallbackOrigin(u *url.URL, want callbackOrigin) bool {
+	if u == nil || u.User != nil {
+		return false
+	}
+	got, ok := callbackOriginOf(u)
+	return ok && got == want
+}
+
+func resolveCallbackLogoURL(hubBaseURL string, hubOrigin callbackOrigin, raw string) string {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
 	}
+	candidate := raw
 	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
-		return hubBaseURL + raw
+		candidate = hubBaseURL + raw
 	}
-	return raw
+	u, err := url.Parse(candidate)
+	if err != nil || !sameCallbackOrigin(u, hubOrigin) {
+		return ""
+	}
+	return candidate
 }
 
 // runBrowserAuthFlow performs the browser-based OAuth flow.
