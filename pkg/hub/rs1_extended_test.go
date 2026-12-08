@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -129,6 +130,21 @@ func TestRS1_AST_BypassPathsDocumented(t *testing.T) {
 
 	// Scan all .go files in pkg/hub for direct CreateRoleBinding calls.
 	hubDir := filepath.Join(repoRoot, "pkg", "hub")
+	unexemptViolations, staleExempt, err := scanRS1BypassPaths(hubDir, exemptFiles)
+	require.NoError(t, err)
+
+	assert.Empty(t, staleExempt,
+		"RS1 O-3: stale exemptFiles entries do not match any scanned non-test .go file in pkg/hub — "+
+			"remove or update renamed/deleted files: %v",
+		staleExempt)
+
+	assert.Empty(t, unexemptViolations,
+		"RS1 O-3: unexempted files call CreateRoleBinding/DeleteRoleBinding directly — "+
+			"either route through ProjectMembershipService or add to exemptFiles with justification: %v",
+		unexemptViolations)
+}
+
+func scanRS1BypassPaths(hubDir string, exemptFiles map[string]string) (unexemptViolations, staleExempt []string, err error) {
 	// pkgmove:scan-covers pkg/hub/apierr
 	// scanned through guardScanSubdirs; guards Create/DeleteRoleBinding call sites.
 	// pkgmove:scan-covers pkg/hub/internal/principal
@@ -136,10 +152,12 @@ func TestRS1_AST_BypassPathsDocumented(t *testing.T) {
 	// pkgmove:scan-covers pkg/hub/maintenance
 	// scanned through guardScanSubdirs once it exists; guards Create/DeleteRoleBinding call sites.
 	entries, err := readGuardScanDirs(hubDir)
-	require.NoError(t, err)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	fset := token.NewFileSet()
-	var unexemptViolations []string
+	seenExempt := make(map[string]bool, len(exemptFiles))
 
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
@@ -150,12 +168,13 @@ func TestRS1_AST_BypassPathsDocumented(t *testing.T) {
 		}
 		// Skip exempted files.
 		if _, ok := exemptFiles[entry.Name()]; ok {
+			seenExempt[entry.Name()] = true
 			continue
 		}
 
 		filePath := filepath.Join(hubDir, entry.Name())
-		f, err := parser.ParseFile(fset, filePath, nil, parser.SkipObjectResolution)
-		if err != nil {
+		f, parseErr := parser.ParseFile(fset, filePath, nil, parser.SkipObjectResolution)
+		if parseErr != nil {
 			continue
 		}
 
@@ -177,10 +196,34 @@ func TestRS1_AST_BypassPathsDocumented(t *testing.T) {
 		})
 	}
 
-	assert.Empty(t, unexemptViolations,
-		"RS1 O-3: unexempted files call CreateRoleBinding/DeleteRoleBinding directly — "+
-			"either route through ProjectMembershipService or add to exemptFiles with justification: %v",
-		unexemptViolations)
+	for name := range exemptFiles {
+		if !seenExempt[name] {
+			staleExempt = append(staleExempt, name)
+		}
+	}
+	slices.Sort(staleExempt)
+
+	return unexemptViolations, staleExempt, nil
+}
+
+func TestRS1_AST_BypassPathsDocumented_DetectsStaleExemptFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "existing.go"), []byte("package hub\n"), 0o644))
+
+	subDir := filepath.Join(dir, "internal", "hubtestutil")
+	require.NoError(t, os.MkdirAll(subDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(subDir, "helper.go"), []byte("package hubtestutil\n"), 0o644))
+
+	exemptFiles := map[string]string{
+		"existing.go":                    "still exists",
+		"internal/hubtestutil/helper.go": "still exists in guardScanSubdirs",
+		"deleted_or_renamed.go":          "no longer exists",
+	}
+
+	unexemptViolations, staleExempt, err := scanRS1BypassPaths(dir, exemptFiles)
+	require.NoError(t, err)
+	assert.Empty(t, unexemptViolations)
+	assert.Equal(t, []string{"deleted_or_renamed.go"}, staleExempt)
 }
 
 // ---------------------------------------------------------------------------
