@@ -41,10 +41,10 @@ import (
 //
 // A per-client read ceiling, checked before a request is read, bounds the
 // work one client can cause; a request past it is answered 204 unread.
-// Two token buckets bound the log volume, reusing geExchangeRateLimiter and
-// trustedClientIP (client_ip.go) as externalBearerRateLimiter
-// does: one per client, charged once per request that holds a report to
-// log (a request of repeats only is not charged) or that cannot be read,
+// Two token buckets bound the log volume, using ipRateLimiter (ip_ratelimit.go)
+// and trustedClientIP (client_ip.go): one per client, charged once per request
+// that holds a report to log (a request of repeats only is not charged) or that
+// cannot be read,
 // and one for the whole hub, charged per record written. A refused report
 // is answered 204 like any other, since a browser cannot act on a refusal;
 // refusals are counted (cspreport.Handler.Counts) and summarized in at most
@@ -87,41 +87,32 @@ const (
 // cspReportLimiter is the per-client-IP and hub-wide limit of the report
 // endpoint.
 type cspReportLimiter struct {
-	read        *geExchangeRateLimiter
-	perIP       *geExchangeRateLimiter
-	global      *geExchangeRateLimiter
+	read        *ipRateLimiter
+	perIP       *ipRateLimiter
+	global      *ipRateLimiter
 	trustedNets []*net.IPNet
 }
 
 // newCSPReportLimiter builds the limiter. trustedProxies is parsed once,
-// as newExternalBearerRateLimiter does.
+// as newRequestIPRateLimiter does.
 func newCSPReportLimiter(trustedProxies []string) *cspReportLimiter {
-	read := newGEExchangeRateLimiter()
-	read.rate = cspReportReadRatePerSecond
-	read.burst = cspReportReadBurst
-	perIP := newGEExchangeRateLimiter()
-	perIP.rate = cspReportRatePerSecond
-	perIP.burst = cspReportBurst
-	global := newGEExchangeRateLimiter()
-	global.rate = cspReportGlobalRatePerSecond
-	global.burst = cspReportGlobalBurst
 	return &cspReportLimiter{
-		read:        read,
-		perIP:       perIP,
-		global:      global,
+		read:        newIPRateLimiter(cspReportReadRatePerSecond, cspReportReadBurst),
+		perIP:       newIPRateLimiter(cspReportRatePerSecond, cspReportBurst),
+		global:      newIPRateLimiter(cspReportGlobalRatePerSecond, cspReportGlobalBurst),
 		trustedNets: parseTrustedProxies(trustedProxies),
 	}
 }
 
 // AllowRead reports whether r's client is within its read ceiling.
 func (l *cspReportLimiter) AllowRead(r *http.Request) bool {
-	ok, _ := l.read.Allow(cspReportClientKey(trustedClientIP(r, l.trustedNets)))
+	ok, _ := l.read.Allow(trustedClientIP(r, l.trustedNets))
 	return ok
 }
 
 // Allow reports whether r's client is within its per-request budget.
 func (l *cspReportLimiter) Allow(r *http.Request) bool {
-	ok, _ := l.perIP.Allow(cspReportClientKey(trustedClientIP(r, l.trustedNets)))
+	ok, _ := l.perIP.Allow(trustedClientIP(r, l.trustedNets))
 	return ok
 }
 
@@ -129,13 +120,6 @@ func (l *cspReportLimiter) Allow(r *http.Request) bool {
 func (l *cspReportLimiter) AllowRecord() bool {
 	ok, _ := l.global.Allow(cspReportGlobalKey)
 	return ok
-}
-
-// cspReportClientKey is the per-client bucket key: the IPv4 address, or
-// the /64 of an IPv6 address, since one IPv6 host usually holds a whole
-// /64. Anything else is used as is.
-func cspReportClientKey(ip string) string {
-	return rateLimitClientKey(ip)
 }
 
 // StartCleanup evicts stale per-IP buckets until ctx is cancelled so idle

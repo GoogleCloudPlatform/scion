@@ -142,7 +142,7 @@ type scimTokenBucket struct {
 // It also tracks per-token last-touch times in memory to throttle concurrent
 // TouchSCIMTokenLastUsed writes.
 type scimRateLimiter struct {
-	authFail    *geExchangeRateLimiter
+	authFail    *ipRateLimiter
 	trustedNets []*net.IPNet
 
 	mu          sync.Mutex
@@ -152,9 +152,7 @@ type scimRateLimiter struct {
 }
 
 func newSCIMRateLimiter(trustedProxies []string, nowFn func() time.Time) *scimRateLimiter {
-	failLim := newGEExchangeRateLimiter()
-	failLim.rate = scimAuthFailureRatePerSecond
-	failLim.burst = scimAuthFailureBurst
+	failLim := newIPRateLimiter(scimAuthFailureRatePerSecond, scimAuthFailureBurst)
 	if nowFn != nil {
 		failLim.nowFunc = nowFn
 	}
@@ -184,83 +182,7 @@ func (l *scimRateLimiter) CheckAuthFailureBlocked(clientIP string) (blocked bool
 	if l == nil || l.authFail == nil {
 		return false, 0
 	}
-	key := rateLimitClientKey(clientIP)
-	af := l.authFail
-	af.mu.Lock()
-	defer af.mu.Unlock()
-	now := l.now()
-	b, ok := af.buckets[key]
-	if !ok {
-		if af.maxEntries > 0 && len(af.buckets) < af.maxEntries {
-			return false, 0
-		}
-		// Table is at capacity (or maxEntries <= 0): probe up to
-		// geExchangeEvictProbes oldest entries read-only to check whether Allow
-		// would evict one; if none qualify, check the shared overflow bucket.
-		if af.maxEntries > 0 {
-			cutoff := now.Add(-af.maxAge)
-			elem := af.order.Back()
-			for probes := 0; probes < geExchangeEvictProbes && elem != nil; probes++ {
-				if ob, ok := elem.Value.(*geExchangeBucket); ok {
-					if ob.lastCheck.Before(cutoff) || af.isRefilledLocked(ob, now) {
-						return false, 0
-					}
-				}
-				elem = elem.Prev()
-			}
-		}
-		return checkOverflowBlockedLocked(af, now)
-	}
-	elapsed := now.Sub(b.lastCheck).Seconds()
-	tokens := b.tokens
-	if elapsed > 0 {
-		tokens = math.Min(float64(af.burst), tokens+elapsed*af.rate)
-	}
-	if tokens >= 1.0 {
-		return false, 0
-	}
-	if af.rate <= 0 {
-		return true, 1
-	}
-	retry := int(math.Ceil((1.0 - tokens) / af.rate))
-	if retry < 1 {
-		retry = 1
-	}
-	return true, retry
-}
-
-// checkOverflowBlockedLocked evaluates the shared overflow bucket without
-// consuming a token. Caller holds af.mu.
-func checkOverflowBlockedLocked(af *geExchangeRateLimiter, now time.Time) (bool, int) {
-	rate := af.overflowRate
-	if rate <= 0 {
-		rate = af.rate * geExchangeOverflowRateMultiplier
-	}
-	burst := af.overflowBurst
-	if burst <= 0 {
-		burst = af.burst * geExchangeOverflowBurstMultiplier
-	}
-	if burst < 1 {
-		return true, 1
-	}
-	if !af.overflowInit {
-		return false, 0
-	}
-	tokens := af.overflowTokens
-	if elapsed := now.Sub(af.overflowLastCheck).Seconds(); elapsed > 0 {
-		tokens = math.Min(float64(burst), tokens+elapsed*rate)
-	}
-	if tokens >= 1.0 {
-		return false, 0
-	}
-	if rate <= 0 {
-		return true, 1
-	}
-	retry := int(math.Ceil((1.0 - tokens) / rate))
-	if retry < 1 {
-		retry = 1
-	}
-	return true, retry
+	return l.authFail.CheckBlocked(clientIP)
 }
 
 // AllowAuthFailure consumes one token from clientIP's auth-failure bucket.

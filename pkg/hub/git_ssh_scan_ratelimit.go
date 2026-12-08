@@ -31,7 +31,7 @@ import (
 //   - a global in-flight concurrency cap,
 //   - a per-user token bucket (checked before the project bucket so a denied
 //     user does not consume the project's quota),
-//   - a per-project token bucket (reusing geExchangeRateLimiter's bounded map).
+//   - a per-project token bucket (using ipRateLimiter's bounded map).
 // ---------------------------------------------------------------------------
 
 const (
@@ -67,8 +67,8 @@ const (
 // per-user and global concurrency caps for
 // POST /api/v1/projects/{id}/git/ssh-known-hosts/scan.
 type sshKeyScanRateLimiter struct {
-	projectBuckets *geExchangeRateLimiter
-	userBuckets    *geExchangeRateLimiter
+	projectBuckets *ipRateLimiter
+	userBuckets    *ipRateLimiter
 	sem            chan struct{}
 
 	mu           sync.Mutex
@@ -77,17 +77,9 @@ type sshKeyScanRateLimiter struct {
 
 // newSSHKeyScanRateLimiter constructs a scan limiter with production defaults.
 func newSSHKeyScanRateLimiter() *sshKeyScanRateLimiter {
-	proj := newGEExchangeRateLimiter()
-	proj.rate = sshKeyScanProjectRatePerSecond
-	proj.burst = sshKeyScanProjectBurst
-
-	user := newGEExchangeRateLimiter()
-	user.rate = sshKeyScanUserRatePerSecond
-	user.burst = sshKeyScanUserBurst
-
 	return &sshKeyScanRateLimiter{
-		projectBuckets: proj,
-		userBuckets:    user,
+		projectBuckets: newIPRateLimiter(sshKeyScanProjectRatePerSecond, sshKeyScanProjectBurst),
+		userBuckets:    newIPRateLimiter(sshKeyScanUserRatePerSecond, sshKeyScanUserBurst),
 		sem:            make(chan struct{}, sshKeyScanMaxConcurrent),
 		userInFlight:   make(map[string]int),
 	}
