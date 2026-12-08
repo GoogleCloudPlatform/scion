@@ -1662,3 +1662,103 @@ func TestRuleProposals_ApproveRejectRefusalMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code, "flag-on 405 %s %s: %s", c.method, c.path, rr.Body.String())
 	}
 }
+
+// TestRuleProposals_PrivilegedTestIdentityApprovalParity pins ptone/scion#10735:
+// an admin-tier test identity (whose trigger.create and agent.message authority
+// comes solely from its SystemRoleSuperAdmin binding gated by the server's
+// TestFixtureGrantClamp and TestAdminTierHooks) must be evaluated identically
+// inside the approval transaction as it is outside the transaction — succeeding
+// when the admin tier is enabled and refusing when disabled.
+func TestRuleProposals_PrivilegedTestIdentityApprovalParity(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	future := now.Add(time.Hour)
+
+	setupCase := func(t *testing.T, adminTierEnabled bool) (*ruleProposalTestFixture, UserIdentity, string, string) {
+		t.Helper()
+		f := setupRuleProposalTestFixture(t)
+		enableExperimentForRuleProposalTest(t, f.srv, experiments.RuleProposals, true)
+		f.srv.setTestAdminTier(t, func(string) bool { return adminTierEnabled }, func() time.Time { return now })
+
+		superAdminRD, err := f.store.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+		require.NoError(t, err)
+
+		issuedBy := f.owner.ID
+		issuanceID := tid("rp-ta-issuance")
+		purpose := "rule proposal approval parity test"
+		testAdmin := &store.User{
+			ID:          tid("rp-ta-user"),
+			Email:       "rp-ta@" + store.TestSuperAdminEmailDomain,
+			DisplayName: "RP Test Super Admin",
+			Role:        store.TestAdminRole(store.UserKindTestSuperAdmin),
+			Status:      store.UserStatusActive,
+			Kind:        store.UserKindTestSuperAdmin,
+			IssuedBy:    &issuedBy,
+			IssuanceID:  &issuanceID,
+			Purpose:     &purpose,
+			ExpiresAt:   &future,
+			Created:     now,
+		}
+		_, err = f.store.CreateTestAdminUser(ctx, testAdmin, superAdminRD.ID)
+		require.NoError(t, err)
+
+		testAdminAuth := NewAuthenticatedUser(testAdmin.ID, testAdmin.Email, testAdmin.DisplayName, testAdmin.Role, string(ClientTypeAPI))
+
+		epID := oracleCreateWebhookEndpoint(t, f, f.ownerAuth, "rp-ta-ep")
+		subRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+			"/api/v1/projects/"+f.projectID+"/triggers",
+			CreateTriggerRequest{
+				Name:   "rp-ta-trigger",
+				Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epID},
+				Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+				Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "hi B"},
+			})
+		require.Equal(t, http.StatusAccepted, subRec.Code, "agent proposal submit failed: %s", subRec.Body.String())
+		var subResp oracleProposalSubmitResp
+		require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &subResp))
+		return f, testAdminAuth, subResp.Proposal.ID, subResp.Proposal.ContentDigest
+	}
+
+	t.Run("admin_tier_enabled_approves_in_tx", func(t *testing.T) {
+		f, testAdminAuth, propID, digest := setupCase(t, true)
+
+		outsideCtx := contextWithIdentity(ctx, testAdminAuth)
+		outsideCtx = contextWithCredentialContext(outsideCtx, credentialContextForIdentity(testAdminAuth))
+		require.True(t, f.srv.triggerAccessDecision(outsideCtx, f.projectID, ActionCreate, nil).allowed,
+			"control: admin-tier test identity must be allowed trigger.create outside the transaction")
+
+		appRec := oracleProposalRequest(t, f.srv, testAdminAuth, http.MethodPost,
+			"/api/v1/projects/"+f.projectID+"/rule-proposals/"+propID+"/approve",
+			ApproveRuleProposalRequest{ContentDigest: digest})
+		require.Equal(t, http.StatusOK, appRec.Code,
+			"admin-tier test identity must be evaluated identically inside the approval transaction: %s", appRec.Body.String())
+
+		prop, err := f.store.GetRuleProposal(ctx, propID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RuleProposalStatusApproved, prop.Status)
+
+		tr, err := f.store.GetTriggerByName(ctx, f.projectID, "rp-ta-trigger")
+		require.NoError(t, err)
+		assert.Equal(t, "rp-ta-trigger", tr.Name)
+	})
+
+	t.Run("admin_tier_disabled_refuses_outside_and_in_tx", func(t *testing.T) {
+		f, testAdminAuth, propID, digest := setupCase(t, false)
+
+		outsideCtx := contextWithIdentity(ctx, testAdminAuth)
+		outsideCtx = contextWithCredentialContext(outsideCtx, credentialContextForIdentity(testAdminAuth))
+		assert.False(t, f.srv.triggerAccessDecision(outsideCtx, f.projectID, ActionCreate, nil).allowed,
+			"disabled admin-tier test identity must be refused trigger.create outside the transaction")
+		assert.False(t, f.srv.checkApproverPermissionsInTx(outsideCtx, f.store, f.projectID, store.RuleProposalVerbCreate, testAdminAuth),
+			"disabled admin-tier test identity must be refused identically inside checkApproverPermissionsInTx")
+
+		appRec := oracleProposalRequest(t, f.srv, testAdminAuth, http.MethodPost,
+			"/api/v1/projects/"+f.projectID+"/rule-proposals/"+propID+"/approve",
+			ApproveRuleProposalRequest{ContentDigest: digest})
+		assert.Equal(t, http.StatusForbidden, appRec.Code, "disabled admin-tier test identity must receive 403: %s", appRec.Body.String())
+
+		prop, err := f.store.GetRuleProposal(ctx, propID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RuleProposalStatusPending, prop.Status, "refused approval must leave proposal pending")
+	})
+}
