@@ -180,12 +180,12 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 	// launch's own mirror is released, never one a later start installed
 	// under the same run ID. Deferred first so it runs after every other
 	// deferred step.
-	defer s.releaseOwnedMirror(lc.opts.RunID, lc.owned)
-	// A create's hold on its run, taken over from the request, is dropped
-	// when the launch ends (if its cleanup did not already drop it).
-	if lc.owned != nil {
-		defer lc.owned.hold.release()
-	}
+	defer func() {
+		if lc.owned != nil {
+			s.retireEmptyOwnedLaunch(lc.owned, rec)
+		}
+		s.releaseOwnedMirror(lc.opts.RunID, lc.owned)
+	}()
 	defer rec.cancel() // ctx' must not outlive runLaunch on any path
 	defer s.launchRegistry.Finish(lc.key, rec)
 	// Runs just before Finish, after every report and cleanup.

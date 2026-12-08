@@ -15,7 +15,6 @@
 package runtimebroker
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -281,38 +280,6 @@ func TestFlatAsyncLaunch_GateAbortReleasesOwnershipMirror(t *testing.T) {
 	}
 	if n := f.mgr.StartCalls(); n != 0 {
 		t.Fatalf("Start calls = %d, want 0", n)
-	}
-}
-
-// TestFlatOwnedStart_ReleaseAfterCompleteIsNoOp: releasing a mirror that
-// Start's completion already consumed, or releasing it twice, changes
-// nothing, and in particular leaves another run's mirror in place.
-func TestFlatOwnedStart_ReleaseAfterCompleteIsNoOp(t *testing.T) {
-	f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
-	optsX := api.StartOptions{RunID: "run-x"}
-	optsY := api.StartOptions{RunID: "run-y"}
-	f.srv.installOwnedStart(&optsX, flatTestProjectID, "agent-x")
-	f.srv.installOwnedStart(&optsY, flatTestProjectID, "agent-y")
-	if n := ownedStartCount(f.srv); n != 2 {
-		t.Fatalf("%d ownership mirrors installed, want 2", n)
-	}
-
-	startErr := errors.New("start failed")
-	if err := f.srv.completeOwnedStart(context.Background(), f.mgr, "run-x", startErr, false); !errors.Is(err, startErr) {
-		t.Fatalf("completeOwnedStart = %v, want the start error", err)
-	}
-	f.srv.releaseOwnedStart("run-x")
-	f.srv.releaseOwnedStart("run-x")
-	f.srv.releaseOwnedStart("")
-	if n := ownedStartCount(f.srv); n != 1 {
-		t.Fatalf("%d ownership mirror(s) after releasing a consumed run twice, want 1 (run-y)", n)
-	}
-	if got := f.srv.ownedRunKeyFor("run-y"); got.runID != "run-y" {
-		t.Fatalf("run-y's mirror = %+v, want it still in place", got)
-	}
-	f.srv.releaseOwnedStart("run-y")
-	if n := ownedStartCount(f.srv); n != 0 {
-		t.Fatalf("%d ownership mirror(s) after releasing run-y, want 0", n)
 	}
 }
 
