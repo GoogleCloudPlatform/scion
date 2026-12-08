@@ -101,6 +101,12 @@ interface WorkspaceTypeOption {
  */
 const WORKSPACE_TYPES: readonly WorkspaceTypeOption[] = [
   {
+    value: 'linked',
+    label: 'Local Directory (linked)',
+    hint: 'Link a local directory. The directory stays where it is and is operated on in place.',
+    workstationOnly: true,
+  },
+  {
     value: 'git',
     label: 'Git Repository',
     hint: 'Link to an existing git repository for source-controlled workspaces.',
@@ -115,12 +121,6 @@ const WORKSPACE_TYPES: readonly WorkspaceTypeOption[] = [
     label: 'Empty directory per agent',
     hint: 'Each agent gets its own new, empty directory. Nothing is shared between agents. No git repository required.',
     isNew: true,
-  },
-  {
-    value: 'linked',
-    label: 'Local Directory (linked)',
-    hint: 'Link a local directory. The directory stays where it is and is operated on in place.',
-    workstationOnly: true,
   },
 ];
 
@@ -337,6 +337,8 @@ export class ScionPageProjectCreate extends LitElement {
   @state()
   private mode: WorkspaceType = 'shared';
 
+  private modeManuallySelected = false;
+
   @state()
   private gitWorkspaceMode: GitWorkspaceMode = 'per-agent';
 
@@ -451,6 +453,9 @@ export class ScionPageProjectCreate extends LitElement {
         this.embeddedBrokerID = data.embeddedBrokerID;
       }
       this.workstation = data.workstation === true;
+      if (this.linkedAvailable && !this.modeManuallySelected) {
+        this.mode = 'linked';
+      }
     } catch {
       // Non-fatal
     }
@@ -1019,6 +1024,7 @@ export class ScionPageProjectCreate extends LitElement {
 
   private onModeChange(e: Event): void {
     this.mode = (e.target as HTMLElement & { value: string }).value as WorkspaceType;
+    this.modeManuallySelected = true;
   }
 
   private onStartFromChange(e: Event): void {
