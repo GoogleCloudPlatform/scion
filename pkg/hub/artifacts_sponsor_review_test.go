@@ -455,17 +455,20 @@ func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 	enableSponsorReviewForTest(t, f.srv)
 	ctx := context.Background()
 	agent := artifactTestAgent(f.agent.ID, f.home, ScopeProjectArtifactRead, ScopeProjectArtifactWrite)
-	rec := identityArtifactRequest(t, f.srv, agent, http.MethodPost, "/api/v1/artifacts?name=auto.md&scope="+f.home, []byte("# report\n"))
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	var pub artifacts.ArtifactResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pub))
-	id := pub.Artifact.ID
-
 	createDCUser(t, f.s, f.delegator, "rg-delegator@test.com", f.other, store.ProjectRoleMember)
-	_, err := st.PutGrant(ctx, &artifacts.Grant{ID: tid("sr-other-read"), ArtifactID: id, SubjectKind: artifacts.SubjectScope,
-		SubjectRef: f.other, Permission: artifacts.GrantRead, CreatedAt: time.Now()},
-		artifacts.MaxGrantsPerArtifact, true, &artifacts.Actor{Kind: artifacts.PrincipalKindUser, Ref: "test-setup", Authority: artifacts.AuthorityOwner})
-	require.NoError(t, err)
+	publishWithOtherRead := func(name, grantKey string) string {
+		t.Helper()
+		rec := identityArtifactRequest(t, f.srv, agent, http.MethodPost, "/api/v1/artifacts?name="+name+"&scope="+f.home, []byte("# report\n"))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var pub artifacts.ArtifactResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pub))
+		_, err := st.PutGrant(ctx, &artifacts.Grant{ID: tid(grantKey), ArtifactID: pub.Artifact.ID, SubjectKind: artifacts.SubjectScope,
+			SubjectRef: f.other, Permission: artifacts.GrantRead, CreatedAt: time.Now()},
+			artifacts.MaxGrantsPerArtifact, true, &artifacts.Actor{Kind: artifacts.PrincipalKindUser, Ref: "test-setup", Authority: artifacts.AuthorityOwner})
+		require.NoError(t, err)
+		return pub.Artifact.ID
+	}
+	id := publishWithOtherRead("auto.md", "sr-other-read")
 
 	delegator := f.user(f.delegator)
 	path := "/api/v1/artifacts/" + id
@@ -531,7 +534,10 @@ func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 	// project goes through an artifactHost whose store faults the delegating
 	// user's role bindings. The other project's grant still reads (clean
 	// Authorize), so the review reaches the automatic-form clause in
-	// grantAllows, which must refuse it (403).
+	// grantAllows, which must refuse it (403). Run on a fresh artifact so
+	// pending versions from earlier legs cannot hit the pending-version limit
+	// (409) and mask a 403-to-201 flip under a fault-to-allow mutation.
+	compositePath := "/api/v1/artifacts/" + publishWithOtherRead("auto-composite.md", "sr-other-read-composite")
 	homeFault := &principalBindingFaultStore{Store: orig, userID: f.delegator}
 	reviewVia := func(homeHost *artifactHost) (int, int) {
 		t.Helper()
@@ -547,7 +553,7 @@ func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 		}
 		n++
 		body := sponsorReviewManifest(t, artifacts.VersionKindReview, []byte(fmt.Sprintf("# report {>>ok %d?<<}\n", n)))
-		return serve(http.MethodGet, path, nil), serve(http.MethodPost, path+"/versions", body)
+		return serve(http.MethodGet, compositePath, nil), serve(http.MethodPost, compositePath+"/versions", body)
 	}
 	readCode, reviewCode := reviewVia(hostOverStore(homeFault, false))
 	require.Positive(t, homeFault.firedCount(), "the home-project fault fired")
