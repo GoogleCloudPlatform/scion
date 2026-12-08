@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -61,13 +63,13 @@ import (
 // test pass would be to give hub-scoped SAs a project parent — which is
 // precisely the #595 defect, arrived at through a green test.
 func TestGCPSA_Get_HubScoped_HubMemberCanRead(t *testing.T) {
-	srv, s, _, member, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, _, member, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	sa := newHubScopedSA("sa-hub-read", "hub-read@hub.iam.gserviceaccount.com")
+	sa := newT4aHubScopedSA("sa-hub-read", "hub-read@hub.iam.gserviceaccount.com")
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 
-	rec := doRequestAsUser(t, srv, member, http.MethodGet,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(member), http.MethodGet,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"a hub member must be able to read a hub-scoped SA through any project (hub-member-read-all); got: %s",
@@ -83,13 +85,13 @@ func TestGCPSA_Get_HubScoped_HubMemberCanRead(t *testing.T) {
 // therefore the principal that a scope-blind implementation would wrongly
 // allow, and an ordinary member would not distinguish the two.
 func TestGCPSA_Delete_HubScoped_ProjectOwnerDenied(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	sa := newHubScopedSA("sa-hub-del", "hub-del@hub.iam.gserviceaccount.com")
+	sa := newT4aHubScopedSA("sa-hub-del", "hub-del@hub.iam.gserviceaccount.com")
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodDelete,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"a project owner must NOT delete a hub-scoped SA; got: %s", rec.Body.String())
@@ -107,13 +109,13 @@ func TestGCPSA_Delete_HubScoped_ProjectOwnerDenied(t *testing.T) {
 // the seeded policy and the absence of a delete/verify grant is a property of
 // that seeded set rather than of the code under test.
 func TestGCPSA_Verify_HubScoped_ProjectOwnerDenied(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	sa := newHubScopedSA("sa-hub-verify", "hub-verify@hub.iam.gserviceaccount.com")
+	sa := newT4aHubScopedSA("sa-hub-verify", "hub-verify@hub.iam.gserviceaccount.com")
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/verify", project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusForbidden, rec.Code,
 		"a project owner must NOT verify a hub-scoped SA; got: %s", rec.Body.String())
@@ -123,11 +125,11 @@ func TestGCPSA_Verify_HubScoped_ProjectOwnerDenied(t *testing.T) {
 // denial test above is satisfiable by a handler that rejects everyone, which
 // would pass while making hub-scoped SAs undeletable.
 func TestGCPSA_Delete_HubScoped_AdminAllowed(t *testing.T) {
-	srv, s, _, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, _, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
 	admin := &store.User{
-		ID:          tid("user-hub-admin"),
+		ID:          hubtestutil.TID("user-hub-admin"),
 		Email:       "hub-admin@test.com",
 		DisplayName: "Hub Admin",
 		Role:        store.UserRoleAdmin,
@@ -135,13 +137,13 @@ func TestGCPSA_Delete_HubScoped_AdminAllowed(t *testing.T) {
 		Created:     time.Now(),
 	}
 	require.NoError(t, s.CreateUser(ctx, admin))
-	ensureHubMembership(ctx, s, admin.ID)
-	grantSuperAdminRole(t, s, admin.ID)
+	ensureGCPHubMember(t, s, admin.ID)
+	grantT4aSuperAdmin(t, s, admin.ID)
 
-	sa := newHubScopedSA("sa-hub-del-admin", "hub-del-admin@hub.iam.gserviceaccount.com")
+	sa := newT4aHubScopedSA("sa-hub-del-admin", "hub-del-admin@hub.iam.gserviceaccount.com")
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 
-	rec := doRequestAsUser(t, srv, admin, http.MethodDelete,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodDelete,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code,
 		"a hub admin must be able to delete a hub-scoped SA; got: %s", rec.Body.String())
@@ -152,26 +154,16 @@ func TestGCPSA_Delete_HubScoped_AdminAllowed(t *testing.T) {
 // went from "ScopeID must equal this project" to a switch on Scope, and the
 // project arm has to keep the equality it replaced.
 func TestGCPSA_Get_ProjectScoped_CrossProjectNotFound(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	other := &store.Project{
-		ID:        tid("project-gcp-other"),
-		Name:      "Other Project",
-		Slug:      "other-project",
-		OwnerID:   owner.ID,
-		CreatedBy: owner.ID,
-		Created:   time.Now(),
-		Updated:   time.Now(),
-	}
-	require.NoError(t, s.CreateProject(ctx, other))
 	// The caller owns the other project too, through the project-owner
 	// binding (Project.OwnerID grants nothing, ptone/scion#2586), so the
 	// guard is exercised against a caller with rights on both projects.
-	require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, other.ID, owner.ID))
+	other := seedGCPProject(t, s, hubtestutil.TID("project-gcp-other"), "Other Project", "other-project", owner.ID)
 
 	sa := &store.GCPServiceAccount{
-		ID:        tid("sa-other-project"),
+		ID:        hubtestutil.TID("sa-other-project"),
 		Scope:     store.ScopeProject,
 		ScopeID:   other.ID,
 		Email:     "other@proj.iam.gserviceaccount.com",
@@ -181,7 +173,7 @@ func TestGCPSA_Get_ProjectScoped_CrossProjectNotFound(t *testing.T) {
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodGet,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusNotFound, rec.Code,
 		"a project-scoped SA must not be reachable through a different project; got: %s", rec.Body.String())
@@ -189,9 +181,9 @@ func TestGCPSA_Get_ProjectScoped_CrossProjectNotFound(t *testing.T) {
 
 // listSAEmails issues a nested list request and returns the emails it returned,
 // which is the only part of the response these tests care about.
-func listSAEmails(t *testing.T, srv *Server, user *store.User, path string) []string {
+func listSAEmails(t *testing.T, deps *fakeDeps, svc *Service, user *store.User, path string) []string {
 	t.Helper()
-	rec := doRequestAsUser(t, srv, user, http.MethodGet, path, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(user), http.MethodGet, path, nil)
 	require.Equal(t, http.StatusOK, rec.Code, "list failed: %s", rec.Body.String())
 
 	var resp ListGCPServiceAccountsResponse
@@ -210,12 +202,12 @@ func listSAEmails(t *testing.T, srv *Server, user *store.User, path string) []st
 // here on purpose, because that view offers edit affordances the caller does
 // not have over them.
 func TestGCPSA_ListNested_DefaultExcludesHubScoped(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	mine, hub := seedListMix(t, ctx, s, owner, project)
+	mine, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := listSAEmails(t, srv, owner,
+	emails := listSAEmails(t, deps, svc, owner,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", project.ID))
 	require.ElementsMatch(t, []string{mine}, emails,
 		"the default nested list must stay project-only; hub-scoped SA %q leaked", hub)
@@ -230,12 +222,12 @@ func TestGCPSA_ListNested_DefaultExcludesHubScoped(t *testing.T) {
 // union is a single store predicate rather than two queries stitched together,
 // there is one place where that could go wrong.
 func TestGCPSA_ListNested_IncludeHubScopedUnions(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	mine, hub := seedListMix(t, ctx, s, owner, project)
+	mine, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	emails := listSAEmails(t, srv, owner,
+	emails := listSAEmails(t, deps, svc, owner,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts?includeHubScoped=true", project.ID))
 	require.ElementsMatch(t, []string{mine, hub}, emails,
 		"includeHubScoped must add hub-scoped SAs and nothing else")
@@ -245,13 +237,13 @@ func TestGCPSA_ListNested_IncludeHubScopedUnions(t *testing.T) {
 // because the flag widens what a caller sees, so an unparseable value must
 // fail closed rather than being treated as "present, therefore on".
 func TestGCPSA_ListNested_IncludeHubScopedFalsyIgnored(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	mine, _ := seedListMix(t, ctx, s, owner, project)
+	mine, _ := seedT4aListMix(t, ctx, s, owner, project)
 
 	for _, raw := range []string{"", "false", "1", "yes", "TRUE"} {
-		emails := listSAEmails(t, srv, owner,
+		emails := listSAEmails(t, deps, svc, owner,
 			fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts?includeHubScoped=%s", project.ID, raw))
 		require.ElementsMatch(t, []string{mine}, emails,
 			"includeHubScoped=%q must not widen the list", raw)
@@ -267,12 +259,12 @@ func TestGCPSA_ListNested_IncludeHubScopedFalsyIgnored(t *testing.T) {
 // this same payload, and a stale "delete" affordance on a hub-wide credential
 // would be an invitation to a 403 at best.
 func TestGCPSA_ListNested_HubScopedItemHasNoDeleteCapability(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps, svc, s, owner, _, _, project := newT4aAuthzTest(t)
 	ctx := context.Background()
 
-	mine, hub := seedListMix(t, ctx, s, owner, project)
+	mine, hub := seedT4aListMix(t, ctx, s, owner, project)
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodGet,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodGet,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts?includeHubScoped=true", project.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
@@ -285,10 +277,10 @@ func TestGCPSA_ListNested_HubScopedItemHasNoDeleteCapability(t *testing.T) {
 		seen[item.Email] = true
 		switch item.Email {
 		case hub:
-			require.NotContains(t, item.Cap.Actions, string(ActionDelete),
+			require.NotContains(t, item.Cap.Actions, string(authzkernel.ActionDelete),
 				"project owner must not be offered delete on a hub-scoped SA")
 		case mine:
-			require.Contains(t, item.Cap.Actions, string(ActionDelete),
+			require.Contains(t, item.Cap.Actions, string(authzkernel.ActionDelete),
 				"project owner should still be offered delete on their own project's SA")
 		}
 	}

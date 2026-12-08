@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package gcp
 
 import (
 	"bytes"
@@ -25,19 +25,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
-	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-func newRateLimitedTestRequest(method, path, body, agentID string) (*http.Request, *logging.RequestMeta) {
+func newRateLimitedTestRequest(method, path, body string) (*http.Request, *logging.RequestMeta) {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	meta := &logging.RequestMeta{}
 	ctx := logging.ContextWithRequestMeta(req.Context(), meta)
-	claims := &AgentTokenClaims{
-		Claims: jwt.Claims{Subject: agentID},
-	}
-	ctx = context.WithValue(ctx, agentContextKey{}, claims)
 	return req.WithContext(ctx), meta
 }
 
@@ -54,27 +50,29 @@ func TestHandleAgentGCPIdentityToken_RateLimitSetsRetryAfterAndLogsAttribution(t
 	logBuf := captureSlogJSON(t)
 
 	rl := NewGCPTokenRateLimiter(1, 1) // 1/s, burst 1
-	agentID := tid("agent-rl-id")
+	agentID := hubtestutil.TID("agent-rl-id")
 	// Exhaust the agent's burst bucket.
 	if !rl.Allow(agentID) {
 		t.Fatal("setup: expected initial Allow to succeed")
 	}
 
-	srv := &Server{
-		gcpTokenRateLimiter: rl,
-		gcpTokenMetrics:     NewGCPTokenMetrics(),
+	deps := newUnitDeps()
+	deps.tokenRateLimiter = rl
+	deps.tokenMetrics = NewGCPTokenMetrics()
+	deps.agentClaimsFn = func(_ context.Context) (AgentClaimsView, bool) {
+		return AgentClaimsView{Subject: agentID}, true
 	}
+	svc := New(deps)
 
 	audience := "https://target.example.com/api"
 	req, meta := newRateLimitedTestRequest(
 		http.MethodPost,
 		"/api/v1/agent/gcp-identity-token",
 		`{"audience":"`+audience+`"}`,
-		agentID,
 	)
 	rec := httptest.NewRecorder()
 
-	srv.handleAgentGCPIdentityToken(rec, req)
+	svc.HandleAgentGCPIdentityToken(rec, req)
 
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429 (body: %s)", rec.Code, rec.Body.String())
@@ -109,12 +107,15 @@ func TestHandleAgentGCPIdentityToken_RateLimitBoundedBodyRead(t *testing.T) {
 	logBuf := captureSlogJSON(t)
 
 	rl := NewGCPTokenRateLimiter(1, 1)
-	agentID := tid("agent-rl-big")
+	agentID := hubtestutil.TID("agent-rl-big")
 	_ = rl.Allow(agentID)
 
-	srv := &Server{
-		gcpTokenRateLimiter: rl,
+	deps := newUnitDeps()
+	deps.tokenRateLimiter = rl
+	deps.agentClaimsFn = func(_ context.Context) (AgentClaimsView, bool) {
+		return AgentClaimsView{Subject: agentID}, true
 	}
+	svc := New(deps)
 
 	// Oversized body (> 4 KiB) must not cause an error or unbounded decode.
 	oversized := `{"audience":"` + strings.Repeat("a", 16384) + `"}`
@@ -122,11 +123,10 @@ func TestHandleAgentGCPIdentityToken_RateLimitBoundedBodyRead(t *testing.T) {
 		http.MethodPost,
 		"/api/v1/agent/gcp-identity-token",
 		oversized,
-		agentID,
 	)
 	rec := httptest.NewRecorder()
 
-	srv.handleAgentGCPIdentityToken(rec, req)
+	svc.HandleAgentGCPIdentityToken(rec, req)
 
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429", rec.Code)
@@ -152,23 +152,25 @@ func TestHandleAgentGCPToken_RateLimitSetsRetryAfterAndLogsAgentID(t *testing.T)
 	logBuf := captureSlogJSON(t)
 
 	rl := NewGCPTokenRateLimiter(1, 1)
-	agentID := tid("agent-rl-access")
+	agentID := hubtestutil.TID("agent-rl-access")
 	_ = rl.Allow(agentID)
 
-	srv := &Server{
-		gcpTokenRateLimiter: rl,
-		gcpTokenMetrics:     NewGCPTokenMetrics(),
+	deps := newUnitDeps()
+	deps.tokenRateLimiter = rl
+	deps.tokenMetrics = NewGCPTokenMetrics()
+	deps.agentClaimsFn = func(_ context.Context) (AgentClaimsView, bool) {
+		return AgentClaimsView{Subject: agentID}, true
 	}
+	svc := New(deps)
 
 	req, meta := newRateLimitedTestRequest(
 		http.MethodPost,
 		"/api/v1/agent/gcp-token",
 		`{"scopes":["https://www.googleapis.com/auth/cloud-platform"]}`,
-		agentID,
 	)
 	rec := httptest.NewRecorder()
 
-	srv.handleAgentGCPToken(rec, req)
+	svc.HandleAgentGCPToken(rec, req)
 
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429", rec.Code)

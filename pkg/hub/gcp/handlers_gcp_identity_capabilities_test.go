@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,22 +35,22 @@ type projectSAListCaps struct {
 	items map[string][]string
 }
 
-func listProjectSACapsAs(t *testing.T, srv *Server, user *store.User, projectID string) projectSAListCaps {
+func listProjectSACapsAs(t *testing.T, deps *fakeDeps, svc *Service, user *store.User, projectID string) projectSAListCaps {
 	t.Helper()
-	return listSACapsAt(t, srv, user, fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", projectID))
+	return listSACapsAt(t, deps, svc, user, fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", projectID))
 }
 
-func listSACapsAt(t *testing.T, srv *Server, user *store.User, path string) projectSAListCaps {
+func listSACapsAt(t *testing.T, deps *fakeDeps, svc *Service, user *store.User, path string) projectSAListCaps {
 	t.Helper()
-	rec := doRequestAsUser(t, srv, user, http.MethodGet, path, nil)
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(user), http.MethodGet, path, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	var resp struct {
 		Items []struct {
-			ID  string        `json:"id"`
-			Cap *Capabilities `json:"_capabilities"`
+			ID  string              `json:"id"`
+			Cap *authz.Capabilities `json:"_capabilities"`
 		} `json:"items"`
-		Cap *Capabilities `json:"_capabilities"`
+		Cap *authz.Capabilities `json:"_capabilities"`
 	}
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 	out := projectSAListCaps{items: map[string][]string{}}
@@ -71,25 +73,25 @@ func listSACapsAt(t *testing.T, srv *Server, user *store.User, path string) proj
 // accounts the caller did and did not register, and that each reported value
 // agrees with what the matching action handler does.
 func TestListProjectGCPServiceAccounts_CapabilitiesMatchHandlers(t *testing.T) {
-	srv, s, _ := testServerWithMinting(t)
-	owner, _, project := setupDemoPolicyOn(t, srv, s)
+	deps, svc, s, _, _ := newT4aTestWithMinting(t)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	ctx := context.Background()
 
-	admin := makeProjectMemberUser(t, s, project, tid("sa-caps-admin"), "Admin", store.GroupMemberRoleAdmin)
-	member := makeProjectMemberUser(t, s, project, tid("sa-caps-member"), "Member", store.GroupMemberRoleMember)
-	registrar := makeProjectMemberUser(t, s, project, tid("sa-caps-registrar"), "Registrar", store.GroupMemberRoleMember)
+	admin := makeT4aProjectMemberUser(t, s, project, hubtestutil.TID("sa-caps-admin"), "Admin", store.GroupMemberRoleAdmin)
+	member := makeT4aProjectMemberUser(t, s, project, hubtestutil.TID("sa-caps-member"), "Member", store.GroupMemberRoleMember)
+	registrar := makeT4aProjectMemberUser(t, s, project, hubtestutil.TID("sa-caps-registrar"), "Registrar", store.GroupMemberRoleMember)
 
 	// One account registered by a plain member, one by someone else entirely,
 	// so neither the owner nor the admin registered any of them.
 	byRegistrar := &store.GCPServiceAccount{
-		ID: tid("sa-caps-by-registrar"), Scope: store.ScopeProject, ScopeID: project.ID,
+		ID: hubtestutil.TID("sa-caps-by-registrar"), Scope: store.ScopeProject, ScopeID: project.ID,
 		Email: "by-registrar@gcp-proj.iam.gserviceaccount.com", ProjectID: "gcp-proj",
 		CreatedBy: registrar.ID,
 	}
 	byOther := &store.GCPServiceAccount{
-		ID: tid("sa-caps-by-other"), Scope: store.ScopeProject, ScopeID: project.ID,
+		ID: hubtestutil.TID("sa-caps-by-other"), Scope: store.ScopeProject, ScopeID: project.ID,
 		Email: "by-other@gcp-proj.iam.gserviceaccount.com", ProjectID: "gcp-proj",
-		CreatedBy: tid("sa-caps-someone-else"),
+		CreatedBy: hubtestutil.TID("sa-caps-someone-else"),
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, byRegistrar))
 	require.NoError(t, s.CreateGCPServiceAccount(ctx, byOther))
@@ -124,14 +126,14 @@ func TestListProjectGCPServiceAccounts_CapabilitiesMatchHandlers(t *testing.T) {
 	for _, tc := range cases {
 		for route, path := range paths {
 			t.Run(tc.name+"/"+route, func(t *testing.T) {
-				got := listSACapsAt(t, srv, tc.user, path)
-				assert.Equal(t, tc.col.create, contains(got.scope, "create"), "reported create")
-				assert.Equal(t, tc.col.mint, contains(got.scope, "mint"), "reported mint")
+				got := listSACapsAt(t, deps, svc, tc.user, path)
+				assert.Equal(t, tc.col.create, t4aContains(got.scope, "create"), "reported create")
+				assert.Equal(t, tc.col.mint, t4aContains(got.scope, "mint"), "reported mint")
 				for id, w := range tc.sa {
 					caps, ok := got.items[id]
 					require.True(t, ok, "account %s listed", id)
-					assert.Equal(t, w.delete, contains(caps, "delete"), "reported delete on %s", id)
-					assert.Equal(t, w.verify, contains(caps, "verify"), "reported verify on %s", id)
+					assert.Equal(t, w.delete, t4aContains(caps, "delete"), "reported delete on %s", id)
+					assert.Equal(t, w.verify, t4aContains(caps, "verify"), "reported verify on %s", id)
 					// Read is reported as before.
 					assert.Contains(t, caps, "read", "reported read on %s", id)
 				}
@@ -141,34 +143,34 @@ func TestListProjectGCPServiceAccounts_CapabilitiesMatchHandlers(t *testing.T) {
 
 	// Where an action is not reported, its handler refuses it.
 	for _, u := range []*store.User{member, registrar} {
-		rec := doRequestAsUser(t, srv, u, http.MethodPost,
+		rec := doGCPRequest(t, deps, svc, userIdentityFor(u), http.MethodPost,
 			fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/mint", project.ID), map[string]string{})
 		assert.Equal(t, http.StatusForbidden, rec.Code, "mint as %s", u.DisplayName)
 
-		rec = doRequestAsUser(t, srv, u, http.MethodPost,
+		rec = doGCPRequest(t, deps, svc, userIdentityFor(u), http.MethodPost,
 			fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", project.ID),
 			map[string]string{"email": "new@gcp-proj.iam.gserviceaccount.com"})
 		assert.Equal(t, http.StatusForbidden, rec.Code, "create as %s", u.DisplayName)
 
 		for _, id := range []string{byRegistrar.ID, byOther.ID} {
-			rec = doRequestAsUser(t, srv, u, http.MethodPost,
+			rec = doGCPRequest(t, deps, svc, userIdentityFor(u), http.MethodPost,
 				fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/verify", project.ID, id), nil)
 			assert.Equal(t, http.StatusForbidden, rec.Code, "verify %s as %s", id, u.DisplayName)
 
-			rec = doRequestAsUser(t, srv, u, http.MethodDelete,
+			rec = doGCPRequest(t, deps, svc, userIdentityFor(u), http.MethodDelete,
 				fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", project.ID, id), nil)
 			assert.Equal(t, http.StatusForbidden, rec.Code, "delete %s as %s", id, u.DisplayName)
 		}
 	}
 
 	// Where an action is reported, its handler allows it.
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/verify", project.ID, byOther.ID), nil)
 	assert.Equal(t, http.StatusOK, rec.Code, "verify as admin: %s", rec.Body.String())
-	rec = doRequestAsUser(t, srv, admin, http.MethodPost,
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(admin), http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/mint", project.ID), map[string]string{})
 	assert.Equal(t, http.StatusCreated, rec.Code, "mint as admin: %s", rec.Body.String())
-	rec = doRequestAsUser(t, srv, owner, http.MethodDelete,
+	rec = doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodDelete,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", project.ID, byRegistrar.ID), nil)
 	assert.Equal(t, http.StatusOK, rec.Code, "delete as owner: %s", rec.Body.String())
 }
@@ -177,14 +179,13 @@ func TestListProjectGCPServiceAccounts_CapabilitiesMatchHandlers(t *testing.T) {
 // that an owner is not offered mint when the mint handler would refuse it
 // because minting is not configured, while register is still offered.
 func TestListProjectGCPServiceAccounts_MintNotReportedWhenUnconfigured(t *testing.T) {
-	srv, s := testServer(t)
-	owner, _, project := setupDemoPolicyOn(t, srv, s)
+	deps, svc, _, owner, _, _, project := newT4aAuthzTest(t)
 
-	got := listProjectSACapsAs(t, srv, owner, project.ID)
-	assert.True(t, contains(got.scope, "create"), "reported create")
-	assert.False(t, contains(got.scope, "mint"), "reported mint")
+	got := listProjectSACapsAs(t, deps, svc, owner, project.ID)
+	assert.True(t, t4aContains(got.scope, "create"), "reported create")
+	assert.False(t, t4aContains(got.scope, "mint"), "reported mint")
 
-	rec := doRequestAsUser(t, srv, owner, http.MethodPost,
+	rec := doGCPRequest(t, deps, svc, userIdentityFor(owner), http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/mint", project.ID), map[string]string{})
 	assert.NotEqual(t, http.StatusCreated, rec.Code)
 }
