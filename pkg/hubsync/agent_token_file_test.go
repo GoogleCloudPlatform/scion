@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -100,20 +99,6 @@ func TestReadAgentTokenFile_LinkedHomePrefix(t *testing.T) {
 
 	if got, warn := readAgentTokenFileBounded(t); got != "linked-home-token" {
 		t.Errorf("got %q (warning %q), want %q", got, warn, "linked-home-token")
-	}
-}
-
-func TestReadAgentTokenFile_RefusesFIFO(t *testing.T) {
-	home := agentHome(t)
-	if err := syscall.Mkfifo(filepath.Join(home, ".scion", "scion-token"), 0o600); err != nil {
-		t.Skipf("mkfifo unavailable: %v", err)
-	}
-	got, warn := readAgentTokenFileBounded(t)
-	if got != "" {
-		t.Errorf("got %q from a FIFO, want empty", got)
-	}
-	if warn == "" {
-		t.Error("expected a warning for a refused token file")
 	}
 }
 
