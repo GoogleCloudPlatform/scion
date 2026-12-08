@@ -136,6 +136,16 @@ func runHTTPRollbackSite(t *testing.T, site httpRollbackSite, faults rollbackFau
 		rs.setup(t, srv)
 	}
 	setAgentQuotaLimits(t, s)
+	// Seed a live pre-launch_commit_quota_v1 replica so pre-dispatch create
+	// failure sites still take create-time reservations and exercise their
+	// preservation/release under delete-held rows (ptone/scion#2028).
+	require.NoError(t, s.UpsertHubInstance(context.Background(), store.HubInstance{
+		ID:      "pre-pr1-replica",
+		Label:   "hub-pre-pr1",
+		Version: "v-old",
+		Status:  HealthStatusHealthy,
+		Stats:   []byte(`{"features":[]}`),
+	}))
 	faults.runIntent = site.runIntent
 	cs, fault := installRollbackStore(t, srv, s, faults)
 	fault.Arm()

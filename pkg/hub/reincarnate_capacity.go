@@ -67,10 +67,12 @@ func (s *Server) reserveReincarnationCapacity(ctx context.Context, agent *store.
 		if brokerCreated {
 			rctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
 			_, _ = s.releaseBrokerQuotaIf(rctx, agent, store.AgentReleaseCond{
-				ExpectedRunID:    agent.RunID,
-				NoStartKindClaim: true,
-				NotCounted:       true,
-				ReservationID:    c.brokerReservationID,
+				ExpectedRunID:      agent.RunID,
+				NoStartKindClaim:   true,
+				NotCounted:         true,
+				LegacyRunningGrace: legacyRunningCreatedGrace,
+				CountPreDispatch:   !s.launchCommitQuotaAllowed(rctx),
+				ReservationID:      c.brokerReservationID,
 			})
 			cancel()
 		}
@@ -115,10 +117,12 @@ func (s *Server) releaseReservationIfIdleAt(ctx context.Context, limitName, agen
 		return
 	}
 	if _, err := s.store.ReleaseReservationIfAgent(ctx, def.ID, agentID, store.AgentReleaseCond{
-		ExpectedRunID:    runID,
-		NoStartKindClaim: true,
-		NotCounted:       true,
-		ReservationID:    reservationID,
+		ExpectedRunID:      runID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   !s.launchCommitQuotaAllowed(ctx),
+		ReservationID:      reservationID,
 	}); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.agentLifecycleLog.Warn("quota: reincarnation capacity release failed",
 			"limit", limitName, "agent_id", agentID, "reservation_id", reservationID, "error", err)

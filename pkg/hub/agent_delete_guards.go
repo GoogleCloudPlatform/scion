@@ -570,9 +570,10 @@ func (s *Server) claimStopStopping(ctx context.Context, agent *store.Agent, runI
 	}
 	priorPhase := agent.Phase
 	err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
-		Phase:   string(state.PhaseStopping),
-		IfPhase: priorPhase,
-		IfRunID: runID,
+		Phase:            string(state.PhaseStopping),
+		IfPhase:          priorPhase,
+		IfRunID:          runID,
+		PreserveLastSeen: true,
 	})
 	if err != nil {
 		if !errors.Is(err, store.ErrPhaseMismatch) && !errors.Is(err, store.ErrRunChanged) && !errors.Is(err, store.ErrNotFound) {
@@ -606,10 +607,11 @@ func (s *Server) rollbackStopStopping(ctx context.Context, agentID, priorPhase, 
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	err := s.store.UpdateAgentStatus(rctx, agentID, store.AgentStatusUpdate{
-		Phase:   priorPhase,
-		IfPhase: string(state.PhaseStopping),
-		IfRunID: runID,
-		Restore: true,
+		Phase:            priorPhase,
+		IfPhase:          string(state.PhaseStopping),
+		IfRunID:          runID,
+		Restore:          true,
+		PreserveLastSeen: true,
 	})
 	if err != nil {
 		if !errors.Is(err, store.ErrPhaseMismatch) && !errors.Is(err, store.ErrRunChanged) && !errors.Is(err, store.ErrNotFound) {

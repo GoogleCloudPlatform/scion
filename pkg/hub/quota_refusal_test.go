@@ -120,6 +120,8 @@ func TestQuotaRefusal_MaxNeverSuspendAgentsPerProject(t *testing.T) {
 
 func TestBrokerQuotaCountedPhase_ExcludesStoppedAndSuspended(t *testing.T) {
 	excluded := []state.Phase{
+		state.PhaseCreated,
+		state.PhaseProvisioning,
 		state.PhaseStopped,
 		state.PhaseSuspended,
 		state.PhaseError,
@@ -130,8 +132,6 @@ func TestBrokerQuotaCountedPhase_ExcludesStoppedAndSuspended(t *testing.T) {
 	}
 
 	counted := []state.Phase{
-		state.PhaseCreated,
-		state.PhaseProvisioning,
 		state.PhaseCloning,
 		state.PhaseStarting,
 		state.PhaseRunning,

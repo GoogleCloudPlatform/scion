@@ -467,9 +467,11 @@ func (s *Server) ensureBrokerReservationOnChecked(ctx context.Context, a *store.
 		s.agentLifecycleLog.Info("failed move: source broker at capacity; releasing target broker reservation",
 			"agent_id", a.ID, "source_broker_id", brokerID, "count", exceeded.Count, "max", exceeded.Max)
 		_, _ = s.releaseBrokerQuotaIf(ctx, a, store.AgentReleaseCond{
-			ExpectedRunID:    a.RunID,
-			NoStartKindClaim: true,
-			NotCounted:       true,
+			ExpectedRunID:      a.RunID,
+			NoStartKindClaim:   true,
+			NotCounted:         true,
+			LegacyRunningGrace: legacyRunningCreatedGrace,
+			CountPreDispatch:   !s.launchCommitQuotaAllowed(ctx),
 		})
 		return
 	}

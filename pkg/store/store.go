@@ -1922,6 +1922,13 @@ type AgentStatusUpdate struct {
 	// status report from an external caller (an agent, or a user with
 	// update access) cannot set it through the wire API.
 	ClearExit bool `json:"-"`
+	// PreserveLastSeen, when true, skips stamping LastSeen = now on this
+	// update so Hub-internal bookkeeping writes (such as beginStartDispatch's
+	// provisional PhaseStarting write and startDispatch.rollback's Restore
+	// write) do not fabricate a liveness observation on a legacy
+	// Phase=running + ContainerStatus="created" + zero LastSeen row
+	// (ptone/scion#2028 R1). Internal to the Hub — json:"-".
+	PreserveLastSeen bool `json:"-"`
 	// ClearMessageIf, when non-empty and Message is empty, clears the
 	// agent's message only if it still equals this value. A lifecycle path
 	// that set a transient notice uses it to retire that notice without

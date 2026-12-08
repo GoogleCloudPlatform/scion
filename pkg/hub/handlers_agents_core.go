@@ -3336,14 +3336,22 @@ func (s *Server) createAgentInProject(
 	// If step 2 fails we must roll back step 1's reservation ourselves: we
 	// have not reached store.CreateAgent yet, so its failure-path Release
 	// below never runs for this response.
-	if runtimeBrokerID != "" {
-		if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+	// Once every live hub replica advertises launch_commit_quota_v1
+	// (ptone/scion#2028), non-managed broker creates reserve quota at launch
+	// commit inside createUnderClaim instead of at create time, so
+	// ProvisionOnly, WorkspaceBootstrap, GatherEnv 202, and no-dispatcher
+	// rows hold zero slots until launched. Hub-direct managed agents never
+	// enter createUnderClaim and still reserve project quota here.
+	if req.ManagedAgent || !s.launchCommitQuotaAllowed(ctx) {
+		if runtimeBrokerID != "" {
+			if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+				return
+			}
+		}
+		if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerProject, createdBy, store.QuotaScopeProject, projectID, agent.ID) {
+			s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
 			return
 		}
-	}
-	if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerProject, createdBy, store.QuotaScopeProject, projectID, agent.ID) {
-		s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
-		return
 	}
 
 	// The agent row, identity keys, delegation edge (with the frozen

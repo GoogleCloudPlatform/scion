@@ -2309,8 +2309,10 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	}
 
 	upd := txClient.Agent.UpdateOneID(uid).
-		SetUpdated(now).
-		SetLastSeen(now)
+		SetUpdated(now)
+	if !su.PreserveLastSeen {
+		upd.SetLastSeen(now)
+	}
 
 	if su.Phase != "" {
 		upd.SetPhase(su.Phase)

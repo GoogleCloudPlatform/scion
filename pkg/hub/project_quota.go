@@ -17,8 +17,8 @@ package hub
 import (
 	"context"
 	"errors"
-	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -140,10 +140,12 @@ func (s *Server) releaseProjectSlotIfIdle(ctx context.Context, agentID string) {
 		return
 	}
 	released, err := s.store.ReleaseReservationIfAgent(ctx, def.ID, row.ID, store.AgentReleaseCond{
-		ExpectedRunID:    row.RunID,
-		NoStartKindClaim: true,
-		NotCounted:       true,
-		ReservationID:    res.ID,
+		ExpectedRunID:      row.RunID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   !s.launchCommitQuotaAllowed(ctx),
+		ReservationID:      res.ID,
 	})
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -274,8 +276,9 @@ func (s *Server) reconcileProjectQuotaOnPhaseChange(ctx context.Context, agent *
 	if newPhase == "" || newPhase == oldPhase {
 		return
 	}
-	wasCounted := isBrokerQuotaCountedPhase(oldPhase)
-	nowCounted := isBrokerQuotaCountedPhase(newPhase)
+	countPreDispatch := !s.launchCommitQuotaAllowed(ctx)
+	wasCounted := isBrokerQuotaCountedPhase(oldPhase) || (countPreDispatch && (oldPhase == string(state.PhaseCreated) || oldPhase == string(state.PhaseProvisioning)))
+	nowCounted := isBrokerQuotaCountedPhase(newPhase) || (countPreDispatch && (newPhase == string(state.PhaseCreated) || newPhase == string(state.PhaseProvisioning)))
 	if wasCounted == nowCounted {
 		return
 	}
@@ -344,6 +347,8 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 		s.agentLifecycleLog.Warn("project quota reconcile: loading reserved agents failed", "error", err)
 		return
 	}
+	now := s.quotaStoreNow(ctx)
+	countPreDispatch := !s.launchCommitQuotaAllowedFresh(ctx)
 	held := make(map[string]bool, len(reservations))
 	var released, backfilled int
 	for _, res := range reservations {
@@ -354,8 +359,8 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 			}
 			continue
 		}
-		if !agentHoldsBrokerCapacity(agent) && (agent.IsUnderCaptureHold() || time.Since(res.CreatedAt) >= reconcileMinReservationAge) {
-			if s.releaseObservedIdleReservation(ctx, def.ID, agent, res) {
+		if !agentHoldsBrokerCapacityAt(agent, now, countPreDispatch) && (agent.IsUnderCaptureHold() || (!now.IsZero() && now.Sub(res.CreatedAt) >= reconcileMinReservationAge)) {
+			if s.releaseObservedIdleReservation(ctx, def.ID, agent, res, now, countPreDispatch) {
 				released++
 				continue
 			}
@@ -380,7 +385,7 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 		}
 		for i := range page.Items {
 			agent := &page.Items[i]
-			if held[agent.ID] || agent.ProjectID == "" || !brokerBackfillHolds(agent) {
+			if held[agent.ID] || agent.ProjectID == "" || !brokerBackfillHoldsAt(agent, now, countPreDispatch) {
 				continue
 			}
 			created, err := s.recordProjectReservationUnchecked(ctx, def.ID, agent)

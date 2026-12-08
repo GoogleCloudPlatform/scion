@@ -154,6 +154,8 @@ type HookStore struct {
 	OnListDecisionFacets                               func(ctx context.Context, projectIDs, chatKeys []string) ([]store.ProjectDecisionActor, []store.ProjectDecisionActor, []string, error)
 	OnListGroups                                       func(ctx context.Context, filter store.GroupFilter, opts store.ListOptions) (*store.ListResult[store.Group], error)
 	OnListHubInstances                                 func(ctx context.Context, window time.Duration) ([]store.HubInstance, time.Time, error)
+	OnStoreClock                                       func(ctx context.Context) (time.Time, error)
+	OnReleaseReservationIfAgent                        func(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error)
 	OnListHubSettings                                  func(ctx context.Context) ([]store.HubSetting, error)
 	OnListMessagePolicies                              func(ctx context.Context, filter store.MessagePolicyFilter, opts store.ListOptions) (*store.ListResult[store.MessagePolicy], error)
 	OnListMessages                                     func(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error)
@@ -859,6 +861,20 @@ func (h *HookStore) ListHubInstances(ctx context.Context, window time.Duration) 
 		return h.OnListHubInstances(ctx, window)
 	}
 	return h.Store.ListHubInstances(ctx, window)
+}
+
+func (h *HookStore) StoreClock(ctx context.Context) (time.Time, error) {
+	if h.OnStoreClock != nil && h.Fault.Active() {
+		return h.OnStoreClock(ctx)
+	}
+	return h.Store.StoreClock(ctx)
+}
+
+func (h *HookStore) ReleaseReservationIfAgent(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error) {
+	if h.OnReleaseReservationIfAgent != nil && h.Fault.Active() {
+		return h.OnReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
+	}
+	return h.Store.ReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
 }
 
 func (h *HookStore) ListMessagePolicies(ctx context.Context, filter store.MessagePolicyFilter, opts store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {

@@ -1259,6 +1259,15 @@ func TestRestoreAgent_PurgedLegacyRootAgentRefused(t *testing.T) {
 func TestCreateAgent_OwnerUserMissingReturns409(t *testing.T) {
 	f := newUATCreateFixture(t, "owner-gone")
 	setProjectAgentCeiling(t, f.store, 10)
+	// Seed a live pre-launch_commit_quota_v1 replica so this no-dispatcher
+	// create exercises the create-time reservation rollback path (ptone/scion#2028).
+	require.NoError(t, f.store.UpsertHubInstance(context.Background(), store.HubInstance{
+		ID:      "pre-pr1-replica",
+		Label:   "hub-pre-pr1",
+		Version: "v-old",
+		Status:  HealthStatusHealthy,
+		Stats:   []byte(`{"features":[]}`),
+	}))
 	real := f.store
 	r := newUserLockRecordingStore(real)
 	r.lockErr = store.ErrNotFound

@@ -3327,6 +3327,9 @@ type Server struct {
 	// asyncStartGate caches whether every live hub instance advertises
 	// async_start_v1 (async_start_gate.go). The zero value reads false.
 	asyncStartGate asyncStartGate
+	// launchCommitQuotaGate caches whether every live hub instance advertises
+	// launch_commit_quota_v1 (launch_commit_quota_gate.go).
+	launchCommitQuotaGate launchCommitQuotaGate
 	// asyncStartGateRefresherStop stops the gate's refresh loop; set by
 	// startAsyncStartGateRefresher, taken (and cleared) by
 	// stopAsyncStartGateRefresher. Guarded by mu.

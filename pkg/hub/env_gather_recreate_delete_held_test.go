@@ -85,6 +85,16 @@ func newEnvGatherRecreate(t *testing.T, name string, finalizeErr error) *envGath
 	}}
 	srv, s, project := setupCreateAgentServer(t, disp)
 	setAgentQuotaLimits(t, s)
+	// Seed a live pre-launch_commit_quota_v1 replica so the GatherEnv 202
+	// create holds create-time reservations for this recreate-cleanup test
+	// (ptone/scion#2028).
+	require.NoError(t, s.UpsertHubInstance(context.Background(), store.HubInstance{
+		ID:      "pre-pr1-replica",
+		Label:   "hub-pre-pr1",
+		Version: "v-old",
+		Status:  HealthStatusHealthy,
+		Stats:   []byte(`{"features":[]}`),
+	}))
 	cs, fault := installRollbackStore(t, srv, s, rollbackFaults{finalizeErr: finalizeErr})
 
 	body := CreateAgentRequest{Name: name, ProjectID: project.ID, Task: "t", GatherEnv: true}
