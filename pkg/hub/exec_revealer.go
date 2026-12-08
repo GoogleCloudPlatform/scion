@@ -233,6 +233,11 @@ func (r *execRevealer) reveals(agentID string) bool {
 	return reveal
 }
 
+// Reveals satisfies schedulerExecRevealer (and future firepayload.Revealer).
+func (r *execRevealer) Reveals(agentID string) bool {
+	return r.reveals(agentID)
+}
+
 // payloadFor returns the payload of a row of eventType a caller sees.
 // Any row whose eventType is exec OR whose stored payload carries exec
 // content is redacted fail-closed unless the caller holds live agent.attach
