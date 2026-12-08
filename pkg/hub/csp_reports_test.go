@@ -123,6 +123,17 @@ func routedCSPServer(t *testing.T, buf *bytes.Buffer) *Server {
 	return srv
 }
 
+// freezeCSPReportLimiterClock pins every sub-limiter's clock to at so no
+// bucket refills unexpectedly during a test.
+func freezeCSPReportLimiterClock(l *cspReportLimiter, at time.Time) {
+	fn := func() time.Time { return at }
+	l.read.nowFunc = fn
+	l.perIP.nowFunc = fn
+	l.recordShare.nowFunc = fn
+	l.recordShared.nowFunc = fn
+	l.global.nowFunc = fn
+}
+
 // TestCSPReportRouteNeedsNoSignIn: the hub accepts a report sent without
 // signing in and logs it; other methods are refused.
 func TestCSPReportRouteNeedsNoSignIn(t *testing.T) {
@@ -169,9 +180,7 @@ func TestCSPReportRouteRateLimited(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
 	// A fixed clock, so no bucket refills while the burst is sent.
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		if rec := postCSPReport(srv.Handler(), "192.0.2.20:5000", routedCSPReportN(i)); rec.Code != http.StatusNoContent {
@@ -207,9 +216,8 @@ func TestCSPReportRouteRepeatFloodIsNotCharged(t *testing.T) {
 	srv := routedCSPServer(t, &buf)
 	now := time.Unix(1_700_000_000, 0)
 	readNow := now
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, now)
 	srv.cspReportLimiter.read.nowFunc = func() time.Time { return readNow }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
 
 	const flood = cspReportReadBurst
 	if flood <= cspReportBurst {
@@ -253,10 +261,7 @@ func TestCSPReportRouteRepeatFloodIsNotCharged(t *testing.T) {
 func TestCSPReportRouteReadCeiling(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportReadBurst; i++ {
 		rec := postCSPReportAs(srv.Handler(), "192.0.2.80:5000", "application/csp-report", safariCSPReport)
@@ -336,9 +341,7 @@ func TestCSPReportThroughWebServer(t *testing.T) {
 func TestCSPReportRouteChargesHubWidePerRecord(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	// Each report is its own violation, so none is collapsed as a repeat.
 	parts := make([]string, 15)
@@ -381,9 +384,7 @@ const safariCSPReport = `{"type":"csp-violation","url":"https://hub.example/proj
 func TestCSPReportRouteCollapsesOnePageLoad(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		rec := postCSPReportAs(srv.Handler(), "192.0.2.60:5000", "application/csp-report", safariCSPReport)
@@ -419,10 +420,7 @@ func TestCSPReportHandlerCollapsesRepeats(t *testing.T) {
 func TestCSPReportMetricsExportCounts(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -485,10 +483,7 @@ func TestCSPReportMetricsExportCounts(t *testing.T) {
 func TestCSPReportPendingRefusalsWrittenOnCleanup(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		postCSPReport(srv.Handler(), "192.0.2.95:5000", routedCSPReportN(i))
@@ -515,10 +510,7 @@ func TestCSPReportPendingRefusalsWrittenOnCleanup(t *testing.T) {
 func TestCSPReportRefusalsDuringTheDrainWrittenAfterIt(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		postCSPReport(srv.Handler(), "192.0.2.96:5000", routedCSPReportN(i))
@@ -545,5 +537,95 @@ func TestCSPReportRefusalsDuringTheDrainWrittenAfterIt(t *testing.T) {
 	}
 	if c := srv.cspReports.Counts(); c.RefusedReports != 2 {
 		t.Fatalf("counts = %+v, want 2 refused reports", c)
+	}
+}
+
+// TestCSPReportRouteFairShareTwoHeavyOneLight: two heavy clients sending many
+// distinct reports in one period cannot starve a light client; total logged
+// records stay within the hub-wide budget, and budget-dropped reports increment
+// the handler's refused_reports counter and OTel metric.
+func TestCSPReportRouteFairShareTwoHeavyOneLight(t *testing.T) {
+	var buf bytes.Buffer
+	srv := routedCSPServer(t, &buf)
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	if err := srv.RegisterCSPReportMetrics(mp); err != nil {
+		t.Fatalf("RegisterCSPReportMetrics: %v", err)
+	}
+
+	// Helper to build a batch of count distinct reports starting at base.
+	batch := func(prefix string, base, count int) string {
+		parts := make([]string, count)
+		for i := range parts {
+			parts[i] = fmt.Sprintf(`{"type":"csp-violation","body":{"effectiveDirective":"%s-%d"}}`, prefix, base+i)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+
+	// Two heavy clients each send 10 batches of 10 distinct reports (100 each).
+	const reportsPerBatch = 10
+	const heavyBatches = 10
+	for b := 0; b < heavyBatches; b++ {
+		if rec := postCSPReport(srv.Handler(), "192.0.2.101:5000", batch("heavy1", b*reportsPerBatch, reportsPerBatch)); rec.Code != http.StatusNoContent {
+			t.Fatalf("heavy1 batch %d: status = %d, want 204", b, rec.Code)
+		}
+		if rec := postCSPReport(srv.Handler(), "192.0.2.102:5000", batch("heavy2", b*reportsPerBatch, reportsPerBatch)); rec.Code != http.StatusNoContent {
+			t.Fatalf("heavy2 batch %d: status = %d, want 204", b, rec.Code)
+		}
+	}
+	heavyLogged := cspRecordCount(t, &buf)
+	wantHeavyLogged := 2*cspReportRecordShareBurst + cspReportSharedRecordBurst
+	if heavyLogged != wantHeavyLogged {
+		t.Fatalf("heavy clients logged %d records, want %d", heavyLogged, wantHeavyLogged)
+	}
+
+	// Light client sends its share of distinct reports in the same period.
+	buf.Reset()
+	const lightReports = cspReportRecordShareBurst
+	if rec := postCSPReport(srv.Handler(), "192.0.2.103:5000", batch("light", 0, lightReports)); rec.Code != http.StatusNoContent {
+		t.Fatalf("light client: status = %d, want 204", rec.Code)
+	}
+	lightLogged := cspRecordCount(t, &buf)
+	if lightLogged != lightReports {
+		t.Fatalf("light client logged %d records, want %d", lightLogged, lightReports)
+	}
+	if total := heavyLogged + lightLogged; total > cspReportGlobalBurst {
+		t.Fatalf("total logged %d exceeds hub-wide burst %d", total, cspReportGlobalBurst)
+	}
+
+	wantRefused := int64(2*heavyBatches*reportsPerBatch - heavyLogged)
+	if c := srv.cspReports.Counts(); c.RefusedReports != wantRefused {
+		t.Fatalf("Counts().RefusedReports = %d, want %d", c.RefusedReports, wantRefused)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	var gotMetric int64
+	found := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "scion.hub.csp_reports.refused_reports" {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("unexpected metric type %T", m.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				if dp.Attributes.Len() != 0 {
+					t.Errorf("refused_reports data point has unexpected attributes: %v", dp.Attributes)
+				}
+				gotMetric += dp.Value
+				found = true
+			}
+		}
+	}
+	if !found || gotMetric != wantRefused {
+		t.Fatalf("scion.hub.csp_reports.refused_reports = %d (found=%v), want %d", gotMetric, found, wantRefused)
 	}
 }
