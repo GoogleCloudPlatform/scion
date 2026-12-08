@@ -285,6 +285,14 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 
+	// Quota enforcement: check and reserve max_projects_per_user before
+	// writing anything; released automatically on any rollback.
+	releaseQuota, ok := s.reserveProjectCreateQuota(ctx, w, callerID, clone.ID)
+	if !ok {
+		return
+	}
+	rollback = append(rollback, releaseQuota)
+
 	// ── Steps 4 and 5: Create project row and owner role binding ─────────
 	// The clone creator becomes the project owner via a direct role binding
 	// (PM1), written with the project row and its audit record in one

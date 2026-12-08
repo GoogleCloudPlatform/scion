@@ -5,12 +5,16 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1198,4 +1202,349 @@ func TestProjectClone_ReadOnlyMemberDenied(t *testing.T) {
 
 	rec = doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/projects/"+project.ID+"/clone", CloneProjectRequest{Name: "alice-clone"})
 	assert.Equal(t, http.StatusCreated, rec.Code, "the source owner clones: %s", rec.Body.String())
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// Per-User Project Quota Tests (ptone/scion#3086)
+// ──────────────────────────────────────────────────────────────────────
+
+func TestProjectClone_QuotaUnderLimitAndDeleteReleases(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setUserProjectQuotaCeiling(t, s, 2)
+
+	// Seed source project directly in store (uncounted) so DevUser starts at 0/2.
+	src := &store.Project{
+		ID:        api.NewUUID(),
+		Name:      "Quota Source",
+		Slug:      "quota-source",
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+	}
+	require.NoError(t, s.CreateProject(ctx, src))
+	require.Equal(t, int64(0), countProjectQuotaReservations(t, s, DevUserID))
+
+	// First clone succeeds (1/2).
+	rec1 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Clone One"})
+	require.Equal(t, http.StatusCreated, rec1.Code, rec1.Body.String())
+	var clone1 store.Project
+	require.NoError(t, json.NewDecoder(rec1.Body).Decode(&clone1))
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Second clone succeeds (2/2).
+	rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Clone Two"})
+	require.Equal(t, http.StatusCreated, rec2.Code, rec2.Body.String())
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Deleting the first clone frees its slot (1/2), allowing another clone.
+	delRec := doRequest(t, srv, http.MethodDelete, "/api/v1/projects/"+clone1.ID, nil)
+	require.True(t, delRec.Code == http.StatusNoContent || delRec.Code == http.StatusOK,
+		"expected 200 or 204 on delete, got %d: %s", delRec.Code, delRec.Body.String())
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	rec3 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Clone Three"})
+	require.Equal(t, http.StatusCreated, rec3.Code, rec3.Body.String())
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+}
+
+func TestProjectClone_QuotaAtLimitMatchesProjectCreateError(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setUserProjectQuotaCeiling(t, s, 1)
+
+	// Create the source project through the HTTP create path so it holds 1/1.
+	createSrcRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Counted Source"})
+	require.Equal(t, http.StatusCreated, createSrcRec.Code, createSrcRec.Body.String())
+	var src store.Project
+	require.NoError(t, json.NewDecoder(createSrcRec.Body).Decode(&src))
+	require.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Capture the canonical project-create error at the limit.
+	createOverRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Over Limit Create"})
+	require.Equal(t, http.StatusTooManyRequests, createOverRec.Code, createOverRec.Body.String())
+	var createErrResp ErrorResponse
+	require.NoError(t, json.NewDecoder(createOverRec.Body).Decode(&createErrResp))
+
+	// Cloning at the limit must return the exact same status, code, and message.
+	cloneOverRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Over Limit Clone"})
+	require.Equal(t, createOverRec.Code, cloneOverRec.Code, cloneOverRec.Body.String())
+	var cloneErrResp ErrorResponse
+	require.NoError(t, json.NewDecoder(cloneOverRec.Body).Decode(&cloneErrResp))
+	assert.Equal(t, ErrCodeQuotaExceeded, cloneErrResp.Error.Code)
+	assert.Equal(t, createErrResp.Error.Code, cloneErrResp.Error.Code)
+	assert.Equal(t, createErrResp.Error.Message, cloneErrResp.Error.Message)
+
+	// Source reservation is untouched and no clone project row was persisted.
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+	listed, err := s.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	assert.Len(t, listed.Items, 1)
+}
+
+func TestProjectClone_QuotaCloneOfAlreadyCountedProject(t *testing.T) {
+	srv, s := testServer(t)
+	setUserProjectQuotaCeiling(t, s, 2)
+
+	// Create source project via HTTP so it already holds 1/2 quota.
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Already Counted"})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var src store.Project
+	require.NoError(t, json.NewDecoder(createRec.Body).Decode(&src))
+	require.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	// First clone consumes the 2nd slot (2/2).
+	cloneRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "First Clone"})
+	require.Equal(t, http.StatusCreated, cloneRec.Code, cloneRec.Body.String())
+	var clone store.Project
+	require.NoError(t, json.NewDecoder(cloneRec.Body).Decode(&clone))
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Further clones of either the source or the clone must be rejected with 429.
+	overSrcRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Second Clone"})
+	assert.Equal(t, http.StatusTooManyRequests, overSrcRec.Code, overSrcRec.Body.String())
+
+	overCloneRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+clone.ID+"/clone",
+		CloneProjectRequest{Name: "Clone of Clone"})
+	assert.Equal(t, http.StatusTooManyRequests, overCloneRec.Code, overCloneRec.Body.String())
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+}
+
+func TestProjectClone_QuotaReleasedOnFailedClone(t *testing.T) {
+	errInjected := errors.New("injected env var copy failure")
+	var failNext atomic.Bool
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnCreateEnvVar: func(ctx context.Context, ev *store.EnvVar) error {
+				if failNext.Load() {
+					return errInjected
+				}
+				return inner.CreateEnvVar(ctx, ev)
+			},
+		}
+	})
+	ctx := context.Background()
+	setUserProjectQuotaCeiling(t, s, 2)
+
+	// Create source project via HTTP so it holds 1/2 quota, with a non-secret env var to copy.
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Rollback Quota Source"})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var src store.Project
+	require.NoError(t, json.NewDecoder(createRec.Body).Decode(&src))
+	require.NoError(t, s.CreateEnvVar(ctx, &store.EnvVar{
+		ID:        api.NewUUID(),
+		Key:       "COPY_ME",
+		Value:     "hello",
+		Scope:     store.ScopeProject,
+		ScopeID:   src.ID,
+		CreatedBy: DevUserID,
+	}))
+	require.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Arm fault: clone reserves slot 2/2, creates project, then fails during env var copy and rolls back.
+	failNext.Store(true)
+	fault.Arm()
+	failRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Failed Clone", Slug: "failed-clone"})
+	require.Equal(t, http.StatusInternalServerError, failRec.Code, failRec.Body.String())
+	failNext.Store(false)
+
+	// The failed clone's reservation must be released while the source's reservation remains.
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+	_, err := s.GetProjectBySlug(ctx, "failed-clone")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Retrying the same clone request after rollback must succeed (2/2).
+	retryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Failed Clone", Slug: "failed-clone"})
+	require.Equal(t, http.StatusCreated, retryRec.Code, retryRec.Body.String())
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Now at 2/2, another clone must fail with 429.
+	overRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Over Cap After Retry"})
+	assert.Equal(t, http.StatusTooManyRequests, overRec.Code, overRec.Body.String())
+}
+
+func TestProjectClone_QuotaConcurrentClonesAtCap(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setUserProjectQuotaCeiling(t, s, 2)
+
+	// Create source project via HTTP (1/2 used; exactly 1 slot remains).
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Concurrent Cap Source"})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var src store.Project
+	require.NoError(t, json.NewDecoder(createRec.Body).Decode(&src))
+	require.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	const workers = 6
+	start := make(chan struct{})
+	codes := make([]int, workers)
+	errCodes := make([]string, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+				CloneProjectRequest{Name: fmt.Sprintf("Race Clone %d", idx)})
+			codes[idx] = rec.Code
+			if rec.Code == http.StatusTooManyRequests {
+				var errResp ErrorResponse
+				if err := json.NewDecoder(rec.Body).Decode(&errResp); err == nil {
+					errCodes[idx] = errResp.Error.Code
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	createdCount := 0
+	quotaCount := 0
+	for i := 0; i < workers; i++ {
+		switch codes[i] {
+		case http.StatusCreated:
+			createdCount++
+		case http.StatusTooManyRequests:
+			quotaCount++
+			assert.Equal(t, ErrCodeQuotaExceeded, errCodes[i])
+		default:
+			t.Errorf("worker %d: unexpected status %d", i, codes[i])
+		}
+	}
+	assert.Equal(t, 1, createdCount, "exactly one concurrent clone may win the last slot")
+	assert.Equal(t, workers-1, quotaCount, "all remaining concurrent clones must get 429 quota_exceeded")
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+
+	listed, err := s.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	assert.Len(t, listed.Items, 2)
+}
+
+func TestProjectClone_QuotaIdempotentRetryDoesNotConsumeExtraSlot(t *testing.T) {
+	srv, s := testServer(t)
+	setUserProjectQuotaCeiling(t, s, 3)
+
+	// Create source project via HTTP (1/3 used).
+	createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Idem Source"})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var src store.Project
+	require.NoError(t, json.NewDecoder(createRec.Body).Decode(&src))
+	require.Equal(t, int64(1), countProjectQuotaReservations(t, s, DevUserID))
+
+	// First clone with explicit slug succeeds (2/3 used).
+	rec1 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Idem Clone", Slug: "idem-clone"})
+	require.Equal(t, http.StatusCreated, rec1.Code, rec1.Body.String())
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+
+	// Retrying with the same explicit slug hits 409 before quota reservation and must not consume slot 3/3.
+	retryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Idem Clone", Slug: "idem-clone"})
+	require.Equal(t, http.StatusConflict, retryRec.Code, retryRec.Body.String())
+	assert.Equal(t, int64(2), countProjectQuotaReservations(t, s, DevUserID))
+
+	// The 3rd slot is still available for a distinct clone (3/3 used).
+	rec3 := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Third Clone"})
+	require.Equal(t, http.StatusCreated, rec3.Code, rec3.Body.String())
+	assert.Equal(t, int64(3), countProjectQuotaReservations(t, s, DevUserID))
+
+	// 4th clone is rejected with 429.
+	overRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Fourth Clone"})
+	assert.Equal(t, http.StatusTooManyRequests, overRec.Code, overRec.Body.String())
+}
+
+func TestProjectClone_QuotaCrossUserChargesCallerNotSourceOwner(t *testing.T) {
+	errInjected := errors.New("injected cross-user env var copy failure")
+	var failNext atomic.Bool
+	srv, s, alice, bob, _, _, fault := setupDemoPolicyTestWithFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnCreateEnvVar: func(ctx context.Context, ev *store.EnvVar) error {
+				if failNext.Load() {
+					return errInjected
+				}
+				return inner.CreateEnvVar(ctx, ev)
+			},
+		}
+	})
+	ctx := context.Background()
+	setUserProjectQuotaCeiling(t, s, 1)
+
+	// Alice creates a source project via HTTP so she holds 1/1 (at cap), while Bob holds 0/1.
+	createRec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/projects",
+		CreateProjectRequest{Name: "Alice Counted Source"})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var src store.Project
+	require.NoError(t, json.NewDecoder(createRec.Body).Decode(&src))
+	require.Equal(t, alice.ID, src.OwnerID)
+	require.Equal(t, int64(1), countProjectQuotaReservations(t, s, alice.ID))
+	require.Equal(t, int64(0), countProjectQuotaReservations(t, s, bob.ID))
+
+	// Grant Bob project-admin access so he is authorized to clone Alice's project,
+	// and seed a non-secret env var on the source so we can fault-inject rollback.
+	addProjectMemberWithRole(t, s, &src, bob.ID, store.GroupMemberRoleAdmin)
+	require.NoError(t, s.CreateEnvVar(ctx, &store.EnvVar{
+		ID:        api.NewUUID(),
+		Key:       "CROSS_USER_COPY",
+		Value:     "val",
+		Scope:     store.ScopeProject,
+		ScopeID:   src.ID,
+		CreatedBy: alice.ID,
+	}))
+
+	// 1. Failed cross-user clone: Bob reserves 1/1, fails during env var copy, and rolls back.
+	//    Bob's slot must be released (0/1) while Alice's slot stays untouched (1/1).
+	failNext.Store(true)
+	fault.Arm()
+	failRec := doRequestAsUser(t, srv, bob, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Bob Failed Clone", Slug: "bob-failed-clone"})
+	require.Equal(t, http.StatusInternalServerError, failRec.Code, failRec.Body.String())
+	failNext.Store(false)
+
+	assert.Equal(t, int64(0), countProjectQuotaReservations(t, s, bob.ID))
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, alice.ID))
+	_, err := s.GetProjectBySlug(ctx, "bob-failed-clone")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// 2. Successful cross-user clone: Bob clones Alice's project while Alice is at cap (1/1).
+	//    Quota must be charged to Bob (callerID, 1/1), leaving Alice untouched (1/1).
+	okRec := doRequestAsUser(t, srv, bob, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Bob Clone Of Alice"})
+	require.Equal(t, http.StatusCreated, okRec.Code, okRec.Body.String())
+	var clone store.Project
+	require.NoError(t, json.NewDecoder(okRec.Body).Decode(&clone))
+	assert.Equal(t, bob.ID, clone.OwnerID)
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, bob.ID))
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, alice.ID))
+
+	// 3. Bob is now at his 1/1 cap: another clone must fail with 429 quota_exceeded,
+	//    leaving both users' counts at 1/1.
+	overRec := doRequestAsUser(t, srv, bob, http.MethodPost, "/api/v1/projects/"+src.ID+"/clone",
+		CloneProjectRequest{Name: "Bob Over Cap"})
+	require.Equal(t, http.StatusTooManyRequests, overRec.Code, overRec.Body.String())
+	var errResp ErrorResponse
+	require.NoError(t, json.NewDecoder(overRec.Body).Decode(&errResp))
+	assert.Equal(t, ErrCodeQuotaExceeded, errResp.Error.Code)
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, bob.ID))
+	assert.Equal(t, int64(1), countProjectQuotaReservations(t, s, alice.ID))
 }
