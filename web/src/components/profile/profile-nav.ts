@@ -51,7 +51,6 @@ import {
   decisionsEnabled,
   isFeatureEnabled,
   isInboxDashboardEnabled,
-  profileDisplayNameEnabled,
   tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
 import { showToast } from '../../utils/toast.js';
@@ -88,6 +87,10 @@ const GITHUB_APP_PROJECT_SCAN = 500;
 
 const PROFILE_SECTIONS: NavSection[] = [
   {
+    title: 'Settings',
+    items: [{ path: '/profile/settings', label: 'Settings', icon: 'gear' }],
+  },
+  {
     title: 'Configuration',
     items: [
       { path: '/profile/env', label: 'Environment Variables', icon: 'terminal' },
@@ -96,10 +99,6 @@ const PROFILE_SECTIONS: NavSection[] = [
       { path: '/profile/skills', label: 'Skills', icon: 'book' },
       { path: '/profile/templates', label: 'Templates', icon: 'file-earmark-code' },
     ],
-  },
-  {
-    title: 'Notifications',
-    items: [{ path: '/profile/settings', label: 'Notifications & Settings', icon: 'bell' }],
   },
   {
     title: 'Integrations',
@@ -167,10 +166,6 @@ export class ScionProfileNav extends LitElement {
   /** Whether `tokenomics.token_budgets` (and `usage_ledger`) is enabled. */
   @state()
   private tokenBudgetsFlagEnabled = false;
-
-  /** Whether `web.profile_display_name` is enabled. */
-  @state()
-  private profileDisplayNameFlagEnabled = false;
 
   private unsubscribeCurrentUser: (() => void) | null = null;
 
@@ -256,10 +251,6 @@ export class ScionProfileNav extends LitElement {
     const nextTokenBudgets = tokenBudgetsEnabled();
     if (nextTokenBudgets !== this.tokenBudgetsFlagEnabled) {
       this.tokenBudgetsFlagEnabled = nextTokenBudgets;
-    }
-    const nextProfileDisplayName = profileDisplayNameEnabled();
-    if (nextProfileDisplayName !== this.profileDisplayNameFlagEnabled) {
-      this.profileDisplayNameFlagEnabled = nextProfileDisplayName;
     }
   };
 
@@ -784,7 +775,6 @@ export class ScionProfileNav extends LitElement {
     this.commandRequestsFlagEnabled = commandRequestsEnabled();
     this.inboxEnabled = isInboxDashboardEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
-    this.profileDisplayNameFlagEnabled = profileDisplayNameEnabled();
     this.unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
       if (this.user && this.user.id === u.id) {
         this.user = { ...this.user, name: u.displayName };
@@ -1088,11 +1078,7 @@ export class ScionProfileNav extends LitElement {
                         class="nav-link ${this.isActive(item.path) ? 'active' : ''}"
                       >
                         <sl-icon name="${item.icon}"></sl-icon>
-                        <span class="nav-link-text"
-                          >${item.path === '/profile/settings' && this.profileDisplayNameFlagEnabled
-                            ? 'Profile & Settings'
-                            : item.label}</span
-                        >
+                        <span class="nav-link-text">${item.label}</span>
                         ${this.renderItemBadge(item)}
                       </a>
                     </li>

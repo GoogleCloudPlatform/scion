@@ -600,10 +600,9 @@ export function neverSuspendEnabled(): boolean {
 
 /**
  * Editable profile display name (web.profile_display_name, ptone/scion#11176):
- * shows the Profile section and Display name field in Profile > Settings and
- * updates the Profile nav label to "Profile & Settings". Presentation only:
- * Hub validation, auditing, and live-row freshness apply unconditionally.
- * Default ON.
+ * shows the Profile section and Display name field in Profile > Settings.
+ * Presentation only: Hub validation, auditing, and live-row freshness apply
+ * unconditionally. Default ON.
  */
 export const PROFILE_DISPLAY_NAME_FLAG = 'web.profile_display_name';
 
