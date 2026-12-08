@@ -380,6 +380,11 @@ func (s *Server) retireEmptyOwnedRun(k ownedRunKey, hold *ownedHold) {
 	}
 }
 
+// testHookRetireEmptyOwnedLaunch, when set (tests only), wraps the empty-run
+// retirement inside retireEmptyOwnedLaunch so tests can observe and
+// synchronize with its execution (e.g., against DrainLaunches).
+var testHookRetireEmptyOwnedLaunch func(retire func())
+
 // retireEmptyOwnedLaunch retires an async launch's empty provisioning run if
 // it never created any runtime object (checked against both the mirror's
 // in-memory snapshot and the launch record's handles, in addition to the
@@ -392,7 +397,14 @@ func (s *Server) retireEmptyOwnedLaunch(o *ownedStart, rec *launchRecord) {
 		o.hold.release()
 		return
 	}
-	s.retireEmptyOwnedRun(ownedRunKey{projectID: o.projectID, agentID: o.agentID, runID: o.runID}, o.hold)
+	retire := func() {
+		s.retireEmptyOwnedRun(ownedRunKey{projectID: o.projectID, agentID: o.agentID, runID: o.runID}, o.hold)
+	}
+	if testHookRetireEmptyOwnedLaunch != nil {
+		testHookRetireEmptyOwnedLaunch(retire)
+		return
+	}
+	retire()
 }
 
 // retireEmptyOwnedStart is retireEmptyOwnedLaunch for synchronous start and

@@ -170,6 +170,16 @@ type launchCtx struct {
 // receivedAt + LaunchTimeoutSeconds - 20s), built by the caller
 // (acceptAsyncLaunch) before this goroutine starts.
 func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx) {
+	// Deferred first so it runs last, after every report, cleanup, ownership
+	// retirement, mirror release, and journal finalization has completed.
+	// DrainLaunches waits on rec.done (closed by Finish), so nothing may write
+	// to broker state after Finish runs.
+	defer s.launchRegistry.Finish(lc.key, rec)
+	defer rec.cancel() // ctx' must not outlive runLaunch on any path
+	// Runs just before Finish, after every report, cleanup, and ownership
+	// retirement (untracking the launch from DrainLaunches only once
+	// ownership writes are done).
+	defer s.endLaunchJournal(rec)
 	// A flat instance's ownership mirror, handed over when the launch was
 	// accepted, is released when the launch ends, on every return before
 	// Start (for example claim errors and local cancels, gate and keepalive
@@ -178,18 +188,15 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 	// (completeOwnedStart), which makes this a no-op, and every path that
 	// started Start waits for it to return before runLaunch does. Only this
 	// launch's own mirror is released, never one a later start installed
-	// under the same run ID. Deferred first so it runs after every other
-	// deferred step.
+	// under the same run ID. Deferred after Finish and endLaunchJournal so
+	// empty-run retirement completes before DrainLaunches can observe the
+	// launch as finished.
 	defer func() {
 		if lc.owned != nil {
 			s.retireEmptyOwnedLaunch(lc.owned, rec)
 		}
 		s.releaseOwnedMirror(lc.opts.RunID, lc.owned)
 	}()
-	defer rec.cancel() // ctx' must not outlive runLaunch on any path
-	defer s.launchRegistry.Finish(lc.key, rec)
-	// Runs just before Finish, after every report and cleanup.
-	defer s.endLaunchJournal(rec)
 	// The marker is kept when deleting the agent's files failed, or the
 	// terminal report got no answer (a retried report may confirm a
 	// clean-up, ptone/scion#5186): the
@@ -938,7 +945,7 @@ func stepOr(step, def string) string {
 // so does a launch whose terminal report got no hub answer, as
 // terminal_pending, so the next boot resends it (ptone/scion#5186).
 func (s *Server) endLaunchJournal(rec *launchRecord) {
-	s.untrackAsyncLaunch(rec)
+	defer s.untrackAsyncLaunch(rec)
 	if s.drainExpired() {
 		return
 	}
