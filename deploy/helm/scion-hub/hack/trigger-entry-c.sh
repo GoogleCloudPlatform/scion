@@ -84,12 +84,12 @@
 #
 # PREDICATE, run 2026-08-17T10:24Z and again while writing this, both times
 # exit 1 (FALSE-and-ran): principal
-# scion-my-grove@deploy-demo-test.iam.gserviceaccount.com, 403 from
+# <service-account>@<gcp-project>.iam.gserviceaccount.com, 403 from
 # `gcloud container clusters list`, "not authorized" from
 # `gcloud sql instances list`. The full text is in VALIDATION.md section 7.2.
 #
 # Usage:
-#   trigger-entry-c.sh predicate    [needs gcloud credentials; not for CI]
+#   ENTRY_C_PROJECT=<gcp-project> trigger-entry-c.sh predicate [needs gcloud credentials; not for CI]
 #   trigger-entry-c.sh obligation   [reads VALIDATION.md]
 #   trigger-entry-c.sh selftest     [synthetic control; this is what CI runs]
 
@@ -98,14 +98,19 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="$(dirname "$HERE")"
 
-# The project the 403s were measured against. Named here rather than passed in
-# so that a re-run cannot silently probe a DIFFERENT project and report that
-# the grant landed.
-ENTRY_C_PROJECT="${ENTRY_C_PROJECT:-deploy-demo-test}"
+# Target GCP project ID for the predicate probe. Must be set explicitly via
+# ENTRY_C_PROJECT=<gcp-project> so a re-run cannot silently probe the wrong
+# project and report that the grant landed.
+ENTRY_C_PROJECT="${ENTRY_C_PROJECT:-}"
 
 # ------------------------------------------------------------------ predicate
 
 predicate() {
+  if [[ -z "${ENTRY_C_PROJECT:-}" ]]; then
+    echo "CANNOT-EVALUATE  ENTRY_C_PROJECT is not set. Set ENTRY_C_PROJECT=<gcp-project>"
+    echo "                 to the target GCP project ID before running predicate."
+    return 2
+  fi
   if ! command -v gcloud >/dev/null 2>&1; then
     echo "CANNOT-EVALUATE  gcloud is not on PATH. This is not evidence that the grant"
     echo "                 has or has not landed - the probe could not be issued."

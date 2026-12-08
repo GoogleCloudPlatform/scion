@@ -454,7 +454,7 @@ of that verification the thing that would set `database.auth`'s default.
 
 **The verification could not be performed. It is UNRUN.** Measured
 `2026-08-17T10:24:24Z`, principal
-`scion-my-grove@deploy-demo-test.iam.gserviceaccount.com`:
+`<service-account>@<gcp-project>.iam.gserviceaccount.com`:
 
 ```
 $ kubectl config get-contexts
@@ -463,15 +463,15 @@ CURRENT   NAME   CLUSTER   AUTHINFO   NAMESPACE
 
 $ gcloud container clusters list
 ERROR: (gcloud.container.clusters.list) ResponseError: code=403, message=Required
-"container.clusters.list" permission(s) for "projects/deploy-demo-test". This command
-is authenticated as scion-my-grove@deploy-demo-test.iam.gserviceaccount.com which is
+"container.clusters.list" permission(s) for "projects/<gcp-project>". This command
+is authenticated as <service-account>@<gcp-project>.iam.gserviceaccount.com which is
 the active account specified by the [core/account] property.
 
 $ gcloud sql instances list
-ERROR: (gcloud.sql.instances.list) [scion-my-grove@deploy-demo-test.iam.gserviceaccount.com]
-does not have permission to access projects instance [deploy-demo-test] (or it may not
+ERROR: (gcloud.sql.instances.list) [<service-account>@<gcp-project>.iam.gserviceaccount.com]
+does not have permission to access projects instance [<gcp-project>] (or it may not
 exist): The client is not authorized to make this request. This command is authenticated
-as scion-my-grove@deploy-demo-test.iam.gserviceaccount.com which is the active account
+as <service-account>@<gcp-project>.iam.gserviceaccount.com which is the active account
 specified by the [core/account] property.
 ```
 
