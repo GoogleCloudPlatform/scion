@@ -53,7 +53,7 @@ func seedGuardRows(t *testing.T, f *bypassAgentsFixture, sentinel, outputCanary 
 	t.Helper()
 	ctx := context.Background()
 	p := scheduledExecPayload{AgentID: f.sibling.ID, AgentName: f.sibling.Slug, Command: []string{"sh", "-c", "curl -H " + sentinel}}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 
 	evt := withSessionRevision(store.ScheduledEvent{
@@ -67,7 +67,7 @@ func seedGuardRows(t *testing.T, f *bypassAgentsFixture, sentinel, outputCanary 
 		AgentID: f.sibling.ID, AgentName: f.sibling.Slug,
 		Command: []string{"sh", "-c", "echo " + sentinel}, CaptureOutput: agentcontrol.ExecCaptureJSON,
 	}
-	rawCap, err := pCap.encode()
+	rawCap, err := pCap.Encode()
 	require.NoError(t, err)
 	firedAt := time.Now().Add(-time.Minute)
 	outEvt := withSessionRevision(store.ScheduledEvent{
@@ -408,7 +408,7 @@ func TestScheduledResponses_RouteEnumerationGuard(t *testing.T) {
 			// every read/write/admin route still redacts argv.
 			execRaw, err := (&scheduledExecPayload{
 				AgentID: f.sibling.ID, AgentName: f.sibling.Slug, Command: []string{"sh", "-c", "curl -H " + sentinel},
-			}).encode()
+			}).Encode()
 			require.NoError(t, err)
 			next := time.Now().Add(time.Hour).UTC()
 			mislabeled := &store.Schedule{
@@ -577,7 +577,7 @@ func TestScheduledExecR1_EventTypeSwitchAndRetargetNeverLeakArgv(t *testing.T) {
 	seedExec := func(t *testing.T, f *bypassAgentsFixture, sentinel string) *store.Schedule {
 		t.Helper()
 		p := scheduledExecPayload{AgentID: f.sibling.ID, AgentName: f.sibling.Slug, Command: []string{"sh", "-c", "curl -H " + sentinel}}
-		raw, err := p.encode()
+		raw, err := p.Encode()
 		require.NoError(t, err)
 		next := time.Now().Add(time.Hour).UTC()
 		sc := &store.Schedule{

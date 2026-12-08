@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package firepayload
 
 import (
 	"bytes"
@@ -37,13 +37,13 @@ import (
 // exec-start and exec-status control routes,
 // .design/conduit/exec-control-routes.md).
 
-// scheduledEventTypeExec is the event type of an exec event.
-const scheduledEventTypeExec = "exec"
+// ScheduledEventTypeExec is the event type of an exec event.
+const ScheduledEventTypeExec = "exec"
 
-// scheduledExecPermission is the permission an exec event's authoring and
+// ScheduledExecPermission is the permission an exec event's authoring and
 // every fire exercise on the target agent (D1): the permission live /exec
 // uses.
-const scheduledExecPermission = "agent.attach"
+const ScheduledExecPermission = "agent.attach"
 
 // Bounds of an exec payload (design "Event type and payload"). The argv
 // bounds are the exec routes' own (agentcontrol).
@@ -53,33 +53,33 @@ const (
 	scheduledExecDefaultTimeout = 60
 	// scheduledExecMaxPayloadBytes bounds the stored payload.
 	scheduledExecMaxPayloadBytes = 32 * 1024
-	// scheduledExecMaxWindow is how late a fire may run: an exec event
+	// ScheduledExecMaxWindow is how late a fire may run: an exec event
 	// found due more than this after its scheduled due time is skipped
 	// (missed window), never run.
-	scheduledExecMaxWindow = 10 * time.Minute
+	ScheduledExecMaxWindow = 10 * time.Minute
 
 	// Trigger-exec context and per-trigger caps (Stage 2 P8, ptone/scion#8241).
 	// Trigger exec caps are separate from exec-schedule quotas; the container's
 	// 2-live-run bound in sciontool remains the shared hard floor.
 	triggerExecMaxContextAttributes     = 32
 	triggerExecMaxContextAttrKeyLen     = 64
-	triggerExecMaxContextAttrValueBytes = 4096
-	triggerExecMaxActivePerTarget       = 20
-	triggerExecMaxActivePerProject      = 100
-	triggerExecMaxFiresPerMinute        = 30
+	TriggerExecMaxContextAttrValueBytes = 4096
+	TriggerExecMaxActivePerTarget       = 20
+	TriggerExecMaxActivePerProject      = 100
+	TriggerExecMaxFiresPerMinute        = 30
 )
 
-// scheduledExecLeaseGrace is added to a run's timeout to form its lease
+// ScheduledExecLeaseGrace is added to a run's timeout to form its lease
 // (lease_until = started_at + timeout + grace). A variable only as a test
 // seam: tests that change it must not use t.Parallel and must restore it.
-var scheduledExecLeaseGrace = 120 * time.Second
+var ScheduledExecLeaseGrace = 120 * time.Second
 
-// scheduleRequestBodyLimit bounds the body of a /schedules or
+// ScheduleRequestBodyLimit bounds the body of a /schedules or
 // /scheduled-events create or update request, for every event type.
-const scheduleRequestBodyLimit = 64 * 1024
+const ScheduleRequestBodyLimit = 64 * 1024
 
-// scheduledExecPayload is the JSON payload of an exec event or trigger.
-type scheduledExecPayload struct {
+// ScheduledExecPayload is the JSON payload of an exec event or trigger.
+type ScheduledExecPayload struct {
 	// AgentID is the target, resolved at authoring. It is authoritative:
 	// a fire never falls back to AgentName.
 	AgentID string `json:"agentId"`
@@ -100,71 +100,79 @@ type scheduledExecPayload struct {
 	ContextAttributes []string `json:"contextAttributes,omitempty"`
 }
 
-// errScheduledExecPayloadInvalid is the error of a payload outside the
+// ErrScheduledExecPayloadInvalid is the error of a payload outside the
 // schema or bounds. Its text names no value.
-var errScheduledExecPayloadInvalid = errors.New("invalid exec payload")
+var ErrScheduledExecPayloadInvalid = errors.New("invalid exec payload")
 
-// scheduledExecPayloadError names the payload field that failed, never its
+// ScheduledExecPayloadError names the payload field that failed, never its
 // value.
-type scheduledExecPayloadError struct {
+type ScheduledExecPayloadError struct {
 	field string
 }
 
-func (e *scheduledExecPayloadError) Error() string {
-	return errScheduledExecPayloadInvalid.Error() + ": " + e.field
+// NewScheduledExecPayloadError returns a ScheduledExecPayloadError naming field.
+func NewScheduledExecPayloadError(field string) *ScheduledExecPayloadError {
+	return &ScheduledExecPayloadError{field: field}
 }
 
-func (e *scheduledExecPayloadError) Unwrap() error { return errScheduledExecPayloadInvalid }
+// Field returns the name of the payload field that failed validation.
+func (e *ScheduledExecPayloadError) Field() string { return e.field }
 
-// decodeScheduledExecPayload decodes and validates a stored or submitted
+func (e *ScheduledExecPayloadError) Error() string {
+	return ErrScheduledExecPayloadInvalid.Error() + ": " + e.field
+}
+
+func (e *ScheduledExecPayloadError) Unwrap() error { return ErrScheduledExecPayloadInvalid }
+
+// DecodeScheduledExecPayload decodes and validates a stored or submitted
 // exec payload. It is strict: unknown fields, trailing data and anything
 // outside the bounds fail, so a fire fails closed on a stored row that no
 // longer validates. It does not require AgentID (authoring fills it in);
 // validateScheduledExecPayloadForFire does.
-func decodeScheduledExecPayload(raw string) (*scheduledExecPayload, error) {
+func DecodeScheduledExecPayload(raw string) (*ScheduledExecPayload, error) {
 	if raw == "" {
-		return nil, &scheduledExecPayloadError{field: "payload"}
+		return nil, &ScheduledExecPayloadError{field: "payload"}
 	}
 	if len(raw) > scheduledExecMaxPayloadBytes {
-		return nil, &scheduledExecPayloadError{field: "payload"}
+		return nil, &ScheduledExecPayloadError{field: "payload"}
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
-	var p scheduledExecPayload
+	var p ScheduledExecPayload
 	if err := dec.Decode(&p); err != nil {
-		return nil, &scheduledExecPayloadError{field: "payload"}
+		return nil, &ScheduledExecPayloadError{field: "payload"}
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, &scheduledExecPayloadError{field: "payload"}
+		return nil, &ScheduledExecPayloadError{field: "payload"}
 	}
-	if err := p.validate(); err != nil {
+	if err := p.Validate(); err != nil {
 		return nil, err
 	}
 	return &p, nil
 }
 
-// validate checks the payload bounds (design "Event type and payload").
-func (p *scheduledExecPayload) validate() error {
+// Validate checks the payload bounds (design "Event type and payload").
+func (p *ScheduledExecPayload) Validate() error {
 	if err := agentcontrol.ValidateExecArgv(p.Command); err != nil {
-		return &scheduledExecPayloadError{field: "command"}
+		return &ScheduledExecPayloadError{field: "command"}
 	}
 	if p.TimeoutSeconds < 0 || p.TimeoutSeconds > agentcontrol.MaxExecTimeoutSec {
-		return &scheduledExecPayloadError{field: "timeoutSeconds"}
+		return &ScheduledExecPayloadError{field: "timeoutSeconds"}
 	}
 	switch p.CaptureOutput {
 	case "", "none":
 		p.CaptureOutput = ""
 	case agentcontrol.ExecCaptureJSON, agentcontrol.ExecCaptureTail:
 	default:
-		return &scheduledExecPayloadError{field: "captureOutput"}
+		return &ScheduledExecPayloadError{field: "captureOutput"}
 	}
 	if p.Wake {
-		return &scheduledExecPayloadError{field: "wake"}
+		return &ScheduledExecPayloadError{field: "wake"}
 	}
 	if len(p.ContextAttributes) > 0 {
 		normalized, err := normalizeExecContextAttributes(p.ContextAttributes)
 		if err != nil {
-			return &scheduledExecPayloadError{field: "contextAttributes"}
+			return &ScheduledExecPayloadError{field: "contextAttributes"}
 		}
 		p.ContextAttributes = normalized
 	}
@@ -213,9 +221,9 @@ func normalizeExecContextAttributes(raw []string) ([]string, error) {
 	return out, nil
 }
 
-// validateTriggerExecCommandNoTemplates rejects any "${" sequence in a trigger
+// ValidateTriggerExecCommandNoTemplates rejects any "${" sequence in a trigger
 // exec command at authoring time so event data can never be templated into argv.
-func validateTriggerExecCommandNoTemplates(argv []string) (int, bool) {
+func ValidateTriggerExecCommandNoTemplates(argv []string) (int, bool) {
 	for i, arg := range argv {
 		if strings.Contains(arg, "${") {
 			return i, false
@@ -224,9 +232,9 @@ func validateTriggerExecCommandNoTemplates(argv []string) (int, bool) {
 	return -1, true
 }
 
-// triggerExecContextPayload is the bounded JSON object delivered via the
+// TriggerExecContextPayload is the bounded JSON object delivered via the
 // SCION_TRIGGER_CONTEXT environment variable on trigger-routed exec runs.
-type triggerExecContextPayload struct {
+type TriggerExecContextPayload struct {
 	EventID    string            `json:"event_id"`
 	TriggerID  string            `json:"trigger_id"`
 	FireID     string            `json:"fire_id"`
@@ -238,15 +246,15 @@ type triggerExecContextPayload struct {
 // token that opts into including the fire's subject in SCION_TRIGGER_CONTEXT.
 const triggerExecContextAttrSubject = "subject"
 
-// buildTriggerExecContext constructs the bounded SCION_TRIGGER_CONTEXT JSON
+// BuildTriggerExecContext constructs the bounded SCION_TRIGGER_CONTEXT JSON
 // string for req, copying only event attributes explicitly listed in allowAttrs
 // (and including top-level "subject" only when allowAttrs contains "subject").
 // Any invalid UTF-8, NUL byte, or bound violation returns an error (never truncates).
-func buildTriggerExecContext(req hubfire.FireRequest, allowAttrs []string) (string, error) {
+func BuildTriggerExecContext(req hubfire.FireRequest, allowAttrs []string) (string, error) {
 	if req.Event == nil {
 		return "", errors.New("missing trigger event for exec context")
 	}
-	payload := triggerExecContextPayload{
+	payload := TriggerExecContextPayload{
 		EventID:   req.Event.ID,
 		TriggerID: req.Authority.DefinitionID,
 		FireID:    req.Authority.FireID,
@@ -271,7 +279,7 @@ func buildTriggerExecContext(req hubfire.FireRequest, allowAttrs []string) (stri
 			if !ok {
 				continue
 			}
-			if len(v) > triggerExecMaxContextAttrValueBytes || !utf8.ValidString(v) || strings.IndexByte(v, 0) >= 0 {
+			if len(v) > TriggerExecMaxContextAttrValueBytes || !utf8.ValidString(v) || strings.IndexByte(v, 0) >= 0 {
 				return "", errors.New("trigger context attribute violates bounds")
 			}
 			attrs[k] = v
@@ -293,16 +301,16 @@ func buildTriggerExecContext(req hubfire.FireRequest, allowAttrs []string) (stri
 	return out, nil
 }
 
-// timeout returns the run timeout in seconds.
-func (p *scheduledExecPayload) timeout() int {
+// EffectiveTimeout returns the run timeout in seconds.
+func (p *ScheduledExecPayload) EffectiveTimeout() int {
 	if p.TimeoutSeconds == 0 {
 		return scheduledExecDefaultTimeout
 	}
 	return p.TimeoutSeconds
 }
 
-// encode returns the stored form of the payload.
-func (p *scheduledExecPayload) encode() (string, error) {
+// Encode returns the stored form of the payload.
+func (p *ScheduledExecPayload) Encode() (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -311,7 +319,7 @@ func (p *scheduledExecPayload) encode() (string, error) {
 	}
 	out := strings.TrimSuffix(buf.String(), "\n")
 	if len(out) > scheduledExecMaxPayloadBytes {
-		return "", &scheduledExecPayloadError{field: "payload"}
+		return "", &ScheduledExecPayloadError{field: "payload"}
 	}
 	return out, nil
 }
@@ -320,10 +328,10 @@ func (p *scheduledExecPayload) encode() (string, error) {
 // records as shell_form (issue Q3: shell use is allowed and audited).
 var scheduledExecShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ash": true}
 
-// scheduledExecArgv0 returns argv[0]'s basename for the audit: at most 64
+// ScheduledExecArgv0 returns argv[0]'s basename for the audit: at most 64
 // bytes, control characters (newlines included) removed. It is the only
 // part of argv any log or audit record carries.
-func scheduledExecArgv0(argv []string) string {
+func ScheduledExecArgv0(argv []string) string {
 	if len(argv) == 0 {
 		return ""
 	}
@@ -341,8 +349,8 @@ func scheduledExecArgv0(argv []string) string {
 	return b.String()
 }
 
-// scheduledExecShellForm reports whether argv is a shell's -c form.
-func scheduledExecShellForm(argv []string) bool {
+// ScheduledExecShellForm reports whether argv is a shell's -c form.
+func ScheduledExecShellForm(argv []string) bool {
 	return len(argv) >= 2 && scheduledExecShells[path.Base(argv[0])] && argv[1] == "-c"
 }
 
@@ -350,34 +358,34 @@ func scheduledExecShellForm(argv []string) bool {
 // every project schedule reader sees. They never carry argv, output or a
 // detailed refusal reason; the audit log and slog carry the reason.
 const (
-	execReasonDisabled                 = "exec schedules disabled"
-	execReasonMissedWindow             = "missed window"
-	execReasonRefused                  = "exec refused"
-	execReasonTargetNotRunning         = "target not running"
-	execReasonOverlap                  = "previous run in progress"
-	execReasonCapacity                 = "capacity"
-	execReasonUnavailable              = "agent executor unavailable"
-	execReasonCaptureUnsupported       = "capture_unsupported"
-	execReasonStartFailed              = "command failed to start"
-	execReasonDispatchFailed           = "exec dispatch failed"
-	execReasonStartExpired             = "start expired (check agent clock)"
-	execReasonAgentRestarted           = "agent restarted during run"
-	execReasonAgentStopped             = "agent stopped during run"
-	execReasonOutcomeUnknown           = "run outcome unknown"
-	execReasonShuttingDown             = "hub shutting down"
-	execReasonNotDispatched            = "hub restarted before dispatch"
-	execReasonSourceNotReplayProtected = "source not replay protected"
-	execReasonRateLimit                = "exec rate limit"
-	execReasonSubjectBusy              = "subject busy"
-	execReasonContextInvalid           = "trigger context invalid"
-	execReasonContextUnsupported       = "sciontool lacks exec_context.v1"
-	execReasonMissingDeliveryID        = "webhook delivery missing delivery id"
+	ExecReasonDisabled                 = "exec schedules disabled"
+	ExecReasonMissedWindow             = "missed window"
+	ExecReasonRefused                  = "exec refused"
+	ExecReasonTargetNotRunning         = "target not running"
+	ExecReasonOverlap                  = "previous run in progress"
+	ExecReasonCapacity                 = "capacity"
+	ExecReasonUnavailable              = "agent executor unavailable"
+	ExecReasonCaptureUnsupported       = "capture_unsupported"
+	ExecReasonStartFailed              = "command failed to start"
+	ExecReasonDispatchFailed           = "exec dispatch failed"
+	ExecReasonStartExpired             = "start expired (check agent clock)"
+	ExecReasonAgentRestarted           = "agent restarted during run"
+	ExecReasonAgentStopped             = "agent stopped during run"
+	ExecReasonOutcomeUnknown           = "run outcome unknown"
+	ExecReasonShuttingDown             = "hub shutting down"
+	ExecReasonNotDispatched            = "hub restarted before dispatch"
+	ExecReasonSourceNotReplayProtected = "source not replay protected"
+	ExecReasonRateLimit                = "exec rate limit"
+	ExecReasonSubjectBusy              = "subject busy"
+	ExecReasonContextInvalid           = "trigger context invalid"
+	ExecReasonContextUnsupported       = "sciontool lacks exec_context.v1"
+	ExecReasonMissingDeliveryID        = "webhook delivery missing delivery id"
 )
 
-// execReasonExitStatus is the text of a non-zero exit (D6).
-func execReasonExitStatus(code int) string { return fmt.Sprintf("exit status %d", code) }
+// ExecReasonExitStatus is the text of a non-zero exit (D6).
+func ExecReasonExitStatus(code int) string { return fmt.Sprintf("exit status %d", code) }
 
-// execReasonTimedOut is the text of a run killed at its timeout.
-func execReasonTimedOut(timeoutSeconds int) string {
+// ExecReasonTimedOut is the text of a run killed at its timeout.
+func ExecReasonTimedOut(timeoutSeconds int) string {
 	return fmt.Sprintf("timed out after %ds", timeoutSeconds)
 }

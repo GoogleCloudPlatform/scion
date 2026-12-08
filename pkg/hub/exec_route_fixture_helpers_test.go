@@ -106,7 +106,7 @@ func (f *execRouteFixture) startAgent(t *testing.T) {
 func (f *execRouteFixture) event(t *testing.T, timeout int, argv ...string) store.ScheduledEvent {
 	t.Helper()
 	p := scheduledExecPayload{AgentID: f.launched.ID, AgentName: f.launched.Slug, Command: argv, TimeoutSeconds: timeout}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 	evt := withSessionRevision(store.ScheduledEvent{
 		ID:        api.NewUUID(),
@@ -196,7 +196,7 @@ func (f *execRouteFixture) createExecSchedule(t *testing.T, name string, nextRun
 		Command:        argv,
 		TimeoutSeconds: timeout,
 	}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 	nr := nextRunAt.UTC()
 	sc := withScheduleSessionRevision(store.Schedule{

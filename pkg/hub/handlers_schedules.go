@@ -1119,7 +1119,7 @@ func (s *Server) resumeSchedule(w http.ResponseWriter, r *http.Request, projectI
 	maxActive := s.config.ScheduleMaxActivePerProject
 	var resumeErr error
 	if execPayload != nil {
-		if encoded, encErr := execPayload.encode(); encErr == nil && encoded != schedule.Payload {
+		if encoded, encErr := execPayload.Encode(); encErr == nil && encoded != schedule.Payload {
 			schedule.Payload = encoded
 			fields.Payload = true
 		}

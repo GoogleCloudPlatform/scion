@@ -41,7 +41,7 @@ func TestExecAction_ClosedBeforeAdmissionReturnsLeaseLost(t *testing.T) {
 	f.startAgent(t)
 
 	p := scheduledExecPayload{AgentID: f.launched.ID, AgentName: f.launched.Slug, Command: []string{"echo", "hi"}, TimeoutSeconds: 10}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
@@ -173,7 +173,7 @@ func TestExecAction_FinishedBeforeDispatchMirrorsRecordedOutcome(t *testing.T) {
 			f.startAgent(t)
 
 			p := scheduledExecPayload{AgentID: f.launched.ID, AgentName: f.launched.Slug, Command: []string{"echo", "hi"}, TimeoutSeconds: 10}
-			raw, err := p.encode()
+			raw, err := p.Encode()
 			require.NoError(t, err)
 
 			now := time.Now().UTC()
@@ -279,7 +279,7 @@ func TestExecAction_StaleFireAttemptsRollsBackAndReturnsLeaseLost(t *testing.T) 
 	f.startAgent(t)
 
 	p := scheduledExecPayload{AgentID: f.launched.ID, AgentName: f.launched.Slug, Command: []string{"echo", "hi"}, TimeoutSeconds: 10}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 
 	now := time.Now().UTC()

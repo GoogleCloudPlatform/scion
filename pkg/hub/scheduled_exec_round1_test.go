@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/google/uuid"
@@ -96,7 +97,7 @@ func TestScheduledExecR1_SweepBeforeFireRecord(t *testing.T) {
 // recorded a failure; the run ends recorded (or is gone with its event);
 // no tracker is left behind.
 func TestScheduledExecR1R2R3_InterleavingMatrix(t *testing.T) {
-	setExecTiming(t, &scheduledExecLeaseGrace, 2*time.Second)
+	setExecTiming(t, &firepayload.ScheduledExecLeaseGrace, 2*time.Second)
 	actions := map[string]func(t *testing.T, f *execRouteFixture, eventID string){
 		"other replica polls": func(t *testing.T, f *execRouteFixture, eventID string) {
 			run, err := f.store.GetScheduledExecRun(context.Background(), eventID)
@@ -398,7 +399,7 @@ func TestScheduledExecF1_TargetDeletionCancelsBeyondFirstPage(t *testing.T) {
 	ctx := context.Background()
 	old := time.Now().Add(-time.Hour)
 	p := scheduledExecPayload{AgentID: f.sibling.ID, Command: []string{"true"}}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 	target := withSessionRevision(store.ScheduledEvent{
 		ID: "ffffffff-ffff-4fff-8fff-ffffffffffff", ProjectID: f.proj.ID, EventType: scheduledEventTypeExec,

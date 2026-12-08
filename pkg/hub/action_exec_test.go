@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/stretchr/testify/assert"
@@ -192,7 +193,7 @@ func TestExecAction_SynchronousTerminalDetachedPreservesRecordedOutcome(t *testi
 			wantFireStatus:  hubfire.FireStatusFailed,
 			wantRunOutcome:  store.ScheduledExecOutcomeError,
 			wantEventStatus: store.ScheduledEventFailed,
-			wantReason:      errScheduledExecPayloadInvalid.Error(),
+			wantReason:      firepayload.ErrScheduledExecPayloadInvalid.Error(),
 		},
 	}
 

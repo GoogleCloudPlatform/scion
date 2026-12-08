@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -68,7 +69,7 @@ func TestScheduledExecRecurring_OutcomesAndAccounting(t *testing.T) {
 
 	// 2. Non-zero exit -> event failed, run nonzero, RunCount=2, ErrorCount=1.
 	p2 := scheduledExecPayload{AgentID: f.launched.ID, Command: []string{"sh", "-c", "exit 7"}, TimeoutSeconds: 10}
-	raw2, err := p2.encode()
+	raw2, err := p2.Encode()
 	require.NoError(t, err)
 	gotSc.Payload = raw2
 	t2 := nextRealScheduleTick(gotSc.LastRunAt)
@@ -113,7 +114,7 @@ func TestScheduledExecRecurring_OutcomesAndAccounting(t *testing.T) {
 	// 5. Re-enable experiment; command timeout (1s) -> failed ("timed out after 1s"), ErrorCount=2.
 	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ExecSchedules: true})
 	p5 := scheduledExecPayload{AgentID: f.launched.ID, Command: []string{"sh", "-c", "trap 'exit 143' TERM; sleep 10 & wait"}, TimeoutSeconds: 1}
-	raw5, err := p5.encode()
+	raw5, err := p5.Encode()
 	require.NoError(t, err)
 	gotSc.Payload = raw5
 	t5 := nextRealScheduleTick(gotSc.LastRunAt)
@@ -158,7 +159,7 @@ func TestScheduledExecRecurring_OutcomesAndAccounting(t *testing.T) {
 //     overlap, which the Hub records as skipped without bumping error_count.
 func TestScheduledExecRecurring_DBOverlapAndSciontoolOverlap(t *testing.T) {
 	f := newExecRouteFixture(t)
-	setExecTiming(t, &scheduledExecLeaseGrace, 200*time.Millisecond)
+	setExecTiming(t, &firepayload.ScheduledExecLeaseGrace, 200*time.Millisecond)
 	f.startAgent(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -166,7 +167,7 @@ func TestScheduledExecRecurring_DBOverlapAndSciontoolOverlap(t *testing.T) {
 	// Start a 3s sleep with a 1s timeout? No: give it 1s timeout? Wait:
 	// lease = timeout + grace. Use timeout=1s, grace=-800ms so lease expires
 	// in 200ms while sleep 2 is still alive for ~1s!
-	setExecTiming(t, &scheduledExecLeaseGrace, 5*time.Minute)
+	setExecTiming(t, &firepayload.ScheduledExecLeaseGrace, 5*time.Minute)
 	sc := f.createExecSchedule(t, "rec-overlap", now, 5, "sleep", "2")
 	f.srv.executeSchedule(ctx, sc, now)
 
@@ -293,7 +294,7 @@ func TestScheduledExecRecurring_TargetDeletedPauseAndStrictIDMatch(t *testing.T)
 	next := time.Now().UTC().Add(time.Minute)
 	for i := 0; i < scheduleCreatorPausePageSize+5; i++ {
 		p := scheduledExecPayload{AgentID: f.sibling.ID, AgentName: f.sibling.Slug, Command: []string{"true"}}
-		raw, err := p.encode()
+		raw, err := p.Encode()
 		require.NoError(t, err)
 		sc := withScheduleSessionRevision(store.Schedule{
 			ID:        api.NewUUID(),
@@ -311,7 +312,7 @@ func TestScheduledExecRecurring_TargetDeletedPauseAndStrictIDMatch(t *testing.T)
 	}
 
 	// Self-targeted schedule authored by f.sibling itself: must get target_deleted!
-	selfPayload, err := (&scheduledExecPayload{AgentID: f.sibling.ID, AgentName: f.sibling.Slug, Command: []string{"true"}}).encode()
+	selfPayload, err := (&scheduledExecPayload{AgentID: f.sibling.ID, AgentName: f.sibling.Slug, Command: []string{"true"}}).Encode()
 	require.NoError(t, err)
 	selfSched := store.Schedule{
 		ID:        api.NewUUID(),
@@ -337,7 +338,7 @@ func TestScheduledExecRecurring_TargetDeletedPauseAndStrictIDMatch(t *testing.T)
 	// Same-slug decoy: agentId is f.child.ID, but agentName is f.sibling.Slug!
 	// Neither pauseSchedulesTargetingAgent nor cancelScheduledEventsForAgent
 	// may touch it!
-	decoyPayload, err := (&scheduledExecPayload{AgentID: f.child.ID, AgentName: f.sibling.Slug, Command: []string{"true"}}).encode()
+	decoyPayload, err := (&scheduledExecPayload{AgentID: f.child.ID, AgentName: f.sibling.Slug, Command: []string{"true"}}).Encode()
 	require.NoError(t, err)
 	decoySched := withScheduleSessionRevision(store.Schedule{
 		ID:        api.NewUUID(),

@@ -243,24 +243,6 @@ func setBrokerDispatchInitiator(ctx context.Context, d *store.BrokerDispatch) {
 	d.CorrelationID = logging.RequestIDFromContext(ctx)
 }
 
-// ScheduledInitiator is the read-time view of a scheduled row's
-// InitiatorAttribution (plan §3.5's scheduledInitiator read helper). A row
-// written before E.2b (AttributionVersion NULL/0), or one whose credential
-// kind is legacy_unknown for any other reason (no recordable provenance at
-// capture time), always reads as LegacyUnknown with every other field empty
-// — never as an interactive credential. E.2b's own tests assert this
-// record; B.3's tests assert the authority decision built on it (fire-time
-// recheck, ceiling, legacy_unknown handling) — this type carries no
-// authority of its own.
-type ScheduledInitiator struct {
-	PrincipalKind      string
-	PrincipalID        string
-	CredentialKind     string // session | uat | agent | dev_local | legacy_unknown -- never "interactive"
-	CredentialID       string
-	CredentialSnapshot string // bounded JSON; "" when absent
-	LegacyUnknown      bool
-}
-
 // scheduledInitiator normalizes a stored InitiatorAttribution (read directly
 // off a store.Schedule or store.ScheduledEvent row, both embedding the same
 // mixin) for B.3's fire-time authority decision and for E.2b's own

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,7 +72,7 @@ func (f *schedFire) setRunning(t *testing.T, agent *store.Agent) {
 // stored as claimed (fired), as a fire sees it.
 func (f *schedExec) execEvent(target *store.Agent, argv ...string) store.ScheduledEvent {
 	p := scheduledExecPayload{AgentID: target.ID, AgentName: target.Slug, Command: argv}
-	raw, _ := p.encode()
+	raw, _ := p.Encode()
 	evt := store.ScheduledEvent{
 		ID:        api.NewUUID(),
 		ProjectID: f.proj.ID,
@@ -280,7 +281,7 @@ func TestScheduledExecFire_AuthzMatrix(t *testing.T) {
 		evt := withSessionRevision(f.execEvent(f.target, "true"), f.creator.ID)
 		// A payload naming a missing agent id never falls back to the name.
 		p := scheduledExecPayload{AgentID: api.NewUUID(), AgentName: f.target.Slug, Command: []string{"true"}}
-		evt.Payload, _ = p.encode()
+		evt.Payload, _ = p.Encode()
 		require.ErrorIs(t, f.authorize(t, evt), errScheduledExecTargetGone)
 		f.assertRefused(t, evt)
 	})
@@ -370,7 +371,7 @@ func TestScheduledExecFire_Preflight(t *testing.T) {
 			evt := withSessionRevision(f.execEvent(f.target, "true"), f.creator.ID)
 			evt.Payload = raw
 			err := fireScheduledActionForTest(ctx, f.srv, scheduledEventTypeExec, evt)
-			require.ErrorIs(t, err, errScheduledExecPayloadInvalid, raw)
+			require.ErrorIs(t, err, firepayload.ErrScheduledExecPayloadInvalid, raw)
 		}
 	})
 

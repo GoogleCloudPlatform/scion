@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -463,31 +464,31 @@ func TestFireCorePayloadValidatedBeforeAuthority(t *testing.T) {
 				name:       "malformed JSON fails before authority",
 				payload:    `{not-json`,
 				wantStatus: hubfire.FireStatusFailed,
-				wantErr:    errScheduledExecPayloadInvalid.Error(),
+				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
 			},
 			{
 				name:       "empty command fails before authority",
 				payload:    `{"agentId":"a1","command":[]}`,
 				wantStatus: hubfire.FireStatusFailed,
-				wantErr:    errScheduledExecPayloadInvalid.Error(),
+				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
 			},
 			{
 				name:       "missing agentId fails before authority",
 				payload:    `{"agentName":"worker","command":["true"]}`,
 				wantStatus: hubfire.FireStatusFailed,
-				wantErr:    errScheduledExecPayloadInvalid.Error(),
+				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
 			},
 			{
 				name:       "wake true fails before authority",
 				payload:    `{"agentId":"a1","command":["true"],"wake":true}`,
 				wantStatus: hubfire.FireStatusFailed,
-				wantErr:    errScheduledExecPayloadInvalid.Error(),
+				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
 			},
 			{
 				name:       "unknown field fails before authority",
 				payload:    `{"agentId":"a1","command":["true"],"extra":1}`,
 				wantStatus: hubfire.FireStatusFailed,
-				wantErr:    errScheduledExecPayloadInvalid.Error(),
+				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
 			},
 			{
 				name:       "valid payload reaches authority resolution and refuses with exec refused",
@@ -2331,7 +2332,7 @@ func TestFireCoreExecActionPreauthorizeAndAuthorize(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, target.ID, ea.target.ID)
 		assert.Equal(t, []string{"echo", "ok"}, ea.payload.Command)
-		assert.Equal(t, 45, ea.payload.timeout())
+		assert.Equal(t, 45, ea.payload.EffectiveTimeout())
 	})
 
 	t.Run("DefinitionKindTrigger gates on experiment, event presence, and replay protection without schedule audit", func(t *testing.T) {

@@ -260,7 +260,7 @@ func TestScheduleRunNow_ExecCaptureOutputAndAuthz(t *testing.T) {
 		TimeoutSeconds: 10,
 		CaptureOutput:  agentcontrol.ExecCaptureTail,
 	}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 	futureNext := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
 	sc := withScheduleSessionRevision(store.Schedule{

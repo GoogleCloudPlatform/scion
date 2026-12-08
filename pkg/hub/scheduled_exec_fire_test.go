@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"github.com/google/uuid"
@@ -337,7 +338,7 @@ func TestScheduledExecFire_TrackerVsSweeper(t *testing.T) {
 // is live; the tracker keeps polling until the lease, then records
 // abandoned with the stopped text.
 func TestScheduledExecFire_AgentStoppedMidRun(t *testing.T) {
-	setExecTiming(t, &scheduledExecLeaseGrace, time.Second)
+	setExecTiming(t, &firepayload.ScheduledExecLeaseGrace, time.Second)
 	f := newExecRouteFixture(t)
 	f.startAgent(t)
 	evt := f.event(t, 1, "sleep", "30")
@@ -414,7 +415,7 @@ func TestScheduledExecFire_UnknownStart(t *testing.T) {
 // exec-start is in flight; the hub does not know whether the run started,
 // tracks it with exec-status only, and records it at the lease.
 func TestScheduledExecFire_AmbiguousStartNeverResent(t *testing.T) {
-	setExecTiming(t, &scheduledExecLeaseGrace, time.Second)
+	setExecTiming(t, &firepayload.ScheduledExecLeaseGrace, time.Second)
 	f := newExecRouteFixture(t)
 	var stopOnce sync.Once
 	f.capture.answer = func(req *conduitv1.RpcRequest) *conduitv1.RpcResponse {

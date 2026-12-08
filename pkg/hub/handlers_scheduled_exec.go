@@ -84,7 +84,7 @@ func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request
 			TimeoutSeconds: req.TimeoutSeconds,
 			CaptureOutput:  req.CaptureOutput,
 		}
-		if err := p.validate(); err != nil {
+		if err := p.Validate(); err != nil {
 			ValidationError(w, err.Error(), nil)
 			return
 		}
@@ -99,7 +99,7 @@ func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	payload, err := p.encode()
+	payload, err := p.Encode()
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
 		return
@@ -197,7 +197,7 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 			TimeoutSeconds: req.TimeoutSeconds,
 			CaptureOutput:  req.CaptureOutput,
 		}
-		if err := p.validate(); err != nil {
+		if err := p.Validate(); err != nil {
 			ValidationError(w, err.Error(), nil)
 			return
 		}
@@ -224,7 +224,7 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 	if _, ok := s.authorizeScheduledExecAuthoringOpts(w, r, projectID, p, "", true); !ok {
 		return
 	}
-	payload, err := p.encode()
+	payload, err := p.Encode()
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
 		return
@@ -347,7 +347,7 @@ func (s *Server) prepareExecScheduleUpdate(
 		if req.CaptureOutput != nil {
 			base.CaptureOutput = *req.CaptureOutput
 		}
-		if err := base.validate(); err != nil {
+		if err := base.Validate(); err != nil {
 			ValidationError(w, err.Error(), nil)
 			return nil, "", false
 		}
@@ -368,7 +368,7 @@ func (s *Server) prepareExecScheduleUpdate(
 	if _, ok := s.authorizeScheduledExecAuthoringOpts(w, r, projectID, p, schedule.ID, checkQuota); !ok {
 		return nil, "", false
 	}
-	encoded, err := p.encode()
+	encoded, err := p.Encode()
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
 		return nil, "", false

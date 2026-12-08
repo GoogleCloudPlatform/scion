@@ -30,6 +30,7 @@ leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
 leaf        internal/agentrole      # A3-p0a; imports internal/principal
 leaf        internal/authzkernel
+leaf        internal/firepayload    # imports hubfire
 leaf        internal/gcpclient
 leaf        internal/googleid       # imports internal/upstreamtext
 leaf        internal/hubdeps        # imports internal/principal

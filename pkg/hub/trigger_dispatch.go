@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -550,7 +551,7 @@ func sanitizeTriggerFireError(ctx context.Context, action FireAction, req hubfir
 		"fire failed",
 		"invalid message payload",
 		"invalid dispatch_agent payload",
-		errScheduledExecPayloadInvalid.Error(),
+		firepayload.ErrScheduledExecPayloadInvalid.Error(),
 		execReasonDispatchFailed,
 		execReasonOverlap,
 		execReasonCapacity,

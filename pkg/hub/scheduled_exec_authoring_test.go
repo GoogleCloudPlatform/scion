@@ -95,7 +95,7 @@ func storedExecEvents(t *testing.T, f *bypassAgentsFixture) []store.ScheduledEve
 func seedExecEvent(t *testing.T, f *bypassAgentsFixture, targetID string) *store.ScheduledEvent {
 	t.Helper()
 	p := scheduledExecPayload{AgentID: targetID, Command: []string{"true"}}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 	evt := withSessionRevision(store.ScheduledEvent{
 		ID: api.NewUUID(), ProjectID: f.proj.ID, EventType: scheduledEventTypeExec,
