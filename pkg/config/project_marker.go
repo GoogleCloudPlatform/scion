@@ -17,6 +17,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -138,30 +140,103 @@ func ExtractSlugFromExternalDir(dirName string) string {
 	return ""
 }
 
+// MaxProjectIDFileBytes is the uniform upper bound on bytes read from a
+// .scion/project-id file (far above the 128-byte ValidateProjectID maximum,
+// matching pkg/hub's project-id read bound). Files exceeding this limit fail
+// closed with ErrProjectIDFileTooLarge rather than returning a partial read.
+const MaxProjectIDFileBytes int64 = 4 << 10
+
+// ErrProjectIDFileTooLarge reports a .scion/project-id file whose size
+// exceeds MaxProjectIDFileBytes.
+var ErrProjectIDFileTooLarge = errors.New("project-id file exceeds size limit")
+
 // ReadProjectID reads the project-id file from a git project's .scion
 // directory. A value that does not match the project ID format (see
-// ValidateProjectID) is reported as an error wrapping ErrInvalidProjectID.
-// A project-id entry that is a symbolic link is followed; callers that must
-// stay inside projectDir (project setup) use readProjectIDInDir instead.
+// ValidateProjectID) is reported as an error wrapping ErrInvalidProjectID, and
+// a file exceeding MaxProjectIDFileBytes fails closed with
+// ErrProjectIDFileTooLarge. A project-id entry that is a symbolic link is
+// followed; callers that must refuse symlinks and non-regular files use
+// ReadProjectIDStrict instead.
 func ReadProjectID(projectDir string) (string, error) {
 	path := filepath.Join(projectDir, projectkeys.ProjectIDFile)
-	data, err := os.ReadFile(path)
-	if err == nil {
-		return checkedProjectID(path, strings.TrimSpace(string(data)))
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	return "", err
+	defer func() { _ = f.Close() }()
+	data, err := readBoundedProjectID(f, path)
+	if err != nil {
+		return "", err
+	}
+	return checkedProjectID(path, strings.TrimSpace(string(data)))
 }
 
-// readProjectIDInDir is ReadProjectID for project setup: the file is read
-// through an os.Root opened on projectDir, so a project-id entry that is a
-// symbolic link leading out of projectDir is refused with an error rather
-// than followed.
-func readProjectIDInDir(projectDir string) (string, error) {
-	data, err := readFileInDir(projectDir, projectkeys.ProjectIDFile)
-	if err == nil {
-		return checkedProjectID(filepath.Join(projectDir, projectkeys.ProjectIDFile), strings.TrimSpace(string(data)))
+// ReadProjectIDStrict reads <projectDir>/project-id through scionfs without
+// following symlinks or Windows reparse points on projectDir or on project-id
+// itself, requires projectDir to be a directory and project-id to be a regular
+// file, enforces MaxProjectIDFileBytes (failing closed with
+// ErrProjectIDFileTooLarge), and validates the trimmed ID with
+// ValidateProjectID.
+//
+// Missing projectDir or project-id returns an error matching fs.ErrNotExist.
+// Non-directory projectDir returns an error wrapping scionfs.ErrNotDirectory;
+// symlinked or reparse-point projectDir or project-id returns an error
+// wrapping scionfs.ErrSymlink; non-regular project-id returns an error
+// wrapping scionfs.ErrNotRegular.
+func ReadProjectIDStrict(projectDir string) (string, error) {
+	if projectDir == "" {
+		return "", fs.ErrNotExist
 	}
-	return "", err
+	dir, err := scionfs.Open(projectDir, scionfs.Options{
+		MaxReadBytes: MaxProjectIDFileBytes,
+	})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = dir.Close() }()
+
+	filePath := filepath.Join(projectDir, projectkeys.ProjectIDFile)
+	data, err := dir.ReadFile(projectkeys.ProjectIDFile)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if errors.Is(err, scionfs.ErrTooLarge) {
+			return "", &fs.PathError{
+				Op:   "read",
+				Path: projectkeys.ProjectIDFile,
+				Err:  fmt.Errorf("%w: %s exceeds %d bytes", ErrProjectIDFileTooLarge, filePath, MaxProjectIDFileBytes),
+			}
+		}
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			if pe.Path == projectkeys.ProjectIDFile {
+				return "", err
+			}
+			return "", &fs.PathError{Op: pe.Op, Path: projectkeys.ProjectIDFile, Err: pe.Err}
+		}
+		return "", &fs.PathError{Op: "open", Path: projectkeys.ProjectIDFile, Err: err}
+	}
+	return checkedProjectID(filePath, strings.TrimSpace(string(data)))
+}
+
+// readBoundedProjectID reads at most MaxProjectIDFileBytes from f, failing
+// closed with ErrProjectIDFileTooLarge if more bytes are present.
+func readBoundedProjectID(f *os.File, filePath string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(f, MaxProjectIDFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > MaxProjectIDFileBytes {
+		return nil, fmt.Errorf("%w: %s exceeds %d bytes", ErrProjectIDFileTooLarge, filePath, MaxProjectIDFileBytes)
+	}
+	return data, nil
+}
+
+// readProjectIDInDir is ReadProjectIDStrict for project setup and shared-config
+// identity checks inside pkg/config.
+func readProjectIDInDir(projectDir string) (string, error) {
+	return ReadProjectIDStrict(projectDir)
 }
 
 // checkedProjectID returns id if it matches the project ID format, and

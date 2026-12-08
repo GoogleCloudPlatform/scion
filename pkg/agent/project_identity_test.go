@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // These tests pin that message delivery, send-keys and the manager's
@@ -487,4 +488,67 @@ func TestStopDelete_ScopeByGivenProjectID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadProjectIDStrict_OversizeAndSymlinkRejected(t *testing.T) {
+	t.Run("oversize project-id fails closed", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oversize := identityProjA + strings.Repeat(" ", int(config.MaxProjectIDFileBytes)-len(identityProjA)+1)
+		if err := os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(oversize), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id, exists, err := readProjectIDStrict(scionDir)
+		if id != "" || !exists || !errors.Is(err, config.ErrProjectIDFileTooLarge) {
+			t.Fatalf("readProjectIDStrict(oversize) = (%q, %v, %v), want (\"\", true, ErrProjectIDFileTooLarge)", id, exists, err)
+		}
+	})
+
+	t.Run("intra-dir symlinked project-id fails closed", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scionDir, "real-id"), []byte(identityProjA+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real-id", filepath.Join(scionDir, "project-id")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		id, exists, err := readProjectIDStrict(scionDir)
+		if id != "" || !exists || !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("readProjectIDStrict(intra-dir symlink) = (%q, %v, %v), want (\"\", true, scionfs.ErrSymlink)", id, exists, err)
+		}
+	})
+
+	t.Run("symlinked .scion dir fails closed", func(t *testing.T) {
+		realDir := filepath.Join(t.TempDir(), "real-scion")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteProjectID(realDir, identityProjA); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		id, exists, err := readProjectIDStrict(linkDir)
+		if id != "" || !exists || !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("readProjectIDStrict(symlinked .scion) = (%q, %v, %v), want (\"\", true, scionfs.ErrSymlink)", id, exists, err)
+		}
+	})
+
+	t.Run("marker file .scion treated as absent", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.WriteFile(marker, []byte("project-id: "+identityProjA+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id, exists, err := readProjectIDStrict(marker)
+		if id != "" || exists || err != nil {
+			t.Fatalf("readProjectIDStrict(marker file) = (%q, %v, %v), want (\"\", false, nil)", id, exists, err)
+		}
+	})
 }

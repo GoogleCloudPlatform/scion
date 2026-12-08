@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // Tests for the git rule of relinkSharedProjectIdentity (ptone/scion#4476):
@@ -955,4 +956,85 @@ func TestRelinkGit_RestartScope(t *testing.T) {
 			f.assertGitUnchanged(t)
 		})
 	}
+}
+
+func TestReadGitProjectIDNoFollow_StrictBoundsAndValidation(t *testing.T) {
+	t.Run("valid regular project-id", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteProjectID(scionDir, relinkOldID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readGitProjectIDNoFollow(scionDir)
+		if err != nil || got != relinkOldID {
+			t.Fatalf("readGitProjectIDNoFollow() = %q, %v; want %q, nil", got, err, relinkOldID)
+		}
+	})
+
+	t.Run("oversize project-id fails closed", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oversize := relinkOldID + strings.Repeat(" ", int(config.MaxProjectIDFileBytes)-len(relinkOldID)+1)
+		if err := os.WriteFile(filepath.Join(scionDir, projectkeys.ProjectIDFile), []byte(oversize), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readGitProjectIDNoFollow(scionDir)
+		if !errors.Is(err, config.ErrProjectIDFileTooLarge) || got != "" {
+			t.Fatalf("readGitProjectIDNoFollow(oversize) = %q, %v; want \"\", ErrProjectIDFileTooLarge", got, err)
+		}
+	})
+
+	t.Run("symlinked project-id rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside")
+		if err := os.WriteFile(outside, []byte(relinkOldID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(scionDir, projectkeys.ProjectIDFile)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := readGitProjectIDNoFollow(scionDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("readGitProjectIDNoFollow(symlink) = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("symlinked .scion dir rejected", func(t *testing.T) {
+		realDir := filepath.Join(t.TempDir(), "real-scion")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteProjectID(realDir, relinkOldID); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := readGitProjectIDNoFollow(linkDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("readGitProjectIDNoFollow(symlinked .scion) = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("invalid project ID rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), config.DotScion)
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scionDir, projectkeys.ProjectIDFile), []byte("../bad\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readGitProjectIDNoFollow(scionDir)
+		if !errors.Is(err, config.ErrInvalidProjectID) || got != "" {
+			t.Fatalf("readGitProjectIDNoFollow(invalid) = %q, %v; want \"\", ErrInvalidProjectID", got, err)
+		}
+	})
 }

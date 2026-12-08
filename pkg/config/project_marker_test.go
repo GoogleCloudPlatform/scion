@@ -15,9 +15,14 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 func TestProjectMarker_ShortUUID(t *testing.T) {
@@ -495,5 +500,177 @@ func TestProjectMarker_HasCanonicalDirName(t *testing.T) {
 		if got := m.HasCanonicalDirName(); got != tc.want {
 			t.Errorf("HasCanonicalDirName(slug %q, id %q) = %v, want %v", tc.slug, tc.id, got, tc.want)
 		}
+	}
+}
+
+func TestReadProjectIDStrict(t *testing.T) {
+	const validID = "550e8400-e29b-41d4-a716-446655440000"
+
+	t.Run("valid regular file", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteProjectID(scionDir, validID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if err != nil || got != validID {
+			t.Fatalf("ReadProjectIDStrict() = %q, %v; want %q, nil", got, err, validID)
+		}
+	})
+
+	t.Run("valid file at exact size bound succeeds", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		padded := validID + strings.Repeat(" ", int(MaxProjectIDFileBytes)-len(validID))
+		if err := os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(padded), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if err != nil || got != validID {
+			t.Fatalf("ReadProjectIDStrict() at exact bound = %q, %v; want %q, nil", got, err, validID)
+		}
+	})
+
+	t.Run("oversize file fails closed with ErrProjectIDFileTooLarge", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Valid ID prefix padded past MaxProjectIDFileBytes so a partial read
+		// would otherwise trim to validID.
+		oversize := validID + strings.Repeat(" ", int(MaxProjectIDFileBytes)-len(validID)+1)
+		if err := os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(oversize), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if !errors.Is(err, ErrProjectIDFileTooLarge) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on oversize file = %q, %v; want \"\", ErrProjectIDFileTooLarge", got, err)
+		}
+	})
+
+	t.Run("symlinked project-id outside dir rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside-id")
+		if err := os.WriteFile(outside, []byte(validID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(scionDir, "project-id")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on external symlink = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("symlinked project-id inside dir rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(scionDir, "real-id")
+		if err := os.WriteFile(target, []byte(validID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real-id", filepath.Join(scionDir, "project-id")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on intra-dir symlink = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("symlinked .scion directory rejected", func(t *testing.T) {
+		realDir := filepath.Join(t.TempDir(), "real-scion")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteProjectID(realDir, validID); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		got, err := ReadProjectIDStrict(linkDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on symlinked .scion = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("non-regular project-id rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(filepath.Join(scionDir, "project-id"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if !errors.Is(err, scionfs.ErrNotRegular) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on directory project-id = %q, %v; want \"\", scionfs.ErrNotRegular", got, err)
+		}
+	})
+
+	t.Run("non-directory .scion rejected with ErrNotDirectory", func(t *testing.T) {
+		markerFile := filepath.Join(t.TempDir(), ".scion")
+		if err := os.WriteFile(markerFile, []byte("project-id: "+validID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadProjectIDStrict(markerFile)
+		if !errors.Is(err, scionfs.ErrNotDirectory) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on marker file = %q, %v; want \"\", scionfs.ErrNotDirectory", got, err)
+		}
+	})
+
+	t.Run("missing dir or file reports ErrNotExist", func(t *testing.T) {
+		if _, err := ReadProjectIDStrict(""); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ReadProjectIDStrict(\"\") err = %v; want fs.ErrNotExist", err)
+		}
+		if _, err := ReadProjectIDStrict(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ReadProjectIDStrict(missing) err = %v; want fs.ErrNotExist", err)
+		}
+		emptyDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadProjectIDStrict(emptyDir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ReadProjectIDStrict(emptyDir) err = %v; want fs.ErrNotExist", err)
+		}
+	})
+
+	t.Run("invalid project ID rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scionDir, "project-id"), []byte("../escape\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadProjectIDStrict(scionDir)
+		if !errors.Is(err, ErrInvalidProjectID) || got != "" {
+			t.Fatalf("ReadProjectIDStrict() on invalid ID = %q, %v; want \"\", ErrInvalidProjectID", got, err)
+		}
+	})
+}
+
+func TestReadProjectID_OversizeFailsClosed(t *testing.T) {
+	const validID = "550e8400-e29b-41d4-a716-446655440000"
+	scionDir := filepath.Join(t.TempDir(), ".scion")
+	if err := os.MkdirAll(scionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oversize := validID + strings.Repeat(" ", int(MaxProjectIDFileBytes)-len(validID)+1)
+	if err := os.WriteFile(filepath.Join(scionDir, "project-id"), []byte(oversize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadProjectID(scionDir)
+	if !errors.Is(err, ErrProjectIDFileTooLarge) || got != "" {
+		t.Fatalf("ReadProjectID() on oversize file = %q, %v; want \"\", ErrProjectIDFileTooLarge", got, err)
 	}
 }
