@@ -78,6 +78,19 @@ func TestIPRateLimiter_StartCleanupLifecycle(t *testing.T) {
 	var nilReq *requestIPRateLimiter
 	nilIP.StartCleanup(context.Background())
 	nilReq.StartCleanup(context.Background())
+	if ok, retry := nilIP.Allow("198.51.100.99"); !ok || retry != 0 {
+		t.Fatalf("nil ipRateLimiter.Allow = (%v, %d), want (true, 0)", ok, retry)
+	}
+	if blocked, retry := nilIP.CheckBlocked("198.51.100.99"); blocked || retry != 0 {
+		t.Fatalf("nil ipRateLimiter.CheckBlocked = (%v, %d), want (false, 0)", blocked, retry)
+	}
+	nilTestReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	if ok, retry := nilReq.Allow(nilTestReq); !ok || retry != 0 {
+		t.Fatalf("nil requestIPRateLimiter.Allow = (%v, %d), want (true, 0)", ok, retry)
+	}
+	if ok, retry := (&requestIPRateLimiter{}).Allow(nilTestReq); !ok || retry != 0 {
+		t.Fatalf("uninitialized requestIPRateLimiter.Allow = (%v, %d), want (true, 0)", ok, retry)
+	}
 
 	l := newIPRateLimiter(1.0, 5)
 	l.cleanupInterval = 5 * time.Millisecond

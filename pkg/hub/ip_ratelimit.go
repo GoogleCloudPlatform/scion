@@ -130,6 +130,9 @@ func newIPRateLimiter(rate float64, burst int) *ipRateLimiter {
 // if none qualify, new keys share a bounded overflow bucket rather than
 // failing closed or passing unlimited while memory stays bounded.
 func (l *ipRateLimiter) Allow(clientIP string) (bool, int) {
+	if l == nil {
+		return true, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -417,6 +420,9 @@ func newRequestIPRateLimiter(rate float64, burst int, trustedProxies []string) *
 // Allow reports whether r's client IP is within budget. retryAfterSeconds is
 // meaningful only when allowed is false.
 func (l *requestIPRateLimiter) Allow(r *http.Request) (allowed bool, retryAfterSeconds int) {
+	if l == nil || l.buckets == nil {
+		return true, 0
+	}
 	return l.buckets.Allow(trustedClientIP(r, l.trustedNets))
 }
 
