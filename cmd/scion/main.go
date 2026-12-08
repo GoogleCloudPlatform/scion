@@ -18,7 +18,7 @@ import (
 	_ "time/tzdata" // embed the IANA tzdata database so time.LoadLocation works without /usr/share/zoneinfo
 
 	"github.com/GoogleCloudPlatform/scion/cmd"
-	"github.com/GoogleCloudPlatform/scion/internal/rcloneinit"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit"
 )
 
 func main() {

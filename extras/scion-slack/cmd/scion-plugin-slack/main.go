@@ -13,10 +13,13 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/extras/scion-slack/internal/slack"
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit"
 	goplugin "github.com/hashicorp/go-plugin"
 )
 
 func main() {
+	rcloneinit.Restore()
+
 	if os.Getenv(plugin.MagicCookieKey) == plugin.MagicCookieValue {
 		servePlugin()
 		return

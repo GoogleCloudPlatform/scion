@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin/grpcbroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rcloneinit"
 	brokerv1 "github.com/GoogleCloudPlatform/scion/proto/broker/v1"
 	goplugin "github.com/hashicorp/go-plugin"
 
@@ -35,6 +36,8 @@ import (
 )
 
 func main() {
+	rcloneinit.Restore()
+
 	// If the magic cookie is set, run as a go-plugin subprocess.
 	if os.Getenv(plugin.MagicCookieKey) == plugin.MagicCookieValue {
 		servePlugin()
