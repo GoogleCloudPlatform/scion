@@ -410,7 +410,7 @@ func TestRetireProfileTimezones_ManagedRow(t *testing.T) {
 	}
 }
 
-// --- file tier ---
+// --- file-only tier (no OperationalSettings) ---
 
 func TestRetireProfileTimezones_FileTier_WarnsAndLeavesFile(t *testing.T) {
 	const body = "schema_version: \"1\"\nprofiles:\n  team.west:\n    runtime: docker\n    timezone: Asia/Kathmandu\n  blank:\n    runtime: docker\n    timezone: \"\"\n"
@@ -423,11 +423,10 @@ func TestRetireProfileTimezones_FileTier_WarnsAndLeavesFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := newFakeHubSettingStore()
-	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
 	log, buf := retireTestLogger()
-	// A SQLite hub has operational settings but the file is authoritative.
-	if err := RetireProfileTimezones(context.Background(), ops, ProfileTimezoneRetireInput{DBTier: false, File: scan}, log); err != nil {
+	// Without OperationalSettings (ops == nil), the step only warns and leaves
+	// settings.yaml untouched.
+	if err := RetireProfileTimezones(context.Background(), nil, ProfileTimezoneRetireInput{DBTier: false, File: scan}, log); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -447,9 +446,6 @@ func TestRetireProfileTimezones_FileTier_WarnsAndLeavesFile(t *testing.T) {
 	if err != nil || string(data) != body {
 		t.Errorf("settings file changed (err %v):\n%s", err, data)
 	}
-	if rows, _ := st.ListHubSettings(context.Background()); len(rows) != 0 {
-		t.Errorf("file tier wrote hub_settings: %+v", rows)
-	}
 
 	// With a default already in the file, no line is suggested.
 	buf.Reset()
@@ -459,6 +455,194 @@ func TestRetireProfileTimezones_FileTier_WarnsAndLeavesFile(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "`default_timezone:") || !strings.Contains(buf.String(), "is kept") {
 		t.Errorf("unexpected hint with a default set:\n%s", buf)
+	}
+}
+
+// --- SQLite Option C (DBTier == false, ops != nil) ---
+
+func TestRetireProfileTimezones_SQLite_OptionC_CopiesToSettingsYAMLAndStrips(t *testing.T) {
+	const comment = "# workstation settings comment"
+	const body = comment + "\nschema_version: \"1\"\nprofiles:\n  team.west:\n    runtime: docker\n    timezone: Asia/Kathmandu\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scan, err := config.ScanSettingsFileProfileTimezones(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	st := newFakeHubSettingStore()
+	st.seedWithOrigin("profiles", json.RawMessage(`{"team.west":{"runtime":"docker","timezone":"Asia/Kathmandu"}}`), "managed")
+	st.seedWithOrigin("agent_defaults", json.RawMessage(`{"default_template":"claude"}`), "seeded")
+	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
+	if _, err := ops.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	log, buf := retireTestLogger()
+
+	in := ProfileTimezoneRetireInput{DBTier: false, File: scan, SettingsDir: dir}
+	if err := RetireProfileTimezones(ctx, ops, in, log); err != nil {
+		t.Fatalf("RetireProfileTimezones: %v", err)
+	}
+
+	// profiles row stripped, origin kept.
+	profRow, profDoc := mustRow(t, st, "profiles")
+	if got := config.LegacyProfileTimezonesFromProfiles(profDoc); len(got) != 0 {
+		t.Errorf("profiles still carry timezone: %+v", got)
+	}
+	if profRow.Revision != 2 || profRow.Origin != "managed" || profRow.UpdatedBy != profileTimezoneRetireUpdatedBy {
+		t.Errorf("profiles row rev=%d origin=%q by=%q; want 2/managed/%s", profRow.Revision, profRow.Origin, profRow.UpdatedBy, profileTimezoneRetireUpdatedBy)
+	}
+
+	// agent_defaults stays seeded with updatedBy="seed" and updated snapshot.
+	adRow, adDoc := mustRow(t, st, "agent_defaults")
+	if adRow.Origin != "seeded" || adRow.UpdatedBy != "seed" {
+		t.Errorf("agent_defaults origin=%q by=%q; want seeded/seed", adRow.Origin, adRow.UpdatedBy)
+	}
+	if adDoc["default_timezone"] != "Asia/Kathmandu" || adDoc["default_template"] != "claude" {
+		t.Errorf("agent_defaults = %v; want default_timezone=Asia/Kathmandu and default_template=claude", adDoc)
+	}
+	if got := ops.Snapshot().DefaultTimezone; got != "Asia/Kathmandu" {
+		t.Errorf("snapshot default_timezone = %q, want Asia/Kathmandu", got)
+	}
+
+	// settings.yaml edited in place, comment preserved.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "default_timezone: Asia/Kathmandu") {
+		t.Errorf("settings.yaml missing default_timezone:\n%s", data)
+	}
+	if !strings.Contains(string(data), comment) {
+		t.Errorf("settings.yaml lost comment:\n%s", data)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "copied into settings.yaml default_timezone") || !strings.Contains(out, path) {
+		t.Errorf("log missing file-edit warning:\n%s", out)
+	}
+	if strings.Contains(out, "agent_defaults is now admin-managed") {
+		t.Errorf("SQLite Option C must not log admin-managed:\n%s", out)
+	}
+	if got := countLines(out, strippedMsg); got != 1 {
+		t.Errorf("stripped warnings = %d, want 1:\n%s", got, out)
+	}
+
+	// Second run is a no-op.
+	log2, buf2 := retireTestLogger()
+	if err := RetireProfileTimezones(ctx, ops, in, log2); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if buf2.Len() != 0 {
+		t.Errorf("second run logged:\n%s", buf2)
+	}
+	if r, _ := mustRow(t, st, "profiles"); r.Revision != profRow.Revision {
+		t.Errorf("second run bumped profiles revision %d -> %d", profRow.Revision, r.Revision)
+	}
+	if r, _ := mustRow(t, st, "agent_defaults"); r.Revision != adRow.Revision {
+		t.Errorf("second run bumped agent_defaults revision %d -> %d", adRow.Revision, r.Revision)
+	}
+}
+
+func TestRetireProfileTimezones_SQLite_OptionC_MultipleZonesNoFileEdit(t *testing.T) {
+	const body = "schema_version: \"1\"\nprofiles:\n  a:\n    runtime: docker\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st := newFakeHubSettingStore()
+	st.seedWithOrigin("profiles", json.RawMessage(`{"a":{"runtime":"docker","timezone":"Asia/Tokyo"},"b":{"runtime":"docker","timezone":"UTC"}}`), "managed")
+	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
+	log, _ := retireTestLogger()
+
+	if err := RetireProfileTimezones(ctx, ops, ProfileTimezoneRetireInput{DBTier: false, SettingsDir: dir}, log); err != nil {
+		t.Fatal(err)
+	}
+	_, profDoc := mustRow(t, st, "profiles")
+	if got := config.LegacyProfileTimezonesFromProfiles(profDoc); len(got) != 0 {
+		t.Errorf("profiles still carry timezone: %+v", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != body {
+		t.Errorf("settings.yaml changed when nothing was copied (err %v):\n%s", err, data)
+	}
+}
+
+func TestRetireProfileTimezones_SQLite_OptionC_ManagedAgentDefaultsWritesDB(t *testing.T) {
+	const body = "schema_version: \"1\"\nprofiles:\n  a:\n    runtime: docker\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st := newFakeHubSettingStore()
+	st.seedWithOrigin("profiles", json.RawMessage(`{"a":{"runtime":"docker","timezone":"Asia/Tokyo"}}`), "managed")
+	st.seedWithOrigin("agent_defaults", json.RawMessage(`{"default_template":"claude"}`), "managed")
+	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
+	log, _ := retireTestLogger()
+
+	if err := RetireProfileTimezones(ctx, ops, ProfileTimezoneRetireInput{DBTier: false, SettingsDir: dir}, log); err != nil {
+		t.Fatal(err)
+	}
+	adRow, adDoc := mustRow(t, st, "agent_defaults")
+	if adDoc["default_timezone"] != "Asia/Tokyo" || adRow.Origin != "managed" || adRow.UpdatedBy != profileTimezoneRetireUpdatedBy {
+		t.Errorf("agent_defaults %v origin=%q by=%q; want Asia/Tokyo, managed, %s", adDoc, adRow.Origin, adRow.UpdatedBy, profileTimezoneRetireUpdatedBy)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != body {
+		t.Errorf("settings.yaml changed when agent_defaults was already managed (err %v):\n%s", err, data)
+	}
+}
+
+func TestRetireProfileTimezones_SQLite_OptionC_UnsupportedSettingsFileLeavesProfiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"schema_version":"1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st := newFakeHubSettingStore()
+	st.seedWithOrigin("profiles", json.RawMessage(`{"a":{"runtime":"docker","timezone":"Asia/Tokyo"}}`), "managed")
+	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
+	log, _ := retireTestLogger()
+
+	err := RetireProfileTimezones(ctx, ops, ProfileTimezoneRetireInput{DBTier: false, SettingsDir: dir}, log)
+	if !errors.Is(err, config.ErrSettingsPathEditUnsupported) {
+		t.Fatalf("err = %v, want ErrSettingsPathEditUnsupported", err)
+	}
+	// profiles must not be stripped when copying default_timezone failed.
+	_, profDoc := mustRow(t, st, "profiles")
+	if _, ok := profileTZ(profDoc, "a"); !ok {
+		t.Errorf("profiles stripped despite settings file edit error: %v", profDoc)
+	}
+}
+
+func TestRetireProfileTimezones_SQLite_OptionC_SeededProfilesPreservesSeedAuthor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte("schema_version: \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st := newFakeHubSettingStore()
+	st.seedWithOrigin("profiles", json.RawMessage(`{"a":{"runtime":"docker","timezone":"Asia/Tokyo"}}`), "seeded")
+	ops := NewOperationalSettings(st, emptyKoanf(), emptyKoanf())
+	log, _ := retireTestLogger()
+
+	if err := RetireProfileTimezones(ctx, ops, ProfileTimezoneRetireInput{DBTier: false, SettingsDir: dir}, log); err != nil {
+		t.Fatal(err)
+	}
+	profRow, profDoc := mustRow(t, st, "profiles")
+	if got := config.LegacyProfileTimezonesFromProfiles(profDoc); len(got) != 0 {
+		t.Errorf("profiles still carry timezone: %+v", got)
+	}
+	if profRow.Origin != "seeded" || profRow.UpdatedBy != "seed" {
+		t.Errorf("seeded profiles row origin=%q by=%q; want seeded/seed", profRow.Origin, profRow.UpdatedBy)
 	}
 }
 
