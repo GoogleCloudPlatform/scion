@@ -56,6 +56,7 @@ var Layer0Prefixes = []string{
 	"server.auth.proxy",
 	"server.auth.transport",
 	"server.oauth",
+	"server.oidc_login",
 	// Secrets/storage
 	"server.secrets",
 	"server.storage",

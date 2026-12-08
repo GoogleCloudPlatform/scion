@@ -3088,6 +3088,7 @@ var commaSplitBaseKoanfKeys = []string{
 	"server.hub.conduit.tcp_allowed_ports",
 	"server.hub.conduit.deny_ports",
 	"server.federation.algorithms",
+	"server.oidc_login.scopes",
 }
 
 // commaSplitKoanfKeys lists all koanf paths that represent list values and may
@@ -3106,6 +3107,7 @@ var envListConfigKeys = []string{
 	"hub.initFirewall.allowDomains",
 	"runtimeBroker.initFirewall.allowDomains",
 	"runtimeBroker.conduitDeliverRuntimes",
+	"oidcLogin.scopes",
 }
 
 // splitCommaSeparatedKoanfKeys splits comma-separated string values into slices

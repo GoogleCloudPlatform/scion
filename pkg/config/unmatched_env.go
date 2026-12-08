@@ -152,9 +152,6 @@ type UnmatchedEnvName struct {
 // values only seed Layer-1 settings.
 //
 // Known gaps (accepted but still without effect at the hub):
-//   - SCION_SERVER_OIDCLOGIN_* binds GlobalConfig only on the settings.yaml
-//     path; on the legacy server.yaml path the oidcLogin.* defaults shadow
-//     it (ptone/scion#3038).
 //   - Other VersionedSettings-only matches whose server reader is unknown
 //     to this helper are accepted (see serverEnvMatches).
 //

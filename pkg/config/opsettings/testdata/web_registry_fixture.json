@@ -255,6 +255,7 @@
     "server.auth.proxy",
     "server.auth.transport",
     "server.oauth",
+    "server.oidc_login",
     "server.secrets",
     "server.storage",
     "server.project_storage",
