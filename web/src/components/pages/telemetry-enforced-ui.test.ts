@@ -199,7 +199,7 @@ describe('Telemetry enforcement UI (P3b)', () => {
       );
 
       const saveBtn = el.shadowRoot!.querySelector(
-        'sl-button[variant="primary"]'
+        '.config-actions sl-button[variant="primary"]'
       ) as HTMLElement | null;
       if (saveBtn) {
         saveBtn.click();
