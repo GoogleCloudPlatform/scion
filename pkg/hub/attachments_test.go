@@ -579,6 +579,40 @@ func TestLocalDiskAttachmentStore_SaveRefusesInvalidProjectID(t *testing.T) {
 	}
 }
 
+// Save validates filename as a single path component before creating any
+// directory, so empty, dot, traversal, or separator-bearing filenames cannot
+// write outside the attachment directory or leave empty directories behind.
+func TestLocalDiskAttachmentStore_SaveRefusesInvalidFilename(t *testing.T) {
+	store, base, outside, witness := newDeleteFixture(t)
+	ctx := context.Background()
+	cases := []struct{ name, filename string }{
+		{"empty filename", ""},
+		{"dot filename", "."},
+		{"dotdot filename", ".."},
+		{"separator filename", "a/b"},
+		{"relative escape filename", "../escape.txt"},
+		{"escape to outside", "../../../outside/escape.txt"},
+		{"backslash separator filename", `a\b`},
+		{"absolute filename", filepath.Join(outside, "escape.txt")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := store.Save(ctx, "proj-1", tc.filename, bytes.NewReader([]byte("x")), 1, "text/plain")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "attachment filename:")
+			entries, readErr := os.ReadDir(outside)
+			require.NoError(t, readErr)
+			require.Len(t, entries, 1, "nothing may be created outside the store")
+			assert.Equal(t, "keep.txt", entries[0].Name())
+			projEntries, readErr := os.ReadDir(filepath.Join(base, "proj-1"))
+			require.NoError(t, readErr)
+			require.Len(t, projEntries, 1, "refused Save must not leave an empty attachment dir")
+			assert.Equal(t, witness.ID, projEntries[0].Name())
+			requireSurvives(t, store, outside, witness)
+		})
+	}
+}
+
 // A valid ID is removed for both project and DM (empty projectID) attachments.
 func TestLocalDiskAttachmentStore_DeleteValidRemoves(t *testing.T) {
 	t.Run("project", func(t *testing.T) {

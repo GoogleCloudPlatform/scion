@@ -350,6 +350,9 @@ func (s *LocalDiskAttachmentStore) Save(_ context.Context, projectID, filename s
 	if err != nil {
 		return AttachmentMeta{}, fmt.Errorf("attachment store: %w", err)
 	}
+	if err := validStagingComponent(filename); err != nil {
+		return AttachmentMeta{}, fmt.Errorf("attachment store: attachment filename: %w", err)
+	}
 
 	// Build storage path: <baseDir>/<projectID>/<uuid>/<filename>
 	// (or <baseDir>/<uuid>/<filename> for an upload with no project).
