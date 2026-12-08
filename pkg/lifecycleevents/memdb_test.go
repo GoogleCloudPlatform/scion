@@ -216,7 +216,7 @@ func unleased(r store.LifecycleOutboxRow, now time.Time) bool {
 	return r.LeaseUntil == nil || r.LeaseUntil.Before(now)
 }
 
-func (db *memDB) ClaimLifecycleOutbox(ctx context.Context, owner string, now, leaseUntil time.Time, limit int) ([]store.LifecycleOutboxRow, error) {
+func (db *memDB) ClaimLifecycleOutbox(ctx context.Context, owner string, now, leaseUntil time.Time, limit, maxPermanent int) ([]store.LifecycleOutboxRow, error) {
 	db.stateMu.Lock()
 	defer db.stateMu.Unlock()
 	var out []store.LifecycleOutboxRow
@@ -226,6 +226,9 @@ func (db *memDB) ClaimLifecycleOutbox(ctx context.Context, owner string, now, le
 			break
 		}
 		if !unleased(r, now) || r.NextAttemptAt.After(now) {
+			continue
+		}
+		if maxPermanent > 0 && r.PermanentFailures >= maxPermanent {
 			continue
 		}
 		lu := leaseUntil

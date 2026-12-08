@@ -103,7 +103,7 @@ func (f *lifecycleFixture) finalize(ctx context.Context, id string, mode store.D
 
 func lifecycleEvents(t *testing.T, cs *CompositeStore, agentID string) ([]*tc.LifecycleEvent, []store.LifecycleOutboxRow) {
 	t.Helper()
-	rows, err := cs.ClaimLifecycleOutbox(context.Background(), "inspect-"+uuid.NewString(), time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), 10000)
+	rows, err := cs.ClaimLifecycleOutbox(context.Background(), "inspect-"+uuid.NewString(), time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), 10000, 0)
 	require.NoError(t, err)
 	// Release the inspection lease again.
 	for _, r := range rows {
@@ -777,11 +777,11 @@ func TestLifecycleStore_OutboxLeaseAndTrim(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 
-	rows, err := f.cs.ClaimLifecycleOutbox(ctx, "r1", now, now.Add(30*time.Second), 2)
+	rows, err := f.cs.ClaimLifecycleOutbox(ctx, "r1", now, now.Add(30*time.Second), 2, 5)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	assert.Less(t, rows[0].Seq, rows[1].Seq, "claimed in seq order")
-	other, err := f.cs.ClaimLifecycleOutbox(ctx, "r2", now, now.Add(30*time.Second), 10)
+	other, err := f.cs.ClaimLifecycleOutbox(ctx, "r2", now, now.Add(30*time.Second), 10, 5)
 	require.NoError(t, err)
 	require.Len(t, other, 1, "leased rows are not claimed twice")
 
@@ -842,7 +842,7 @@ func TestLifecycleStore_TrimOverflowSkipsLeased(t *testing.T) {
 	}
 	ctx := context.Background()
 	now := time.Now()
-	leased, err := f.cs.ClaimLifecycleOutbox(ctx, "r1", now, now.Add(time.Minute), 1)
+	leased, err := f.cs.ClaimLifecycleOutbox(ctx, "r1", now, now.Add(time.Minute), 1, 5)
 	require.NoError(t, err)
 	trim, err := f.cs.TrimLifecycleOutbox(ctx, now, 72*time.Hour, 1, 5)
 	require.NoError(t, err)
@@ -855,6 +855,60 @@ func TestLifecycleStore_TrimOverflowSkipsLeased(t *testing.T) {
 	assert.Equal(t, int64(1), st.Pending)
 	require.NotNil(t, st.Oldest)
 	assert.Equal(t, leased[0].Seq, st.MaxSeq)
+}
+
+func TestLifecycleStore_ClaimExcludesPoisonedRows(t *testing.T) {
+	f := newLifecycleFixture(t)
+	f.create("lc-poison-0")
+	f.create("lc-poison-1")
+	f.create("lc-healthy-2")
+	ctx := context.Background()
+	now := time.Now()
+
+	// Seed permanent failure counts on the first two rows (at and above
+	// maxPermanent=2) and keep one healthy row (permanent_failures=1) behind
+	// them in seq order, all due at now.
+	all, err := f.cs.ClaimLifecycleOutbox(ctx, "seed", now, now.Add(time.Minute), 10, 0)
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+
+	// Mark row 0 with 2 permanent failures, row 1 with 3, row 2 with 1.
+	failCounts := []int{2, 3, 1}
+	for i, n := range failCounts {
+		for k := 0; k < n; k++ {
+			if k > 0 {
+				_, err := f.cs.client.AgentLifecycleOutbox.UpdateOneID(all[i].Seq).
+					SetLeaseOwner("seed").
+					SetLeaseUntil(now.Add(time.Minute)).
+					Save(ctx)
+				require.NoError(t, err)
+			}
+			require.NoError(t, f.cs.FailLifecycleOutboxRow(ctx, all[i].Seq, "seed", store.LifecycleOutboxFailure{
+				CountAttempt:  true,
+				Permanent:     true,
+				NextAttemptAt: now.Add(-time.Second),
+				LastError:     "permanent rejection",
+			}))
+		}
+	}
+
+	// Liveness: with limit=1 and maxPermanent=2, ClaimLifecycleOutbox must skip
+	// the two poisoned rows at the head of seq order and claim the healthy row.
+	claimed, err := f.cs.ClaimLifecycleOutbox(ctx, "r1", now, now.Add(time.Minute), 1, 2)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1, "poisoned head rows must not starve healthy row")
+	assert.Equal(t, all[2].Seq, claimed[0].Seq)
+	assert.Equal(t, 1, claimed[0].PermanentFailures)
+
+	// With only poisoned rows remaining unleased, claim returns empty.
+	none, err := f.cs.ClaimLifecycleOutbox(ctx, "r2", now, now.Add(time.Minute), 10, 2)
+	require.NoError(t, err)
+	assert.Empty(t, none, "poisoned rows must not be claimed when maxPermanent > 0")
+
+	// maxPermanent <= 0 disables the poison filter.
+	unfiltered, err := f.cs.ClaimLifecycleOutbox(ctx, "r3", now, now.Add(time.Minute), 10, 0)
+	require.NoError(t, err)
+	assert.Len(t, unfiltered, 2)
 }
 
 // --- Durable crash tests on a file-backed SQLite store (design 8, N6) -----
