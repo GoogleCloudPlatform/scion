@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
 // Helpers that locate a hub-managed project's storage under
@@ -53,9 +54,20 @@ func expectedProjectConfigDir(globalDir, slug, projectID string) string {
 // is fine, but nothing below it may point elsewhere).
 func projectConfigPathContained(globalDir, path string) bool {
 	root := filepath.Join(globalDir, config.ProjectConfigsDir)
-	rel, err := filepath.Rel(root, filepath.Clean(path))
-	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) ||
-		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	within, err := pathcanon.Within(root, path)
+	if err != nil || !within {
+		return false
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil || realPath == realRoot {
+		return false
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(path)) //winsec:not-containment containment already verified by pathcanon.Within above; rel enumerates components below root for symlink walk
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return false
 	}
 	cur := root
@@ -65,14 +77,6 @@ func projectConfigPathContained(globalDir, path string) bool {
 		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return false
 		}
-	}
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
-	}
-	realPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
 	}
 	// Equality with the resolved root joined with rel implies containment
 	// at a separator boundary.

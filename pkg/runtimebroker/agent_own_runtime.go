@@ -373,12 +373,16 @@ func (s *Server) knownAgentProjectDir(ctx context.Context, id, projectID, projec
 			candidates = append(candidates, dir)
 		}
 	}
-	if dir := linkedProjectAgentDir(projectPathHint, id, projectID); dir != "" {
-		candidates = append(candidates, dir)
+	if projectPathHint != "" && (!s.config.HubEnabled || s.config.WorkstationMode || s.isManagedProjectPath(projectPathHint)) {
+		if dir := linkedProjectAgentDir(projectPathHint, id, projectID); dir != "" {
+			candidates = append(candidates, dir)
+		}
 	}
-	if cwd, err := config.GetResolvedProjectDir(""); err == nil && cwd != "" {
-		if (projectID == "" || pathIdentifiesAs(cwd, projectID)) && hubManagedProjectHasAgent(cwd, id) {
-			candidates = append(candidates, cwd)
+	if !s.config.HubEnabled || s.config.WorkstationMode {
+		if cwd, err := config.GetResolvedProjectDir(""); err == nil && cwd != "" {
+			if (projectID == "" || pathIdentifiesAs(cwd, projectID)) && hubManagedProjectHasAgent(cwd, id) {
+				candidates = append(candidates, cwd)
+			}
 		}
 	}
 	if len(candidates) == 0 {

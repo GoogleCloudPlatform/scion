@@ -60,6 +60,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -3357,6 +3358,11 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	)
 
 	query := r.URL.Query()
+	if projectID == "" && s.config.HubEnabled {
+		span.SetStatus(codes.Error, "missing projectId")
+		ValidationError(w, "projectId is required", nil)
+		return
+	}
 	s.pendingResume.drop(pendingResumeKey(id, projectID))
 	defer func() {
 		s.releaseAppSnapshotLease(id)
@@ -10108,11 +10114,11 @@ func (s *Server) resolveDeleteTarget(ctx context.Context, id, projectID, runID, 
 		if t.projectID == "" {
 			t.projectID = m.entry.Project
 		}
-		if t.projectPath != "" && !trustedEntryProjectPath(t.projectPath, projectID) {
+		if t.projectPath != "" && !s.trustedDeleteProjectPath(t.projectPath, projectID, projectPathHint) {
 			// The path comes from a runtime label/annotation, which may be
 			// stale or crafted. Never delete files there unless the path is
-			// verifiably this project's; fall back to the broker's own,
-			// identity-checked resolution below.
+			// verifiably this project's and lies inside an allowed root; fall
+			// back to the broker's own, identity-checked resolution below.
 			s.agentLifecycleLog.Warn("Agent delete: ignoring runtime project path that does not belong to the project",
 				"agent_id", id, "project_id", projectID, "path", t.projectPath)
 			t.projectPath = ""
@@ -10314,9 +10320,14 @@ func (s *Server) findAgentProjectDir(agentName, projectID, projectPathHint strin
 	if err != nil || resolved != "" || projectID == "" {
 		return resolved, err
 	}
-	candidates := []string{projectPathHint}
-	if cwdProject, err := config.GetResolvedProjectDir(""); err == nil {
-		candidates = append(candidates, cwdProject)
+	var candidates []string
+	if projectPathHint != "" && (!s.config.HubEnabled || s.config.WorkstationMode || s.isManagedProjectPath(projectPathHint)) {
+		candidates = append(candidates, projectPathHint)
+	}
+	if !s.config.HubEnabled || s.config.WorkstationMode {
+		if cwdProject, err := config.GetResolvedProjectDir(""); err == nil {
+			candidates = append(candidates, cwdProject)
+		}
 	}
 	for _, c := range candidates {
 		if dir := linkedProjectAgentDir(c, agentName, projectID); dir != "" {
@@ -10329,16 +10340,25 @@ func (s *Server) findAgentProjectDir(agentName, projectID, projectPathHint strin
 // linkedProjectAgentDir returns the resolved .scion dir of the linked project
 // at path if that project's identity is projectID and it holds files for
 // agentName, otherwise "". path may be the project root or its .scion entry.
-// Identity comes from the project-id file (git projects, .scion directory) or
-// the marker file (non-git projects, .scion file).
+// Identity comes from the project-id file inside the .scion directory.
 func linkedProjectAgentDir(path, agentName, projectID string) string {
-	if path == "" || projectID == "" {
+	if path == "" || projectID == "" || !isSingleCleanPathElement(agentName) {
 		return ""
 	}
 	if !pathIdentifiesAs(path, projectID) {
 		return ""
 	}
-	scionDir, err := config.GetResolvedProjectDir(scionEntry(path))
+	entry := scionEntry(path)
+	if entry == "" {
+		return ""
+	}
+	if info, err := os.Lstat(entry); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return ""
+	}
+	if globalDir, err := config.GetGlobalDir(); err == nil && projectkeys.ResolvedPathEqual(entry, globalDir) {
+		return ""
+	}
+	scionDir, err := config.GetResolvedProjectDir(entry)
 	if err != nil || scionDir == "" {
 		return ""
 	}
@@ -10360,17 +10380,18 @@ func pathIdentifiesAs(path, projectID string) bool { return agent.PathIdentifies
 // externalConfigShortID is agent.ExternalConfigShortID.
 func externalConfigShortID(path string) (string, bool) { return agent.ExternalConfigShortID(path) }
 
-// trustedEntryProjectPath reports whether a project path taken from a runtime
-// entry may be used for file operations. With a projectID, the path must
-// identify as that project (pathIdentifiesAs). Without one, the path must
-// carry some project identity, be an external project config dir, or be the
-// global project directory.
-func trustedEntryProjectPath(path, projectID string) bool {
-	if projectID != "" {
-		return pathIdentifiesAs(path, projectID)
-	}
-	if projectIDAtPath(path) != "" {
-		return true
+// isManagedProjectPath reports whether path lies inside one of the broker's
+// local managed project roots:
+//   - a direct child of <globalDir>/projects/<slug> (or its .scion dir),
+//     verified with pathcanon.Within and without symlink escapes (including on
+//     .scion itself);
+//   - a canonical external project config dir under <globalDir>/project-configs.
+//
+// Shared-storage UUID-keyed project config dirs are checked by
+// (*Server).isManagedProjectPath against the broker's configured StorageLayout.
+func isManagedProjectPath(path string) bool {
+	if path == "" {
+		return false
 	}
 	if _, ok := externalConfigShortID(path); ok {
 		return true
@@ -10380,7 +10401,212 @@ func trustedEntryProjectPath(path, projectID string) bool {
 		return false
 	}
 	abs, err := filepath.Abs(path)
-	return err == nil && filepath.Clean(abs) == filepath.Clean(globalDir)
+	if err != nil {
+		return false
+	}
+	projectDir := abs
+	if filepath.Base(projectDir) == config.DotScion {
+		projectDir = filepath.Dir(projectDir)
+	}
+	projectsDir := filepath.Join(globalDir, config.ProjectsDir)
+	within, err := pathcanon.Within(projectsDir, projectDir)
+	if err != nil || !within {
+		return false
+	}
+	resolvedProjectDir := projectkeys.ResolvePathForCompare(projectDir)
+	if !projectkeys.ResolvedPathEqual(filepath.Dir(resolvedProjectDir), projectsDir) {
+		return false
+	}
+	info, err := os.Lstat(resolvedProjectDir)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	// Fail closed if .scion exists and is a symlink or non-directory.
+	scionPath := filepath.Join(resolvedProjectDir, config.DotScion)
+	if sinfo, serr := os.Lstat(scionPath); serr == nil {
+		if sinfo.Mode()&os.ModeSymlink != 0 || !sinfo.IsDir() {
+			return false
+		}
+	} else if !os.IsNotExist(serr) {
+		return false
+	}
+	// Accept either a direct child of <globalDir>/projects (not a symlink) or
+	// a pre-migration symlink under <globalDir> pointing into
+	// <globalDir>/projects.
+	parentDir := filepath.Dir(projectDir)
+	if projectkeys.ResolvedPathEqual(parentDir, projectsDir) {
+		if rawInfo, rerr := os.Lstat(projectDir); rerr != nil || rawInfo.Mode()&os.ModeSymlink != 0 || !rawInfo.IsDir() {
+			return false
+		}
+	} else {
+		if withinGlobal, gerr := pathcanon.Within(globalDir, parentDir); gerr != nil || !withinGlobal {
+			return false
+		}
+	}
+	return true
+}
+
+// isManagedProjectPath reports whether path lies inside one of the broker's
+// managed project roots, including the broker's configured shared storage
+// layout when Backend.Shared() is enabled.
+func (s *Server) isManagedProjectPath(path string) bool {
+	if isManagedProjectPath(path) {
+		return true
+	}
+	return s.isSharedLayoutProjectPath(path)
+}
+
+// isSharedLayoutProjectPath reports whether path is a shared-storage
+// UUID-keyed project config dir strictly contained under the broker's
+// configured StorageLayout.HostBase and its project tree.
+func (s *Server) isSharedLayoutProjectPath(path string) bool {
+	layout := s.config.StorageLayout
+	if !layout.Backend.Shared() || layout.HostBase == "" {
+		return false
+	}
+	entry := scionEntry(path)
+	if entry == "" || !config.IsSharedProjectConfigDir(entry) {
+		return false
+	}
+	probe, err := layout.ProjectRoot("00000000-0000-0000-0000-000000000000")
+	if err != nil {
+		return false
+	}
+	tree := filepath.Dir(probe.HostPath)
+	projectDir := filepath.Dir(entry)
+	if within, werr := pathcanon.Within(layout.HostBase, entry); werr != nil || !within {
+		return false
+	}
+	if within, werr := pathcanon.Within(tree, projectDir); werr != nil || !within {
+		return false
+	}
+	if info, lerr := os.Lstat(projectDir); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	if info, lerr := os.Lstat(entry); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	parentDir := filepath.Dir(projectDir)
+	if filepath.Clean(parentDir) != filepath.Clean(tree) {
+		if info, lerr := os.Lstat(parentDir); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
+	}
+	resolvedProjectDir := projectkeys.ResolvePathForCompare(projectDir)
+	return projectkeys.ResolvedPathEqual(filepath.Dir(resolvedProjectDir), tree)
+}
+
+// trustedDeleteProjectPath reports whether a runtime entry's project path may
+// be used for file operations during agent deletion: it must pass
+// (*Server).trustedEntryProjectPath AND lie within a managed root, the
+// Hub-supplied projectPathHint (registered LocalPath, in workstation/solo
+// mode), the broker's own working project (in workstation/solo mode), or the
+// global dir (only when projectID is empty).
+func (s *Server) trustedDeleteProjectPath(path, projectID, projectPathHint string) bool {
+	if !s.trustedEntryProjectPath(path, projectID) {
+		return false
+	}
+	return s.isAllowedDeleteProjectRoot(path, projectID, projectPathHint)
+}
+
+func (s *Server) isAllowedDeleteProjectRoot(path, projectID, projectPathHint string) bool {
+	if s.isManagedProjectPath(path) {
+		return true
+	}
+	if projectID == "" {
+		if globalDir, err := config.GetGlobalDir(); err == nil && projectkeys.ResolvedPathEqual(path, globalDir) {
+			return true
+		}
+	}
+	if s.config.HubEnabled && !s.config.WorkstationMode {
+		// Hosted brokers have no linked local checkouts outside managed roots.
+		return false
+	}
+	entry := scionEntry(path)
+	if entry == "" {
+		return false
+	}
+	if projectPathHint != "" {
+		if hintEntry := scionEntry(projectPathHint); hintEntry != "" && projectkeys.ResolvedPathEqual(entry, hintEntry) {
+			return true
+		}
+	}
+	if cwdProject, err := config.GetResolvedProjectDir(""); err == nil && cwdProject != "" {
+		if projectkeys.ResolvedPathEqual(entry, cwdProject) {
+			if projectID != "" {
+				if globalDir, gerr := config.GetGlobalDir(); gerr == nil && projectkeys.ResolvedPathEqual(cwdProject, globalDir) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// trustedEntryProjectPath reports whether a project path taken from a runtime
+// entry may be used for file operations on this server. With a projectID, the
+// path must identify as that project (and on hosted brokers, lie within a
+// managed root). Without one, the path must be a managed external project
+// config dir, the global project directory, or a managed/working project
+// carrying a valid project identity.
+func (s *Server) trustedEntryProjectPath(path, projectID string) bool {
+	if projectID != "" {
+		if !pathIdentifiesAs(path, projectID) {
+			return false
+		}
+		if s.config.HubEnabled && !s.config.WorkstationMode {
+			return s.isManagedProjectPath(path)
+		}
+		return true
+	}
+	if _, ok := externalConfigShortID(path); ok {
+		return true
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err == nil && projectkeys.ResolvedPathEqual(path, globalDir) {
+		return true
+	}
+	if projectIDAtPath(path) == "" {
+		return false
+	}
+	if s.isManagedProjectPath(path) {
+		return true
+	}
+	if !s.config.HubEnabled || s.config.WorkstationMode {
+		if cwdProject, cerr := config.GetResolvedProjectDir(""); cerr == nil && cwdProject != "" {
+			return projectkeys.ResolvedPathEqual(scionEntry(path), cwdProject)
+		}
+	}
+	return false
+}
+
+// trustedEntryProjectPath reports whether a project path taken from a runtime
+// entry may be used for file operations. With a projectID, the path must
+// identify as that project (pathIdentifiesAs). Without one, the path must
+// be a managed external project config dir, the global project directory, or
+// a managed/working project carrying a valid project identity.
+func trustedEntryProjectPath(path, projectID string) bool {
+	if projectID != "" {
+		return pathIdentifiesAs(path, projectID)
+	}
+	if _, ok := externalConfigShortID(path); ok {
+		return true
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err == nil && projectkeys.ResolvedPathEqual(path, globalDir) {
+		return true
+	}
+	if projectIDAtPath(path) == "" {
+		return false
+	}
+	if isManagedProjectPath(path) {
+		return true
+	}
+	if cwdProject, cerr := config.GetResolvedProjectDir(""); cerr == nil && cwdProject != "" {
+		return projectkeys.ResolvedPathEqual(scionEntry(path), cwdProject)
+	}
+	return false
 }
 
 // findAgentInHubManagedProjects scans hub-managed project directories

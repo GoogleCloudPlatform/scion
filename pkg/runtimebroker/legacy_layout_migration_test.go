@@ -91,6 +91,9 @@ func TestLegacyLayoutMigration_FindAgentAndStopSucceed(t *testing.T) {
 	mgr := &filteringMockManager{}
 	mgr.agents = []api.AgentInfo{legacyEntry(agentName, "cid-legacy", legacyScionDir)}
 	srv, _ := newScopeTestServer(t, mgr)
+	// newScopeTestServer isolates HOME to a fresh temp dir; point it back at
+	// the migrated HOME so the broker sees its own ~/.scion/projects layout.
+	t.Setenv("HOME", home)
 
 	stopReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentName+"/stop?projectId="+projectID, nil)
 	stopRec := httptest.NewRecorder()
@@ -111,5 +114,32 @@ func TestLegacyLayoutMigration_FindAgentAndStopSucceed(t *testing.T) {
 	}
 	if mgr.LastDeleteProjectPath() != legacyScionDir {
 		t.Errorf("delete: file deletion project path %q, want %q", mgr.LastDeleteProjectPath(), legacyScionDir)
+	}
+}
+
+// TestLegacyLayoutMigration_ExternalConfigSymlinkAccepted verifies that a
+// pre-migration ~/.scion/grove-configs/<name> -> ../project-configs/<name>
+// symlink under ~/.scion continues to be accepted by externalConfigShortID.
+func TestLegacyLayoutMigration_ExternalConfigSymlinkAccepted(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	shortB := (config.ProjectMarker{ProjectID: scopeProjB}).ShortUUID()
+	configsDir := filepath.Join(home, ".scion", config.ProjectConfigsDir)
+	realScion := filepath.Join(configsDir, "proj-b__"+shortB, config.DotScion)
+	if err := os.MkdirAll(filepath.Join(realScion, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyDir := filepath.Join(home, ".scion", "grove-configs")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyLink := filepath.Join(legacyDir, "proj-b__"+shortB)
+	if err := os.Symlink(filepath.Join("..", config.ProjectConfigsDir, "proj-b__"+shortB), legacyLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := externalConfigShortID(filepath.Join(legacyLink, config.DotScion)); !ok {
+		t.Errorf("pre-migration grove-configs symlink under ~/.scion should remain accepted")
 	}
 }

@@ -32,7 +32,7 @@ func TestPathIdentifiesAs_RequiresWellFormedProjectID(t *testing.T) {
 	validDir := filepath.Join(configs, valid.DirName(), config.DotScion)
 	placeholderDir := filepath.Join(configs, (config.ProjectMarker{ProjectID: "a/b", ProjectSlug: "proj"}).DirName(), config.DotScion)
 	for _, d := range []string{validDir, placeholderDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(d, "agents"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

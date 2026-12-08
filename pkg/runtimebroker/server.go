@@ -869,7 +869,7 @@ func New(cfg ServerConfig, mgr agent.Manager, rt scionrt.Runtime, rec config.Run
 		} else {
 			am.SetOwner(agent.OwnerScope{RuntimeBrokerID: fi.Identity.RuntimeBrokerID,
 				FileAgentOwned: srv.fileAgentOwned, EntryUnresolved: srv.ownership.ConflictingLabels,
-				EntryPathTrusted: trustedEntryProjectPath, LaunchHandleOwned: srv.launchHandleOwned,
+				EntryPathTrusted: srv.trustedEntryProjectPath, LaunchHandleOwned: srv.launchHandleOwned,
 				WorkspaceLock: srv.locks().Lock})
 		}
 	}
