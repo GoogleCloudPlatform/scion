@@ -667,10 +667,7 @@ func TestSecurityMutationScanProduction(t *testing.T) {
 
 	var sites []callSite
 
-	scanRoots := []string{
-		filepath.Join(repoRoot, "pkg/hub"),
-		filepath.Join(repoRoot, "pkg/store"),
-	}
+	scanRoots := mutationScanRoots(repoRoot)
 
 	fset := token.NewFileSet()
 	for _, root := range scanRoots {
@@ -1294,11 +1291,21 @@ func TestMutationClassificationsValid(t *testing.T) {
 	t.Logf("mutation classifications: %d entries validated", len(MutationClassifications))
 }
 
+// mutationScanRoots returns the repository directories walked by the
+// security-mutation scanner (pkg/hub, pkg/store, and pkg/secret).
+func mutationScanRoots(repoRoot string) []string {
+	return []string{
+		filepath.Join(repoRoot, "pkg/hub"),
+		filepath.Join(repoRoot, "pkg/store"),
+		filepath.Join(repoRoot, "pkg/secret"),
+	}
+}
+
 // discoverMutationCounts runs the TestSecurityMutationScanProduction
-// scanner over pkg/hub and pkg/store under repoRoot and counts the call
-// sites of SecurityMutationSymbols by "<file>:<function>:<symbol>", file
-// relative to repoRoot. A missing scan root is skipped, so a temporary tree
-// may hold only pkg/hub.
+// scanner over pkg/hub, pkg/store, and pkg/secret under repoRoot and counts
+// the call sites of SecurityMutationSymbols by "<file>:<function>:<symbol>",
+// file relative to repoRoot. A missing scan root is skipped, so a temporary
+// tree may hold only a subset of the scan roots.
 func discoverMutationCounts(t *testing.T, repoRoot string) map[string]int {
 	t.Helper()
 
@@ -1311,10 +1318,7 @@ func discoverMutationCounts(t *testing.T, repoRoot string) map[string]int {
 
 	var discovered []callSite
 
-	scanRoots := []string{
-		filepath.Join(repoRoot, "pkg/hub"),
-		filepath.Join(repoRoot, "pkg/store"),
-	}
+	scanRoots := mutationScanRoots(repoRoot)
 
 	fset := token.NewFileSet()
 	for _, root := range scanRoots {
@@ -1436,6 +1440,43 @@ func TestMutationClassificationBidirectionalReachesAreaDirs(t *testing.T) {
 		}
 		if !slices.Contains(unclassified, want[i]) {
 			t.Errorf("%s %s: planted call %s not reported as unclassified (%v)", e.Kind, e.Dir, want[i], unclassified)
+		}
+	}
+}
+
+// TestMutationClassificationBidirectionalReachesPkgSecret plants unclassified
+// security-mutation read and write calls in pkg/secret under a temporary tree
+// and requires the bidirectional check to report each one (ptone/scion#7693).
+func TestMutationClassificationBidirectionalReachesPkgSecret(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "pkg", "secret")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := `package secret
+
+func zzPlantedRead(s store) { s.GetSecretValue(nil) }
+func zzPlantedDecode(c cipher) { DecodeStoredValue(c, "", "") }
+func zzPlantedWrite(s store) { s.UpsertSecret(nil) }
+`
+	if err := os.WriteFile(filepath.Join(dir, "zz_planted.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join("pkg", "secret", "zz_planted.go")
+	want := []string{
+		rel + ":zzPlantedRead:GetSecretValue",
+		rel + ":zzPlantedDecode:DecodeStoredValue",
+		rel + ":zzPlantedWrite:UpsertSecret",
+	}
+
+	discovered := discoverMutationCounts(t, root)
+	unclassified := findUnclassifiedMutations(discovered, mutationClassificationCounts(MutationClassifications))
+	for _, key := range want {
+		if discovered[key] != 1 {
+			t.Errorf("planted call %s not discovered (discovered %v)", key, discovered)
+		}
+		if !slices.Contains(unclassified, key) {
+			t.Errorf("planted call %s not reported as unclassified (%v)", key, unclassified)
 		}
 	}
 }
