@@ -2012,7 +2012,7 @@ var compiled = []Experiment{
 	{
 		Name:        DockerSandboxRuntime,
 		Title:       "Docker Sandboxes runtime",
-		Description: "Lets a Runtime Broker start agents on the docker-sandbox runtime, which runs each agent in a Docker Sandboxes microVM (its own kernel and Docker Engine, deny-by-default egress) through the local sbx CLI. A profile selects it with a runtime of type docker-sandbox; it is never auto-detected. While off, brokers refuse to start agents on it with experiment_disabled; agents already running are not stopped.",
+		Description: "Lets a Runtime Broker start agents on the docker-sandbox runtime, which runs each agent in a Docker Sandboxes microVM (its own kernel, deny-by-default egress) through the local sbx CLI, without root or sudo for the agent. A profile selects it with a runtime of type docker-sandbox; it is never auto-detected. While off, brokers refuse to start agents on it with experiment_disabled; agents already running are not stopped.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
