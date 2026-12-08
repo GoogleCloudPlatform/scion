@@ -20,89 +20,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/cronzone"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/robfig/cron/v3"
 )
-
-// cronZonePrefixMessage is the user-facing error for a cron expression that
-// carries a zone prefix. The zone is a separate schedule field instead.
-const cronZonePrefixMessage = "zone prefixes (CRON_TZ=, TZ=) are not supported in cron expressions — remove the prefix and set the schedule's time zone instead"
-
-// errCronZonePrefix is returned by parseScheduleCron for an expression that
-// begins with a CRON_TZ= or TZ= zone prefix.
-var errCronZonePrefix = errors.New(cronZonePrefixMessage)
-
-// scheduleCronParser is the standard 5-field parser used for every recurring
-// schedule. Descriptors (@every, @daily, ...) are not enabled.
-var scheduleCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-
-// hasCronZonePrefix reports whether expr begins with a zone prefix. The check
-// mirrors robfig/cron v3.0.1 Parser.Parse exactly: a case-sensitive
-// strings.HasPrefix on the untrimmed expression.
-func hasCronZonePrefix(expr string) bool {
-	return strings.HasPrefix(expr, "CRON_TZ=") || strings.HasPrefix(expr, "TZ=")
-}
-
-// parseScheduleCron parses a recurring schedule's cron expression. It is the
-// only parser for schedule expressions in the hub: every create, update,
-// enable, resume and evaluation goes through it.
-//
-// A zone prefix is rejected with errCronZonePrefix; the zone is the
-// schedule's separate time zone field. The returned schedule is pinned to
-// UTC: cronzone.Next uses it as a naive wall clock and maps the result into
-// the schedule's zone (scheduleNextRun). Pinning also keeps the result
-// independent of the process zone: robfig/cron captures time.Local when no
-// prefix is given, and a time.Local schedule evaluates in the zone of the
-// time passed to Next.
-func parseScheduleCron(expr string) (cron.Schedule, error) {
-	if hasCronZonePrefix(expr) {
-		return nil, errCronZonePrefix
-	}
-	sched, err := scheduleCronParser.Parse(expr)
-	if err != nil {
-		return nil, err
-	}
-	if spec, ok := sched.(*cron.SpecSchedule); ok {
-		spec.Location = time.UTC
-	}
-	return sched, nil
-}
-
-// normalizeScheduleTimeZone validates a schedule time zone name and returns
-// the value to store: "" for UTC (an empty name or "UTC"), otherwise the
-// name as given. Every error matches cronzone.ErrInvalidZone.
-func normalizeScheduleTimeZone(name string) (string, error) {
-	loc, err := cronzone.ValidateZone(name)
-	if err != nil {
-		return "", err
-	}
-	if loc == time.UTC {
-		return "", nil
-	}
-	return name, nil
-}
-
-// scheduleNextRun returns the first run of a recurring schedule strictly
-// after `after`, as a UTC instant. The expression goes through
-// parseScheduleCron (so zone prefixes stay refused) and is evaluated in the
-// schedule's time zone; an empty zone is UTC and gives exactly the UTC-only
-// result. The error is a parseScheduleCron error or a zone error matching
-// cronzone.ErrInvalidZone; writeScheduleTimingError writes either.
-func scheduleNextRun(expr, zone string, after time.Time) (time.Time, error) {
-	sched, err := parseScheduleCron(expr)
-	if err != nil {
-		return time.Time{}, err
-	}
-	loc, err := cronzone.ValidateZone(zone)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return cronzone.Next(sched, loc, after), nil
-}
 
 // zonePrefixPassBatchSize is the number of rows pauseZonePrefixedSchedules
 // fetches per batch. It is a variable so tests can force several batches.
@@ -211,7 +133,7 @@ func writeScheduleTimingError(w http.ResponseWriter, err error) {
 // writeCronParseError writes the 400 response for a cron expression that
 // parseScheduleCron rejected.
 func writeCronParseError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errCronZonePrefix) {
+	if errors.Is(err, schedcron.ErrCronZonePrefix) {
 		ValidationError(w, cronZonePrefixMessage, nil)
 		return
 	}

@@ -30,27 +30,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCronMinGap(t *testing.T) {
-	for _, tc := range []struct {
-		expr string
-		want time.Duration
-	}{
-		{"* * * * *", time.Minute},
-		{"*/5 * * * *", 5 * time.Minute},
-		{"*/7 * * * *", 4 * time.Minute}, // :56 -> :00 of the next hour
-		{"0,1 * * * *", time.Minute},
-		{"0 * * * *", time.Hour},
-		{"0 */6 * * *", 6 * time.Hour},
-		{"0 9 * * 1-5", 24 * time.Hour},
-		{"0,55 0,23 * * *", 5 * time.Minute}, // 23:55 -> 00:00
-		{"30 2 1 1 *", 24 * time.Hour},       // lower bound: day fields ignored
-	} {
-		sched, err := parseScheduleCron(tc.expr)
-		require.NoError(t, err, tc.expr)
-		assert.Equal(t, tc.want, cronMinGap(sched), tc.expr)
-	}
-}
-
 func createScheduleReq(name, cron string) CreateScheduleRequest {
 	return CreateScheduleRequest{Name: name, CronExpr: cron, EventType: "message", AgentName: "all", Message: "ping"}
 }
