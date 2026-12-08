@@ -427,8 +427,6 @@ func writeCorruptTriggerMatchRulesError(w http.ResponseWriter) {
 			"element":  1,
 			"category": "corrupt_storage",
 			"message":  msg,
-			"line":     1,
-			"column":   1,
 		},
 		summary: "invalid match rule [element 1]: " + msg,
 		kind:    ruleengine.KindFilter,

@@ -21,6 +21,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -927,6 +930,116 @@ func TestChatTriggerR4_2_ScheduledSelfDelivery_Filtered(t *testing.T) {
 		SelfDelivery:   true,
 	})
 	assert.Equal(t, int64(0), bindingLookups.Load(), "self-delivery must skip before any store read")
+}
+
+// TestChatTriggerR4_2_ScheduledEmitPassesDelegated pins ptone/scion#11120 item 2:
+// if scheduled messages ever gain a conversation and start emitting via
+// deliverMessageAction -> emitChatTriggerEvent, both SelfDelivery and Delegated
+// MUST be passed through on chatTriggerEmitInput so #9950 self-delivery filtering
+// (and Delivery.Delegated) stay accurate.
+func TestChatTriggerR4_2_ScheduledEmitPassesDelegated(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "action_message.go", nil, 0)
+	require.NoError(t, err)
+
+	var foundDeliverEmit bool
+	var foundAuthorizeDelegated bool
+
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		switch fn.Name.Name {
+		case "deliverMessageAction":
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "emitChatTriggerEvent" {
+					return true
+				}
+				foundDeliverEmit = true
+				require.Len(t, call.Args, 2, "emitChatTriggerEvent takes (ctx, chatTriggerEmitInput)")
+				lit, ok := call.Args[1].(*ast.CompositeLit)
+				require.True(t, ok, "emitChatTriggerEvent arg 2 must be a chatTriggerEmitInput composite literal")
+				keys := map[string]bool{}
+				for _, elt := range lit.Elts {
+					if kv, ok := elt.(*ast.KeyValueExpr); ok {
+						if id, ok := kv.Key.(*ast.Ident); ok {
+							keys[id.Name] = true
+						}
+					}
+				}
+				assert.True(t, keys["SelfDelivery"], "deliverMessageAction emitChatTriggerEvent must pass SelfDelivery")
+				assert.True(t, keys["Delegated"], "deliverMessageAction emitChatTriggerEvent must pass Delegated (ptone/scion#11120)")
+				return true
+			})
+		case "Authorize":
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				lit, ok := n.(*ast.CompositeLit)
+				if !ok {
+					return true
+				}
+				id, ok := lit.Type.(*ast.Ident)
+				if !ok || id.Name != "messageAuthorized" {
+					return true
+				}
+				for _, elt := range lit.Elts {
+					if kv, ok := elt.(*ast.KeyValueExpr); ok {
+						if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Delegated" {
+							foundAuthorizeDelegated = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+
+	require.True(t, foundDeliverEmit, "expected deliverMessageAction to call emitChatTriggerEvent")
+	require.True(t, foundAuthorizeDelegated, "expected messageAction.Authorize to populate messageAuthorized.Delegated")
+}
+
+// TestChatTriggerR4_2_AgentWithBridgeSender_OriginMatchesHubAudit verifies the
+// ptone/scion#11120 arch checkpoint parity invariant: when an agent sender is
+// emitted with IsBridgeSender=true on a non-native conversation surface, the
+// serialized facts.message.origin derived by rulefacts.deriveOrigin MUST equal
+// the hub origin classification at chat_trigger_emit.go ("agent", never "bridge").
+func TestChatTriggerR4_2_AgentWithBridgeSender_OriginMatchesHubAudit(t *testing.T) {
+	env := newR42OracleEnv(t)
+	slackConv := env.createBoundExternalGroup(t, "slack", "C0PARITY:1001")
+
+	msgID := uuid.NewString()
+	env.srv.emitChatTriggerEvent(context.Background(), chatTriggerEmitInput{
+		ProjectID:      env.project.ID,
+		ConversationID: slackConv.ID,
+		MessageID:      msgID,
+		Body:           "agent message on slack with bridge marker",
+		SenderKind:     "agent",
+		SenderID:       env.agent1.ID,
+		SenderSlug:     env.agent1.Slug,
+		SenderAgent:    env.agent1,
+		IsBridgeSender: true,
+	})
+
+	evs := env.listChatEvents(t)
+	require.Len(t, evs, 1)
+	ev := evs[0]
+	assert.Equal(t, msgID, ev.DedupKey)
+	assert.Equal(t, "agent", ev.Origin, "hub origin classification must be agent for agent+IsBridgeSender")
+	assert.Equal(t, "agent", ev.Attributes["origin"])
+
+	var factsMap struct {
+		Message struct {
+			Origin string `json:"origin"`
+		} `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(ev.Facts), &factsMap))
+	assert.Equal(t, ev.Origin, factsMap.Message.Origin,
+		"emitted facts.message.origin must match hub origin classification (agent, not bridge)")
 }
 
 // TestChatTriggerR4_2_EmissionGoldens pins A2/A3-shaped emission goldens per
