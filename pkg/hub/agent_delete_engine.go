@@ -1496,13 +1496,21 @@ func (e *deletionEngine) rollback(code, msg string) deletionOutcome {
 	now := deleteClock()
 	failed := store.DeletionStateFailed
 	prior := e.plan.prior
+	var (
+		keepStoppedIntent     bool
+		observedRunningIntent *time.Time
+	)
 	set := store.DeletionFields{
 		State:    &failed,
 		FailedAt: &now,
 		Code:     &code,
 		Error:    &msg,
 		Derive: func(cur *store.Agent, f *store.DeletionFields) {
-			if prior.LaunchID != "" && (cur.LaunchState != store.LaunchStateActive || cur.LaunchID != prior.LaunchID) {
+			keepStoppedIntent = false
+			observedRunningIntent = nil
+			var restoredPhase string
+			switch {
+			case prior.LaunchID != "" && (cur.LaunchState != store.LaunchStateActive || cur.LaunchID != prior.LaunchID):
 				// C2: the launch has ended, so the phase=stopped this
 				// restores is published as a real transition, and a stopped
 				// lifecycle hook firing on this failed delete is intended
@@ -1511,28 +1519,36 @@ func (e *deletionEngine) rollback(code, msg string) deletionOutcome {
 				noActivity := ""
 				f.Phase = &stopped
 				f.Activity = &noActivity
-				return
-			}
-			// A delete that claimed the row during a start dispatch
-			// captured the "starting" that beginStartDispatch wrote
-			// (ptone/scion#2014). With no start still in flight (no active
-			// launch, run intent not running, no lifecycle op on this
-			// replica), restoring starting would leave a counted phase with
-			// no container that nothing moves on; restore stopped instead,
-			// which a heartbeat corrects if a container exists. A stopped
-			// hook firing on this failed delete is intended, as for the
-			// launch exception above.
-			if prior.Phase == string(state.PhaseStarting) && startNotInFlight(e.s, cur) {
+				restoredPhase = stopped
+			case prior.Phase == string(state.PhaseStarting) && startNotInFlight(e.s, cur):
+				// A delete that claimed the row during a start dispatch
+				// captured the "starting" that beginStartDispatch wrote
+				// (ptone/scion#2014). With no start still in flight (no active
+				// launch, run intent not running, no lifecycle op on this
+				// replica), restoring starting would leave a counted phase with
+				// no container that nothing moves on; restore stopped instead,
+				// which a heartbeat corrects if a container exists. A stopped
+				// hook firing on this failed delete is intended, as for the
+				// launch exception above.
 				stopped := string(state.PhaseStopped)
 				noActivity := ""
 				f.Phase = &stopped
 				f.Activity = &noActivity
-				return
-			}
-			if prior.Phase != "" {
+				restoredPhase = stopped
+			case prior.Phase != "":
 				phase, activity := prior.Phase, prior.Activity
 				f.Phase = &phase
 				f.Activity = &activity
+				restoredPhase = phase
+			default:
+				restoredPhase = cur.Phase
+			}
+			if rollbackKeepsStoppedIntent(e.s, cur, restoredPhase) {
+				keepStoppedIntent = true
+				if cur.RunIntent == store.RunIntentRunning && cur.RunIntentAt != nil {
+					t := *cur.RunIntentAt
+					observedRunningIntent = &t
+				}
 			}
 		},
 	}
@@ -1542,7 +1558,10 @@ func (e *deletionEngine) rollback(code, msg string) deletionOutcome {
 	// ptone/scion#4961), with a compare-and-set on the time dispatch wrote, so
 	// an agent restored to a live phase keeps a matching intent (the hub stops
 	// an agent that runs with intent stopped) and a newer start or stop
-	// recorded meanwhile wins.
+	// recorded meanwhile wins. Exception (ptone/scion#5497): when the locked
+	// row is still stop_queued with no live start, restoring running would
+	// strand it holding capacity out of reach of settleQueuedStops and the
+	// intent-stop backstop; keep run_intent stopped instead.
 	n, err := e.s.store.UpdateAgentDeletion(ctx, e.agentID(), e.claimPred(store.DeletionStateDeleting), set)
 	if err != nil {
 		e.s.agentLifecycleLog.Error("delete engine: rollback write failed",
@@ -1559,18 +1578,55 @@ func (e *deletionEngine) rollback(code, msg string) deletionOutcome {
 		e.publishStatus(ctx)
 		return deletionOutcome{kind: deletionOutcomeHeld, code: store.DeletionCodeCapturePending, message: msg}
 	}
-	restoreIntent := e.priorIntent
-	if priorIntent := store.RunIntent(prior.RunIntent); priorIntent.Valid() {
-		restoreIntent = priorIntent
-	}
-	if e.intentRecorded && restoreIntent.Valid() && restoreIntent != store.RunIntentStopped {
-		if _, err := e.s.store.RevertRunIntent(ctx, e.agentID(), store.RunIntentStopped, e.intentAt, restoreIntent); err != nil {
-			e.s.agentLifecycleLog.Warn("delete engine: restoring the run intent failed",
-				"agent_id", e.agentID(), "error", err)
+	if keepStoppedIntent {
+		if !e.intentRecorded && observedRunningIntent != nil {
+			if _, err := e.s.store.RevertRunIntent(ctx, e.agentID(), store.RunIntentRunning, *observedRunningIntent, store.RunIntentStopped); err != nil {
+				e.s.agentLifecycleLog.Warn("delete engine: restoring stopped run intent for queued stop failed",
+					"agent_id", e.agentID(), "error", err)
+			}
+		}
+	} else {
+		restoreIntent := e.priorIntent
+		if priorIntent := store.RunIntent(prior.RunIntent); priorIntent.Valid() {
+			restoreIntent = priorIntent
+		}
+		if e.intentRecorded && restoreIntent.Valid() && restoreIntent != store.RunIntentStopped {
+			if _, err := e.s.store.RevertRunIntent(ctx, e.agentID(), store.RunIntentStopped, e.intentAt, restoreIntent); err != nil {
+				e.s.agentLifecycleLog.Warn("delete engine: restoring the run intent failed",
+					"agent_id", e.agentID(), "error", err)
+			}
 		}
 	}
 	e.publishStatus(ctx)
 	return deletionOutcome{kind: deletionOutcomeFailed, code: code, message: msg}
+}
+
+// rollbackKeepsStoppedIntent reports whether a failed delete rolling back on
+// the locked row cur (restoring restoredPhase) must keep run_intent stopped
+// instead of restoring a pre-delete running intent (ptone/scion#5497).
+//
+// Evaluated inside UpdateAgentDeletion's Derive callback on the locked row
+// cur so the decision is atomic with releasing the delete hold. Fails closed:
+// any non-stop_queued row, live restored phase, active launch, non-stop start
+// claim, or local lifecycle op returns false so a live or starting agent keeps
+// its running intent and capacity slot.
+func rollbackKeepsStoppedIntent(s *Server, cur *store.Agent, restoredPhase string) bool {
+	if cur == nil || cur.ContainerStatus != containerStatusStopQueued {
+		return false
+	}
+	if restoredPhase != string(state.PhaseStopped) {
+		return false
+	}
+	if cur.LaunchState == store.LaunchStateActive {
+		return false
+	}
+	if cur.StartClaimID != "" && cur.StartClaimKind != store.StartClaimStop {
+		return false
+	}
+	if s != nil && s.lifecycleOps.active(cur.ID) {
+		return false
+	}
+	return true
 }
 
 // rollbackPlacement fails the delete for a placement refusal (the claimed

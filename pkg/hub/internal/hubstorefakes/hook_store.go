@@ -186,6 +186,7 @@ type HookStore struct {
 	OnSwapAutoSuspendRunIntent                         func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
 	OnClaimStalledSuspend                              func(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error)
 	OnSwapRunIntent                                    func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
+	OnRevertRunIntent                                  func(ctx context.Context, agentID string, expectedIntent store.RunIntent, expectedAt time.Time, restore store.RunIntent) (bool, error)
 	OnSwapSystemRunIntent                              func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnUpdateAgentDeletion                              func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
 	OnUpdateAgentStatus                                func(ctx context.Context, id string, status store.AgentStatusUpdate) error
@@ -1066,6 +1067,13 @@ func (h *HookStore) SwapRunIntent(ctx context.Context, agentID string, intent st
 		return h.OnSwapRunIntent(ctx, agentID, intent)
 	}
 	return h.Store.SwapRunIntent(ctx, agentID, intent)
+}
+
+func (h *HookStore) RevertRunIntent(ctx context.Context, agentID string, expectedIntent store.RunIntent, expectedAt time.Time, restore store.RunIntent) (bool, error) {
+	if h.OnRevertRunIntent != nil && h.Fault.Active() {
+		return h.OnRevertRunIntent(ctx, agentID, expectedIntent, expectedAt, restore)
+	}
+	return h.Store.RevertRunIntent(ctx, agentID, expectedIntent, expectedAt, restore)
 }
 
 func (h *HookStore) SwapSystemRunIntent(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error) {
