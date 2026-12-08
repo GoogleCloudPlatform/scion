@@ -189,6 +189,7 @@ type HookStore struct {
 	OnSwapSystemRunIntent                              func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnUpdateAgentDeletion                              func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
 	OnUpdateAgentStatus                                func(ctx context.Context, id string, status store.AgentStatusUpdate) error
+	OnUpdateGCPServiceAccount                          func(ctx context.Context, sa *store.GCPServiceAccount) error
 	OnUpdateGroup                                      func(ctx context.Context, group *store.Group) error
 	OnUpdateMaintenanceRun                             func(ctx context.Context, run *store.MaintenanceOperationRun) error
 	OnUpdateRunningMaintenanceRun                      func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
@@ -596,6 +597,13 @@ func (h *HookStore) DeleteGCPServiceAccount(ctx context.Context, id string) erro
 		return h.OnDeleteGCPServiceAccount(ctx, id)
 	}
 	return h.Store.DeleteGCPServiceAccount(ctx, id)
+}
+
+func (h *HookStore) UpdateGCPServiceAccount(ctx context.Context, sa *store.GCPServiceAccount) error {
+	if h.OnUpdateGCPServiceAccount != nil && h.Fault.Active() {
+		return h.OnUpdateGCPServiceAccount(ctx, sa)
+	}
+	return h.Store.UpdateGCPServiceAccount(ctx, sa)
 }
 
 func (h *HookStore) GetGroup(ctx context.Context, id string) (*store.Group, error) {
