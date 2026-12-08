@@ -589,6 +589,8 @@ describe('scion-trigger-fire-list', () => {
       `[data-event-filter-chip="${targetEventUuid}"]`
     ) as HTMLElement | null;
     expect(chip).toBeTruthy();
+    expect(chip?.getAttribute('title')).toBe(targetEventUuid);
+    expect(chip?.querySelector('code')?.textContent?.trim()).toBe(targetEventUuid.slice(0, 8));
 
     // Remove the chip -> clears event:, dispatches filter-query-change, reloads full list
     fetchedUrls.length = 0;
@@ -657,6 +659,71 @@ describe('scion-trigger-fire-list', () => {
     clearBtn?.click();
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-fire-row="f-ok"]')).toBeTruthy();
+    });
+    expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-event-filter-chip]')).toBeNull();
+  });
+
+  it('reloads and recovers when clearing a client-only event chip after a failed filtered fetch', async () => {
+    const shortEventId = 'ev-short-123';
+    let fetchCount = 0;
+    let failNext = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => {
+        fetchCount++;
+        if (failNext) {
+          return Promise.resolve(
+            jsonResponse({ error: { message: 'filtered fetch failed' } }, 500)
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            fires: [
+              {
+                id: 'f-recovered',
+                triggerId: 'tr-1',
+                eventId: '88888888-8888-4888-8888-888888888888',
+                projectId: 'proj-1',
+                status: 'failed',
+                startedAt: '2026-11-20T10:00:00Z',
+              },
+            ],
+            totalCount: 1,
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    // Non-UUID event: is client-only so serverKey stays 'status=failed' before and after chip clear;
+    // only the error-recovery branch triggers the reload.
+    el.initialQuery = `event:${shortEventId} status:failed`;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')?.textContent).toContain(
+        'filtered fetch failed'
+      );
+    });
+    const callsBeforeClear = fetchCount;
+
+    const chip = el.shadowRoot?.querySelector(
+      `[data-event-filter-chip="${shortEventId}"]`
+    ) as HTMLElement | null;
+    expect(chip).toBeTruthy();
+    expect(chip?.getAttribute('title')).toBe(shortEventId);
+
+    failNext = false;
+    const clearBtn = el.shadowRoot?.querySelector(
+      '[data-clear-event-chip]'
+    ) as HTMLButtonElement | null;
+    clearBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(fetchCount).toBe(callsBeforeClear + 1);
+      expect(el.shadowRoot?.querySelector('[data-fire-row="f-recovered"]')).toBeTruthy();
     });
     expect(el.shadowRoot?.querySelector('sl-alert[variant="danger"]')).toBeNull();
     expect(el.shadowRoot?.querySelector('[data-event-filter-chip]')).toBeNull();

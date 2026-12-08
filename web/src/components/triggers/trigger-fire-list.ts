@@ -676,7 +676,11 @@ export class ScionTriggerFireList extends LitElement {
       ${activeEventId
         ? html`
             <div class="active-chips" data-active-filter-chips>
-              <span class="filter-chip" data-event-filter-chip=${activeEventId}>
+              <span
+                class="filter-chip"
+                data-event-filter-chip=${activeEventId}
+                title=${activeEventId}
+              >
                 <sl-icon name="funnel" aria-hidden="true"></sl-icon>
                 <span
                   >Event:
