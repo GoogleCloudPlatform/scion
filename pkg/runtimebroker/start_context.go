@@ -632,13 +632,41 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		if err != nil {
 			var pe *agent.ImageProvenanceError
 			if errors.As(err, &pe) {
-				s.agentLifecycleLog.Error("image provenance unusable", "agent", in.Name, "path", pe.Path, "error", pe.Err)
+				var errText string
+				if pe.Err != nil {
+					errText = sanitizeFailureCause(pe.Err.Error())
+				}
+				s.agentLifecycleLog.Warn("image provenance unusable", "agent", in.Name, "path", pe.Path, "error", errText)
+				return nil, &startContextError{
+					Status:      http.StatusConflict,
+					Message:     "the agent's image provenance record is unusable; re-provision the agent (scion reincarnate, or delete and re-create it)",
+					OriginalErr: err,
+				}
 			}
 			var de *agent.AgentStateDirError
 			if errors.As(err, &de) {
-				s.agentLifecycleLog.Error("agent state directory unavailable", "agent", in.Name, "path", de.Path, "error", de.Err)
+				var errText string
+				if de.Err != nil {
+					errText = sanitizeFailureCause(de.Err.Error())
+				}
+				s.agentLifecycleLog.Warn("agent state directory unavailable", "agent", in.Name, "path", de.Path, "error", errText)
+				return nil, &startContextError{
+					Status:      http.StatusConflict,
+					Message:     "the agent's broker-side state directory is unavailable; re-provision the agent (scion reincarnate, or delete and re-create it)",
+					OriginalErr: err,
+				}
 			}
-			return nil, &startContextError{Status: http.StatusConflict, Message: err.Error(), OriginalErr: err}
+			var me *profileRecordMissingError
+			if errors.As(err, &me) {
+				s.agentLifecycleLog.Warn("agent profile unknown", "agent", in.Name, "error", err)
+				return nil, &startContextError{Status: http.StatusConflict, Message: me.Error(), OriginalErr: err}
+			}
+			s.agentLifecycleLog.Warn("classification profile lookup failed", "agent", in.Name, "error", sanitizeFailureCause(err.Error()))
+			return nil, &startContextError{
+				Status:      http.StatusConflict,
+				Message:     "unable to resolve the agent's settings profile; re-provision the agent (scion reincarnate, or delete and re-create it)",
+				OriginalErr: err,
+			}
 		}
 		gcpIdentityProfile = profile
 		profileMode = existingAgentProfileResolution(gcpIdentityProfile, provisioned)
@@ -1266,9 +1294,10 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 					}
 				}
 				return nil, &startContextError{
-					Status:  http.StatusInternalServerError,
-					Code:    ErrCodeRuntimeError,
-					Message: err.Error(),
+					Status:      http.StatusInternalServerError,
+					Code:        ErrCodeRuntimeError,
+					Message:     "Failed to hydrate application snapshot",
+					OriginalErr: err,
 				}
 			}
 			opts.AppSnapshot = in.AppSnapshot
@@ -1298,7 +1327,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 			span.SetStatus(codes.Error, err.Error())
 			return nil, &startContextError{
 				Status:      http.StatusInternalServerError,
-				Message:     "Failed to hydrate template: " + err.Error(),
+				Message:     "Failed to hydrate template",
 				IsHubError:  true,
 				OriginalErr: err,
 			}
@@ -1327,7 +1356,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 			span.SetStatus(codes.Error, err.Error())
 			return nil, &startContextError{
 				Status:      http.StatusInternalServerError,
-				Message:     "Failed to hydrate harness-config: " + err.Error(),
+				Message:     "Failed to hydrate harness-config",
 				IsHubError:  true,
 				OriginalErr: err,
 			}
@@ -1501,8 +1530,13 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		in.OwnedAbandon.markWriting()
 		worktreeProvisioned, provisionedWorktreeRoot, err = s.tryProvisionWorktree(ctx, in, &opts, env, dispatchRuntimeType)
 		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			return nil, &startContextError{Status: http.StatusInternalServerError, Message: err.Error()}
+			sanitizedErr := sanitizeCloneErrorText(err.Error(), in.Config.GitClone.URL)
+			span.SetStatus(codes.Error, sanitizedErr)
+			return nil, &startContextError{
+				Status:      http.StatusInternalServerError,
+				Message:     sanitizedErr,
+				OriginalErr: errors.New(sanitizedErr),
+			}
 		}
 	}
 
@@ -3371,7 +3405,7 @@ func (s *Server) applyStartTemplateIdentity(ctx context.Context, in startContext
 	if err != nil {
 		return &startContextError{
 			Status:      http.StatusInternalServerError,
-			Message:     "Failed to hydrate template: " + err.Error(),
+			Message:     "Failed to hydrate template",
 			IsHubError:  true,
 			OriginalErr: err,
 		}
