@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -155,7 +157,7 @@ func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, p
 	if eventPath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			s.listScheduledEvents(w, r, projectID)
+			s.schedSvc().listScheduledEvents(w, r, projectID)
 		case http.MethodPost:
 			s.createScheduledEvent(w, r, projectID)
 		}
@@ -170,7 +172,7 @@ func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, p
 	// Individual event endpoint
 	switch r.Method {
 	case http.MethodGet:
-		s.getScheduledEvent(w, r, projectID, eventID)
+		s.schedSvc().getScheduledEvent(w, r, projectID, eventID)
 	case http.MethodDelete:
 		s.cancelScheduledEvent(w, r, projectID, eventID)
 	}
@@ -383,12 +385,21 @@ func parseScheduledFireTime(w http.ResponseWriter, req *CreateScheduledEventRequ
 }
 
 // listScheduledEvents handles GET /api/v1/projects/{projectId}/scheduled-events
-func (s *Server) listScheduledEvents(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc schedulerService) listScheduledEvents(w http.ResponseWriter, r *http.Request, projectID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
 	query := r.URL.Query()
-	scope := scheduleListScope(r.Context())
+	scope := svc.scheduleListScope(r.Context())
 
 	// An agent caller lists only the events it holds.
-	agentID, ok := agentListFilter(r.Context())
+	agentID, ok := svc.agentListFilter(r.Context())
 	if !ok {
 		writeJSON(w, http.StatusOK, ListScheduledEventsResponse{
 			Scope:      scope,
@@ -465,44 +476,51 @@ func (s *Server) listScheduledEvents(w http.ResponseWriter, r *http.Request, pro
 		InitiatorAgentID: agentID,
 	}
 
-	result, err := s.store.ListScheduledEvents(r.Context(), filter, listOptionsFromQuery(query))
+	result, err := st.ListScheduledEvents(r.Context(), filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
-	events, totalCount := visibleScheduledRows(r.Context(), s, projectID, result.Items, result.TotalCount, scheduledEventRowOf)
+	events, totalCount := visibleScheduledRows(r.Context(), svc, projectID, result.Items, result.TotalCount, scheduledEventRowViewOf)
 	writeJSON(w, http.StatusOK, ListScheduledEventsResponse{
 		Scope:      scope,
-		Events:     s.scheduledEventResponses(r.Context(), s.newExecRevealer(r.Context()), events),
+		Events:     svc.scheduledEventResponses(r.Context(), svc.d.NewExecRevealer(r.Context()), events),
 		NextCursor: result.NextCursor,
 		TotalCount: totalCount,
 		ServerTime: time.Now().UTC(),
 	})
 }
 
+func scheduledEventRowViewOf(evt *store.ScheduledEvent) firepayload.ScheduledRowView {
+	return firepayload.ScheduledRowView{Attribution: evt.InitiatorAttribution}
+}
+
 // scheduleListScope returns ScheduleListScopeCaller when the caller's list is
 // narrowed to rows held by the calling agent, and "" otherwise.
-func scheduleListScope(ctx context.Context) string {
-	if isAgentCaller(ctx) {
+func (svc schedulerService) scheduleListScope(ctx context.Context) string {
+	if svc.isAgentCaller(ctx) {
 		return ScheduleListScopeCaller
 	}
 	return ""
 }
 
 // visibleScheduledRows keeps the rows of one list page that the caller may
-// see, each decided by scheduledEventAccessDecision for ActionList. A user
+// see, each decided by ScheduledEventAccess for ActionList. A user
 // caller's decision does not depend on the row, so its page and count are
 // returned as listed. An agent caller's list is already narrowed in the
 // store to the rows it holds (agentListFilter); the decision is still made
 // per row, and if it drops any row the store's count is omitted.
-func visibleScheduledRows[T any](ctx context.Context, s *Server, projectID string, items []T, totalCount int, rowOf func(*T) *scheduledEventRow) ([]T, int) {
-	if !isAgentCaller(ctx) {
+func visibleScheduledRows[T any](ctx context.Context, svc schedulerService, projectID string, items []T, totalCount int, rowOf func(*T) firepayload.ScheduledRowView) ([]T, int) {
+	if svc.d == nil {
+		return []T{}, 0
+	}
+	if !svc.isAgentCaller(ctx) {
 		return items, totalCount
 	}
 	visible := make([]T, 0, len(items))
 	for i := range items {
-		if s.scheduledEventAccessDecision(ctx, projectID, ActionList, rowOf(&items[i])).allowed {
+		if svc.d.ScheduledEventAccess(ctx, projectID, authzkernel.ActionList, rowOf(&items[i])).Allowed {
 			visible = append(visible, items[i])
 		}
 	}
@@ -551,16 +569,16 @@ func (svc schedulerService) loadScheduledEventForProject(w http.ResponseWriter, 
 }
 
 // getScheduledEvent handles GET /api/v1/projects/{projectId}/scheduled-events/{id}
-func (s *Server) getScheduledEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
-	evt, ok := s.loadScheduledEventForProject(w, r, projectID, eventID)
+func (svc schedulerService) getScheduledEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+	evt, ok := svc.loadScheduledEventForProject(w, r, projectID, eventID)
 	if !ok {
 		return
 	}
-	if !s.authorizeScheduledEventRow(w, r, projectID, ActionRead, scheduledEventRowOf(evt)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, scheduledEventRowViewOf(evt)) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, s.scheduledEventResponse(r.Context(), s.newExecRevealer(r.Context()), *evt))
+	writeJSON(w, http.StatusOK, svc.scheduledEventResponse(r.Context(), svc.d.NewExecRevealer(r.Context()), *evt))
 }
 
 // cancelScheduledEvent handles DELETE /api/v1/projects/{projectId}/scheduled-events/{id}

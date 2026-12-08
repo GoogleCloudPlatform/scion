@@ -17,19 +17,14 @@ package hub
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-
-// schedulerExecRevealer is the narrow exec-reveal contract consumed by
-// schedulerService in S1 (design §3.3.2). *execRevealer satisfies it.
-// Replaced by firepayload.Revealer once L1 lands.
-type schedulerExecRevealer interface {
-	Reveals(agentID string) bool
-}
 
 // schedulerServiceDeps is the hub-side dependency boundary for schedulerService
 // (ptone/scion#4279, R2-2). Methods are added only when a consumer in the
@@ -40,8 +35,10 @@ type schedulerExecRevealer interface {
 type schedulerServiceDeps interface {
 	Store() store.Store
 	Callers() hubdeps.Callers
-	AuthorizeScheduledEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, row ScheduledRowView) bool
-	NewExecRevealer(ctx context.Context) schedulerExecRevealer
+	AuthorizeScheduledEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) bool
+	ScheduledEventAccess(ctx context.Context, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) firepayload.ScheduledAccessView
+	ListOptionsFromQuery(query url.Values) store.ListOptions
+	NewExecRevealer(ctx context.Context) firepayload.Revealer
 }
 
 // schedulerService holds schedule and scheduled-event handlers decoupled from
@@ -70,4 +67,23 @@ func (svc schedulerService) isAgentCaller(ctx context.Context) bool {
 	}
 	id := callers.Identity(ctx)
 	return !principal.IsNilIdentity(id) && id.Type() == "agent"
+}
+
+// agentListFilter returns the agent ID an agent caller's list is narrowed to in
+// the store ("" for any non-agent caller). ok is false when deps/callers are
+// uninitialized (fail closed) or when an agent caller has an empty ID.
+func (svc schedulerService) agentListFilter(ctx context.Context) (agentID string, ok bool) {
+	if svc.d == nil {
+		return "", false
+	}
+	callers := svc.d.Callers()
+	if callers == nil {
+		return "", false
+	}
+	id := callers.Identity(ctx)
+	if principal.IsNilIdentity(id) || id.Type() != "agent" {
+		return "", true
+	}
+	agentID = id.ID()
+	return agentID, agentID != ""
 }
