@@ -1189,8 +1189,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeHostedConfigRefusal(w, err)
 			return
 		}
-		if !s.config.WorkstationMode && req.Config != nil && req.Config.Workspace != "" {
-			if err := agent.ValidateHostedAbsoluteWorkspace(ctx, req.ProjectPath, req.Config.Workspace); err != nil {
+		if !s.config.WorkstationMode && req.Config != nil && req.Config.Workspace != "" && filepath.IsAbs(req.Config.Workspace) {
+			targetProjectPath, pathErr := s.hostedWorkspaceValidationProjectPath(req)
+			if pathErr != nil {
+				span.SetStatus(codes.Error, api.LaunchCodeWorkspaceNotPermitted)
+				writeWorkspaceNotPermitted(w, nil)
+				return
+			}
+			if err := agent.ValidateHostedAbsoluteWorkspace(ctx, targetProjectPath, req.Config.Workspace); err != nil {
 				span.SetStatus(codes.Error, api.LaunchCodeWorkspaceNotPermitted)
 				writeWorkspaceNotPermitted(w, nil)
 				return

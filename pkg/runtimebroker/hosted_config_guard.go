@@ -16,11 +16,14 @@ package runtimebroker
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -108,6 +111,42 @@ func workspaceNotPermittedFrom(err error) bool {
 // leaking broker host paths).
 func writeWorkspaceNotPermitted(w http.ResponseWriter, details map[string]interface{}) {
 	writeError(w, http.StatusBadRequest, api.LaunchCodeWorkspaceNotPermitted, launchFailureText[api.LaunchCodeWorkspaceNotPermitted], details)
+}
+
+// hostedWorkspaceValidationProjectPath derives the target project's root path
+// for early hosted explicit-workspace validation before beginCreateAttempt or
+// any filesystem side effects. It fails closed whenever the target project is
+// missing or ambiguous.
+func (s *Server) hostedWorkspaceValidationProjectPath(req CreateAgentRequest) (string, error) {
+	if req.ProjectPath != "" {
+		return req.ProjectPath, nil
+	}
+	slug, isGlobal := splitHubGlobalSlug(req.ProjectPath, req.ProjectSlug)
+	if isGlobal {
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve global dir for hosted workspace validation: %w", err)
+		}
+		return globalDir, nil
+	}
+	if slug == "" {
+		return "", errors.New("hosted workspace validation: target project is not specified")
+	}
+	if s.config.StorageLayout.Backend.Shared() {
+		if req.ProjectID == "" {
+			return "", errors.New("hosted workspace validation: missing project ID for shared storage project")
+		}
+		root, err := s.config.StorageLayout.ProjectRoot(req.ProjectID)
+		if err != nil {
+			return "", fmt.Errorf("resolve shared project root for hosted workspace validation: %w", err)
+		}
+		return root.HostPath, nil
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve global dir for hosted workspace validation: %w", err)
+	}
+	return filepath.Join(globalDir, projectkeys.ProjectsDir, slug), nil
 }
 
 // templatePreflightErrorFrom reports whether err is (or wraps) a

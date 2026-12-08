@@ -1259,12 +1259,8 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 
 		if filepath.IsAbs(opts.Workspace) {
 			if opts.HostedMode {
-				roots, err := hostedExplicitWorkspaceRoots(ctx, opts.ProjectPath, projectDir)
-				if err != nil {
-					return nil, fmt.Errorf("%w: %w", ErrReprovisionRefused, newWorkspaceNotPermittedError(err))
-				}
-				if _, err := runtime.ValidateWorkspaceSource(opts.Workspace, roots...); err != nil {
-					return nil, fmt.Errorf("%w: %w", ErrReprovisionRefused, newWorkspaceNotPermittedError(err))
+				if err := validateHostedAbsoluteWorkspace(ctx, opts.ProjectPath, projectDir, opts.Workspace); err != nil {
+					return nil, fmt.Errorf("%w: %w", ErrReprovisionRefused, err)
 				}
 			}
 			// Upstream review (GoogleCloudPlatform/scion#2037, comment

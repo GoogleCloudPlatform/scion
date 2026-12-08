@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,12 +35,24 @@ func TestHostedExplicitWorkspaceRoots_LocalAndShared(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	globalDir := filepath.Join(tmpHome, ".scion")
-	projWS := filepath.Join(globalDir, "projects", "demo-proj")
-	require.NoError(t, os.MkdirAll(projWS, 0o755))
+	projRoot := filepath.Join(globalDir, "projects", "demo-proj")
+	projScionDir := filepath.Join(projRoot, ".scion")
+	require.NoError(t, os.MkdirAll(projScionDir, 0o755))
+
+	siblingProjRoot := filepath.Join(globalDir, "projects", "other-proj")
+	require.NoError(t, os.MkdirAll(filepath.Join(siblingProjRoot, ".scion"), 0o755))
 
 	mountRoot := t.TempDir()
-	sharedWS := filepath.Join(mountRoot, "share1", "projects", "proj-uuid-1", "workspace")
+	sharedProjRoot := filepath.Join(mountRoot, "share1", "projects", "proj-uuid-1")
+	sharedWS := filepath.Join(sharedProjRoot, "workspace")
 	require.NoError(t, os.MkdirAll(sharedWS, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(sharedProjRoot, ".scion"), 0o755))
+
+	siblingSharedWS := filepath.Join(mountRoot, "share1", "projects", "proj-uuid-2", "workspace")
+	require.NoError(t, os.MkdirAll(siblingSharedWS, 0o755))
+
+	globalWS := filepath.Join(globalDir, "workspace")
+	require.NoError(t, os.MkdirAll(globalWS, 0o755))
 
 	linkedRoot := filepath.Join(t.TempDir(), "linked-repo")
 	linkedSubdir := filepath.Join(linkedRoot, "sub", "dir")
@@ -65,28 +78,58 @@ func TestHostedExplicitWorkspaceRoots_LocalAndShared(t *testing.T) {
 		},
 	}
 
-	roots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, linkedRoot, linkedProjectDir)
+	// Linked project: admits its own subtree, rejects local/shared/global/outside.
+	linkedRoots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, linkedRoot, linkedProjectDir)
 	require.NoError(t, err)
-	require.NotEmpty(t, roots)
+	require.NotEmpty(t, linkedRoots)
 
-	// Hub-managed local project path passes.
-	_, err = runtime.ValidateWorkspaceSource(projWS, roots...)
+	_, err = runtime.ValidateWorkspaceSource(linkedSubdir, linkedRoots...)
 	assert.NoError(t, err)
-
-	// Shared storage backend workspace path passes.
-	_, err = runtime.ValidateWorkspaceSource(sharedWS, roots...)
-	assert.NoError(t, err)
-
-	// Subdirectory under the project's own root (resolved relative workspace) passes.
-	_, err = runtime.ValidateWorkspaceSource(linkedSubdir, roots...)
-	assert.NoError(t, err)
-
-	// Absolute path outside permitted roots is refused.
-	_, err = runtime.ValidateWorkspaceSource(outsideDir, roots...)
+	_, err = runtime.ValidateWorkspaceSource(projRoot, linkedRoots...)
+	assert.Error(t, err, "linked project must not admit hub-managed local project")
+	_, err = runtime.ValidateWorkspaceSource(sharedWS, linkedRoots...)
+	assert.Error(t, err, "linked project must not admit shared-storage project")
+	_, err = runtime.ValidateWorkspaceSource(globalWS, linkedRoots...)
+	assert.Error(t, err, "linked project must not admit global workspace")
+	_, err = runtime.ValidateWorkspaceSource(outsideDir, linkedRoots...)
+	assert.Error(t, err)
+	_, err = runtime.ValidateWorkspaceSource(filepath.Join(globalDir, "settings.yaml"), linkedRoots...)
 	assert.Error(t, err)
 
-	// Non-workspace path inside ~/.scion is still refused.
-	_, err = runtime.ValidateWorkspaceSource(filepath.Join(globalDir, "settings.yaml"), roots...)
+	// Hub-managed local project: admits its own root, rejects sibling/shared/linked/global.
+	localRoots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, projRoot, projScionDir)
+	require.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(projRoot, localRoots...)
+	assert.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(siblingProjRoot, localRoots...)
+	assert.Error(t, err, "hub-managed local project must not admit sibling project")
+	_, err = runtime.ValidateWorkspaceSource(sharedWS, localRoots...)
+	assert.Error(t, err)
+	_, err = runtime.ValidateWorkspaceSource(linkedSubdir, localRoots...)
+	assert.Error(t, err)
+	_, err = runtime.ValidateWorkspaceSource(globalWS, localRoots...)
+	assert.Error(t, err)
+
+	// Shared storage project: admits its own workspace, rejects sibling/local/linked/global.
+	sharedRoots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, sharedProjRoot, filepath.Join(sharedProjRoot, ".scion"))
+	require.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(sharedWS, sharedRoots...)
+	assert.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(siblingSharedWS, sharedRoots...)
+	assert.Error(t, err, "shared-storage project must not admit sibling project")
+	_, err = runtime.ValidateWorkspaceSource(projRoot, sharedRoots...)
+	assert.Error(t, err)
+	_, err = runtime.ValidateWorkspaceSource(globalWS, sharedRoots...)
+	assert.Error(t, err)
+
+	// Global project: admits ~/.scion/workspace, rejects other projects.
+	globalRoots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, globalDir, globalDir)
+	require.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(globalWS, globalRoots...)
+	assert.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(projRoot, globalRoots...)
+	assert.Error(t, err)
+	_, err = runtime.ValidateWorkspaceSource(sharedWS, globalRoots...)
 	assert.Error(t, err)
 
 	// Workstation mode keeps explicit workspaces unconstrained by hosted roots.
@@ -396,4 +439,384 @@ func TestProvisionAgent_HostedRefusesExternalAbsoluteWorkspace(t *testing.T) {
 	var lf *runtime.LaunchFailure
 	require.True(t, errors.As(err, &lf), "expected LaunchFailure, got %v", err)
 	assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+}
+
+func TestValidateHostedAbsoluteWorkspace_PerProjectScoping(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	globalDir := filepath.Join(tmpHome, ".scion")
+
+	projA := filepath.Join(globalDir, "projects", "proj-a")
+	projAWS := filepath.Join(projA, "workspace")
+	require.NoError(t, os.MkdirAll(filepath.Join(projA, ".scion"), 0o755))
+	require.NoError(t, os.MkdirAll(projAWS, 0o755))
+
+	projB := filepath.Join(globalDir, "projects", "proj-b")
+	projBWS := filepath.Join(projB, "workspace")
+	require.NoError(t, os.MkdirAll(filepath.Join(projB, ".scion"), 0o755))
+	require.NoError(t, os.MkdirAll(projBWS, 0o755))
+
+	// Prefix-similar sibling name ("proj-a-2") must not match "proj-a".
+	projA2 := filepath.Join(globalDir, "projects", "proj-a-2")
+	require.NoError(t, os.MkdirAll(filepath.Join(projA2, "workspace"), 0o755))
+
+	// Symlink inside proj-a pointing to sibling proj-b.
+	symlinkEscape := filepath.Join(projA, "link-to-b")
+	require.NoError(t, os.Symlink(projBWS, symlinkEscape))
+
+	// Dangling symlink inside proj-a pointing to a non-existent path in proj-b.
+	danglingEscape := filepath.Join(projA, "dangling-to-b")
+	require.NoError(t, os.Symlink(filepath.Join(projB, "does-not-exist"), danglingEscape))
+
+	// Externalized project-configs sibling dirs.
+	cfgA := filepath.Join(globalDir, "project-configs", "proj-a__1111", ".scion")
+	cfgAWS := filepath.Join(cfgA, "agents", "agent-1", "workspace")
+	require.NoError(t, os.MkdirAll(cfgAWS, 0o755))
+	cfgB := filepath.Join(globalDir, "project-configs", "proj-b__2222", ".scion")
+	cfgBWS := filepath.Join(cfgB, "agents", "agent-1", "workspace")
+	require.NoError(t, os.MkdirAll(cfgBWS, 0o755))
+
+	ctx := context.Background()
+
+	t.Run("same-project workspace accepted", func(t *testing.T) {
+		assert.NoError(t, ValidateHostedAbsoluteWorkspace(ctx, projA, projA))
+		assert.NoError(t, ValidateHostedAbsoluteWorkspace(ctx, projA, projAWS))
+		assert.NoError(t, ValidateHostedAbsoluteWorkspace(ctx, filepath.Join(projA, ".scion"), projAWS))
+		assert.NoError(t, ValidateHostedAbsoluteWorkspace(ctx, cfgA, cfgAWS))
+	})
+
+	t.Run("sibling-project workspace rejected", func(t *testing.T) {
+		for _, ws := range []string{projB, projBWS, filepath.Join(projA2, "workspace"), cfgBWS} {
+			err := ValidateHostedAbsoluteWorkspace(ctx, projA, ws)
+			require.Error(t, err, "expected sibling workspace %q to be rejected for proj-a", ws)
+			var lf *runtime.LaunchFailure
+			require.True(t, errors.As(err, &lf), "expected LaunchFailure, got %v", err)
+			assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+		}
+		err := ValidateHostedAbsoluteWorkspace(ctx, cfgA, cfgBWS)
+		require.Error(t, err, "expected sibling project-configs workspace to be rejected")
+	})
+
+	t.Run("traversal escape rejected", func(t *testing.T) {
+		traversal := filepath.Join(projA, "workspace", "..", "..", "proj-b", "workspace")
+		err := ValidateHostedAbsoluteWorkspace(ctx, projA, traversal)
+		require.Error(t, err)
+		var lf *runtime.LaunchFailure
+		require.True(t, errors.As(err, &lf))
+		assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+	})
+
+	t.Run("symlink and dangling-symlink escapes rejected", func(t *testing.T) {
+		for _, ws := range []string{symlinkEscape, filepath.Join(symlinkEscape, "sub"), danglingEscape} {
+			err := ValidateHostedAbsoluteWorkspace(ctx, projA, ws)
+			require.Error(t, err, "expected symlink escape %q to be rejected", ws)
+			var lf *runtime.LaunchFailure
+			require.True(t, errors.As(err, &lf))
+			assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+		}
+	})
+
+	t.Run("missing or ambiguous project fails closed", func(t *testing.T) {
+		// Missing projectPath.
+		err := ValidateHostedAbsoluteWorkspace(ctx, "", projAWS)
+		require.Error(t, err)
+		var lf *runtime.LaunchFailure
+		require.True(t, errors.As(err, &lf))
+		assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+
+		// Broker-wide parent directories themselves are not a target project.
+		for _, broad := range []string{
+			filepath.Join(globalDir, "projects"),
+			filepath.Join(globalDir, "project-configs"),
+		} {
+			err := ValidateHostedAbsoluteWorkspace(ctx, broad, projAWS)
+			require.Error(t, err, "broker-wide parent %q must fail closed", broad)
+			var lf *runtime.LaunchFailure
+			require.True(t, errors.As(err, &lf))
+			assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+		}
+
+		// Both projectPath and projectDir empty in hostedExplicitWorkspaceRootsFromGlobal.
+		roots, rerr := hostedExplicitWorkspaceRootsFromGlobal(nil, "", "")
+		assert.Nil(t, roots)
+		require.Error(t, rerr)
+	})
+
+	t.Run("symlinked .scion project dir fails closed", func(t *testing.T) {
+		spoofProj := filepath.Join(globalDir, "projects", "spoof-proj")
+		require.NoError(t, os.MkdirAll(spoofProj, 0o755))
+		require.NoError(t, os.Symlink(filepath.Join(projB, ".scion"), filepath.Join(spoofProj, ".scion")))
+
+		err := ValidateHostedAbsoluteWorkspace(ctx, spoofProj, projBWS)
+		require.Error(t, err)
+		var lf *runtime.LaunchFailure
+		require.True(t, errors.As(err, &lf))
+		assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+	})
+
+	t.Run("shared storage root itself fails closed and sibling rejected", func(t *testing.T) {
+		mountRoot := t.TempDir()
+		sharedBase := filepath.Join(mountRoot, "share1", "projects")
+		sharedA := filepath.Join(sharedBase, "uuid-a")
+		sharedAWS := filepath.Join(sharedA, "workspace")
+		sharedB := filepath.Join(sharedBase, "uuid-b")
+		sharedBWS := filepath.Join(sharedB, "workspace")
+		require.NoError(t, os.MkdirAll(sharedAWS, 0o755))
+		require.NoError(t, os.MkdirAll(sharedBWS, 0o755))
+
+		// Symlink inside sharedA pointing to sharedB.
+		sharedLink := filepath.Join(sharedA, "link-to-b")
+		require.NoError(t, os.Symlink(sharedBWS, sharedLink))
+
+		globalSettings := &config.VersionedSettings{
+			Server: &config.V1ServerConfig{
+				ProjectStorage: &config.V1ProjectStorageConfig{
+					Backend: config.WorkspaceStorageBackendNFS,
+					NFS: &config.V1NFSConfig{
+						MountRoot:   mountRoot,
+						SubPathRoot: "projects",
+						Shares: []config.V1NFSShare{
+							{ID: "share1", Server: "10.0.0.1", Export: "/export"},
+						},
+					},
+				},
+			},
+		}
+
+		// Broker-wide shared base without a project ID fails closed.
+		roots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, sharedBase, sharedBase)
+		assert.Nil(t, roots)
+		require.Error(t, err)
+
+		// Per-project shared root accepts own workspace, rejects sibling, traversal, symlink.
+		rootsA, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, sharedA, sharedA)
+		require.NoError(t, err)
+		_, err = runtime.ValidateWorkspaceSource(sharedAWS, rootsA...)
+		assert.NoError(t, err)
+		_, err = runtime.ValidateWorkspaceSource(sharedBWS, rootsA...)
+		assert.Error(t, err)
+		_, err = runtime.ValidateWorkspaceSource(filepath.Join(sharedA, "..", "uuid-b", "workspace"), rootsA...)
+		assert.Error(t, err)
+		_, err = runtime.ValidateWorkspaceSource(sharedLink, rootsA...)
+		assert.Error(t, err)
+	})
+}
+
+func TestHostedExplicitWorkspaceRoots_ExternalConfigPrecedenceAndSymlinkProjectID(t *testing.T) {
+	const (
+		ownID   = "11111111-1111-1111-1111-111111111111"
+		otherID = "22222222-2222-2222-2222-222222222222"
+	)
+
+	t.Run("broker-private workspace record takes precedence over planted .scion/project-id", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		globalDir := filepath.Join(tmpHome, ".scion")
+
+		projRoot := filepath.Join(globalDir, "projects", "app")
+		projScion := filepath.Join(projRoot, ".scion")
+		require.NoError(t, os.MkdirAll(projScion, 0o755))
+
+		recPath, err := config.BrokerWorkspaceRecordPath("app")
+		require.NoError(t, err)
+		require.NoError(t, config.WriteWorkspaceRecord(recPath, ownID))
+
+		// Plant a different project ID inside the workspace-writable .scion dir.
+		require.NoError(t, config.WriteProjectID(projScion, otherID))
+
+		ownExtWS := filepath.Join(globalDir, "project-configs", "app__11111111", ".scion", "agents", "a1", "workspace")
+		otherExtWS := filepath.Join(globalDir, "project-configs", "app__22222222", ".scion", "agents", "v1", "workspace")
+		require.NoError(t, os.MkdirAll(ownExtWS, 0o755))
+		require.NoError(t, os.MkdirAll(otherExtWS, 0o755))
+
+		roots, err := hostedExplicitWorkspaceRootsFromGlobal(nil, projRoot, projScion)
+		require.NoError(t, err)
+
+		_, err = runtime.ValidateWorkspaceSource(ownExtWS, roots...)
+		assert.NoError(t, err, "broker-recorded external project-configs workspace should be permitted")
+
+		_, err = runtime.ValidateWorkspaceSource(otherExtWS, roots...)
+		assert.Error(t, err, "planted .scion/project-id must not admit another project's external config root")
+	})
+
+	t.Run("hub-managed project without broker record ignores planted .scion/project-id", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		globalDir := filepath.Join(tmpHome, ".scion")
+
+		projRoot := filepath.Join(globalDir, "projects", "plain-app")
+		projScion := filepath.Join(projRoot, ".scion")
+		require.NoError(t, os.MkdirAll(projScion, 0o755))
+		require.NoError(t, config.WriteProjectID(projScion, otherID))
+
+		otherExtWS := filepath.Join(globalDir, "project-configs", "plain-app__22222222", ".scion", "agents", "v1", "workspace")
+		require.NoError(t, os.MkdirAll(otherExtWS, 0o755))
+
+		roots, err := hostedExplicitWorkspaceRootsFromGlobal(nil, projRoot, projScion)
+		require.NoError(t, err)
+
+		_, err = runtime.ValidateWorkspaceSource(projRoot, roots...)
+		assert.NoError(t, err)
+
+		_, err = runtime.ValidateWorkspaceSource(otherExtWS, roots...)
+		assert.Error(t, err, "planted .scion/project-id without broker record must not admit external config root")
+	})
+
+	t.Run("linked project refuses symlinked .scion/project-id and accepts regular file", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		globalDir := filepath.Join(tmpHome, ".scion")
+
+		// External file holding another project's ID.
+		targetIDFile := filepath.Join(t.TempDir(), "other-project-id")
+		require.NoError(t, os.WriteFile(targetIDFile, []byte(otherID+"\n"), 0o644))
+
+		linkedRoot := filepath.Join(t.TempDir(), "linked-app")
+		linkedScion := filepath.Join(linkedRoot, ".scion")
+		linkedSub := filepath.Join(linkedRoot, "sub")
+		require.NoError(t, os.MkdirAll(linkedScion, 0o755))
+		require.NoError(t, os.MkdirAll(linkedSub, 0o755))
+		require.NoError(t, os.Symlink(targetIDFile, filepath.Join(linkedScion, "project-id")))
+
+		otherExtWS := filepath.Join(globalDir, "project-configs", "linked-app__22222222", ".scion", "agents", "v1", "workspace")
+		require.NoError(t, os.MkdirAll(otherExtWS, 0o755))
+
+		roots, err := hostedExplicitWorkspaceRootsFromGlobal(nil, linkedRoot, linkedScion)
+		require.NoError(t, err)
+
+		_, err = runtime.ValidateWorkspaceSource(linkedSub, roots...)
+		assert.NoError(t, err, "linked project's own directory remains permitted")
+
+		_, err = runtime.ValidateWorkspaceSource(otherExtWS, roots...)
+		assert.Error(t, err, "symlinked .scion/project-id must not admit another project's external config root")
+
+		// Replace symlink with a regular project-id file: own external config root is admitted.
+		require.NoError(t, os.Remove(filepath.Join(linkedScion, "project-id")))
+		require.NoError(t, config.WriteProjectID(linkedScion, ownID))
+		ownExtWS := filepath.Join(globalDir, "project-configs", "linked-app__11111111", ".scion", "agents", "a1", "workspace")
+		require.NoError(t, os.MkdirAll(ownExtWS, 0o755))
+
+		roots, err = hostedExplicitWorkspaceRootsFromGlobal(nil, linkedRoot, linkedScion)
+		require.NoError(t, err)
+		_, err = runtime.ValidateWorkspaceSource(ownExtWS, roots...)
+		assert.NoError(t, err, "regular .scion/project-id should admit own external config root")
+	})
+}
+
+func TestReprovisionAndStart_HostedExplicitWorkspaceUsesPathcanonWrapper(t *testing.T) {
+	t.Run("Reprovision routes through validateHostedAbsoluteWorkspace", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+
+		projRoot := filepath.Join(tmpHome, ".scion", "projects", "demo")
+		projectDir := filepath.Join(projRoot, ".scion")
+		agentDir := filepath.Join(projectDir, "agents", "test-agent")
+		require.NoError(t, os.MkdirAll(agentDir, 0o755))
+
+		invalidWS := filepath.Join(projRoot, "bad\x00ws")
+		mgr := &AgentManager{Runtime: &runtime.MockRuntime{}}
+		_, err := mgr.Reprovision(context.Background(), api.StartOptions{
+			Name:        "test-agent",
+			ProjectPath: projectDir,
+			Workspace:   invalidWS,
+			HostedMode:  true,
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrReprovisionRefused)
+		assert.ErrorIs(t, err, pathcanon.ErrInvalidName)
+
+		var lf *runtime.LaunchFailure
+		require.True(t, errors.As(err, &lf), "expected LaunchFailure, got %v", err)
+		assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+	})
+
+	t.Run("Start final containment routes through validateHostedAbsoluteWorkspace", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+
+		projRoot := filepath.Join(tmpHome, ".scion", "projects", "demo")
+		projectDir := filepath.Join(projRoot, ".scion")
+		hcDir := filepath.Join(projectDir, "harness-configs", "claude")
+		require.NoError(t, os.MkdirAll(hcDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: claude\nimage: dummy:latest\n"), 0o644))
+
+		agentDir := filepath.Join(projectDir, "agents", "existing-agent")
+		require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "home"), 0o755))
+		cfgBytes, err := json.Marshal(&api.ScionConfig{
+			Harness:           "claude",
+			HarnessConfig:     "claude",
+			Image:             "dummy:latest",
+			ExplicitWorkspace: true,
+			Volumes: []api.VolumeMount{
+				{Source: filepath.Join(projRoot, "bad\x00ws"), Target: "/workspace"},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), cfgBytes, 0o644))
+
+		runCalled := false
+		rt := &runtime.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				runCalled = true
+				return "unexpected-container", nil
+			},
+		}
+		mgr := NewManager(rt)
+		_, err = mgr.Start(context.Background(), api.StartOptions{
+			Name:        "existing-agent",
+			ProjectPath: projectDir,
+			HostedMode:  true,
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, pathcanon.ErrInvalidName)
+
+		var lf *runtime.LaunchFailure
+		require.True(t, errors.As(err, &lf), "expected LaunchFailure, got %v", err)
+		assert.Equal(t, api.LaunchCodeWorkspaceNotPermitted, lf.Code)
+		assert.False(t, runCalled, "runtime.Run must not be called when workspace validation refuses")
+	})
+}
+
+func TestHostedExplicitWorkspaceRoots_RejectsStrictAncestorOfSharedBase(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	mountRoot := t.TempDir()
+	shareRoot := filepath.Join(mountRoot, "share1")
+	sharedBase := filepath.Join(shareRoot, "projects")
+	sharedA := filepath.Join(sharedBase, "uuid-a")
+	sharedAWS := filepath.Join(sharedA, "workspace")
+	require.NoError(t, os.MkdirAll(sharedAWS, 0o755))
+
+	// Place .scion directories at strict ancestors of sharedBase.
+	require.NoError(t, os.MkdirAll(filepath.Join(mountRoot, ".scion"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(shareRoot, ".scion"), 0o755))
+
+	globalSettings := &config.VersionedSettings{
+		Server: &config.V1ServerConfig{
+			ProjectStorage: &config.V1ProjectStorageConfig{
+				Backend: config.WorkspaceStorageBackendNFS,
+				NFS: &config.V1NFSConfig{
+					MountRoot:   mountRoot,
+					SubPathRoot: "projects",
+					Shares: []config.V1NFSShare{
+						{ID: "share1", Server: "10.0.0.1", Export: "/export"},
+					},
+				},
+			},
+		},
+	}
+
+	for _, ancestor := range []string{mountRoot, shareRoot} {
+		roots, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, ancestor, filepath.Join(ancestor, ".scion"))
+		assert.Nil(t, roots, "strict ancestor %q of sharedBase must not yield roots", ancestor)
+		require.Error(t, err, "strict ancestor %q of sharedBase must fail closed", ancestor)
+	}
+
+	// A project under sharedBase continues to resolve normally.
+	rootsA, err := hostedExplicitWorkspaceRootsFromGlobal(globalSettings, sharedA, filepath.Join(sharedA, ".scion"))
+	require.NoError(t, err)
+	_, err = runtime.ValidateWorkspaceSource(sharedAWS, rootsA...)
+	assert.NoError(t, err)
 }
