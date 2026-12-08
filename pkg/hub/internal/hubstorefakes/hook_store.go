@@ -162,6 +162,7 @@ type HookStore struct {
 	OnListProgenySecrets                               func(ctx context.Context, ancestorIDs []string) ([]store.Secret, error)
 	OnListProjectMembers                               func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error)
 	OnListProjects                                     func(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error)
+	OnListProjectSummaries                             func(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error)
 	OnListRoleBindingsForPrincipal                     func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error)
 	OnListRoleBindingsForPrincipals                    func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
 	OnListRuntimeBrokers                               func(ctx context.Context, filter store.RuntimeBrokerFilter, opts store.ListOptions) (*store.ListResult[store.RuntimeBroker], error)
@@ -910,6 +911,13 @@ func (h *HookStore) ListProjects(ctx context.Context, filter store.ProjectFilter
 		return h.OnListProjects(ctx, filter, opts)
 	}
 	return h.Store.ListProjects(ctx, filter, opts)
+}
+
+func (h *HookStore) ListProjectSummaries(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error) {
+	if h.OnListProjectSummaries != nil && h.Fault.Active() {
+		return h.OnListProjectSummaries(ctx, filter, opts)
+	}
+	return h.Store.ListProjectSummaries(ctx, filter, opts)
 }
 
 func (h *HookStore) ListRoleBindingsForPrincipal(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error) {

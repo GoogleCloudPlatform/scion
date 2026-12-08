@@ -22,9 +22,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -642,26 +644,42 @@ func TestGetBrokerProjects_IsDefault(t *testing.T) {
 	})
 }
 
-// getProjectErrWrap returns an installStoreFault wrap func for a
-// getProjectErrStore failing with err; set projectID before arming.
-func getProjectErrWrap(err error) func(store.Store, *storeFaultSwitch) *getProjectErrStore {
-	return func(inner store.Store, fault *storeFaultSwitch) *getProjectErrStore {
-		return newGetProjectErrStore(inner, fault, "", err)
-	}
-}
-
 // TestBrokerAuthz_GetBrokerProjects_ToleratesNotFoundProject proves that a
-// provider record whose project has since been deleted (GetProject returning
-// store.ErrNotFound — the row was removed but the provider record wasn't yet
-// cleaned up) does not fail the whole request: getBrokerProjects must not
-// treat that lookup failure as an error. The provider entry itself is still
-// returned (to a caller who can read it) with no name or git remote, since
-// only the enrichment step — not the entry — is skipped.
+// provider record whose project has since been deleted (omitted from the
+// batched ListProjectSummaries read — the row was removed but the provider
+// record wasn't yet cleaned up) does not fail the whole request:
+// getBrokerProjects must not treat that missing row as an error. The provider
+// entry itself is still returned (to a caller who can read it) with no name or
+// git remote, since only the enrichment step — not the entry — is skipped.
 func TestBrokerAuthz_GetBrokerProjects_ToleratesNotFoundProject(t *testing.T) {
 	// The wrapper is installed before autoProvideBrokerWithProject, whose
 	// project registration emits a mutation audit that reads srv.store
 	// from a goroutine (ptone/scion#3184).
-	srv, s, failing, fault := testServerWithStoreFault(t, getProjectErrWrap(store.ErrNotFound))
+	var missingProjectID atomic.Value
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListProjectSummaries: func(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error) {
+				res, err := inner.ListProjectSummaries(ctx, filter, opts)
+				if err != nil {
+					return nil, err
+				}
+				omit, _ := missingProjectID.Load().(string)
+				if omit == "" {
+					return res, nil
+				}
+				filtered := make([]store.Project, 0, len(res.Items))
+				for _, item := range res.Items {
+					if item.ID != omit {
+						filtered = append(filtered, item)
+					}
+				}
+				res.Items = filtered
+				return res, nil
+			},
+		}
+	})
 	ctx := context.Background()
 
 	owner := &store.User{
@@ -678,44 +696,51 @@ func TestBrokerAuthz_GetBrokerProjects_ToleratesNotFoundProject(t *testing.T) {
 	brokerID, project := autoProvideBrokerWithProject(t, srv, owner,
 		"notfound-project-broker", "StaleProj", "https://github.com/acme/stale-repo.git")
 
-	failing.projectID = project.ID
+	missingProjectID.Store(project.ID)
 	fault.Arm()
 
 	rec := doRequestAsUser(t, srv, owner, http.MethodGet,
 		"/api/v1/runtime-brokers/"+brokerID+"/projects", nil)
 
 	require.Equal(t, http.StatusOK, rec.Code,
-		"a provider record whose project lookup returns not-found must not fail the whole request: %s", rec.Body.String())
+		"a provider record whose project row is missing must not fail the whole request: %s", rec.Body.String())
 
 	// The owner's project-owner role binding is scoped to the project ID
 	// itself (created at registration), independent of the store.Project
 	// record the read filter's authz check would otherwise attach as
 	// OwnerID -- so the entry stays in the list even though its project
-	// lookup failed. What the not-found skip actually buys is narrower:
-	// GetProject's failure never reaches the client as an error (asserted
-	// above via the 200), and the entry it could not enrich carries no name
-	// or git remote, rather than a stale or fabricated one.
+	// row was missing. The missing-row tolerance ensures no error reaches
+	// the client (asserted above via 200), and the entry it could not
+	// enrich carries no name or git remote, rather than a stale or
+	// fabricated one.
 	var resp ListBrokerProjectsResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 	require.Len(t, resp.Projects, 1)
 	assert.Equal(t, project.ID, resp.Projects[0].ProjectID,
 		"the provider entry itself must still be listed; only its project details are unavailable")
 	assert.Empty(t, resp.Projects[0].ProjectName,
-		"a project whose lookup returned not-found must not carry a stale or fabricated name")
+		"a project whose row was missing must not carry a stale or fabricated name")
 	assert.Empty(t, resp.Projects[0].GitRemote,
-		"a project whose lookup returned not-found must not carry a stale or fabricated git remote")
+		"a project whose row was missing must not carry a stale or fabricated git remote")
 	assert.False(t, resp.Projects[0].IsDefault,
-		"a project whose lookup returned not-found cannot be marked as defaulting to this broker")
+		"a project whose row was missing cannot be marked as defaulting to this broker")
 }
 
 // TestBrokerAuthz_GetBrokerProjects_PropagatesOtherProjectErrors is the other
-// side of the same fix: a GetProject failure that is NOT store.ErrNotFound
-// (a genuine store error, e.g. a connection failure) must be reported as an
-// error rather than silently treated the same as a not-found and dropped
-// from the list.
+// side of the same fix: a batched project read failure (a genuine store error,
+// e.g. a connection failure) must be reported as an error rather than silently
+// treated as missing rows and returning an incomplete list.
 func TestBrokerAuthz_GetBrokerProjects_PropagatesOtherProjectErrors(t *testing.T) {
 	// Installed before the audited registration; see the previous test.
-	srv, s, failing, fault := testServerWithStoreFault(t, getProjectErrWrap(errors.New("connection reset by peer")))
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListProjectSummaries: func(context.Context, store.ProjectFilter, store.ListOptions) (*store.ListResult[store.Project], error) {
+				return nil, errors.New("connection reset by peer")
+			},
+		}
+	})
 	ctx := context.Background()
 
 	owner := &store.User{
@@ -729,17 +754,125 @@ func TestBrokerAuthz_GetBrokerProjects_PropagatesOtherProjectErrors(t *testing.T
 	require.NoError(t, s.CreateUser(ctx, owner))
 	ensureHubMembership(ctx, s, owner.ID)
 
-	brokerID, project := autoProvideBrokerWithProject(t, srv, owner,
+	brokerID, _ := autoProvideBrokerWithProject(t, srv, owner,
 		"getproject-error-broker", "ErrProj", "https://github.com/acme/err-repo.git")
 
-	failing.projectID = project.ID
 	fault.Arm()
 
 	rec := doRequestAsUser(t, srv, owner, http.MethodGet,
 		"/api/v1/runtime-brokers/"+brokerID+"/projects", nil)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code,
-		"a genuine store error from GetProject must not be silently swallowed into a 200 with an incomplete list, and must map through writeErrorFromErr's default (unrecognized-error) branch: %s", rec.Body.String())
+		"a genuine store error from ListProjectSummaries must not be silently swallowed into a 200 with an incomplete list, and must map through writeErrorFromErr's default (unrecognized-error) branch: %s", rec.Body.String())
+}
+
+// TestGetBrokerProjects_BatchesProjectReads verifies ptone/scion#7300:
+// GET /api/v1/runtime-brokers/{id}/projects resolves all providing projects in
+// one batched ListProjectSummaries read (zero GetProject calls) while keeping
+// per-project read authorization exact (including owner-based and member-based
+// visibility) and returning the exact project fields.
+func TestGetBrokerProjects_BatchesProjectReads(t *testing.T) {
+	var getProjectCalls, listSummariesCalls atomic.Int64
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+				getProjectCalls.Add(1)
+				return inner.GetProject(ctx, id)
+			},
+			OnListProjectSummaries: func(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error) {
+				listSummariesCalls.Add(1)
+				return inner.ListProjectSummaries(ctx, filter, opts)
+			},
+		}
+	})
+	ctx := context.Background()
+
+	caller := newHubMemberUser(t, s, "broker-batch-caller")
+	otherOwner := newHubMemberUser(t, s, "broker-batch-other")
+	broker := newTestBroker(t, s, "broker-batch-reads")
+
+	// 1. Owned by caller (project-owner role binding).
+	owned := &store.Project{
+		ID:                     tid("broker-batch-owned"),
+		Name:                   "OwnedProj",
+		Slug:                   "broker-batch-owned",
+		GitRemote:              "https://github.com/acme/owned.git",
+		OwnerID:                caller.ID,
+		DefaultRuntimeBrokerID: broker.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, owned))
+	srv.createProjectMembersGroup(ctx, owned)
+	msgAuthzAddProjectMember(t, s, caller.ID, owned.ID, owned.Slug, store.GroupMemberRoleOwner)
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: owned.ID, BrokerID: broker.ID, BrokerName: broker.Name,
+		LocalPath: "/tmp/owned", Status: store.BrokerStatusOnline,
+	}))
+
+	// 2. Owned by someone else, caller is a project member.
+	memberProj := &store.Project{
+		ID:        tid("broker-batch-member"),
+		Name:      "MemberProj",
+		Slug:      "broker-batch-member",
+		GitRemote: "https://github.com/acme/member.git",
+		OwnerID:   otherOwner.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, memberProj))
+	srv.createProjectMembersGroup(ctx, memberProj)
+	msgAuthzAddProjectMember(t, s, caller.ID, memberProj.ID, memberProj.Slug, store.GroupMemberRoleMember)
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: memberProj.ID, BrokerID: broker.ID, BrokerName: broker.Name,
+		LocalPath: "/tmp/member", Status: store.BrokerStatusOnline,
+	}))
+
+	// 3. Owned by someone else, caller has no access.
+	hidden := &store.Project{
+		ID:        tid("broker-batch-hidden"),
+		Name:      "HiddenProj",
+		Slug:      "broker-batch-hidden",
+		GitRemote: "https://github.com/acme/hidden.git",
+		OwnerID:   otherOwner.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, hidden))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: hidden.ID, BrokerID: broker.ID, BrokerName: broker.Name,
+		LocalPath: "/tmp/hidden", Status: store.BrokerStatusOnline,
+	}))
+
+	fault.Arm()
+	rec := doRequestAsUser(t, srv, caller, http.MethodGet,
+		"/api/v1/runtime-brokers/"+broker.ID+"/projects", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	assert.Equal(t, int64(0), getProjectCalls.Load(), "must not call GetProject per providing project")
+	assert.Equal(t, int64(1), listSummariesCalls.Load(), "must resolve providing projects in one batched ListProjectSummaries call")
+
+	assert.NotContains(t, rec.Body.String(), hidden.ID)
+	assert.NotContains(t, rec.Body.String(), "HiddenProj")
+	assert.NotContains(t, rec.Body.String(), "hidden.git")
+
+	var resp ListBrokerProjectsResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+	require.Len(t, resp.Projects, 2)
+	byID := make(map[string]BrokerProjectInfo, len(resp.Projects))
+	for _, p := range resp.Projects {
+		byID[p.ProjectID] = p
+	}
+	assert.Equal(t, BrokerProjectInfo{
+		ProjectID:   owned.ID,
+		ProjectName: "OwnedProj",
+		GitRemote:   "https://github.com/acme/owned.git",
+		LocalPath:   "/tmp/owned",
+		IsDefault:   true,
+	}, byID[owned.ID])
+	assert.Equal(t, BrokerProjectInfo{
+		ProjectID:   memberProj.ID,
+		ProjectName: "MemberProj",
+		GitRemote:   "https://github.com/acme/member.git",
+		LocalPath:   "/tmp/member",
+		IsDefault:   false,
+	}, byID[memberProj.ID])
 }
 
 // TestBrokerHeartbeat_NoRuntimeGuessPersisted verifies that a heartbeat no

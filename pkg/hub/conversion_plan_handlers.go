@@ -212,18 +212,16 @@ func (s *Server) conversionPlanProjects(ctx context.Context, identity Identity, 
 	if len(providers) == 0 {
 		return out, nil
 	}
-	projects := make([]*store.Project, len(providers))
+	projectsByID, err := s.loadProviderProjects(ctx, providers)
+	if err != nil {
+		return out, err
+	}
 	resources := make([]Resource, len(providers))
 	for i, p := range providers {
-		project, err := s.store.GetProject(ctx, p.ProjectID)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			resources[i] = Resource{Type: permissions.ResourceProject, ID: p.ProjectID}
-		case err != nil:
-			return out, err
-		default:
-			projects[i] = project
+		if project := projectsByID[p.ProjectID]; project != nil {
 			resources[i] = projectResource(project)
+		} else {
+			resources[i] = Resource{Type: permissions.ResourceProject, ID: p.ProjectID}
 		}
 	}
 	allowed, err := s.authzService.AuthorizeReadBatch(ctx, identity, resources)
@@ -236,7 +234,7 @@ func (s *Server) conversionPlanProjects(ctx context.Context, identity Identity, 
 			continue
 		}
 		entry := api.ConversionPlanProject{ID: p.ProjectID}
-		if project := projects[i]; project != nil {
+		if project := projectsByID[p.ProjectID]; project != nil {
 			entry.Name = project.Name
 			settings := projectSettingsFromAnnotations(project)
 			if settings.ActiveProfile != nil && *settings.ActiveProfile != "" {

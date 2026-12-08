@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -40,6 +41,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerconvert"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -636,5 +638,149 @@ func TestConversionPlanGet_CapacityRealInputs(t *testing.T) {
 			{Instance: "docker-a", MaxAgents: 2}, {Instance: "k8s-a", MaxAgents: 1}, {Instance: "k8s-batch-a", MaxAgents: 1},
 		}, resp.Capacity.Allocations)
 		assert.Contains(t, strings.Join(resp.Capacity.Flags, "\n"), "active_above_allocation: 3 active reservations")
+	})
+}
+
+// TestConversionPlanGet_BatchesProjectReads verifies ptone/scion#7300:
+// GET /api/v1/runtime-brokers/{id}/conversion-plan resolves all providing
+// projects in one batched ListProjectSummaries read (zero GetProject calls),
+// preserves per-project read authorization (owner-based and member-based),
+// tolerates a missing project row, and fails closed on a store error.
+func TestConversionPlanGet_BatchesProjectReads(t *testing.T) {
+	var getProjectCalls, listSummariesCalls atomic.Int64
+	var omitProjectID atomic.Value
+	var injectSummariesErr atomic.Bool
+
+	var fault *storeFaultSwitch
+	f := newFlatHubFixture(t, flatHubOpts{
+		experimentOn: true,
+		linkFlat:     true,
+		storeWrap: func(inner store.Store, sw *storeFaultSwitch) store.Store {
+			fault = sw
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: sw,
+				OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+					getProjectCalls.Add(1)
+					return inner.GetProject(ctx, id)
+				},
+				OnListProjectSummaries: func(ctx context.Context, filter store.ProjectFilter, opts store.ListOptions) (*store.ListResult[store.Project], error) {
+					listSummariesCalls.Add(1)
+					if injectSummariesErr.Load() {
+						return nil, errors.New("connection reset by peer")
+					}
+					res, err := inner.ListProjectSummaries(ctx, filter, opts)
+					if err != nil {
+						return nil, err
+					}
+					omit, _ := omitProjectID.Load().(string)
+					if omit == "" {
+						return res, nil
+					}
+					filtered := make([]store.Project, 0, len(res.Items))
+					for _, item := range res.Items {
+						if item.ID != omit {
+							filtered = append(filtered, item)
+						}
+					}
+					res.Items = filtered
+					return res, nil
+				},
+			}
+		},
+	})
+	ctx := context.Background()
+	sendAsBroker(t, f.srv, f.legacy.ID, planBeat(samplePlan("a")))
+
+	user := newHubMemberUser(t, f.s, "plan-batch-user")
+
+	// 1. Owned by user (project-owner role binding).
+	owned := &store.Project{
+		ID:          tid("plan-batch-owned"),
+		Name:        "PlanOwnedProj",
+		Slug:        "plan-batch-owned",
+		OwnerID:     user.ID,
+		Annotations: map[string]string{projectSettingActiveProfile: "local"},
+	}
+	require.NoError(t, f.s.CreateProject(ctx, owned))
+	f.srv.createProjectMembersGroup(ctx, owned)
+	msgAuthzAddProjectMember(t, f.s, user.ID, owned.ID, owned.Slug, store.GroupMemberRoleOwner)
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: owned.ID, BrokerID: f.legacy.ID, BrokerName: f.legacy.Name,
+		LocalPath: fixtureProviderCheckout(t), Status: store.BrokerStatusOnline,
+	}))
+
+	// 2. Member project (owned by someone else, user is a member).
+	memberProj := &store.Project{
+		ID:          tid("plan-batch-member"),
+		Name:        "PlanMemberProj",
+		Slug:        "plan-batch-member",
+		Annotations: map[string]string{projectSettingActiveProfile: "k8s"},
+	}
+	require.NoError(t, f.s.CreateProject(ctx, memberProj))
+	f.srv.createProjectMembersGroup(ctx, memberProj)
+	msgAuthzAddProjectMember(t, f.s, user.ID, memberProj.ID, memberProj.Slug, store.GroupMemberRoleMember)
+	require.NoError(t, f.s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: memberProj.ID, BrokerID: f.legacy.ID, BrokerName: f.legacy.Name,
+		LocalPath: fixtureProviderCheckout(t), Status: store.BrokerStatusOnline,
+	}))
+
+	// 3. f.project is already provided by f.legacy and is hidden from user.
+	path := "/api/v1/runtime-brokers/" + f.legacy.ID + "/conversion-plan"
+	fault.Arm()
+
+	t.Run("single batched read with exact per-project authz", func(t *testing.T) {
+		getProjectCalls.Store(0)
+		listSummariesCalls.Store(0)
+
+		rec := doRequestAsUser(t, f.srv, user, http.MethodGet, path, nil)
+		resp := decodePlanResponse(t, rec)
+
+		assert.Equal(t, int64(0), getProjectCalls.Load(), "must not call GetProject per providing project")
+		assert.Equal(t, int64(1), listSummariesCalls.Load(), "must resolve providing projects in one batched ListProjectSummaries call")
+
+		require.Len(t, resp.Projects.Items, 2)
+		assert.Equal(t, 1, resp.Projects.HiddenCount)
+		byID := make(map[string]api.ConversionPlanProject, len(resp.Projects.Items))
+		for _, item := range resp.Projects.Items {
+			byID[item.ID] = item
+		}
+		assert.Equal(t, "PlanOwnedProj", byID[owned.ID].Name)
+		require.NotNil(t, byID[owned.ID].ActiveProfile)
+		assert.Equal(t, api.ConversionPlanProfileRef{Profile: "local", Mapping: "mapped", Instance: "docker-a"}, *byID[owned.ID].ActiveProfile)
+		assert.Equal(t, "PlanMemberProj", byID[memberProj.ID].Name)
+		require.NotNil(t, byID[memberProj.ID].ActiveProfile)
+		assert.Equal(t, api.ConversionPlanProfileRef{Profile: "k8s", Mapping: "mapped", Instance: "k8s-a"}, *byID[memberProj.ID].ActiveProfile)
+
+		body := rec.Body.String()
+		assert.NotContains(t, body, f.project.ID)
+		assert.NotContains(t, body, f.project.Name)
+	})
+
+	t.Run("missing project row tolerated", func(t *testing.T) {
+		omitProjectID.Store(owned.ID)
+		defer omitProjectID.Store("")
+
+		// Admin can read every project ID even when the project row is missing;
+		// the entry is returned unenriched rather than failing the request.
+		rec := doRequest(t, f.srv, http.MethodGet, path, nil)
+		resp := decodePlanResponse(t, rec)
+		byID := make(map[string]api.ConversionPlanProject, len(resp.Projects.Items))
+		for _, item := range resp.Projects.Items {
+			byID[item.ID] = item
+		}
+		entry, ok := byID[owned.ID]
+		require.True(t, ok, "missing project row should still be listed for an authorized caller")
+		assert.Empty(t, entry.Name)
+		assert.Nil(t, entry.ActiveProfile)
+	})
+
+	t.Run("store error fails closed", func(t *testing.T) {
+		injectSummariesErr.Store(true)
+		defer injectSummariesErr.Store(false)
+
+		rec := doRequest(t, f.srv, http.MethodGet, path, nil)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "docker-a", "no partial plan is served on store error")
 	})
 }
