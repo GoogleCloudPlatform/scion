@@ -245,9 +245,8 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 			s.messageLog.Warn("wake: refused, GCP identity assignment is not admissible",
 				"agent_id", agent.ID, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
 			if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
-				Phase:      string(state.PhaseError),
-				Message:    refusal.Message,
-				StartWrite: true,
+				Phase:   string(state.PhaseError),
+				Message: refusal.Message,
 			}); uerr != nil {
 				s.messageLog.Warn("wake: failed to record GCP identity refusal on agent",
 					"agent_id", agent.ID, "error", uerr)
