@@ -182,6 +182,11 @@ var errAgentCredentialNotFound = errors.New("agent credential not found")
 // errAgentCredentialEmptyJTI is returned when an agent token carries no JTI.
 var errAgentCredentialEmptyJTI = errors.New("agent token has no jti")
 
+// errAgentCredentialSubjectMismatch is returned by
+// evaluateAgentCredentialStatus when the recorded credential belongs to a
+// different agent than the token's subject (or either agent ID is empty).
+var errAgentCredentialSubjectMismatch = errors.New("agent credential subject mismatch")
+
 // errAgentCredentialMissing is returned by evaluateAgentCredentialStatus when
 // the credential store reports success but returns no credential record.
 // Callers treat it like any other store failure (retryable, not
@@ -193,12 +198,16 @@ var errAgentCredentialMissing = errors.New("credential store returned no credent
 var errAgentCredentialStoreUnavailable = errors.New("agent credential store not configured")
 
 // evaluateAgentCredentialStatus performs the credential-status lookup that
-// agent-token authentication requires: given the JTI carried by a validated
-// agent token, it looks up the corresponding credential record in credStore
-// and classifies the result. The result is one of five outcomes:
+// agent-token authentication requires: given the JTI and subject (agentID)
+// carried by a validated agent token, it looks up the corresponding credential
+// record in credStore and classifies the result. The result is one of six
+// outcomes:
 //
 //   - Empty JTI: nil credential and errAgentCredentialEmptyJTI.
-//   - Found and active: the credential is returned with a nil error.
+//   - Found and active with matching AgentID: the credential is returned with
+//     a nil error.
+//   - Found, but agentID is empty or does not match cred.AgentID: a nil
+//     credential and errAgentCredentialSubjectMismatch (test with errors.Is).
 //   - Found and revoked: a nil credential and errAgentCredentialRevoked (test
 //     with errors.Is).
 //   - Not found (store.ErrNotFound): a nil credential and
@@ -210,7 +219,7 @@ var errAgentCredentialStoreUnavailable = errors.New("agent credential store not 
 // A nil credential with a nil store error is classified as a store failure
 // and reported as errAgentCredentialMissing, so it follows the same
 // retryable path as any other store error.
-func evaluateAgentCredentialStatus(ctx context.Context, credStore store.AgentCredentialStore, jti string) (*store.AgentCredential, error) {
+func evaluateAgentCredentialStatus(ctx context.Context, credStore store.AgentCredentialStore, jti, agentID string) (*store.AgentCredential, error) {
 	if jti == "" {
 		return nil, errAgentCredentialEmptyJTI
 	}
@@ -222,6 +231,9 @@ func evaluateAgentCredentialStatus(ctx context.Context, credStore store.AgentCre
 	case err == nil:
 		if cred == nil {
 			return nil, errAgentCredentialMissing
+		}
+		if agentID == "" || cred.AgentID != agentID {
+			return nil, errAgentCredentialSubjectMismatch
 		}
 		if cred.RevokedAt != nil {
 			return nil, errAgentCredentialRevoked

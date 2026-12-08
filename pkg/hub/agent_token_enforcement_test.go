@@ -289,6 +289,67 @@ func TestAgentAuthMiddleware_CredentialAndJTIEnforcement(t *testing.T) {
 
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 	})
+
+	t.Run("recorded credential belonging to different agent rejected with subject_mismatch cause", func(t *testing.T) {
+		credStore := newMemAgentCredentialStore()
+		logs := &refusalLogCapture{}
+		mw := UnifiedAuthMiddleware(AuthConfig{
+			AgentTokenSvc:   svc,
+			CredentialStore: credStore,
+			Logger:          slog.New(logs),
+		})(okHandler)
+
+		tok, cred, err := svc.SignAgentToken(AgentTokenGrant{
+			AgentID:   "agent-a",
+			ProjectID: "proj-1",
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, "")
+		require.NoError(t, err)
+		// Record the JTI under a different agent ID.
+		cred.AgentID = "agent-b"
+		require.NoError(t, credStore.CreateAgentCredential(context.Background(), cred))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-a", nil)
+		req.Header.Set("X-Scion-Agent-Token", tok)
+		rec := httptest.NewRecorder()
+		mw.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		assert.Equal(t, agentTokenRefusedBody, rec.Body.String())
+		assert.Equal(t, []string{agentTokenCauseSubjectMismatch}, logs.recordedCauses())
+
+		stored, err := credStore.GetAgentCredentialByJTIHash(context.Background(), cred.TokenJTIHash)
+		require.NoError(t, err)
+		assert.Nil(t, stored.LastSeenAt, "mismatch must not update last_seen_at on the other agent's credential")
+	})
+
+	t.Run("recorded credential with empty agent ID rejected with subject_mismatch cause", func(t *testing.T) {
+		credStore := newMemAgentCredentialStore()
+		logs := &refusalLogCapture{}
+		mw := UnifiedAuthMiddleware(AuthConfig{
+			AgentTokenSvc:   svc,
+			CredentialStore: credStore,
+			Logger:          slog.New(logs),
+		})(okHandler)
+
+		tok, cred, err := svc.SignAgentToken(AgentTokenGrant{
+			AgentID:   "agent-a",
+			ProjectID: "proj-1",
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, "")
+		require.NoError(t, err)
+		cred.AgentID = ""
+		require.NoError(t, credStore.CreateAgentCredential(context.Background(), cred))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-a", nil)
+		req.Header.Set("X-Scion-Agent-Token", tok)
+		rec := httptest.NewRecorder()
+		mw.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		assert.Equal(t, agentTokenRefusedBody, rec.Body.String())
+		assert.Equal(t, []string{agentTokenCauseSubjectMismatch}, logs.recordedCauses())
+	})
 }
 
 type fixedErrAgentCredentialStore struct {

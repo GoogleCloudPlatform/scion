@@ -131,6 +131,8 @@ func (s *Server) conduitAgentRefreshCheck(ctx context.Context, p relay.Principal
 		return refuse("credential_unrecorded")
 	case agentTokenMissingJTI:
 		return refuse("credential_missing_jti")
+	case agentTokenSubjectMismatch:
+		return refuse("credential_subject_mismatch")
 	case agentTokenHeld:
 		return refuse("held")
 	case agentTokenInvalidSubject:

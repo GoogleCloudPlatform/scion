@@ -7418,7 +7418,7 @@ func (s *Server) handleAgentTokenRefresh(w http.ResponseWriter, r *http.Request,
 	// recorded credential, including on refresh. Always re-evaluate the
 	// presented token's credential status against the store.
 	oldCredentialID := GetAgentCredentialIDFromContext(r.Context())
-	cred, credErr := evaluateAgentCredentialStatus(r.Context(), s.store, agentIdent.TokenID())
+	cred, credErr := evaluateAgentCredentialStatus(r.Context(), s.store, agentIdent.TokenID(), agentIdent.ID())
 	switch {
 	case errors.Is(credErr, errAgentCredentialRevoked):
 		refuseAgentToken(r.Context(), w, s.authConfig.Logger, agentTokenCauseRefreshRevoked, "agent_id", id)
@@ -7428,6 +7428,9 @@ func (s *Server) handleAgentTokenRefresh(w http.ResponseWriter, r *http.Request,
 		return
 	case errors.Is(credErr, errAgentCredentialEmptyJTI):
 		refuseAgentToken(r.Context(), w, s.authConfig.Logger, agentTokenCauseRefreshMissingJTI, "agent_id", id)
+		return
+	case errors.Is(credErr, errAgentCredentialSubjectMismatch):
+		refuseAgentToken(r.Context(), w, s.authConfig.Logger, agentTokenCauseRefreshSubjectMismatch, "agent_id", id)
 		return
 	case credErr != nil:
 		slog.Error("Token refresh: credential status lookup failed",
