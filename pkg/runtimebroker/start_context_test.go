@@ -1060,3 +1060,196 @@ func TestBuildStartContext_EnvClassificationsCarried(t *testing.T) {
 		}
 	})
 }
+
+// =============================================================================
+// Over-classification delivery guard tests (ptone/scion#1352, P3b prerequisite)
+//
+// Why these tests exist (do NOT delete as redundant):
+// In P3b, any variable classified EnvKindSecretInjected (or any non-plain kind)
+// is stripped from the plain --env delivery path. Because no secret channel
+// delivers plain operational variables like SCION_MODEL or SCION_WORKSPACE_MODE,
+// over-classifying them as EnvKindSecretInjected silently drops them from the
+// container environment.
+//
+// Tests that only assert "every key has some classification" stay green under
+// over-classification. These tests project buildStartContext's output through
+// the plain-env delivery channel and assert that required plain variables are
+// actually present in the delivered container env, failing for the delivery
+// reason (variable absent/dropped) if a classification site is mutated from
+// EnvKindPlain to EnvKindSecretInjected.
+// =============================================================================
+
+// deliverPlainEnvForBroker models the P3b plain --env delivery channel over
+// buildStartContext's (Opts.Env, EnvClassifications) output: when
+// EnvClassifications is nil (old hub), every key passes through; when non-nil,
+// only keys explicitly classified EnvKindPlain are delivered on --env, while
+// EnvKindSecretInjected / EnvKindSecretFetchable / unclassified keys are
+// stripped from plain env delivery.
+func deliverPlainEnvForBroker(env map[string]string, classifications map[string]api.EnvKind) map[string]string {
+	delivered := make(map[string]string, len(env))
+	if classifications == nil {
+		for k, v := range env {
+			delivered[k] = v
+		}
+		return delivered
+	}
+	for k, v := range env {
+		if kind, ok := api.ClassifyEnvKey(classifications, k); ok && kind == api.EnvKindPlain {
+			delivered[k] = v
+		}
+	}
+	return delivered
+}
+
+// TestBuildStartContext_PlainEnvDeliveryRejectsOverClassification verifies that
+// buildStartContext delivers known-plain, known-required variables (SCION_MODEL
+// from hub ResolvedEnv and Config.Env, plus broker-written operational keys
+// such as SCION_WORKSPACE_MODE, SCION_AGENT_ID, and SCION_METADATA_MODE) on
+// the plain --env delivery path while stripping EnvKindSecretInjected keys.
+//
+// Mutating any of those plain classification sites (e.g. Config.Env at
+// start_context.go or SCION_WORKSPACE_MODE) from EnvKindPlain to
+// EnvKindSecretInjected causes the variable to be dropped from delivered,
+// failing this test for the delivery reason.
+func TestBuildStartContext_PlainEnvDeliveryRejectsOverClassification(t *testing.T) {
+	t.Run("hub-sent and broker-written plain vars survive plain-env delivery while secret-injected keys are stripped", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.StateDir = t.TempDir()
+		cfg.BrokerName = "test-broker"
+		cfg.BrokerID = "broker-123"
+		srv := newTestServerForStartContext(t, cfg)
+
+		r := httptest.NewRequest("POST", "/api/v1/agents", nil)
+		sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name:    "agent-plain-delivery",
+			AgentID: "agent-id-1",
+			Slug:    "agent-plain-delivery",
+			ResolvedEnv: map[string]string{
+				"SCION_MODEL":  "claude-4",
+				"GITHUB_TOKEN": "FAKE-APP-TOKEN-not-a-real-credential",
+			},
+			EnvClassifications: map[string]api.EnvKind{
+				"SCION_MODEL":  api.EnvKindPlain,
+				"GITHUB_TOKEN": api.EnvKindSecretInjected,
+			},
+			HTTPRequest: r,
+			Operation:   opCreate,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		delivered := deliverPlainEnvForBroker(sc.Opts.Env, sc.EnvClassifications)
+
+		requiredPlain := map[string]string{
+			"SCION_MODEL":          "claude-4",
+			"SCION_AGENT_ID":       "agent-id-1",
+			"SCION_AGENT_SLUG":     "agent-plain-delivery",
+			"SCION_BROKER_NAME":    "test-broker",
+			"SCION_BROKER_ID":      "broker-123",
+			"SCION_WORKSPACE_MODE": string(store.SharingModeSharedPlain),
+			"SCION_METADATA_MODE":  store.GCPMetadataModeBlock,
+		}
+		for k, want := range requiredPlain {
+			got, ok := delivered[k]
+			if !ok {
+				t.Errorf("%s absent from delivered plain env (kind=%q) — over-classification strips it from --env and drops it when no secret channel delivers it",
+					k, sc.EnvClassifications[k])
+				continue
+			}
+			if got != want {
+				t.Errorf("delivered[%q] = %q, want %q", k, got, want)
+			}
+		}
+
+		if _, ok := delivered["GITHUB_TOKEN"]; ok {
+			t.Error("EnvKindSecretInjected GITHUB_TOKEN must be stripped from plain-env delivery")
+		}
+	})
+
+	t.Run("Config.Env SCION_MODEL survives plain-env delivery", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.StateDir = t.TempDir()
+		srv := newTestServerForStartContext(t, cfg)
+
+		r := httptest.NewRequest("POST", "/api/v1/agents", nil)
+		sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name: "agent-config-env-model",
+			Config: &CreateAgentConfig{
+				Env: []string{"SCION_MODEL=claude-4"},
+			},
+			EnvClassifications: map[string]api.EnvKind{},
+			HTTPRequest:        r,
+			Operation:          opCreate,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		delivered := deliverPlainEnvForBroker(sc.Opts.Env, sc.EnvClassifications)
+		got, ok := delivered["SCION_MODEL"]
+		if !ok {
+			t.Fatalf("SCION_MODEL (from Config.Env) absent from delivered plain env (kind=%q) — over-classification drops it from --env",
+				sc.EnvClassifications["SCION_MODEL"])
+		}
+		if got != "claude-4" {
+			t.Errorf("delivered[SCION_MODEL] = %q, want %q", got, "claude-4")
+		}
+	})
+
+	t.Run("over-classified hub SCION_MODEL is dropped from plain-env delivery", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.StateDir = t.TempDir()
+		srv := newTestServerForStartContext(t, cfg)
+
+		r := httptest.NewRequest("POST", "/api/v1/agents", nil)
+		sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name: "agent-overclassified-model",
+			ResolvedEnv: map[string]string{
+				"SCION_MODEL": "claude-4",
+			},
+			EnvClassifications: map[string]api.EnvKind{
+				"SCION_MODEL": api.EnvKindSecretInjected,
+			},
+			HTTPRequest: r,
+			Operation:   opCreate,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		delivered := deliverPlainEnvForBroker(sc.Opts.Env, sc.EnvClassifications)
+		if _, ok := delivered["SCION_MODEL"]; ok {
+			t.Error("expected over-classified SCION_MODEL (EnvKindSecretInjected) to be stripped from plain-env delivery")
+		}
+	})
+
+	t.Run("nil classifications (old hub) still delivers SCION_MODEL and broker keys", func(t *testing.T) {
+		cfg := DefaultServerConfig()
+		cfg.StateDir = t.TempDir()
+		srv := newTestServerForStartContext(t, cfg)
+
+		r := httptest.NewRequest("POST", "/api/v1/agents", nil)
+		sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+			Name: "agent-nil-cls-delivery",
+			ResolvedEnv: map[string]string{
+				"SCION_MODEL": "claude-4",
+			},
+			// EnvClassifications intentionally nil (old hub).
+			HTTPRequest: r,
+			Operation:   opCreate,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		delivered := deliverPlainEnvForBroker(sc.Opts.Env, sc.EnvClassifications)
+		if got, ok := delivered["SCION_MODEL"]; !ok || got != "claude-4" {
+			t.Errorf("nil-classification fallback: delivered[SCION_MODEL] = (%q, %v), want (%q, true)", got, ok, "claude-4")
+		}
+		if got, ok := delivered["SCION_WORKSPACE_MODE"]; !ok || got != string(store.SharingModeSharedPlain) {
+			t.Errorf("nil-classification fallback: delivered[SCION_WORKSPACE_MODE] = (%q, %v), want (%q, true)",
+				got, ok, string(store.SharingModeSharedPlain))
+		}
+	})
+}
