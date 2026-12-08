@@ -162,7 +162,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 			run: func(t *testing.T, srv *Server, s store.Store) string {
 				tmpl := seedCommittedTemplate(t, srv, "tpl-sync", store.TemplateScopeGlobal, "", oldFiles)
 				dir := writeTemplateDir(t, t.TempDir(), "tpl-sync", map[string]string{"scion-agent.yaml": commitCfgBoth})
-				if _, err := srv.syncExistingTemplate(ctx, tmpl, dir, false); err != nil {
+				if _, _, err := srv.syncExistingTemplate(ctx, tmpl, dir, false); err != nil {
 					t.Fatal(err)
 				}
 				return tmpl.ID

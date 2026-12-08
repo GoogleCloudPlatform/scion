@@ -372,7 +372,7 @@ func TestSyncExistingTemplate_ForceReconcilesStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changed, err := srv.syncExistingTemplate(ctx, existing, templateDir, true)
+	changed, _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true)
 	if err != nil {
 		t.Fatalf("syncExistingTemplate failed: %v", err)
 	}
@@ -453,7 +453,7 @@ func TestSyncExistingTemplate_ForceWithoutChangesStillReuploads(t *testing.T) {
 	}
 	delete(stor.objects, blobPath)
 
-	if _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true); err != nil {
+	if _, _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true); err != nil {
 		t.Fatalf("syncExistingTemplate failed: %v", err)
 	}
 
@@ -497,7 +497,7 @@ func TestSyncExistingTemplate_ActivatesPendingRecord(t *testing.T) {
 	}
 
 	// A forced re-sync re-uploads and should activate the record.
-	if _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true); err != nil {
+	if _, _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true); err != nil {
 		t.Fatalf("syncExistingTemplate failed: %v", err)
 	}
 
@@ -544,7 +544,7 @@ func TestSyncExistingTemplate_PopulatesNewHashForLaterAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true); err != nil {
+	if _, _, err := srv.syncExistingTemplate(ctx, existing, templateDir, true); err != nil {
 		t.Fatalf("sync (force) failed: %v", err)
 	}
 
@@ -595,7 +595,7 @@ func TestSyncExistingTemplate_PreservesMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed, err := srv.syncExistingTemplate(ctx, existing, templateDir, false)
+	changed, _, err := srv.syncExistingTemplate(ctx, existing, templateDir, false)
 	if err != nil {
 		t.Fatalf("sync failed: %v", err)
 	}

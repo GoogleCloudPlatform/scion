@@ -118,7 +118,7 @@ func (s *Server) BootstrapTemplatesFromDir(ctx context.Context, templatesDir str
 			}
 			// Existing template — check if local files have changed
 			oldHash := existing.ContentHash
-			changed, newHash, err := s.templateStore().Bootstrap(ctx, existing.Name, templatePath, existing.Scope, existing.ScopeID, "", false)
+			changed, newHash, err := s.syncExistingTemplate(ctx, existing, templatePath, false)
 			if err != nil {
 				s.templateLog.Warn("template bootstrap: failed to sync template, skipping",
 					"template", name, "error", err)
@@ -156,17 +156,16 @@ func (s *Server) BootstrapTemplatesFromDir(ctx context.Context, templatesDir str
 // reconciles the storage backend by deleting any objects under the template's
 // storage prefix that are not in the new manifest. When force is false (e.g.
 // the periodic bootstrap-from-disk path on hub start), it short-circuits if
-// the aggregate content hash already matches what is stored. The bool return
-// reports whether the resulting ContentHash differed from what was previously
-// stored.
+// the aggregate content hash already matches what is stored. Returns whether
+// the resulting ContentHash differed from what was previously stored and the
+// resulting content hash.
 //
 // This now delegates to the shared ResourceStore (§7.3); the template-specific
 // behavior (the commit through commitTemplateFiles, re-derivation of an
 // unchanged template, bundled harness-config import) lives in
 // templatePersistence.
-func (s *Server) syncExistingTemplate(ctx context.Context, existing *store.Template, templatePath string, force bool) (bool, error) {
-	changed, _, err := s.templateStore().Bootstrap(ctx, existing.Name, templatePath, existing.Scope, existing.ScopeID, "", force)
-	return changed, err
+func (s *Server) syncExistingTemplate(ctx context.Context, existing *store.Template, templatePath string, force bool) (bool, string, error) {
+	return s.templateStore().Bootstrap(ctx, existing.Name, templatePath, existing.Scope, existing.ScopeID, "", force)
 }
 
 // bootstrapSingleTemplate imports one local template directory into the
