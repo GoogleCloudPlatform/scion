@@ -358,6 +358,12 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	// SkipContainerStatusIfDeleteHeld only extends the store's delete guard
 	// to ContainerStatus (ptone/scion#3886); on its own it writes nothing.
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{SkipContainerStatusIfDeleteHeld: true}), "an update with only SkipContainerStatusIfDeleteHeld is empty")
+	// ContainerStatusIf and RuntimeStateIf only condition ContainerStatus /
+	// RuntimeState writes on the locked row (ptone/scion#11401); on their own
+	// they write nothing.
+	emptyStr := ""
+	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{ContainerStatusIf: &emptyStr}), "an update with only ContainerStatusIf is empty")
+	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{RuntimeStateIf: &emptyStr}), "an update with only RuntimeStateIf is empty")
 
 	// statusUpdatePreconditionFields are AgentStatusUpdate fields that only
 	// condition the write and so do not make an update non-empty.
@@ -368,6 +374,7 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	// nothing on its own.
 	statusUpdatePreconditionFields := map[string]bool{"IfPhase": true, "IfNotTerminalPhase": true, "IfRunID": true, "IfIdleSuspendCommit": true, "IfIdleSuspendRecover": true,
 		"IfNoStartClaim": true, "IfNoActiveIdleClaim": true, "IfAutoWakeReason": true, "StartWrite": true, "SkipContainerStatusIfDeleteHeld": true, "GuardReincarnation": true,
+		"ContainerStatusIf": true, "RuntimeStateIf": true,
 		"ReportSource": true, "ReportRunID": true, "ReportAgentToken": true, "Restore": true, "Result": true,
 		"SuspendReason": true, "RetainedActivity": true, "BackgroundLivenessCaps": true, "PreserveLastSeen": true}
 

@@ -2561,8 +2561,11 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// itself invalidates an in-flight idle-suspend claim so a concurrent idle
 	// worker can never overwrite a user lifecycle action with suspended(idle).
 	// Container and runtime reports (isAgentReport) always preserve the claim.
+	containerStatusApplies := su.ContainerStatus != "" &&
+		(su.ContainerStatusIf == nil || current.ContainerStatus == *su.ContainerStatusIf)
+
 	if !isAgentReport(su) && su.IfIdleSuspendCommit == nil &&
-		(su.Phase != "" || su.ContainerStatus == store.ContainerStatusStopQueued || su.SuspendReason != "") {
+		(su.Phase != "" || (containerStatusApplies && su.ContainerStatus == store.ContainerStatusStopQueued) || su.SuspendReason != "") {
 		upd.ClearIdleSuspendClaimUntil()
 		upd.ClearAutoSuspendClaimReason()
 	}
@@ -2598,7 +2601,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.SetConnectionState(su.ConnectionState)
 	}
 	if su.ContainerStatus != "" {
-		upd.SetContainerStatus(su.ContainerStatus)
+		if containerStatusApplies {
+			upd.SetContainerStatus(su.ContainerStatus)
+		}
 	} else if containerStatusOutlived(current.Phase, su.Phase, current.ContainerStatus) {
 		upd.SetContainerStatus("")
 	} else if su.StartWrite && su.Phase == string(state.PhaseRunning) && current.ContainerStatus == "created" {
@@ -2611,7 +2616,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.SetExitReason(su.ExitReason)
 	}
 	if su.RuntimeState != "" {
-		upd.SetRuntimeState(su.RuntimeState)
+		if su.RuntimeStateIf == nil || current.RuntimeState == *su.RuntimeStateIf {
+			upd.SetRuntimeState(su.RuntimeState)
+		}
 	}
 	if su.TaskSummary != "" {
 		upd.SetTaskSummary(su.TaskSummary)

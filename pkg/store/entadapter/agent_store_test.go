@@ -2242,6 +2242,79 @@ func TestUpdateAgentStatus_ClearMessageIf(t *testing.T) {
 	assert.Equal(t, "newer", got.Message)
 }
 
+func TestUpdateAgentStatus_ContainerStatusIfAndRuntimeStateIf(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	a := makeAgent(projectID, "conditional-echo-fields")
+	require.NoError(t, s.CreateAgent(ctx, a))
+
+	strPtr := func(v string) *string { return &v }
+
+	// Initial empty values: matching "" pointer applies both fields.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 1 hour",
+		ContainerStatusIf: strPtr(""),
+		RuntimeState:      "container:old",
+		RuntimeStateIf:    strPtr(""),
+	}))
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 1 hour", got.ContainerStatus)
+	assert.Equal(t, "container:old", got.RuntimeState)
+
+	// Mismatched "" pointer preserves existing non-empty values.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 1 second",
+		ContainerStatusIf: strPtr(""),
+		RuntimeState:      "container:new",
+		RuntimeStateIf:    strPtr(""),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 1 hour", got.ContainerStatus)
+	assert.Equal(t, "container:old", got.RuntimeState)
+
+	// Partial match: matching ContainerStatusIf applies ContainerStatus while
+	// mismatched RuntimeStateIf preserves RuntimeState (and ClearMessageIf still works).
+	const notice = "migrating"
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Message: notice}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 2 seconds",
+		ContainerStatusIf: strPtr("Up 1 hour"),
+		RuntimeState:      "container:new",
+		RuntimeStateIf:    strPtr("container:wrong"),
+		ClearMessageIf:    notice,
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 2 seconds", got.ContainerStatus)
+	assert.Equal(t, "container:old", got.RuntimeState)
+	assert.Empty(t, got.Message)
+
+	// Reverse partial match: mismatched ContainerStatusIf preserves ContainerStatus
+	// while matching RuntimeStateIf applies RuntimeState.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 9 seconds",
+		ContainerStatusIf: strPtr("Up 1 hour"),
+		RuntimeState:      "container:new",
+		RuntimeStateIf:    strPtr("container:old"),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 2 seconds", got.ContainerStatus)
+	assert.Equal(t, "container:new", got.RuntimeState)
+
+	// Nil pointers write unconditionally (existing behavior).
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus: "Up 10 seconds",
+		RuntimeState:    "container:latest",
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 10 seconds", got.ContainerStatus)
+	assert.Equal(t, "container:latest", got.RuntimeState)
+}
+
 // IfPhase makes UpdateAgentStatus conditional on the stored phase
 // (ptone/scion#2014): a mismatch writes nothing and returns ErrPhaseMismatch,
 // which is a version conflict.
