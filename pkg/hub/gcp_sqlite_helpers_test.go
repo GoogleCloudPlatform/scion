@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
@@ -84,4 +85,19 @@ func newMappingProject(t *testing.T) (*Server, store.Store, string) {
 	srv, s := testServer(t)
 	projectID := createTestProjectForSA(t, srv, s)
 	return srv, s, projectID
+}
+
+func createSAStatusAgent(t *testing.T, s store.Store, projectID, name, saID string) *store.Agent {
+	t.Helper()
+	a := &store.Agent{
+		ID: tid("sa-status-agent-" + name + t.Name()), Slug: name, Name: name, ProjectID: projectID,
+		Phase: string(state.PhaseRunning), StateVersion: 1, Created: time.Now(), Updated: time.Now(),
+	}
+	if saID != "" {
+		a.AppliedConfig = &store.AgentAppliedConfig{GCPIdentity: &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: saID,
+		}}
+	}
+	require.NoError(t, s.CreateAgent(context.Background(), a))
+	return a
 }

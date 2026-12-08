@@ -14,21 +14,22 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,23 +37,20 @@ import (
 
 // Per-account status view (ptone/scion#4018).
 
-func statusPath(projectID, ref string) string {
-	return fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/status", projectID, url.PathEscape(ref))
-}
-
-func getSAStatus(t *testing.T, srv *Server, projectID, ref string) GCPServiceAccountStatus {
+func newStatusMappingProject(t *testing.T) (*fakeDeps, *Service, store.Store, *principal.AuthenticatedUser, string) {
 	t.Helper()
-	rec := doRequest(t, srv, http.MethodGet, statusPath(projectID, ref), nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var st GCPServiceAccountStatus
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &st))
-	return st
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	adminUser, adminIdent := seedGCPAdminUser(t, s)
+	proj := seedGCPProject(t, s, hubtestutil.TID("sa-status-proj-"+t.Name()), "SA Status Project", "sa-status-"+hubtestutil.TIDSlugSafe(t.Name()), adminUser.ID)
+	return deps, &svc, s, adminIdent, proj.ID
 }
 
 func createSAStatusAgent(t *testing.T, s store.Store, projectID, name, saID string) *store.Agent {
 	t.Helper()
 	a := &store.Agent{
-		ID: tid("sa-status-agent-" + name + t.Name()), Slug: name, Name: name, ProjectID: projectID,
+		ID: hubtestutil.TID("sa-status-agent-" + name + t.Name()), Slug: name, Name: name, ProjectID: projectID,
 		Phase: string(state.PhaseRunning), StateVersion: 1, Created: time.Now(), Updated: time.Now(),
 	}
 	if saID != "" {
@@ -65,7 +63,7 @@ func createSAStatusAgent(t *testing.T, s store.Store, projectID, name, saID stri
 }
 
 func TestGCPSAStatus_AllSections(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	ctx := context.Background()
 	addProviderBroker(t, s, projectID, "b",
 		authoritativeProfile("k8s-a", mappedGSA),
@@ -83,19 +81,19 @@ func TestGCPSAStatus_AllSections(t *testing.T) {
 	if project.Annotations == nil {
 		project.Annotations = map[string]string{}
 	}
-	project.Annotations[projectSettingDefaultGCPIdentityMode] = store.GCPMetadataModeAssign
-	project.Annotations[projectSettingDefaultGCPIdentitySAID] = sa.ID
-	setProfileDefaultSAIDsAnnotation(project.Annotations, map[string]string{"k8s-b": sa.ID, "other": "x"})
+	project.Annotations[GcpAnnotationDefaultIdentityMode] = store.GCPMetadataModeAssign
+	project.Annotations[GcpAnnotationDefaultIdentitySAID] = sa.ID
+	SetProfileDefaultSAIDsAnnotation(project.Annotations, map[string]string{"k8s-b": sa.ID, "other": "x"})
 	require.NoError(t, s.UpdateProject(ctx, project))
-	srv.config.AgentDefaults.DefaultGCPIdentityMode = store.GCPMetadataModeAssign
-	srv.config.AgentDefaults.DefaultGCPIdentityServiceAccountID = sa.ID
+	deps.hubAgentDefaults.DefaultGCPIdentityMode = store.GCPMetadataModeAssign
+	deps.hubAgentDefaults.DefaultGCPIdentityServiceAccountID = sa.ID
 
 	createSAStatusAgent(t, s, projectID, "uses-one", sa.ID)
 	createSAStatusAgent(t, s, projectID, "uses-two", sa.ID)
-	createSAStatusAgent(t, s, projectID, "uses-other", tid("some-other-sa"))
+	createSAStatusAgent(t, s, projectID, "uses-other", hubtestutil.TID("some-other-sa"))
 	createSAStatusAgent(t, s, projectID, "uses-none", "")
 
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 
 	assert.Equal(t, GCPServiceAccountStatusIdentity{ID: sa.ID, DisplayName: "Worker", Scope: store.ScopeProject, Email: mappedGSA}, st.Account)
 
@@ -141,7 +139,7 @@ func TestGCPSAStatus_AllSections(t *testing.T) {
 // completeness, ambiguity and the report time. The view shows them per
 // profile.
 func TestGCPSAStatus_MappingDetails(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	reportedAt := time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Second)
 
 	explicit := store.BrokerProfile{
@@ -165,7 +163,7 @@ func TestGCPSAStatus_MappingDetails(t *testing.T) {
 		Name: "k8s-incomplete", Type: "kubernetes", Available: true,
 		MappingsReported: true, MappingsIncompleteReason: "list_failed", MappingsReportedAt: &reportedAt,
 	}
-	staleAt := time.Now().Add(-profileSAReportFreshFor - time.Minute)
+	staleAt := time.Now().Add(-ProfileSAReportFreshFor - time.Minute)
 	stale := store.BrokerProfile{
 		Name: "k8s-stale", Type: "kubernetes", Available: true,
 		MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &staleAt,
@@ -188,7 +186,7 @@ func TestGCPSAStatus_MappingDetails(t *testing.T) {
 		k8sProfile("k8s-silent", false))
 	sa := mappingTestSA(t, s, projectID, mappedGSA)
 
-	st := getSAStatus(t, srv, projectID, sa.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, sa.ID)
 	byProfile := map[string]GCPServiceAccountProfileMapping{}
 	for _, m := range st.Mappings {
 		byProfile[m.Profile] = m
@@ -254,10 +252,10 @@ func TestGCPSAStatus_MappingDetails(t *testing.T) {
 }
 
 func TestGCPSAStatus_EmptySectionsAreEmptyNotNull(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	sa := mappingTestSA(t, s, projectID, unmappedGSA)
 
-	rec := doRequest(t, srv, http.MethodGet, statusPath(projectID, sa.ID), nil)
+	rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, statusPath(projectID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	body := rec.Body.String()
 	assert.Contains(t, body, `"mappings":[]`)
@@ -266,52 +264,52 @@ func TestGCPSAStatus_EmptySectionsAreEmptyNotNull(t *testing.T) {
 }
 
 func TestGCPSAStatus_ResolvesEmailAndName(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	sa := mappingTestSA(t, s, projectID, mappedGSA)
 	sa.DisplayName = "Worker SA"
 	require.NoError(t, s.UpdateGCPServiceAccount(context.Background(), sa))
 
-	assert.Equal(t, sa.ID, getSAStatus(t, srv, projectID, "MAPPED@p.iam.gserviceaccount.com").Account.ID,
+	assert.Equal(t, sa.ID, getSAStatus(t, deps, svc, adminIdent, projectID, "MAPPED@p.iam.gserviceaccount.com").Account.ID,
 		"email matches ignoring case")
-	assert.Equal(t, sa.ID, getSAStatus(t, srv, projectID, "Worker SA").Account.ID)
+	assert.Equal(t, sa.ID, getSAStatus(t, deps, svc, adminIdent, projectID, "Worker SA").Account.ID)
 }
 
 func TestGCPSAStatus_NotFound(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	ctx := context.Background()
-	other := &store.Project{ID: tid("sa-status-other-project"), Name: "other", Slug: "sa-status-other"}
+	other := &store.Project{ID: hubtestutil.TID("sa-status-other-project"), Name: "other", Slug: "sa-status-other"}
 	require.NoError(t, s.CreateProject(ctx, other))
 	foreign := mappingTestSA(t, s, other.ID, "foreign@p.iam.gserviceaccount.com")
 
 	for name, ref := range map[string]string{
-		"unknown id":    tid("no-such-sa"),
+		"unknown id":    hubtestutil.TID("no-such-sa"),
 		"unknown email": "nobody@p.iam.gserviceaccount.com",
 		"other project": foreign.ID,
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec := doRequest(t, srv, http.MethodGet, statusPath(projectID, ref), nil)
+			rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, statusPath(projectID, ref), nil)
 			assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 		})
 	}
 }
 
 func TestGCPSAStatus_AgentOnlyInOwnProject(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, _, projectID := newStatusMappingProject(t)
 	ctx := context.Background()
 	sa := mappingTestSA(t, s, projectID, mappedGSA)
 	agent := createSAStatusAgent(t, s, projectID, "reader", sa.ID)
 
-	other := &store.Project{ID: tid("sa-status-agent-other"), Name: "other", Slug: "sa-status-agent-other"}
+	other := &store.Project{ID: hubtestutil.TID("sa-status-agent-other"), Name: "other", Slug: "sa-status-agent-other"}
 	require.NoError(t, s.CreateProject(ctx, other))
 	otherAgent := createSAStatusAgent(t, s, other.ID, "outsider", "")
 
-	ownToken := srv.generateRecordedAgentToken(t, agent.ID, projectID, []AgentTokenScope{ScopeProjectRead}, nil)
-	rec := doRequestWithAgentToken(t, srv, http.MethodGet, statusPath(projectID, sa.ID), nil, ownToken)
+	ownIdent := &fakeAgentIdentity{id: agent.ID, projectID: projectID, scopes: []principal.AgentTokenScope{principal.ScopeProjectRead}}
+	rec := doGCPRequest(t, deps, svc, ownIdent, http.MethodGet, statusPath(projectID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), mappedGSA, "project agents may see the account email")
 
-	otherToken := srv.generateRecordedAgentToken(t, otherAgent.ID, other.ID, []AgentTokenScope{ScopeProjectRead}, nil)
-	rec = doRequestWithAgentToken(t, srv, http.MethodGet, statusPath(projectID, sa.ID), nil, otherToken)
+	otherIdent := &fakeAgentIdentity{id: otherAgent.ID, projectID: other.ID, scopes: []principal.AgentTokenScope{principal.ScopeProjectRead}}
+	rec = doGCPRequest(t, deps, svc, otherIdent, http.MethodGet, statusPath(projectID, sa.ID), nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
@@ -358,7 +356,7 @@ func TestGCPSANextStep(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := gcpSANextStepForBinding(tc.verified, tc.mappings, tc.defaults, notCheckedBinding)
+			got := GcpSANextStepForBinding(tc.verified, tc.mappings, tc.defaults, notCheckedBinding)
 			assert.Equal(t, tc.wantCode, got.Code)
 			assert.Equal(t, tc.wantProfile, got.Profile)
 			assert.NotEmpty(t, got.Message)
@@ -367,8 +365,8 @@ func TestGCPSANextStep(t *testing.T) {
 	}
 
 	t.Run("not_bound returns not_bound code and manual step (R1)", func(t *testing.T) {
-		manual := workloadIdentityManualStep(mappedGSA, "serviceAccount:pool-a.svc.id.goog[agents/scion-worker]")
-		got := gcpSANextStepForBinding(true, []GCPServiceAccountProfileMapping{m("a", GCPSAMappingMapped)}, nil, GCPServiceAccountBinding{
+		manual := WorkloadIdentityManualStep(mappedGSA, "serviceAccount:pool-a.svc.id.goog[agents/scion-worker]")
+		got := GcpSANextStepForBinding(true, []GCPServiceAccountProfileMapping{m("a", GCPSAMappingMapped)}, nil, GCPServiceAccountBinding{
 			State: GCPSABindingNotBound,
 			Targets: []GCPServiceAccountBindingTarget{
 				{State: GCPSABindingBound, Member: "serviceAccount:pool-ok.svc.id.goog[agents/scion-worker]", Profiles: []string{"b/ok"}},
@@ -381,7 +379,7 @@ func TestGCPSANextStep(t *testing.T) {
 	})
 
 	t.Run("experiment-off unknown keeps exact legacy message", func(t *testing.T) {
-		got := gcpSANextStepForBinding(true, []GCPServiceAccountProfileMapping{m("a", GCPSAMappingMapped)}, nil, GCPServiceAccountBinding{
+		got := GcpSANextStepForBinding(true, []GCPServiceAccountProfileMapping{m("a", GCPSAMappingMapped)}, nil, GCPServiceAccountBinding{
 			State:  GCPSABindingUnknown,
 			Reason: "not checked",
 		})
@@ -390,7 +388,7 @@ func TestGCPSANextStep(t *testing.T) {
 	})
 
 	t.Run("IAM read failure says could not be checked (O5)", func(t *testing.T) {
-		got := gcpSANextStepForBinding(true, []GCPServiceAccountProfileMapping{m("a", GCPSAMappingMapped)}, nil, GCPServiceAccountBinding{
+		got := GcpSANextStepForBinding(true, []GCPServiceAccountProfileMapping{m("a", GCPSAMappingMapped)}, nil, GCPServiceAccountBinding{
 			State:  GCPSABindingUnknown,
 			Reason: GCPSABindingReasonIAMReadFailed,
 		})
@@ -405,9 +403,9 @@ func TestGCPSANextStep(t *testing.T) {
 // account is reported but not mapped, and a profile whose runtime needs no
 // mapping is not counted at all, even with a leftover report that lists it.
 func TestListGCPServiceAccounts_MappingSummary(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	stale := authoritativeProfile("k8s-stale", mappedGSA)
-	staleAt := time.Now().Add(-profileSAReportFreshFor - time.Minute)
+	staleAt := time.Now().Add(-ProfileSAReportFreshFor - time.Minute)
 	stale.MappingsReportedAt = &staleAt
 	leftover := authoritativeProfile("local", mappedGSA)
 	leftover.Type = "docker"
@@ -422,7 +420,7 @@ func TestListGCPServiceAccounts_MappingSummary(t *testing.T) {
 		fmt.Sprintf("/api/v1/gcp-service-accounts?scope=project&scopeId=%s", projectID),
 	} {
 		t.Run(path, func(t *testing.T) {
-			rec := doRequest(t, srv, http.MethodGet, path, nil)
+			rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, path, nil)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			var resp ListGCPServiceAccountsResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -437,7 +435,7 @@ func TestListGCPServiceAccounts_MappingSummary(t *testing.T) {
 		})
 	}
 
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/gcp-service-accounts?scope=hub", nil)
+	rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, "/api/v1/gcp-service-accounts?scope=hub", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), `"mapping"`, "the hub-scope list carries no mapping summary")
 }
@@ -446,29 +444,34 @@ func TestListGCPServiceAccounts_MappingSummary(t *testing.T) {
 // receives no agents from gcpServiceAccountAgents; an agent token carrying
 // project:read is admitted.
 func TestGCPSAStatus_AgentRequiresProjectReadScope(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, _, projectID := newStatusMappingProject(t)
 	sa := mappingTestSA(t, s, projectID, mappedGSA)
 	agent := createSAStatusAgent(t, s, projectID, "no-read", sa.ID)
 	createSAStatusAgent(t, s, projectID, "sibling", sa.ID)
 
-	tok := srv.generateRecordedAgentToken(t, agent.ID, projectID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	noReadIdent := &fakeAgentIdentity{
+		id:        agent.ID,
+		projectID: projectID,
+		scopes:    []principal.AgentTokenScope{principal.ScopeAgentStatusUpdate},
+	}
 
 	// Section level: the gate itself, independent of the route's project
 	// read check.
-	claims, err := srv.agentTokenService.ValidateAgentToken(tok)
-	require.NoError(t, err)
-	ctx := contextWithIdentity(context.Background(), &agentIdentityWrapper{claims})
-	svc := srv.gcpSvc()
+	ctx := deps.env.Callers.WithContext(context.Background(), noReadIdent)
 	got := svc.GcpServiceAccountAgents(ctx, projectID, sa.ID)
 	assert.Equal(t, GCPServiceAccountAgents{Names: []string{}}, got)
 
 	// Route level: agent token without project:read is refused with 403.
-	rec := doRequestWithAgentToken(t, srv, http.MethodGet, statusPath(projectID, sa.ID), nil, tok)
+	rec := doGCPRequest(t, deps, svc, noReadIdent, http.MethodGet, statusPath(projectID, sa.ID), nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 	// Positive control: same-project agent token with project:read is admitted.
-	tokWithRead := srv.generateRecordedAgentToken(t, agent.ID, projectID, []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead}, nil)
-	recOK := doRequestWithAgentToken(t, srv, http.MethodGet, statusPath(projectID, sa.ID), nil, tokWithRead)
+	withReadIdent := &fakeAgentIdentity{
+		id:        agent.ID,
+		projectID: projectID,
+		scopes:    []principal.AgentTokenScope{principal.ScopeAgentStatusUpdate, principal.ScopeProjectRead},
+	}
+	recOK := doGCPRequest(t, deps, svc, withReadIdent, http.MethodGet, statusPath(projectID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
 	var st GCPServiceAccountStatus
 	require.NoError(t, json.Unmarshal(recOK.Body.Bytes(), &st))
@@ -478,18 +481,21 @@ func TestGCPSAStatus_AgentRequiresProjectReadScope(t *testing.T) {
 // A user who may not list the project's agents gets the other sections but
 // no agents.
 func TestGCPSAStatus_UserWithoutAgentListSeesNoAgents(t *testing.T) {
-	srv, s, owner, _, outsider, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, outsider, project := setupGCPAuthzFixture(t, s)
 	sa := mappingTestSA(t, s, project.ID, mappedGSA)
 	createSAStatusAgent(t, s, project.ID, "hidden-agent", sa.ID)
 
 	// Positive control: the project owner sees the agent.
-	rec := doRequestAsUser(t, srv, owner, http.MethodGet, statusPath(project.ID, sa.ID), nil)
+	rec := doGCPRequest(t, deps, &svc, userIdentityFor(owner), http.MethodGet, statusPath(project.ID, sa.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var ownerView GCPServiceAccountStatus
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ownerView))
 	require.Equal(t, 1, ownerView.Agents.Count)
 
-	rec = doRequestAsUser(t, srv, outsider, http.MethodGet, statusPath(project.ID, sa.ID), nil)
+	rec = doGCPRequest(t, deps, &svc, userIdentityFor(outsider), http.MethodGet, statusPath(project.ID, sa.ID), nil)
 	assert.NotContains(t, rec.Body.String(), "hidden-agent")
 	if rec.Code == http.StatusOK {
 		var st GCPServiceAccountStatus
@@ -502,16 +508,16 @@ func TestGCPSAStatus_UserWithoutAgentListSeesNoAgents(t *testing.T) {
 }
 
 func TestGCPSAStatus_HubScopedAccount(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	addProviderBroker(t, s, projectID, "b", authoritativeProfile("k8s", "hubwide@p.iam.gserviceaccount.com"))
 	hubSA := &store.GCPServiceAccount{
-		ID: tid("sa-status-hub"), Scope: store.ScopeHub, ScopeID: "hub",
+		ID: hubtestutil.TID("sa-status-hub"), Scope: store.ScopeHub, ScopeID: "hub",
 		Email: "hubwide@p.iam.gserviceaccount.com", ProjectID: "p",
 		Verified: true, VerificationStatus: store.GCPVerificationVerified, CreatedAt: time.Now(),
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(context.Background(), hubSA))
 
-	st := getSAStatus(t, srv, projectID, hubSA.ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, hubSA.ID)
 	assert.Equal(t, store.ScopeHub, st.Account.Scope)
 	require.Len(t, st.Mappings, 1)
 	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
@@ -520,15 +526,15 @@ func TestGCPSAStatus_HubScopedAccount(t *testing.T) {
 	// Same read gate as the plain nested GET: a caller with no user identity
 	// (an agent) is refused hub-scoped accounts on both routes alike.
 	agent := createSAStatusAgent(t, s, projectID, "hub-reader", "")
-	tok := srv.generateRecordedAgentToken(t, agent.ID, projectID, nil, nil)
-	plain := doRequestWithAgentToken(t, srv, http.MethodGet,
-		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", projectID, hubSA.ID), nil, tok)
-	status := doRequestWithAgentToken(t, srv, http.MethodGet, statusPath(projectID, hubSA.ID), nil, tok)
+	agentIdent := &fakeAgentIdentity{id: agent.ID, projectID: projectID}
+	plain := doGCPRequest(t, deps, svc, agentIdent, http.MethodGet,
+		fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", projectID, hubSA.ID), nil)
+	status := doGCPRequest(t, deps, svc, agentIdent, http.MethodGet, statusPath(projectID, hubSA.ID), nil)
 	assert.Equal(t, plain.Code, status.Code, "plain %s / status %s", plain.Body.String(), status.Body.String())
 }
 
 func TestGCPSAStatus_AmbiguousName(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	ctx := context.Background()
 	a := mappingTestSA(t, s, projectID, "a@p.iam.gserviceaccount.com")
 	b := mappingTestSA(t, s, projectID, "b@p.iam.gserviceaccount.com")
@@ -537,9 +543,9 @@ func TestGCPSAStatus_AmbiguousName(t *testing.T) {
 		require.NoError(t, s.UpdateGCPServiceAccount(ctx, sa))
 	}
 
-	rec := doRequest(t, srv, http.MethodGet, statusPath(projectID, "Shared Name"), nil)
+	rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, statusPath(projectID, "Shared Name"), nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), ErrCodeIdentityAmbiguous)
+	assert.Contains(t, rec.Body.String(), apierr.ErrCodeIdentityAmbiguous)
 	assert.Contains(t, rec.Body.String(), a.ID)
 	assert.Contains(t, rec.Body.String(), b.ID)
 }
@@ -549,7 +555,7 @@ func TestGCPSAStatus_AmbiguousName(t *testing.T) {
 // report for the same GSA. A stored explicit mapping the settings no longer
 // have does not count; a discovered one does (discovery is not in settings).
 func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newStatusMappingProject(t)
 	reportedAt := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	b := addProviderBroker(t, s, projectID, "embedded", store.BrokerProfile{
 		Name: "gke", Type: "kubernetes", MappingsReported: true, MappingsComplete: true, MappingsReportedAt: &reportedAt,
@@ -563,10 +569,10 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 		},
 		AmbiguousGSAs: []string{"now-explicit-amb@p.iam.gserviceaccount.com"},
 	})
-	srv.SetEmbeddedBrokerID(b.ID)
-	prev := gcp.LoadEmbeddedBrokerMappingSettings
-	t.Cleanup(func() { gcp.LoadEmbeddedBrokerMappingSettings = prev })
-	gcp.LoadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
+	deps.embeddedBroker = EmbeddedBrokerView{IDs: []string{b.ID}}
+	prev := LoadEmbeddedBrokerMappingSettings
+	t.Cleanup(func() { LoadEmbeddedBrokerMappingSettings = prev })
+	LoadEmbeddedBrokerMappingSettings = func() (*config.VersionedSettings, error) {
 		return &config.VersionedSettings{
 			Profiles: map[string]config.V1ProfileConfig{"gke": {Runtime: "kubernetes"}},
 			Runtimes: map[string]config.V1RuntimeConfig{
@@ -579,7 +585,7 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 		}, nil
 	}
 
-	st := getSAStatus(t, srv, projectID, mappingTestSA(t, s, projectID, mappedGSA).ID)
+	st := getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, mappedGSA).ID)
 	require.Len(t, st.Mappings, 1)
 	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
 	assert.Equal(t, "worker-ksa", st.Mappings[0].KubernetesServiceAccount)
@@ -587,7 +593,7 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 	assert.Equal(t, "mapped", st.Mappings[0].Source)
 	require.NotNil(t, st.Mappings[0].ReportedAt, "the report time is the stored report's")
 
-	st = getSAStatus(t, srv, projectID, mappingTestSA(t, s, projectID, unmappedGSA).ID)
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, unmappedGSA).ID)
 	require.Len(t, st.Mappings, 1)
 	assert.Equal(t, GCPSAMappingNotMapped, st.Mappings[0].State,
 		"the live settings win over the record's explicit mappings; the record is complete and fresh")
@@ -595,7 +601,7 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 
 	// Discovery is not in the settings: a discovered mapping comes from the
 	// stored report.
-	st = getSAStatus(t, srv, projectID, mappingTestSA(t, s, projectID, "found@p.iam.gserviceaccount.com").ID)
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, "found@p.iam.gserviceaccount.com").ID)
 	require.Len(t, st.Mappings, 1)
 	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
 	assert.Equal(t, "found-ksa", st.Mappings[0].KubernetesServiceAccount)
@@ -603,7 +609,7 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 
 	// Mapped explicitly in the live settings, discovered in the older stored
 	// report: mapped, without the stale discovered KSA.
-	st = getSAStatus(t, srv, projectID, mappingTestSA(t, s, projectID, "now-explicit@p.iam.gserviceaccount.com").ID)
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, "now-explicit@p.iam.gserviceaccount.com").ID)
 	require.Len(t, st.Mappings, 1)
 	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
 	assert.Empty(t, st.Mappings[0].KubernetesServiceAccount)
@@ -611,7 +617,7 @@ func TestGCPSAStatus_EmbeddedBrokerDetailsFromRecord(t *testing.T) {
 
 	// Mapped explicitly in the live settings, ambiguous in the older stored
 	// report: mapped and not flagged ambiguous (an explicit mapping wins).
-	st = getSAStatus(t, srv, projectID, mappingTestSA(t, s, projectID, "now-explicit-amb@p.iam.gserviceaccount.com").ID)
+	st = getSAStatus(t, deps, svc, adminIdent, projectID, mappingTestSA(t, s, projectID, "now-explicit-amb@p.iam.gserviceaccount.com").ID)
 	require.Len(t, st.Mappings, 1)
 	assert.Equal(t, GCPSAMappingMapped, st.Mappings[0].State)
 	assert.False(t, st.Mappings[0].Ambiguous)
