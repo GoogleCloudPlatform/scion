@@ -53,6 +53,7 @@ const (
 var deniedExposedPorts = map[int]string{
 	9810:  "scion hub API",
 	18380: "scion metadata server",
+	18381: "scion startup listener",
 }
 
 var errNoPortTunnel = errors.New("no active port-forward tunnel")
