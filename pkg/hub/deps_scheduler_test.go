@@ -73,10 +73,64 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Equal(t, store.InitiatorCredentialKindLegacyUnknown, nilInit.CredentialKind)
 	assert.Empty(t, nilInit.PrincipalID)
 
+	// Nil *Server fail-closed checks for P2b methods.
+	assert.True(t, nilDeps.Engine() == nil, "nil *Server Engine() must be untyped nil")
+	assert.False(t, nilDeps.ExecSchedulesEnabled(), "nil *Server ExecSchedulesEnabled() must fail closed")
+
+	for _, tc := range []struct {
+		name string
+		call func(w http.ResponseWriter) bool
+	}{
+		{"AuthorizeScheduleAuthoringCredential", func(w http.ResponseWriter) bool {
+			return nilDeps.AuthorizeScheduleAuthoringCredential(w, req)
+		}},
+		{"AuthorizeScheduledEventAccess", func(w http.ResponseWriter) bool {
+			return nilDeps.AuthorizeScheduledEventAccess(w, req, "p1", ActionCreate)
+		}},
+		{"AuthorizeScheduledDispatchAgentAuthoring", func(w http.ResponseWriter) bool {
+			return nilDeps.AuthorizeScheduledDispatchAgentAuthoring(w, req)
+		}},
+		{"AuthorizeAgentCreate", func(w http.ResponseWriter) bool {
+			return nilDeps.AuthorizeAgentCreate(w, req, "p1")
+		}},
+		{"AuthorizeScheduledMessageAuthoring", func(w http.ResponseWriter) bool {
+			return nilDeps.AuthorizeScheduledMessageAuthoring(w, req, "p1", "", "a1", "")
+		}},
+		{"AuthorizeScheduledExecAuthoring", func(w http.ResponseWriter) bool {
+			ag, ok := nilDeps.AuthorizeScheduledExecAuthoring(w, req, "p1", &firepayload.ScheduledExecPayload{})
+			assert.Nil(t, ag)
+			return ok
+		}},
+		{"RevisionAuthorityCeiling", func(w http.ResponseWriter) bool {
+			c, ok := nilDeps.RevisionAuthorityCeiling(w, req, "p1", ActionCreate)
+			assert.Equal(t, store.EffectCeiling{}, c)
+			return ok
+		}},
+		{"ValidateAndRejectScheduledPayload", func(w http.ResponseWriter) bool {
+			return nilDeps.ValidateAndRejectScheduledPayload(w, req, "message", `{"message":"hi"}`)
+		}},
+	} {
+		wRec := httptest.NewRecorder()
+		assert.False(t, tc.call(wRec), "nil *Server %s must fail closed", tc.name)
+		assert.Empty(t, wRec.Body.Bytes(), "nil *Server %s must write nothing", tc.name)
+	}
+
+	assert.False(t, nilDeps.TemplateRefAllowed("valid-template"), "nil *Server TemplateRefAllowed must fail closed")
+	assert.Equal(t, templateRefRefusal, nilDeps.TemplateRefRefusal())
+	assert.Equal(t, store.InitiatorAttribution{}, nilDeps.NewInitiatorAttribution(ctx))
+	assert.Nil(t, nilDeps.NewSchedulingAudit(ctx, mutationTypeScheduledEventCancel, "scheduled_event", "e1"))
+	nilDeps.AuditScheduledEventExecAuthoring(ctx, "create", "p1", "e1", nil, "a1")
+	assert.Equal(t, scheduledExecMaxPerProject, nilDeps.ScheduledExecMaxPerProject())
+	assert.ErrorIs(t, nilDeps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", ""), errNilSchedulerServer)
+	assert.True(t, nilDeps.IsScheduledExecQuotaError(errScheduledExecQuota))
+	assert.False(t, nilDeps.IsScheduledExecQuotaError(nil))
+
 	// Unset fields on a non-nil *Server must also return untyped nil / fail closed.
 	uninitSrv := &Server{}
 	uninitDeps := schedulerDeps{s: uninitSrv}
 	assert.True(t, uninitDeps.Store() == nil, "unset Server.store must return untyped nil")
+	assert.True(t, uninitDeps.Engine() == nil, "unset Server.scheduler must return untyped nil")
+	assert.False(t, uninitDeps.ExecSchedulesEnabled(), "unset Server must fail closed for ExecSchedulesEnabled")
 	assert.Equal(t, baseDeps{}, uninitDeps.Callers())
 	assert.Same(t, slog.Default(), uninitDeps.Logger(), "unset Server.agentLifecycleLog must fall back to slog.Default()")
 	uninitRev := uninitDeps.NewExecRevealer(ctx)
@@ -235,21 +289,61 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Equal(t, srv.scheduledInitiator(heldAttr), deps.ScheduledInitiator(heldAttr))
 	assert.Equal(t, srv.scheduledInitiator(store.InitiatorAttribution{}), deps.ScheduledInitiator(store.InitiatorAttribution{}))
 
+	// Live read-after-set: mutate Server.scheduler after constructing
+	// schedulerDeps and verify Engine() observes the live field without typed nil.
+	assert.True(t, deps.Engine() == nil, "unset srv.scheduler must return untyped nil")
+	engInst := &Scheduler{}
+	srv.scheduler = engInst
+	assert.Same(t, engInst, deps.Engine(), "live srv.scheduler set after construction must be observed by Engine()")
+	srv.scheduler = nil
+	assert.True(t, deps.Engine() == nil, "clearing srv.scheduler must immediately return untyped nil")
+
+	// Live delegation for template ref, attribution, audit, and exec quota helpers.
+	assert.True(t, deps.TemplateRefAllowed("valid-template"))
+	assert.False(t, deps.TemplateRefAllowed("../bad"))
+	assert.Equal(t, newInitiatorAttribution(devCtx), deps.NewInitiatorAttribution(devCtx))
+	auditRec := deps.NewSchedulingAudit(devCtx, mutationTypeScheduledEventCancel, "scheduled_event", "evt-1")
+	require.NotNil(t, auditRec)
+	assert.Equal(t, mutationTypeScheduledEventCancel, auditRec.MutationType)
+	assert.Equal(t, "scheduled_event", auditRec.TargetType)
+	assert.Equal(t, "evt-1", auditRec.TargetID)
+	assert.NoError(t, deps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", ""))
+
 	// F4: zero allocations on schedulerDeps zero-alloc forwarders and (*Server).schedSvc().
+	srv.scheduler = engInst
+	wDiscard := httptest.NewRecorder()
 	var (
-		gotStore   store.Store
-		gotCallers hubdeps.Callers
-		gotSvc     schedulerService
-		gotNilRev  firepayload.Revealer
-		gotAccess  firepayload.ScheduledAccessView
-		gotOpts    store.ListOptions
-		gotLogger  *slog.Logger
-		gotInit    firepayload.ScheduledInitiator
+		gotStore      store.Store
+		gotCallers    hubdeps.Callers
+		gotEngine     SchedulerEngine
+		gotNilEngine  SchedulerEngine
+		gotExecOn     bool
+		gotNilExecOn  bool
+		gotSvc        schedulerService
+		gotNilRev     firepayload.Revealer
+		gotAccess     firepayload.ScheduledAccessView
+		gotOpts       store.ListOptions
+		gotLogger     *slog.Logger
+		gotInit       firepayload.ScheduledInitiator
+		gotTplOK      bool
+		gotTplMsg     string
+		gotAttr       store.InitiatorAttribution
+		gotAudit      *store.MutationAuditRecord
+		gotMaxExec    int
+		gotQuotaErr   error
+		gotIsQuotaErr bool
+		gotBool       bool
+		gotAgent      *store.Agent
+		gotCeiling    store.EffectCeiling
 	)
 	srv.agentLifecycleLog = customLog
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
 		gotCallers = deps.Callers()
+		gotEngine = deps.Engine()
+		gotNilEngine = nilDeps.Engine()
+		gotExecOn = deps.ExecSchedulesEnabled()
+		gotNilExecOn = nilDeps.ExecSchedulesEnabled()
 		gotSvc = srv.schedSvc()
 		gotNilRev = nilDeps.NewExecRevealer(ctx)
 		gotAccess = nilDeps.ScheduledEventAccess(ctx, "proj-1", ActionList, firepayload.ScheduledRowView{})
@@ -258,16 +352,48 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotLogger = nilDeps.Logger()
 		gotInit = deps.ScheduledInitiator(heldAttr)
 		gotInit = nilDeps.ScheduledInitiator(heldAttr)
+		gotTplOK = deps.TemplateRefAllowed("valid-template")
+		gotTplMsg = deps.TemplateRefRefusal()
+		gotAttr = nilDeps.NewInitiatorAttribution(ctx)
+		gotAudit = nilDeps.NewSchedulingAudit(ctx, mutationTypeScheduledEventCancel, "scheduled_event", "e1")
+		nilDeps.AuditScheduledEventExecAuthoring(ctx, "create", "proj-1", "e1", nil, "")
+		gotMaxExec = deps.ScheduledExecMaxPerProject()
+		gotQuotaErr = deps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", "")
+		gotQuotaErr = nilDeps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", "")
+		gotIsQuotaErr = deps.IsScheduledExecQuotaError(errScheduledExecQuota)
+		gotBool = nilDeps.AuthorizeScheduleAuthoringCredential(wDiscard, req)
+		gotBool = nilDeps.AuthorizeScheduledEventAccess(wDiscard, req, "proj-1", ActionCreate)
+		gotBool = nilDeps.AuthorizeScheduledDispatchAgentAuthoring(wDiscard, req)
+		gotBool = nilDeps.AuthorizeAgentCreate(wDiscard, req, "proj-1")
+		gotBool = nilDeps.AuthorizeScheduledMessageAuthoring(wDiscard, req, "proj-1", "", "a1", "")
+		gotAgent, gotBool = nilDeps.AuthorizeScheduledExecAuthoring(wDiscard, req, "proj-1", nil)
+		gotCeiling, gotBool = nilDeps.RevisionAuthorityCeiling(wDiscard, req, "proj-1", ActionCreate)
+		gotBool = nilDeps.ValidateAndRejectScheduledPayload(wDiscard, req, "message", `{"message":"hi"}`)
 	})
+	srv.scheduler = nil
 	assert.Equal(t, float64(0), allocs, "schedulerDeps forwarders and schedSvc() must be zero-alloc")
 	_ = gotStore
 	_ = gotCallers
+	_ = gotEngine
+	_ = gotNilEngine
+	_ = gotExecOn
+	_ = gotNilExecOn
 	_ = gotSvc
 	_ = gotNilRev
 	_ = gotAccess
 	_ = gotOpts
 	_ = gotLogger
 	_ = gotInit
+	_ = gotTplOK
+	_ = gotTplMsg
+	_ = gotAttr
+	_ = gotAudit
+	_ = gotMaxExec
+	_ = gotQuotaErr
+	_ = gotIsQuotaErr
+	_ = gotBool
+	_ = gotAgent
+	_ = gotCeiling
 
 	// F4 exemption: NewExecRevealer allocates a per-request revealer identically
 	// to direct Server.newExecRevealer(ctx) — assert allocation count is unchanged.
@@ -338,10 +464,84 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	assert.Equal(t, wantRedacted, evtResp.Payload)
 	assert.Len(t, scheduleResponses(nil, []store.Schedule{{ID: "s1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw}}), 1)
 
+	// Type-support and exec-cancel audit helpers fail closed on zero-value / nil-deps service.
+	assert.False(t, zeroSvc.scheduledEventTypeSupported(scheduledEventTypeExec))
+	assert.False(t, nilDepsSvc.scheduledEventTypeSupported(scheduledEventTypeExec))
+	assert.True(t, zeroSvc.scheduledEventTypeSupported("message"))
+	assert.True(t, zeroSvc.scheduledEventTypeSupported("dispatch_agent"))
+	assert.Equal(t, "message, dispatch_agent", zeroSvc.supportedScheduledEventTypes())
+	zeroSvc.auditScheduledExecCancel(ctx, store.ScheduledEvent{ID: "e1", ProjectID: "proj-1", EventType: scheduledEventTypeExec, Payload: "not-json"})
+
+	// checkAgentReadScope denies an agent caller missing project:read and allows one with it.
+	wNoScope := httptest.NewRecorder()
+	noScopeReq := req.WithContext(agentCtx)
+	assert.False(t, uninitSrv.schedSvc().checkAgentReadScope(wNoScope, noScopeReq))
+	assert.Equal(t, http.StatusForbidden, wNoScope.Code)
+
 	for _, tc := range []struct {
 		name string
 		call func(w http.ResponseWriter, r *http.Request)
 	}{
+		{
+			name: "handleScheduledEvents_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.handleScheduledEvents(w, r, "proj-1", "")
+			},
+		},
+		{
+			name: "handleScheduledEvents_nil_deps",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				nilDepsSvc.handleScheduledEvents(w, r, "proj-1", "")
+			},
+		},
+		{
+			name: "createScheduledEvent_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.createScheduledEvent(w, r, "proj-1")
+			},
+		},
+		{
+			name: "createScheduledEvent_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().createScheduledEvent(w, r, "proj-1")
+			},
+		},
+		{
+			name: "writeCreatedScheduledEvent_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.writeCreatedScheduledEvent(w, r, store.ScheduledEvent{ID: "evt-1"})
+			},
+		},
+		{
+			name: "writeCreatedScheduledEvent_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().writeCreatedScheduledEvent(w, r, store.ScheduledEvent{ID: "evt-1"})
+			},
+		},
+		{
+			name: "cancelScheduledEvent_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.cancelScheduledEvent(w, r, "proj-1", "evt-1")
+			},
+		},
+		{
+			name: "cancelScheduledEvent_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().cancelScheduledEvent(w, r, "proj-1", "evt-1")
+			},
+		},
+		{
+			name: "createScheduledExecEvent_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.createScheduledExecEvent(w, r, "proj-1", &CreateScheduledEventRequest{})
+			},
+		},
+		{
+			name: "createScheduledExecEvent_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().createScheduledExecEvent(w, r, "proj-1", &CreateScheduledEventRequest{})
+			},
+		},
 		{
 			name: "getScheduledEventOutput_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {

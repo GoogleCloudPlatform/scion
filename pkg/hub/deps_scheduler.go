@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -25,6 +26,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// errNilSchedulerServer is returned by fail-closed error-returning
+// schedulerDeps methods when *Server is nil.
+var errNilSchedulerServer = errors.New("scheduler server is nil")
 
 // schedulerDeps is the live view of *Server that implements schedulerServiceDeps
 // (ptone/scion#4279, R2-2):
@@ -40,6 +45,7 @@ type schedulerDeps struct {
 
 var (
 	_ schedulerServiceDeps = schedulerDeps{}
+	_ SchedulerEngine      = (*Scheduler)(nil)
 	_ firepayload.Revealer = (*execRevealer)(nil)
 	_ firepayload.Revealer = noOpExecRevealer{}
 )
@@ -73,6 +79,34 @@ func (d schedulerDeps) Callers() hubdeps.Callers {
 	return baseDeps{}
 }
 
+func (d schedulerDeps) Engine() SchedulerEngine {
+	if d.s == nil || d.s.scheduler == nil {
+		return nil
+	}
+	return d.s.scheduler
+}
+
+func (d schedulerDeps) ExecSchedulesEnabled() bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.execSchedulesEnabled()
+}
+
+func (d schedulerDeps) AuthorizeScheduleAuthoringCredential(w http.ResponseWriter, r *http.Request) bool {
+	if d.s == nil {
+		return false
+	}
+	return authorizeScheduleAuthoringCredential(w, r)
+}
+
+func (d schedulerDeps) AuthorizeScheduledEventAccess(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeScheduledEventAccess(w, r, projectID, action)
+}
+
 func (d schedulerDeps) AuthorizeScheduledEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) bool {
 	if d.s == nil {
 		return false
@@ -97,6 +131,101 @@ func (d schedulerDeps) ScheduledEventAccess(ctx context.Context, projectID strin
 		ByPolicy:       res.byPolicy,
 		NotHeldByAgent: res.notHeldByAgent,
 	}
+}
+
+func (d schedulerDeps) AuthorizeScheduledDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeScheduledDispatchAgentAuthoring(w, r)
+}
+
+func (d schedulerDeps) AuthorizeAgentCreate(w http.ResponseWriter, r *http.Request, projectID string) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeAgentCreate(w, r, projectID)
+}
+
+func (d schedulerDeps) AuthorizeScheduledMessageAuthoring(w http.ResponseWriter, r *http.Request, projectID, rawPayload, agentID, agentName string) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeScheduledMessageAuthoring(w, r, projectID, rawPayload, agentID, agentName)
+}
+
+func (d schedulerDeps) AuthorizeScheduledExecAuthoring(w http.ResponseWriter, r *http.Request, projectID string, p *firepayload.ScheduledExecPayload) (*store.Agent, bool) {
+	if d.s == nil {
+		return nil, false
+	}
+	return d.s.authorizeScheduledExecAuthoring(w, r, projectID, p)
+}
+
+func (d schedulerDeps) RevisionAuthorityCeiling(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) (store.EffectCeiling, bool) {
+	if d.s == nil {
+		return store.EffectCeiling{}, false
+	}
+	return d.s.revisionAuthorityCeiling(w, r, projectID, action)
+}
+
+func (d schedulerDeps) ValidateAndRejectScheduledPayload(w http.ResponseWriter, r *http.Request, eventType, payload string) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.validateAndRejectScheduledPayload(w, r, eventType, payload)
+}
+
+func (d schedulerDeps) TemplateRefAllowed(v string) bool {
+	if d.s == nil {
+		return false
+	}
+	return templateRefAllowed(v)
+}
+
+func (d schedulerDeps) TemplateRefRefusal() string {
+	return templateRefRefusal
+}
+
+func (d schedulerDeps) NewInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {
+	if d.s == nil {
+		return store.InitiatorAttribution{}
+	}
+	return newInitiatorAttribution(ctx)
+}
+
+func (d schedulerDeps) NewSchedulingAudit(ctx context.Context, mutationType, targetType, targetID string) *store.MutationAuditRecord {
+	if d.s == nil {
+		return nil
+	}
+	return newSchedulingAudit(ctx, mutationType, targetType, targetID)
+}
+
+func (d schedulerDeps) AuditScheduledEventExecAuthoring(ctx context.Context, action, projectID, eventID string, p *firepayload.ScheduledExecPayload, fallbackTargetAgentID string) {
+	if d.s == nil {
+		return
+	}
+	if p == nil {
+		a := newScheduledExecAuthoringAudit(ctx, action, projectID, eventID, &scheduledExecPayload{AgentID: fallbackTargetAgentID})
+		a.CommandSHA256, a.Argc, a.Argv0, a.ShellForm, a.TimeoutSeconds = "", 0, "", false, 0
+		d.s.auditScheduledExec(ctx, a)
+		return
+	}
+	d.s.auditScheduledExec(ctx, newScheduledExecAuthoringAudit(ctx, action, projectID, eventID, p))
+}
+
+func (d schedulerDeps) ScheduledExecMaxPerProject() int {
+	return scheduledExecMaxPerProject
+}
+
+func (d schedulerDeps) CheckScheduledExecQuota(snap store.ScheduledExecQuotaSnapshot, targetID, excludeScheduleID string) error {
+	if d.s == nil {
+		return errNilSchedulerServer
+	}
+	return scheduledExecQuotaCheck(snap, targetID, excludeScheduleID)
+}
+
+func (d schedulerDeps) IsScheduledExecQuotaError(err error) bool {
+	return errors.Is(err, errScheduledExecQuota)
 }
 
 func (d schedulerDeps) ListOptionsFromQuery(query url.Values) store.ListOptions {
@@ -132,6 +261,18 @@ func (s *Server) schedSvc() schedulerService {
 }
 
 // --- Thin *Server forwarders to schedulerService ---
+
+func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
+	s.schedSvc().handleScheduledEvents(w, r, projectID, eventPath)
+}
+
+func (s *Server) scheduledEventTypeSupported(eventType string) bool {
+	return s.schedSvc().scheduledEventTypeSupported(eventType)
+}
+
+func (s *Server) supportedScheduledEventTypes() string {
+	return s.schedSvc().supportedScheduledEventTypes()
+}
 
 func (s *Server) getScheduledEventOutput(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
 	s.schedSvc().getScheduledEventOutput(w, r, projectID, eventID)

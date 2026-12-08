@@ -77,20 +77,25 @@ type ListScheduledEventsResponse struct {
 }
 
 // handleScheduledEvents routes requests under /api/v1/projects/{projectId}/scheduled-events[/{id}]
-func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
+func (svc schedulerService) handleScheduledEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+
 	// Require authentication
-	identity := GetIdentityFromContext(r.Context())
+	identity := svc.identityFromContext(r.Context())
 	if identity == nil {
 		Unauthorized(w)
 		return
 	}
 
-	if !checkAgentReadScope(w, r) {
+	if !svc.checkAgentReadScope(w, r) {
 		return
 	}
 
 	// For agent identities, enforce project isolation
-	if agentIdentity := GetAgentIdentityFromContext(r.Context()); agentIdentity != nil {
+	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
 		if agentIdentity.ProjectID() != projectID {
 			Forbidden(w)
 			return
@@ -108,13 +113,13 @@ func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 
-	var action Action
+	var action authzkernel.Action
 	if eventPath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			action = ActionList
+			action = authzkernel.ActionList
 		case http.MethodPost:
-			action = ActionCreate
+			action = authzkernel.ActionCreate
 		default:
 			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 			return
@@ -128,13 +133,13 @@ func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, p
 			MethodNotAllowed(w, http.MethodGet)
 			return
 		}
-		action = ActionRead
+		action = authzkernel.ActionRead
 	} else {
 		switch r.Method {
 		case http.MethodGet:
-			action = ActionRead
+			action = authzkernel.ActionRead
 		case http.MethodDelete:
-			action = ActionDelete
+			action = authzkernel.ActionDelete
 		default:
 			MethodNotAllowed(w, http.MethodGet, http.MethodDelete)
 			return
@@ -143,12 +148,12 @@ func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, p
 
 	// Creating a scheduled event authors future work: the credential gate
 	// runs before the permission check and before the body is read.
-	if action == ActionCreate && !authorizeScheduleAuthoringCredential(w, r) {
+	if action == authzkernel.ActionCreate && !svc.d.AuthorizeScheduleAuthoringCredential(w, r) {
 		return
 	}
 
 	// Authorize access — fail closed for all identity types.
-	if !s.authorizeScheduledEventAccess(w, r, projectID, action) {
+	if !svc.d.AuthorizeScheduledEventAccess(w, r, projectID, action) {
 		return
 	}
 
@@ -157,29 +162,33 @@ func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, p
 	if eventPath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			s.schedSvc().listScheduledEvents(w, r, projectID)
+			svc.listScheduledEvents(w, r, projectID)
 		case http.MethodPost:
-			s.createScheduledEvent(w, r, projectID)
+			svc.createScheduledEvent(w, r, projectID)
 		}
 		return
 	}
 
 	if subAction == "output" {
-		s.getScheduledEventOutput(w, r, projectID, eventID)
+		svc.getScheduledEventOutput(w, r, projectID, eventID)
 		return
 	}
 
 	// Individual event endpoint
 	switch r.Method {
 	case http.MethodGet:
-		s.schedSvc().getScheduledEvent(w, r, projectID, eventID)
+		svc.getScheduledEvent(w, r, projectID, eventID)
 	case http.MethodDelete:
-		s.cancelScheduledEvent(w, r, projectID, eventID)
+		svc.cancelScheduledEvent(w, r, projectID, eventID)
 	}
 }
 
 // createScheduledEvent handles POST /api/v1/projects/{projectId}/scheduled-events
-func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc schedulerService) createScheduledEvent(w http.ResponseWriter, r *http.Request, projectID string) {
+	if svc.d == nil || svc.d.Store() == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
 	var req CreateScheduledEventRequest
 	r.Body = http.MaxBytesReader(w, r.Body, scheduleRequestBodyLimit)
 	if err := readJSON(r, &req); err != nil {
@@ -192,8 +201,8 @@ func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 		ValidationError(w, "eventType is required", nil)
 		return
 	}
-	if !s.scheduledEventTypeSupported(req.EventType) {
-		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", req.EventType, s.supportedScheduledEventTypes()), nil)
+	if !svc.scheduledEventTypeSupported(req.EventType) {
+		ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", req.EventType, svc.supportedScheduledEventTypes()), nil)
 		return
 	}
 	if req.NoAuth && req.EventType != "dispatch_agent" {
@@ -201,7 +210,7 @@ func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 	if req.EventType == scheduledEventTypeExec {
-		s.createScheduledExecEvent(w, r, projectID, &req)
+		svc.createScheduledExecEvent(w, r, projectID, &req)
 		return
 	}
 	if len(req.Command) > 0 || req.TimeoutSeconds != 0 || req.CaptureOutput != "" {
@@ -223,14 +232,14 @@ func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 	// raw_input_removed before storage and before either event type's own
 	// authorization runs. A malformed or non-object payload is rejected
 	// first, with a sanitized 400; see validateAndRejectScheduledPayload.
-	if !s.validateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
+	if !svc.d.ValidateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
 		return
 	}
 	if req.EventType == "dispatch_agent" {
-		if !s.authorizeScheduledDispatchAgentAuthoring(w, r) {
+		if !svc.d.AuthorizeScheduledDispatchAgentAuthoring(w, r) {
 			return
 		}
-		if !s.authorizeAgentCreate(w, r, projectID) {
+		if !svc.d.AuthorizeAgentCreate(w, r, projectID) {
 			return
 		}
 	}
@@ -246,8 +255,8 @@ func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 			ValidationError(w, "agentName is required for dispatch_agent events", nil)
 			return
 		}
-		if !templateRefAllowed(req.Template) {
-			ValidationError(w, templateRefRefusal, nil)
+		if !svc.d.TemplateRefAllowed(req.Template) {
+			ValidationError(w, svc.d.TemplateRefRefusal(), nil)
 			return
 		}
 		p := DispatchAgentEventPayload{
@@ -295,20 +304,20 @@ func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 	// request-derived (not system-plane) and must pass the same authorization
 	// as direct sends — both at authoring and again at fire time.
 	if req.EventType == "message" {
-		if !s.authorizeScheduledMessageAuthoring(w, r, projectID, req.Payload, req.AgentID, req.AgentName) {
+		if !svc.d.AuthorizeScheduledMessageAuthoring(w, r, projectID, req.Payload, req.AgentID, req.AgentName) {
 			return
 		}
 	}
 
 	// The revision's frozen ceiling is computed before any write.
-	ceiling, ok := s.revisionAuthorityCeiling(w, r, projectID, ActionCreate)
+	ceiling, ok := svc.d.RevisionAuthorityCeiling(w, r, projectID, authzkernel.ActionCreate)
 	if !ok {
 		return
 	}
 
 	// Determine creator identity
 	createdBy := ""
-	if identity := GetIdentityFromContext(r.Context()); identity != nil {
+	if identity := svc.identityFromContext(r.Context()); identity != nil {
 		createdBy = identity.ID()
 	}
 
@@ -324,28 +333,42 @@ func (s *Server) createScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 		// write as the event row (atomic by construction, since
 		// ScheduleEvent below issues a single insert), together with the
 		// credential's frozen ceiling.
-		InitiatorAttribution: newInitiatorAttribution(r.Context()),
+		InitiatorAttribution: svc.d.NewInitiatorAttribution(r.Context()),
 		AuthorityCeiling:     ceiling,
 	}
 
-	if err := s.scheduler.ScheduleEvent(r.Context(), evt); err != nil {
+	eng := svc.d.Engine()
+	if eng == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	if err := eng.ScheduleEvent(r.Context(), evt); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	s.writeCreatedScheduledEvent(w, r, evt)
+	svc.writeCreatedScheduledEvent(w, r, evt)
 }
 
 // writeCreatedScheduledEvent writes the 201 of a created event, read back
 // for its full record (CreatedAt etc.), through the response serializer.
-func (s *Server) writeCreatedScheduledEvent(w http.ResponseWriter, r *http.Request, evt store.ScheduledEvent) {
-	rev := s.newExecRevealer(r.Context())
-	created, err := s.store.GetScheduledEvent(r.Context(), evt.ID)
-	if err != nil {
-		// Event was created successfully, but we can't fetch it back — return what we have
-		writeJSON(w, http.StatusCreated, s.scheduledEventResponse(r.Context(), rev, evt))
+func (svc schedulerService) writeCreatedScheduledEvent(w http.ResponseWriter, r *http.Request, evt store.ScheduledEvent) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.scheduledEventResponse(r.Context(), rev, *created))
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	rev := svc.d.NewExecRevealer(r.Context())
+	created, err := st.GetScheduledEvent(r.Context(), evt.ID)
+	if err != nil {
+		// Event was created successfully, but we can't fetch it back — return what we have
+		writeJSON(w, http.StatusCreated, svc.scheduledEventResponse(r.Context(), rev, evt))
+		return
+	}
+	writeJSON(w, http.StatusCreated, svc.scheduledEventResponse(r.Context(), rev, *created))
 }
 
 // parseScheduledFireTime validates the request's fire time: exactly one of
@@ -582,12 +605,12 @@ func (svc schedulerService) getScheduledEvent(w http.ResponseWriter, r *http.Req
 }
 
 // cancelScheduledEvent handles DELETE /api/v1/projects/{projectId}/scheduled-events/{id}
-func (s *Server) cancelScheduledEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
-	evt, ok := s.loadScheduledEventForProject(w, r, projectID, eventID)
+func (svc schedulerService) cancelScheduledEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+	evt, ok := svc.loadScheduledEventForProject(w, r, projectID, eventID)
 	if !ok {
 		return
 	}
-	if !s.authorizeScheduledEventRow(w, r, projectID, ActionDelete, scheduledEventRowOf(evt)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionDelete, scheduledEventRowViewOf(evt)) {
 		return
 	}
 
@@ -596,8 +619,13 @@ func (s *Server) cancelScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 	// same transaction as the cancel. The in-memory timer is stopped only
 	// once the cancel commits, so a failed cancel leaves the event pending
 	// and armed.
-	audit := newScheduledEventAudit(r.Context(), mutationTypeScheduledEventCancel, eventID)
-	if err := s.store.WithTx(r.Context(), func(tx store.Store) error {
+	audit := svc.d.NewSchedulingAudit(r.Context(), mutationTypeScheduledEventCancel, "scheduled_event", eventID)
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	if err := st.WithTx(r.Context(), func(tx store.Store) error {
 		if err := tx.CancelScheduledEvent(r.Context(), eventID); err != nil {
 			return err
 		}
@@ -606,11 +634,11 @@ func (s *Server) cancelScheduledEvent(w http.ResponseWriter, r *http.Request, pr
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if s.scheduler != nil {
-		s.scheduler.StopEventTimer(eventID)
+	if eng := svc.d.Engine(); eng != nil {
+		eng.StopEventTimer(eventID)
 	}
 	if evt.EventType == scheduledEventTypeExec {
-		s.auditScheduledExecCancel(r.Context(), *evt)
+		svc.auditScheduledExecCancel(r.Context(), *evt)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

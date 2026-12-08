@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -28,20 +29,23 @@ import (
 // recurring schedules of eventType may be authored. exec is supported only
 // while exec schedules are enabled (hub.exec_schedules and hub.conduit, D8);
 // otherwise it is answered exactly like any unknown type.
-func (s *Server) scheduledEventTypeSupported(eventType string) bool {
+func (svc schedulerService) scheduledEventTypeSupported(eventType string) bool {
 	switch eventType {
 	case "message", "dispatch_agent":
 		return true
 	case scheduledEventTypeExec:
-		return s.execSchedulesEnabled()
+		if svc.d == nil {
+			return false
+		}
+		return svc.d.ExecSchedulesEnabled()
 	}
 	return false
 }
 
 // supportedScheduledEventTypes names the supported event types for the
 // unsupported-type message.
-func (s *Server) supportedScheduledEventTypes() string {
-	if s.execSchedulesEnabled() {
+func (svc schedulerService) supportedScheduledEventTypes() string {
+	if svc.d != nil && svc.d.ExecSchedulesEnabled() {
 		return "message, dispatch_agent, exec"
 	}
 	return "message, dispatch_agent"
@@ -52,7 +56,16 @@ func (s *Server) supportedScheduledEventTypes() string {
 // scheduled_event.create check; this adds the exec payload validation and
 // the exec authoring decision (authorizeScheduledExecAuthoring), records the
 // revision's ceiling, and audits the create. Nothing is stored on a refusal.
-func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduledEventRequest) {
+func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduledEventRequest) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
 	if req.Message != "" || req.Interrupt || req.Plain || req.Wake || req.Template != "" || req.Task != "" || req.Branch != "" {
 		ValidationError(w, "exec events take agentId or agentName, command and timeoutSeconds only", nil)
 		return
@@ -64,7 +77,7 @@ func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request
 			ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return
 		}
-		if !s.validateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
+		if !svc.d.ValidateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
 			return
 		}
 		var err error
@@ -95,7 +108,7 @@ func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if _, ok := s.authorizeScheduledExecAuthoring(w, r, projectID, p); !ok {
+	if _, ok := svc.d.AuthorizeScheduledExecAuthoring(w, r, projectID, p); !ok {
 		return
 	}
 
@@ -105,13 +118,13 @@ func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	ceiling, ok := s.revisionAuthorityCeiling(w, r, projectID, ActionCreate)
+	ceiling, ok := svc.d.RevisionAuthorityCeiling(w, r, projectID, authzkernel.ActionCreate)
 	if !ok {
 		return
 	}
 
 	createdBy := ""
-	if identity := GetIdentityFromContext(r.Context()); identity != nil {
+	if identity := svc.identityFromContext(r.Context()); identity != nil {
 		createdBy = identity.ID()
 	}
 	evt := store.ScheduledEvent{
@@ -122,42 +135,47 @@ func (s *Server) createScheduledExecEvent(w http.ResponseWriter, r *http.Request
 		Payload:              payload,
 		Status:               store.ScheduledEventPending,
 		CreatedBy:            createdBy,
-		InitiatorAttribution: newInitiatorAttribution(r.Context()),
+		InitiatorAttribution: svc.d.NewInitiatorAttribution(r.Context()),
 		AuthorityCeiling:     ceiling,
+	}
+	eng := svc.d.Engine()
+	if eng == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
 	}
 	// The quota is checked again atomically with the insert, under the
 	// per-project lock (R4): concurrent authors on any replica cannot
 	// exceed it.
 	targetID := p.AgentID
-	if err := s.scheduler.ScheduleEventVia(r.Context(), evt, func(ctx context.Context, e *store.ScheduledEvent) error {
-		return s.store.CreateScheduledEventChecked(ctx, e, scheduledExecMaxPerProject+1, func(snap store.ScheduledExecQuotaSnapshot) error {
-			return scheduledExecQuotaCheck(snap, targetID, "")
+	if err := eng.ScheduleEventVia(r.Context(), evt, func(ctx context.Context, e *store.ScheduledEvent) error {
+		return st.CreateScheduledEventChecked(ctx, e, svc.d.ScheduledExecMaxPerProject()+1, func(snap store.ScheduledExecQuotaSnapshot) error {
+			return svc.d.CheckScheduledExecQuota(snap, targetID, "")
 		})
 	}); err != nil {
-		if errors.Is(err, errScheduledExecQuota) {
+		if svc.d.IsScheduledExecQuotaError(err) {
 			writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded, err.Error(), nil)
 			return
 		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	s.auditScheduledExec(r.Context(), newScheduledExecAuthoringAudit(r.Context(), ScheduledExecAuditCreate, projectID, evt.ID, p))
-	s.writeCreatedScheduledEvent(w, r, evt)
+	svc.d.AuditScheduledEventExecAuthoring(r.Context(), "create", projectID, evt.ID, p, "")
+	svc.writeCreatedScheduledEvent(w, r, evt)
 }
 
 // auditScheduledExecCancel records the cancel of a one-shot exec event by
 // the request in ctx. A payload that no longer decodes is audited without
 // its command fields.
-func (s *Server) auditScheduledExecCancel(ctx context.Context, evt store.ScheduledEvent) {
+func (svc schedulerService) auditScheduledExecCancel(ctx context.Context, evt store.ScheduledEvent) {
+	if svc.d == nil {
+		return
+	}
 	p, err := decodeScheduledExecPayload(evt.Payload)
 	if err != nil {
-		p = &scheduledExecPayload{AgentID: execPayloadTarget(evt.Payload)}
+		svc.d.AuditScheduledEventExecAuthoring(ctx, "delete", evt.ProjectID, evt.ID, nil, execPayloadTarget(evt.Payload))
+		return
 	}
-	a := newScheduledExecAuthoringAudit(ctx, ScheduledExecAuditDelete, evt.ProjectID, evt.ID, p)
-	if err != nil {
-		a.CommandSHA256, a.Argc, a.Argv0, a.ShellForm, a.TimeoutSeconds = "", 0, "", false, 0
-	}
-	s.auditScheduledExec(ctx, a)
+	svc.d.AuditScheduledEventExecAuthoring(ctx, "delete", evt.ProjectID, evt.ID, p, "")
 }
 
 // createExecSchedule creates a recurring exec schedule (ptone/scion#7884).
