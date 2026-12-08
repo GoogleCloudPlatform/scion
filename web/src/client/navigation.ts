@@ -238,9 +238,9 @@ export function mayLeave(): boolean {
  */
 export function consumeVetoRestore(): boolean {
   if (pendingRestoreIndex === null) return false;
-  const target = pendingRestoreIndex;
+  if (readHistoryIndex(window.history.state) !== pendingRestoreIndex) return false;
   pendingRestoreIndex = null;
-  return readHistoryIndex(window.history.state) === target;
+  return true;
 }
 
 /**
@@ -261,6 +261,7 @@ export function vetoPopState(): boolean {
     window.history.go(delta);
     return true;
   }
+  pendingRestoreIndex = null;
   window.history.pushState(shownEntry.state, '', shownEntry.url);
   return true;
 }

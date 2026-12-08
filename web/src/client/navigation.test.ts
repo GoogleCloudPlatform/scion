@@ -411,4 +411,64 @@ describe('leave guards (ptone/scion#3460)', () => {
       goSpy.mockRestore();
     }
   });
+
+  it('consumeVetoRestore preserves pendingRestoreIndex across a non-matching popstate until the restore arrives', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/users');
+    pushUrl('/admin/access-boundaries/new');
+
+    const origGo = window.history.go.bind(window.history);
+    let deferredDelta: number | null = null;
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation((delta?: number) => {
+      deferredDelta = delta ?? 0;
+    });
+    const remove = addLeaveGuard(() => false);
+    try {
+      window.history.back();
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/users'));
+
+      expect(vetoPopState()).toBe(true);
+      expect(deferredDelta).toBe(1);
+
+      // Before history.go(+1) executes, an intermediate popstate at a different
+      // history index must return false without clearing pendingRestoreIndex.
+      expect(consumeVetoRestore()).toBe(false);
+
+      // Now let the queued history.go(+1) arrive at the guarded entry.
+      origGo(deferredDelta!);
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+      expect(consumeVetoRestore()).toBe(true);
+      expect(consumeVetoRestore()).toBe(false);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+    }
+  });
+
+  it('vetoPopState pushState fallback clears any stale pendingRestoreIndex', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/access-boundaries/new');
+
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    const remove = addLeaveGuard(() => false);
+    try {
+      window.history.back();
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/projects'));
+
+      // First veto sets pendingRestoreIndex via history.go(+1) (stubbed not to arrive).
+      expect(vetoPopState()).toBe(true);
+      expect(goSpy).toHaveBeenCalledWith(1);
+
+      // An untracked entry falls back to pushState(shownEntry.state, ...) and must
+      // clear pendingRestoreIndex so the restored index is not left stale.
+      window.history.replaceState({}, '', '/untracked');
+      expect(vetoPopState()).toBe(true);
+      expect(consumeVetoRestore()).toBe(false);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+    }
+  });
 });
