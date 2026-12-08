@@ -79,7 +79,8 @@ func TestAgentDelete_PlacementPreCheckRefusesBeforeClaim(t *testing.T) {
 // The dispatcher backstop's refusal (here as rebuilt from another node's
 // dispatch row) is classified like a run mismatch: the delete fails as a
 // conflict and the row is kept, under force and for a best-effort
-// (created, no launch) dispatch too. The answer carries the refusal's code.
+// (created, no launch) dispatch too. The answer carries the refusal's code,
+// guidance, and pin details.
 func TestAgentDelete_PlacementBackstopRefusesUnderForceAndBestEffort(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -92,24 +93,45 @@ func TestAgentDelete_PlacementBackstopRefusesUnderForceAndBestEffort(t *testing.
 		{"created no launch (best-effort), force", state.PhaseCreated, "?force=true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRunMismatchFixture(t, "pg-del-"+uuid.NewString()[:8], tc.phase)
-			refusal := placementRefusalFor(f.agent)
-			f.client.answer = func(string) error { return refusal }
+			ctx := context.Background()
+			f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+			client := &runMismatchDeleteClient{mockRuntimeBrokerClient: &mockRuntimeBrokerClient{}}
+			f.srv.SetDispatcher(NewHTTPAgentDispatcherWithClient(f.s, client, false, slog.Default()))
+			a := f.pinnedAgent(t, "pg-del-"+uuid.NewString()[:8], string(tc.phase))
+			_, err := f.s.SetAgentRunID(ctx, a.ID, "run-a", nil)
+			require.NoError(t, err)
+			a = mustGetAgent(t, f.s, a.ID)
 
-			r := f.del(t, tc.query)
+			// Simulate the executing node's backstop seeing a stale pin with
+			// distinct, non-empty pin and broker values.
+			refused := *a
+			refused.RuntimeBrokerID = f.legacy.ID
+			require.NotEmpty(t, refused.PinnedRuntimeBrokerID)
+			require.NotEmpty(t, refused.PinnedRuntimeTargetID)
+			require.NotEmpty(t, refused.RuntimeBrokerID)
+			require.NotEqual(t, refused.PinnedRuntimeBrokerID, refused.RuntimeBrokerID)
+			require.NotEqual(t, refused.PinnedRuntimeBrokerID, refused.PinnedRuntimeTargetID)
+			refusal := placementRefusalFor(&refused)
+			client.answer = func(string) error { return refusal }
+
+			r := waitDelete(t, deleteAsync(t, f.srv, "/api/v1/agents/"+a.ID+tc.query, nil), 10*time.Second)
 			require.Equal(t, http.StatusConflict, r.rec.Code, r.rec.Body.String())
 			apiErr := decodeAPIError(t, r.rec.Body.Bytes()).Error
 			code, details := apiErr.Code, apiErr.Details
 			assert.Equal(t, ErrCodeRuntimeTargetPinStale, code, "the refusal's own code (ptone/scion#4958)")
+			assert.Contains(t, apiErr.Message, "saved placement is inconsistent")
+			assert.Equal(t, refused.ID, details["agentId"])
+			assert.Equal(t, refused.PinnedRuntimeBrokerID, details["pinnedRuntimeBrokerId"])
+			assert.Equal(t, refused.PinnedRuntimeTargetID, details["pinnedRuntimeTargetId"])
+			assert.Equal(t, refused.RuntimeBrokerID, details["runtimeBrokerId"])
 			assert.Equal(t, store.DeletionCodePlacementConflict, details["deletionCode"])
-			assert.Contains(t, r.rec.Body.String(), "saved placement is inconsistent")
 
-			got := mustGetAgent(t, f.store, f.agent.ID)
+			got := mustGetAgent(t, f.s, a.ID)
 			assert.True(t, got.DeletedAt.IsZero(), "the row is not finalized")
 			assert.Equal(t, store.DeletionStateFailed, got.DeletionState)
 			assert.Equal(t, store.DeletionCodePlacementConflict, got.DeletionCode)
 			assert.Equal(t, string(tc.phase), got.Phase, "the prior phase is restored")
-			assert.Equal(t, []string{"run-a"}, f.client.deleted(), "no previous-run delete after the refusal")
+			assert.Equal(t, []string{"run-a"}, client.deleted(), "no previous-run delete after the refusal")
 		})
 	}
 }

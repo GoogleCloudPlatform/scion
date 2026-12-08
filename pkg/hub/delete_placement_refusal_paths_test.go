@@ -27,9 +27,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -56,35 +58,6 @@ func requirePlacementAnswer(t *testing.T, rec *httptest.ResponseRecorder, a *sto
 		assert.NotContains(t, details, "deletionCode")
 	}
 	return details
-}
-
-// The dispatcher backstop's refusal after the claim answers with the
-// refusal's code, not the plain conflict, under plain, force and
-// best-effort deletes; the stored deletion code is placement_conflict.
-func TestAgentDelete_BackstopRefusalAnswersSpecificCode(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		phase state.Phase
-		query string
-	}{
-		{"running, plain", state.PhaseRunning, ""},
-		{"running, force", state.PhaseRunning, "?force=true"},
-		{"created no launch (best-effort), plain", state.PhaseCreated, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRunMismatchFixture(t, "pr-del-"+uuid.NewString()[:8], tc.phase)
-			refusal := placementRefusalFor(f.agent)
-			f.client.answer = func(string) error { return refusal }
-
-			r := f.del(t, tc.query)
-			requirePlacementAnswer(t, r.rec, f.agent, ErrCodeRuntimeTargetPinStale, true)
-
-			got := mustGetAgent(t, f.store, f.agent.ID)
-			assert.Equal(t, store.DeletionStateFailed, got.DeletionState)
-			assert.Equal(t, store.DeletionCodePlacementConflict, got.DeletionCode, "stored deletion code is placement_conflict")
-			assert.Equal(t, string(tc.phase), got.Phase, "the prior phase is restored")
-		})
-	}
 }
 
 // A caller who is not a platform admin gets the same code, guidance and
@@ -149,8 +122,8 @@ func TestAgentDelete_JoinAnswersRememberedRefusalForItsClaim(t *testing.T) {
 	assert.Equal(t, ErrCodeConflict, code, "no entry: the plain conflict")
 }
 
-// The claim's pre-check answer carries the refusal's details, as the
-// engine's answer for the same refusal does.
+// The pre-check answer carries the refusal's details, as the engine's answer
+// for the same refusal does.
 func TestAgentDelete_PreCheckAnswerCarriesDetails(t *testing.T) {
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
 	a := f.stalePinnedAgent(t, "stale-precheck-details", string(state.PhaseRunning))
@@ -164,6 +137,65 @@ func TestAgentDelete_PreCheckAnswerCarriesDetails(t *testing.T) {
 	assert.False(t, f.client.deleteCalled)
 }
 
+// When the delete handler's first read sees a consistent placement pin and
+// the deletion claim's re-read sees a stale one, the claim-time 409 answer
+// carries the placement code, guidance, and details.
+func TestAgentDelete_ClaimPreCheckAnswerCarriesDetails(t *testing.T) {
+	var (
+		targetID     string
+		legacyBroker string
+		reads        atomic.Int32
+	)
+	f := newFlatHubFixture(t, flatHubOpts{
+		experimentOn: true,
+		linkFlat:     true,
+		storeWrap: func(inner store.Store, fault *storeFaultSwitch) store.Store {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: fault,
+				OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+					row, err := inner.GetAgent(ctx, id)
+					if err != nil || row == nil || id != targetID {
+						return row, err
+					}
+					if reads.Add(1) == 1 {
+						// Move the stored row to a stale pin after the handler's
+						// first read so claimAgentDeletion's re-read refuses it.
+						stale := *row
+						stale.RuntimeBrokerID = legacyBroker
+						if uerr := inner.UpdateAgent(ctx, &stale); uerr != nil {
+							return nil, uerr
+						}
+					}
+					return row, nil
+				},
+			}
+		},
+	})
+	a := f.pinnedAgent(t, "claim-precheck-details", string(state.PhaseRunning))
+	before := mustGetAgent(t, f.s, a.ID)
+	targetID = a.ID
+	legacyBroker = f.legacy.ID
+	f.storeFault.Arm()
+
+	rec := doRequest(t, f.srv, http.MethodDelete, "/api/v1/agents/"+a.ID, nil)
+	require.GreaterOrEqual(t, reads.Load(), int32(2), "claim re-read should have run after the first read")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	apiCode, msg, details := errorMessageAndDetails(t, rec)
+	assert.Equal(t, ErrCodeRuntimeTargetPinStale, apiCode)
+	assert.Contains(t, msg, "saved placement is inconsistent")
+	assert.Equal(t, a.ID, details["agentId"], "the claim refusal names the agent")
+	assert.Equal(t, a.PinnedRuntimeBrokerID, details["pinnedRuntimeBrokerId"], "the claim refusal names the pinned Runtime Broker")
+	assert.Equal(t, a.PinnedRuntimeTargetID, details["pinnedRuntimeTargetId"], "the claim refusal names the pinned target")
+	assert.Equal(t, f.legacy.ID, details["runtimeBrokerId"], "the claim refusal names the stale Runtime Broker from the re-read")
+	assert.False(t, f.client.deleteCalled, "nothing is dispatched")
+
+	after := mustGetAgent(t, f.s, a.ID)
+	assert.Equal(t, before.DeletionClaim, after.DeletionClaim, "no claim is taken")
+	assert.Equal(t, before.DeletionState, after.DeletionState)
+	assert.Equal(t, before.Phase, after.Phase)
+}
+
 // --- failed-create cleanup (ptone/scion#4962) --------------------------------
 
 // A failed create whose cleanup delete is refused for an inconsistent
@@ -171,7 +203,7 @@ func TestAgentDelete_PreCheckAnswerCarriesDetails(t *testing.T) {
 // the row in phase error with the cleanup prefix and the placement
 // guidance (no advice to delete it, which is refused too), its quotas held.
 // The phase-error write is guarded on the run the refused delete named,
-// when the refusal carries it.
+// falling back to the agent's recorded run when the refusal does not carry it.
 func TestCleanupFailedCreate_PlacementRefusalKeepsRow(t *testing.T) {
 	type outcome int
 	const (
@@ -187,6 +219,7 @@ func TestCleanupFailedCreate_PlacementRefusalKeepsRow(t *testing.T) {
 		{name: "refused, run carried", wrapRun: true, want: markedError},
 		{name: "refused, no run carried", want: markedError},
 		{name: "refused, row moved to another run", wrapRun: true, moveTo: "run-other", want: untouched},
+		{name: "refused, no run carried, row moved to another run", moveTo: "run-other", want: untouched},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, s := testServer(t)
