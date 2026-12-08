@@ -49,16 +49,20 @@ func (f haltFixture) restartMinted(t *testing.T) {
 }
 
 // restartClaimed takes a restart's start claim on the fixture's agent, as a
-// restart does before its stop leg, and checks that the claim is later than
-// the recorded run "run-1" (the restart has not recorded its new run).
-func (f haltFixture) restartClaimed(t *testing.T) {
+// restart does before its stop leg, checks that the claim is recorded and
+// later than the recorded run "run-1" (the restart has not recorded its new
+// run), and returns the claim.
+func (f haltFixture) restartClaimed(t *testing.T) store.StartClaim {
 	t.Helper()
-	_, err := f.s.ClaimAgentStart(context.Background(), f.agent.ID, "test-owner", store.StartClaimRestart, "", time.Minute)
+	claim, err := f.s.ClaimAgentStart(context.Background(), f.agent.ID, "test-owner", store.StartClaimRestart, "", time.Minute)
 	require.NoError(t, err)
+	require.NotEmpty(t, claim.ID)
 	a := f.get(t)
+	require.Equal(t, claim.ID, a.StartClaimID)
 	require.NotNil(t, a.StartClaimAt)
 	require.NotNil(t, a.RunIDUpdatedAt)
 	require.True(t, a.RunIDUpdatedAt.Before(*a.StartClaimAt), "the run was recorded before the restart claim")
+	return claim
 }
 
 func TestRestartWindow_HeartbeatOldRunIgnoredAfterRestart(t *testing.T) {
@@ -314,8 +318,8 @@ func TestRestartWindow_NotAppliedAnswerPaths(t *testing.T) {
 }
 
 // replacedRunRestartLaunch begins the asynchronous launch of an earlier
-// restart, bound to run-1 and taken by no claim, the way the launch whose
-// reports a later restart's window sees. The row moves to starting first,
+// restart, bound to run-1 and taken by no claim, like the launch whose
+// reports a later restart's window receives. The row moves to starting first,
 // the phase a launch begins on.
 func replacedRunRestartLaunch(t *testing.T, f haltFixture) string {
 	t.Helper()
@@ -353,15 +357,14 @@ func TestRestartWindow_LateAsyncLaunchReportOfReplacedRunMovesNothing(t *testing
 		require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{ClearActivity: true}))
 		require.Empty(t, f.get(t).Activity)
 	}
-	assertWindowKept := func(t *testing.T, f haltFixture, before *store.Agent) {
+	assertWindowKept := func(t *testing.T, f haltFixture, before *store.Agent, claim store.StartClaim) {
 		t.Helper()
 		got := f.get(t)
 		assert.Equal(t, before.Phase, got.Phase, "the phase is kept")
 		assert.Equal(t, "run-1", got.RunID)
 		require.NotNil(t, got.RunIDUpdatedAt)
 		assert.True(t, got.RunIDUpdatedAt.Equal(*before.RunIDUpdatedAt), "the run change time is kept, so the window stays open")
-		require.NotEmpty(t, before.StartClaimID, "the restart claim is still held")
-		assert.Equal(t, before.StartClaimID, got.StartClaimID, "the restart claim is still held")
+		assert.Equal(t, claim.ID, got.StartClaimID, "the restart claim is still held")
 		f.heartbeat(t, brokerAgentHeartbeat{Phase: "stopped", ContainerStatus: "exited (0)", RunID: "run-1"})
 		assert.Equal(t, before.Phase, f.get(t).Phase, "the replaced run's heartbeat is still dropped")
 	}
@@ -372,42 +375,46 @@ func TestRestartWindow_LateAsyncLaunchReportOfReplacedRunMovesNothing(t *testing
 		rec := postLaunchReport(t, f.srv, f.broker.ID, f.agent.ID, f.broker.ID, succeeded(launchID))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, store.LaunchEndReasonSucceeded, f.get(t).LaunchEndReason)
-		f.restartClaimed(t)
+		claim := f.restartClaimed(t)
 		before := f.get(t)
 		require.Equal(t, launchID, before.LaunchID, "the row still carries the replaced run's launch")
 
 		rec = postLaunchReport(t, f.srv, f.broker.ID, f.agent.ID, f.broker.ID, succeeded(launchID))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, store.LaunchReportResultCompleted, launchReportResult(t, rec.Body.Bytes()))
-		assertWindowKept(t, f, before)
+		assertWindowKept(t, f, before, claim)
 	})
 
 	t.Run("launch ended running_observed, late succeeded", func(t *testing.T) {
 		f := newHaltFixture(t)
 		launchID := replacedRunRestartLaunch(t, f)
 		runningObserved(t, f)
-		f.restartClaimed(t)
+		claim := f.restartClaimed(t)
 		before := f.get(t)
 		require.Equal(t, launchID, before.LaunchID, "the row still carries the replaced run's launch")
+		require.NotEqual(t, before.LaunchID, before.StartClaimLaunchID, "the restart claim is not linked to the replaced run's launch")
 
 		rec := postLaunchReport(t, f.srv, f.broker.ID, f.agent.ID, f.broker.ID, succeeded(launchID))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, store.LaunchEndReasonSucceeded, f.get(t).LaunchEndReason, "the late report settles its own launch")
-		assertWindowKept(t, f, before)
+		assertWindowKept(t, f, before, claim)
 	})
 
 	t.Run("launch ended running_observed, late failed for the run", func(t *testing.T) {
 		f := newHaltFixture(t)
 		launchID := replacedRunRestartLaunch(t, f)
 		runningObserved(t, f)
-		f.restartClaimed(t)
+		claim := f.restartClaimed(t)
 		before := f.get(t)
+		require.Equal(t, launchID, before.LaunchID, "the row still carries the replaced run's launch")
+		require.NotEqual(t, before.LaunchID, before.StartClaimLaunchID, "the restart claim is not linked to the replaced run's launch")
+		require.Equal(t, "running", before.Phase, "the agent is running before the late failed report")
 
 		rec := postLaunchReport(t, f.srv, f.broker.ID, f.agent.ID, f.broker.ID, AgentLaunchReport{LaunchID: launchID, InstanceID: "i1",
 			State: store.LaunchReportStateFailed, RunID: "run-1", ErrorCode: "boom"})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, store.LaunchReportResultCompleted, launchReportResult(t, rec.Body.Bytes()))
-		assertWindowKept(t, f, before)
+		assertWindowKept(t, f, before, claim)
 	})
 
 	t.Run("superseded launch refused", func(t *testing.T) {
@@ -419,11 +426,17 @@ func TestRestartWindow_LateAsyncLaunchReportOfReplacedRunMovesNothing(t *testing
 		require.NotEqual(t, earlier, latest)
 		rec = postLaunchReport(t, f.srv, f.broker.ID, f.agent.ID, f.broker.ID, succeeded(latest))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		f.restartClaimed(t)
+		require.Equal(t, store.LaunchEndReasonSucceeded, f.get(t).LaunchEndReason)
+		claim := f.restartClaimed(t)
 		before := f.get(t)
+		require.Equal(t, latest, before.LaunchID, "the row carries the latest launch")
 
 		rec = postLaunchReport(t, f.srv, f.broker.ID, f.agent.ID, f.broker.ID, succeeded(earlier))
-		assert.Equal(t, http.StatusConflict, rec.Code, "a report of a superseded launch is refused: %s", rec.Body.String())
-		assertWindowKept(t, f, before)
+		require.Equal(t, http.StatusConflict, rec.Code, "a report of a superseded launch is refused: %s", rec.Body.String())
+		var errResp agentLaunchReportErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, store.LaunchReportCodeStaleLaunch, errResp.Code)
+		assert.Equal(t, store.LaunchReportReasonSuperseded, errResp.Reason)
+		assertWindowKept(t, f, before, claim)
 	})
 }
