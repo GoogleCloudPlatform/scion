@@ -509,7 +509,7 @@ func (s *Server) updateTriggerCore(ctx context.Context, tx store.TriggerStore, t
 	attr, _ := s.reattributeTriggerRevision(tr, ceiling)
 	_ = tx.UpdateTrigger(ctx, tr, fields, prev, true, &attr)
 }`,
-			"schedule_creator_pause.go": `package hub
+			"trigger_creator_pause.go": `package hub
 import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"

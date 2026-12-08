@@ -28,7 +28,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 )
 
@@ -315,14 +314,6 @@ func (p *scheduledExecPayload) encode() (string, error) {
 		return "", &scheduledExecPayloadError{field: "payload"}
 	}
 	return out, nil
-}
-
-// execSchedulesEnabled reports whether the hub accepts and fires exec
-// events: hub.exec_schedules and the hub.conduit it requires are both on
-// (D8). It does not need a conduit router: authoring needs none, and the
-// fire path's exec-start client checks routability itself.
-func (s *Server) execSchedulesEnabled() bool {
-	return s.experimentEnabled(experiments.ExecSchedules) && s.experimentEnabled(conduitExperiment)
 }
 
 // scheduledExecShells are the argv0 basenames whose "-c" form the audit
