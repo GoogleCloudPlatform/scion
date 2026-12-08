@@ -156,7 +156,7 @@ func TestDockerSandboxRun_LaunchSequence(t *testing.T) {
 	if create < 0 || policy < 0 || run < 0 || prepare < 0 || start < 0 {
 		t.Fatalf("missing launch step in calls:\n%s", strings.Join(calls, "\n"))
 	}
-	if !(create < policy && policy < run && run < prepare && prepare < start) {
+	if create >= policy || policy >= run || run >= prepare || prepare >= start {
 		t.Errorf("launch steps out of order:\n%s", strings.Join(calls, "\n"))
 	}
 	// The preparation script spans lines, so check the whole call log.
