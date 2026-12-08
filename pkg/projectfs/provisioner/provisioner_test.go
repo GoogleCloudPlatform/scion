@@ -153,3 +153,98 @@ func TestProvisioner_ProvisionSharedWorkspace_Errors(t *testing.T) {
 	_, err = Provisioner{Layout: projectfs.Layout{Backend: projectfs.BackendLocal, HostBase: t.TempDir()}}.ProvisionSharedWorkspace(SharedWorkspace{ProjectID: testPID})
 	require.Error(t, err)
 }
+
+func TestProvisioner_EnsureLeaf_RequiresConfiguredLayout(t *testing.T) {
+	base := t.TempDir()
+	sharedLayout := nfsLayout(base)
+	sharedRes, err := sharedLayout.Resolve(
+		projectfs.Project{ID: testPID},
+		"",
+		projectfs.SharedDirMount(api.SharedDir{Name: "scratchpad"}, ""),
+	)
+	require.NoError(t, err)
+
+	localDir := filepath.Join(t.TempDir(), "local-leaf")
+	localRes := projectfs.Resolved{
+		Backend:  projectfs.BackendLocal,
+		HostPath: localDir,
+		Kind:     projectfs.KindSharedDir,
+		Name:     "scratchpad",
+	}
+
+	t.Run("zero value Provisioner fails loudly", func(t *testing.T) {
+		_, err := (Provisioner{}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "configured Layout")
+		assert.NoDirExists(t, sharedRes.HostPath)
+
+		_, err = (Provisioner{}).EnsureLeaf(localRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "configured Layout")
+		assert.NoDirExists(t, localDir)
+	})
+
+	t.Run("empty Layout fails loudly", func(t *testing.T) {
+		_, err := (Provisioner{Layout: projectfs.Layout{}}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "configured Layout")
+		assert.NoDirExists(t, sharedRes.HostPath)
+	})
+
+	t.Run("shared Layout without HostBase fails loudly", func(t *testing.T) {
+		_, err := (Provisioner{Layout: projectfs.Layout{Backend: projectfs.BackendNFS}}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "absolute HostBase")
+		assert.NoDirExists(t, sharedRes.HostPath)
+	})
+
+	t.Run("shared Layout with non-absolute HostBase fails loudly", func(t *testing.T) {
+		_, err := (Provisioner{Layout: nfsLayout("relative/share")}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "absolute HostBase")
+		assert.NoDirExists(t, sharedRes.HostPath)
+	})
+
+	t.Run("shared Layout with mismatched HostBase fails loudly", func(t *testing.T) {
+		otherBase := t.TempDir()
+		_, err := (Provisioner{Layout: nfsLayout(otherBase)}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "does not match resolved HostBase")
+		assert.NoDirExists(t, sharedRes.HostPath)
+	})
+
+	t.Run("mismatched backend fails loudly", func(t *testing.T) {
+		_, err := (Provisioner{Layout: projectfs.Layout{Backend: projectfs.BackendLocal}}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.NoDirExists(t, sharedRes.HostPath)
+
+		_, err = (Provisioner{Layout: sharedLayout}).EnsureLeaf(localRes)
+		require.Error(t, err)
+		assert.NoDirExists(t, localDir)
+	})
+
+	t.Run("configured shared Layout succeeds", func(t *testing.T) {
+		p := Provisioner{Layout: nfsLayout(base + string(filepath.Separator))}
+		existed, err := p.EnsureLeaf(sharedRes)
+		require.NoError(t, err)
+		assert.False(t, existed)
+		assert.DirExists(t, sharedRes.HostPath)
+		assert.Equal(t, uint32(0o2775), permBits(t, sharedRes.HostPath))
+
+		existed, err = p.EnsureLeaf(sharedRes)
+		require.NoError(t, err)
+		assert.True(t, existed)
+	})
+
+	t.Run("configured local Layout succeeds", func(t *testing.T) {
+		p := Provisioner{Layout: projectfs.Layout{Backend: projectfs.BackendLocal}}
+		existed, err := p.EnsureLeaf(localRes)
+		require.NoError(t, err)
+		assert.False(t, existed)
+		assert.DirExists(t, localDir)
+
+		existed, err = p.EnsureLeaf(localRes)
+		require.NoError(t, err)
+		assert.True(t, existed)
+	})
+}
