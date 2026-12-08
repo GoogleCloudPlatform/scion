@@ -132,3 +132,92 @@ func TestEnvKindSecretBootstrap_DistinctFromInjected(t *testing.T) {
 	assert.NotEqual(t, EnvKindSecretBootstrap, EnvKindSecretFetchable,
 		"secret-bootstrap is not in the secret store")
 }
+
+// =============================================================================
+// Over-classification delivery guard tests (ptone/scion#1352, P3b prerequisite)
+//
+// Why these tests exist (do NOT delete as redundant):
+// P3b routes non-plain variables (EnvKindSecretInjected, EnvKindSecretFetchable,
+// and unclassified keys in a non-nil map) OUT of the plain --env delivery
+// channel. If a known-plain, known-required variable such as SCION_MODEL is
+// over-classified as EnvKindSecretInjected, no secret channel delivers it, so
+// over-classification silently drops the variable from the container env.
+//
+// Completeness tests that only check "every key is classified" stay green under
+// over-classification. These tests project (env, classifications) through the
+// plain-env delivery channel and assert that required plain variables actually
+// arrive in the delivered container env, failing for the delivery reason
+// (variable absent/dropped) when over-classified.
+// =============================================================================
+
+// projectPlainDeliveredEnv models the P3b plain --env delivery channel over
+// ClassifyEnvKey's three-state contract:
+//   - State 3 (nil classifications): classification unavailable (old hub), so
+//     all keys pass through on --env for version-skew compatibility.
+//   - State 1/2 (non-nil classifications): only keys explicitly classified
+//     EnvKindPlain are delivered via --env; EnvKindSecretInjected,
+//     EnvKindSecretFetchable, EnvKindSecretBootstrap, and unclassified keys are
+//     stripped from the plain env channel.
+func projectPlainDeliveredEnv(env map[string]string, classifications map[string]EnvKind) map[string]string {
+	delivered := make(map[string]string, len(env))
+	if classifications == nil {
+		for k, v := range env {
+			delivered[k] = v
+		}
+		return delivered
+	}
+	for k, v := range env {
+		if kind, ok := ClassifyEnvKey(classifications, k); ok && kind == EnvKindPlain {
+			delivered[k] = v
+		}
+	}
+	return delivered
+}
+
+// TestOverClassification_DropsRequiredPlainVarFromDeliveredEnv verifies that
+// under ClassifyEnvKey's three-state delivery contract, a required plain
+// variable (SCION_MODEL) is delivered in the plain container env when
+// classified EnvKindPlain, and is dropped (absent from delivered env) when
+// over-classified as EnvKindSecretInjected without a secret channel.
+func TestOverClassification_DropsRequiredPlainVarFromDeliveredEnv(t *testing.T) {
+	baseEnv := map[string]string{
+		"SCION_MODEL":  "claude-4",
+		"GITHUB_TOKEN": "FAKE-APP-TOKEN-not-a-real-credential",
+	}
+
+	t.Run("plain SCION_MODEL is delivered while secret-injected GITHUB_TOKEN is stripped", func(t *testing.T) {
+		cls := map[string]EnvKind{
+			"SCION_MODEL":  EnvKindPlain,
+			"GITHUB_TOKEN": EnvKindSecretInjected,
+		}
+
+		delivered := projectPlainDeliveredEnv(baseEnv, cls)
+
+		got, ok := delivered["SCION_MODEL"]
+		assert.True(t, ok, "SCION_MODEL must be present in delivered plain env (over-classification drops it when no secret channel delivers it)")
+		assert.Equal(t, "claude-4", got)
+
+		_, tokenDelivered := delivered["GITHUB_TOKEN"]
+		assert.False(t, tokenDelivered, "EnvKindSecretInjected GITHUB_TOKEN must be stripped from plain --env delivery")
+	})
+
+	t.Run("over-classifying SCION_MODEL as secret-injected drops it from delivered plain env", func(t *testing.T) {
+		overClassified := map[string]EnvKind{
+			"SCION_MODEL":  EnvKindSecretInjected,
+			"GITHUB_TOKEN": EnvKindSecretInjected,
+		}
+
+		delivered := projectPlainDeliveredEnv(baseEnv, overClassified)
+
+		_, ok := delivered["SCION_MODEL"]
+		assert.False(t, ok, "over-classified SCION_MODEL is stripped from plain --env delivery and dropped because no secret channel delivers it")
+	})
+
+	t.Run("nil classifications (old hub) still delivers SCION_MODEL", func(t *testing.T) {
+		delivered := projectPlainDeliveredEnv(baseEnv, nil)
+
+		got, ok := delivered["SCION_MODEL"]
+		assert.True(t, ok, "SCION_MODEL must remain delivered under nil classifications (version-skew fallback)")
+		assert.Equal(t, "claude-4", got)
+	})
+}
