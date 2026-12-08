@@ -1512,6 +1512,25 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A profile that cannot be resolved fails the create at buildStartContext
+	// anyway; report it here for all create shapes, ahead of env-gather and
+	// the multi-hub global-project, harness-config policy, NFS, and
+	// worktree-reprovision refusals below, so gather-env and non-gather
+	// creates evaluate refusals in the same order and a gather-env create
+	// whose profile cannot be resolved gets the profile error rather than a
+	// missing-env 202 (ptone/scion#4888, ptone/scion#5687). It is the same
+	// error and response buildStartContext would give.
+	if _, perr := s.resolveRuntimeNameForOpts(api.StartOptions{
+		Name:        req.Name,
+		ProjectPath: req.ProjectPath,
+		Profile:     createRequestProfile(req),
+	}); perr != nil {
+		span.SetStatus(codes.Error, perr.Error())
+		status := s.writeStartContextError(w, perr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
+		markAttemptFailed(status, perr.Error())
+		return
+	}
+
 	// Env-gather: if GatherEnv is true, evaluate env completeness before building full context.
 	// This needs the resolved project path and merged env to determine which keys are missing.
 	// Hub-hydrated template and harness-config, filled by the env-gather
@@ -1524,23 +1543,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	var hydratedTemplatePath, hydratedHCPath string
 	var tplHydrated, hcHydrated bool
 	if req.GatherEnv && !req.NoAuth && !isShellCreateRequest(req) {
-		// A profile the Hub's stored profiles cannot resolve fails the
-		// create at buildStartContext anyway; report it here, before the
-		// auth and env checks below, so a create whose default runtime
-		// needs credentials the request lacks gets the profile error and
-		// not a missing-env 422 (ptone/scion#4888). It is the same error
-		// and response buildStartContext would give.
-		if _, perr := s.resolveRuntimeNameForOpts(api.StartOptions{
-			Name:        req.Name,
-			ProjectPath: req.ProjectPath,
-			Profile:     createRequestProfile(req),
-		}); perr != nil {
-			span.SetStatus(codes.Error, perr.Error())
-			status := s.writeStartContextError(w, perr, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
-			markAttemptFailed(status, perr.Error())
-			return
-		}
-
 		// Build a preliminary merged env for env-gather evaluation. Shared
 		// with extractRequiredEnvKeys's own requestEnv so both checks start
 		// from the identical presence-aware base (see buildRequestEnv).

@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // These tests pin how createAgent's admission steps compose: the
@@ -129,4 +130,202 @@ func TestCreateAgent_StorageRefusalWinsOverUnresolvableProfileRuntime(t *testing
 			f.assertNoRuntimeUsed(t)
 		})
 	}
+}
+
+// TestCreateAgent_ProfilePreCheckPrecedenceConsistentAcrossGatherAndNonGather
+// verifies ptone/scion#5687: when a create triggers both an unresolvable
+// profile and any of the post-gather refusals (multi-hub global-project 409,
+// harness-config policy 403, NFS 503, or worktree-per-agent reprovision 409),
+// gather-env and non-gather creates return the exact same first refusal (503
+// runtime_unavailable / profile_unresolved) with identical status code and
+// response body. Control sub-checks with a valid profile confirm each
+// secondary refusal still fires unchanged.
+func TestCreateAgent_ProfilePreCheckPrecedenceConsistentAcrossGatherAndNonGather(t *testing.T) {
+	const (
+		badProfile  = "no-such-profile"
+		goodProfile = "local"
+	)
+
+	// assertDualAndControl posts the request for both gatherEnv=false and
+	// gatherEnv=true with badProfile (expecting identical 503 profile refusal)
+	// and with goodProfile (expecting checkControl to pass for both).
+	assertDualAndControl := func(
+		t *testing.T,
+		srv *Server,
+		buildPayload func(profile string, gatherEnv bool) map[string]any,
+		checkControl func(t *testing.T, code int, body string),
+	) {
+		t.Helper()
+
+		// Control: valid profile -> secondary refusal fires unchanged.
+		for _, gatherEnv := range []bool{false, true} {
+			w := lifecyclePost(t, srv, "/api/v1/agents", buildPayload(goodProfile, gatherEnv))
+			checkControl(t, w.Code, w.Body.String())
+		}
+
+		// Dual refusal: unresolvable profile + secondary refusal -> gather and
+		// non-gather return the exact same first refusal (503 profile_unresolved).
+		nonGather := lifecyclePost(t, srv, "/api/v1/agents", buildPayload(badProfile, false))
+		gather := lifecyclePost(t, srv, "/api/v1/agents", buildPayload(badProfile, true))
+
+		assertDispatchRefused(t, nonGather,
+			"requested runtime profile cannot be resolved",
+			`profile "`+badProfile+`" not found`,
+		)
+		assertProfileUnresolvedDetails(t, nonGather, badProfile)
+
+		assertDispatchRefused(t, gather,
+			"requested runtime profile cannot be resolved",
+			`profile "`+badProfile+`" not found`,
+		)
+		assertProfileUnresolvedDetails(t, gather, badProfile)
+
+		if nonGather.Code != gather.Code {
+			t.Fatalf("status mismatch: non-gather=%d, gather=%d", nonGather.Code, gather.Code)
+		}
+		if nonGather.Body.String() != gather.Body.String() {
+			t.Fatalf("body mismatch:\nnon-gather: %s\ngather:     %s", nonGather.Body.String(), gather.Body.String())
+		}
+	}
+
+	t.Run("multi-hub global-project 409", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		creds1 := makeTestCreds("local", "broker-1", "http://localhost:8080")
+		creds2 := makeTestCreds("hub-prod", "broker-2", "https://hub.prod.example.com")
+		conn1, err := f.srv.createHubConnection("local", creds1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn2, err := f.srv.createHubConnection("hub-prod", creds2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.srv.hubMu.Lock()
+		f.srv.hubConnections = map[string]*HubConnection{
+			"local":    conn1,
+			"hub-prod": conn2,
+		}
+		f.srv.hubMu.Unlock()
+		if !f.srv.isMultiHubMode() {
+			t.Fatal("expected multi-hub mode")
+		}
+
+		assertDualAndControl(t, f.srv,
+			func(profile string, gatherEnv bool) map[string]any {
+				return map[string]any{
+					"name":        "global-dual",
+					"slug":        "global-dual",
+					"id":          "agent-uuid-global-dual",
+					"gatherEnv":   gatherEnv,
+					"resolvedEnv": map[string]string{"ANTHROPIC_API_KEY": "test-fake-key-not-real"},
+					"config":      map[string]any{"template": "claude", "profile": profile},
+				}
+			},
+			func(t *testing.T, code int, body string) {
+				t.Helper()
+				if code != http.StatusConflict || !strings.Contains(body, "global_project_disabled") {
+					t.Fatalf("control got %d %s, want 409 global_project_disabled", code, body)
+				}
+			},
+		)
+	})
+
+	t.Run("harness-config policy 403", func(t *testing.T) {
+		srv, mgr, dotScion := dispatchTestEnv(t, false)
+		srv.config.ForceRuntime = ""
+		writeLifecycleProject(t, dotScion, "schema_version: \"1\"\n"+
+			"active_profile: local\n"+
+			"profiles:\n"+
+			"    local:\n"+
+			"        runtime: docker\n"+
+			"runtimes:\n"+
+			"    docker:\n"+
+			"        type: docker\n")
+		writeHarnessConfig(t, dotScion, "scripted-hc", scriptedHarnessYAML)
+
+		assertDualAndControl(t, srv,
+			func(profile string, gatherEnv bool) map[string]any {
+				return map[string]any{
+					"name":          "policy-dual",
+					"slug":          "policy-dual",
+					"id":            "agent-uuid-policy-dual",
+					"projectPath":   dotScion,
+					"provisionOnly": true,
+					"gatherEnv":     gatherEnv,
+					"resolvedEnv":   map[string]string{"ANTHROPIC_API_KEY": "test-fake-key-not-real"},
+					"config":        map[string]any{"harnessConfig": "scripted-hc", "profile": profile},
+				}
+			},
+			func(t *testing.T, code int, body string) {
+				t.Helper()
+				if code != http.StatusForbidden || !strings.Contains(body, ErrCodeForbidden) {
+					t.Fatalf("control got %d %s, want 403 %s", code, body, ErrCodeForbidden)
+				}
+			},
+		)
+		if mgr.provisionCalled {
+			t.Error("Provision must not run on refused creates")
+		}
+	})
+
+	t.Run("NFS unavailable 503", func(t *testing.T) {
+		srv, _ := gateTestServer(t, true, "mock")
+		srv.config.ForceRuntime = ""
+		projectRoot := writeSettings(t, t.TempDir(), "schema_version: \"1\"\n"+
+			"active_profile: local\n"+
+			"profiles:\n"+
+			"    local:\n"+
+			"        runtime: docker\n"+
+			"runtimes:\n"+
+			"    docker:\n"+
+			"        type: docker\n")
+		dotScion := filepath.Join(projectRoot, ".scion")
+
+		assertDualAndControl(t, srv,
+			func(profile string, gatherEnv bool) map[string]any {
+				return map[string]any{
+					"name":        "nfs-dual",
+					"slug":        "nfs-dual",
+					"id":          "agent-uuid-nfs-dual",
+					"projectPath": dotScion,
+					"gatherEnv":   gatherEnv,
+					"resolvedEnv": map[string]string{"ANTHROPIC_API_KEY": "test-fake-key-not-real"},
+					"config":      map[string]any{"template": "claude", "profile": profile},
+				}
+			},
+			func(t *testing.T, code int, body string) {
+				t.Helper()
+				if code != http.StatusServiceUnavailable || !strings.Contains(body, "nfs_unavailable") {
+					t.Fatalf("control got %d %s, want 503 nfs_unavailable", code, body)
+				}
+			},
+		)
+	})
+
+	t.Run("worktree-per-agent reprovision 409", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+
+		assertDualAndControl(t, f.srv,
+			func(profile string, gatherEnv bool) map[string]any {
+				return map[string]any{
+					"name":          "reprov-dual",
+					"slug":          "reprov-dual",
+					"id":            "agent-uuid-reprov-dual",
+					"projectPath":   f.projectPath,
+					"provisionOnly": true,
+					"reprovision":   true,
+					"workspaceMode": store.WorkspaceModeWorktreePerAgent,
+					"gatherEnv":     gatherEnv,
+					"resolvedEnv":   map[string]string{"ANTHROPIC_API_KEY": "test-fake-key-not-real"},
+					"config":        map[string]any{"template": "claude", "profile": profile},
+				}
+			},
+			func(t *testing.T, code int, body string) {
+				t.Helper()
+				if code != http.StatusConflict || !strings.Contains(body, "reprovision refused: worktree-per-agent workspaces are not supported by reincarnate") {
+					t.Fatalf("control got %d %s, want 409 worktree-per-agent reprovision refusal", code, body)
+				}
+			},
+		)
+	})
 }
