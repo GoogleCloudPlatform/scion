@@ -1856,18 +1856,21 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A create that starts the agent (sync or async) registers under the
-	// agent's name before any name-addressed work: buildStartContext (which
-	// can provision the agent's worktree and its branch-keyed sharer
-	// registry entry), the GCS workspace download and provisioning. An
-	// earlier start of the same name on this broker is cancelled and waited
-	// for here, so its failure cleanup, which removes files by name, has
-	// finished before this create writes any of them (ptone/scion#2632).
+	// Every create (sync, async, ProvisionOnly, and Reprovision) registers
+	// under the agent's name before any name-addressed work:
+	// buildStartContext (which can provision the agent's worktree and its
+	// branch-keyed sharer registry entry), the GCS workspace download and
+	// provisioning. An earlier start of the same name on this broker is
+	// cancelled and waited for here, so its failure cleanup, which removes
+	// files by name, has finished before this create writes any of them
+	// (ptone/scion#2632).
 	// The registration lets a delete or stop of the agent on this broker
-	// cancel the start, instead of it running on (for example, blocked in
-	// skill resolution) and failing minutes later. A synchronous start takes
-	// the name's launch marker further down (takeName); an async create
-	// hands the registration over to its launch (beginAsyncLaunch).
+	// cancel the create, instead of it running on (for example, blocked in
+	// skill resolution) and failing minutes later. Synchronous creates
+	// (including ProvisionOnly and Reprovision) take the name's launch marker
+	// further down (takeName), superseding any earlier marker on shared
+	// storage; an async create hands the registration over to its launch
+	// (beginAsyncLaunch).
 	// A create, ProvisionOnly included, is refused while a purge of the
 	// agent's retained files runs here (ptone/scion#4744), and registered
 	// against one until this handler returns; work handed over to an async
@@ -1887,29 +1890,25 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	defer releaseProvision()
 
-	var ss *syncStart
-	var unbindStart, finishTracked func()
-	if !req.ProvisionOnly {
-		var ssErr error
-		ss, ssErr = s.beginCreateRegistration(ctx, req)
-		if ssErr != nil {
-			s.writeCreateRegistrationError(w, span, req, ssErr, markAttemptFailed)
-			return
-		}
-		// Released on every return from here on. ss.finish runs before
-		// finishTracked, so the start stays tracked as in flight until
-		// Manager.Start, Run's deferred cleanup and ss.finish have all
-		// returned.
-		defer func() {
-			if unbindStart != nil {
-				unbindStart()
-			}
-			ss.finish()
-			if finishTracked != nil {
-				finishTracked()
-			}
-		}()
+	ss, ssErr := s.beginCreateRegistration(ctx, req)
+	if ssErr != nil {
+		s.writeCreateRegistrationError(w, span, req, ssErr, markAttemptFailed)
+		return
 	}
+	var unbindStart, finishTracked func()
+	// Released on every return from here on. ss.finish runs before
+	// finishTracked, so the start stays tracked as in flight until
+	// Manager.Start, Run's deferred cleanup and ss.finish have all
+	// returned.
+	defer func() {
+		if unbindStart != nil {
+			unbindStart()
+		}
+		ss.finish()
+		if finishTracked != nil {
+			finishTracked()
+		}
+	}()
 
 	// Build unified start context (project path, env, template, git-clone, secrets, manager)
 	s.agentLifecycleLog.Info("Agent dispatch: pre-flight complete",
@@ -2142,12 +2141,15 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// A full synchronous start takes the name's launch marker before
-	// provisioning anything, as an async launch does (runLaunch). This runs
-	// after the GCS workspace download above, so that download's own path
-	// validation is still the first thing to touch the project directory.
-	// The marker lets the failure cleanup below confirm it still owns the
-	// name before removing files addressed by that name.
+	// Every synchronous create (full start, ProvisionOnly, and Reprovision)
+	// takes the name's launch marker before provisioning anything, as an async
+	// launch does (runLaunch). This runs after the GCS workspace download
+	// above, so that download's own path validation is still the first thing
+	// to touch the project directory. On a full start the marker lets failure
+	// cleanup confirm it still owns the name before removing files addressed
+	// by that name; on ProvisionOnly/Reprovision it supersedes any earlier
+	// start's marker on shared storage so a stale failure cannot remove the
+	// newly provisioned files (ptone/scion#2632).
 	if ss != nil {
 		ownedAbandon.markWriting()
 		if err := ss.takeName(opts); err != nil {
@@ -2159,11 +2161,11 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			RuntimeError(w, runtimeOpError(opCreateAgent, err).Error())
 			return
 		}
-		// Last check before the start: from bind on, the request ending no
-		// longer ends the create, so a create whose caller has already
-		// gone (or that a stop, delete or newer start reached) since the
-		// check after buildStartContext must not start now. finish removes
-		// the marker takeName wrote.
+		// Last check before provisioning or start: for a full start, from
+		// bind on the request ending no longer ends the create, so a create
+		// whose caller has already gone (or that a stop, delete or newer
+		// start reached) since the check after buildStartContext must not
+		// proceed. finish removes the marker takeName wrote.
 		if testHookSyncCreateBeforeBind != nil {
 			testHookSyncCreateBeforeBind(req)
 		}
@@ -2171,31 +2173,46 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			s.writeCreateRegistrationError(w, span, req, errCreateStartCancelled, markAttemptFailed)
 			return
 		}
-		// Tracked as a start in flight until Manager.Start, Run's deferred
-		// cleanup and ss.finish have all returned (the deferred release
-		// above runs finishTracked last).
-		// The start runs with ctx's values as built up to here (policy
-		// hook, skill resolver, hub agent defaults, worktree signal), never
-		// under the registration's own context, which predates those
-		// values. It is cancelled only when the registration is (a stop,
-		// delete or newer start), by broker shutdown, or at the broker's
-		// own bound, not when the request ends (bind, ptone/scion#4817).
-		var startCtx, trackCtx context.Context
-		// From here the start belongs to Manager.Start and its own failure
-		// cleanup (completeOwnedStart): the reservation is no longer
-		// released by an error response.
-		ownedAbandon.disarm()
-		startCtx, unbindStart = ss.bind(ctx, s.syncStartMaxDuration)
-		trackCtx, finishTracked = s.startsInFlight.begin(startCtx, ss.key)
-		s.startsInFlight.setRunID(trackCtx, opts.RunID)
-		ctx = trackCtx
+		if req.ProvisionOnly {
+			// ProvisionOnly/Reprovision does not run Manager.Start or
+			// completeOwnedStart, so ownedAbandon stays armed for
+			// abandonOnErrorWriter and ctx stays linked to the request while
+			// also cancelling if the registration is cancelled (stop, delete,
+			// or newer create of the same name).
+			provCtx, cancelProv := context.WithCancel(ctx)
+			stopCancel := context.AfterFunc(ss.ctx, cancelProv)
+			unbindStart = func() {
+				stopCancel()
+				cancelProv()
+			}
+			ctx = provCtx
+		} else {
+			// Tracked as a start in flight until Manager.Start, Run's deferred
+			// cleanup and ss.finish have all returned (the deferred release
+			// above runs finishTracked last).
+			// The start runs with ctx's values as built up to here (policy
+			// hook, skill resolver, hub agent defaults, worktree signal), never
+			// under the registration's own context, which predates those
+			// values. It is cancelled only when the registration is (a stop,
+			// delete or newer start), by broker shutdown, or at the broker's
+			// own bound, not when the request ends (bind, ptone/scion#4817).
+			var startCtx, trackCtx context.Context
+			// From here the start belongs to Manager.Start and its own failure
+			// cleanup (completeOwnedStart): the reservation is no longer
+			// released by an error response.
+			ownedAbandon.disarm()
+			startCtx, unbindStart = ss.bind(ctx, s.syncStartMaxDuration)
+			trackCtx, finishTracked = s.startsInFlight.begin(startCtx, ss.key)
+			s.startsInFlight.setRunID(trackCtx, opts.RunID)
+			ctx = trackCtx
+		}
 	}
 
 	// Branch based on provision-only flag
 	if req.ProvisionOnly {
-		// A provision-only create (no start registration, so never
-		// disarmed above) may write agent files from here; its failures
-		// release the reservation only with the files proven absent.
+		// A provision-only create does not run Manager.Start (so ownedAbandon
+		// is not disarmed above) and may write agent files from here; its
+		// failures release the reservation only with the files proven absent.
 		ownedAbandon.markWriting()
 		// Provision only: set up dirs, worktree, templates without starting the container.
 		// Reprovision (reincarnation) forces a fresh render of an existing agent's

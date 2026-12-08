@@ -79,7 +79,7 @@ var errInvalidLaunchSlug = errors.New("agent slug must be a single path element"
 //     (sync or async, on any replica sharing the storage) has since taken
 //     the name.
 //
-// Every create that is not provision-only takes one before
+// Every create (including provision-only and reprovision) takes one before
 // buildStartContext. An async create hands its registry record over to the
 // launch (handOff) and so never writes a marker here; runLaunch writes its
 // own.
