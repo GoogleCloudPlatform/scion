@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -519,6 +520,158 @@ func TestAgentStore_UpdateAgentStatus_DeletionGuard(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "running", got.Phase)
 	})
+}
+
+// TestAgentStore_UpdateAgentStatus_SkipContainerStatusIfDeleteHeld verifies
+// Option C (ptone/scion#3886): SkipContainerStatusIfDeleteHeld extends Guard 0c
+// to ContainerStatus using DeletionHoldsRow, leaving default callers unchanged,
+// preserving LastSeen when paired with PreserveLastSeen, and ignoring external
+// JSON input (json:"-").
+func TestAgentStore_UpdateAgentStatus_SkipContainerStatusIfDeleteHeld(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	const notice = "Stop queued; will apply when broker reconnects"
+
+	// Security: json:"-" prevents external callers from setting the flag.
+	var decoded store.AgentStatusUpdate
+	require.NoError(t, json.Unmarshal([]byte(`{"containerStatus":"running","skipContainerStatusIfDeleteHeld":true}`), &decoded))
+	assert.Equal(t, "running", decoded.ContainerStatus)
+	assert.False(t, decoded.SkipContainerStatusIfDeleteHeld, "SkipContainerStatusIfDeleteHeld must not be settable via JSON")
+
+	future := time.Now().Add(time.Minute)
+	past := time.Now().Add(-time.Minute)
+
+	cases := []struct {
+		name              string
+		seed              func(t *testing.T, id string)
+		skipFlag          bool
+		wantStatus        string
+		wantMessage       string
+		wantPreservesSeen bool
+	}{
+		{
+			name:              "live deleting row with flag skips ContainerStatus and ClearMessageIf",
+			seed:              func(t *testing.T, id string) { seedDeletion(t, s, id, store.DeletionStateDeleting, future, "") },
+			skipFlag:          true,
+			wantStatus:        store.ContainerStatusStopQueued,
+			wantMessage:       notice,
+			wantPreservesSeen: true,
+		},
+		{
+			name:              "live deleting row without flag keeps default behavior (writes ContainerStatus)",
+			seed:              func(t *testing.T, id string) { seedDeletion(t, s, id, store.DeletionStateDeleting, future, "") },
+			skipFlag:          false,
+			wantStatus:        "running",
+			wantMessage:       notice,
+			wantPreservesSeen: true,
+		},
+		{
+			name:              "finalizing row with expired lease and flag skips ContainerStatus and ClearMessageIf",
+			seed:              func(t *testing.T, id string) { seedDeletion(t, s, id, store.DeletionStateFinalizing, past, "") },
+			skipFlag:          true,
+			wantStatus:        store.ContainerStatusStopQueued,
+			wantMessage:       notice,
+			wantPreservesSeen: true,
+		},
+		{
+			name:              "finalizing row with expired lease without flag keeps default behavior",
+			seed:              func(t *testing.T, id string) { seedDeletion(t, s, id, store.DeletionStateFinalizing, past, "") },
+			skipFlag:          false,
+			wantStatus:        "running",
+			wantMessage:       "",
+			wantPreservesSeen: true,
+		},
+		{
+			name: "capture-held row (DeletionStateHeld) with flag skips ContainerStatus",
+			seed: func(t *testing.T, id string) {
+				held := store.DeletionStateHeld
+				code := store.DeletionCodeCapturePending
+				n, err := s.UpdateAgentDeletion(ctx, id, store.DeletionPredicate{}, store.DeletionFields{
+					State: &held, Code: &code, ClearLeaseAt: true, BumpClaim: true,
+				})
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			},
+			skipFlag:          true,
+			wantStatus:        store.ContainerStatusStopQueued,
+			wantMessage:       notice,
+			wantPreservesSeen: true,
+		},
+		{
+			name: "capture-pending retry (deleting + expired lease + capture_pending) with flag skips ContainerStatus",
+			seed: func(t *testing.T, id string) {
+				seedDeletion(t, s, id, store.DeletionStateDeleting, past, store.DeletionCodeCapturePending)
+			},
+			skipFlag:          true,
+			wantStatus:        store.ContainerStatusStopQueued,
+			wantMessage:       notice,
+			wantPreservesSeen: true,
+		},
+		{
+			name: "soft-deleted row with flag skips ContainerStatus",
+			seed: func(t *testing.T, id string) {
+				require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(id)).SetDeletedAt(time.Now()).Exec(ctx))
+			},
+			skipFlag:          true,
+			wantStatus:        store.ContainerStatusStopQueued,
+			wantMessage:       notice,
+			wantPreservesSeen: true,
+		},
+		{
+			name:              "lease-expired deleting row with flag applies",
+			seed:              func(t *testing.T, id string) { seedDeletion(t, s, id, store.DeletionStateDeleting, past, "") },
+			skipFlag:          true,
+			wantStatus:        "running",
+			wantMessage:       "",
+			wantPreservesSeen: true,
+		},
+		{
+			name:              "failed delete row with flag applies",
+			seed:              func(t *testing.T, id string) { seedDeletion(t, s, id, store.DeletionStateFailed, past, "") },
+			skipFlag:          true,
+			wantStatus:        "running",
+			wantMessage:       "",
+			wantPreservesSeen: true,
+		},
+		{
+			name:              "live row with flag applies",
+			seed:              nil,
+			skipFlag:          true,
+			wantStatus:        "running",
+			wantMessage:       "",
+			wantPreservesSeen: true,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := makeAgent(projectID, "skip-cs-"+uuid.NewString()[:8])
+			a.ContainerStatus = store.ContainerStatusStopQueued
+			a.Message = notice
+			require.NoError(t, s.CreateAgent(ctx, a))
+			if tc.seed != nil {
+				tc.seed(t, a.ID)
+			}
+			before, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				ContainerStatus:                 "running",
+				ClearMessageIf:                  notice,
+				SkipContainerStatusIfDeleteHeld: tc.skipFlag,
+				PreserveLastSeen:                true,
+			}), "case %d", i)
+
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, got.ContainerStatus)
+			assert.Equal(t, tc.wantMessage, got.Message)
+			if tc.wantPreservesSeen {
+				assert.True(t, before.LastSeen.Equal(got.LastSeen), "PreserveLastSeen must keep LastSeen unchanged")
+			}
+		})
+	}
 }
 
 // Review round 2 (A): every DeletionFields field written through

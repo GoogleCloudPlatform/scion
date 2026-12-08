@@ -2015,6 +2015,14 @@ type AgentStatusUpdate struct {
 	// the hub's deleteWonAfterLanding check answers. A status report
 	// (heartbeat) keeps the lease-aware rule. Internal to the hub — json:"-".
 	StartWrite bool `json:"-"`
+	// SkipContainerStatusIfDeleteHeld, when true, extends Guard 0c inside
+	// UpdateAgentStatus to cover ContainerStatus using the full
+	// DeletionHoldsRow rule (matching deletedOrDeleteHeld: soft-deleted,
+	// live deleting lease, finalizing even with expired lease, or capture
+	// hold). Set by replaceQueuedStop to close the TOCTOU window where a
+	// delete commits between its pre-read and UpdateAgentStatus
+	// (ptone/scion#3886). Internal to the hub — json:"-".
+	SkipContainerStatusIfDeleteHeld bool `json:"-"`
 	// GuardReincarnation marks an agent's own status report. When set, the
 	// store re-checks the reincarnation guard (the hub's Guard 0b) on the
 	// row read inside the update's transaction: while a reincarnation is in
