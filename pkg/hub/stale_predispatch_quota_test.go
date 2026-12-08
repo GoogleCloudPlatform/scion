@@ -575,6 +575,197 @@ func TestLaunchCommitPR2_F2_N2_MixedVersionRollingUpgradeGate(t *testing.T) {
 	})
 }
 
+// TestLaunchCommitQuotaGate_ConcurrentMissesCoalesce verifies that concurrent
+// cache misses in launchCommitQuotaAllowed (on cold start and after TTL expiry)
+// coalesce into a single ListHubInstances store call via singleflight, while
+// preserving fail-closed error caching, leader cancellation isolation, and the
+// direct launchCommitQuotaAllowedFresh bypass.
+func TestLaunchCommitQuotaGate_ConcurrentMissesCoalesce(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	origNow := launchCommitQuotaGateNow
+	t.Cleanup(func() { launchCommitQuotaGateNow = origNow })
+
+	var clockMu sync.Mutex
+	cur := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
+	launchCommitQuotaGateNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return cur
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		cur = cur.Add(d)
+		clockMu.Unlock()
+	}
+
+	lcPR2SeedHubInstance(t, s, "new-1", "hub-new", []string{api.HubInstanceFeatureLaunchCommitQuotaV1}, nil)
+
+	var (
+		calls   atomic.Int32
+		failErr atomic.Bool
+		gateMu  sync.Mutex
+		entered chan struct{}
+		once    *sync.Once
+		release chan struct{}
+	)
+	resetGate := func() {
+		gateMu.Lock()
+		entered = make(chan struct{})
+		once = &sync.Once{}
+		release = make(chan struct{})
+		gateMu.Unlock()
+	}
+	getGate := func() (chan struct{}, *sync.Once, chan struct{}) {
+		gateMu.Lock()
+		defer gateMu.Unlock()
+		return entered, once, release
+	}
+
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListHubInstances: func(hctx context.Context, window time.Duration) ([]store.HubInstance, time.Time, error) {
+				calls.Add(1)
+				ent, o, rel := getGate()
+				if o != nil {
+					o.Do(func() { close(ent) })
+					select {
+					case <-rel:
+					case <-hctx.Done():
+						return nil, time.Time{}, hctx.Err()
+					}
+				}
+				if failErr.Load() {
+					return nil, time.Time{}, errors.New("db unavailable")
+				}
+				return inner.ListHubInstances(hctx, window)
+			},
+		}
+	})
+	fault.Arm()
+
+	runBurst := func(n int) []bool {
+		resetGate()
+		ent, _, rel := getGate()
+
+		results := make([]bool, n)
+		var done sync.WaitGroup
+		done.Add(n)
+
+		// Launch leader first and wait until it is inside ListHubInstances so
+		// followers deterministically join the in-flight singleflight call.
+		go func() {
+			defer done.Done()
+			results[0] = srv.launchCommitQuotaAllowed(ctx)
+		}()
+		select {
+		case <-ent:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for leader to enter ListHubInstances")
+		}
+
+		var followersReady sync.WaitGroup
+		followersReady.Add(n - 1)
+		for i := 1; i < n; i++ {
+			idx := i
+			go func() {
+				defer done.Done()
+				followersReady.Done()
+				results[idx] = srv.launchCommitQuotaAllowed(ctx)
+			}()
+		}
+		followersReady.Wait()
+		time.Sleep(10 * time.Millisecond)
+
+		close(rel)
+		done.Wait()
+		return results
+	}
+
+	const concurrency = 16
+
+	t.Run("cold start coalesces N concurrent misses into one store call", func(t *testing.T) {
+		calls.Store(0)
+		failErr.Store(false)
+		results := runBurst(concurrency)
+		assert.Equal(t, int32(1), calls.Load(), "N concurrent cold-start misses must make 1 ListHubInstances call")
+		for i, got := range results {
+			assert.True(t, got, "caller %d must receive true", i)
+		}
+	})
+
+	t.Run("TTL expiry coalesces N concurrent error misses, caches fail-closed, and fresh bypasses cache", func(t *testing.T) {
+		advanceClock(launchCommitQuotaGateTTL)
+		calls.Store(0)
+		failErr.Store(true)
+		results := runBurst(concurrency)
+		assert.Equal(t, int32(1), calls.Load(), "N concurrent TTL-expiry misses must make 1 ListHubInstances call")
+		for i, got := range results {
+			assert.False(t, got, "caller %d must fail closed on error", i)
+		}
+
+		// Subsequent call within TTL must hit cached fail-closed value without querying store.
+		advanceClock(launchCommitQuotaGateTTL - time.Second)
+		assert.False(t, srv.launchCommitQuotaAllowed(ctx))
+		assert.Equal(t, int32(1), calls.Load(), "cached error must not re-query registry within TTL")
+
+		// Direct launchCommitQuotaAllowedFresh bypasses the TTL cache.
+		gateMu.Lock()
+		once = nil
+		gateMu.Unlock()
+		assert.False(t, srv.launchCommitQuotaAllowedFresh(ctx))
+		assert.Equal(t, int32(2), calls.Load(), "launchCommitQuotaAllowedFresh must bypass TTL cache")
+	})
+
+	t.Run("leader context cancellation does not fail coalesced follower", func(t *testing.T) {
+		advanceClock(launchCommitQuotaGateTTL)
+		calls.Store(0)
+		failErr.Store(false)
+		resetGate()
+		ent, _, rel := getGate()
+
+		leaderCtx, cancelLeader := context.WithCancel(ctx)
+		defer cancelLeader()
+
+		var (
+			leaderGot   bool
+			followerGot bool
+			done        sync.WaitGroup
+		)
+		done.Add(2)
+		go func() {
+			defer done.Done()
+			leaderGot = srv.launchCommitQuotaAllowed(leaderCtx)
+		}()
+		select {
+		case <-ent:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for leader to enter ListHubInstances")
+		}
+
+		var followerReady sync.WaitGroup
+		followerReady.Add(1)
+		go func() {
+			defer done.Done()
+			followerReady.Done()
+			followerGot = srv.launchCommitQuotaAllowed(ctx)
+		}()
+		followerReady.Wait()
+		time.Sleep(10 * time.Millisecond)
+
+		cancelLeader()
+		close(rel)
+		done.Wait()
+
+		assert.Equal(t, int32(1), calls.Load(), "leader and follower must share 1 ListHubInstances call")
+		assert.True(t, leaderGot, "leader must receive shared healthy result")
+		assert.True(t, followerGot, "follower must not fail when leader context cancels")
+	})
+}
+
 // TestLaunchCommitPR2_F5_BackfillRaceDuringStartClaimLive verifies that
 // brokerBackfillHoldsAt NEVER backfills a StartClaimLive row on a non-counted
 // phase (preventing Reserve's idempotent short-circuit from bypassing cap=1),
