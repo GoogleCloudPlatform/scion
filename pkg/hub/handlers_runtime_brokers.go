@@ -2191,14 +2191,34 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// (NoStartKindClaim).
 			guardRestartWindowReport(agent, &statusUpdate, statusUpdate)
 
+			// Guard the terminal-phase hold against TOCTOU (ptone/scion#10145):
+			// any heartbeat that is not itself reporting a terminal phase (or
+			// that read the row in a terminal phase) must only commit if the
+			// locked row still holds the phase the snapshot guards evaluated.
+			// A racing stop/error/halt/suspend therefore cannot be flipped back
+			// to running (nor receive a live containerStatus), while a terminal
+			// heartbeat observing an exited container can still settle a row
+			// that concurrently moved from created/starting to running.
+			if agentInTerminalPhase || !store.IsTerminalPhase(statusUpdate.Phase) {
+				statusUpdate.IfPhase = agent.Phase
+			}
+
 			// Update the agent's status
 			if err := s.store.UpdateAgentStatus(ctx, agent.ID, statusUpdate); err != nil {
-				// Log error but continue processing other agents
-				slog.Error("Failed to update agent status from heartbeat",
-					"agent_id", agent.ID,
-					"agentSlug", agentHB.Slug,
-					"project_id", project.ProjectID,
-					"error", err)
+				if errors.Is(err, store.ErrPhaseMismatch) {
+					slog.Debug("Skipped heartbeat status update after concurrent phase change",
+						"agent_id", agent.ID,
+						"agentSlug", agentHB.Slug,
+						"project_id", project.ProjectID,
+						"expected_phase", statusUpdate.IfPhase)
+				} else {
+					// Log error but continue processing other agents
+					slog.Error("Failed to update agent status from heartbeat",
+						"agent_id", agent.ID,
+						"agentSlug", agentHB.Slug,
+						"project_id", project.ProjectID,
+						"error", err)
+				}
 			} else {
 				// Reconcile the max_agents_per_broker and max_agents_per_project
 				// reservations against the phase the store actually persisted on
