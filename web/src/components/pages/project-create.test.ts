@@ -274,6 +274,8 @@ const SLUG_FORMAT_ERROR = {
 interface FormOpts {
   templates?: unknown[];
   systemStatus?: Record<string, unknown>;
+  /** Deferred system status response for testing user interaction before status loads. */
+  systemStatusPromise?: Promise<Record<string, unknown>>;
   cloneStatus?: number;
   cloneBody?: unknown;
   /** Paged template list: page 0 has no cursor; page i is fetched with cursor=p<i>. */
@@ -323,6 +325,9 @@ async function createForm(opts: FormOpts = {}): Promise<{
       return Promise.resolve(jsonResponse({}, opts.providersStatus ?? 201));
     }
     if (path.includes('/api/v1/system/status')) {
+      if (opts.systemStatusPromise) {
+        return opts.systemStatusPromise.then((body) => jsonResponse(body));
+      }
       return Promise.resolve(jsonResponse(opts.systemStatus ?? {}));
     }
     if (path.includes('/api/v1/github-app')) {
@@ -469,22 +474,54 @@ describe('scion-page-project-create — Start from (Blank / template)', () => {
     element = el;
 
     expect(optionValues(el, '#mode')).toEqual(['git', 'shared', 'empty-per-agent']);
+    expect((q(el, '#mode') as HTMLElement & { value: string }).value).toBe('shared');
     const modeText = text(q(el, '#mode'));
     expect(modeText).toContain('Shared workspace directory');
     expect(modeText).not.toContain('Hub-managed');
     expect(modeText).not.toContain('From Template');
   });
 
-  it('offers Local Directory (linked) only on a workstation hub with an embedded broker', async () => {
+  it('offers Local Directory (linked) first and selects it by default only on a workstation hub with an embedded broker', async () => {
     let { el } = await createForm({ systemStatus: { workstation: true, embeddedBrokerID: 'b1' } });
     element = el;
-    expect(optionValues(el, '#mode')).toEqual(['git', 'shared', 'empty-per-agent', 'linked']);
+    expect(optionValues(el, '#mode')).toEqual(['linked', 'git', 'shared', 'empty-per-agent']);
+    expect((q(el, '#mode') as HTMLElement & { value: string }).value).toBe('linked');
+    expect(q(el, '#localPath')).not.toBeNull();
     el.remove();
     resetHubProjectCapabilitiesCache();
 
     ({ el } = await createForm({ systemStatus: { workstation: true } }));
     element = el;
     expect(optionValues(el, '#mode')).toEqual(['git', 'shared', 'empty-per-agent']);
+    expect((q(el, '#mode') as HTMLElement & { value: string }).value).toBe('shared');
+    expect(q(el, '#localPath')).toBeNull();
+  });
+
+  it('preserves an explicit user mode selection when workstation status resolves later', async () => {
+    let resolveStatus!: (status: Record<string, unknown>) => void;
+    const systemStatusPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    const { el } = await createForm({ systemStatusPromise });
+    element = el;
+
+    // Before status resolves, linked is not yet available and default is shared.
+    expect((q(el, '#mode') as HTMLElement & { value: string }).value).toBe('shared');
+
+    // User picks another mode before system status arrives.
+    await setValue(el, '#mode', 'git', 'sl-change');
+    expect((q(el, '#mode') as HTMLElement & { value: string }).value).toBe('git');
+
+    // Workstation status with embedded broker arrives; linked is listed first,
+    // but the user's explicit selection must not be overwritten.
+    resolveStatus({ workstation: true, embeddedBrokerID: 'b1' });
+    await settle(el);
+
+    expect(optionValues(el, '#mode')).toEqual(['linked', 'git', 'shared', 'empty-per-agent']);
+    expect((q(el, '#mode') as HTMLElement & { value: string }).value).toBe('git');
+    expect(q(el, '#gitRemote')).not.toBeNull();
+    expect(q(el, '#localPath')).toBeNull();
   });
 
   it('labels Empty directory per agent with a New badge, a hint and a deletion note', async () => {
