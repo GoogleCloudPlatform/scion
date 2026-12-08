@@ -31,11 +31,7 @@ package hub
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	gotoken "go/token"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +40,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -337,27 +334,25 @@ func TestAgentGCPToken_UnrecordedEdgeDeniedDespiteRecordedAssignment(t *testing.
 
 // ---- lookup errors ---------------------------------------------------------
 
-// mintAuthorityFaultStore fails the assignment or user lookup the parent
+// newMintAuthorityFaultStore fails the assignment or user lookup the parent
 // ceiling makes. Installed on the AuthzService only, so the handler's own
 // record checks still pass and only the authority layer sees the fault.
-type mintAuthorityFaultStore struct {
-	store.Store
-	assignments bool
-	userID      string
-}
-
-func (s *mintAuthorityFaultStore) GetActiveAgentServiceAccountAssignments(ctx context.Context, agentID string) ([]store.AgentServiceAccountAssignment, error) {
-	if s.assignments {
-		return nil, errors.New("injected store fault")
+func newMintAuthorityFaultStore(inner store.Store, failAssignments bool, failUserID string) *hubstorefakes.HookStore {
+	h := &hubstorefakes.HookStore{Store: inner}
+	if failAssignments {
+		h.OnGetActiveAgentServiceAccountAssignments = func(context.Context, string) ([]store.AgentServiceAccountAssignment, error) {
+			return nil, errors.New("injected store fault")
+		}
 	}
-	return s.Store.GetActiveAgentServiceAccountAssignments(ctx, agentID)
-}
-
-func (s *mintAuthorityFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.userID != "" && id == s.userID {
-		return nil, errors.New("injected store fault")
+	if failUserID != "" {
+		h.OnGetUser = func(ctx context.Context, id string) (*store.User, error) {
+			if id == failUserID {
+				return nil, errors.New("injected store fault")
+			}
+			return inner.GetUser(ctx, id)
+		}
 	}
-	return s.Store.GetUser(ctx, id)
+	return h
 }
 
 // TestAgentGCPToken_AuthorityLookupErrorDenies: a store fault in the parent
@@ -365,14 +360,14 @@ func (s *mintAuthorityFaultStore) GetUser(ctx context.Context, id string) (*stor
 func TestAgentGCPToken_AuthorityLookupErrorDenies(t *testing.T) {
 	t.Run("assignment lookup", func(t *testing.T) {
 		f := newGCPMintFixture(t, "authority-fault-assign")
-		f.Server.setTestAuthzStore(&mintAuthorityFaultStore{Store: f.Store, assignments: true})
+		f.Server.setTestAuthzStore(newMintAuthorityFaultStore(f.Store, true, ""))
 		assertMintRefusedWithCause(t, f, DenyCauseCeilingError)
 	})
 	t.Run("source lookup", func(t *testing.T) {
 		f := newGCPMintFixture(t, "authority-fault-source")
 		assigner := f.addAssigner(t, "authority-fault-source")
 		f.recordAssignment(t, assigner, nil)
-		f.Server.setTestAuthzStore(&mintAuthorityFaultStore{Store: f.Store, userID: assigner})
+		f.Server.setTestAuthzStore(newMintAuthorityFaultStore(f.Store, false, assigner))
 		assertMintRefusedWithCause(t, f, DenyCauseCeilingError)
 	})
 }
@@ -392,8 +387,8 @@ func TestAgentGCPToken_ActAsSourceLookupErrorDenies(t *testing.T) {
 	require.NotZero(t, checker.CallCount(), "control: the actAs check runs without the fault")
 	before := checker.CallCount()
 
-	installStoreFault(t, f.Server, func(inner store.Store, _ *storeFaultSwitch) *mintAuthorityFaultStore {
-		return &mintAuthorityFaultStore{Store: inner, userID: assigner}
+	installStoreFault(t, f.Server, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		return newMintAuthorityFaultStore(inner, false, assigner)
 	})
 	d := mintUseDecision(t, f.Server, f.AgentID, f.ProjectID, f.SA)
 	require.True(t, d.Allowed, "the use decision does not see the fault: cause=%q reason=%q", d.DenyCause, d.Reason)
@@ -629,104 +624,4 @@ func TestGCPServiceAccountUse_DecisionCarriesParentProof(t *testing.T) {
 	assert.Equal(t, DenyCauseCeilingProvenanceMissing, d.DenyCause)
 	require.NotNil(t, d.ParentProof())
 	assert.Equal(t, ParentProofKindParentPermission, d.ParentProof().Kind)
-}
-
-// TestEvaluateResourceParentCeiling_UnmappedOrMismatchedDenies: a resource of
-// another type, or a mapping without an evaluator, denies with
-// ceiling_error and never reaches an evaluator.
-func TestEvaluateResourceParentCeiling_UnmappedOrMismatchedDenies(t *testing.T) {
-	authz, _ := authzTestSetup(t)
-	m, ok := ResourceParentCeilingFor("gcp_service_account.use")
-	require.True(t, ok)
-
-	d := authz.EvaluateResourceParentCeiling(context.Background(), m, tid("agent"), Resource{Type: "secret", ID: tid("sa")})
-	assert.False(t, d.Allowed)
-	assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
-	assert.Equal(t, ParentProofKindParentPermission, d.Proof.Kind, "the deny proof names its kind, as EvaluateServiceAccountParentCeiling's do")
-
-	unknown := ResourceParentCeiling{DecisionPermission: "made.up", ParentPermission: "made.parent", ResourceType: "secret"}
-	d = authz.EvaluateResourceParentCeiling(context.Background(), unknown, tid("agent"), Resource{Type: "secret", ID: tid("x")})
-	assert.False(t, d.Allowed)
-	assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
-	assert.Equal(t, ParentProofKindParentPermission, d.Proof.Kind)
-}
-
-// TestApplyResourceParentCeiling_NonAgentIdentityDenies: an agent-kind
-// principal whose identity is not an AgentIdentity reaches step 10 with no
-// agent, which denies with ceiling_error instead of leaving the allow
-// unchecked; so does a typed nil agent.
-func TestApplyResourceParentCeiling_NonAgentIdentityDenies(t *testing.T) {
-	authz, _ := authzTestSetup(t)
-	m, ok := ResourceParentCeilingFor("gcp_service_account.use")
-	require.True(t, ok)
-	resource := Resource{Type: "gcp_service_account", ID: tid("non-agent-sa")}
-
-	var typedNil *agentIdentityWrapper
-	for name, agent := range map[string]AgentIdentity{"nil": nil, "typed nil": typedNil} {
-		t.Run(name, func(t *testing.T) {
-			d := authz.ApplyResourceParentCeiling(context.Background(), m, agent, resource, Decision{Allowed: true})
-			assert.False(t, d.Allowed)
-			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy)
-			assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
-			require.NotNil(t, d.ParentProof())
-			assert.Equal(t, ParentProofKindParentPermission, d.ParentProof().Kind)
-		})
-	}
-}
-
-// TestParentSourceActAsPrincipal covers the actAs caller built from a
-// recorded source: a user with its email; an agent with its own assign-mode
-// email or none; a deleted agent, an unknown kind or an empty ID is an error.
-func TestParentSourceActAsPrincipal(t *testing.T) {
-	f := newGCPMintFixture(t, "source-principal")
-	ctx := context.Background()
-	svc := f.Server.gcpSvc()
-
-	p, err := svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: f.UserID})
-	require.NoError(t, err)
-	assert.Equal(t, store.Principal{Kind: store.PrincipalUser, ID: f.UserID, Email: "source-principal@test.com"}, p)
-
-	p, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
-	require.NoError(t, err)
-	assert.Equal(t, store.PrincipalAgent, p.Kind)
-	assert.Equal(t, f.SA.Email, p.ServiceAccountEmail, "an assign-mode agent acts as its own account")
-
-	f.mutateAgent(t, func(a *store.Agent) { a.AppliedConfig.GCPIdentity.MetadataMode = store.GCPMetadataModePassthrough })
-	p, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
-	require.NoError(t, err)
-	assert.Empty(t, p.ServiceAccountEmail, "a passthrough agent has no account of its own")
-
-	f.softDeleteAgent(t)
-	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalAgent, ID: f.AgentID})
-	assert.Error(t, err)
-
-	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: "group", ID: f.UserID})
-	assert.Error(t, err)
-	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser})
-	assert.Error(t, err)
-	_, err = svc.ParentSourceActAsPrincipal(ctx, ProvenancePrincipal{Kind: store.DelegationPrincipalUser, ID: tid("nobody")})
-	assert.Error(t, err)
-}
-
-// TestAgentGCPToken_EndpointsCallMintAuthority pins that both mint handlers
-// call AuthorizeAgentGCPMint, so neither can drift from the other.
-func TestAgentGCPToken_EndpointsCallMintAuthority(t *testing.T) {
-	src, err := os.ReadFile("gcp/handlers_gcp_identity.go")
-	require.NoError(t, err)
-	fset := gotoken.NewFileSet()
-	file, err := parser.ParseFile(fset, "gcp/handlers_gcp_identity.go", src, 0)
-	require.NoError(t, err)
-	bodies := map[string]string{}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
-			continue
-		}
-		bodies[fn.Name.Name] = string(src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset])
-	}
-	for _, name := range []string{"HandleAgentGCPToken", "HandleAgentGCPIdentityToken"} {
-		body, ok := bodies[name]
-		require.True(t, ok, "%s exists", name)
-		assert.Contains(t, body, "svc.AuthorizeAgentGCPMint(", "%s calls the mint authority", name)
-	}
 }

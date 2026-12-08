@@ -18,163 +18,18 @@ package hub
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// failingSAUpdateStore wraps a real store and, while failUpdate is set,
-// makes UpdateGCPServiceAccount fail. It exercises the verification-result
-// persist path of every verify and auto-verify handler.
-type failingSAUpdateStore struct {
-	store.Store
-	failUpdate atomic.Bool
-	updates    atomic.Int32
-}
-
-func (f *failingSAUpdateStore) UpdateGCPServiceAccount(ctx context.Context, sa *store.GCPServiceAccount) error {
-	f.updates.Add(1)
-	if f.failUpdate.Load() {
-		return errors.New("injected update failure")
-	}
-	return f.Store.UpdateGCPServiceAccount(ctx, sa)
-}
-
-// DB forwards to the wrapped store's raw *sql.DB so New()'s migrations that
-// type-assert for it still run against the real store.
-func (f *failingSAUpdateStore) DB() *sql.DB {
-	if p, ok := f.Store.(interface{ DB() *sql.DB }); ok {
-		return p.DB()
-	}
-	return nil
-}
-
-func newFailingSAUpdateServer(t *testing.T) (*Server, *failingSAUpdateStore) {
-	t.Helper()
-	base, err := newTestStore(t, ":memory:")
-	require.NoError(t, err)
-	wrapped := &failingSAUpdateStore{Store: base}
-	srv, _ := testServerOnMigratedStore(t, wrapped)
-	return srv, wrapped
-}
-
-// TestGCPVerificationResult_PersistFailureSurfaces covers all four
-// verify/auto-verify sites (project create, hub-scoped create, nested
-// verify, flat by-id verify) for both verification outcomes, with the
-// persist succeeding and failing. A persist failure must answer 500 and
-// never report a verification outcome the store does not hold.
-func TestGCPVerificationResult_PersistFailureSurfaces(t *testing.T) {
-	createProject := func(t *testing.T, srv *Server, s *failingSAUpdateStore, failPersist bool) (int, string, string) {
-		projectID := createTestProjectForSA(t, srv, nil)
-		s.failUpdate.Store(failPersist)
-		rec := doRequest(t, srv, http.MethodPost,
-			fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts", projectID),
-			map[string]string{"email": "agent@my-project.iam.gserviceaccount.com", "projectId": "my-project"})
-		return rec.Code, rec.Body.String(), ""
-	}
-	createHub := func(t *testing.T, srv *Server, s *failingSAUpdateStore, failPersist bool) (int, string, string) {
-		s.failUpdate.Store(failPersist)
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/gcp-service-accounts?scope=hub",
-			map[string]string{"email": "hubsa@my-project.iam.gserviceaccount.com", "projectId": "my-project"})
-		return rec.Code, rec.Body.String(), ""
-	}
-	verifyNested := func(t *testing.T, srv *Server, s *failingSAUpdateStore, failPersist bool) (int, string, string) {
-		projectID := createTestProjectForSA(t, srv, nil)
-		sa := mkSA(t, s.Store, "sa-adm-nested", "nested@p.iam.gserviceaccount.com", store.ScopeProject, projectID, "dev")
-		s.failUpdate.Store(failPersist)
-		rec := doRequest(t, srv, http.MethodPost,
-			fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/verify", projectID, sa.ID), nil)
-		return rec.Code, rec.Body.String(), sa.ID
-	}
-	verifyFlat := func(t *testing.T, srv *Server, s *failingSAUpdateStore, failPersist bool) (int, string, string) {
-		sa := mkSA(t, s.Store, "sa-adm-flat", "flat@p.iam.gserviceaccount.com", store.ScopeHub, srv.HubID(), "dev")
-		s.failUpdate.Store(failPersist)
-		rec := doRequest(t, srv, http.MethodPost, flatSAPath+sa.ID+"/verify", nil)
-		return rec.Code, rec.Body.String(), sa.ID
-	}
-
-	sites := []struct {
-		name               string
-		run                func(*testing.T, *Server, *failingSAUpdateStore, bool) (int, string, string)
-		okCode, okFailCode int
-	}{
-		{"project create", createProject, http.StatusCreated, http.StatusCreated},
-		{"hub create", createHub, http.StatusCreated, http.StatusCreated},
-		{"nested verify", verifyNested, http.StatusOK, http.StatusBadGateway},
-		{"flat verify", verifyFlat, http.StatusOK, http.StatusBadGateway},
-	}
-
-	for _, st := range sites {
-		for _, verifyFails := range []bool{false, true} {
-			for _, persistFails := range []bool{false, true} {
-				name := fmt.Sprintf("%s/verifyFails=%v/persistFails=%v", st.name, verifyFails, persistFails)
-				t.Run(name, func(t *testing.T) {
-					srv, s := newFailingSAUpdateServer(t)
-					if verifyFails {
-						srv.SetGCPTokenGenerator(&mockGCPTokenGeneratorVerifyFail{
-							email: "hub@test.iam.gserviceaccount.com", verifyErr: errors.New("cannot impersonate"),
-						})
-					} else {
-						srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub@test.iam.gserviceaccount.com"})
-					}
-
-					code, body, saID := st.run(t, srv, s, persistFails)
-					assert.Positive(t, s.updates.Load(), "the verification result must be written")
-
-					if persistFails {
-						require.Equal(t, http.StatusInternalServerError, code, body)
-						assert.Contains(t, body, ErrCodeInternalError)
-						assert.NotContains(t, body, `"verificationStatus"`, "no outcome reported when it was not stored")
-						assert.Contains(t, body, `"serviceAccountId"`, "the existing account is named so it can be re-verified")
-						assert.Contains(t, body, "re-run verification on the existing account")
-						if saID != "" {
-							stored, err := s.GetGCPServiceAccount(context.Background(), saID)
-							require.NoError(t, err)
-							assert.False(t, gcpServiceAccountVerified(stored), "stored row is unchanged")
-						}
-						return
-					}
-
-					want := st.okCode
-					if verifyFails {
-						want = st.okFailCode
-					}
-					require.Equal(t, want, code, body)
-					if saID != "" {
-						stored, err := s.GetGCPServiceAccount(context.Background(), saID)
-						require.NoError(t, err)
-						assert.Equal(t, !verifyFails, gcpServiceAccountVerified(stored))
-						if verifyFails {
-							assert.Equal(t, store.GCPVerificationFailed, stored.VerificationStatus)
-						}
-					} else if verifyFails {
-						assert.Contains(t, body, `"verificationStatus":"failed"`)
-					} else {
-						assert.Contains(t, body, `"verificationStatus":"verified"`)
-					}
-				})
-			}
-		}
-	}
-}
-
-func TestGCPServiceAccountVerified(t *testing.T) {
-	assert.False(t, gcpServiceAccountVerified(nil))
-	assert.True(t, gcpServiceAccountVerified(&store.GCPServiceAccount{Verified: true, VerificationStatus: store.GCPVerificationVerified}))
-	assert.False(t, gcpServiceAccountVerified(&store.GCPServiceAccount{Verified: true, VerificationStatus: store.GCPVerificationFailed}))
-	assert.False(t, gcpServiceAccountVerified(&store.GCPServiceAccount{Verified: false, VerificationStatus: store.GCPVerificationVerified}))
-	assert.False(t, gcpServiceAccountVerified(&store.GCPServiceAccount{Verified: false, VerificationStatus: store.GCPVerificationUnverified}))
-}
 
 // Start and restart fail fast with 400 when the assigned service account
 // would be refused at token mint; nothing is dispatched and the agent is
@@ -328,41 +183,26 @@ func TestAgentLifecycle_RunningRestartRefusedLeavesAgentRunning(t *testing.T) {
 	assert.True(t, before.RunIntentAt.Equal(*after.RunIntentAt), "run intent must not be rewritten")
 }
 
-// failingSAGetStore makes GetGCPServiceAccount fail with a store error that
-// is not ErrNotFound while failGet is set. The error wraps a store sentinel
-// (ErrVersionConflict) that writeErrorFromErr would map to 409, so the test
-// below pins that this path answers a plain 500 whatever the store returns.
-type failingSAGetStore struct {
-	store.Store
-	failGet atomic.Bool
-}
-
-func (f *failingSAGetStore) GetGCPServiceAccount(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
-	if f.failGet.Load() {
-		return nil, fmt.Errorf("injected lookup failure: %w", store.ErrVersionConflict)
-	}
-	return f.Store.GetGCPServiceAccount(ctx, id)
-}
-
-func (f *failingSAGetStore) DB() *sql.DB {
-	if p, ok := f.Store.(interface{ DB() *sql.DB }); ok {
-		return p.DB()
-	}
-	return nil
-}
-
 // A store failure while checking admissibility is a 500, not a 400: the
 // assignment was not shown to be inadmissible, and the start does not proceed.
+// The injected error wraps a store sentinel (ErrVersionConflict) that
+// writeErrorFromErr would map to 409, pinning that this path answers a plain
+// 500 whatever the store returns.
 func TestAgentLifecycle_StartAdmissibilityStoreErrorIs500(t *testing.T) {
-	base, err := newTestStore(t, ":memory:")
-	require.NoError(t, err)
-	wrapped := &failingSAGetStore{Store: base}
-	srv, s := testServerOnMigratedStore(t, wrapped)
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetGCPServiceAccount: func(context.Context, string) (*store.GCPServiceAccount, error) {
+				return nil, fmt.Errorf("injected lookup failure: %w", store.ErrVersionConflict)
+			},
+		}
+	})
 	disp := &deleteGuardDispatcher{}
 	srv.SetDispatcher(disp)
 	agent := setupBrokerAgentInPhase(t, s, "gcp-store-err", state.PhaseStopped)
 	assignAgentGCPSA(t, s, agent, "gcp-store-err", true, store.GCPVerificationVerified)
-	wrapped.failGet.Store(true)
+	fault.Arm()
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/start", nil)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())

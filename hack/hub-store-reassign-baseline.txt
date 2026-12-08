@@ -68,7 +68,6 @@ pkg/hub/handlers_chat_v2_unreachable_test.go | 2
 pkg/hub/handlers_chat_v2_wake_test.go | 1
 pkg/hub/handlers_conversations_test.go | 1
 pkg/hub/handlers_conversations_topic_test.go | 2
-pkg/hub/handlers_gcp_identity_mint_authz_test.go | 2
 pkg/hub/handlers_group_participants_test.go | 1
 pkg/hub/handlers_groups_member_lookup_error_test.go | 1
 pkg/hub/handlers_groups_parent_authz_test.go | 5

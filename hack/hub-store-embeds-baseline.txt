@@ -201,9 +201,6 @@ pkg/hub/handlers_chat_v2_wake_test.go | 2
 pkg/hub/handlers_conversations_test.go | 2
 pkg/hub/handlers_conversations_topic_test.go | 1
 pkg/hub/handlers_federation_token_test.go | 2
-pkg/hub/handlers_gcp_identity_admissibility_test.go | 2
-pkg/hub/handlers_gcp_identity_mint_authority_test.go | 1
-pkg/hub/handlers_gcp_identity_mint_authz_test.go | 1
 pkg/hub/handlers_github_app_setup_test.go | 1
 pkg/hub/handlers_groups_member_lookup_error_test.go | 1
 pkg/hub/handlers_groups_parent_authz_test.go | 3
