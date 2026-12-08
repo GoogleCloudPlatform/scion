@@ -2381,24 +2381,19 @@ func (s *Server) getBrokerProjects(w http.ResponseWriter, r *http.Request, broke
 		return
 	}
 
-	// Resolve project records up front: needed both for the response body
-	// and for the per-project read filter below. A project that no longer
-	// exists (its provider record not yet cleaned up) is left unenriched —
+	// Resolve project records up front in a single batched read (chunked only
+	// if a broker provides for more than brokerProviderProjectsBatchSize
+	// projects): needed both for the response body and for the per-project
+	// read filter below. A project that no longer exists (its provider record
+	// not yet cleaned up) is absent from projectsByID and left unenriched —
 	// listed by ID and LocalPath only, still subject to the read filter
-	// below, with no name or git remote — rather than an error; any other
-	// store error — a connection failure, for example — is propagated
-	// instead of silently producing an incomplete list.
-	projectsByID := make(map[string]*store.Project, len(providers))
-	for _, p := range providers {
-		project, err := s.store.GetProject(ctx, p.ProjectID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				continue
-			}
-			writeErrorFromErr(w, err, "")
-			return
-		}
-		projectsByID[p.ProjectID] = project
+	// below, with no name or git remote — rather than an error; any store
+	// error — a connection failure, for example — is propagated instead of
+	// silently producing an incomplete list.
+	projectsByID, err := s.loadProviderProjects(ctx, providers)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
 	}
 
 	// Cross-project disclosure guard: broker.read authorizes reading the
@@ -2469,6 +2464,55 @@ func (s *Server) getBrokerProjects(w http.ResponseWriter, r *http.Request, broke
 	writeJSON(w, http.StatusOK, ListBrokerProjectsResponse{
 		Projects: projects,
 	})
+}
+
+// brokerProviderProjectsBatchSize bounds each ListProjectSummaries batch when
+// resolving a broker's providing projects. Kept below the store's
+// maxProjectListLimit (1000) so every ID in a batch fits in one page.
+const brokerProviderProjectsBatchSize = 500
+
+// loadProviderProjects resolves the store.Project records for a broker's
+// providing projects using batched ListProjectSummaries reads instead of one
+// GetProject per provider. Projects that no longer exist are absent from the
+// returned map; any store error is returned immediately.
+func (s *Server) loadProviderProjects(ctx context.Context, providers []store.ProjectProvider) (map[string]*store.Project, error) {
+	if len(providers) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(providers))
+	seen := make(map[string]struct{}, len(providers))
+	for _, p := range providers {
+		if p.ProjectID == "" {
+			continue
+		}
+		if _, dup := seen[p.ProjectID]; dup {
+			continue
+		}
+		seen[p.ProjectID] = struct{}{}
+		ids = append(ids, p.ProjectID)
+	}
+	projectsByID := make(map[string]*store.Project, len(ids))
+	for start := 0; start < len(ids); start += brokerProviderProjectsBatchSize {
+		end := start + brokerProviderProjectsBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		res, err := s.store.ListProjectSummaries(ctx,
+			store.ProjectFilter{MemberProjectIDs: batch},
+			store.ListOptions{Limit: len(batch), SkipTotalCount: true},
+		)
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			continue
+		}
+		for i := range res.Items {
+			projectsByID[res.Items[i].ID] = &res.Items[i]
+		}
+	}
+	return projectsByID, nil
 }
 
 // isValidExitReason reports whether reason is a valid ExitReason value.
