@@ -24,15 +24,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// ScheduledRowView is a value view of the scheduled-row fields consumed by
-// schedulerServiceDeps.AuthorizeScheduledEventRow (design §3.3.2), decoupling
-// schedulerService from hub's unexported scheduledEventRow type. Replaced by
-// firepayload.ScheduledRowView once L1 lands.
-type ScheduledRowView struct {
-	Attribution store.InitiatorAttribution
-	Edit        bool
-}
-
 // schedulerExecRevealer is the narrow exec-reveal contract consumed by
 // schedulerService in S1 (design §3.3.2). *execRevealer satisfies it.
 // Replaced by firepayload.Revealer once L1 lands.
