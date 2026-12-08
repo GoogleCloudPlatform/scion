@@ -92,9 +92,9 @@ import (
 //         Content-Security-Policy (agentServedPageSandboxCSP),
 //         Permissions-Policy (untrustedContentPermissionsPolicy),
 //         Referrer-Policy: no-referrer, X-Content-Type-Options: nosniff.
-//       - Page view route additions (portViewModifyResponse): drops any app
-//         Referrer-Policy and defaults Cache-Control to "private" only when the
-//         app did not set Cache-Control.
+//       - Page view route additions (portViewModifyResponse): defaults
+//         Cache-Control to "private" only when the app did not set
+//         Cache-Control.
 //       - Headers agent apps MAY set: all other response headers, including
 //         Content-Type, Content-Disposition, Cache-Control, ETag,
 //         Last-Modified, Vary, Content-Encoding, Location, and custom
@@ -265,7 +265,7 @@ func applyPortProxyResponsePolicy(h http.Header, policy portProxyPolicy) {
 // page view route: Content-Security-Policy, X-Content-Type-Options,
 // Referrer-Policy and Access-Control-Allow-Origin, and removes
 // Access-Control-Allow-Credentials. A proxied app's values for these
-// headers are dropped (portViewModifyResponse), so each is sent once.
+// headers are dropped (stripFromProxyResponse), so each is sent once.
 func setPortViewResponseHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", untrustedContentSandboxCSP)
@@ -277,11 +277,8 @@ func setPortViewResponseHeaders(w http.ResponseWriter) {
 
 // portViewModifyResponse applies the page view rules to the headers of a
 // proxied app response, after the shared ones (stripFromProxyResponse):
-// the app's Referrer-Policy is dropped, because the hub sets its own on
-// every page view answer (setPortViewResponseHeaders), and a response
-// without Cache-Control gets "private".
+// a response without Cache-Control gets "private".
 func portViewModifyResponse(h http.Header) {
-	h.Del("Referrer-Policy")
 	if h.Get("Cache-Control") == "" {
 		h.Set("Cache-Control", "private")
 	}
