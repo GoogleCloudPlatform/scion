@@ -14,7 +14,7 @@
 
 import { defineConfig } from '@playwright/test';
 
-import { chromiumLaunchOptions } from '../../playwright-chromium.js';
+import { CHROMIUM_CONTAINER_ARGS, chromiumLaunchOptions } from '../../playwright-chromium.js';
 
 const CI = !!process.env.CI;
 
@@ -45,6 +45,8 @@ export default defineConfig({
   use: {
     trace: CI ? 'on-first-retry' : 'off',
     viewport: { width: 1280, height: 800 },
-    launchOptions: chromiumLaunchOptions(),
+    launchOptions: chromiumLaunchOptions({
+      args: [...CHROMIUM_CONTAINER_ARGS, '--short-reporting-delay'],
+    }),
   },
 });

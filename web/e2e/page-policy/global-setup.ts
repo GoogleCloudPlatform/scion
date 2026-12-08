@@ -20,13 +20,17 @@
  * session suite does.
  */
 
+import * as path from 'node:path';
+
 import { startHub } from '../harness/hub.js';
 import { createStateFile } from './state.js';
 
 async function globalSetup(): Promise<void> {
+  const file = createStateFile();
   const state = await startHub({
     build: process.env.E2E_PREBUILT !== '1',
-    stateFile: createStateFile(),
+    stateFile: file,
+    logFile: path.join(path.dirname(file), 'hub.log'),
   });
   console.info(`[setup] Hub at ${state.baseURL}`);
 }

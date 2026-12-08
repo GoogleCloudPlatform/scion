@@ -68,6 +68,8 @@ export interface HubState {
   homeDir?: string;
   /** The `server start` flags, by name only (no values), in start order. */
   startFlags?: string[];
+  /** Path to the redacted hub stdout/stderr log file, when StartHubOptions.logFile was set. */
+  logFile?: string;
 }
 
 /** The flag names of a command line (`--name` or `--name=value` gives `--name`); values are dropped. */
@@ -134,6 +136,11 @@ export interface StartHubOptions {
    * restartHubWithoutDevAuth. Default: none.
    */
   experiments?: string[];
+  /**
+   * Optional file path to append redacted hub stdout/stderr lines to
+   * (mode 0o600), so specs can inspect structured server log records.
+   */
+  logFile?: string;
 }
 
 /**
@@ -325,6 +332,7 @@ interface HubLaunch {
   cwd: string;
   baseURL: string;
   child: ChildProcess;
+  logFile?: string;
 }
 const launches = new Map<string, HubLaunch>();
 
@@ -346,8 +354,12 @@ async function launchHub(
   cwd: string,
   baseURL: string,
   onSpawn?: (child: ChildProcess) => void,
-  requireDevToken = true
+  requireDevToken = true,
+  logFile?: string
 ): Promise<LaunchedHub> {
+  if (logFile) {
+    fs.writeFileSync(logFile, '', { mode: 0o600, flag: 'a' });
+  }
   const hubProcess = spawn(binary, args, {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -366,22 +378,41 @@ async function launchHub(
     }
   };
 
-  // Log hub output for debugging and capture the dev token file path
-  hubProcess.stdout?.on('data', (data: Buffer) => {
-    const lines = data.toString().trim().split('\n');
-    for (const line of lines) {
-      console.log(`[hub:stdout] ${redact(line)}`);
+  // Buffer chunks by newline so multi-chunk JSON log lines stay intact.
+  const attachStream = (stream: NodeJS.ReadableStream | null, label: 'stdout' | 'stderr') => {
+    if (!stream) return;
+    let pending = '';
+    const emitLine = (raw: string) => {
+      const line = raw.replace(/\r$/, '');
+      if (!line) return;
+      const safe = redact(line);
+      console.log(`[hub:${label}] ${safe}`);
+      if (logFile) {
+        try {
+          fs.appendFileSync(logFile, `${safe}\n`, { mode: 0o600 });
+        } catch {
+          // Best-effort log capture (e.g. teardown may remove the temp dir while exiting).
+        }
+      }
       captureDevTokenFile(line);
-    }
-  });
+    };
+    stream.on('data', (data: Buffer) => {
+      pending += data.toString('utf8');
+      const parts = pending.split('\n');
+      pending = parts.pop() ?? '';
+      for (const part of parts) emitLine(part);
+    });
+    stream.on('end', () => {
+      if (pending) {
+        emitLine(pending);
+        pending = '';
+      }
+    });
+  };
 
-  hubProcess.stderr?.on('data', (data: Buffer) => {
-    const lines = data.toString().trim().split('\n');
-    for (const line of lines) {
-      console.log(`[hub:stderr] ${redact(line)}`);
-      captureDevTokenFile(line);
-    }
-  });
+  // Log hub output for debugging and capture the dev token file path
+  attachStream(hubProcess.stdout, 'stdout');
+  attachStream(hubProcess.stderr, 'stderr');
 
   hubProcess.on('error', (err) => {
     console.error(`[hub] Process error: ${err.message}`);
@@ -616,7 +647,17 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
   }
   args.push('--db', dbPath, '--web-assets-dir', webAssetsDir);
   const cwd = homeDir;
-  let { hubProcess, devToken } = await launchHub(binary, args, env, cwd, baseURL);
+  const logFile = options.logFile;
+  let { hubProcess, devToken } = await launchHub(
+    binary,
+    args,
+    env,
+    cwd,
+    baseURL,
+    undefined,
+    true,
+    logFile
+  );
 
   // Startup-read experiments: set the overrides through the admin API,
   // then restart the hub on the same database, port, HOME and hub id, so
@@ -632,9 +673,18 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
         `[hub] Restarting the hub for startup experiments: ${startupExperiments.join(', ')}`
       );
       await stopProcessGroup(hubProcess);
-      ({ hubProcess, devToken } = await launchHub(binary, args, env, cwd, baseURL, (child) => {
-        current = child;
-      }));
+      ({ hubProcess, devToken } = await launchHub(
+        binary,
+        args,
+        env,
+        cwd,
+        baseURL,
+        (child) => {
+          current = child;
+        },
+        true,
+        logFile
+      ));
     } catch (err) {
       killProcessGroup(current);
       throw err;
@@ -664,6 +714,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
     hubId,
     homeDir,
     startFlags: flagNames(args),
+    ...(logFile ? { logFile } : {}),
   };
 
   // Write state file for teardown. It holds the dev token: owner-only, and
@@ -675,7 +726,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubState>
   // Unref so the parent process can exit cleanly
   hubProcess.unref();
 
-  launches.set(path.resolve(stateFile), { binary, args, env, cwd, baseURL, child: hubProcess });
+  launches.set(path.resolve(stateFile), {
+    binary,
+    args,
+    env,
+    cwd,
+    baseURL,
+    child: hubProcess,
+    ...(logFile ? { logFile } : {}),
+  });
   return state;
 }
 
@@ -719,7 +778,8 @@ export async function restartHubWithoutDevAuth(stateFile: string = STATE_FILE): 
       (child) => {
         current = child;
       },
-      false
+      false,
+      launch.logFile
     ));
   } catch (err) {
     if (current) killProcessGroup(current);
