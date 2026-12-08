@@ -100,7 +100,7 @@ func (p Provisioner) OpenStateDir(projectID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	uid, gid := provision.DefaultOwnerID(p.Layout.UID), provision.DefaultOwnerID(p.Layout.GID)
+	uid, gid := projectfs.DefaultOwnerID(p.Layout.UID), projectfs.DefaultOwnerID(p.Layout.GID)
 	fd, _, err := projectfs.EnsureSharedLeafExpecting(base, r.RelPath, shareddirs.Owner{UID: uid, GID: gid})
 	if err != nil {
 		return "", fmt.Errorf("create the provisioning state directory: %w", err)
@@ -197,8 +197,8 @@ func (p Provisioner) ProvisionSharedWorkspace(in SharedWorkspace) (createdRoot b
 		CloneSSHRemote:   in.CloneSSHRemote,
 		CloneProvider:    in.CloneProvider,
 		HostGitHardened:  true,
-		NFSUID:           provision.DefaultOwnerID(l.UID),
-		NFSGID:           provision.DefaultOwnerID(l.GID),
+		NFSUID:           projectfs.DefaultOwnerID(l.UID),
+		NFSGID:           projectfs.DefaultOwnerID(l.GID),
 		SentinelDir:      stateDir,
 	})
 	return createdRoot, err

@@ -20,10 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -330,4 +332,133 @@ func TestWorkspaceStorageHealth_CloudRunVolumeKeepsProjectStorageTree(t *testing
 	assert.False(t, criticalHealthChecks[projectStorageTreeCheck])
 	rec := doRequest(t, e.srv, http.MethodGet, "/readyz", nil)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+type storageWarnRecord struct {
+	level   slog.Level
+	message string
+	attrs   map[string]string
+}
+
+type storageWarnHandler struct {
+	mu      sync.Mutex
+	records []storageWarnRecord
+}
+
+func (h *storageWarnHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *storageWarnHandler) Handle(_ context.Context, r slog.Record) error {
+	rec := storageWarnRecord{
+		level:   r.Level,
+		message: r.Message,
+		attrs:   make(map[string]string),
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		rec.attrs[a.Key] = a.Value.String()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, rec)
+	h.mu.Unlock()
+	return nil
+}
+func (h *storageWarnHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *storageWarnHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *storageWarnHandler) storageWarns() []storageWarnRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []storageWarnRecord
+	for _, r := range h.records {
+		if r.level == slog.LevelWarn && r.message == "Shared project storage is not visible at startup" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func captureStorageWarns(t *testing.T) *storageWarnHandler {
+	t.Helper()
+	h := &storageWarnHandler{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return h
+}
+
+func TestStartupWarn_SharedProjectStorageNotVisible(t *testing.T) {
+	t.Run("not visible empty share logs one WARN without mount options and leaves readyz 503", func(t *testing.T) {
+		e := newStorageCleanupEnv(t)
+		e.srv.config.ProjectStorageConfig.NFS.MountOptions = "vers=3,hard,secret-mount-opt=xyz"
+		e.addProject(t, "startup-warn-empty")
+		require.NoError(t, os.RemoveAll(e.subRoot))
+
+		h := captureStorageWarns(t)
+		e.srv.warnSharedProjectStorageNotVisible(context.Background())
+
+		warns := h.storageWarns()
+		require.Len(t, warns, 1, "expected exactly one startup WARN when share is not visible")
+		assert.Equal(t, "nfs", warns[0].attrs["backend"])
+		assert.Equal(t, e.share, warns[0].attrs["path"])
+		assert.NotEmpty(t, warns[0].attrs["reason"])
+		for _, v := range warns[0].attrs {
+			assert.NotContains(t, v, "secret-mount-opt")
+			assert.NotContains(t, v, "vers=3")
+		}
+
+		// /readyz behaviour is unchanged (still 503).
+		assertNotReady(t, e.storageHealth(t), workspaceStorageShareEmpty)
+	})
+
+	t.Run("missing mount point logs one WARN", func(t *testing.T) {
+		e := newStorageCleanupEnv(t)
+		require.NoError(t, os.RemoveAll(e.share))
+
+		h := captureStorageWarns(t)
+		e.srv.warnSharedProjectStorageNotVisible(context.Background())
+
+		warns := h.storageWarns()
+		require.Len(t, warns, 1, "expected exactly one startup WARN when mount point is missing")
+		assert.Equal(t, "nfs", warns[0].attrs["backend"])
+		assert.Equal(t, e.share, warns[0].attrs["path"])
+		assert.Equal(t, "mount not available", warns[0].attrs["reason"])
+	})
+
+	t.Run("visible share logs no WARN and stays ready", func(t *testing.T) {
+		e := newStorageCleanupEnv(t)
+		e.addProject(t, "startup-warn-ok")
+
+		h := captureStorageWarns(t)
+		e.srv.warnSharedProjectStorageNotVisible(context.Background())
+
+		assert.Empty(t, h.storageWarns(), "no startup WARN when share is visible")
+		assertReady(t, e.storageHealth(t))
+	})
+
+	t.Run("local storage logs no WARN", func(t *testing.T) {
+		e := newStorageCleanupEnv(t)
+		e.srv.config.ProjectStorageConfig = nil
+
+		h := captureStorageWarns(t)
+		e.srv.warnSharedProjectStorageNotVisible(context.Background())
+
+		assert.Empty(t, h.storageWarns(), "no startup WARN on local storage")
+	})
+
+	t.Run("StartBackgroundServices invokes startup visibility warning", func(t *testing.T) {
+		e := newStorageCleanupEnv(t)
+		e.addProject(t, "startup-warn-bg")
+		require.NoError(t, os.RemoveAll(e.subRoot))
+
+		h := captureStorageWarns(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(func() {
+			cancel()
+			_ = e.srv.CleanupResources(context.Background())
+		})
+		e.srv.StartBackgroundServices(ctx)
+
+		warns := h.storageWarns()
+		require.Len(t, warns, 1, "StartBackgroundServices must log one startup WARN when share is not visible")
+		assert.Equal(t, e.share, warns[0].attrs["path"])
+	})
 }

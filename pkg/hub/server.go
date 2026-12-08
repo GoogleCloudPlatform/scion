@@ -8633,6 +8633,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	s.registerSchedulerHandlers()
 	s.startGitHubAppIdentityInit(ctx)
 	s.warnGitHubAppKeyOverride(ctx)
+	s.warnSharedProjectStorageNotVisible(ctx)
 
 	// Flag any existing GCP service account rows matching the Hub's own
 	// identity before serving traffic.

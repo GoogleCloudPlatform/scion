@@ -62,3 +62,81 @@ func TestResolvedOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestLayoutLeafOwner_DefaultsUnsetNFSAndPreservesConfigured(t *testing.T) {
+	const id = "4f1d2c3b-5a69-4e70-8b91-a2b3c4d5e6f7"
+	cases := []struct {
+		name   string
+		layout Layout
+		want   shareddirs.Owner
+	}{
+		{
+			name:   "nfs unset uid and gid default to 1000",
+			layout: Layout{Backend: BackendNFS, HostBase: "/mnt/share-1"},
+			want:   shareddirs.Owner{UID: DefaultLeafOwnerID, GID: DefaultLeafOwnerID},
+		},
+		{
+			name:   "nfs unset uid with configured gid",
+			layout: Layout{Backend: BackendNFS, HostBase: "/mnt/share-1", GID: 2001},
+			want:   shareddirs.Owner{UID: DefaultLeafOwnerID, GID: 2001},
+		},
+		{
+			name:   "nfs configured uid with unset gid",
+			layout: Layout{Backend: BackendNFS, HostBase: "/mnt/share-1", UID: 2000},
+			want:   shareddirs.Owner{UID: 2000, GID: DefaultLeafOwnerID},
+		},
+		{
+			name:   "nfs configured uid and gid preserved",
+			layout: Layout{Backend: BackendNFS, HostBase: "/mnt/share-1", UID: 2000, GID: 2001},
+			want:   shareddirs.Owner{UID: 2000, GID: 2001},
+		},
+		{
+			name:   "cloudrun-volume unset stays zero",
+			layout: Layout{Backend: BackendCloudRunVolume, HostBase: "/mnt/vol"},
+			want:   shareddirs.Owner{},
+		},
+		{
+			name:   "gke-shared-volume unset stays zero",
+			layout: Layout{Backend: BackendGKESharedVolume, HostBase: "/mnt/vol"},
+			want:   shareddirs.Owner{},
+		},
+		{
+			name:   "local unset stays zero",
+			layout: Layout{Backend: BackendLocal, HostBase: "/tmp/scion"},
+			want:   shareddirs.Owner{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.layout.LeafOwner(); got != tc.want {
+				t.Errorf("LeafOwner() = %+v, want %+v", got, tc.want)
+			}
+			if !tc.layout.Backend.Shared() {
+				return
+			}
+			sd, err := tc.layout.Resolve(Project{ID: id}, "", SharedDirMount(api.SharedDir{Name: "scratchpad"}, "/workspace"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sd.Owner(); got != tc.want {
+				t.Errorf("shared dir Resolved.Owner() = %+v, want %+v", got, tc.want)
+			}
+			ws, err := tc.layout.Resolve(Project{ID: id}, "", WorkspaceMount(ModeSharedPlain, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ws.Owner(); got != tc.want {
+				t.Errorf("workspace Resolved.Owner() = %+v, want %+v", got, tc.want)
+			}
+			// Trust directories must keep the zero Owner even on NFS with unset uid/gid.
+			pr, err := tc.layout.ProjectRoot(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := pr.Owner(); got != (shareddirs.Owner{}) {
+				t.Errorf("ProjectRoot.Owner() = %+v, want zero", got)
+			}
+		})
+	}
+}

@@ -100,3 +100,57 @@ func TestOpenCreate_RootCreatorTrustDirsNotChowned(t *testing.T) {
 		t.Errorf("a trust directory was chowned: %v", *calls)
 	}
 }
+
+// On BackendNFS with UID/GID unset (0), EnsureLeaf chowns newly created leaves
+// to DefaultLeafOwnerID (1000:1000), honours explicitly configured uid/gid,
+// and never re-chowns an existing leaf.
+func TestEnsureLeaf_NFSUnsetUIDDefaultsTo1000AndSkipsExisting(t *testing.T) {
+	base := t.TempDir()
+	calls := ownerCalls(t)
+
+	// Unset UID/GID defaults to 1000:1000 on leaf creation.
+	unsetLayout := Layout{Backend: BackendNFS, HostBase: base}
+	r, err := unsetLayout.Resolve(Project{ID: ownerTestProjectID}, "", SharedDirMount(api.SharedDir{Name: "default-leaf"}, "/workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	existed, err := r.EnsureLeaf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existed {
+		t.Fatal("expected existed=false on first creation")
+	}
+	if want := [][2]int{{DefaultLeafOwnerID, DefaultLeafOwnerID}}; len(*calls) != 1 || (*calls)[0] != want[0] {
+		t.Fatalf("chown calls on create = %v, want %v", *calls, want)
+	}
+
+	// Second call on the existing leaf must not re-chown.
+	existed, err = r.EnsureLeaf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !existed {
+		t.Fatal("expected existed=true on second call")
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("existing leaf was re-chowned: %v", *calls)
+	}
+
+	// Explicitly configured UID/GID is preserved unchanged.
+	configuredLayout := Layout{Backend: BackendNFS, HostBase: base, UID: 2000, GID: 2001}
+	r2, err := configuredLayout.Resolve(Project{ID: ownerTestProjectID}, "", SharedDirMount(api.SharedDir{Name: "custom-leaf"}, "/workspace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	existed, err = r2.EnsureLeaf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existed {
+		t.Fatal("expected existed=false on custom leaf creation")
+	}
+	if want := [2]int{2000, 2001}; len(*calls) != 2 || (*calls)[1] != want {
+		t.Fatalf("chown calls after configured leaf = %v, want second call %v", *calls, want)
+	}
+}
