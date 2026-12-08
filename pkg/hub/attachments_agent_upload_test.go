@@ -351,54 +351,88 @@ func (f *refFixture) agentTokenContext(t *testing.T, token string) context.Conte
 	return withStandingMemo(ctx)
 }
 
-// TestAgentUpload_CeilingWithoutArtifactRead_Unavailable (ptone/scion#7362):
-// an agent in good standing whose chain ceiling (here unrecorded) withheld
+// boundedArtifactReadCeiling is preArtifactReadCeiling with artifact.read
+// added: a bounded ceiling that admits project:artifact:read on the agent's
+// minted token (without requiring artifact.create).
+func boundedArtifactReadCeiling() store.EffectCeiling {
+	ids := append([]string(nil), preArtifactReadCeiling().PermissionIDs...)
+	ids = append(ids, "artifact.read")
+	return boundedCeiling(ids...)
+}
+
+// TestAgentUpload_CeilingWithoutArtifactRead_Unavailable (ptone/scion#7362,
+// ptone/scion#7369): an agent in good standing whose chain ceiling
+// (unrecorded or bounded without artifact.read) withheld
 // project:artifact:read gets the designed 404
 // attachment_artifacts_unavailable on upload, not a 500; nothing is
 // stored, and the probe answers "legacy".
 func TestAgentUpload_CeilingWithoutArtifactRead_Unavailable(t *testing.T) {
-	f := newRefFixture(t)
-	st := enableAttachmentArtifacts(t, f)
-	a, token := f.ceilingAgentToken(t, "legacy-chain", store.EffectCeiling{Kind: store.EffectCeilingUnrecorded})
-	ctx := f.agentTokenContext(t, token)
-	agent, _ := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
-	require.NotNil(t, agent)
-	require.False(t, agent.HasScope(ScopeProjectArtifactRead), "precondition: the mint withheld project:artifact:read")
-	_, ok := f.srv.agentMaySend(ctx)
-	require.True(t, ok, "precondition: the agent may send")
+	for _, tc := range []struct {
+		name    string
+		slug    string
+		ceiling store.EffectCeiling
+	}{
+		{"unrecorded", "legacy-chain", store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}},
+		{"bounded without artifact read", "bounded-no-art", preArtifactReadCeiling()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRefFixture(t)
+			st := enableAttachmentArtifacts(t, f)
+			a, token := f.ceilingAgentToken(t, tc.slug, tc.ceiling)
+			ctx := f.agentTokenContext(t, token)
+			agent, _ := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
+			require.NotNil(t, agent)
+			require.False(t, agent.HasScope(ScopeProjectArtifactRead), "precondition: the mint withheld project:artifact:read")
+			_, ok := f.srv.agentMaySend(ctx)
+			require.True(t, ok, "precondition: the agent may send")
 
-	rec := f.agentTokenRequest(t, token, attachmentUploadRequest(t, "", "report.txt", "agent bytes"))
-	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), codeAttachmentArtifactsUnavailable)
-	requireNoUploads(t, st, artifacts.PrincipalKindAgent, a.ID)
+			rec := f.agentTokenRequest(t, token, attachmentUploadRequest(t, "", "report.txt", "agent bytes"))
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), codeAttachmentArtifactsUnavailable)
+			requireNoUploads(t, st, artifacts.PrincipalKindAgent, a.ID)
 
-	probe := f.agentTokenRequest(t, token, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
-	require.Equal(t, "legacy", probeAnswer(t, probe))
+			probe := f.agentTokenRequest(t, token, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
+			require.Equal(t, "legacy", probeAnswer(t, probe))
+		})
+	}
 }
 
-// TestAgentUpload_CeilingWithArtifactRead_Uploads: an agent whose token is
-// minted under a chain ceiling that allows artifact reads uploads (201),
-// and the upload is owned by the agent in its own upload scope.
+// TestAgentUpload_CeilingWithArtifactRead_Uploads (ptone/scion#7362,
+// ptone/scion#7369): an agent whose token is minted under a chain ceiling
+// that allows artifact reads (principal or bounded with artifact.read)
+// uploads (201), and the upload is owned by the agent in its own upload
+// scope.
 func TestAgentUpload_CeilingWithArtifactRead_Uploads(t *testing.T) {
-	f := newRefFixture(t)
-	st := enableAttachmentArtifacts(t, f)
-	a, token := f.ceilingAgentToken(t, "principal-chain", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-	probe := f.agentTokenRequest(t, token, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
-	require.Equal(t, "artifact", probeAnswer(t, probe))
+	for _, tc := range []struct {
+		name    string
+		slug    string
+		ceiling store.EffectCeiling
+	}{
+		{"principal", "principal-chain", store.EffectCeiling{Kind: store.EffectCeilingPrincipal}},
+		{"bounded with artifact read", "bounded-art-read", boundedArtifactReadCeiling()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRefFixture(t)
+			st := enableAttachmentArtifacts(t, f)
+			a, token := f.ceilingAgentToken(t, tc.slug, tc.ceiling)
+			probe := f.agentTokenRequest(t, token, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
+			require.Equal(t, "artifact", probeAnswer(t, probe))
 
-	id := uploadedAttachmentID(t, f.agentTokenRequest(t, token, attachmentUploadRequest(t, "", "report.txt", "agent bytes")), "report.txt")
-	got, err := st.GetAttachment(context.Background(), id)
-	require.NoError(t, err)
-	require.Equal(t, artifacts.ScopeKindUpload, got.ScopeKind)
-	require.Equal(t, artifacts.PrincipalRef(artifacts.PrincipalKindAgent, a.ID), got.ScopeRef)
-	require.Equal(t, artifacts.PrincipalKindAgent, got.OwnerKind)
-	require.Equal(t, a.ID, got.OwnerRef)
+			id := uploadedAttachmentID(t, f.agentTokenRequest(t, token, attachmentUploadRequest(t, "", "report.txt", "agent bytes")), "report.txt")
+			got, err := st.GetAttachment(context.Background(), id)
+			require.NoError(t, err)
+			require.Equal(t, artifacts.ScopeKindUpload, got.ScopeKind)
+			require.Equal(t, artifacts.PrincipalRef(artifacts.PrincipalKindAgent, a.ID), got.ScopeRef)
+			require.Equal(t, artifacts.PrincipalKindAgent, got.OwnerKind)
+			require.Equal(t, a.ID, got.OwnerRef)
+		})
+	}
 }
 
-// TestAttachmentWriterKind_AgreesWithPrincipal (ptone/scion#7362): for an
-// agent token, the hub admits an upload exactly when the artifact service
-// serves the caller, so an admitted upload cannot fail with "no
-// authenticated caller".
+// TestAttachmentWriterKind_AgreesWithPrincipal (ptone/scion#7362,
+// ptone/scion#7369): for an agent token, the hub admits an upload exactly
+// when the artifact service serves the caller, so an admitted upload cannot
+// fail with "no authenticated caller".
 func TestAttachmentWriterKind_AgreesWithPrincipal(t *testing.T) {
 	f := newRefFixture(t)
 	enableAttachmentArtifacts(t, f)
@@ -409,6 +443,8 @@ func TestAttachmentWriterKind_AgreesWithPrincipal(t *testing.T) {
 		served  bool
 	}{
 		{"unrecorded", store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}, false},
+		{"bounded-without-artifact-read", preArtifactReadCeiling(), false},
+		{"bounded-with-artifact-read", boundedArtifactReadCeiling(), true},
 		{"principal", store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
