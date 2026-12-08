@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +84,8 @@ type fakeClock struct {
 	sleeps []time.Duration
 }
 
-func (c *fakeClock) now() time.Time { return c.t }
+func (c *fakeClock) now() time.Time          { return c.t }
+func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 func (c *fakeClock) sleep(ctx context.Context, d time.Duration) bool {
 	if ctx.Err() != nil {
 		return false
@@ -91,6 +93,9 @@ func (c *fakeClock) sleep(ctx context.Context, d time.Duration) bool {
 	c.sleeps = append(c.sleeps, d)
 	c.t = c.t.Add(d)
 	return true
+}
+func (c *fakeClock) probeCtx(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithCancel(ctx)
 }
 
 // scriptRunner answers successive probes from a script.
@@ -118,17 +123,19 @@ func (s *scriptRunner) Run(_ context.Context, argv []string, stdin io.Reader) (s
 
 func waitCfg(r tmuxdeliver.Runner, c *fakeClock, memo *tmuxdeliver.MemoStore) tmuxdeliver.WaitConfig {
 	return tmuxdeliver.WaitConfig{
-		Runner:  r,
-		Timings: tmuxdeliver.Timings{PollInterval: 500 * time.Millisecond, Deadline: 3 * time.Second, Settle: time.Second, SettleFallback: 8 * time.Second},
-		Memo:    memo,
-		Key:     "container-1",
-		Now:     c.now,
-		Sleep:   c.sleep,
+		Runner:          r,
+		Timings:         tmuxdeliver.Timings{PollInterval: 500 * time.Millisecond, Deadline: 3 * time.Second, Settle: time.Second, SettleFallback: 8 * time.Second},
+		Memo:            memo,
+		Key:             "container-1",
+		Now:             c.now,
+		Sleep:           c.sleep,
+		ProbeTimeoutCtx: c.probeCtx,
 	}
 }
 
 var (
 	hookRun    = "nonce=" + nonce + " mode=" + state.ReadyModeHook
+	noSession  = probeOut("", "1000", hookRun, "", "", "")
 	notReady   = probeOut("900", "1000", hookRun, "", "", "")
 	readyOld   = probeOut("900", "1000", hookRun, "", "nonce="+nonce, "990")
 	readyFresh = probeOut("900", "1000", hookRun, "", "nonce="+nonce, "1000")
@@ -265,5 +272,304 @@ func TestMemoStore_NewNonceDropsOld(t *testing.T) {
 	memo.Clear()
 	if memo.Len() != 0 {
 		t.Fatalf("memo size after Clear = %d", memo.Len())
+	}
+}
+
+// funcRunner calls fn on each probe with its 1-based call count.
+type funcRunner struct {
+	fn func(ctx context.Context, call int) (string, error)
+	n  int
+}
+
+func (f *funcRunner) Run(ctx context.Context, argv []string, stdin io.Reader) (string, error) {
+	if !reflect.DeepEqual(argv, tmuxdeliver.ProbeArgv()) || stdin != nil {
+		return "", errors.New("unexpected command")
+	}
+	f.n++
+	return f.fn(ctx, f.n)
+}
+
+// TestWait_DeadlineKeepsLastCompletedProbe checks that when the final probe's
+// exec timeout is clipped by the readiness deadline and fails with
+// DeadlineExceeded, Wait reports the last completed probe's mode and reason,
+// records CompletedProbes, sets FinalProbeCutByDeadline, keeps ProbeErr, and
+// memoizes the hook-mode timeout for that nonce.
+func TestWait_DeadlineKeepsLastCompletedProbe(t *testing.T) {
+	memo := &tmuxdeliver.MemoStore{}
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	r := &funcRunner{fn: func(_ context.Context, n int) (string, error) {
+		switch n {
+		case 1:
+			c.advance(50 * time.Millisecond)
+			return noSession, nil
+		case 2:
+			c.advance(50 * time.Millisecond)
+			return notReady, nil
+		default:
+			c.advance(100 * time.Millisecond)
+			return "", fmt.Errorf("docker exec: %w", context.DeadlineExceeded)
+		}
+	}}
+	cfg := waitCfg(r, c, memo)
+	cfg.Timings.PollInterval = 400 * time.Millisecond
+	cfg.Timings.Deadline = time.Second
+
+	res := tmuxdeliver.Wait(context.Background(), cfg)
+	if res.Outcome != tmuxdeliver.WaitTimedOut {
+		t.Fatalf("Outcome = %v, want WaitTimedOut (%+v)", res.Outcome, res)
+	}
+	if res.Mode != state.ReadyModeHook {
+		t.Errorf("Mode = %q, want %q", res.Mode, state.ReadyModeHook)
+	}
+	if res.Reason != "ready marker missing" {
+		t.Errorf("Reason = %q, want %q", res.Reason, "ready marker missing")
+	}
+	if res.CompletedProbes != 2 {
+		t.Errorf("CompletedProbes = %d, want 2", res.CompletedProbes)
+	}
+	if !res.FinalProbeCutByDeadline {
+		t.Errorf("FinalProbeCutByDeadline = false, want true")
+	}
+	if !res.FirstTimeout {
+		t.Errorf("FirstTimeout = false, want true")
+	}
+	if res.Waited != time.Second {
+		t.Errorf("Waited = %v, want 1s", res.Waited)
+	}
+	if !errors.Is(res.ProbeErr, context.DeadlineExceeded) {
+		t.Errorf("ProbeErr = %v, want context.DeadlineExceeded", res.ProbeErr)
+	}
+
+	// Hook-mode timeout must be memoized despite the clipped final probe.
+	c2 := &fakeClock{t: time.Unix(2000, 0)}
+	res2 := tmuxdeliver.Wait(context.Background(), waitCfg(&scriptRunner{outs: []string{notReady}}, c2, memo))
+	if res2.Outcome != tmuxdeliver.WaitRunTimedOut || len(c2.sleeps) != 0 {
+		t.Fatalf("second Wait = %+v, sleeps %v; want WaitRunTimedOut with no sleeps", res2, c2.sleeps)
+	}
+}
+
+// TestWait_DeadlineNoCompletedProbe checks that when no probe completes before
+// the deadline, Wait reports the probe failure, CompletedProbes=0, and
+// FinalProbeCutByDeadline=true.
+func TestWait_DeadlineNoCompletedProbe(t *testing.T) {
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	r := &funcRunner{fn: func(_ context.Context, _ int) (string, error) {
+		c.advance(500 * time.Millisecond)
+		return "", fmt.Errorf("docker exec: %w", context.DeadlineExceeded)
+	}}
+	cfg := waitCfg(r, c, nil)
+	cfg.Timings.PollInterval = 200 * time.Millisecond
+	cfg.Timings.Deadline = 500 * time.Millisecond
+
+	res := tmuxdeliver.Wait(context.Background(), cfg)
+	if res.Outcome != tmuxdeliver.WaitTimedOut {
+		t.Fatalf("Outcome = %v, want WaitTimedOut (%+v)", res.Outcome, res)
+	}
+	if res.Mode != tmuxdeliver.ModeNoInitRun {
+		t.Errorf("Mode = %q, want %q", res.Mode, tmuxdeliver.ModeNoInitRun)
+	}
+	if !strings.Contains(res.Reason, "context deadline exceeded") {
+		t.Errorf("Reason = %q, want substring %q", res.Reason, "context deadline exceeded")
+	}
+	if res.CompletedProbes != 0 {
+		t.Errorf("CompletedProbes = %d, want 0", res.CompletedProbes)
+	}
+	if !res.FinalProbeCutByDeadline {
+		t.Errorf("FinalProbeCutByDeadline = false, want true")
+	}
+	if !errors.Is(res.ProbeErr, context.DeadlineExceeded) {
+		t.Errorf("ProbeErr = %v, want context.DeadlineExceeded", res.ProbeErr)
+	}
+}
+
+// TestWait_DeadlineExactlyAtDeadline checks boundary cases where the fake clock
+// lands exactly on the deadline (remaining == 0).
+func TestWait_DeadlineExactlyAtDeadline(t *testing.T) {
+	t.Run("first probe completes exactly at deadline", func(t *testing.T) {
+		c := &fakeClock{t: time.Unix(1000, 0)}
+		r := &funcRunner{fn: func(_ context.Context, _ int) (string, error) {
+			c.advance(500 * time.Millisecond)
+			return notReady, nil
+		}}
+		cfg := waitCfg(r, c, nil)
+		cfg.Timings.PollInterval = 200 * time.Millisecond
+		cfg.Timings.Deadline = 500 * time.Millisecond
+
+		res := tmuxdeliver.Wait(context.Background(), cfg)
+		if r.n != 1 {
+			t.Fatalf("probes = %d, want 1", r.n)
+		}
+		if res.Outcome != tmuxdeliver.WaitTimedOut || res.Mode != state.ReadyModeHook || res.Reason != "ready marker missing" {
+			t.Fatalf("Wait = %+v", res)
+		}
+		if res.CompletedProbes != 1 || res.FinalProbeCutByDeadline || res.ProbeErr != nil {
+			t.Errorf("Wait = %+v, want CompletedProbes=1 FinalProbeCutByDeadline=false ProbeErr=nil", res)
+		}
+	})
+
+	t.Run("final probe starts at deadline and is cut", func(t *testing.T) {
+		c := &fakeClock{t: time.Unix(1000, 0)}
+		r := &funcRunner{fn: func(_ context.Context, n int) (string, error) {
+			if n == 1 {
+				return notReady, nil
+			}
+			return "", context.DeadlineExceeded
+		}}
+		cfg := waitCfg(r, c, nil)
+		cfg.Timings.PollInterval = 200 * time.Millisecond
+		cfg.Timings.Deadline = 200 * time.Millisecond
+
+		res := tmuxdeliver.Wait(context.Background(), cfg)
+		if r.n != 2 {
+			t.Fatalf("probes = %d, want 2", r.n)
+		}
+		if res.Outcome != tmuxdeliver.WaitTimedOut || res.Mode != state.ReadyModeHook || res.Reason != "ready marker missing" {
+			t.Fatalf("Wait = %+v", res)
+		}
+		if res.CompletedProbes != 1 || !res.FinalProbeCutByDeadline || !errors.Is(res.ProbeErr, context.DeadlineExceeded) {
+			t.Errorf("Wait = %+v, want CompletedProbes=1 FinalProbeCutByDeadline=true ProbeErr=DeadlineExceeded", res)
+		}
+	})
+
+	t.Run("final probe starts at deadline and completes", func(t *testing.T) {
+		c := &fakeClock{t: time.Unix(1000, 0)}
+		r := &funcRunner{fn: func(_ context.Context, n int) (string, error) {
+			if n == 1 {
+				return noSession, nil
+			}
+			return notReady, nil
+		}}
+		cfg := waitCfg(r, c, nil)
+		cfg.Timings.PollInterval = 200 * time.Millisecond
+		cfg.Timings.Deadline = 200 * time.Millisecond
+
+		res := tmuxdeliver.Wait(context.Background(), cfg)
+		if r.n != 2 {
+			t.Fatalf("probes = %d, want 2", r.n)
+		}
+		if res.Outcome != tmuxdeliver.WaitTimedOut || res.Mode != state.ReadyModeHook || res.Reason != "ready marker missing" {
+			t.Fatalf("Wait = %+v", res)
+		}
+		if res.CompletedProbes != 2 || res.FinalProbeCutByDeadline || res.ProbeErr != nil {
+			t.Errorf("Wait = %+v, want CompletedProbes=2 FinalProbeCutByDeadline=false ProbeErr=nil", res)
+		}
+	})
+}
+
+// TestWait_DeadlineNonDeadlineFinalError checks that a non-deadline exec error
+// on a clipped final probe preserves the last completed probe's result, keeps
+// ProbeErr, and does not set FinalProbeCutByDeadline.
+func TestWait_DeadlineNonDeadlineFinalError(t *testing.T) {
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	transient := errors.New("transient exec failure")
+	r := &funcRunner{fn: func(_ context.Context, n int) (string, error) {
+		if n == 1 {
+			return notReady, nil
+		}
+		c.advance(400 * time.Millisecond)
+		return "", transient
+	}}
+	cfg := waitCfg(r, c, nil)
+	cfg.Timings.PollInterval = 600 * time.Millisecond
+	cfg.Timings.Deadline = time.Second
+
+	res := tmuxdeliver.Wait(context.Background(), cfg)
+	if res.Outcome != tmuxdeliver.WaitTimedOut || res.Mode != state.ReadyModeHook || res.Reason != "ready marker missing" {
+		t.Fatalf("Wait = %+v", res)
+	}
+	if res.CompletedProbes != 1 {
+		t.Errorf("CompletedProbes = %d, want 1", res.CompletedProbes)
+	}
+	if res.FinalProbeCutByDeadline {
+		t.Errorf("FinalProbeCutByDeadline = true, want false for non-deadline error")
+	}
+	if !errors.Is(res.ProbeErr, transient) {
+		t.Errorf("ProbeErr = %v, want %v", res.ProbeErr, transient)
+	}
+}
+
+// TestWait_DeadlineUnclippedTimeoutNotMarkedCut checks that when the final
+// probe had the full ReadyProbeTimeout (not clipped by the deadline) and timed
+// out, Wait preserves the last completed probe without setting
+// FinalProbeCutByDeadline.
+func TestWait_DeadlineUnclippedTimeoutNotMarkedCut(t *testing.T) {
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	r := &funcRunner{fn: func(_ context.Context, n int) (string, error) {
+		if n == 1 {
+			return notReady, nil
+		}
+		// Started at t=4s with 6s remaining (> ReadyProbeTimeout=5s), so the
+		// exec timeout was not clipped by the readiness deadline.
+		c.advance(6 * time.Second)
+		return "", context.DeadlineExceeded
+	}}
+	cfg := waitCfg(r, c, nil)
+	cfg.Timings.PollInterval = 4 * time.Second
+	cfg.Timings.Deadline = 10 * time.Second
+
+	res := tmuxdeliver.Wait(context.Background(), cfg)
+	if res.Outcome != tmuxdeliver.WaitTimedOut || res.Mode != state.ReadyModeHook || res.Reason != "ready marker missing" {
+		t.Fatalf("Wait = %+v", res)
+	}
+	if res.CompletedProbes != 1 {
+		t.Errorf("CompletedProbes = %d, want 1", res.CompletedProbes)
+	}
+	if res.FinalProbeCutByDeadline {
+		t.Errorf("FinalProbeCutByDeadline = true, want false when probe was not clipped")
+	}
+	if !errors.Is(res.ProbeErr, context.DeadlineExceeded) {
+		t.Errorf("ProbeErr = %v, want context.DeadlineExceeded", res.ProbeErr)
+	}
+}
+
+// TestWait_DeadlineProbeCtxExpiredWithPlainError checks that when a clipped
+// final probe's context expires and the runner returns a plain error that does
+// not wrap context.DeadlineExceeded (such as "docker failed: signal: killed"),
+// FinalProbeCutByDeadline is still set via pctx.Err() and the last completed
+// probe is reported.
+func TestWait_DeadlineProbeCtxExpiredWithPlainError(t *testing.T) {
+	memo := &tmuxdeliver.MemoStore{}
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	killed := errors.New("docker failed: signal: killed")
+	ctxCalls := 0
+	r := &funcRunner{fn: func(_ context.Context, n int) (string, error) {
+		if n == 1 {
+			return notReady, nil
+		}
+		c.advance(400 * time.Millisecond)
+		return "", killed
+	}}
+	cfg := waitCfg(r, c, memo)
+	cfg.Timings.PollInterval = 600 * time.Millisecond
+	cfg.Timings.Deadline = time.Second
+	cfg.ProbeTimeoutCtx = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		ctxCalls++
+		if ctxCalls == 1 {
+			return context.WithCancel(ctx)
+		}
+		// Already-expired deadline creates no real timer and sets pctx.Err() to
+		// context.DeadlineExceeded while keeping ctx live.
+		return context.WithDeadline(ctx, time.Unix(0, 0))
+	}
+
+	res := tmuxdeliver.Wait(context.Background(), cfg)
+	if res.Outcome != tmuxdeliver.WaitTimedOut || res.Mode != state.ReadyModeHook || res.Reason != "ready marker missing" {
+		t.Fatalf("Wait = %+v", res)
+	}
+	if res.CompletedProbes != 1 {
+		t.Errorf("CompletedProbes = %d, want 1", res.CompletedProbes)
+	}
+	if !res.FinalProbeCutByDeadline {
+		t.Errorf("FinalProbeCutByDeadline = false, want true")
+	}
+	if !errors.Is(res.ProbeErr, killed) {
+		t.Errorf("ProbeErr = %v, want %v", res.ProbeErr, killed)
+	}
+
+	// Hook-mode timeout must be memoized for this nonce.
+	c2 := &fakeClock{t: time.Unix(2000, 0)}
+	res2 := tmuxdeliver.Wait(context.Background(), waitCfg(&scriptRunner{outs: []string{notReady}}, c2, memo))
+	if res2.Outcome != tmuxdeliver.WaitRunTimedOut || len(c2.sleeps) != 0 {
+		t.Fatalf("second Wait = %+v, sleeps %v; want WaitRunTimedOut with no sleeps", res2, c2.sleeps)
 	}
 }
