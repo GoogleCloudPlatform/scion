@@ -112,14 +112,14 @@ func (e *UATScopeViolationError) Unwrap() error {
 
 // UATRejection reports that a presented UAT failed ValidateToken, and
 // classifies why. Reason is one of "invalid", "revoked", "expired",
-// "user_suspended" or "user_not_active" — see auth.go's UAT branch, which logs exactly one of
-// these per rejection (plan §3.1(3)).
+// "user_suspended", "user_not_active", or "non_human_account" — see auth.go's
+// UAT branch, which logs exactly one of these per rejection (plan §3.1(3)).
 //
 // Found and TokenID answer the rulings' plan correction (b): a rejection log
 // may identify a server-verified matched credential record, but must mark it
 // as a rejection, not an authenticated principal. Found is true, and TokenID
 // is set, only when the presented value hashed to a stored token row
-// (revoked, expired, or the row's user suspended or not active) — never for a value that
+// (revoked, expired, or the row's user suspended, not active, or non-human) — never for a value that
 // matched nothing (invalid format or unknown hash), so an unrecognized
 // bearer value never yields an asserted identity, not even a rejected one.
 type UATRejection struct {
@@ -587,6 +587,13 @@ func (s *UserAccessTokenService) ValidateToken(ctx context.Context, key string) 
 		return nil, &UATRejection{err: ErrInvalidUAT, Reason: "user_not_active", Found: true, TokenID: token.ID}
 	}
 
+	// Only ordinary (human) user accounts may authenticate with a user access
+	// token, matching session validation (web.go). Non-human kinds (test
+	// identities, federated accounts, or any unrecognized kind) are refused.
+	if !user.IsHumanKind() {
+		return nil, &UATRejection{err: ErrInvalidUAT, Reason: "non_human_account", Found: true, TokenID: token.ID}
+	}
+
 	// The boundary was already validated above (ValidateBoundary), so it is
 	// safe to trust here without re-checking: kind is project or hub, a
 	// project boundary has a non-empty, well-formed project ID, and a hub
@@ -753,9 +760,10 @@ func requestCredentialIsUAT(ctx context.Context) bool {
 // still validates. A request whose credential is not a user access token
 // (requestCredentialIsUAT) passes. For a user access token the stored token
 // must exist, must not be revoked or expired, must have a valid boundary and
-// must belong to the request's user, and that user must exist and be active
-// (checkUserAccount). A token credential without a token ID, a request without a
-// user identity and any lookup error fail the check.
+// must belong to the request's user, and that user must exist, be active
+// (checkUserAccount), and be a human account (IsHumanKind). A token
+// credential without a token ID, a request without a user identity and any
+// lookup error fail the check.
 func (s *Server) bearerStillValid(ctx context.Context) bool {
 	if !requestCredentialIsUAT(ctx) {
 		return true
@@ -784,7 +792,8 @@ func (s *Server) bearerStillValid(ctx context.Context) bool {
 	if token.ValidateBoundary() != nil {
 		return false
 	}
-	if _, err := checkUserAccount(ctx, s.store, PrincipalContext{Kind: PrincipalKindUser, ID: token.UserID}); err != nil {
+	u, err := checkUserAccount(ctx, s.store, PrincipalContext{Kind: PrincipalKindUser, ID: token.UserID})
+	if err != nil || !u.IsHumanKind() {
 		return false
 	}
 	return true
