@@ -332,3 +332,82 @@ func TestAgentReleaseCond_HoldsAt_CountPreDispatchAndLegacyGrace(t *testing.T) {
 	assert.True(t, preSteady.HoldsAt(preClaimExpired, base.Add(grace)))
 	assert.False(t, preSteady.HoldsAt(preClaimExpired, time.Time{}))
 }
+
+func TestAgentReleaseCond_OnlyIfDeleteHeld(t *testing.T) {
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
+	liveLease := now.Add(time.Minute)
+	exactBoundaryLease := now
+	expiredLease := now.Add(-time.Second)
+
+	cond := AgentReleaseCond{
+		ExpectedRunID:    "run-1",
+		ExpectedClaimID:  "claim-1",
+		OnlyIfDeleteHeld: true,
+	}
+
+	for _, tc := range []struct {
+		name  string
+		agent *Agent
+		now   time.Time
+		want  bool
+	}{
+		{
+			name:  "live deleting lease releases",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &liveLease},
+			now:   now,
+			want:  true,
+		},
+		{
+			name:  "exact boundary deleting lease (leaseAt == now) refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &exactBoundaryLease},
+			now:   now,
+			want:  false,
+		},
+		{
+			name:  "expired deleting lease refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &expiredLease},
+			now:   now,
+			want:  false,
+		},
+		{
+			name:  "failed/rolled-back delete on running row refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseRunning), DeletionState: DeletionStateFailed},
+			now:   now,
+			want:  false,
+		},
+		{
+			name:  "no delete on running row refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseRunning)},
+			now:   now,
+			want:  false,
+		},
+		{
+			name:  "finalizing row releases even with expired lease",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateFinalizing, DeletionLeaseAt: &expiredLease},
+			now:   now,
+			want:  true,
+		},
+		{
+			name:  "capture-held row releases even on running phase",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseRunning), DeletionState: DeletionStateHeld, DeletionCode: DeletionCodeCapturePending},
+			now:   now,
+			want:  true,
+		},
+		{
+			name:  "soft-deleted row releases even with zero now",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletedAt: now},
+			now:   time.Time{},
+			want:  true,
+		},
+		{
+			name:  "non-soft-deleted deleting row fails closed on zero now",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &expiredLease},
+			now:   time.Time{},
+			want:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, cond.HoldsAt(tc.agent, tc.now))
+		})
+	}
+}

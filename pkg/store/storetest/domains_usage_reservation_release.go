@@ -424,6 +424,123 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			require.NoError(t, err)
 			assert.True(t, released)
 		})
+
+		t.Run("only if delete held", func(t *testing.T) {
+			s := factory(t)
+
+			// Live deleting lease releases when Now is zero (reads entTxStoreNow inside tx).
+			liveDel := newReleaseFixture(t, ctx, s, "stopping", "", "run-1")
+			deleting := store.DeletionStateDeleting
+			now := time.Now()
+			futureLease := now.Add(time.Minute)
+			n, err := s.UpdateAgentDeletion(ctx, liveDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:     &deleting,
+				BumpClaim: true,
+				LeaseAt:   &futureLease,
+				StartedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err := s.ReleaseReservationIfAgent(ctx, liveDel.def, liveDel.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "live deleting lease with zero Now must release via entTxStoreNow")
+			assert.False(t, liveDel.active(t, ctx))
+
+			// Expired deleting lease refuses when Now is zero (reads entTxStoreNow inside tx).
+			expDel := newReleaseFixture(t, ctx, s, "stopping", "", "run-1")
+			pastLease := now.Add(-time.Minute)
+			n, err = s.UpdateAgentDeletion(ctx, expDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:     &deleting,
+				BumpClaim: true,
+				LeaseAt:   &pastLease,
+				StartedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, expDel.def, expDel.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "expired deleting lease with zero Now must not release")
+			assert.True(t, expDel.active(t, ctx))
+
+			// Failed/rolled-back delete on running row refuses.
+			rolledBack := newReleaseFixture(t, ctx, s, "running", "", "run-1")
+			failed := store.DeletionStateFailed
+			code := "broker_teardown_failed"
+			n, err = s.UpdateAgentDeletion(ctx, rolledBack.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:    &failed,
+				FailedAt: &now,
+				Code:     &code,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, rolledBack.def, rolledBack.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "failed delete on running row must not release")
+			assert.True(t, rolledBack.active(t, ctx))
+
+			// Finalizing row releases even with expired lease.
+			fin := newReleaseFixture(t, ctx, s, "stopping", "", "run-1")
+			finalizing := store.DeletionStateFinalizing
+			n, err = s.UpdateAgentDeletion(ctx, fin.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:     &finalizing,
+				BumpClaim: true,
+				LeaseAt:   &pastLease,
+				StartedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, fin.def, fin.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "finalizing row must release")
+			assert.False(t, fin.active(t, ctx))
+
+			// Capture-held row releases even on running phase with expired lease.
+			heldDel := newReleaseFixture(t, ctx, s, "running", "", "run-1")
+			held := store.DeletionStateHeld
+			captureCode := store.DeletionCodeCapturePending
+			n, err = s.UpdateAgentDeletion(ctx, heldDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:     &held,
+				Code:      &captureCode,
+				LeaseAt:   &pastLease,
+				StartedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, heldDel.def, heldDel.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "capture-held row must release")
+			assert.False(t, heldDel.active(t, ctx))
+
+			// Soft-deleted row releases.
+			softDel := newReleaseFixture(t, ctx, s, "stopping", "", "run-1")
+			n, err = s.UpdateAgentDeletion(ctx, softDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				DeletedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, softDel.def, softDel.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "soft-deleted row must release")
+			assert.False(t, softDel.active(t, ctx))
+		})
 	})
 
 	t.Run("release_if_scope_broker_absent", func(t *testing.T) {

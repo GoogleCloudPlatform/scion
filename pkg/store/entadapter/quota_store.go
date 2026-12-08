@@ -685,7 +685,7 @@ func (q *QuotaStore) ReleaseReservationIfAgent(ctx context.Context, limitDefinit
 		return false, mapError(err)
 	}
 	now := cond.Now
-	if now.IsZero() && cond.LegacyRunningGrace > 0 && (cond.NotCounted || cond.NotCountedPhase) {
+	if now.IsZero() && (cond.OnlyIfDeleteHeld || (cond.LegacyRunningGrace > 0 && (cond.NotCounted || cond.NotCountedPhase))) {
 		now, err = entTxStoreNow(ctx, tx, q.client.Driver().Dialect() == dialect.Postgres)
 		if err != nil {
 			return false, err
