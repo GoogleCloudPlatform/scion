@@ -361,6 +361,26 @@ func TestDockerSandboxList_IgnoresSandboxesItDidNotCreate(t *testing.T) {
 	}
 }
 
+// sbxAgentHomeDir recovers the agent home from the init log path Run
+// records, with the host's separators, and refuses any other path.
+func TestSbxAgentHomeDir(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "agents", "a1", "home")
+	got, ok := sbxAgentHomeDir(filepath.Join(home, filepath.FromSlash(sbxInitLogRel)))
+	if !ok || got != home {
+		t.Fatalf("sbxAgentHomeDir(home init log) = %q, %v; want %q, true", got, ok, home)
+	}
+	for _, bad := range []string{
+		"",
+		home,
+		filepath.Join(home, ".scion", "other.log"),
+		string(filepath.Separator) + filepath.FromSlash(sbxInitLogRel),
+	} {
+		if got, ok := sbxAgentHomeDir(bad); ok {
+			t.Errorf("sbxAgentHomeDir(%q) = %q, true; want false", bad, got)
+		}
+	}
+}
+
 func TestDockerSandboxGetLogs_RefusesALinkInTheHome(t *testing.T) {
 	m := newMockSbx(t, "")
 	rt := m.runtime(t)
