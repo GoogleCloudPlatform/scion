@@ -543,55 +543,91 @@ func (s *Server) handleProjectWorkspace(w http.ResponseWriter, r *http.Request, 
 	// Every verb below operates through this Root and never on a path joined
 	// onto the workspace path. Uploads and writes may still materialize the
 	// workspace on first use, as they always have; reads and deletes do not.
-	// Writes are refused before anything is created when the write gate is
-	// closed.
-	createIfMissing := r.Method == http.MethodPost || r.Method == http.MethodPut
+	// Method/path validation and write-gate checks run before opening or
+	// creating the workspace root so rejected requests leave no side effect on
+	// disk.
 	gate := s.workspaceWriteGate(resolved)
-	if createIfMissing && gate.refuse(w) {
-		return
-	}
-	root, err := resolved.Open(createIfMissing)
-	if err != nil {
-		if sharedBaseMissing(resolved) {
-			// The share is not mounted: storage unavailable, not an empty
-			// workspace.
-			writeWorkspaceStorageUnavailable(w, errWorkspaceStorageUnavailable)
-			return
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			if r.Method == http.MethodGet && filePath == "" {
-				writeJSON(w, http.StatusOK, ProjectWorkspaceListResponse{Files: []ProjectWorkspaceFile{}, MigrationNotice: notice})
-				return
+	openRoot := func(createIfMissing bool) (*os.Root, func(), bool) {
+		root, err := resolved.Open(createIfMissing)
+		if err != nil {
+			if sharedBaseMissing(resolved) {
+				// The share is not mounted: storage unavailable, not an empty
+				// workspace.
+				writeWorkspaceStorageUnavailable(w, errWorkspaceStorageUnavailable)
+				return nil, nil, false
 			}
-			NotFound(w, "File")
-			return
+			if errors.Is(err, fs.ErrNotExist) {
+				if r.Method == http.MethodGet && filePath == "" {
+					writeJSON(w, http.StatusOK, ProjectWorkspaceListResponse{Files: []ProjectWorkspaceFile{}, MigrationNotice: notice})
+					return nil, nil, false
+				}
+				NotFound(w, "File")
+				return nil, nil, false
+			}
+			slog.ErrorContext(ctx, "failed to open project workspace",
+				"project_id", project.ID, "error", err)
+			InternalError(w)
+			return nil, nil, false
 		}
-		slog.ErrorContext(ctx, "failed to open project workspace",
-			"project_id", project.ID, "error", err)
-		InternalError(w)
-		return
+		return root, func() { _ = root.Close() }, true
 	}
-	defer func() { _ = root.Close() }()
 
 	switch {
 	case r.Method == http.MethodGet && filePath == "":
-		s.handleProjectWorkspaceList(w, r, root, notice)
+		// list
 	case r.Method == http.MethodGet && filePath != "":
-		s.handleProjectWorkspaceDownload(w, r, root, filePath)
+		if err := validateWorkspaceReadPath(filePath); err != nil {
+			BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
+			return
+		}
 	case r.Method == http.MethodPost && filePath == "":
+		// Upload validates all multipart file paths before opening or creating
+		// the workspace root so a rejected upload leaves nothing on disk.
 		s.handleProjectWorkspaceUpload(w, r, func() (*os.Root, func(), bool) {
-			return root, func() {}, true
+			return openRoot(true)
 		}, gate)
+		return
 	case r.Method == http.MethodPut && filePath != "":
-		s.handleProjectWorkspaceWrite(w, r, root, filePath, gate)
+		if gate.refuse(w) {
+			return
+		}
+		if err := validateWorkspaceWritePath(filePath); err != nil {
+			BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
+			return
+		}
 	case r.Method == http.MethodDelete && filePath != "":
-		s.handleProjectWorkspaceDelete(w, root, filePath, gate)
+		if gate.refuse(w) {
+			return
+		}
+		if err := validateWorkspaceWritePath(filePath); err != nil {
+			BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
+			return
+		}
 	default:
 		if filePath == "" {
 			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 		} else {
 			MethodNotAllowed(w, http.MethodGet, http.MethodPut, http.MethodDelete)
 		}
+		return
+	}
+
+	createIfMissing := r.Method == http.MethodPut && filePath != ""
+	root, closeRoot, ok := openRoot(createIfMissing)
+	if !ok {
+		return
+	}
+	defer closeRoot()
+
+	switch {
+	case r.Method == http.MethodGet && filePath == "":
+		s.handleProjectWorkspaceList(w, r, root, notice)
+	case r.Method == http.MethodGet && filePath != "":
+		s.handleProjectWorkspaceDownload(w, r, root, filePath)
+	case r.Method == http.MethodPut && filePath != "":
+		s.handleProjectWorkspaceWrite(w, r, root, filePath, gate)
+	case r.Method == http.MethodDelete && filePath != "":
+		s.handleProjectWorkspaceDelete(w, root, filePath, gate)
 	}
 }
 

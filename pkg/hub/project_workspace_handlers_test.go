@@ -1769,6 +1769,57 @@ func TestSharedDirFiles_RejectedPath_CreatesNothingOnDisk(t *testing.T) {
 	})
 }
 
+// TestProjectWorkspace_RejectedPath_CreatesNothingOnDisk verifies that invalid
+// workspace file paths (POST upload traversal/.git, PUT traversal/.git/.scion,
+// and unrouted 405 methods) are rejected before resolved.Open(true) materializes
+// a missing workspace directory on disk.
+func TestProjectWorkspace_RejectedPath_CreatesNothingOnDisk(t *testing.T) {
+	srv, _ := testServer(t)
+	project, workspacePath := createTestHubManagedProject(t, srv, "Workspace Reject No Side Effect")
+	require.NoError(t, os.RemoveAll(workspacePath))
+	_, statErr := os.Stat(workspacePath)
+	require.True(t, os.IsNotExist(statErr), "precondition: workspace directory should not exist")
+
+	// Rejected POST multipart traversal upload
+	rec := doMultipartRequest(t, srv, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID),
+		map[string][]byte{"../escape.txt": []byte("bad")})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Rejected POST multipart .git upload
+	rec = doMultipartRequest(t, srv, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID),
+		map[string][]byte{".git/config": []byte("bad")})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Rejected PUT .git path
+	rec = doRequest(t, srv, http.MethodPut,
+		fmt.Sprintf("/api/v1/projects/%s/workspace/files/.git/config", project.ID),
+		ProjectWorkspaceWriteRequest{Content: "bad"})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Rejected PUT traversal (direct handler call)
+	bodyBytes, err := json.Marshal(ProjectWorkspaceWriteRequest{Content: "bad"})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.handleProjectWorkspace(rec, req, project, "../escape.txt")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Unrouted methods (405)
+	rec = doRequest(t, srv, http.MethodPost,
+		fmt.Sprintf("/api/v1/projects/%s/workspace/files/note.txt", project.ID), nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	rec = doRequest(t, srv, http.MethodPut,
+		fmt.Sprintf("/api/v1/projects/%s/workspace/files", project.ID), nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	_, statErr = os.Stat(workspacePath)
+	assert.True(t, os.IsNotExist(statErr), "rejected workspace requests must not create the workspace directory on disk")
+}
+
 // TestResolveSharedDirPath_NFS_TraversalInputs_Refused: a direct, non-HTTP
 // call into resolveSharedDirPath on an nfs Layout with a traversal-shaped
 // dirName or project ID must be refused as a storage resolution error,
