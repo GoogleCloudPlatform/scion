@@ -372,6 +372,36 @@ func TestApplyNoAuthEnvTracked_ProvenanceAndValidation(t *testing.T) {
 	}
 }
 
+func TestApplyNoAuthEnv_EmptyKeyDroppedWithWarning(t *testing.T) {
+	const fakeValue = "fake-empty-key-value-do-not-log"
+	tracked := newTrackedAgentEnv()
+	cfg := &config.HarnessNoAuthConfig{
+		Behavior: "drop-to-shell",
+		Env: map[string]string{
+			"":                         fakeValue,
+			"DBUS_SESSION_BUS_ADDRESS": testNoSessionBus,
+		},
+	}
+
+	warnings := applyNoAuthEnvTracked(tracked, cfg, true, "agent")
+
+	if tracked.Has("") {
+		t.Error("empty key unexpectedly added to tracked env")
+	}
+	if v, ok := tracked.Get("DBUS_SESSION_BUS_ADDRESS"); !ok || v != testNoSessionBus {
+		t.Errorf("DBUS_SESSION_BUS_ADDRESS = %q (set=%t), want %q", v, ok, testNoSessionBus)
+	}
+	const wantWarning = `Warning: harness-config no-auth-env.yaml env key "" is invalid and was ignored.`
+	if !slices.Contains(warnings, wantWarning) {
+		t.Errorf("warnings = %v, want %q", warnings, wantWarning)
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, fakeValue) {
+			t.Errorf("warning leaked entry value: %q", w)
+		}
+	}
+}
+
 // TestNoAuthEnv_OnlyInNoAuthMode (HC3): through Start, the env of a harness
 // config's no-auth-env.yaml is in the container env for a no-auth start and
 // absent for api-key and auth-file starts of the same harness config, and a

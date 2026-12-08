@@ -58,8 +58,6 @@ func applyNoAuthEnvTracked(env *trackedAgentEnv, cfg *config.HarnessNoAuthConfig
 	for _, k := range sortedKeys(cfg.Env) {
 		v := cfg.Env[k]
 		switch {
-		case k == "":
-			continue
 		case !envpolicy.ValidEnvName(k):
 			warnings = append(warnings, fmt.Sprintf("Warning: harness-config no-auth-env.yaml env key %q is invalid and was ignored.", k))
 		case secret.IsReservedEnvTarget(k) || config.IsHubOnlyEnvKey(k):
