@@ -62,15 +62,12 @@ func (s *Server) triggerAuthorityPrincipal(tr store.Trigger) store.ScheduleAutho
 }
 
 // pauseTriggerWithReason pauses tr with a system status reason, conditioned on
-// the authorization revision tr was read with so a concurrent resume or edit
-// is never clobbered.
+// the revision tr was read with so a concurrent resume or edit is never clobbered.
 func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
-	prevRevision := tr.AuthorizationRevision
-	prevRevisionKnown := tr.AuthorizationRevision != 0
 	tr.Status = store.TriggerStatusPaused
 	tr.StatusReason = reason
 	fields := store.TriggerFieldMask{Status: true}
-	return ts.UpdateTrigger(ctx, &tr, fields, prevRevision, prevRevisionKnown, nil)
+	return ts.UpdateTrigger(ctx, &tr, fields, tr.Revision, nil)
 }
 
 // pauseTriggersWithAuthority pauses, with status reason creator_deleted, every

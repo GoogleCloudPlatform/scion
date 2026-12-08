@@ -120,7 +120,7 @@ func TestHookStore_TriggerHooksGatedByFaultSwitch(t *testing.T) {
 		OnListTriggers: func(_ context.Context, _ store.TriggerFilter, _ store.ListOptions) (*store.ListResult[store.Trigger], error) {
 			return &store.ListResult[store.Trigger]{}, nil
 		},
-		OnUpdateTrigger: func(_ context.Context, _ *store.Trigger, _ store.TriggerFieldMask, _ int, _ bool, _ *store.InitiatorAttribution) error {
+		OnUpdateTrigger: func(_ context.Context, _ *store.Trigger, _ store.TriggerFieldMask, _ int64, _ *store.InitiatorAttribution) error {
 			return nil
 		},
 	}
@@ -131,21 +131,21 @@ func TestHookStore_TriggerHooksGatedByFaultSwitch(t *testing.T) {
 		OnListTriggers: func(_ context.Context, _ store.TriggerFilter, _ store.ListOptions) (*store.ListResult[store.Trigger], error) {
 			return nil, listErr
 		},
-		OnUpdateTrigger: func(_ context.Context, _ *store.Trigger, _ store.TriggerFieldMask, _ int, _ bool, _ *store.InitiatorAttribution) error {
+		OnUpdateTrigger: func(_ context.Context, _ *store.Trigger, _ store.TriggerFieldMask, _ int64, _ *store.InitiatorAttribution) error {
 			return updateErr
 		},
 	}
 	if _, err := h.ListTriggers(ctx, store.TriggerFilter{}, store.ListOptions{}); err != nil {
 		t.Fatalf("ListTriggers before Arm: got %v, want nil", err)
 	}
-	if err := h.UpdateTrigger(ctx, &store.Trigger{}, store.TriggerFieldMask{}, 0, false, nil); err != nil {
+	if err := h.UpdateTrigger(ctx, &store.Trigger{}, store.TriggerFieldMask{}, 0, nil); err != nil {
 		t.Fatalf("UpdateTrigger before Arm: got %v, want nil", err)
 	}
 	sw.Arm()
 	if _, err := h.ListTriggers(ctx, store.TriggerFilter{}, store.ListOptions{}); !errors.Is(err, listErr) {
 		t.Fatalf("ListTriggers after Arm: got %v, want %v", err, listErr)
 	}
-	if err := h.UpdateTrigger(ctx, &store.Trigger{}, store.TriggerFieldMask{}, 0, false, nil); !errors.Is(err, updateErr) {
+	if err := h.UpdateTrigger(ctx, &store.Trigger{}, store.TriggerFieldMask{}, 0, nil); !errors.Is(err, updateErr) {
 		t.Fatalf("UpdateTrigger after Arm: got %v, want %v", err, updateErr)
 	}
 }
@@ -169,8 +169,7 @@ func TestHookStore_TriggerUnsetHooksDelegateVerbatim(t *testing.T) {
 	var gotOpts store.ListOptions
 	var gotTrigger *store.Trigger
 	var gotMask store.TriggerFieldMask
-	var gotPrevRev int
-	var gotPrevRevKnown bool
+	var gotExpectedRev int64
 	var gotAttr *store.InitiatorAttribution
 
 	inner := &HookStore{
@@ -179,11 +178,10 @@ func TestHookStore_TriggerUnsetHooksDelegateVerbatim(t *testing.T) {
 			gotOpts = opts
 			return wantRes, nil
 		},
-		OnUpdateTrigger: func(_ context.Context, tr *store.Trigger, fields store.TriggerFieldMask, prevRev int, prevRevKnown bool, attr *store.InitiatorAttribution) error {
+		OnUpdateTrigger: func(_ context.Context, tr *store.Trigger, fields store.TriggerFieldMask, expectedRev int64, attr *store.InitiatorAttribution) error {
 			gotTrigger = tr
 			gotMask = fields
-			gotPrevRev = prevRev
-			gotPrevRevKnown = prevRevKnown
+			gotExpectedRev = expectedRev
 			gotAttr = attr
 			return nil
 		},
@@ -199,11 +197,11 @@ func TestHookStore_TriggerUnsetHooksDelegateVerbatim(t *testing.T) {
 		t.Fatalf("ListTriggers did not delegate verbatim: got (%+v, %+v, %+v)", res, gotFilter, gotOpts)
 	}
 
-	if err := h.UpdateTrigger(ctx, wantTrigger, wantMask, 7, true, wantAttr); err != nil {
+	if err := h.UpdateTrigger(ctx, wantTrigger, wantMask, 7, wantAttr); err != nil {
 		t.Fatalf("UpdateTrigger unset hook: unexpected err %v", err)
 	}
-	if gotTrigger != wantTrigger || gotMask != wantMask || gotPrevRev != 7 || !gotPrevRevKnown || gotAttr != wantAttr || *gotAttr != *wantAttr {
-		t.Fatalf("UpdateTrigger did not delegate verbatim: got (%p, %+v, %d, %v, %p/%+v)", gotTrigger, gotMask, gotPrevRev, gotPrevRevKnown, gotAttr, gotAttr)
+	if gotTrigger != wantTrigger || gotMask != wantMask || gotExpectedRev != 7 || gotAttr != wantAttr || *gotAttr != *wantAttr {
+		t.Fatalf("UpdateTrigger did not delegate verbatim: got (%p, %+v, %d, %p/%+v)", gotTrigger, gotMask, gotExpectedRev, gotAttr, gotAttr)
 	}
 }
 

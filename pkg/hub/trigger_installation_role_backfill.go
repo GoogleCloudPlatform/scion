@@ -307,9 +307,7 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 				continue
 			}
 
-			prevRev := tr.AuthorizationRevision
-			prevRevKnown := prevRev != 0
-			if err := s.store.UpdateTrigger(ctx, &tr, mask, prevRev, prevRevKnown, nil); err != nil {
+			if err := s.store.UpdateTrigger(ctx, &tr, mask, tr.Revision, nil); err != nil {
 				if errors.Is(err, store.ErrRevisionConflict) || errors.Is(err, store.ErrNotFound) {
 					slog.Warn("Trigger installation agentRole backfill: skipping trigger modified concurrently",
 						"trigger_id", tr.ID, "project_id", tr.ProjectID, "error", err)

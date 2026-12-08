@@ -522,7 +522,7 @@ type UpdateTriggerRequest struct {
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
 	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
-	ExpectedRevision        *int                     `json:"expectedRevision,omitempty"`
+	ExpectedRevision        *int64                   `json:"expectedRevision,omitempty"`
 }
 
 // handleTriggers routes requests under
@@ -737,8 +737,24 @@ func unsupportedTriggerSourceKindError(w http.ResponseWriter, sourceKind string)
 		sourceKind, strings.Join(trigger.SupportedAuthoringSourceKinds(), ", ")), nil)
 }
 
-func setTriggerETag(w http.ResponseWriter, rev int) {
+func setTriggerETag(w http.ResponseWriter, rev int64) {
 	w.Header().Set("ETag", fmt.Sprintf("%q", fmt.Sprintf("%d", rev)))
+}
+
+// writeTriggerRevisionConflict writes a 409 revision_conflict response with
+// currentRevision populated from a fresh post-rollback read of the trigger row
+// (R-6). If the row was deleted concurrently, it responds 404 Not Found.
+func (s *Server) writeTriggerRevisionConflict(w http.ResponseWriter, ctx context.Context, triggerID, message string) {
+	cur, err := s.store.GetTrigger(ctx, triggerID)
+	if errors.Is(err, store.ErrNotFound) {
+		NotFound(w, "Trigger")
+		return
+	}
+	var details map[string]interface{}
+	if err == nil && cur != nil {
+		details = map[string]interface{}{"currentRevision": cur.Revision}
+	}
+	writeError(w, http.StatusConflict, ErrCodeRevisionConflict, message, details)
 }
 
 // validateTriggerActionCrossFields refuses action payloads carrying fields
@@ -951,7 +967,7 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	setTriggerETag(w, tr.AuthorizationRevision)
+	setTriggerETag(w, tr.Revision)
 	resp := buildTriggerResponse(s.newExecRevealer(ctx), *tr)
 	resp.Warnings = s.lintStoredTriggerRules(ctx, *tr)
 	writeJSON(w, http.StatusCreated, resp)
@@ -1288,7 +1304,7 @@ func (s *Server) getTrigger(w http.ResponseWriter, r *http.Request, projectID, t
 	if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
 		return
 	}
-	setTriggerETag(w, tr.AuthorizationRevision)
+	setTriggerETag(w, tr.Revision)
 	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(r.Context()), *tr))
 }
 
@@ -1407,24 +1423,26 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			BadRequest(w, "invalid If-Match header; expected integer revision")
 			return
 		}
-		if int(expected) != tr.AuthorizationRevision {
+		if expected != tr.Revision {
 			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
-				"trigger revision mismatch; refresh and retry", nil)
+				"trigger revision mismatch; refresh and retry",
+				map[string]interface{}{"currentRevision": tr.Revision})
 			return
 		}
 	}
-	if req.ExpectedRevision != nil && *req.ExpectedRevision != tr.AuthorizationRevision {
+	if req.ExpectedRevision != nil && *req.ExpectedRevision != tr.Revision {
 		writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
-			"trigger revision mismatch; refresh and retry", nil)
+			"trigger revision mismatch; refresh and retry",
+			map[string]interface{}{"currentRevision": tr.Revision})
 		return
 	}
 
-	updated, ok := s.updateTriggerCore(w, r, projectID, tr, &req, tr.AuthorizationRevision, tr.AuthorizationRevision != 0, nil)
+	updated, ok := s.updateTriggerCore(w, r, projectID, tr, &req, tr.Revision, nil)
 	if !ok {
 		return
 	}
 
-	setTriggerETag(w, updated.AuthorizationRevision)
+	setTriggerETag(w, updated.Revision)
 	resp := buildTriggerResponse(s.newExecRevealer(ctx), *updated)
 	resp.Warnings = s.lintStoredTriggerRules(ctx, *updated)
 	writeJSON(w, http.StatusOK, resp)
@@ -1436,8 +1454,7 @@ func (s *Server) updateTriggerCore(
 	projectID string,
 	tr *store.Trigger,
 	req *UpdateTriggerRequest,
-	prevRevision int,
-	prevRevisionKnown bool,
+	expectedRevision int64,
 	hooks *triggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
@@ -1455,6 +1472,7 @@ func (s *Server) updateTriggerCore(
 	}
 
 	triggerID := tr.ID
+	prevAuthzRev := tr.AuthorizationRevision
 	oldSourceID := tr.SourceID
 	oldSourceKind := tr.SourceKind
 	oldActions, oldActionsErr := triggerActions(*tr)
@@ -1959,7 +1977,7 @@ func (s *Server) updateTriggerCore(
 				}
 			}
 		}
-		if uErr := tx.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, newAttr); uErr != nil {
+		if uErr := tx.UpdateTrigger(ctx, tr, fields, expectedRevision, newAttr); uErr != nil {
 			return uErr
 		}
 		if hooks != nil && hooks.afterWrite != nil {
@@ -1980,8 +1998,8 @@ func (s *Server) updateTriggerCore(
 			writeError(w, http.StatusBadRequest, "source_not_replay_protected",
 				"dispatch_agent triggers require a replay-protected source", nil)
 		case errors.Is(err, store.ErrRevisionConflict):
-			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
-				"trigger was concurrently modified; refresh and retry", nil)
+			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+				"trigger was concurrently modified; refresh and retry")
 		case errors.Is(err, errTriggerSourceLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
 				triggerSourceLimitMessage(tr.SourceKind), nil)
@@ -2004,7 +2022,7 @@ func (s *Server) updateTriggerCore(
 		if oldActionsErr == nil {
 			s.emitTriggerAgentRoleChangeAudits(ctx, projectID, triggerID, tr.Actions, roleChangeRecords)
 		}
-		s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
+		s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevAuthzRev))
 	}
 
 	return tr, true
@@ -2039,12 +2057,12 @@ func (s *Server) pauseTrigger(w http.ResponseWriter, r *http.Request, projectID,
 		return
 	}
 
-	paused, ok := s.pauseTriggerCore(w, r, projectID, tr, nil)
+	paused, ok := s.pauseTriggerCore(w, r, projectID, tr, tr.Revision, nil)
 	if !ok {
 		return
 	}
 
-	setTriggerETag(w, paused.AuthorizationRevision)
+	setTriggerETag(w, paused.Revision)
 	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *paused))
 }
 
@@ -2053,6 +2071,7 @@ func (s *Server) pauseTriggerCore(
 	r *http.Request,
 	projectID string,
 	tr *store.Trigger,
+	expectedRevision int64,
 	hooks *triggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
@@ -2092,6 +2111,7 @@ func (s *Server) pauseTriggerCore(
 		hooks.beforeTx(ctx)
 	}
 
+	var newRevision int64
 	if err := s.store.WithTx(ctx, func(tx store.Store) error {
 		if hooks != nil {
 			if lErr := tx.LockTriggerQuota(ctx, projectID); lErr != nil {
@@ -2103,9 +2123,11 @@ func (s *Server) pauseTriggerCore(
 				}
 			}
 		}
-		if uErr := tx.UpdateTriggerStatus(ctx, triggerID, store.TriggerStatusPaused, store.TriggerStatusReasonNone); uErr != nil {
+		rev, uErr := tx.UpdateTriggerStatus(ctx, triggerID, store.TriggerStatusPaused, store.TriggerStatusReasonNone, expectedRevision)
+		if uErr != nil {
 			return uErr
 		}
+		newRevision = rev
 		if aErr := tx.CreateMutationAudit(ctx, audit); aErr != nil {
 			return aErr
 		}
@@ -2119,12 +2141,18 @@ func (s *Server) pauseTriggerCore(
 		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
 			return nil, false
 		}
+		if errors.Is(err, store.ErrRevisionConflict) {
+			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+				"trigger was concurrently modified; refresh and retry")
+			return nil, false
+		}
 		writeErrorFromErr(w, err, "")
 		return nil, false
 	}
 
 	tr.Status = store.TriggerStatusPaused
 	tr.StatusReason = store.TriggerStatusReasonNone
+	tr.Revision = newRevision
 	return tr, true
 }
 
@@ -2158,12 +2186,12 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, tr.AuthorizationRevision, tr.AuthorizationRevision != 0, nil)
+	resumed, ok := s.resumeTriggerCore(w, r, projectID, tr, tr.Revision, nil)
 	if !ok {
 		return
 	}
 
-	setTriggerETag(w, resumed.AuthorizationRevision)
+	setTriggerETag(w, resumed.Revision)
 	writeJSON(w, http.StatusOK, buildTriggerResponse(s.newExecRevealer(ctx), *resumed))
 }
 
@@ -2172,8 +2200,7 @@ func (s *Server) resumeTriggerCore(
 	r *http.Request,
 	projectID string,
 	tr *store.Trigger,
-	prevRevision int,
-	prevRevisionKnown bool,
+	expectedRevision int64,
 	hooks *triggerTxHooks,
 ) (*store.Trigger, bool) {
 	ctx := r.Context()
@@ -2192,6 +2219,7 @@ func (s *Server) resumeTriggerCore(
 	}
 
 	triggerID := tr.ID
+	prevAuthzRev := tr.AuthorizationRevision
 	var ep *store.WebhookEndpoint
 	if tr.SourceKind == store.TriggerSourceKindWebhook {
 		var ok bool
@@ -2313,7 +2341,7 @@ func (s *Server) resumeTriggerCore(
 				return capErr
 			}
 		}
-		if uErr := tx.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, &newAttr); uErr != nil {
+		if uErr := tx.UpdateTrigger(ctx, tr, fields, expectedRevision, &newAttr); uErr != nil {
 			return uErr
 		}
 		if hooks != nil && hooks.afterWrite != nil {
@@ -2334,8 +2362,8 @@ func (s *Server) resumeTriggerCore(
 			writeError(w, http.StatusBadRequest, "source_not_replay_protected",
 				"dispatch_agent triggers require a replay-protected source", nil)
 		case errors.Is(err, store.ErrRevisionConflict):
-			writeError(w, http.StatusConflict, ErrCodeRevisionConflict,
-				"trigger was concurrently modified; refresh and retry", nil)
+			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+				"trigger was concurrently modified; refresh and retry")
 		case errors.Is(err, errTriggerSourceLimitExceeded):
 			writeError(w, http.StatusConflict, ErrCodeLimitExceeded,
 				triggerSourceLimitMessage(tr.SourceKind), nil)
@@ -2351,7 +2379,7 @@ func (s *Server) resumeTriggerCore(
 		return nil, false
 	}
 
-	s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
+	s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevAuthzRev))
 	return tr, true
 }
 
@@ -2378,7 +2406,7 @@ func (s *Server) deleteTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	if !s.deleteTriggerCore(w, r, projectID, tr, nil) {
+	if !s.deleteTriggerCore(w, r, projectID, tr, tr.Revision, nil) {
 		return
 	}
 
@@ -2390,6 +2418,7 @@ func (s *Server) deleteTriggerCore(
 	r *http.Request,
 	projectID string,
 	tr *store.Trigger,
+	expectedRevision int64,
 	hooks *triggerTxHooks,
 ) bool {
 	ctx := r.Context()
@@ -2438,7 +2467,7 @@ func (s *Server) deleteTriggerCore(
 				}
 			}
 		}
-		if dErr := tx.DeleteTrigger(ctx, triggerID); dErr != nil {
+		if dErr := tx.DeleteTrigger(ctx, triggerID, expectedRevision); dErr != nil {
 			return dErr
 		}
 		if aErr := tx.CreateMutationAudit(ctx, audit); aErr != nil {
@@ -2452,6 +2481,11 @@ func (s *Server) deleteTriggerCore(
 		return nil
 	}); err != nil {
 		if hooks != nil && hooks.handleTxErr != nil && hooks.handleTxErr(w, err) {
+			return false
+		}
+		if errors.Is(err, store.ErrRevisionConflict) {
+			s.writeTriggerRevisionConflict(w, ctx, triggerID,
+				"trigger was concurrently modified; refresh and retry")
 			return false
 		}
 		writeErrorFromErr(w, err, "")

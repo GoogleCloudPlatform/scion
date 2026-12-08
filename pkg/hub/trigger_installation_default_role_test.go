@@ -1035,8 +1035,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 				ctx context.Context,
 				tr *store.Trigger,
 				fields store.TriggerFieldMask,
-				prevRevision int,
-				prevRevisionKnown bool,
+				expectedRevision int64,
 				attribution *store.InitiatorAttribution,
 			) error {
 				if tr != nil && tr.ID == faultState.conflictID {
@@ -1048,9 +1047,9 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 					cloned := *tr
 					cloned.Actions = append([]store.TriggerAction(nil), tr.Actions...)
 					cloned.Actions[0].Payload = "{}"
-					return inner.UpdateTrigger(ctx, &cloned, fields, prevRevision, prevRevisionKnown, attribution)
+					return inner.UpdateTrigger(ctx, &cloned, fields, expectedRevision, attribution)
 				}
-				return inner.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, attribution)
+				return inner.UpdateTrigger(ctx, tr, fields, expectedRevision, attribution)
 			},
 		}
 	})
@@ -4013,7 +4012,7 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 							raw, mErr := json.Marshal(p)
 							require.NoError(t, mErr)
 							tr.Actions[i].Payload = string(raw)
-							require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Actions: true}, tr.AuthorizationRevision, true, nil))
+							require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Actions: true}, tr.Revision, nil))
 							break
 						}
 					}
@@ -4271,7 +4270,7 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 						}
 					}
 				}
-				require.NoError(t, f.store.DeleteTrigger(ctx, trID))
+				require.NoError(t, f.store.DeleteTrigger(ctx, trID, 0))
 			}
 			require.Greater(t, ok200, 0, "control: property test exercised accepted PATCHes")
 			require.Greater(t, refused, 0, "control: property test exercised refused PATCHes")

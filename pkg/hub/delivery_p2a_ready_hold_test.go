@@ -1649,7 +1649,7 @@ func TestReadyHold_TriggerMessageFire_PersistsHoldsAndRedrivesOnReady(t *testing
 		prevRev := tr.AuthorizationRevision
 		nextAttr := attr
 		nextAttr.AuthorizationRevision = prevRev + 1
-		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Actions: true, ActionPayload: true}, prevRev, true, &nextAttr))
+		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Actions: true, ActionPayload: true}, tr.Revision, &nextAttr))
 
 		a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
 			"activity": string(state.ActivityIdle),
@@ -1789,7 +1789,7 @@ func TestReadyHold_TriggerMessageFire_PersistsHoldsAndRedrivesOnReady(t *testing
 
 		// Pause the trigger while the message is held awaiting readiness.
 		tr.Status = store.TriggerStatusPaused
-		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Status: true}, tr.AuthorizationRevision, true, nil))
+		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Status: true}, tr.Revision, nil))
 
 		a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
 			"activity": string(state.ActivityIdle),

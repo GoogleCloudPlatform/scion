@@ -1674,6 +1674,9 @@ func (s *TriggerStore) UpdateTrigger(
 	if expectedRevision < 0 {
 		return fmt.Errorf("%w: expected revision must be non-negative", store.ErrInvalidInput)
 	}
+	if fields == (store.TriggerFieldMask{}) && attribution == nil {
+		return fmt.Errorf("%w: update trigger requires at least one field or attribution", store.ErrInvalidInput)
+	}
 	if attribution != nil {
 		if err := validateEdgeCeiling(tr.AuthorityCeiling); err != nil {
 			return err

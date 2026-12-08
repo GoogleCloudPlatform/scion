@@ -326,7 +326,7 @@ func TestTriggerNotify_AuthoringParityAcrossPrincipals(t *testing.T) {
 		if rec.Code == http.StatusCreated {
 			var resp TriggerResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-			_ = f.store.DeleteTrigger(ctx, resp.ID)
+			_ = f.store.DeleteTrigger(ctx, resp.ID, 0)
 		}
 		return rec.Code
 	}

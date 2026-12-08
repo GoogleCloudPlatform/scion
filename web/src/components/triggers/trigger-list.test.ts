@@ -42,6 +42,7 @@ const execTrigger: TriggerDefinition = {
   },
   subject: { mode: 'new' },
   status: 'active',
+  revision: 2,
   authorizationRevision: 2,
   fireCount: 5,
   errorCount: 1,
@@ -201,6 +202,7 @@ describe('scion-trigger-list', () => {
       subject: { mode: 'new' },
       maxFiresPerMinute: 30,
       status: 'active',
+      revision: 4,
       authorizationRevision: 4,
       fireCount: 0,
       errorCount: 0,
@@ -302,6 +304,7 @@ describe('scion-trigger-list', () => {
       },
       subject: { mode: 'new' },
       status: 'active',
+      revision: 1,
       authorizationRevision: 1,
       fireCount: 0,
       errorCount: 0,
@@ -423,6 +426,7 @@ describe('scion-trigger-list', () => {
       ],
       subject: { mode: 'new' },
       status: 'active',
+      revision: 3,
       authorizationRevision: 3,
       fireCount: 0,
       errorCount: 0,
@@ -506,6 +510,7 @@ describe('scion-trigger-list', () => {
       action: { type: 'message', agentId: 'ag-1', message: 'hi' },
       subject: { mode: 'reuse', expr: 'event.subject', coalesce_window: '5m0s' },
       status: 'active',
+      revision: 7,
       authorizationRevision: 7,
       fireCount: 0,
       errorCount: 0,
@@ -597,6 +602,7 @@ describe('scion-trigger-list', () => {
         agentName: 'triage-agent',
       },
       status: 'active',
+      revision: 5,
       authorizationRevision: 5,
       fireCount: 0,
       errorCount: 0,
@@ -900,6 +906,7 @@ describe('scion-trigger-list', () => {
       subject: { mode: 'new' },
       maxFiresPerMinute: 10,
       status: 'active',
+      revision: 6,
       authorizationRevision: 6,
       fireCount: 0,
       errorCount: 0,
@@ -1832,5 +1839,155 @@ describe('scion-trigger-list', () => {
     expect(rowErr?.textContent).toContain('[dialect] invalid dialect');
 
     el.remove();
+  });
+
+  it('AC 10 (C-1): sends revision (not authorizationRevision) on edit and form-detach PATCH and displays Rev <revision>', async () => {
+    const { registerSourceKind } = await import('./source-extensions.js');
+    const unregister = registerSourceKind('demo-ac10', {
+      label: 'Demo AC10',
+      sourceIdMode: 'none',
+      manage: (rule) => {
+        if (!rule.match.form) return null;
+        return {
+          href: `/projects/${rule.projectId}/demo-ac10`,
+          label: 'Edit on Demo',
+          badge: 'Managed',
+          detach: {
+            label: 'Detach form',
+            confirmText: 'Detach this rule?',
+          },
+        };
+      },
+    });
+
+    // Simulate a trigger after a CLI name-only edit: revision=2, authorizationRevision=1.
+    const editableRule: TriggerDefinition = {
+      id: 'tr-ac10-edit',
+      projectId: 'proj-1',
+      name: 'ac10-cli-renamed',
+      description: 'initial',
+      source: { kind: 'webhook', id: 'ep-1' },
+      match: { types: ['webhook.received'], rules: [] },
+      actions: [{ type: 'message', agentId: 'a1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      revision: 2,
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-12-08T00:00:00Z',
+      updatedAt: '2026-12-08T00:00:00Z',
+    };
+
+    const detachRule: TriggerDefinition = {
+      ...editableRule,
+      id: 'tr-ac10-detach',
+      name: 'ac10-managed',
+      source: { kind: 'demo-ac10', id: '' },
+      match: {
+        types: ['demo.event'],
+        rules: [{ dialect: 'cel', expr: 'true' }],
+        form: { preset: 'demo.preset', version: 1, fields: {} },
+      },
+      revision: 5,
+      authorizationRevision: 1,
+    };
+
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+          patchCalls.push({ url, body });
+          // Enforce real Hub CAS semantics: reject if expectedRevision != revision.
+          const target = url.includes('tr-ac10-detach') ? detachRule : editableRule;
+          if (body['expectedRevision'] !== target.revision) {
+            return Promise.resolve(
+              jsonResponse({ error: { code: 'revision_conflict', message: 'mismatch' } }, 409)
+            );
+          }
+          return Promise.resolve(jsonResponse({ ...target, revision: target.revision + 1 }));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(
+            jsonResponse({ endpoints: [{ id: 'ep-1', name: 'hook-1' }], totalCount: 1 })
+          );
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(
+            jsonResponse({ triggers: [editableRule, detachRule], totalCount: 2 })
+          );
+        }
+        if (url.includes('/rule-dialects')) {
+          return Promise.resolve(jsonResponse({ dialects: ['cel'] }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-list') as HTMLElement & {
+      projectId: string;
+      updateComplete: Promise<boolean>;
+    };
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-edit-trigger="tr-ac10-edit"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-detach-trigger="tr-ac10-detach"]')).toBeTruthy();
+    });
+
+    // 1. Expanded details must display Rev 2 (revision), not Rev 1 (authorizationRevision).
+    const expandBtn = el.shadowRoot?.querySelector(
+      `tr[data-trigger-id="tr-ac10-edit"] button, .expand-btn`
+    ) as HTMLElement | null;
+    if (expandBtn) {
+      expandBtn.click();
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toContain('Rev 2');
+    }
+
+    // 2. Web edit PATCH must send expectedRevision=2 (revision), not 1 (authorizationRevision).
+    (el.shadowRoot?.querySelector('[data-edit-trigger="tr-ac10-edit"]') as HTMLElement).click();
+    await el.updateComplete;
+    const descInput = el.shadowRoot?.querySelector(
+      '[data-trigger-description-input]'
+    ) as HTMLInputElement;
+    descInput.value = 'web-updated';
+    descInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    (el.shadowRoot?.querySelector('[data-submit-trigger]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+    });
+    expect(patchCalls[0]?.url).toContain('/triggers/tr-ac10-edit');
+    expect(patchCalls[0]?.body['expectedRevision']).toBe(2);
+
+    // Wait for post-PATCH reload to settle before opening the detach dialog.
+    await new Promise((r) => setTimeout(r, 30));
+    await el.updateComplete;
+
+    // 3. Web form-detach PATCH must send expectedRevision=5 (revision), not 1 (authorizationRevision).
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-detach-trigger="tr-ac10-detach"]')).toBeTruthy();
+    });
+    (el.shadowRoot?.querySelector('[data-detach-trigger="tr-ac10-detach"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-confirm-detach-trigger]')).toBeTruthy();
+    });
+    (el.shadowRoot?.querySelector('[data-confirm-detach-trigger]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchCalls).toHaveLength(2);
+    });
+    expect(patchCalls[1]?.url).toContain('/triggers/tr-ac10-detach');
+    expect(patchCalls[1]?.body).toEqual({
+      match: { form: null },
+      expectedRevision: 5,
+    });
+
+    el.remove();
+    unregister();
   });
 });

@@ -672,7 +672,7 @@ func (s *Server) purgeFixtureTrigger(ctx context.Context, tr *store.Trigger, bas
 	record.AfterSummary = fixturePurgeSummary(map[string]any{"project_id": tr.ProjectID, "name": tr.Name}, *b)
 	record.CorrelationID = basis.RunID
 	err := s.store.WithTx(ctx, func(tx store.Store) error {
-		if err := tx.DeleteTrigger(ctx, tr.ID); err != nil {
+		if err := tx.DeleteTrigger(ctx, tr.ID, 0); err != nil {
 			return err
 		}
 		return writeFixturePurgeAuditTx(ctx, tx, record, *b)

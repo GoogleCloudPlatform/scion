@@ -540,7 +540,7 @@ func TestRuleAuthorDirect_Oracle_FireTimeAuthorityMatrix(t *testing.T) {
 					setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, flagOn)
 					tr := f.insertTrigger(t, fmt.Sprintf("oracle-m-%d", cellIdx), pc.attr, pc.ceiling, rules, f.targetAgent.ID)
 					t.Cleanup(func() {
-						_ = f.store.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusPaused, store.TriggerStatusReasonNone)
+						_, _ = f.store.UpdateTriggerStatus(ctx, tr.ID, store.TriggerStatusPaused, store.TriggerStatusReasonNone, 0)
 					})
 
 					wantAllow := pc.allowCELOff
@@ -772,7 +772,7 @@ func TestRuleAuthorDirect_Oracle_AuthoringDirectVsProposalAndKeepDirect(t *testi
 		{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
 	}, f.targetAgent.ID)
 	s1ForUpdateOnly.SourceID = epUpdateOnly.ID
-	require.NoError(t, f.store.UpdateTrigger(context.Background(), s1ForUpdateOnly, store.TriggerFieldMask{SourceID: true}, 1, true, nil))
+	require.NoError(t, f.store.UpdateTrigger(context.Background(), s1ForUpdateOnly, store.TriggerFieldMask{SourceID: true}, s1ForUpdateOnly.Revision, nil))
 	noCreatePatchRules := []TriggerMatchRuleSpec{
 		{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
 		{Dialect: "cel", Expr: `event.subject != ""`},
@@ -2045,7 +2045,7 @@ func TestRuleAuthorDirect_Oracle_VerbMatrixDeletePauseResume(t *testing.T) {
 		if paused {
 			tr.Status = store.TriggerStatusPaused
 		}
-		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{SourceID: true, Status: true}, tr.AuthorizationRevision, true, nil))
+		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{SourceID: true, Status: true}, tr.Revision, nil))
 		return tr.ID
 	}
 

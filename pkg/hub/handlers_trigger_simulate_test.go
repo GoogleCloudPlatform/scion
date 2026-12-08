@@ -878,7 +878,7 @@ func TestTriggerSimulate(t *testing.T) {
 		storedCD, err := f.store.GetTrigger(ctx, trDispatchCanDelegate.ID)
 		require.NoError(t, err)
 		storedCD.SourceID = ep.ID
-		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{SourceID: true}, storedCD.AuthorizationRevision, storedCD.AuthorizationRevision != 0, nil))
+		require.NoError(t, f.store.UpdateTrigger(ctx, storedCD, store.TriggerFieldMask{SourceID: true}, storedCD.Revision, nil))
 
 		// Replace agentCD's active delegation edge with the narrow bounded ceiling verbatim from
 		// firecore_test.go:1417-1441 (PermissionIDs: ["agent.create"]) and demote cdDelegator to

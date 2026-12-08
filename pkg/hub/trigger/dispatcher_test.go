@@ -217,11 +217,11 @@ func (m *memTriggerStore) ProjectsWithTriggersBySourceKind(_ context.Context, pr
 	}
 	return out, nil
 }
-func (m *memTriggerStore) UpdateTrigger(context.Context, *store.Trigger, store.TriggerFieldMask, int, bool, *store.InitiatorAttribution) error {
+func (m *memTriggerStore) UpdateTrigger(context.Context, *store.Trigger, store.TriggerFieldMask, int64, *store.InitiatorAttribution) error {
 	return nil
 }
-func (m *memTriggerStore) UpdateTriggerStatus(context.Context, string, string, string) error {
-	return nil
+func (m *memTriggerStore) UpdateTriggerStatus(context.Context, string, string, string, int64) (int64, error) {
+	return 1, nil
 }
 func (m *memTriggerStore) RecordTriggerFire(_ context.Context, id string, firedAt time.Time, status, errMsg string) error {
 	m.mu.Lock()
@@ -343,7 +343,7 @@ func (m *memTriggerStore) FlushTriggerEventCounters(_ context.Context, triggerID
 	}
 	return store.ErrNotFound
 }
-func (m *memTriggerStore) DeleteTrigger(context.Context, string) error { return nil }
+func (m *memTriggerStore) DeleteTrigger(context.Context, string, int64) error { return nil }
 func (m *memTriggerStore) DeleteTriggersByProject(context.Context, string) (int, error) {
 	return 0, nil
 }

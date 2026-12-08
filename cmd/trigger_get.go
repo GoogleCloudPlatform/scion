@@ -208,7 +208,8 @@ func printTriggerDetail(tr *hubclient.Trigger) {
 	}
 	fmt.Printf("  Project:     %s\n", triggerTerminalText(tr.ProjectID, false))
 	fmt.Printf("  Status:      %s\n", triggerTerminalText(triggerStatusLabel(tr.Status, tr.StatusReason), false))
-	fmt.Printf("  Revision:    %d\n", tr.AuthorizationRevision)
+	fmt.Printf("  Revision:    %d\n", tr.Revision)
+	fmt.Printf("  Authorization revision: %d\n", tr.AuthorizationRevision)
 	fmt.Printf("  Source:      %s\n", triggerTerminalText(formatTriggerSource(tr.Source, 0), false))
 	if presetLabel := formatTriggerMatchFormLabel(tr.Match.Form); presetLabel != "" {
 		fmt.Printf("  Preset:      %s\n", triggerTerminalText(presetLabel, false))

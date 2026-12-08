@@ -573,7 +573,7 @@ func TestDispatcher_CoalesceWindow_MidWindowEditToZeroPromotes(t *testing.T) {
 
 	// Mid-window PATCH: coalesce_window changed to 0 while trigger stays active and matching.
 	tr.CoalesceWindowSeconds = 0
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{CoalesceWindowSeconds: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{CoalesceWindowSeconds: true}, 1, nil))
 
 	// At retry time, the existing coalescing row is promoted in place and fired (never stranded).
 	now = now.Add(30 * time.Second)
@@ -637,10 +637,10 @@ func TestDispatcher_CoalesceWindow_MidWindowPauseOrRuleMismatchCancels(t *testin
 
 	// Pause trPaused and edit trMismatch so it no longer matches the event type.
 	trPaused.Status = store.TriggerStatusPaused
-	require.NoError(t, cs.UpdateTrigger(ctx, trPaused, store.TriggerFieldMask{Status: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, trPaused, store.TriggerFieldMask{Status: true}, 1, nil))
 
 	trMismatch.MatchTypes = []string{"github.issues.opened"}
-	require.NoError(t, cs.UpdateTrigger(ctx, trMismatch, store.TriggerFieldMask{MatchTypes: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, trMismatch, store.TriggerFieldMask{MatchTypes: true}, 1, nil))
 
 	// On retry, both stranded coalescing rows must be finished as skipped "coalesce cancelled"
 	// and no longer count as live for the subject.
@@ -1154,7 +1154,7 @@ func TestDispatcher_CoalesceWindow_TransientSkipPreservesRealReason(t *testing.T
 	// skip on re-handle and must preserve the real reason ("rule evaluation failed"),
 	// NOT overwrite it as "coalesce cancelled".
 	tr.MatchRules = []store.TriggerMatchRule{{Dialect: "cel", Expr: "true"}}
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{MatchRules: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{MatchRules: true}, 1, nil))
 
 	now = now.Add(30 * time.Second)
 	res2 := disp.HandleItem(ctx, makeEventItem(evID, projID), nil)
@@ -1466,7 +1466,7 @@ func TestDispatcher_Reuse_DeferPausedUsesTruthfulReasonAndIncompleteCreateDefers
 	// 2. N3: Pause the trigger while the fire is deferred -> retry finishes with
 	// truthful reason "defer cancelled", NOT "coalesce cancelled".
 	tr.Status = store.TriggerStatusPaused
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Status: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Status: true}, 1, nil))
 
 	now = now.Add(trigger.ReuseDeferBackoff)
 	res2 := disp.HandleItem(ctx, makeEventItem(evID, projID), nil)
@@ -1551,7 +1551,7 @@ func TestDispatcher_Reuse_NonDispatchActionRunsOwnActionDespiteLiveClaim(t *test
 	msgPayload := fmt.Sprintf(`{"agentId":%q,"message":"hello target"}`, targetAg.ID)
 	tr.ActionType = store.TriggerActionMessage
 	tr.ActionPayload = msgPayload
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{ActionType: true, ActionPayload: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{ActionType: true, ActionPayload: true}, 1, nil))
 
 	ev1 := mkEv("del-non-dispatch-msg")
 	res1 := disp.HandleItem(ctx, makeEventItem(ev1, projID), nil)
@@ -1568,7 +1568,7 @@ func TestDispatcher_Reuse_NonDispatchActionRunsOwnActionDespiteLiveClaim(t *test
 	commentPayload := `{"body":"automated comment"}`
 	tr.ActionType = store.TriggerActionGitHubComment
 	tr.ActionPayload = commentPayload
-	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{ActionType: true, ActionPayload: true}, 1, true, nil))
+	require.NoError(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{ActionType: true, ActionPayload: true}, 1, nil))
 	ev2 := mkEv("del-non-dispatch-ghcomment")
 	res2 := disp.HandleItem(ctx, makeEventItem(ev2, projID), nil)
 	assert.True(t, res2.Done)

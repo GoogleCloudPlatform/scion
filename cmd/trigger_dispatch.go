@@ -534,7 +534,7 @@ var (
 	triggerUpdateCoalesceWindow    string
 	triggerUpdateMaxFiresPerMinute int
 	triggerUpdateMaxConcurrent     int
-	triggerUpdateRevision          int
+	triggerUpdateRevision          int64
 
 	triggerUpdateAction        string
 	triggerUpdateAgent         string
@@ -721,8 +721,8 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 		if gErr != nil {
 			return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to load trigger before update: %w", gErr))
 		}
-		if !flags.Changed("revision") && existing.AuthorizationRevision > 0 {
-			rev := existing.AuthorizationRevision
+		if !flags.Changed("revision") && existing.Revision > 0 {
+			rev := existing.Revision
 			req.ExpectedRevision = &rev
 		}
 		if updateActionCollector.isMulti() {
@@ -1062,7 +1062,7 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 		return outputTriggerJSON(updated)
 	}
 
-	fmt.Printf("Trigger updated: %s (revision %d)\n", triggerTerminalText(updated.ID, false), updated.AuthorizationRevision)
+	fmt.Printf("Trigger updated: %s (revision %d)\n", triggerTerminalText(updated.ID, false), updated.Revision)
 	printTriggerActionsSummary(effectiveTriggerActions(updated))
 	fmt.Printf("  Status:  %s\n", triggerTerminalText(triggerStatusLabel(updated.Status, updated.StatusReason), false))
 	return nil
@@ -1156,7 +1156,7 @@ func init() {
 	f.BoolVar(&triggerUpdateNotifyUser, "notify-user", true, "Notify the trigger creator on failure (use --notify-user=false to disable)")
 	f.StringVar(&triggerUpdateNotifyAgent, "notify-agent", "", "Updated agent ID or name to message on failure (empty clears)")
 	f.StringSliceVar(&triggerUpdateNotifyOn, "notify-on", nil, "Updated comma-separated outcomes to notify on (failed,refused,expired[,skipped])")
-	f.IntVar(&triggerUpdateRevision, "revision", 0, "Expected authorization revision for optimistic concurrency")
+	f.Int64Var(&triggerUpdateRevision, "revision", 0, "Expected trigger revision for optimistic concurrency")
 
 	bindGroupedTriggerActionFlags(
 		f,

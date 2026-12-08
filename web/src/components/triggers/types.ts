@@ -210,6 +210,7 @@ export interface TriggerDefinition {
   /** 'active' | 'paused' */
   status: string;
   statusReason?: string;
+  revision: number;
   authorizationRevision: number;
   lastFireAt?: string;
   lastFireStatus?: string;

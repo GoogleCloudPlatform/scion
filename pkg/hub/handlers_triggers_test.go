@@ -631,37 +631,41 @@ func TestTriggersLifecycle_UpdateCASPauseResumeAndRevision(t *testing.T) {
 	require.Equal(t, http.StatusConflict, staleRec.Code, staleRec.Body.String())
 	assert.Equal(t, ErrCodeRevisionConflict, decodeErrorCode(t, staleRec.Body.Bytes()))
 
-	// Metadata-only PATCH by admin preserves revision=1 and original owner attribution.
+	// Metadata-only PATCH by admin bumps revision=2 while preserving authorizationRevision=1 and original owner attribution.
 	newDesc := "metadata-only"
 	metaRec := f.doTriggerWithHeaders(t, f.adminAuth, tr.ID, http.MethodPatch,
 		UpdateTriggerRequest{Description: &newDesc}, map[string]string{"If-Match": `"1"`})
 	require.Equal(t, http.StatusOK, metaRec.Code, metaRec.Body.String())
-	assert.Equal(t, `"1"`, metaRec.Header().Get("ETag"))
+	assert.Equal(t, `"2"`, metaRec.Header().Get("ETag"))
 	storedAfterMeta, err := f.store.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
+	assert.Equal(t, int64(2), storedAfterMeta.Revision)
 	assert.Equal(t, 1, storedAfterMeta.AuthorizationRevision)
 	assert.Equal(t, f.owner.ID, storedAfterMeta.InitiatorPrincipalID, "metadata-only PATCH must preserve initiator attribution")
 
-	// Dispatch-affecting PATCH by admin bumps revision=2 and re-attributes to admin.
+	// Dispatch-affecting PATCH by admin bumps revision=3, authorizationRevision=2, and re-attributes to admin.
 	patchedTypes := []string{"webhook.deploy.*"}
 	dispatchRec := f.doTriggerWithHeaders(t, f.adminAuth, tr.ID, http.MethodPatch, UpdateTriggerRequest{
 		Match: &TriggerMatchPatchSpec{Types: &patchedTypes},
-	}, map[string]string{"If-Match": `"1"`})
+	}, map[string]string{"If-Match": `"2"`})
 	require.Equal(t, http.StatusOK, dispatchRec.Code, dispatchRec.Body.String())
-	assert.Equal(t, `"2"`, dispatchRec.Header().Get("ETag"))
+	assert.Equal(t, `"3"`, dispatchRec.Header().Get("ETag"))
 	storedAfterDispatch, err := f.store.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
+	assert.Equal(t, int64(3), storedAfterDispatch.Revision)
 	assert.Equal(t, 2, storedAfterDispatch.AuthorizationRevision)
 	assert.Equal(t, f.admin.ID, storedAfterDispatch.InitiatorPrincipalID, "dispatch-affecting PATCH must re-attribute to editor")
 
-	// Pause + Resume by owner bumps revision=3 and re-attributes back to owner.
+	// Pause bumps revision=4; Resume by owner bumps revision=5, authorizationRevision=3, and re-attributes back to owner.
 	pauseRec := f.doTrigger(t, f.adminAuth, tr.ID+"/pause", http.MethodPost, nil)
 	require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+	assert.Equal(t, `"4"`, pauseRec.Header().Get("ETag"))
 	resumeRec := f.doTrigger(t, f.ownerAuth, tr.ID+"/resume", http.MethodPost, nil)
 	require.Equal(t, http.StatusOK, resumeRec.Code, resumeRec.Body.String())
-	assert.Equal(t, `"3"`, resumeRec.Header().Get("ETag"))
+	assert.Equal(t, `"5"`, resumeRec.Header().Get("ETag"))
 	storedAfterResume, err := f.store.GetTrigger(ctx, tr.ID)
 	require.NoError(t, err)
+	assert.Equal(t, int64(5), storedAfterResume.Revision)
 	assert.Equal(t, 3, storedAfterResume.AuthorizationRevision)
 	assert.Equal(t, f.owner.ID, storedAfterResume.InitiatorPrincipalID)
 	assert.Equal(t, store.TriggerStatusActive, storedAfterResume.Status)
@@ -1502,9 +1506,9 @@ func (t *triggerTxOrderTx) CreateTrigger(ctx context.Context, trigger *store.Tri
 	return t.Store.CreateTrigger(ctx, trigger)
 }
 
-func (t *triggerTxOrderTx) UpdateTrigger(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, expectedRevision int, expectedRevisionKnown bool, newAttribution *store.InitiatorAttribution) error {
+func (t *triggerTxOrderTx) UpdateTrigger(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, expectedRevision int64, newAttribution *store.InitiatorAttribution) error {
 	*t.ops = append(*t.ops, "UpdateTrigger")
-	return t.Store.UpdateTrigger(ctx, trigger, fields, expectedRevision, expectedRevisionKnown, newAttribution)
+	return t.Store.UpdateTrigger(ctx, trigger, fields, expectedRevision, newAttribution)
 }
 
 func assertOpOrder(t *testing.T, txOps []string, first, second string) {
@@ -4380,4 +4384,274 @@ func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	var patched TriggerResponse
 	require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
 	assert.Empty(t, patched.Warnings)
+}
+
+func decodeRevisionConflictDetails(t *testing.T, body []byte) (string, int64, bool) {
+	t.Helper()
+	var env struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(body, &env), "body=%s", string(body))
+	if env.Error.Details == nil {
+		return env.Error.Code, 0, false
+	}
+	raw, ok := env.Error.Details["currentRevision"]
+	if !ok {
+		return env.Error.Code, 0, false
+	}
+	num, ok := raw.(float64)
+	if !ok {
+		return env.Error.Code, 0, false
+	}
+	return env.Error.Code, int64(num), true
+}
+
+// TestTriggersRevision_AC2_TwoNameOnlyUpdatesSameIfMatch verifies AC 2:
+// two name-only PATCHes carrying the same If-Match result in 200 for the first
+// and 409 revision_conflict with currentRevision for the second.
+func TestTriggersRevision_AC2_TwoNameOnlyUpdatesSameIfMatch(t *testing.T) {
+	f := newTriggersTestFixture(t)
+	ep := f.createEndpoint(t, f.ownerAuth, "ac2-ep")
+
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "ac2-orig",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	assert.Equal(t, int64(1), created.Revision)
+	assert.Equal(t, `"1"`, createRec.Header().Get("ETag"))
+
+	// First name-only update with If-Match: "1" succeeds -> revision 2, authz 1.
+	name1 := "ac2-first"
+	rec1 := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &name1}, map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+	assert.Equal(t, `"2"`, rec1.Header().Get("ETag"))
+	var resp1 TriggerResponse
+	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &resp1))
+	assert.Equal(t, int64(2), resp1.Revision)
+	assert.Equal(t, 1, resp1.AuthorizationRevision)
+
+	// Second name-only update with the same If-Match: "1" -> 409 revision_conflict with currentRevision=2.
+	name2 := "ac2-second"
+	rec2 := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &name2}, map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusConflict, rec2.Code, rec2.Body.String())
+	code, curRev, hasCur := decodeRevisionConflictDetails(t, rec2.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", rec2.Body.String())
+	assert.Equal(t, int64(2), curRev)
+}
+
+// TestTriggersRevision_AC4_ETagAndAuthzLineage verifies AC 4: ETag equals
+// "<revision>" on create/get/update/pause/resume (never pre-write value), and
+// authorizationRevision is unchanged on name-only edits and bumped on
+// dispatch-relevant edits.
+func TestTriggersRevision_AC4_ETagAndAuthzLineage(t *testing.T) {
+	f := newTriggersTestFixture(t)
+	ep := f.createEndpoint(t, f.ownerAuth, "ac4-ep")
+
+	// Create -> ETag "1", revision 1, authz 1.
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "ac4-tr",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "v1"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	assert.Equal(t, `"1"`, createRec.Header().Get("ETag"))
+	var tr TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &tr))
+	assert.Equal(t, int64(1), tr.Revision)
+	assert.Equal(t, 1, tr.AuthorizationRevision)
+
+	// GET -> ETag "1", revision 1.
+	getRec := f.doTrigger(t, f.ownerAuth, tr.ID, http.MethodGet, nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	assert.Equal(t, `"1"`, getRec.Header().Get("ETag"))
+
+	// Name-only PATCH -> ETag "2", revision 2, authz still 1.
+	renamed := "ac4-tr-renamed"
+	patchMetaRec := f.doTriggerWithHeaders(t, f.ownerAuth, tr.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &renamed}, map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusOK, patchMetaRec.Code, patchMetaRec.Body.String())
+	assert.Equal(t, `"2"`, patchMetaRec.Header().Get("ETag"))
+	var afterMeta TriggerResponse
+	require.NoError(t, json.Unmarshal(patchMetaRec.Body.Bytes(), &afterMeta))
+	assert.Equal(t, int64(2), afterMeta.Revision)
+	assert.Equal(t, 1, afterMeta.AuthorizationRevision)
+
+	// Dispatch-relevant PATCH -> ETag "3", revision 3, authz bumped to 2.
+	types := []string{"webhook.release.*"}
+	patchDispatchRec := f.doTriggerWithHeaders(t, f.ownerAuth, tr.ID, http.MethodPatch,
+		UpdateTriggerRequest{Match: &TriggerMatchPatchSpec{Types: &types}},
+		map[string]string{"If-Match": `"2"`})
+	require.Equal(t, http.StatusOK, patchDispatchRec.Code, patchDispatchRec.Body.String())
+	assert.Equal(t, `"3"`, patchDispatchRec.Header().Get("ETag"))
+	var afterDispatch TriggerResponse
+	require.NoError(t, json.Unmarshal(patchDispatchRec.Body.Bytes(), &afterDispatch))
+	assert.Equal(t, int64(3), afterDispatch.Revision)
+	assert.Equal(t, 2, afterDispatch.AuthorizationRevision)
+
+	// Pause -> ETag "4", revision 4, authz still 2.
+	pauseRec := f.doTrigger(t, f.ownerAuth, tr.ID+"/pause", http.MethodPost, nil)
+	require.Equal(t, http.StatusOK, pauseRec.Code, pauseRec.Body.String())
+	assert.Equal(t, `"4"`, pauseRec.Header().Get("ETag"))
+	var afterPause TriggerResponse
+	require.NoError(t, json.Unmarshal(pauseRec.Body.Bytes(), &afterPause))
+	assert.Equal(t, int64(4), afterPause.Revision)
+	assert.Equal(t, 2, afterPause.AuthorizationRevision)
+
+	// Resume -> ETag "5", revision 5, authz bumped to 3.
+	resumeRec := f.doTrigger(t, f.ownerAuth, tr.ID+"/resume", http.MethodPost, nil)
+	require.Equal(t, http.StatusOK, resumeRec.Code, resumeRec.Body.String())
+	assert.Equal(t, `"5"`, resumeRec.Header().Get("ETag"))
+	var afterResume TriggerResponse
+	require.NoError(t, json.Unmarshal(resumeRec.Body.Bytes(), &afterResume))
+	assert.Equal(t, int64(5), afterResume.Revision)
+	assert.Equal(t, 3, afterResume.AuthorizationRevision)
+}
+
+// TestTriggersRevision_R6_PostRollbackCurrentRevision verifies R-6 (and kills
+// mutant c): when an in-tx CAS fails because a concurrent writer advanced the
+// row after the handler's initial read, 409 revision_conflict reports
+// currentRevision from a post-rollback re-read, never the stale pre-tx value.
+func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
+	f := newTriggersTestFixture(t)
+	ctx := context.Background()
+	ep := f.createEndpoint(t, f.ownerAuth, "r6-ep")
+
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "r6-tr",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+
+	// Load the trigger at revision 1, then simulate two concurrent writes before
+	// the core's transaction executes so the DB is at revision 3 while tr.Revision is 1.
+	tr, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), tr.Revision)
+
+	advanceRowToRev3 := func(ctx context.Context) {
+		cur, gErr := f.store.GetTrigger(ctx, created.ID)
+		require.NoError(t, gErr)
+		cur.Description = "concurrent-1"
+		require.NoError(t, f.store.UpdateTrigger(ctx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+		cur.Description = "concurrent-2"
+		require.NoError(t, f.store.UpdateTrigger(ctx, cur, store.TriggerFieldMask{Description: true}, cur.Revision, nil))
+		require.Equal(t, int64(3), cur.Revision)
+	}
+
+	newDesc := "losing-writer"
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/projects/"+f.projectID+"/triggers/"+created.ID, nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), f.ownerAuth))
+	rec := httptest.NewRecorder()
+
+	_, ok := f.srv.updateTriggerCore(rec, req, f.projectID, tr, &UpdateTriggerRequest{Description: &newDesc}, tr.Revision, &triggerTxHooks{
+		beforeTx: advanceRowToRev3,
+	})
+	require.False(t, ok)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, curRev, hasCur := decodeRevisionConflictDetails(t, rec.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", rec.Body.String())
+	assert.Equal(t, int64(3), curRev, "currentRevision must come from post-rollback re-read (3), not pre-tx tr.Revision (1)")
+
+	// Same post-rollback re-read check on pauseTriggerCore when row is deleted concurrently -> 404.
+	trAt3, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	reqPause := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.projectID+"/triggers/"+created.ID+"/pause", nil)
+	reqPause = reqPause.WithContext(contextWithIdentity(reqPause.Context(), f.ownerAuth))
+	recPause := httptest.NewRecorder()
+	_, ok = f.srv.pauseTriggerCore(recPause, reqPause, f.projectID, trAt3, trAt3.Revision, &triggerTxHooks{
+		beforeTx: func(ctx context.Context) {
+			require.NoError(t, f.store.DeleteTrigger(ctx, created.ID, 0))
+		},
+	})
+	require.False(t, ok)
+	assert.Equal(t, http.StatusNotFound, recPause.Code, recPause.Body.String())
+}
+
+// TestTriggersRevision_AC10_CLIEditThenWebEditAndFormDetach verifies AC 10 (C-1)
+// at the Hub API layer: after a CLI name-only edit (revision=2, authz=1),
+// subsequent web edit and form-detach PATCHes carrying expectedRevision=revision
+// both return 200, while sending authorizationRevision returns 409.
+func TestTriggersRevision_AC10_CLIEditThenWebEditAndFormDetach(t *testing.T) {
+	f := newTriggersTestFixture(t)
+	ep := f.createEndpoint(t, f.ownerAuth, "ac10-ep")
+
+	// Create trigger with a match.form preset -> revision 1, authz 1.
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "ac10-preset",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Match: &TriggerMatchSpec{
+			Types: []string{"webhook.received"},
+			Form:  json.RawMessage(`{"preset":"webhook.any"}`),
+		},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	require.Equal(t, int64(1), created.Revision)
+	require.Equal(t, 1, created.AuthorizationRevision)
+
+	// Step 1: CLI name-only edit -> revision 2, authz still 1.
+	newName := "ac10-preset-cli-renamed"
+	rev1 := created.Revision
+	cliRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Name:             &newName,
+		ExpectedRevision: &rev1,
+	})
+	require.Equal(t, http.StatusOK, cliRec.Code, cliRec.Body.String())
+	var afterCLI TriggerResponse
+	require.NoError(t, json.Unmarshal(cliRec.Body.Bytes(), &afterCLI))
+	require.Equal(t, int64(2), afterCLI.Revision)
+	require.Equal(t, 1, afterCLI.AuthorizationRevision)
+
+	// Negative control: sending authorizationRevision (1) instead of revision (2) -> 409.
+	staleAuthz := int64(afterCLI.AuthorizationRevision)
+	badDesc := "stale-authz-edit"
+	badRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Description:      &badDesc,
+		ExpectedRevision: &staleAuthz,
+	})
+	require.Equal(t, http.StatusConflict, badRec.Code, badRec.Body.String())
+	code, curRev, hasCur := decodeRevisionConflictDetails(t, badRec.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur)
+	assert.Equal(t, int64(2), curRev)
+
+	// Step 2: Web edit sending expectedRevision = revision (2) -> 200, revision 3.
+	webDesc := "edited-in-web"
+	rev2 := afterCLI.Revision
+	webEditRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, UpdateTriggerRequest{
+		Description:      &webDesc,
+		ExpectedRevision: &rev2,
+	})
+	require.Equal(t, http.StatusOK, webEditRec.Code, webEditRec.Body.String())
+	var afterWebEdit TriggerResponse
+	require.NoError(t, json.Unmarshal(webEditRec.Body.Bytes(), &afterWebEdit))
+	assert.Equal(t, int64(3), afterWebEdit.Revision)
+
+	// Step 3: Web form-detach sending expectedRevision = revision (3) and match.form = null -> 200, revision 4.
+	detachBody := map[string]any{
+		"match":            map[string]any{"form": nil},
+		"expectedRevision": afterWebEdit.Revision,
+	}
+	detachRec := f.doTrigger(t, f.ownerAuth, created.ID, http.MethodPatch, detachBody)
+	require.Equal(t, http.StatusOK, detachRec.Code, detachRec.Body.String())
+	var afterDetach TriggerResponse
+	require.NoError(t, json.Unmarshal(detachRec.Body.Bytes(), &afterDetach))
+	assert.Equal(t, int64(4), afterDetach.Revision)
+	assert.Empty(t, afterDetach.Match.Form)
 }

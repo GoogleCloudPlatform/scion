@@ -95,16 +95,16 @@ type Server struct{}
 func (s *Server) agentAuthoringFlip() agentAuthoringFlipOutcome { return agentAuthoringFlipDirect }
 
 func (s *Server) allowListedSystemOK(ctx context.Context, tx store.Store, id string) error {
-	return tx.DeleteTrigger(ctx, id)
+	return tx.DeleteTrigger(ctx, id, 0)
 }
 
 func (s *Server) allowListedBadIdentity(ctx context.Context, ident Identity, tx store.Store, id string) error {
 	_ = ident
-	return tx.DeleteTrigger(ctx, id)
+	return tx.DeleteTrigger(ctx, id, 0)
 }
 
 func (s *Server) allowListedBadRequest(r *http.Request, tx store.Store, id string) error {
-	return tx.DeleteTrigger(r.Context(), id)
+	return tx.DeleteTrigger(r.Context(), id, 0)
 }
 `
 	srcPath := filepath.Join(tmpDir, "negctrl.go")
@@ -208,7 +208,7 @@ func (s *Server) badUnreachableBranchGate(ctx context.Context, tx store.Store, t
 			return nil
 		}
 	}
-	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil) // WANT: not dominated (gate at line
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, nil) // WANT: not dominated (gate at line
 }
 
 // Mutator inside the gate's own true branch must fail.

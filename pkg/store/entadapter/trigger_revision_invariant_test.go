@@ -417,6 +417,13 @@ func TestTriggerRevision_CASConflictNotFoundAndInvalidInput(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrInvalidInput)
 	assert.ErrorIs(t, cs.DeleteTrigger(ctx, tr.ID, -1), store.ErrInvalidInput)
 
+	// Empty field mask with nil attribution -> ErrInvalidInput and revision unchanged.
+	assert.ErrorIs(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, nil), store.ErrInvalidInput)
+	assert.ErrorIs(t, cs.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 0, nil), store.ErrInvalidInput)
+	unchanged, err := cs.GetTrigger(ctx, tr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), unchanged.Revision, "empty-mask UpdateTrigger must not bump revision")
+
 	// Missing row -> ErrNotFound (both expectedRevision == 0 and > 0).
 	missingTr := *tr
 	missingTr.ID = missingID

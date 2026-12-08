@@ -454,6 +454,7 @@ type Trigger struct {
 	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
 	StatusReason            string               `json:"statusReason,omitempty"`
+	Revision                int64                `json:"revision"`
 	AuthorizationRevision   int                  `json:"authorizationRevision"`
 	LastFireAt              *time.Time           `json:"lastFireAt,omitempty"`
 	LastFireStatus          string               `json:"lastFireStatus,omitempty"`
@@ -494,7 +495,7 @@ type UpdateTriggerRequest struct {
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
 	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
-	ExpectedRevision        *int                     `json:"expectedRevision,omitempty"`
+	ExpectedRevision        *int64                   `json:"expectedRevision,omitempty"`
 	IfMatch                 string                   `json:"-"`
 }
 
