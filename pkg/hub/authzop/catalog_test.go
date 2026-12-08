@@ -18,7 +18,6 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"maps"
 	"os"
@@ -658,73 +657,7 @@ func TestSecurityMutationSymbolsNotEmpty(t *testing.T) {
 // informational test that drives the mutation enumeration.
 func TestSecurityMutationScanProduction(t *testing.T) {
 	repoRoot := findRepoRoot(t)
-
-	type callSite struct {
-		file     string
-		function string
-		symbol   string
-	}
-
-	var sites []callSite
-
-	scanRoots := mutationScanRoots(repoRoot)
-
-	fset := token.NewFileSet()
-	for _, root := range scanRoots {
-		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return nil // skip inaccessible dirs
-			}
-			if info.IsDir() {
-				return nil // recurse
-			}
-			if !strings.HasSuffix(info.Name(), ".go") || strings.HasSuffix(info.Name(), "_test.go") {
-				return nil
-			}
-			f, parseErr := parser.ParseFile(fset, path, nil, 0)
-			if parseErr != nil {
-				t.Errorf("parse error in %s: %v", path, parseErr)
-				return nil
-			}
-
-			relPath, _ := filepath.Rel(repoRoot, path)
-
-			// Walk AST to find call sites
-			ast.Inspect(f, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-
-				var symbolName string
-				switch fn := call.Fun.(type) {
-				case *ast.SelectorExpr:
-					symbolName = fn.Sel.Name
-				case *ast.Ident:
-					symbolName = fn.Name
-				}
-
-				if symbolName == "" {
-					return true
-				}
-				if _, isMutation := SecurityMutationSymbols[symbolName]; !isMutation {
-					return true
-				}
-
-				enclosingFunc := findEnclosingFunc(fset, f, call.Pos())
-				sites = append(sites, callSite{
-					file:     relPath,
-					function: enclosingFunc,
-					symbol:   symbolName,
-				})
-				return true
-			})
-			return nil
-		})
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatalf("cannot walk %s: %v", root, err)
-		}
-	}
+	sites := scanRepoForMutationSites(t, repoRoot, true)
 
 	// Report counts by symbol
 	bySym := make(map[string]int)
@@ -1309,60 +1242,7 @@ func mutationScanRoots(repoRoot string) []string {
 func discoverMutationCounts(t *testing.T, repoRoot string) map[string]int {
 	t.Helper()
 
-	// Run the same scanner logic as TestSecurityMutationScanProduction
-	type callSite struct {
-		file     string
-		function string
-		symbol   string
-	}
-
-	var discovered []callSite
-
-	scanRoots := mutationScanRoots(repoRoot)
-
-	fset := token.NewFileSet()
-	for _, root := range scanRoots {
-		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
-			}
-			if !strings.HasSuffix(info.Name(), ".go") || strings.HasSuffix(info.Name(), "_test.go") {
-				return nil
-			}
-			f, parseErr := parser.ParseFile(fset, path, nil, 0)
-			if parseErr != nil {
-				return nil
-			}
-			relPath, _ := filepath.Rel(repoRoot, path)
-			ast.Inspect(f, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				var symbolName string
-				switch fn := call.Fun.(type) {
-				case *ast.SelectorExpr:
-					symbolName = fn.Sel.Name
-				case *ast.Ident:
-					symbolName = fn.Name
-				}
-				if symbolName == "" {
-					return true
-				}
-				if _, isMutation := SecurityMutationSymbols[symbolName]; !isMutation {
-					return true
-				}
-				enclosingFunc := findEnclosingFunc(fset, f, call.Pos())
-				discovered = append(discovered, callSite{file: relPath, function: enclosingFunc, symbol: symbolName})
-				return true
-			})
-			return nil
-		})
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatalf("cannot walk %s: %v", root, err)
-		}
-	}
-
+	discovered := scanRepoForMutationSites(t, repoRoot, false)
 	discoveredCounts := make(map[string]int)
 	for _, s := range discovered {
 		key := s.file + ":" + s.function + ":" + s.symbol
