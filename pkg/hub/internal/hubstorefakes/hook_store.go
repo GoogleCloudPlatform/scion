@@ -73,6 +73,7 @@ type HookStore struct {
 	OnDeactivateAgentServiceAccountAssigns             func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate             func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
+	OnDeleteGCPServiceAccount                          func(ctx context.Context, id string) error
 	OnDeleteGroup                                      func(ctx context.Context, id string) error
 	OnDeleteHubSetting                                 func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
@@ -552,6 +553,13 @@ func (h *HookStore) GetGCPServiceAccount(ctx context.Context, id string) (*store
 		return h.OnGetGCPServiceAccount(ctx, id)
 	}
 	return h.Store.GetGCPServiceAccount(ctx, id)
+}
+
+func (h *HookStore) DeleteGCPServiceAccount(ctx context.Context, id string) error {
+	if h.OnDeleteGCPServiceAccount != nil && h.Fault.Active() {
+		return h.OnDeleteGCPServiceAccount(ctx, id)
+	}
+	return h.Store.DeleteGCPServiceAccount(ctx, id)
 }
 
 func (h *HookStore) GetGroup(ctx context.Context, id string) (*store.Group, error) {

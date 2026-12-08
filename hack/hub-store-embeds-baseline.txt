@@ -162,7 +162,6 @@ pkg/hub/flat_runtime_target_in_use_test.go | 1
 pkg/hub/fs_safety_pagination_test.go | 1
 pkg/hub/gcp_iam_settings_test.go | 1
 pkg/hub/gcp_sa_mapping_warnings_test.go | 1
-pkg/hub/gcp_sa_remove_test.go | 1
 pkg/hub/gcp_sa_reserved_test.go | 1
 pkg/hub/gcp_sa_resolve_test.go | 1
 pkg/hub/gcp_sa_workload_identity_sqlite_test.go | 1

@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -28,6 +28,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,9 +59,19 @@ func assignListPaths(projectID, query string) []string {
 	}
 }
 
-func listAssignStatus(t *testing.T, srv *Server, path string) map[string]*GCPServiceAccountAssignStatus {
+func newMappingProject(t *testing.T) (*fakeDeps, *Service, store.Store, *principal.AuthenticatedUser, string) {
 	t.Helper()
-	rec := doRequest(t, srv, http.MethodGet, path, nil)
+	deps := newTestDeps(t)
+	st := deps.Store()
+	admin, adminIdent := seedGCPAdminUser(t, st)
+	project := seedGCPProject(t, st, hubtestutil.TID("proj-map-"+t.Name()), "test-project-sa", "test-project-sa-"+hubtestutil.TIDSlugSafe(t.Name()), admin.ID)
+	svc := New(deps)
+	return deps, &svc, st, adminIdent, project.ID
+}
+
+func listAssignStatus(t *testing.T, deps *fakeDeps, svc *Service, as principal.Identity, path string) map[string]*GCPServiceAccountAssignStatus {
+	t.Helper()
+	rec := doGCPRequest(t, deps, svc, as, http.MethodGet, path, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var resp ListGCPServiceAccountsResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -71,9 +83,9 @@ func listAssignStatus(t *testing.T, srv *Server, path string) map[string]*GCPSer
 }
 
 func TestListGCPServiceAccounts_AssignStatus(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newMappingProject(t)
 	stale := reportedK8sProfile("stale", mappedGSA)
-	old := time.Now().Add(-profileSAReportFreshFor - time.Minute)
+	old := time.Now().Add(-ProfileSAReportFreshFor - time.Minute)
 	stale.MappingsReportedAt = &old
 	b := addProviderBroker(t, s, projectID, "b",
 		reportedK8sProfile("gke", mappedGSA),
@@ -84,7 +96,7 @@ func TestListGCPServiceAccounts_AssignStatus(t *testing.T) {
 	mappingTestSA(t, s, projectID, mappedGSA)
 	mappingTestSA(t, s, projectID, unmappedGSA)
 	hubSA := &store.GCPServiceAccount{
-		ID: tid("hub-sa-assign"), Scope: store.ScopeHub, ScopeID: "hub",
+		ID: hubtestutil.TID("hub-sa-assign"), Scope: store.ScopeHub, ScopeID: "hub",
 		Email: "hubwide@p.iam.gserviceaccount.com", ProjectID: "p", Verified: true,
 	}
 	require.NoError(t, s.CreateGCPServiceAccount(context.Background(), hubSA))
@@ -129,7 +141,7 @@ func TestListGCPServiceAccounts_AssignStatus(t *testing.T) {
 	for _, tt := range tests {
 		for _, path := range assignListPaths(projectID, tt.query) {
 			t.Run(tt.name+" "+path, func(t *testing.T) {
-				got := listAssignStatus(t, srv, path)
+				got := listAssignStatus(t, deps, svc, adminIdent, path)
 				require.Len(t, got, 3)
 				for email, w := range tt.want {
 					st := got[email]
@@ -149,18 +161,18 @@ func TestListGCPServiceAccounts_AssignStatus(t *testing.T) {
 	}
 
 	// The mapped row carries the namespace from the report.
-	got := listAssignStatus(t, srv, assignListPaths(projectID, "&profile=gke")[0])
+	got := listAssignStatus(t, deps, svc, adminIdent, assignListPaths(projectID, "&profile=gke")[0])
 	assert.Equal(t, "agents", got[mappedGSA].Namespace)
 	assert.Equal(t, "gke", got[mappedGSA].Profile)
 }
 
 func TestListGCPServiceAccounts_AssignStatusNoBrokerKnown(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newMappingProject(t)
 	addProviderBroker(t, s, projectID, "b1", reportedK8sProfile("gke", mappedGSA))
 	addProviderBroker(t, s, projectID, "b2", reportedK8sProfile("gke", mappedGSA))
 	mappingTestSA(t, s, projectID, mappedGSA)
 	for _, path := range assignListPaths(projectID, "&profile=gke") {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateUnknown, st.State)
 		assert.Equal(t, SAMappingReasonNoBroker, st.Reason)
@@ -170,10 +182,10 @@ func TestListGCPServiceAccounts_AssignStatusNoBrokerKnown(t *testing.T) {
 	// The project's default broker resolves it.
 	project, err := s.GetProject(context.Background(), projectID)
 	require.NoError(t, err)
-	project.DefaultRuntimeBrokerID = tid("map-broker-b2" + t.Name())
+	project.DefaultRuntimeBrokerID = hubtestutil.TID("map-broker-b2" + t.Name())
 	require.NoError(t, s.UpdateProject(context.Background(), project))
 	for _, path := range assignListPaths(projectID, "&profile=gke") {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateMapped, st.State)
 		assert.Equal(t, "b2", st.BrokerName)
@@ -183,15 +195,15 @@ func TestListGCPServiceAccounts_AssignStatusNoBrokerKnown(t *testing.T) {
 // Without the opt-in parameters the response is unchanged: no assignStatus
 // key, and the body is identical to the one with the field removed.
 func TestListGCPServiceAccounts_AssignStatusOptIn(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newMappingProject(t)
 	addProviderBroker(t, s, projectID, "b", reportedK8sProfile("gke", mappedGSA))
 	mappingTestSA(t, s, projectID, mappedGSA)
 	for i, base := range assignListPaths(projectID, "") {
-		plain := doRequest(t, srv, http.MethodGet, base, nil)
+		plain := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, base, nil)
 		require.Equal(t, http.StatusOK, plain.Code)
 		assert.NotContains(t, plain.Body.String(), "assignStatus")
 
-		with := doRequest(t, srv, http.MethodGet, assignListPaths(projectID, "&profile=gke")[i], nil)
+		with := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, assignListPaths(projectID, "&profile=gke")[i], nil)
 		require.Equal(t, http.StatusOK, with.Code)
 		require.Contains(t, with.Body.String(), `"assignStatus"`)
 		var withResp map[string]any
@@ -209,7 +221,7 @@ func TestListGCPServiceAccounts_AssignStatusOptIn(t *testing.T) {
 	}
 
 	// The hub-scope list never carries it.
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/gcp-service-accounts?scope=hub&profile=gke", nil)
+	rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, "/api/v1/gcp-service-accounts?scope=hub&profile=gke", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "assignStatus")
 }
@@ -218,9 +230,9 @@ func TestListGCPServiceAccounts_AssignStatusOptIn(t *testing.T) {
 func addNonProviderBroker(t *testing.T, s store.Store, name string, profiles ...store.BrokerProfile) *store.RuntimeBroker {
 	t.Helper()
 	b := &store.RuntimeBroker{
-		ID:       tid("nonprov-broker-" + name + t.Name()),
+		ID:       hubtestutil.TID("nonprov-broker-" + name + t.Name()),
 		Name:     name,
-		Slug:     "nonprov-" + name + "-" + tidSlugSafe(t.Name()),
+		Slug:     "nonprov-" + name + "-" + hubtestutil.TIDSlugSafe(t.Name()),
 		Endpoint: "http://localhost:9801",
 		Status:   store.BrokerStatusOnline,
 		Profiles: profiles,
@@ -232,7 +244,7 @@ func addNonProviderBroker(t *testing.T, s store.Store, name string, profiles ...
 // A broker that exists but does not serve the project is never described,
 // however it is named, and a provider is found by its slug.
 func TestListGCPServiceAccounts_AssignStatusBrokerResolution(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newMappingProject(t)
 	prov := addProviderBroker(t, s, projectID, "prov", reportedK8sProfile("gke", mappedGSA))
 	other := addNonProviderBroker(t, s, "elsewhere", reportedK8sProfile("secretprofile", mappedGSA))
 	mappingTestSA(t, s, projectID, mappedGSA)
@@ -240,13 +252,13 @@ func TestListGCPServiceAccounts_AssignStatusBrokerResolution(t *testing.T) {
 	for _, ref := range []string{other.ID, other.Name, other.Slug} {
 		for _, path := range assignListPaths(projectID, "&profile=secretprofile&broker="+ref) {
 			t.Run("non-provider "+ref+" "+path, func(t *testing.T) {
-				rec := doRequest(t, srv, http.MethodGet, path, nil)
+				rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, path, nil)
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				body := rec.Body.String()
 				assert.NotContains(t, body, other.ID)
 				assert.NotContains(t, body, `"brokerName":"elsewhere"`)
 				assert.NotContains(t, body, `"namespace"`, "no report data from the non-provider")
-				st := listAssignStatus(t, srv, path)[mappedGSA]
+				st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 				require.NotNil(t, st)
 				assert.Equal(t, SAMappingStateUnknown, st.State)
 				assert.Equal(t, SAMappingReasonNoBroker, st.Reason)
@@ -257,7 +269,7 @@ func TestListGCPServiceAccounts_AssignStatusBrokerResolution(t *testing.T) {
 	}
 
 	for _, path := range assignListPaths(projectID, "&profile=gke&broker="+prov.Slug) {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateMapped, st.State, "a provider is found by slug")
 		assert.Equal(t, prov.ID, st.BrokerID)
@@ -270,10 +282,10 @@ func TestListGCPServiceAccounts_AssignStatusBrokerResolution(t *testing.T) {
 	project.DefaultRuntimeBrokerID = other.ID
 	require.NoError(t, s.UpdateProject(context.Background(), project))
 	for _, path := range assignListPaths(projectID, "&profile=gke") {
-		rec := doRequest(t, srv, http.MethodGet, path, nil)
+		rec := doGCPRequest(t, deps, svc, adminIdent, http.MethodGet, path, nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), other.ID)
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateUnknown, st.State)
 		assert.Equal(t, SAMappingReasonNoBroker, st.Reason)
@@ -284,17 +296,17 @@ func TestListGCPServiceAccounts_AssignStatusBrokerResolution(t *testing.T) {
 // With no project default, the hub's default broker is used when it serves
 // the project, in the same order as agent creation.
 func TestListGCPServiceAccounts_AssignStatusHubDefaultBroker(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newMappingProject(t)
 	addProviderBroker(t, s, projectID, "b1", reportedK8sProfile("gke"))
 	b2 := addProviderBroker(t, s, projectID, "b2", reportedK8sProfile("gke", mappedGSA))
 	other := addNonProviderBroker(t, s, "elsewhere", reportedK8sProfile("gke", mappedGSA))
 	mappingTestSA(t, s, projectID, mappedGSA)
-	t.Cleanup(func() { setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{}) })
+	t.Cleanup(func() { deps.hubAgentDefaults = opsettings.AgentDefaultsSettings{} })
 
 	for _, ref := range []string{b2.ID, b2.Name, b2.Slug} {
-		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultRuntimeBroker: ref})
+		deps.hubAgentDefaults = opsettings.AgentDefaultsSettings{DefaultRuntimeBroker: ref}
 		for _, path := range assignListPaths(projectID, "&profile=gke") {
-			st := listAssignStatus(t, srv, path)[mappedGSA]
+			st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 			require.NotNil(t, st)
 			assert.Equal(t, SAMappingStateMapped, st.State, ref)
 			assert.Equal(t, b2.ID, st.BrokerID, ref)
@@ -303,9 +315,9 @@ func TestListGCPServiceAccounts_AssignStatusHubDefaultBroker(t *testing.T) {
 
 	// A hub default that does not serve the project is skipped; with two
 	// providers there is then no broker.
-	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultRuntimeBroker: other.ID})
+	deps.hubAgentDefaults = opsettings.AgentDefaultsSettings{DefaultRuntimeBroker: other.ID}
 	for _, path := range assignListPaths(projectID, "&profile=gke") {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingReasonNoBroker, st.Reason)
 	}
@@ -315,42 +327,48 @@ func TestListGCPServiceAccounts_AssignStatusHubDefaultBroker(t *testing.T) {
 // project is refused, a project reader is served, and a list without the
 // parameters is not gated.
 func TestListGCPServiceAccounts_AssignStatusReadGate(t *testing.T) {
-	srv, s, owner, _, _, project := setupGCPAuthzTest(t)
+	deps := newTestDeps(t)
+	s := deps.Store()
+	svc := New(deps)
+	owner, _, _, project := setupGCPAuthzFixture(t, s)
 	addProviderBroker(t, s, project.ID, "b", reportedK8sProfile("gke", mappedGSA))
 	mappingTestSA(t, s, project.ID, mappedGSA)
 
 	// Gate level.
-	gate := func(identity Identity, projectID string) (bool, int) {
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req = req.WithContext(contextWithIdentity(req.Context(), identity))
+	gate := func(identity principal.Identity, projectID string) (bool, int) {
+		req := deps.env.Request(http.MethodGet, "/x", nil, identity)
 		rec := httptest.NewRecorder()
-		svc := srv.gcpSvc()
 		ok := svc.AuthorizeAssignStatus(rec, req, projectID)
 		return ok, rec.Code
 	}
-	ok, _ := gate(NewAuthenticatedUser(owner.ID, owner.Email, "Owner", "member", "cli"), project.ID)
+	ownerIdent := userIdentityFor(owner)
+	ok, _ := gate(ownerIdent, project.ID)
 	assert.True(t, ok, "the project owner may read the assign status")
 
-	tok := srv.generateRecordedAgentToken(t, tid("assign-gate-agent"), "some-other-project", []AgentTokenScope{ScopeProjectRead}, nil)
-	claims, err := srv.agentTokenService.ValidateAgentToken(tok)
-	require.NoError(t, err)
-	ok, code := gate(&agentIdentityWrapper{claims}, project.ID)
+	otherAgent := &fakeAgentIdentity{
+		id:        hubtestutil.TID("assign-gate-agent"),
+		projectID: "some-other-project",
+		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+	}
+	ok, code := gate(otherAgent, project.ID)
 	assert.False(t, ok, "an agent of another project is refused")
 	assert.Equal(t, http.StatusForbidden, code)
 
-	sameTok := srv.generateRecordedAgentToken(t, tid("assign-gate-agent-own"), project.ID, []AgentTokenScope{ScopeProjectRead}, nil)
-	sameClaims, err := srv.agentTokenService.ValidateAgentToken(sameTok)
-	require.NoError(t, err)
-	ok, _ = gate(&agentIdentityWrapper{sameClaims}, project.ID)
+	sameAgent := &fakeAgentIdentity{
+		id:        hubtestutil.TID("assign-gate-agent-own"),
+		projectID: project.ID,
+		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+	}
+	ok, _ = gate(sameAgent, project.ID)
 	assert.True(t, ok, "an agent of the project may read it")
 
 	// Route level.
 	for _, path := range assignListPaths(project.ID, "&profile=gke") {
-		rec := doRequestAsUser(t, srv, owner, http.MethodGet, path, nil)
+		rec := doGCPRequest(t, deps, &svc, ownerIdent, http.MethodGet, path, nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), `"assignStatus"`)
 
-		rec = doRequestWithAgentToken(t, srv, http.MethodGet, path, nil, tok)
+		rec = doGCPRequest(t, deps, &svc, otherAgent, http.MethodGet, path, nil)
 		assert.NotEqual(t, http.StatusOK, rec.Code, "an agent of another project is refused: %s", rec.Body.String())
 		assert.NotContains(t, rec.Body.String(), "assignStatus")
 	}
@@ -360,7 +378,7 @@ func TestListGCPServiceAccounts_AssignStatusReadGate(t *testing.T) {
 // runtime broker record's Name rather than the stale denormalized
 // ProjectProvider.BrokerName copied at link time.
 func TestListGCPServiceAccounts_AssignStatusRenamedBroker(t *testing.T) {
-	srv, s, projectID := newMappingProject(t)
+	deps, svc, s, adminIdent, projectID := newMappingProject(t)
 	ctx := context.Background()
 	mappingTestSA(t, s, projectID, mappedGSA)
 
@@ -370,7 +388,7 @@ func TestListGCPServiceAccounts_AssignStatusRenamedBroker(t *testing.T) {
 
 	// Stale old name with no replacement must not match renamed broker A.
 	for _, path := range assignListPaths(projectID, "&profile=gke&broker=alpha") {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateUnknown, st.State, "stale name must not resolve to renamed broker A")
 		assert.Equal(t, SAMappingReasonNoBroker, st.Reason)
@@ -379,7 +397,7 @@ func TestListGCPServiceAccounts_AssignStatusRenamedBroker(t *testing.T) {
 
 	// New live name resolves to renamed broker A.
 	for _, path := range assignListPaths(projectID, "&profile=gke&broker=omega") {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateNotMapped, st.State)
 		assert.Equal(t, brokerA.ID, st.BrokerID)
@@ -388,7 +406,7 @@ func TestListGCPServiceAccounts_AssignStatusRenamedBroker(t *testing.T) {
 	// Give broker B broker A's old name; lookup by "alpha" must resolve to B,
 	// not A's stale provider row.
 	brokerB := &store.RuntimeBroker{
-		ID:       tid("rn-assign-status-b"),
+		ID:       hubtestutil.TID("rn-assign-status-b"),
 		Name:     "alpha",
 		Slug:     "rn-assign-status-b",
 		Endpoint: "http://localhost:9801",
@@ -401,7 +419,7 @@ func TestListGCPServiceAccounts_AssignStatusRenamedBroker(t *testing.T) {
 	}))
 
 	for _, path := range assignListPaths(projectID, "&profile=gke&broker=alpha") {
-		st := listAssignStatus(t, srv, path)[mappedGSA]
+		st := listAssignStatus(t, deps, svc, adminIdent, path)[mappedGSA]
 		require.NotNil(t, st)
 		assert.Equal(t, SAMappingStateMapped, st.State, "old name must resolve to broker B, not renamed broker A")
 		assert.Equal(t, brokerB.ID, st.BrokerID)

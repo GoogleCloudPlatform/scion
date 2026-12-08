@@ -16,9 +16,14 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
+	"testing"
+	"time"
 
 	policytroubleshooterpb "cloud.google.com/go/policytroubleshooter/iam/apiv3/iampb"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	gax "github.com/googleapis/gax-go/v2"
 )
@@ -34,12 +39,6 @@ var (
 		Kind:                store.PrincipalAgent,
 		ID:                  "agent-1",
 		ServiceAccountEmail: "caller@proj.iam.gserviceaccount.com",
-	}
-
-	cacheCaller2 = store.Principal{
-		Kind:                store.PrincipalAgent,
-		ID:                  "agent-2",
-		ServiceAccountEmail: "caller2@proj.iam.gserviceaccount.com",
 	}
 
 	cacheTargetSA = &store.GCPServiceAccount{
@@ -68,12 +67,6 @@ var (
 		Kind:                store.PrincipalAgent,
 		ID:                  "agent-1",
 		ServiceAccountEmail: "agent@my-project.iam.gserviceaccount.com",
-	}
-
-	testHumanCaller = store.Principal{
-		Kind:  store.PrincipalUser,
-		ID:    "user-1",
-		Email: "alice@example.com",
 	}
 
 	testTargetSA = &store.GCPServiceAccount{
@@ -113,4 +106,82 @@ func (c *countingChecker) callCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls
+}
+
+// Staying pkg/hub test helpers retained while remaining GCP tests migrate in
+// follow-up waves (T2–T4).
+
+func profileSAMappingDecision(broker *store.RuntimeBroker, profileName, account string, now time.Time) SAMappingDecision {
+	return profileSAMappingDecisionWithCreate(broker, profileName, account, false, now)
+}
+
+func profileSAMappingDecisionOn(brokerName string, profile *store.BrokerProfile, account string, now time.Time) SAMappingDecision {
+	return profileSAMappingDecisionOnWithCreate(brokerName, profile, account, false, false, "", now)
+}
+
+func kubernetesIdentityNotMapped(broker *store.RuntimeBroker, profileName string, gcpID *store.GCPIdentityConfig, now time.Time) *identityNotMappedPrecheck {
+	return kubernetesIdentityNotMappedWithCreate(broker, profileName, gcpID, false, now)
+}
+
+func kubernetesProfileMappingDecision(p kubernetesProfileMappings, account string, now time.Time) SAMappingDecision {
+	return p.DecisionFor(account, false, now)
+}
+
+func mappingViewWarningsAt(v projectSAMappingView, sas []*store.GCPServiceAccount, now time.Time) []string {
+	return v.WarningsAtWithExperiment(sas, false, now)
+}
+
+func gcpSAProfileMappings(email string, profiles []kubernetesProfileMappings, now time.Time) []GCPServiceAccountProfileMapping {
+	return gcpSAProfileMappingsFor(email, false, profiles, now)
+}
+
+func saRemovePath(projectID, saID string) string {
+	return fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s", projectID, saID)
+}
+
+type wiReadStubAdmin struct {
+	readCalls    []string
+	readRoles    []string
+	membersFn    func(call int, saEmail, role string) ([]string, error)
+	membersCtxFn func(ctx context.Context, call int, saEmail, role string) ([]string, error)
+	writeCalls   int
+	writeErr     error
+}
+
+func (a *wiReadStubAdmin) CreateServiceAccount(context.Context, string, string, string, string) (string, string, error) {
+	return "", "", errors.New("unexpected CreateServiceAccount")
+}
+
+func (a *wiReadStubAdmin) DeleteServiceAccount(context.Context, string) error {
+	return errors.New("unexpected DeleteServiceAccount")
+}
+
+func (a *wiReadStubAdmin) SetIAMPolicy(context.Context, string, string, string) error {
+	return errors.New("unexpected SetIAMPolicy")
+}
+
+func (a *wiReadStubAdmin) AddRoleMembers(context.Context, string, string, []string) error {
+	a.writeCalls++
+	return a.writeErr
+}
+
+func (a *wiReadStubAdmin) RoleMembers(ctx context.Context, saEmail, role string) ([]string, error) {
+	a.readCalls = append(a.readCalls, saEmail)
+	a.readRoles = append(a.readRoles, role)
+	if a.membersCtxFn != nil {
+		return a.membersCtxFn(ctx, len(a.readCalls), saEmail, role)
+	}
+	if a.membersFn != nil {
+		return a.membersFn(len(a.readCalls), saEmail, role)
+	}
+	return nil, nil
+}
+
+func withWIBindingClock(t *testing.T, start time.Time) *time.Time {
+	t.Helper()
+	now := start
+	prev := gcp.GcpSAWIBindingNow
+	gcp.GcpSAWIBindingNow = func() time.Time { return now }
+	t.Cleanup(func() { gcp.GcpSAWIBindingNow = prev })
+	return &now
 }
