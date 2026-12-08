@@ -82,18 +82,24 @@ func ScionEntry(path string) string {
 // entry itself or symlinks escaping entry. It distinguishes a missing
 // directory/file (exists=false, err=nil) from a present valid project-id
 // (exists=true, err=nil) and a present unreadable/invalid/escaping project-id
-// (exists=true, err!=nil).
+// or symlinked .scion entry (exists=true, err!=nil).
 func readProjectIDStrict(entry string) (id string, exists bool, err error) {
 	if entry == "" {
 		return "", false, nil
 	}
 	info, lerr := os.Lstat(entry)
-	if lerr != nil || !info.IsDir() {
+	if lerr != nil {
+		return "", false, nil
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", true, errors.New("project .scion entry is a symlink")
+	}
+	if !info.IsDir() {
 		return "", false, nil
 	}
 	root, rerr := os.OpenRoot(entry)
 	if rerr != nil {
-		return "", false, nil
+		return "", true, rerr
 	}
 	defer func() { _ = root.Close() }()
 	data, rerr := root.ReadFile(projectkeys.ProjectIDFile)
@@ -125,12 +131,17 @@ func ProjectIDAtPath(path string) string {
 	if entry == "" {
 		return ""
 	}
-	if info, err := os.Lstat(entry); err == nil && info.IsDir() {
-		id, exists, rerr := readProjectIDStrict(entry)
-		if exists && rerr == nil {
-			return id
+	if info, err := os.Lstat(entry); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ""
 		}
-		return ""
+		if info.IsDir() {
+			id, exists, rerr := readProjectIDStrict(entry)
+			if exists && rerr == nil {
+				return id
+			}
+			return ""
+		}
 	}
 	if id, ok := config.BrokerWorkspaceProjectID(path); ok {
 		return id
@@ -199,12 +210,11 @@ func ExternalConfigShortID(path string) (string, bool) {
 }
 
 func externalConfigDirParts(path string) (slug, short string, ok bool) {
-	abs, err := filepath.Abs(path)
+	rawAbs, err := filepath.Abs(path)
 	if err != nil {
 		return "", "", false
 	}
-	abs = projectkeys.ResolvePathForCompare(abs)
-	if filepath.Base(abs) != config.DotScion {
+	if filepath.Base(rawAbs) != config.DotScion {
 		return "", "", false
 	}
 	globalDir, err := config.GetGlobalDir()
@@ -212,6 +222,37 @@ func externalConfigDirParts(path string) (slug, short string, ok bool) {
 		return "", "", false
 	}
 	configsDir := filepath.Join(globalDir, config.ProjectConfigsDir)
+
+	// Verify pre-resolution containment inside globalDir before dereferencing
+	// symlinks, so a symlink located outside globalDir pointing into
+	// <globalDir>/project-configs/<name> is rejected. Allow both
+	// <globalDir>/project-configs/<name>/.scion and pre-migration
+	// <globalDir>/grove-configs/<name>/.scion.
+	rawProjectDir := filepath.Dir(rawAbs)
+	rawParent := filepath.Dir(rawProjectDir)
+	rawGrandparent := filepath.Dir(rawParent)
+	if withinGlobal, gerr := pathcanon.Within(globalDir, rawParent); gerr != nil || !withinGlobal {
+		return "", "", false
+	}
+	if !projectkeys.ResolvedPathEqual(rawGrandparent, globalDir) {
+		return "", "", false
+	}
+	// Reject a symlinked .scion component before resolution.
+	if info, lerr := os.Lstat(rawAbs); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", "", false
+	}
+	// When already under project-configs, reject symlinks on <slug>__<short-id>
+	// before resolution (even if the symlink target lies inside project-configs).
+	if projectkeys.ResolvedPathEqual(rawParent, configsDir) {
+		if info, lerr := os.Lstat(rawProjectDir); lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", "", false
+		}
+	}
+
+	abs := projectkeys.ResolvePathForCompare(rawAbs)
+	if filepath.Base(abs) != config.DotScion {
+		return "", "", false
+	}
 	within, err := pathcanon.Within(configsDir, abs)
 	if err != nil || !within {
 		return "", "", false
