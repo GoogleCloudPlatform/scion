@@ -17,11 +17,15 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -393,26 +397,62 @@ func TestLimitsExceededStop_HeartbeatRaceContention(t *testing.T) {
 
 	for i := range iterations {
 		f := newHaltFixture(t)
-		f.restartingRuntime(t, false)
+		release := f.restartingRuntime(t, true)
 		hb := brokerAgentHeartbeat{
+			Slug:     f.agent.Slug,
 			Phase:    string(state.PhaseRunning),
 			Activity: string(state.ActivityLimitsExceeded),
 			Message:  limitsMsg,
 			RunID:    "run-1",
 		}
+		payload, err := json.Marshal(brokerHeartbeatRequest{
+			Status: "online",
+			Projects: []brokerProjectHeartbeat{
+				{
+					ProjectID: f.project.ID,
+					Agents:    []brokerAgentHeartbeat{hb},
+				},
+			},
+		})
+		require.NoError(t, err)
+		path := "/api/v1/runtime-brokers/" + f.broker.ID + "/heartbeat"
 
-		// First heartbeat arms the ungated limits_exceeded stop goroutine;
-		// concurrent heartbeats race its stopCurrentRun write.
+		// First heartbeat arms the limits_exceeded stop goroutine; release it
+		// together with the concurrent heartbeats so they race stopCurrentRun's write.
 		f.heartbeat(t, hb)
+		codes := make([]int, racers)
+		start := make(chan struct{})
+		var ready sync.WaitGroup
 		var wg sync.WaitGroup
-		for range racers {
+		ready.Add(racers)
+		for r := range racers {
 			wg.Add(1)
-			go func() {
+			go func(idx int) {
 				defer wg.Done()
-				f.heartbeat(t, hb)
-			}()
+				ready.Done()
+				<-start
+				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+testDevToken)
+				rec := httptest.NewRecorder()
+				f.srv.Handler().ServeHTTP(rec, req)
+				codes[idx] = rec.Code
+			}(r)
 		}
+		ready.Wait()
+		close(start)
+		wg.Add(1)
+		go func(delay time.Duration) {
+			defer wg.Done()
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+			release()
+		}(time.Duration(i%5) * 200 * time.Microsecond)
 		wg.Wait()
+		for r, code := range codes {
+			require.Equal(t, http.StatusOK, code, "iteration %d racer %d: heartbeat status", i, r)
+		}
 		require.Equal(t, 1, f.limitsStops(t), "iteration %d: stop must dispatch once", i)
 		got := f.get(t)
 		require.Equal(t, string(state.PhaseStopped), got.Phase, "iteration %d: racing heartbeat flipped stopped agent back to running", i)
