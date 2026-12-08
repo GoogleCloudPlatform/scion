@@ -17,10 +17,12 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -513,12 +515,45 @@ func TestScheduledMessageCrossProject_RetryReauthorized(t *testing.T) {
 // D4: Cross-project attachment transfer tests
 // ---------------------------------------------------------------------------
 
+// p5SetupWebChatStore wires an in-memory SQLite WebChatStore onto srv.
+func p5SetupWebChatStore(t *testing.T, srv *Server) WebChatStore {
+	t.Helper()
+	db := openTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	require_NoError(t, wcs.Init())
+	srv.SetWebChatStore(wcs)
+	return wcs
+}
+
+// p5CreateMsgWithAttachment persists a message in convID and links attachmentID to it.
+func p5CreateMsgWithAttachment(t *testing.T, s store.Store, wcs WebChatStore, projectID, convID, senderID, recipientID, msgID, attachmentID string) {
+	t.Helper()
+	ctx := context.Background()
+	msg := &store.Message{
+		ID:             msgID,
+		ProjectID:      projectID,
+		Sender:         "agent:" + senderID,
+		SenderID:       senderID,
+		Recipient:      "agent:" + recipientID,
+		RecipientID:    recipientID,
+		Msg:            "message with attachment",
+		Type:           "instruction",
+		AgentID:        recipientID,
+		ConversationID: convID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require_NoError(t, s.CreateMessage(ctx, msg))
+	require_NoError(t, wcs.LinkAttachmentToMessage(ctx, msg.ID, attachmentID))
+}
+
 func TestAuthorizeAttachmentDownload_Participant(t *testing.T) {
 	f := phase5Setup(t)
 	ctx := context.Background()
+	wcs := p5SetupWebChatStore(t, f.srv)
 
-	// Create a conversation with two participants.
+	// Create a conversation with two participants and a message owning attach-1.
 	conv := p5CreateConv(t, f.store, "p5-conv-att-1", f.hubAgentA.ID, f.hubAgentB.ID)
+	p5CreateMsgWithAttachment(t, f.store, wcs, f.projectA, conv.ID, f.hubAgentA.ID, f.hubAgentB.ID, tid("p5-msg-att-1"), "attach-1")
 
 	senderIdent := msgAuthzAgentIdentity(
 		f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry,
@@ -527,6 +562,174 @@ func TestAuthorizeAttachmentDownload_Participant(t *testing.T) {
 	decision := f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "attach-1", conv.ID)
 	if !decision.Allowed {
 		t.Errorf("participant should be allowed to download attachment: %s", decision.Reason)
+	}
+}
+
+func TestAuthorizeAttachmentDownload_OtherConversationSameProjectDenied(t *testing.T) {
+	f := phase5Setup(t)
+	ctx := context.Background()
+	wcs := p5SetupWebChatStore(t, f.srv)
+
+	// Two distinct conversations in project A.
+	otherAgentA := &store.Agent{
+		ID:          tid("p5-other-a"),
+		Slug:        "other-agent-a",
+		Name:        "Other Agent A",
+		ProjectID:   f.projectA,
+		MessageMode: store.MessageModeProject,
+		Ancestry:    []string{f.ownerA.ID},
+		Phase:       "running",
+		Created:     time.Now(),
+		Updated:     time.Now(),
+	}
+	require_NoError(t, f.store.CreateAgent(ctx, otherAgentA))
+
+	conv1 := p5CreateConv(t, f.store, "p5-conv-same-proj-1", f.hubAgentA.ID, f.projectAgentA.ID)
+	conv2 := p5CreateConv(t, f.store, "p5-conv-same-proj-2", f.projectAgentA.ID, otherAgentA.ID)
+
+	// Attachment belongs to a message in conv2 (same project), not conv1.
+	p5CreateMsgWithAttachment(t, f.store, wcs, f.projectA, conv2.ID, f.projectAgentA.ID, otherAgentA.ID, tid("p5-msg-same-proj-2"), "attach-conv2")
+
+	// hubAgentA is a valid participant in conv1, requesting conv2's attachment via conv1.
+	senderIdent := msgAuthzAgentIdentity(
+		f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry,
+	)
+
+	decision := f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "attach-conv2", conv1.ID)
+	if decision.Allowed {
+		t.Fatal("attachment from another conversation in the same project must be denied")
+	}
+	if decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("expected code %q, got %q", MessageDenialAttachmentNotFound, decision.Code)
+	}
+}
+
+func TestAuthorizeAttachmentDownload_OtherConversationOtherProjectDenied(t *testing.T) {
+	f := phase5Setup(t)
+	ctx := context.Background()
+	wcs := p5SetupWebChatStore(t, f.srv)
+
+	// convA is in project A; convB is in project B.
+	convA := p5CreateConv(t, f.store, "p5-conv-other-proj-a", f.hubAgentA.ID, f.projectAgentA.ID)
+	convB := p5CreateConv(t, f.store, "p5-conv-other-proj-b", f.hubAgentB.ID, f.projectAgentB.ID)
+
+	// Attachment belongs to a message in convB (project B).
+	p5CreateMsgWithAttachment(t, f.store, wcs, f.projectB, convB.ID, f.hubAgentB.ID, f.projectAgentB.ID, tid("p5-msg-other-proj-b"), "attach-proj-b")
+
+	// hubAgentA is a valid participant in convA, requesting convB's attachment via convA.
+	senderIdent := msgAuthzAgentIdentity(
+		f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry,
+	)
+
+	decision := f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "attach-proj-b", convA.ID)
+	if decision.Allowed {
+		t.Fatal("attachment from another conversation in another project must be denied")
+	}
+	if decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("expected code %q, got %q", MessageDenialAttachmentNotFound, decision.Code)
+	}
+}
+
+func TestAuthorizeAttachmentDownload_OwnershipEdgeCases(t *testing.T) {
+	f := phase5Setup(t)
+	ctx := context.Background()
+
+	conv := p5CreateConv(t, f.store, "p5-conv-att-edge", f.hubAgentA.ID, f.hubAgentB.ID)
+	senderIdent := msgAuthzAgentIdentity(
+		f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry,
+	)
+
+	// No attachment stores configured -> fail closed.
+	decision := f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "attach-no-store", conv.ID)
+	if decision.Allowed {
+		t.Fatal("missing attachment store must fail closed")
+	}
+	if decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("expected code %q, got %q", MessageDenialAttachmentNotFound, decision.Code)
+	}
+
+	wcs := p5SetupWebChatStore(t, f.srv)
+
+	// Empty attachment ID -> denied.
+	decision = f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "", conv.ID)
+	if decision.Allowed || decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("empty attachment ID: expected denied with %q, got allowed=%v code=%q", MessageDenialAttachmentNotFound, decision.Allowed, decision.Code)
+	}
+
+	// Unlinked attachment (stored metadata, not linked to any message) -> denied.
+	require_NoError(t, wcs.CreateAttachment(ctx, AttachmentMeta{
+		ID:         "attach-unlinked",
+		ProjectID:  f.projectA,
+		Filename:   "orphan.txt",
+		MimeType:   "text/plain",
+		Size:       5,
+		UploadedBy: f.ownerA.ID,
+		CreatedAt:  time.Now().UTC(),
+	}))
+	decision = f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "attach-unlinked", conv.ID)
+	if decision.Allowed || decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("unlinked attachment: expected denied with %q, got allowed=%v code=%q", MessageDenialAttachmentNotFound, decision.Allowed, decision.Code)
+	}
+
+	// Dangling message link (message does not exist in store) -> denied.
+	require_NoError(t, wcs.LinkAttachmentToMessage(ctx, tid("p5-missing-msg"), "attach-dangling"))
+	decision = f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, "attach-dangling", conv.ID)
+	if decision.Allowed || decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("dangling message link: expected denied with %q, got allowed=%v code=%q", MessageDenialAttachmentNotFound, decision.Allowed, decision.Code)
+	}
+}
+
+func TestAuthorizeAttachmentDownload_ArtifactAttachmentOwnership(t *testing.T) {
+	f := phase5Setup(t)
+	ctx := context.Background()
+	enableArtifactsForTest(t, f.srv)
+
+	conv1 := p5CreateConv(t, f.store, "p5-conv-art-1", f.hubAgentA.ID, f.hubAgentB.ID)
+	conv2 := p5CreateConv(t, f.store, "p5-conv-art-2", f.hubAgentA.ID, f.projectAgentA.ID)
+
+	senderIdent := msgAuthzAgentIdentity(
+		f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry,
+	)
+
+	// Upload an attachment artifact as ownerA (initially unbound, in ScopeKindUpload).
+	ownerIdent := NewAuthenticatedUser(f.ownerA.ID, f.ownerA.Email, f.ownerA.DisplayName, f.ownerA.Role, "test")
+	uploadCtx := contextWithIdentity(ctx, ownerIdent)
+	info, err := f.srv.attachmentService().CreateAttachment(uploadCtx, "report.txt", "text/plain", bytes.NewReader([]byte("hello")))
+	require_NoError(t, err)
+
+	// Unbound upload must be denied.
+	decision := f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, info.ID, conv1.ID)
+	if decision.Allowed || decision.Code != MessageDenialAttachmentNotFound {
+		t.Fatalf("unbound artifact attachment: expected denied with %q, got allowed=%v code=%q", MessageDenialAttachmentNotFound, decision.Allowed, decision.Code)
+	}
+
+	// Bind the attachment to a message in conv1.
+	msg1 := &store.Message{
+		ID:             tid("p5-art-msg-1"),
+		ProjectID:      f.projectA,
+		Sender:         "agent:" + f.hubAgentA.ID,
+		SenderID:       f.hubAgentA.ID,
+		Recipient:      "agent:" + f.hubAgentB.ID,
+		RecipientID:    f.hubAgentB.ID,
+		Msg:            "artifact attachment message",
+		Type:           "instruction",
+		AgentID:        f.hubAgentB.ID,
+		ConversationID: conv1.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require_NoError(t, f.store.CreateMessage(ctx, msg1))
+	require_NoError(t, f.srv.attachmentService().BindAttachment(ctx, info.ID, artifacts.PrincipalKindUser, f.ownerA.ID, msg1.ID, f.projectA))
+
+	// Participant in conv1 is allowed.
+	decision = f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, info.ID, conv1.ID)
+	if !decision.Allowed {
+		t.Errorf("participant in bound message's conversation should be allowed: %s", decision.Reason)
+	}
+
+	// Participant in conv2 requesting conv1's artifact attachment via conv2 is denied.
+	decision = f.srv.AuthorizeAttachmentDownload(ctx, senderIdent, info.ID, conv2.ID)
+	if decision.Allowed || decision.Code != MessageDenialAttachmentNotFound {
+		t.Errorf("artifact attachment from conv1 via conv2: expected denied with %q, got allowed=%v code=%q", MessageDenialAttachmentNotFound, decision.Allowed, decision.Code)
 	}
 }
 
