@@ -37,7 +37,12 @@ import (
 // version as a zip: GET|HEAD /api/v1/artifacts/{id}/versions/{seq}/archive.
 // It reads through the same access check as a file of the version, so a
 // caller who may not read the artifact gets the same 404. The host turns it
-// on with SetArchiveEnabled.
+// on through FeatureGate for FeatureArchive.
+
+// FeatureArchive is the server-side experiment that gates the archive
+// download route and the archive field of artifact and version responses.
+// It equals experiments.ArtifactArchive.
+const FeatureArchive = "hub.artifact_archive"
 
 // Error codes of the archive route.
 const (
@@ -106,22 +111,6 @@ const (
 
 // errArchiveTimeLimit ends an archive that ran past its time limit.
 var errArchiveTimeLimit = errors.New("artifacts: archive time limit reached")
-
-// SetArchiveEnabled sets the function that says, per request, whether the
-// archive route is on. While it is unset or answers false, the route
-// answers 404 and responses carry no archive field.
-func (s *Service) SetArchiveEnabled(fn func(context.Context) bool) {
-	s.mu.Lock()
-	s.archiveEnabled = fn
-	s.mu.Unlock()
-}
-
-func (s *Service) archiveOn(ctx context.Context) bool {
-	s.mu.RLock()
-	fn := s.archiveEnabled
-	s.mu.RUnlock()
-	return fn != nil && fn(ctx)
-}
 
 // archiveSlots counts the archives being streamed, in all and per
 // principal.
@@ -236,7 +225,7 @@ func archiveRefusal(files []File, limits Limits) string {
 // archiveInfo is the archive field of a response for a version with files,
 // or nil while the route is off.
 func (s *Service) archiveInfo(ctx context.Context, b backend, files []File) *ArchiveInfo {
-	if !s.archiveOn(ctx) {
+	if !s.featureEnabled(ctx, FeatureArchive) {
 		return nil
 	}
 	reason := archiveRefusal(archiveFiles(files), b.currentLimits(ctx))
@@ -343,7 +332,7 @@ func (aw *archiveWriter) Write(p []byte) (int, error) {
 // aborts the connection, so the client never keeps a truncated archive.
 func (s *Service) handleGetArchive(w http.ResponseWriter, r *http.Request, id string, seq int) {
 	ctx := r.Context()
-	if !s.archiveOn(ctx) {
+	if !s.featureEnabled(ctx, FeatureArchive) {
 		writeNotFound(w)
 		return
 	}

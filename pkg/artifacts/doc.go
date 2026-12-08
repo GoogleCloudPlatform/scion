@@ -27,6 +27,14 @@
 // experiment is off, the hub answers 404 for every route before the service
 // sees the request.
 //
+// Experiment gating: server-side experiments inside this package are gated
+// through the optional FeatureGate extension on Host, checked at request time
+// via Service.featureEnabled with one of the Feature* constants (for example
+// FeatureArchive, FeatureOpenReviewCheck, FeatureReviewDrafts,
+// FeatureReviewRequests, FeatureTransfer). A host that does not implement
+// FeatureGate fails closed (every gated feature is off). Do not add
+// per-experiment setter callbacks to Service.
+//
 // Persistence: Store owns the artifact_* tables (created by Init, outside
 // the hub's Ent schema). Bytes live in pkg/storage under
 // hubs/{hub-id}/artifacts/, content-addressed by SHA-256 (see BlobPath).

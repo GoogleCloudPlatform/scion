@@ -351,6 +351,24 @@ type ReviewRequestNotifier interface {
 	RequestClosed(ctx context.Context, artifactID, reviewerUserID string)
 }
 
+// FeatureGate is an optional extension of Host. The service asks it
+// whether a server-side experiment is on, so code in this package can be
+// gated without knowing how the host stores experiments. A host without it
+// has every gated feature off (fail closed).
+type FeatureGate interface {
+	// FeatureEnabled reports whether the experiment name is on now. It
+	// answers false for a name the host does not know. Callers pass only
+	// the Feature constants of this package, never a name from a request.
+	FeatureEnabled(ctx context.Context, name string) bool
+}
+
+// featureEnabled asks the host whether name is on, and answers false when
+// the host has no FeatureGate.
+func (s *Service) featureEnabled(ctx context.Context, name string) bool {
+	g, ok := s.host.(FeatureGate)
+	return ok && g.FeatureEnabled(ctx, name)
+}
+
 // ReviewRequestNotice describes a committed review request or reminder.
 type ReviewRequestNotice struct {
 	ArtifactID     string

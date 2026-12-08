@@ -119,13 +119,11 @@ type Service struct {
 	// logFn yields the decision logger (SetLogger; auditlog.go).
 	logFn func() *slog.Logger
 
-	// archiveEnabled says whether the archive route is on
-	// (SetArchiveEnabled); archiveSlots caps concurrent archives, and
-	// archiveNow overrides the archive clock in tests (archive.go).
-	archiveEnabled func(context.Context) bool
-	archiveOnce    sync.Once
-	archiveSlots   *archiveSlots
-	archiveNow     func() time.Time
+	// archiveSlots caps concurrent archives, and archiveNow overrides the
+	// archive clock in tests (archive.go).
+	archiveOnce  sync.Once
+	archiveSlots *archiveSlots
+	archiveNow   func() time.Time
 
 	// nowFn overrides time.Now in tests; nil means time.Now.
 	nowFn func() time.Time
@@ -502,7 +500,7 @@ func (s *Service) RegisterRoutes(mux Mux, guard Guard) {
 //	POST /api/v1/artifacts/{id}/versions/{seq}/view         a view capability for an HTML entry
 //	GET  /api/v1/artifacts/view/{capability}/{path}         a file of the version a capability names
 //	GET  /api/v1/artifacts/{id}/versions/{seq}/files/{path} a file of version seq
-//	GET  /api/v1/artifacts/{id}/versions/{seq}/archive      the files of version seq as one zip (SetArchiveEnabled)
+//	GET  /api/v1/artifacts/{id}/versions/{seq}/archive      the files of version seq as one zip (FeatureArchive)
 //	PUT  /api/v1/artifacts/{id}/versions/{seq}/files/{path} upload a file of a pending version
 //	PATCH /api/v1/artifacts/{id}                            set the expiry, move to another project
 //	DELETE /api/v1/artifacts/{id}                           delete (soft delete) the artifact
