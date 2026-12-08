@@ -705,8 +705,9 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 
 	// The per-runtime and per-profile storage overrides are removed
 	// (server.project_storage decides storage; volumes: replaces node-local
-	// overrides), and the storage blocks in the request must resolve to
-	// one server.project_storage.
+	// overrides). Storage blocks under server are validated after the deep
+	// merge (validateMergedServerSections) so partial-section updates are
+	// checked against the merged result.
 	if errs := config.RemovedStorageOverrideErrors(req.Runtimes, req.Profiles, nil); len(errs) > 0 {
 		writeSettingsValidationErrors(w, errs)
 		return
@@ -720,12 +721,6 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	if len(qErrs) > 0 {
 		writeSettingsValidationErrors(w, qErrs)
 		return
-	}
-	if req.Server != nil {
-		if _, _, err := config.SynthesizeProjectStorage(req.Server.ProjectStorage, req.Server.WorkspaceStorage, req.Server.SharedDirStorage, req.Server.HomeStorage); err != nil {
-			writeSettingsValidation(w, err.Error(), projectStorageEntries(err), nil)
-			return
-		}
 	}
 
 	// A save that sends authorized_domains or admin_emails may not leave
@@ -847,17 +842,21 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rawServer := rawServerObject(rawBody)
 	// GET masks secrets and clients send the GET body back on save: restore
 	// every still-masked field before anything is written. The stored view
 	// is decoded from the same read that is merged and written below, so the
-	// restore and the write see the same file contents.
+	// restore and the write see the same file contents. Because server
+	// sections are deep-merged, a masked placeholder sent in a partial
+	// section is checked against the merged block rather than the partial
+	// request alone.
 	if req.Server != nil {
 		stored, err := serverConfigFromRaw(raw)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to parse existing settings", nil)
 			return
 		}
-		if err := restoreMaskedServerSecrets(req.Server, stored); err != nil {
+		if err := restoreMaskedServerSecretsFile(req.Server, stored, rawServer); err != nil {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
 			return
 		}
@@ -882,7 +881,6 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	// server.broker.instances is kept unless the body set it explicitly.
 	storedInstances := storedBrokerInstances(raw)
 	storedSecretNames := storedSystemOneSecretNames(raw)
-	rawServer := rawServerObject(rawBody)
 	runtimeMergeWarnings := applySettingsUpdatesFromBody(raw, &req, rawBody)
 	carryOverBrokerInstances(raw, storedInstances, instancesPresent, instances)
 	carryOverSystemOneSecretNames(raw, storedSecretNames)
