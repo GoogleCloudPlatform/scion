@@ -241,7 +241,7 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 	}
 
 	// Verify NO FK cascade: deleting both active rules must leave all proposals intact.
-	if err := cs.DeleteTrigger(ctx, activeTrigger.ID); err != nil {
+	if err := cs.DeleteTrigger(ctx, activeTrigger.ID, 0); err != nil {
 		t.Fatalf("DeleteTrigger: %v", err)
 	}
 	if err := cs.DeleteMessagePolicy(ctx, activePolicy.ID); err != nil {

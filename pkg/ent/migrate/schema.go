@@ -5036,6 +5036,7 @@ var (
 		{Name: "notify", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "status", Type: field.TypeString, Default: "active"},
 		{Name: "status_reason", Type: field.TypeString, Nullable: true},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
 		{Name: "last_fire_at", Type: field.TypeTime, Nullable: true},
 		{Name: "last_fire_status", Type: field.TypeString, Nullable: true},
 		{Name: "last_fire_error", Type: field.TypeString, Nullable: true},

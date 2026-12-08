@@ -245,6 +245,11 @@ func StatusReason(v string) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldStatusReason, v))
 }
 
+// Revision applies equality check predicate on the "revision" field. It's identical to RevisionEQ.
+func Revision(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldRevision, v))
+}
+
 // LastFireAt applies equality check predicate on the "last_fire_at" field. It's identical to LastFireAtEQ.
 func LastFireAt(v time.Time) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldLastFireAt, v))
@@ -2598,6 +2603,46 @@ func StatusReasonEqualFold(v string) predicate.Trigger {
 // StatusReasonContainsFold applies the ContainsFold predicate on the "status_reason" field.
 func StatusReasonContainsFold(v string) predicate.Trigger {
 	return predicate.Trigger(sql.FieldContainsFold(FieldStatusReason, v))
+}
+
+// RevisionEQ applies the EQ predicate on the "revision" field.
+func RevisionEQ(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldRevision, v))
+}
+
+// RevisionNEQ applies the NEQ predicate on the "revision" field.
+func RevisionNEQ(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNEQ(FieldRevision, v))
+}
+
+// RevisionIn applies the In predicate on the "revision" field.
+func RevisionIn(vs ...int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldIn(FieldRevision, vs...))
+}
+
+// RevisionNotIn applies the NotIn predicate on the "revision" field.
+func RevisionNotIn(vs ...int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNotIn(FieldRevision, vs...))
+}
+
+// RevisionGT applies the GT predicate on the "revision" field.
+func RevisionGT(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGT(FieldRevision, v))
+}
+
+// RevisionGTE applies the GTE predicate on the "revision" field.
+func RevisionGTE(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldGTE(FieldRevision, v))
+}
+
+// RevisionLT applies the LT predicate on the "revision" field.
+func RevisionLT(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLT(FieldRevision, v))
+}
+
+// RevisionLTE applies the LTE predicate on the "revision" field.
+func RevisionLTE(v int64) predicate.Trigger {
+	return predicate.Trigger(sql.FieldLTE(FieldRevision, v))
 }
 
 // LastFireAtEQ applies the EQ predicate on the "last_fire_at" field.

@@ -348,6 +348,7 @@ type Trigger struct {
 	Notify                  *TriggerNotifyPolicy `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
 	StatusReason            string               `json:"statusReason,omitempty"`
+	Revision                int64                `json:"revision"`
 	LastFireAt              *time.Time           `json:"lastFireAt,omitempty"`
 	LastFireStatus          string               `json:"lastFireStatus,omitempty"`
 	LastFireError           string               `json:"lastFireError,omitempty"`
@@ -572,8 +573,8 @@ type TriggerStore interface {
 	ListTriggers(ctx context.Context, filter TriggerFilter, opts ListOptions) (*ListResult[Trigger], error)
 	CountTriggers(ctx context.Context, filter TriggerFilter) (int, error)
 	ProjectsWithTriggersBySourceKind(ctx context.Context, projectIDs []string, sourceKind string) (map[string]bool, error)
-	UpdateTrigger(ctx context.Context, tr *Trigger, fields TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *InitiatorAttribution) error
-	UpdateTriggerStatus(ctx context.Context, id, status, reason string) error
+	UpdateTrigger(ctx context.Context, tr *Trigger, fields TriggerFieldMask, expectedRevision int64, attribution *InitiatorAttribution) error
+	UpdateTriggerStatus(ctx context.Context, id, status, reason string, expectedRevision int64) (int64, error)
 	// RecordTriggerFire is a low-level unconditional counter increment on a
 	// trigger row. All event-scoped fire lifecycle paths must use
 	// FlushTriggerEventCounters so trigger_fires.counter_flushed prevents
@@ -585,7 +586,7 @@ type TriggerStore interface {
 	// flushes a single error_count delta when a later pass records the event's
 	// first error outcome (action-arrays §3.5).
 	FlushTriggerEventCounters(ctx context.Context, triggerID, eventID string, firedAt time.Time, status, errMsg string) error
-	DeleteTrigger(ctx context.Context, id string) error
+	DeleteTrigger(ctx context.Context, id string, expectedRevision int64) error
 	DeleteTriggersByProject(ctx context.Context, projectID string) (int, error)
 
 	// Trigger events

@@ -92,6 +92,12 @@ func (Trigger) Fields() []ent.Field {
 			Default("active"),
 		field.String("status_reason").
 			Optional(),
+		// Per-mutation revision: +1 on every content or status write (never on fire counters).
+		// CAS token for ETag/If-Match and proposal base binding. authorization_revision is the
+		// authority-lineage counter and is NOT a concurrency token.
+		field.Int64("revision").
+			Default(1).
+			Comment("Monotonic per-mutation revision"),
 		field.Time("last_fire_at").
 			Optional().
 			Nillable(),

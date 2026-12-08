@@ -90,6 +90,8 @@ const (
 	FieldStatus = "status"
 	// FieldStatusReason holds the string denoting the status_reason field in the database.
 	FieldStatusReason = "status_reason"
+	// FieldRevision holds the string denoting the revision field in the database.
+	FieldRevision = "revision"
 	// FieldLastFireAt holds the string denoting the last_fire_at field in the database.
 	FieldLastFireAt = "last_fire_at"
 	// FieldLastFireStatus holds the string denoting the last_fire_status field in the database.
@@ -151,6 +153,7 @@ var Columns = []string{
 	FieldNotify,
 	FieldStatus,
 	FieldStatusReason,
+	FieldRevision,
 	FieldLastFireAt,
 	FieldLastFireStatus,
 	FieldLastFireError,
@@ -216,6 +219,8 @@ var (
 	DefaultIncludeAgentMessages bool
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
+	// DefaultRevision holds the default value on creation for the "revision" field.
+	DefaultRevision int64
 	// DefaultFireCount holds the default value on creation for the "fire_count" field.
 	DefaultFireCount int
 	// DefaultErrorCount holds the default value on creation for the "error_count" field.
@@ -426,6 +431,11 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // ByStatusReason orders the results by the status_reason field.
 func ByStatusReason(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStatusReason, opts...).ToFunc()
+}
+
+// ByRevision orders the results by the revision field.
+func ByRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRevision, opts...).ToFunc()
 }
 
 // ByLastFireAt orders the results by the last_fire_at field.

@@ -148241,6 +148241,8 @@ type TriggerMutation struct {
 	notify                                *string
 	status                                *string
 	status_reason                         *string
+	revision                              *int64
+	addrevision                           *int64
 	last_fire_at                          *time.Time
 	last_fire_status                      *string
 	last_fire_error                       *string
@@ -150046,6 +150048,62 @@ func (m *TriggerMutation) ResetStatusReason() {
 	delete(m.clearedFields, trigger.FieldStatusReason)
 }
 
+// SetRevision sets the "revision" field.
+func (m *TriggerMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *TriggerMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the Trigger entity.
+// If the Trigger object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TriggerMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *TriggerMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *TriggerMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *TriggerMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
 // SetLastFireAt sets the "last_fire_at" field.
 func (m *TriggerMutation) SetLastFireAt(t time.Time) {
 	m.last_fire_at = &t
@@ -150460,7 +150518,7 @@ func (m *TriggerMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TriggerMutation) Fields() []string {
-	fields := make([]string, 0, 46)
+	fields := make([]string, 0, 47)
 	if m.initiator_principal_kind != nil {
 		fields = append(fields, trigger.FieldInitiatorPrincipalKind)
 	}
@@ -150575,6 +150633,9 @@ func (m *TriggerMutation) Fields() []string {
 	if m.status_reason != nil {
 		fields = append(fields, trigger.FieldStatusReason)
 	}
+	if m.revision != nil {
+		fields = append(fields, trigger.FieldRevision)
+	}
 	if m.last_fire_at != nil {
 		fields = append(fields, trigger.FieldLastFireAt)
 	}
@@ -150683,6 +150744,8 @@ func (m *TriggerMutation) Field(name string) (ent.Value, bool) {
 		return m.Status()
 	case trigger.FieldStatusReason:
 		return m.StatusReason()
+	case trigger.FieldRevision:
+		return m.Revision()
 	case trigger.FieldLastFireAt:
 		return m.LastFireAt()
 	case trigger.FieldLastFireStatus:
@@ -150784,6 +150847,8 @@ func (m *TriggerMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldStatus(ctx)
 	case trigger.FieldStatusReason:
 		return m.OldStatusReason(ctx)
+	case trigger.FieldRevision:
+		return m.OldRevision(ctx)
 	case trigger.FieldLastFireAt:
 		return m.OldLastFireAt(ctx)
 	case trigger.FieldLastFireStatus:
@@ -151075,6 +151140,13 @@ func (m *TriggerMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetStatusReason(v)
 		return nil
+	case trigger.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
 	case trigger.FieldLastFireAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -151157,6 +151229,9 @@ func (m *TriggerMutation) AddedFields() []string {
 	if m.addmax_concurrent_dispatches != nil {
 		fields = append(fields, trigger.FieldMaxConcurrentDispatches)
 	}
+	if m.addrevision != nil {
+		fields = append(fields, trigger.FieldRevision)
+	}
 	if m.addfire_count != nil {
 		fields = append(fields, trigger.FieldFireCount)
 	}
@@ -151183,6 +151258,8 @@ func (m *TriggerMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedMaxFiresPerMinute()
 	case trigger.FieldMaxConcurrentDispatches:
 		return m.AddedMaxConcurrentDispatches()
+	case trigger.FieldRevision:
+		return m.AddedRevision()
 	case trigger.FieldFireCount:
 		return m.AddedFireCount()
 	case trigger.FieldErrorCount:
@@ -151237,6 +151314,13 @@ func (m *TriggerMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddMaxConcurrentDispatches(v)
+		return nil
+	case trigger.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
 		return nil
 	case trigger.FieldFireCount:
 		v, ok := value.(int)
@@ -151509,6 +151593,9 @@ func (m *TriggerMutation) ResetField(name string) error {
 		return nil
 	case trigger.FieldStatusReason:
 		m.ResetStatusReason()
+		return nil
+	case trigger.FieldRevision:
+		m.ResetRevision()
 		return nil
 	case trigger.FieldLastFireAt:
 		m.ResetLastFireAt()
