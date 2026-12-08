@@ -310,7 +310,7 @@ The protected paths are, in the Scion global directory (`~/.scion`):
 | :--- | :--- |
 | Credentials | `broker-credentials.json`, `hub-credentials/`, `dev-token`, `hub-profiles/`, `transport-token`, `scion-token` |
 | Local settings | `settings.yaml`, `settings.yml`, `settings.json`, `.settings.lock`, `server.yaml` |
-| Host identity and state | `runtime-brokers/`, `runtime-broker-state/`, `broker-workspaces/`, `hub-workspaces/`, `workspace-config-records/`, `server.pid`, `.scion` (the global project marker) |
+| Host identity and state | `runtime-brokers/`, `runtime-broker-state/`, `runtime-state/` (docker-sandbox records), `broker-workspaces/`, `hub-workspaces/`, `workspace-config-records/`, `server.pid`, `.scion` (the global project marker) |
 | Host plugins | `plugins/` |
 | Hub state | `hub-id`, and `hub.db` with its `-wal`, `-shm` and `-journal` files |
 
