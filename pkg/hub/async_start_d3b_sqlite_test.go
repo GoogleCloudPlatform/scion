@@ -420,6 +420,7 @@ func TestAsyncStart_BeginStartLaunchFailureSettlesAtStartAgentCore(t *testing.T)
 			f.srv.SetDispatcher(d)
 			a := c.mk(t, f)
 			before := getAgent(t, f.s, a.ID)
+			beforeRunID := before.RunID
 
 			err = f.srv.startAgentCore(ctx, before, StartOpts{Kind: store.StartClaimUser, AcceptAsyncLaunch: true})
 			require.Error(t, err)
@@ -428,7 +429,7 @@ func TestAsyncStart_BeginStartLaunchFailureSettlesAtStartAgentCore(t *testing.T)
 			assert.Empty(t, client.sent(), "nothing was sent")
 			got := getAgent(t, f.s, a.ID)
 			assert.Equal(t, store.RunIntentStopped, got.RunIntent, "the refused start is settled back to the stopped intent")
-			assert.Equal(t, before.RunID, got.RunID, "the minted run is reverted")
+			assert.Equal(t, beforeRunID, got.RunID, "the minted run is reverted")
 			assert.Empty(t, got.StartClaimID, "the claim is released")
 			if c.wantMsg != nil {
 				c.wantMsg(t, got.Message)
