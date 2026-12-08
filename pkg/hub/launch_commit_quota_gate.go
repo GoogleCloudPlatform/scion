@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -86,8 +87,11 @@ func (s *Server) launchCommitQuotaAllowed(ctx context.Context) bool {
 }
 
 // launchCommitQuotaAllowedFresh bypasses the TTL cache, reads hub_instances
-// synchronously, updates the cache on a clean read, and fails closed (false)
-// on any error.
+// synchronously, updates the cache, and fails closed (false) on any error.
+// Errors are also cached for launchCommitQuotaGateTTL so a database outage or
+// corrupt registry row does not trigger a synchronous query storm on every
+// request; startup and hourly reconciliation still call this method directly
+// to bypass the cache.
 func (s *Server) launchCommitQuotaAllowedFresh(ctx context.Context) bool {
 	if s == nil {
 		return false
@@ -95,16 +99,15 @@ func (s *Server) launchCommitQuotaAllowedFresh(ctx context.Context) bool {
 	allowed, err := s.computeLaunchCommitQuotaGate(ctx)
 	g := &s.launchCommitQuotaGate
 	g.mu.Lock()
+	g.refreshedAt = launchCommitQuotaGateNow()
 	if err != nil {
 		g.value = false
-		g.refreshedAt = time.Time{}
 		g.mu.Unlock()
-		s.lifecycleLogger().Warn("quota: hub instance registry read failed for launch_commit_quota_v1 gate; failing closed",
+		s.lifecycleLogger().Warn("quota: hub instance registry check failed for launch_commit_quota_v1 gate; failing closed",
 			"error", err)
 		return false
 	}
 	g.value = allowed
-	g.refreshedAt = launchCommitQuotaGateNow()
 	g.mu.Unlock()
 	return allowed
 }
@@ -133,7 +136,7 @@ func (s *Server) computeLaunchCommitQuotaGate(ctx context.Context) (bool, error)
 		var stats api.HubInstanceStats
 		if len(row.Stats) > 0 {
 			if err := json.Unmarshal(row.Stats, &stats); err != nil {
-				return false, nil
+				return false, fmt.Errorf("unmarshal stats for hub instance %s: %w", row.ID, err)
 			}
 		}
 		if !slices.Contains(stats.Features, api.HubInstanceFeatureLaunchCommitQuotaV1) {

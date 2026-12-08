@@ -497,6 +497,82 @@ func TestLaunchCommitPR2_F2_N2_MixedVersionRollingUpgradeGate(t *testing.T) {
 		})
 		assert.False(t, srv.launchCommitQuotaAllowedFresh(ctx), "O1: startup window with scheduler active and 0 live rows must fail closed")
 	})
+
+	t.Run("error and corrupt stats cache fail-closed for TTL and surface unmarshal error", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		origNow := launchCommitQuotaGateNow
+		t.Cleanup(func() { launchCommitQuotaGateNow = origNow })
+
+		cur := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
+		launchCommitQuotaGateNow = func() time.Time { return cur }
+
+		lcPR2SeedHubInstance(t, s, "new-1", "hub-new", []string{api.HubInstanceFeatureLaunchCommitQuotaV1}, nil)
+
+		var mode atomic.Int32 // 0 = healthy, 1 = db error, 2 = corrupt stats
+		var calls atomic.Int32
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnListHubInstances: func(hctx context.Context, window time.Duration) ([]store.HubInstance, time.Time, error) {
+					calls.Add(1)
+					switch mode.Load() {
+					case 1:
+						return nil, time.Time{}, errors.New("db unavailable")
+					case 2:
+						now := time.Now().UTC()
+						return []store.HubInstance{{
+							ID:       "corrupt-1",
+							Label:    "hub-corrupt",
+							Version:  "v-test",
+							Status:   HealthStatusHealthy,
+							LastSeen: now,
+							Stats:    []byte("{not-json"),
+						}}, now, nil
+					default:
+						return inner.ListHubInstances(hctx, window)
+					}
+				},
+			}
+		})
+		fault.Arm()
+
+		// DB read error must fail closed and cache false for the TTL window.
+		mode.Store(1)
+		assert.False(t, srv.launchCommitQuotaAllowed(ctx), "ListHubInstances error must fail closed")
+		assert.Equal(t, int32(1), calls.Load(), "initial error must query registry once")
+
+		cur = cur.Add(launchCommitQuotaGateTTL - time.Second)
+		assert.False(t, srv.launchCommitQuotaAllowed(ctx), "within TTL window cached fail-closed value must be served")
+		assert.Equal(t, int32(1), calls.Load(), "cached error must not re-query registry within TTL")
+
+		// Startup/hourly reconcile bypasses cache via launchCommitQuotaAllowedFresh.
+		assert.False(t, srv.launchCommitQuotaAllowedFresh(ctx), "fresh check must still fail closed on error")
+		assert.Equal(t, int32(2), calls.Load(), "launchCommitQuotaAllowedFresh must bypass TTL cache")
+
+		// After TTL elapses and DB recovers, gate flips back to true.
+		mode.Store(0)
+		cur = cur.Add(launchCommitQuotaGateTTL)
+		assert.True(t, srv.launchCommitQuotaAllowed(ctx), "after TTL expiry healthy registry must recover to true")
+		assert.Equal(t, int32(3), calls.Load())
+
+		// Corrupt stats must return a non-nil unmarshal error and cache fail-closed for TTL.
+		mode.Store(2)
+		allowed, err := srv.computeLaunchCommitQuotaGate(ctx)
+		assert.False(t, allowed, "corrupt stats must fail closed")
+		require.Error(t, err, "corrupt stats must return unmarshal error for warning log")
+		assert.Contains(t, err.Error(), "corrupt-1")
+
+		calls.Store(0)
+		cur = cur.Add(launchCommitQuotaGateTTL)
+		assert.False(t, srv.launchCommitQuotaAllowed(ctx), "corrupt stats via cached path must fail closed")
+		assert.Equal(t, int32(1), calls.Load())
+
+		cur = cur.Add(launchCommitQuotaGateTTL - time.Second)
+		assert.False(t, srv.launchCommitQuotaAllowed(ctx), "corrupt stats fail-closed value must remain cached within TTL")
+		assert.Equal(t, int32(1), calls.Load(), "cached corrupt-stats failure must not re-query registry within TTL")
+	})
 }
 
 // TestLaunchCommitPR2_F5_BackfillRaceDuringStartClaimLive verifies that
