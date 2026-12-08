@@ -110,6 +110,14 @@ type scheduledExecPayloadError struct {
 	field string
 }
 
+// newScheduledExecPayloadError returns a scheduledExecPayloadError naming field.
+func newScheduledExecPayloadError(field string) *scheduledExecPayloadError {
+	return &scheduledExecPayloadError{field: field}
+}
+
+// Field returns the name of the payload field that failed validation.
+func (e *scheduledExecPayloadError) Field() string { return e.field }
+
 func (e *scheduledExecPayloadError) Error() string {
 	return errScheduledExecPayloadInvalid.Error() + ": " + e.field
 }

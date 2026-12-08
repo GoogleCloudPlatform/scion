@@ -246,3 +246,25 @@ func (r *execRevealer) payloadFor(eventType, raw string) string {
 	}
 	return redactExecPayload(raw)
 }
+
+var _ Revealer = (*execRevealer)(nil)
+
+// PayloadFor implements Revealer.
+func (r *execRevealer) PayloadFor(eventType, raw string) string {
+	return r.payloadFor(eventType, raw)
+}
+
+// ResolveCreator implements Revealer.
+func (r *execRevealer) ResolveCreator(createdBy string) (string, string) {
+	return r.resolveCreator(createdBy)
+}
+
+// PreloadCreators implements Revealer.
+func (r *execRevealer) PreloadCreators(schedules []store.Schedule) {
+	r.preloadCreators(schedules)
+}
+
+// Reveals implements Revealer.
+func (r *execRevealer) Reveals(agentID string) bool {
+	return r.reveals(agentID)
+}

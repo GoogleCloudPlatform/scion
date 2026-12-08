@@ -125,7 +125,7 @@ func (a *execAction) Validate(_ context.Context, _ Identity, _ string, _ string)
 func unmarshalExecFirePayload(raw string) (*scheduledExecPayload, error) {
 	p, err := decodeScheduledExecPayload(raw)
 	if err == nil && p.AgentID == "" {
-		err = &scheduledExecPayloadError{field: "agentId"}
+		err = newScheduledExecPayloadError("agentId")
 	}
 	return p, err
 }
@@ -256,7 +256,7 @@ func (s *Server) authorizeExecFire(
 	p *scheduledExecPayload,
 ) (*store.Agent, error) {
 	if p == nil || p.AgentID == "" {
-		return nil, &scheduledExecPayloadError{field: "agentId"}
+		return nil, newScheduledExecPayloadError("agentId")
 	}
 	target, err := s.store.GetAgent(ctx, p.AgentID)
 	if err != nil {
