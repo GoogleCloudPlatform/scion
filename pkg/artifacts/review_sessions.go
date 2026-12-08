@@ -90,17 +90,6 @@ const reviewSessionsSegment = "review-sessions"
 // bits or more, base64url.
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 
-// FeatureGate is an optional extension of Host. The service asks it
-// whether a server-side experiment is on, so code in this package can be
-// gated without knowing how the host stores experiments. A host without it
-// has every gated feature off (fail closed).
-type FeatureGate interface {
-	// FeatureEnabled reports whether the experiment name is on now. It
-	// answers false for a name the host does not know. Callers pass only
-	// the Feature constants of this package, never a name from a request.
-	FeatureEnabled(ctx context.Context, name string) bool
-}
-
 // PrincipalNamer is an optional extension of Host. The open-review check
 // asks it for the display names of reviewers. A host without it names
 // every reviewer "a reviewer".
@@ -110,13 +99,6 @@ type PrincipalNamer interface {
 	// A ref it cannot resolve is left out of the answer. It must never
 	// answer an id, an email address or a credential.
 	PrincipalDisplayNames(ctx context.Context, refs []string) map[string]string
-}
-
-// featureEnabled asks the host whether name is on, and answers false when
-// the host has no FeatureGate.
-func (s *Service) featureEnabled(ctx context.Context, name string) bool {
-	g, ok := s.host.(FeatureGate)
-	return ok && g.FeatureEnabled(ctx, name)
 }
 
 // ReviewBeatRequest is the body of PUT

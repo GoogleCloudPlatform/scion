@@ -574,8 +574,8 @@ const ArtifactSponsorReviewGrant = "hub.artifact_sponsor_review_grant"
 // (ptone/scion#7106): GET|HEAD /api/v1/artifacts/{id}/versions/{seq}/archive
 // and the archive field of a version response, which the Files tab's
 // Download all button follows. The hub checks it in the artifact service
-// (SetArchiveEnabled); while it is off the route answers 404 and the field
-// is left out. It needs hub.artifacts.
+// through FeatureGate (artifacts.FeatureArchive); while it is off the route
+// answers 404 and the field is left out. It needs hub.artifacts.
 const ArtifactArchive = "hub.artifact_archive"
 
 // ArtifactsOpenReviewCheck gates the open-review check on artifact

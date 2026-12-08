@@ -231,6 +231,7 @@ func enableArtifactArchiveForTest(t *testing.T, srv *Server) {
 // credential for the archive route (the same answer as for a file read
 // with it).
 func TestArtifactArchiveRoute(t *testing.T) {
+	assert.Equal(t, experiments.ArtifactArchive, artifacts.FeatureArchive)
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
 	p1 := artifactProject(t, s, "arch-p1")

@@ -46,13 +46,28 @@ func archivePath(id string, seq int) string {
 	return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/archive", id, seq)
 }
 
-func archiveOnAlways(context.Context) bool { return true }
+type archiveHost struct {
+	*fakeHost
+	on bool
+}
+
+func (h *archiveHost) FeatureEnabled(_ context.Context, name string) bool {
+	return h.on && name == FeatureArchive
+}
+
+type sponsorArchiveHost struct {
+	*sponsorReviewHost
+}
+
+func (h *sponsorArchiveHost) FeatureEnabled(_ context.Context, name string) bool {
+	return name == FeatureArchive
+}
 
 // newArchiveFixture is a fixture with the archive route on.
 func newArchiveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, false)
-	f.svc.SetArchiveEnabled(archiveOnAlways)
+	f.svc.host = &archiveHost{fakeHost: f.host, on: true}
 	return f
 }
 
@@ -332,11 +347,11 @@ func TestArchiveGateOff(t *testing.T) {
 	f := newFixture(t, false)
 	id := f.publish(agentA, "report.md", []byte("# r"), "").Artifact.ID
 	missing := f.do(&agentA, http.MethodGet, "/api/v1/artifacts/00000000-0000-4000-8000-000000000000", nil, nil)
-	for name, fn := range map[string]func(context.Context) bool{
-		"unset": nil,
-		"off":   func(context.Context) bool { return false },
+	for name, h := range map[string]Host{
+		"no-gate": f.host,
+		"off":     &archiveHost{fakeHost: f.host, on: false},
 	} {
-		f.svc.SetArchiveEnabled(fn)
+		f.svc.host = h
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			rec, aborted := f.archive(&agentA, method, archivePath(id, 1), nil)
 			if aborted || rec.Code != http.StatusNotFound || (method == http.MethodGet && rec.Body.String() != missing.Body.String()) {
@@ -352,7 +367,7 @@ func TestArchiveGateOff(t *testing.T) {
 			t.Errorf("%s: artifact response has an archive field", name)
 		}
 	}
-	f.svc.SetArchiveEnabled(archiveOnAlways)
+	f.svc.host = &archiveHost{fakeHost: f.host, on: true}
 	resp, _ := f.getVersion(agentA, id, 1)
 	if resp.Archive == nil || !resp.Archive.Available || resp.Archive.Reason != "" {
 		t.Errorf("on: archive %+v", resp.Archive)
@@ -421,8 +436,8 @@ func TestArchiveAccessParity(t *testing.T) {
 // same readableArtifact, so the user gets the archive exactly while the
 // role lets them read the files.
 func TestArchiveAccessParityAutomaticReviewGrant(t *testing.T) {
-	f, _ := newSponsorReviewFixture(t)
-	f.svc.SetArchiveEnabled(archiveOnAlways)
+	f, h := newSponsorReviewFixture(t)
+	f.svc.host = &sponsorArchiveHost{sponsorReviewHost: h}
 	id := f.publish(agentA, "a.md", []byte("# a"), "").Artifact.ID
 	checkSponsorGrant(t, f, id)
 	check := func(stage string, want int) {
@@ -459,7 +474,7 @@ func TestArchiveAccessParityAutomaticReviewGrant(t *testing.T) {
 // itself needs a caller (a link holder has none).
 func TestArchiveNotReachableByShareLink(t *testing.T) {
 	f, id := newLinkFixture(t)
-	f.svc.SetArchiveEnabled(archiveOnAlways)
+	f.svc.host = &archiveHost{fakeHost: f.host, on: true}
 	token, _ := f.mustMintLink(userU, id, `{"ttlHours":1}`)
 	for _, target := range []string{
 		RouteShared + token + "/archive",
