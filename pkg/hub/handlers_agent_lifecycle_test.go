@@ -365,6 +365,33 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{ContainerStatusIf: &emptyStr}), "an update with only ContainerStatusIf is empty")
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{RuntimeStateIf: &emptyStr}), "an update with only RuntimeStateIf is empty")
 
+	// Negative JSON decode check at the handleAgentStatus request-body layer:
+	// ContainerStatusIf and RuntimeStateIf carry json:"-" and must never be
+	// populated from external HTTP JSON payloads.
+	t.Run("json_ignores_conditional_preconditions", func(t *testing.T) {
+		var body struct {
+			store.AgentStatusUpdate
+			SSHHostKey string `json:"sshHostKey,omitempty"`
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test/status", bytes.NewBufferString(`{
+			"containerStatus": "running",
+			"runtimeState": "container:1",
+			"containerStatusIf": "stopped",
+			"ContainerStatusIf": "stopped",
+			"container_status_if": "stopped",
+			"runtimeStateIf": "container:0",
+			"RuntimeStateIf": "container:0",
+			"runtime_state_if": "container:0",
+			"sshHostKey": "ssh-ed25519 AAAA"
+		}`))
+		require.NoError(t, readJSON(req, &body))
+		assert.Equal(t, "running", body.ContainerStatus)
+		assert.Equal(t, "container:1", body.RuntimeState)
+		assert.Equal(t, "ssh-ed25519 AAAA", body.SSHHostKey)
+		assert.Nil(t, body.ContainerStatusIf, "ContainerStatusIf must not decode from status request JSON")
+		assert.Nil(t, body.RuntimeStateIf, "RuntimeStateIf must not decode from status request JSON")
+	})
+
 	// statusUpdatePreconditionFields are AgentStatusUpdate fields that only
 	// condition the write and so do not make an update non-empty.
 	// ReportSource, ReportRunID, Restore and Result (ptone/scion#4853), and
