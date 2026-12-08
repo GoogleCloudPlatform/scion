@@ -131,6 +131,15 @@ func newInitiatorAttribution(ctx context.Context) store.InitiatorAttribution {
 func (s *Server) reattributeTriggerRevision(tr *store.Trigger, ceiling store.EffectCeiling) (store.InitiatorAttribution, bool) {
 	return store.InitiatorAttribution{}, true
 }
+type schedulerServiceDeps interface {
+	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
+}
+type schedulerService struct {
+	d schedulerServiceDeps
+}
+type schedulerDeps struct {
+	s *Server
+}
 `,
 	}
 	for k, v := range hubFiles {
@@ -146,6 +155,9 @@ func (s *Server) reattributeTriggerRevision(tr *store.Trigger, ceiling store.Eff
 		info:  hubInfo,
 		files: hubAST,
 	}}
+	pkgsByPath := map[string]*types.Package{
+		hubPkgPath: hubPkg,
+	}
 
 	subPkgNames := make([]string, 0, len(subpkgFiles))
 	for name := range subpkgFiles {
@@ -153,7 +165,9 @@ func (s *Server) reattributeTriggerRevision(tr *store.Trigger, ceiling store.Eff
 	}
 	sort.Strings(subPkgNames)
 	for _, sub := range subPkgNames {
-		sp, si, sa := checkMemPkg(hubPkgPath+"/"+sub, sub, imp, subpkgFiles[sub])
+		spPath := hubPkgPath + "/" + sub
+		sp, si, sa := checkMemPkg(spPath, sub, imp, subpkgFiles[sub])
+		pkgsByPath[spPath] = sp
 		checked = append(checked, checkedTriggerGuardPackage{
 			fset:  fset,
 			pkg:   sp,
@@ -162,7 +176,7 @@ func (s *Server) reattributeTriggerRevision(tr *store.Trigger, ceiling store.Eff
 		})
 	}
 
-	targets, err := resolveTriggerReattributionTargets(storePkg, hubPkg)
+	targets, err := resolveTriggerReattributionTargets(storePkg, pkgsByPath, defaultTriggerReattributionTargetSpecs(), true)
 	require.NoError(t, err)
 	return checked, targets
 }
@@ -184,9 +198,9 @@ import (
 	"context"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-func (s *Server) updateSchedule(ctx context.Context, schedule *store.Schedule, ceiling store.EffectCeiling) {
+func (svc schedulerService) updateSchedule(ctx context.Context, schedule *store.Schedule, ceiling store.EffectCeiling) {
 	schedule.AuthorityCeiling = ceiling
-	_ = reattributeInitiator(ctx, schedule.InitiatorAttribution)
+	_ = svc.d.ReattributeInitiator(ctx, schedule.InitiatorAttribution)
 }
 func (s *Server) sneakyTriggerHelper(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
 	tr.AuthorityCeiling = ceiling
@@ -357,9 +371,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 type otherReceiver struct{}
-func (s *Server) updateSchedule(ctx context.Context, schedule *store.Schedule, ceiling store.EffectCeiling) {
+func (svc schedulerService) updateSchedule(ctx context.Context, schedule *store.Schedule, ceiling store.EffectCeiling) {
 	schedule.AuthorityCeiling = ceiling
-	_ = reattributeInitiator(ctx, schedule.InitiatorAttribution)
+	_ = svc.d.ReattributeInitiator(ctx, schedule.InitiatorAttribution)
 }
 func (otherReceiver) updateSchedule(ctx context.Context, tr *store.Trigger, ceiling store.EffectCeiling) {
 	tr.AuthorityCeiling = ceiling
@@ -457,15 +471,16 @@ func genericSink[F ~func(context.Context, *store.Trigger, store.TriggerFieldMask
 	t.Run("R1_stale_allowlist_entry_fails", func(t *testing.T) {
 		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
 			"handlers_schedules.go": `package hub
-func (s *Server) updateSchedule() {
+func (svc schedulerService) updateSchedule() {
 	// no longer re-attributes
 }`,
 		}, nil)
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), true)
 		require.NotEmpty(t, violations, "must fail when allow-list entries are missing or no longer re-attribute")
 		joined := strings.Join(violations, "\n")
-		assert.Contains(t, joined, "stale reattribAllowed allow-list entry handlers_schedules.go:(*Server).updateSchedule")
-		assert.Contains(t, joined, "stale reattribAllowed allow-list entry handlers_schedules.go:(*Server).resumeSchedule")
+		assert.Contains(t, joined, "stale reattribAllowed allow-list entry handlers_schedules.go:(schedulerService).updateSchedule")
+		assert.Contains(t, joined, "stale reattribAllowed allow-list entry handlers_schedules.go:(schedulerService).resumeSchedule")
+		assert.Contains(t, joined, "stale reattribAllowed allow-list entry deps_scheduler.go:(schedulerDeps).ReattributeInitiator")
 	})
 
 	t.Run("R1_review1_O2_stale_all_tables_and_sink_without_helper", func(t *testing.T) {
@@ -520,6 +535,83 @@ func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerSto
 		}, nil)
 		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
 		assert.Empty(t, violations, "legitimate create literal, guarded updateTriggerCore, and nil-attr UpdateTrigger must pass")
+	})
+
+	t.Run("P2c_iface_method_call_outside_allowlist_flagged", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_schedules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (svc schedulerService) rogueScheduleHelper(ctx context.Context, schedule *store.Schedule) {
+	_ = svc.d.ReattributeInitiator(ctx, schedule.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 1, "must flag iface method call outside allow-list: %v", violations)
+		assert.Contains(t, violations[0], "schedulerServiceDeps.ReattributeInitiator")
+		assert.Contains(t, violations[0], "handlers_schedules.go:(schedulerService).rogueScheduleHelper")
+	})
+
+	t.Run("P2c_iface_method_value_alias_and_expr_flagged", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"handlers_schedules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (svc schedulerService) aliasIfaceMethod(ctx context.Context, schedule *store.Schedule) {
+	f := svc.d.ReattributeInitiator
+	_ = f(ctx, schedule.InitiatorAttribution)
+}
+func (svc schedulerService) methodExprIface(ctx context.Context, schedule *store.Schedule) {
+	me := schedulerServiceDeps.ReattributeInitiator
+	_ = me(svc.d, ctx, schedule.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		require.Len(t, violations, 2, "must flag both method value alias and method expression of iface method: %v", violations)
+		joined := strings.Join(violations, "\n")
+		assert.Contains(t, joined, "schedulerServiceDeps.ReattributeInitiator in handlers_schedules.go:(schedulerService).aliasIfaceMethod")
+		assert.Contains(t, joined, "schedulerServiceDeps.ReattributeInitiator in handlers_schedules.go:(schedulerService).methodExprIface")
+	})
+
+	t.Run("P2c_allowlisted_scheduler_service_and_adapter_pass", func(t *testing.T) {
+		checked, targets := typeCheckSelfTestPackages(t, map[string]string{
+			"deps_scheduler.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (d schedulerDeps) ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution {
+	return reattributeInitiator(ctx, prev)
+}`,
+			"handlers_schedules.go": `package hub
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func (svc schedulerService) updateSchedule(ctx context.Context, schedule *store.Schedule) {
+	_ = svc.d.ReattributeInitiator(ctx, schedule.InitiatorAttribution)
+}
+func (svc schedulerService) resumeSchedule(ctx context.Context, schedule *store.Schedule) {
+	_ = svc.d.ReattributeInitiator(ctx, schedule.InitiatorAttribution)
+}`,
+		}, nil)
+		violations := checkTriggerReattributionPackages(checked, targets, defaultTriggerReattributionAllowLists(), false)
+		assert.Empty(t, violations, "allow-listed schedulerService methods and schedulerDeps adapter must pass")
+	})
+
+	t.Run("P2c_missing_required_iface_row_exits_2", func(t *testing.T) {
+		const violatesPkgPath = "github.com/GoogleCloudPlatform/scion/hack/checktriggerreattribution/testdata/violates"
+		missingSpecs := []triggerReattributionTargetSpec{
+			{pkgPath: violatesPkgPath, typeName: "ReattributeDeps", name: "DoesNotExist", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+		}
+		var stderr bytes.Buffer
+		got := runWithTargetSpecs(".", []string{"./testdata/violates"}, missingSpecs, true, io.Discard, &stderr)
+		assert.Equal(t, 2, got, "missing required iface target row must exit 2; stderr=%s", stderr.String())
+		assert.Contains(t, stderr.String(), "ReattributeDeps.DoesNotExist")
 	})
 }
 

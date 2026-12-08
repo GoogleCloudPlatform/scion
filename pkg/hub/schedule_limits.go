@@ -32,8 +32,12 @@ import (
 // checkScheduleFrequency refuses (400) a cron expression that can fire more
 // often than the hub's minimum interval. The expression must already have
 // been parsed successfully; a parse failure here is reported the same way.
-func (s *Server) checkScheduleFrequency(w http.ResponseWriter, expr string) bool {
-	minInterval := s.config.ScheduleMinInterval
+func (svc schedulerService) checkScheduleFrequency(w http.ResponseWriter, expr string) bool {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return false
+	}
+	minInterval := svc.d.Config().ScheduleMinInterval
 	if minInterval <= 0 {
 		return true
 	}
@@ -52,8 +56,8 @@ func (s *Server) checkScheduleFrequency(w http.ResponseWriter, expr string) bool
 
 // writeScheduleQuotaError writes the 429 for an exec or recurring schedule
 // quota refusal and reports whether err was one.
-func writeScheduleQuotaError(w http.ResponseWriter, err error) bool {
-	if errors.Is(err, errScheduledExecQuota) || errors.Is(err, schedcron.ErrScheduleQuota) {
+func (svc schedulerService) writeScheduleQuotaError(w http.ResponseWriter, err error) bool {
+	if (svc.d != nil && svc.d.IsScheduledExecQuotaError(err)) || errors.Is(err, schedcron.ErrScheduleQuota) {
 		writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded, err.Error(), nil)
 		return true
 	}

@@ -36,3 +36,11 @@ func genericTypeParamSink[F ~func(context.Context, *store.Trigger, store.Trigger
 ) error {
 	return up(ctx, tr, fields, prev, true, &attr)
 }
+
+type ReattributeDeps interface {
+	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
+}
+
+func ifaceReattribCall(ctx context.Context, d ReattributeDeps, tr *store.Trigger) {
+	_ = d.ReattributeInitiator(ctx, tr.InitiatorAttribution)
+}

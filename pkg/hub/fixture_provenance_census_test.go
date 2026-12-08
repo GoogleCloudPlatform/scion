@@ -173,9 +173,9 @@ var fixtureCreateSites = []fixtureCreateSite{
 		"createProjectMembersGroup: the project's members group; stampProjectGroup copies the project's stamp"},
 	{"pkg/hub/handlers_groups.go", "tx.CreateGroup(ctx, group)", true,
 		"group API create; stampGroup from the request principal, before the create transaction"},
-	{"pkg/hub/handlers_schedules.go", "s.store.CreateScheduleChecked(r.Context(), &schedule, 1", true,
+	{"pkg/hub/handlers_schedules.go", "st.CreateScheduleChecked(r.Context(), &schedule, 1", true,
 		"schedule API create (quota-checked for the per-project active schedule cap); stampSchedule from the request principal"},
-	{"pkg/hub/handlers_scheduled_exec.go", "s.store.CreateScheduleChecked(r.Context(), &schedule", true,
+	{"pkg/hub/handlers_scheduled_exec.go", "st.CreateScheduleChecked(r.Context(), &schedule", true,
 		"exec schedule API create; stampSchedule from the request principal"},
 	{"pkg/store/entadapter/scheduled_exec_run_store.go", "return tx.CreateSchedule(ctx, sc)", false,
 		"CreateScheduleChecked: store quota-checked wrapper delegating to tx.CreateSchedule; every non-test caller is classified in fixtureCreateSites and stamps sc"},
@@ -229,7 +229,7 @@ var fixtureCreateSites = []fixtureCreateSite{
 // support code writing a raw store) and is not a hub path.
 func TestFixtureProvenanceCensus_CreateCallSites(t *testing.T) {
 	re := regexp.MustCompile(`\.(CreateAgent|CreateProject|CreateGroup|CreateSchedule|CreateScheduleChecked|CreateTrigger|CreateWebhookEndpoint)\(`)
-	stampCall := regexp.MustCompile(`\bstamp(Agent|Project|Group|ProjectGroup|Schedule|Trigger|WebhookEndpoint)\(`)
+	stampCall := regexp.MustCompile(`(\bstamp(Agent|Project|Group|ProjectGroup|Schedule|Trigger|WebhookEndpoint)|\.StampSchedule)\(`)
 	used := make([]bool, len(fixtureCreateSites))
 	for _, m := range fixtureCensusScan(t, re) {
 		if strings.HasPrefix(m.file, "pkg/store/storetest/") {

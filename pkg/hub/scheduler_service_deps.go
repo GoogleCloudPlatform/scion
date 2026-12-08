@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
@@ -35,6 +36,13 @@ type SchedulerEngine interface {
 	StopEventTimer(id string)
 }
 
+// SchedulerConfig carries the live recurring-schedule limits read from
+// ServerConfig at call time.
+type SchedulerConfig struct {
+	ScheduleMinInterval         time.Duration
+	ScheduleMaxActivePerProject int
+}
+
 // schedulerServiceDeps is the hub-side dependency boundary for schedulerService
 // (ptone/scion#4279, R2-2). Methods are added only when a consumer in the
 // scheduler area calls them — no speculative methods.
@@ -45,6 +53,7 @@ type schedulerServiceDeps interface {
 	Store() store.Store
 	Callers() hubdeps.Callers
 	Engine() SchedulerEngine
+	Config() SchedulerConfig
 	ExecSchedulesEnabled() bool
 	AuthorizeScheduleAuthoringCredential(w http.ResponseWriter, r *http.Request) bool
 	AuthorizeScheduledEventAccess(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action) bool
@@ -68,6 +77,13 @@ type schedulerServiceDeps interface {
 	NewExecRevealer(ctx context.Context) firepayload.Revealer
 	Logger() *slog.Logger
 	ScheduledInitiator(attr store.InitiatorAttribution) firepayload.ScheduledInitiator
+	AuthorizeScheduledExecAuthoringOpts(w http.ResponseWriter, r *http.Request, projectID string, p *firepayload.ScheduledExecPayload, excludeScheduleID string, checkQuota bool) (*store.Agent, bool)
+	AuthorizeStoredExecTargetForUpdate(w http.ResponseWriter, r *http.Request, projectID, prevTargetID string) (prevLive bool, ok bool)
+	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
+	AuditScheduleExecMutation(ctx context.Context, action string, sc store.Schedule)
+	AuditScheduleExecAuthoring(ctx context.Context, action string, sc store.Schedule, p *firepayload.ScheduledExecPayload)
+	StampSchedule(ctx context.Context, sc *store.Schedule) error
+	WriteFixtureRootError(w http.ResponseWriter, err error) bool
 }
 
 // schedulerService holds schedule and scheduled-event handlers decoupled from
