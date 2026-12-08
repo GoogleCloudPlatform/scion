@@ -435,7 +435,7 @@ The following table summarizes the capabilities supported by each agent harness 
 | **Auth: Vertex AI** | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ |
 
 * **Resume with Prompt**: Ability to provide a new task/prompt when resuming an existing session.
-* **Interject** (pending feature): Key used to interrupt the agent (e.g., stop generation).
+* **Interject**: Interrupt an active agent turn before delivering a message (`scion message <agent> --interrupt`), using the harness's configured `interrupt_key` or `interrupt_sequence` via tmux.
 * **Enqueue**: Ability to send messages to the agent while it's running (supported via the built-in Tmux session).
 * **Hooks**: Support for lifecycle hooks (e.g., `SessionStart`, `AfterTool`).
 * **OpenTelemetry**: Specific events vary by harness and native emitter schema.

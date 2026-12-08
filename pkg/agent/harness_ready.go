@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -101,8 +102,8 @@ const readyModeNoInitRun = "no-init-run"
 // it is a regular file and not a symlink; see regularFileGuard. It always exits 0; missing
 // pieces show up as empty values.
 func readinessProbeArgv() []string {
-	script := `if tmux has-session -t scion 2>/dev/null; then ` +
-		`echo "session=$(tmux display-message -p -t scion: '#{session_created}' 2>/dev/null)"; ` +
+	script := `if tmux has-session -t ` + tmuxdeliver.Session + ` 2>/dev/null; then ` +
+		`echo "session=$(tmux display-message -p -t ` + tmuxdeliver.Session + `: '#{session_created}' 2>/dev/null)"; ` +
 		`else echo "session="; fi; ` +
 		`echo "now=$(date +%s)"; ` +
 		`echo "initrun=$(` + regularFileGuard(state.HarnessInitRunFile) + ` && head -c 256 ` + state.HarnessInitRunFile + ` 2>/dev/null | head -n 1)"; ` +

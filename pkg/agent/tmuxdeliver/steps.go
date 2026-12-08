@@ -24,9 +24,12 @@ import (
 	"time"
 )
 
+// Session is the tmux session name every agent harness runs in.
+const Session = "scion"
+
 // Target is the tmux target every step addresses: the single window every
 // agent harness runs in. It is a constant, never taken from a request.
-const Target = "scion:0"
+const Target = Session + ":0"
 
 // BufferPrefix starts every per-delivery tmux buffer name.
 const BufferPrefix = "scion-msg"

@@ -82,8 +82,8 @@ func (t Timings) WithDefaults() Timings {
 // empty values. The script is a constant: nothing in it comes from a
 // request.
 func ProbeArgv() []string {
-	script := `if tmux has-session -t scion 2>/dev/null; then ` +
-		`echo "session=$(tmux display-message -p -t scion: '#{session_created}' 2>/dev/null)"; ` +
+	script := `if tmux has-session -t ` + Session + ` 2>/dev/null; then ` +
+		`echo "session=$(tmux display-message -p -t ` + Session + `: '#{session_created}' 2>/dev/null)"; ` +
 		`else echo "session="; fi; ` +
 		`echo "now=$(date +%s)"; ` +
 		`echo "initrun=$(` + regularFileGuard(state.HarnessInitRunFile) + ` && head -c 256 ` + state.HarnessInitRunFile + ` 2>/dev/null | head -n 1)"; ` +

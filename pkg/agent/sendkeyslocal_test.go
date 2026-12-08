@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
@@ -119,7 +120,7 @@ func TestSendKeysLocal_UnlinkedProjectWorks(t *testing.T) {
 	// pinned by TestSendKeys_ArgvExactness for the shared sendKeysCore; this
 	// only confirms SendKeysLocal reaches the same delivery mechanism with
 	// the right payload.
-	if want := sendKeysScript(keysTarget, "Escape"); last.stdin != want {
+	if want := sendKeysScript(tmuxdeliver.Target, "Escape"); last.stdin != want {
 		t.Errorf("stdin = %q, want %q", last.stdin, want)
 	}
 }

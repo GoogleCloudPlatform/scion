@@ -278,7 +278,7 @@ Inside the Runtime Broker, `agent.Manager` runs these steps:
    b. Mounts the agent home at `/home/<user>` and workspace at `/workspace`.
    c. If tmux is enabled, wraps the harness command in a tmux session named `scion`.
    d. Launches the container in detached mode.
-6. **Status update**: Writes `agent-info.json` with status `running`.
+6. **Status and readiness**: Inside the container, `sciontool init` writes `agent-info.json` and reports `phase=running, activity=initializing` (`"Agent started"`) to the Hub, then runs a readiness watcher driven by the harness's `ready` spec (`hook` strategy waiting for a qualifying readiness hook marker plus `settle`, or `delay` / `idle` settle strategy) before transitioning `initializing` to `working` (with an initial task) or `idle` (without one). The runtime message buffer gates pasted messages on the same hook/settle model; see [Readiness (`ready`)](/scion/reference/harness-settings/#readiness-ready).
 
 ---
 
@@ -559,18 +559,14 @@ Broker -> Hub: heartbeat (periodic)
 
 ## Observability
 
-### Agent Status
+### Agent Status and Readiness
 
-Agents write status to a file inside the container (e.g., `/home/<user>/.gemini-status.json` for Gemini) which is read by the CLI:
+Agents track lifecycle state with a two-part **phase** and **activity** model, written to `/home/<user>/agent-info.json` inside the container and reported to the Hub by `sciontool init` and `sciontool hook`:
 
-| Status | Meaning |
-| :--- | :--- |
-| `STARTING` | Container is initializing |
-| `THINKING` | LLM is processing |
-| `EXECUTING` | Agent is running a tool/command |
-| `WAITING_FOR_INPUT` | Human-in-the-loop required (`scion attach`) |
-| `COMPLETED` | Task finished |
-| `ERROR` | Unrecoverable failure |
+- **Phase** (`created`, `provisioning`, `cloning`, `starting`, `running`, `stopping`, `stopped`, `error`) tracks the container and provisioning lifecycle.
+- **Activity** (`initializing`, `idle`, `thinking`, `executing`, `waiting_for_input`, `working`, `completed`, `limits_exceeded`, `stalled`, `offline`) tracks what the harness is doing while `phase=running`.
+
+At container startup, `sciontool init` reports `running`/`initializing` (`"Agent started"`) and records the run nonce and resolved `ready` spec (`SCION_HARNESS_READY`). Under the `hook` strategy, the first qualifying readiness hook (such as `SessionStart`) writes a nonce-matched ready marker and `watchHarnessReady` transitions `initializing` to `working` (or `idle` when started without an initial task) once `settle` elapses; under the `delay` strategy, readiness settles after `settle` from tmux session launch. The runtime message buffer uses the same hook/settle model to hold and deliver messages once the harness is ready (see [Readiness (`ready`)](/scion/reference/harness-settings/#readiness-ready)).
 
 ### Hub Metrics
 
