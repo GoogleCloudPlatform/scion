@@ -63,7 +63,7 @@ func portViewCounters(t *testing.T, s *Server) func() []portViewPoint {
 				for _, dp := range sum.DataPoints {
 					p := portViewPoint{name: m.Name, attrs: map[string]string{}, value: dp.Value}
 					for _, kv := range dp.Attributes.ToSlice() {
-						p.attrs[string(kv.Key)] = kv.Value.Emit()
+						p.attrs[string(kv.Key)] = kv.Value.String()
 					}
 					out = append(out, p)
 				}

@@ -75,7 +75,7 @@ func usageOTelAttrMap(set attribute.Set) map[string]string {
 	iter := set.Iter()
 	for iter.Next() {
 		kv := iter.Attribute()
-		out[string(kv.Key)] = kv.Value.Emit()
+		out[string(kv.Key)] = kv.Value.String()
 	}
 	return out
 }
