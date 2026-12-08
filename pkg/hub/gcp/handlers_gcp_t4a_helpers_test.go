@@ -64,14 +64,39 @@ func seedT4aRolesAndHubMemberPolicy(t testing.TB, st store.Store) {
 		return rd
 	}
 
-	// Project admin has full project GCP SA + project management permissions
-	// (matching projectAdminPermissionIDs in pkg/hub/seed.go).
-	var adminPerms []string
+	// In production (pkg/hub/seed.go:projectOwnerPermissionIDs,
+	// projectAdminPermissionIDs), neither project-owner nor project-admin holds
+	// gcp_service_account.{create,read,delete,list,verify,mint,use} — they hold
+	// project.manage and gcp_service_account.assign, and
+	// projectGCPServiceAccountCapabilities translates project.manage into SA
+	// collection/item capabilities. Excluding those direct SA permissions here
+	// prevents tests from masking projectGCPServiceAccountCapabilities.
+	excludedProjectSAPerms := map[string]bool{
+		"gcp_service_account.create": true,
+		"gcp_service_account.read":   true,
+		"gcp_service_account.delete": true,
+		"gcp_service_account.list":   true,
+		"gcp_service_account.verify": true,
+		"gcp_service_account.mint":   true,
+		"gcp_service_account.use":    true,
+	}
+	var ownerPerms, adminPerms []string
 	for _, p := range hubtestutil.AllRegistryIDs() {
+		if excludedProjectSAPerms[p] {
+			continue
+		}
+		ownerPerms = append(ownerPerms, p)
 		if p == "project.delete" || p == "project.set_messaging_policy" {
 			continue
 		}
 		adminPerms = append(adminPerms, p)
+	}
+	if ownerRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject); err == nil {
+		ownerRD.Permissions = ownerPerms
+		_, err = st.UpdateRoleDefinition(ctx, ownerRD)
+		require.NoError(t, err)
+	} else {
+		ensureRole(store.ProjectRoleOwner, store.RoleScopeProject, ownerPerms)
 	}
 	ensureRole(store.ProjectRoleAdmin, store.RoleScopeProject, adminPerms)
 
