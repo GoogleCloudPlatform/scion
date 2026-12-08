@@ -1338,7 +1338,7 @@ export class ScionPageProfileSettings extends LitElement {
     return html`
       <div class="page-header">
         <div class="page-header-info">
-          <h1>${showProfileSection ? 'Profile & Settings' : 'Notifications & Settings'}</h1>
+          <h1>Settings</h1>
           <p>
             ${showProfileSection
               ? 'Manage your profile, notification subscriptions, and preferences.'

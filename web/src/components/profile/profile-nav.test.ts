@@ -1363,3 +1363,56 @@ describe('scion-profile-nav — Skills icon', () => {
     expect(icon?.getAttribute('name')).toBe('book');
   });
 });
+
+describe('scion-profile-nav — Settings nav item (ptone/scion#11393)', () => {
+  let element: HTMLElement | null = null;
+
+  beforeAll(async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jsonResponse({})))
+    );
+    await import('./profile-nav.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders Settings with a gear icon as the first section above Configuration and removes Notifications', async () => {
+    element = await createNav(user('member'));
+
+    const sections = Array.from(element.shadowRoot?.querySelectorAll('.nav-section') ?? []);
+    const sectionTitles = sections.map(
+      (s) => s.querySelector('.nav-section-title')?.textContent?.trim() ?? ''
+    );
+    expect(sectionTitles).toEqual(['Settings', 'Configuration', 'Integrations']);
+    expect(sectionTitles).not.toContain('Notifications');
+
+    const firstSection = sections[0];
+    const settingsLink = firstSection?.querySelector<HTMLAnchorElement>(
+      'a[href="/profile/settings"]'
+    );
+    expect(settingsLink).not.toBeNull();
+    expect(settingsLink?.textContent?.trim()).toBe('Settings');
+    expect(settingsLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('gear');
+  });
+
+  it('marks the /profile/settings link active when currentPath is /profile/settings', async () => {
+    element = await createNav(user('member'));
+    const nav = element as HTMLElement & {
+      currentPath: string;
+      updateComplete: Promise<boolean>;
+    };
+    nav.currentPath = '/profile/settings';
+    await nav.updateComplete;
+
+    const settingsLink = element.shadowRoot?.querySelector<HTMLAnchorElement>(
+      'a[href="/profile/settings"]'
+    );
+    expect(settingsLink?.classList.contains('active')).toBe(true);
+  });
+});

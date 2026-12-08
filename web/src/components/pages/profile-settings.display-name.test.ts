@@ -120,9 +120,7 @@ describe('profile-settings display name UI', () => {
     const node = await mountSettings();
 
     expect(node.shadowRoot?.querySelector('[data-testid="profile-display-name-card"]')).toBeNull();
-    expect(node.shadowRoot?.querySelector('h1')?.textContent?.trim()).toBe(
-      'Notifications & Settings'
-    );
+    expect(node.shadowRoot?.querySelector('h1')?.textContent?.trim()).toBe('Settings');
   });
 
   it('renders the Profile card, validates inline, saves, and publishes current-user update', async () => {
@@ -130,7 +128,7 @@ describe('profile-settings display name UI', () => {
     mockAuthAndSystem({ id: 'u-1', displayName: 'Alice Initial', scimManaged: false });
     const node = await mountSettings();
 
-    expect(node.shadowRoot?.querySelector('h1')?.textContent?.trim()).toBe('Profile & Settings');
+    expect(node.shadowRoot?.querySelector('h1')?.textContent?.trim()).toBe('Settings');
     const input = node.shadowRoot?.querySelector('[data-testid="display-name-input"]') as
       | (HTMLElement & { value: string })
       | null;
@@ -297,7 +295,7 @@ describe('profile-nav label gating and live user-name updates', () => {
     delete window.__SCION_FEATURES__;
   });
 
-  it('switches /profile/settings nav label with web.profile_display_name and updates user name live', async () => {
+  it('keeps /profile/settings nav label as Settings regardless of web.profile_display_name and updates user name live', async () => {
     setFeatureFlag(PROFILE_DISPLAY_NAME_FLAG, false);
     nav = document.createElement('scion-profile-nav') as ScionProfileNav;
     nav.user = { id: 'u-1', email: 'alice@example.com', name: 'Alice Old', role: 'member' };
@@ -305,11 +303,11 @@ describe('profile-nav label gating and live user-name updates', () => {
     await nav.updateComplete;
 
     const settingsLink = nav.shadowRoot?.querySelector('a[href="/profile/settings"]');
-    expect(settingsLink?.textContent?.trim()).toBe('Notifications & Settings');
+    expect(settingsLink?.textContent?.trim()).toBe('Settings');
 
     setFeatureFlag(PROFILE_DISPLAY_NAME_FLAG, true);
     await nav.updateComplete;
-    expect(settingsLink?.textContent?.trim()).toBe('Profile & Settings');
+    expect(settingsLink?.textContent?.trim()).toBe('Settings');
 
     const userNameEl = nav.shadowRoot?.querySelector('.user-name');
     expect(userNameEl?.textContent?.trim()).toBe('Alice Old');

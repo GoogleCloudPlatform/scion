@@ -34,7 +34,7 @@ Notifications stay reachable at every width. The Chat entry shows the unread con
 The web UI also works on phones, down to 320 px wide and in landscape, including notched screens and the on-screen keyboard. Wide code blocks and tables scroll sideways on their own instead of widening the page, and a sideways swipe does not trigger the browser's Back gesture.
 
 ### Profile Settings & Display Name
-When the `web.profile_display_name` [experiment](/scion/reference/experiments/) is enabled (on by default), signed-in users can edit their own display name from **Profile → Profile & Settings**. Saving updates the header, profile navigation, home greeting, and any other open tabs immediately without a reload; other viewers see the updated name on reload or on the next directory refresh.
+When the `web.profile_display_name` [experiment](/scion/reference/experiments/) is enabled (on by default), signed-in users can edit their own display name from **Profile → Settings**. Saving updates the header, profile navigation, home greeting, and any other open tabs immediately without a reload; other viewers see the updated name on reload or on the next directory refresh.
 
 - **Validation rules**: Display names may be up to 128 characters. Leading and trailing whitespace is trimmed, and internal whitespace runs are collapsed to a single space. Blank names, control characters, bidirectional/format characters, newlines/tabs, and `@` are rejected.
 - **Re-login behavior**: User-set display names persist across re-login on every sign-in path (web OAuth, proxy auth, CLI login, and dev sign-in). Users whose stored display name is empty are still backfilled from the identity provider on sign-in.
