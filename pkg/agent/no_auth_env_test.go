@@ -40,13 +40,220 @@ func TestNoAuthModeActive(t *testing.T) {
 		{"drop-to-shell", true, &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"}, true},
 		{"allow", true, &config.HarnessNoAuthConfig{Behavior: "allow"}, true},
 		{"not requested", false, &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"}, false},
+		{"not requested allow", false, &config.HarnessNoAuthConfig{Behavior: "allow"}, false},
 		{"no no_auth block", true, nil, false},
+		{"empty behavior", true, &config.HarnessNoAuthConfig{Behavior: ""}, false},
+		{"mixed case drop-to-shell", true, &config.HarnessNoAuthConfig{Behavior: "Drop-To-Shell"}, false},
+		{"upper case drop-to-shell", true, &config.HarnessNoAuthConfig{Behavior: "DROP-TO-SHELL"}, false},
+		{"mixed case allow", true, &config.HarnessNoAuthConfig{Behavior: "Allow"}, false},
+		{"upper case allow", true, &config.HarnessNoAuthConfig{Behavior: "ALLOW"}, false},
+		{"padded drop-to-shell", true, &config.HarnessNoAuthConfig{Behavior: " drop-to-shell "}, false},
 		{"other behavior", true, &config.HarnessNoAuthConfig{Behavior: "show-setup-instructions"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := noAuthModeActive(tc.noAuth, tc.cfg); got != tc.want {
 				t.Errorf("noAuthModeActive = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanFallbackToNoAuth(t *testing.T) {
+	cases := []struct {
+		name        string
+		harnessAuth string
+		cfg         *config.HarnessNoAuthConfig
+		want        bool
+	}{
+		{"unset no_auth block", "", nil, false},
+		{"empty behavior", "", &config.HarnessNoAuthConfig{Behavior: ""}, false},
+		{"drop-to-shell", "", &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"}, true},
+		{"allow", "", &config.HarnessNoAuthConfig{Behavior: "allow"}, true},
+		{"drop-to-shell with explicit harness auth", "api-key", &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"}, false},
+		{"allow with explicit harness auth", "api-key", &config.HarnessNoAuthConfig{Behavior: "allow"}, false},
+		{"whitespace harness auth", " ", &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"}, false},
+		{"mixed-case Drop-To-Shell", "", &config.HarnessNoAuthConfig{Behavior: "Drop-To-Shell"}, false},
+		{"upper-case DROP-TO-SHELL", "", &config.HarnessNoAuthConfig{Behavior: "DROP-TO-SHELL"}, false},
+		{"mixed-case Allow", "", &config.HarnessNoAuthConfig{Behavior: "Allow"}, false},
+		{"upper-case ALLOW", "", &config.HarnessNoAuthConfig{Behavior: "ALLOW"}, false},
+		{"padded drop-to-shell", "", &config.HarnessNoAuthConfig{Behavior: " drop-to-shell "}, false},
+		{"padded allow", "", &config.HarnessNoAuthConfig{Behavior: " allow "}, false},
+		{"show-setup-instructions", "", &config.HarnessNoAuthConfig{Behavior: "show-setup-instructions"}, false},
+		{"run-setup-wizard", "", &config.HarnessNoAuthConfig{Behavior: "run-setup-wizard"}, false},
+		{"unknown behavior", "", &config.HarnessNoAuthConfig{Behavior: "fail"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := canFallbackToNoAuth(tc.harnessAuth, tc.cfg)
+			if got != tc.want {
+				t.Errorf("canFallbackToNoAuth(%q, %+v) = %t, want %t", tc.harnessAuth, tc.cfg, got, tc.want)
+			}
+			wantActive := tc.harnessAuth == "" && noAuthModeActive(true, tc.cfg)
+			if got != wantActive {
+				t.Errorf("canFallbackToNoAuth(%q, %+v) = %t, diverges from shared noAuthModeActive check %t", tc.harnessAuth, tc.cfg, got, wantActive)
+			}
+		})
+	}
+}
+
+// TestStart_NoAuthFallbackEquivalence pins that the no-auth fallback decision
+// in Manager.Start agrees with (harnessAuth == "" && noAuthModeActive(true, cfg))
+// across all harness-config schema-valid no_auth behaviors and explicit
+// harnessAuth overrides.
+func TestStart_NoAuthFallbackEquivalence(t *testing.T) {
+	cases := []struct {
+		name         string
+		harnessAuth  string
+		noAuthCfg    *config.HarnessNoAuthConfig
+		wantFallback bool
+	}{
+		{
+			name:         "unset no_auth block",
+			noAuthCfg:    nil,
+			wantFallback: false,
+		},
+		{
+			name:         "drop-to-shell without explicit harness auth",
+			noAuthCfg:    &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"},
+			wantFallback: true,
+		},
+		{
+			name:         "drop-to-shell with explicit harness auth blocks fallback",
+			harnessAuth:  "api-key",
+			noAuthCfg:    &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"},
+			wantFallback: false,
+		},
+		{
+			name:         "whitespace harness auth blocks fallback",
+			harnessAuth:  " ",
+			noAuthCfg:    &config.HarnessNoAuthConfig{Behavior: "drop-to-shell"},
+			wantFallback: false,
+		},
+		{
+			name:         "show-setup-instructions does not fall back",
+			noAuthCfg:    &config.HarnessNoAuthConfig{Behavior: "show-setup-instructions"},
+			wantFallback: false,
+		},
+		{
+			name:         "run-setup-wizard does not fall back",
+			noAuthCfg:    &config.HarnessNoAuthConfig{Behavior: "run-setup-wizard"},
+			wantFallback: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Verify the shared helper agrees with the expected fallback outcome.
+			helperWant := tc.harnessAuth == "" && noAuthModeActive(true, tc.noAuthCfg)
+			if helperWant != tc.wantFallback {
+				t.Fatalf("helper (harnessAuth==\"\" && noAuthModeActive(true, cfg)) = %t, want %t", helperWant, tc.wantFallback)
+			}
+			if got := noAuthModeActive(tc.harnessAuth == "", tc.noAuthCfg); got != tc.wantFallback {
+				t.Fatalf("noAuthModeActive(harnessAuth==\"\", cfg) = %t, want %t", got, tc.wantFallback)
+			}
+
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+			t.Setenv("HOME", tmpDir)
+
+			globalScionDir := filepath.Join(tmpDir, ".scion")
+			hcDir := filepath.Join(globalScionDir, "harness-configs", "fallback-equiv-test")
+			if err := os.MkdirAll(hcDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			hcYAML := `harness: fallback-equiv-test
+user: scion
+image: test-image:latest
+provisioner:
+  type: container-script
+  command: ["python3", "provision.py"]
+`
+			if tc.noAuthCfg != nil {
+				hcYAML += "no_auth:\n  behavior: " + `"` + tc.noAuthCfg.Behavior + `"` + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte(hcYAML), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			tplDir := filepath.Join(globalScionDir, "templates", "default")
+			if err := os.MkdirAll(tplDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "fallback-equiv-test"}`), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+profiles:
+  local:
+    runtime: docker
+`), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+			agentName := "fallback-equiv-agent"
+			agentDir := filepath.Join(projectScionDir, "agents", agentName)
+			if err := os.MkdirAll(filepath.Join(agentDir, "home"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"harness_config": "fallback-equiv-test"}`), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			var captured runtime.RunConfig
+			runCalls := 0
+			mockRT := &runtime.MockRuntime{
+				ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{}, nil
+				},
+				RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
+					runCalls++
+					captured = cfg
+					return "mock-id", nil
+				},
+			}
+
+			// Point GOOGLE_APPLICATION_CREDENTIALS at a non-existent file in
+			// local (non-broker) mode so harness.ValidateAuth fails and reaches
+			// the canFallbackToNoAuth() decision in Start.
+			missingADC := filepath.Join(tmpDir, "does-not-exist-adc.json")
+			info, err := NewManager(mockRT).Start(context.Background(), api.StartOptions{
+				Name:        agentName,
+				ProjectPath: projectScionDir,
+				BrokerMode:  false,
+				HarnessAuth: tc.harnessAuth,
+				Env:         map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": missingADC},
+			})
+
+			if tc.wantFallback {
+				if err != nil {
+					t.Fatalf("Start failed when fallback expected: %v", err)
+				}
+				if runCalls != 1 {
+					t.Errorf("RunFunc called %d times, want 1", runCalls)
+				}
+				if !captured.NoAuth {
+					t.Errorf("RunConfig.NoAuth = false, want true after fallback")
+				}
+				if info == nil || !slices.Contains(info.Warnings, "Auth: credential validation failed, starting in no-auth mode") {
+					var warns []string
+					if info != nil {
+						warns = info.Warnings
+					}
+					t.Errorf("expected no-auth fallback warning, got %v", warns)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf("Start succeeded (RunConfig.NoAuth=%t), want auth validation error without fallback", captured.NoAuth)
+				}
+				if !strings.Contains(err.Error(), "auth validation failed") {
+					t.Errorf("Start error = %q, want substring %q", err.Error(), "auth validation failed")
+				}
+				if runCalls != 0 {
+					t.Errorf("RunFunc called %d times on rejected start, want 0", runCalls)
+				}
 			}
 		})
 	}

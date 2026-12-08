@@ -1549,11 +1549,6 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		opts.NoAuth = true
 	}
 
-	canFallbackToNoAuth := func() bool {
-		return opts.HarnessAuth == "" && noAuthConfig != nil &&
-			(noAuthConfig.Behavior == "drop-to-shell" || noAuthConfig.Behavior == "allow")
-	}
-
 	var auth api.AuthConfig
 	var resolvedAuth *api.ResolvedAuth
 	if !opts.NoAuth {
@@ -1585,7 +1580,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		util.Debugf("auth: after overlay — selectedType=%q", auth.SelectedType)
 		resolved, err := h.ResolveAuth(auth)
 		if err != nil {
-			if canFallbackToNoAuth() {
+			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: resolution failed, falling back to no-auth mode: %v", err)
 				opts.NoAuth = true
 				warnings = append(warnings, "Auth: no credentials found, starting in no-auth mode")
@@ -1595,7 +1590,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		}
 		if resolved == nil {
 			// ResolveAuth returned nil without error — treat as no auth available.
-			if canFallbackToNoAuth() {
+			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: resolution returned nil, falling back to no-auth mode")
 				opts.NoAuth = true
 				warnings = append(warnings, "Auth: no credentials found, starting in no-auth mode")
@@ -1621,7 +1616,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		}
 		util.Debugf("auth: resolved — method=%q, envVarKeys=%v, files=%d", resolved.Method, sortedEnvVarKeys(resolved.EnvVars), len(resolved.Files))
 		if err := harness.ValidateAuth(resolved, opts.BrokerMode); err != nil {
-			if canFallbackToNoAuth() {
+			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: validation failed, falling back to no-auth mode: %v", err)
 				opts.NoAuth = true
 				warnings = append(warnings, "Auth: credential validation failed, starting in no-auth mode")
