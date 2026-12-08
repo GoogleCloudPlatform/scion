@@ -842,3 +842,344 @@ func TestPutFileModeServerConfig_RestoresLogLevel(t *testing.T) {
 		t.Fatalf("putFileModeServerConfig leaked web debug log level after subtest ended (effective=%v)", loglevel.Effective(webLogSubsystem))
 	}
 }
+
+// A partial server section that sends a masked placeholder keeps the stored
+// secret when the merged block matches GET's masked view, never persists the
+// placeholder, and keeps secrets masked on subsequent GET responses.
+func TestHandlePutServerConfig_PartialSectionMaskedPlaceholderKeepsStoredValue(t *testing.T) {
+	stored := storedServerSettings + `  oauth:
+    web:
+      google:
+        client_id: google-client-id
+        client_secret: test-google-secret
+`
+	cases := []struct {
+		name     string
+		body     string
+		check    func(t *testing.T, settingsPath string)
+		getCheck func(t *testing.T, resp *ServerConfigResponse)
+	}{
+		{
+			name: "database url only",
+			body: `{"server":{"database":{"url":"********"}}}`,
+			check: func(t *testing.T, settingsPath string) {
+				db := readServerSection(t, settingsPath, "database")
+				if db["url"] != "postgres://user:test-pass@db/scion" || db["driver"] != "postgres" || db["max_open_conns"] != 7 {
+					t.Errorf("database = %v, want stored values kept", db)
+				}
+			},
+			getCheck: func(t *testing.T, resp *ServerConfigResponse) {
+				if resp.Server == nil || resp.Server.Database == nil || resp.Server.Database.URL != maskedValue {
+					t.Errorf("GET database.url = %+v, want masked", resp.Server)
+				}
+			},
+		},
+		{
+			name: "github_app one secret masked other omitted",
+			body: `{"server":{"github_app":{"private_key":"********"}}}`,
+			check: func(t *testing.T, settingsPath string) {
+				gh := readServerSection(t, settingsPath, "github_app")
+				if gh["private_key"] != "test-private-key" || gh["webhook_secret"] != "test-webhook-value" || gh["private_key_path"] != "/keys/app.pem" {
+					t.Errorf("github_app = %v, want stored values kept", gh)
+				}
+			},
+			getCheck: func(t *testing.T, resp *ServerConfigResponse) {
+				if resp.Server == nil || resp.Server.GitHubApp == nil ||
+					resp.Server.GitHubApp.PrivateKey != maskedValue || resp.Server.GitHubApp.WebhookSecret != maskedValue {
+					t.Errorf("GET github_app secrets not masked: %+v", resp.Server)
+				}
+			},
+		},
+		{
+			name: "github_app both secrets masked siblings omitted",
+			body: `{"server":{"github_app":{"app_id":12345,"private_key":"********","webhook_secret":"********"}}}`,
+			check: func(t *testing.T, settingsPath string) {
+				gh := readServerSection(t, settingsPath, "github_app")
+				if gh["private_key"] != "test-private-key" || gh["webhook_secret"] != "test-webhook-value" || gh["installation_url"] != "https://github.com/apps/test-app" {
+					t.Errorf("github_app = %v, want stored values kept", gh)
+				}
+			},
+		},
+		{
+			name: "auth dev_token only",
+			body: `{"server":{"auth":{"dev_token":"********"}}}`,
+			check: func(t *testing.T, settingsPath string) {
+				auth := readServerSection(t, settingsPath, "auth")
+				if auth["dev_token"] != "test-dev-credential" || auth["dev_token_file"] != "/tokens/dev" || auth["dev_mode"] != true {
+					t.Errorf("auth = %v, want stored values kept", auth)
+				}
+			},
+		},
+		{
+			name: "nested oauth client_secret only",
+			body: `{"server":{"oauth":{"web":{"google":{"client_secret":"********"}}}}}`,
+			check: func(t *testing.T, settingsPath string) {
+				oauth := readServerSection(t, settingsPath, "oauth")
+				web, _ := oauth["web"].(map[string]interface{})
+				google, _ := web["google"].(map[string]interface{})
+				if google["client_secret"] != "test-google-secret" || google["client_id"] != "google-client-id" {
+					t.Errorf("oauth.web.google = %v, want stored values kept", google)
+				}
+			},
+		},
+		{
+			name: "partial masked section alongside unrelated update",
+			body: `{"server":{"log_level":"debug","database":{"url":"********"}}}`,
+			check: func(t *testing.T, settingsPath string) {
+				if lv := readServerSection(t, settingsPath, "")["log_level"]; lv != "debug" {
+					t.Errorf("log_level = %v, want debug", lv)
+				}
+				if u := readServerSection(t, settingsPath, "database")["url"]; u != "postgres://user:test-pass@db/scion" {
+					t.Errorf("database.url = %v, want stored value", u)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr, settingsPath := putFileModeServerConfig(t, stored, tc.body)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
+			}
+			tc.check(t, settingsPath)
+			data, err := os.ReadFile(settingsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(data, []byte(maskedValue)) {
+				t.Errorf("masked placeholder written to settings.yaml:\n%s", data)
+			}
+			if tc.getCheck != nil {
+				getRR := httptest.NewRecorder()
+				(&Server{}).handleAdminServerConfig(getRR, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""))
+				if getRR.Code != http.StatusOK {
+					t.Fatalf("GET: %d %s", getRR.Code, getRR.Body.String())
+				}
+				var resp ServerConfigResponse
+				if err := json.Unmarshal(getRR.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("decode GET: %v", err)
+				}
+				tc.getCheck(t, &resp)
+			}
+		})
+	}
+}
+
+// Partial-section masked placeholders are still rejected when any sibling
+// field in the merged block changes or is cleared, when no secret is stored,
+// or when the stored value is itself the placeholder.
+func TestHandlePutServerConfig_PartialSectionMaskedPlaceholderRejectsInvalid(t *testing.T) {
+	noSecretStored := `schema_version: "1"
+server:
+  database:
+    driver: postgres
+`
+	corruptedStored := `schema_version: "1"
+server:
+  database:
+    driver: postgres
+    url: "********"
+`
+	cases := []struct {
+		name    string
+		stored  string
+		body    string
+		wantSub string
+	}{
+		{
+			name:    "sibling changed",
+			stored:  storedServerSettings,
+			body:    `{"server":{"database":{"driver":"sqlite","url":"********"}}}`,
+			wantSub: "other fields of its block changed",
+		},
+		{
+			name:    "sibling cleared with zero value",
+			stored:  storedServerSettings,
+			body:    `{"server":{"database":{"max_open_conns":0,"url":"********"}}}`,
+			wantSub: "other fields of its block changed",
+		},
+		{
+			name:    "sibling cleared with null",
+			stored:  storedServerSettings,
+			body:    `{"server":{"database":{"driver":null,"url":"********"}}}`,
+			wantSub: "other fields of its block changed",
+		},
+		{
+			name:    "sibling secret changed alongside masked secret",
+			stored:  storedServerSettings,
+			body:    `{"server":{"github_app":{"private_key":"********","webhook_secret":"new-webhook"}}}`,
+			wantSub: "other fields of its block changed",
+		},
+		{
+			name:    "sibling secret cleared alongside masked secret",
+			stored:  storedServerSettings,
+			body:    `{"server":{"github_app":{"private_key":"********","webhook_secret":""}}}`,
+			wantSub: "other fields of its block changed",
+		},
+		{
+			name:    "no stored secret",
+			stored:  noSecretStored,
+			body:    `{"server":{"database":{"url":"********"}}}`,
+			wantSub: "no value is stored",
+		},
+		{
+			name:    "stored secret is itself placeholder",
+			stored:  corruptedStored,
+			body:    `{"server":{"database":{"url":"********"}}}`,
+			wantSub: "lost by an earlier save",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr, settingsPath := putFileModeServerConfig(t, tc.stored, tc.body)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("PUT: status %d, want 400: %s", rr.Code, rr.Body.String())
+			}
+			if !strings.Contains(rr.Body.String(), tc.wantSub) {
+				t.Errorf("PUT body %q does not contain %q", rr.Body.String(), tc.wantSub)
+			}
+			data, err := os.ReadFile(settingsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tc.stored {
+				t.Errorf("settings.yaml changed by rejected PUT:\n%s", data)
+			}
+		})
+	}
+}
+
+// restoreMaskedServerSecretsFile fails closed when a request carries a masked
+// placeholder but its raw server object is missing or unreadable.
+func TestRestoreMaskedServerSecretsFile_RejectsUnreadableRawServer(t *testing.T) {
+	stored := &config.V1ServerConfig{Database: &config.V1DatabaseConfig{Driver: "postgres", URL: "real-url"}}
+	for _, rs := range []json.RawMessage{nil, json.RawMessage(``), json.RawMessage(`null`), json.RawMessage(`[]`)} {
+		incoming := &config.V1ServerConfig{Database: &config.V1DatabaseConfig{URL: maskedValue}}
+		if err := restoreMaskedServerSecretsFile(incoming, stored, rs); err == nil {
+			t.Errorf("rawServer %q: got nil, want error", rs)
+		}
+		if incoming.Database.URL != maskedValue {
+			t.Errorf("rawServer %q: secret restored despite error: %q", rs, incoming.Database.URL)
+		}
+	}
+}
+
+// Partial updates to shared_dir_storage and project_storage are validated
+// against the merged result rather than the partial request alone.
+func TestHandlePutServerConfig_PartialStorageValidWhenMerged(t *testing.T) {
+	storedSharedDir := storedServerSettings + `  shared_dir_storage:
+    backend: nfs
+    nfs:
+      mount_root: /mnt/shared
+      shares:
+        - id: s1
+          server: 10.0.0.1
+          export: /export
+`
+	t.Run("shared_dir_storage partial nfs mount_root", func(t *testing.T) {
+		body := `{"server":{"shared_dir_storage":{"nfs":{"mount_root":"/mnt/other"}}}}`
+		rr, settingsPath := putFileModeServerConfig(t, storedSharedDir, body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
+		}
+		sd := readServerSection(t, settingsPath, "shared_dir_storage")
+		if sd["backend"] != "nfs" {
+			t.Errorf("shared_dir_storage.backend = %v, want nfs", sd["backend"])
+		}
+		nfs, _ := sd["nfs"].(map[string]interface{})
+		if nfs["mount_root"] != "/mnt/other" {
+			t.Errorf("shared_dir_storage.nfs.mount_root = %v, want /mnt/other", nfs["mount_root"])
+		}
+		if shares, _ := nfs["shares"].([]interface{}); len(shares) != 1 {
+			t.Errorf("shared_dir_storage.nfs.shares = %v, want 1 kept share", nfs["shares"])
+		}
+	})
+
+	t.Run("shared_dir_storage partial nfs subpath_root", func(t *testing.T) {
+		body := `{"server":{"shared_dir_storage":{"nfs":{"subpath_root":"sub"}}}}`
+		rr, settingsPath := putFileModeServerConfig(t, storedSharedDir, body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
+		}
+		sd := readServerSection(t, settingsPath, "shared_dir_storage")
+		nfs, _ := sd["nfs"].(map[string]interface{})
+		if nfs["subpath_root"] != "sub" || nfs["mount_root"] != "/mnt/shared" {
+			t.Errorf("shared_dir_storage.nfs = %v, want subpath_root=sub and kept mount_root", nfs)
+		}
+	})
+
+	storedProjectStorage := storedServerSettings + `  project_storage:
+    backend: nfs
+    nfs:
+      mount_root: /mnt/project
+      shares:
+        - id: s1
+          server: 10.0.0.1
+          export: /export
+`
+	t.Run("project_storage partial nfs mount_root", func(t *testing.T) {
+		body := `{"server":{"project_storage":{"nfs":{"mount_root":"/mnt/project2"}}}}`
+		rr, settingsPath := putFileModeServerConfig(t, storedProjectStorage, body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
+		}
+		ps := readServerSection(t, settingsPath, "project_storage")
+		if ps["backend"] != "nfs" {
+			t.Errorf("project_storage.backend = %v, want nfs", ps["backend"])
+		}
+		nfs, _ := ps["nfs"].(map[string]interface{})
+		if nfs["mount_root"] != "/mnt/project2" {
+			t.Errorf("project_storage.nfs.mount_root = %v, want /mnt/project2", nfs["mount_root"])
+		}
+	})
+}
+
+// Partial storage updates that leave the merged result invalid are still
+// rejected with 422 without modifying settings.yaml.
+func TestHandlePutServerConfig_PartialStorageInvalidWhenMerged(t *testing.T) {
+	storedSharedDir := storedServerSettings + `  shared_dir_storage:
+    backend: nfs
+    nfs:
+      mount_root: /mnt/shared
+      shares:
+        - id: s1
+          server: 10.0.0.1
+          export: /export
+`
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "invalid subpath_root in partial nfs",
+			body: `{"server":{"shared_dir_storage":{"nfs":{"subpath_root":"/abs"}}}}`,
+		},
+		{
+			name: "clearing required mount_root",
+			body: `{"server":{"shared_dir_storage":{"nfs":{"mount_root":""}}}}`,
+		},
+		{
+			name: "adding conflicting project_storage alongside stored shared_dir_storage",
+			body: `{"server":{"project_storage":{"backend":"local"}}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr, settingsPath := putFileModeServerConfig(t, storedSharedDir, tc.body)
+			if rr.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("PUT: status %d, want 422: %s", rr.Code, rr.Body.String())
+			}
+			settingsErrorEntries(t, rr)
+			data, err := os.ReadFile(settingsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != storedSharedDir {
+				t.Errorf("settings.yaml changed by rejected PUT:\n%s", data)
+			}
+		})
+	}
+}

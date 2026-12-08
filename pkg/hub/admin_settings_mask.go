@@ -207,6 +207,61 @@ func maskSensitiveFields(resp *ServerConfigResponse) {
 // owner would attach one secret to another, and dropping the value would
 // hide that the client's input was not applied.
 func restoreMaskedServerSecrets(incoming, stored *config.V1ServerConfig) error {
+	return restoreMaskedServerSecretsAgainst(incoming, stored, incoming)
+}
+
+// restoreMaskedServerSecretsFile is restoreMaskedServerSecrets for the
+// file-mode PUT path, where server sections are deep-merged into settings.yaml
+// (mergeServerSettings): fields omitted from the request body keep their stored
+// values. Each masked scalar secret in incoming is checked against the block
+// the merge would write (incoming merged onto GET's masked view of stored)
+// rather than the partial request alone, so omitting unchanged sibling fields
+// keeps the stored secret while changing or clearing any sibling field is
+// still rejected with the same block-equality check.
+func restoreMaskedServerSecretsFile(incoming, stored *config.V1ServerConfig, rawServer json.RawMessage) error {
+	if incoming == nil || !hasMaskedServerSecrets(incoming) {
+		return nil
+	}
+	if !isJSONObject(rawServer) {
+		return errServerSectionUnreadable
+	}
+	if stored == nil {
+		stored = &config.V1ServerConfig{}
+	}
+	shown, err := maskedCopy(stored)
+	if err != nil {
+		return err
+	}
+	scratch := map[string]interface{}{}
+	if m, ok := marshalToMap(shown).(map[string]interface{}); ok {
+		scratch["server"] = m
+	}
+	mergeServerSettings(scratch, incoming, rawServer)
+	mergedShown, err := serverConfigFromRaw(scratch)
+	if err != nil {
+		return err
+	}
+	return restoreMaskedServerSecretsAgainst(incoming, stored, mergedShown)
+}
+
+func hasMaskedServerSecrets(s *config.V1ServerConfig) bool {
+	if s == nil {
+		return false
+	}
+	for _, f := range maskedServerFields {
+		if p := f.get(s); p != nil && *p == maskedValue {
+			return true
+		}
+	}
+	for i := range s.NotificationChannels {
+		if channelHasMaskedParam(&s.NotificationChannels[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreMaskedServerSecretsAgainst(incoming, stored, compare *config.V1ServerConfig) error {
 	if incoming == nil {
 		return nil
 	}
@@ -237,7 +292,7 @@ func restoreMaskedServerSecrets(incoming, stored *config.V1ServerConfig) error {
 			return err
 		}
 		// Fail closed: a field without a block cannot prove it is unchanged.
-		if f.block == nil || !jsonEqual(f.block(incoming), f.block(shown)) {
+		if f.block == nil || compare == nil || !jsonEqual(f.block(compare), f.block(shown)) {
 			return fmt.Errorf("%s is the masked placeholder %q but other fields of its block changed; send the real value", f.name, maskedValue)
 		}
 		restores = append(restores, restore{p, *sp})
