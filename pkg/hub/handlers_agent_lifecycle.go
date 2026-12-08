@@ -158,9 +158,11 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			case status.Activity == string(state.ActivityWorking) && status.Message == "Session started":
 				s.agentLifecycleLog.Info("harness ready: SessionStart status received",
 					"agent_id", id, "since_create_ms", time.Since(agent.Created).Milliseconds())
-			case (status.Activity == string(state.ActivityWorking) || status.Activity == string(state.ActivityIdle)) &&
-				(status.Message == "Harness ready" || status.Message == "Harness started"):
-				s.agentLifecycleLog.Info("harness ready: "+status.Message+" status received",
+			case (status.Activity == string(state.ActivityWorking) || status.Activity == string(state.ActivityIdle)) && status.Message == "Harness ready":
+				s.agentLifecycleLog.Info("harness ready: Harness ready status received",
+					"agent_id", id, "since_create_ms", time.Since(agent.Created).Milliseconds())
+			case (status.Activity == string(state.ActivityWorking) || status.Activity == string(state.ActivityIdle)) && status.Message == "Harness started":
+				s.agentLifecycleLog.Info("harness ready: Harness started status received",
 					"agent_id", id, "since_create_ms", time.Since(agent.Created).Milliseconds())
 			}
 		}
