@@ -159,32 +159,84 @@ func TestWriteAndReadProjectID(t *testing.T) {
 	}
 }
 
-// TestReadProjectID_FollowsSymlinkedMarker pins ReadProjectID to following
-// a project-id entry that is a symbolic link: callers such as the broker's
-// project re-link read the recorded ID through the link and then replace the
-// link with a regular file. Only project setup (readProjectIDInDir) refuses
-// a link leading out of the directory.
-func TestReadProjectID_FollowsSymlinkedMarker(t *testing.T) {
-	scionDir := filepath.Join(t.TempDir(), ".scion")
-	if err := os.MkdirAll(scionDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(t.TempDir(), "outside-id")
-	projectID := "550e8400-e29b-41d4-a716-446655440000"
-	if err := os.WriteFile(outside, []byte(projectID+"\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(scionDir, "project-id")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+// TestReadProjectID_RejectsSymlinkAndNonRegular pins ReadProjectID to strict
+// semantics: symlinks on project-id (external or intra-directory) and on .scion
+// itself are refused with scionfs.ErrSymlink, and non-regular project-id
+// entries are refused with scionfs.ErrNotRegular.
+func TestReadProjectID_RejectsSymlinkAndNonRegular(t *testing.T) {
+	const projectID = "550e8400-e29b-41d4-a716-446655440000"
 
-	got, err := ReadProjectID(scionDir)
-	if err != nil || got != projectID {
-		t.Fatalf("ReadProjectID() = %q, %v; want %q, nil", got, err, projectID)
-	}
-	if _, err := readProjectIDInDir(scionDir); err == nil {
-		t.Fatal("readProjectIDInDir() followed a link leading out of the directory; want an error")
-	}
+	t.Run("symlinked project-id outside dir rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside-id")
+		if err := os.WriteFile(outside, []byte(projectID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(scionDir, "project-id")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		got, err := ReadProjectID(scionDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("ReadProjectID() on external symlink = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+		if _, err := readProjectIDInDir(scionDir); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("readProjectIDInDir() err = %v; want scionfs.ErrSymlink", err)
+		}
+	})
+
+	t.Run("symlinked project-id inside dir rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(scionDir, "real-id")
+		if err := os.WriteFile(target, []byte(projectID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real-id", filepath.Join(scionDir, "project-id")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		got, err := ReadProjectID(scionDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("ReadProjectID() on intra-dir symlink = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("symlinked .scion directory rejected", func(t *testing.T) {
+		realDir := filepath.Join(t.TempDir(), "real-scion")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteProjectID(realDir, projectID); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		got, err := ReadProjectID(linkDir)
+		if !errors.Is(err, scionfs.ErrSymlink) || got != "" {
+			t.Fatalf("ReadProjectID() on symlinked .scion = %q, %v; want \"\", scionfs.ErrSymlink", got, err)
+		}
+	})
+
+	t.Run("non-regular project-id rejected", func(t *testing.T) {
+		scionDir := filepath.Join(t.TempDir(), ".scion")
+		if err := os.MkdirAll(filepath.Join(scionDir, "project-id"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := ReadProjectID(scionDir)
+		if !errors.Is(err, scionfs.ErrNotRegular) || got != "" {
+			t.Fatalf("ReadProjectID() on directory project-id = %q, %v; want \"\", scionfs.ErrNotRegular", got, err)
+		}
+	})
 }
 
 // TestWriteProjectID_WritesThroughSymlinkedMarker pins WriteProjectID to

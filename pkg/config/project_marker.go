@@ -17,7 +17,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -151,24 +150,14 @@ const MaxProjectIDFileBytes int64 = 4 << 10
 var ErrProjectIDFileTooLarge = errors.New("project-id file exceeds size limit")
 
 // ReadProjectID reads the project-id file from a git project's .scion
-// directory. A value that does not match the project ID format (see
-// ValidateProjectID) is reported as an error wrapping ErrInvalidProjectID, and
-// a file exceeding MaxProjectIDFileBytes fails closed with
-// ErrProjectIDFileTooLarge. A project-id entry that is a symbolic link is
-// followed; callers that must refuse symlinks and non-regular files use
-// ReadProjectIDStrict instead.
+// directory via ReadProjectIDStrict: it refuses symlinks and Windows reparse
+// points on projectDir or project-id, requires projectDir to be a directory
+// and project-id to be a regular file, enforces MaxProjectIDFileBytes (failing
+// closed with ErrProjectIDFileTooLarge), and validates the trimmed ID with
+// ValidateProjectID (returning an error wrapping ErrInvalidProjectID on
+// mismatch).
 func ReadProjectID(projectDir string) (string, error) {
-	path := filepath.Join(projectDir, projectkeys.ProjectIDFile)
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	data, err := readBoundedProjectID(f, path)
-	if err != nil {
-		return "", err
-	}
-	return checkedProjectID(path, strings.TrimSpace(string(data)))
+	return ReadProjectIDStrict(projectDir)
 }
 
 // ReadProjectIDStrict reads <projectDir>/project-id through scionfs without
@@ -191,6 +180,9 @@ func ReadProjectIDStrict(projectDir string) (string, error) {
 		MaxReadBytes: MaxProjectIDFileBytes,
 	})
 	if err != nil {
+		if sentinel := scionfsSentinel(err); sentinel != nil {
+			return "", &fs.PathError{Op: "open", Path: projectDir, Err: sentinel}
+		}
 		return "", err
 	}
 	defer func() { _ = dir.Close() }()
@@ -205,8 +197,11 @@ func ReadProjectIDStrict(projectDir string) (string, error) {
 			return "", &fs.PathError{
 				Op:   "read",
 				Path: projectkeys.ProjectIDFile,
-				Err:  fmt.Errorf("%w: %s exceeds %d bytes", ErrProjectIDFileTooLarge, filePath, MaxProjectIDFileBytes),
+				Err:  fmt.Errorf("%w: exceeds %d bytes", ErrProjectIDFileTooLarge, MaxProjectIDFileBytes),
 			}
+		}
+		if sentinel := scionfsSentinel(err); sentinel != nil {
+			return "", &fs.PathError{Op: "open", Path: projectkeys.ProjectIDFile, Err: sentinel}
 		}
 		var pe *fs.PathError
 		if errors.As(err, &pe) {
@@ -220,17 +215,24 @@ func ReadProjectIDStrict(projectDir string) (string, error) {
 	return checkedProjectID(filePath, strings.TrimSpace(string(data)))
 }
 
-// readBoundedProjectID reads at most MaxProjectIDFileBytes from f, failing
-// closed with ErrProjectIDFileTooLarge if more bytes are present.
-func readBoundedProjectID(f *os.File, filePath string) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(f, MaxProjectIDFileBytes+1))
-	if err != nil {
-		return nil, err
+// scionfsSentinel returns the matched scionfs sentinel error so *fs.PathError
+// wrappers carry a path-free cause in Err (leaving the path only in Path).
+func scionfsSentinel(err error) error {
+	for _, sentinel := range []error{
+		scionfs.ErrSymlink,
+		scionfs.ErrNotRegular,
+		scionfs.ErrNotDirectory,
+		scionfs.ErrOwnership,
+		scionfs.ErrHardLinked,
+		scionfs.ErrEscape,
+		scionfs.ErrModeTooOpen,
+		scionfs.ErrTooLarge,
+	} {
+		if errors.Is(err, sentinel) {
+			return sentinel
+		}
 	}
-	if int64(len(data)) > MaxProjectIDFileBytes {
-		return nil, fmt.Errorf("%w: %s exceeds %d bytes", ErrProjectIDFileTooLarge, filePath, MaxProjectIDFileBytes)
-	}
-	return data, nil
+	return nil
 }
 
 // readProjectIDInDir is ReadProjectIDStrict for project setup and shared-config

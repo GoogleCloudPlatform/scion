@@ -406,8 +406,8 @@ func TestAlignHubManagedProjectIdentity_FailureLogDescribesErrorWithoutPath(t *t
 
 	out := logs.String()
 	assert.Contains(t, out, "Failed to record hub project ID for hub-managed project")
-	assert.Contains(t, out, "op=read")
-	assert.Contains(t, out, syscall.EISDIR.Error())
+	assert.Contains(t, out, "op=open")
+	assert.Contains(t, out, scionfs.ErrNotRegular.Error())
 	assert.NotContains(t, out, workspace)
 }
 
