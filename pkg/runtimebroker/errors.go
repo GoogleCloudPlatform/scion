@@ -939,7 +939,8 @@ func (s *Server) writeStartContextError(w http.ResponseWriter, err error, op str
 			return http.StatusUnprocessableEntity
 		}
 		if templatecache.IsHubConnectivityError(sce.OriginalErr) {
-			HubUnreachableError(w, sce.OriginalErr.Error())
+			s.logStartContextFailure("buildStartContext failed: hub unreachable", op, startContextDiagnostic(sce), extra)
+			HubUnreachableError(w, "Hub connectivity failed during template or harness-config hydration")
 			return http.StatusServiceUnavailable
 		}
 		s.logStartContextFailure("buildStartContext failed", op, startContextDiagnostic(sce), extra)

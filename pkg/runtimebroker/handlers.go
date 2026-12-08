@@ -1584,7 +1584,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					sce := &startContextError{
 						Status:      http.StatusInternalServerError,
-						Message:     "Failed to hydrate template: " + err.Error(),
+						Message:     "Failed to hydrate template",
 						IsHubError:  true,
 						OriginalErr: err,
 					}
@@ -1782,7 +1782,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			failHydrate := func(what string, err error) {
 				sce := &startContextError{
 					Status:      http.StatusInternalServerError,
-					Message:     "Failed to hydrate " + what + ": " + err.Error(),
+					Message:     "Failed to hydrate " + what,
 					IsHubError:  true,
 					OriginalErr: err,
 				}
@@ -2151,12 +2151,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if ss != nil {
 		ownedAbandon.markWriting()
 		if err := ss.takeName(opts); err != nil {
-			s.agentLifecycleLog.Error("Agent create failed before start",
+			s.agentLifecycleLog.Warn("Agent create failed before start",
 				"agent_id", req.ID, "project_id", req.ProjectID,
-				"name", req.Name, "slug", req.Slug, "error", err)
+				"name", req.Name, "slug", req.Slug, "error", sanitizeFailureCause(err.Error()))
 			span.SetStatus(codes.Error, err.Error())
 			markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
-			RuntimeError(w, "Failed to create agent: "+err.Error())
+			RuntimeError(w, runtimeOpError(opCreateAgent, err).Error())
 			return
 		}
 		// Last check before the start: from bind on, the request ending no

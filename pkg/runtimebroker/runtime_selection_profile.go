@@ -140,8 +140,8 @@ func (s *Server) writeImageProvenanceError(w http.ResponseWriter, err error, op,
 		writeError(w, http.StatusConflict, ErrCodeConflict, "Failed to "+op+": "+me.Error(), nil)
 		return
 	}
-	s.agentLifecycleLog.Error("runtime selection failed", "operation", op, "agent_id", agentID, "error", err)
-	RuntimeError(w, "Failed to "+op+": "+err.Error())
+	s.agentLifecycleLog.Warn("runtime selection failed", "operation", op, "agent_id", agentID, "error", sanitizeFailureCause(err.Error()))
+	RuntimeError(w, runtimeOpError(op, err).Error())
 }
 
 // classificationProfile is runtimeClassificationProfile for

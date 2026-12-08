@@ -396,7 +396,7 @@ func (s *Server) writeCreateRegistrationError(w http.ResponseWriter, span trace.
 			"Failed to create agent: "+err.Error()+" (stopped, deleted, or superseded by a newer start of the same name)", nil)
 	default:
 		markAttemptFailed(http.StatusInternalServerError, "failed to create agent")
-		RuntimeError(w, "Failed to create agent: "+err.Error())
+		RuntimeError(w, runtimeOpError(opCreateAgent, err).Error())
 	}
 }
 
@@ -438,6 +438,6 @@ func (s *Server) writeStartRegistrationError(w http.ResponseWriter, span trace.S
 		writeError(w, http.StatusConflict, api.BrokerErrCodeStartCancelled,
 			"Failed to start agent: "+err.Error()+" (stopped, deleted, or superseded by a newer start of the same name)", nil)
 	default:
-		RuntimeError(w, "Failed to start agent: "+err.Error())
+		RuntimeError(w, runtimeOpError(opStartAgent, err).Error())
 	}
 }
