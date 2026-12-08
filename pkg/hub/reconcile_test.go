@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -34,14 +35,13 @@ import (
 )
 
 // newReconcileServer builds a minimal Server wired only with what reconcileBroker
-// needs, plus overridable executor seams.
-func newReconcileServer(st store.Store, exec func(context.Context, store.BrokerDispatch) (string, error), deliver func(context.Context, *store.Message) error) *Server {
+// needs, plus an overridable executor seam.
+func newReconcileServer(st store.Store, exec func(context.Context, store.BrokerDispatch) (string, error)) *Server {
 	return &Server{
 		store:             st,
 		instanceID:        "hub-" + uuid.NewString()[:8],
 		agentLifecycleLog: slog.Default(),
 		execDispatch:      exec,
-		deliverMsg:        deliver,
 	}
 }
 
@@ -53,8 +53,7 @@ func TestReconcileBroker_DrainsDispatchOnce(t *testing.T) {
 		func(context.Context, store.BrokerDispatch) (string, error) {
 			atomic.AddInt32(&execN, 1)
 			return `{"ok":true}`, nil
-		},
-		func(context.Context, *store.Message) error { return nil })
+		})
 
 	broker := uuid.NewString()
 	d := &store.BrokerDispatch{ID: uuid.NewString(), BrokerID: broker, Op: "start"}
@@ -76,8 +75,7 @@ func TestReconcileBroker_ConcurrentDrainsExecuteOnce(t *testing.T) {
 		func(context.Context, store.BrokerDispatch) (string, error) {
 			atomic.AddInt32(&execN, 1)
 			return "", nil
-		},
-		func(context.Context, *store.Message) error { return nil })
+		})
 
 	broker := uuid.NewString()
 	require.NoError(t, cs.InsertBrokerDispatch(ctx, &store.BrokerDispatch{ID: uuid.NewString(), BrokerID: broker, Op: "start"}))
@@ -97,8 +95,7 @@ func TestReconcileBroker_FailedOpMarkedFailed(t *testing.T) {
 	ctx := context.Background()
 	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
 	s := newReconcileServer(cs,
-		func(context.Context, store.BrokerDispatch) (string, error) { return "", assertErr{} },
-		func(context.Context, *store.Message) error { return nil })
+		func(context.Context, store.BrokerDispatch) (string, error) { return "", assertErr{} })
 
 	broker := uuid.NewString()
 	d := &store.BrokerDispatch{ID: uuid.NewString(), BrokerID: broker, Op: "start"}
@@ -111,32 +108,12 @@ func TestReconcileBroker_FailedOpMarkedFailed(t *testing.T) {
 	assert.Empty(t, pending, "a failed op leaves no pending row (it is marked failed, not retried in-loop)")
 }
 
-func TestReconcileBroker_SkipsPendingMessages(t *testing.T) {
-	ctx := context.Background()
-	client := enttest.NewClient(t)
-	cs := entadapter.NewCompositeStore(client)
-	var deliverN int32
-	s := newReconcileServer(cs,
-		func(context.Context, store.BrokerDispatch) (string, error) { return "", nil },
-		func(context.Context, *store.Message) error { atomic.AddInt32(&deliverN, 1); return nil })
-
-	broker := uuid.NewString()
-	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
-	require.NoError(t, cs.CreateProject(ctx, proj))
-	_, err := client.Agent.Create().
-		SetSlug("a-" + uuid.NewString()[:8]).SetName("a").
-		SetProjectID(uuid.MustParse(proj.ID)).SetRuntimeBrokerID(broker).
-		Save(ctx)
-	require.NoError(t, err)
-
-	s.reconcileBroker(ctx, broker)
-
-	assert.Equal(t, int32(0), atomic.LoadInt32(&deliverN), "reconcileBroker no longer drains pending messages")
-}
-
-// TestDeliverMessage_TunnelsViaDispatcher verifies that deliverMessage resolves
-// the agent from the store and dispatches via the local AgentDispatcher.
-func TestDeliverMessage_TunnelsViaDispatcher(t *testing.T) {
+// TestExecDispatchMessage_ReplaysMessageIDAndEnvelope verifies that
+// execDispatchMessage resolves the agent, attaches args.MessageID to the
+// dispatch context (withDispatchMessageID), and passes the rehydrated
+// StructuredMessage (sender attribution, StoredMessageID, envelope metadata)
+// to DispatchAgentMessage (ptone/scion#7949).
+func TestExecDispatchMessage_ReplaysMessageIDAndEnvelope(t *testing.T) {
 	ctx := context.Background()
 	client := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(client)
@@ -146,44 +123,166 @@ func TestDeliverMessage_TunnelsViaDispatcher(t *testing.T) {
 
 	brokerID := uuid.NewString()
 	agent, err := client.Agent.Create().
-		SetSlug("a-" + uuid.NewString()[:8]).SetName("deliver-test").
+		SetSlug("a-" + uuid.NewString()[:8]).SetName("exec-dispatch-envelope").
 		SetProjectID(uuid.MustParse(proj.ID)).SetRuntimeBrokerID(brokerID).
 		Save(ctx)
 	require.NoError(t, err)
 
-	var dispatched atomic.Int32
-	var lastMsg string
-	fakeDispatcher := &reconcileTestDispatcher{
-		onMessage: func(a *store.Agent, msg string) error {
-			dispatched.Add(1)
-			lastMsg = msg
+	var gotID string
+	var gotSM *messages.StructuredMessage
+	var gotMsg string
+	var gotInterrupt bool
+	srv := &Server{store: cs, instanceID: "hub-test", agentLifecycleLog: slog.Default()}
+	srv.SetDispatcher(&reconcileTestDispatcher{
+		onDispatch: func(ctx context.Context, _ *store.Agent, msg string, interrupt bool, sm *messages.StructuredMessage) error {
+			gotID = dispatchMessageIDFromContext(ctx)
+			gotSM = sm
+			gotMsg = msg
+			gotInterrupt = interrupt
 			return nil
 		},
-	}
+	})
 
-	srv := &Server{
-		store:             cs,
-		instanceID:        "hub-test",
-		agentLifecycleLog: slog.Default(),
-	}
-	srv.SetDispatcher(fakeDispatcher)
-	srv.deliverMsg = srv.deliverMessage
-
-	m := &store.Message{
-		ID:      uuid.NewString(),
-		AgentID: agent.ID.String(),
-		Msg:     "hello from reconcile",
-		Urgent:  true,
-	}
-
-	err = srv.deliverMsg(ctx, m)
+	msgID := uuid.NewString()
+	senderID := uuid.NewString()
+	convID := uuid.NewString()
+	created := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+		MessageID:       msgID,
+		Message:         "re-driven body",
+		Interrupt:       true,
+		StoredMessageID: msgID,
+		StructuredMsg: &messages.StructuredMessage{
+			Version:        messages.Version,
+			Timestamp:      created,
+			Sender:         "agent:original-sender",
+			SenderID:       senderID,
+			Recipient:      "agent:" + agent.Slug,
+			RecipientID:    agent.ID.String(),
+			Msg:            "re-driven body",
+			Type:           messages.TypeInstruction,
+			Urgent:         true,
+			Broadcasted:    true,
+			Channel:        "web",
+			ConversationID: convID,
+		},
+	})
 	require.NoError(t, err)
-	assert.Equal(t, int32(1), dispatched.Load(), "message dispatched once")
-	assert.Equal(t, "hello from reconcile", lastMsg)
+
+	_, err = srv.execDispatchMessage(ctx, store.BrokerDispatch{
+		ID:       uuid.NewString(),
+		BrokerID: brokerID,
+		AgentID:  agent.ID.String(),
+		Op:       brokerDispatchOpMessage,
+		Args:     argsJSON,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, msgID, gotID, "dispatch context must carry args.MessageID")
+	require.NotNil(t, gotSM, "execDispatchMessage must pass the rehydrated StructuredMessage")
+	assert.Equal(t, msgID, gotSM.StoredMessageID)
+	assert.Equal(t, "agent:original-sender", gotSM.Sender)
+	assert.Equal(t, senderID, gotSM.SenderID)
+	assert.Equal(t, "agent:"+agent.Slug, gotSM.Recipient)
+	assert.Equal(t, agent.ID.String(), gotSM.RecipientID)
+	assert.Equal(t, "re-driven body", gotSM.Msg)
+	assert.Equal(t, messages.TypeInstruction, gotSM.Type)
+	assert.True(t, gotSM.Urgent)
+	assert.True(t, gotSM.Broadcasted)
+	assert.Equal(t, "web", gotSM.Channel)
+	assert.Equal(t, convID, gotSM.ConversationID)
+	assert.False(t, gotSM.ConversationAsserted)
+	assert.Equal(t, created, gotSM.Timestamp)
+	assert.Equal(t, "re-driven body", gotMsg)
+	assert.True(t, gotInterrupt)
 }
 
-// TestDeliverMessage_MissingAgent returns an error when the agent doesn't exist.
-func TestDeliverMessage_MissingAgent(t *testing.T) {
+// TestExecDispatchMessage_ConduitRowBindingDedupSeesSameID verifies that
+// repeated execDispatchMessage replays of the same message produce the same
+// broker wire message_id and StructuredMessage.StoredMessageID with preserved
+// sender attribution so Conduit row-binding dedup binds both attempts to the
+// same hub message row (ptone/scion#7949).
+func TestExecDispatchMessage_ConduitRowBindingDedupSeesSameID(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p", Slug: "p-" + uuid.NewString()[:8], OwnerID: uuid.NewString()}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+
+	brokerID := uuid.NewString()
+	agent, err := client.Agent.Create().
+		SetSlug("a-" + uuid.NewString()[:8]).SetName("exec-dispatch-dedup").
+		SetProjectID(uuid.MustParse(proj.ID)).SetRuntimeBrokerID(brokerID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	var wireMessageIDs []string
+	var storedIDs []string
+	var wireSenders []string
+	srv := &Server{store: cs, instanceID: "hub-test", agentLifecycleLog: slog.Default()}
+	srv.SetDispatcher(&reconcileTestDispatcher{
+		onDispatch: func(ctx context.Context, a *store.Agent, msg string, interrupt bool, sm *messages.StructuredMessage) error {
+			raw, err := marshalBrokerMessageRequest(ctx, a.ProjectID, msg, interrupt, sm)
+			if err != nil {
+				return err
+			}
+			var wire struct {
+				MessageID         string                      `json:"message_id"`
+				StructuredMessage *messages.StructuredMessage `json:"structured_message"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				return err
+			}
+			wireMessageIDs = append(wireMessageIDs, wire.MessageID)
+			if sm != nil {
+				storedIDs = append(storedIDs, sm.StoredMessageID)
+			}
+			if wire.StructuredMessage != nil {
+				wireSenders = append(wireSenders, wire.StructuredMessage.Sender)
+			}
+			return nil
+		},
+	})
+
+	msgID := uuid.NewString()
+	argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+		MessageID:       msgID,
+		Message:         "dedup body",
+		StoredMessageID: msgID,
+		StructuredMsg: &messages.StructuredMessage{
+			Version:     messages.Version,
+			Timestamp:   time.Now().UTC().Format(time.RFC3339),
+			Sender:      "user:alice@example.com",
+			SenderID:    uuid.NewString(),
+			Recipient:   "agent:" + agent.Slug,
+			RecipientID: agent.ID.String(),
+			Msg:         "dedup body",
+			Type:        messages.TypeInstruction,
+		},
+	})
+	require.NoError(t, err)
+
+	dispatchRow := store.BrokerDispatch{
+		ID:       uuid.NewString(),
+		BrokerID: brokerID,
+		AgentID:  agent.ID.String(),
+		Op:       brokerDispatchOpMessage,
+		Args:     argsJSON,
+	}
+
+	_, err = srv.execDispatchMessage(ctx, dispatchRow)
+	require.NoError(t, err)
+	_, err = srv.execDispatchMessage(ctx, dispatchRow)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{msgID, msgID}, wireMessageIDs, "wire message_id must match args.MessageID on every replay")
+	require.Equal(t, []string{msgID, msgID}, storedIDs, "StructuredMessage.StoredMessageID must match args.StoredMessageID on every replay")
+	require.Equal(t, []string{"user:alice@example.com", "user:alice@example.com"}, wireSenders, "wire structured_message.sender must be preserved on every replay")
+}
+
+// TestExecDispatchMessage_MissingAgent returns an error when the agent doesn't exist.
+func TestExecDispatchMessage_MissingAgent(t *testing.T) {
 	ctx := context.Background()
 	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
 	srv := &Server{
@@ -191,17 +290,27 @@ func TestDeliverMessage_MissingAgent(t *testing.T) {
 		instanceID:        "hub-test",
 		agentLifecycleLog: slog.Default(),
 	}
-	srv.deliverMsg = srv.deliverMessage
 
-	m := &store.Message{ID: uuid.NewString(), AgentID: uuid.NewString(), Msg: "test"}
-	err := srv.deliverMsg(ctx, m)
+	argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+		MessageID: uuid.NewString(),
+		Message:   "test",
+	})
+	require.NoError(t, err)
+	_, err = srv.execDispatchMessage(ctx, store.BrokerDispatch{
+		ID:       uuid.NewString(),
+		BrokerID: uuid.NewString(),
+		AgentID:  uuid.NewString(),
+		Op:       brokerDispatchOpMessage,
+		Args:     argsJSON,
+	})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "resolve agent")
 }
 
-// reconcileTestDispatcher is a minimal AgentDispatcher for deliverMessage tests.
+// reconcileTestDispatcher is a minimal AgentDispatcher for reconcile tests.
 type reconcileTestDispatcher struct {
-	onMessage func(agent *store.Agent, msg string) error
+	onMessage  func(agent *store.Agent, msg string) error
+	onDispatch func(ctx context.Context, agent *store.Agent, msg string, interrupt bool, sm *messages.StructuredMessage) error
 }
 
 func (d *reconcileTestDispatcher) DispatchAgentCreate(context.Context, *store.Agent) (*CreateDispatchResult, error) {
@@ -227,7 +336,10 @@ func (d *reconcileTestDispatcher) DispatchAgentResetAuth(_ context.Context, _ *s
 func (d *reconcileTestDispatcher) DispatchAgentDelete(_ context.Context, _ *store.Agent, _, _, _ bool, _ time.Time) error {
 	return nil
 }
-func (d *reconcileTestDispatcher) DispatchAgentMessage(_ context.Context, agent *store.Agent, msg string, _ bool, _ *messages.StructuredMessage) error {
+func (d *reconcileTestDispatcher) DispatchAgentMessage(ctx context.Context, agent *store.Agent, msg string, interrupt bool, sm *messages.StructuredMessage) error {
+	if d.onDispatch != nil {
+		return d.onDispatch(ctx, agent, msg, interrupt, sm)
+	}
 	if d.onMessage != nil {
 		return d.onMessage(agent, msg)
 	}

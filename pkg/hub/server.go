@@ -2717,10 +2717,9 @@ type Server struct {
 	// initiator credential kind in the delegation-adoption admin gate.
 	// Tests use it to check the request credential kind on its own.
 	delegationAdoptionInitiatorKindHook func(identity Identity, kind CredentialKind) string
-	// reconcile op executors (seams): default to executeDispatch/deliverMessage;
+	// reconcile op executor (seam): defaults to executeDispatch;
 	// Phase 3/4 supply the real local-tunnel ops; tests override for exactly-once.
 	execDispatch      func(ctx context.Context, d store.BrokerDispatch) (string, error)
-	deliverMsg        func(ctx context.Context, m *store.Message) error
 	reconcileMu       sync.Mutex
 	reconcileRunning  map[string]bool          // brokerID -> async drain goroutine active
 	reconcilePending  map[string]bool          // brokerID -> re-drain requested while active
@@ -4307,9 +4306,8 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	}
 
 	// Initialize audit logger (used by broker auth and invite system)
-	// Default reconcile-drain op executors (Phase 3/4 supply the real local ops).
+	// Default reconcile-drain op executor (Phase 3/4 supply the real local ops).
 	srv.execDispatch = srv.executeDispatch
-	srv.deliverMsg = srv.deliverMessage
 
 	srv.auditLogger = NewLogAuditLogger("[Hub Audit]", cfg.Debug)
 

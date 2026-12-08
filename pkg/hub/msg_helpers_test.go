@@ -166,11 +166,6 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "agent_create_headless.go", function: "createAgentHeadless", symbol: "DispatchAgentCreateWithGather",
 		class: "guarded", reason: "dispatchAgentAction.Authorize runs authorizeDispatchAgentFire before createAgentHeadless"},
 
-	// reconcile.go: deliverMessage — dead code. The seam is assigned but
-	// never invoked in production.
-	{file: "reconcile.go", function: "deliverMessage", symbol: "dispatchMarkedAgentMessage",
-		class: "exempt", reason: "dead code: seam assigned at server.go but never invoked (F-RS6-18)"},
-
 	// reconcile.go: execDispatchStart — durable-intent replay. Replays
 	// a previously authorized dispatch.
 	{file: "reconcile.go", function: "execDispatchStart", symbol: "DispatchAgentStart",

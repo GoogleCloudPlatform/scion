@@ -46,7 +46,6 @@ func newLifecycleTestServer(t *testing.T) (*Server, *lifecycleTestDispatcher, st
 	}
 	srv.SetDispatcher(disp)
 	srv.execDispatch = srv.executeDispatch
-	srv.deliverMsg = srv.deliverMessage
 	return srv, disp, cs
 }
 

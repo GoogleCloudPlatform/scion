@@ -1969,12 +1969,19 @@ func TestIdleSuspend_SettingsToggleDuringClaimAndStaleReplica(t *testing.T) {
 		srvA.config.AutoSuspendIdle = false
 		srvA.mu.Unlock()
 
-		// Non-auto-wake delivery (reconcile.deliverMessage) must honour the active
+		// Non-auto-wake delivery (reconcile.execDispatchMessage) must honour the active
 		// claim and refuse rather than dispatching into the dying container.
-		err = srvA.deliverMessage(ctx, &store.Message{
-			ID:      uuid.NewString(),
-			AgentID: target.ID,
-			Msg:     "reconcile-during-toggled-off-claim",
+		reconcileArgs, err := MarshalDispatchArgs(&MessageDispatchArgs{
+			MessageID: uuid.NewString(),
+			Message:   "reconcile-during-toggled-off-claim",
+		})
+		require.NoError(t, err)
+		_, err = srvA.execDispatchMessage(ctx, store.BrokerDispatch{
+			ID:       uuid.NewString(),
+			BrokerID: target.RuntimeBrokerID,
+			AgentID:  target.ID,
+			Op:       brokerDispatchOpMessage,
+			Args:     reconcileArgs,
 		})
 		require.Error(t, err)
 		assert.Empty(t, disp.deliveredMessages(), "must never dispatch into dying container")

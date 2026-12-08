@@ -110,7 +110,6 @@ func newCrossNodeLandingServer(t *testing.T, srv *Server, s store.Store) (*landi
 	ownerDisp := &landingOwnerDispatcher{bus: bus}
 	owner.SetDispatcher(ownerDisp)
 	owner.execDispatch = owner.executeDispatch
-	owner.deliverMsg = owner.deliverMessage
 
 	requester := NewHTTPAgentDispatcherWithClient(s, &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}, false, slog.Default())
 	requester.SetTokenGenerator(staticTokenGenerator{token: "test-token"})

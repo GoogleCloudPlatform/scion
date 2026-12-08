@@ -875,7 +875,6 @@ func TestFlatStart_RefusalIsTerminalForIntent(t *testing.T) {
 		owner := &Server{store: f.s, instanceID: "hub-owner-" + t.Name(), agentLifecycleLog: slog.Default(), events: events}
 		owner.SetDispatcher(ownerDisp)
 		owner.execDispatch = owner.executeDispatch
-		owner.deliverMsg = owner.deliverMessage
 
 		requester := NewHTTPAgentDispatcherWithClient(f.s, &deferredTestClient{localBroker: "some-other-broker"}, false, slog.Default())
 		requester.SetCrossNodeDeps(events, ownerSignalBus{owner: owner})

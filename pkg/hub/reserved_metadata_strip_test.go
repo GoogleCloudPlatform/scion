@@ -45,7 +45,6 @@ var stripExemptions = map[stripSiteKey]string{
 	{"notifications.go", "dispatchToAgent"}:                       "hub-built notification fan-out; no client metadata",
 	{"action_message.go", "deliverMessageAction"}:                 "deferred message action; messages.NewSystemMessage carries no client metadata",
 	{"message_hold_redrive.go", "dispatchClaimedHeldMessage"}:     "re-drives stored row via storedMessageDispatch, which rebuilds StructuredMessage from store.Message columns only and carries no client metadata",
-	{"reconcile.go", "deliverMessage"}:                            "dead code: assigned at server.go but never invoked in production (msg_containment_callsite_test.go)",
 	{"reconcile.go", "execDispatchMessage"}:                       "durable-intent replay of a message already stripped by the originating hub's send path before DispatchAgentMessage (ptone/scion#9944)",
 	{"notification_sweep.go", "retryDispatch"}:                    "hub-built notification fan-out retry; no client metadata",
 	{"agent_dm_operation.go", "agentDMAutoWakeItem"}:              "dispatches the message ExecuteAgentDM already stripped (step 7b) before queuing it behind the auto-wake",

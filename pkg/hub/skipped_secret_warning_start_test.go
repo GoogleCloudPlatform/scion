@@ -544,7 +544,6 @@ func newSWCrossNode(t *testing.T, f *swFixture) *swCrossNode {
 	od.SetSecretBackend(c.ownerFB)
 	owner.SetDispatcher(&swOwnerNode{HTTPAgentDispatcher: od, s: f.store, bus: bus, t: t})
 	owner.execDispatch = owner.executeDispatch
-	owner.deliverMsg = owner.deliverMessage
 
 	rd := NewHTTPAgentDispatcherWithClient(f.store, &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}, false, c.reqLog.logger())
 	rd.SetAuthzService(f.authz)
