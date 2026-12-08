@@ -22,8 +22,8 @@ exposed (see Full apps: scion tunnel).
 
 ## Steps
 
-1. Run the service on `127.0.0.1` on a free port (1024 or above; 9810 and
-   18380 cannot be exposed). Only loopback services can be exposed.
+1. Run the service on `127.0.0.1` on a free port (1024 or above; 9810, 18380,
+   and 18381 cannot be exposed). Only loopback services can be exposed.
 2. Run: `scion expose <port> --label "<what it is>"`
 3. Check it works the way the person will use it (see What the proxy
    carries; for pages, references/web-apps.md).

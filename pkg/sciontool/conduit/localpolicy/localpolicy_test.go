@@ -20,18 +20,18 @@ import (
 
 // TestReservedPortsList pins the deny-list contents (design §3.8).
 func TestReservedPortsList(t *testing.T) {
-	for _, p := range []int{9810, 18380} {
+	for _, p := range []int{9810, 18380, 18381} {
 		if !IsReservedPort(p) {
 			t.Errorf("port %d must be reserved", p)
 		}
 	}
-	for _, p := range []int{0, 22, 80, 8080, 9811, 18381, 65535} {
+	for _, p := range []int{0, 22, 80, 8080, 9811, 18382, 65535} {
 		if IsReservedPort(p) {
 			t.Errorf("port %d must not be reserved", p)
 		}
 	}
-	if len(ReservedPorts) != 2 {
-		t.Errorf("ReservedPorts = %v, want exactly 9810 and 18380", ReservedPorts)
+	if len(ReservedPorts) != 3 {
+		t.Errorf("ReservedPorts = %v, want exactly 9810, 18380, and 18381", ReservedPorts)
 	}
 }
 

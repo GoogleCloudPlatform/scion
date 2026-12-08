@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/autoexpose"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit/localpolicy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,8 +38,15 @@ func TestDeniedExposedPorts_MatchesAutoexposeDefault(t *testing.T) {
 	deduped := slices.Compact(slices.Clone(autoexposePorts))
 	assert.Equal(t, deduped, autoexposePorts, "autoexpose.DefaultDeniedPorts must not contain duplicate ports")
 
+	localPolicyPorts := slices.Clone(localpolicy.ReservedPorts)
+	slices.Sort(localPolicyPorts)
+	dedupedLocal := slices.Compact(slices.Clone(localPolicyPorts))
+	assert.Equal(t, dedupedLocal, localPolicyPorts, "localpolicy.ReservedPorts must not contain duplicate ports")
+
 	assert.Equal(t, hubPorts, autoexposePorts,
 		"hub deniedExposedPorts and autoexpose.DefaultDeniedPorts must contain the exact same ports")
+	assert.Equal(t, hubPorts, localPolicyPorts,
+		"hub deniedExposedPorts and localpolicy.ReservedPorts must contain the exact same ports")
 	assert.Contains(t, hubPorts, 18381, "startup listener port 18381 must be denied")
 }
 

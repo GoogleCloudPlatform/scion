@@ -35,8 +35,8 @@ import (
 
 // ReservedPorts are never a TCP stream target, whatever the grant says.
 // It is the deny-list shared with the SSH server's direct-tcpip channels
-// (localpolicy.ReservedPorts): the hub API (9810) and the metadata server
-// (18380).
+// (localpolicy.ReservedPorts): the hub API (9810), the metadata server
+// (18380), and the startup listener (18381).
 var ReservedPorts = localpolicy.ReservedPorts
 
 // loopbackHost is the logical loopback target a TCP grant names (design

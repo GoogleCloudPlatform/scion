@@ -205,8 +205,8 @@ type ServerConfig struct {
 
 	// ConduitTCPAllowedPorts is the operator allow-list of agent-local
 	// loopback ports a Conduit tcp stream grant may target in addition to
-	// the agent's exposed ports. The reserved ports (9810, 18380) are always
-	// refused. Only used behind the hub.conduit experiment.
+	// the agent's exposed ports. The reserved ports (9810, 18380, 18381) are
+	// always refused. Only used behind the hub.conduit experiment.
 	ConduitTCPAllowedPorts []int
 	// ConduitPolicy is server.hub.conduit.disable_ssh, deny_ports and
 	// disable_ssh_socket_forwarding, also sent to agents.
