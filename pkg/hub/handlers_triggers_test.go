@@ -2965,6 +2965,10 @@ func TestTriggersAuthoring_CorruptStoredMatchRulesFailsClosed(t *testing.T) {
 		e1 := elems[0].(map[string]any)
 		assert.Equal(t, float64(1), e1["element"])
 		assert.Equal(t, "corrupt_storage", e1["category"])
+		assert.NotContains(t, eb.Details, "line", "corrupt_storage details must omit placeholder line (ptone/scion#11120)")
+		assert.NotContains(t, eb.Details, "column", "corrupt_storage details must omit placeholder column (ptone/scion#11120)")
+		assert.NotContains(t, e1, "line", "corrupt_storage element must omit placeholder line (ptone/scion#11120)")
+		assert.NotContains(t, e1, "column", "corrupt_storage element must omit placeholder column (ptone/scion#11120)")
 	}
 
 	// 2. Dispatch-relevant PATCHes without replacing match.rules are refused 400 invalid_rule.
@@ -3005,6 +3009,31 @@ func TestTriggersAuthoring_CorruptStoredMatchRulesFailsClosed(t *testing.T) {
 
 	resumeOKRec := f.doTrigger(t, f.ownerAuth, created.ID+"/resume", http.MethodPost, nil)
 	require.Equal(t, http.StatusOK, resumeOKRec.Code, resumeOKRec.Body.String())
+}
+
+// TestWriteCorruptTriggerMatchRulesError_OmitsPositionKeys verifies ptone/scion#11120:
+// storage-corruption match-rules errors must not emit placeholder line/column
+// position keys in details or details.elements[0].
+func TestWriteCorruptTriggerMatchRulesError_OmitsPositionKeys(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeCorruptTriggerMatchRulesError(rec)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	eb := decodeTriggerRuleError(t, rec)
+	assert.Equal(t, ErrCodeInvalidRule, eb.Code)
+	assert.Equal(t, "corrupt_storage", eb.Details["category"])
+	assert.NotContains(t, eb.Details, "line")
+	assert.NotContains(t, eb.Details, "column")
+
+	elems, ok := eb.Details["elements"].([]any)
+	require.True(t, ok)
+	require.Len(t, elems, 1)
+	e1, ok := elems[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, float64(1), e1["element"])
+	assert.Equal(t, "corrupt_storage", e1["category"])
+	assert.NotContains(t, e1, "line")
+	assert.NotContains(t, e1, "column")
 }
 
 func TestTriggersAuthoring_ScalarMatchColumnsNeverWrittenNonEmptyGuard(t *testing.T) {

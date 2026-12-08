@@ -1321,6 +1321,118 @@ func TestFromMessage_BridgeOriginRequiresNonNativeSurface(t *testing.T) {
 	assert.NotEqual(t, rulefacts.OriginBridge, got.Message.Origin)
 }
 
+// TestFromMessage_BridgeOriginRequiresUserPrincipal verifies ptone/scion#11120:
+// deriveOrigin MUST require a user:-prefixed sender principal (with consistent
+// SenderEnd when supplied) IN ADDITION to IsBridgeSender and a non-native
+// surface before yielding OriginBridge. Non-user principals fall through to
+// their normal origin (or fail closed if unrecognised).
+func TestFromMessage_BridgeOriginRequiresUserPrincipal(t *testing.T) {
+	slackConv := &rulefacts.ConversationInfo{Kind: "group", ID: "c-slack", Surface: "slack"}
+	deliv := rulefacts.DeliveryInfo{Surface: "group_post", Via: "explicit"}
+	userEnd := &rulefacts.End{Kind: rulefacts.EndKindUser, ID: "user-uuid-1"}
+	agentEndVal := rulefacts.EndFromAgentWithLookup(rulefacts.AgentInput{
+		ID:        "agent-uuid-1",
+		Slug:      "worker",
+		Name:      "worker",
+		ProjectID: "proj-1",
+	}, nil, nil)
+	agentEnd := &agentEndVal
+
+	t.Run("user_principal_with_bridge_flag_yields_bridge", func(t *testing.T) {
+		got, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			Type:           messages.TypeChat,
+			Sender:         "user:alice",
+			SenderID:       "user-uuid-1",
+			SenderEnd:      userEnd,
+			Recipient:      "agent:dev",
+			Body:           "hello from slack",
+			BodySource:     rulefacts.BodySourceEvaluatedInput,
+			IsBridgeSender: true,
+		}, slackConv, deliv)
+		require.NoError(t, err)
+		assert.Equal(t, rulefacts.OriginBridge, got.Message.Origin)
+	})
+
+	t.Run("agent_principal_with_bridge_flag_stays_agent", func(t *testing.T) {
+		got, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			Type:           messages.TypeChat,
+			Sender:         "agent:worker",
+			SenderID:       "agent-uuid-1",
+			SenderEnd:      agentEnd,
+			Recipient:      "agent:dev",
+			Body:           "agent msg on slack surface",
+			BodySource:     rulefacts.BodySourceEvaluatedInput,
+			IsBridgeSender: true,
+		}, slackConv, deliv)
+		require.NoError(t, err)
+		assert.Equal(t, rulefacts.OriginAgent, got.Message.Origin)
+		assert.NotEqual(t, rulefacts.OriginBridge, got.Message.Origin)
+	})
+
+	t.Run("system_prefixed_principal_with_bridge_flag_stays_system", func(t *testing.T) {
+		got, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			Type:           messages.TypeSystem,
+			Sender:         "system:hub",
+			SenderID:       "sys-1",
+			Recipient:      "agent:dev",
+			Body:           "system msg on slack surface",
+			BodySource:     rulefacts.BodySourceEvaluatedInput,
+			Metadata:       map[string]string{"system_category": messages.SystemCategoryPortForward},
+			IsBridgeSender: true,
+		}, slackConv, deliv)
+		require.NoError(t, err)
+		assert.Equal(t, rulefacts.OriginSystem, got.Message.Origin)
+		assert.NotEqual(t, rulefacts.OriginBridge, got.Message.Origin)
+	})
+
+	t.Run("bare_system_notice_with_bridge_flag_stays_system", func(t *testing.T) {
+		got, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			Type:           messages.TypeSystem,
+			Sender:         "system",
+			SenderID:       "",
+			Recipient:      "agent:dev",
+			Body:           "delivery notice",
+			BodySource:     rulefacts.BodySourceEvaluatedInput,
+			Metadata:       map[string]string{"system_category": messages.SystemCategoryPortForward},
+			IsBridgeSender: true,
+		}, slackConv, deliv)
+		require.NoError(t, err)
+		assert.Equal(t, rulefacts.OriginSystem, got.Message.Origin)
+		assert.NotEqual(t, rulefacts.OriginBridge, got.Message.Origin)
+	})
+
+	t.Run("user_prefix_with_disagreeing_sender_end_fails_closed", func(t *testing.T) {
+		_, err := rulefacts.FromMessage(rulefacts.MessageInput{
+			Type:           messages.TypeChat,
+			Sender:         "user:alice",
+			SenderID:       "user-uuid-1",
+			SenderEnd:      agentEnd,
+			Recipient:      "agent:dev",
+			Body:           "mismatched sender end",
+			BodySource:     rulefacts.BodySourceEvaluatedInput,
+			IsBridgeSender: true,
+		}, slackConv, deliv)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disagrees with SenderEnd.Kind")
+	})
+
+	for _, badSender := range []string{"bot:relay", "bridge:slack-1", "USER:alice", ""} {
+		t.Run("unrecognised_principal_"+badSender+"_fails_closed", func(t *testing.T) {
+			_, err := rulefacts.FromMessage(rulefacts.MessageInput{
+				Type:           messages.TypeChat,
+				Sender:         badSender,
+				SenderID:       "ext-1",
+				Recipient:      "agent:dev",
+				Body:           "unrecognised sender",
+				BodySource:     rulefacts.BodySourceEvaluatedInput,
+				IsBridgeSender: true,
+			}, slackConv, deliv)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unrecognised sender")
+		})
+	}
+}
+
 // TestFromMessage_SchedulerCategoryGuardParity verifies O-3 (kills mutant M15):
 // Sender="scheduler", SenderID="SCHEDULER", Type="system", category="port-forward"
 // with a schedule.fired EventJSON must NOT satisfy the hub-minted scheduler guard:

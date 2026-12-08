@@ -62,6 +62,7 @@ type messageAuthorized struct {
 	autoWake     bool
 	wake         bool
 	SelfDelivery bool
+	Delegated    bool
 	offlineStart bool
 	dispatchAuth *dispatchAgentAuthorized
 }
@@ -402,6 +403,7 @@ func (a *messageAction) Authorize(
 		// Scheduled self-delivery: classification exposed for R4; no policy
 		// gate exists to skip on this path.
 		SelfDelivery: scheduledMessageSelfDelivery(auth, identity, agent),
+		Delegated:    identity != nil && isDelegatedAgentIdentity(identity),
 	}, nil, nil
 }
 
@@ -776,10 +778,11 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		renderMessageID = storeMsg.ID
 		renderCreatedAt = storeMsg.CreatedAt
 		dispatchCtx = withDispatchMessageID(retryCtx, storeMsg.ID)
-		// R4-2 (arch-go-v1 pin (a)): pre-wired no-op while scheduled messages
-		// carry ConversationID == "". ma.SelfDelivery MUST remain on the
-		// delivery unit if scheduled messages ever gain a conversation so #9950
-		// self-delivery filtering stays enforced before any store read.
+		// R4-2 (arch-go-v1 pin (a)) + ptone/scion#11120: pre-wired no-op while
+		// scheduled messages carry ConversationID == "". Both ma.SelfDelivery
+		// and ma.Delegated MUST remain on the delivery unit if scheduled
+		// messages ever gain a conversation and emit, so #9950 self-delivery
+		// filtering (and Delivery.Delegated) stay accurate before any store read.
 		if req.Authority.DefinitionKind == hubfire.DefinitionKindSchedule {
 			senderKind := auth.PrincipalKind
 			if senderKind != "user" && senderKind != "agent" {
@@ -798,6 +801,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 				RecipientKind:  "agent",
 				RecipientID:    agent.ID,
 				RecipientAgent: agent,
+				Delegated:      ma.Delegated,
 				SelfDelivery:   ma.SelfDelivery,
 			})
 		}

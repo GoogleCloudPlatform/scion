@@ -630,9 +630,6 @@ func deriveOrigin(in MessageInput, convSurface string, isHubTrigger, isHubSchedu
 	if isHubScheduler {
 		return OriginScheduler, nil
 	}
-	if in.IsBridgeSender && convSurface != "" && convSurface != "native" {
-		return OriginBridge, nil
-	}
 	// Real hub delivery/artifact notices (messages.NewSystemMessage("system", ...))
 	// carry bare Sender="system", empty SenderID, and Type="system". Narrowly admit
 	// that exact tuple; any other bare "system" shape fails closed below.
@@ -643,6 +640,12 @@ func deriveOrigin(in MessageInput, convSurface string, isHubTrigger, isHubSchedu
 	case strings.HasPrefix(in.Sender, "user:"):
 		if in.SenderEnd != nil && in.SenderEnd.Kind != EndKindUser {
 			return "", fmt.Errorf("rulefacts: sender prefix \"user:\" disagrees with SenderEnd.Kind %q", in.SenderEnd.Kind)
+		}
+		// Bridge origin requires a user:-prefixed sender principal in addition to
+		// hub-verified IsBridgeSender and a non-native conversation surface
+		// (ptone/scion#11120; mirrors hub adapter SenderKind=="user" gate).
+		if in.IsBridgeSender && convSurface != "" && convSurface != "native" {
+			return OriginBridge, nil
 		}
 		return OriginUser, nil
 	case strings.HasPrefix(in.Sender, "agent:"):
