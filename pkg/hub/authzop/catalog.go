@@ -69,8 +69,8 @@ type MutationExemption struct {
 // and requires each to be classified.
 //
 // Scanner boundary: the scanner walks all .go files (excluding _test.go)
-// under pkg/hub/ and pkg/store/ recursively. Methods in extras/, pkg/ent/,
-// and pkg/k8s/ are outside the trust boundary.
+// under pkg/hub/, pkg/store/, and pkg/secret/ recursively. Methods in
+// extras/, pkg/ent/, and pkg/k8s/ are outside the trust boundary.
 var SecurityMutationSymbols = map[string]string{
 	// Authority mutations — role bindings
 	"CreateRoleBinding":              "grant-authority",
@@ -183,6 +183,10 @@ var SecurityMutationSymbols = map[string]string{
 	"DeleteSecret":               "delete-resource",
 	"DeleteSecretsByScope":       "delete-resource",
 	"GetSecretValue":             "read-secret",
+	// DecodeStoredValue decodes an at-rest secret payload read from the Hub
+	// database (used by LocalBackend and secret-backend migration,
+	// ptone/scion#7693).
+	"DecodeStoredValue": "read-secret",
 	// Secret encryption (ptone/scion#1530 §6): the privileged payload
 	// scan, ciphertext-only replacement, policy transitions and
 	// migration records.
@@ -1029,6 +1033,28 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/store/storetest/domains_user_deletion.go", Function: "UserDeletionConformance", Symbol: "RevokeUserAccessTokensForUserProject", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Store test fixture: project leave token revocation conformance", Scope: "pkg/store/storetest"}},
 	{File: "pkg/store/storetest/domains_user_deletion.go", Function: "UserDeletionConformance", Symbol: "RevokeUserAccessTokensForUserProject", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Store test fixture: project leave token revocation conformance, a second call revokes nothing", Scope: "pkg/store/storetest"}},
 	{File: "pkg/store/storetest/domains_user_deletion.go", Function: "UserDeletionConformance", Symbol: "RevokeUserAccessTokensForUserProject", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Store test fixture: project leave token revocation conformance, a revocation rolls back with its transaction", Scope: "pkg/store/storetest"}},
+
+	// -----------------------------------------------------------------------
+	// pkg/secret/ — secret backend implementations and migration (ptone/scion#7693)
+	// -----------------------------------------------------------------------
+	{File: "pkg/secret/gcpbackend.go", Function: "storeRefMetadata", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend stores secret metadata and Secret Manager reference after writing the value; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/gcpbackend.go", Function: "ensureSecretAndAddVersion", Symbol: "CreateSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend creates the GCP Secret Manager secret container before adding a version; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/gcpbackend.go", Function: "Delete", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.Delete removes the hub-prefixed GCP Secret Manager secret; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/gcpbackend.go", Function: "Delete", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.Delete removes any legacy-named GCP Secret Manager secret; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/gcpbackend.go", Function: "Delete", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.Delete removes the Hub database secret metadata row; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/gcpbackend.go", Function: "DeleteLegacySecretName", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.DeleteLegacySecretName removes a superseded legacy GCP Secret Manager secret name during hub-admin name migration", Scope: "pkg/secret"}},
+	{File: "pkg/secret/localbackend.go", Function: "Set", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: LocalBackend.Set persists the encrypted secret row; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/localbackend.go", Function: "Delete", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: LocalBackend.Delete removes the secret row; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/localbackend.go", Function: "Resolve", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: LocalBackend.Resolve reads owner-scope stored secret values after caller UserScopeCheck and scope-shadowing checks", Scope: "pkg/secret"}},
+	{File: "pkg/secret/localbackend.go", Function: "Resolve", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: LocalBackend.Resolve reads progeny-scope stored secret values after caller AuthzCheck and scope-shadowing checks", Scope: "pkg/secret"}},
+	{File: "pkg/secret/localbackend.go", Function: "decryptPayload", Symbol: "DecodeStoredValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: LocalBackend.decryptPayload decodes a stored secret payload with reference-only handling; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/localbackend.go", Function: "decryptRawValue", Symbol: "DecodeStoredValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: LocalBackend.decryptRawValue decodes a raw stored secret payload; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/migrate.go", Function: "migrateRowLocked", Symbol: "DecodeStoredValue", OperationID: "hub.maintenance.execute"},
+	{File: "pkg/secret/pending.go", Function: "HoldPending", Symbol: "CreateSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.HoldPending creates a pending secret container in GCP Secret Manager; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/pending.go", Function: "HoldPending", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.HoldPending deletes the empty GCP Secret Manager container on version-write rollback", Scope: "pkg/secret"}},
+	{File: "pkg/secret/pending.go", Function: "DropPending", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.DropPending deletes a pending secret container from GCP Secret Manager; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/smclient.go", Function: "CreateSecret", Symbol: "CreateSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.CreateSecret thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
+	{File: "pkg/secret/smclient.go", Function: "DeleteSecret", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.DeleteSecret thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
 }
 
 // concatOperations joins the per-area operation lists into one catalog.
