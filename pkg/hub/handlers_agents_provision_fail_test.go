@@ -378,6 +378,40 @@ func TestWorkspaceSyncToFinalize_RelaysSkillResolutionError(t *testing.T) {
 	assert.Equal(t, "30", rec.Header().Get("Retry-After"))
 }
 
+type provisionReplayBrokerFixture struct {
+	srv      *Server
+	store    store.Store
+	project  *store.Project
+	brokerID string
+	gen      *fakeMintingTokenGenerator
+	logs     *levelCapturingHandler
+
+	mu        sync.Mutex
+	calls     int
+	reqIDs    []string
+	sawDelete bool
+}
+
+func (f *provisionReplayBrokerFixture) createCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *provisionReplayBrokerFixture) requestIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.reqIDs))
+	copy(out, f.reqIDs)
+	return out
+}
+
+func (f *provisionReplayBrokerFixture) deleteSeen() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sawDelete
+}
+
 // TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting verifies that
 // when a provision-only create fails on the replay request after the broker
 // reported its env needs (e.g. a transport drop or broker 500), the create
@@ -386,22 +420,16 @@ func TestWorkspaceSyncToFinalize_RelaysSkillResolutionError(t *testing.T) {
 // (ptone/scion#6096). A first-pass transport failure still answers 201 with a
 // warning.
 func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T) {
-	setupFakeBroker := func(t *testing.T, onCreate func(call int, w http.ResponseWriter, r *http.Request, req RemoteCreateAgentRequest)) (*Server, store.Store, *store.Project, *string, *int, *[]string, *bool, *fakeMintingTokenGenerator, *levelCapturingHandler) {
+	setupFakeBroker := func(t *testing.T, onCreate func(call int, w http.ResponseWriter, r *http.Request, req RemoteCreateAgentRequest)) *provisionReplayBrokerFixture {
 		t.Helper()
 		ctx := context.Background()
 
-		var (
-			mu          sync.Mutex
-			createCalls int
-			requestIDs  []string
-			deleteSeen  bool
-			brokerID    string
-		)
+		f := &provisionReplayBrokerFixture{}
 		fakeBroker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/agents/") {
-				mu.Lock()
-				deleteSeen = true
-				mu.Unlock()
+				f.mu.Lock()
+				f.sawDelete = true
+				f.mu.Unlock()
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -411,11 +439,11 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
-				mu.Lock()
-				createCalls++
-				call := createCalls
-				requestIDs = append(requestIDs, req.RequestID)
-				mu.Unlock()
+				f.mu.Lock()
+				f.calls++
+				call := f.calls
+				f.reqIDs = append(f.reqIDs, req.RequestID)
+				f.mu.Unlock()
 				onCreate(call, w, r, req)
 				return
 			}
@@ -425,7 +453,7 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 
 		srv, s := testServer(t)
 		project := setupCreateAgentProject(t, s)
-		brokerID = project.DefaultRuntimeBrokerID
+		brokerID := project.DefaultRuntimeBrokerID
 
 		broker, err := s.GetRuntimeBroker(ctx, brokerID)
 		require.NoError(t, err)
@@ -450,7 +478,13 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 		logs := &levelCapturingHandler{}
 		srv.agentLifecycleLog = slog.New(logs)
 
-		return srv, s, project, &brokerID, &createCalls, &requestIDs, &deleteSeen, gen, logs
+		f.srv = srv
+		f.store = s
+		f.project = project
+		f.brokerID = brokerID
+		f.gen = gen
+		f.logs = logs
+		return f
 	}
 
 	hijackClose := func(w http.ResponseWriter) {
@@ -467,7 +501,7 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 	}
 
 	t.Run("replay transport failure fails create and rolls back", func(t *testing.T) {
-		srv, s, project, brokerID, createCalls, requestIDs, deleteSeen, gen, logs := setupFakeBroker(t, func(call int, w http.ResponseWriter, _ *http.Request, req RemoteCreateAgentRequest) {
+		f := setupFakeBroker(t, func(call int, w http.ResponseWriter, _ *http.Request, req RemoteCreateAgentRequest) {
 			if call == 1 {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusAccepted)
@@ -480,9 +514,9 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 			hijackClose(w)
 		})
 
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
 			Name:          "replay-transport-fail",
-			ProjectID:     project.ID,
+			ProjectID:     f.project.ID,
 			ProvisionOnly: true,
 		})
 
@@ -492,44 +526,45 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 		assert.Equal(t, ErrCodeRuntimeError, errResp.Error.Code)
 		assert.NotEmpty(t, errResp.Error.Message)
 
-		assert.Equal(t, 2, *createCalls, "pass 1 (needs) + pass 2 (replay) must both reach broker")
-		require.Len(t, *requestIDs, 2)
-		assert.NotEqual(t, (*requestIDs)[0], (*requestIDs)[1], "replay must use a fresh RequestID")
-		assert.True(t, *deleteSeen, "broker-side files must be cleaned up on replay failure")
+		assert.Equal(t, 2, f.createCalls(), "pass 1 (needs) + pass 2 (replay) must both reach broker")
+		reqIDs := f.requestIDs()
+		require.Len(t, reqIDs, 2)
+		assert.NotEqual(t, reqIDs[0], reqIDs[1], "replay must use a fresh RequestID")
+		assert.True(t, f.deleteSeen(), "broker-side files must be cleaned up on replay failure")
 
 		ctx := context.Background()
-		listed, err := s.ListAgents(ctx, store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+		listed, err := f.store.ListAgents(ctx, store.AgentFilter{ProjectID: f.project.ID}, store.ListOptions{})
 		require.NoError(t, err)
 		assert.Empty(t, listed.Items, "failed replay must not leave a startable agent row")
 
-		require.Len(t, gen.jtis, 1, "credential should have been minted before pass 1")
-		cred := getTestAgentCredential(t, s, gen.lastJTI())
+		require.Len(t, f.gen.jtis, 1, "credential should have been minted before pass 1")
+		cred := getTestAgentCredential(t, f.store, f.gen.lastJTI())
 		assert.NotNil(t, cred.RevokedAt, "minted credential must be revoked on replay failure")
 
-		brokerDef, err := s.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
+		brokerDef, err := f.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
 		require.NoError(t, err)
-		brokerActive, err := s.CountActiveReservationsByScope(ctx, brokerDef.ID, store.QuotaScopeBroker)
+		brokerActive, err := f.store.CountActiveReservationsByScope(ctx, brokerDef.ID, store.QuotaScopeBroker)
 		require.NoError(t, err)
-		assert.Zero(t, brokerActive[*brokerID], "no broker quota reservation may remain active")
-		projDef, err := s.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
+		assert.Zero(t, brokerActive[f.brokerID], "no broker quota reservation may remain active")
+		projDef, err := f.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
 		require.NoError(t, err)
-		projActive, err := s.CountActiveReservationsByScope(ctx, projDef.ID, store.QuotaScopeProject)
+		projActive, err := f.store.CountActiveReservationsByScope(ctx, projDef.ID, store.QuotaScopeProject)
 		require.NoError(t, err)
-		assert.Zero(t, projActive[project.ID], "no project quota reservation may remain active")
+		assert.Zero(t, projActive[f.project.ID], "no project quota reservation may remain active")
 
 		foundWarn := false
-		logs.mu.Lock()
-		for _, r := range logs.records {
+		f.logs.mu.Lock()
+		for _, r := range f.logs.records {
 			if r.Level == slog.LevelWarn && strings.Contains(r.Message, "replay after needs-reporting failed") {
 				foundWarn = true
 			}
 		}
-		logs.mu.Unlock()
+		f.logs.mu.Unlock()
 		assert.True(t, foundWarn, "replay failure must be logged at WARN")
 	})
 
 	t.Run("replay broker 500 fails create and rolls back", func(t *testing.T) {
-		srv, s, project, _, createCalls, _, deleteSeen, gen, _ := setupFakeBroker(t, func(call int, w http.ResponseWriter, _ *http.Request, req RemoteCreateAgentRequest) {
+		f := setupFakeBroker(t, func(call int, w http.ResponseWriter, _ *http.Request, req RemoteCreateAgentRequest) {
 			if call == 1 {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusAccepted)
@@ -544,39 +579,39 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 			_, _ = w.Write([]byte(`{"error":{"code":"runtime_error","message":"disk full"}}`))
 		})
 
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
 			Name:          "replay-500-fail",
-			ProjectID:     project.ID,
+			ProjectID:     f.project.ID,
 			ProvisionOnly: true,
 		})
 
 		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-		assert.Equal(t, 2, *createCalls)
-		assert.True(t, *deleteSeen, "broker-side files must be cleaned up on replay failure")
+		assert.Equal(t, 2, f.createCalls())
+		assert.True(t, f.deleteSeen(), "broker-side files must be cleaned up on replay failure")
 
-		listed, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+		listed, err := f.store.ListAgents(context.Background(), store.AgentFilter{ProjectID: f.project.ID}, store.ListOptions{})
 		require.NoError(t, err)
 		assert.Empty(t, listed.Items, "failed replay must not leave a startable agent row")
 
-		require.Len(t, gen.jtis, 1, "credential should have been minted before pass 1")
-		cred := getTestAgentCredential(t, s, gen.lastJTI())
+		require.Len(t, f.gen.jtis, 1, "credential should have been minted before pass 1")
+		cred := getTestAgentCredential(t, f.store, f.gen.lastJTI())
 		assert.NotNil(t, cred.RevokedAt, "minted credential must be revoked on replay failure")
 	})
 
 	t.Run("first-pass transport failure still returns 201 warning", func(t *testing.T) {
-		srv, s, project, _, createCalls, _, deleteSeen, _, _ := setupFakeBroker(t, func(_ int, w http.ResponseWriter, _ *http.Request, _ RemoteCreateAgentRequest) {
+		f := setupFakeBroker(t, func(_ int, w http.ResponseWriter, _ *http.Request, _ RemoteCreateAgentRequest) {
 			hijackClose(w)
 		})
 
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
 			Name:          "first-pass-transport-fail",
-			ProjectID:     project.ID,
+			ProjectID:     f.project.ID,
 			ProvisionOnly: true,
 		})
 
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-		assert.Equal(t, 1, *createCalls)
-		assert.False(t, *deleteSeen, "first-pass warning must not delete broker files")
+		assert.Equal(t, 1, f.createCalls())
+		assert.False(t, f.deleteSeen(), "first-pass warning must not delete broker files")
 
 		var resp CreateAgentResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -586,7 +621,7 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 		require.NotEmpty(t, resp.Warnings)
 		assert.True(t, strings.HasPrefix(resp.Warnings[0], api.ProvisionFailedWarningPrefix))
 
-		got, err := s.GetAgent(context.Background(), resp.Agent.ID)
+		got, err := f.store.GetAgent(context.Background(), resp.Agent.ID)
 		require.NoError(t, err)
 		assert.Equal(t, string(state.PhaseCreated), got.Phase)
 		require.NotNil(t, got.AppliedConfig)
