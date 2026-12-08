@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -190,21 +189,8 @@ func hostedExternalProjectConfigDir(projectDir, projectsBase string) string {
 	if config.IsSharedProjectConfigDir(projectDir) {
 		return ""
 	}
-	root, err := os.OpenRoot(projectDir)
+	projectID, err := config.ReadProjectIDStrict(projectDir)
 	if err != nil {
-		return ""
-	}
-	defer func() { _ = root.Close() }()
-	fi, err := root.Lstat(projectkeys.ProjectIDFile)
-	if err != nil || scionfs.IsSymlinkOrReparse(fi.Mode()) || !fi.Mode().IsRegular() {
-		return ""
-	}
-	data, err := root.ReadFile(projectkeys.ProjectIDFile)
-	if err != nil {
-		return ""
-	}
-	projectID := strings.TrimSpace(string(data))
-	if config.ValidateProjectID(projectID) != nil {
 		return ""
 	}
 	projectName := config.GetProjectName(projectDir)

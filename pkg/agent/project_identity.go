@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
 
@@ -78,45 +79,24 @@ func ScionEntry(path string) string {
 	return filepath.Join(abs, config.DotScion)
 }
 
-// readProjectIDStrict reads <entry>/project-id without following symlinks on
-// entry itself or symlinks escaping entry. It distinguishes a missing
-// directory/file (exists=false, err=nil) from a present valid project-id
-// (exists=true, err=nil) and a present unreadable/invalid/escaping project-id
-// or symlinked .scion entry (exists=true, err!=nil).
+// readProjectIDStrict reads <entry>/project-id via config.ReadProjectIDStrict,
+// without following symlinks or reparse points on entry or project-id. It
+// distinguishes a missing directory/file or non-directory .scion marker file
+// (exists=false, err=nil) from a present valid project-id (exists=true,
+// err=nil) and a present unreadable/invalid/oversize/symlinked project-id or
+// symlinked .scion entry (exists=true, err!=nil).
 func readProjectIDStrict(entry string) (id string, exists bool, err error) {
 	if entry == "" {
 		return "", false, nil
 	}
-	info, lerr := os.Lstat(entry)
-	if lerr != nil {
-		if errors.Is(lerr, fs.ErrNotExist) {
-			return "", false, nil
-		}
-		return "", true, lerr
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", true, errors.New("project .scion entry is a symlink")
-	}
-	if !info.IsDir() {
-		return "", false, nil
-	}
-	root, rerr := os.OpenRoot(entry)
+	id, rerr := config.ReadProjectIDStrict(entry)
 	if rerr != nil {
-		return "", true, rerr
-	}
-	defer func() { _ = root.Close() }()
-	data, rerr := root.ReadFile(projectkeys.ProjectIDFile)
-	if rerr != nil {
-		if errors.Is(rerr, fs.ErrNotExist) {
+		if errors.Is(rerr, fs.ErrNotExist) || errors.Is(rerr, scionfs.ErrNotDirectory) {
 			return "", false, nil
 		}
 		return "", true, rerr
 	}
-	trimmed := strings.TrimSpace(string(data))
-	if verr := config.ValidateProjectID(trimmed); verr != nil {
-		return "", true, verr
-	}
-	return trimmed, true, nil
+	return id, true, nil
 }
 
 // ProjectIDAtPath returns the project identity recorded at path, or "".

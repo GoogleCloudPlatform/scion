@@ -526,31 +526,12 @@ func previousProjectIDListed(previousIDs []string, id, hubProjectID string) bool
 	return listed
 }
 
-// readGitProjectIDNoFollow returns the project ID in scionDir's project-id
-// file. scionDir must be a directory and project-id a regular file, both
-// checked with Lstat in this helper (a symbolic link is refused), and the
-// file is read through an os.Root opened on scionDir.
+// readGitProjectIDNoFollow returns the validated project ID in scionDir's
+// project-id file via config.ReadProjectIDStrict (refusing symlinks/reparse
+// points on scionDir or project-id, non-regular files, oversize files, and
+// invalid project IDs).
 func readGitProjectIDNoFollow(scionDir string) (string, error) {
-	if info, err := os.Lstat(scionDir); err != nil {
-		return "", err
-	} else if !info.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", config.DotScion)
-	}
-	root, err := os.OpenRoot(scionDir)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = root.Close() }()
-	if info, err := root.Lstat(projectkeys.ProjectIDFile); err != nil {
-		return "", err
-	} else if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("the project-id file is not a regular file")
-	}
-	data, err := root.ReadFile(projectkeys.ProjectIDFile)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(data)), nil
+	return config.ReadProjectIDStrict(scionDir)
 }
 
 // projectSettingsNames are the project settings file names, in the order

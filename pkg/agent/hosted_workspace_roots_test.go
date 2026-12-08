@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -819,4 +820,46 @@ func TestHostedExplicitWorkspaceRoots_RejectsStrictAncestorOfSharedBase(t *testi
 	require.NoError(t, err)
 	_, err = runtime.ValidateWorkspaceSource(sharedAWS, rootsA...)
 	assert.NoError(t, err)
+}
+
+func TestHostedExternalProjectConfigDir_StrictRejectsOversizeAndSymlinkScion(t *testing.T) {
+	const ownID = "11111111-aaaa-aaaa-aaaa-111111111111"
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	projectsBase := filepath.Join(tmpHome, ".scion", "projects")
+
+	t.Run("oversize project-id rejected", func(t *testing.T) {
+		linkedRoot := filepath.Join(t.TempDir(), "oversize-app")
+		linkedScion := filepath.Join(linkedRoot, ".scion")
+		require.NoError(t, os.MkdirAll(linkedScion, 0o755))
+		oversize := ownID + strings.Repeat(" ", int(config.MaxProjectIDFileBytes)-len(ownID)+1)
+		require.NoError(t, os.WriteFile(filepath.Join(linkedScion, "project-id"), []byte(oversize), 0o644))
+
+		assert.Empty(t, hostedExternalProjectConfigDir(linkedScion, projectsBase))
+	})
+
+	t.Run("symlinked .scion dir rejected", func(t *testing.T) {
+		realScion := filepath.Join(t.TempDir(), "real-scion")
+		require.NoError(t, os.MkdirAll(realScion, 0o755))
+		require.NoError(t, config.WriteProjectID(realScion, ownID))
+
+		linkedRoot := filepath.Join(t.TempDir(), "symlink-scion-app")
+		require.NoError(t, os.MkdirAll(linkedRoot, 0o755))
+		linkedScion := filepath.Join(linkedRoot, ".scion")
+		if err := os.Symlink(realScion, linkedScion); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		assert.Empty(t, hostedExternalProjectConfigDir(linkedScion, projectsBase))
+	})
+
+	t.Run("valid regular project-id accepted", func(t *testing.T) {
+		linkedRoot := filepath.Join(t.TempDir(), "valid-app")
+		linkedScion := filepath.Join(linkedRoot, ".scion")
+		require.NoError(t, os.MkdirAll(linkedScion, 0o755))
+		require.NoError(t, config.WriteProjectID(linkedScion, ownID))
+
+		extDir := hostedExternalProjectConfigDir(linkedScion, projectsBase)
+		assert.Equal(t, filepath.Join(tmpHome, ".scion", "project-configs", "valid-app__11111111", ".scion"), extDir)
+	})
 }
