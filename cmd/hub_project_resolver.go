@@ -253,7 +253,7 @@ func resolveHubProjectByRef(ctx context.Context, client hubclient.Client, ref st
 		if err != nil {
 			var notFound *hubsync.ProjectNotFoundError
 			if errors.As(err, &notFound) && uat {
-				return "", "", hubsync.ScopedTokenProjectLookupEmptyError(ref)
+				return "", "", hubsync.ScopedTokenProjectLookupEmptyError(config.RedactURL(ref))
 			}
 			return "", "", err
 		}
@@ -267,7 +267,11 @@ func resolveHubProjectByRef(ctx context.Context, client hubclient.Client, ref st
 		}
 	}
 	if project == nil || project.ID == "" {
-		return "", "", fmt.Errorf("the Hub returned no ID for project %q", ref)
+		displayRef := ref
+		if util.IsGitURL(ref) {
+			displayRef = config.RedactURL(ref)
+		}
+		return "", "", fmt.Errorf("the Hub returned no ID for project %q", displayRef)
 	}
 	return project.ID, formatResolvedProjectDisplay(projectLabel(project), project.ID), nil
 }

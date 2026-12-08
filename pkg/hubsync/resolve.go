@@ -74,7 +74,7 @@ func IsHubProjectRef(projectPath string) bool {
 // resolveHubProjectRef resolves a hub project reference (slug, name, UUID, or git
 // URL) by loading hub settings from a fallback project and querying the hub API.
 func resolveHubProjectRef(ref string, opts EnsureHubReadyOptions) (*HubContext, error) {
-	debugf("resolveHubProjectRef: ref=%s", ref)
+	debugf("resolveHubProjectRef: ref=%s", redactProjectRef(ref))
 
 	// Load hub settings from the fallback project (current project or global)
 	fallbackPath, fallbackIsGlobal, err := config.ResolveProjectPath("")
@@ -111,7 +111,7 @@ func resolveHubProjectRef(ref string, opts EnsureHubReadyOptions) (*HubContext, 
 	if err != nil {
 		var notFound *ProjectNotFoundError
 		if errors.As(err, &notFound) && UsesUserAccessToken(credentialKind) {
-			return nil, ScopedTokenProjectLookupEmptyError(ref)
+			return nil, ScopedTokenProjectLookupEmptyError(redactProjectRef(ref))
 		}
 		return nil, err
 	}
@@ -168,11 +168,11 @@ func resolveProjectOnHub(ctx context.Context, client hubclient.Client, ref strin
 		}
 		switch len(resp.Projects) {
 		case 0:
-			return nil, &ProjectNotFoundError{Ref: ref, GitURL: true}
+			return nil, &ProjectNotFoundError{Ref: config.RedactURL(ref), GitURL: true}
 		case 1:
 			return &resp.Projects[0], nil
 		default:
-			return nil, fmt.Errorf("multiple projects found for git URL '%s' — please use a project ID or slug instead", ref)
+			return nil, fmt.Errorf("multiple projects found for git URL '%s' — please use a project ID or slug instead", config.RedactURL(ref))
 		}
 	}
 
@@ -215,9 +215,16 @@ type ProjectNotFoundError struct {
 
 func (e *ProjectNotFoundError) Error() string {
 	if e.GitURL {
-		return fmt.Sprintf("no project found for git URL '%s'", e.Ref)
+		return fmt.Sprintf("no project found for git URL '%s'", config.RedactURL(e.Ref))
 	}
 	return fmt.Sprintf("project '%s' not found on hub", e.Ref)
+}
+
+func redactProjectRef(ref string) string {
+	if util.IsGitURL(ref) {
+		return config.RedactURL(ref)
+	}
+	return ref
 }
 
 // AmbiguousProjectError is returned by ResolveProjectOnHub when several

@@ -1155,7 +1155,7 @@ func printProjectContext(client hubclient.Client, projectPath string, isGlobal b
 	if !isGlobal {
 		gitRemote = util.GetGitRemoteDir(filepath.Dir(projectPath))
 		if gitRemote != "" {
-			fmt.Printf("Git Remote: %s\n", gitRemote)
+			fmt.Printf("Git Remote: %s\n", config.RedactURL(gitRemote))
 		}
 	}
 
@@ -1356,7 +1356,7 @@ func getProjectContextJSON(client hubclient.Client, projectPath string, isGlobal
 	if !isGlobal {
 		gitRemote = util.GetGitRemoteDir(filepath.Dir(projectPath))
 		if gitRemote != "" {
-			result["gitRemote"] = gitRemote
+			result["gitRemote"] = config.RedactURL(gitRemote)
 		}
 	}
 
