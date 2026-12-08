@@ -846,11 +846,13 @@ const containerStatusStarting = "starting"
 // running and the queued status or notice is still there: a stop recorded
 // since keeps its own state. A row a delete has won (deletedOrDeleteHeld)
 // keeps its state too: the delete claim does not move run intent (the
-// engine records stop later, in dispatch), and the store's delete guard
-// does not cover the container status, so without this check the clear
-// would repaint a deleting row (ptone/scion#3696). The container status is
-// replaced only while the row reads stop_queued. A start handed off to an
-// asynchronous launch passes containerStatusStarting.
+// engine records stop later, in dispatch), so the pre-read skips an
+// already-held row (ptone/scion#3696) and SkipContainerStatusIfDeleteHeld
+// enforces the same DeletionHoldsRow check inside UpdateAgentStatus's
+// transaction to close the TOCTOU window (ptone/scion#3886). PreserveLastSeen
+// keeps this bookkeeping write from fabricating a liveness timestamp. The
+// container status is replaced only while the row reads stop_queued. A start
+// handed off to an asynchronous launch passes containerStatusStarting.
 func (s *Server) replaceQueuedStop(ctx context.Context, agent *store.Agent, containerStatus string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -859,7 +861,11 @@ func (s *Server) replaceQueuedStop(ctx context.Context, agent *store.Agent, cont
 		(cur.ContainerStatus != containerStatusStopQueued && cur.Message != offlineStopMessage) {
 		return
 	}
-	upd := store.AgentStatusUpdate{ClearMessageIf: offlineStopMessage}
+	upd := store.AgentStatusUpdate{
+		ClearMessageIf:                  offlineStopMessage,
+		SkipContainerStatusIfDeleteHeld: true,
+		PreserveLastSeen:                true,
+	}
 	if cur.ContainerStatus == containerStatusStopQueued {
 		upd.ContainerStatus = containerStatus
 	}

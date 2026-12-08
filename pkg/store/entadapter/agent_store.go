@@ -2135,7 +2135,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// DeletionHoldsRow is a superset of DeletionActive || IsUnderCaptureHold.
 	sa := entAgentToStore(current)
 	deleteHolds := sa.DeletionActive(now) || sa.IsUnderCaptureHold()
-	if su.StartWrite {
+	if su.StartWrite || su.SkipContainerStatusIfDeleteHeld {
 		deleteHolds = sa.DeletionHoldsRow(now)
 	}
 	if current.DeletedAt != nil || deleteHolds {
@@ -2149,6 +2149,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		su.ClearMessageIf = ""
 		su.ClearTerminalRemnants = false
 		su.ClearActivity = false
+		if su.SkipContainerStatusIfDeleteHeld {
+			su.ContainerStatus = ""
+		}
 	}
 
 	if su.IfNotTerminalPhase && store.IsTerminalPhase(current.Phase) {

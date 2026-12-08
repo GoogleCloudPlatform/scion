@@ -348,11 +348,12 @@ func statusUpdateTouchesGuardedFields(su store.AgentStatusUpdate) bool {
 // write runs.
 // The exceptions are the preconditions IfPhase, IfNotTerminalPhase, IfRunID,
 // IfIdleSuspendCommit, IfIdleSuspendRecover, IfNoStartClaim,
-// IfNoActiveIdleClaim, IfAutoWakeReason, StartWrite, GuardReincarnation,
-// ReportSource, ReportRunID, ReportAgentToken, Restore, SuspendReason and
-// RetainedActivity, and the output Result: they only condition or qualify a
-// Phase write or report on it, and persist nothing themselves, so they
-// deliberately do not count.
+// IfNoActiveIdleClaim, IfAutoWakeReason, StartWrite,
+// SkipContainerStatusIfDeleteHeld, GuardReincarnation, ReportSource,
+// ReportRunID, ReportAgentToken, Restore, SuspendReason, RetainedActivity,
+// BackgroundLivenessCaps and PreserveLastSeen, and the output Result: they
+// only condition or qualify a write or report on it, and persist nothing
+// themselves, so they deliberately do not count.
 // TestStatusUpdateIsEmpty_EveryFieldCounts catches a field missing here.
 func statusUpdateIsEmpty(su store.AgentStatusUpdate) bool {
 	return !statusUpdateTouchesGuardedFields(su) &&

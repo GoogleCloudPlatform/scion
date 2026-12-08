@@ -355,6 +355,9 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	// GuardReincarnation only turns on the store's reincarnation guard for
 	// the write (ptone/scion#2887); on its own it writes nothing.
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{GuardReincarnation: true}), "an update with only GuardReincarnation is empty")
+	// SkipContainerStatusIfDeleteHeld only extends the store's delete guard
+	// to ContainerStatus (ptone/scion#3886); on its own it writes nothing.
+	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{SkipContainerStatusIfDeleteHeld: true}), "an update with only SkipContainerStatusIfDeleteHeld is empty")
 
 	// statusUpdatePreconditionFields are AgentStatusUpdate fields that only
 	// condition the write and so do not make an update non-empty.
@@ -364,7 +367,7 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	// SuspendReason (ptone/scion#7826) qualifies a Phase write and writes
 	// nothing on its own.
 	statusUpdatePreconditionFields := map[string]bool{"IfPhase": true, "IfNotTerminalPhase": true, "IfRunID": true, "IfIdleSuspendCommit": true, "IfIdleSuspendRecover": true,
-		"IfNoStartClaim": true, "IfNoActiveIdleClaim": true, "IfAutoWakeReason": true, "StartWrite": true, "GuardReincarnation": true,
+		"IfNoStartClaim": true, "IfNoActiveIdleClaim": true, "IfAutoWakeReason": true, "StartWrite": true, "SkipContainerStatusIfDeleteHeld": true, "GuardReincarnation": true,
 		"ReportSource": true, "ReportRunID": true, "ReportAgentToken": true, "Restore": true, "Result": true,
 		"SuspendReason": true, "RetainedActivity": true, "BackgroundLivenessCaps": true, "PreserveLastSeen": true}
 
