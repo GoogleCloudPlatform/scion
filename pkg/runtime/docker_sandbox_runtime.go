@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -208,7 +209,7 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 	if err := prepareSbxHome(homeSrc); err != nil {
 		return "", err
 	}
-	createArgs, procEnv, err := sbxCreateArgs(cfg, spec, path.Join(homeSrc, sbxPrimaryRel))
+	createArgs, procEnv, err := sbxCreateArgs(cfg, spec, filepath.Join(homeSrc, filepath.FromSlash(sbxPrimaryRel)))
 	if err != nil {
 		return "", err
 	}
@@ -225,7 +226,7 @@ func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, 
 		Image:     spec.Image,
 		Workdir:   workdir,
 		Workspace: sbxWorkspaceSource(spec.Mounts, workdir),
-		InitLog:   path.Join(homeSrc, sbxInitLogRel),
+		InitLog:   filepath.Join(homeSrc, filepath.FromSlash(sbxInitLogRel)),
 		CreatedAt: time.Now().UTC(),
 	}
 
@@ -693,12 +694,20 @@ func (r *DockerSandboxRuntime) List(ctx context.Context, labelFilter map[string]
 	return agents, nil
 }
 
+// sbxAgentHomeDir returns the host agent home a record's init log path
+// (Run's InitLog) lives in. ok is false when the path does not end in
+// sbxInitLogRel.
+func sbxAgentHomeDir(initLog string) (string, bool) {
+	home, ok := strings.CutSuffix(initLog, string(filepath.Separator)+filepath.FromSlash(sbxInitLogRel))
+	return home, ok && home != ""
+}
+
 // readSbxExitCode reads sciontool init's exit status from the agent home.
 func readSbxExitCode(rec *sbxRecord) (int, bool) {
-	if rec.InitLog == "" {
+	homeDir, ok := sbxAgentHomeDir(rec.InitLog)
+	if !ok {
 		return 0, false
 	}
-	homeDir := strings.TrimSuffix(rec.InitLog, "/"+sbxInitLogRel)
 	home, err := agenthome.Open(homeDir)
 	if err != nil {
 		return 0, false
@@ -802,10 +811,13 @@ func (r *DockerSandboxRuntime) GetLogs(ctx context.Context, id string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if rec == nil || rec.InitLog == "" {
+	if rec == nil {
 		return "", fmt.Errorf("sandbox %s: %w", id, ErrContainerNotFound)
 	}
-	homeDir := strings.TrimSuffix(rec.InitLog, "/"+sbxInitLogRel)
+	homeDir, ok := sbxAgentHomeDir(rec.InitLog)
+	if !ok {
+		return "", fmt.Errorf("sandbox %s: %w", id, ErrContainerNotFound)
+	}
 	home, err := agenthome.Open(homeDir)
 	if err != nil {
 		return "", fmt.Errorf("docker-sandbox: open agent home: %w", err)
