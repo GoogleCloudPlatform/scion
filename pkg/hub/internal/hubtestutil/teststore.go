@@ -185,7 +185,7 @@ func restoreTestStoreTemplate(ctx context.Context, s *entadapter.CompositeStore)
 	if db == nil {
 		return fmt.Errorf("restore test store template: store exposes no *sql.DB")
 	}
-	conn, err := db.Conn(ctx)
+	conn, err := txdiag.Conn(ctx, db)
 	if err != nil {
 		return fmt.Errorf("restore test store template: %w", err)
 	}
