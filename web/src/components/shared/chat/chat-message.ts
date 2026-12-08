@@ -3183,6 +3183,10 @@ export class ScionChatMessage extends LitElement {
       color: var(--scion-text-muted);
     }
 
+    sl-popup::part(popup) {
+      z-index: 30;
+    }
+
     .reaction-picker {
       display: flex;
       flex-direction: column;
@@ -3192,7 +3196,6 @@ export class ScionChatMessage extends LitElement {
       border-radius: var(--scion-radius);
       background: var(--scion-surface-raised);
       box-shadow: var(--scion-shadow-md);
-      z-index: 30;
     }
 
     .reaction-picker-row {
