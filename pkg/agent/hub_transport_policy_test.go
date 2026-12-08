@@ -52,6 +52,9 @@ func TestCheckAgentHubTransport(t *testing.T) {
 		{name: "podman host.containers.internal", runtime: "podman", env: []string{"SCION_HUB_ENDPOINT=http://host.containers.internal:8080"}},
 		{name: "apple host.containers.internal", runtime: "container", env: []string{"SCION_HUB_ENDPOINT=http://host.containers.internal:8080"}},
 		{name: "cloudrun-sandbox link-local", runtime: "cloudrun-sandbox", env: []string{"SCION_HUB_ENDPOINT=http://169.254.1.2:8080"}},
+		{name: "docker-sandbox host.docker.internal without mapping", runtime: "docker-sandbox", env: []string{"SCION_HUB_ENDPOINT=http://host.docker.internal:8080"}},
+		{name: "docker-sandbox host.containers.internal", runtime: "docker-sandbox", env: []string{"SCION_HUB_ENDPOINT=http://host.containers.internal:8080"}, wantErr: true},
+		{name: "docker-sandbox LAN IP", runtime: "docker-sandbox", env: []string{"SCION_HUB_ENDPOINT=http://10.0.0.5:8080"}, wantErr: true},
 		{name: "docker ws alias", runtime: "docker", extraHosts: []string{"host.docker.internal:host-gateway"},
 			env: []string{"SCION_HUB_ENDPOINT=ws://host.docker.internal:8080"}},
 
