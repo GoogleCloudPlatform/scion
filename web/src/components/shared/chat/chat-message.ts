@@ -1569,7 +1569,6 @@ export class ScionChatMessage extends LitElement {
   @state()
   private reactionPickerActiveIdx = 0;
 
-  private _reactionPickerTrigger: 'toolbar' | 'chip' | null = null;
   private _reactionPickerAnchorEl: HTMLElement | null = null;
   private _pendingReactionFocusFallback = false;
   private _boundReactionOutsideClick: ((e: PointerEvent) => void) | null = null;
@@ -3046,13 +3045,13 @@ export class ScionChatMessage extends LitElement {
       padding-right: 2rem;
     }
 
-    /* Agent bubbles float the three-dot menu into the top-right corner so text
+    /* Bubbles float the three-dot menu into the top-right corner so text
        wraps around it on the first 1-2 lines and then runs to the right edge. */
-    .from-agent .bubble-content.has-actions:not(.no-wrap-actions) {
+    .bubble-content.has-actions:not(.no-wrap-actions) {
       padding-right: 0.75rem;
     }
 
-    .from-agent .bubble-content.has-actions:not(.no-wrap-actions) > .msg-actions {
+    .bubble-content.has-actions:not(.no-wrap-actions) > .msg-actions {
       position: relative;
       top: auto;
       right: auto;
@@ -3061,7 +3060,7 @@ export class ScionChatMessage extends LitElement {
       z-index: 1;
     }
 
-    .from-agent .bubble-content.has-actions:not(.no-wrap-actions)::after {
+    .bubble-content.has-actions:not(.no-wrap-actions)::after {
       content: '';
       display: block;
       clear: both;
@@ -3112,63 +3111,7 @@ export class ScionChatMessage extends LitElement {
       outline-offset: 0;
     }
 
-    /* ---- Reactions toolbar button, chip row, and emoji picker ---- */
-    .bubble-content.has-actions.has-react,
-    .bubble.actions-corner.has-react {
-      padding-right: 3.75rem;
-    }
-
-    .bubble-content.has-react:not(.has-actions),
-    .bubble.react-corner {
-      position: relative;
-      box-sizing: border-box;
-      padding-right: 2rem;
-    }
-
-    .msg-react-btn {
-      position: absolute;
-      top: 0.25rem;
-      right: 2rem;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 1.5rem;
-      height: 1.5rem;
-      padding: 0;
-      border: none;
-      border-radius: var(--scion-radius-sm);
-      background: none;
-      color: var(--scion-text-muted, #64748b);
-      font-size: 0.875rem;
-      line-height: 1;
-      cursor: pointer;
-    }
-
-    .bubble-content.has-react:not(.has-actions) > .msg-react-btn,
-    .bubble.react-corner > .msg-react-btn {
-      right: 0.25rem;
-    }
-
-    .bubble.actions-corner > .msg-react-btn,
-    .bubble.react-corner > .msg-react-btn {
-      top: 0;
-    }
-
-    @media (hover: hover) {
-      .msg-react-btn:hover {
-        color: var(--scion-text, #1e293b);
-      }
-    }
-
-    .msg-react-btn:focus {
-      outline: none;
-    }
-
-    .msg-react-btn:focus-visible {
-      outline: 2px solid var(--scion-primary, #3b82f6);
-      outline-offset: 0;
-    }
-
+    /* ---- Reactions chip row and emoji picker ---- */
     .reactions {
       display: flex;
       flex-wrap: wrap;
@@ -3240,6 +3183,10 @@ export class ScionChatMessage extends LitElement {
       color: var(--scion-text-muted);
     }
 
+    sl-popup::part(popup) {
+      z-index: 30;
+    }
+
     .reaction-picker {
       display: flex;
       flex-direction: column;
@@ -3249,7 +3196,6 @@ export class ScionChatMessage extends LitElement {
       border-radius: var(--scion-radius);
       background: var(--scion-surface-raised);
       box-shadow: var(--scion-shadow-md);
-      z-index: 30;
     }
 
     .reaction-picker-row {
@@ -3763,9 +3709,7 @@ export class ScionChatMessage extends LitElement {
     if (this._pendingReactionFocusFallback && changed.has('reactions')) {
       this._pendingReactionFocusFallback = false;
       if (!this.reactions?.items?.length) {
-        const fallback =
-          this.renderRoot?.querySelector<HTMLElement>('.msg-react-btn') ??
-          this.renderRoot?.querySelector<HTMLElement>('.msg-actions');
+        const fallback = this.renderRoot?.querySelector<HTMLElement>('.msg-actions');
         fallback?.focus();
       }
     }
@@ -4797,13 +4741,12 @@ export class ScionChatMessage extends LitElement {
       !(this.body ?? '').trim() &&
       ((this.attachmentRefs?.length ?? 0) > 0 || (this.attachments?.length ?? 0) > 0);
     // The More actions dots sit inside the text bubble.
-    // Agent bubbles move reactions into the desktop context menu (and mobile
-    // action sheet), so they omit the inline react button to reclaim space.
-    const showReactButton = this.reactionsFeatureEnabled && this.canReact && !this.fromAgent;
-    const wrapActions = this.fromAgent && (!hasActionCard || !!this.displayBody.trim());
+    // All bubbles move reactions into the desktop context menu (and mobile
+    // action sheet), omitting the inline react button to reclaim space.
+    const wrapActions = !hasActionCard || !!this.displayBody.trim();
     const contentActions = `${this.actionsEnabled ? ' has-actions' : ''}${
-      this.actionsEnabled && this.fromAgent && !wrapActions ? ' no-wrap-actions' : ''
-    }${showReactButton ? ' has-react' : ''}`;
+      this.actionsEnabled && !wrapActions ? ' no-wrap-actions' : ''
+    }`;
 
     return html`
       <div
@@ -4835,10 +4778,6 @@ export class ScionChatMessage extends LitElement {
         <div
           class="bubble${attachmentOnly && !isDeleted && this.actionsEnabled
             ? ' actions-corner'
-            : ''}${attachmentOnly && !isDeleted && showReactButton
-            ? this.actionsEnabled
-              ? ' has-react'
-              : ' react-corner'
             : ''}${hasActionCard && !isDeleted ? ' decision' : ''}"
         >
           ${this.showHeader && !this.fromAgent && this.routedTo
@@ -4874,16 +4813,13 @@ export class ScionChatMessage extends LitElement {
                       ? this.renderSecretRequestCard()
                       : commandRequestCard
                         ? this.renderCommandRequestCard()
-                        : nothing}${this.renderReactToolbarButton()}${wrapActions
-                    ? nothing
-                    : this.renderActionsButton()}
+                        : nothing}${wrapActions ? nothing : this.renderActionsButton()}
                 </div>`}
           ${isDeleted ? nothing : this.renderAttachments()}
           ${isDeleted || decisionCard ? nothing : this.renderArtifactChips()}
           ${isDeleted ? nothing : this.renderBadges()} ${this.renderReactions()}
           ${isDeleted ? nothing : this.renderDeliveryStateRow()}
           ${this.showsStarMeta() ? this.renderStarMeta() : nothing}
-          ${attachmentOnly && !isDeleted ? this.renderReactToolbarButton() : nothing}
           ${attachmentOnly && !isDeleted ? this.renderActionsButton() : nothing}
           ${this.renderActionsHelp()}
         </div>
@@ -4978,29 +4914,11 @@ export class ScionChatMessage extends LitElement {
     return chatReactionsEnabled() && !this.deletedAt;
   }
 
-  /** Toolbar "Add reaction" button (`emoji-smile`), shown beside `.msg-actions` on user bubbles. */
-  private renderReactToolbarButton(): TemplateResult | typeof nothing {
-    if (!this.reactionsFeatureEnabled || !this.canReact || this.fromAgent) return nothing;
-    const expanded = this.reactionPickerOpen && this._reactionPickerTrigger === 'toolbar';
-    return html`<button
-      type="button"
-      class="msg-react-btn"
-      aria-label="Add reaction"
-      aria-haspopup="grid"
-      aria-expanded=${expanded ? 'true' : 'false'}
-      title="Add reaction"
-      @click=${(e: MouseEvent) => this.handleOpenReactionPicker(e, 'toolbar')}
-    >
-      <sl-icon name="emoji-smile" aria-hidden="true"></sl-icon>
-    </button>`;
-  }
-
   /** Chip row under the message body; hidden when deleted, flag off, or empty. */
   private renderReactions(): TemplateResult | typeof nothing {
     if (!this.reactionsFeatureEnabled) return nothing;
     const items = this.reactions?.items;
     if (!items || items.length === 0) return nothing;
-    const chipExpanded = this.reactionPickerOpen && this._reactionPickerTrigger === 'chip';
     return html`<div class="reactions" role="group" aria-label="Reactions">
       ${items.map((item) => this.renderReactionChip(item))}
       ${this.canReact
@@ -5009,9 +4927,9 @@ export class ScionChatMessage extends LitElement {
             class="reaction-chip reaction-add-chip"
             aria-label="Add reaction"
             aria-haspopup="grid"
-            aria-expanded=${chipExpanded ? 'true' : 'false'}
+            aria-expanded=${this.reactionPickerOpen ? 'true' : 'false'}
             title="Add reaction"
-            @click=${(e: MouseEvent) => this.handleOpenReactionPicker(e, 'chip')}
+            @click=${(e: MouseEvent) => this.handleOpenReactionPicker(e)}
           >
             <sl-icon name="emoji-smile" aria-hidden="true"></sl-icon>
           </button>`
@@ -5118,7 +5036,7 @@ export class ScionChatMessage extends LitElement {
     this.dispatchReactionToggle(emoji);
   }
 
-  private handleOpenReactionPicker(e: MouseEvent, source: 'toolbar' | 'chip'): void {
+  private handleOpenReactionPicker(e: MouseEvent): void {
     e.stopPropagation();
     if (!this.reactionsFeatureEnabled || !this.canReact) return;
     const trigger = e.currentTarget as HTMLElement | null;
@@ -5126,7 +5044,6 @@ export class ScionChatMessage extends LitElement {
       this.closeReactionPicker(false);
       return;
     }
-    this._reactionPickerTrigger = source;
     this._reactionPickerAnchorEl = trigger;
     this.reactionPickerActiveIdx = 0;
     this.reactionPickerOpen = true;
@@ -5138,10 +5055,9 @@ export class ScionChatMessage extends LitElement {
   }
 
   private selectPickerEmoji(emoji: string, restoreFocus: boolean): void {
-    const fromChip = this._reactionPickerTrigger === 'chip';
     this.closeReactionPicker(restoreFocus);
     if (!this.reactionsFeatureEnabled || !this.canReact) return;
-    if (restoreFocus && fromChip) {
+    if (restoreFocus) {
       this._pendingReactionFocusFallback = true;
     }
     this.dispatchReactionToggle(emoji);
@@ -5237,7 +5153,6 @@ export class ScionChatMessage extends LitElement {
     if (this.reactionPickerOpen) {
       this.reactionPickerOpen = false;
     }
-    this._reactionPickerTrigger = null;
     this._reactionPickerAnchorEl = null;
     if (restoreFocus && anchor && anchor.isConnected) {
       anchor.focus();

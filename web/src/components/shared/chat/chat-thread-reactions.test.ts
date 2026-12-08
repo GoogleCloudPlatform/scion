@@ -653,4 +653,68 @@ describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
       )
     ).toBe(true);
   });
+
+  it('omits inline react button on human bubbles while keeping desktop context-menu grid and mobile sheet (ptone/scion#11363)', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm-human-own',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:alice@test.com',
+          senderId: 'u1',
+          recipient: '',
+          recipientId: '',
+          msg: 'Own human message',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+        },
+      ],
+    };
+
+    const thread = await open('topic-human-ctx-reactions');
+    const [msg] = messageEls(thread);
+    await msg.updateComplete;
+    expect(msg.fromAgent).toBe(false);
+    expect(msg.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
+
+    const internals = thread as unknown as {
+      contextMenuAsSheet: boolean;
+      contextMenuMessage: unknown;
+      messages: unknown[];
+    };
+
+    // Desktop context menu shows the 4x3 reaction grid for the human bubble.
+    internals.contextMenuAsSheet = false;
+    internals.contextMenuMessage = internals.messages[0];
+    thread.requestUpdate();
+    await thread.updateComplete;
+
+    const menu = thread.shadowRoot!.querySelector<HTMLElement>('.context-menu');
+    expect(menu).not.toBeNull();
+    const btns = Array.from(menu!.querySelectorAll<HTMLButtonElement>('.context-menu-react-btn'));
+    expect(btns).toHaveLength(12);
+    btns[0].click();
+    await settle();
+    await thread.updateComplete;
+    expect(
+      apiFetch.mock.calls.some(
+        ([path, init]) =>
+          path.includes('/messages/m-human-own/reactions/%F0%9F%91%8D') &&
+          (init as { method?: string } | undefined)?.method === 'PUT'
+      )
+    ).toBe(true);
+
+    // Mobile action sheet also exposes all 12 quick reactions for the human bubble.
+    internals.contextMenuAsSheet = true;
+    internals.contextMenuMessage = internals.messages[0];
+    thread.requestUpdate();
+    await thread.updateComplete;
+    const sheet = thread.shadowRoot!.querySelector('scion-action-sheet') as HTMLElement & {
+      quickReactions: unknown[];
+    };
+    expect(sheet.quickReactions).toHaveLength(12);
+  });
 });

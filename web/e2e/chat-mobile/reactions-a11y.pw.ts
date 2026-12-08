@@ -118,6 +118,20 @@ async function setupReactionThreadMocks(
           threadId: GENERAL_THREAD_ID,
           createdAt: '2026-09-01T00:01:00Z',
         },
+        {
+          id: 'msg-own-1',
+          conversationId: CONV_UUID,
+          projectId: PROJECT_A.id,
+          sender: 'user:fixture@example.test',
+          senderId: 'fixture-user',
+          recipient: 'thread',
+          recipientId: GENERAL_THREAD_ID,
+          msg: 'Own human message verifying no inline react button.',
+          type: 'chat',
+          agentId: '',
+          threadId: GENERAL_THREAD_ID,
+          createdAt: '2026-09-01T00:02:00Z',
+        },
       ];
       void route.fulfill({
         json: {
@@ -399,6 +413,17 @@ test('desktop: keyboard picker navigation, chip toggle, and axe clean (light & d
   await assertNoSeriousAxeViolations(page, 'desktop dark with context menu reactions open');
   await page.keyboard.press('Escape');
   await expect(ctxReactions).toHaveCount(0);
+
+  // Own human bubble also omits the inline react button (ptone/scion#11363) and offers
+  // the 4x3 quick-reaction grid in the desktop context menu.
+  const ownMsg = page.locator('scion-chat-message[id="msg-msg-own-1"]');
+  await expect(ownMsg).toBeVisible();
+  await expect(ownMsg.locator('.msg-react-btn')).toHaveCount(0);
+  await ownMsg.locator('.msg-actions').click();
+  await expect(ctxReactions).toBeVisible();
+  await expect(ctxReactions.locator('.context-menu-react-btn')).toHaveCount(12);
+  await page.keyboard.press('Escape');
+  await expect(ctxReactions).toHaveCount(0);
 });
 
 test('desktop: read-only member sees disabled chips and passes axe', async ({
@@ -454,6 +479,19 @@ test('mobile: action sheet quick-react row, touch targets, deleted #6566 filter,
   await expect(quickBar).toHaveCount(0);
   await expect.poll(() => reactionCalls.length).toBe(1);
   expect(reactionCalls[0].method).toBe('PUT');
+
+  // Own human bubble also omits the inline react button on mobile (ptone/scion#11363)
+  // and exposes the quick-react bar in the mobile action sheet.
+  const ownMsg = page.locator('scion-chat-message[id="msg-msg-own-1"]');
+  await expect(ownMsg).toBeVisible();
+  await expect(ownMsg.locator('.msg-react-btn')).toHaveCount(0);
+  await ownMsg.locator('.msg-actions').click();
+  await expect(quickBar).toBeVisible();
+  await expect(quickBar.locator('.quick-react-btn')).toHaveCount(12);
+  await quickBar.locator('.quick-react-btn[data-emoji="👍"]').click();
+  await expect(quickBar).toHaveCount(0);
+  await expect.poll(() => reactionCalls.length).toBe(2);
+  expect(reactionCalls[1].method).toBe('PUT');
 
   // Open action sheet on the deleted message: no quick-react bar, only "Copy link to msg" (#6566).
   const deletedMsg = page.locator('scion-chat-message').nth(1);
