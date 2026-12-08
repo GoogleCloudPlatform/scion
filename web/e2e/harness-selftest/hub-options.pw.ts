@@ -664,3 +664,18 @@ test('a failed restartHubWithoutDevAuth kills the new hub and rewrites the state
   expect(state?.devAuth).toBe(false);
   expect(state?.dbDir).toBe(before.dbDir);
 });
+
+test('logFile records redacted hub output and is stored in hub state', async () => {
+  const hubLogFile = path.join(dir, 'hub.log');
+  const state = await startHub({
+    testLogin: false,
+    build: false,
+    binary,
+    stateFile,
+    logFile: hubLogFile,
+  });
+  expect(state.logFile).toBe(hubLogFile);
+  expect(readHubState(stateFile)?.logFile).toBe(hubLogFile);
+  await expect.poll(() => fs.readFileSync(hubLogFile, 'utf-8')).toContain('SCION_DEV_TOKEN=$(cat ');
+  expect(fs.readFileSync(hubLogFile, 'utf-8')).not.toContain(state.devToken);
+});

@@ -666,6 +666,10 @@ func TestSinkName(t *testing.T) {
 	for _, c := range []struct{ directive, sample, want string }{
 		{"require-trusted-types-for", "Element innerHTML|<p>x</p>", "Element innerHTML"},
 		{"require-trusted-types-for", "HTMLScriptElement src|/a.js", "HTMLScriptElement src"},
+		{"require-trusted-types-for", "Location href|void(0)", "Location href"},
+		{"require-trusted-types-for", "Worker constructor|/worker.js", "Worker constructor"},
+		{"require-trusted-types-for", "SharedWorker constructor|/shared.js", "SharedWorker constructor"},
+		{"require-trusted-types-for", "ServiceWorkerContainer register|/sw.js", "ServiceWorkerContainer register"},
 		{"require-trusted-types-for", "Function|return 1", "Function"},
 		{"require-trusted-types-for", "eval|1+1", "eval"},
 		// Not on the closed list: dropped even when shaped like a sink name.
