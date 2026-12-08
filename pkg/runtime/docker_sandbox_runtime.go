@@ -42,8 +42,7 @@ import (
 // sandbox has its own kernel, and its egress goes through sbx's host proxy,
 // which is deny-by-default.
 //
-// A start is five sbx calls (design: GoogleCloudPlatform/scion#6699,
-// approach A):
+// A start is five sbx calls (design: GoogleCloudPlatform/scion#6699):
 //
 //  1. sbx create: a sandbox from the agent image, with the directory binds
 //     and env buildCommonRunArgs built for every local runtime. sbx mounts
