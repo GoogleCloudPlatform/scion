@@ -672,8 +672,9 @@ const ReasonStoredAgentConstraintLoadError = "access constraint load error (fail
 func (a *AuthzService) storedAgentAccessConstraintDeny(ctx context.Context, ident principal2.Identity, request AuthzRequest) (Decision, bool) {
 	principals, err := a.InputsFor(ctx, ident).Principals()
 	if err != nil {
-		a.logger.Warn("stored-agent use: failed to resolve authorization principals (fail-closed)",
-			"principal_id", ident.ID(), "error", err)
+		a.logCheckFault(ctx, "stored_agent_use_principals",
+			"stored-agent use: failed to resolve authorization principals (fail-closed)", err,
+			"principal_id", ident.ID())
 		return Decision{Allowed: false, Reason: "principal resolution error (fail-closed)", DenyCause: DenyCauseResolutionError}, true
 	}
 	closure := make(map[string]struct{}, len(principals))
@@ -689,7 +690,8 @@ func (a *AuthzService) storedAgentAccessConstraintDeny(ctx context.Context, iden
 	}
 	restrictions, err := a.AccessConstraintRestrictions(ctx, closure, resourceCtx)
 	if err != nil {
-		a.logger.Warn("stored-agent use: failed to load access constraints (fail-closed)", "error", err)
+		a.logCheckFault(ctx, "stored_agent_use_access_constraints",
+			"stored-agent use: failed to load access constraints (fail-closed)", err)
 		return Decision{Allowed: false, Reason: ReasonStoredAgentConstraintLoadError, DenyCause: DenyCauseResolutionError}, true
 	}
 	for _, r := range restrictions {
