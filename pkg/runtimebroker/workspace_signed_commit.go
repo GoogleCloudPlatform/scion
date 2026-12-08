@@ -565,7 +565,7 @@ func (s *Server) applySharedSignedBootstrap(ctx context.Context, req CreateAgent
 		return false, fmt.Errorf("resolve host base: %w", err)
 	}
 	stateRel := filepath.Join(filepath.Dir(rel), provision.ProvisionStateDirName)
-	owner := shareddirs.Owner{UID: s.config.StorageLayout.UID, GID: s.config.StorageLayout.GID}
+	owner := s.config.StorageLayout.LeafOwner()
 	if err := ensureWorkspaceAndStateLeaves(base, rel, stateRel, owner); err != nil {
 		return false, err
 	}

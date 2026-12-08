@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
@@ -351,6 +352,87 @@ func (s *Server) nfsProjectTreeStatus(deadline time.Time) string {
 		}
 	}
 	return ""
+}
+
+// warnSharedProjectStorageNotVisible logs one startup WARN when shared project
+// storage is configured on this hub but is not visible (missing/unmounted host
+// base, empty share or missing project tree while the hub has projects, or
+// timed-out/failed check). It uses the same bounded, deduplicated probes as
+// /readyz and does not change /readyz behaviour.
+func (s *Server) warnSharedProjectStorageNotVisible(ctx context.Context) {
+	layout, err := s.projectStorageLayout()
+	if err != nil {
+		return
+	}
+	var shared []projectfs.Layout
+	seen := map[string]bool{}
+	for _, l := range []projectfs.Layout{layout, layout.SharedDirLayout()} {
+		l.SharedDirs = nil
+		if !l.Backend.Shared() || seen[l.Key()] {
+			continue
+		}
+		seen[l.Key()] = true
+		shared = append(shared, l)
+	}
+	if len(shared) == 0 {
+		return
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(workspaceHealthTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+
+	for _, l := range shared {
+		if ctx.Err() != nil {
+			return
+		}
+		requireMount := l.Backend == projectfs.BackendGKESharedVolume
+		call := startWorkspaceHealthProbe(l.HostBase, requireMount)
+		timer := time.NewTimer(time.Until(deadline))
+		var reason string
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-call.done:
+			timer.Stop()
+			res := call.res
+			switch {
+			case res.err != nil:
+				reason = "mount not available"
+			case !res.mounted:
+				reason = "mount path is not a mounted volume"
+			}
+		case <-timer.C:
+			reason = "mount check timed out"
+		}
+
+		if reason == "" {
+			switch s.probeProjectTree(l, deadline) {
+			case projectTreeOK:
+				continue
+			case projectTreeShareEmpty:
+				reason = "shared project storage is empty or not mounted"
+			case projectTreeMissing:
+				reason = "shared project storage has no project tree"
+			case projectTreeTimedOut:
+				reason = "shared project storage check timed out"
+			default:
+				reason = "shared project storage could not be checked"
+			}
+		}
+
+		slog.Warn("Shared project storage is not visible at startup",
+			"backend", string(l.Backend),
+			"path", l.HostBase,
+			"reason", reason,
+		)
+		return
+	}
 }
 
 // checkProjectStorageTree reports, on a shared backend other than nfs, a

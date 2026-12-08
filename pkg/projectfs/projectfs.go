@@ -274,6 +274,36 @@ type Layout struct {
 	SharedDirs *Layout
 }
 
+// DefaultLeafOwnerID is the default UID and GID given to newly created
+// leaves on an NFS Layout when the Layout's UID or GID is unset (0).
+// Matches the Kubernetes container uid/gid standard (1000) used by
+// provision.DefaultOwnerID and config NFS defaults.
+const DefaultLeafOwnerID = 1000
+
+// DefaultOwnerID returns id, or DefaultLeafOwnerID (1000) when id is 0
+// (unset).
+func DefaultOwnerID(id int) int {
+	if id != 0 {
+		return id
+	}
+	return DefaultLeafOwnerID
+}
+
+// LeafOwner returns the shareddirs.Owner a root creator gives newly created
+// leaves (workspace and shared-dir Mounts) on l. On BackendNFS, an unset (0)
+// UID or GID defaults to DefaultLeafOwnerID (1000); explicitly configured
+// non-zero values are preserved unchanged. On other backends, l.UID and
+// l.GID are returned as-is.
+func (l Layout) LeafOwner() shareddirs.Owner {
+	if l.Backend == BackendNFS {
+		return shareddirs.Owner{
+			UID: DefaultOwnerID(l.UID),
+			GID: DefaultOwnerID(l.GID),
+		}
+	}
+	return shareddirs.Owner{UID: l.UID, GID: l.GID}
+}
+
 // SharedDirLayout returns the Layout shared-dir Mounts resolve on: the
 // transitional SharedDirs split when set, else l.
 func (l Layout) SharedDirLayout() Layout {
@@ -562,11 +592,13 @@ func (l Layout) resolveShared(p Project, agent string, m Mount) (Resolved, error
 }
 
 // mountLeaf is shared for a workspace or shared-dir Mount, the leaves
-// agents use: it also stamps the Layout's UID and GID as the owner a root
-// creator gives the leaf (Resolved.Owner).
+// agents use: it also stamps the Layout's effective leaf owner (LeafOwner:
+// UID and GID, defaulting unset NFS ids to DefaultLeafOwnerID) as the owner
+// a root creator gives a newly created leaf (Resolved.Owner).
 func (l Layout) mountLeaf(rel string, m Mount) Resolved {
 	r := l.shared(rel, m)
-	r.OwnerUID, r.OwnerGID = l.UID, l.GID
+	owner := l.LeafOwner()
+	r.OwnerUID, r.OwnerGID = owner.UID, owner.GID
 	return r
 }
 

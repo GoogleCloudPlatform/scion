@@ -47,6 +47,7 @@ func ProjectConfigEntry(ws Resolved) (Resolved, error) {
 	}
 	r := ws
 	r.Kind, r.Name, r.ReadOnly = KindProjectConfig, ProjectConfigEntryName, true
+	r.OwnerUID, r.OwnerGID = 0, 0
 	r.HostPath = filepath.Join(ws.HostPath, ProjectConfigEntryName)
 	r.Target = path.Join(ws.Target, ProjectConfigEntryName)
 	if ws.RelPath != "" {
