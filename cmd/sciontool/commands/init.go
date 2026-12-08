@@ -4056,7 +4056,38 @@ func gitCloneWorkspace(uid, gid int, agentHome string, requirePrivilegeDrop bool
 	return gitCloneWorkspaceWithPolicy(uid, gid, agentHome, requirePrivilegeDrop, initenv.Policy{})
 }
 
+// gitCloneDegradedNote holds a user-facing note set when
+// gitCloneWorkspaceWithPolicy degrades gracefully in a shell execution
+// container (e.g., private repository clone failed for lack of credentials).
+// Reset on each call to gitCloneWorkspaceWithPolicy and read by
+// writeExecContainerMOTD so the note is shown in the container MOTD.
+var gitCloneDegradedNote string
+
+const shellCloneDegradedMOTDNote = "NOTE: Repo clone skipped (auth required; origin is set).\n  Run: gh auth login   then   git fetch / git pull"
+
+// isShellCloneCredentialFailure reports whether git fetch stderr in a shell
+// execution container indicates the repository could not be cloned due to
+// missing or rejected credentials (including 404/Repository not found and
+// permission denied when no credentials were supplied, since private repos
+// often hide existence from unauthenticated requests).
+func isShellCloneCredentialFailure(sanitizedStderr string, hasCredentials bool) bool {
+	if isAuthError(sanitizedStderr) {
+		return true
+	}
+	if !hasCredentials {
+		if util.ClassifyGitError(sanitizedStderr).Kind == util.GitErrNotFound {
+			return true
+		}
+		if strings.Contains(strings.ToLower(sanitizedStderr), "permission denied") {
+			return true
+		}
+	}
+	return false
+}
+
 func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivilegeDrop bool, policy initenv.Policy) (retErr error) {
+	gitCloneDegradedNote = ""
+
 	cloneURL := os.Getenv("SCION_GIT_CLONE_URL")
 	if cloneURL == "" {
 		return nil
@@ -4261,6 +4292,18 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		return "", true
 	}
 
+	shellExec := isShellExecContainer(os.Getenv)
+	hasCloneCredentials := cloneSSHCommand != "" || (offerToken && token != "")
+	degradeShellClone := func(errOutput string) error {
+		log.Warn("Git clone skipped in shell execution container (%s): %s. Initialized empty git repo at %s with remote 'origin' set to %s. Run 'gh auth login' inside the container, then 'git fetch' / 'git pull'.",
+			normalizedURL, strings.TrimSpace(errOutput), workspacePath, cloneURLNoCredential)
+		gitCloneDegradedNote = shellCloneDegradedMOTDNote
+		if err := reconcileCloneCredentialHelper(filepath.Join(agentHome, ".gitconfig"), setupGitCmd, offerToken); err != nil {
+			log.Warn("Failed to reconcile git credential helper after degraded clone: %v", err)
+		}
+		return nil
+	}
+
 	// Fetch strategy: if an agent branch is specified, try fetching that
 	// branch first (it may already exist on origin). If that fails, fall
 	// back to fetching the default branch (usually main).
@@ -4272,6 +4315,9 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 			clonedBranch = agentBranch
 			log.Info("Successfully fetched agent branch %s from origin", agentBranch)
 		} else {
+			if shellExec && isShellCloneCredentialFailure(errOutput, hasCloneCredentials) {
+				return degradeShellClone(errOutput)
+			}
 			if isAuthError(errOutput) {
 				return formatCloneErrorForURL(errOutput, cloneURLNoCredential, token)
 			}
@@ -4284,6 +4330,8 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		errOutput, ok := fetchBranch(branch)
 		if ok {
 			clonedBranch = branch
+		} else if shellExec && isShellCloneCredentialFailure(errOutput, hasCloneCredentials) {
+			return degradeShellClone(errOutput)
 		} else if isAuthError(errOutput) {
 			return formatCloneErrorForURL(errOutput, cloneURLNoCredential, token)
 		} else {
@@ -4297,9 +4345,15 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 				if ok2 {
 					clonedBranch = detected
 				} else {
+					if shellExec && isShellCloneCredentialFailure(errOutput2, hasCloneCredentials) {
+						return degradeShellClone(errOutput2)
+					}
 					return formatCloneErrorForURL(errOutput2, cloneURLNoCredential, token)
 				}
 			} else {
+				if shellExec && isShellCloneCredentialFailure(errOutput, hasCloneCredentials) {
+					return degradeShellClone(errOutput)
+				}
 				return formatCloneErrorForURL(errOutput, cloneURLNoCredential, token)
 			}
 		}

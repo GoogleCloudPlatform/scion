@@ -22,7 +22,6 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
@@ -93,6 +92,13 @@ func shellQuoteMOTDArg(s string) string {
 // buildExecContainerMOTD formats the one-screen execution-container MOTD
 // (design §3.5, §3.6, S9, D6; ptone/scion#8820).
 func buildExecContainerMOTD(getenv func(string) string) string {
+	return buildExecContainerMOTDWithNote(getenv, "")
+}
+
+// buildExecContainerMOTDWithNote formats the execution-container MOTD,
+// optionally including cloneNote when the initial git clone was skipped due
+// to missing credentials.
+func buildExecContainerMOTDWithNote(getenv func(string) string, cloneNote string) string {
 	agentName := sanitizeMOTDToken(getenv("SCION_AGENT_NAME"))
 	if agentName == "" {
 		agentName = sanitizeMOTDToken(getenv("SCION_AGENT_SLUG"))
@@ -119,6 +125,11 @@ func buildExecContainerMOTD(getenv func(string) string) string {
 		transportLine = "Hub requires transport auth: log in with your own credentials first.\n"
 	}
 
+	var cloneNoteBlock string
+	if strings.TrimSpace(cloneNote) != "" {
+		cloneNoteBlock = strings.TrimRight(cloneNote, "\n") + "\n"
+	}
+
 	return fmt.Sprintf(`======================================================================
 %s
 ======================================================================
@@ -134,30 +145,34 @@ Log in to Scion (lets approved commands use the scion CLI as you):
 Register as your default execution container:
   scion exec-container set %s
 
-%s%s
+%s%s%s
 Detach with Ctrl-b d (typing exit starts a fresh shell).
 ======================================================================
-`, header, registerArg, transportLine, persistenceLine)
+`, header, registerArg, cloneNoteBlock, transportLine, persistenceLine)
 }
 
 // writeExecContainerMOTD writes the execution-container MOTD and login-shell
-// profile snippet when SCION_HARNESS=shell. For all other harnesses it is a
-// no-op. Failures (e.g. non-root container or read-only /etc) are logged and
-// do not block container startup.
+// profile snippet when running in a shell execution container. For all other
+// harnesses it is a no-op. Failures (e.g. non-root container or read-only
+// /etc) are logged and do not block container startup.
 func writeExecContainerMOTD() {
 	if testing.Testing() && (filepath.Clean(execContainerMOTDPath) == "/etc/motd" || strings.HasPrefix(filepath.Clean(execContainerProfileScriptPath), "/etc/")) {
 		panic("writeExecContainerMOTD: refusing to write real /etc paths under go test; redirect execContainerMOTDPath and execContainerProfileScriptPath")
 	}
-	if err := writeExecContainerMOTDAt(os.Getenv, execContainerMOTDPath, execContainerProfileScriptPath); err != nil {
+	if err := writeExecContainerMOTDWithNoteAt(os.Getenv, execContainerMOTDPath, execContainerProfileScriptPath, gitCloneDegradedNote); err != nil {
 		log.Error("Failed to write execution container MOTD: %v", err)
 	}
 }
 
 func writeExecContainerMOTDAt(getenv func(string) string, motdPath, profileScriptPath string) error {
-	if getenv("SCION_HARNESS") != state.ShellHarnessName {
+	return writeExecContainerMOTDWithNoteAt(getenv, motdPath, profileScriptPath, "")
+}
+
+func writeExecContainerMOTDWithNoteAt(getenv func(string) string, motdPath, profileScriptPath, cloneNote string) error {
+	if !isShellExecContainer(getenv) {
 		return nil
 	}
-	motd := buildExecContainerMOTD(getenv)
+	motd := buildExecContainerMOTDWithNote(getenv, cloneNote)
 	if err := os.WriteFile(motdPath, []byte(motd), 0644); err != nil {
 		return fmt.Errorf("write %s: %w", motdPath, err)
 	}
