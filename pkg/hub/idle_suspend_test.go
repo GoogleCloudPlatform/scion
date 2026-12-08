@@ -1770,12 +1770,19 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 			},
 		},
 		{
-			name: "reconcile_deliver_message",
+			name: "reconcile_exec_dispatch_message",
 			run: func(t *testing.T, srv *Server, _ store.Store, _ *store.User, _ *store.Agent, target *store.Agent) {
-				_ = srv.deliverMessage(context.Background(), &store.Message{
-					ID:      tid("reconcile-msg-" + target.ID),
-					AgentID: target.ID,
-					Msg:     "reconcile msg",
+				argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{
+					MessageID: tid("reconcile-msg-" + target.ID),
+					Message:   "reconcile msg",
+				})
+				require.NoError(t, err)
+				_, _ = srv.execDispatchMessage(context.Background(), store.BrokerDispatch{
+					ID:       tid("reconcile-dispatch-" + target.ID),
+					BrokerID: target.RuntimeBrokerID,
+					AgentID:  target.ID,
+					Op:       brokerDispatchOpMessage,
+					Args:     argsJSON,
 				})
 			},
 		},
@@ -1974,10 +1981,17 @@ func TestIdleSuspend_MarkAgentDeliveryStoreErrorFailsClosed(t *testing.T) {
 		})
 		require.ErrorIs(t, err, boom)
 
-		err = srv.deliverMessage(ctx, &store.Message{
-			ID:      tid("fail-closed-reconcile"),
-			AgentID: target.ID,
-			Msg:     "reconcile fail closed",
+		reconcileArgs, err := MarshalDispatchArgs(&MessageDispatchArgs{
+			MessageID: tid("fail-closed-reconcile"),
+			Message:   "reconcile fail closed",
+		})
+		require.NoError(t, err)
+		_, err = srv.execDispatchMessage(ctx, store.BrokerDispatch{
+			ID:       tid("fail-closed-reconcile-dispatch"),
+			BrokerID: target.RuntimeBrokerID,
+			AgentID:  target.ID,
+			Op:       brokerDispatchOpMessage,
+			Args:     reconcileArgs,
 		})
 		require.ErrorIs(t, err, boom)
 		assert.Empty(t, disp.getCalls())
@@ -2247,11 +2261,19 @@ func TestIdleSuspend_GateOffSkipsMarkAgentDeliveryEntirely(t *testing.T) {
 				OwnerRef:     target.ID,
 				ReviewerKind: artifacts.PrincipalKindUser,
 			}))
-			require.NoError(t, srv.deliverMessage(ctx, &store.Message{
-				ID:      tid("r3-rec-" + m.name),
-				AgentID: target.ID,
-				Msg:     "reconcile with gate off",
-			}))
+			reconcileArgs, err := MarshalDispatchArgs(&MessageDispatchArgs{
+				MessageID: tid("r3-rec-" + m.name),
+				Message:   "reconcile with gate off",
+			})
+			require.NoError(t, err)
+			_, err = srv.execDispatchMessage(ctx, store.BrokerDispatch{
+				ID:       tid("r3-rec-dispatch-" + m.name),
+				BrokerID: target.RuntimeBrokerID,
+				AgentID:  target.ID,
+				Op:       brokerDispatchOpMessage,
+				Args:     reconcileArgs,
+			})
+			require.NoError(t, err)
 
 			assert.Zero(t, wrapper.markCalls.Load(), "MarkAgentDelivery must never be called when %s", m.name)
 			assert.Len(t, disp.getCalls(), 4)

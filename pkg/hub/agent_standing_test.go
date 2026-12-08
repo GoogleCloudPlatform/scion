@@ -520,9 +520,19 @@ func TestStandingGates_HeldAgent(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	})
 	t.Run("reconcileDelivery", func(t *testing.T) {
-		err := f.srv.deliverMessage(ctx, &store.Message{AgentID: f.agentA.ID, Msg: "hi"})
+		argsJSON, err := MarshalDispatchArgs(&MessageDispatchArgs{Message: "hi"})
+		require.NoError(t, err)
+		_, err = f.srv.execDispatchMessage(ctx, store.BrokerDispatch{
+			ID:       tid("reconcile-dispatch"),
+			BrokerID: f.agentA.RuntimeBrokerID,
+			AgentID:  f.agentA.ID,
+			Op:       brokerDispatchOpMessage,
+			Args:     argsJSON,
+		})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "suspended")
+		var heldErr *errAgentIdleSuspending
+		require.ErrorAs(t, err, &heldErr)
+		assert.Equal(t, string(state.PhaseSuspended), heldErr.agent.Phase)
 	})
 	t.Run("suspendedPrimaryWakeable", func(t *testing.T) {
 		a := *f.agentA

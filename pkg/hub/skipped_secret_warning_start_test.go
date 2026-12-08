@@ -561,7 +561,6 @@ func newSWCrossNode(t *testing.T, f *swFixture) *swCrossNode {
 	c.ownerNode = &swOwnerNode{HTTPAgentDispatcher: od, s: f.store, bus: bus, t: t}
 	owner.SetDispatcher(c.ownerNode)
 	owner.execDispatch = owner.executeDispatch
-	owner.deliverMsg = owner.deliverMessage
 
 	rd := NewHTTPAgentDispatcherWithClient(f.store, &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}, false, c.reqLog.logger())
 	rd.SetAuthzService(f.authz)

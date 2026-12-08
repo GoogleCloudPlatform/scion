@@ -402,7 +402,6 @@ func TestDispatchSend_CrossNodeNothingStartedReleasesStartClaimForImmediateRetry
 			ownerDisp := &ownerErrDispatcher{finalizeErr: tc.ownerErr}
 			owner.SetDispatcher(ownerDisp)
 			owner.execDispatch = owner.executeDispatch
-			owner.deliverMsg = owner.deliverMessage
 
 			requester := NewHTTPAgentDispatcherWithClient(s, &deferredDataOpTestClient{localBroker: "local-only"}, false, slog.Default())
 			requester.SetTokenGenerator(staticTokenGenerator{token: "test-token"})
@@ -455,7 +454,6 @@ func TestDispatchSend_CrossNodeNothingStartedReleasesStartClaimForImmediateRetry
 			}
 			owner.SetDispatcher(ownerDisp)
 			owner.execDispatch = owner.executeDispatch
-			owner.deliverMsg = owner.deliverMessage
 
 			requester := NewHTTPAgentDispatcherWithClient(s, &deferredTestClient{localBroker: "local-only"}, false, slog.Default())
 			requester.SetTokenGenerator(staticTokenGenerator{token: "test-token"})

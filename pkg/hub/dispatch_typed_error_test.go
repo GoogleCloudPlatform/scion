@@ -554,7 +554,6 @@ func crossNodeHandlerServerWithOwner(t *testing.T, ownerErr error, phase state.P
 	ownerDisp := &ownerErrDispatcher{err: ownerErr}
 	owner.SetDispatcher(ownerDisp)
 	owner.execDispatch = owner.executeDispatch
-	owner.deliverMsg = owner.deliverMessage
 
 	requester := NewHTTPAgentDispatcherWithClient(s, &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}, false, slog.Default())
 	requester.SetTokenGenerator(staticTokenGenerator{token: "test-token"})
@@ -702,7 +701,6 @@ func TestCrossNodeCreateHandler_LaunchInvalidPhaseKeepsRecord(t *testing.T) {
 	ownerDisp := &ownerErrDispatcher{err: fmt.Errorf("%w: %w", ErrLaunchInvalidPhase, store.ErrInvalidPhase)}
 	owner.SetDispatcher(ownerDisp)
 	owner.execDispatch = owner.executeDispatch
-	owner.deliverMsg = owner.deliverMessage
 
 	requesterClient := &mockRuntimeBrokerClient{returnErr: ErrLifecycleDeferred}
 	requester := NewHTTPAgentDispatcherWithClient(s, requesterClient, false, slog.Default())
