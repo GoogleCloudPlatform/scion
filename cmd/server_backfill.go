@@ -75,6 +75,7 @@ func init() {
 	serverBackfillCmd.Flags().StringVar(&backfillCheckpoint, "checkpoint", "",
 		"Resume from this pagination cursor (from a previous run's output; project-scoped)")
 	serverBackfillCmd.Flags().StringVar(&backfillDB, "db", "", "Database DSN (overrides config/env)")
+	serverBackfillCmd.Flags().StringVarP(&serverConfigPath, "config", "c", "", "Path to server configuration file")
 }
 
 // backfillConfigFromFlags builds the BackfillConfig from command flags.

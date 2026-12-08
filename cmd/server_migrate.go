@@ -100,6 +100,7 @@ func init() {
 	serverMigrateCmd.Flags().IntVar(&migrateBatchSize, "batch-size", 0, "Max rows per bulk insert statement (0 = default, clamped per table)")
 	serverMigrateCmd.Flags().StringArrayVar(&migrateIgnoreSourceTables, "ignore-source-table", nil, "Acknowledge and skip an unclassified table in the source SQLite database (repeatable)")
 	serverMigrateCmd.Flags().BoolVar(&migrateSourceRunningOK, "source-running-ok", false, "Allow migrating even if hub_instances shows a live source Hub heartbeat")
+	serverMigrateCmd.Flags().StringVarP(&serverConfigPath, "config", "c", "", "Path to server configuration file")
 
 	_ = serverMigrateCmd.MarkFlagRequired("from")
 	_ = serverMigrateCmd.MarkFlagRequired("to")
