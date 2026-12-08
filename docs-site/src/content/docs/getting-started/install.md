@@ -34,8 +34,9 @@ brew install homebrew-scion/scion/scion
 This installs **`scion`**, the CLI with the embedded web UI, from the prebuilt binaries of
 the latest preview release. The [Onboarding Wizard](/scion/getting-started/onboarding/)
 suggests `ghcr.io/homebrew-scion` as the image registry. Images are published there for each
-preview release, tagged with that release's tag, and a Homebrew `scion` pulls the images tagged
-with its own version, so agents run images that match your binary. Chat plugins such as Telegram
+stable, release-candidate, and preview release, tagged with that release's tag, and a release
+build of `scion` pulls the images tagged with its own version, so agents run images that match your
+binary. Chat plugins such as Telegram
 and Discord are not included; their setup guides explain how to install them.
 
 :::note[Which image tag agents use]
