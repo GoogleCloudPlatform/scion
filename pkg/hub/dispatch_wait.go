@@ -81,6 +81,15 @@ var (
 	// the dispatch row to fail after an error phase arrives first, so the
 	// broker's typed error wins over the generic error-phase error.
 	lifecycleErrorPhaseGrace = 5 * time.Second
+	// lifecycleResultSettleGrace is how long waitForLifecycleResult waits for
+	// a cross-node start/restart dispatch row to settle after the agent's
+	// success phase arrived first, so the owner node's dispatch warnings are
+	// not dropped from the requester's response (ptone/scion#6837).
+	lifecycleResultSettleGrace = 2 * time.Second
+	// lifecycleResultSettlePollInterval is how often waitForLifecycleResult
+	// re-reads the dispatch row while waiting out lifecycleResultSettleGrace,
+	// in case the broker.dispatch.<id>.done event was missed.
+	lifecycleResultSettlePollInterval = 100 * time.Millisecond
 )
 
 // waitForLifecycleOutcome waits for the outcome of a cross-node start, stop
@@ -288,6 +297,85 @@ func waitForLifecycleOutcome(
 // on the success or error phase (isStartTerminal) as before.
 func lifecycleResultEndsWait(r LifecycleDispatchResult) bool {
 	return r.DeleteWon || r.Launch != nil
+}
+
+// waitForLifecycleResult reads the settled LifecycleDispatchResult for a
+// cross-node start or restart dispatch row after waitForLifecycleOutcome
+// succeeded. Because a synchronous start's wait ends when the agent reports
+// running, that status event can arrive before the owner node finishes
+// settling the dispatch row (ptone/scion#6837). When the row is still
+// pending or in_progress, waitForLifecycleResult waits up to
+// lifecycleResultSettleGrace (or until ctx is canceled) for the done event
+// or a poll to observe the settled row. If the grace expires or ctx ends
+// before the row settles, it returns the zero LifecycleDispatchResult so
+// the already-succeeded start is not failed.
+func waitForLifecycleResult(
+	ctx context.Context,
+	events <-chan Event,
+	st store.BrokerDispatchStore,
+	dispatchID string,
+) LifecycleDispatchResult {
+	var none LifecycleDispatchResult
+	readSettled := func() (LifecycleDispatchResult, bool) {
+		row, err := st.GetBrokerDispatch(ctx, dispatchID)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, store.ErrNotFound) {
+				return none, true
+			}
+			return none, false
+		}
+		switch row.State {
+		case store.DispatchStateDone:
+			return decodeLifecycleResult(row.Result), true
+		case store.DispatchStateFailed:
+			return none, true
+		default:
+			return none, false
+		}
+	}
+
+	if res, settled := readSettled(); settled {
+		return res
+	}
+	if lifecycleResultSettleGrace <= 0 || ctx.Err() != nil {
+		return none
+	}
+
+	doneSubject := "broker.dispatch." + dispatchID + ".done"
+	timer := time.NewTimer(lifecycleResultSettleGrace)
+	defer timer.Stop()
+
+	var pollCh <-chan time.Time
+	if lifecycleResultSettlePollInterval > 0 {
+		poll := time.NewTicker(lifecycleResultSettlePollInterval)
+		defer poll.Stop()
+		pollCh = poll.C
+	}
+
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				res, _ := readSettled()
+				return res
+			}
+			if ev.Subject != doneSubject {
+				continue
+			}
+			if res, settled := readSettled(); settled {
+				return res
+			}
+		case <-pollCh:
+			if res, settled := readSettled(); settled {
+				return res
+			}
+		case <-timer.C:
+			res, _ := readSettled()
+			return res
+		case <-ctx.Done():
+			return none
+		}
+	}
 }
 
 // waitForDispatchDone waits for a broker_dispatch row to reach terminal state.

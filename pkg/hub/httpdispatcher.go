@@ -6135,13 +6135,16 @@ func (d *HTTPAgentDispatcher) deferredLifecycleResult(
 
 	dispatchID := uuid.NewString()
 
-	// 1. Subscribe BEFORE writing intent so we don't miss events.
+	// 1. Subscribe BEFORE writing intent so we don't miss events. Keep the
+	//    subscription open through step 5 so waitForLifecycleResult can observe
+	//    broker.dispatch.<dispatchID>.done if the agent reported running before
+	//    the owner finished settling the row (ptone/scion#6837).
 	eventCh, unsub := d.events.Subscribe("agent."+agent.ID+".status", "broker.dispatch."+dispatchID+".done")
+	defer unsub()
 
 	// 2. Serialize args and insert the durable intent row.
 	argsJSON, err := MarshalDispatchArgs(args)
 	if err != nil {
-		unsub()
 		return none, fmt.Errorf("marshal dispatch args: %w", err)
 	}
 
@@ -6156,7 +6159,6 @@ func (d *HTTPAgentDispatcher) deferredLifecycleResult(
 	}
 	setBrokerDispatchInitiator(ctx, dispatch)
 	if err := d.store.InsertBrokerDispatch(ctx, dispatch); err != nil {
-		unsub()
 		return none, fmt.Errorf("insert dispatch intent: %w", err)
 	}
 	if rec := d.dispatchMetrics; rec != nil {
@@ -6171,14 +6173,18 @@ func (d *HTTPAgentDispatcher) deferredLifecycleResult(
 	}
 
 	// 4. Wait for the outcome.
-	if err := waitForLifecycleOutcome(ctx, eventCh, unsub, d.store, dispatchID, op, terminal); err != nil {
+	if err := waitForLifecycleOutcome(ctx, eventCh, func() {}, d.store, dispatchID, op, terminal); err != nil {
 		return none, err
 	}
 	// 5. Carry the owner's dispatch warnings into this request's collector
-	//    (ptone/scion#3456), so a 409 delete_in_progress reports the outcome
-	//    of the compensating delete the owner ran. Best-effort: a wait that
-	//    ended on the success phase before the owner finished the row finds
-	//    no result yet.
+	//    (ptone/scion#3456, ptone/scion#6837). For start/restart, wait briefly
+	//    (bounded) for the owner to settle the dispatch row if the agent's
+	//    running status arrived first.
+	if op == "start" || op == "restart" {
+		res := waitForLifecycleResult(ctx, eventCh, d.store, dispatchID)
+		addDispatchWarnings(ctx, res.Warnings...)
+		return res, nil
+	}
 	if row, err := d.store.GetBrokerDispatch(ctx, dispatchID); err == nil && row.State == store.DispatchStateDone {
 		res := decodeLifecycleResult(row.Result)
 		addDispatchWarnings(ctx, res.Warnings...)
