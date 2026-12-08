@@ -579,7 +579,9 @@ func (s *Server) handleProjectWorkspace(w http.ResponseWriter, r *http.Request, 
 	case r.Method == http.MethodGet && filePath != "":
 		s.handleProjectWorkspaceDownload(w, r, root, filePath)
 	case r.Method == http.MethodPost && filePath == "":
-		s.handleProjectWorkspaceUpload(w, r, root, gate)
+		s.handleProjectWorkspaceUpload(w, r, func() (*os.Root, func(), bool) {
+			return root, func() {}, true
+		}, gate)
 	case r.Method == http.MethodPut && filePath != "":
 		s.handleProjectWorkspaceWrite(w, r, root, filePath, gate)
 	case r.Method == http.MethodDelete && filePath != "":
@@ -639,7 +641,10 @@ func (s *Server) handleSharedDirFileList(w http.ResponseWriter, r *http.Request,
 }
 
 // handleProjectWorkspaceUpload handles file uploads to a project workspace.
-func (s *Server) handleProjectWorkspaceUpload(w http.ResponseWriter, r *http.Request, root *os.Root, gate writeGate) {
+// openRoot is called only after the multipart form is parsed and every uploaded
+// file path and size has been validated, so rejected uploads leave no side
+// effects on disk (e.g. creating a missing shared-dir leaf).
+func (s *Server) handleProjectWorkspaceUpload(w http.ResponseWriter, r *http.Request, openRoot func() (*os.Root, func(), bool), gate writeGate) {
 	// Phase 0 safety gate: reject writes on Cloud Run to storage that is not
 	// durable for this target (the caller's gate).
 	if gate.refuse(w) {
@@ -683,6 +688,12 @@ func (s *Server) handleProjectWorkspaceUpload(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
+
+	root, closeRoot, ok := openRoot()
+	if !ok {
+		return
+	}
+	defer closeRoot()
 
 	var uploaded []ProjectWorkspaceFile
 
@@ -1187,6 +1198,55 @@ func (s *Server) handleSharedDirFiles(w http.ResponseWriter, r *http.Request, pr
 		Conflict(w, resolveErr.Error())
 		return
 	}
+	// Validate the method/path combination and request file path before
+	// opening or creating the shared directory leaf, so rejected requests
+	// leave no side effect on disk.
+	switch {
+	case r.Method == http.MethodGet && filePath == "":
+		// list
+	case r.Method == http.MethodGet && filePath != "":
+		if err := validateWorkspaceReadPath(filePath); err != nil {
+			BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
+			return
+		}
+	case r.Method == http.MethodPost && filePath == "":
+		// upload: multipart file paths are validated inside
+		// handleProjectWorkspaceUpload before opening or creating the leaf.
+	case r.Method == http.MethodPut && filePath != "":
+		if s.sharedDirWriteGate(resolution).refuse(w) {
+			return
+		}
+		if err := validateWorkspaceWritePath(filePath); err != nil {
+			BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
+			return
+		}
+	case r.Method == http.MethodDelete && filePath != "":
+		if s.sharedDirWriteGate(resolution).refuse(w) {
+			return
+		}
+		if err := validateWorkspaceWritePath(filePath); err != nil {
+			BadRequest(w, fmt.Sprintf("Invalid file path %q: %s", filePath, err.Error()))
+			return
+		}
+	default:
+		if filePath == "" {
+			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
+		} else {
+			MethodNotAllowed(w, http.MethodGet, http.MethodPut, http.MethodDelete)
+		}
+		return
+	}
+
+	// Upload validates all multipart file paths before opening or creating the
+	// shared directory leaf so a rejected upload leaves nothing on disk.
+	if r.Method == http.MethodPost && filePath == "" {
+		gate := s.sharedDirWriteGate(resolution)
+		s.handleProjectWorkspaceUpload(w, r, func() (*os.Root, func(), bool) {
+			return s.openSharedDirRootOrRespond(w, ctx, projectID, dirName, resolution, true, false)
+		}, gate)
+		return
+	}
+
 	// The unconditional os.MkdirAll that used to stand here is gone. Browsing
 	// a project should not bring directories into existence as a side effect,
 	// and creating one on a GET meant the hub reached out along a path whose
@@ -1194,57 +1254,55 @@ func (s *Server) handleSharedDirFiles(w http.ResponseWriter, r *http.Request, pr
 	// write still creates the directory on first use, which is the case that
 	// needed it; a list of a directory that does not exist yet is an empty
 	// list, and a read or delete in one is a 404.
-	createIfMissing := r.Method == http.MethodPost || r.Method == http.MethodPut
-
-	// Refuse a routed write (upload, write, delete) before opening, and so
-	// before creating, the directory when its storage is not durable on this
-	// hub. Unrouted method/path combinations still answer 405 below. The
-	// write handlers check the same gate again as defense in depth.
-	isWrite := (r.Method == http.MethodPost && filePath == "") ||
-		(r.Method == http.MethodPut && filePath != "") ||
-		(r.Method == http.MethodDelete && filePath != "")
-	if isWrite && s.sharedDirWriteGate(resolution).refuse(w) {
+	createIfMissing := r.Method == http.MethodPut && filePath != ""
+	isList := r.Method == http.MethodGet && filePath == ""
+	root, closeRoot, ok := s.openSharedDirRootOrRespond(w, ctx, projectID, dirName, resolution, createIfMissing, isList)
+	if !ok {
 		return
 	}
-
-	root, err := s.openSharedDirRoot(resolution, createIfMissing)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if r.Method == http.MethodGet && filePath == "" {
-				writeJSON(w, http.StatusOK, SharedDirListResponse{
-					Files:         []ProjectWorkspaceFile{},
-					ProviderCount: resolution.ProviderCount,
-				})
-				return
-			}
-			NotFound(w, "Shared directory")
-			return
-		}
-		slog.ErrorContext(ctx, "failed to open shared directory",
-			"project_id", projectID, "dir", dirName, "error", err)
-		InternalError(w)
-		return
-	}
-	defer func() { _ = root.Close() }()
+	defer closeRoot()
 
 	switch {
 	case r.Method == http.MethodGet && filePath == "":
 		s.handleSharedDirFileList(w, r, root, resolution)
 	case r.Method == http.MethodGet && filePath != "":
 		s.handleProjectWorkspaceDownload(w, r, root, filePath)
-	case r.Method == http.MethodPost && filePath == "":
-		s.handleProjectWorkspaceUpload(w, r, root, s.sharedDirWriteGate(resolution))
 	case r.Method == http.MethodPut && filePath != "":
 		s.handleProjectWorkspaceWrite(w, r, root, filePath, s.sharedDirWriteGate(resolution))
 	case r.Method == http.MethodDelete && filePath != "":
 		s.handleProjectWorkspaceDelete(w, root, filePath, s.sharedDirWriteGate(resolution))
-	default:
-		if filePath == "" {
-			MethodNotAllowed(w, http.MethodGet, http.MethodPost)
-		} else {
-			MethodNotAllowed(w, http.MethodGet, http.MethodPut, http.MethodDelete)
-		}
 	}
+}
+
+// openSharedDirRootOrRespond opens the shared dir root (creating the leaf when
+// createIfMissing is true) and writes the HTTP error or empty-list response on
+// failure.
+func (s *Server) openSharedDirRootOrRespond(
+	w http.ResponseWriter,
+	ctx context.Context,
+	projectID, dirName string,
+	resolution *sharedDirResolution,
+	createIfMissing, isList bool,
+) (*os.Root, func(), bool) {
+	root, err := s.openSharedDirRoot(resolution, createIfMissing)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if isList {
+				writeJSON(w, http.StatusOK, SharedDirListResponse{
+					Files:         []ProjectWorkspaceFile{},
+					ProviderCount: resolution.ProviderCount,
+				})
+				return nil, nil, false
+			}
+			NotFound(w, "Shared directory")
+			return nil, nil, false
+		}
+		slog.ErrorContext(ctx, "failed to open shared directory",
+			"project_id", projectID, "dir", dirName, "error", err)
+		InternalError(w)
+		return nil, nil, false
+	}
+	return root, func() { _ = root.Close() }, true
 }
 
 // sharedDirResolution holds the resolved path and metadata for shared dir browsing.
@@ -1580,21 +1638,15 @@ func workspaceRecordsProjectIdentity(scionPath string) (bool, error) {
 }
 
 // validateWorkspaceFilePath validates that a file path is safe for workspace operations.
-// It rejects empty paths, absolute paths, and path traversal.
+// It rejects empty paths and any path that is not local to the workspace root
+// (absolute paths, path traversal, and on Windows volume/drive-relative and reserved names).
 func validateWorkspaceFilePath(path string) error {
 	if path == "" {
 		return fmt.Errorf("path is empty")
 	}
 
-	// Reject absolute paths
-	if filepath.IsAbs(path) {
-		return fmt.Errorf("absolute paths not allowed")
-	}
-
-	// Clean the path and check for traversal
-	cleaned := filepath.Clean(path)
-	if strings.HasPrefix(cleaned, "..") || strings.Contains(cleaned, string(filepath.Separator)+"..") {
-		return fmt.Errorf("path traversal not allowed")
+	if !filepath.IsLocal(path) {
+		return fmt.Errorf("path is not local")
 	}
 
 	return nil
