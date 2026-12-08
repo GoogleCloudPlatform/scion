@@ -17,6 +17,7 @@
 package shareddirs
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -346,4 +347,63 @@ func TestEnsurePrivateDir(t *testing.T) {
 		_, statErr = os.Stat(filepath.Join(hostBase, "projects", "pid-1"))
 		assert.NoError(t, statErr, "intermediates survive")
 	})
+}
+
+// TestCreateViaComponentWalk_ComponentValidation verifies that
+// createViaComponentWalk directly refuses empty (""), ".", and ".." path
+// components before opening or creating anything under hostBase, while
+// accepting valid single- and multi-component relative paths (including
+// dot-prefixed names such as ".scion").
+func TestCreateViaComponentWalk_ComponentValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		rel     string
+		wantErr bool
+	}{
+		{name: "empty rel", rel: "", wantErr: true},
+		{name: "leading slash", rel: "/projects/pid-1", wantErr: true},
+		{name: "trailing slash", rel: "projects/pid-1/", wantErr: true},
+		{name: "empty intermediate component", rel: "projects//pid-1", wantErr: true},
+		{name: "single dot", rel: ".", wantErr: true},
+		{name: "leading dot", rel: "./projects", wantErr: true},
+		{name: "intermediate dot", rel: "projects/./pid-1", wantErr: true},
+		{name: "trailing dot", rel: "projects/.", wantErr: true},
+		{name: "single dotdot", rel: "..", wantErr: true},
+		{name: "leading dotdot", rel: "../escape", wantErr: true},
+		{name: "intermediate dotdot", rel: "projects/../escape", wantErr: true},
+		{name: "trailing dotdot", rel: "projects/..", wantErr: true},
+		{name: "valid single component", rel: "leaf", wantErr: false},
+		{name: "valid multi component", rel: "projects/pid-1/shared-dirs/artifacts", wantErr: false},
+		{name: "valid dot-prefixed component", rel: "projects/pid-1/.scion", wantErr: false},
+		{name: "valid component containing dots", rel: "projects/v1..2/foo.bar", wantErr: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hostBase := t.TempDir()
+			parentFd, leafName, leafFd, existed, created, err := createViaComponentWalk(hostBase, tc.rel, 0o2755, 0o755, Owner{}, Owner{})
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrUnconfinedPath), "err = %v", err)
+				assert.Equal(t, -1, parentFd)
+				assert.Equal(t, -1, leafFd)
+				entries, rdErr := os.ReadDir(hostBase)
+				require.NoError(t, rdErr)
+				assert.Empty(t, entries, "nothing should be created under hostBase when rel is refused")
+				return
+			}
+
+			require.NoError(t, err)
+			defer func() {
+				_ = unix.Close(leafFd)
+				_ = unix.Close(parentFd)
+			}()
+			assert.False(t, existed)
+			assert.True(t, created)
+			assert.Equal(t, filepath.Base(tc.rel), leafName)
+			fi, statErr := os.Stat(filepath.Join(hostBase, filepath.FromSlash(tc.rel)))
+			require.NoError(t, statErr)
+			assert.True(t, fi.IsDir())
+		})
+	}
 }
