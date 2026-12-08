@@ -479,6 +479,9 @@ type TriggerFire struct {
 	StartedAt         time.Time  `json:"startedAt"`
 	DeliveryStartedAt *time.Time `json:"-"`
 	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
+	HistoryIncluded   int        `json:"historyIncluded,omitempty"`
+	HistoryBytes      int        `json:"historyBytes,omitempty"`
+	HistoryTruncated  bool       `json:"historyTruncated,omitempty"`
 	CreatedAt         time.Time  `json:"createdAt"`
 
 	InitiatorAttribution `json:"-"`
@@ -616,6 +619,10 @@ type TriggerStore interface {
 	FinishPendingTriggerFire(ctx context.Context, id, status, errMsg, matchedThrough, decidedDialect, ruleTrace string, finishedAt time.Time) (bool, error)
 	FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error)
 	FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int, deliveredVia ...string) (bool, error)
+	// RecordTriggerFireHistory records content-free chat history window metrics
+	// (included count, serialized bytes, and truncation flag) on a trigger_fires
+	// row; message content is never persisted (ptone/scion#10794, H1).
+	RecordTriggerFireHistory(ctx context.Context, id string, included, bytes int, truncated bool) error
 	ParkTriggerFireWaiting(ctx context.Context, id, projectID, targetAgentID, errMsg string, waitUntil time.Time, maxPerTarget, maxPerProject int) (parked bool, capExceeded bool, err error)
 	ClaimWaitingTriggerFire(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error)
 	StartTriggerFireDelivery(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error)

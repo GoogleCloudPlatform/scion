@@ -600,6 +600,16 @@ func (s *Server) authorizeTriggerMessageAuthoring(
 		return "", false, dispatchRoleCauseNone, false
 	}
 
+	var normalizedHistory *MessageHistorySpec
+	if spec.History != nil {
+		var hErr error
+		normalizedHistory, hErr = validateMessageHistorySpec(spec.History, sourceKind)
+		if hErr != nil {
+			ValidationError(w, hErr.Error(), map[string]any{"field": "action.history"})
+			return "", false, dispatchRoleCauseNone, false
+		}
+	}
+
 	normalized, resolved, ok := s.resolveTriggerMessageTarget(w, r, identity, projectID, sourceKind, MessageEventPayload{
 		AgentID:         spec.AgentID,
 		AgentName:       spec.AgentName,
@@ -614,6 +624,7 @@ func (s *Server) authorizeTriggerMessageAuthoring(
 		AgentRole:       spec.AgentRole,
 		NoAuth:          spec.NoAuth,
 		UntrustedVars:   spec.UntrustedVars,
+		History:         normalizedHistory,
 	}, "github trigger message authoring")
 	if !ok {
 		return "", false, dispatchRoleCauseNone, false
@@ -694,6 +705,7 @@ func (s *Server) authorizeTriggerMessageAuthoring(
 	spec.AgentRoleSource = resolved.AgentRoleSource
 	spec.NoAuth = resolved.NoAuth
 	spec.UntrustedVars = resolved.UntrustedVars
+	spec.History = resolved.History
 	return normalized, roleChanged, roleChangeCause, true
 }
 
@@ -802,6 +814,12 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
+		return "", false, dispatchRoleCauseNone, false
+	}
+	if spec.History != nil {
+		writeError(w, http.StatusBadRequest, "history_unsupported_for_action",
+			"action.history is not supported for dispatch_agent actions: history requires the target agent to already be a conversation participant",
+			map[string]any{"field": "action.history"})
 		return "", false, dispatchRoleCauseNone, false
 	}
 

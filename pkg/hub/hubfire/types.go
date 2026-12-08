@@ -183,6 +183,10 @@ type FireOutcome struct {
 	ResultRef     string // message id, created agent id, or exec run id
 	DeliveredVia  string // optional delivery mechanism ("message" | "dispatch_agent")
 	TargetAgentID string // optional created/targeted agent UUID (trigger_fires.target_agent_id)
+	// Content-free chat history window metrics recorded on trigger_fires (ptone/scion#10794, H1).
+	HistoryIncluded  int
+	HistoryBytes     int
+	HistoryTruncated bool
 	// AfterRecord runs after the caller has persisted the fire outcome (and its
 	// own audit and notification bookkeeping). It executes on the drainer's
 	// queue-item context, so any hook that performs network or blocking work

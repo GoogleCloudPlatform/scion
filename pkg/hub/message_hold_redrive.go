@@ -1979,6 +1979,7 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 		return holdFailReasonSenderUnauthorized, nil
 	}
 	var templatedVars []string
+	var normalizedMsgPayload *MessageEventPayload
 	if fire.ActionIndex != store.TriggerFireActionIndexNotify {
 		actions, actErr := trigger.Actions(*tr)
 		// Fail closed unless the recorded action is a message action and still
@@ -1992,6 +1993,7 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 		if err := json.Unmarshal([]byte(actions[fire.ActionIndex].Payload), &payload); err != nil {
 			return holdFailReasonMessageUnrecoverable, nil
 		}
+		normalizedMsgPayload = &payload
 		sm.Plain = payload.Plain
 		tmpl, err := triggertemplate.Parse(payload.Message, triggertemplate.SlotMessage)
 		if err != nil {
@@ -2065,6 +2067,20 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 	}
 	if err := ApplyDispatchedEventEnvelope(sm, rebuildReq, templatedVars...); err != nil {
 		return holdFailReasonMessageUnrecoverable, nil
+	}
+	if normalizedMsgPayload != nil && normalizedMsgPayload.History != nil && ev.SourceKind == store.TriggerSourceKindChat {
+		targetAgent, tErr := s.store.GetAgent(ctx, sm.RecipientID)
+		if tErr != nil {
+			if errors.Is(tErr, store.ErrNotFound) {
+				emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedReadDenied, ev.ID, fire.ID, ev.SourceID, sm.RecipientID)
+			} else {
+				emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedStoreError, ev.ID, fire.ID, ev.SourceID, sm.RecipientID)
+			}
+		} else if targetAgent == nil {
+			emitChatHistoryDeniedAudit(ctx, chatHistoryDeniedReadDenied, ev.ID, fire.ID, ev.SourceID, sm.RecipientID)
+		} else {
+			attachDispatchedChatHistory(ctx, s, targetAgent, *normalizedMsgPayload, rebuildReq, sm)
+		}
 	}
 	return "", nil
 }

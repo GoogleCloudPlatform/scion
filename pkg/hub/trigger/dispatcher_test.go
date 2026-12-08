@@ -623,6 +623,16 @@ func (m *memTriggerStore) finishTriggerFire(id, status, resultRef, targetAgentID
 	f.FinishedAt = &t
 	return true, nil
 }
+func (m *memTriggerStore) RecordTriggerFireHistory(_ context.Context, id string, included, bytes int, truncated bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f, ok := m.byFireID[id]; ok {
+		f.HistoryIncluded = included
+		f.HistoryBytes = bytes
+		f.HistoryTruncated = truncated
+	}
+	return nil
+}
 func (m *memTriggerStore) ParkTriggerFireWaiting(_ context.Context, id, projectID, targetAgentID, errMsg string, waitUntil time.Time, maxPerTarget, maxPerProject int) (bool, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

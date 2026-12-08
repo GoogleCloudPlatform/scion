@@ -273,13 +273,26 @@ const (
 	ExternalVerifiedUnverified                = "unverified"
 )
 
+// ChatHistoryEntry is one preceding conversation message carried in
+// ExternalPayload.History for chat-source triggers (ptone/scion#10794, H1).
+// Carries trigger_chat-scope fields only: no message_id and no principal IDs.
+type ChatHistoryEntry struct {
+	SenderKind  string   `json:"sender_kind"`
+	SenderSlug  string   `json:"sender_slug"`
+	CreatedAt   string   `json:"created_at"`
+	Body        string   `json:"body"`
+	Attachments []string `json:"attachments,omitempty"`
+}
+
 // ExternalPayload carries integrity-verified external data inside an EventBody (§8.3).
 type ExternalPayload struct {
-	Verified  string          `json:"verified"`
-	Truncated bool            `json:"truncated,omitempty"`
-	Bytes     int             `json:"bytes"`
-	JSON      json.RawMessage `json:"json,omitempty"`
-	Text      string          `json:"text,omitempty"`
+	Verified            string              `json:"verified"`
+	Truncated           bool                `json:"truncated,omitempty"`
+	Bytes               int                 `json:"bytes"`
+	JSON                json.RawMessage     `json:"json,omitempty"`
+	Text                string              `json:"text,omitempty"`
+	History             *[]ChatHistoryEntry `json:"history,omitempty"`
+	HistoryOmittedCount int                 `json:"history_omitted_count,omitempty"`
 }
 
 // NewExternalPayload constructs an ExternalPayload capped at

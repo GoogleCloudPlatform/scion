@@ -1069,3 +1069,252 @@ func TestHandleFireRetryItem_ForwardsChatFactsMetadata(t *testing.T) {
 	assert.Equal(t, store.MaxTriggerEventFactsBytes, captured.MaxFactsBytes, "HandleFireRetryItem must forward MaxFactsBytes")
 	assert.Equal(t, "user", captured.Origin, "HandleFireRetryItem must forward Origin")
 }
+
+// TestHandleFireRetryItem_FencedWorkerDoesNotOverwriteWinningHistory is the O1
+// concurrency oracle: worker A wins after lease reclaim and records its history
+// columns + audit; fenced worker B's FinishClaimedTriggerFire returns
+// finished=false and MUST NOT overwrite A's history columns or emit a second
+// audit record.
+func TestHandleFireRetryItem_FencedWorkerDoesNotOverwriteWinningHistory(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	t1 := t0.Add(15 * time.Minute)
+	ms := newMemTriggerStore()
+	auditSink := &captureFireAuditSink{}
+	targetID := uuid.NewString()
+	convID := uuid.NewString()
+
+	tr := store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     uuid.NewString(),
+		Name:          "chat-retry-fenced-history",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      convID,
+		MatchTypes:    []string{"chat.message.text"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"` + targetID + `","message":"retried chat","offline":"queue","queueTtlSeconds":3600}`,
+		Status:        store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+		CreatedAt: t0,
+	}
+	ms.triggers = append(ms.triggers, &tr)
+
+	ev := store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  tr.ProjectID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   convID,
+		Type:       "chat.message.text",
+		Subject:    "chat:" + convID,
+		Payload:    `{"body":"hello retry","attachments":0}`,
+		ReceivedAt: t0.Add(-time.Minute),
+	}
+	ms.events[ev.ID] = &ev
+
+	waitUntil := t0.Add(time.Hour)
+	fire := store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     tr.ProjectID,
+		TriggerID:     tr.ID,
+		EventID:       ev.ID,
+		Subject:       ev.Subject,
+		ActionType:    store.TriggerActionMessage,
+		Status:        store.TriggerFireStatusWaiting,
+		TargetAgentID: targetID,
+		WaitUntil:     &waitUntil,
+		Attempts:      1,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+	}
+	ms.byFireID[fire.ID] = &fire
+
+	bInFire := make(chan struct{})
+	releaseB := make(chan struct{})
+	coreB := &fakeRetryCore{
+		targetState: trigger.RetryTargetDeliverable,
+		fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			close(bInFire)
+			<-releaseB
+			return hubfire.FireOutcome{
+				Status:           hubfire.FireStatusFired,
+				HistoryIncluded:  99,
+				HistoryBytes:     9999,
+				HistoryTruncated: false,
+			}
+		},
+	}
+	dispB, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:      coreB,
+		Store:     ms,
+		FireAudit: auditSink,
+		Now:       func() time.Time { return t0 },
+	})
+	require.NoError(t, err)
+
+	coreA := &fakeRetryCore{
+		targetState: trigger.RetryTargetDeliverable,
+		fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{
+				Status:           hubfire.FireStatusFired,
+				HistoryIncluded:  5,
+				HistoryBytes:     1234,
+				HistoryTruncated: true,
+			}
+		},
+	}
+	dispA, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:      coreA,
+		Store:     ms,
+		FireAudit: auditSink,
+		Now:       func() time.Time { return t1 },
+	})
+	require.NoError(t, err)
+
+	qp, err := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+	require.NoError(t, err)
+	item := durablequeue.Item{
+		Kind:      trigger.FireRetryQueueKind,
+		DedupKey:  trigger.FireRetryDedupPrefix + fire.ID,
+		ProjectID: tr.ProjectID,
+		Payload:   qp,
+	}
+
+	bDone := make(chan durablequeue.Result, 1)
+	go func() {
+		bDone <- dispB.HandleFireRetryItem(ctx, item, nil)
+	}()
+
+	<-bInFire
+
+	// Lease expires while worker B is stalled; reaper reclaims to waiting.
+	reaped, err := ms.ReapExpiredTriggerFiresWithOptions(ctx, t1, 100, store.ReapTriggerFiresOptions{ReclaimUndelivered: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, reaped, "expired unmarked retry fire must be reclaimed to waiting")
+
+	// Worker A claims the reclaimed fire and finishes first with its history metadata.
+	resA := dispA.HandleFireRetryItem(ctx, item, nil)
+	require.True(t, resA.Done)
+	require.NoError(t, resA.Err)
+
+	// Unblock fenced worker B; its FinishClaimedTriggerFire returns finished=false.
+	close(releaseB)
+	resB := <-bDone
+	require.True(t, resB.Done)
+	require.NoError(t, resB.Err)
+
+	got, err := ms.GetTriggerFire(ctx, fire.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.TriggerFireStatusFired, got.Status)
+	assert.Equal(t, 5, got.HistoryIncluded, "fenced worker B must not overwrite worker A's history_included")
+	assert.Equal(t, 1234, got.HistoryBytes, "fenced worker B must not overwrite worker A's history_bytes")
+	assert.True(t, got.HistoryTruncated, "fenced worker B must not overwrite worker A's history_truncated")
+
+	auditSink.mu.Lock()
+	records := append([]trigger.FireAuditRecord(nil), auditSink.records...)
+	auditSink.mu.Unlock()
+	require.Len(t, records, 1, "only winning worker A must emit a terminal FireAuditRecord")
+	assert.Equal(t, 5, records[0].HistoryIncluded)
+	assert.Equal(t, 1234, records[0].HistoryBytes)
+	assert.True(t, records[0].HistoryTruncated)
+}
+
+// TestHandleFireRetryItem_DetachedForwardsHistoryAudit verifies that the
+// out.Detached branch in HandleFireRetryItem forwards HistoryIncluded,
+// HistoryBytes, and HistoryTruncated into FireAuditRecord (O1).
+func TestHandleFireRetryItem_DetachedForwardsHistoryAudit(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 7, 7, 5, 0, 0, time.UTC)
+	ms := newMemTriggerStore()
+	auditSink := &captureFireAuditSink{}
+	targetID := uuid.NewString()
+	convID := uuid.NewString()
+
+	tr := store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     uuid.NewString(),
+		Name:          "chat-retry-detached-history",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      convID,
+		MatchTypes:    []string{"chat.message.text"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"` + targetID + `","message":"retried chat","offline":"queue","queueTtlSeconds":3600}`,
+		Status:        store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+		CreatedAt: now,
+	}
+	ms.triggers = append(ms.triggers, &tr)
+
+	ev := store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  tr.ProjectID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   convID,
+		Type:       "chat.message.text",
+		Subject:    "chat:" + convID,
+		Payload:    `{"body":"hello detached","attachments":0}`,
+		ReceivedAt: now.Add(-time.Minute),
+	}
+	ms.events[ev.ID] = &ev
+
+	waitUntil := now.Add(time.Hour)
+	fire := store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     tr.ProjectID,
+		TriggerID:     tr.ID,
+		EventID:       ev.ID,
+		Subject:       ev.Subject,
+		ActionType:    store.TriggerActionMessage,
+		Status:        store.TriggerFireStatusWaiting,
+		TargetAgentID: targetID,
+		WaitUntil:     &waitUntil,
+		Attempts:      1,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+	}
+	ms.byFireID[fire.ID] = &fire
+
+	core := &fakeRetryCore{
+		targetState: trigger.RetryTargetDeliverable,
+		fireFn: func(_ context.Context, _ hubfire.FireRequest) hubfire.FireOutcome {
+			return hubfire.FireOutcome{
+				Status:           hubfire.FireStatusFired,
+				Detached:         true,
+				HistoryIncluded:  3,
+				HistoryBytes:     512,
+				HistoryTruncated: true,
+			}
+		},
+	}
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:      core,
+		Store:     ms,
+		FireAudit: auditSink,
+		Now:       func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	qp, err := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+	require.NoError(t, err)
+	res := disp.HandleFireRetryItem(ctx, durablequeue.Item{
+		Kind:      trigger.FireRetryQueueKind,
+		DedupKey:  trigger.FireRetryDedupPrefix + fire.ID,
+		ProjectID: tr.ProjectID,
+		Payload:   qp,
+	}, nil)
+	require.True(t, res.Done)
+	require.NoError(t, res.Err)
+
+	auditSink.mu.Lock()
+	records := append([]trigger.FireAuditRecord(nil), auditSink.records...)
+	auditSink.mu.Unlock()
+	require.Len(t, records, 1)
+	assert.Equal(t, 3, records[0].HistoryIncluded)
+	assert.Equal(t, 512, records[0].HistoryBytes)
+	assert.True(t, records[0].HistoryTruncated)
+}

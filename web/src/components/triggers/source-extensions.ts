@@ -120,6 +120,11 @@ export interface SourceKindRegistration {
    * validation, completion, or dialect logic.
    */
   fieldPalette?: SourceFieldPalette;
+  /**
+   * Optional capability flag indicating that `message` actions for this source
+   * kind support the `history` window (`{ messages, since }`).
+   */
+  supportsMessageHistory?: boolean;
 }
 
 export interface SourceCardContext {

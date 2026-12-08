@@ -575,7 +575,15 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		dispatchReq := req
 		dispatchReq.ActionType = store.TriggerActionDispatchAgent
 		dispatchAct := &dispatchAgentAction{srv: s}
-		return dispatchAct.fireTriggerDispatchAgent(ctx, dispatchReq, ma.dispatchAuth, req.BeforeDelivery)
+		out, err := dispatchAct.fireTriggerDispatchAgent(ctx, dispatchReq, ma.dispatchAuth, req.BeforeDelivery)
+		if err == nil && out.Status == hubfire.FireStatusFired {
+			targetID := out.TargetAgentID
+			if targetID == "" && ma.agent != nil {
+				targetID = ma.agent.ID
+			}
+			auditOfflineStartHistoryDenied(ctx, ma.payload, req, targetID)
+		}
+		return out, err
 	}
 	payload := ma.payload
 	agent := ma.agent
@@ -689,6 +697,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	if err != nil {
 		return hubfire.FireOutcome{}, err
 	}
+	historyIncluded, historyBytes, historyTruncated := attachDispatchedChatHistory(ctx, s, agent, payload, req, structuredMsg)
 
 	// A wake fire may have spent the handler's deadline on the resume
 	// (wakeFireTarget runs on its own budget); its authority re-check,
@@ -990,9 +999,12 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		"executor_kind", executor.Kind,
 		"executor_id", executor.ID)
 	return hubfire.FireOutcome{
-		Status:        hubfire.FireStatusFired,
-		ResultRef:     holdMsgID,
-		DeliveredVia:  store.TriggerFireDeliveredViaMessage,
-		TargetAgentID: agent.ID,
+		Status:           hubfire.FireStatusFired,
+		ResultRef:        holdMsgID,
+		DeliveredVia:     store.TriggerFireDeliveredViaMessage,
+		TargetAgentID:    agent.ID,
+		HistoryIncluded:  historyIncluded,
+		HistoryBytes:     historyBytes,
+		HistoryTruncated: historyTruncated,
 	}, nil
 }

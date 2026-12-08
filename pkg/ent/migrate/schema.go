@@ -5177,6 +5177,9 @@ var (
 		{Name: "started_at", Type: field.TypeTime},
 		{Name: "delivery_started_at", Type: field.TypeTime, Nullable: true},
 		{Name: "finished_at", Type: field.TypeTime, Nullable: true},
+		{Name: "history_included", Type: field.TypeInt, Nullable: true, Default: 0},
+		{Name: "history_bytes", Type: field.TypeInt, Nullable: true, Default: 0},
+		{Name: "history_truncated", Type: field.TypeBool, Nullable: true, Default: false},
 		{Name: "created", Type: field.TypeTime},
 	}
 	// TriggerFiresTable holds the schema information for the "trigger_fires" table.
@@ -5188,7 +5191,7 @@ var (
 			{
 				Name:    "triggerfire_trigger_id_created",
 				Unique:  false,
-				Columns: []*schema.Column{TriggerFiresColumns[9], TriggerFiresColumns[34]},
+				Columns: []*schema.Column{TriggerFiresColumns[9], TriggerFiresColumns[37]},
 			},
 			{
 				Name:    "triggerfire_event_id_trigger_id_action_index",

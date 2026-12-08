@@ -85,6 +85,12 @@ type TriggerFire struct {
 	DeliveryStartedAt *time.Time `json:"delivery_started_at,omitempty"`
 	// FinishedAt holds the value of the "finished_at" field.
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// HistoryIncluded holds the value of the "history_included" field.
+	HistoryIncluded int `json:"history_included,omitempty"`
+	// HistoryBytes holds the value of the "history_bytes" field.
+	HistoryBytes int `json:"history_bytes,omitempty"`
+	// HistoryTruncated holds the value of the "history_truncated" field.
+	HistoryTruncated bool `json:"history_truncated,omitempty"`
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -120,9 +126,9 @@ func (*TriggerFire) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case triggerfire.FieldTargetAgentID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case triggerfire.FieldCounterFlushed:
+		case triggerfire.FieldCounterFlushed, triggerfire.FieldHistoryTruncated:
 			values[i] = new(sql.NullBool)
-		case triggerfire.FieldAttributionVersion, triggerfire.FieldAuthorizationRevision, triggerfire.FieldActionIndex, triggerfire.FieldAttempts:
+		case triggerfire.FieldAttributionVersion, triggerfire.FieldAuthorizationRevision, triggerfire.FieldActionIndex, triggerfire.FieldAttempts, triggerfire.FieldHistoryIncluded, triggerfire.FieldHistoryBytes:
 			values[i] = new(sql.NullInt64)
 		case triggerfire.FieldInitiatorPrincipalKind, triggerfire.FieldInitiatorPrincipalID, triggerfire.FieldInitiatorCredentialKind, triggerfire.FieldInitiatorCredentialID, triggerfire.FieldInitiatorCredentialSnapshot, triggerfire.FieldSubject, triggerfire.FieldActionType, triggerfire.FieldStatus, triggerfire.FieldRateDecision, triggerfire.FieldError, triggerfire.FieldResultRef, triggerfire.FieldDeliveredVia, triggerfire.FieldMatchedThrough, triggerfire.FieldDecidedDialect, triggerfire.FieldRuleTrace, triggerfire.FieldExecutorKind, triggerfire.FieldExecutorID:
 			values[i] = new(sql.NullString)
@@ -362,6 +368,24 @@ func (_m *TriggerFire) assignValues(columns []string, values []any) error {
 				_m.FinishedAt = new(time.Time)
 				*_m.FinishedAt = value.Time
 			}
+		case triggerfire.FieldHistoryIncluded:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field history_included", values[i])
+			} else if value.Valid {
+				_m.HistoryIncluded = int(value.Int64)
+			}
+		case triggerfire.FieldHistoryBytes:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field history_bytes", values[i])
+			} else if value.Valid {
+				_m.HistoryBytes = int(value.Int64)
+			}
+		case triggerfire.FieldHistoryTruncated:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field history_truncated", values[i])
+			} else if value.Valid {
+				_m.HistoryTruncated = value.Bool
+			}
 		case triggerfire.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -533,6 +557,15 @@ func (_m *TriggerFire) String() string {
 		builder.WriteString("finished_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
+	builder.WriteString(", ")
+	builder.WriteString("history_included=")
+	builder.WriteString(fmt.Sprintf("%v", _m.HistoryIncluded))
+	builder.WriteString(", ")
+	builder.WriteString("history_bytes=")
+	builder.WriteString(fmt.Sprintf("%v", _m.HistoryBytes))
+	builder.WriteString(", ")
+	builder.WriteString("history_truncated=")
+	builder.WriteString(fmt.Sprintf("%v", _m.HistoryTruncated))
 	builder.WriteString(", ")
 	builder.WriteString("created=")
 	builder.WriteString(_m.Created.Format(time.ANSIC))

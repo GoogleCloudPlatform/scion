@@ -111,6 +111,15 @@ func (TriggerFire) Fields() []ent.Field {
 		field.Time("finished_at").
 			Optional().
 			Nillable(),
+		field.Int("history_included").
+			Default(0).
+			Optional(),
+		field.Int("history_bytes").
+			Default(0).
+			Optional(),
+		field.Bool("history_truncated").
+			Default(false).
+			Optional(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),

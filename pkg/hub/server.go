@@ -7738,10 +7738,17 @@ func (s *Server) purgeHandler() func(ctx context.Context) {
 	}
 }
 
+// MessageHistorySpec configures the preceding conversation history window
+// attached to chat-source trigger message deliveries (ptone/scion#10794, H1).
+type MessageHistorySpec struct {
+	Messages int    `json:"messages,omitempty"`
+	Since    string `json:"since,omitempty"`
+}
+
 // MessageEventPayload is the JSON payload for "message" type scheduled events
 // and event triggers (Stage 2 §5.7, §6.1).
-// Offline, QueueTTLSeconds, and UntrustedVars are trigger-only and refused for
-// schedules at authoring.
+// Offline, QueueTTLSeconds, UntrustedVars, and History are trigger-only and
+// refused for schedules at authoring.
 type MessageEventPayload struct {
 	AgentID   string `json:"agentId,omitempty"`
 	AgentName string `json:"agentName,omitempty"`
@@ -7772,6 +7779,9 @@ type MessageEventPayload struct {
 	// UntrustedVars lists untrusted event variable paths (or trailing ".*"
 	// prefixes) explicitly opted in for message-slot template rendering (§5.7).
 	UntrustedVars []string `json:"untrustedVars,omitempty"`
+	// History configures the preceding conversation history window for
+	// chat-source triggers (ptone/scion#10794, H1).
+	History *MessageHistorySpec `json:"history,omitempty"`
 }
 
 // errScheduledMessageRefused is the public refusal a deferred message fire

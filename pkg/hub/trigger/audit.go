@@ -223,17 +223,20 @@ func (s *SlogAuditSink) FailureWindowLen() int {
 // outcome (mixed-rule-arrays §5). It never carries rule expression text or
 // event payload data.
 type FireAuditRecord struct {
-	ProjectID      string
-	TriggerID      string
-	EventID        string
-	FireID         string
-	ActionIndex    int
-	ActionType     string
-	Status         string // "fired" | "skipped" | "refused" | "failed"
-	MatchedThrough string
-	DecidedDialect string
-	DeliveredVia   string // optional: "message" | "dispatch_agent"
-	Reason         string // optional closed content-free reason token
+	ProjectID        string
+	TriggerID        string
+	EventID          string
+	FireID           string
+	ActionIndex      int
+	ActionType       string
+	Status           string // "fired" | "skipped" | "refused" | "failed"
+	MatchedThrough   string
+	DecidedDialect   string
+	DeliveredVia     string // optional: "message" | "dispatch_agent"
+	Reason           string // optional closed content-free reason token
+	HistoryIncluded  int
+	HistoryBytes     int
+	HistoryTruncated bool
 }
 
 // FireAuditSink records content-free terminal trigger.fire.<status> audit events.
@@ -305,6 +308,13 @@ func (s *SlogAuditSink) RecordFire(ctx context.Context, rec FireAuditRecord) {
 	}
 	if rec.Reason != "" {
 		attrs = append(attrs, slog.String("reason", rec.Reason))
+	}
+	if rec.HistoryIncluded > 0 || rec.HistoryBytes > 0 || rec.HistoryTruncated {
+		attrs = append(attrs,
+			slog.Int("history_included", rec.HistoryIncluded),
+			slog.Int("history_bytes", rec.HistoryBytes),
+			slog.Bool("history_truncated", rec.HistoryTruncated),
+		)
 	}
 	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
 		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
