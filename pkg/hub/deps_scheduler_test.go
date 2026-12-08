@@ -78,11 +78,56 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 			}
 			return nil, store.ErrNotFound
 		},
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			if id == DevUserID {
+				return &store.User{
+					ID:     DevUserID,
+					Email:  "dev@localhost",
+					Role:   store.UserRoleAdmin,
+					Status: store.UserStatusActive,
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetProject: func(_ context.Context, id string) (*store.Project, error) {
+			if id == "proj-1" {
+				return &store.Project{ID: "proj-1", Name: "proj-1"}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetEffectiveGroups: func(_ context.Context, _ string) ([]string, error) {
+			return nil, nil
+		},
+		OnListRoleBindingsForPrincipals: func(_ context.Context, _ []store.PrincipalRef, _, _ []string) ([]*store.RoleBinding, error) {
+			return []*store.RoleBinding{
+				{
+					ID:               "rb-dev-attach",
+					RoleDefinitionID: "rd-dev-attach",
+					PrincipalType:    store.RoleBindingPrincipalUser,
+					PrincipalID:      DevUserID,
+					ScopeType:        store.RoleScopeSystem,
+				},
+			}, nil
+		},
+		OnGetRoleDefinitionsByIDs: func(_ context.Context, _ []string) (map[string]*store.RoleDefinition, error) {
+			return map[string]*store.RoleDefinition{
+				"rd-dev-attach": {
+					ID:          "rd-dev-attach",
+					Name:        store.SystemRoleHubAdmin,
+					ScopeType:   store.RoleScopeSystem,
+					Permissions: []string{"agent.attach"},
+					System:      true,
+				},
+			}, nil
+		},
+		OnListAccessConstraints: func(_ context.Context, _, _ int) ([]*store.AccessConstraint, error) {
+			return nil, nil
+		},
 	}
 	srv := &Server{store: stWithAgent}
 	deps := schedulerDeps{s: srv}
 
-	devCtx := contextWithIdentity(ctx, &DevUser{id: "dev-1"})
+	devCtx := contextWithIdentity(ctx, &DevUser{id: DevUserID})
 	// With authzService nil, execRevealer.reveals fails closed (authorizeAgentTargetAction denies).
 	assert.False(t, deps.NewExecRevealer(devCtx).Reveals(targetAgent.ID),
 		"unset authzService must fail closed for exec reveal")
@@ -97,7 +142,8 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.False(t, deps.NewExecRevealer(devCtx).Reveals(targetAgent.ID),
 		"clearing authzService must immediately fail closed")
 
-	// Live read-after-set: AuthorizeScheduledEventRow delegates to the live Server.
+	// Live read-after-set: AuthorizeScheduledEventRow delegates to the live Server
+	// and maps ScheduledRowView (Attribution + Edit) into scheduledEventRow.
 	wUnauth := httptest.NewRecorder()
 	assert.False(t, deps.AuthorizeScheduledEventRow(wUnauth, req, "proj-1", ActionRead, ScheduledRowView{}))
 	assert.Equal(t, http.StatusUnauthorized, wUnauth.Code)
@@ -105,6 +151,25 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	wDev := httptest.NewRecorder()
 	devReq := req.WithContext(devCtx)
 	assert.True(t, deps.AuthorizeScheduledEventRow(wDev, devReq, "proj-1", ActionRead, ScheduledRowView{}))
+
+	holderAgentCtx := contextWithIdentity(ctx, &storedAgentIdentity{agent: &store.Agent{ID: "agent-holder", ProjectID: "proj-1"}})
+	holderReq := req.WithContext(holderAgentCtx)
+	heldAttr := store.InitiatorAttribution{InitiatorPrincipalKind: "agent", InitiatorPrincipalID: "agent-holder", InitiatorCredentialKind: store.InitiatorCredentialKindAgent, AttributionVersion: 1}
+	otherAttr := store.InitiatorAttribution{InitiatorPrincipalKind: "agent", InitiatorPrincipalID: "agent-other", InitiatorCredentialKind: store.InitiatorCredentialKindAgent, AttributionVersion: 1}
+
+	wHeld := httptest.NewRecorder()
+	assert.True(t, deps.AuthorizeScheduledEventRow(wHeld, holderReq, "proj-1", ActionRead, ScheduledRowView{Attribution: heldAttr}),
+		"agent holding row attribution must be allowed read")
+
+	wOther := httptest.NewRecorder()
+	assert.False(t, deps.AuthorizeScheduledEventRow(wOther, holderReq, "proj-1", ActionRead, ScheduledRowView{Attribution: otherAttr}),
+		"agent not holding row attribution must be denied")
+	assert.Equal(t, http.StatusForbidden, wOther.Code)
+
+	wEdit := httptest.NewRecorder()
+	assert.False(t, deps.AuthorizeScheduledEventRow(wEdit, holderReq, "proj-1", ActionUpdate, ScheduledRowView{Attribution: heldAttr, Edit: true}),
+		"agent holding row attribution must be denied when ScheduledRowView.Edit is true")
+	assert.Equal(t, http.StatusForbidden, wEdit.Code)
 
 	// F4: zero allocations on schedulerDeps zero-alloc forwarders and (*Server).schedSvc().
 	var (
