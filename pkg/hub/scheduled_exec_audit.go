@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -35,15 +36,15 @@ import (
 // Actions of an exec schedule audit record (audit_action
 // "schedule.exec.<action>").
 const (
-	ScheduledExecAuditCreate  = "create"
-	ScheduledExecAuditUpdate  = "update"
-	ScheduledExecAuditResume  = "resume"
-	ScheduledExecAuditPause   = "pause"
-	ScheduledExecAuditDelete  = "delete"
-	ScheduledExecAuditRefused = "refused"
-	ScheduledExecAuditSkipped = "skipped"
-	ScheduledExecAuditAdmit   = "admit"
-	ScheduledExecAuditOutcome = "outcome"
+	ScheduledExecAuditCreate  = firepayload.ScheduledExecAuditCreate
+	ScheduledExecAuditUpdate  = firepayload.ScheduledExecAuditUpdate
+	ScheduledExecAuditResume  = firepayload.ScheduledExecAuditResume
+	ScheduledExecAuditPause   = firepayload.ScheduledExecAuditPause
+	ScheduledExecAuditDelete  = firepayload.ScheduledExecAuditDelete
+	ScheduledExecAuditRefused = firepayload.ScheduledExecAuditRefused
+	ScheduledExecAuditSkipped = firepayload.ScheduledExecAuditSkipped
+	ScheduledExecAuditAdmit   = firepayload.ScheduledExecAuditAdmit
+	ScheduledExecAuditOutcome = firepayload.ScheduledExecAuditOutcome
 )
 
 // ScheduledExecEvent is one exec schedule audit record.

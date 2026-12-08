@@ -472,11 +472,11 @@ func (svc schedulerService) createSchedule(w http.ResponseWriter, r *http.Reques
 	// Fetch the created schedule to get the full record
 	created, err := st.GetSchedule(r.Context(), schedule.ID)
 	if err != nil {
-		writeJSON(w, http.StatusCreated, scheduleResponse(svc.d.NewExecRevealer(r.Context()), schedule))
+		writeJSON(w, http.StatusCreated, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), schedule))
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, scheduleResponse(svc.d.NewExecRevealer(r.Context()), *created))
+	writeJSON(w, http.StatusCreated, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *created))
 }
 
 // writeScheduleNameConflict writes the 409 Conflict response when creating or
@@ -674,7 +674,7 @@ func (svc schedulerService) getSchedule(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, scheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
 // updateSchedule handles PATCH /api/v1/projects/{projectId}/schedules/{id}
@@ -978,7 +978,7 @@ func (svc schedulerService) updateSchedule(w http.ResponseWriter, r *http.Reques
 		svc.d.AuditScheduleExecMutation(r.Context(), ScheduledExecAuditUpdate, prev)
 	}
 
-	writeJSON(w, http.StatusOK, scheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
 // deleteSchedule handles DELETE /api/v1/projects/{projectId}/schedules/{id}.
@@ -1076,7 +1076,7 @@ func (svc schedulerService) pauseSchedule(w http.ResponseWriter, r *http.Request
 	if schedule.EventType == scheduledEventTypeExec {
 		svc.d.AuditScheduleExecMutation(r.Context(), ScheduledExecAuditPause, *schedule)
 	}
-	writeJSON(w, http.StatusOK, scheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
 // resumeSchedule handles POST /api/v1/projects/{projectId}/schedules/{id}/resume
@@ -1208,7 +1208,7 @@ func (svc schedulerService) resumeSchedule(w http.ResponseWriter, r *http.Reques
 	if execPayload != nil {
 		svc.d.AuditScheduleExecAuthoring(r.Context(), ScheduledExecAuditResume, *schedule, execPayload)
 	}
-	writeJSON(w, http.StatusOK, scheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
+	writeJSON(w, http.StatusOK, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
 // runScheduleNow handles POST /api/v1/projects/{projectId}/schedules/{id}/run.

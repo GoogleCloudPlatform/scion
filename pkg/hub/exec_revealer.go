@@ -135,7 +135,7 @@ func (r *execRevealer) resolveCreatorAgent(agent *store.Agent) resolvedScheduleC
 
 // preloadCreators batch-resolves all unique schedule CreatedBy IDs in at most
 // two store lookups (GetUsersByIDs, then GetAgentsByIDs for remaining IDs) and
-// populates r.creators so scheduleResponse does not issue per-row queries.
+// populates r.creators so buildScheduleResponse does not issue per-row queries.
 func (r *execRevealer) preloadCreators(schedules []store.Schedule) {
 	if r == nil || r.s == nil || r.s.store == nil || r.identity == nil || len(schedules) == 0 {
 		return
