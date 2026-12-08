@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -262,7 +263,7 @@ func (d *fakeDeps) Authorize(w http.ResponseWriter, r *http.Request, resource au
 		return false
 	}
 	identity := d.Callers().Identity(r.Context())
-	if identity == nil {
+	if principal.IsNilIdentity(identity) {
 		apierr.Unauthorized(w)
 		return false
 	}
@@ -280,7 +281,7 @@ func (d *fakeDeps) AuthorizeWithEvidence(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	identity := d.Callers().Identity(r.Context())
-	if identity == nil {
+	if principal.IsNilIdentity(identity) {
 		apierr.Unauthorized(w)
 		return false
 	}
@@ -1028,7 +1029,7 @@ func setWorkloadIdentityTargets(t testing.TB, s store.Store, brokerID string, ca
 }
 
 func statusPath(projectID, ref string) string {
-	return fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/status", projectID, ref)
+	return fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/%s/status", projectID, url.PathEscape(ref))
 }
 
 func getSAStatus(t testing.TB, deps *fakeDeps, svc *Service, as principal.Identity, projectID, ref string) GCPServiceAccountStatus {
