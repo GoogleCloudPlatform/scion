@@ -55,3 +55,28 @@ func TestTokenPermissionsFromScope(t *testing.T) {
 		t.Error("expected error for empty permission scope")
 	}
 }
+
+func TestTokenPermissionsFromScope_Workflows(t *testing.T) {
+	perms, err := TokenPermissionsFromScope(source.CredentialScope{
+		Permissions: map[string]string{
+			"contents":  "write",
+			"workflows": "write",
+		},
+	})
+	if err != nil {
+		t.Fatalf("TokenPermissionsFromScope failed: %v", err)
+	}
+	if perms.Workflows != "write" || perms.Contents != "write" {
+		t.Fatalf("unexpected permissions: %+v", perms)
+	}
+	if m := TokenPermissionsToMap(perms); m["workflows"] != "write" || len(m) != 2 {
+		t.Fatalf("unexpected map: %+v", m)
+	}
+
+	// GitHub defines workflows only at the write level.
+	if _, err := TokenPermissionsFromScope(source.CredentialScope{
+		Permissions: map[string]string{"workflows": "read"},
+	}); err == nil {
+		t.Error("expected error for workflows:read")
+	}
+}

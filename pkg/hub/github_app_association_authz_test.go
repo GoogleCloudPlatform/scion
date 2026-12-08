@@ -869,7 +869,7 @@ func bindProjectForTest(t *testing.T, srv *Server, st store.Store, project *stor
 
 var allowedGitHubTokenPermissionFields = map[string]bool{
 	"contents": true, "pull_requests": true, "issues": true,
-	"metadata": true, "checks": true, "actions": true,
+	"metadata": true, "checks": true, "actions": true, "workflows": true,
 }
 
 // A pull-only proof with an empty stored permission set still sends an
@@ -903,8 +903,47 @@ func TestGitHubAssociation_PullProofEmptyStoredPermissionsExplicitReadOnly(t *te
 	}
 }
 
+// Stored permissions naming only workflows scope to nothing under a pull-only
+// proof (workflows has no read level). Minting refuses before loading the App
+// key: no /access_tokens call, no fallback to the defaults, and a degraded
+// permission_denied status. Revert check: without the ok check the mint went
+// on with empty permissions and failed late as error/token_mint_failed.
+func TestGitHubAssociation_PullProofWorkflowsOnlyStoredPermissionsFailsClosed(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+
+	createAssocInstallation(t, st, 5904, "acme", "acme/public")
+	giveUserGitHubToken(t, srv, st, "puller", "ghp_puller")
+	gh.grant("ghp_puller", "acme/public", githubapp.RepoAccess{Pull: true})
+
+	p := createAssocProject(t, st, "perm-pull-workflows-only", gh.remote("acme", "public"), "puller", ptrInt64(5904))
+	stored := reloadProject(t, st, p.ID)
+	stored.GitHubPermissions = &store.GitHubTokenPermissions{Workflows: "write"}
+	require.NoError(t, st.UpdateProject(ctx, stored))
+
+	tok, _, err := srv.MintGitHubAppTokenForProject(ctx, reloadProject(t, st, p.ID))
+	require.Error(t, err)
+	assert.Empty(t, tok)
+
+	var mintErr *githubapp.TokenMintError
+	require.ErrorAs(t, err, &mintErr)
+	assert.Equal(t, githubapp.ErrCodePermissionDenied, mintErr.ErrorCode)
+
+	_, mints := gh.counts()
+	assert.Empty(t, mints, "must not call /access_tokens when stored permissions scope to nothing")
+
+	updated := reloadProject(t, st, p.ID)
+	require.NotNil(t, updated.GitHubAppStatus)
+	assert.Equal(t, store.GitHubAppStateDegraded, updated.GitHubAppStatus.State)
+	assert.Equal(t, githubapp.ErrCodePermissionDenied, updated.GitHubAppStatus.ErrorCode)
+	assert.Contains(t, updated.GitHubAppStatus.ErrorMessage, "workflows")
+	assert.NotContains(t, updated.GitHubAppStatus.ErrorMessage, "refusing to request")
+}
+
 // A push proof with an empty stored set gets exactly the default set, and
-// nothing outside the six known fields. Revert check: before the fix the
+// nothing outside the seven known fields. Revert check: before the fix the
 // request had no permissions key (every installation permission).
 func TestGitHubAssociation_PushProofEmptyStoredPermissionsDefaultsOnly(t *testing.T) {
 	srv, st := testServer(t)
@@ -1284,6 +1323,7 @@ func TestProjectGitHubPermissions_PutEmptyRejected(t *testing.T) {
 			"metadata":      "",
 			"checks":        "",
 			"actions":       "",
+			"workflows":     "",
 		},
 	}
 
@@ -1394,6 +1434,17 @@ func TestGitHubTokenPermissionsForGrant(t *testing.T) {
 			githubapp.TokenPermissions{Contents: "read"}, false, true},
 		{"only unknown levels -> defaults intersected and scoped", &store.GitHubTokenPermissions{Checks: "admin"}, pull, fullApp,
 			githubapp.TokenPermissions{Contents: "read", PullRequests: "read", Issues: "read", Metadata: "read"}, true, true},
+		{"push nil never adds workflows from the app grant", nil, push, map[string]string{
+			"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read", "workflows": "write",
+		}, githubapp.DefaultTokenPermissions(), true, true},
+		{"push keeps stored workflows write", &store.GitHubTokenPermissions{Contents: "write", Workflows: "write"}, push, readOnlyApp,
+			githubapp.TokenPermissions{Contents: "write", Workflows: "write"}, false, true},
+		{"pull drops stored workflows instead of lowering to read", &store.GitHubTokenPermissions{Contents: "write", Workflows: "write"}, pull, nil,
+			githubapp.TokenPermissions{Contents: "read"}, false, true},
+		{"pull with only stored workflows fails closed without defaults", &store.GitHubTokenPermissions{Workflows: "write"}, pull, fullApp,
+			githubapp.TokenPermissions{}, false, false},
+		{"stored workflows read dropped", &store.GitHubTokenPermissions{Contents: "read", Workflows: "read"}, push, nil,
+			githubapp.TokenPermissions{Contents: "read"}, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

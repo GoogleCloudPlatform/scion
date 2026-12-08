@@ -106,6 +106,18 @@ func TestCanonicalGitHubTokenPermKey(t *testing.T) {
 	if commentKey == enrichKey || commentKey == defaultKey || enrichKey == defaultKey {
 		t.Errorf("permission keys collided: comment=%q enrich=%q default=%q", commentKey, enrichKey, defaultKey)
 	}
+
+	// A set that differs from another only in workflows must not share its
+	// cached token.
+	workflowsPerms := githubapp.DefaultTokenPermissions()
+	workflowsPerms.Workflows = "write"
+	workflowsKey := canonicalGitHubTokenPermKey(workflowsPerms)
+	if workflowsKey == defaultKey {
+		t.Errorf("workflows key %q collided with default key", workflowsKey)
+	}
+	if want := "contents=write;issues=write;metadata=read;pull_requests=write;workflows=write"; workflowsKey != want {
+		t.Errorf("workflowsKey = %q, want %q", workflowsKey, want)
+	}
 }
 
 func TestScopeRequestedGitHubTokenPermissions(t *testing.T) {
@@ -128,6 +140,7 @@ func TestScopeRequestedGitHubTokenPermissions(t *testing.T) {
 		{"metadata write", githubapp.TokenPermissions{Metadata: "write"}},
 		{"checks write", githubapp.TokenPermissions{Checks: "write"}},
 		{"actions write", githubapp.TokenPermissions{Actions: "write"}},
+		{"workflows write", githubapp.TokenPermissions{Workflows: "write"}},
 	}
 	for _, tc := range writeCases {
 		t.Run("read-only grant refuses "+tc.name, func(t *testing.T) {
@@ -239,6 +252,28 @@ func TestScopeRequestedGitHubTokenPermissions(t *testing.T) {
 		if got != tc {
 			t.Fatalf("got %+v, want %+v", got, tc)
 		}
+	}
+
+	// Workflows is opt-in: allowed only when the stored limit names it, never
+	// through the defaults, and never at a read level.
+	storedWorkflows := &store.GitHubTokenPermissions{Contents: "write", Workflows: "write"}
+	wantWorkflows := githubapp.TokenPermissions{Contents: "write", Workflows: "write"}
+	gotWorkflows, err := scopeRequestedGitHubTokenPermissions(wantWorkflows, storedWorkflows, writeGrant, nil)
+	if err != nil || gotWorkflows != wantWorkflows {
+		t.Fatalf("workflows within stored limit: got %+v, %v; want %+v", gotWorkflows, err, wantWorkflows)
+	}
+	appWithWorkflows := map[string]string{
+		"contents":      "write",
+		"pull_requests": "write",
+		"issues":        "write",
+		"metadata":      "read",
+		"workflows":     "write",
+	}
+	if _, err := scopeRequestedGitHubTokenPermissions(githubapp.TokenPermissions{Workflows: "write"}, nil, writeGrant, appWithWorkflows); !errors.Is(err, ErrGitHubPermissionNotPermitted) {
+		t.Fatalf("workflows under default limit: err = %v, want ErrGitHubPermissionNotPermitted", err)
+	}
+	if _, err := scopeRequestedGitHubTokenPermissions(githubapp.TokenPermissions{Contents: "write", Workflows: "read"}, storedWorkflows, writeGrant, nil); err == nil {
+		t.Fatal("workflows read: expected an error")
 	}
 
 	readPerms := githubapp.TokenPermissions{PullRequests: "read", Metadata: "read"}

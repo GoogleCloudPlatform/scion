@@ -251,6 +251,8 @@ export interface GitHubTokenPermissions {
   metadata?: string;
   checks?: string;
   actions?: string;
+  /** Only "write" or absent: GitHub has no read level for workflows. */
+  workflows?: string;
 }
 
 export interface GitHubInstallation {

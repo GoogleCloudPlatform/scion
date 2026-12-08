@@ -171,7 +171,32 @@ func (s *Server) mintGitHubAppTokenInternal(
 	} else if hasUsableStoredGitHubPermissions(project.GitHubPermissions) {
 		// Explicit stored project permissions are requested unchanged (still
 		// capped by the association's proof).
-		perms, _, _ = effectiveGitHubTokenPermissions(project, grant, nil)
+		var ok bool
+		perms, _, ok = effectiveGitHubTokenPermissions(project, grant, nil)
+		if !ok {
+			// The stored permissions scope to nothing under this proof:
+			// workflows has no read level, so a read-only association drops
+			// it, and a set naming only workflows leaves nothing to request.
+			// Refuse here, before loading the App key, rather than falling
+			// back to the defaults (more than was stored).
+			const msg = "The project's GitHub token permissions request only workflows, which has no read level, and its installation association is read-only. Add another permission, or ask a hub admin to bind the installation."
+			if isDryRunPreview(ctx) {
+				slog.InfoContext(ctx, "GitHub App token refused: stored permissions empty under read-only association",
+					"dry_run", true, "project_id", project.ID, "error_code", githubapp.ErrCodePermissionDenied,
+					"installation_id", *project.GitHubInstallationID, "basis", grant.Basis)
+			} else {
+				slog.WarnContext(ctx, "GitHub App token refused: stored permissions empty under read-only association",
+					"project_id", project.ID, "installation_id", *project.GitHubInstallationID, "basis", grant.Basis)
+			}
+			if !extraRead {
+				s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
+					githubapp.ErrCodePermissionDenied, msg)
+			}
+			return "", "", nil, &githubapp.TokenMintError{
+				ErrorCode: githubapp.ErrCodePermissionDenied,
+				Message:   msg,
+			}
+		}
 	} else {
 		// No usable stored permissions: intersect DefaultTokenPermissions with
 		// the permissions actually granted to the GitHub App so read-only and

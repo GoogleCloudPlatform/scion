@@ -62,14 +62,34 @@ export function formatGitHubCapReason(reason?: string, requested?: string): stri
   }
 }
 
-const GITHUB_PERMISSION_ROWS: ReadonlyArray<{ key: string; label: string }> = [
+/**
+ * Token permission rows in display order. `writeOnly` marks permissions that
+ * GitHub defines only at the "write" level (workflows): their selector offers
+ * none/write, and a "read" draft value is never sent.
+ */
+const GITHUB_PERMISSION_ROWS: ReadonlyArray<{ key: string; label: string; writeOnly?: boolean }> = [
   { key: 'contents', label: 'Contents' },
   { key: 'pull_requests', label: 'Pull requests' },
   { key: 'issues', label: 'Issues' },
   { key: 'checks', label: 'Checks' },
   { key: 'actions', label: 'Actions' },
+  { key: 'workflows', label: 'Workflows', writeOnly: true },
   { key: 'metadata', label: 'Metadata' },
 ];
+
+const GITHUB_WRITE_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
+  GITHUB_PERMISSION_ROWS.filter((row) => row.writeOnly).map((row) => row.key)
+);
+
+/**
+ * Normalizes a draft level for a permission key: "read" and "write" pass
+ * through, except "read" on a write-only permission, which becomes "".
+ */
+function normalizeGitHubPermissionDraft(key: string, value: string | undefined): string {
+  if (value === 'write') return 'write';
+  if (value === 'read' && !GITHUB_WRITE_ONLY_PERMISSIONS.has(key)) return 'read';
+  return '';
+}
 
 const GITHUB_PERMISSION_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
   GITHUB_PERMISSION_ROWS.map((row) => [row.key, row.label])
@@ -440,6 +460,10 @@ export class ScionProjectGithubCard extends LitElement {
       display: block;
     }
 
+    .github-perm-caution {
+      display: block;
+    }
+
     .github-perm-controls {
       display: flex;
       flex-wrap: wrap;
@@ -551,20 +575,21 @@ export class ScionProjectGithubCard extends LitElement {
     const appGrantKnown = perms.app_grant_known !== false && perms.app_granted != null;
 
     for (const row of GITHUB_PERMISSION_ROWS) {
+      let level: string;
       if (useCappedDefaults) {
         if (hasEffective) {
-          next[row.key] = perms.effective?.[row.key] || '';
+          level = perms.effective?.[row.key] || '';
         } else if (appGrantKnown) {
           const req = perms.requested?.[row.key] || '';
           const grant = perms.app_granted?.[row.key] || '';
-          next[row.key] =
-            githubPermissionLevelRank(req) <= githubPermissionLevelRank(grant) ? req : grant;
+          level = githubPermissionLevelRank(req) <= githubPermissionLevelRank(grant) ? req : grant;
         } else {
-          next[row.key] = perms.requested?.[row.key] || '';
+          level = perms.requested?.[row.key] || '';
         }
       } else {
-        next[row.key] = perms.requested?.[row.key] || '';
+        level = perms.requested?.[row.key] || '';
       }
+      next[row.key] = normalizeGitHubPermissionDraft(row.key, level);
     }
     return next;
   }
@@ -595,14 +620,14 @@ export class ScionProjectGithubCard extends LitElement {
     this.permError = null;
     this.permDraft = {
       ...this.permDraft,
-      [key]: value === 'read' || value === 'write' ? value : '',
+      [key]: normalizeGitHubPermissionDraft(key, value),
     };
     this.permDirty = true;
   }
 
   private hasAnyDraftPermission(): boolean {
     return GITHUB_PERMISSION_ROWS.some(
-      (row) => this.permDraft[row.key] === 'read' || this.permDraft[row.key] === 'write'
+      (row) => normalizeGitHubPermissionDraft(row.key, this.permDraft[row.key]) !== ''
     );
   }
 
@@ -615,8 +640,8 @@ export class ScionProjectGithubCard extends LitElement {
 
     const payload: Record<string, string> = {};
     for (const row of GITHUB_PERMISSION_ROWS) {
-      const v = this.permDraft[row.key];
-      if (v === 'read' || v === 'write') {
+      const v = normalizeGitHubPermissionDraft(row.key, this.permDraft[row.key]);
+      if (v !== '') {
         payload[row.key] = v;
       }
     }
@@ -941,6 +966,7 @@ export class ScionProjectGithubCard extends LitElement {
                 appGrantKnown &&
                 requested !== '' &&
                 githubPermissionLevelRank(requested) > githubPermissionLevelRank(appGrant);
+              const workflowsCaution = row.key === 'workflows' && requested === 'write';
               return html`
                 <tr data-permission=${row.key}>
                   <td>${row.label}</td>
@@ -961,7 +987,9 @@ export class ScionProjectGithubCard extends LitElement {
                             }}
                           >
                             <sl-option value="">none</sl-option>
-                            <sl-option value="read">read</sl-option>
+                            ${row.writeOnly
+                              ? nothing
+                              : html`<sl-option value="read">read</sl-option>`}
                             <sl-option value="write">write</sl-option>
                           </sl-select>
                         `
@@ -982,6 +1010,14 @@ export class ScionProjectGithubCard extends LitElement {
                           class="github-perm-warning"
                           data-testid=${`github-perm-beyond-grant-${row.key}`}
                           >${'The App does not grant this; tokens will fail until the App is updated.'}</span
+                        >`
+                      : ''}
+                    ${workflowsCaution
+                      ? html`<span
+                          class="github-cap-reason github-perm-caution"
+                          data-testid="github-perm-caution-workflows"
+                          >Agents can change CI workflows, which run with the repository's
+                          secrets.</span
                         >`
                       : ''}
                   </td>

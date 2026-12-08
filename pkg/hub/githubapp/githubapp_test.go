@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +267,80 @@ func TestMintInstallationToken(t *testing.T) {
 		}
 		if token.Permissions["contents"] != "write" {
 			t.Errorf("expected contents:write permission")
+		}
+	})
+
+	t.Run("permission map carries every requested field including workflows", func(t *testing.T) {
+		var got map[string]string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody accessTokenRequest
+			if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+				t.Errorf("failed to decode request body: %v", err)
+			}
+			got = reqBody.Permissions
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(accessTokenResponse{
+				Token:     "ghs_workflows",
+				ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			})
+		}))
+		defer server.Close()
+
+		client, err := NewClient(Config{AppID: 42, APIBaseURL: server.URL}, pemData)
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		perms := TokenPermissions{
+			Contents:     "write",
+			PullRequests: "write",
+			Issues:       "read",
+			Metadata:     "read",
+			Checks:       "read",
+			Actions:      "read",
+			Workflows:    "write",
+		}
+		if _, err := client.MintInstallationToken(context.Background(), 12345, []string{"my-repo"}, perms); err != nil {
+			t.Fatalf("MintInstallationToken failed: %v", err)
+		}
+		want := map[string]string{
+			"contents":      "write",
+			"pull_requests": "write",
+			"issues":        "read",
+			"metadata":      "read",
+			"checks":        "read",
+			"actions":       "read",
+			"workflows":     "write",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("requested permissions = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("defaults never request workflows", func(t *testing.T) {
+		var got map[string]string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody accessTokenRequest
+			if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+				t.Errorf("failed to decode request body: %v", err)
+			}
+			got = reqBody.Permissions
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(accessTokenResponse{
+				Token:     "ghs_defaults",
+				ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			})
+		}))
+		defer server.Close()
+
+		client, err := NewClient(Config{AppID: 42, APIBaseURL: server.URL}, pemData)
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		if _, err := client.MintInstallationToken(context.Background(), 12345, []string{"my-repo"}, DefaultTokenPermissions()); err != nil {
+			t.Fatalf("MintInstallationToken failed: %v", err)
+		}
+		if _, ok := got["workflows"]; ok {
+			t.Errorf("default permissions must not request workflows, got %v", got)
 		}
 	})
 
@@ -1266,6 +1341,7 @@ func TestIntersectTokenPermissions(t *testing.T) {
 				"metadata":       "write",
 				"checks":         "write",
 				"actions":        "write",
+				"workflows":      "write",
 				"administration": "admin",
 				"secrets":        "write",
 			},
@@ -1274,6 +1350,69 @@ func TestIntersectTokenPermissions(t *testing.T) {
 				PullRequests: "write",
 				Issues:       "read",
 				Metadata:     "read",
+			},
+		},
+		{
+			name: "workflows write kept when the App grants workflows",
+			requested: TokenPermissions{
+				Contents:  "write",
+				Metadata:  "read",
+				Workflows: "write",
+			},
+			appPerms: map[string]string{
+				"contents":  "write",
+				"metadata":  "read",
+				"workflows": "write",
+			},
+			want: TokenPermissions{
+				Contents:  "write",
+				Metadata:  "read",
+				Workflows: "write",
+			},
+		},
+		{
+			name: "workflows dropped when the App does not grant workflows",
+			requested: TokenPermissions{
+				Contents:  "write",
+				Metadata:  "read",
+				Workflows: "write",
+			},
+			appPerms: map[string]string{
+				"contents": "write",
+				"metadata": "read",
+				"actions":  "write",
+			},
+			want: TokenPermissions{
+				Contents: "write",
+				Metadata: "read",
+			},
+		},
+		{
+			name: "workflows is never lowered to read",
+			requested: TokenPermissions{
+				Contents:  "write",
+				Workflows: "write",
+			},
+			appPerms: map[string]string{
+				"contents":  "write",
+				"workflows": "read",
+			},
+			want: TokenPermissions{
+				Contents: "write",
+			},
+		},
+		{
+			name: "workflows read request is dropped",
+			requested: TokenPermissions{
+				Contents:  "write",
+				Workflows: "read",
+			},
+			appPerms: map[string]string{
+				"contents":  "write",
+				"workflows": "write",
+			},
+			want: TokenPermissions{
+				Contents: "write",
 			},
 		},
 		{
