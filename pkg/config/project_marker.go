@@ -279,6 +279,24 @@ func WriteProjectID(projectDir string, projectID string) error {
 	return os.WriteFile(filepath.Join(projectDir, projectkeys.ProjectIDFile), []byte(projectID+"\n"), 0644)
 }
 
+// WriteProjectIDStrict writes <projectDir>/project-id as a regular file through
+// scionfs without following symlinks or Windows reparse points on projectDir or
+// on project-id itself. projectID must satisfy ValidateProjectID.
+func WriteProjectIDStrict(projectDir string, projectID string) error {
+	if err := ValidateProjectID(projectID); err != nil {
+		return err
+	}
+	if projectDir == "" {
+		return fs.ErrNotExist
+	}
+	dir, err := scionfs.Open(projectDir, scionfs.Options{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.WriteFileAtomic(projectkeys.ProjectIDFile, []byte(projectID+"\n"), 0o644)
+}
+
 // writeProjectIDInDir is WriteProjectID for project setup: the file is
 // written through an os.Root opened on projectDir, so a project-id entry
 // that is a symbolic link leading out of projectDir is refused rather than
