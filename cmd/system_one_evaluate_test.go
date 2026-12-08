@@ -387,6 +387,117 @@ func TestSystemOneEvaluateCLI_InputFormsWrappingAndFlags(t *testing.T) {
 	})
 }
 
+func TestSystemOneEvaluateCLI_InputJSONPassthroughAndYAML(t *testing.T) {
+	const okResp = `{"v":1,"eval_id":"eval-ok","class":"success","timing":{"elapsed_ms":10},"instance":{"name":"inst-a"},"input":{"sha256":"xyz"}}`
+	const rawNestedJSON = `{"zeta":1,"alpha":2,"middle":{"z_inner":true,"a_inner":false},"int53_plus":9007199254740993,"huge_int":123456789012345678901234567890,"precise":1.2345678901234567890123456789,"trailing_zero":10.5000}`
+	const rawInputDoc = `{"text":"hello","json":` + rawNestedJSON + `}`
+
+	captureRequest := func(t *testing.T) (*httptest.Server, *hubclient.SystemOneEvaluateRequest) {
+		t.Helper()
+		var got hubclient.SystemOneEvaluateRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &got))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, okResp)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &got
+	}
+
+	envFile := writeTempEvalFile(t, "env.json", testEvalEnvelopeJSON)
+
+	t.Run("json_file_preserves_key_order_and_number_precision", func(t *testing.T) {
+		srv, got := captureRequest(t)
+		inputFile := writeTempEvalFile(t, "input.json", rawInputDoc)
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", inputFile, "--json"}, "")
+		require.NoError(t, err)
+
+		require.NotNil(t, got.Input)
+		require.NotNil(t, got.Input.Text)
+		assert.Equal(t, "hello", *got.Input.Text)
+		assert.Equal(t, rawNestedJSON, string(got.Input.JSON),
+			"JSON --input must preserve exact key order and numeric precision without YAML round-trip")
+	})
+
+	t.Run("json_stdin_preserves_key_order_and_number_precision", func(t *testing.T) {
+		srv, got := captureRequest(t)
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", "-", "--json"}, rawInputDoc)
+		require.NoError(t, err)
+
+		require.NotNil(t, got.Input)
+		require.NotNil(t, got.Input.Text)
+		assert.Equal(t, "hello", *got.Input.Text)
+		assert.Equal(t, rawNestedJSON, string(got.Input.JSON),
+			"JSON on stdin --input - must preserve exact key order and numeric precision without YAML round-trip")
+	})
+
+	t.Run("json_file_invalid_json_does_not_fallback_to_yaml", func(t *testing.T) {
+		srv, _ := captureRequest(t)
+		// Valid YAML (trailing comma in flow mapping), invalid JSON.
+		inputFile := writeTempEvalFile(t, "invalid.json", `{"text":"hello","json":{"a":1,}}`)
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", inputFile, "--json"}, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid --input")
+	})
+
+	t.Run("json_file_unknown_field_rejected", func(t *testing.T) {
+		srv, _ := captureRequest(t)
+		inputFile := writeTempEvalFile(t, "unknown.json", `{"text":"hello","unexpected":true}`)
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", inputFile, "--json"}, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unknown field")
+	})
+
+	t.Run("json_file_trailing_data_rejected", func(t *testing.T) {
+		srv, _ := captureRequest(t)
+		inputFile := writeTempEvalFile(t, "trailing.json", `{"text":"a"}{"text":"b"}`)
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", inputFile, "--json"}, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid --input")
+	})
+
+	t.Run("yaml_file_converted_to_json", func(t *testing.T) {
+		srv, got := captureRequest(t)
+		yamlInput := "text: from yaml\njson:\n  score: 42\n  nested:\n    ok: true\n"
+		inputFile := writeTempEvalFile(t, "input.yaml", yamlInput)
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", inputFile, "--json"}, "")
+		require.NoError(t, err)
+
+		require.NotNil(t, got.Input)
+		require.NotNil(t, got.Input.Text)
+		assert.Equal(t, "from yaml", *got.Input.Text)
+		assert.JSONEq(t, `{"score":42,"nested":{"ok":true}}`, string(got.Input.JSON))
+	})
+
+	t.Run("yaml_stdin_converted_to_json", func(t *testing.T) {
+		srv, got := captureRequest(t)
+		yamlInput := "text: from yaml stdin\njson:\n  flag: true\n"
+
+		_, _, err := runSystemOneEvaluateForTest(t, context.Background(), srv.URL, "proj-1",
+			[]string{"--spec", envFile, "--input", "-", "--json"}, yamlInput)
+		require.NoError(t, err)
+
+		require.NotNil(t, got.Input)
+		require.NotNil(t, got.Input.Text)
+		assert.Equal(t, "from yaml stdin", *got.Input.Text)
+		assert.JSONEq(t, `{"flag":true}`, string(got.Input.JSON))
+	})
+}
+
 func TestSystemOneEvaluateCLI_CancellationNoRetry(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})

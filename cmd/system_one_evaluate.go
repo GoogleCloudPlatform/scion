@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -238,11 +239,11 @@ func buildSystemOneEvaluateRequest(cmd *cobra.Command, opts *systemOneEvaluateFl
 		if err != nil {
 			return nil, err
 		}
-		var parsed hubclient.SystemOneEvaluateInput
-		if err := decodeYAMLOrJSONStrict(inBytes, &parsed, "--input"); err != nil {
+		parsed, err := decodeSystemOneEvaluateInput(inputPath, inBytes)
+		if err != nil {
 			return nil, err
 		}
-		input = &parsed
+		input = parsed
 	} else if textChanged {
 		txt := opts.text
 		if txt == "-" {
@@ -268,6 +269,48 @@ func buildSystemOneEvaluateRequest(cmd *cobra.Command, opts *systemOneEvaluateFl
 		Instance:  strings.TrimSpace(opts.instance),
 		TimeoutMS: timeoutMS,
 	}, nil
+}
+
+// decodeSystemOneEvaluateInput parses --input bytes into a SystemOneEvaluateInput.
+// JSON input (explicit .json extension or valid JSON detected on stdin/other paths)
+// is decoded directly via encoding/json so input.json bytes pass through without
+// a YAML round-trip that would reorder object keys or lose numeric precision.
+// YAML conversion is used only for non-JSON input.
+func decodeSystemOneEvaluateInput(inputPath string, data []byte) (*hubclient.SystemOneEvaluateInput, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("--input is empty")
+	}
+
+	var parsed hubclient.SystemOneEvaluateInput
+	isJSONFile := inputPath != "-" && strings.EqualFold(filepath.Ext(inputPath), ".json")
+	if isJSONFile || json.Valid(trimmed) {
+		if err := decodeJSONStrict(trimmed, &parsed, "--input"); err != nil {
+			return nil, err
+		}
+		return &parsed, nil
+	}
+
+	if err := decodeYAMLOrJSONStrict(trimmed, &parsed, "--input"); err != nil {
+		return nil, err
+	}
+	return &parsed, nil
+}
+
+func decodeJSONStrict(data []byte, out any, label string) error {
+	jdec := json.NewDecoder(bytes.NewReader(data))
+	jdec.DisallowUnknownFields()
+	if err := jdec.Decode(out); err != nil {
+		return fmt.Errorf("invalid %s: %w", label, err)
+	}
+	var trailing any
+	if err := jdec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("invalid %s: unexpected trailing data after JSON value", label)
+		}
+		return fmt.Errorf("invalid %s: %w", label, err)
+	}
+	return nil
 }
 
 // wrapBareSpecIfNeeded passes through a rule envelope unchanged (any JSON
