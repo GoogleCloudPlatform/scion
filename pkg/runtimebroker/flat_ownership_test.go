@@ -555,6 +555,14 @@ func TestFlatOwnership_FailedStartAndRestartRetireEmptyRun(t *testing.T) {
 			},
 		},
 		{
+			name: "start fails after buildStartContext before Start on volume refusal",
+			fail: func(t *testing.T, f *flatInstanceFixture) *httptest.ResponseRecorder {
+				body := fmt.Sprintf(`{"expectedRuntimeTargetId":%q,"runId":"run-failed-start-volume","inlineConfig":{"volumes":[{"type":"unsupported-type","target":"/mnt"}]},%s}`,
+					f.identity.RuntimeTarget.ID, flatAgentEnv)
+				return serveFlat(f.srv, http.MethodPost, "/api/v1/agents/test-agent-1/start"+flatStartQuery, body)
+			},
+		},
+		{
 			name: "restart fails in buildStartContext after recording run",
 			fail: func(t *testing.T, f *flatInstanceFixture) *httptest.ResponseRecorder {
 				body := fmt.Sprintf(`{"expectedRuntimeTargetId":%q,"runId":"run-failed-restart","projectPath":%q,%s}`,
