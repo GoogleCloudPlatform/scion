@@ -141,6 +141,13 @@ type AgentReleaseCond struct {
 	// without contradicting the caller's own held start claim
 	// (ptone/scion#2028).
 	NotCountedPhase bool
+	// OnlyIfDeleteHeld requires that the locked agent row is soft-deleted
+	// (!a.DeletedAt.IsZero()) or currently held by a delete
+	// (a.DeletionHoldsRow(now): live deleting lease, finalizing, or capture
+	// hold). Fails closed (returns false) for non-soft-deleted rows when now
+	// is zero. Used when releasing quota on a delete-claimed PhaseStopping
+	// row without an unlocked GetAgent TOCTOU (ptone/scion#11358).
+	OnlyIfDeleteHeld bool
 	// LegacyRunningGrace, when > 0, allows NotCounted and NotCountedPhase to
 	// treat a legacy Phase=running + ContainerStatus="created" + zero LastSeen
 	// row as uncounted once now.UTC().Sub(a.Created.UTC()) >= LegacyRunningGrace
@@ -182,6 +189,9 @@ func (c AgentReleaseCond) HoldsAt(a *Agent, now time.Time) bool {
 		return false
 	}
 	if c.NotCountedPhase && agentHoldsBrokerPhaseCapacityAt(a, now, c.LegacyRunningGrace, c.CountPreDispatch) {
+		return false
+	}
+	if c.OnlyIfDeleteHeld && a.DeletedAt.IsZero() && (now.IsZero() || !a.DeletionHoldsRow(now)) {
 		return false
 	}
 	return true
