@@ -348,7 +348,7 @@ published to Homebrew.
 
 ### Immutable releases
 
-The repository is meant to run with GitHub **release immutability** (Settings > General >
+The repository runs with GitHub **release immutability** (Settings > General >
 Releases > Enable release immutability; an organization policy can also enable it). It applies to
 every release published after it is enabled, nightlies included. Once a release is published,
 its tag cannot move and its assets cannot be added, replaced or removed. A release can still be
@@ -368,9 +368,19 @@ and only then does `publish-release` publish it. Consequences:
   publishes the existing draft, and does nothing for a release that is already published. If
   `Create Release` itself failed partway, delete the leftover draft before rerunning: the action
   updates an existing draft in place, and that update can drop the generated release notes.
-- Enable immutability only once this draft flow is on `main` and one release (for example the
-  next nightly) has gone through it. The older flow published first and attached the docs
-  snapshot afterwards, which immutability refuses.
+- Release immutability is enabled (since 2026-12-07). Enable it on a new repository only once
+  this draft flow is on `main` and one release (for example the next nightly) has gone through
+  it. The older flow published first and attached the docs snapshot afterwards, which
+  immutability refuses.
+- **A tag push runs `build-release.yml` from the tagged commit, not from `main`.** A tag on a
+  commit older than the draft flow (GoogleCloudPlatform/scion#6643, merged 2026-12-06) builds
+  with the old flow, so its docs snapshot is refused and lost for good. This happened to
+  `v0.4.0`, promoted from a 2026-12-04 preview; Pages assembly now serves the same-commit
+  preview snapshot for it. Before tagging an old commit (a patch release on an old line, or a
+  promotion of an old preview), check that `.github/workflows/build-release.yml` at that commit
+  has the `publish-release` job; if not, cherry-pick the draft flow onto the release branch
+  first. `promote-stable.sh` requires the newest preview tag to be the branch head, so cut a new
+  preview there with `bump-preview.sh` before promoting.
 
 ### Downgrade floor guard
 
