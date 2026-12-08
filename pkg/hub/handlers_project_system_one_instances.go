@@ -493,6 +493,63 @@ func (s *Server) handleProjectSystemOneAvailableInstances(w http.ResponseWriter,
 	})
 }
 
+// systemOneInstanceCapabilitySummary holds the credential-free capability
+// projection read from an adapter for a stored System One instance.
+type systemOneInstanceCapabilitySummary struct {
+	Capabilities             systemoneprovider.Capabilities
+	Primitives               []string
+	DistributionCompleteness map[string]string
+	NativeMetrics            []systemoneprovider.MetricDecl
+}
+
+// readSystemOneInstanceCapabilitySummary performs the credential-free
+// adapter.Capabilities read for inst and extracts sorted supported primitives,
+// distribution completeness, and native metrics. It performs zero provider
+// calls and zero secret reads.
+func readSystemOneInstanceCapabilitySummary(
+	reg *systemoneprovider.Registry,
+	inst *store.SystemOneInstance,
+) (systemOneInstanceCapabilitySummary, bool) {
+	if reg == nil || inst == nil {
+		return systemOneInstanceCapabilitySummary{}, false
+	}
+	adapter, ok := reg.Lookup(inst.Adapter)
+	if !ok {
+		return systemOneInstanceCapabilitySummary{}, false
+	}
+	caps, err := adapter.Capabilities(systemoneprovider.InstanceView{
+		Name:     inst.Name,
+		Revision: inst.Revision,
+		Model:    inst.Model,
+		Endpoint: inst.Endpoint,
+		Location: inst.Location,
+		Options:  inst.Options,
+	})
+	if err != nil {
+		return systemOneInstanceCapabilitySummary{}, false
+	}
+	primitives := make([]string, 0, len(caps.Primitives))
+	completeness := make(map[string]string, len(caps.Primitives))
+	for prim, lim := range caps.Primitives {
+		if !lim.Supported {
+			continue
+		}
+		primitives = append(primitives, prim)
+		completeness[prim] = lim.DistributionCompleteness
+	}
+	sort.Strings(primitives)
+	nativeMetrics := []systemoneprovider.MetricDecl{}
+	if len(caps.NativeMetrics) > 0 {
+		nativeMetrics = slices.Clone(caps.NativeMetrics)
+	}
+	return systemOneInstanceCapabilitySummary{
+		Capabilities:             caps,
+		Primitives:               primitives,
+		DistributionCompleteness: completeness,
+		NativeMetrics:            nativeMetrics,
+	}, true
+}
+
 func toProjectSystemOneAvailableInstanceSummary(
 	reg *systemoneprovider.Registry,
 	inst *store.SystemOneInstance,
@@ -506,39 +563,13 @@ func toProjectSystemOneAvailableInstanceSummary(
 		DistributionCompleteness: map[string]string{},
 		NativeMetrics:            []systemoneprovider.MetricDecl{},
 	}
-	if reg == nil {
-		return summary
-	}
-	adapter, ok := reg.Lookup(inst.Adapter)
+	capSummary, ok := readSystemOneInstanceCapabilitySummary(reg, inst)
 	if !ok {
 		return summary
 	}
-	caps, err := adapter.Capabilities(systemoneprovider.InstanceView{
-		Name:     inst.Name,
-		Revision: inst.Revision,
-		Model:    inst.Model,
-		Endpoint: inst.Endpoint,
-		Location: inst.Location,
-		Options:  inst.Options,
-	})
-	if err != nil {
-		return summary
-	}
-	questionTypes := make([]string, 0, len(caps.Primitives))
-	completeness := make(map[string]string, len(caps.Primitives))
-	for prim, lim := range caps.Primitives {
-		if !lim.Supported {
-			continue
-		}
-		questionTypes = append(questionTypes, prim)
-		completeness[prim] = lim.DistributionCompleteness
-	}
-	sort.Strings(questionTypes)
-	summary.QuestionTypes = questionTypes
-	summary.DistributionCompleteness = completeness
-	if len(caps.NativeMetrics) > 0 {
-		summary.NativeMetrics = slices.Clone(caps.NativeMetrics)
-	}
-	summary.Abstains = caps.Abstains
+	summary.QuestionTypes = capSummary.Primitives
+	summary.DistributionCompleteness = capSummary.DistributionCompleteness
+	summary.NativeMetrics = capSummary.NativeMetrics
+	summary.Abstains = capSummary.Capabilities.Abstains
 	return summary
 }

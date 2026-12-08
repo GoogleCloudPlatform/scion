@@ -17,7 +17,6 @@ package hub
 import (
 	"errors"
 	"net/http"
-	"sort"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -70,9 +69,8 @@ type SystemOneEvaluationNativeMetric struct {
 }
 
 // toSystemOneEvaluationInstanceItem builds the credential-free discovery item
-// for inst using the same credential-free adapter.Capabilities read as
-// toProjectSystemOneAvailableInstanceSummary. It performs zero provider calls
-// and zero secret reads.
+// for inst via the shared readSystemOneInstanceCapabilitySummary helper. It
+// performs zero provider calls and zero secret reads.
 func toSystemOneEvaluationInstanceItem(
 	reg *systemoneprovider.Registry,
 	inst *store.SystemOneInstance,
@@ -89,41 +87,18 @@ func toSystemOneEvaluationInstanceItem(
 			NativeMetrics: []SystemOneEvaluationNativeMetric{},
 		},
 	}
-	if reg == nil {
-		return item
-	}
-	adapter, ok := reg.Lookup(inst.Adapter)
+	capSummary, ok := readSystemOneInstanceCapabilitySummary(reg, inst)
 	if !ok {
 		return item
 	}
-	caps, err := adapter.Capabilities(systemoneprovider.InstanceView{
-		Name:     inst.Name,
-		Revision: inst.Revision,
-		Model:    inst.Model,
-		Endpoint: inst.Endpoint,
-		Location: inst.Location,
-		Options:  inst.Options,
-	})
-	if err != nil {
-		return item
-	}
 
-	primitives := make([]string, 0, len(caps.Primitives))
-	for prim, lim := range caps.Primitives {
-		if !lim.Supported {
-			continue
-		}
-		primitives = append(primitives, prim)
-	}
-	sort.Strings(primitives)
-
-	effMaxTokens := caps.MaxInputTokens
+	effMaxTokens := capSummary.Capabilities.MaxInputTokens
 	if inst.Limits.MaxInputTokens > 0 && (effMaxTokens <= 0 || inst.Limits.MaxInputTokens < effMaxTokens) {
 		effMaxTokens = inst.Limits.MaxInputTokens
 	}
 
-	nativeMetrics := make([]SystemOneEvaluationNativeMetric, 0, len(caps.NativeMetrics))
-	for _, m := range caps.NativeMetrics {
+	nativeMetrics := make([]SystemOneEvaluationNativeMetric, 0, len(capSummary.NativeMetrics))
+	for _, m := range capSummary.NativeMetrics {
 		nativeMetrics = append(nativeMetrics, SystemOneEvaluationNativeMetric{
 			Name:        m.Name,
 			Unit:        m.Unit,
@@ -134,10 +109,10 @@ func toSystemOneEvaluationInstanceItem(
 	}
 
 	item.Capabilities = SystemOneEvaluationInstanceCapability{
-		Primitives:             primitives,
-		MaxQuestionsPerRequest: systemoneprovider.SingleSpecQuestionLimit(caps),
+		Primitives:             capSummary.Primitives,
+		MaxQuestionsPerRequest: systemoneprovider.SingleSpecQuestionLimit(capSummary.Capabilities),
 		MaxInputTokens:         effMaxTokens,
-		ReturnsDistribution:    caps.ReturnsDistribution,
+		ReturnsDistribution:    capSummary.Capabilities.ReturnsDistribution,
 		NativeMetrics:          nativeMetrics,
 	}
 	return item
