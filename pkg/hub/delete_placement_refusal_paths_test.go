@@ -155,7 +155,7 @@ func TestAgentDelete_ClaimPreCheckAnswerCarriesDetails(t *testing.T) {
 				Fault: fault,
 				OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
 					row, err := inner.GetAgent(ctx, id)
-					if err != nil || id != targetID {
+					if err != nil || row == nil || id != targetID {
 						return row, err
 					}
 					if reads.Add(1) == 1 {
