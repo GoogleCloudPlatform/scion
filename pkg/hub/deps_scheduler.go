@@ -17,8 +17,10 @@ package hub
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -36,14 +38,26 @@ type schedulerDeps struct {
 }
 
 var (
-	_ schedulerServiceDeps  = schedulerDeps{}
-	_ schedulerExecRevealer = (*execRevealer)(nil)
-	_ schedulerExecRevealer = noOpExecRevealer{}
+	_ schedulerServiceDeps = schedulerDeps{}
+	_ firepayload.Revealer = (*execRevealer)(nil)
+	_ firepayload.Revealer = noOpExecRevealer{}
 )
 
-// noOpExecRevealer is a zero-alloc fail-closed schedulerExecRevealer returned
-// when *Server or its store is nil.
+// noOpExecRevealer is a zero-alloc fail-closed firepayload.Revealer returned
+// when *Server or its store is nil. Its exec redaction matches noExecRevealer
+// byte-for-byte.
 type noOpExecRevealer struct{}
+
+func (noOpExecRevealer) PayloadFor(eventType, raw string) string {
+	if eventType != firepayload.ScheduledEventTypeExec && !firepayload.PayloadHasExecContent(raw) {
+		return raw
+	}
+	return firepayload.RedactExecPayload(raw)
+}
+
+func (noOpExecRevealer) ResolveCreator(string) (string, string) { return "", "" }
+
+func (noOpExecRevealer) PreloadCreators([]store.Schedule) {}
 
 func (noOpExecRevealer) Reveals(string) bool { return false }
 
@@ -58,7 +72,7 @@ func (d schedulerDeps) Callers() hubdeps.Callers {
 	return baseDeps{}
 }
 
-func (d schedulerDeps) AuthorizeScheduledEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, row ScheduledRowView) bool {
+func (d schedulerDeps) AuthorizeScheduledEventRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) bool {
 	if d.s == nil {
 		return false
 	}
@@ -68,7 +82,27 @@ func (d schedulerDeps) AuthorizeScheduledEventRow(w http.ResponseWriter, r *http
 	})
 }
 
-func (d schedulerDeps) NewExecRevealer(ctx context.Context) schedulerExecRevealer {
+func (d schedulerDeps) ScheduledEventAccess(ctx context.Context, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) firepayload.ScheduledAccessView {
+	if d.s == nil {
+		return firepayload.ScheduledAccessView{Reason: "scheduler server is nil"}
+	}
+	res := d.s.scheduledEventAccessDecision(ctx, projectID, action, &scheduledEventRow{
+		attribution: row.Attribution,
+		edit:        row.Edit,
+	})
+	return firepayload.ScheduledAccessView{
+		Allowed:        res.allowed,
+		Reason:         res.reason,
+		ByPolicy:       res.byPolicy,
+		NotHeldByAgent: res.notHeldByAgent,
+	}
+}
+
+func (d schedulerDeps) ListOptionsFromQuery(query url.Values) store.ListOptions {
+	return listOptionsFromQuery(query)
+}
+
+func (d schedulerDeps) NewExecRevealer(ctx context.Context) firepayload.Revealer {
 	if d.s == nil || d.s.store == nil {
 		return noOpExecRevealer{}
 	}
@@ -87,4 +121,16 @@ func (s *Server) getScheduledEventOutput(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) loadScheduledEventForProject(w http.ResponseWriter, r *http.Request, projectID, eventID string) (*store.ScheduledEvent, bool) {
 	return s.schedSvc().loadScheduledEventForProject(w, r, projectID, eventID)
+}
+
+func (s *Server) loadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
+	return s.schedSvc().loadScheduleForProject(w, r, projectID, scheduleID)
+}
+
+func (s *Server) scheduledEventResponses(ctx context.Context, rev firepayload.Revealer, events []store.ScheduledEvent) []ScheduledEventResponse {
+	return s.schedSvc().scheduledEventResponses(ctx, rev, events)
+}
+
+func (s *Server) scheduledEventResponse(ctx context.Context, rev firepayload.Revealer, evt store.ScheduledEvent) ScheduledEventResponse {
+	return s.schedSvc().scheduledEventResponse(ctx, rev, evt)
 }

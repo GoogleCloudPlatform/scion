@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -47,6 +49,17 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	nilRev := nilDeps.NewExecRevealer(ctx)
 	require.NotNil(t, nilRev, "nil *Server NewExecRevealer must return non-nil fail-closed revealer")
 	assert.False(t, nilRev.Reveals("agent-1"))
+	gotName, gotKind := nilRev.ResolveCreator("user-1")
+	assert.Empty(t, gotName)
+	assert.Empty(t, gotKind)
+	nilRev.PreloadCreators([]store.Schedule{{ID: "s1", CreatedBy: "user-1"}})
+
+	nilAccess := nilDeps.ScheduledEventAccess(ctx, "p1", ActionList, firepayload.ScheduledRowView{})
+	assert.False(t, nilAccess.Allowed, "nil *Server ScheduledEventAccess must fail closed")
+	assert.NotEmpty(t, nilAccess.Reason)
+
+	q := url.Values{"limit": {"25"}, "cursor": {"cur-1"}}
+	assert.Equal(t, listOptionsFromQuery(q), nilDeps.ListOptionsFromQuery(q))
 
 	// Unset fields on a non-nil *Server must also return untyped nil / fail closed.
 	uninitSrv := &Server{}
@@ -56,6 +69,23 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	uninitRev := uninitDeps.NewExecRevealer(ctx)
 	require.NotNil(t, uninitRev, "nil-store Server NewExecRevealer must return non-nil fail-closed revealer")
 	assert.False(t, uninitRev.Reveals("agent-1"))
+
+	// Verify noOpExecRevealer matches noExecRevealer byte-for-byte on PayloadFor.
+	noExecRev := uninitSrv.noExecRevealer(ctx)
+	for _, tc := range []struct {
+		name      string
+		eventType string
+		raw       string
+	}{
+		{name: "message_non_exec", eventType: "message", raw: `{"agentName":"worker","message":"hi"}`},
+		{name: "exec_payload", eventType: firepayload.ScheduledEventTypeExec, raw: `{"agentId":"agent-1","command":["sh","-c","echo secret"],"timeoutSeconds":30}`},
+		{name: "disguised_exec_in_message", eventType: "message", raw: `{"agentId":"agent-1","command":["echo","secret"]}`},
+		{name: "exec_malformed_json", eventType: firepayload.ScheduledEventTypeExec, raw: `not-json`},
+		{name: "exec_empty", eventType: firepayload.ScheduledEventTypeExec, raw: ``},
+	} {
+		assert.Equal(t, noExecRev.PayloadFor(tc.eventType, tc.raw), nilRev.PayloadFor(tc.eventType, tc.raw),
+			"noOpExecRevealer.PayloadFor must match noExecRevealer byte-for-byte (%s)", tc.name)
+	}
 
 	// Store() reads Server.store without snapshotting; verify distinct stores
 	// without reassigning srv.store (check-hub-store-reassign).
@@ -171,30 +201,45 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		"agent holding row attribution must be denied when ScheduledRowView.Edit is true")
 	assert.Equal(t, http.StatusForbidden, wEdit.Code)
 
+	// ScheduledEventAccess maps ScheduledRowView -> ScheduledAccessView live.
+	assert.True(t, deps.ScheduledEventAccess(holderAgentCtx, "proj-1", ActionList, firepayload.ScheduledRowView{Attribution: heldAttr}).Allowed)
+	otherAccess := deps.ScheduledEventAccess(holderAgentCtx, "proj-1", ActionList, firepayload.ScheduledRowView{Attribution: otherAttr})
+	assert.False(t, otherAccess.Allowed)
+	assert.True(t, otherAccess.NotHeldByAgent)
+	editAccess := deps.ScheduledEventAccess(holderAgentCtx, "proj-1", ActionUpdate, firepayload.ScheduledRowView{Attribution: heldAttr, Edit: true})
+	assert.False(t, editAccess.Allowed)
+	assert.Equal(t, listOptionsFromQuery(q), deps.ListOptionsFromQuery(q))
+
 	// F4: zero allocations on schedulerDeps zero-alloc forwarders and (*Server).schedSvc().
 	var (
 		gotStore   store.Store
 		gotCallers hubdeps.Callers
 		gotSvc     schedulerService
-		gotNilRev  schedulerExecRevealer
+		gotNilRev  firepayload.Revealer
+		gotAccess  firepayload.ScheduledAccessView
+		gotOpts    store.ListOptions
 	)
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
 		gotCallers = deps.Callers()
 		gotSvc = srv.schedSvc()
 		gotNilRev = nilDeps.NewExecRevealer(ctx)
+		gotAccess = nilDeps.ScheduledEventAccess(ctx, "proj-1", ActionList, firepayload.ScheduledRowView{})
+		gotOpts = deps.ListOptionsFromQuery(q)
 	})
 	assert.Equal(t, float64(0), allocs, "schedulerDeps forwarders and schedSvc() must be zero-alloc")
 	_ = gotStore
 	_ = gotCallers
 	_ = gotSvc
 	_ = gotNilRev
+	_ = gotAccess
+	_ = gotOpts
 
 	// F4 exemption: NewExecRevealer allocates a per-request revealer identically
 	// to direct Server.newExecRevealer(ctx) — assert allocation count is unchanged.
 	var (
 		directRev *execRevealer
-		depsRev   schedulerExecRevealer
+		depsRev   firepayload.Revealer
 	)
 	directAllocs := testing.AllocsPerRun(100, func() {
 		directRev = srv.newExecRevealer(ctx)
@@ -220,13 +265,44 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	var nilSrv *Server
 	uninitSrv := &Server{}
 
-	// isAgentCaller must fail closed on zero-value / nil-deps service and
-	// distinguish agent vs user callers via Callers().
+	// isAgentCaller and agentListFilter must fail closed on zero-value / nil-deps
+	// service and distinguish agent vs user callers via Callers().
 	assert.False(t, zeroSvc.isAgentCaller(ctx))
 	assert.False(t, nilDepsSvc.isAgentCaller(ctx))
-	assert.False(t, uninitSrv.schedSvc().isAgentCaller(contextWithIdentity(ctx, &DevUser{id: "dev-1"})))
+	devCtx := contextWithIdentity(ctx, &DevUser{id: "dev-1"})
+	assert.False(t, uninitSrv.schedSvc().isAgentCaller(devCtx))
 	agentCtx := contextWithIdentity(ctx, &storedAgentIdentity{agent: &store.Agent{ID: "agent-1"}})
 	assert.True(t, uninitSrv.schedSvc().isAgentCaller(agentCtx))
+
+	_, ok := zeroSvc.agentListFilter(ctx)
+	assert.False(t, ok)
+	_, ok = nilDepsSvc.agentListFilter(ctx)
+	assert.False(t, ok)
+	gotAgentID, ok := uninitSrv.schedSvc().agentListFilter(devCtx)
+	assert.True(t, ok)
+	assert.Empty(t, gotAgentID)
+	gotAgentID, ok = uninitSrv.schedSvc().agentListFilter(agentCtx)
+	assert.True(t, ok)
+	assert.Equal(t, "agent-1", gotAgentID)
+	emptyAgentCtx := contextWithIdentity(ctx, &storedAgentIdentity{agent: &store.Agent{ID: ""}})
+	_, ok = uninitSrv.schedSvc().agentListFilter(emptyAgentCtx)
+	assert.False(t, ok)
+
+	// visibleScheduledRows fails closed on zero-value / nil-deps service.
+	vis, visCount := visibleScheduledRows(agentCtx, zeroSvc, "proj-1", []store.Schedule{{ID: "s1"}}, 1, scheduleRowView)
+	assert.Empty(t, vis)
+	assert.Zero(t, visCount)
+
+	// Nil firepayload.Revealer in response builders must fail closed (redact exec) without panicking.
+	execRaw := `{"agentId":"agent-1","command":["sh","-c","secret"],"timeoutSeconds":30}`
+	wantRedacted := uninitSrv.noExecRevealer(ctx).PayloadFor(firepayload.ScheduledEventTypeExec, execRaw)
+	scResp := scheduleResponse(nil, store.Schedule{ID: "s1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw, CreatedBy: "u1"})
+	assert.Equal(t, wantRedacted, scResp.Payload)
+	assert.Empty(t, scResp.CreatedByName)
+	assert.Empty(t, scResp.CreatedByType)
+	evtResp := buildScheduledEventResponse(nil, store.ScheduledEvent{ID: "e1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw}, nil)
+	assert.Equal(t, wantRedacted, evtResp.Payload)
+	assert.Len(t, scheduleResponses(nil, []store.Schedule{{ID: "s1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw}}), 1)
 
 	for _, tc := range []struct {
 		name string
@@ -286,6 +362,64 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 				evt, ok := uninitSrv.loadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
+			},
+		},
+		{
+			name: "loadScheduleForProject_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				sc, ok := zeroSvc.loadScheduleForProject(w, r, "proj-1", "sched-1")
+				assert.Nil(t, sc)
+				assert.False(t, ok)
+			},
+		},
+		{
+			name: "loadScheduleForProject_nil_server_forwarder",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				sc, ok := nilSrv.loadScheduleForProject(w, r, "proj-1", "sched-1")
+				assert.Nil(t, sc)
+				assert.False(t, ok)
+			},
+		},
+		{
+			name: "listScheduledEvents_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.listScheduledEvents(w, r, "proj-1")
+			},
+		},
+		{
+			name: "listScheduledEvents_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().listScheduledEvents(w, r, "proj-1")
+			},
+		},
+		{
+			name: "getScheduledEvent_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.getScheduledEvent(w, r, "proj-1", "evt-1")
+			},
+		},
+		{
+			name: "listSchedules_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.listSchedules(w, r, "proj-1")
+			},
+		},
+		{
+			name: "listSchedulesByTargetAgent_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.listSchedulesByTargetAgent(w, r, "proj-1", "", store.ScheduleFilter{}, "agent-1")
+			},
+		},
+		{
+			name: "getSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.getSchedule(w, r, "proj-1", "sched-1")
+			},
+		},
+		{
+			name: "getScheduleHistory_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.getScheduleHistory(w, r, "proj-1", "sched-1")
 			},
 		},
 	} {

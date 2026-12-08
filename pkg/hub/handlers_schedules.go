@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -218,7 +220,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 	if schedulePath == "" {
 		switch r.Method {
 		case http.MethodGet:
-			s.listSchedules(w, r, projectID)
+			s.schedSvc().listSchedules(w, r, projectID)
 		case http.MethodPost:
 			s.createSchedule(w, r, projectID)
 		}
@@ -236,7 +238,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 		// Individual schedule endpoint
 		switch r.Method {
 		case http.MethodGet:
-			s.getSchedule(w, r, projectID, scheduleID)
+			s.schedSvc().getSchedule(w, r, projectID, scheduleID)
 		case http.MethodPatch:
 			s.updateSchedule(w, r, projectID, scheduleID)
 		case http.MethodDelete:
@@ -249,7 +251,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, project
 	case "run":
 		s.runScheduleNow(w, r, projectID, scheduleID)
 	case "history":
-		s.getScheduleHistory(w, r, projectID, scheduleID)
+		s.schedSvc().getScheduleHistory(w, r, projectID, scheduleID)
 	}
 }
 
@@ -481,8 +483,8 @@ func writeScheduleNameConflict(w http.ResponseWriter, r *http.Request, name stri
 // writeScheduleNotFound writes the per-ID 404 response for schedules. Both
 // missing IDs (including non-UUID names) and cross-project IDs go through this
 // helper so the two cases return the exact same body.
-func writeScheduleNotFound(w http.ResponseWriter, r *http.Request) {
-	if isAgentCaller(r.Context()) {
+func (svc schedulerService) writeScheduleNotFound(w http.ResponseWriter, r *http.Request) {
+	if svc.isAgentCaller(r.Context()) {
 		writeError(w, http.StatusNotFound, ErrCodeNotFound,
 			"Schedule not found (per-ID schedule endpoints take a schedule ID, not a name; schedules held by another agent or user are hidden from agent lists and return 403 by ID)", nil)
 		return
@@ -490,21 +492,34 @@ func writeScheduleNotFound(w http.ResponseWriter, r *http.Request) {
 	NotFound(w, "Schedule")
 }
 
-func (s *Server) loadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
-	schedule, err := s.store.GetSchedule(r.Context(), scheduleID)
+func (svc schedulerService) loadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return nil, false
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return nil, false
+	}
+	schedule, err := st.GetSchedule(r.Context(), scheduleID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeScheduleNotFound(w, r)
+			svc.writeScheduleNotFound(w, r)
 			return nil, false
 		}
 		writeErrorFromErr(w, err, "")
 		return nil, false
 	}
 	if schedule.ProjectID != projectID {
-		writeScheduleNotFound(w, r)
+		svc.writeScheduleNotFound(w, r)
 		return nil, false
 	}
 	return schedule, true
+}
+
+func scheduleRowView(sc *store.Schedule) firepayload.ScheduledRowView {
+	return firepayload.ScheduledRowView{Attribution: sc.InitiatorAttribution}
 }
 
 // scheduleTargetScanPageSize is the batch size used when scanning a project's
@@ -512,12 +527,21 @@ func (s *Server) loadScheduleForProject(w http.ResponseWriter, r *http.Request, 
 const scheduleTargetScanPageSize = 200
 
 // listSchedules handles GET /api/v1/projects/{projectId}/schedules
-func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc schedulerService) listSchedules(w http.ResponseWriter, r *http.Request, projectID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
 	query := r.URL.Query()
-	scope := scheduleListScope(r.Context())
+	scope := svc.scheduleListScope(r.Context())
 
 	// An agent caller lists only the schedules it holds.
-	agentID, ok := agentListFilter(r.Context())
+	agentID, ok := svc.agentListFilter(r.Context())
 	if !ok {
 		writeJSON(w, http.StatusOK, ListSchedulesResponse{
 			Scope:      scope,
@@ -540,20 +564,20 @@ func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request, projectID
 			ValidationError(w, "cursor cannot be combined with targetAgentId", nil)
 			return
 		}
-		s.listSchedulesByTargetAgent(w, r, projectID, scope, filter, targetAgentID)
+		svc.listSchedulesByTargetAgent(w, r, projectID, scope, filter, targetAgentID)
 		return
 	}
 
-	result, err := s.store.ListSchedules(r.Context(), filter, listOptionsFromQuery(query))
+	result, err := st.ListSchedules(r.Context(), filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
-	schedules, totalCount := visibleScheduledRows(r.Context(), s, projectID, result.Items, result.TotalCount, scheduleRow)
+	schedules, totalCount := visibleScheduledRows(r.Context(), svc, projectID, result.Items, result.TotalCount, scheduleRowView)
 	writeJSON(w, http.StatusOK, ListSchedulesResponse{
 		Scope:      scope,
-		Schedules:  scheduleResponses(s.newExecRevealer(r.Context()), schedules),
+		Schedules:  scheduleResponses(svc.d.NewExecRevealer(r.Context()), schedules),
 		NextCursor: result.NextCursor,
 		TotalCount: totalCount,
 		ServerTime: time.Now().UTC(),
@@ -569,16 +593,25 @@ func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request, projectID
 // of scheduleTargetScanPageSize, ignores limit, rejects cursor (handled by the
 // caller with 400), and returns every matching schedule in one response with
 // NextCursor omitted.
-func (s *Server) listSchedulesByTargetAgent(
+func (svc schedulerService) listSchedulesByTargetAgent(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID, scope string,
 	filter store.ScheduleFilter,
 	targetAgentID string,
 ) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
 	ctx := r.Context()
 	targetAgent := &store.Agent{ID: targetAgentID, ProjectID: projectID}
-	if a, err := s.store.GetAgent(ctx, targetAgentID); err == nil && a != nil && a.ProjectID == projectID {
+	if a, err := st.GetAgent(ctx, targetAgentID); err == nil && a != nil && a.ProjectID == projectID {
 		targetAgent = a
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeErrorFromErr(w, err, "")
@@ -588,12 +621,12 @@ func (s *Server) listSchedulesByTargetAgent(
 	opts := store.ListOptions{Limit: scheduleTargetScanPageSize, SkipTotalCount: true}
 	matched := make([]store.Schedule, 0)
 	for {
-		page, err := s.store.ListSchedules(ctx, filter, opts)
+		page, err := st.ListSchedules(ctx, filter, opts)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
 		}
-		visible, _ := visibleScheduledRows(ctx, s, projectID, page.Items, 0, scheduleRow)
+		visible, _ := visibleScheduledRows(ctx, svc, projectID, page.Items, 0, scheduleRowView)
 		for _, sched := range visible {
 			if scheduleTargetsAgent(sched, targetAgent) {
 				matched = append(matched, sched)
@@ -607,23 +640,23 @@ func (s *Server) listSchedulesByTargetAgent(
 
 	writeJSON(w, http.StatusOK, ListSchedulesResponse{
 		Scope:      scope,
-		Schedules:  scheduleResponses(s.newExecRevealer(ctx), matched),
+		Schedules:  scheduleResponses(svc.d.NewExecRevealer(ctx), matched),
 		TotalCount: len(matched),
 		ServerTime: time.Now().UTC(),
 	})
 }
 
 // getSchedule handles GET /api/v1/projects/{projectId}/schedules/{id}
-func (s *Server) getSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := s.loadScheduleForProject(w, r, projectID, scheduleID)
+func (svc schedulerService) getSchedule(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
-	if !s.authorizeScheduledEventRow(w, r, projectID, ActionRead, scheduleRow(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, scheduleRowView(schedule)) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, scheduleResponse(s.newExecRevealer(r.Context()), *schedule))
+	writeJSON(w, http.StatusOK, scheduleResponse(svc.d.NewExecRevealer(r.Context()), *schedule))
 }
 
 // updateSchedule handles PATCH /api/v1/projects/{projectId}/schedules/{id}
@@ -1321,29 +1354,29 @@ func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request, projectI
 }
 
 // getScheduleHistory handles GET /api/v1/projects/{projectId}/schedules/{id}/history
-func (s *Server) getScheduleHistory(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
-	schedule, ok := s.loadScheduleForProject(w, r, projectID, scheduleID)
+func (svc schedulerService) getScheduleHistory(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) {
+	schedule, ok := svc.loadScheduleForProject(w, r, projectID, scheduleID)
 	if !ok {
 		return
 	}
-	if !s.authorizeScheduledEventRow(w, r, projectID, ActionRead, scheduleRow(schedule)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, scheduleRowView(schedule)) {
 		return
 	}
 
 	query := r.URL.Query()
 
 	// List events generated by this schedule
-	result, err := s.store.ListScheduledEvents(r.Context(), store.ScheduledEventFilter{
+	result, err := svc.d.Store().ListScheduledEvents(r.Context(), store.ScheduledEventFilter{
 		ProjectID:  projectID,
 		ScheduleID: scheduleID,
-	}, listOptionsFromQuery(query))
+	}, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, ListScheduledEventsResponse{
-		Events:     s.scheduledEventResponses(r.Context(), s.newExecRevealer(r.Context()), result.Items),
+		Events:     svc.scheduledEventResponses(r.Context(), svc.d.NewExecRevealer(r.Context()), result.Items),
 		NextCursor: result.NextCursor,
 		TotalCount: result.TotalCount,
 		ServerTime: time.Now().UTC(),
