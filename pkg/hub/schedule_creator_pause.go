@@ -43,11 +43,16 @@ import (
 // schedules whose authority is a deleted principal.
 const scheduleCreatorPausePageSize = 200
 
+var errSchedulerStoreUnavailable = errors.New("scheduler store unavailable")
+
 // scheduleAuthorityPrincipal returns the principal the schedule's recorded
 // authority resolves to, or the zero value for legacy attribution with no
 // recorded principal.
-func (s *Server) scheduleAuthorityPrincipal(sched store.Schedule) store.ScheduleAuthorityPrincipal {
-	initiator := s.scheduledInitiator(sched.InitiatorAttribution)
+func (svc schedulerService) scheduleAuthorityPrincipal(sched store.Schedule) store.ScheduleAuthorityPrincipal {
+	if svc.d == nil {
+		return store.ScheduleAuthorityPrincipal{}
+	}
+	initiator := svc.d.ScheduledInitiator(sched.InitiatorAttribution)
 	if initiator.LegacyUnknown || initiator.PrincipalID == "" {
 		return store.ScheduleAuthorityPrincipal{}
 	}
@@ -60,11 +65,18 @@ func (s *Server) scheduleAuthorityPrincipal(sched store.Schedule) store.Schedule
 // principal, a suspended user, legacy attribution) is not gone: the fire
 // goes ahead and fire-time authority decides. A lookup error is returned as
 // is; the caller then fires as usual.
-func (s *Server) scheduleAuthorityGone(ctx context.Context, sched store.Schedule) (bool, error) {
-	p := s.scheduleAuthorityPrincipal(sched)
+func (svc schedulerService) scheduleAuthorityGone(ctx context.Context, sched store.Schedule) (bool, error) {
+	if svc.d == nil {
+		return false, errSchedulerStoreUnavailable
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return false, errSchedulerStoreUnavailable
+	}
+	p := svc.scheduleAuthorityPrincipal(sched)
 	switch p.Kind {
 	case store.DelegationPrincipalAgent:
-		agent, err := s.store.GetAgent(ctx, p.ID)
+		agent, err := st.GetAgent(ctx, p.ID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return true, nil
@@ -73,7 +85,7 @@ func (s *Server) scheduleAuthorityGone(ctx context.Context, sched store.Schedule
 		}
 		return agent == nil || !agent.DeletedAt.IsZero(), nil
 	case store.DelegationPrincipalUser:
-		user, err := s.store.GetUser(ctx, p.ID)
+		user, err := st.GetUser(ctx, p.ID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return true, nil
@@ -90,26 +102,33 @@ func (s *Server) scheduleAuthorityGone(ctx context.Context, sched store.Schedule
 // so it does not land once a resume (which re-records the authority and
 // bumps the revision) has landed first; that case returns
 // store.ErrRevisionConflict.
-func (s *Server) pauseScheduleWithReason(ctx context.Context, sched store.Schedule, reason string) error {
+func (svc schedulerService) pauseScheduleWithReason(ctx context.Context, sched store.Schedule, reason string) error {
+	if svc.d == nil {
+		return errSchedulerStoreUnavailable
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return errSchedulerStoreUnavailable
+	}
 	prevRevision := sched.AuthorizationRevision
 	prevRevisionKnown := sched.AuthorizationRevision != 0
 	sched.Status = store.ScheduleStatusPaused
 	sched.StatusReason = reason
 	fields := store.ScheduleFieldMask{Status: true}
-	return s.store.UpdateSchedule(ctx, &sched, fields, prevRevision, prevRevisionKnown, nil)
+	return st.UpdateSchedule(ctx, &sched, fields, prevRevision, prevRevisionKnown, nil)
 }
 
 // pauseSchedulesAuthoredByAgent pauses, with status reason creator_deleted,
 // every active schedule in the agent's project whose recorded authority is
 // the agent. It is best effort: failures are logged, and the evaluator
 // backstop pauses any schedule left active when it comes due.
-func (s *Server) pauseSchedulesAuthoredByAgent(ctx context.Context, agent *store.Agent) {
-	if agent == nil || agent.ID == "" || agent.ProjectID == "" {
+func (svc schedulerService) pauseSchedulesAuthoredByAgent(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ID == "" || agent.ProjectID == "" || svc.d == nil || svc.d.Store() == nil {
 		return
 	}
-	s.pauseSchedulesWithAuthority(ctx, agent.ProjectID,
+	svc.pauseSchedulesWithAuthority(ctx, agent.ProjectID,
 		store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: agent.ID},
-		s.agentLifecycleLog.With("agent_id", agent.ID, "project_id", agent.ProjectID))
+		svc.logger().With("agent_id", agent.ID, "project_id", agent.ProjectID))
 }
 
 // messagePayloadTarget extracts agentId and agentName from a message
@@ -150,7 +169,14 @@ func scheduleTargetsAgent(sched store.Schedule, agent *store.Agent) bool {
 
 // scheduleTargetGone reports whether an exec or message schedule's target
 // agent row is missing or soft-deleted.
-func (s *Server) scheduleTargetGone(ctx context.Context, sched store.Schedule) (bool, error) {
+func (svc schedulerService) scheduleTargetGone(ctx context.Context, sched store.Schedule) (bool, error) {
+	if svc.d == nil {
+		return false, errSchedulerStoreUnavailable
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return false, errSchedulerStoreUnavailable
+	}
 	var (
 		target *store.Agent
 		err    error
@@ -161,14 +187,14 @@ func (s *Server) scheduleTargetGone(ctx context.Context, sched store.Schedule) (
 		if targetID == "" {
 			return false, nil
 		}
-		target, err = s.store.GetAgent(ctx, targetID)
+		target, err = st.GetAgent(ctx, targetID)
 	case "message":
 		targetID, targetName := messagePayloadTarget(sched.Payload)
 		switch {
 		case targetID != "":
-			target, err = s.store.GetAgent(ctx, targetID)
+			target, err = st.GetAgent(ctx, targetID)
 		case targetName != "" && sched.ProjectID != "":
-			target, err = s.store.GetAgentBySlug(ctx, sched.ProjectID, targetName)
+			target, err = st.GetAgentBySlug(ctx, sched.ProjectID, targetName)
 		default:
 			return false, nil
 		}
@@ -190,11 +216,15 @@ func (s *Server) scheduleTargetGone(ctx context.Context, sched store.Schedule) (
 // payload targets agent (ptone/scion#7884, ptone/scion#8927). It runs before
 // pauseSchedulesAuthoredByAgent so self-targeted schedules record
 // target_deleted.
-func (s *Server) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.Agent) {
-	if agent == nil || agent.ID == "" {
+func (svc schedulerService) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ID == "" || svc.d == nil {
 		return
 	}
-	log := s.agentLifecycleLog.With("agent_id", agent.ID, "project_id", agent.ProjectID)
+	st := svc.d.Store()
+	if st == nil {
+		return
+	}
+	log := svc.logger().With("agent_id", agent.ID, "project_id", agent.ProjectID)
 
 	filters := make([]store.ScheduleFilter, 0, 2)
 	if agent.ProjectID != "" {
@@ -215,7 +245,7 @@ func (s *Server) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.
 	for _, filter := range filters {
 		opts := store.ListOptions{Limit: scheduleCreatorPausePageSize, SkipTotalCount: true}
 		for {
-			page, err := s.store.ListSchedules(ctx, filter, opts)
+			page, err := st.ListSchedules(ctx, filter, opts)
 			if err != nil {
 				log.Warn("Failed to list schedules targeting deleted agent",
 					"event_type", filter.EventType, "error", err)
@@ -240,7 +270,7 @@ func (s *Server) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.
 				"unpaused", len(matches)-i, "error", err)
 			break
 		}
-		err := s.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonTargetDeleted)
+		err := svc.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonTargetDeleted)
 		switch {
 		case err == nil:
 			paused++
@@ -259,8 +289,11 @@ func (s *Server) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.
 
 // pauseScheduleIfTargetGone is the evaluator backstop for exec and message
 // schedules whose target agent was deleted by a path that did not pause them.
-func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
-	gone, err := s.scheduleTargetGone(ctx, sched)
+func (svc schedulerService) pauseScheduleIfTargetGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
+	if log == nil {
+		log = svc.logger()
+	}
+	gone, err := svc.scheduleTargetGone(ctx, sched)
 	if err != nil {
 		log.Warn("schedule-evaluator: target agent lookup failed; firing as usual", "error", err)
 		return false
@@ -268,7 +301,7 @@ func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Sche
 	if !gone {
 		return false
 	}
-	err = s.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonTargetDeleted)
+	err = svc.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonTargetDeleted)
 	switch {
 	case err == nil:
 		log.Warn("schedule paused: its target agent was deleted; edit its target and resume",
@@ -289,11 +322,11 @@ func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Sche
 // after a forced delete's revoke commits. It is best effort: failures are
 // logged, and the evaluator backstop pauses any schedule left active when
 // it comes due.
-func (s *Server) pauseSchedulesAuthoredByUser(ctx context.Context, userID string) {
-	if userID == "" {
+func (svc schedulerService) pauseSchedulesAuthoredByUser(ctx context.Context, userID string) {
+	if userID == "" || svc.d == nil || svc.d.Store() == nil {
 		return
 	}
-	s.pauseSchedulesWithAuthority(ctx, "",
+	svc.pauseSchedulesWithAuthority(ctx, "",
 		store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser, ID: userID},
 		slog.Default().With("subsystem", "scheduler", "user_id", userID))
 }
@@ -303,7 +336,17 @@ func (s *Server) pauseSchedulesAuthoredByUser(ctx context.Context, userID string
 // or, when projectID is empty, in every project. Each listed row is checked
 // again against principal before it is paused. A schedule resumed (and so
 // re-attributed) or deleted since it was listed is skipped.
-func (s *Server) pauseSchedulesWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
+func (svc schedulerService) pauseSchedulesWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
+	if svc.d == nil {
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return
+	}
+	if log == nil {
+		log = svc.logger()
+	}
 	log = log.With("principal_kind", principal.Kind)
 
 	// Collect first, then pause: pausing removes rows from the active set
@@ -311,7 +354,7 @@ func (s *Server) pauseSchedulesWithAuthority(ctx context.Context, projectID stri
 	var matches []store.Schedule
 	opts := store.ListOptions{Limit: scheduleCreatorPausePageSize, SkipTotalCount: true}
 	for {
-		page, err := s.store.ListSchedules(ctx, store.ScheduleFilter{
+		page, err := st.ListSchedules(ctx, store.ScheduleFilter{
 			ProjectID:          projectID,
 			Status:             store.ScheduleStatusActive,
 			AuthorityPrincipal: principal,
@@ -321,7 +364,7 @@ func (s *Server) pauseSchedulesWithAuthority(ctx context.Context, projectID stri
 			break
 		}
 		for _, sched := range page.Items {
-			if s.scheduleAuthorityPrincipal(sched) == principal {
+			if svc.scheduleAuthorityPrincipal(sched) == principal {
 				matches = append(matches, sched)
 			}
 		}
@@ -342,7 +385,7 @@ func (s *Server) pauseSchedulesWithAuthority(ctx context.Context, projectID stri
 				"unpaused", len(matches)-i, "error", err)
 			break
 		}
-		err := s.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonCreatorDeleted)
+		err := svc.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonCreatorDeleted)
 		switch {
 		case err == nil:
 			paused++
@@ -363,8 +406,11 @@ func (s *Server) pauseSchedulesWithAuthority(ctx context.Context, projectID stri
 // schedule whose authority is gone (scheduleAuthorityGone), with status
 // reason creator_deleted. It returns true when the schedule must not fire
 // this tick: it was paused, or it changed since it was listed.
-func (s *Server) pauseScheduleIfAuthorityGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
-	gone, err := s.scheduleAuthorityGone(ctx, sched)
+func (svc schedulerService) pauseScheduleIfAuthorityGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
+	if log == nil {
+		log = svc.logger()
+	}
+	gone, err := svc.scheduleAuthorityGone(ctx, sched)
 	if err != nil {
 		log.Warn("schedule-evaluator: authority principal lookup failed; firing as usual", "error", err)
 		return false
@@ -372,7 +418,7 @@ func (s *Server) pauseScheduleIfAuthorityGone(ctx context.Context, sched store.S
 	if !gone {
 		return false
 	}
-	err = s.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonCreatorDeleted)
+	err = svc.pauseScheduleWithReason(ctx, sched, store.ScheduleStatusReasonCreatorDeleted)
 	switch {
 	case err == nil:
 		log.Warn("schedule paused: the principal its authority resolves to was deleted; resume it to re-record authority",

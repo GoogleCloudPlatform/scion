@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -109,6 +110,23 @@ func (d schedulerDeps) NewExecRevealer(ctx context.Context) firepayload.Revealer
 	return d.s.newExecRevealer(ctx)
 }
 
+func (d schedulerDeps) Logger() *slog.Logger {
+	if d.s == nil || d.s.agentLifecycleLog == nil {
+		return slog.Default()
+	}
+	return d.s.agentLifecycleLog
+}
+
+func (d schedulerDeps) ScheduledInitiator(attr store.InitiatorAttribution) firepayload.ScheduledInitiator {
+	if d.s == nil {
+		return firepayload.ScheduledInitiator{
+			CredentialKind: store.InitiatorCredentialKindLegacyUnknown,
+			LegacyUnknown:  true,
+		}
+	}
+	return d.s.scheduledInitiator(attr)
+}
+
 func (s *Server) schedSvc() schedulerService {
 	return newSchedulerService(schedulerDeps{s: s})
 }
@@ -133,4 +151,28 @@ func (s *Server) scheduledEventResponses(ctx context.Context, rev firepayload.Re
 
 func (s *Server) scheduledEventResponse(ctx context.Context, rev firepayload.Revealer, evt store.ScheduledEvent) ScheduledEventResponse {
 	return s.schedSvc().scheduledEventResponse(ctx, rev, evt)
+}
+
+func (s *Server) pauseSchedulesAuthoredByAgent(ctx context.Context, agent *store.Agent) {
+	s.schedSvc().pauseSchedulesAuthoredByAgent(ctx, agent)
+}
+
+func (s *Server) pauseSchedulesTargetingAgent(ctx context.Context, agent *store.Agent) {
+	s.schedSvc().pauseSchedulesTargetingAgent(ctx, agent)
+}
+
+func (s *Server) pauseSchedulesAuthoredByUser(ctx context.Context, userID string) {
+	s.schedSvc().pauseSchedulesAuthoredByUser(ctx, userID)
+}
+
+func (s *Server) pauseScheduleIfAuthorityGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
+	return s.schedSvc().pauseScheduleIfAuthorityGone(ctx, sched, log)
+}
+
+func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Schedule, log *slog.Logger) bool {
+	return s.schedSvc().pauseScheduleIfTargetGone(ctx, sched, log)
+}
+
+func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
+	s.schedSvc().pauseZonePrefixedSchedules(ctx)
 }
