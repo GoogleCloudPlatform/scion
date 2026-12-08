@@ -440,6 +440,29 @@ export class ScionTerminalPane extends LitElement {
       flex-shrink: 0;
     }
 
+    /* Compact header (ptone/scion#4430): tighten horizontal spacing and button
+       sizing so 4-up panes at ~582-616px (viewport <=1600px) do not clip the
+       trailing controls without shrinking the agent name. */
+    .toolbar.compact:not(.phone) {
+      gap: 0.375rem;
+      padding-inline: 0.5rem;
+    }
+
+    .toolbar.compact:not(.phone) .toolbar-tail {
+      gap: 0.375rem;
+    }
+
+    .toolbar.compact:not(.phone) .back-link.compact,
+    .toolbar.compact:not(.phone) .pane-action-btn {
+      width: 28px;
+      height: 28px;
+    }
+
+    .toolbar.compact:not(.phone) .toggle-group button {
+      width: 32px;
+      height: 28px;
+    }
+
     .toolbar-status-badge {
       display: inline-flex;
       align-items: center;
@@ -3423,11 +3446,15 @@ export class ScionTerminalPane extends LitElement {
     >`;
   }
 
+  private get toolbarClass(): string {
+    return `toolbar${this.phoneChrome ? ' phone' : ''}${this.compactHeader ? ' compact' : ''}`;
+  }
+
   override render() {
     if (this.loading) {
       return html`
         <div class="toolbar-container">
-          <div class="toolbar ${this.phoneChrome ? 'phone' : ''}">
+          <div class=${this.toolbarClass}>
             ${this.renderMenuButton()} ${this.renderBackLinks()}
             ${this.phoneChrome && this.agentId
               ? html`<div class="toolbar-tail">${this.renderToolbarOverflow()}</div>`
@@ -3448,7 +3475,7 @@ export class ScionTerminalPane extends LitElement {
         this.isSuspended && this.agent ? suspendReasonHint(this.agent) : undefined;
       return html`
         <div class="toolbar-container">
-          <div class="toolbar ${this.phoneChrome ? 'phone' : ''}">
+          <div class=${this.toolbarClass}>
             ${this.renderMenuButton()} ${this.renderBackLinks()}
             ${this.agentName
               ? html`
@@ -3545,7 +3572,7 @@ export class ScionTerminalPane extends LitElement {
     // prettier-ignore
     return html`
       <div class="toolbar-container">
-      <div class="toolbar ${this.phoneChrome ? 'phone' : ''}">
+      <div class=${this.toolbarClass}>
         ${this.renderMenuButton()}
         ${this.renderBackLinks()}
         <div class="separator"></div>
