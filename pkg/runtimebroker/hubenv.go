@@ -417,9 +417,11 @@ func sameEndpoint(a, b string) bool {
 // broker are co-located on the same machine. Docker bridge containers cannot
 // reach the host's own public domain via hairpin NAT (e.g. on GCE), so we
 // map the domain to host-gateway to route through the Docker bridge. Podman's
-// native host.containers.internal gets no entry.
+// native host.containers.internal gets no entry. A docker-sandbox sandbox gets
+// none either: sbx has no /etc/hosts entries, and its host proxy resolves
+// host.docker.internal and every other name on the host.
 func colocatedExtraHosts(hubEndpoint string, isColocated bool, runtimeName string) []string {
-	if !isColocated || isKubernetesRuntimeName(runtimeName) || hubEndpoint == "" || isLocalhostEndpoint(hubEndpoint) {
+	if !isColocated || isKubernetesRuntimeName(runtimeName) || runtimeName == dockerSandboxRuntimeName || hubEndpoint == "" || isLocalhostEndpoint(hubEndpoint) {
 		return nil
 	}
 	u, err := url.Parse(hubEndpoint)
