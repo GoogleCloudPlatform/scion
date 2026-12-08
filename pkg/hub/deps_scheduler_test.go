@@ -317,7 +317,6 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotCallers    hubdeps.Callers
 		gotEngine     SchedulerEngine
 		gotNilEngine  SchedulerEngine
-		gotExecOn     bool
 		gotNilExecOn  bool
 		gotSvc        schedulerService
 		gotNilRev     firepayload.Revealer
@@ -342,7 +341,6 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotCallers = deps.Callers()
 		gotEngine = deps.Engine()
 		gotNilEngine = nilDeps.Engine()
-		gotExecOn = deps.ExecSchedulesEnabled()
 		gotNilExecOn = nilDeps.ExecSchedulesEnabled()
 		gotSvc = srv.schedSvc()
 		gotNilRev = nilDeps.NewExecRevealer(ctx)
@@ -376,7 +374,6 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotCallers
 	_ = gotEngine
 	_ = gotNilEngine
-	_ = gotExecOn
 	_ = gotNilExecOn
 	_ = gotSvc
 	_ = gotNilRev
@@ -411,6 +408,20 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		"schedulerDeps.NewExecRevealer must not allocate more than Server.newExecRevealer")
 	_ = directRev
 	_ = depsRev
+
+	// ExecSchedulesEnabled forwards directly to Server.execSchedulesEnabled (which
+	// snapshots experiments); assert the forwarder itself adds zero allocations.
+	var directExecOn, depsExecOn bool
+	directExecAllocs := testing.AllocsPerRun(100, func() {
+		directExecOn = srv.execSchedulesEnabled()
+	})
+	depsExecAllocs := testing.AllocsPerRun(100, func() {
+		depsExecOn = deps.ExecSchedulesEnabled()
+	})
+	assert.Equal(t, directExecAllocs, depsExecAllocs,
+		"schedulerDeps.ExecSchedulesEnabled must not allocate more than Server.execSchedulesEnabled")
+	_ = directExecOn
+	_ = depsExecOn
 }
 
 func TestSchedulerService_NilFailClosed(t *testing.T) {
