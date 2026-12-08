@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -814,6 +816,31 @@ func sanitizeFailureReason(reason string) string {
 		b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
+}
+
+var readyDiagReasonRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
+
+// sanitizeReadyDiag validates and sanitizes an untrusted container-supplied
+// ReadyDiag (design §4.3, ptone/scion#11376):
+//   - detail is passed through sanitizeFailureReason and capped at
+//     tmuxdeliver.MaxReadyDetailBytes (240 bytes) on a UTF-8 rune boundary.
+//   - reason must match ^[a-z][a-z0-9_]{0,47}$; if it does not, it falls back
+//     to tmuxdeliver.ReadyReasonPaneUnmatched when detail is non-empty, or is
+//     dropped otherwise.
+func sanitizeReadyDiag(d *tmuxdeliver.ReadyDiag) (reason, detail string) {
+	if d == nil {
+		return "", ""
+	}
+	if d.Detail != "" {
+		detail = truncateUTF8Bytes(sanitizeFailureReason(d.Detail), tmuxdeliver.MaxReadyDetailBytes)
+		detail = strings.TrimSpace(detail)
+	}
+	if readyDiagReasonRE.MatchString(d.Reason) {
+		reason = d.Reason
+	} else if detail != "" {
+		reason = tmuxdeliver.ReadyReasonPaneUnmatched
+	}
+	return reason, detail
 }
 
 // attachmentOutcomeKey is the counter key of a reported outcome: one of a

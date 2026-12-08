@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -231,9 +232,22 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 	resp, derr := agentcontrol.DecodeDeliverResponse(respBody)
 	// Reason and Held are hub-owned (no_session / not_advertised / hub_rejected /
 	// held); strip any agent-sent values so an agent response passed through can
-	// never spoof them (A2-S6, ptone/scion#11062).
+	// never spoof them (A2-S6, ptone/scion#11062). ReadyDiag is agent-owned and
+	// is preserved after sanitization (design §4.3, ptone/scion#11376).
 	resp.Reason = ""
 	resp.Held = false
+	if resp.ReadyDiag != nil {
+		readyReason, readyDetail := sanitizeReadyDiag(resp.ReadyDiag)
+		if readyReason == "" && readyDetail == "" {
+			resp.ReadyDiag = nil
+		} else {
+			resp.ReadyDiag = &tmuxdeliver.ReadyDiag{
+				Reason:  readyReason,
+				Detail:  readyDetail,
+				Cleared: resp.ReadyDiag.Cleared,
+			}
+		}
+	}
 	switch {
 	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeDelivered:
 		s.finishDelivery(r, req, store.MessageDispatchDelivered, storedOutcome(resp))
@@ -248,7 +262,7 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 		// redrive once readiness/activity changes or after backoff (design
 		// §3.2, §3.3, ptone/scion#11062).
 		s.unbindDelivery(r, req)
-		if s.holdDeliveryAwaitingReady(r, agent.ID, agent.ProjectID, brokerID, req.MessageIDs) {
+		if s.holdDeliveryAwaitingReady(r, agent.ID, agent.ProjectID, brokerID, req.MessageIDs, resp.ReadyDiag) {
 			resp.Held = true
 		}
 	case status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeBusy,
@@ -301,9 +315,16 @@ func storedOutcome(resp agentcontrol.DeliverResponse) string {
 // re-driving (ptone/scion#11062) so a HARNESS_ERROR or interactive-prompt agent
 // waits for a readiness/activity change or backoff before retrying. Returns
 // true when every row in messageIDs was placed in hold.
-func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, projectID, brokerID string, messageIDs []string) bool {
+func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, projectID, brokerID string, messageIDs []string, diag *tmuxdeliver.ReadyDiag) bool {
 	ctx, cancel := finalizationContext(r.Context())
 	defer cancel()
+	readyReason, readyDetail := sanitizeReadyDiag(diag)
+	outcomeBytes, _ := json.Marshal(store.DeliveryOutcome{
+		Outcome:     agentcontrol.OutcomeNotReady,
+		Stage:       agentcontrol.StageReady,
+		ReadyReason: readyReason,
+	})
+	deliveryOutcome := string(outcomeBytes)
 	heldCount := 0
 	for _, msgID := range messageIDs {
 		held, err := s.store.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
@@ -312,7 +333,7 @@ func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, projectID, 
 			HoldTTL:         s.messageReadyHoldTTL(),
 			MaxHeld:         s.heldMessagesCap(),
 			HoldKind:        store.MessageHoldKindReady,
-			DeliveryOutcome: `{"outcome":"not_ready","stage":"ready"}`,
+			DeliveryOutcome: deliveryOutcome,
 		})
 		if err != nil {
 			s.messageLog.Error("message delivery: hold awaiting ready CAS failed",
@@ -322,7 +343,8 @@ func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, projectID, 
 		if held {
 			heldCount++
 			s.messageLog.Info("message held awaiting agent readiness (conduit)",
-				"message_id", msgID, "agent_id", agentID, "project_id", projectID, "broker_id", brokerID)
+				"message_id", msgID, "agent_id", agentID, "project_id", projectID, "broker_id", brokerID,
+				"ready_reason", readyReason, "ready_detail", readyDetail)
 		}
 	}
 	if heldCount > 0 {

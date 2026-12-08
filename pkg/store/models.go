@@ -2974,11 +2974,12 @@ type HoldMessageParams struct {
 // DeliveryOutcome is the parsed JSON stored in messages.delivery_outcome
 // (design §3.3, §3.7).
 type DeliveryOutcome struct {
-	Outcome  string `json:"outcome,omitempty"`
-	Stage    string `json:"stage,omitempty"`
-	Verified *bool  `json:"verified,omitempty"`
-	Verify   string `json:"verify,omitempty"`
-	Attempts int    `json:"attempts,omitempty"`
+	Outcome     string `json:"outcome,omitempty"`
+	Stage       string `json:"stage,omitempty"`
+	Verified    *bool  `json:"verified,omitempty"`
+	Verify      string `json:"verify,omitempty"`
+	Attempts    int    `json:"attempts,omitempty"`
+	ReadyReason string `json:"ready_reason,omitempty"`
 }
 
 // Derived coarse delivery status values (design §3.7, ptone/scion#10525).

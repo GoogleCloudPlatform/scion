@@ -362,8 +362,9 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 		return deliverResult{
 			status: http.StatusUnprocessableEntity,
 			resp: agentcontrol.DeliverResponse{
-				Outcome: agentcontrol.OutcomeNotReady,
-				Stage:   agentcontrol.StageReady,
+				Outcome:   agentcontrol.OutcomeNotReady,
+				Stage:     agentcontrol.StageReady,
+				ReadyDiag: res.ReadyDiag,
 			},
 		}
 	case tmuxdeliver.OutcomeDisabled:

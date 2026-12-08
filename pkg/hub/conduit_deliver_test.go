@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -1017,5 +1018,111 @@ func TestBrokerAgentDeliver_VerifiedOutcomesAndNotReadyHold(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return len(disp.getCalls()) == 1
 		}, 5*time.Second, 25*time.Millisecond, "sweepHeldMessages must redrive held row once not_ready backoff expires")
+	})
+
+	t.Run("conduit 422 not_ready stores ready_reason, sanitizes diag, strips hub-owned fields, and enriches expiry notice", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+		}))
+		// Capture messageLog output to verify ready_reason and sanitized ready_detail are logged.
+		var logBuf bytes.Buffer
+		origLog := f.srv.messageLog
+		f.srv.messageLog = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		t.Cleanup(func() { f.srv.messageLog = origLog })
+
+		// Create an agent sender so expiry dispatches a DELIVERY_FAILED notice.
+		senderAgent := &store.Agent{
+			ID:              uuid.NewString(),
+			Slug:            "sender-agent",
+			Name:            "Sender Agent",
+			ProjectID:       f.launched.ProjectID,
+			RuntimeBrokerID: f.broker,
+			Phase:           string(state.PhaseRunning),
+			Activity:        string(state.ActivityIdle),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, senderAgent))
+		disp := &recordingDispatcher{}
+		f.srv.SetDispatcher(disp)
+		f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(nil, f.store, NewChannelEventPublisher(), func() AgentDispatcher { return disp }, f.srv.messageLog))
+
+		// Agent sends 422 not_ready with spoofed hub-owned Reason/Held and a
+		// ReadyDiag whose detail contains control + bidi runes.
+		f.startDeliverAgent(t, http.StatusUnprocessableEntity,
+			`{"outcome":"not_ready","stage":"ready","reason":"spoofed_reason","held":true,"ready_diag":{"reason":"pane_unmatched","detail":"top\u001b[31m\u202e\n>\nbottom"}}`)
+
+		msgID := uuid.NewString()
+		require.NoError(t, f.store.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     f.launched.ProjectID,
+			Sender:        "agent:" + senderAgent.Slug,
+			SenderID:      senderAgent.ID,
+			Recipient:     "agent:" + f.launched.Slug,
+			RecipientID:   f.launched.ID,
+			Msg:           "please respond",
+			Type:          "instruction",
+			AgentID:       f.launched.ID,
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-ready-diag", msgID))
+		require.Equal(t, http.StatusUnprocessableEntity, code)
+		assert.Equal(t, agentcontrol.OutcomeNotReady, resp.Outcome)
+		assert.Empty(t, resp.Reason, "hub-owned Reason must still be stripped")
+		assert.True(t, resp.Held, "hub sets Held=true after holding row")
+		require.NotNil(t, resp.ReadyDiag, "sanitized ReadyDiag must be preserved")
+		assert.Equal(t, tmuxdeliver.ReadyReasonPaneUnmatched, resp.ReadyDiag.Reason)
+		assert.Equal(t, "top[31m > bottom", resp.ReadyDiag.Detail)
+
+		// Stored DeliveryOutcome must carry ready_reason without detail.
+		heldMsg, err := f.store.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, heldMsg.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, heldMsg.HoldKind)
+		require.NotNil(t, heldMsg.DeliveryOutcome)
+		assert.Equal(t, agentcontrol.OutcomeNotReady, heldMsg.DeliveryOutcome.Outcome)
+		assert.Equal(t, agentcontrol.StageReady, heldMsg.DeliveryOutcome.Stage)
+		assert.Equal(t, tmuxdeliver.ReadyReasonPaneUnmatched, heldMsg.DeliveryOutcome.ReadyReason)
+
+		// Log line must record ready_reason and sanitized ready_detail.
+		logText := logBuf.String()
+		assert.Contains(t, logText, "ready_reason=pane_unmatched")
+		assert.Contains(t, logText, `ready_detail="top[31m > bottom"`)
+		assert.NotContains(t, logText, "\x1b")
+
+		// Now expire the held message and verify the sender notice includes the
+		// reason hint, reason code, and inspect hint (and NOT raw pane detail).
+		failReason := store.MessageHoldFailReasonReadyTimeout
+		heldMsg.DispatchFailureReason = &failReason
+		f.srv.notifyExpiredHeldMessages(ctx, []store.Message{*heldMsg}, holdFailReasonSessionTimeout)
+
+		calls := disp.getCalls()
+		require.Len(t, calls, 1)
+		notice := calls[0].Message
+		assert.Contains(t, notice, "agent did not become ready — harness pane did not match ready prompt [pane_unmatched]")
+		assert.Contains(t, notice, "Inspect with `scion look "+f.launched.Slug+"`.")
+		assert.NotContains(t, notice, "top[31m")
+	})
+
+	t.Run("conduit 422 not_ready rejects invalid ready_diag code", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+		}))
+		f.startDeliverAgent(t, http.StatusUnprocessableEntity,
+			`{"outcome":"not_ready","stage":"ready","reason":"spoof","held":true,"ready_diag":{"reason":"INVALID_CODE!"}}`)
+
+		msgID := f.msg(t, store.MessageDispatchDispatched)
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-bad-diag", msgID))
+		require.Equal(t, http.StatusUnprocessableEntity, code)
+		assert.Empty(t, resp.Reason)
+		assert.Nil(t, resp.ReadyDiag, "invalid reason with empty detail must be dropped")
+
+		heldMsg, err := f.store.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		require.NotNil(t, heldMsg.DeliveryOutcome)
+		assert.Empty(t, heldMsg.DeliveryOutcome.ReadyReason)
 	})
 }

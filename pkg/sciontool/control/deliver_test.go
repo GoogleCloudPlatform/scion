@@ -1133,6 +1133,9 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		if code != http.StatusUnprocessableEntity || resp.Outcome != agentcontrol.OutcomeNotReady || resp.Stage != agentcontrol.StageReady {
 			t.Fatalf("= %d %+v, want 422 not_ready stage=ready", code, resp)
 		}
+		if resp.ReadyDiag == nil || resp.ReadyDiag.Reason != tmuxdeliver.ReadyReasonPaneUnmatched || resp.ReadyDiag.Detail == "" {
+			t.Fatalf("ready_diag = %+v, want reason=%s with non-empty detail", resp.ReadyDiag, tmuxdeliver.ReadyReasonPaneUnmatched)
+		}
 		for _, v := range f.verbs() {
 			if v == "load-buffer" || v == "paste-buffer" || v == "send-keys" {
 				t.Fatalf("ran %s on not_ready_timeout", v)
@@ -1479,6 +1482,9 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		elapsed := clk.Now().Sub(start)
 		if code != http.StatusUnprocessableEntity || resp.Outcome != agentcontrol.OutcomeNotReady || resp.Stage != agentcontrol.StageReady {
 			t.Fatalf("= %d %+v, want 422 not_ready stage=ready", code, resp)
+		}
+		if resp.ReadyDiag == nil || resp.ReadyDiag.Reason != tmuxdeliver.ReadyReasonMarkerMissing || resp.ReadyDiag.Detail != "" {
+			t.Fatalf("ready_diag = %+v, want reason=%s with empty detail", resp.ReadyDiag, tmuxdeliver.ReadyReasonMarkerMissing)
 		}
 		if elapsed >= 10*time.Second {
 			t.Fatalf("readiness waited %s, want capped at ~5s deadline_ms", elapsed)

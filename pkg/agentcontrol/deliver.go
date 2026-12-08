@@ -359,15 +359,16 @@ const (
 
 // DeliverResponse is every deliver-message answer body.
 type DeliverResponse struct {
-	Outcome  string `json:"outcome"`
-	Reason   string `json:"reason,omitempty"`
-	Stage    string `json:"stage,omitempty"`
-	Field    string `json:"field,omitempty"`
-	Replayed bool   `json:"replayed,omitempty"`
-	Held     bool   `json:"held,omitempty"`
-	Verified *bool  `json:"verified,omitempty"`
-	Verify   string `json:"verify,omitempty"`
-	Attempts int    `json:"attempts,omitempty"`
+	Outcome   string                 `json:"outcome"`
+	Reason    string                 `json:"reason,omitempty"`
+	Stage     string                 `json:"stage,omitempty"`
+	Field     string                 `json:"field,omitempty"`
+	Replayed  bool                   `json:"replayed,omitempty"`
+	Held      bool                   `json:"held,omitempty"`
+	Verified  *bool                  `json:"verified,omitempty"`
+	Verify    string                 `json:"verify,omitempty"`
+	Attempts  int                    `json:"attempts,omitempty"`
+	ReadyDiag *tmuxdeliver.ReadyDiag `json:"ready_diag,omitempty"`
 }
 
 // DecodeDeliverResponse decodes an answer body. A body that does not decode
