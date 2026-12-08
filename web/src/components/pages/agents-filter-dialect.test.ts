@@ -2130,4 +2130,192 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
     );
     projNarrow.remove();
   });
+
+  it('does not mark phase-filtered deep link complete across Projects -> Agents navigation (ptone/scion#9939)', async () => {
+    stateManager.setScope({ type: 'agent-detail', projectId: 'reset-9939-1', agentId: '__r1__' });
+    stateManager.setScope({ type: 'dashboard' });
+
+    const fleet: Agent[] = [
+      ...Array.from({ length: 16 }, (_, i) => ({
+        id: `run-${i}`,
+        name: `run-${i}`,
+        slug: `run-${i}`,
+        projectId: 'proj-1',
+        template: 'developer',
+        phase: 'running' as const,
+      })),
+      ...Array.from({ length: 16 }, (_, i) => ({
+        id: `stop-${i}`,
+        name: `stop-${i}`,
+        slug: `stop-${i}`,
+        projectId: 'proj-1',
+        template: 'developer',
+        phase: 'stopped' as const,
+      })),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        id: `err-${i}`,
+        name: `err-${i}`,
+        slug: `err-${i}`,
+        projectId: 'proj-1',
+        template: 'developer',
+        phase: 'error' as const,
+      })),
+    ];
+
+    const seenQueries: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const rawUrl =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(rawUrl, 'http://localhost');
+        const q = parsed.searchParams.get('q');
+        seenQueries.push(q);
+        const phaseMatch = q ? /phase:(\w+)/.exec(q) : null;
+        const rows = phaseMatch ? fleet.filter((a) => a.phase === phaseMatch[1]) : fleet;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: rows,
+              totalCount: rows.length,
+              complete: true,
+              stats: {
+                total: fleet.length,
+                running: 16,
+                agents: fleet.map((a) => [a.id, a.phase]),
+              },
+              _capabilities: { actions: ['create'] },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    // 1. Deep-link to /agents?q=phase:running.
+    window.history.replaceState(null, '', '/agents?q=' + encodeURIComponent('phase:running'));
+    const el1 = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el1);
+    await new Promise((r) => setTimeout(r, 25));
+    await el1.updateComplete;
+
+    expect(el1.shadowRoot?.querySelectorAll('.agent-card').length).toBe(16);
+    expect(stateManager.isAgentSetComplete('full')).toBe(false);
+    el1.remove();
+
+    // 2. Navigate to Projects (remains in dashboard scope), then back to unfiltered /agents.
+    stateManager.setScope({ type: 'dashboard' });
+    window.history.replaceState(null, '', '/agents');
+    const el2 = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el2);
+    await new Promise((r) => setTimeout(r, 25));
+    await el2.updateComplete;
+
+    expect(seenQueries).toEqual(['phase:running', null]);
+    expect(stateManager.isAgentSetComplete('full')).toBe(true);
+    const win2 = (el2 as unknown as { agentWindow: AgentListWindow }).agentWindow;
+    expect(win2.display.length).toBe(40);
+    el2.remove();
+  });
+
+  it('refetches when clicking Error selector after committing phase:running in the filter box (ptone/scion#9939)', async () => {
+    stateManager.setScope({ type: 'agent-detail', projectId: 'reset-9939-2', agentId: '__r2__' });
+    stateManager.setScope({ type: 'dashboard' });
+
+    const fleet: Agent[] = [
+      ...Array.from({ length: 16 }, (_, i) => ({
+        id: `run-${i}`,
+        name: `run-${i}`,
+        slug: `run-${i}`,
+        projectId: 'proj-1',
+        template: 'developer',
+        phase: 'running' as const,
+      })),
+      ...Array.from({ length: 16 }, (_, i) => ({
+        id: `stop-${i}`,
+        name: `stop-${i}`,
+        slug: `stop-${i}`,
+        projectId: 'proj-1',
+        template: 'developer',
+        phase: 'stopped' as const,
+      })),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        id: `err-${i}`,
+        name: `err-${i}`,
+        slug: `err-${i}`,
+        projectId: 'proj-1',
+        template: 'developer',
+        phase: 'error' as const,
+      })),
+    ];
+
+    const seenQueries: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const rawUrl =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = new URL(rawUrl, 'http://localhost');
+        const q = parsed.searchParams.get('q');
+        seenQueries.push(q);
+        const phaseMatch = q ? /phase:(\w+)/.exec(q) : null;
+        const rows = phaseMatch ? fleet.filter((a) => a.phase === phaseMatch[1]) : fleet;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: rows,
+              totalCount: rows.length,
+              complete: true,
+              stats: {
+                total: fleet.length,
+                running: 16,
+                agents: fleet.map((a) => [a.id, a.phase]),
+              },
+              _capabilities: { actions: ['create'] },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    window.history.replaceState(null, '', '/agents');
+    const el = document.createElement('scion-page-agents') as ScionPageAgents;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 25));
+    await el.updateComplete;
+
+    // Commit phase:running via the filter box.
+    const box = el.shadowRoot!.querySelector('scion-filter-box')!;
+    box.dispatchEvent(
+      new CustomEvent('filter-commit', {
+        detail: {
+          value: 'phase:running',
+          query: {
+            mode: 'structured',
+            terms: [{ key: 'phase', values: ['running'], negate: false }],
+          },
+          serverQ: 'phase:running',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelectorAll('.agent-card').length).toBe(16);
+
+    // Click the Error phase selector: must refetch phase:error and render all 8 error cards.
+    const errorBtn = Array.from(el.shadowRoot?.querySelectorAll('.scope-toggle button') ?? []).find(
+      (b) => b.textContent?.trim() === 'Error'
+    ) as HTMLButtonElement;
+    expect(errorBtn).toBeDefined();
+    errorBtn.click();
+    await new Promise((r) => setTimeout(r, 25));
+    await el.updateComplete;
+
+    expect(seenQueries).toEqual([null, 'phase:running', 'phase:error']);
+    expect(el.shadowRoot?.querySelectorAll('.agent-card').length).toBe(8);
+    el.remove();
+  });
 });

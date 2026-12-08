@@ -1240,15 +1240,19 @@ export class ScionPageAgents extends LitElement {
       if (complete) {
         const fq = this.committedFilterQuery;
         const loadedQ = refusalKeyForQuery(fq, AGENTS_FILTER_SCHEMA);
-        this.loadedServerQ = loadedQ;
+        this.loadedServerQ = serverQ;
         this.agents = epoch.seed(data.agents || [], {
           partial: false,
           isMember: (agent) => canLiveAddAgent(fq, agent, this.filterContext),
         }).agents;
         this.agentsIsUnfiltered =
-          serverQ === '' || (loadedQ === '' && data.complete === true && data.stats !== undefined);
+          serverQ === '' ||
+          (loadedQ === '' &&
+            data.complete === true &&
+            data.stats !== undefined &&
+            (data.agents?.length ?? 0) >= data.stats.total);
         this.agentWindow.setSmall(epoch.sawResync);
-        this.markCompleteSet(loadedQ);
+        this.markCompleteSet(serverQ);
       } else {
         // Paged: `this.agents` stays empty; stats and Stop-all read the
         // member index through the window.
