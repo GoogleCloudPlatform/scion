@@ -1558,11 +1558,11 @@ func TestProjectSystemOneEvaluate_Seam3RuleRefAuditTraceMetrics(t *testing.T) {
 	for i, sp := range evalSpans {
 		attrMap := make(map[string]string, len(sp.Attributes))
 		for _, kv := range sp.Attributes {
-			attrMap[string(kv.Key)] = kv.Value.Emit()
+			attrMap[string(kv.Key)] = kv.Value.String()
 			assert.NotEqual(t, "system_one.rule_id", string(kv.Key), "seam 3(a): no rule_id attribute in trace")
 			assert.NotEqual(t, "rule_id", string(kv.Key), "seam 3(a): no rule_id attribute in trace")
-			assert.NotContains(t, kv.Value.Emit(), sentinelRuleText, "seam 3(c): no rule text in trace")
-			assert.NotContains(t, kv.Value.Emit(), sentinelInputText, "seam 3(c): no input text in trace")
+			assert.NotContains(t, kv.Value.String(), sentinelRuleText, "seam 3(c): no rule text in trace")
+			assert.NotContains(t, kv.Value.String(), sentinelInputText, "seam 3(c): no input text in trace")
 		}
 		assert.Equal(t, systemone.EvaluateConsumerName, attrMap["system_one.consumer"])
 		assert.Equal(t, expectedHash, attrMap["system_one.rule_content_hash"])
