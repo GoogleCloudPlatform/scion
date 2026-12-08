@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"bytes"
@@ -29,11 +29,16 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gcpclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // A gs:// link opens only through a service account the sending agent could
-// mint a token for right now (admissibleGCPServiceAccount). Every other
+// mint a token for right now (AdmissibleGCPServiceAccount). Every other
 // state answers the same not-found response; the audit event carries the
 // reason.
 
@@ -57,14 +62,14 @@ func gcsSAAdmissionScenario(t *testing.T, f *gcsFixture, seed string, makeSA fun
 		body: "see gs://bkt/o.txt", agentID: agent.ID, conversationID: conv.ID,
 	})
 	viewer := gcsTestUser(t, f.store, seed+"-viewer")
-	addProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
+	hubtestutil.AddProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
 	f.source.putObject("bkt", "o.txt", &storage.ObjectAttrs{Size: 2, Generation: 1}, []byte("hi"))
 	return gcsSAScenario{viewer: viewer, msg: msg, sa: sa}
 }
 
 func (sc gcsSAScenario) fetch(t *testing.T, f *gcsFixture) *httptest.ResponseRecorder {
 	t.Helper()
-	return doRequestAsUser(t, f.srv, sc.viewer, http.MethodGet, gcsRequestPath(sc.msg.ID, "bkt", "o.txt"), nil)
+	return f.doAsUser(t, sc.viewer, http.MethodGet, gcsRequestPath(sc.msg.ID, "bkt", "o.txt"))
 }
 
 // requireGCSUniformDeny asserts the uniform not-found answer with no mint and
@@ -88,11 +93,10 @@ func requireGCSUniformDeny(t *testing.T, f *gcsFixture, rec *httptest.ResponseRe
 // whose audit log lines go to the returned buffer.
 func gcsUseLoggingAuditRecorder(f *gcsFixture) *bytes.Buffer {
 	var buf bytes.Buffer
-	rec := &gcsAuditRecorder{LogAuditLogger: &LogAuditLogger{
-		prefix: "[test]",
-		log:    slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	}}
-	f.srv.SetAuditLogger(rec)
+	rec := &gcsAuditRecorder{
+		log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	f.deps.audit = rec
 	f.audit = rec
 	return &buf
 }
@@ -122,30 +126,19 @@ func gcsHubScopedSA(t *testing.T, f *gcsFixture, seed string) func(*store.Projec
 	}
 }
 
-// gcsSALookupFaultStore fails GetGCPServiceAccount with a store error (not
-// ErrNotFound) once its switch is armed.
-type gcsSALookupFaultStore struct {
-	store.Store
-	fault *storeFaultSwitch
-}
-
-func (s *gcsSALookupFaultStore) GetGCPServiceAccount(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
-	if !s.fault.Active() {
-		return s.Store.GetGCPServiceAccount(ctx, id)
-	}
-	return nil, errors.New("gcs test: store fault for test")
-}
-
-// newGCSFixtureWithSALookupFault is newGCSFixture with a gcsSALookupFaultStore
-// installed right after the server is built; Arm the returned switch to make
+// newGCSFixtureWithSALookupFault is newGCSFixture with a HookStore fault
+// installed for GetGCPServiceAccount; Arm the returned switch to make
 // service account lookups fail.
-func newGCSFixtureWithSALookupFault(t *testing.T) (*gcsFixture, *storeFaultSwitch) {
+func newGCSFixtureWithSALookupFault(t *testing.T) (*gcsFixture, *hubtestutil.StoreFaultSwitch) {
 	t.Helper()
-	srv, s := attachmentTestServer(t)
-	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *gcsSALookupFaultStore {
-		return &gcsSALookupFaultStore{Store: inner, fault: f}
-	})
-	return gcsFixtureFor(t, srv, s), fault
+	fault := &hubtestutil.StoreFaultSwitch{}
+	f := newGCSFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+		h.Fault = fault
+		h.OnGetGCPServiceAccount = func(context.Context, string) (*store.GCPServiceAccount, error) {
+			return nil, errors.New("gcs test: store fault for test")
+		}
+	}))
+	return f, fault
 }
 
 func TestGCSLink_Deny_UnverifiedServiceAccount(t *testing.T) {
@@ -160,16 +153,16 @@ func TestGCSLink_Deny_ServiceAccountNotReachableFromAgentProject(t *testing.T) {
 	// The assignment is written to the store directly; the assignment
 	// handlers would not accept it.
 	sc := gcsSAAdmissionScenario(t, f, "otherproj", gcsOtherProjectSA(t, f, "otherproj"))
-	require.True(t, gcpServiceAccountVerified(sc.sa), "only reachability differs from the allowed case")
+	require.True(t, authz.GcpServiceAccountVerified(sc.sa), "only reachability differs from the allowed case")
 
 	requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonNoSA)
 }
 
 func TestGCSLink_Deny_HubServiceAccountWhenEnforceModeOff(t *testing.T) {
-	for name, mode := range map[string]string{"off": SAAssignCheckOff, "unset": ""} {
+	for name, mode := range map[string]string{"off": gcpclient.SAAssignCheckOff, "unset": ""} {
 		t.Run(name, func(t *testing.T) {
 			f := newGCSFixture(t)
-			setMode(f.srv, mode)
+			f.deps.saAssignCheckMode = mode
 			sc := gcsSAAdmissionScenario(t, f, "hubmode-"+name, gcsHubScopedSA(t, f, "hubmode-"+name))
 
 			requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonSANotAdmissible)
@@ -217,9 +210,9 @@ func TestGCSLink_Allowed_VerifiedProjectServiceAccount(t *testing.T) {
 	t.Run("hub scoped with enforce check mode", func(t *testing.T) {
 		f := newGCSFixture(t)
 		// Enforce mode also checks actAs for the assignment's recorded
-		// source (authorizeGCSLinkServiceAccountUse); this checker allows it.
+		// source (AuthorizeGCSLinkServiceAccountUse); this checker allows it.
 		checker := store.NewFakeCallerPermissionChecker()
-		gcsEnforceActAs(f.srv, checker)
+		gcsEnforceActAs(f.deps, checker)
 		sc := gcsSAAdmissionScenario(t, f, "verifiedhub", gcsHubScopedSA(t, f, "verifiedhub"))
 		checker.AllowTarget(sc.sa.Email)
 
@@ -234,10 +227,10 @@ func TestGCSLink_Allowed_VerifiedProjectServiceAccount(t *testing.T) {
 func TestGCSLink_DenyBodiesIdenticalAcrossServiceAccountStates(t *testing.T) {
 	type state struct {
 		name  string
-		setup func(t *testing.T, f *gcsFixture, fault *storeFaultSwitch) gcsSAScenario
+		setup func(t *testing.T, f *gcsFixture, fault *hubtestutil.StoreFaultSwitch) gcsSAScenario
 	}
 	states := []state{
-		{"no service account", func(t *testing.T, f *gcsFixture, _ *storeFaultSwitch) gcsSAScenario {
+		{"no service account", func(t *testing.T, f *gcsFixture, _ *hubtestutil.StoreFaultSwitch) gcsSAScenario {
 			project := gcsTestProject(t, f, "bodies-nosa-project")
 			agent := gcsTestAgent(t, f.store, project, "bodies-nosa-agent", nil)
 			conv := gcsTestTopic(t, f.store, project, "bodies-nosa-topic")
@@ -246,20 +239,20 @@ func TestGCSLink_DenyBodiesIdenticalAcrossServiceAccountStates(t *testing.T) {
 				body: "see gs://bkt/o.txt", agentID: agent.ID, conversationID: conv.ID,
 			})
 			viewer := gcsTestUser(t, f.store, "bodies-nosa-viewer")
-			addProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
+			hubtestutil.AddProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
 			return gcsSAScenario{viewer: viewer, msg: msg}
 		}},
-		{"unverified", func(t *testing.T, f *gcsFixture, _ *storeFaultSwitch) gcsSAScenario {
+		{"unverified", func(t *testing.T, f *gcsFixture, _ *hubtestutil.StoreFaultSwitch) gcsSAScenario {
 			return gcsSAAdmissionScenario(t, f, "bodies-unverified", gcsUnverifiedSA(t, f, "bodies-unverified"))
 		}},
-		{"other project", func(t *testing.T, f *gcsFixture, _ *storeFaultSwitch) gcsSAScenario {
+		{"other project", func(t *testing.T, f *gcsFixture, _ *hubtestutil.StoreFaultSwitch) gcsSAScenario {
 			return gcsSAAdmissionScenario(t, f, "bodies-otherproj", gcsOtherProjectSA(t, f, "bodies-otherproj"))
 		}},
-		{"hub scoped without enforce", func(t *testing.T, f *gcsFixture, _ *storeFaultSwitch) gcsSAScenario {
-			setMode(f.srv, SAAssignCheckOff)
+		{"hub scoped without enforce", func(t *testing.T, f *gcsFixture, _ *hubtestutil.StoreFaultSwitch) gcsSAScenario {
+			f.deps.saAssignCheckMode = gcpclient.SAAssignCheckOff
 			return gcsSAAdmissionScenario(t, f, "bodies-hubmode", gcsHubScopedSA(t, f, "bodies-hubmode"))
 		}},
-		{"lookup fault", func(t *testing.T, f *gcsFixture, fault *storeFaultSwitch) gcsSAScenario {
+		{"lookup fault", func(t *testing.T, f *gcsFixture, fault *hubtestutil.StoreFaultSwitch) gcsSAScenario {
 			sc := gcsSAAdmissionScenario(t, f, "bodies-fault", func(project *store.Project) *store.GCPServiceAccount {
 				return gcsTestSA(t, f.store, project, "bodies-fault-sa", "sa-bodies-fault@test.iam.gserviceaccount.com")
 			})

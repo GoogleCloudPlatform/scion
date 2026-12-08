@@ -49,7 +49,6 @@ pkg/hub/fix_3471_dm_wake_detached_test.go | 2
 pkg/hub/fix_3557_managed_create_unrecorded_test.go | 12
 pkg/hub/fix_3746_managed_create_conflict_retry_test.go | 10
 pkg/hub/gcp_iam_settings_test.go | 2
-pkg/hub/gcs_link_test.go | 3
 pkg/hub/grant_audit_tx_test.go | 6
 pkg/hub/group_role_binding_token_test.go | 2
 pkg/hub/handlers_access_constraint_audit_history_test.go | 2

@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite && unix
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGCSLink_RealSource_NoADCDetection proves gcsObjectSourceFor never
+// TestGCSLink_RealSource_NoADCDetection proves GcsObjectSourceFor never
 // runs ADC (Application Default Credentials) detection. A merely-missing
 // or malformed GOOGLE_APPLICATION_CREDENTIALS path does not distinguish
 // this: the storage client's own ADC detection swallows a read or parse
@@ -72,20 +72,21 @@ func TestGCSLink_RealSource_NoADCDetection(t *testing.T) {
 	ts := httptest.NewServer(fake)
 
 	gen := &fakeGCSTokenGenerator{}
-	srv := &Server{
-		gcpTokenGenerator:       gen,
-		gcsLinkBaseTransport:    newGCSLinkBaseTransport(),
-		gcsLinkEndpointOverride: ts.URL,
+	deps := newUnitDeps()
+	deps.tokenGenerator = gen
+	deps.gcsLink = GCSLinkRuntime{
+		BaseTransport:    NewGCSLinkBaseTransport(),
+		EndpointOverride: ts.URL,
 	}
 
 	type sourceResult struct {
-		source  gcsObjectSource
+		source  GcsObjectSource
 		release func()
 		err     error
 	}
 	done := make(chan sourceResult, 1)
 	go func() {
-		svc := srv.gcpSvc()
+		svc := New(deps)
 		source, release, err := svc.GcsObjectSourceFor(context.Background(), "sa-noadc@test.iam.gserviceaccount.com")
 		done <- sourceResult{source, release, err}
 	}()
@@ -102,7 +103,7 @@ func TestGCSLink_RealSource_NoADCDetection(t *testing.T) {
 		// the background instead of blocking forever.
 		unblockFIFO()
 		ts.Close()
-		t.Fatal("gcsObjectSourceFor did not return within 2s: ADC detection must never attempt to open the credentials path")
+		t.Fatal("GcsObjectSourceFor did not return within 2s: ADC detection must never attempt to open the credentials path")
 	}
 
 	require.NoError(t, res.err)

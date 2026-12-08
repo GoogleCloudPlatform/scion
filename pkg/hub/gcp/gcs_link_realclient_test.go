@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"bytes"
@@ -33,9 +33,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newRealGCSClientSource builds a gcsClientSource backed by a real
+// newRealGCSClientSource builds a GcsClientSource backed by a real
 // *storage.Client pointed at ts, authenticated with a static bearer token
-// (no IAM impersonation — the seam under test here is gcsClientSource's use
+// (no IAM impersonation — the seam under test here is GcsClientSource's use
 // of the storage API, not token minting, which gcs_link_test.go's fakes
 // already cover). No storage.WithJSONReads(): production code doesn't set
 // it either, and reads go through ReadCompressed(true), which is
@@ -43,7 +43,7 @@ import (
 // sets Accept-Encoding, which the generated JSON transport rejects
 // outright) — the default "XML" media path both matches production and has
 // no such restriction.
-func newRealGCSClientSource(t *testing.T, ts *httptest.Server, token string) *gcsClientSource {
+func newRealGCSClientSource(t *testing.T, ts *httptest.Server, token string) *GcsClientSource {
 	t.Helper()
 	client, err := storage.NewClient(context.Background(),
 		option.WithEndpoint(ts.URL),
@@ -51,7 +51,7 @@ func newRealGCSClientSource(t *testing.T, ts *httptest.Server, token string) *gc
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	return newGCSClientSource(client)
+	return NewGCSClientSource(client)
 }
 
 func TestGCSLink_RealClient_AttrsAndOpen(t *testing.T) {
@@ -80,13 +80,13 @@ func TestGCSLink_RealClient_AttrsAndOpen(t *testing.T) {
 }
 
 // TestGCSLink_RealSource_PerRequestTokenNoCrossSAReuse drives the real
-// production factory (gcsObjectSourceFor, not a hand-built client) against a
+// production factory (GcsObjectSourceFor, not a hand-built client) against a
 // fake GCS JSON server, proving two back-to-back requests for different SAs
 // each carry exactly the token minted for that request's own SA on their
 // GCS calls — never the other SA's — and that each request mints its own
 // token once, with no cross-request reuse (there is no per-SA cache, so
 // there is nothing to reuse from). It also pins the production mint scope:
-// gcsObjectSourceFor itself is checked here, not just the test fake that
+// GcsObjectSourceFor itself is checked here, not just the test fake that
 // backs the handler-level tests.
 func TestGCSLink_RealSource_PerRequestTokenNoCrossSAReuse(t *testing.T) {
 	wantScopes := []string{"https://www.googleapis.com/auth/devstorage.read_only"}
@@ -96,13 +96,14 @@ func TestGCSLink_RealSource_PerRequestTokenNoCrossSAReuse(t *testing.T) {
 	defer ts.Close()
 
 	gen := &fakeGCSTokenGenerator{}
-	srv := &Server{
-		gcpTokenGenerator:       gen,
-		gcsLinkBaseTransport:    newGCSLinkBaseTransport(),
-		gcsLinkEndpointOverride: ts.URL,
+	deps := newUnitDeps()
+	deps.tokenGenerator = gen
+	deps.gcsLink = GCSLinkRuntime{
+		BaseTransport:    NewGCSLinkBaseTransport(),
+		EndpointOverride: ts.URL,
 	}
 
-	svc := srv.gcpSvc()
+	svc := New(deps)
 	sourceA, releaseA, err := svc.GcsObjectSourceFor(context.Background(), "sa-a@test.iam.gserviceaccount.com")
 	require.NoError(t, err)
 	_, err = sourceA.Attrs(context.Background(), "bkt", "o.txt")
@@ -143,7 +144,7 @@ func TestGCSLink_RealClient_GenerationMismatchIsPreconditionFailed(t *testing.T)
 	// Pin to a generation the fake server does not currently have.
 	_, err := source.Open(context.Background(), "bkt", "o.txt", 1)
 	require.Error(t, err)
-	require.Equal(t, GCSLinkReasonUpstreamError, classifyGCSError(err))
+	require.Equal(t, GCSLinkReasonUpstreamError, ClassifyGCSError(err))
 }
 
 func TestGCSLink_RealClient_404And403Mapping(t *testing.T) {
@@ -155,7 +156,7 @@ func TestGCSLink_RealClient_404And403Mapping(t *testing.T) {
 
 		_, err := source.Attrs(context.Background(), "bkt", "missing.txt")
 		require.Error(t, err)
-		require.Equal(t, GCSLinkReasonGCSNotFound, classifyGCSError(err))
+		require.Equal(t, GCSLinkReasonGCSNotFound, ClassifyGCSError(err))
 	})
 
 	t.Run("403", func(t *testing.T) {
@@ -166,7 +167,7 @@ func TestGCSLink_RealClient_404And403Mapping(t *testing.T) {
 
 		_, err := source.Attrs(context.Background(), "bkt", "denied.txt")
 		require.Error(t, err)
-		require.Equal(t, GCSLinkReasonGCSDenied, classifyGCSError(err))
+		require.Equal(t, GCSLinkReasonGCSDenied, ClassifyGCSError(err))
 	})
 }
 
