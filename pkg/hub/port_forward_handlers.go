@@ -870,46 +870,6 @@ func hopByHopHeader(k string) bool {
 	}
 }
 
-// stripFromProxyResponse reports whether a header from the proxied agent
-// response must not be relayed onto the hub origin: these are set by the
-// hub itself (or intentionally omitted) so the response is sandboxed and
-// cannot set or clear cookies, storage, or cache on the hub origin. CORS
-// response headers are owned by the hub's corsMiddleware; relaying the
-// agent's copies would duplicate them, which browsers reject. The page
-// headers the web server sets on every response (X-Frame-Options,
-// X-XSS-Protection, Referrer-Policy, Permissions-Policy; see
-// securityHeadersMiddleware) are the hub's too, so the hub's own page
-// headers are not combined with the proxied app's.
-func stripFromProxyResponse(k string) bool {
-	switch strings.ToLower(k) {
-	case "set-cookie", "set-cookie2", "content-security-policy", "x-content-type-options", "clear-site-data":
-		return true
-	case "x-frame-options", "x-xss-protection", "referrer-policy", "permissions-policy":
-		return true
-	case "access-control-allow-origin", "access-control-allow-credentials", "access-control-allow-methods",
-		"access-control-allow-headers", "access-control-allow-private-network", "access-control-expose-headers",
-		"access-control-max-age":
-		return true
-	default:
-		return false
-	}
-}
-
-// portProxyPolicyHeaders are the response headers applyPortProxyResponsePolicy
-// always sets. A transport that merges the app's headers into a response
-// writer removes them from the writer first, so each is sent once.
-// TestPortProxyPolicyHeadersMatchPolicy keeps the list equal to what the
-// policy sets.
-var portProxyPolicyHeaders = [...]string{"Content-Security-Policy", "Permissions-Policy", "Referrer-Policy", "X-Content-Type-Options"}
-
-// setAgentPortPagePolicy sets the hub's sandbox page policy on a hub-generated
-// response for an agent-port proxy route. Proxied app responses replace these
-// headers (portProxyPolicyHeaders) via applyPortProxyResponsePolicy.
-func setAgentPortPagePolicy(h http.Header) {
-	setUntrustedContentHeaders(h, untrustedContentSandboxCSP)
-	h.Set("X-Content-Type-Options", "nosniff")
-}
-
 // agentPortPolicyMiddleware applies the sandbox page policy to every response
 // on agent-port proxy routes before auth or routing runs, so every
 // hub-generated response (sign-in required, not found, forbidden, agent
@@ -924,21 +884,6 @@ func agentPortPolicyMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// applyPortProxyResponsePolicy sets the hub's response policy on h, the
-// headers of a proxied app response after stripFromProxyResponse, for both
-// port proxy transports: the page view rules (portViewModifyResponse) when
-// policy.portView, then the sandbox policy with its Permissions-Policy and
-// Referrer-Policy, and nosniff. The sandbox headers and nosniff are set
-// unconditionally and last: nothing sets them on a proxied answer after this,
-// so the app cannot replace them.
-func applyPortProxyResponsePolicy(h http.Header, policy portProxyPolicy) {
-	if policy.portView {
-		portViewModifyResponse(h)
-	}
-	setUntrustedContentHeaders(h, agentServedPageSandboxCSP)
-	h.Set("X-Content-Type-Options", "nosniff")
 }
 
 // sensitiveHeader reports whether a request header is removed before a
