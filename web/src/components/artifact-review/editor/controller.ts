@@ -30,6 +30,7 @@ import type { EditorView } from '@milkdown/prose/view';
 
 import { artifactLinkTarget } from '../../../client/artifact-preview.js';
 import type { LinkTarget } from '../../../client/artifact-preview.js';
+import { openInNewTab } from '../../../client/navigation.js';
 import { isMacPlatform } from '../../../utils/platform.js';
 import { createCore } from './create.js';
 import type { Core } from './create.js';
@@ -172,7 +173,7 @@ export function scrollToHeading(view: EditorView, id: string): boolean {
  */
 export function openLinkTarget(view: EditorView, target: LinkTarget | null): boolean {
   if (target?.kind === 'external' || target?.kind === 'file') {
-    window.open(target.href, '_blank', 'noopener,noreferrer');
+    openInNewTab(target.href, 'noopener,noreferrer');
     return true;
   }
   if (target?.kind === 'fragment') return scrollToHeading(view, target.id);

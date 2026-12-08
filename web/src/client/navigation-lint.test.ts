@@ -55,7 +55,8 @@ function hasSelector(entry: RuleEntry, re: RegExp): boolean {
 }
 
 const HISTORY_SELECTOR = /\(push\|replace\)State/;
-const LOCATION_SELECTOR = /left\.property\.name="href"/;
+const LOCATION_SELECTOR = /left\.property\.name=\/\^\(href\|pathname\|search\|hash\)\$\//;
+const WINDOW_OPEN_SELECTOR = /callee\.property\.name="open"/;
 
 describe('navigation lint rule coverage', () => {
   it.each([
@@ -86,9 +87,10 @@ describe('navigation lint rule coverage', () => {
   });
 });
 
-// Raw window.location writes drop the base path (ptone/scion#5535): every
-// source file outside navigation.ts is covered, components included
-// (where the rule shares no-restricted-syntax with the history rule).
+// Raw window.location writes and window.open calls drop the base path
+// (ptone/scion#5535, ptone/scion#5885): every source file outside
+// navigation.ts is covered, components included (where the rule shares
+// no-restricted-syntax with the history rule).
 describe('location write lint rule', () => {
   it.each([
     'src/client/api.ts',
@@ -97,9 +99,11 @@ describe('location write lint rule', () => {
     'src/components/pages/skills.ts',
     'src/components/pages/chat.ts',
     'src/components/shared/chat/chat-thread.ts',
+    'src/components/artifact-review/editor/controller.ts',
   ])('applies to %s', async (file) => {
     const rules = await rulesFor(file);
     expect(hasSelector(rules['no-restricted-syntax'], LOCATION_SELECTOR)).toBe(true);
+    expect(hasSelector(rules['no-restricted-syntax'], WINDOW_OPEN_SELECTOR)).toBe(true);
   });
 
   it('keeps the history rule on components alongside it', async () => {
@@ -112,6 +116,7 @@ describe('location write lint rule', () => {
     async (file) => {
       const rules = await rulesFor(file);
       expect(hasSelector(rules['no-restricted-syntax'], LOCATION_SELECTOR)).toBe(false);
+      expect(hasSelector(rules['no-restricted-syntax'], WINDOW_OPEN_SELECTOR)).toBe(false);
     }
   );
 
@@ -127,23 +132,72 @@ describe('location write lint rule', () => {
   }
 
   it.each([
+    // Bare and global location assignments
+    "location = '/x';",
+    "window.location = '/x';",
+    "document.location = '/x';",
+    "globalThis.location = '/x';",
+    "self.location = '/x';",
+    "window['location'] = '/x';",
+    'globalThis[`location`] = url;',
+    // href / pathname / search / hash writes (dot, computed, template literal)
     "window.location.href = '/brokers';",
     'location.href = `/login?returnTo=${r}`;',
     'globalThis.location.href = url;',
-    "window.location = '/x';",
+    "location.pathname = '/x';",
+    "window.location.pathname = '/x';",
+    "location.search = '?a=1';",
+    "window.location.search = '?a=1';",
+    "location.hash = '#top';",
+    "window.location.hash = '#top';",
+    "location['href'] = '/x';",
+    "location['pathname'] = '/x';",
+    "location['search'] = '?a=1';",
+    "location['hash'] = '#top';",
+    'location[`href`] = "/x";',
+    "window.location['href'] = '/x';",
+    "window.location['pathname'] = '/x';",
+    'window.location[`hash`] = "#top";',
+    "window['location'].href = '/x';",
+    "window['location']['href'] = '/x';",
+    "window['location']['pathname'] = '/x';",
+    'window[`location`][`search`] = "?a=1";',
+    // assign / replace calls (dot, computed, template literal)
     "window.location.assign('/y');",
     'location.replace(target);',
+    "location['assign']('/y');",
+    "location['replace'](target);",
+    'location[`assign`]("/y");',
+    "window.location['assign']('/y');",
+    "window.location['replace'](target);",
+    'window.location[`replace`](target);',
+    "window['location'].assign('/y');",
+    "window['location']['replace'](target);",
+    // Raw window.open calls (dot, computed, template literal)
+    "window.open('/app/path');",
+    "window.open(url, '_blank', 'noopener');",
+    "globalThis.open('/app/path', '_blank');",
+    "self.open('/app/path');",
+    "window['open']('/app/path');",
+    'window[`open`]("/app/path");',
   ])('flags %s', async (code) => {
     expect(await lintClient(code)).toEqual(['no-restricted-syntax']);
   });
 
-  it('allows the helpers and reading the location', async () => {
-    expect(
-      await lintClient(
-        "loadPage('/a'); navigateTo('/b'); const p = window.location.pathname;" +
-          ' const h = location.href; window.location.reload();'
-      )
-    ).toEqual([]);
+  it.each([
+    "loadPage('/a'); navigateTo('/b'); openInNewTab('/c');",
+    'const p = window.location.pathname; const h = location.href; window.location.reload();',
+    "this.location = '/x';",
+    "model.location = 'us-central1';",
+    "this['location'] = 'us-central1';",
+    "record['location'] = 'us-central1';",
+    'this.open(item);',
+    'coordinator.open(agentId);',
+    'dialog.open();',
+    'const open = () => {}; open();',
+    'const location = parseLocation();',
+  ])('allows %s', async (code) => {
+    expect(await lintClient(code)).toEqual([]);
   });
 });
 

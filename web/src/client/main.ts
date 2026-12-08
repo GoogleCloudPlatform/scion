@@ -76,6 +76,7 @@ import {
   fullPageUrl,
   mayLeave,
   noteShownEntry,
+  openInNewTab,
   stripBasePath,
   vetoPopState,
 } from './navigation.js';
@@ -1689,7 +1690,7 @@ function setupRouter(): void {
       const url = fullPageUrl(href);
       if (url === href) return;
       e.preventDefault();
-      window.open(url, '_blank', 'noopener');
+      openInNewTab(href);
       return;
     }
     if (e.button !== 0 || e.altKey) return;

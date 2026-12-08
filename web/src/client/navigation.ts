@@ -62,6 +62,16 @@ export function loadPage(target: string): void {
 }
 
 /**
+ * Open `target` in a new browser tab, applying the configured base path via
+ * {@link fullPageUrl} so app paths keep their proxy prefix (ptone/scion#5885).
+ * External URLs (e.g. `https://...`) pass through unchanged. Defaults to
+ * `noopener` so the opened page cannot reach `window.opener`.
+ */
+export function openInNewTab(target: string, features = 'noopener'): Window | null {
+  return window.open(fullPageUrl(target), '_blank', features);
+}
+
+/**
  * Strip the Vite base path prefix from a URL pathname so the client-side
  * router can match application routes when served behind a reverse proxy.
  * Uses import.meta.env.BASE_URL which Vite injects at build/dev time.

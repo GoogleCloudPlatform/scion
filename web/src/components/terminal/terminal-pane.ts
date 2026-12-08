@@ -85,7 +85,7 @@ import {
   TERMINAL_PANE_DIALOG_OPEN_EVENT,
   TERMINAL_PANE_MENU_EVENT,
 } from '../../client/terminal-workspace-events.js';
-import { navigateTo } from '../../client/navigation.js';
+import { navigateTo, openInNewTab } from '../../client/navigation.js';
 import { TouchPrimaryController } from '../../utils/input-modality.js';
 import { deepActiveElement } from '../shared/deep-active-element.js';
 import {
@@ -3325,10 +3325,8 @@ export class ScionTerminalPane extends LitElement {
     } else if (value.startsWith('port:')) {
       if (!this.canOpenPorts) return;
       const port = value.slice('port:'.length);
-      window.open(
-        `/api/v1/agents/${encodeURIComponent(this.agentId)}/ports/${encodeURIComponent(port)}/proxy/`,
-        '_blank',
-        'noopener'
+      openInNewTab(
+        `/api/v1/agents/${encodeURIComponent(this.agentId)}/ports/${encodeURIComponent(port)}/proxy/`
       );
     }
   }
