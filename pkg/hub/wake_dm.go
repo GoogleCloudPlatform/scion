@@ -515,7 +515,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 			// (ptone/scion#1984). Staying in "starting" keeps the slot
 			// counted; the real release happens once the runtime broker
 			// reports a confirmed exit over heartbeat, which drives
-			// reconcileBrokerQuotaOnPhaseChange the normal way. The Message
+			// reconcileBrokerQuotaAfterPhaseWrite the normal way. The Message
 			// field is still recorded for visibility.
 			//
 			// Use a context without the caller's deadline so this cleanup

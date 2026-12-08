@@ -366,7 +366,7 @@ func (s *Server) checkAndReserveBrokerQuota(ctx context.Context, agent *store.Ag
 // a slot the caller already held, not a new admission decision. A restart
 // calls it after its stop leg and after its final write. The restart holds
 // its restart claim across both legs, and the observed-phase release skips
-// an agent holding a start-kind claim (reconcileBrokerQuotaOnPhaseChange),
+// an agent holding a start-kind claim (reconcileBrokerQuotaAfterPhaseWrite),
 // so the dying container's own stopped report no longer frees the slot. The
 // re-assert is therefore a backstop: it writes only if a release slipped
 // through an unguarded path, such as a report handled by another replica

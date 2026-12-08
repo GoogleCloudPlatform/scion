@@ -89,7 +89,7 @@ var errStartingWrite = errors.New("record starting phase before dispatch")
 //     (ReconcileStaleBrokerQuotaReservations) sees a counted phase for as
 //     long as the dispatch runs and does not release the slot, whatever the
 //     reservation's age. The write does not go through
-//     reconcileBrokerQuotaOnPhaseChange, which would reserve a second time.
+//     reconcileBrokerQuotaAfterPhaseWrite, which would reserve a second time.
 //     An agent already in a counted phase is left as it is. If the write
 //     fails, including when the stored phase has moved on from the caller's
 //     stale copy (store.ErrPhaseMismatch), a reservation this call created is
@@ -569,7 +569,7 @@ func (d *startDispatch) keepForUnknownOutcome(overridePriorToStopped bool) {
 // deferring a stopped report over a stopped or suspended row is harmless.
 // Such a report usually describes the old container a start is replacing;
 // applying it would also release the broker slot mid-dispatch through
-// reconcileBrokerQuotaOnPhaseChange. The caller drops only the phase (and
+// reconcileBrokerQuotaAfterPhaseWrite. The caller drops only the phase (and
 // with it that heartbeat's quota reconcile); exit code, exit reason, message
 // and container status still apply, so a guarded report can leave e.g.
 // "Exited (137)" as the container status until the lifecycle path's final

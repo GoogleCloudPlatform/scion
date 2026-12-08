@@ -1485,7 +1485,7 @@ func TestLaunchCommitPR1_R3_InClaimRollbackHeartbeatRace(t *testing.T) {
 		// Hook UpdateAgentStatus so immediately after startDispatch.rollback's
 		// Restore (PhaseStarting -> PhaseStopped) succeeds, a broker heartbeat
 		// writes PhaseRunning (preserving RunID and StartClaimID) and runs
-		// reconcile*QuotaOnPhaseChange (which no-ops since slots are still active).
+		// reconcile*QuotaAfterPhaseWrite (which no-ops since slots are still active).
 		var hbFired atomic.Bool
 		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
 			return &hubstorefakes.HookStore{

@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -434,6 +436,104 @@ func TestAgentStatusUpdate_QuotaReconcile(t *testing.T) {
 			"broker reservation must stay active when Guard 0b drops self-report phase change")
 		assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID),
 			"project reservation must stay active when Guard 0b drops self-report phase change")
+	})
+
+	t.Run("reincarnation-drops-created-to-running-does-not-reserve", func(t *testing.T) {
+		ctx := context.Background()
+		var injected bool
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpdateAgentStatus: func(ctx context.Context, id string, status store.AgentStatusUpdate) error {
+					if !injected {
+						injected = true
+						cur, err := inner.GetAgent(ctx, id)
+						require.NoError(t, err)
+						cur.ReincarnationState = store.ReincarnationStateStopping
+						require.NoError(t, inner.UpdateAgent(ctx, cur))
+					}
+					return inner.UpdateAgentStatus(ctx, id, status)
+				},
+			}
+		})
+
+		broker, project := newQuotaTestBrokerAndProject(t, s, "ag-stat-reinc-res")
+		ag := newHeartbeatQuotaAgent(t, s, broker, project, "ag-stat-reinc-res", state.PhaseCreated, "", "")
+		require.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID))
+		require.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID))
+
+		fault.Arm()
+		rec := postAgentStatusAsAgent(t, srv, ag, `{"phase":"running","containerStatus":"running"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, injected, "UpdateAgentStatus hook must fire")
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseCreated), got.Phase, "Guard 0b must drop phase change")
+		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID),
+			"broker reservation must not be created when Guard 0b drops self-report phase change")
+		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID),
+			"project reservation must not be created when Guard 0b drops self-report phase change")
+	})
+
+	t.Run("concurrent-phase-and-run-id-change", func(t *testing.T) {
+		ctx := context.Background()
+		var broker *store.RuntimeBroker
+		var project *store.Project
+		var ag *store.Agent
+		var injected bool
+
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpdateAgentStatus: func(ctx context.Context, id string, status store.AgentStatusUpdate) error {
+					if !injected && ag != nil && id == ag.ID {
+						injected = true
+						require.NoError(t, inner.UpdateAgentStatus(ctx, id, store.AgentStatusUpdate{
+							Phase: string(state.PhaseRunning),
+						}))
+						_, err := inner.SetAgentRunID(ctx, id, "run-2", nil)
+						require.NoError(t, err)
+						reserveBrokerSlot(t, inner, broker, id)
+						reserveProjectSlotForHeartbeatTest(t, inner, project, ag)
+					}
+					return inner.UpdateAgentStatus(ctx, id, status)
+				},
+			}
+		})
+
+		broker, project = newQuotaTestBrokerAndProject(t, s, "ag-stat-conc-phase-run")
+		ag = newHeartbeatQuotaAgent(t, s, broker, project, "ag-stat-conc-phase-run", state.PhaseCreated, "", "run-1")
+
+		tokenSvc := srv.GetAgentTokenService()
+		require.NotNil(t, tokenSvc)
+		token, cred, err := tokenSvc.SignAgentToken(AgentTokenGrant{
+			AgentID:   ag.ID,
+			ProjectID: ag.ProjectID,
+			Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		}, "run-2")
+		require.NoError(t, err)
+		require.NoError(t, s.CreateAgentCredential(ctx, cred))
+
+		fault.Arm()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+ag.ID+"/status", strings.NewReader(`{"phase":"stopped","containerStatus":"exited"}`))
+		req.Header.Set("X-Scion-Agent-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, injected, "UpdateAgentStatus hook must fire")
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase)
+		assert.Equal(t, "run-2", got.RunID)
+		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, ag.ID),
+			"broker reservation must be released using locked-row PriorPhase and RunID")
+		assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerProject, ag.ID),
+			"project reservation must be released using locked-row PriorPhase and RunID")
 	})
 
 	t.Run("not-counted-guards-post-write-race", func(t *testing.T) {
