@@ -349,8 +349,8 @@ func TestFailedDeleteDuringStartOfStopQueued_ConcurrentStartRacingPostRollbackKe
 							raced = true
 							// Immediately after the delete hold clears, a
 							// concurrent start/restart claims the row and
-							// writes a newer running intent.
-							time.Sleep(2 * time.Millisecond)
+							// writes a newer running intent. nextRunIntentAt
+							// guarantees strictly monotonic RunIntentAt per row.
 							var rerr error
 							newIntentAt, rerr = inner.SetRunIntent(c, a.ID, store.RunIntentRunning)
 							require.NoError(t, rerr)
@@ -389,4 +389,73 @@ func TestFailedDeleteDuringStartOfStopQueued_ConcurrentStartRacingPostRollbackKe
 			assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerProject, a.ID), "racing start project slot must stay held")
 		})
 	}
+}
+
+// TestFailedDeleteDuringStartOfStopQueued_SwapFailureUsesCASFallbackToStopIntent
+// verifies the positive no-race !e.intentRecorded CAS fallback path in
+// deletionEngine.rollback: when dispatch's swapRunIntent fails on a dead
+// stop_queued row whose prior phase is stopped and no concurrent start races
+// after UpdateAgentDeletion, rollback must flip run_intent from running to
+// stopped via RevertRunIntent so settleQueuedStops can later release capacity.
+func TestFailedDeleteDuringStartOfStopQueued_SwapFailureUsesCASFallbackToStopIntent(t *testing.T) {
+	ctx := context.Background()
+	f, cd, a := newClaimFixture(t)
+	setBrokerAgentCeiling(t, f.s, 5)
+	setProjectAgentCeiling(t, f.s, 5)
+	_, err := f.srv.checkAndReserveBrokerQuota(ctx, a)
+	require.NoError(t, err)
+	_, err = f.srv.checkAndReserveProjectQuota(ctx, a)
+	require.NoError(t, err)
+
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:           string(state.PhaseStopped),
+		ContainerStatus: containerStatusStopQueued,
+	}))
+	_, err = f.s.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+	require.NoError(t, err)
+
+	var swapFailed bool
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnSwapRunIntent: func(c context.Context, id string, intent store.RunIntent) (store.RunIntent, time.Time, error) {
+				if id == a.ID && intent == store.RunIntentStopped {
+					swapFailed = true
+					return "", time.Time{}, errors.New("transient swap failure")
+				}
+				return inner.SwapRunIntent(c, id, intent)
+			},
+		}
+	})
+
+	f.srv.SetDispatcher(&stopQueuedDeleteDispatcher{
+		claimTestDispatcher: cd,
+		onDelete:            func(context.Context, *store.Agent) error { return errors.New("broker boom") },
+	})
+
+	plan, err := f.srv.claimAgentDeletion(ctx, a.ID, agentDeleteParams{requestedBy: "test-cas-fallback"})
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+
+	fault.Arm()
+	out := <-f.srv.runAgentDeletion(ctx, plan)
+	require.Equal(t, deletionOutcomeFailed, out.kind)
+	require.True(t, swapFailed, "injected swap failure must have fired so intentRecorded stays false")
+
+	got := getAgent(t, f.s, a.ID)
+	assert.Equal(t, store.DeletionStateFailed, got.DeletionState)
+	assert.Equal(t, string(state.PhaseStopped), got.Phase)
+	assert.Equal(t, containerStatusStopQueued, got.ContainerStatus)
+	assert.Equal(t, store.RunIntentStopped, got.RunIntent, "CAS fallback must flip run_intent to stopped when swap failed")
+	assert.True(t, store.QueuedStopStillIntended(got))
+	// Fail closed immediately after failed delete until absence is confirmed.
+	assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerBroker, a.ID))
+	assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerProject, a.ID))
+
+	// A fresh complete inventory settles stop_queued and releases both slots.
+	f.srv.SetDispatcher(nil)
+	f.heartbeat(completeInventory())
+	assert.False(t, hasReservation(t, f.s, store.LimitMaxAgentsPerBroker, a.ID))
+	assert.False(t, hasReservation(t, f.s, store.LimitMaxAgentsPerProject, a.ID))
 }

@@ -299,4 +299,32 @@ func TestRollbackKeepsStoppedIntent_NonSQLite(t *testing.T) {
 			assert.True(t, mem.agent.RunIntentAt.Equal(racedAt))
 		}
 	})
+
+	t.Run("swap failure uses CAS fallback to flip running intent to stopped", func(t *testing.T) {
+		intentAt := time.Now().UTC().Add(-time.Second)
+		mem := &stopQueuedRollbackMemState{
+			agent: &store.Agent{
+				ID:              "ag-sq-cas-fallback",
+				Phase:           string(state.PhaseStopped),
+				ContainerStatus: containerStatusStopQueued,
+				RunIntent:       store.RunIntentRunning,
+				RunIntentAt:     &intentAt,
+				DeletionState:   store.DeletionStateDeleting,
+				DeletionClaim:   1,
+			},
+			failSwap: true,
+		}
+		_, e := newNonSQLiteRollbackEngine(t, mem, store.DeletionPriorState{
+			Phase:     string(state.PhaseStopped),
+			RunIntent: string(store.RunIntentRunning),
+		}, true)
+		require.False(t, e.intentRecorded, "injected swap failure must leave intentRecorded false")
+
+		out := e.rollback(store.DeletionCodeRuntimeError, "broker failed")
+		require.Equal(t, deletionOutcomeFailed, out.kind)
+		assert.Equal(t, store.DeletionStateFailed, mem.agent.DeletionState)
+		assert.Equal(t, string(state.PhaseStopped), mem.agent.Phase)
+		assert.Equal(t, store.RunIntentStopped, mem.agent.RunIntent, "CAS fallback must flip running intent to stopped when swap failed")
+		assert.True(t, store.QueuedStopStillIntended(mem.agent))
+	})
 }
