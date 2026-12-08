@@ -346,8 +346,12 @@ func TestMutationScan_NewPkgSecretSymbols(t *testing.T) {
 	newSymbols := []string{
 		"Decrypt",
 		"DecryptAuthenticated",
+		"DecryptValue",
+		"DecryptForMigration",
+		"DecryptWriter",
 		"AccessSecretVersion",
 		"AddSecretVersion",
+		"DisableSecretVersion",
 		"UpdateSecretRefIfMatches",
 		"UpdateSecretRefAndClearValueIfMatches",
 	}

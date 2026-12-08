@@ -193,8 +193,12 @@ var SecurityMutationSymbols = map[string]string{
 	// (ptone/scion#11382).
 	"Decrypt":              "read-secret",
 	"DecryptAuthenticated": "read-secret",
+	"DecryptValue":         "read-secret",
+	"DecryptForMigration":  "read-secret",
+	"DecryptWriter":        "read-secret",
 	"AccessSecretVersion":  "read-secret",
 	"AddSecretVersion":     "update-resource",
+	"DisableSecretVersion": "update-resource",
 	// Secret encryption (ptone/scion#1530 §6): the privileged payload
 	// scan, ciphertext-only replacement, policy transitions and
 	// migration records.
@@ -828,6 +832,7 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/conduit_grants.go", Function: "Load", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Conduit grant signing key ring load from hub secret store, server infrastructure", Scope: "pkg/hub/conduit_grants.go"}},
 	{File: "pkg/hub/hub_secrets.go", Function: "openHubSecret", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hub internal secret decryption helper with encryption-policy admission check; callers authorize", Scope: "pkg/hub/hub_secrets.go"}},
 	{File: "pkg/hub/internal/keymaterial/keymaterial.go", Function: "GuardOverwrite", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Key-material overwrite guard verifying an existing encrypted record is readable before sync/startup overwrite; never returns plaintext", Scope: "pkg/hub/internal/keymaterial/keymaterial.go"}},
+	{File: "pkg/hub/internal/keymaterial/keymaterial.go", Function: "BackupIsCurrent", Symbol: "DecryptWriter", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Key-material backup freshness check verifying an existing backup record is sealed by the active writer key and matches the current key; never returns plaintext", Scope: "pkg/hub/internal/keymaterial/keymaterial.go"}},
 	{File: "pkg/hub/webhook_endpoint_secrets.go", Function: "unsealWebhookEndpointSecret", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Webhook endpoint signing secret decryption for HMAC verification, server infrastructure", Scope: "pkg/hub/webhook_endpoint_secrets.go"}},
 	{File: "pkg/hub/server.go", Function: "backupSigningKeyToStore", Symbol: "UpdateSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC signing key backup, server infrastructure", Scope: "pkg/hub/server.go"}},
 	{File: "pkg/hub/server.go", Function: "backupSigningKeyToStore", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC signing key backup, server infrastructure", Scope: "pkg/hub/server.go"}},
@@ -847,6 +852,7 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "casCreateKeyInStore", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset CAS read decryption, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
 	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "loadKeysetFromDB", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset load, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
 	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "loadKeysetFromDB", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset load decryption, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
+	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "loadKeysetFromDB", Symbol: "DecryptWriter", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset load check verifying whether stored keyset is sealed by the active writer key, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
 	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "loadOrCreateKey", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset load-or-create, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
 	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "loadOrCreateKey", Symbol: "Decrypt", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset load-or-create decryption, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
 	{File: "pkg/hub/oidckeys/oidckeys.go", Function: "saveKeysetToDB", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "OIDC keyset save, cryptographic infrastructure", Scope: "pkg/hub/oidckeys/oidckeys.go"}},
@@ -1079,6 +1085,7 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/secret/gcpbackend.go", Function: "setVerifiedIfMatchesLocked", Symbol: "UpdateSecretRefAndClearValueIfMatches", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend conditionally updates secret_ref and clears local value after verified SM write; callers authorize", Scope: "pkg/secret"}},
 	{File: "pkg/secret/gcpbackend.go", Function: "ensureSecretAndAddVersion", Symbol: "CreateSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend creates the GCP Secret Manager secret container before adding a version; callers authorize", Scope: "pkg/secret"}},
 	{File: "pkg/secret/gcpbackend.go", Function: "ensureSecretAndAddVersion", Symbol: "AddSecretVersion", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend adds a new secret version in GCP Secret Manager; callers authorize", Scope: "pkg/secret"}},
+	{File: "pkg/secret/gcpbackend.go", Function: "DisablePriorVersions", Symbol: "DisableSecretVersion", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.DisablePriorVersions disables superseded GCP Secret Manager versions after a verified write; callers authorize", Scope: "pkg/secret"}},
 	{File: "pkg/secret/gcpbackend.go", Function: "planOrRepairRefAttempt", Symbol: "UpdateSecretRefIfMatches", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend repairs a legacy secret_ref to its prefixed Secret Manager path via version-checked CAS", Scope: "pkg/secret"}},
 	{File: "pkg/secret/gcpbackend.go", Function: "Delete", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.Delete removes the hub-prefixed GCP Secret Manager secret; callers authorize", Scope: "pkg/secret"}},
 	{File: "pkg/secret/gcpbackend.go", Function: "Delete", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: GCPBackend.Delete removes any legacy-named GCP Secret Manager secret; callers authorize", Scope: "pkg/secret"}},
@@ -1102,6 +1109,7 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/secret/smclient.go", Function: "CreateSecret", Symbol: "CreateSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.CreateSecret thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
 	{File: "pkg/secret/smclient.go", Function: "AddSecretVersion", Symbol: "AddSecretVersion", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.AddSecretVersion thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
 	{File: "pkg/secret/smclient.go", Function: "AccessSecretVersion", Symbol: "AccessSecretVersion", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.AccessSecretVersion thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
+	{File: "pkg/secret/smclient.go", Function: "DisableSecretVersion", Symbol: "DisableSecretVersion", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.DisableSecretVersion thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
 	{File: "pkg/secret/smclient.go", Function: "DeleteSecret", Symbol: "DeleteSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Secret backend: gcpSMClient.DeleteSecret thin SDK adapter forwarding to GCP Secret Manager client", Scope: "pkg/secret"}},
 }
 
