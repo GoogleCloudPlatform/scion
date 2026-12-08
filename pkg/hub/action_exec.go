@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -138,7 +139,7 @@ func (a *execAction) ValidatePayload(req hubfire.FireRequest) error {
 			"eventID", req.Authority.FireID,
 			"projectID", req.ProjectID,
 			"error", err)
-		return errScheduledExecPayloadInvalid
+		return firepayload.ErrScheduledExecPayloadInvalid
 	}
 	return nil
 }
@@ -195,7 +196,7 @@ func (a *execAction) Preauthorize(ctx context.Context, req hubfire.FireRequest) 
 	}
 	p, err := unmarshalExecFirePayload(req.Payload)
 	if err != nil {
-		return nil, errScheduledExecPayloadInvalid
+		return nil, firepayload.ErrScheduledExecPayloadInvalid
 	}
 	if !a.srv.execSchedulesEnabled() {
 		return nil, a.skipExecFire(ctx, req, p, execReasonDisabled, "experiment_off")
@@ -294,7 +295,7 @@ func (a *execAction) Authorize(
 	}
 	p, err := unmarshalExecFirePayload(req.Payload)
 	if err != nil {
-		return nil, nil, errScheduledExecPayloadInvalid
+		return nil, nil, firepayload.ErrScheduledExecPayloadInvalid
 	}
 	target, err := a.srv.authorizeExecFire(ctx, req.ProjectID, auth, identity, p)
 	if err != nil {
@@ -479,7 +480,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	executor, _ := ExecutorContextFromContext(ctx)
 	attr := req.Authority.Attribution
 	now := time.Now()
-	timeout := p.timeout()
+	timeout := p.EffectiveTimeout()
 	run := store.ScheduledExecRun{
 		ProjectID:               req.ProjectID,
 		ScheduleID:              scheduleID,
@@ -497,7 +498,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 		TimeoutSeconds:          timeout,
 		StartedAt:               now,
 		NotAfter:                now.Add(execSeamDuration(&scheduledExecNotAfter)),
-		LeaseUntil:              now.Add(time.Duration(timeout)*time.Second + execSeamDuration(&scheduledExecLeaseGrace)),
+		LeaseUntil:              now.Add(time.Duration(timeout)*time.Second + execSeamDuration(&firepayload.ScheduledExecLeaseGrace)),
 		Outcome:                 store.ScheduledExecOutcomeStarting,
 		CaptureMode:             p.CaptureOutput,
 		Runtime:                 target.Runtime,
@@ -671,7 +672,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 			errors.Is(startErr, ErrAgentExecLaunchChanged), errors.Is(startErr, store.ErrNotFound):
 			return skipRun(execReasonUnavailable, "executor_unavailable")
 		case isExecFieldError(startErr):
-			return failRun(errScheduledExecPayloadInvalid.Error())
+			return failRun(firepayload.ErrScheduledExecPayloadInvalid.Error())
 		case errors.Is(startErr, agentcontrol.ErrExecSchema):
 			log.Warn("Scheduler: exec-start answer outside the schema", "error", startErr)
 			return failRun(execReasonDispatchFailed)
@@ -722,6 +723,6 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	case http.StatusRequestTimeout:
 		return failRun(execReasonStartExpired)
 	default: // 400
-		return failRun(errScheduledExecPayloadInvalid.Error())
+		return failRun(firepayload.ErrScheduledExecPayloadInvalid.Error())
 	}
 }

@@ -520,7 +520,7 @@ func TestTriggerExec_SkipHoldsClaimUntilRunEnds(t *testing.T) {
 		AgentName:      f.launched.Slug,
 		Command:        []string{"/bin/sh", "-c", "sleep 0.25"},
 		TimeoutSeconds: 30,
-	}).encode()
+	}).Encode()
 	require.NoError(t, err)
 
 	tr := &store.Trigger{
@@ -673,7 +673,7 @@ func TestTriggerExec_MissingCapabilityRefusalAndContextBounds(t *testing.T) {
 		Command:           []string{"true"},
 		TimeoutSeconds:    30,
 		ContextAttributes: []string{"big", "subject"},
-	}).encode()
+	}).Encode()
 	require.NoError(t, err)
 
 	tr := &store.Trigger{
@@ -873,7 +873,7 @@ func TestTriggerExec_FireTimeReplayAndDeliveryIDRefusals(t *testing.T) {
 		AgentName:      f.launched.Slug,
 		Command:        []string{"true"},
 		TimeoutSeconds: 30,
-	}).encode()
+	}).Encode()
 	require.NoError(t, err)
 
 	tr := &store.Trigger{
@@ -1045,7 +1045,7 @@ func TestTriggerExec_SubjectOptIn_ClaimReleaseOnOverlap_AndFireRateCap(t *testin
 		AgentName:      f.launched.Slug,
 		Command:        []string{"true"},
 		TimeoutSeconds: 30,
-	}).encode()
+	}).Encode()
 	require.NoError(t, err)
 
 	tr := &store.Trigger{
@@ -1296,7 +1296,7 @@ func TestTriggerExec_RefusedAdmissionSymmetricSubjectClaimCounter(t *testing.T) 
 		AgentName:      f.launched.Slug,
 		Command:        []string{"/bin/sh", "-c", "echo ok"},
 		TimeoutSeconds: 30,
-	}).encode()
+	}).Encode()
 	require.NoError(t, err)
 
 	tr := &store.Trigger{
@@ -1436,7 +1436,7 @@ func TestTriggerExec_AdmittedCompletionSymmetricSubjectClaimCounter(t *testing.T
 		AgentName:      f.launched.Slug,
 		Command:        []string{"/bin/sh", "-c", "echo ok"},
 		TimeoutSeconds: 30,
-	}).encode()
+	}).Encode()
 	require.NoError(t, err)
 
 	tr := &store.Trigger{

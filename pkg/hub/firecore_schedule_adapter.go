@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -156,8 +157,8 @@ func scheduledKnownError(msg string) error {
 	switch msg {
 	case errScheduledAuthorityUnrecorded.Error():
 		return errScheduledAuthorityUnrecorded
-	case errScheduledExecPayloadInvalid.Error():
-		return errScheduledExecPayloadInvalid
+	case firepayload.ErrScheduledExecPayloadInvalid.Error():
+		return firepayload.ErrScheduledExecPayloadInvalid
 	case errScheduledMessageRefused.Error():
 		return errScheduledMessageRefused
 	case errScheduledWakeNotReady.Error():

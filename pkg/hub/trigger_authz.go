@@ -981,7 +981,7 @@ func (s *Server) authorizeTriggerExecAuthoring(
 		Wake:              spec.Wake,
 		ContextAttributes: append([]string(nil), spec.ContextAttributes...),
 	}
-	if err := p.validate(); err != nil {
+	if err := p.Validate(); err != nil {
 		ValidationError(w, err.Error(), nil)
 		return "", "", false
 	}
@@ -996,7 +996,7 @@ func (s *Server) authorizeTriggerExecAuthoring(
 	if _, ok := s.authorizeScheduledExecAuthoringOpts(w, r, projectID, p, "", false); !ok {
 		return "", "", false
 	}
-	encoded, err := p.encode()
+	encoded, err := p.Encode()
 	if err != nil {
 		ValidationError(w, err.Error(), nil)
 		return "", "", false

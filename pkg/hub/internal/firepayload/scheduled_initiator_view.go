@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package firepayload
 
 // ScheduledInitiator is the read-time view of a scheduled row's
 // InitiatorAttribution (plan §3.5's scheduledInitiator read helper). A row

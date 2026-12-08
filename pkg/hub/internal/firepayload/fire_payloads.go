@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package firepayload
 
 // MessageHistorySpec configures the preceding conversation history window
 // attached to chat-source trigger message deliveries (ptone/scion#10794, H1).

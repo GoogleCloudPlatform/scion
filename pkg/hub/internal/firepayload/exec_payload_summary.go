@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package firepayload
 
 import (
 	"encoding/json"
@@ -36,9 +36,9 @@ type ExecSummary struct {
 	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 }
 
-// redactedExecPayload is the payload an exec row shows a caller without
+// RedactedExecPayload is the payload an exec row shows a caller without
 // live attach on its target.
-type redactedExecPayload struct {
+type RedactedExecPayload struct {
 	AgentID         string `json:"agentId,omitempty"`
 	AgentName       string `json:"agentName,omitempty"`
 	TimeoutSeconds  int    `json:"timeoutSeconds,omitempty"`
@@ -48,12 +48,12 @@ type redactedExecPayload struct {
 	CommandSHA256   string `json:"commandSha256,omitempty"`
 }
 
-// redactExecPayload returns the redacted form of a stored exec payload.
+// RedactExecPayload returns the redacted form of a stored exec payload.
 // A payload that does not decode redacts to the bare marker: nothing of it
 // is shown.
-func redactExecPayload(raw string) string {
-	out := redactedExecPayload{CommandRedacted: true}
-	var p scheduledExecPayload
+func RedactExecPayload(raw string) string {
+	out := RedactedExecPayload{CommandRedacted: true}
+	var p ScheduledExecPayload
 	if err := json.Unmarshal([]byte(raw), &p); err == nil {
 		out.AgentID, out.AgentName, out.TimeoutSeconds = p.AgentID, p.AgentName, p.TimeoutSeconds
 		if p.CaptureOutput != "none" {
@@ -66,9 +66,9 @@ func redactExecPayload(raw string) string {
 	return string(b)
 }
 
-// execPayloadTarget returns the target agent ID of a stored exec payload,
+// ExecPayloadTarget returns the target agent ID of a stored exec payload,
 // "" when it does not decode.
-func execPayloadTarget(raw string) string {
+func ExecPayloadTarget(raw string) string {
 	var p struct {
 		AgentID string `json:"agentId"`
 	}
@@ -78,12 +78,12 @@ func execPayloadTarget(raw string) string {
 	return p.AgentID
 }
 
-// payloadHasExecContent reports whether raw carries exec payload fields
+// PayloadHasExecContent reports whether raw carries exec payload fields
 // ("command" or "timeoutSeconds", matched case-insensitively like
 // encoding/json), even on a row whose claimed eventType is not "exec".
 // Truncated/malformed JSON containing either key also matches so redaction
 // fails closed.
-func payloadHasExecContent(raw string) bool {
+func PayloadHasExecContent(raw string) bool {
 	if raw == "" {
 		return false
 	}

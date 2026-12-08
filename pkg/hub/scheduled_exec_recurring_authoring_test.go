@@ -60,7 +60,7 @@ func execRecurringStoredSchedules(t *testing.T, f *bypassAgentsFixture) []store.
 func execRecurringSeedSchedule(t *testing.T, f *bypassAgentsFixture, targetID, status string) *store.Schedule {
 	t.Helper()
 	p := scheduledExecPayload{AgentID: targetID, Command: []string{"true"}}
-	raw, err := p.encode()
+	raw, err := p.Encode()
 	require.NoError(t, err)
 	next := time.Now().Add(time.Hour)
 	sc := &store.Schedule{
