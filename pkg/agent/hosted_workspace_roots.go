@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -101,14 +102,22 @@ func hostedExplicitWorkspaceRootsFromGlobal(globalSettings *config.VersionedSett
 		sharedBase = filepath.Join(layout.HostBase, subPathRoot)
 	}
 
+	isAncestorOrSame := func(cand, base string) bool {
+		if base == "" {
+			return false
+		}
+		ok, err := pathcanon.Within(cand, base)
+		return err != nil || ok
+	}
+
 	var roots []string
 	addRoot := func(candidate string) {
 		if candidate == "" || !isUsableHostedProjectRoot(candidate, globalDir) {
 			return
 		}
-		if sameCanonicalPath(candidate, projectsBase) ||
-			sameCanonicalPath(candidate, projectConfigsBase) ||
-			(sharedBase != "" && sameCanonicalPath(candidate, sharedBase)) {
+		if isAncestorOrSame(candidate, projectsBase) ||
+			isAncestorOrSame(candidate, projectConfigsBase) ||
+			isAncestorOrSame(candidate, sharedBase) {
 			return
 		}
 		for _, existing := range roots {
@@ -148,9 +157,10 @@ func hostedExplicitWorkspaceRootsFromGlobal(globalSettings *config.VersionedSett
 	}
 
 	// 3. Project's own externalized config dir under ~/.scion/project-configs/<dir>
-	// (split-storage linked git projects and local hub-managed projects).
+	// (local hub-managed projects via broker-private records, and split-storage
+	// linked git projects via a regular, non-symlink .scion/project-id file).
 	if projectDir != "" && !config.IsGlobalProjectDir(projectDir) {
-		if extDir := config.GetProjectConfigDir(projectDir); extDir != "" && !sameCanonicalPath(extDir, projectDir) {
+		if extDir := hostedExternalProjectConfigDir(projectDir, projectsBase); extDir != "" && !sameCanonicalPath(extDir, projectDir) {
 			if root, ok := directChildProjectRoot(projectConfigsBase, extDir); ok {
 				addRoot(root)
 			}
@@ -162,6 +172,52 @@ func hostedExplicitWorkspaceRootsFromGlobal(globalSettings *config.VersionedSett
 	}
 
 	return roots, nil
+}
+
+// hostedExternalProjectConfigDir resolves the externalized project-config
+// directory for projectDir. Broker-private workspace records under
+// ~/.scion/broker-workspaces/<slug> take precedence over in-workspace files;
+// local hub-managed projects under projectsBase rely exclusively on those
+// records. Linked git projects outside projectsBase read .scion/project-id
+// through an os.Root confined to projectDir, refusing symlinks.
+func hostedExternalProjectConfigDir(projectDir, projectsBase string) string {
+	if extDir, ok := config.ResolveBrokerWorkspaceConfigDir(projectDir); ok {
+		return extDir
+	}
+	if _, isHubManaged := directChildProjectRoot(projectsBase, projectDir); isHubManaged {
+		return ""
+	}
+	if config.IsSharedProjectConfigDir(projectDir) {
+		return ""
+	}
+	root, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+	fi, err := root.Lstat(projectkeys.ProjectIDFile)
+	if err != nil || scionfs.IsSymlinkOrReparse(fi.Mode()) || !fi.Mode().IsRegular() {
+		return ""
+	}
+	data, err := root.ReadFile(projectkeys.ProjectIDFile)
+	if err != nil {
+		return ""
+	}
+	projectID := strings.TrimSpace(string(data))
+	if config.ValidateProjectID(projectID) != nil {
+		return ""
+	}
+	projectName := config.GetProjectName(projectDir)
+	marker := &config.ProjectMarker{
+		ProjectID:   projectID,
+		ProjectName: projectName,
+		ProjectSlug: api.Slugify(projectName),
+	}
+	extDir, err := marker.ExternalProjectPath()
+	if err != nil {
+		return ""
+	}
+	return extDir
 }
 
 // isHostedGlobalProject reports whether projectPath/projectDir designates the
@@ -308,22 +364,30 @@ func ValidateHostedAbsoluteWorkspace(ctx context.Context, projectPath, workspace
 // workspace against the hosted broker's containment roots before any
 // filesystem side effects or existence probes.
 func validateHostedAbsoluteWorkspace(ctx context.Context, projectPath, projectDir, workspace string) error {
+	_, err := validateAndResolveHostedAbsoluteWorkspace(ctx, projectPath, projectDir, workspace)
+	return err
+}
+
+// validateAndResolveHostedAbsoluteWorkspace validates an explicit workspace
+// against the hosted broker's per-project containment roots and returns the
+// canonical resolved workspace path from runtime.ValidateWorkspaceSource.
+func validateAndResolveHostedAbsoluteWorkspace(ctx context.Context, projectPath, projectDir, workspace string) (string, error) {
 	if err := pathcanon.ValidInputPath(workspace); err != nil {
-		return newWorkspaceNotPermittedError(err)
+		return "", newWorkspaceNotPermittedError(err)
 	}
 	absWorkspace, err := filepath.Abs(workspace)
 	if err != nil {
-		return newWorkspaceNotPermittedError(fmt.Errorf("failed to resolve absolute path for workspace %s: %w", workspace, err))
+		return "", newWorkspaceNotPermittedError(fmt.Errorf("failed to resolve absolute path for workspace %s: %w", workspace, err))
 	}
 	roots, err := hostedExplicitWorkspaceRoots(ctx, projectPath, projectDir)
 	if err != nil {
-		return newWorkspaceNotPermittedError(err)
+		return "", newWorkspaceNotPermittedError(err)
 	}
 	contained := false
 	for _, root := range roots {
 		ok, werr := pathcanon.Within(root, absWorkspace)
 		if werr != nil {
-			return newWorkspaceNotPermittedError(werr)
+			return "", newWorkspaceNotPermittedError(werr)
 		}
 		if ok {
 			contained = true
@@ -331,12 +395,13 @@ func validateHostedAbsoluteWorkspace(ctx context.Context, projectPath, projectDi
 		}
 	}
 	if !contained {
-		return newWorkspaceNotPermittedError(fmt.Errorf("workspace %q is outside the permitted project workspace root", workspace))
+		return "", newWorkspaceNotPermittedError(fmt.Errorf("workspace %q is outside the permitted project workspace root", workspace))
 	}
-	if _, err := runtime.ValidateWorkspaceSource(absWorkspace, roots...); err != nil {
-		return newWorkspaceNotPermittedError(err)
+	resolved, err := runtime.ValidateWorkspaceSource(absWorkspace, roots...)
+	if err != nil {
+		return "", newWorkspaceNotPermittedError(err)
 	}
-	return nil
+	return resolved, nil
 }
 
 // newWorkspaceNotPermittedError wraps a hosted explicit-workspace refusal as a

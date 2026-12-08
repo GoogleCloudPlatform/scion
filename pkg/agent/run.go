@@ -2323,68 +2323,73 @@ authDone:
 	// afterward -- a value this validator never sees, computed by that
 	// backend's own resolver rather than read back from persisted or
 	// request-supplied state.
-	var roots []string
-	if emptyPerAgentWorkspace != "" {
-		// Contained in itself: settings.WorkspacePath or the project's repo
-		// root, which workspaceSourceRoots derives, need not contain it, so
-		// skip deriving them (and any error doing so) entirely.
-		roots = []string{emptyPerAgentWorkspace}
-	} else if cloudRunClonePerAgentStart(m.Runtime.Name(), opts, explicitWorkspace) {
-		// Contained in itself too: the cloudrun runtime mounts a Cloud Run
-		// clone-per-agent agent's own workspace on the share
-		// (agents/<slug>/workspace), so this broker-local workspace is
-		// never mounted. On a shared Layout it lies outside the project's
-		// root on the share (sharedLayoutAgentWorkspace).
-		roots = []string{effectiveWorkspace}
-	} else if clonePerAgent && effectiveWorkspace != "" {
-		// Clone-per-agent with no explicit workspace mounts the agent's own
-		// per-agent workspace directory (<agentDir>/workspace on local, or
-		// sharedLayoutAgentWorkspace on a shared Layout). When a local project
-		// migrated from shared-plain to clone-per-agent, settings.WorkspacePath
-		// may still point to the pre-migration shared directory, so deriving
-		// roots from settings.WorkspacePath would reject the agent's own
-		// workspace. Constrain roots strictly to the broker-computed per-agent
-		// workspace directory (mirroring emptyPerAgentWorkspace above).
-		expectedCloneWS := filepath.Join(agentDir, "workspace")
-		sharedWS, sharedErr := sharedLayoutAgentWorkspace(ctx, settings, projectDir, opts.Name, agentDir)
-		if sharedErr != nil {
-			return nil, sharedErr
+	var resolvedWorkspace string
+	if emptyPerAgentWorkspace == "" &&
+		!cloudRunClonePerAgentStart(m.Runtime.Name(), opts, explicitWorkspace) &&
+		(!clonePerAgent || effectiveWorkspace == "") &&
+		explicitWorkspace && opts.HostedMode {
+		resolvedWorkspace, err = validateAndResolveHostedAbsoluteWorkspace(ctx, opts.ProjectPath, projectDir, effectiveWorkspace)
+		if err != nil {
+			return nil, err
 		}
-		if sharedWS != "" {
-			expectedCloneWS = sharedWS
-		}
-		roots = []string{expectedCloneWS}
 	} else {
-		var rootsErr error
-		roots, rootsErr = workspaceSourceRootsForMode(ctx, explicitWorkspace, opts.HostedMode, effectiveWorkspace, settings, opts.ProjectPath, projectDir)
-		if rootsErr != nil {
-			if explicitWorkspace && opts.HostedMode {
-				return nil, newWorkspaceNotPermittedError(rootsErr)
+		var roots []string
+		if emptyPerAgentWorkspace != "" {
+			// Contained in itself: settings.WorkspacePath or the project's repo
+			// root, which workspaceSourceRoots derives, need not contain it, so
+			// skip deriving them (and any error doing so) entirely.
+			roots = []string{emptyPerAgentWorkspace}
+		} else if cloudRunClonePerAgentStart(m.Runtime.Name(), opts, explicitWorkspace) {
+			// Contained in itself too: the cloudrun runtime mounts a Cloud Run
+			// clone-per-agent agent's own workspace on the share
+			// (agents/<slug>/workspace), so this broker-local workspace is
+			// never mounted. On a shared Layout it lies outside the project's
+			// root on the share (sharedLayoutAgentWorkspace).
+			roots = []string{effectiveWorkspace}
+		} else if clonePerAgent && effectiveWorkspace != "" {
+			// Clone-per-agent with no explicit workspace mounts the agent's own
+			// per-agent workspace directory (<agentDir>/workspace on local, or
+			// sharedLayoutAgentWorkspace on a shared Layout). When a local project
+			// migrated from shared-plain to clone-per-agent, settings.WorkspacePath
+			// may still point to the pre-migration shared directory, so deriving
+			// roots from settings.WorkspacePath would reject the agent's own
+			// workspace. Constrain roots strictly to the broker-computed per-agent
+			// workspace directory (mirroring emptyPerAgentWorkspace above).
+			expectedCloneWS := filepath.Join(agentDir, "workspace")
+			sharedWS, sharedErr := sharedLayoutAgentWorkspace(ctx, settings, projectDir, opts.Name, agentDir)
+			if sharedErr != nil {
+				return nil, sharedErr
 			}
-			return nil, rootsErr
+			if sharedWS != "" {
+				expectedCloneWS = sharedWS
+			}
+			roots = []string{expectedCloneWS}
+		} else {
+			var rootsErr error
+			roots, rootsErr = workspaceSourceRootsForMode(ctx, explicitWorkspace, opts.HostedMode, effectiveWorkspace, settings, opts.ProjectPath, projectDir)
+			if rootsErr != nil {
+				return nil, rootsErr
+			}
+			if legacy := legacyAgentWorkspaceRoot(projectDir, opts.Name, agentDir, explicitWorkspace || opts.SharedWorkspace); legacy != "" {
+				roots = append(roots, legacy)
+			}
 		}
-		if legacy := legacyAgentWorkspaceRoot(projectDir, opts.Name, agentDir, explicitWorkspace || opts.SharedWorkspace); legacy != "" {
-			roots = append(roots, legacy)
+		resolvedWorkspace, err = runtime.ValidateWorkspaceSource(effectiveWorkspace, roots...)
+		if err != nil {
+			// A global agent provisioned before <projectDir>/workspace existed
+			// (or one whose persisted workspace was otherwise never brought
+			// under it) is intentionally refused here on resume, now that the
+			// global project's root is <projectDir>/workspace itself. The same
+			// applies to a hub-dispatched, non-git project-configs project
+			// whose persisted workspace is its own bare externalized directory
+			// rather than a per-agent subdirectory under it (isAllowedProjectConfigsSubtree
+			// never admits the bare directory itself). Name the two ways to
+			// recover, since neither is obvious from the base error.
+			if !explicitWorkspace && (config.IsGlobalProjectDir(projectDir) || isProjectConfigsPath(projectDir)) {
+				return nil, fmt.Errorf("%w (delete and recreate this agent, or restart it with an explicit --workspace, to use a workspace under the project's own directory)", err)
+			}
+			return nil, err
 		}
-	}
-	resolvedWorkspace, err := runtime.ValidateWorkspaceSource(effectiveWorkspace, roots...)
-	if err != nil {
-		if explicitWorkspace && opts.HostedMode {
-			return nil, newWorkspaceNotPermittedError(err)
-		}
-		// A global agent provisioned before <projectDir>/workspace existed
-		// (or one whose persisted workspace was otherwise never brought
-		// under it) is intentionally refused here on resume, now that the
-		// global project's root is <projectDir>/workspace itself. The same
-		// applies to a hub-dispatched, non-git project-configs project
-		// whose persisted workspace is its own bare externalized directory
-		// rather than a per-agent subdirectory under it (isAllowedProjectConfigsSubtree
-		// never admits the bare directory itself). Name the two ways to
-		// recover, since neither is obvious from the base error.
-		if !explicitWorkspace && (config.IsGlobalProjectDir(projectDir) || isProjectConfigsPath(projectDir)) {
-			return nil, fmt.Errorf("%w (delete and recreate this agent, or restart it with an explicit --workspace, to use a workspace under the project's own directory)", err)
-		}
-		return nil, err
 	}
 	if detectErr != nil {
 		return nil, detectErr
