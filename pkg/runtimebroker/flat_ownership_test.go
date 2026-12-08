@@ -535,3 +535,305 @@ func TestFlatOwnership_ProvisionOnlyCreateReleasesMirror(t *testing.T) {
 func confirmAbsence(f *flatInstanceFixture, fn func(api.ResourceHandle) (bool, error)) {
 	f.srv.currentRuntime().(*runtime.MockRuntime).ResourceAbsentFunc = func(_ context.Context, h api.ResourceHandle) (bool, error) { return fn(h) }
 }
+
+// TestFlatOwnership_FailedStartAndRestartRetireEmptyRun verifies that a start
+// or restart that fails after recording a provisioning run retires that empty
+// run, so a following whole-agent delete fenced to the prior run is not
+// downgraded to run-scoped and retires the ownership record and slug
+// (ptone/scion#7391).
+func TestFlatOwnership_FailedStartAndRestartRetireEmptyRun(t *testing.T) {
+	cases := []struct {
+		name string
+		fail func(t *testing.T, f *flatInstanceFixture) *httptest.ResponseRecorder
+	}{
+		{
+			name: "start fails in buildStartContext after recording run",
+			fail: func(t *testing.T, f *flatInstanceFixture) *httptest.ResponseRecorder {
+				body := fmt.Sprintf(`{"expectedRuntimeTargetId":%q,"runId":"run-failed-start","projectPath":%q,%s}`,
+					f.identity.RuntimeTarget.ID, f.globalDir, flatAgentEnv)
+				return serveFlat(f.srv, http.MethodPost, "/api/v1/agents/test-agent-1/start"+flatStartQuery, body)
+			},
+		},
+		{
+			name: "restart fails in buildStartContext after recording run",
+			fail: func(t *testing.T, f *flatInstanceFixture) *httptest.ResponseRecorder {
+				body := fmt.Sprintf(`{"expectedRuntimeTargetId":%q,"runId":"run-failed-restart","projectPath":%q,%s}`,
+					f.identity.RuntimeTarget.ID, f.globalDir, flatAgentEnv)
+				return serveFlat(f.srv, http.MethodPost, flatRestartPath+flatStartQuery, body)
+			},
+		},
+		{
+			name: "restart fails during stop before Start after recording run",
+			fail: func(t *testing.T, f *flatInstanceFixture) *httptest.ResponseRecorder {
+				f.mgr.mu.Lock()
+				f.mgr.stopErr = errors.New("container stop failed")
+				f.mgr.mu.Unlock()
+				body := fmt.Sprintf(`{"expectedRuntimeTargetId":%q,"runId":"run-failed-restart-stop",%s}`,
+					f.identity.RuntimeTarget.ID, flatAgentEnv)
+				return serveFlat(f.srv, http.MethodPost, flatRestartPath+flatStartQuery, body)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+			f.seedOwnedAgent(t)
+			// Ensure the seeded container is listed with the agent's project and run ID.
+			f.mgr.mu.Lock()
+			for i := range f.mgr.agents {
+				if f.mgr.agents[i].Name == "test-agent-1" {
+					f.mgr.agents[i].ContainerID = "container-seed"
+					f.mgr.agents[i].RunID = "seed-run"
+					f.mgr.agents[i].Labels = map[string]string{
+						"scion.project_id": flatTestProjectID,
+						"scion.name":       "test-agent-1",
+						api.LabelRunID:     "seed-run",
+					}
+				}
+			}
+			f.mgr.mu.Unlock()
+
+			w := tc.fail(t, f)
+			if w.Code < 400 {
+				t.Fatalf("failed start/restart status = %d, want >= 400: %s", w.Code, w.Body.String())
+			}
+
+			rec, ok, err := f.srv.ownership.Get(flatTestProjectID, flatTestAgentID)
+			if err != nil || !ok {
+				t.Fatalf("ownership record: ok=%v err=%v", ok, err)
+			}
+			if rec.State != OwnershipStateActive {
+				t.Fatalf("record state = %s, want active", rec.State)
+			}
+			if len(rec.Runs) != 1 || rec.Runs[0].RunID != "seed-run" || rec.Runs[0].State != OwnershipStateCreated {
+				t.Fatalf("runs after failed attempt = %+v, want only seed-run (created)", rec.Runs)
+			}
+
+			// A following whole-agent delete fenced to the prior run (seed-run)
+			// must not be downgraded to run-scoped: it must retire the record
+			// and release the slug.
+			confirmAbsence(f, func(api.ResourceHandle) (bool, error) { return true, nil })
+			dw := serveFlat(f.srv, http.MethodDelete,
+				"/api/v1/agents/test-agent-1?projectId="+flatTestProjectID+"&deleteFiles=true&runId=seed-run", "")
+			if dw.Code >= 400 {
+				t.Fatalf("delete status = %d: %s", dw.Code, dw.Body.String())
+			}
+			rec, ok, err = f.srv.ownership.Get(flatTestProjectID, flatTestAgentID)
+			if err != nil || !ok {
+				t.Fatalf("ownership record after delete: ok=%v err=%v", ok, err)
+			}
+			holder, err := f.srv.ownership.SlugHolder(flatTestProjectID, "test-agent-1")
+			if err != nil {
+				t.Fatalf("SlugHolder: %v", err)
+			}
+			if rec.State != OwnershipStateDeleted || holder != "" {
+				t.Fatalf("after whole-agent delete: state=%s holder=%q runs=%+v, want deleted with slug released",
+					rec.State, holder, rec.Runs)
+			}
+		})
+	}
+}
+
+// TestFlatOwnership_RetireEmptyRunGuards verifies that a run with a recorded
+// object (stored or in-memory mirror) or an in-flight create hold is never
+// retired by a failed start's empty-run cleanup (ptone/scion#7391).
+func TestFlatOwnership_RetireEmptyRunGuards(t *testing.T) {
+	t.Run("recorded object in store blocks retirement", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		key := ownedRunKey{projectID: flatTestProjectID, agentID: flatTestAgentID, runID: "run-with-obj"}
+		hold := f.srv.holdOwnedRun(key)
+		if err := f.srv.ownership.BeginRun(key.projectID, key.agentID, "test-agent-1", key.runID); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.srv.ownership.AddResource(key.projectID, key.agentID, key.runID,
+			api.ResourceHandle{Kind: api.ResourceKindContainer, Name: "c-1", UID: "uid-c1"}); err != nil {
+			t.Fatal(err)
+		}
+
+		f.srv.retireEmptyOwnedRun(key, hold)
+
+		rec, ok, err := f.srv.ownership.Get(key.projectID, key.agentID)
+		if err != nil || !ok {
+			t.Fatalf("record: ok=%v err=%v", ok, err)
+		}
+		run := rec.Run(key.runID)
+		if run == nil || run.State != OwnershipStateProvisioning || len(run.Resources) != 1 {
+			t.Fatalf("run with recorded object was modified or retired: %+v", run)
+		}
+	})
+
+	t.Run("unmirrored object in ownedStart mirror blocks retirement", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		key := ownedRunKey{projectID: flatTestProjectID, agentID: flatTestAgentID, runID: "run-unmirrored"}
+		hold := f.srv.holdOwnedRun(key)
+		if err := f.srv.ownership.BeginRun(key.projectID, key.agentID, "test-agent-1", key.runID); err != nil {
+			t.Fatal(err)
+		}
+		// Inject AddResource failure so the store still shows 0 resources while
+		// the in-memory mirror recorded the handle.
+		f.srv.ownership.addResourceFault = func(api.ResourceHandle) error {
+			return errors.New("injected mirror write error")
+		}
+		opts := api.StartOptions{RunID: key.runID}
+		owned := f.srv.installOwnedStart(&opts, key.projectID, key.agentID)
+		owned.hold = hold
+		owned.observe(api.ResourceHandle{Kind: api.ResourceKindContainer, Name: "c-unmirrored", UID: "uid-unmirrored"})
+		f.srv.ownership.addResourceFault = nil
+
+		f.srv.retireEmptyOwnedStart(owned)
+
+		rec, ok, err := f.srv.ownership.Get(key.projectID, key.agentID)
+		if err != nil || !ok {
+			t.Fatalf("record: ok=%v err=%v", ok, err)
+		}
+		if run := rec.Run(key.runID); run == nil || run.State != OwnershipStateProvisioning {
+			t.Fatalf("run with unmirrored object was retired: %+v", run)
+		}
+	})
+
+	t.Run("in-flight create hold blocks retirement on failed start", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		key := ownedRunKey{projectID: flatTestProjectID, agentID: flatTestAgentID, runID: "run-inflight-create"}
+		// Simulate an in-flight create holding the same run ID.
+		createHold := f.srv.holdOwnedRun(key)
+		defer createHold.release()
+		if err := f.srv.ownership.BeginRun(key.projectID, key.agentID, "test-agent-1", key.runID); err != nil {
+			t.Fatal(err)
+		}
+
+		// A start targeting the same run ID fails in buildStartContext after
+		// recordOwnedRun; it must not retire the run while the create holds it.
+		body := fmt.Sprintf(`{"expectedRuntimeTargetId":%q,"runId":%q,"projectPath":%q,%s}`,
+			f.identity.RuntimeTarget.ID, key.runID, f.globalDir, flatAgentEnv)
+		w := serveFlat(f.srv, http.MethodPost, "/api/v1/agents/test-agent-1/start"+flatStartQuery, body)
+		if w.Code < 400 {
+			t.Fatalf("status = %d, want >= 400: %s", w.Code, w.Body.String())
+		}
+
+		rec, ok, err := f.srv.ownership.Get(key.projectID, key.agentID)
+		if err != nil || !ok {
+			t.Fatalf("record: ok=%v err=%v", ok, err)
+		}
+		if run := rec.Run(key.runID); run == nil || run.State != OwnershipStateProvisioning {
+			t.Fatalf("run held by in-flight create was retired: %+v", run)
+		}
+	})
+}
+
+// TestFlatOwnership_FailedAsyncStartRetiresEmptyRun verifies that an async
+// start launch exiting before Manager.Start retires its empty provisioning run
+// (so a following whole-agent delete is not run-scoped), while an async launch
+// that already recorded a handle does not retire its run (ptone/scion#7391).
+func TestFlatOwnership_FailedAsyncStartRetiresEmptyRun(t *testing.T) {
+	t.Run("empty async start cancelled before Start retires run", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		f.mgr.mu.Lock()
+		for i := range f.mgr.agents {
+			if f.mgr.agents[i].Name == "test-agent-1" {
+				f.mgr.agents[i].ContainerID = "container-seed"
+				f.mgr.agents[i].RunID = "seed-run"
+				f.mgr.agents[i].Labels = map[string]string{
+					"scion.project_id": flatTestProjectID,
+					"scion.name":       "test-agent-1",
+					api.LabelRunID:     "seed-run",
+				}
+			}
+		}
+		f.mgr.mu.Unlock()
+
+		key := ownedRunKey{projectID: flatTestProjectID, agentID: flatTestAgentID, runID: "run-async-cancelled"}
+		hold := f.srv.holdOwnedRun(key)
+		if err := f.srv.ownership.BeginRun(key.projectID, key.agentID, "test-agent-1", key.runID); err != nil {
+			t.Fatal(err)
+		}
+		opts := api.StartOptions{Name: "test-agent-1", RunID: key.runID}
+		owned := f.srv.installOwnedStart(&opts, key.projectID, key.agentID)
+		owned.hold = hold
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // local cancel before SendClaim completes
+		rec := &launchRecord{
+			ID:       "launch-async-cancel",
+			AgentID:  flatTestAgentID,
+			RunID:    key.runID,
+			cancel:   cancel,
+			done:     make(chan struct{}),
+			ownedRun: key,
+		}
+		f.srv.runLaunch(ctx, rec, launchCtx{
+			projectID: flatTestProjectID,
+			opts:      opts,
+			mgr:       f.mgr,
+			key:       launchKey{ProjectID: flatTestProjectID, Slug: "test-agent-1"},
+			owned:     owned,
+		})
+
+		got, ok, err := f.srv.ownership.Get(key.projectID, key.agentID)
+		if err != nil || !ok {
+			t.Fatalf("record: ok=%v err=%v", ok, err)
+		}
+		if got.Run(key.runID) != nil {
+			t.Fatalf("empty async provisioning run was not retired: %+v", got.Runs)
+		}
+
+		// Following whole-agent delete fenced to seed-run must not be run-scoped.
+		confirmAbsence(f, func(api.ResourceHandle) (bool, error) { return true, nil })
+		dw := serveFlat(f.srv, http.MethodDelete,
+			"/api/v1/agents/test-agent-1?projectId="+flatTestProjectID+"&deleteFiles=true&runId=seed-run", "")
+		if dw.Code >= 400 {
+			t.Fatalf("delete status = %d: %s", dw.Code, dw.Body.String())
+		}
+		got, ok, err = f.srv.ownership.Get(key.projectID, key.agentID)
+		if err != nil || !ok {
+			t.Fatalf("record after delete: ok=%v err=%v", ok, err)
+		}
+		if got.State != OwnershipStateDeleted {
+			t.Fatalf("state after delete = %s, want deleted", got.State)
+		}
+	})
+
+	t.Run("async start with recorded handle is not retired", func(t *testing.T) {
+		f := newFlatInstanceTestServer(t, flatInstanceOpts{hubInProcess: true})
+		f.seedOwnedAgent(t)
+		key := ownedRunKey{projectID: flatTestProjectID, agentID: flatTestAgentID, runID: "run-async-with-handle"}
+		hold := f.srv.holdOwnedRun(key)
+		if err := f.srv.ownership.BeginRun(key.projectID, key.agentID, "test-agent-1", key.runID); err != nil {
+			t.Fatal(err)
+		}
+		opts := api.StartOptions{Name: "test-agent-1", RunID: key.runID}
+		owned := f.srv.installOwnedStart(&opts, key.projectID, key.agentID)
+		owned.hold = hold
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		rec := &launchRecord{
+			ID:       "launch-async-handle",
+			AgentID:  flatTestAgentID,
+			RunID:    key.runID,
+			cancel:   cancel,
+			done:     make(chan struct{}),
+			ownedRun: key,
+			Handles:  []agent.ResourceHandle{{Kind: api.ResourceKindPod, Name: "pod-1", UID: "uid-pod-1"}},
+		}
+		f.srv.runLaunch(ctx, rec, launchCtx{
+			projectID: flatTestProjectID,
+			opts:      opts,
+			mgr:       f.mgr,
+			key:       launchKey{ProjectID: flatTestProjectID, Slug: "test-agent-1"},
+			owned:     owned,
+		})
+
+		got, ok, err := f.srv.ownership.Get(key.projectID, key.agentID)
+		if err != nil || !ok {
+			t.Fatalf("record: ok=%v err=%v", ok, err)
+		}
+		if run := got.Run(key.runID); run == nil || run.State != OwnershipStateProvisioning {
+			t.Fatalf("async run with recorded handle was retired: %+v", run)
+		}
+	})
+}

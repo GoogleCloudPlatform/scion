@@ -577,5 +577,109 @@ func TestRetireEndedCreate_NameDiffersFromSlug(t *testing.T) {
 	assert.Equal(t, "agent-a", holderOf(t, s.ownership, "worker-one"))
 }
 
+// TestOwnershipStore_RetireEmptyRun covers each guard of RetireEmptyRun
+// (ptone/scion#7391).
+func TestOwnershipStore_RetireEmptyRun(t *testing.T) {
+	cases := []struct {
+		name        string
+		setup       func(t *testing.T, s *OwnershipStore)
+		release     func() bool
+		wantRetired bool
+		wantRunLeft bool
+	}{
+		{
+			name: "empty provisioning run retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-0")
+				require.NoError(t, s.SetRunState(abandonProjectID, "agent-a", "run-0", OwnershipStateCreated))
+				begin(t, s, "agent-a", "worker", "run-1")
+			},
+			release:     soleRelease(),
+			wantRetired: true,
+			wantRunLeft: false,
+		},
+		{
+			name: "run with recorded object not retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-1")
+				require.NoError(t, s.AddResource(abandonProjectID, "agent-a", "run-1", handle("uid-1")))
+			},
+			release:     soleRelease(),
+			wantRetired: false,
+			wantRunLeft: true,
+		},
+		{
+			name: "in-flight holder (another holder of run) not retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-1")
+			},
+			release:     otherHolder(),
+			wantRetired: false,
+			wantRunLeft: true,
+		},
+		{
+			name: "created run not retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-1")
+				require.NoError(t, s.SetRunState(abandonProjectID, "agent-a", "run-1", OwnershipStateCreated))
+			},
+			release:     soleRelease(),
+			wantRetired: false,
+			wantRunLeft: true,
+		},
+		{
+			name: "deleting run not retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-1")
+				require.NoError(t, s.SetRunState(abandonProjectID, "agent-a", "run-1", OwnershipStateDeleting))
+			},
+			release:     soleRelease(),
+			wantRetired: false,
+			wantRunLeft: true,
+		},
+		{
+			name: "record deleting not retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-1")
+				require.NoError(t, s.SetRecordState(abandonProjectID, "agent-a", OwnershipStateDeleting))
+			},
+			release:     soleRelease(),
+			wantRetired: false,
+			wantRunLeft: true,
+		},
+		{
+			name: "conflicting agent not retired",
+			setup: func(t *testing.T, s *OwnershipStore) {
+				begin(t, s, "agent-a", "worker", "run-1")
+				s.SetConflicting(map[string]bool{OwnershipAgentKey(abandonProjectID, "agent-a"): true})
+			},
+			release:     soleRelease(),
+			wantRetired: false,
+			wantRunLeft: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewOwnershipStore(t.TempDir(), "broker-a")
+			tc.setup(t, s)
+			retired, err := s.RetireEmptyRun(abandonProjectID, "agent-a", "run-1", tc.release)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantRetired, retired)
+
+			// Read file directly so conflicting-key test can inspect the record.
+			rec, ok, err := s.readFile(abandonProjectID, "agent-a")
+			require.NoError(t, err)
+			require.True(t, ok, "record must stay intact")
+			if tc.wantRunLeft {
+				assert.NotNil(t, rec.Run("run-1"))
+			} else {
+				assert.Nil(t, rec.Run("run-1"))
+			}
+			assert.Equal(t, "agent-a", holderOf(t, s, "worker"))
+		})
+	}
+}
+
 // Keep api imported for handle's kinds.
 var _ = api.ResourceKindContainer

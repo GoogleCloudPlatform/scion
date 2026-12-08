@@ -2180,6 +2180,52 @@ func (s *OwnershipStore) RetireFinishedRecord(projectID, agentID string) (bool, 
 	return err == nil, err
 }
 
+// RetireEmptyRun removes an empty provisioning run left by a failed start or
+// restart so it does not count as a live run for later deletes or record
+// retirement (ptone/scion#7391). Under the record's key lock it first calls
+// release (when set), which drops the caller's in-flight hold on the run and
+// reports whether the caller was the run's only holder. Nothing changes unless
+// the caller was the sole holder, the record is active and non-conflicting,
+// and the run is exactly provisioning with no recorded resources. The record
+// and slug reservation stay intact.
+func (s *OwnershipStore) RetireEmptyRun(projectID, agentID, runID string, release func() bool) (bool, error) {
+	l := s.keyLock(projectID, agentID)
+	l.Lock()
+	defer l.Unlock()
+	sole := true
+	if release != nil {
+		sole = release()
+	}
+	if !sole || s.agentConflict(projectID, agentID) != nil {
+		return false, nil
+	}
+	rec, ok, err := s.read(projectID, agentID)
+	if err != nil || !ok {
+		return false, err
+	}
+	if rec.State != OwnershipStateActive {
+		return false, nil
+	}
+	run := rec.Run(runID)
+	if run == nil || run.State != OwnershipStateProvisioning || len(run.Resources) != 0 {
+		return false, nil
+	}
+	runs := rec.Runs[:0:0]
+	for _, r := range rec.Runs {
+		if r.RunID != runID {
+			runs = append(runs, r)
+		}
+	}
+	rec.Runs = runs
+	rec.Revision++
+	rec.UpdatedAt = s.now().UTC()
+	p, _ := s.recordPath(projectID, agentID)
+	if err := writeOwnershipFile(p, mustJSON(rec)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // errNoChange makes mutate leave a record unwritten.
 var errNoChange = errors.New("no change")
 

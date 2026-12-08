@@ -366,6 +366,14 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 	// workspace path or lock is touched.
 	sharedWorkspace := in.SharedWorkspace || (in.Config != nil && in.Config.SharedWorkspace)
 	var ownedProjectID, ownedAgentID, ownedSlug, candidateAgentID string
+	var ownedKey ownedRunKey
+	var runHold *ownedHold
+	ownedSuccess := false
+	defer func() {
+		if !ownedSuccess && in.Operation != opCreate && ownedKey.runID != "" {
+			s.retireEmptyOwnedRun(ownedKey, runHold)
+		}
+	}()
 	var recordOwnedRun func() *startContextError
 	if s.ownership != nil {
 		if in.RunID == "" {
@@ -390,7 +398,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 			}
 			key := ownedRunKey{projectID: in.ProjectID, agentID: candidateAgentID, runID: in.RunID}
 			var hold *ownedHold
-			if ab != nil {
+			if ab != nil || in.Operation != opCreate {
 				hold = s.holdOwnedRun(key)
 			}
 			began, err := s.beginOwnedRunInfo(in.ProjectID, candidateAgentID, ownedSlug, in.RunID, in.Operation == opCreate)
@@ -404,6 +412,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 					projectPath: in.ProjectPath, hubProjectID: in.ProjectID, began: began, hold: hold}
 			}
 			ownedProjectID, ownedAgentID = in.ProjectID, candidateAgentID
+			ownedKey, runHold = key, hold
 			recorded = true
 			return nil
 		}
@@ -1723,9 +1732,14 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		// a mirroring failure stops further creates (Checkpoint) and is
 		// checked again when Start returns (completeOwnedStart).
 		owned = s.installOwnedStart(&opts, ownedProjectID, ownedAgentID)
-		if owned != nil && in.OwnedAbandon != nil && in.OwnedAbandon.armed {
-			// An async launch takes the create's hold over with the mirror.
-			owned.hold = in.OwnedAbandon.hold
+		if owned != nil {
+			if in.OwnedAbandon != nil && in.OwnedAbandon.armed {
+				// An async launch takes the create's hold over with the mirror.
+				owned.hold = in.OwnedAbandon.hold
+			} else if in.Operation != opCreate {
+				owned.hold = runHold
+			}
+			ownedSuccess = true
 		}
 	}
 	sc := &startContext{

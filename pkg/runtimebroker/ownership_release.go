@@ -350,6 +350,57 @@ func (s *Server) retireEndedCreate(k ownedRunKey, removed bool, hold *ownedHold)
 	}
 }
 
+// retireEmptyOwnedRun removes an empty provisioning run left by a failed
+// start, restart, or async launch (RetireEmptyRun). It drops hold under the
+// record's key lock and never retires a run that another request still holds
+// (such as an in-flight create or resend) or that has recorded any object.
+func (s *Server) retireEmptyOwnedRun(k ownedRunKey, hold *ownedHold) {
+	if s.ownership == nil || k.runID == "" {
+		hold.release()
+		return
+	}
+	var release func() bool
+	if hold != nil {
+		release = hold.release
+	} else {
+		release = func() bool {
+			s.ownedHoldsMu.Lock()
+			defer s.ownedHoldsMu.Unlock()
+			return s.ownedHolds[k] == 0
+		}
+	}
+	retired, err := s.ownership.RetireEmptyRun(k.projectID, k.agentID, k.runID, release)
+	switch {
+	case err != nil:
+		s.agentLifecycleLog.Warn("Failed start: empty provisioning run could not be retired",
+			"agent_id", k.agentID, "project_id", k.projectID, "run_id", k.runID, "error", err)
+	case retired:
+		s.agentLifecycleLog.Info("Failed start: empty provisioning run retired",
+			"agent_id", k.agentID, "project_id", k.projectID, "run_id", k.runID)
+	}
+}
+
+// retireEmptyOwnedLaunch retires an async launch's empty provisioning run if
+// it never created any runtime object (checked against both the mirror's
+// in-memory snapshot and the launch record's handles, in addition to the
+// store's own resource check). Otherwise it only releases the launch's hold.
+func (s *Server) retireEmptyOwnedLaunch(o *ownedStart, rec *launchRecord) {
+	if o == nil {
+		return
+	}
+	if len(o.snapshot()) > 0 || (rec != nil && len(rec.HandlesSnapshot()) > 0) {
+		o.hold.release()
+		return
+	}
+	s.retireEmptyOwnedRun(ownedRunKey{projectID: o.projectID, agentID: o.agentID, runID: o.runID}, o.hold)
+}
+
+// retireEmptyOwnedStart is retireEmptyOwnedLaunch for synchronous start and
+// restart handlers (which have no launchRecord).
+func (s *Server) retireEmptyOwnedStart(o *ownedStart) {
+	s.retireEmptyOwnedLaunch(o, nil)
+}
+
 // filesRemovedAfterCleanup reports whether a failed create's agent files
 // are proven gone right after its cleanup removed them (removal returned no
 // error): deleteAgentFiles also returns nil when it skipped something. The

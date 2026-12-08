@@ -4463,7 +4463,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	ownedHandoff := false
 	defer func() {
 		if sc != nil && !ownedHandoff {
-			s.releaseOwnedStart(sc.Opts.RunID)
+			s.releaseOwnedMirror(sc.Opts.RunID, sc.ownedStart)
+			s.retireEmptyOwnedStart(sc.ownedStart)
 		}
 	}()
 	sc, err := s.buildStartContext(ctx, startContextInputs{
@@ -5650,7 +5651,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	var sc *startContext
 	defer func() {
 		if sc != nil {
-			s.releaseOwnedStart(sc.Opts.RunID)
+			s.releaseOwnedMirror(sc.Opts.RunID, sc.ownedStart)
+			s.retireEmptyOwnedStart(sc.ownedStart)
 		}
 	}()
 	restartAgentID := restartReq.ResolvedEnv["SCION_AGENT_ID"]
