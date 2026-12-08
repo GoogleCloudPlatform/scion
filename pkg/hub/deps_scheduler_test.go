@@ -17,6 +17,8 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -60,12 +62,23 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 
 	q := url.Values{"limit": {"25"}, "cursor": {"cur-1"}}
 	assert.Equal(t, listOptionsFromQuery(q), nilDeps.ListOptionsFromQuery(q))
+	assert.Same(t, slog.Default(), nilDeps.Logger(), "nil *Server Logger() must fall back to slog.Default()")
+	nilInit := nilDeps.ScheduledInitiator(store.InitiatorAttribution{
+		InitiatorPrincipalKind:  "agent",
+		InitiatorPrincipalID:    "agent-1",
+		InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		AttributionVersion:      1,
+	})
+	assert.True(t, nilInit.LegacyUnknown, "nil *Server ScheduledInitiator must fail closed as LegacyUnknown")
+	assert.Equal(t, store.InitiatorCredentialKindLegacyUnknown, nilInit.CredentialKind)
+	assert.Empty(t, nilInit.PrincipalID)
 
 	// Unset fields on a non-nil *Server must also return untyped nil / fail closed.
 	uninitSrv := &Server{}
 	uninitDeps := schedulerDeps{s: uninitSrv}
 	assert.True(t, uninitDeps.Store() == nil, "unset Server.store must return untyped nil")
 	assert.Equal(t, baseDeps{}, uninitDeps.Callers())
+	assert.Same(t, slog.Default(), uninitDeps.Logger(), "unset Server.agentLifecycleLog must fall back to slog.Default()")
 	uninitRev := uninitDeps.NewExecRevealer(ctx)
 	require.NotNil(t, uninitRev, "nil-store Server NewExecRevealer must return non-nil fail-closed revealer")
 	assert.False(t, uninitRev.Reveals("agent-1"))
@@ -210,6 +223,18 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.False(t, editAccess.Allowed)
 	assert.Equal(t, listOptionsFromQuery(q), deps.ListOptionsFromQuery(q))
 
+	// Live read-after-set: Logger() observes Server.agentLifecycleLog live.
+	assert.Same(t, slog.Default(), deps.Logger())
+	customLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv.agentLifecycleLog = customLog
+	assert.Same(t, customLog, deps.Logger(), "Logger() must observe live Server.agentLifecycleLog after construction")
+	srv.agentLifecycleLog = nil
+	assert.Same(t, slog.Default(), deps.Logger(), "clearing agentLifecycleLog must fall back to slog.Default()")
+
+	// ScheduledInitiator forwards verbatim to Server.scheduledInitiator.
+	assert.Equal(t, srv.scheduledInitiator(heldAttr), deps.ScheduledInitiator(heldAttr))
+	assert.Equal(t, srv.scheduledInitiator(store.InitiatorAttribution{}), deps.ScheduledInitiator(store.InitiatorAttribution{}))
+
 	// F4: zero allocations on schedulerDeps zero-alloc forwarders and (*Server).schedSvc().
 	var (
 		gotStore   store.Store
@@ -218,7 +243,10 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotNilRev  firepayload.Revealer
 		gotAccess  firepayload.ScheduledAccessView
 		gotOpts    store.ListOptions
+		gotLogger  *slog.Logger
+		gotInit    firepayload.ScheduledInitiator
 	)
+	srv.agentLifecycleLog = customLog
 	allocs := testing.AllocsPerRun(100, func() {
 		gotStore = deps.Store()
 		gotCallers = deps.Callers()
@@ -226,6 +254,10 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotNilRev = nilDeps.NewExecRevealer(ctx)
 		gotAccess = nilDeps.ScheduledEventAccess(ctx, "proj-1", ActionList, firepayload.ScheduledRowView{})
 		gotOpts = deps.ListOptionsFromQuery(q)
+		gotLogger = deps.Logger()
+		gotLogger = nilDeps.Logger()
+		gotInit = deps.ScheduledInitiator(heldAttr)
+		gotInit = nilDeps.ScheduledInitiator(heldAttr)
 	})
 	assert.Equal(t, float64(0), allocs, "schedulerDeps forwarders and schedSvc() must be zero-alloc")
 	_ = gotStore
@@ -234,6 +266,8 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotNilRev
 	_ = gotAccess
 	_ = gotOpts
+	_ = gotLogger
+	_ = gotInit
 
 	// F4 exemption: NewExecRevealer allocates a per-request revealer identically
 	// to direct Server.newExecRevealer(ctx) — assert allocation count is unchanged.
@@ -432,4 +466,52 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
 		})
 	}
+
+	// P2e lifecycle cascades must fail closed without panicking on zero-value
+	// service, nil deps, nil *Server, and uninitialized *Server (nil store/logger).
+	sampleSched := store.Schedule{
+		ID:        "sched-1",
+		ProjectID: "proj-1",
+		EventType: firepayload.ScheduledEventTypeExec,
+		Payload:   `{"agentId":"agent-1","command":["echo","hi"]}`,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    "agent-1",
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+			AttributionVersion:      1,
+		},
+	}
+	sampleAgent := &store.Agent{ID: "agent-1", ProjectID: "proj-1", Slug: "worker"}
+	discardLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	for _, svc := range []schedulerService{zeroSvc, nilDepsSvc, nilSrv.schedSvc(), uninitSrv.schedSvc()} {
+		gone, err := svc.scheduleAuthorityGone(ctx, sampleSched)
+		assert.False(t, gone)
+		assert.ErrorIs(t, err, errSchedulerStoreUnavailable)
+
+		gone, err = svc.scheduleTargetGone(ctx, sampleSched)
+		assert.False(t, gone)
+		assert.ErrorIs(t, err, errSchedulerStoreUnavailable)
+
+		assert.ErrorIs(t, svc.pauseScheduleWithReason(ctx, sampleSched, store.ScheduleStatusReasonCreatorDeleted), errSchedulerStoreUnavailable)
+		assert.False(t, svc.pauseScheduleIfAuthorityGone(ctx, sampleSched, discardLog))
+		assert.False(t, svc.pauseScheduleIfAuthorityGone(ctx, sampleSched, nil))
+		assert.False(t, svc.pauseScheduleIfTargetGone(ctx, sampleSched, discardLog))
+		assert.False(t, svc.pauseScheduleIfTargetGone(ctx, sampleSched, nil))
+		svc.pauseSchedulesAuthoredByAgent(ctx, sampleAgent)
+		svc.pauseSchedulesTargetingAgent(ctx, sampleAgent)
+		svc.pauseSchedulesAuthoredByUser(ctx, "user-1")
+		svc.pauseSchedulesWithAuthority(ctx, "proj-1", store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: "agent-1"}, nil)
+		svc.pauseZonePrefixedSchedules(ctx)
+	}
+	assert.Zero(t, zeroSvc.scheduleAuthorityPrincipal(sampleSched))
+	assert.Zero(t, nilSrv.schedSvc().scheduleAuthorityPrincipal(sampleSched))
+
+	// Nil *Server forwarders must also fail closed without panicking.
+	assert.False(t, nilSrv.pauseScheduleIfAuthorityGone(ctx, sampleSched, discardLog))
+	assert.False(t, nilSrv.pauseScheduleIfTargetGone(ctx, sampleSched, discardLog))
+	nilSrv.pauseSchedulesAuthoredByAgent(ctx, sampleAgent)
+	nilSrv.pauseSchedulesTargetingAgent(ctx, sampleAgent)
+	nilSrv.pauseSchedulesAuthoredByUser(ctx, "user-1")
+	nilSrv.pauseZonePrefixedSchedules(ctx)
 }

@@ -51,7 +51,14 @@ var zonePrefixPassBatchSize = 200
 // terminates after at most one iteration per candidate row. Errors are
 // logged, not returned; the evaluator backstop in executeSchedule covers any
 // row this pass misses.
-func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
+func (svc schedulerService) pauseZonePrefixedSchedules(ctx context.Context) {
+	if svc.d == nil {
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return
+	}
 	log := slog.With("subsystem", "scheduler")
 	// seen holds every ID this pass has handled (paused, failed or not a
 	// zone prefix). Only failed and non-prefix IDs go to the store as
@@ -61,7 +68,7 @@ func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
 	var excludeIDs []string
 	paused, failed := 0, 0
 	for {
-		batch, err := s.store.ListActiveZonePrefixedSchedules(ctx, zonePrefixPassBatchSize, excludeIDs)
+		batch, err := st.ListActiveZonePrefixedSchedules(ctx, zonePrefixPassBatchSize, excludeIDs)
 		if err != nil {
 			log.Error("schedule zone-prefix check: failed to list active schedules", "error", err)
 			return
@@ -80,7 +87,7 @@ func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
 				excludeIDs = append(excludeIDs, sched.ID)
 				continue
 			}
-			if err := s.store.UpdateScheduleStatus(ctx, sched.ID, store.ScheduleStatusPaused, store.ScheduleStatusReasonCronZoneUnsupported); err != nil {
+			if err := st.UpdateScheduleStatus(ctx, sched.ID, store.ScheduleStatusPaused, store.ScheduleStatusReasonCronZoneUnsupported); err != nil {
 				log.Error("schedule zone-prefix check: failed to pause schedule",
 					"schedule_id", sched.ID, "project_id", sched.ProjectID,
 					"cron_expr", sched.CronExpr, "error", err)

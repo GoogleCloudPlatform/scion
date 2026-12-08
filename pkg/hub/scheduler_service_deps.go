@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -39,6 +40,8 @@ type schedulerServiceDeps interface {
 	ScheduledEventAccess(ctx context.Context, projectID string, action authzkernel.Action, row firepayload.ScheduledRowView) firepayload.ScheduledAccessView
 	ListOptionsFromQuery(query url.Values) store.ListOptions
 	NewExecRevealer(ctx context.Context) firepayload.Revealer
+	Logger() *slog.Logger
+	ScheduledInitiator(attr store.InitiatorAttribution) firepayload.ScheduledInitiator
 }
 
 // schedulerService holds schedule and scheduled-event handlers decoupled from
@@ -86,4 +89,15 @@ func (svc schedulerService) agentListFilter(ctx context.Context) (agentID string
 	}
 	agentID = id.ID()
 	return agentID, agentID != ""
+}
+
+// logger returns the configured lifecycle logger, falling back to slog.Default()
+// when deps or the returned logger is nil.
+func (svc schedulerService) logger() *slog.Logger {
+	if svc.d != nil {
+		if l := svc.d.Logger(); l != nil {
+			return l
+		}
+	}
+	return slog.Default()
 }
