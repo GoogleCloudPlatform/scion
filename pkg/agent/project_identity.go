@@ -89,7 +89,10 @@ func readProjectIDStrict(entry string) (id string, exists bool, err error) {
 	}
 	info, lerr := os.Lstat(entry)
 	if lerr != nil {
-		return "", false, nil
+		if errors.Is(lerr, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", true, lerr
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return "", true, errors.New("project .scion entry is a symlink")
@@ -142,6 +145,8 @@ func ProjectIDAtPath(path string) string {
 			}
 			return ""
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ""
 	}
 	if id, ok := config.BrokerWorkspaceProjectID(path); ok {
 		return id

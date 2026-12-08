@@ -647,19 +647,6 @@ func TestDeleteAgent_PathTrust_ExternalConfigSymlinkBoundary(t *testing.T) {
 	if _, ok := externalConfigShortID(filepath.Join(symChildProj, config.DotScion)); ok {
 		t.Errorf("symlinked .scion child under project-configs must be rejected")
 	}
-
-	// Pre-migration ~/.scion/grove-configs/<name> -> ../project-configs/<name> still works.
-	legacyDir := filepath.Join(home, ".scion", "grove-configs")
-	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	legacyLink := filepath.Join(legacyDir, "proj-b__"+shortB)
-	if err := os.Symlink(filepath.Join("..", config.ProjectConfigsDir, "proj-b__"+shortB), legacyLink); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := externalConfigShortID(filepath.Join(legacyLink, config.DotScion)); !ok {
-		t.Errorf("pre-migration grove-configs symlink under ~/.scion should remain accepted")
-	}
 }
 
 func TestDeleteAgent_PathTrust_SymlinkedDotScionInHubManagedProject(t *testing.T) {
