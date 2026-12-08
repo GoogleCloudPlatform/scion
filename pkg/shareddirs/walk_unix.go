@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -232,6 +231,10 @@ func SetLeafFinalizationHooksForTest(chmod func(fd int, mode uint32) error, acl 
 // and name, so a caller (EnsureLeaf) can roll back a partially-finalized
 // leaf via Unlinkat(parentFd, leafName, ...) without re-walking.
 //
+// Empty (""), "." and ".." components are refused before hostBase is opened,
+// so the walk stays confined to hostBase even when a caller does not
+// pre-validate rel.
+//
 // leafCreated reports whether the walk itself created the leaf (its
 // mkdirat succeeded), which the caller then gives owner. Intermediates are
 // never chowned; when owner applies (agents will traverse them to reach
@@ -240,12 +243,19 @@ func SetLeafFinalizationHooksForTest(chmod func(fd int, mode uint32) error, acl 
 // intermediate is checked against (warnIfIntermediateUnsafe); it changes
 // nothing.
 func createViaComponentWalk(hostBase, rel string, intermediateMode, leafCreateMode uint32, owner, expected Owner) (parentFd int, leafName string, leafFd int, alreadyExisted, leafCreated bool, err error) {
+	parts := strings.Split(rel, "/")
+	for _, comp := range parts {
+		if comp == "" || comp == "." || comp == ".." {
+			return -1, "", -1, false, false, &confinementError{fmt.Sprintf(
+				"path %q has an invalid component %q; refusing", rel, comp)}
+		}
+	}
+
 	baseFd, err := unix.Open(hostBase, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, "", -1, false, false, fmt.Errorf("open host base %q: %w", hostBase, err)
 	}
 
-	parts := strings.Split(filepath.ToSlash(rel), "/")
 	currentFd := baseFd
 	expectedLayout := 0
 	defer func() {
