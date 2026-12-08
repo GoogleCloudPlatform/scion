@@ -14,7 +14,7 @@
 
 //go:build !no_sqlite
 
-package hub
+package gcp
 
 import (
 	"context"
@@ -27,11 +27,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // A gs:// link opens only while the sending agent may use its account the
-// way the GCP token mint requires (authorizeGCSLinkServiceAccountUse): the
+// way the GCP token mint requires (AuthorizeGCSLinkServiceAccountUse): the
 // use decision for the stored sender, whose step 10 denies an unrecorded hop
 // on the agent's chain and is otherwise the account's parent ceiling, then
 // actAs on the recorded source in enforce mode. A refusal answers the same
@@ -57,27 +62,25 @@ func newGCSUseScenario(t *testing.T, f *gcsFixture, seed string) gcsUseScenario 
 		body: "see gs://bkt/o.txt", agentID: agent.ID, conversationID: conv.ID,
 	})
 	viewer := gcsTestUser(t, f.store, seed+"-viewer")
-	addProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
+	hubtestutil.AddProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
 	f.source.putObject("bkt", "o.txt", &storage.ObjectAttrs{Size: 2, Generation: 1}, []byte("hi"))
 	return gcsUseScenario{gcsSAScenario: gcsSAScenario{viewer: viewer, msg: msg, sa: sa}, agent: agent}
 }
 
 // useDecision is the stored-agent use decision the proxy makes for the
 // scenario's sender and account.
-func (sc gcsUseScenario) useDecision(t *testing.T, f *gcsFixture) Decision {
+func (sc gcsUseScenario) useDecision(t *testing.T, f *gcsFixture) authz.Decision {
 	t.Helper()
 	agent, err := f.store.GetAgent(context.Background(), sc.agent.ID)
 	require.NoError(t, err)
-	return f.srv.authzService.DecideStoredAgentServiceAccountUse(context.Background(), agent, sc.sa)
+	return f.az.DecideStoredAgentServiceAccountUse(context.Background(), agent, sc.sa)
 }
 
 // gcsEnforceActAs turns on the enforce check mode with checker, keeping the
-// fixture's fake token generator (enforceSAAssign would replace it).
-func gcsEnforceActAs(srv *Server, checker store.CallerPermissionChecker) {
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-	srv.saAssignCheckMode = SAAssignCheckEnforce
-	srv.saAssignChecker = checker
+// fixture's fake token generator.
+func gcsEnforceActAs(deps *fakeDeps, checker store.CallerPermissionChecker) {
+	deps.saAssignCheckMode = "enforce"
+	deps.saAssignChecker = checker
 }
 
 func requireGCSFetchAllowed(t *testing.T, f *gcsFixture, rec *httptest.ResponseRecorder, sa *store.GCPServiceAccount) {
@@ -115,17 +118,17 @@ func TestGCSLink_SAUse_RefusedAboveCeiling(t *testing.T) {
 		_, err := f.store.DeleteRoleBindingsForPrincipal(context.Background(), store.RoleBindingPrincipalUser, gcsAssignerID(sc.agent))
 		require.NoError(t, err)
 		requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonSAUseNotAuthorized)
-		requireUseDeniedWithCause(t, sc.useDecision(t, f), DenyCauseCeilingDelegatorLacksPermission)
+		gcsRequireUseDeniedWithCause(t, sc.useDecision(t, f), authz.DenyCauseCeilingDelegatorLacksPermission)
 	})
 	t.Run("source never held assign", func(t *testing.T) {
 		f := newGCSFixture(t)
 		sc := newGCSUseScenario(t, f, "use-noassign")
-		noAssign := tid("use-noassign-source")
-		scaCreateDelegatorWithoutAssign(t, f.store, noAssign, "use-noassign-source@test.com", sc.agent.ProjectID)
-		seedAssignment(t, f.store, sc.agent, noAssign, sc.sa.ID)
+		noAssign := hubtestutil.TID("use-noassign-source")
+		gcsCreateDelegatorWithoutAssign(t, f.store, noAssign, "use-noassign-source@test.com", sc.agent.ProjectID)
+		gcsSeedAssignment(t, f.store, sc.agent, noAssign, sc.sa.ID)
 
 		requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonSAUseNotAuthorized)
-		requireUseDeniedWithCause(t, sc.useDecision(t, f), DenyCauseCeilingDelegatorLacksPermission)
+		gcsRequireUseDeniedWithCause(t, sc.useDecision(t, f), authz.DenyCauseCeilingDelegatorLacksPermission)
 	})
 }
 
@@ -141,15 +144,15 @@ func TestGCSLink_SAUse_RefusedUnrecorded(t *testing.T) {
 		require.NoError(t, err)
 
 		requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonSAUseNotAuthorized)
-		requireUseDeniedWithCause(t, sc.useDecision(t, f), DenyCauseCeilingProvenanceMissing)
+		gcsRequireUseDeniedWithCause(t, sc.useDecision(t, f), authz.DenyCauseCeilingProvenanceMissing)
 	})
 	for _, tc := range []struct {
 		name     string
 		edge     func(t *testing.T, s store.Store, delegatorType, delegatorID, delegateType, delegateID, scopeType, scopeID, role string)
 		admitted bool
 	}{
-		{"unrecorded edge", createDCEdge, false},
-		{"recorded edge", seedRecordedDelegationEdge, true},
+		{"unrecorded edge", gcsCreateDCEdge, false},
+		{"recorded edge", gcsSeedRecordedDelegationEdge, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGCSFixture(t)
@@ -158,9 +161,9 @@ func TestGCSLink_SAUse_RefusedUnrecorded(t *testing.T) {
 				seed = "use-edge-unrecorded"
 			}
 			sc := newGCSUseScenario(t, f, seed)
-			setBackfillCompleted(t, f.store)
-			root := tid(seed + "-root")
-			createDCUser(t, f.store, root, seed+"-root@test.com", sc.agent.ProjectID, store.ProjectRoleOwner)
+			gcsSetBackfillCompleted(t, f.store)
+			root := hubtestutil.TID(seed + "-root")
+			gcsCreateDCUser(t, f.store, root, seed+"-root@test.com", sc.agent.ProjectID, store.ProjectRoleOwner)
 			tc.edge(t, f.store, store.DelegationPrincipalUser, root, store.DelegationPrincipalAgent, sc.agent.ID,
 				store.RoleScopeProject, sc.agent.ProjectID, store.ProjectRoleOwner)
 
@@ -169,7 +172,7 @@ func TestGCSLink_SAUse_RefusedUnrecorded(t *testing.T) {
 				return
 			}
 			requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonSAUseNotAuthorized)
-			requireUseDeniedWithCause(t, sc.useDecision(t, f), DenyCauseCeilingUnrecorded)
+			gcsRequireUseDeniedWithCause(t, sc.useDecision(t, f), authz.DenyCauseCeilingUnrecorded)
 		})
 	}
 }
@@ -224,56 +227,46 @@ func TestGCSLink_SAUse_AccessConstraint(t *testing.T) {
 	}
 }
 
-// switchedConstraintsStore fails ListAccessConstraints with err once its
-// fault switch is armed, and delegates until then.
-type switchedConstraintsStore struct {
-	store.Store
-	fault *storeFaultSwitch
-	err   error
-}
-
-func (s *switchedConstraintsStore) ListAccessConstraints(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
-	if s.fault.Active() {
-		return nil, s.err
-	}
-	return s.Store.ListAccessConstraints(ctx, limit, offset)
-}
-
 // TestGCSLink_SAUse_AccessConstraintFailuresDeny: the proxy's use decision
 // fails closed when step 7c cannot be evaluated. A failure to resolve the
 // sending agent's principal closure, or to load the access constraints,
 // denies with resolution_error before step 10, as Decide tags them. Each
-// case is the admitted scenario with one store read failing: the wrapper
-// is installed on the authorization service right after the fixture is
-// built and delegates until its switch is armed.
+// case is the admitted scenario with one store read failing via HookStore
+// (0 store.Store embeds).
 func TestGCSLink_SAUse_AccessConstraintFailuresDeny(t *testing.T) {
-	require.Equal(t, "access constraint load error (fail-closed)", reasonStoredAgentConstraintLoadError,
+	require.Equal(t, "access constraint load error (fail-closed)", authz.ReasonStoredAgentConstraintLoadError,
 		"the constraint-load deny names the failure")
 	injected := errors.New("injected store failure")
 	for _, tc := range []struct {
-		name   string
-		faulty func(inner store.Store, fault *storeFaultSwitch) store.Store
-		reason string
+		name      string
+		configure func(h *hubstorefakes.HookStore)
+		reason    string
 	}{
 		{
 			"principal resolution error",
-			func(inner store.Store, fault *storeFaultSwitch) store.Store {
-				return newErrorInjectingStore(inner, errorInjectingStoreOpts{fault: fault, getEffectiveGroupsForAgentErr: injected})
+			func(h *hubstorefakes.HookStore) {
+				h.OnGetEffectiveGroupsForAgent = func(context.Context, string) ([]string, error) {
+					return nil, injected
+				}
 			},
 			"principal resolution error (fail-closed)",
 		},
 		{
 			"constraint load error",
-			func(inner store.Store, fault *storeFaultSwitch) store.Store {
-				return &switchedConstraintsStore{Store: inner, fault: fault, err: injected}
+			func(h *hubstorefakes.HookStore) {
+				h.OnListAccessConstraints = func(context.Context, int, int) ([]*store.AccessConstraint, error) {
+					return nil, injected
+				}
 			},
-			reasonStoredAgentConstraintLoadError,
+			authz.ReasonStoredAgentConstraintLoadError,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newGCSFixture(t)
-			fault := &storeFaultSwitch{}
-			f.srv.setTestAuthzStore(tc.faulty(f.srv.authzService.Store(), fault))
+			fault := &hubtestutil.StoreFaultSwitch{}
+			f := newGCSFixture(t, hubtest.WithStoreFault(func(h *hubstorefakes.HookStore) {
+				h.Fault = fault
+				tc.configure(h)
+			}))
 			sc := newGCSUseScenario(t, f, "use-ac-fault")
 			control := sc.useDecision(t, f)
 			require.True(t, control.Allowed, "control: cause=%q reason=%q", control.DenyCause, control.Reason)
@@ -281,7 +274,7 @@ func TestGCSLink_SAUse_AccessConstraintFailuresDeny(t *testing.T) {
 			fault.Arm()
 			d := sc.useDecision(t, f)
 			require.False(t, d.Allowed, "reason %q", d.Reason)
-			assert.Equal(t, DenyCauseResolutionError, d.DenyCause, "reason %q", d.Reason)
+			assert.Equal(t, authz.DenyCauseResolutionError, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, tc.reason, d.Reason)
 			assert.Nil(t, d.ParentProof(), "the failure denies before step 10")
 		})
@@ -311,10 +304,10 @@ func TestGCSLink_SAUse_AccessConstraintRestrictionsHaveCheck(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	r := gcpServiceAccountResource(sc.sa)
-	restrictions, err := f.srv.authzService.AccessConstraintRestrictions(context.Background(),
+	r := authz.GcpServiceAccountResource(sc.sa)
+	restrictions, err := f.az.AccessConstraintRestrictions(context.Background(),
 		map[string]struct{}{"agent:" + sc.agent.ID: {}},
-		ResourceContext{ResourceType: r.Type, ResourceID: r.ID, OwnerID: r.OwnerID, ProjectID: projectIDForResource(r), Ancestry: r.Ancestry})
+		authzkernel.ResourceContext{ResourceType: r.Type, ResourceID: r.ID, OwnerID: r.OwnerID, ProjectID: authz.ProjectIDForResource(r), Ancestry: r.Ancestry})
 	require.NoError(t, err)
 	require.Len(t, restrictions, 1, "the constraint on the agent applies")
 	for _, rr := range restrictions {
@@ -340,7 +333,7 @@ func TestGCSLink_SAUse_SenderStanding(t *testing.T) {
 	}{
 		{"in good standing", nil},
 		{"held agent", func(t *testing.T, f *gcsFixture, sc gcsUseScenario) {
-			holdAgentFor(t, f.store, sc.agent.ID, sc.agent.ProjectID, gcsStandingRootID(sc.agent.Slug))
+			gcsHoldAgentFor(t, f.store, sc.agent.ID, sc.agent.ProjectID, gcsStandingRootID(sc.agent.Slug))
 		}},
 		{"inactive root", func(t *testing.T, f *gcsFixture, sc gcsUseScenario) {
 			ctx := context.Background()
@@ -353,13 +346,13 @@ func TestGCSLink_SAUse_SenderStanding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGCSFixture(t)
 			sc := newGCSUseScenario(t, f, "use-standing")
-			require.NoError(t, f.srv.agentStanding(context.Background(), sc.agent.ID), "precondition: the sender is in good standing")
+			require.NoError(t, f.deps.AgentStanding(context.Background(), sc.agent.ID), "precondition: the sender is in good standing")
 			if tc.fault == nil {
 				requireGCSFetchAllowed(t, f, sc.fetch(t, f), sc.sa)
 				return
 			}
 			tc.fault(t, f, sc)
-			require.Error(t, f.srv.agentStanding(context.Background(), sc.agent.ID), "precondition: the sender is not in good standing")
+			require.Error(t, f.deps.AgentStanding(context.Background(), sc.agent.ID), "precondition: the sender is not in good standing")
 
 			requireGCSUniformDeny(t, f, sc.fetch(t, f), GCSLinkReasonSAUseNotAuthorized)
 			d := sc.useDecision(t, f)
@@ -386,7 +379,7 @@ func TestGCSLink_SAUse_ActAsEnforceMode(t *testing.T) {
 			} else {
 				checker.DenyTarget(sc.sa.Email, "no actAs grant")
 			}
-			gcsEnforceActAs(f.srv, checker)
+			gcsEnforceActAs(f.deps, checker)
 
 			rec := sc.fetch(t, f)
 			if allowed {
@@ -408,11 +401,11 @@ func TestGCSLink_SAUse_ActAsEnforceMode(t *testing.T) {
 // as principal and gcp_service_account.use as the permission.
 func TestGCSLink_SAUse_DecisionAlwaysAudited(t *testing.T) {
 	f := newGCSFixture(t)
-	f.srv.authzService.DecisionAuditSampleRate = 0
-	em := &recordingDecisionAuditEmitter{}
-	prev := f.srv.authzService.DecisionAuditEmitter()
-	f.srv.authzService.SetDecisionAuditEmitter(em)
-	t.Cleanup(func() { f.srv.authzService.SetDecisionAuditEmitter(prev) })
+	f.az.DecisionAuditSampleRate = 0
+	em := &gcsRecordingDecisionAuditEmitter{}
+	prev := f.az.DecisionAuditEmitter()
+	f.az.SetDecisionAuditEmitter(em)
+	t.Cleanup(func() { f.az.SetDecisionAuditEmitter(prev) })
 	sc := newGCSUseScenario(t, f, "use-audit")
 
 	useRecords := func() []*store.DecisionAuditRecord {
@@ -438,5 +431,5 @@ func TestGCSLink_SAUse_DecisionAlwaysAudited(t *testing.T) {
 	got = useRecords()
 	require.Len(t, got, 2)
 	assert.Equal(t, "deny", got[1].Result)
-	assert.Equal(t, string(DeniedByDelegationCeiling), got[1].DeniedBy)
+	assert.Equal(t, string(authz.DeniedByDelegationCeiling), got[1].DeniedBy)
 }

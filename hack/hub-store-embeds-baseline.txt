@@ -162,9 +162,6 @@ pkg/hub/flat_runtime_target_in_use_test.go | 1
 pkg/hub/fs_safety_pagination_test.go | 1
 pkg/hub/gcp_iam_settings_test.go | 1
 pkg/hub/gcp_sa_workload_identity_sqlite_test.go | 1
-pkg/hub/gcs_link_sa_admission_test.go | 1
-pkg/hub/gcs_link_sa_use_test.go | 1
-pkg/hub/gcs_link_test.go | 2
 pkg/hub/github_app_association_authz_test.go | 1
 pkg/hub/github_app_lifecycle_test.go | 2
 pkg/hub/github_app_repo_routing_test.go | 1

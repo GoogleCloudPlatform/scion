@@ -568,3 +568,43 @@ func (f *failingAfterReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// gcsSAScenario is one agent-sent message in a project topic, read by a
+// project member, with the agent assigned the service account built by makeSA.
+// Retained in pkg/hub for staying hub tests (gcs_events_token_test.go).
+type gcsSAScenario struct {
+	viewer *store.User
+	msg    *store.Message
+	sa     *store.GCPServiceAccount
+}
+
+func gcsSAAdmissionScenario(t *testing.T, f *gcsFixture, seed string, makeSA func(project *store.Project) *store.GCPServiceAccount) gcsSAScenario {
+	t.Helper()
+	project := gcsTestProject(t, f, seed+"-project")
+	sa := makeSA(project)
+	agent := gcsTestAgent(t, f.store, project, seed+"-agent", gcsAssignedIdentity(sa))
+	conv := gcsTestTopic(t, f.store, project, seed+"-topic")
+	msg := gcsTestMessage(t, f.store, gcsMessageSpec{
+		seed: seed + "-msg", projectID: project.ID, sender: "agent:" + agent.Slug, senderID: agent.ID,
+		body: "see gs://bkt/o.txt", agentID: agent.ID, conversationID: conv.ID,
+	})
+	viewer := gcsTestUser(t, f.store, seed+"-viewer")
+	addProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
+	f.source.putObject("bkt", "o.txt", &storage.ObjectAttrs{Size: 2, Generation: 1}, []byte("hi"))
+	return gcsSAScenario{viewer: viewer, msg: msg, sa: sa}
+}
+
+func gcsHappyPathFixture(t *testing.T, f *gcsFixture, seed, uri string) (viewer *store.User, msg *store.Message) {
+	t.Helper()
+	project := gcsTestProject(t, f, seed+"-project")
+	sa := gcsTestSA(t, f.store, project, seed+"-sa-a", "sa-a-"+seed+"@test.iam.gserviceaccount.com")
+	agent := gcsTestAgent(t, f.store, project, seed+"-agent", gcsAssignedIdentity(sa))
+	conv := gcsTestTopic(t, f.store, project, seed+"-topic")
+	msg = gcsTestMessage(t, f.store, gcsMessageSpec{
+		seed: seed + "-msg", projectID: project.ID, sender: "agent:" + agent.Slug, senderID: agent.ID,
+		body: "see " + uri, agentID: agent.ID, conversationID: conv.ID,
+	})
+	viewer = gcsTestUser(t, f.store, seed+"-viewer")
+	addProjectMemberWithRole(t, f.store, project, viewer.ID, store.GroupMemberRoleMember)
+	return viewer, msg
+}
