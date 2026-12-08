@@ -148,6 +148,15 @@ type AgentReleaseCond struct {
 	// is zero. Used when releasing quota on a delete-claimed PhaseStopping
 	// row without an unlocked GetAgent TOCTOU (ptone/scion#11358).
 	OnlyIfDeleteHeld bool
+	// OnlyIfAgentAbsent requires that no row for agentID exists in the agents
+	// table (the row was hard-deleted). Evaluated inside
+	// ReleaseReservationIfAgent's transaction: when the row is absent, the
+	// reservation is released (instead of returning ErrNotFound); when any
+	// row exists (live, delete-held, or soft-deleted), it returns false
+	// without releasing. Any store error other than ErrNotFound fails closed.
+	// Used on create-rollback paths where a hard-delete commit may have
+	// landed before returning an error (ptone/scion#4121).
+	OnlyIfAgentAbsent bool
 	// LegacyRunningGrace, when > 0, allows NotCounted and NotCountedPhase to
 	// treat a legacy Phase=running + ContainerStatus="created" + zero LastSeen
 	// row as uncounted once now.UTC().Sub(a.Created.UTC()) >= LegacyRunningGrace
@@ -174,6 +183,12 @@ func (c AgentReleaseCond) Holds(a *Agent) bool {
 
 // HoldsAt reports whether c holds for the agent row a at store clock now.
 func (c AgentReleaseCond) HoldsAt(a *Agent, now time.Time) bool {
+	if c.OnlyIfAgentAbsent {
+		return a == nil
+	}
+	if a == nil {
+		return false
+	}
 	if a.RunID != c.ExpectedRunID {
 		return false
 	}
