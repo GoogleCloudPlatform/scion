@@ -506,6 +506,26 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			assert.True(t, released, "finalizing row must release")
 			assert.False(t, fin.active(t, ctx))
 
+			// Capture-held row releases even on running phase with expired lease.
+			heldDel := newReleaseFixture(t, ctx, s, "running", "", "run-1")
+			held := store.DeletionStateHeld
+			captureCode := store.DeletionCodeCapturePending
+			n, err = s.UpdateAgentDeletion(ctx, heldDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:     &held,
+				Code:      &captureCode,
+				LeaseAt:   &pastLease,
+				StartedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, heldDel.def, heldDel.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:    "run-1",
+				OnlyIfDeleteHeld: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "capture-held row must release")
+			assert.False(t, heldDel.active(t, ctx))
+
 			// Soft-deleted row releases.
 			softDel := newReleaseFixture(t, ctx, s, "stopping", "", "run-1")
 			n, err = s.UpdateAgentDeletion(ctx, softDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{

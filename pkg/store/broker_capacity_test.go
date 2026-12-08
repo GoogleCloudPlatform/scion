@@ -336,6 +336,7 @@ func TestAgentReleaseCond_HoldsAt_CountPreDispatchAndLegacyGrace(t *testing.T) {
 func TestAgentReleaseCond_OnlyIfDeleteHeld(t *testing.T) {
 	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
 	liveLease := now.Add(time.Minute)
+	exactBoundaryLease := now
 	expiredLease := now.Add(-time.Second)
 
 	cond := AgentReleaseCond{
@@ -355,6 +356,12 @@ func TestAgentReleaseCond_OnlyIfDeleteHeld(t *testing.T) {
 			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &liveLease},
 			now:   now,
 			want:  true,
+		},
+		{
+			name:  "exact boundary deleting lease (leaseAt == now) refuses",
+			agent: &Agent{RunID: "run-1", StartClaimID: "claim-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &exactBoundaryLease},
+			now:   now,
+			want:  false,
 		},
 		{
 			name:  "expired deleting lease refuses",

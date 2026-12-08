@@ -158,8 +158,9 @@ type AgentReleaseCond struct {
 	// NotCountedPhase to treat created and provisioning as counted phases.
 	CountPreDispatch bool
 	// Now is the optional store clock used by Holds / ReleaseReservationIfAgent
-	// when evaluating LegacyRunningGrace. When zero in ReleaseReservationIfAgent,
-	// the store reads the DB transaction clock (entTxStoreNow) under the row lock.
+	// when evaluating LegacyRunningGrace or OnlyIfDeleteHeld. When zero in
+	// ReleaseReservationIfAgent, the store reads the DB transaction clock
+	// (entTxStoreNow) under the row lock.
 	Now time.Time
 	// ReservationID, when set, limits the release to that active row: a
 	// caller acting on a reservation it read never releases a newer one.
