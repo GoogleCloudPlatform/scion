@@ -1554,6 +1554,53 @@ func (svc *Service) ResolveAgentGCPMintFacts(ctx context.Context, gcpID *store.G
 	return svc.checkGCPAssignmentAdmissible(ctx, gcpID, agentProjectID, agentBrokerID) == nil
 }
 
+// GCPIdentityStartRefusalError is returned by
+// CheckAgentGCPIdentityStartAdmissible when an agent's assigned GCP service
+// account is not admissible for start, restart, resume, or reincarnate.
+// Store failures while checking are returned as plain (non-refusal) errors.
+type GCPIdentityStartRefusalError struct {
+	HTTPStatus       int
+	Code             string
+	Message          string
+	ServiceAccountID string
+	Reason           error
+}
+
+func (e *GCPIdentityStartRefusalError) Error() string { return e.Message }
+func (e *GCPIdentityStartRefusalError) Unwrap() error { return e.Reason }
+
+// CheckAgentGCPIdentityStartAdmissible applies the token-mint admissibility
+// rule to agent for a start, restart, resume, or reincarnate action without
+// writing an HTTP response. Agents without an applied assign-mode GCP identity
+// return nil.
+//
+// When the assigned service account is inadmissible, it returns
+// *GCPIdentityStartRefusalError carrying the HTTP status, API error code,
+// actionable message, service account ID, and underlying refusal sentinel.
+// When the check itself cannot be completed (e.g. a store error), it returns
+// that non-refusal error.
+func (svc *Service) CheckAgentGCPIdentityStartAdmissible(ctx context.Context, agent *store.Agent, action string) error {
+	gcpID, ok := svc.resolveAgentGCPAssignment(agent)
+	if !ok {
+		return nil
+	}
+	err := svc.checkGCPAssignmentAdmissible(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
+	if err == nil {
+		return nil
+	}
+	if !isGCPAssignmentInadmissible(err) {
+		return err
+	}
+	status, code, msg := GcpIdentityStartRefusalText(action, err)
+	return &GCPIdentityStartRefusalError{
+		HTTPStatus:       status,
+		Code:             code,
+		Message:          msg,
+		ServiceAccountID: gcpID.ServiceAccountID,
+		Reason:           err,
+	}
+}
+
 // GcpIdentityStartRefusal applies the token-mint admissibility rule at
 // start and restart, so an agent whose assigned GCP service account would be
 // refused a token fails fast with an actionable message instead of starting
@@ -1567,24 +1614,20 @@ func (svc *Service) ResolveAgentGCPMintFacts(ctx context.Context, gcpID *store.G
 // 400 for an inadmissible assignment (403 for a hub-scoped account the check
 // mode no longer allows), 500 when the check could not be made.
 func (svc *Service) GcpIdentityStartRefusal(ctx context.Context, w http.ResponseWriter, agent *store.Agent, action string) bool {
-	gcpID, ok := svc.resolveAgentGCPAssignment(agent)
-	if !ok {
-		return false
-	}
-	err := svc.checkGCPAssignmentAdmissible(ctx, gcpID, agent.ProjectID, agent.RuntimeBrokerID)
+	err := svc.CheckAgentGCPIdentityStartAdmissible(ctx, agent, action)
 	if err == nil {
 		return false
 	}
-	if !isGCPAssignmentInadmissible(err) {
+	var refusal *GCPIdentityStartRefusalError
+	if !errors.As(err, &refusal) {
 		slog.Error("GCP identity admissibility check failed at agent start",
 			"agent_id", agent.ID, "action", action, "error", err)
 		apierr.InternalError(w)
 		return true
 	}
 	slog.Info("agent start refused: GCP identity assignment is not admissible",
-		"agent_id", agent.ID, "action", action, "sa_id", gcpID.ServiceAccountID, "reason", err)
-	status, code, msg := GcpIdentityStartRefusalText(action, err)
-	apierr.WriteError(w, status, code, msg, nil)
+		"agent_id", agent.ID, "action", action, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+	apierr.WriteError(w, refusal.HTTPStatus, refusal.Code, refusal.Message, nil)
 	return true
 }
 

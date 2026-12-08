@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer/bundle"
 )
@@ -1491,6 +1492,24 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		}
 		s.agentLifecycleLog.Warn("reincarnation worker: token budget re-check failed with non-refusal error; proceeding to start",
 			"agent_id", agentID, "reincarnation_id", reincarnationID, "error", err)
+	}
+	// GCP service account admissibility re-check (ptone/scion#3177): the HTTP
+	// handler checked at request time, but the SA may have been deleted,
+	// unverified, or changed mid-reincarnation (or the worker may be resuming
+	// after a hub restart). Fail closed rather than launching a container that
+	// will be refused tokens.
+	if err := s.checkAgentGCPIdentityStartAdmissible(startCtx, agent, "reincarnate"); err != nil {
+		var refusal *gcp.GCPIdentityStartRefusalError
+		if errors.As(err, &refusal) {
+			s.agentLifecycleLog.Warn("reincarnation worker: start refused, GCP identity assignment is not admissible",
+				"agent_id", agentID, "reincarnation_id", reincarnationID, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+			failAfterProvision(store.AgentReincarnationStateStarting, refusal.Message)
+			return
+		}
+		s.agentLifecycleLog.Error("reincarnation worker: GCP identity admissibility check failed",
+			"agent_id", agentID, "reincarnation_id", reincarnationID, "error", err)
+		failAfterProvision(store.AgentReincarnationStateStarting, "GCP identity admissibility check failed: "+err.Error())
+		return
 	}
 	if err := s.refreshAgentWorkspaceForDispatch(startCtx, agent); err != nil {
 		failAfterProvision(store.AgentReincarnationStateStarting, "start workspace refresh failed: "+err.Error())

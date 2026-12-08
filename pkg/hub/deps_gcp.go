@@ -617,3 +617,8 @@ func (s *Server) gcpIdentityStartRefusal(ctx context.Context, w http.ResponseWri
 	svc := s.gcpSvc()
 	return svc.GcpIdentityStartRefusal(ctx, w, agent, action)
 }
+
+func (s *Server) checkAgentGCPIdentityStartAdmissible(ctx context.Context, agent *store.Agent, action string) error {
+	svc := s.gcpSvc()
+	return svc.CheckAgentGCPIdentityStartAdmissible(ctx, agent, action)
+}
