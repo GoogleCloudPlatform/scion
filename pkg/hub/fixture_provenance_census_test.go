@@ -229,7 +229,7 @@ var fixtureCreateSites = []fixtureCreateSite{
 // support code writing a raw store) and is not a hub path.
 func TestFixtureProvenanceCensus_CreateCallSites(t *testing.T) {
 	re := regexp.MustCompile(`\.(CreateAgent|CreateProject|CreateGroup|CreateSchedule|CreateScheduleChecked|CreateTrigger|CreateWebhookEndpoint)\(`)
-	stampCall := regexp.MustCompile(`\bstamp(Agent|Project|Group|ProjectGroup|Schedule|Trigger|WebhookEndpoint)\(`)
+	stampCall := regexp.MustCompile(`(\bstamp(Agent|Project|Group|ProjectGroup|Schedule|Trigger|WebhookEndpoint)|\.StampSchedule)\(`)
 	used := make([]bool, len(fixtureCreateSites))
 	for _, m := range fixtureCensusScan(t, re) {
 		if strings.HasPrefix(m.file, "pkg/store/storetest/") {
