@@ -22,22 +22,58 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// installToggleCreateTxFault installs a createTxFaultStore wrapper on srv via
+// installStoreFault and returns an atomic flag that enables (true) or disables
+// (false) fault injection without reassigning srv.store mid-test.
+func installToggleCreateTxFault(t *testing.T, srv *Server, cfg *createTxFaultStore) *atomic.Bool {
+	t.Helper()
+	var inject atomic.Bool
+	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		faulty := cfg.wrap(inner)
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+				if inject.Load() {
+					return faulty.WithTx(ctx, fn)
+				}
+				return inner.WithTx(ctx, fn)
+			},
+			OnCreateMutationAudit: func(ctx context.Context, r *store.MutationAuditRecord) error {
+				if inject.Load() {
+					return faulty.CreateMutationAudit(ctx, r)
+				}
+				return inner.CreateMutationAudit(ctx, r)
+			},
+			OnCreateNotificationSubscription: func(ctx context.Context, sub *store.NotificationSubscription) error {
+				if inject.Load() {
+					return faulty.CreateNotificationSubscription(ctx, sub)
+				}
+				return inner.CreateNotificationSubscription(ctx, sub)
+			},
+		}
+	})
+	return &inject
+}
 
 // An injected failure of the create's audit write rolls back the whole
 // create: no agent row, no edge, no subscription.
 func TestCreateAuditFailureRollsBack(t *testing.T) {
 	f := newUATCreateFixture(t, "audit-rollback")
 	real := f.store
-	f.srv.store = (&createTxFaultStore{auditErrFor: mutationTypeAgentDelegation}).wrap(real)
+	inject := installToggleCreateTxFault(t, f.srv, &createTxFaultStore{auditErrFor: mutationTypeAgentDelegation})
+	inject.Store(true)
 
 	rec := f.create(t, authUser(f.creator), CreateAgentRequest{Name: "audit-rollback", Notify: true})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
@@ -45,7 +81,7 @@ func TestCreateAuditFailureRollsBack(t *testing.T) {
 
 	// Control: the same create without the fault writes the audit record
 	// in the transaction, attributed to the creator.
-	f.srv.store = real
+	inject.Store(false)
 	agent, _ := f.createdAgent(t, f.create(t, authUser(f.creator), CreateAgentRequest{Name: "audit-rollback"}), "audit-rollback")
 	audits := agentAudits(t, real, mutationTypeAgentDelegation, agent.ID)
 	require.Len(t, audits, 1)
@@ -58,14 +94,15 @@ func TestCreateAuditFailureRollsBack(t *testing.T) {
 func TestCreateSubscriptionFailureRollsBack(t *testing.T) {
 	f := newUATCreateFixture(t, "sub-rollback")
 	real := f.store
-	f.srv.store = (&createTxFaultStore{subErr: errors.New("injected subscription write fault")}).wrap(real)
+	inject := installToggleCreateTxFault(t, f.srv, &createTxFaultStore{subErr: errors.New("injected subscription write fault")})
+	inject.Store(true)
 
 	rec := f.create(t, authUser(f.creator), CreateAgentRequest{Name: "sub-rollback", Notify: true})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	assertCreateWroteNothing(t, real, f.proj.ID, "sub-rollback", f.creator.ID)
 
 	// Control: without the fault the subscription commits with the agent.
-	f.srv.store = real
+	inject.Store(false)
 	agent, _ := f.createdAgent(t, f.create(t, authUser(f.creator), CreateAgentRequest{Name: "sub-rollback", Notify: true}), "sub-rollback")
 	subs, err := real.GetNotificationSubscriptionsByProject(context.Background(), f.proj.ID)
 	require.NoError(t, err)
@@ -161,7 +198,9 @@ func TestDispatchCompensationFailureReportsCorrelationID(t *testing.T) {
 	client := f.withDispatcher(t)
 	client.returnErr = errors.New("broker unavailable")
 	real := f.store
-	f.srv.store = (&createTxFaultStore{deactErr: errors.New("injected deactivation fault")}).wrap(real)
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return (&createTxFaultStore{deactErr: errors.New("injected deactivation fault")}).wrap(inner)
+	})
 
 	rec, logs := f.createWithRequestID(t, "req-comp-fail", CreateAgentRequest{Name: "comp-fail"})
 	require.NotNil(t, client.lastCreateReq)
@@ -188,7 +227,9 @@ func TestDispatchCompensationAuditFailureDeactivatesEdge(t *testing.T) {
 	client := f.withDispatcher(t)
 	client.returnErr = errors.New("broker unavailable")
 	real := f.store
-	f.srv.store = (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(real)
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(inner)
+	})
 
 	rec, logs := f.createWithRequestID(t, "req-comp-audit-fail", CreateAgentRequest{Name: "comp-audit-fail"})
 	require.NotNil(t, client.lastCreateReq)
@@ -214,10 +255,12 @@ func TestDispatchCompensationDeleteFailureKeepsRowAndEdge(t *testing.T) {
 	client := f.withDispatcher(t)
 	client.returnErr = errors.New("broker unavailable")
 	real := f.store
-	f.srv.store = (&createTxFaultStore{
-		auditErrFor:    mutationTypeAgentCreateDispatchFailed,
-		outerDeleteErr: errors.New("injected agent delete fault"),
-	}).wrap(real)
+	installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) store.Store {
+		return (&createTxFaultStore{
+			auditErrFor:    mutationTypeAgentCreateDispatchFailed,
+			outerDeleteErr: errors.New("injected agent delete fault"),
+		}).wrap(inner)
+	})
 
 	rec, logs := f.createWithRequestID(t, "req-comp-delete-fail", CreateAgentRequest{Name: "comp-delete-fail"})
 	require.NotNil(t, client.lastCreateReq)

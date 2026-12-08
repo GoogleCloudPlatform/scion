@@ -31,13 +31,14 @@ import (
 // queued-stop clear re-reads the row (ptone/scion#3696).
 type deleteAfterStartReleaseStore struct {
 	store.Store
+	fault        *storeFaultSwitch
 	afterRelease func(ctx context.Context, agentID string)
 	fired        bool
 }
 
 func (s *deleteAfterStartReleaseStore) ReleaseAgentStart(ctx context.Context, agentID, claimID, owner string) (bool, error) {
 	held, err := s.Store.ReleaseAgentStart(ctx, agentID, claimID, owner)
-	if !s.fired && s.afterRelease != nil {
+	if s.fault.Active() && !s.fired && s.afterRelease != nil {
 		s.fired = true
 		s.afterRelease(ctx, agentID)
 	}
@@ -85,20 +86,22 @@ func TestQueuedStop_SupersedingStartClearSkipsDeleteWonRow(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _, a := newClaimFixture(t)
+			ws, fault := installStoreFault(t, f.srv, func(inner store.Store, fault *storeFaultSwitch) *deleteAfterStartReleaseStore {
+				return &deleteAfterStartReleaseStore{Store: inner, fault: fault}
+			})
 			httpOnlyBroker(t, f)
 			queueStop(t, f, a, "")
 
 			// The hook runs in every case, so each one reads the row as the
 			// clear will find it (after any delete marker).
 			var afterDelete *store.Agent
-			ws := &deleteAfterStartReleaseStore{Store: f.s}
 			ws.afterRelease = func(_ context.Context, agentID string) {
 				if tc.delete != nil {
 					tc.delete(t, f, agentID)
 				}
 				afterDelete = getAgent(t, f.s, agentID)
 			}
-			f.srv.store = ws
+			fault.Arm()
 
 			code, body := lifecycle(t, f, a.ID, "start")
 			if tc.cleared {
