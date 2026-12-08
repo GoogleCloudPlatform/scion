@@ -15,10 +15,12 @@
 package runtimebroker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -207,6 +209,7 @@ func TestReprovisionCreate_SupersedesEarlierOwnership(t *testing.T) {
 		key := launchKey{Slug: "same-name"}
 
 		aStarted := make(chan struct{})
+		t.Cleanup(func() { srv.launchRegistry.CancelLocalFor(key, "", "") })
 		mgr.starts <- func(ctx context.Context, opts api.StartOptions) (*api.AgentInfo, error) {
 			writeAgentFiles(t, agentDir, "agent-a")
 			close(aStarted)
@@ -407,4 +410,75 @@ func TestProvisionOnlyCreate_CancelledByDeleteAndFailurePreservesLiveFiles(t *te
 			t.Errorf("registry still holds %+v after refused ProvisionOnly", rec)
 		}
 	})
+}
+
+// A takeName failure on ProvisionOnly or Reprovision returns the fixed
+// runtimeOpError message with HTTP 500 and ErrCodeRuntimeError, omitting
+// broker filesystem paths from the response body while logging the full
+// error at WARN level server-side.
+func TestProvisionOnlyAndReprovision_TakeNameFailureOmitsBrokerPath(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reprovision bool
+	}{
+		{"provisionOnly", false},
+		{"reprovision", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, mgr, projectPath, _ := newProvisionOwnershipTestServer(t)
+			var logBuf bytes.Buffer
+			srv.agentLifecycleLog = slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+			if err := os.MkdirAll(projectPath, 0755); err != nil {
+				t.Fatalf("mkdir projectPath: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(projectPath, "launch-markers"), []byte("not a directory"), 0644); err != nil {
+				t.Fatalf("block launch-markers path: %v", err)
+			}
+
+			mgr.provisions <- func(ctx context.Context, opts api.StartOptions) (*api.ScionConfig, error) {
+				t.Error("Provision ran after takeName failure")
+				return nil, errors.New("unexpected provision")
+			}
+			mgr.reprovisions <- func(ctx context.Context, opts api.StartOptions) (*api.ScionConfig, error) {
+				t.Error("Reprovision ran after takeName failure")
+				return nil, errors.New("unexpected reprovision")
+			}
+
+			w := createProvisionOnly(srv, "agent-take-fail-id", projectPath, tc.reprovision)
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusInternalServerError, w.Body.String())
+			}
+			var resp ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode error response: %v (body=%s)", err, w.Body.String())
+			}
+			if resp.Error.Code != ErrCodeRuntimeError {
+				t.Errorf("error code = %q, want %q", resp.Error.Code, ErrCodeRuntimeError)
+			}
+			if resp.Error.Message != "Failed to create agent" {
+				t.Errorf("error message = %q, want %q", resp.Error.Message, "Failed to create agent")
+			}
+			body := w.Body.String()
+			for _, internal := range []string{projectPath, "launch-markers"} {
+				if strings.Contains(body, internal) {
+					t.Errorf("response body contains broker internal path %q: %s", internal, body)
+				}
+			}
+
+			logOut := logBuf.String()
+			if !strings.Contains(logOut, `"level":"WARN"`) {
+				t.Errorf("log output missing WARN level: %s", logOut)
+			}
+			if !strings.Contains(logOut, `"msg":"Agent create failed before start"`) {
+				t.Errorf("log output missing expected message: %s", logOut)
+			}
+			if !strings.Contains(logOut, "launch-markers") {
+				t.Errorf("log output missing failure detail: %s", logOut)
+			}
+			if rec := registryRecord(srv, launchKey{Slug: "same-name"}); rec != nil {
+				t.Errorf("registry still holds %+v after takeName failure", rec)
+			}
+		})
+	}
 }
