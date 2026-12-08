@@ -95,10 +95,11 @@ type reincarnationStepUpdate struct {
 	clearExit bool
 	// startEcho, when non-nil, is the agent-level echo of the start
 	// dispatch's broker answer (ptone/scion#3032), and
-	// runtimeStateBefore / containerStatusBefore the values the starting
-	// step's write left so the completion write does not overwrite a
-	// RuntimeState or ContainerStatus reported during the reincarnation
-	// window (ptone/scion#5791). The completion write sets them.
+	// runtimeStateBefore / containerStatusBefore are the values the starting
+	// step's write left, checked atomically on the locked row inside
+	// UpdateAgentStatus (RuntimeStateIf / ContainerStatusIf, ptone/scion#11401)
+	// so a concurrent status report is never overwritten. The completion
+	// write sets them.
 	startEcho             *reincarnationStartEcho
 	runtimeStateBefore    string
 	containerStatusBefore string
@@ -509,11 +510,15 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 			su.Message = *upd.message
 		}
 		if upd.startEcho != nil {
-			if upd.startEcho.runtimeState != "" && agent.RuntimeState == upd.runtimeStateBefore {
+			if upd.startEcho.runtimeState != "" {
+				expected := upd.runtimeStateBefore
 				su.RuntimeState = upd.startEcho.runtimeState
+				su.RuntimeStateIf = &expected
 			}
-			if upd.startEcho.containerStatus != "" && agent.ContainerStatus == upd.containerStatusBefore {
+			if upd.startEcho.containerStatus != "" {
+				expected := upd.containerStatusBefore
 				su.ContainerStatus = upd.startEcho.containerStatus
+				su.ContainerStatusIf = &expected
 			}
 		}
 		if err := st.UpdateAgentStatus(wctx, agent.ID, su); err != nil {

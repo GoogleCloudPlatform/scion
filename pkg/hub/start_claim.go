@@ -867,7 +867,9 @@ func (s *Server) replaceQueuedStop(ctx context.Context, agent *store.Agent, cont
 		PreserveLastSeen:                true,
 	}
 	if cur.ContainerStatus == containerStatusStopQueued {
+		expected := containerStatusStopQueued
 		upd.ContainerStatus = containerStatus
+		upd.ContainerStatusIf = &expected
 	}
 	if err := s.store.UpdateAgentStatus(cctx, agent.ID, upd); err != nil {
 		slog.Warn("Replacing the queued-stop container status failed", "agent_id", agent.ID, "container_status", containerStatus, "error", err)

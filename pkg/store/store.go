@@ -1934,6 +1934,19 @@ type AgentStatusUpdate struct {
 	// that set a transient notice uses it to retire that notice without
 	// overwriting a newer message. Internal to the hub — json:"-".
 	ClearMessageIf string `json:"-"`
+	// ContainerStatusIf, when non-nil, makes the ContainerStatus write
+	// conditional on the locked row's stored container_status equalling
+	// *ContainerStatusIf (including when *ContainerStatusIf is ""). On
+	// mismatch only ContainerStatus is skipped; the rest of the update still
+	// applies and no error is returned (ptone/scion#11401). Internal to the
+	// hub — json:"-".
+	ContainerStatusIf *string `json:"-"`
+	// RuntimeStateIf, when non-nil, makes the RuntimeState write conditional
+	// on the locked row's stored runtime_state equalling *RuntimeStateIf
+	// (including when *RuntimeStateIf is ""). On mismatch only RuntimeState is
+	// skipped; the rest of the update still applies and no error is returned
+	// (ptone/scion#11401). Internal to the hub — json:"-".
+	RuntimeStateIf *string `json:"-"`
 	// ClearActivity, when true and Activity is empty, explicitly clears
 	// activity, tool_name, and stalled_from_activity regardless of phase
 	// (e.g. reincarnation stopping or failure steps). Internal to the hub — json:"-".

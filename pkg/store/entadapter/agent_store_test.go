@@ -2242,6 +2242,149 @@ func TestUpdateAgentStatus_ClearMessageIf(t *testing.T) {
 	assert.Equal(t, "newer", got.Message)
 }
 
+func TestUpdateAgentStatus_ContainerStatusIfAndRuntimeStateIf(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	a := makeAgent(projectID, "conditional-echo-fields")
+	require.NoError(t, s.CreateAgent(ctx, a))
+
+	// Security: json:"-" prevents external callers from setting either
+	// precondition via JSON under any casing.
+	var decoded store.AgentStatusUpdate
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"containerStatus": "running",
+		"runtimeState": "container:1",
+		"containerStatusIf": "stopped",
+		"ContainerStatusIf": "stopped",
+		"container_status_if": "stopped",
+		"runtimeStateIf": "container:0",
+		"RuntimeStateIf": "container:0",
+		"runtime_state_if": "container:0"
+	}`), &decoded))
+	assert.Equal(t, "running", decoded.ContainerStatus)
+	assert.Equal(t, "container:1", decoded.RuntimeState)
+	assert.Nil(t, decoded.ContainerStatusIf, "ContainerStatusIf must not be settable via JSON")
+	assert.Nil(t, decoded.RuntimeStateIf, "RuntimeStateIf must not be settable via JSON")
+
+	strPtr := func(v string) *string { return &v }
+
+	// Initial empty values: matching "" pointer applies both fields.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 1 hour",
+		ContainerStatusIf: strPtr(""),
+		RuntimeState:      "container:old",
+		RuntimeStateIf:    strPtr(""),
+	}))
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 1 hour", got.ContainerStatus)
+	assert.Equal(t, "container:old", got.RuntimeState)
+
+	// Mismatched "" pointer preserves existing non-empty values.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 1 second",
+		ContainerStatusIf: strPtr(""),
+		RuntimeState:      "container:new",
+		RuntimeStateIf:    strPtr(""),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 1 hour", got.ContainerStatus)
+	assert.Equal(t, "container:old", got.RuntimeState)
+
+	// Partial match: matching ContainerStatusIf applies ContainerStatus while
+	// mismatched RuntimeStateIf preserves RuntimeState (and ClearMessageIf still works).
+	const notice = "migrating"
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Message: notice}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 2 seconds",
+		ContainerStatusIf: strPtr("Up 1 hour"),
+		RuntimeState:      "container:new",
+		RuntimeStateIf:    strPtr("container:wrong"),
+		ClearMessageIf:    notice,
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 2 seconds", got.ContainerStatus)
+	assert.Equal(t, "container:old", got.RuntimeState)
+	assert.Empty(t, got.Message)
+
+	// Reverse partial match: mismatched ContainerStatusIf preserves ContainerStatus
+	// while matching RuntimeStateIf applies RuntimeState.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   "Up 9 seconds",
+		ContainerStatusIf: strPtr("Up 1 hour"),
+		RuntimeState:      "container:new",
+		RuntimeStateIf:    strPtr("container:old"),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 2 seconds", got.ContainerStatus)
+	assert.Equal(t, "container:new", got.RuntimeState)
+
+	// Nil pointers write unconditionally (existing behavior).
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus: "Up 10 seconds",
+		RuntimeState:    "container:latest",
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 10 seconds", got.ContainerStatus)
+	assert.Equal(t, "container:latest", got.RuntimeState)
+
+	// Defensive guard (m7): a mismatched ContainerStatusIf on a phase
+	// transition across PhaseAtRest must NOT fall through into
+	// containerStatusOutlived and wipe current.ContainerStatus.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:           string(state.PhaseRunning),
+		ContainerStatus: "Up 10 seconds",
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:             string(state.PhaseStopped),
+		ContainerStatus:   "Up 1 second",
+		ContainerStatusIf: strPtr("Up 99 seconds"),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStopped), got.Phase)
+	assert.Equal(t, "Up 10 seconds", got.ContainerStatus,
+		"mismatched ContainerStatusIf must not fall through to containerStatusOutlived")
+
+	// Defensive guard (m8): a rejected stop_queued write (mismatched
+	// ContainerStatusIf) must NOT clear an active idle-suspend claim.
+	claimUntil := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
+	_, err = s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+		SetIdleSuspendClaimUntil(claimUntil).
+		SetAutoSuspendClaimReason("idle").
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   store.ContainerStatusStopQueued,
+		ContainerStatusIf: strPtr("Up 99 seconds"),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Up 10 seconds", got.ContainerStatus)
+	require.NotNil(t, got.IdleSuspendClaimUntil,
+		"mismatched stop_queued ContainerStatusIf must not clear IdleSuspendClaimUntil")
+	assert.True(t, got.IdleSuspendClaimUntil.Equal(claimUntil))
+	assert.Equal(t, "idle", got.AutoSuspendClaimReason,
+		"mismatched stop_queued ContainerStatusIf must not clear AutoSuspendClaimReason")
+
+	// Positive counterpart: when ContainerStatusIf matches for stop_queued,
+	// both ContainerStatus and the idle-suspend claim invalidation apply.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		ContainerStatus:   store.ContainerStatusStopQueued,
+		ContainerStatusIf: strPtr("Up 10 seconds"),
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ContainerStatusStopQueued, got.ContainerStatus)
+	assert.Nil(t, got.IdleSuspendClaimUntil)
+	assert.Empty(t, got.AutoSuspendClaimReason)
+}
+
 // IfPhase makes UpdateAgentStatus conditional on the stored phase
 // (ptone/scion#2014): a mismatch writes nothing and returns ErrPhaseMismatch,
 // which is a version conflict.

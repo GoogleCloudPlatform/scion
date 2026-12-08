@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -629,4 +630,57 @@ func TestQueuedStop_ClearSkipsAStopRecordedAfterTheStart(t *testing.T) {
 	got := getAgent(t, f.s, a.ID)
 	assert.Equal(t, containerStatusStopQueued, got.ContainerStatus)
 	assert.Equal(t, offlineStopMessage, got.Message)
+}
+
+// TestQueuedStop_ReplaceInterleavedContainerStatus covers the sibling
+// compare-on-reread window in replaceQueuedStop (ptone/scion#11401): if a
+// concurrent status update changes ContainerStatus off stop_queued between
+// replaceQueuedStop's unlocked GetAgent and its UpdateAgentStatus, the newer
+// ContainerStatus must be preserved while ClearMessageIf still clears the
+// stale offline-stop notice.
+func TestQueuedStop_ReplaceInterleavedContainerStatus(t *testing.T) {
+	ctx := context.Background()
+	srv, s, hook, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{Store: inner, Fault: f}
+	})
+	broker, project := newQuotaTestBrokerAndProject(t, s, "qstop-raced")
+	a := &store.Agent{
+		ID:              tid("qstop-raced-agent"),
+		Slug:            "qstop-raced-agent",
+		Name:            "qstop-raced-agent",
+		ProjectID:       project.ID,
+		RuntimeBrokerID: broker.ID,
+		Phase:           "stopped",
+		ContainerStatus: containerStatusStopQueued,
+		Message:         offlineStopMessage,
+		RunIntent:       store.RunIntentRunning,
+	}
+	require.NoError(t, s.CreateAgent(ctx, a))
+	_, err := s.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+	require.NoError(t, err)
+
+	var injected atomic.Bool
+	hook.OnGetAgent = func(gctx context.Context, id string) (*store.Agent, error) {
+		got, err := s.GetAgent(gctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if id == a.ID && injected.CompareAndSwap(false, true) {
+			if uerr := s.UpdateAgentStatus(gctx, id, store.AgentStatusUpdate{
+				ContainerStatus: "Up 5 seconds",
+			}); uerr != nil {
+				return nil, uerr
+			}
+		}
+		return got, nil
+	}
+	fault.Arm()
+
+	srv.replaceQueuedStop(ctx, a, "starting")
+
+	require.True(t, injected.Load(), "setup: interleaved ContainerStatus update must have fired")
+	got := getAgent(t, s, a.ID)
+	assert.Equal(t, "Up 5 seconds", got.ContainerStatus,
+		"interleaved ContainerStatus must not be overwritten by replaceQueuedStop")
+	assert.Empty(t, got.Message, "offlineStopMessage must still be cleared via ClearMessageIf")
 }
