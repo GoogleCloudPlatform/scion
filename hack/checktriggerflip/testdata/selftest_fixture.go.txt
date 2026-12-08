@@ -25,29 +25,109 @@ func (s *Server) goodCreate(ctx context.Context, tx store.Store, tr *store.Trigg
 	return tx.CreateTrigger(ctx, tr)
 }
 
-func (s *Server) badCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+func (s *Server) goodPanic(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+		panic("handled")
+	}
 	return tx.CreateTrigger(ctx, tr)
 }
 
+func (s *Server) goodDiamond(ctx context.Context, tx store.Store, tr *store.Trigger, cond bool) error {
+	if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+		if cond {
+			return nil
+		} else {
+			return context.Canceled
+		}
+	}
+	if cond {
+		_ = tr
+	} else {
+		_ = ctx
+	}
+	return tx.CreateTrigger(ctx, tr)
+}
+
+func (s *Server) badCreate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	return tx.CreateTrigger(ctx, tr) // WANT: (*Server).badCreate calls CreateTrigger
+}
+
 func (s *Server) badUpdate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
-	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil)
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil) // WANT: (*Server).badUpdate calls UpdateTrigger
 }
 
 func (s *Server) badStatus(ctx context.Context, tx store.Store) error {
-	return tx.UpdateTriggerStatus(ctx, "t1", store.TriggerStatusPaused, "")
+	return tx.UpdateTriggerStatus(ctx, "t1", store.TriggerStatusPaused, "") // WANT: (*Server).badStatus calls UpdateTriggerStatus
 }
 
 func (s *Server) badDelete(ctx context.Context, tx store.Store) error {
-	return tx.DeleteTrigger(ctx, "t1")
+	return tx.DeleteTrigger(ctx, "t1") // WANT: (*Server).badDelete calls DeleteTrigger
 }
 
 // O-1 negative control: calling agentAuthoringFlip without checking and returning does NOT dominate.
 func (s *Server) badIgnoredFlip(ctx context.Context, tx store.Store) error {
 	_ = s.agentAuthoringFlip()
-	return tx.DeleteTrigger(ctx, "t1")
+	return tx.DeleteTrigger(ctx, "t1") // WANT: (*Server).badIgnoredFlip calls DeleteTrigger
 }
 
 // Architect condition negative control: allow-listed function taking *http.Request must FAIL.
-func (s *Server) badAllowListedWithRequest(r *http.Request, tx store.Store) error {
+func (s *Server) badAllowListedWithRequest(r *http.Request, tx store.Store) error { // WANT: allow-listed (*Server).badAllowListedWithRequest takes principal-bearing/request parameter(s)
 	return tx.DeleteTrigger(r.Context(), "t1")
+}
+
+// D3(iv) negative control: method value assignment escapes direct-call matching.
+func (s *Server) badMethodValue(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	f := tx.UpdateTrigger // WANT: referenced as a method value/alias
+	return f(ctx, tr, store.TriggerFieldMask{}, 1, true, nil)
+}
+
+// D3(i) negative control: gate in a sibling branch does NOT dominate a later call.
+func (s *Server) badSiblingBranchGate(ctx context.Context, tx store.Store, tr *store.Trigger, cond bool) error {
+	if cond {
+		if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+			return nil
+		}
+	}
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil) // WANT: not dominated (gate at line
+}
+
+// D3(ii) negative control: gate inside a switch case does NOT dominate a later call.
+func (s *Server) badSwitchCaseGate(ctx context.Context, tx store.Store, tr *store.Trigger, mode int) error {
+	switch mode {
+	case 1:
+		if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+			return nil
+		}
+	}
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil) // WANT: not dominated (gate at line
+}
+
+// D3(iii) negative control: gate in a closure body does NOT dominate an outer call.
+func (s *Server) badClosureGate(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	_ = func() error {
+		if s.agentAuthoringFlip() == agentAuthoringFlipHandled {
+			return nil
+		}
+		return nil
+	}
+	return tx.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil) // WANT: not dominated (gate at line
+}
+
+func runTriggerUpdater(ctx context.Context, fn func(context.Context, *store.Trigger, store.TriggerFieldMask, int, bool, *store.InitiatorAttribution) error, tr *store.Trigger) error {
+	return fn(ctx, tr, store.TriggerFieldMask{}, 1, true, nil)
+}
+
+// D3(v) negative control: method value passed as a call argument.
+func (s *Server) badMethodValueArg(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	return runTriggerUpdater(ctx, tx.UpdateTrigger, tr) // WANT: referenced as a method value/alias
+}
+
+type triggerUpdaterAlias interface {
+	UpdateTrigger(ctx context.Context, tr *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
+}
+
+// D3(vi) negative control: alias through an interface variable.
+func (s *Server) badInterfaceAlias(ctx context.Context, tx store.Store, tr *store.Trigger) error {
+	var u triggerUpdaterAlias = tx
+	return u.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, nil) // WANT: (*Server).badInterfaceAlias calls UpdateTrigger
 }
