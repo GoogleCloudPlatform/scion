@@ -551,20 +551,102 @@ func TestLocalDiskAttachmentStore_DeleteRefusesInvalidIDs(t *testing.T) {
 	}
 }
 
-// A valid ID is removed.
-func TestLocalDiskAttachmentStore_DeleteValidRemoves(t *testing.T) {
+// Save validates projectID with storeRelDir (the same check Get and Delete
+// apply), so traversal or separator-bearing projectIDs cannot escape the store.
+func TestLocalDiskAttachmentStore_SaveRefusesInvalidProjectID(t *testing.T) {
+	store, _, outside, witness := newDeleteFixture(t)
+	ctx := context.Background()
+	cases := []struct{ name, projectID string }{
+		{"dot project", "."},
+		{"dotdot project", ".."},
+		{"separator project", "a/b"},
+		{"relative escape project", "../outside"},
+		{"parent traversal project", "proj-1/.."},
+		{"backslash separator project", `a\b`},
+		{"absolute project", outside},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := store.Save(ctx, tc.projectID, "evil.txt", bytes.NewReader([]byte("x")), 1, "text/plain")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "attachment project:")
+			entries, readErr := os.ReadDir(outside)
+			require.NoError(t, readErr)
+			require.Len(t, entries, 1, "nothing may be created outside the store")
+			assert.Equal(t, "keep.txt", entries[0].Name())
+			requireSurvives(t, store, outside, witness)
+		})
+	}
+}
+
+// Save validates filename as a single path component before creating any
+// directory, so empty, dot, traversal, or separator-bearing filenames cannot
+// write outside the attachment directory or leave empty directories behind.
+func TestLocalDiskAttachmentStore_SaveRefusesInvalidFilename(t *testing.T) {
 	store, base, outside, witness := newDeleteFixture(t)
 	ctx := context.Background()
-	content := []byte("gone")
-	meta, err := store.Save(ctx, "proj-1", "g.txt", bytes.NewReader(content), int64(len(content)), "text/plain")
-	require.NoError(t, err)
+	cases := []struct{ name, filename string }{
+		{"empty filename", ""},
+		{"dot filename", "."},
+		{"dotdot filename", ".."},
+		{"separator filename", "a/b"},
+		{"relative escape filename", "../escape.txt"},
+		{"escape to outside", "../../../outside/escape.txt"},
+		{"backslash separator filename", `a\b`},
+		{"absolute filename", filepath.Join(outside, "escape.txt")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := store.Save(ctx, "proj-1", tc.filename, bytes.NewReader([]byte("x")), 1, "text/plain")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "attachment filename:")
+			entries, readErr := os.ReadDir(outside)
+			require.NoError(t, readErr)
+			require.Len(t, entries, 1, "nothing may be created outside the store")
+			assert.Equal(t, "keep.txt", entries[0].Name())
+			projEntries, readErr := os.ReadDir(filepath.Join(base, "proj-1"))
+			require.NoError(t, readErr)
+			require.Len(t, projEntries, 1, "refused Save must not leave an empty attachment dir")
+			assert.Equal(t, witness.ID, projEntries[0].Name())
+			requireSurvives(t, store, outside, witness)
+		})
+	}
+}
 
-	require.NoError(t, store.Delete(ctx, "proj-1", meta.ID))
-	_, err = os.Lstat(filepath.Join(base, "proj-1", meta.ID))
-	require.ErrorIs(t, err, os.ErrNotExist)
-	_, _, err = store.Get(ctx, "proj-1", meta.ID)
-	require.Error(t, err)
-	requireSurvives(t, store, outside, witness)
+// A valid ID is removed for both project and DM (empty projectID) attachments.
+func TestLocalDiskAttachmentStore_DeleteValidRemoves(t *testing.T) {
+	t.Run("project", func(t *testing.T) {
+		store, base, outside, witness := newDeleteFixture(t)
+		ctx := context.Background()
+		content := []byte("gone")
+		meta, err := store.Save(ctx, "proj-1", "g.txt", bytes.NewReader(content), int64(len(content)), "text/plain")
+		require.NoError(t, err)
+
+		require.NoError(t, store.Delete(ctx, "proj-1", meta.ID))
+		_, err = os.Lstat(filepath.Join(base, "proj-1", meta.ID))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		_, _, err = store.Get(ctx, "proj-1", meta.ID)
+		require.Error(t, err)
+		requireSurvives(t, store, outside, witness)
+	})
+	t.Run("dm", func(t *testing.T) {
+		store, base, outside, witness := newDeleteFixture(t)
+		ctx := context.Background()
+		content := []byte("dm gone")
+		meta, err := store.Save(ctx, "", "dm.txt", bytes.NewReader(content), int64(len(content)), "text/plain")
+		require.NoError(t, err)
+
+		r, _, err := store.Get(ctx, "", meta.ID)
+		require.NoError(t, err)
+		_ = r.Close()
+
+		require.NoError(t, store.Delete(ctx, "", meta.ID))
+		_, err = os.Lstat(filepath.Join(base, meta.ID))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		_, _, err = store.Get(ctx, "", meta.ID)
+		require.Error(t, err)
+		requireSurvives(t, store, outside, witness)
+	})
 }
 
 // A missing attachment, or a store whose base does not exist, is a no-op.
@@ -584,8 +666,11 @@ func TestLocalDiskAttachmentStore_DeleteMissingIsNoOp(t *testing.T) {
 func TestLocalDiskAttachmentStore_DeleteSymlinkNotFollowed(t *testing.T) {
 	t.Run("leaf", func(t *testing.T) {
 		store, base, outside, witness := newDeleteFixture(t)
-		require.NoError(t, os.Symlink(outside, filepath.Join(base, "proj-1", "leaf-link")))
-		_ = store.Delete(context.Background(), "proj-1", "leaf-link")
+		linkPath := filepath.Join(base, "proj-1", "leaf-link")
+		require.NoError(t, os.Symlink(outside, linkPath))
+		require.NoError(t, store.Delete(context.Background(), "proj-1", "leaf-link"))
+		_, err := os.Lstat(linkPath)
+		require.ErrorIs(t, err, os.ErrNotExist, "the leaf symlink itself must be removed")
 		requireSurvives(t, store, outside, witness)
 	})
 	t.Run("project dir", func(t *testing.T) {

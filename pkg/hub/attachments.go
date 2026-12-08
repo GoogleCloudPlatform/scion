@@ -346,8 +346,17 @@ func (s *LocalDiskAttachmentStore) Save(_ context.Context, projectID, filename s
 	id := uuid.New().String()
 	now := time.Now().UTC()
 
+	rel, err := storeRelDir(projectID, id)
+	if err != nil {
+		return AttachmentMeta{}, fmt.Errorf("attachment store: %w", err)
+	}
+	if err := validStagingComponent(filename); err != nil {
+		return AttachmentMeta{}, fmt.Errorf("attachment store: attachment filename: %w", err)
+	}
+
 	// Build storage path: <baseDir>/<projectID>/<uuid>/<filename>
-	dir := filepath.Join(s.baseDir, projectID, id)
+	// (or <baseDir>/<uuid>/<filename> for an upload with no project).
+	dir := filepath.Join(s.baseDir, rel)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return AttachmentMeta{}, fmt.Errorf("attachment store: create dir: %w", err)
 	}
