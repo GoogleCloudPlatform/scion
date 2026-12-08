@@ -3660,7 +3660,7 @@ type Server struct {
 	// GE Google credential exchange service (nil = exchange disabled).
 	geExchangeService *GEExchangeService
 	// GE exchange endpoint rate limiter (per-client-IP token bucket).
-	geExchangeRateLimiter *geExchangeRateLimiter
+	geExchangeRateLimiter *ipRateLimiter
 	// GE exchange outcome counter (the ge_exchange.requests
 	// logical counter). nil disables recording; see handleGEGoogleExchange
 	// and SetGEExchangeMetrics.

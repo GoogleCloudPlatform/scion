@@ -14,12 +14,6 @@
 
 package hub
 
-import (
-	"context"
-	"net"
-	"net/http"
-)
-
 // ---------------------------------------------------------------------------
 // GitHub App setup callback rate limiter — per-client-IP token bucket
 // guarding GET /github-app/setup (handlers_github_app_webhook.go).
@@ -27,8 +21,8 @@ import (
 // Because GET /github-app/setup is a public pre-auth browser redirect that
 // triggers outbound GitHub App API calls and a project scan, an unthrottled
 // caller could amplify traffic into GitHub App quota and hub store load.
-// Reuses geExchangeRateLimiter's bounded bucket map and trustedClientIP's
-// trusted-proxy IP extraction (client_ip.go), matching externalBearerRateLimiter.
+// Configured on top of requestIPRateLimiter (ip_ratelimit.go) and
+// trustedClientIP (client_ip.go).
 // ---------------------------------------------------------------------------
 
 const (
@@ -43,32 +37,10 @@ const (
 
 // githubAppSetupRateLimiter is a per-client-IP token bucket rate limiter for
 // GET /github-app/setup.
-type githubAppSetupRateLimiter struct {
-	buckets     *geExchangeRateLimiter
-	trustedNets []*net.IPNet
-}
+type githubAppSetupRateLimiter = requestIPRateLimiter
 
 // newGitHubAppSetupRateLimiter creates a rate limiter with the default budget
 // (5 req/min, burst 3 per IP). trustedProxies is parsed once at construction.
 func newGitHubAppSetupRateLimiter(trustedProxies []string) *githubAppSetupRateLimiter {
-	l := newGEExchangeRateLimiter()
-	l.rate = githubAppSetupRatePerSecond
-	l.burst = githubAppSetupBurst
-	return &githubAppSetupRateLimiter{
-		buckets:     l,
-		trustedNets: parseTrustedProxies(trustedProxies),
-	}
-}
-
-// Allow reports whether r's client IP is within budget. retryAfterSeconds is
-// meaningful only when allowed is false.
-func (l *githubAppSetupRateLimiter) Allow(r *http.Request) (allowed bool, retryAfterSeconds int) {
-	clientIP := trustedClientIP(r, l.trustedNets)
-	return l.buckets.Allow(clientIP)
-}
-
-// StartCleanup runs the background goroutine that evicts stale per-IP
-// buckets, exiting when ctx is cancelled.
-func (l *githubAppSetupRateLimiter) StartCleanup(ctx context.Context) {
-	l.buckets.StartCleanup(ctx)
+	return newRequestIPRateLimiter(githubAppSetupRatePerSecond, githubAppSetupBurst, trustedProxies)
 }
