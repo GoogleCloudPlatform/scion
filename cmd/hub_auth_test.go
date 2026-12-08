@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,27 +287,29 @@ func TestStoreTokenAndPrintResult_WritesToOut(t *testing.T) {
 }
 
 func TestFetchHubCallbackBranding(t *testing.T) {
-	t.Run("fetches branded settings and resolves relative brand logo URL", func(t *testing.T) {
+	t.Run("fetches branded settings and resolves Hub-origin logo URLs", func(t *testing.T) {
+		var srvURL string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/api/v1/settings/public" {
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{
+			_, _ = fmt.Fprintf(w, `{
 				"branding": {
 					"name": "Acme Cloud",
 					"attribution": "shown",
 					"corners": "square",
 					"fontSans": "ibm-plex-sans",
 					"logoLight": "/brand/logo-light?v=12345678",
-					"logoDark": "https://cdn.example.com/dark.svg",
+					"logoDark": "%s/brand/logo-dark?v=87654321",
 					"light": {"bg": "#fafaf9", "surface": "#ffffff", "text": "#292524", "text_muted": "#78716c", "border": "#e7e5e4", "primary": "#0f766e"},
 					"dark": {"bg": "#0c0a09", "surface": "#1c1917", "text": "#f5f5f4", "text_muted": "#a8a29e", "border": "#44403c", "primary": "#2dd4bf"}
 				}
-			}`))
+			}`, srvURL)
 		}))
 		defer srv.Close()
+		srvURL = srv.URL
 
 		got := fetchHubCallbackBranding(context.Background(), srv.URL)
 		require.NotNil(t, got)
@@ -314,9 +318,130 @@ func TestFetchHubCallbackBranding(t *testing.T) {
 		assert.Equal(t, "square", got.Corners)
 		assert.Equal(t, "ibm-plex-sans", got.FontSans)
 		assert.Equal(t, srv.URL+"/brand/logo-light?v=12345678", got.LogoLight)
-		assert.Equal(t, "https://cdn.example.com/dark.svg", got.LogoDark)
+		assert.Equal(t, srv.URL+"/brand/logo-dark?v=87654321", got.LogoDark)
 		assert.Equal(t, "#0f766e", got.Light.Accent)
 		assert.Equal(t, "#2dd4bf", got.Dark.Accent)
+	})
+
+	t.Run("strips cross-origin logo URLs while preserving Hub branding", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"branding": {
+					"name": "Acme Cloud",
+					"logoLight": "https://cdn.example.com/light.svg",
+					"logoDark": "//evil.example.com/dark.svg"
+				}
+			}`))
+		}))
+		defer srv.Close()
+
+		got := fetchHubCallbackBranding(context.Background(), srv.URL)
+		require.NotNil(t, got)
+		assert.Equal(t, "Acme Cloud", got.Name)
+		assert.Empty(t, got.LogoLight)
+		assert.Empty(t, got.LogoDark)
+	})
+
+	t.Run("follows a single same-origin redirect and refuses a second redirect", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/settings/public":
+				http.Redirect(w, r, "/v2/settings/public", http.StatusFound)
+			case "/v2/settings/public":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"branding": {"name": "Redirected Acme", "logoLight": "/brand/logo.svg"}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		got := fetchHubCallbackBranding(context.Background(), srv.URL)
+		require.NotNil(t, got)
+		assert.Equal(t, "Redirected Acme", got.Name)
+		assert.Equal(t, srv.URL+"/brand/logo.svg", got.LogoLight)
+
+		twoHopSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/settings/public":
+				http.Redirect(w, r, "/hop1", http.StatusFound)
+			case "/hop1":
+				http.Redirect(w, r, "/hop2", http.StatusFound)
+			case "/hop2":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"branding": {"name": "Too Many Hops"}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer twoHopSrv.Close()
+
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), twoHopSrv.URL))
+	})
+
+	t.Run("refuses cross-origin redirects and falls back to nil", func(t *testing.T) {
+		var externalHits atomic.Int32
+		externalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			externalHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"branding": {"name": "Evil Hub"}}`))
+		}))
+		defer externalSrv.Close()
+
+		// Different port on the same loopback host is cross-origin.
+		portRedirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, externalSrv.URL+"/api/v1/settings/public", http.StatusFound)
+		}))
+		defer portRedirectSrv.Close()
+
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), portRedirectSrv.URL))
+		assert.Zero(t, externalHits.Load(), "cross-origin redirect target must not be contacted")
+
+		// Different host (127.0.0.1 -> localhost on same port) is cross-origin.
+		var hostTargetHits atomic.Int32
+		var hostRedirectSrv *httptest.Server
+		hostRedirectSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/target" {
+				hostTargetHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"branding": {"name": "Host Mismatch"}}`))
+				return
+			}
+			u, err := url.Parse(hostRedirectSrv.URL)
+			require.NoError(t, err)
+			http.Redirect(w, r, fmt.Sprintf("http://localhost:%s/target", u.Port()), http.StatusFound)
+		}))
+		defer hostRedirectSrv.Close()
+
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), hostRedirectSrv.URL))
+		assert.Zero(t, hostTargetHits.Load(), "cross-host redirect target must not be contacted")
+
+		// Scheme change (http -> https) is cross-origin.
+		var schemeRedirectSrv *httptest.Server
+		schemeRedirectSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u, err := url.Parse(schemeRedirectSrv.URL)
+			require.NoError(t, err)
+			http.Redirect(w, r, fmt.Sprintf("https://%s/api/v1/settings/public", u.Host), http.StatusMovedPermanently)
+		}))
+		defer schemeRedirectSrv.Close()
+
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), schemeRedirectSrv.URL))
+
+		// Non-HTTP scheme redirect is refused.
+		fileRedirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "file:///etc/passwd")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer fileRedirectSrv.Close()
+
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), fileRedirectSrv.URL))
+	})
+
+	t.Run("returns nil for invalid or non-HTTP hub URLs", func(t *testing.T) {
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), ""))
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), "ftp://hub.example.com"))
+		assert.Nil(t, fetchHubCallbackBranding(context.Background(), "://bad-url"))
 	})
 
 	t.Run("returns nil when branding is omitted or server errors", func(t *testing.T) {
@@ -347,4 +472,64 @@ func TestFetchHubCallbackBranding(t *testing.T) {
 		defer cancel()
 		assert.Nil(t, fetchHubCallbackBranding(ctx, slowSrv.URL))
 	})
+}
+
+func TestCallbackOriginAndLogoResolution(t *testing.T) {
+	hubURL, err := url.Parse("https://hub.example.com")
+	require.NoError(t, err)
+	hubOrigin, ok := callbackOriginOf(hubURL)
+	require.True(t, ok)
+
+	originCases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "exact match", raw: "https://hub.example.com/api/v1/settings/public", want: true},
+		{name: "explicit default https port", raw: "https://hub.example.com:443/v2", want: true},
+		{name: "case-insensitive scheme and host", raw: "HTTPS://HUB.EXAMPLE.COM:443/v2", want: true},
+		{name: "scheme downgrade", raw: "http://hub.example.com/v2", want: false},
+		{name: "http on port 443", raw: "http://hub.example.com:443/v2", want: false},
+		{name: "different port", raw: "https://hub.example.com:8443/v2", want: false},
+		{name: "different host", raw: "https://evil.example.com/v2", want: false},
+		{name: "userinfo rejected", raw: "https://user@hub.example.com/v2", want: false},
+		{name: "non-http scheme", raw: "ftp://hub.example.com/v2", want: false},
+	}
+	for _, tc := range originCases {
+		t.Run("origin/"+tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.raw)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, sameCallbackOrigin(u, hubOrigin))
+		})
+	}
+
+	httpURL, err := url.Parse("http://[::1]")
+	require.NoError(t, err)
+	httpOrigin, ok := callbackOriginOf(httpURL)
+	require.True(t, ok)
+	uIPv6Default, err := url.Parse("http://[::1]:80/brand/logo.svg")
+	require.NoError(t, err)
+	assert.True(t, sameCallbackOrigin(uIPv6Default, httpOrigin))
+
+	logoCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty", raw: "", want: ""},
+		{name: "relative path", raw: "/brand/logo.svg?v=1", want: "https://hub.example.com/brand/logo.svg?v=1"},
+		{name: "same-origin absolute", raw: "https://hub.example.com/brand/logo.svg", want: "https://hub.example.com/brand/logo.svg"},
+		{name: "same-origin explicit default port", raw: "https://hub.example.com:443/brand/logo.svg", want: "https://hub.example.com:443/brand/logo.svg"},
+		{name: "cross-origin host", raw: "https://cdn.example.com/logo.svg", want: ""},
+		{name: "cross-origin port", raw: "https://hub.example.com:8443/logo.svg", want: ""},
+		{name: "scheme downgrade", raw: "http://hub.example.com/logo.svg", want: ""},
+		{name: "protocol-relative", raw: "//cdn.example.com/logo.svg", want: ""},
+		{name: "userinfo", raw: "https://user@hub.example.com/logo.svg", want: ""},
+		{name: "data URI", raw: "data:image/svg+xml;base64,PHN2Zz4=", want: ""},
+	}
+	for _, tc := range logoCases {
+		t.Run("logo/"+tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, resolveCallbackLogoURL("https://hub.example.com", hubOrigin, tc.raw))
+		})
+	}
 }
