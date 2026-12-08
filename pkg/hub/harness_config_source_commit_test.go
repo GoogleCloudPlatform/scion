@@ -194,7 +194,7 @@ func TestHarnessConfigSourceCommit_WriterMatrix(t *testing.T) {
 
 		rs := srv.harnessConfigStore("claude")
 		rs.setSourceCommit(commit1)
-		_, err := rs.Bootstrap(ctx, name, dir, store.HarnessConfigScopeGlobal, "", sourceURL, false)
+		_, _, err := rs.Bootstrap(ctx, name, dir, store.HarnessConfigScopeGlobal, "", sourceURL, false)
 		require.NoError(t, err)
 
 		hc, err := s.GetHarnessConfigBySlug(ctx, name, store.HarnessConfigScopeGlobal, "")
@@ -210,7 +210,7 @@ func TestHarnessConfigSourceCommit_WriterMatrix(t *testing.T) {
 
 		rs := srv.harnessConfigStore("claude")
 		rs.setSourceCommit(commit2)
-		changed, err := rs.Bootstrap(ctx, hc.Name, dir, store.HarnessConfigScopeGlobal, "", sourceURL, false)
+		changed, _, err := rs.Bootstrap(ctx, hc.Name, dir, store.HarnessConfigScopeGlobal, "", sourceURL, false)
 		require.NoError(t, err)
 		assert.True(t, changed)
 
@@ -250,7 +250,7 @@ func TestHarnessConfigSourceCommit_WriterMatrix(t *testing.T) {
 		fault.Arm()
 		rs := srv.harnessConfigStore("claude")
 		rs.setSourceCommit(commit2)
-		_, err := rs.Bootstrap(ctx, hc.Name, dir, store.HarnessConfigScopeGlobal, "", sourceURL, false)
+		_, _, err := rs.Bootstrap(ctx, hc.Name, dir, store.HarnessConfigScopeGlobal, "", sourceURL, false)
 		require.NoError(t, err)
 
 		got, err := s.GetHarnessConfig(ctx, hc.ID)
@@ -357,7 +357,7 @@ func TestHarnessConfigSourceCommit_WriterMatrix(t *testing.T) {
 		srv, s, _ := testTemplateBootstrapServer(t)
 		hc, dir := seedFromGitHub(t, srv, s, "hc-non-gh")
 
-		_, err := srv.harnessConfigStore("claude").Bootstrap(ctx, hc.Name, dir, store.HarnessConfigScopeGlobal, "", "", true)
+		_, _, err := srv.harnessConfigStore("claude").Bootstrap(ctx, hc.Name, dir, store.HarnessConfigScopeGlobal, "", "", true)
 		require.NoError(t, err)
 
 		got, err := s.GetHarnessConfig(ctx, hc.ID)

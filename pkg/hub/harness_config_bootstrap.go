@@ -65,6 +65,13 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 	}
 	const kind = storage.ResourceKindHarnessConfig
 
+	importHashes, hashLoadErr := s.loadBootstrapImportHashes(ctx)
+	if hashLoadErr != nil {
+		s.resourceLog.Warn("harness config bootstrap: cannot load last-import hashes; overwrite warnings will be conservative",
+			"error", hashLoadErr)
+		importHashes = newFailClosedBootstrapImportHashes()
+	}
+
 	imported, updated := 0, 0
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -103,11 +110,13 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 					"config", name)
 				continue
 			}
-			if err := s.bootstrapSingleHarnessConfig(ctx, name, dirPath, hcDir, store.HarnessConfigScopeGlobal, ""); err != nil {
+			importedHash, err := s.bootstrapSingleHarnessConfig(ctx, name, dirPath, hcDir, store.HarnessConfigScopeGlobal, "")
+			if err != nil {
 				s.resourceLog.Warn("harness config bootstrap: failed to import config, skipping",
 					"config", name, "error", err)
 				continue
 			}
+			importHashes.Set(kind, slug, importedHash)
 			if builtin {
 				ledger.Mark(kind, slug)
 			}
@@ -119,23 +128,30 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 				ledger.Mark(kind, slug)
 			}
 			oldHash := existing.ContentHash
-			changed, err := s.syncExistingHarnessConfig(ctx, existing, dirPath, hcDir, false)
+			changed, newHash, err := s.syncExistingHarnessConfig(ctx, existing, dirPath, hcDir, false)
 			if err != nil {
 				s.resourceLog.Warn("harness config bootstrap: failed to sync config, skipping",
 					"config", name, "error", err)
 				continue
 			}
+			lastImportHash, hasMarker := importHashes.Get(kind, slug)
 			if changed {
 				updated++
-				warnBootstrapOverwrite(s.resourceLog, "harness-config", name, existing.ID, dirPath, oldHash,
-					s.currentHarnessConfigHash(ctx, existing.ID))
+				if newHash != oldHash && shouldWarnBootstrapOverwrite(oldHash, lastImportHash, hasMarker) {
+					warnBootstrapOverwrite(s.resourceLog, "harness-config", name, existing.ID, dirPath, oldHash, newHash, lastImportHash)
+				}
 			}
+			importHashes.Set(kind, slug, newHash)
 		}
 	}
 
 	if imported > 0 || updated > 0 {
 		s.resourceLog.Info("harness config bootstrap: sync complete",
 			"imported", imported, "updated", updated)
+	}
+
+	if err := s.saveBootstrapImportHashes(ctx, importHashes); err != nil {
+		s.resourceLog.Warn("harness config bootstrap: failed to save last-import hashes", "error", err)
 	}
 
 	if loadErr != nil {
@@ -146,9 +162,9 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 
 // bootstrapSingleHarnessConfig imports one local harness config directory into
 // the Hub's database and storage backend through the shared ResourceStore.
-func (s *Server) bootstrapSingleHarnessConfig(ctx context.Context, name, dirPath string, hcDir *config.HarnessConfigDir, scope, scopeID string) error {
-	_, err := s.harnessConfigStore(hcDir.Config.Harness).Bootstrap(ctx, name, dirPath, scope, scopeID, "", false)
-	return err
+func (s *Server) bootstrapSingleHarnessConfig(ctx context.Context, name, dirPath string, hcDir *config.HarnessConfigDir, scope, scopeID string) (string, error) {
+	_, hash, err := s.harnessConfigStore(hcDir.Config.Harness).Bootstrap(ctx, name, dirPath, scope, scopeID, "", false)
+	return hash, err
 }
 
 // isHarnessConfigDir reports whether dir looks like a harness-config directory,
@@ -162,59 +178,29 @@ func isHarnessConfigDir(dir string) bool {
 }
 
 // syncExistingHarnessConfig re-syncs a local harness config directory through
-// the shared ResourceStore. Returns true if the stored content changed. When
-// force is true the config is re-uploaded and storage reconciled even if the
-// content hash is unchanged (used by direct imports).
-func (s *Server) syncExistingHarnessConfig(ctx context.Context, existing *store.HarnessConfig, dirPath string, hcDir *config.HarnessConfigDir, force bool) (bool, error) {
+// the shared ResourceStore. Returns whether the stored content changed and the
+// resulting content hash. When force is true the config is re-uploaded and
+// storage reconciled even if the content hash is unchanged (used by direct
+// imports).
+func (s *Server) syncExistingHarnessConfig(ctx context.Context, existing *store.HarnessConfig, dirPath string, hcDir *config.HarnessConfigDir, force bool) (bool, string, error) {
 	return s.harnessConfigStore(hcDir.Config.Harness).Bootstrap(ctx, existing.Name, dirPath, existing.Scope, existing.ScopeID, "", force)
 }
 
 // warnBootstrapOverwrite reports that the workstation (non-hosted) startup
 // bootstrap replaced an existing hub record's content with the local
-// ~/.scion copy (ptone/scion#611, workstation-mode overwrite). Any edit made
-// through the hub (web UI, API) since the last import is lost at that point.
-//
-// The message states only what is known. Most overwrites are benign — e.g.
-// a binary upgrade that changed a bundled default, which
-// UpdateDefaultTemplates re-materializes on disk at every workstation start
-// — and the hub cannot currently tell those apart from a lost hub-side edit:
-// harness-config edit handlers do not set UpdatedBy; template edit handlers
-// do, but this bootstrap never clears it, so a set UpdatedBy means "edited
-// at some point", not "edited since the last import"; Updated is bumped by
-// every write (including this bootstrap, storage repair and image-status
-// checks); and nothing records the hash the last import wrote.
-// Distinguishing them needs that marker persisted on the record
-// (ResourceStore/schema work, out of scope here). Until then this stays at
-// WARN because the destructive case is silent otherwise.
+// ~/.scion copy (ptone/scion#611, workstation-mode overwrite) when the hub
+// record's pre-sync content hash did not match the last-import hash marker
+// (ptone/scion#3131) — either because the resource was edited on the hub
+// since the last import, or because no marker existed yet (existing install).
 //
 // logger is the caller's subsystem logger (resourceLog for harness-configs,
 // templateLog for templates) so the WARN lands next to that bootstrap's
 // other log lines.
-func warnBootstrapOverwrite(logger *slog.Logger, kind, name, id, dir, oldHash, newHash string) {
+func warnBootstrapOverwrite(logger *slog.Logger, kind, name, id, dir, oldHash, newHash, lastImportHash string) {
 	logger.Warn("workstation bootstrap: hub record replaced from local disk copy; "+
 		"any hub-side edits made since the last import are lost",
 		"kind", kind, "name", name, "id", id, "dir", dir,
-		"oldHash", oldHash, "newHash", newHash)
-}
-
-// currentHarnessConfigHash re-reads a harness-config's stored content hash
-// (for logging); returns "" when it cannot be read.
-func (s *Server) currentHarnessConfigHash(ctx context.Context, id string) string {
-	hc, err := s.store.GetHarnessConfig(ctx, id)
-	if err != nil || hc == nil {
-		return ""
-	}
-	return hc.ContentHash
-}
-
-// currentTemplateHash re-reads a template's stored content hash (for
-// logging); returns "" when it cannot be read.
-func (s *Server) currentTemplateHash(ctx context.Context, id string) string {
-	t, err := s.store.GetTemplate(ctx, id)
-	if err != nil || t == nil {
-		return ""
-	}
-	return t.ContentHash
+		"oldHash", oldHash, "newHash", newHash, "lastImportHash", lastImportHash)
 }
 
 // countHarnessConfigDirs returns how many subdirectories of dir are

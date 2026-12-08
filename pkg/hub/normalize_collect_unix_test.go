@@ -74,7 +74,7 @@ func TestBootstrap_NormalizeAndCollectThroughOneRoot(t *testing.T) {
 		"cfg/config.yaml": "harness: claude\n",
 	}), "cfg")
 	moved := replaceDirDuringNormalize(t)
-	_, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "cfg", dir, store.HarnessConfigScopeGlobal, "", "", false)
+	_, _, err := srv.harnessConfigStore("claude").Bootstrap(context.Background(), "cfg", dir, store.HarnessConfigScopeGlobal, "", "", false)
 	if *moved == "" {
 		t.Fatal("the normalization hook did not run (Bootstrap did not normalize through transfer.NormalizeRoot)")
 	}

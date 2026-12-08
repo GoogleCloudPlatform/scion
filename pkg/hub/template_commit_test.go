@@ -132,7 +132,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 			name: "import (forced resource import)",
 			run: func(t *testing.T, srv *Server, s store.Store) string {
 				dir := writeTemplateDir(t, t.TempDir(), "tpl-import", map[string]string{"scion-agent.yaml": commitCfgBoth})
-				if _, err := srv.templateStore().Bootstrap(ctx, "tpl-import", dir, store.TemplateScopeGlobal, "", "https://example.com/src", true); err != nil {
+				if _, _, err := srv.templateStore().Bootstrap(ctx, "tpl-import", dir, store.TemplateScopeGlobal, "", "https://example.com/src", true); err != nil {
 					t.Fatal(err)
 				}
 				got, err := s.GetTemplateBySlug(ctx, "tpl-import", store.TemplateScopeGlobal, "")
@@ -162,7 +162,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 			run: func(t *testing.T, srv *Server, s store.Store) string {
 				tmpl := seedCommittedTemplate(t, srv, "tpl-sync", store.TemplateScopeGlobal, "", oldFiles)
 				dir := writeTemplateDir(t, t.TempDir(), "tpl-sync", map[string]string{"scion-agent.yaml": commitCfgBoth})
-				if _, err := srv.syncExistingTemplate(ctx, tmpl, dir, false); err != nil {
+				if _, _, err := srv.syncExistingTemplate(ctx, tmpl, dir, false); err != nil {
 					t.Fatal(err)
 				}
 				return tmpl.ID
@@ -172,7 +172,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 			name: "bootstrap (unchanged content re-derives stale row)",
 			run: func(t *testing.T, srv *Server, s store.Store) string {
 				dir := writeTemplateDir(t, t.TempDir(), "tpl-hashmatch", map[string]string{"scion-agent.yaml": commitCfgBoth})
-				if _, err := srv.templateStore().Bootstrap(ctx, "tpl-hashmatch", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+				if _, _, err := srv.templateStore().Bootstrap(ctx, "tpl-hashmatch", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 					t.Fatal(err)
 				}
 				got, err := s.GetTemplateBySlug(ctx, "tpl-hashmatch", store.TemplateScopeGlobal, "")
@@ -180,7 +180,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 					t.Fatal(err)
 				}
 				corruptDerivedFields(t, s, got.ID)
-				if _, err := srv.templateStore().Bootstrap(ctx, "tpl-hashmatch", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+				if _, _, err := srv.templateStore().Bootstrap(ctx, "tpl-hashmatch", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 					t.Fatal(err)
 				}
 				return got.ID
@@ -192,7 +192,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 			name: "bootstrap (legacy row without storage path, unchanged content)",
 			run: func(t *testing.T, srv *Server, s store.Store) string {
 				dir := writeTemplateDir(t, t.TempDir(), "tpl-legacy", map[string]string{"scion-agent.yaml": commitCfgBoth})
-				if _, err := srv.templateStore().Bootstrap(ctx, "tpl-legacy", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+				if _, _, err := srv.templateStore().Bootstrap(ctx, "tpl-legacy", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 					t.Fatal(err)
 				}
 				got, err := s.GetTemplateBySlug(ctx, "tpl-legacy", store.TemplateScopeGlobal, "")
@@ -207,7 +207,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 				if err := setTemplateContentForTest(ctx, s, got); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := srv.templateStore().Bootstrap(ctx, "tpl-legacy", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+				if _, _, err := srv.templateStore().Bootstrap(ctx, "tpl-legacy", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 					t.Fatal(err)
 				}
 				after, err := s.GetTemplate(ctx, got.ID)
@@ -239,7 +239,7 @@ func TestTemplateCommit_RoutedPaths(t *testing.T) {
 			run: func(t *testing.T, srv *Server, s store.Store) string {
 				tmpl := seedCommittedTemplate(t, srv, "tpl-reimport", store.TemplateScopeGlobal, "", oldFiles)
 				dir := writeTemplateDir(t, t.TempDir(), "tpl-reimport", map[string]string{"scion-agent.yaml": commitCfgBoth})
-				if _, err := srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, "", true); err != nil {
+				if _, _, err := srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, "", true); err != nil {
 					t.Fatal(err)
 				}
 				return tmpl.ID
@@ -564,7 +564,7 @@ func TestTemplateCommit_UnusableBundledHarnessConfig(t *testing.T) {
 		srv, s := newCommitTestServer(t, newCommitTestStorage(t))
 		tmpl := seedCommittedTemplate(t, srv, "tpl-hc-reimport", store.TemplateScopeGlobal, "", seedFiles)
 		dir := writeTemplateDir(t, t.TempDir(), "tpl-hc-reimport", refusedFiles)
-		if _, err := srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, "", true); err == nil {
+		if _, _, err := srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, "", true); err == nil {
 			t.Fatal("reimport of a template bundling an unusable harness-config succeeded")
 		}
 		assertUnchanged(t, s, tmpl)
@@ -954,7 +954,7 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 		srv, s := newCommitTestServer(t, newCommitTestStorage(t))
 		origURL := "https://github.com/acme/repo/tree/main/templates/tpl-reimp-val"
 		seedDir := writeTemplateDir(t, t.TempDir(), "tpl-reimp-val", map[string]string{"scion-agent.yaml": commitCfgOld})
-		if _, err := srv.templateStore().Bootstrap(ctx, "tpl-reimp-val", seedDir, store.TemplateScopeGlobal, "", origURL, true); err != nil {
+		if _, _, err := srv.templateStore().Bootstrap(ctx, "tpl-reimp-val", seedDir, store.TemplateScopeGlobal, "", origURL, true); err != nil {
 			t.Fatal(err)
 		}
 		tmpl, err := s.GetTemplateBySlug(ctx, "tpl-reimp-val", store.TemplateScopeGlobal, "")
@@ -967,7 +967,7 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 		setTemplateValidationExperiment(t, srv, true)
 
 		dir := writeTemplateDir(t, t.TempDir(), "tpl-reimp-val", map[string]string{"scion-agent.yaml": invalidDurationYAML})
-		_, err = srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, "https://github.com/acme/other/tree/main/t", true)
+		_, _, err = srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, "https://github.com/acme/other/tree/main/t", true)
 		if err == nil {
 			t.Fatal("expected reimport of invalid agent config to fail when flag is on")
 		}
@@ -1053,7 +1053,7 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 		})
 		// Seed while flag is off.
 		setTemplateValidationExperiment(t, srv, false)
-		if _, err := srv.templateStore().Bootstrap(ctx, "unchanged-bad", dir, store.TemplateScopeGlobal, "", "https://github.com/acme/repo/tree/main/templates/unchanged-bad", true); err != nil {
+		if _, _, err := srv.templateStore().Bootstrap(ctx, "unchanged-bad", dir, store.TemplateScopeGlobal, "", "https://github.com/acme/repo/tree/main/templates/unchanged-bad", true); err != nil {
 			t.Fatalf("seed bootstrap failed: %v", err)
 		}
 		tmpl, err := s.GetTemplateBySlug(ctx, "unchanged-bad", store.TemplateScopeGlobal, "")
@@ -1065,12 +1065,12 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 		setTemplateValidationExperiment(t, srv, true)
 
 		// 1. Workstation/hub-start bootstrap (force=false, hash match).
-		if _, err := srv.templateStore().Bootstrap(ctx, "unchanged-bad", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+		if _, _, err := srv.templateStore().Bootstrap(ctx, "unchanged-bad", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 			t.Fatalf("Bootstrap(force=false) on unchanged stored invalid template refused: %v", err)
 		}
 
 		// 2. Identical reimport via targetTemplateStore (force=true).
-		if _, err := srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, tmpl.SourceURL, true); err != nil {
+		if _, _, err := srv.targetTemplateStore(tmpl.ID).Bootstrap(ctx, tmpl.Name, dir, tmpl.Scope, tmpl.ScopeID, tmpl.SourceURL, true); err != nil {
 			t.Fatalf("targetTemplateStore Bootstrap(force=true) on unchanged stored invalid template refused: %v", err)
 		}
 
@@ -1079,7 +1079,7 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 			"scion-agent.yaml": invalidDurationYAML,
 			"README.md":        "v2",
 		})
-		if _, err := srv.templateStore().Bootstrap(ctx, "unchanged-bad", dirEditedOther, store.TemplateScopeGlobal, "", "", true); err != nil {
+		if _, _, err := srv.templateStore().Bootstrap(ctx, "unchanged-bad", dirEditedOther, store.TemplateScopeGlobal, "", "", true); err != nil {
 			t.Fatalf("Bootstrap(force=true) with unchanged agent config refused: %v", err)
 		}
 
@@ -1178,7 +1178,7 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 				dir := writeTemplateDir(t, t.TempDir(), "oversized-boot", map[string]string{
 					"scion-agent.yaml": oversizedYAML,
 				})
-				_, err := srv.templateStore().Bootstrap(ctx, "oversized-boot", dir, store.TemplateScopeGlobal, "", "", false)
+				_, _, err := srv.templateStore().Bootstrap(ctx, "oversized-boot", dir, store.TemplateScopeGlobal, "", "", false)
 				if on {
 					var iac *invalidAgentConfigError
 					if !errors.As(err, &iac) {

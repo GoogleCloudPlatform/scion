@@ -555,7 +555,7 @@ func (s *Server) importResourceDirs(ctx context.Context, dirs []resourceDir, ski
 					rstore.setCreateOnly(scope, scopeID)
 				}
 				rstore.setSourceCommit(rd.sourceCommit)
-				_, err = rstore.Bootstrap(ctx, rd.name, rd.path, scope, scopeID, rd.sourceURL, true)
+				_, _, err = rstore.Bootstrap(ctx, rd.name, rd.path, scope, scopeID, rd.sourceURL, true)
 			}
 			done := int(completed.Add(1))
 			if err != nil {

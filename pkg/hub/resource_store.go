@@ -396,14 +396,15 @@ func (rs *ResourceStore) checkWithin(got os.FileInfo, dir string) error {
 // Bootstrap imports a new resource directory or syncs an existing one into the
 // storage backend + DB. When force is true it always re-uploads; when false
 // it short-circuits if the aggregate content hash already matches what is
-// stored. Returns whether the stored content changed.
-func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeID, sourceURL string, force bool) (bool, error) {
+// stored. Returns whether the stored content changed and the resulting
+// content hash of the resource.
+func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeID, sourceURL string, force bool) (bool, string, error) {
 	srv := rs.srv
 	p := rs.pers
 	kind := p.Kind()
 	stor := srv.GetStorage()
 	if stor == nil {
-		return false, fmt.Errorf("storage backend is not configured")
+		return false, "", fmt.Errorf("storage backend is not configured")
 	}
 
 	var cd *collectedDir
@@ -414,18 +415,18 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 		// tree before collecting it.
 		got, err := os.Lstat(dir)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		if err := rs.checkWithin(got, dir); err != nil {
-			return false, err
+			return false, "", err
 		}
 		if cd, err = rs.collectFiles(dir); err != nil {
-			return false, err
+			return false, "", err
 		}
 	} else {
 		var err error
 		if cd, err = rs.normalizeAndCollect(dir); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	defer func() { _ = cd.root.Close() }()
@@ -434,18 +435,18 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 	slug := api.Slugify(name)
 	existing, err := p.GetBySlug(ctx, slug, scope, scopeID)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	if err := refuseIfAppManaged(existing); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	// Pre-upload content check: runs after GetBySlug so templatePersistence
 	// sees the existing row's manifest (change-only validation per D1/D3) and
 	// before Create/upload so a refusal writes nothing.
 	if err := rs.checkDir(ctx, name, cd); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	if existing == nil {
@@ -466,36 +467,40 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 			SourceCommit:  rs.sourceCommit,
 		}
 		if err := p.Create(ctx, rec, cd); err != nil {
-			return false, err
+			return false, "", err
 		}
 
 		uploaded, _, err := rs.uploadFiles(ctx, stor, root, rec.StoragePath, files)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		rec.Files = uploaded
 		rec.ContentHash = rs.srv.computeContentHash(uploaded)
 		rec.Status = resourceStatusActive
 		if err := p.Update(ctx, rec, cd); err != nil {
-			return false, err
+			return false, "", err
 		}
 
 		srv.resourceLog.Info(p.Label()+": imported resource",
 			"name", name, "files", len(uploaded), "harness", rec.Harness)
 		p.PostFinalize(ctx, rec, cd)
-		return true, nil
+		return true, rec.ContentHash, nil
 	}
 
 	// Existing resource — refuse under createOnly (agent template import).
 	if rs.createOnly {
-		return false, errors.New("template exists; agents can only create new templates")
+		return false, "", errors.New("template exists; agents can only create new templates")
 	}
 
 	// Existing resource — short-circuit on unchanged content unless forced.
 	if !force {
 		if rs.srv.computeContentHash(toResourceFiles(files)) == existing.ContentHash {
 			existing.SourceCommit = rs.sourceCommit
-			return p.OnHashMatch(ctx, existing, cd)
+			changed, err := p.OnHashMatch(ctx, existing, cd)
+			if err != nil {
+				return false, "", err
+			}
+			return changed, existing.ContentHash, nil
 		}
 	}
 
@@ -506,7 +511,7 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 
 	uploaded, _, err := rs.uploadFiles(ctx, stor, root, storagePath, files)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	newHash := rs.srv.computeContentHash(uploaded)
@@ -529,11 +534,11 @@ func (rs *ResourceStore) Bootstrap(ctx context.Context, name, dir, scope, scopeI
 	// Commit. Objects of files the manifest drops are removed by the blob
 	// garbage collector, not here.
 	if err := rs.commitUploaded(ctx, existing, cd); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	p.PostFinalize(ctx, existing, cd)
-	return changed, nil
+	return changed, newHash, nil
 }
 
 // --- Template persistence -------------------------------------------------

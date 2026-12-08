@@ -318,14 +318,14 @@ func TestTemplateBootstrap_RetriesConflictOnce(t *testing.T) {
 	ctx := context.Background()
 
 	dir := writeTemplateDir(t, t.TempDir(), "boot", map[string]string{"scion-agent.yaml": commitCfgOld})
-	if _, err := srv.templateStore().Bootstrap(ctx, "boot", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+	if _, _, err := srv.templateStore().Bootstrap(ctx, "boot", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 		t.Fatal(err)
 	}
 
 	next := map[string]string{"scion-agent.yaml": commitCfgBoth, "extra.md": "x"}
 	dir2 := writeTemplateDir(t, t.TempDir(), "boot", next)
 	inj.arm(1)
-	if _, err := srv.templateStore().Bootstrap(ctx, "boot", dir2, store.TemplateScopeGlobal, "", "", false); err != nil {
+	if _, _, err := srv.templateStore().Bootstrap(ctx, "boot", dir2, store.TemplateScopeGlobal, "", "", false); err != nil {
 		t.Fatalf("bootstrap with one conflict: %v", err)
 	}
 	if inj.injected.Load() != 1 {
@@ -342,7 +342,7 @@ func TestTemplateBootstrap_RetriesConflictOnce(t *testing.T) {
 
 	dir3 := writeTemplateDir(t, t.TempDir(), "boot", map[string]string{"scion-agent.yaml": commitCfgOld, "third.md": "3"})
 	inj.arm(2)
-	_, err = srv.templateStore().Bootstrap(ctx, "boot", dir3, store.TemplateScopeGlobal, "", "", false)
+	_, _, err = srv.templateStore().Bootstrap(ctx, "boot", dir3, store.TemplateScopeGlobal, "", "", false)
 	if !errors.Is(err, store.ErrTemplateConflict) {
 		t.Fatalf("bootstrap with two conflicts: err = %v, want store.ErrTemplateConflict", err)
 	}
@@ -430,13 +430,13 @@ func TestTemplateBootstrap_OnHashMatchConflict(t *testing.T) {
 		srv, s, inj := newConflictTestServer(t, stor)
 		ctx := context.Background()
 		dir := writeTemplateDir(t, t.TempDir(), "rederive", files)
-		if _, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+		if _, _, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 			t.Fatal(err)
 		}
 		stale := plantStaleDerivedFields(t, s, "rederive")
 
 		inj.arm(1)
-		changed, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false)
+		changed, _, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false)
 		if err != nil || changed {
 			t.Fatalf("Bootstrap = (%v, %v), want (false, nil)", changed, err)
 		}
@@ -463,14 +463,14 @@ func TestTemplateBootstrap_OnHashMatchConflict(t *testing.T) {
 		srv, s, inj := newConflictTestServer(t, stor)
 		ctx := context.Background()
 		dir := writeTemplateDir(t, t.TempDir(), "rederive", files)
-		if _, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
+		if _, _, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false); err != nil {
 			t.Fatal(err)
 		}
 		stale := plantStaleDerivedFields(t, s, "rederive")
 
 		inj.revertAfter = true
 		inj.arm(1)
-		changed, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false)
+		changed, _, err := srv.templateStore().Bootstrap(ctx, "rederive", dir, store.TemplateScopeGlobal, "", "", false)
 		if err != nil || changed {
 			t.Fatalf("Bootstrap = (%v, %v), want (false, nil)", changed, err)
 		}

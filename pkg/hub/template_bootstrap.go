@@ -66,6 +66,13 @@ func (s *Server) BootstrapTemplatesFromDir(ctx context.Context, templatesDir str
 	}
 	const kind = storage.ResourceKindTemplate
 
+	importHashes, hashLoadErr := s.loadBootstrapImportHashes(ctx)
+	if hashLoadErr != nil {
+		s.templateLog.Warn("template bootstrap: cannot load last-import hashes; overwrite warnings will be conservative",
+			"error", hashLoadErr)
+		importHashes = newFailClosedBootstrapImportHashes()
+	}
+
 	imported, updated := 0, 0
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -92,11 +99,13 @@ func (s *Server) BootstrapTemplatesFromDir(ctx context.Context, templatesDir str
 				continue
 			}
 			// New template — import it
-			if err := s.bootstrapSingleTemplate(ctx, name, templatePath, store.TemplateScopeGlobal, ""); err != nil {
+			_, importedHash, err := s.templateStore().Bootstrap(ctx, name, templatePath, store.TemplateScopeGlobal, "", "", false)
+			if err != nil {
 				s.templateLog.Warn("template bootstrap: failed to import template, skipping",
 					"template", name, "error", err)
 				continue
 			}
+			importHashes.Set(kind, slug, importedHash)
 			if builtin {
 				ledger.Mark(kind, slug)
 			}
@@ -109,23 +118,30 @@ func (s *Server) BootstrapTemplatesFromDir(ctx context.Context, templatesDir str
 			}
 			// Existing template — check if local files have changed
 			oldHash := existing.ContentHash
-			changed, err := s.syncExistingTemplate(ctx, existing, templatePath, false)
+			changed, newHash, err := s.syncExistingTemplate(ctx, existing, templatePath, false)
 			if err != nil {
 				s.templateLog.Warn("template bootstrap: failed to sync template, skipping",
 					"template", name, "error", err)
 				continue
 			}
+			lastImportHash, hasMarker := importHashes.Get(kind, slug)
 			if changed {
 				updated++
-				warnBootstrapOverwrite(s.templateLog, "template", name, existing.ID, templatePath, oldHash,
-					s.currentTemplateHash(ctx, existing.ID))
+				if newHash != oldHash && shouldWarnBootstrapOverwrite(oldHash, lastImportHash, hasMarker) {
+					warnBootstrapOverwrite(s.templateLog, "template", name, existing.ID, templatePath, oldHash, newHash, lastImportHash)
+				}
 			}
+			importHashes.Set(kind, slug, newHash)
 		}
 	}
 
 	if imported > 0 || updated > 0 {
 		s.templateLog.Info("template bootstrap: sync complete",
 			"imported", imported, "updated", updated)
+	}
+
+	if err := s.saveBootstrapImportHashes(ctx, importHashes); err != nil {
+		s.templateLog.Warn("template bootstrap: failed to save last-import hashes", "error", err)
 	}
 
 	if loadErr != nil {
@@ -140,15 +156,15 @@ func (s *Server) BootstrapTemplatesFromDir(ctx context.Context, templatesDir str
 // reconciles the storage backend by deleting any objects under the template's
 // storage prefix that are not in the new manifest. When force is false (e.g.
 // the periodic bootstrap-from-disk path on hub start), it short-circuits if
-// the aggregate content hash already matches what is stored. The bool return
-// reports whether the resulting ContentHash differed from what was previously
-// stored.
+// the aggregate content hash already matches what is stored. Returns whether
+// the resulting ContentHash differed from what was previously stored and the
+// resulting content hash.
 //
 // This now delegates to the shared ResourceStore (§7.3); the template-specific
 // behavior (the commit through commitTemplateFiles, re-derivation of an
 // unchanged template, bundled harness-config import) lives in
 // templatePersistence.
-func (s *Server) syncExistingTemplate(ctx context.Context, existing *store.Template, templatePath string, force bool) (bool, error) {
+func (s *Server) syncExistingTemplate(ctx context.Context, existing *store.Template, templatePath string, force bool) (bool, string, error) {
 	return s.templateStore().Bootstrap(ctx, existing.Name, templatePath, existing.Scope, existing.ScopeID, "", force)
 }
 
@@ -156,7 +172,7 @@ func (s *Server) syncExistingTemplate(ctx context.Context, existing *store.Templ
 // Hub's database and storage backend under the given scope and projectID.
 // For global templates pass store.TemplateScopeGlobal and "".
 func (s *Server) bootstrapSingleTemplate(ctx context.Context, name, templatePath, scope, projectID string) error {
-	_, err := s.templateStore().Bootstrap(ctx, name, templatePath, scope, projectID, "", false)
+	_, _, err := s.templateStore().Bootstrap(ctx, name, templatePath, scope, projectID, "", false)
 	return err
 }
 
@@ -241,7 +257,7 @@ func (s *Server) importTemplateHarnessConfigsWithOptions(ctx context.Context, cd
 		rs := s.harnessConfigStore(hcDirCfg.Config.Harness)
 		rs.within, rs.withinPath = cd, rel
 		if existing == nil {
-			if _, err := rs.Bootstrap(ctx, name, dirPath, hcScope, scopeID, "", false); err != nil {
+			if _, _, err := rs.Bootstrap(ctx, name, dirPath, hcScope, scopeID, "", false); err != nil {
 				s.templateLog.Warn("template harness-config import: failed to import, skipping",
 					"config", name, "error", err)
 				continue
@@ -249,7 +265,7 @@ func (s *Server) importTemplateHarnessConfigsWithOptions(ctx context.Context, cd
 			s.templateLog.Info("template harness-config import: imported config",
 				"config", name, "harness", hcDirCfg.Config.Harness, "scope", hcScope)
 		} else if !createOnly {
-			if _, err := rs.Bootstrap(ctx, existing.Name, dirPath, existing.Scope, existing.ScopeID, "", false); err != nil {
+			if _, _, err := rs.Bootstrap(ctx, existing.Name, dirPath, existing.Scope, existing.ScopeID, "", false); err != nil {
 				s.templateLog.Warn("template harness-config import: failed to sync, skipping",
 					"config", name, "error", err)
 			}
