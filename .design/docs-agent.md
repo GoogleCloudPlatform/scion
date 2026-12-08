@@ -199,7 +199,7 @@ The docs-agent serves an iframeable Q&A mini-chat interface at `/chat`, designed
 
 Follow the same pattern as `docs-site/deploy.sh` and `docs-site/cloudbuild.yaml`:
 
-- **Project:** `duet01` (or configurable)
+- **Project:** `<gcp-project>` (configurable via `PROJECT_ID`)
 - **Region:** `us-west1`
 - **Service name:** `scion-docs-agent`
 - **Image registry:** `${REGION}-docker.pkg.dev/${PROJECT_ID}/scion-images/docs-agent`

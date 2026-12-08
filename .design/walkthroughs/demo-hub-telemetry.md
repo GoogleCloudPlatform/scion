@@ -7,7 +7,7 @@ instance, covering both Hub-side telemetry (Cloud Logging, Cloud Trace) and
 agent-side telemetry (settings-driven OTLP export).
 
 This walkthrough covers the operational steps for the demo instance
-(`scion-demo` in project `deploy-demo-test`). For general telemetry
+(`scion-demo` in project `example-project`). For general telemetry
 architecture, see [metrics-system.md](../hosted/metrics-system.md). For
 local development telemetry QA, see [telemetry-gcp.md](telemetry-gcp.md).
 
@@ -15,7 +15,7 @@ local development telemetry QA, see [telemetry-gcp.md](telemetry-gcp.md).
 
 ## Prerequisites
 
-- GCP project `deploy-demo-test` (or your target project)
+- GCP project `example-project` (or your target project)
 - `gcloud` CLI installed and authenticated with project access
 - SSH access to the `scion-demo` instance (`gcloud compute ssh scion-demo --zone us-central1-a`)
 - The instance was provisioned with `scripts/starter-hub/gce-demo-provision.sh`
@@ -58,7 +58,7 @@ defaults. Section 2.1 below documents the target state.
 The provisioning script enables these APIs. Verify they're active:
 
 ```bash
-export PROJECT_ID="deploy-demo-test"
+export PROJECT_ID="example-project"
 
 gcloud services list --enabled --project "$PROJECT_ID" \
   --filter "name:(cloudtrace.googleapis.com OR monitoring.googleapis.com OR logging.googleapis.com)" \
@@ -146,8 +146,8 @@ SESSION_SECRET=<generate-with-openssl-rand-base64-32>
 
 # Telemetry (OTEL)
 SCION_CLOUD_LOGGING=true
-SCION_GCP_PROJECT_ID=deploy-demo-test
-GOOGLE_CLOUD_PROJECT=deploy-demo-test
+SCION_GCP_PROJECT_ID=example-project
+GOOGLE_CLOUD_PROJECT=example-project
 SCION_TELEMETRY_CLOUD_PROVIDER=gcp
 SCION_OTEL_LOG_ENABLED=true
 ```
@@ -167,8 +167,8 @@ gcloud compute ssh scion-demo --zone us-central1-a --command '
 SCION_HUB_STORAGE_BUCKET=scion-demo-templates
 SESSION_SECRET=<your-session-secret>
 SCION_CLOUD_LOGGING=true
-SCION_GCP_PROJECT_ID=deploy-demo-test
-GOOGLE_CLOUD_PROJECT=deploy-demo-test
+SCION_GCP_PROJECT_ID=example-project
+GOOGLE_CLOUD_PROJECT=example-project
 SCION_TELEMETRY_CLOUD_PROVIDER=gcp
 SCION_OTEL_LOG_ENABLED=true
 EOF
@@ -279,13 +279,13 @@ The Hub server emits spans for API requests when `SCION_OTEL_ENDPOINT` is set.
 
 ```bash
 # Open Cloud Trace in browser
-echo "https://console.cloud.google.com/traces/list?project=deploy-demo-test"
+echo "https://console.cloud.google.com/traces/list?project=example-project"
 ```
 
 Or query via CLI:
 
 ```bash
-gcloud traces list --project "deploy-demo-test" --limit 10
+gcloud traces list --project "example-project" --limit 10
 ```
 
 **Verification:** Look for spans from the Hub server process (HTTP handler
@@ -295,14 +295,14 @@ spans, gRPC spans, etc.).
 
 ```bash
 # Open Cloud Logging in browser
-echo "https://console.cloud.google.com/logs/query?project=deploy-demo-test"
+echo "https://console.cloud.google.com/logs/query?project=example-project"
 ```
 
 Filter by the scion-hub service:
 
 ```bash
 gcloud logging read 'resource.type="gce_instance" AND jsonPayload.service="scion-hub"' \
-    --project "deploy-demo-test" \
+    --project "example-project" \
     --limit 10 \
     --format json
 ```
@@ -313,7 +313,7 @@ levels and fields.
 ### 4.3 Check Cloud Monitoring for agent metrics
 
 ```bash
-echo "https://console.cloud.google.com/monitoring/metrics-explorer?project=deploy-demo-test"
+echo "https://console.cloud.google.com/monitoring/metrics-explorer?project=example-project"
 ```
 
 Search for metrics with the `custom.googleapis.com/` prefix or names like
@@ -351,7 +351,7 @@ gcloud compute instances describe scion-demo --zone us-central1-a \
     --format "value(serviceAccounts[0].email)"
 ```
 
-Expected: `scion-demo-sa@deploy-demo-test.iam.gserviceaccount.com`
+Expected: `scion-demo-sa@example-project.iam.gserviceaccount.com`
 
 ### Wrong project ID
 
@@ -372,7 +372,7 @@ gcloud compute ssh scion-demo --zone us-central1-a --command \
 **Fix:**
 
 ```bash
-gcloud services enable logging.googleapis.com --project deploy-demo-test
+gcloud services enable logging.googleapis.com --project example-project
 ```
 
 ### No agent spans appearing
@@ -407,8 +407,8 @@ gcloud compute ssh scion-demo --zone us-central1-a --command '
 | Variable | Value | Purpose |
 |----------|-------|---------|
 | `SCION_CLOUD_LOGGING` | `true` | Enable direct Cloud Logging via `cloud_handler.go` |
-| `SCION_GCP_PROJECT_ID` | `deploy-demo-test` | GCP project for Cloud Logging client |
-| `GOOGLE_CLOUD_PROJECT` | `deploy-demo-test` | Standard GCP project env var |
+| `SCION_GCP_PROJECT_ID` | `example-project` | GCP project for Cloud Logging client |
+| `GOOGLE_CLOUD_PROJECT` | `example-project` | Standard GCP project env var |
 | `SCION_TELEMETRY_CLOUD_PROVIDER` | `gcp` | Use GCP-native SDKs for telemetry export |
 | `SCION_OTEL_LOG_ENABLED` | `true` | Enable OTel log bridge |
 

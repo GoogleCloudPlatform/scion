@@ -143,7 +143,7 @@ func TestGCPHandler_LabelsFromWithAttrs(t *testing.T) {
 }
 
 func TestGCPHandler_TraceCorrelationFields(t *testing.T) {
-	t.Setenv(EnvGCPProjectID, "deploy-demo-test")
+	t.Setenv(EnvGCPProjectID, "example-project")
 
 	var buf bytes.Buffer
 	handler := NewGCPHandler(&buf, nil, "test-component", "")
@@ -157,7 +157,7 @@ func TestGCPHandler_TraceCorrelationFields(t *testing.T) {
 	err := json.Unmarshal(buf.Bytes(), &data)
 	assert.NoError(t, err)
 
-	assert.Equal(t, "projects/deploy-demo-test/traces/4bf92f3577b34da6a3ce929d0e0e4736", data[GCPKeyTrace])
+	assert.Equal(t, "projects/example-project/traces/4bf92f3577b34da6a3ce929d0e0e4736", data[GCPKeyTrace])
 
 	labels := data[GCPKeyLabels].(map[string]interface{})
 	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", labels[gcpTraceIDLabelKey])

@@ -29,7 +29,7 @@ questions are flagged inline and consolidated at the end.
 
 ## Test environment
 
-- VM `scion-integration` (project `deploy-demo-test`, zone `us-central1-a`); hub at
+- VM `scion-integration` (project `<gcp-project>`, zone `us-central1-a`); hub at
   `https://integration.projects.scion-ai.dev` (Caddy → localhost:8080). Built from
   `scripts/starter-hub`. Currently running branch `postgres/wave-b-integration` on a
   Postgres DB.

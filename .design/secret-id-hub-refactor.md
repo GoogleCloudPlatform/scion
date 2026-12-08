@@ -13,10 +13,10 @@ When multiple Scion Hub instances share a single GCP project for Secret Manager,
 **Example of the collision:**
 ```
 Hub A sets GITHUB_APP_PRIVATE_KEY →
-  gcpsm:projects/deploy-demo-test/secrets/scion-hub-08d33503ee27-GITHUB_APP_PRIVATE_KEY
+  gcpsm:projects/example-project/secrets/scion-hub-08d33503ee27-GITHUB_APP_PRIVATE_KEY
 
 Hub B sets GITHUB_APP_PRIVATE_KEY →
-  gcpsm:projects/deploy-demo-test/secrets/scion-hub-08d33503ee27-GITHUB_APP_PRIVATE_KEY  ← same!
+  gcpsm:projects/example-project/secrets/scion-hub-08d33503ee27-GITHUB_APP_PRIVATE_KEY  ← same!
 ```
 
 Hub B's write silently overwrites Hub A's secret value (new GCP SM version), and Hub A reads the wrong value on next access.

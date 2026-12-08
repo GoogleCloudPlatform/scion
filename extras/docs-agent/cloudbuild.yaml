@@ -70,7 +70,7 @@ steps:
       - 'GEMINI_API_KEY=GEMINI_API_KEY:latest'
 
 substitutions:
-  _REGISTRY: 'us-central1-docker.pkg.dev/duet01/scion-images'
+  _REGISTRY: 'us-central1-docker.pkg.dev/${PROJECT_ID}/scion-images'
   _SERVICE_NAME: 'scion-docs-agent'
   _REGION: 'us-west1'
   _GIT_SHA: 'latest'

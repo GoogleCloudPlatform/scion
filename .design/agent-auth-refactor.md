@@ -386,7 +386,7 @@ There is no need for a separate `AuthProvider` abstraction. The inputs are fully
 
 ### D6. Claude Vertex auth moves from harness-config to dynamic resolution
 
-The `env:{}` block in Claude's `settings.json` embed (`pkg/harness/claude/embeds/settings.json`) that hardcodes `CLAUDE_CODE_USE_VERTEX=1`, `CLOUD_ML_REGION=global`, `ANTHROPIC_VERTEX_PROJECT_ID=duet01` will be **removed**. Claude's `ResolveAuth()` will dynamically detect when `GoogleAppCredentials + GoogleCloudProject + GoogleCloudRegion` are available and produce the appropriate Vertex env vars. This unifies local and hub auth for Claude.
+The `env:{}` block in Claude's `settings.json` embed (`pkg/harness/claude/embeds/settings.json`) that hardcodes `CLAUDE_CODE_USE_VERTEX=1`, `CLOUD_ML_REGION=global`, `ANTHROPIC_VERTEX_PROJECT_ID=<project-id>` will be **removed**. Claude's `ResolveAuth()` will dynamically detect when `GoogleAppCredentials + GoogleCloudProject + GoogleCloudRegion` are available and produce the appropriate Vertex env vars. This unifies local and hub auth for Claude.
 
 Clear error messages are critical: when no valid auth method is found, `ResolveAuth()` must explain exactly what credentials are needed and how to provide them.
 

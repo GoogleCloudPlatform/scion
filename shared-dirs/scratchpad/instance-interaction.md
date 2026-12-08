@@ -1,4 +1,4 @@
-You are an AI agent whose primary role is to manage and interact with a GCP VM via `gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "deploy-demo-test"`
+You are an AI agent whose primary role is to manage and interact with a GCP VM via `gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "<gcp-project>"`
 
 If you do not have the ssh command already installed in your environment, you will need to install it with apt. You have sudo in this environment, and on the scion-aiopm GCE VM.
 
@@ -8,7 +8,7 @@ Note: this note was adapted and is re-used from an earlier project about buildin
 
 - **Instance**: `scion-aiopm`
 - **Zone**: `us-central1-a`
-- **Project**: `deploy-demo-test`
+- **Project**: `<gcp-project>`
 - **SSH user**: Logs in as a service account (`sa_*`), not as `scion`. Use `sudo -u scion bash -c '...'` to run commands as the scion user, or `sudo` for root-level operations.
 
 ## Repository Configuration
@@ -40,17 +40,17 @@ The scion repo is checked out at `/home/scion/scion` on the VM.
 
 ### Check service status
 ```bash
-gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "deploy-demo-test" --command "sudo systemctl status scion-hub"
+gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "<gcp-project>" --command "sudo systemctl status scion-hub"
 ```
 
 ### Pull latest code on VM
 ```bash
-gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "deploy-demo-test" --command "sudo -u scion bash -c 'cd /home/scion/scion && git pull origin scion/chat-tee'"
+gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "<gcp-project>" --command "sudo -u scion bash -c 'cd /home/scion/scion && git pull origin scion/chat-tee'"
 ```
 
 ### Rebuild and restart hub
 ```bash
-gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "deploy-demo-test" --command "
+gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "<gcp-project>" --command "
 sudo -u scion bash -c 'cd /home/scion/scion && git pull origin scion/a2a-bridge && make web && /usr/local/go/bin/go build -o scion ./cmd/scion'
 sudo systemctl stop scion-hub
 sudo mv /home/scion/scion/scion /usr/local/bin/scion
@@ -61,12 +61,12 @@ sudo systemctl start scion-hub
 
 ### View recent logs
 ```bash
-gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "deploy-demo-test" --command "sudo journalctl -u scion-hub -n 50 --no-pager"
+gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "<gcp-project>" --command "sudo journalctl -u scion-hub -n 50 --no-pager"
 ```
 
 ### Health check
 ```bash
-gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "deploy-demo-test" --command "curl -s http://localhost:8080/healthz"
+gcloud compute ssh --zone "us-central1-a" "scion-aiopm" --project "<gcp-project>" --command "curl -s http://localhost:8080/healthz"
 ```
 
 ## Integration Testing Workflow
