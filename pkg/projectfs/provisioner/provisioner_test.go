@@ -175,22 +175,41 @@ func TestProvisioner_EnsureLeaf_RequiresConfiguredLayout(t *testing.T) {
 	t.Run("zero value Provisioner fails loudly", func(t *testing.T) {
 		_, err := (Provisioner{}).EnsureLeaf(sharedRes)
 		require.Error(t, err)
+		assert.ErrorContains(t, err, "configured Layout")
 		assert.NoDirExists(t, sharedRes.HostPath)
 
 		_, err = (Provisioner{}).EnsureLeaf(localRes)
 		require.Error(t, err)
+		assert.ErrorContains(t, err, "configured Layout")
 		assert.NoDirExists(t, localDir)
 	})
 
 	t.Run("empty Layout fails loudly", func(t *testing.T) {
 		_, err := (Provisioner{Layout: projectfs.Layout{}}).EnsureLeaf(sharedRes)
 		require.Error(t, err)
+		assert.ErrorContains(t, err, "configured Layout")
 		assert.NoDirExists(t, sharedRes.HostPath)
 	})
 
 	t.Run("shared Layout without HostBase fails loudly", func(t *testing.T) {
 		_, err := (Provisioner{Layout: projectfs.Layout{Backend: projectfs.BackendNFS}}).EnsureLeaf(sharedRes)
 		require.Error(t, err)
+		assert.ErrorContains(t, err, "absolute HostBase")
+		assert.NoDirExists(t, sharedRes.HostPath)
+	})
+
+	t.Run("shared Layout with non-absolute HostBase fails loudly", func(t *testing.T) {
+		_, err := (Provisioner{Layout: nfsLayout("relative/share")}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "absolute HostBase")
+		assert.NoDirExists(t, sharedRes.HostPath)
+	})
+
+	t.Run("shared Layout with mismatched HostBase fails loudly", func(t *testing.T) {
+		otherBase := t.TempDir()
+		_, err := (Provisioner{Layout: nfsLayout(otherBase)}).EnsureLeaf(sharedRes)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "does not match resolved HostBase")
 		assert.NoDirExists(t, sharedRes.HostPath)
 	})
 
@@ -205,7 +224,7 @@ func TestProvisioner_EnsureLeaf_RequiresConfiguredLayout(t *testing.T) {
 	})
 
 	t.Run("configured shared Layout succeeds", func(t *testing.T) {
-		p := Provisioner{Layout: sharedLayout}
+		p := Provisioner{Layout: nfsLayout(base + string(filepath.Separator))}
 		existed, err := p.EnsureLeaf(sharedRes)
 		require.NoError(t, err)
 		assert.False(t, existed)
