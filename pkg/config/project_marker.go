@@ -222,10 +222,10 @@ func scionfsSentinel(err error) error {
 		scionfs.ErrSymlink,
 		scionfs.ErrNotRegular,
 		scionfs.ErrNotDirectory,
+		scionfs.ErrModeTooOpen,
 		scionfs.ErrOwnership,
 		scionfs.ErrHardLinked,
 		scionfs.ErrEscape,
-		scionfs.ErrModeTooOpen,
 		scionfs.ErrTooLarge,
 	} {
 		if errors.Is(err, sentinel) {
@@ -276,9 +276,26 @@ func mkdirUnderProjectConfigs(dir string, perm os.FileMode) error {
 	return d.Close()
 }
 
-// WriteProjectID writes a project-id file to a git project's .scion directory.
+// WriteProjectID writes a project-id file to a git project's .scion directory
+// through scionfs without following symlinks or Windows reparse points on
+// projectDir or on project-id itself, refusing non-regular targets.
 func WriteProjectID(projectDir string, projectID string) error {
-	return os.WriteFile(filepath.Join(projectDir, projectkeys.ProjectIDFile), []byte(projectID+"\n"), 0644)
+	dir, err := scionfs.Open(projectDir, scionfs.Options{})
+	if err != nil {
+		if sentinel := scionfsSentinel(err); sentinel != nil {
+			return &fs.PathError{Op: "open", Path: projectDir, Err: sentinel}
+		}
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+
+	if err := dir.WriteFileAtomic(projectkeys.ProjectIDFile, []byte(projectID+"\n"), 0644); err != nil {
+		if sentinel := scionfsSentinel(err); sentinel != nil {
+			return &fs.PathError{Op: "write", Path: projectkeys.ProjectIDFile, Err: sentinel}
+		}
+		return err
+	}
+	return nil
 }
 
 // writeProjectIDInDir is WriteProjectID for project setup: the file is

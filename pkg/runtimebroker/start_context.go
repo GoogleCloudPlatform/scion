@@ -3076,7 +3076,12 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 		// .scion is a directory — use file-based project-id
 		if in.ProjectID != "" {
 			existingID, readErr := config.ReadProjectID(scionPath)
-			shouldWrite := readErr != nil || existingID == ""
+			if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+				s.agentLifecycleLog.Warn("Skipping project-id write because the existing marker cannot be read",
+					append([]any{"agent_id", in.AgentID, "project_id", in.ProjectID}, identityErrorAttrs(readErr)...)...)
+				return
+			}
+			shouldWrite := errors.Is(readErr, fs.ErrNotExist) || existingID == ""
 			if !shouldWrite && existingID != in.ProjectID {
 				// Existing ID differs from hub's — overwrite only if the old
 				// external config dir was cleaned up (project deleted and

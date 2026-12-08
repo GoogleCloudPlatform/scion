@@ -15,10 +15,13 @@
 package runtimebroker
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -247,4 +250,150 @@ func TestRecordHubProjectFiles_MissingProviderScionDirWritesNothing(t *testing.T
 	if got := projectConfigEntries(t, home); len(got) != 0 {
 		t.Errorf("missing provider .scion created project-configs entries %v", got)
 	}
+}
+
+// recordHubProjectFiles writes project-id when absent, preserves a valid
+// existing marker, and skips writing when an existing marker cannot be read
+// (for example a symlinked project-id).
+func TestRecordHubProjectFiles_ProjectIDMarkerHandling(t *testing.T) {
+	t.Run("symlinked marker is not written through or replaced", func(t *testing.T) {
+		srv, home := newHubFilesTestServer(t)
+		var logBuf bytes.Buffer
+		srv.agentLifecycleLog = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		repo, dotScion := newHubFilesCheckout(t)
+		target := filepath.Join(t.TempDir(), "existing-marker")
+		const targetContent = "11111111-1111-4111-8111-111111111111\n"
+		if err := os.WriteFile(target, []byte(targetContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		markerPath := filepath.Join(dotScion, "project-id")
+		if err := os.Symlink(target, markerPath); err != nil {
+			t.Fatal(err)
+		}
+
+		srv.recordHubProjectFiles(context.Background(), startContextInputs{
+			Name:        "a1",
+			ProjectPath: repo,
+			ProjectSlug: "repo",
+			ProjectID:   hubFilesProjectID,
+			Operation:   opCreate,
+		})
+
+		gotTarget, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("read target file: %v", err)
+		}
+		if string(gotTarget) != targetContent {
+			t.Errorf("target file content = %q, want %q", string(gotTarget), targetContent)
+		}
+		info, err := os.Lstat(markerPath)
+		if err != nil {
+			t.Fatalf("lstat marker: %v", err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("marker mode = %v, expected symlink to remain unchanged", info.Mode())
+		}
+		if linkDest, err := os.Readlink(markerPath); err != nil || linkDest != target {
+			t.Errorf("marker symlink target = %q (err %v), want %q", linkDest, err, target)
+		}
+		if got := projectConfigEntries(t, home); len(got) != 0 {
+			t.Errorf("unreadable marker created project-configs entries %v", got)
+		}
+		logOut := logBuf.String()
+		if !strings.Contains(logOut, "level=WARN") || !strings.Contains(logOut, "op=open") {
+			t.Errorf("expected WARN log entry with op=open, got %q", logOut)
+		}
+		if strings.Contains(logOut, repo) || strings.Contains(logOut, target) {
+			t.Errorf("warning log must not contain host paths, got %q", logOut)
+		}
+	})
+
+	t.Run("invalid marker is not overwritten", func(t *testing.T) {
+		srv, home := newHubFilesTestServer(t)
+		var logBuf bytes.Buffer
+		srv.agentLifecycleLog = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+		repo, dotScion := newHubFilesCheckout(t)
+		markerPath := filepath.Join(dotScion, "project-id")
+		const invalidContent = "../invalid\n"
+		if err := os.WriteFile(markerPath, []byte(invalidContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		srv.recordHubProjectFiles(context.Background(), startContextInputs{
+			Name:        "a1",
+			ProjectPath: repo,
+			ProjectSlug: "repo",
+			ProjectID:   hubFilesProjectID,
+			Operation:   opCreate,
+		})
+
+		gotMarker, err := os.ReadFile(markerPath)
+		if err != nil {
+			t.Fatalf("read marker: %v", err)
+		}
+		if string(gotMarker) != invalidContent {
+			t.Errorf("marker content = %q, want %q", string(gotMarker), invalidContent)
+		}
+		if got := projectConfigEntries(t, home); len(got) != 0 {
+			t.Errorf("invalid marker created project-configs entries %v", got)
+		}
+		logOut := logBuf.String()
+		if !strings.Contains(logOut, "level=WARN") {
+			t.Errorf("expected WARN log entry, got %q", logOut)
+		}
+		if strings.Contains(logOut, repo) {
+			t.Errorf("warning log must not contain host path, got %q", logOut)
+		}
+	})
+
+	t.Run("absent marker is written", func(t *testing.T) {
+		srv, home := newHubFilesTestServer(t)
+		repo, dotScion := newHubFilesCheckout(t)
+
+		srv.recordHubProjectFiles(context.Background(), startContextInputs{
+			Name:        "a1",
+			ProjectPath: repo,
+			ProjectSlug: "repo",
+			ProjectID:   hubFilesProjectID,
+			Operation:   opCreate,
+		})
+
+		if id, err := config.ReadProjectID(dotScion); err != nil || id != hubFilesProjectID {
+			t.Errorf("project-id = %q, %v; want %q", id, err, hubFilesProjectID)
+		}
+		if got := projectConfigEntries(t, home); len(got) != 1 {
+			t.Errorf("project-configs entries = %v, want one", got)
+		}
+	})
+
+	t.Run("valid marker is unchanged", func(t *testing.T) {
+		srv, _ := newHubFilesTestServer(t)
+		repo, dotScion := newHubFilesCheckout(t)
+
+		const existingID = "11111111-1111-4111-8111-111111111111"
+		if err := config.WriteProjectID(dotScion, existingID); err != nil {
+			t.Fatal(err)
+		}
+		extDir, err := config.GetGitProjectExternalConfigDir(dotScion)
+		if err != nil {
+			t.Fatalf("get external config dir: %v", err)
+		}
+		if err := os.MkdirAll(extDir, 0o755); err != nil {
+			t.Fatalf("create external config dir: %v", err)
+		}
+
+		srv.recordHubProjectFiles(context.Background(), startContextInputs{
+			Name:        "a1",
+			ProjectPath: repo,
+			ProjectSlug: "repo",
+			ProjectID:   hubFilesProjectID,
+			Operation:   opCreate,
+		})
+
+		if id, err := config.ReadProjectID(dotScion); err != nil || id != existingID {
+			t.Errorf("project-id = %q, %v; want %q", id, err, existingID)
+		}
+	})
 }
