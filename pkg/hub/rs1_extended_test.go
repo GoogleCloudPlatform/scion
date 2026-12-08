@@ -175,7 +175,7 @@ func scanRS1BypassPaths(hubDir string, exemptFiles map[string]string) (unexemptV
 		filePath := filepath.Join(hubDir, entry.Name())
 		f, parseErr := parser.ParseFile(fset, filePath, nil, parser.SkipObjectResolution)
 		if parseErr != nil {
-			continue
+			return nil, nil, parseErr
 		}
 
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -224,6 +224,15 @@ func TestRS1_AST_BypassPathsDocumented_DetectsStaleExemptFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, unexemptViolations)
 	assert.Equal(t, []string{"deleted_or_renamed.go"}, staleExempt)
+}
+
+func TestRS1_AST_BypassPathsDocumented_FailsOnParseError(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.go"), []byte("not valid go syntax\n"), 0o644))
+
+	_, _, err := scanRS1BypassPaths(dir, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "broken.go")
 }
 
 // ---------------------------------------------------------------------------
