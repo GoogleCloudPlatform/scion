@@ -593,3 +593,39 @@ func TestCreateAgent_ProvisionOnlyReplayFailureAfterNeedsReporting(t *testing.T)
 		assert.True(t, got.AppliedConfig.ProvisionFailed)
 	})
 }
+
+// TestProvisionReplayFailedError_UnwrapPreservesCauseAndClassification pins the
+// unwrap contract of provisionReplayFailedError: errors.Is and errors.As must
+// reach the wrapped replay cause through both provisionReplayFailedError and
+// the outer provisionSentError wrapper, and the handler's error classification
+// must preserve non-502 status codes rather than falling back to 502.
+func TestProvisionReplayFailedError_UnwrapPreservesCauseAndClassification(t *testing.T) {
+	sentinel := errors.New("replay transport sentinel")
+	wrappedSentinel := provisionReplayFailed(sentinel)
+	assert.True(t, errors.Is(wrappedSentinel, errProvisionReplayFailed))
+	assert.True(t, errors.Is(wrappedSentinel, sentinel), "errors.Is must traverse provisionReplayFailedError.Unwrap")
+	assert.Equal(t, sentinel.Error(), wrappedSentinel.Error())
+
+	brokerErr := &brokerStatusError{
+		StatusCode: http.StatusNotFound,
+		Body:       `{"error":{"code":"not_found","message":"template missing"}}`,
+	}
+	wrapped := provisionSent(provisionReplayFailed(brokerErr))
+	assert.True(t, errors.Is(wrapped, errProvisionSent))
+	assert.True(t, errors.Is(wrapped, errProvisionReplayFailed))
+
+	var gotBrokerErr *brokerStatusError
+	require.True(t, errors.As(wrapped, &gotBrokerErr), "errors.As must reach *brokerStatusError through provisionReplayFailedError.Unwrap")
+	assert.Equal(t, http.StatusNotFound, gotBrokerErr.StatusCode)
+
+	rec := httptest.NewRecorder()
+	dispatchCreateErrorResponseForBroker(rec, wrapped, "agent-1", nil, "", nil)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	var resp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, ErrCodeNotFound, resp.Error.Code)
+	assert.Contains(t, resp.Error.Message, "template missing")
+
+	skillWrapped := provisionSent(provisionReplayFailed(brokerSkillError(http.StatusNotFound, "not_found", "")))
+	assert.True(t, isSkillResolutionDispatchError(skillWrapped), "handler skill-error classification must see through provisionReplayFailedError.Unwrap")
+}
