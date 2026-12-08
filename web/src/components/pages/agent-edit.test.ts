@@ -952,4 +952,94 @@ describe('dispositionSummary', () => {
     );
     expect(dispositionSummary(undefined)).toBe('Saved; nothing changed.');
   });
+
+  it('says applied next-start fields on a running agent apply at next start', () => {
+    expect(
+      dispositionSummary({ applied: ['explicitTimezone'], held: [], heldForReincarnate: [] }, [], {
+        phase: 'running',
+        editability: hubEditability('running'),
+      })
+    ).toBe('Saved explicitTimezone; applies at next start.');
+
+    expect(
+      dispositionSummary(
+        { applied: ['name', 'explicitTimezone'], held: [], heldForReincarnate: [] },
+        [],
+        { phase: 'running', editability: hubEditability('running') }
+      )
+    ).toBe('Saved name. Saved explicitTimezone; applies at next start.');
+  });
+});
+
+describe('agent edit page config-only save on a running agent (ptone/scion#5721)', () => {
+  it('timezone-only save shows save-specific feedback, not the stored status message or starting state', async () => {
+    const runningBefore = makeAgent('running', 5, {
+      activity: 'working',
+      message: 'Agent started',
+    });
+    const runningAfter = makeAgent('running', 6, {
+      activity: 'working',
+      message: 'Agent started',
+      appliedConfig: {
+        ...runningBefore.appliedConfig,
+        explicitTimezone: 'Asia/Tokyo',
+      },
+    });
+    const el = await mount(runningBefore, runningAfter);
+    const form = formOf(el)!;
+    form
+      .shadowRoot!.querySelector('.field[data-key="explicitTimezone"] scion-timezone-picker')!
+      .dispatchEvent(new CustomEvent('timezone-change', { detail: { timezone: 'Asia/Tokyo' } }));
+    await flush(form);
+    await flush(el);
+
+    nextDisposition = { applied: ['explicitTimezone'], held: [], heldForReincarnate: [] };
+    await click(el, 'save');
+
+    // No lifecycle request was sent.
+    expect(patches().map((c) => c.body)).toEqual([
+      { stateVersion: 5, explicitTimezone: 'Asia/Tokyo' },
+    ]);
+    expect(posts()).toEqual([]);
+    expect(navigated).toEqual([]);
+
+    // Save-specific feedback is shown in both the toast and the page alert,
+    // never the agent's last stored status message.
+    expect(toasts).toEqual(['Saved explicitTimezone; applies at next start.']);
+    const feedback = button(el, 'save-feedback');
+    expect(feedback).not.toBeNull();
+    expect(feedback!.textContent).toContain('Saved explicitTimezone; applies at next start.');
+    expect(feedback!.textContent).not.toContain('Agent started');
+
+    // The status badge does not show "starting" for a config-only save.
+    const badge = el.shadowRoot!.querySelector('scion-status-badge');
+    expect(badge).not.toBeNull();
+    expect(badge!.getAttribute('status')).toBe('working');
+    expect(badge!.getAttribute('label')).not.toBe('starting');
+  });
+
+  it('clears the inline save feedback when the user starts editing again', async () => {
+    const runningBefore = makeAgent('running', 5, {
+      activity: 'working',
+      message: 'Agent started',
+    });
+    const runningAfter = makeAgent('running', 6, {
+      activity: 'working',
+      message: 'Agent started',
+    });
+    const el = await mount(runningBefore, runningAfter);
+    const form = formOf(el)!;
+    form
+      .shadowRoot!.querySelector('.field[data-key="explicitTimezone"] scion-timezone-picker')!
+      .dispatchEvent(new CustomEvent('timezone-change', { detail: { timezone: 'Asia/Tokyo' } }));
+    await flush(form);
+    await flush(el);
+
+    nextDisposition = { applied: ['explicitTimezone'], held: [], heldForReincarnate: [] };
+    await click(el, 'save');
+    expect(button(el, 'save-feedback')).not.toBeNull();
+
+    await editField(el, 'name', { type: 'renamed-running' });
+    expect(button(el, 'save-feedback')).toBeNull();
+  });
 });

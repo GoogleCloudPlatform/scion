@@ -67,6 +67,7 @@ import { showToast } from '../../utils/toast.js';
 import { can } from '../../shared/types.js';
 import type {
   Agent,
+  AgentEditability,
   AgentInlineConfig,
   AgentUpdateDisposition,
   RuntimeBroker,
@@ -214,23 +215,46 @@ export function agentEditTopValues(agent: Agent, hubAutoExpose = false): AgentCo
   };
 }
 
+/** Phases with a live container, or one being created or removed. */
+const LIVE_PHASES: ReadonlySet<string> = new Set([
+  'provisioning',
+  'cloning',
+  'starting',
+  'running',
+  'stopping',
+]);
+
 /**
  * One line summarizing a save's disposition, by when each edit takes
  * effect. pending is the agent's pending config keys after the save (the
  * keys of the response's pendingConfig.config): a heldForReincarnate key
  * that is pending stays pending as a whole through every start, until a
- * reincarnation applies it.
+ * reincarnation applies it. On a live agent, applied keys whose editability
+ * disposition is `now` (such as explicitTimezone) are stored now and take
+ * effect at the next start rather than on the running container.
  */
 export function dispositionSummary(
   d: AgentUpdateDisposition | undefined,
-  pending: readonly string[] = []
+  pending: readonly string[] = [],
+  context?: { phase?: string | undefined; editability?: AgentEditability | null | undefined }
 ): string {
   const short = (k: string) => k.replace(/^config\./, '');
   const names = (keys: string[] | undefined) => (keys ?? []).map(short).join(', ');
   const isPending = new Set(pending);
+  const phase = context?.editability?.phase ?? context?.phase;
+  const isLive = Boolean(phase && LIVE_PHASES.has(phase));
+  const isNextStartApplied = (k: string): boolean => {
+    if (!isLive) return false;
+    const field = context?.editability?.fields[k];
+    if (field) return field.disposition === 'now';
+    return k === 'explicitTimezone';
+  };
   const parts: string[] = [];
-  const applied = names(d?.applied);
-  if (applied) parts.push(`Saved ${applied}.`);
+  const appliedKeys = d?.applied ?? [];
+  const appliedImmediate = names(appliedKeys.filter((k) => !isNextStartApplied(k)));
+  const appliedNextStart = names(appliedKeys.filter((k) => isNextStartApplied(k)));
+  if (appliedImmediate) parts.push(`Saved ${appliedImmediate}.`);
+  if (appliedNextStart) parts.push(`Saved ${appliedNextStart}; applies at next start.`);
   const held = names(d?.held);
   if (held) parts.push(`Saved ${held} for the next start.`);
   const reincarnateKeys = d?.heldForReincarnate ?? [];
@@ -271,6 +295,7 @@ export class ScionPageAgentEdit extends LitElement {
   /** Set when a save was refused because the agent changed (409). */
   @state() private conflict = false;
   @state() private touched: string[] = [];
+  @state() private saveMessage: string | null = null;
   @state() private warnings: string[] = [];
   @state() private suspensionInFlight = false;
   @state() private grouping: AgentConfigGrouping = loadEditGrouping();
@@ -497,10 +522,13 @@ export class ScionPageAgentEdit extends LitElement {
     }
     this.warnings = body.warnings ?? [];
     this.suspensionInFlight = Boolean(body.suspensionInFlight);
-    showToast(
-      dispositionSummary(body.disposition, Object.keys(body.pendingConfig?.config ?? {})),
-      'success'
+    const summary = dispositionSummary(
+      body.disposition,
+      Object.keys(body.pendingConfig?.config ?? {}),
+      { phase: this.agent.phase, editability: this.agent.editability }
     );
+    this.saveMessage = summary;
+    showToast(summary, 'success');
     form.reset();
     // The saved identity is now the stored one.
     this.gcp.gcpIdentityUserSet = false;
@@ -511,6 +539,7 @@ export class ScionPageAgentEdit extends LitElement {
     if (this.busy) return;
     this.busy = true;
     this.error = null;
+    this.saveMessage = null;
     try {
       if (await this.save()) await this.load();
     } catch (err) {
@@ -529,12 +558,14 @@ export class ScionPageAgentEdit extends LitElement {
     }
     this.busy = true;
     this.error = null;
+    this.saveMessage = null;
     try {
       if (!(await this.save())) return;
       const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(this.agentId)}/start`, {
         method: 'POST',
       });
       if (!res.ok) {
+        this.saveMessage = null;
         this.error = await lifecycleActionErrorMessage(res, 'Saved, but the agent failed to start');
         await this.load();
         return;
@@ -542,6 +573,7 @@ export class ScionPageAgentEdit extends LitElement {
       void showPendingSecretsStartHint();
       navigateTo(`/agents/${encodeURIComponent(this.agentId)}`);
     } catch (err) {
+      this.saveMessage = null;
       this.error = err instanceof Error ? err.message : 'Failed to save and start';
     } finally {
       this.busy = false;
@@ -564,6 +596,7 @@ export class ScionPageAgentEdit extends LitElement {
     if (!confirmed) return;
     this.busy = true;
     this.error = null;
+    this.saveMessage = null;
     try {
       const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(this.agentId)}/reincarnate`, {
         method: 'POST',
@@ -711,7 +744,21 @@ export class ScionPageAgentEdit extends LitElement {
           </sl-alert>`
         : this.error
           ? html`<sl-alert variant="danger" open data-testid="error">${this.error}</sl-alert>`
-          : nothing}
+          : this.saveMessage
+            ? html`<sl-alert
+                variant="success"
+                open
+                closable
+                data-testid="save-feedback"
+                @sl-after-hide=${(e: Event) => {
+                  if (e.target !== e.currentTarget) return;
+                  this.saveMessage = null;
+                }}
+              >
+                <sl-icon slot="icon" name="check-circle"></sl-icon>
+                ${this.saveMessage}
+              </sl-alert>`
+            : nothing}
       ${this.suspensionInFlight
         ? html`<sl-alert
             variant="warning"
@@ -773,6 +820,7 @@ export class ScionPageAgentEdit extends LitElement {
         ?disabled=${this.busy}
         @agent-config-change=${(e: CustomEvent<{ touched: string[] }>) => {
           this.touched = e.detail.touched;
+          if (e.detail.touched.length > 0) this.saveMessage = null;
         }}
       ></scion-agent-config-form>
       ${this.renderActions()}
