@@ -461,11 +461,13 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await expect(msgA).toBeVisible({ timeout: 15_000 });
       await expect(msgB).toBeVisible({ timeout: 15_000 });
 
-      // Scenario 1: A reacts with 👍 from the desktop toolbar picker.
-      await msgA.hover();
-      await msgA.locator('.msg-react-btn').click();
-      await expect(msgA.locator('.reaction-picker')).toBeVisible();
-      await msgA.locator('.reaction-picker-btn[data-emoji="👍"]').click();
+      // Scenario 1: Human bubbles omit the inline react button (ptone/scion#11363);
+      // A reacts with 👍 from the desktop context-menu reaction grid.
+      await expect(msgA.locator('.msg-react-btn')).toHaveCount(0);
+      await msgA.locator('.msg-actions').click();
+      const ownCtxMenu = ctxA.page.locator('.context-menu');
+      await expect(ownCtxMenu).toBeVisible();
+      await ownCtxMenu.locator('.context-menu-react-btn[data-emoji="👍"]').click();
 
       const thumbA = msgA.locator('.reaction-chip[data-emoji="👍"]');
       const thumbB = msgB.locator('.reaction-chip[data-emoji="👍"]');
@@ -515,12 +517,11 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       await assertNoPageReload(ctxA.page, bootA);
       await assertNoPageReload(ctxB.page, bootB);
 
-      // Picker placement regression: own message toolbar trigger (column 4 🛑),
+      // Picker placement regression: own message trailing add-chip (column 4 🛑),
       // keyboard ArrowRight + Escape focus return, and another participant's wide
-      // left-aligned message via both toolbar button and trailing add-chip with
+      // left-aligned message via both context menu and trailing add-chip with
       // the Members sidebar open.
-      const ownTrigger = msgA.locator('.msg-react-btn');
-      await msgA.hover();
+      const ownTrigger = msgA.locator('.reaction-add-chip');
       await ownTrigger.click();
       await expect(msgA.locator('.reaction-picker')).toBeVisible();
       await ctxA.page.keyboard.press('ArrowRight');

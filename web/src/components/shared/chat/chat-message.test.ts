@@ -2576,9 +2576,10 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(chips?.[1].getAttribute('title')).toBe('Bob');
 
     expect(el.shadowRoot?.querySelector('.reaction-add-chip')).not.toBeNull();
-    expect(el.shadowRoot?.querySelector('.msg-react-btn sl-icon')?.getAttribute('name')).toBe(
+    expect(el.shadowRoot?.querySelector('.reaction-add-chip sl-icon')?.getAttribute('name')).toBe(
       'emoji-smile'
     );
+    expect(el.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
   });
 
   it('hides reaction chips and add button when deletedAt is set', async () => {
@@ -2615,11 +2616,12 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(events).toHaveLength(0);
   });
 
-  it('opens sl-popup 12-emoji picker, dispatches reaction-toggle on select, and closes on Escape', async () => {
+  it('opens sl-popup 12-emoji picker from trailing add-chip, dispatches reaction-toggle on select, and closes on Escape', async () => {
     window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
     const el = await mount('Pick one');
     el.messageId = 'msg-42';
     el.canReact = true;
+    el.reactions = sampleReactions;
     await el.updateComplete;
 
     const events: Array<{ messageId: string; emoji: string }> = [];
@@ -2627,9 +2629,10 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
       events.push((e as CustomEvent<{ messageId: string; emoji: string }>).detail)
     );
 
-    const toolbarBtn = el.shadowRoot?.querySelector<HTMLButtonElement>('.msg-react-btn');
-    expect(toolbarBtn).not.toBeNull();
-    toolbarBtn!.click();
+    expect(el.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
+    const addChip = el.shadowRoot?.querySelector<HTMLButtonElement>('.reaction-add-chip');
+    expect(addChip).not.toBeNull();
+    addChip!.click();
     await el.updateComplete;
 
     const popup = el.shadowRoot?.querySelector('sl-popup');
@@ -2644,7 +2647,7 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(el.shadowRoot?.querySelector('sl-popup')).toBeNull();
 
     // Re-open and close with Escape.
-    toolbarBtn!.click();
+    addChip!.click();
     await el.updateComplete;
     const grid = el.shadowRoot?.querySelector<HTMLElement>('.reaction-picker');
     expect(grid).not.toBeNull();
@@ -2666,10 +2669,14 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
       ownMsg.messageId = 'msg-own';
       ownMsg.fromAgent = false;
       ownMsg.canReact = true;
+      ownMsg.reactions = sampleReactions;
       hostShadow.appendChild(ownMsg);
       await ownMsg.updateComplete;
 
-      ownMsg.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!.click();
+      // Both human and agent bubbles omit the inline toolbar button (ptone/scion#11363)
+      // and open the chip picker via the trailing add-chip.
+      expect(ownMsg.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
+      ownMsg.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-add-chip')!.click();
       await ownMsg.updateComplete;
       const ownPopup = ownMsg.shadowRoot!.querySelector('sl-popup') as HTMLElement & {
         flipBoundary?: Element;
@@ -2721,18 +2728,15 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
       events.push((e as CustomEvent<{ messageId: string; emoji: string }>).detail)
     );
 
-    const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
+    expect(el.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
     const addChip = el.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-add-chip')!;
-    expect(toolbarBtn.getAttribute('aria-haspopup')).toBe('grid');
-    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('false');
     expect(addChip.getAttribute('aria-haspopup')).toBe('grid');
     expect(addChip.getAttribute('aria-expanded')).toBe('false');
 
-    // Open from toolbar button: only toolbar trigger reports aria-expanded=true.
-    toolbarBtn.click();
+    // Open from trailing add-reaction chip: trigger reports aria-expanded=true.
+    addChip.click();
     await el.updateComplete;
-    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('true');
-    expect(addChip.getAttribute('aria-expanded')).toBe('false');
+    expect(addChip.getAttribute('aria-expanded')).toBe('true');
 
     // Grid ARIA structure: role=grid -> 3 role=row -> 12 role=gridcell -> button.
     const grid = el.shadowRoot!.querySelector<HTMLElement>('.reaction-picker')!;
@@ -2770,14 +2774,13 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     await el.updateComplete;
     expect(events).toEqual([{ messageId: 'msg-kbd', emoji: '🛑' }]);
     expect(el.shadowRoot!.querySelector('sl-popup')).toBeNull();
-    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+    expect(addChip.getAttribute('aria-expanded')).toBe('false');
+    expect(el.shadowRoot!.activeElement).toBe(addChip);
 
     // Re-open from trailing add-reaction chip and select with Space.
     addChip.click();
     await el.updateComplete;
     expect(addChip.getAttribute('aria-expanded')).toBe('true');
-    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('false');
 
     const btns2 = Array.from(
       el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.reaction-picker-btn')
@@ -2829,11 +2832,12 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     );
   });
 
-  it('moves focus to the toolbar react trigger when keyboard removal drops the last reaction row', async () => {
+  it('moves focus to the actions button when keyboard removal drops the last reaction row', async () => {
     window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
     const el = await mount('Last reaction');
     el.messageId = 'msg-last';
     el.canReact = true;
+    el.actionsEnabled = true;
     el.reactions = {
       rev: 1,
       items: [
@@ -2865,15 +2869,16 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     await el.updateComplete;
 
     expect(el.shadowRoot!.querySelector('.reactions')).toBeNull();
-    const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
-    expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+    const actionsBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-actions')!;
+    expect(el.shadowRoot!.activeElement).toBe(actionsBtn);
   });
 
-  it('moves focus to the toolbar react trigger when toggling the last reaction chip directly via keyboard', async () => {
+  it('moves focus to the actions button when toggling the last reaction chip directly via keyboard', async () => {
     window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
     const el = await mount('Last chip direct toggle');
     el.messageId = 'msg-last-chip';
     el.canReact = true;
+    el.actionsEnabled = true;
     el.reactions = {
       rev: 1,
       items: [
@@ -2901,8 +2906,8 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     await el.updateComplete;
 
     expect(el.shadowRoot!.querySelector('.reactions')).toBeNull();
-    const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
-    expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+    const actionsBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-actions')!;
+    expect(el.shadowRoot!.activeElement).toBe(actionsBtn);
   });
 
   it('omits inline react button on agent bubbles, centers avatar on name, and floats actions to reclaim right padding (ptone/scion#10932)', async () => {
@@ -2952,10 +2957,50 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(css).toMatch(/\.message-wrapper\.from-agent\s*\{[^}]*flex-direction:\s*column/);
     expect(css).toMatch(/\.agent-header-row\s*\{[^}]*align-items:\s*center/);
     expect(css).toMatch(
-      /\.from-agent\s+\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*\{[^}]*padding-right:\s*0\.75rem/
+      /\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*\{[^}]*padding-right:\s*0\.75rem/
     );
     expect(css).toMatch(
-      /\.from-agent\s+\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*>\s*\.msg-actions\s*\{[^}]*float:\s*right/
+      /\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*>\s*\.msg-actions\s*\{[^}]*float:\s*right/
     );
+    expect(css).not.toContain('.msg-react-btn');
+    expect(css).not.toContain('.react-corner');
+    expect(css).not.toContain('.has-react');
+  });
+
+  it('omits inline react button on human bubbles and floats actions to reclaim right padding (ptone/scion#11363)', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Human message with enough text to wrap around the three-dot menu.');
+    el.messageId = 'msg-human-1';
+    el.fromAgent = false;
+    el.showHeader = true;
+    el.senderName = 'Preston';
+    el.canReact = true;
+    el.actionsEnabled = true;
+    el.reactions = sampleReactions;
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.reactions')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.reaction-add-chip')).not.toBeNull();
+
+    const bubbleContent = el.shadowRoot!.querySelector<HTMLElement>('.bubble-content')!;
+    expect(bubbleContent.classList.contains('has-actions')).toBe(true);
+    expect(bubbleContent.classList.contains('has-react')).toBe(false);
+    expect(bubbleContent.firstElementChild?.classList.contains('msg-actions')).toBe(true);
+
+    // Attachment-only human bubble also omits the inline react button and react-corner/has-react classes.
+    const attOnly = await mount('');
+    attOnly.messageId = 'msg-human-att';
+    attOnly.fromAgent = false;
+    attOnly.canReact = true;
+    attOnly.actionsEnabled = true;
+    attOnly.attachments = ['/workspace/note.txt'];
+    await attOnly.updateComplete;
+
+    expect(attOnly.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
+    const bubble = attOnly.shadowRoot!.querySelector<HTMLElement>('.bubble')!;
+    expect(bubble.classList.contains('has-react')).toBe(false);
+    expect(bubble.classList.contains('react-corner')).toBe(false);
+    expect(bubble.classList.contains('actions-corner')).toBe(true);
   });
 });
