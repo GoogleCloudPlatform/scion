@@ -147,16 +147,16 @@ func TestGlobalSettingsMentions(t *testing.T) {
 var ii2HubEnvNames = map[string]string{
 	"SCION_CLOUD_LOGGING":                           "true",
 	"SCION_DEV_BINARIES":                            "false",
-	"SCION_GCP_PROJECT_ID":                          "deploy-demo-test",
+	"SCION_GCP_PROJECT_ID":                          "example-project",
 	"SCION_HUB_ENDPOINT":                            "https://community.projects.scion-ai.dev",
 	"SCION_HUB_STORAGE_BUCKET":                      "scion-hub-storage",
-	"SCION_IMAGE_REGISTRY":                          "us-docker.pkg.dev/deploy-demo-test/scion",
+	"SCION_IMAGE_REGISTRY":                          "us-docker.pkg.dev/example-project/scion",
 	"SCION_MAINTENANCE_REPO_BRANCH":                 "main",
 	"SCION_MAINTENANCE_REPO_PATH":                   "/srv/scion-maintenance",
 	"SCION_SERVER_AUTH_AUTHORIZEDDOMAINS":           "example.com,corp.example.com",
 	"SCION_SERVER_BASE_URL":                         "https://community.projects.scion-ai.dev",
 	"SCION_SERVER_HUB_ADMINEMAILS":                  "admin@example.com,ops@example.com",
-	"SCION_SERVER_HUB_GCPPROJECTID":                 "deploy-demo-test",
+	"SCION_SERVER_HUB_GCPPROJECTID":                 "example-project",
 	"SCION_SERVER_LOG_LEVEL":                        "info",
 	"SCION_SERVER_OAUTH_CLI_GOOGLE_CLIENTID":        "cli-client-id.apps.googleusercontent.com",
 	"SCION_SERVER_OAUTH_CLI_GOOGLE_CLIENTSECRET":    "cli-client-secret",
@@ -165,7 +165,7 @@ var ii2HubEnvNames = map[string]string{
 	"SCION_SERVER_OAUTH_WEB_GOOGLE_CLIENTID":        "web-client-id.apps.googleusercontent.com",
 	"SCION_SERVER_OAUTH_WEB_GOOGLE_CLIENTSECRET":    "web-client-secret",
 	"SCION_SERVER_SECRETS_BACKEND":                  "gcp",
-	"SCION_SERVER_SECRETS_GCPPROJECTID":             "deploy-demo-test",
+	"SCION_SERVER_SECRETS_GCPPROJECTID":             "example-project",
 }
 
 // TestLoadGlobalSettings_EnvFree is the round 6 addendum's headline fix

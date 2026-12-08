@@ -151,7 +151,7 @@ and confirmed all gates green. One Required finding blocked APPROVE; everything 
   0 FAIL, no DATA RACE (389.6s).
 - Leak measurement (temporary, uncommitted probe calling `testServer`/`testServerWithBrokerAuth` 50x
   each in subtests, comparing `runtime.NumGoroutine()` before/after, matching the reviewer's method):
-  with `GOOGLE_CLOUD_PROJECT` set (this sandbox's ambient env, `deploy-demo-test`), delta was +1000
+  with `GOOGLE_CLOUD_PROJECT` set (this sandbox's ambient env, `<gcp-project>`), delta was +1000
   over 100 servers (10/server) — exactly the separately-tracked, out-of-scope `logQueryService` gRPC
   leak from F1/round-1, not a regression of this fix. With `GOOGLE_CLOUD_PROJECT` unset (CI-like,
   matching `.github/workflows/*.yml`), delta was **0** over 100 servers, confirming the fix still

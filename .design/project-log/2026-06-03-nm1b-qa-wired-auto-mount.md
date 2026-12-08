@@ -3,7 +3,7 @@
 **Date:** 2026-06-03  
 **Agent:** qa-agent-2  
 **Binary:** commit 1eaecd95 (N1-7 wired reconciler + vers=3 default)  
-**VMs:** scion-integration, scion-integration2 (us-central1-a, deploy-demo-test)  
+**VMs:** scion-integration, scion-integration2 (us-central1-a, <gcp-project>)  
 
 ## Summary
 

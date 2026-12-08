@@ -292,7 +292,7 @@ creates its own service accounts, secrets, and IAM bindings and stands up a
 for this Terraform-managed hub. It also pushes
 `hub:${SCION_IMAGE_TAG:-latest}`, i.e. `hub:latest` by default, which is
 exactly the implicit `:latest` move this runbook forbids. Its project
-defaults to `${SCION_PROJECT:-deploy-demo-test}`, which inside a Scion
+defaults to `${SCION_PROJECT:-<default-project>}`, which inside a Scion
 agent container is typically set to the *Scion* project, not necessarily
 `<project>` — another reason not to treat it as "already scripted" for this
 flow.

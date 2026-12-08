@@ -25,7 +25,7 @@
 ### Completed
 - **Built all container images via Cloud Build** (build `174bd4ab`, ~83 min)
   - core-base, scion-base, scion-claude, scion-gemini, scion-opencode, scion-codex
-  - All tagged `c1713dff` + `latest` in `us-central1-docker.pkg.dev/deploy-demo-test/public-docker/`
+  - All tagged `c1713dff` + `latest` in `us-central1-docker.pkg.dev/<gcp-project>/public-docker/`
 - **Successfully ran a test Claude agent on GKE** (`scion start test-agent --profile remote --grove global`)
   - Claude Code wrote `hello.py`, ran it, reported task completion — full end-to-end verified
 - **F-0001: Fixed K8s attach pod name resolution** (`pkg/runtime/k8s_runtime.go`)

@@ -15,7 +15,11 @@
 
 set -e
 
-PROJECT_ID=${PROJECT_ID:-duet01}
+PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
+if [[ -z "${PROJECT_ID}" ]]; then
+  echo "ERROR: PROJECT_ID is required (set PROJECT_ID or configure an active gcloud project)." >&2
+  exit 1
+fi
 REGION=${REGION:-us-west1}
 SERVICE_NAME=${SERVICE_NAME:-scion-docs-agent}
 

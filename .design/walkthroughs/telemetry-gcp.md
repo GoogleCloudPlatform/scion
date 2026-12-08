@@ -8,7 +8,7 @@ Known lifecycle limit: `agent.Start` may delete a matching stopped agent or an a
 
 Before starting, record UTC start and end, integration commit, built `scion` and `sciontool` SHA256, container image digest, installed harness name/version, receiver configuration, Cloud project/log name, exact Scion agent ID, project ID, harness label, and a unique nonsecret marker. Keep the marker and any sensitive controls out of credentials. Preserve an inventory of running and total container IDs and hashes of the shared binaries/configuration. Use a task-owned fixture and short-lived credential; never copy real user content into an evidence fixture.
 
-For the accepted Phase 4 R5 example, the commit was `ed8cb776e2659aae36b877f4d4d0888e43cceee4`, installed harness was Claude Code 2.1.273, and the Cloud Logging destination was `projects/deploy-demo-test/logs/scion-agents`. The restricted evidence and exact query results are in the task scratch area documented by `phase4-r5-native-live-acceptance.md`. These values identify that historical fixture, not a reusable test identity.
+For the accepted Phase 4 R5 example, the commit was `ed8cb776e2659aae36b877f4d4d0888e43cceee4`, installed harness was Claude Code 2.1.273, and the Cloud Logging destination was `projects/<gcp-project>/logs/scion-agents`. The restricted evidence and exact query results are in the task scratch area documented by `phase4-r5-native-live-acceptance.md`. These values identify that historical fixture, not a reusable test identity.
 
 ## Effective configuration checks on isolated fixtures
 
