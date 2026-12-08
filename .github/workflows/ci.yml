@@ -1229,10 +1229,6 @@ jobs:
           exclude=(
             "${mod}/pkg/hub"           # unsharded test compile needs ~12 GiB (OOMs hosted runners)
             "${mod}/pkg/harness"       # test graph imports container-only pkg/sciontool/supervisor (docs-repo/agents/windows-platform-seams.md)
-            "${mod}/pkg/agentplugin"   # pre-existing Unix-only test (ptone/scion#10099)
-            "${mod}/pkg/brokerconvert" # pre-existing Unix-only test (ptone/scion#10099)
-            "${mod}/pkg/hubsync"       # pre-existing Unix-only test (ptone/scion#10099)
-            "${mod}/pkg/provision"     # pre-existing Unix-only test (ptone/scion#10099)
           )
           pkgs=$(GOOS=windows GOARCH=amd64 go list -deps ./cmd/scion \
             | grep "^${mod}/" \
