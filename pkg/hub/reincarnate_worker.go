@@ -95,10 +95,12 @@ type reincarnationStepUpdate struct {
 	clearExit bool
 	// startEcho, when non-nil, is the agent-level echo of the start
 	// dispatch's broker answer (ptone/scion#3032), and
-	// containerStatusBefore the container status the starting step's
-	// write left (see reincarnationStartEcho.apply). The completion write
-	// sets them.
+	// runtimeStateBefore / containerStatusBefore the values the starting
+	// step's write left so the completion write does not overwrite a
+	// RuntimeState or ContainerStatus reported during the reincarnation
+	// window (ptone/scion#5791). The completion write sets them.
 	startEcho             *reincarnationStartEcho
+	runtimeStateBefore    string
 	containerStatusBefore string
 	// txWork, when non-nil, runs in one transaction with the agent read and
 	// write, after the write, on the row as written; an error rolls the
@@ -507,7 +509,9 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 			su.Message = *upd.message
 		}
 		if upd.startEcho != nil {
-			su.RuntimeState = upd.startEcho.runtimeState
+			if upd.startEcho.runtimeState != "" && agent.RuntimeState == upd.runtimeStateBefore {
+				su.RuntimeState = upd.startEcho.runtimeState
+			}
 			if upd.startEcho.containerStatus != "" && agent.ContainerStatus == upd.containerStatusBefore {
 				su.ContainerStatus = upd.startEcho.containerStatus
 			}
@@ -1626,6 +1630,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		clearMessageIfEquals:  lastMigratingMsg,
 		now:                   completedNow,
 		startEcho:             startEcho,
+		runtimeStateBefore:    beforeStart.runtimeState,
 		containerStatusBefore: beforeStart.containerStatus,
 		fence:                 reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateCompleted),
 		yieldOnDelete:         true,

@@ -446,3 +446,18 @@ func TestReincarnateAgent_StartEchoKeepsNewerContainerStatus(t *testing.T) {
 	assert.Equal(t, "Up 3 seconds", final.ContainerStatus, "a container status recorded after the starting step must be kept")
 	assert.Equal(t, "new-template", final.Template, "the start-echoed template must still be persisted")
 }
+
+// TestReincarnateAgent_StartEchoKeepsNewerRuntimeState: a status report
+// that records a runtime state after the starting step's write (the
+// reincarnation guard leaves that field to status reports) keeps it; the
+// start echo's runtime state does not overwrite it. The other echoed
+// fields are still persisted (ptone/scion#5791).
+func TestReincarnateAgent_StartEchoKeepsNewerRuntimeState(t *testing.T) {
+	final := reincarnateWithStartAgentEcho(t, func(s store.Store, agentID string) {
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{RuntimeState: "container:reported"}))
+	})
+	assert.Equal(t, "container:reported", final.RuntimeState, "a runtime state recorded after the starting step must be kept")
+	assert.Equal(t, "Up 1 second", final.ContainerStatus, "the start-echoed container status must still be persisted")
+	assert.Equal(t, "new-template", final.Template, "the start-echoed template must still be persisted")
+	assert.Equal(t, "kubernetes", final.Runtime, "the start-echoed runtime must still be persisted")
+}
