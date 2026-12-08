@@ -678,8 +678,8 @@ func (s *Server) reconcileMissingAgents(ctx context.Context, brokerID string, pr
 			"broker_id", brokerID, "agent_id", a.ID, "agent", a.Slug, "project_id", a.ProjectID,
 			"previous_activity", a.Activity, "missing_since", firstSeen[a.ID], "last_seen", a.LastSeen,
 			"exit_reason", updated.ExitReason)
-		s.reconcileBrokerQuotaOnPhaseChange(ctx, updated, a.Phase, updated.Phase)
-		s.reconcileProjectQuotaOnPhaseChange(ctx, updated, a.Phase, updated.Phase)
+		s.reconcileBrokerQuotaAfterPhaseWrite(ctx, updated, a.Phase, updated.Phase)
+		s.reconcileProjectQuotaAfterPhaseWrite(ctx, updated, a.Phase, updated.Phase)
 		s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
 		s.events.PublishAgentStatus(ctx, updated)
 		if updated.Phase == string(state.PhaseHalted) {
@@ -764,8 +764,8 @@ func (s *Server) reconcileExecAgentNotFound(ctx context.Context, observed *store
 	log.Warn("exec reconcile: broker reported no container for running agent, marked error",
 		"previous_activity", observed.Activity, "last_seen", observed.LastSeen,
 		"exit_reason", updated.ExitReason)
-	s.reconcileBrokerQuotaOnPhaseChange(ctx, updated, string(state.PhaseRunning), updated.Phase)
-	s.reconcileProjectQuotaOnPhaseChange(ctx, updated, string(state.PhaseRunning), updated.Phase)
+	s.reconcileBrokerQuotaAfterPhaseWrite(ctx, updated, string(state.PhaseRunning), updated.Phase)
+	s.reconcileProjectQuotaAfterPhaseWrite(ctx, updated, string(state.PhaseRunning), updated.Phase)
 	s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
 	s.events.PublishAgentStatus(ctx, updated)
 }

@@ -2193,17 +2193,6 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// (NoStartKindClaim).
 			guardRestartWindowReport(agent, &statusUpdate, statusUpdate)
 
-			// Reconcile the max_agents_per_broker reservation against the
-			// phase this heartbeat will actually persist — e.g. release on an
-			// observed crash/exit, or best-effort re-reserve on an observed
-			// out-of-band restart (ptone/scion#1963). A report of another
-			// run changes nothing (the store's run check), so it leaves the
-			// reservation alone too.
-			if !reportOfOtherRun(agentHB.RunID, agent.RunID) {
-				s.reconcileBrokerQuotaOnPhaseChange(ctx, agent, agent.Phase, statusUpdate.Phase)
-				s.reconcileProjectQuotaOnPhaseChange(ctx, agent, agent.Phase, statusUpdate.Phase)
-			}
-
 			// Update the agent's status
 			if err := s.store.UpdateAgentStatus(ctx, agent.ID, statusUpdate); err != nil {
 				// Log error but continue processing other agents
@@ -2213,6 +2202,20 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					"project_id", project.ProjectID,
 					"error", err)
 			} else {
+				// Reconcile the max_agents_per_broker and max_agents_per_project
+				// reservations against the phase the store actually persisted on
+				// the locked row — e.g. release on an observed crash/exit, or
+				// best-effort re-reserve on an observed out-of-band restart
+				// (ptone/scion#1963, ptone/scion#5788). If a store-level guard
+				// (reincarnation in flight, delete hold, run check, restart
+				// window, sticky suspended/halted) dropped the phase,
+				// WrittenPhase is empty and reservations are left untouched.
+				if statusResult.WrittenPhase != "" && statusResult.WrittenPhase != statusResult.PriorPhase {
+					reconcileAgent := *agent
+					reconcileAgent.RunID = statusResult.RunID
+					s.reconcileBrokerQuotaAfterPhaseWrite(ctx, &reconcileAgent, statusResult.PriorPhase, statusResult.WrittenPhase)
+					s.reconcileProjectQuotaAfterPhaseWrite(ctx, &reconcileAgent, statusResult.PriorPhase, statusResult.WrittenPhase)
+				}
 				// Publish SSE event so the frontend receives activity updates.
 				// A row soft-deleted between the slug lookup and this re-read
 				// (a delete finishing concurrently) publishes nothing.

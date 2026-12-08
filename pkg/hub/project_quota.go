@@ -273,6 +273,18 @@ func (s *Server) recordProjectReservationUnchecked(ctx context.Context, limitDef
 // container already runs, so a refusal is only logged, and the backfill
 // records it.
 func (s *Server) reconcileProjectQuotaOnPhaseChange(ctx context.Context, agent *store.Agent, oldPhase, newPhase string) {
+	s.reconcileProjectQuotaOnPhaseChangeOpts(ctx, agent, oldPhase, newPhase, false)
+}
+
+// reconcileProjectQuotaAfterPhaseWrite is reconcileProjectQuotaOnPhaseChange
+// for callers that have already persisted newPhase (ptone/scion#5788). It
+// mirrors reconcileBrokerQuotaAfterPhaseWrite, requiring NotCounted on the
+// locked row when releasing.
+func (s *Server) reconcileProjectQuotaAfterPhaseWrite(ctx context.Context, agent *store.Agent, oldPhase, newPhase string) {
+	s.reconcileProjectQuotaOnPhaseChangeOpts(ctx, agent, oldPhase, newPhase, true)
+}
+
+func (s *Server) reconcileProjectQuotaOnPhaseChangeOpts(ctx context.Context, agent *store.Agent, oldPhase, newPhase string, postWrite bool) {
 	if newPhase == "" || newPhase == oldPhase {
 		return
 	}
@@ -292,10 +304,16 @@ func (s *Server) reconcileProjectQuotaOnPhaseChange(ctx context.Context, agent *
 	if agent == nil || s.lifecycleOps.active(agent.ID) {
 		return
 	}
-	_, _ = s.releaseProjectQuotaIf(ctx, agent, store.AgentReleaseCond{
+	cond := store.AgentReleaseCond{
 		ExpectedRunID:    agent.RunID,
 		NoStartKindClaim: true,
-	})
+	}
+	if postWrite {
+		cond.NotCounted = true
+		cond.LegacyRunningGrace = legacyRunningCreatedGrace
+		cond.CountPreDispatch = countPreDispatch
+	}
+	_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 }
 
 // reconcileQuotaReservations is the scheduled quota reconcile: the broker

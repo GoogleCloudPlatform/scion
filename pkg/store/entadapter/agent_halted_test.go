@@ -117,7 +117,7 @@ func TestAgentHalted_HeartbeatPreemptedHalts(t *testing.T) {
 	id := newHaltAgent(t, ctx, s, projectID, "preempt-report", defaultHaltRow())
 
 	res := apply(t, ctx, s, id, heartbeat("stopped", "preempted", intp(143)))
-	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "stopped"}, res)
+	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "stopped", PriorPhase: "running", WrittenPhase: "halted", RunID: "run-1"}, res)
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "halted", got.Phase)
@@ -147,7 +147,7 @@ func TestAgentHalted_ReasonAfterPlainStopHalts(t *testing.T) {
 
 	// The tombstone carries the reason with no phase and no exit code.
 	res := apply(t, ctx, s, id, heartbeat("", "preempted", nil))
-	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: ""}, res, "a same-phase upgrade has no HaltedFrom")
+	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "", PriorPhase: "stopped", WrittenPhase: "halted", RunID: "run-1"}, res, "a same-phase upgrade has no HaltedFrom")
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "halted", got.Phase)
@@ -162,7 +162,7 @@ func TestAgentHalted_OOMAfterCrashHalts(t *testing.T) {
 	id := newHaltAgent(t, ctx, s, projectID, "oom", r)
 
 	res := apply(t, ctx, s, id, heartbeat("error", "oom_killed", intp(137)))
-	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: ""}, res)
+	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "", PriorPhase: "error", WrittenPhase: "halted", RunID: "run-1"}, res)
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "halted", got.Phase)
@@ -180,7 +180,7 @@ func TestAgentHalted_ErrorUpgradeOverStopHaltsFromError(t *testing.T) {
 	// survive; the row was a plain clean stop from sciontool. The exit code
 	// on the update is nil, so the exit-0 block does not apply.
 	res := apply(t, ctx, s, id, heartbeat("error", "preempted", nil))
-	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "error"}, res)
+	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "error", PriorPhase: "stopped", WrittenPhase: "halted", RunID: "run-1"}, res)
 }
 
 func TestAgentHalted_NoHalt(t *testing.T) {
@@ -915,7 +915,7 @@ func TestAgentHalted_SignaledStopThenPreemptedCleanExitHalts(t *testing.T) {
 
 	apply(t, ctx, s, id, signaledReport("stopped"))
 	res := apply(t, ctx, s, id, heartbeat("stopped", "preempted", intp(0)))
-	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: ""}, res, "a same-phase upgrade has no HaltedFrom")
+	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "", PriorPhase: "stopped", WrittenPhase: "halted", RunID: "run-1"}, res, "a same-phase upgrade has no HaltedFrom")
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "halted", got.Phase)
@@ -1032,7 +1032,7 @@ func TestAgentHalted_SignaledStopThenOOMBackfillCleanExitHalts(t *testing.T) {
 			storeSignaled(t, ctx, s, id)
 
 			res := apply(t, ctx, s, id, heartbeat(tc.phase, "oom_killed", intp(0)))
-			assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: tc.haltedFrom}, res)
+			assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: tc.haltedFrom, PriorPhase: "stopped", WrittenPhase: "halted", RunID: "run-1"}, res)
 			got, err := s.GetAgent(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, "halted", got.Phase)
@@ -1094,4 +1094,77 @@ func TestAgentHalted_StartingRunningClearsExitFields(t *testing.T) {
 			assert.Equal(t, tc.wantReason, got.ExitReason)
 		})
 	}
+}
+
+// TestUpdateAgentStatus_ResultPhaseReporting pins AgentStatusResult.PriorPhase,
+// WrittenPhase, and RunID across normal writes and every store guard that drops
+// or rewrites Phase (ptone/scion#5788).
+func TestUpdateAgentStatus_ResultPhaseReporting(t *testing.T) {
+	t.Run("normal-write", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		id := newHaltAgent(t, ctx, s, projectID, "res-normal", defaultHaltRow())
+		su := heartbeat("stopped", "", nil)
+		su.GuardReincarnation = true
+		res := apply(t, ctx, s, id, su)
+		assert.Equal(t, "running", res.PriorPhase)
+		assert.Equal(t, "stopped", res.WrittenPhase)
+		assert.Equal(t, "run-1", res.RunID)
+	})
+
+	t.Run("reincarnation-guard-drops-phase", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		id := newHaltAgent(t, ctx, s, projectID, "res-reinc", defaultHaltRow())
+		rawUpdate(t, ctx, s, id, func(u *ent.AgentUpdateOne) {
+			u.SetReincarnationState(store.ReincarnationStateStopping)
+		})
+		su := heartbeat("stopped", "", nil)
+		su.GuardReincarnation = true
+		res := apply(t, ctx, s, id, su)
+		assert.Equal(t, "running", res.PriorPhase)
+		assert.Equal(t, "", res.WrittenPhase)
+		assert.Equal(t, "run-1", res.RunID)
+	})
+
+	t.Run("delete-guard-drops-phase", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		id := newHaltAgent(t, ctx, s, projectID, "res-del", defaultHaltRow())
+		rawUpdate(t, ctx, s, id, func(u *ent.AgentUpdateOne) {
+			u.SetDeletionState(store.DeletionStateDeleting).SetDeletionLeaseAt(time.Now().Add(time.Hour))
+		})
+		su := heartbeat("stopped", "", nil)
+		su.GuardReincarnation = true
+		res := apply(t, ctx, s, id, su)
+		assert.Equal(t, "running", res.PriorPhase)
+		assert.Equal(t, "", res.WrittenPhase)
+		assert.Equal(t, "run-1", res.RunID)
+	})
+
+	t.Run("run-mismatch-drops-phase", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		id := newHaltAgent(t, ctx, s, projectID, "res-run", defaultHaltRow())
+		su := heartbeat("stopped", "", nil)
+		su.ReportRunID = "run-other"
+		res := apply(t, ctx, s, id, su)
+		assert.Equal(t, "running", res.PriorPhase)
+		assert.Equal(t, "", res.WrittenPhase)
+		assert.Equal(t, "run-1", res.RunID)
+	})
+
+	t.Run("sticky-suspended-drops-phase", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		r := defaultHaltRow()
+		r.phase = "suspended"
+		id := newHaltAgent(t, ctx, s, projectID, "res-susp", r)
+		su := heartbeat("stopped", "", nil)
+		su.GuardReincarnation = true
+		res := apply(t, ctx, s, id, su)
+		assert.Equal(t, "suspended", res.PriorPhase)
+		assert.Equal(t, "", res.WrittenPhase)
+		assert.Equal(t, "run-1", res.RunID)
+	})
 }
