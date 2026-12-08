@@ -43,6 +43,38 @@ type SchedulerConfig struct {
 	ScheduleMaxActivePerProject int
 }
 
+// RunNowStatus reports the outcome of a manual schedule fire submitted through
+// schedulerServiceDeps.RunScheduleNow. Its zero value fails closed as
+// RunNowStatusUnavailable.
+type RunNowStatus int
+
+const (
+	// RunNowStatusUnavailable indicates the server or store is unavailable
+	// (e.g., nil *Server or hub shutting down during detached admission).
+	RunNowStatusUnavailable RunNowStatus = iota
+	// RunNowStatusConflict indicates another manual run is already in progress
+	// for the schedule.
+	RunNowStatusConflict
+	// RunNowStatusStoreError indicates persisting the materialized
+	// ScheduledEvent failed; RunNowOutcome.Err carries the store error.
+	RunNowStatusStoreError
+	// RunNowStatusAccepted indicates a detached fire was admitted and is
+	// running asynchronously (HTTP 202).
+	RunNowStatusAccepted
+	// RunNowStatusCompleted indicates a synchronous fire completed (HTTP 200);
+	// RunNowOutcome.Event holds the reloaded event (or the created event if
+	// reload failed).
+	RunNowStatusCompleted
+)
+
+// RunNowOutcome is the result of schedulerServiceDeps.RunScheduleNow.
+type RunNowOutcome struct {
+	Status  RunNowStatus
+	Event   store.ScheduledEvent
+	Err     error
+	Message string
+}
+
 // schedulerServiceDeps is the hub-side dependency boundary for schedulerService
 // (ptone/scion#4279, R2-2). Methods are added only when a consumer in the
 // scheduler area calls them — no speculative methods.
@@ -84,6 +116,10 @@ type schedulerServiceDeps interface {
 	AuditScheduleExecAuthoring(ctx context.Context, action string, sc store.Schedule, p *firepayload.ScheduledExecPayload)
 	StampSchedule(ctx context.Context, sc *store.Schedule) error
 	WriteFixtureRootError(w http.ResponseWriter, err error) bool
+	AuthorizeScheduledEventAccessOr(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, fallback func() bool) bool
+	SessionCredentialAllowed(ctx context.Context) bool
+	ScheduleFireDetaches(sched store.Schedule, evt store.ScheduledEvent) bool
+	RunScheduleNow(ctx context.Context, sched store.Schedule, evt store.ScheduledEvent, detachedFire bool) RunNowOutcome
 }
 
 // schedulerService holds schedule and scheduled-event handlers decoupled from

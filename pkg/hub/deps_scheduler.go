@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
@@ -312,22 +313,120 @@ func (d schedulerDeps) WriteFixtureRootError(w http.ResponseWriter, err error) b
 	return writeFixtureRootError(w, err)
 }
 
+func (d schedulerDeps) AuthorizeScheduledEventAccessOr(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, fallback func() bool) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.authorizeScheduledEventRowOr(w, r, projectID, action, nil, fallback)
+}
+
+func (d schedulerDeps) SessionCredentialAllowed(ctx context.Context) bool {
+	if d.s == nil {
+		return false
+	}
+	return sessionCredentialAllowed(ctx)
+}
+
+func (d schedulerDeps) ScheduleFireDetaches(sched store.Schedule, evt store.ScheduledEvent) bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.scheduleFireDetaches(sched, evt)
+}
+
+func (d schedulerDeps) RunScheduleNow(ctx context.Context, sched store.Schedule, evt store.ScheduledEvent, detachedFire bool) RunNowOutcome {
+	if d.s == nil || d.s.store == nil {
+		return RunNowOutcome{
+			Status:  RunNowStatusUnavailable,
+			Message: "Scheduler service unavailable",
+		}
+	}
+	return runManualScheduleFire(ctx, d.s, sched, evt, detachedFire)
+}
+
+func runManualScheduleFire(ctx context.Context, s *Server, sched store.Schedule, evt store.ScheduledEvent, detachedFire bool) RunNowOutcome {
+	// Prevent concurrent manual runs on the same schedule from double-firing.
+	// For exec schedules, CreateScheduledExecRun also enforces a DB-level
+	// overlap lease across replicas and against concurrent cron ticks.
+	if !s.acquireManualScheduleRun(sched.ID) {
+		return RunNowOutcome{Status: RunNowStatusConflict}
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			s.releaseManualScheduleRun(sched.ID)
+		}
+	}
+	defer release()
+
+	if err := s.store.CreateScheduledEvent(ctx, &evt); err != nil {
+		return RunNowOutcome{Status: RunNowStatusStoreError, Err: err}
+	}
+
+	now := evt.FireAt
+	execFire := sched.EventType == scheduledEventTypeExec
+	log := slog.With("subsystem", "scheduler",
+		"schedule_id", sched.ID, "schedule_name", sched.Name,
+		"project_id", sched.ProjectID, "manual", true, "event_id", evt.ID)
+
+	if detachedFire {
+		run := &detachedFireRun{eventID: evt.ID, scheduleID: sched.ID, ranAt: now, isExec: execFire}
+		s.runningDetachedFires.add(run)
+		schedCopy := sched
+		evtCopy := evt
+		if s.scheduledDetachedFires.goTracked(func(trackCtx context.Context) {
+			defer s.releaseManualScheduleRun(schedCopy.ID)
+			defer s.runningDetachedFires.remove(run)
+			fireCtx, cancelFire := context.WithCancel(context.Background())
+			defer cancelFire()
+			stop := context.AfterFunc(trackCtx, cancelFire)
+			defer stop()
+			s.runScheduleFire(withScheduledFireAbort(fireCtx, trackCtx), log, schedCopy, evtCopy, now, time.Time{}, run)
+		}) {
+			// Ownership of the manual-run slot passed to the detached goroutine.
+			released = true
+			return RunNowOutcome{Status: RunNowStatusAccepted, Event: evt}
+		}
+		s.runningDetachedFires.remove(run)
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+		defer cancelRecord()
+		if execFire {
+			log.Warn("manual schedule run: " + execReasonShuttingDown)
+			_, _ = s.store.CompleteUnadmittedExecEvent(recordCtx, evt.ID, store.ScheduledEventFailed, execReasonShuttingDown, sched.ID, now)
+		} else {
+			msg := errScheduledWakeShuttingDown.Error()
+			log.Warn("manual schedule run: " + msg)
+			_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, now, msg, sched.ID, now)
+		}
+		return RunNowOutcome{Status: RunNowStatusUnavailable, Message: "hub is shutting down"}
+	}
+
+	// Detach from request cancellation so a client disconnect after the event
+	// is persisted or delivered cannot abort status/run-count recording and
+	// strand the manual event in "pending" (which loadPersistedTimers would
+	// replay on restart). Values on ctx are preserved.
+	fireCtx := context.WithoutCancel(ctx)
+	s.runScheduleFire(fireCtx, log, sched, evt, now, time.Time{}, nil)
+	reloaded, err := s.store.GetScheduledEvent(fireCtx, evt.ID)
+	if err == nil && reloaded != nil {
+		evt = *reloaded
+	}
+	return RunNowOutcome{Status: RunNowStatusCompleted, Event: evt}
+}
+
 func (s *Server) schedSvc() schedulerService {
 	return newSchedulerService(schedulerDeps{s: s})
 }
 
 // --- Thin *Server forwarders to schedulerService ---
 
+func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, projectID, schedulePath string) {
+	s.schedSvc().handleSchedules(w, r, projectID, schedulePath)
+}
+
 func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
 	s.schedSvc().handleScheduledEvents(w, r, projectID, eventPath)
-}
-
-func (s *Server) supportedScheduledEventTypes() string {
-	return s.schedSvc().supportedScheduledEventTypes()
-}
-
-func (s *Server) loadScheduleForProject(w http.ResponseWriter, r *http.Request, projectID, scheduleID string) (*store.Schedule, bool) {
-	return s.schedSvc().loadScheduleForProject(w, r, projectID, scheduleID)
 }
 
 func (s *Server) scheduledEventResponses(ctx context.Context, rev firepayload.Revealer, events []store.ScheduledEvent) []ScheduledEventResponse {

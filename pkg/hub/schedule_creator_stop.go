@@ -18,6 +18,9 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -43,22 +46,29 @@ import (
 // schedule and refuses (creatorStopCurrent) if the revision changed in
 // between, so an owner's re-authorization landing after this check is not
 // overridden.
-func (s *Server) scheduleCreatorMayStop(r *http.Request, projectID, scheduleID string) (int, bool) {
+func (svc schedulerService) scheduleCreatorMayStop(r *http.Request, projectID, scheduleID string) (int, bool) {
+	if svc.d == nil {
+		return 0, false
+	}
+	st := svc.d.Store()
+	if st == nil {
+		return 0, false
+	}
 	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
-	if isNilIdentity(identity) || identity.ID() == "" {
+	identity := svc.identityFromContext(ctx)
+	if identity == nil || identity.ID() == "" {
 		return 0, false
 	}
-	if _, ok := identity.(UserIdentity); !ok || identity.Type() == "agent" {
+	if _, ok := identity.(principal.UserIdentity); !ok || identity.Type() == "agent" {
 		return 0, false
 	}
-	if !sessionCredentialAllowed(ctx) {
+	if !svc.d.SessionCredentialAllowed(ctx) {
 		return 0, false
 	}
-	if !s.scheduledEventAccessDecision(ctx, projectID, ActionRead, nil).allowed {
+	if !svc.d.ScheduledEventAccess(ctx, projectID, authzkernel.ActionRead, firepayload.ScheduledRowView{}).Allowed {
 		return 0, false
 	}
-	sc, err := s.store.GetSchedule(ctx, scheduleID)
+	sc, err := st.GetSchedule(ctx, scheduleID)
 	if err != nil || sc == nil || sc.ProjectID != projectID {
 		return 0, false
 	}
@@ -68,7 +78,7 @@ func (s *Server) scheduleCreatorMayStop(r *http.Request, projectID, scheduleID s
 	// The schedule must also still run under the creator's own authority:
 	// once someone else re-authorized it (an edit or resume records them as
 	// the initiator), stopping it is theirs to decide, not the creator's.
-	initiator := s.scheduledInitiator(sc.InitiatorAttribution)
+	initiator := svc.d.ScheduledInitiator(sc.InitiatorAttribution)
 	if initiator.LegacyUnknown || initiator.PrincipalKind != identity.Type() ||
 		initiator.PrincipalID != identity.ID() {
 		return 0, false
