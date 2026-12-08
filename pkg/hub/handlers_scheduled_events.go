@@ -515,8 +515,8 @@ func visibleScheduledRows[T any](ctx context.Context, s *Server, projectID strin
 // writeScheduledEventNotFound writes the per-ID 404 response for scheduled
 // events. Both missing IDs (including non-UUID names) and cross-project IDs
 // go through this helper so the two cases return the exact same body.
-func writeScheduledEventNotFound(w http.ResponseWriter, r *http.Request) {
-	if isAgentCaller(r.Context()) {
+func (svc schedulerService) writeScheduledEventNotFound(w http.ResponseWriter, r *http.Request) {
+	if svc.isAgentCaller(r.Context()) {
 		writeError(w, http.StatusNotFound, ErrCodeNotFound,
 			"Scheduled event not found (per-ID scheduled-event endpoints take an event ID; events held by another agent or user are hidden from agent lists and return 403 by ID)", nil)
 		return
@@ -524,18 +524,27 @@ func writeScheduledEventNotFound(w http.ResponseWriter, r *http.Request) {
 	NotFound(w, "Scheduled event")
 }
 
-func (s *Server) loadScheduledEventForProject(w http.ResponseWriter, r *http.Request, projectID, eventID string) (*store.ScheduledEvent, bool) {
-	evt, err := s.store.GetScheduledEvent(r.Context(), eventID)
+func (svc schedulerService) loadScheduledEventForProject(w http.ResponseWriter, r *http.Request, projectID, eventID string) (*store.ScheduledEvent, bool) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return nil, false
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return nil, false
+	}
+	evt, err := st.GetScheduledEvent(r.Context(), eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeScheduledEventNotFound(w, r)
+			svc.writeScheduledEventNotFound(w, r)
 			return nil, false
 		}
 		writeErrorFromErr(w, err, "")
 		return nil, false
 	}
 	if evt.ProjectID != projectID {
-		writeScheduledEventNotFound(w, r)
+		svc.writeScheduledEventNotFound(w, r)
 		return nil, false
 	}
 	return evt, true

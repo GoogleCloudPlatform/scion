@@ -20,6 +20,7 @@ import (
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -38,19 +39,28 @@ type ScheduledExecOutputResponse struct {
 // agent.attach on the run's target agent via execRevealer (no creator
 // exemption, SEC-P5). This file is the sole allow-listed caller of
 // GetScheduledExecRunOutput (guarded by TestExecOutputReaders).
-func (s *Server) getScheduledEventOutput(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
-	evt, ok := s.loadScheduledEventForProject(w, r, projectID, eventID)
+func (svc schedulerService) getScheduledEventOutput(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	evt, ok := svc.loadScheduledEventForProject(w, r, projectID, eventID)
 	if !ok {
 		return
 	}
-	if !s.authorizeScheduledEventRow(w, r, projectID, ActionRead, scheduledEventRowOf(evt)) {
+	if !svc.d.AuthorizeScheduledEventRow(w, r, projectID, authzkernel.ActionRead, ScheduledRowView{Attribution: evt.InitiatorAttribution}) {
 		return
 	}
 	if evt.EventType != scheduledEventTypeExec {
 		NotFound(w, "Scheduled event output")
 		return
 	}
-	run, err := s.store.GetScheduledExecRun(r.Context(), eventID)
+	run, err := st.GetScheduledExecRun(r.Context(), eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			NotFound(w, "Scheduled event output")
@@ -63,7 +73,8 @@ func (s *Server) getScheduledEventOutput(w http.ResponseWriter, r *http.Request,
 		NotFound(w, "Scheduled event output")
 		return
 	}
-	if !s.newExecRevealer(r.Context()).reveals(run.TargetAgentID) {
+	rev := svc.d.NewExecRevealer(r.Context())
+	if rev == nil || !rev.Reveals(run.TargetAgentID) {
 		Forbidden(w)
 		return
 	}
@@ -73,7 +84,7 @@ func (s *Server) getScheduledEventOutput(w http.ResponseWriter, r *http.Request,
 		OutputStatus: run.OutputStatus,
 	}
 	if run.OutputStatus == agentcontrol.ExecOutputCaptured || run.OutputStatus == agentcontrol.ExecOutputTruncated {
-		content, err := s.store.GetScheduledExecRunOutput(r.Context(), run.EventID)
+		content, err := st.GetScheduledExecRunOutput(r.Context(), run.EventID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			writeErrorFromErr(w, err, "")
 			return
