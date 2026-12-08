@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build unix
+
 package commands
 
 import (
@@ -130,7 +132,7 @@ func TestGitCloneWorkspace_ShellHarness_AuthFailureDegradesGracefully(t *testing
 			t.Cleanup(func() {
 				execContainerMOTDPath = origMOTD
 				execContainerProfileScriptPath = origProfile
-				gitCloneDegradedNote = ""
+				setGitCloneDegradedNote("")
 			})
 
 			t.Setenv("SCION_GIT_CLONE_URL", cloneURL)
@@ -164,7 +166,7 @@ func TestGitCloneWorkspace_ShellHarness_AuthFailureDegradesGracefully(t *testing
 			assert.Contains(t, logText, "git pull")
 
 			// MOTD written after clone must display the user note.
-			assert.NotEmpty(t, gitCloneDegradedNote)
+			assert.NotEmpty(t, getGitCloneDegradedNote())
 			writeExecContainerMOTD()
 			motdBytes, err := os.ReadFile(motdPath)
 			require.NoError(t, err)
@@ -225,7 +227,7 @@ func TestGitCloneWorkspace_ShellHarness_PublicRepoClonesNormally(t *testing.T) {
 	t.Cleanup(func() {
 		execContainerMOTDPath = origMOTD
 		execContainerProfileScriptPath = origProfile
-		gitCloneDegradedNote = ""
+		setGitCloneDegradedNote("")
 	})
 
 	t.Setenv("SCION_HARNESS", state.ShellHarnessName)
@@ -247,7 +249,7 @@ func TestGitCloneWorkspace_ShellHarness_PublicRepoClonesNormally(t *testing.T) {
 	assert.Equal(t, "public repo\n", string(readme))
 
 	// No degraded note should be set or written to MOTD.
-	assert.Empty(t, gitCloneDegradedNote)
+	assert.Empty(t, getGitCloneDegradedNote())
 	writeExecContainerMOTD()
 	motdBytes, err := os.ReadFile(motdPath)
 	require.NoError(t, err)
@@ -309,7 +311,7 @@ func TestGitCloneWorkspace_NonShellAgent_StillFailsOnAuthError(t *testing.T) {
 			resolveGitForInit = func(string) (string, error) { return fakeGit, nil }
 			t.Cleanup(func() {
 				resolveGitForInit = origResolve
-				gitCloneDegradedNote = ""
+				setGitCloneDegradedNote("")
 			})
 
 			t.Setenv("SCION_GIT_CLONE_URL", cloneURL)
@@ -329,7 +331,7 @@ func TestGitCloneWorkspace_NonShellAgent_StillFailsOnAuthError(t *testing.T) {
 			// Failed clone attempt must be cleaned up.
 			_, statErr := os.Stat(filepath.Join(workspace, ".git"))
 			assert.True(t, os.IsNotExist(statErr), ".git must be cleaned up on non-shell clone failure")
-			assert.Empty(t, gitCloneDegradedNote)
+			assert.Empty(t, getGitCloneDegradedNote())
 		})
 	}
 }
@@ -354,7 +356,7 @@ func TestGitCloneWorkspace_ShellHarness_NetworkErrorStillFails(t *testing.T) {
 	resolveGitForInit = func(string) (string, error) { return fakeGit, nil }
 	t.Cleanup(func() {
 		resolveGitForInit = origResolve
-		gitCloneDegradedNote = ""
+		setGitCloneDegradedNote("")
 	})
 
 	t.Setenv("SCION_HARNESS", state.ShellHarnessName)
@@ -369,5 +371,5 @@ func TestGitCloneWorkspace_ShellHarness_NetworkErrorStillFails(t *testing.T) {
 
 	err = gitCloneWorkspaceWithPolicy(os.Getuid(), os.Getgid(), agentHome, false, initenv.Policy{})
 	require.Error(t, err, "network error should not be treated as a credential failure")
-	assert.Empty(t, gitCloneDegradedNote)
+	assert.Empty(t, getGitCloneDegradedNote())
 }

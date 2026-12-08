@@ -159,7 +159,7 @@ func writeExecContainerMOTD() {
 	if testing.Testing() && (filepath.Clean(execContainerMOTDPath) == "/etc/motd" || strings.HasPrefix(filepath.Clean(execContainerProfileScriptPath), "/etc/")) {
 		panic("writeExecContainerMOTD: refusing to write real /etc paths under go test; redirect execContainerMOTDPath and execContainerProfileScriptPath")
 	}
-	if err := writeExecContainerMOTDWithNoteAt(os.Getenv, execContainerMOTDPath, execContainerProfileScriptPath, gitCloneDegradedNote); err != nil {
+	if err := writeExecContainerMOTDWithNoteAt(os.Getenv, execContainerMOTDPath, execContainerProfileScriptPath, getGitCloneDegradedNote()); err != nil {
 		log.Error("Failed to write execution container MOTD: %v", err)
 	}
 }

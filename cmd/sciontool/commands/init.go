@@ -4061,7 +4061,22 @@ func gitCloneWorkspace(uid, gid int, agentHome string, requirePrivilegeDrop bool
 // container (e.g., private repository clone failed for lack of credentials).
 // Reset on each call to gitCloneWorkspaceWithPolicy and read by
 // writeExecContainerMOTD so the note is shown in the container MOTD.
-var gitCloneDegradedNote string
+var gitCloneDegradedNote atomic.Pointer[string]
+
+func setGitCloneDegradedNote(note string) {
+	if note == "" {
+		gitCloneDegradedNote.Store(nil)
+		return
+	}
+	gitCloneDegradedNote.Store(&note)
+}
+
+func getGitCloneDegradedNote() string {
+	if p := gitCloneDegradedNote.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
 
 const shellCloneDegradedMOTDNote = "NOTE: Repo clone skipped (auth required; origin is set).\n  Run: gh auth login   then   git fetch / git pull"
 
@@ -4086,7 +4101,7 @@ func isShellCloneCredentialFailure(sanitizedStderr string, hasCredentials bool) 
 }
 
 func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivilegeDrop bool, policy initenv.Policy) (retErr error) {
-	gitCloneDegradedNote = ""
+	setGitCloneDegradedNote("")
 
 	cloneURL := os.Getenv("SCION_GIT_CLONE_URL")
 	if cloneURL == "" {
@@ -4297,7 +4312,7 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	degradeShellClone := func(errOutput string) error {
 		log.Warn("Git clone skipped in shell execution container (%s): %s. Initialized empty git repo at %s with remote 'origin' set to %s. Run 'gh auth login' inside the container, then 'git fetch' / 'git pull'.",
 			normalizedURL, strings.TrimSpace(errOutput), workspacePath, cloneURLNoCredential)
-		gitCloneDegradedNote = shellCloneDegradedMOTDNote
+		setGitCloneDegradedNote(shellCloneDegradedMOTDNote)
 		if err := reconcileCloneCredentialHelper(filepath.Join(agentHome, ".gitconfig"), setupGitCmd, offerToken); err != nil {
 			log.Warn("Failed to reconcile git credential helper after degraded clone: %v", err)
 		}
