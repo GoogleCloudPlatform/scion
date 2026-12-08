@@ -547,3 +547,99 @@ func TestCSPReportRefusalsDuringTheDrainWrittenAfterIt(t *testing.T) {
 		t.Fatalf("counts = %+v, want 2 refused reports", c)
 	}
 }
+
+// TestCSPReportRouteFairShareTwoHeavyOneLight: two heavy clients sending many
+// distinct reports in one period cannot starve a light client; total logged
+// records stay within the hub-wide budget, and budget-dropped reports increment
+// the handler's refused_reports counter and OTel metric.
+func TestCSPReportRouteFairShareTwoHeavyOneLight(t *testing.T) {
+	var buf bytes.Buffer
+	srv := routedCSPServer(t, &buf)
+	now := time.Unix(1_700_000_000, 0)
+	setNow := func() time.Time { return now }
+	srv.cspReportLimiter.read.nowFunc = setNow
+	srv.cspReportLimiter.perIP.nowFunc = setNow
+	srv.cspReportLimiter.recordShare.nowFunc = setNow
+	srv.cspReportLimiter.recordShared.nowFunc = setNow
+	srv.cspReportLimiter.global.nowFunc = setNow
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	if err := srv.RegisterCSPReportMetrics(mp); err != nil {
+		t.Fatalf("RegisterCSPReportMetrics: %v", err)
+	}
+
+	// Helper to build a batch of count distinct reports starting at base.
+	batch := func(prefix string, base, count int) string {
+		parts := make([]string, count)
+		for i := range parts {
+			parts[i] = fmt.Sprintf(`{"type":"csp-violation","body":{"effectiveDirective":"%s-%d"}}`, prefix, base+i)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+
+	// Two heavy clients each send 10 batches of 10 distinct reports (100 each).
+	const reportsPerBatch = 10
+	const heavyBatches = 10
+	for b := 0; b < heavyBatches; b++ {
+		if rec := postCSPReport(srv.Handler(), "192.0.2.101:5000", batch("heavy1", b*reportsPerBatch, reportsPerBatch)); rec.Code != http.StatusNoContent {
+			t.Fatalf("heavy1 batch %d: status = %d, want 204", b, rec.Code)
+		}
+		if rec := postCSPReport(srv.Handler(), "192.0.2.102:5000", batch("heavy2", b*reportsPerBatch, reportsPerBatch)); rec.Code != http.StatusNoContent {
+			t.Fatalf("heavy2 batch %d: status = %d, want 204", b, rec.Code)
+		}
+	}
+	heavyLogged := cspRecordCount(t, &buf)
+	wantHeavyLogged := 2*cspReportRecordShareBurst + cspReportSharedRecordBurst
+	if heavyLogged != wantHeavyLogged {
+		t.Fatalf("heavy clients logged %d records, want %d", heavyLogged, wantHeavyLogged)
+	}
+
+	// Light client sends its share of distinct reports in the same period.
+	buf.Reset()
+	const lightReports = cspReportRecordShareBurst
+	if rec := postCSPReport(srv.Handler(), "192.0.2.103:5000", batch("light", 0, lightReports)); rec.Code != http.StatusNoContent {
+		t.Fatalf("light client: status = %d, want 204", rec.Code)
+	}
+	lightLogged := cspRecordCount(t, &buf)
+	if lightLogged != lightReports {
+		t.Fatalf("light client logged %d records, want %d", lightLogged, lightReports)
+	}
+	if total := heavyLogged + lightLogged; total > cspReportGlobalBurst {
+		t.Fatalf("total logged %d exceeds hub-wide burst %d", total, cspReportGlobalBurst)
+	}
+
+	wantRefused := int64(2*heavyBatches*reportsPerBatch - heavyLogged)
+	if c := srv.cspReports.Counts(); c.RefusedReports != wantRefused {
+		t.Fatalf("Counts().RefusedReports = %d, want %d", c.RefusedReports, wantRefused)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	var gotMetric int64
+	found := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "scion.hub.csp_reports.refused_reports" {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("unexpected metric type %T", m.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				if dp.Attributes.Len() != 0 {
+					t.Errorf("refused_reports data point has unexpected attributes: %v", dp.Attributes)
+				}
+				gotMetric += dp.Value
+				found = true
+			}
+		}
+	}
+	if !found || gotMetric != wantRefused {
+		t.Fatalf("scion.hub.csp_reports.refused_reports = %d (found=%v), want %d", gotMetric, found, wantRefused)
+	}
+}

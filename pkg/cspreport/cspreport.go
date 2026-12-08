@@ -130,25 +130,27 @@ type RecordLimiter func() bool
 // past maxReportsPerRequest or past maxRecordsPerRequest), or when it
 // cannot be read (another content type, a body over MaxBodyBytes, a
 // malformed body). A request of at most maxReportsPerRequest reports that
-// are all repeats is not charged. AllowRecord is asked once per report
-// record and dropped-count record written; a report collapsed by Dedupe,
-// a Dedupe summary record and a refusal summary record do not ask it.
-// For a report record, Allow and AllowRecord are called under the
-// Dedupe's lock (when there is a Dedupe), so they must not block or call
+// AllowRecord is asked once per report record and dropped-count record
+// written; when AllowRecordFor is set it is asked instead, with the request,
+// so the record budget can be shared per client. A report collapsed by Dedupe,
+// a Dedupe summary record and a refusal summary record do not ask either.
+// For a report record, Allow and AllowRecord/AllowRecordFor are called under
+// the Dedupe's lock (when there is a Dedupe), so they must not block or call
 // back into the handler; for the dropped-count record they are called
 // without it.
 //
 // Log receives the records; a nil Log uses slog.Default(). A nil
-// AllowRead, Allow or AllowRecord lets everything through, and a nil
-// Dedupe logs every report.
+// AllowRead, Allow or AllowRecord/AllowRecordFor lets everything through, and
+// a nil Dedupe logs every report.
 //
 // A Handler must not be copied after first use.
 type Handler struct {
-	AllowRead   Limiter
-	Allow       Limiter
-	AllowRecord RecordLimiter
-	Dedupe      *Dedupe
-	Log         *slog.Logger
+	AllowRead      Limiter
+	Allow          Limiter
+	AllowRecord    RecordLimiter
+	AllowRecordFor Limiter
+	Dedupe         *Dedupe
+	Log            *slog.Logger
 	// RawSamples adds each report's sample, cut to MaxSampleRunes, to its
 	// record as "sample". Off by default: a sample can hold the start of
 	// page content (a Trusted Types sample is the text passed to the
@@ -287,7 +289,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 		}
-		if !h.allowRecord() {
+		if !h.allowRecord(r) {
 			refusing = true
 			return false
 		}
@@ -385,8 +387,12 @@ func repeatAttrs(r *repeatSummary) []slog.Attr {
 	)
 }
 
-// allowRecord asks AllowRecord, allowing everything when it is nil.
-func (h *Handler) allowRecord() bool {
+// allowRecord asks AllowRecordFor (when set) or AllowRecord, allowing
+// everything when both are nil.
+func (h *Handler) allowRecord(r *http.Request) bool {
+	if h.AllowRecordFor != nil {
+		return h.AllowRecordFor(r)
+	}
 	if h.AllowRecord == nil {
 		return true
 	}

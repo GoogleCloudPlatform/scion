@@ -156,3 +156,144 @@ func TestCSPReportHandlerRawSamplesFollowsSetting(t *testing.T) {
 		t.Fatal("RawSamples is off with the setting on")
 	}
 }
+
+// TestCSPReportLimiterFairShareTwoHeavyOneLight: two heavy clients exhausting
+// their per-client shares and the shared remainder cannot starve a light
+// client in the same period, and total allowed records never exceed the
+// hub-wide budget.
+func TestCSPReportLimiterFairShareTwoHeavyOneLight(t *testing.T) {
+	l := newCSPReportLimiter(nil)
+	now := time.Unix(1_700_000_000, 0)
+	setNow := func() time.Time { return now }
+	l.read.nowFunc = setNow
+	l.perIP.nowFunc = setNow
+	l.recordShare.nowFunc = setNow
+	l.recordShared.nowFunc = setNow
+	l.global.nowFunc = setNow
+
+	heavy1 := "192.0.2.10:1234"
+	heavy2 := "192.0.2.11:1234"
+	light := "192.0.2.12:1234"
+
+	heavy1Allowed, heavy2Allowed := 0, 0
+	for i := 0; i < cspReportGlobalBurst; i++ {
+		if l.AllowRecordFor(cspLimiterRequest(heavy1)) {
+			heavy1Allowed++
+		}
+		if l.AllowRecordFor(cspLimiterRequest(heavy2)) {
+			heavy2Allowed++
+		}
+	}
+	wantHeavyTotal := 2*cspReportRecordShareBurst + cspReportSharedRecordBurst
+	if heavy1Allowed+heavy2Allowed != wantHeavyTotal {
+		t.Fatalf("heavy clients allowed %d + %d = %d, want %d",
+			heavy1Allowed, heavy2Allowed, heavy1Allowed+heavy2Allowed, wantHeavyTotal)
+	}
+	if heavy1Allowed+heavy2Allowed >= cspReportGlobalBurst {
+		t.Fatalf("two heavy clients exhausted the hub-wide budget (%d >= %d)",
+			heavy1Allowed+heavy2Allowed, cspReportGlobalBurst)
+	}
+
+	// Light client in the same period still receives its full per-client share.
+	lightAllowed := 0
+	for i := 0; i < cspReportRecordShareBurst+5; i++ {
+		if l.AllowRecordFor(cspLimiterRequest(light)) {
+			lightAllowed++
+		}
+	}
+	if lightAllowed != cspReportRecordShareBurst {
+		t.Fatalf("light client allowed %d, want %d", lightAllowed, cspReportRecordShareBurst)
+	}
+	if total := heavy1Allowed + heavy2Allowed + lightAllowed; total > cspReportGlobalBurst {
+		t.Fatalf("total allowed %d exceeds hub-wide burst %d", total, cspReportGlobalBurst)
+	}
+
+	// Advancing the clock refills the buckets for the next period.
+	now = now.Add(time.Duration(float64(time.Second) * float64(cspReportGlobalBurst) / cspReportGlobalRatePerSecond))
+	if !l.AllowRecordFor(cspLimiterRequest(light)) {
+		t.Fatal("light client was still refused after a full refill period")
+	}
+}
+
+// TestCSPReportLimiterFairShareKeyRotationAndMemoryBound: rotating across many
+// distinct client keys can never exceed the hub-wide record budget, keeps the
+// per-client share table within maxEntries, and expires idle entries on cleanup.
+func TestCSPReportLimiterFairShareKeyRotationAndMemoryBound(t *testing.T) {
+	l := newCSPReportLimiter(nil)
+	now := time.Unix(1_700_000_000, 0)
+	setNow := func() time.Time { return now }
+	l.recordShare.nowFunc = setNow
+	l.recordShared.nowFunc = setNow
+	l.global.nowFunc = setNow
+	const maxTracked = 16
+	l.recordShare.maxEntries = maxTracked
+
+	allowed := 0
+	for i := 0; i < 300; i++ {
+		addr := fmt.Sprintf("198.51.100.%d:5000", (i%254)+1)
+		if i >= 254 {
+			addr = fmt.Sprintf("203.0.113.%d:5000", (i%254)+1)
+		}
+		for j := 0; j < 2; j++ {
+			if l.AllowRecordFor(cspLimiterRequest(addr)) {
+				allowed++
+			}
+		}
+		if got := l.recordShare.Len(); got > maxTracked {
+			t.Fatalf("iteration %d: recordShare tracked %d entries, exceeds bound %d", i, got, maxTracked)
+		}
+	}
+	if allowed != cspReportGlobalBurst {
+		t.Fatalf("allowed %d records across rotating keys, want exact hub-wide cap %d", allowed, cspReportGlobalBurst)
+	}
+
+	// Idle entries expire after maxAge.
+	l.recordShare.Cleanup(now.Add(cspReportRecordShareMaxAge + time.Second))
+	if got := l.recordShare.Len(); got != 0 {
+		t.Fatalf("recordShare still tracks %d entries after expiry cleanup, want 0", got)
+	}
+}
+
+// TestCSPReportLimiterFairShareTrustedClientKey: untrusted clients cannot spoof
+// X-Forwarded-For to mint fresh per-client shares, and IPv6 addresses in the
+// same /64 share one record-share bucket.
+func TestCSPReportLimiterFairShareTrustedClientKey(t *testing.T) {
+	l := newCSPReportLimiter(nil)
+	now := time.Unix(1_700_000_000, 0)
+	setNow := func() time.Time { return now }
+	l.recordShare.nowFunc = setNow
+	l.recordShared.nowFunc = setNow
+	l.global.nowFunc = setNow
+
+	// Exhaust the shared remainder using one client, then verify a second
+	// untrusted client cannot spoof XFF to exceed its per-client share.
+	for i := 0; i < cspReportRecordShareBurst+cspReportSharedRecordBurst; i++ {
+		if !l.AllowRecordFor(cspLimiterRequest("192.0.2.50:443")) {
+			t.Fatalf("primer request %d refused unexpectedly", i+1)
+		}
+	}
+	spoofAllowed := 0
+	for i := 0; i < cspReportRecordShareBurst+10; i++ {
+		r := cspLimiterRequest("192.0.2.51:443")
+		r.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
+		if l.AllowRecordFor(r) {
+			spoofAllowed++
+		}
+	}
+	if spoofAllowed != cspReportRecordShareBurst {
+		t.Fatalf("untrusted XFF spoofing allowed %d records, want %d (single client share)",
+			spoofAllowed, cspReportRecordShareBurst)
+	}
+
+	// IPv6 addresses within one /64 share a single per-client share bucket.
+	v6Allowed := 0
+	for i := 0; i < cspReportRecordShareBurst+5; i++ {
+		r := cspLimiterRequest(fmt.Sprintf("[2001:db8:1:2::%x]:443", i+1))
+		if l.AllowRecordFor(r) {
+			v6Allowed++
+		}
+	}
+	if v6Allowed != cspReportRecordShareBurst {
+		t.Fatalf("IPv6 /64 rotation allowed %d records, want %d", v6Allowed, cspReportRecordShareBurst)
+	}
+}
