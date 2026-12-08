@@ -4386,6 +4386,15 @@ func TestTriggerAuthoring_V3ScopeNamingAndDynAdvisoryWarnings(t *testing.T) {
 	assert.Empty(t, patched.Warnings)
 }
 
+func (f *triggersTestFixture) mustCreateEndpoint(t *testing.T, auth Identity, name string) WebhookEndpointCreatedResponse {
+	t.Helper()
+	epRec := f.doWebhookEndpoint(t, auth, "", http.MethodPost, CreateWebhookEndpointRequest{Name: name})
+	require.Equal(t, http.StatusCreated, epRec.Code, epRec.Body.String())
+	var ep WebhookEndpointCreatedResponse
+	require.NoError(t, json.Unmarshal(epRec.Body.Bytes(), &ep))
+	return ep
+}
+
 func decodeRevisionConflictDetails(t *testing.T, body []byte) (string, int64, bool) {
 	t.Helper()
 	var env struct {
@@ -4414,7 +4423,7 @@ func decodeRevisionConflictDetails(t *testing.T, body []byte) (string, int64, bo
 // and 409 revision_conflict with currentRevision for the second.
 func TestTriggersRevision_AC2_TwoNameOnlyUpdatesSameIfMatch(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	ep := f.createEndpoint(t, f.ownerAuth, "ac2-ep")
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "ac2-ep")
 
 	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "ac2-orig",
@@ -4455,7 +4464,7 @@ func TestTriggersRevision_AC2_TwoNameOnlyUpdatesSameIfMatch(t *testing.T) {
 // dispatch-relevant edits.
 func TestTriggersRevision_AC4_ETagAndAuthzLineage(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	ep := f.createEndpoint(t, f.ownerAuth, "ac4-ep")
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "ac4-ep")
 
 	// Create -> ETag "1", revision 1, authz 1.
 	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
@@ -4524,7 +4533,7 @@ func TestTriggersRevision_AC4_ETagAndAuthzLineage(t *testing.T) {
 func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
 	f := setupTriggersTestFixture(t)
 	ctx := context.Background()
-	ep := f.createEndpoint(t, f.ownerAuth, "r6-ep")
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "r6-ep")
 
 	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "r6-tr",
@@ -4587,7 +4596,7 @@ func TestTriggersRevision_R6_PostRollbackCurrentRevision(t *testing.T) {
 // both return 200, while sending authorizationRevision returns 409.
 func TestTriggersRevision_AC10_CLIEditThenWebEditAndFormDetach(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	ep := f.createEndpoint(t, f.ownerAuth, "ac10-ep")
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "ac10-ep")
 
 	// Create trigger with a match.form preset -> revision 1, authz 1.
 	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
