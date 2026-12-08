@@ -16,6 +16,10 @@ against synthesized, scrubbed SQLite conversation databases built in
   - Usage message -> `f1` (model_id), `f2` (uncached input), `f3` (output),
     `f4` (cache_write), `f5` (cache_read), `f9` (reasoning), `f10` (non-reasoning output),
     `f7`/`f11`/`f12` (request identity strings for union-find deduplication).
+- **`1.5.20`** — verified against live `agy 1.5.20` Vertex AI conversation SQLite
+  databases (68 LLM calls across 3 sessions). Schema (`gen_metadata`, `steps`,
+  `trajectory_metadata_blob`) and protobuf wire layout match `1.5.18`, with exact token
+  parity between `steps` and `gen_metadata` (`--skip-steps`).
 
 ## Golden Cases
 
