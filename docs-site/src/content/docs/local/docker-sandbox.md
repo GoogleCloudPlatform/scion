@@ -61,6 +61,8 @@ The agent user keeps the uid and gid it has in the image. sbx shows a mounted fi
 
 Inside a sandbox, `localhost` is the sandbox itself. The Runtime Broker therefore gives agents on this runtime a Hub endpoint at `host.docker.internal`, on the same port, which sbx routes to the host's loopback interface through its proxy. A Hub on a public HTTPS address is reached through the proxy as well and needs to be allowed by your sbx network policy.
 
+The runtime does not install Scion's interception of the cloud metadata address (`169.254.169.254`), which a privileged setup container installs on Docker, so `sciontool` logs that it could not block that address. The sbx proxy refuses it like any other destination your network policy does not allow, so do not allow it.
+
 ## Limitations
 
 - Starts that need any of the following are refused with a launch error, rather than run with weaker isolation:

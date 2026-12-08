@@ -92,30 +92,32 @@ func startWithRepoKey(t *testing.T, runtimeName string) (*api.AgentInfo, runtime
 	return info, cfg, ran, err
 }
 
-// On docker the never-carry key is left out of the private copy the runtime binds, and the start notice names it
-// (StartNotice and RelayedWarnings). On the Apple container runtime, which does not bind the copy, the start is
-// refused before the runtime is asked to run anything.
+// On docker and docker-sandbox the never-carry key is left out of the private copy the runtime binds, and the
+// start notice names it (StartNotice and RelayedWarnings). On the Apple container runtime, which does not bind the
+// copy, the start is refused before the runtime is asked to run anything.
 func TestStart_NeverCarryKeyStrippedOrRefusedByRuntime(t *testing.T) {
-	t.Run("docker leaves it out and names it", func(t *testing.T) {
-		info, cfg, ran, err := startWithRepoKey(t, "docker")
-		if err != nil || !ran {
-			t.Fatalf("Start = %v (ran %v), want the agent started", err, ran)
-		}
-		copyBytes, rerr := os.ReadFile(cfg.PrivateGitConfigSource)
-		if rerr != nil {
-			t.Fatalf("private copy: %v", rerr)
-		}
-		if strings.Contains(strings.ToLower(string(copyBytes)), "pager") || strings.Contains(string(copyBytes), "pagermarker-s9") {
-			t.Errorf("the private copy still carries core.pager:\n%s", copyBytes)
-		}
-		want := util.NeverCarriedNotice([]string{"core.pager"})
-		if info == nil || info.StartNotice != want {
-			t.Errorf("StartNotice = %q, want %q", infoNotice(info), want)
-		}
-		if info == nil || !slices.Contains(info.RelayedWarnings, want) {
-			t.Errorf("RelayedWarnings do not carry the notice: %v", info)
-		}
-	})
+	for _, rt := range []string{"docker", "docker-sandbox"} {
+		t.Run(rt+" leaves it out and names it", func(t *testing.T) {
+			info, cfg, ran, err := startWithRepoKey(t, rt)
+			if err != nil || !ran {
+				t.Fatalf("Start = %v (ran %v), want the agent started", err, ran)
+			}
+			copyBytes, rerr := os.ReadFile(cfg.PrivateGitConfigSource)
+			if rerr != nil {
+				t.Fatalf("private copy: %v", rerr)
+			}
+			if strings.Contains(strings.ToLower(string(copyBytes)), "pager") || strings.Contains(string(copyBytes), "pagermarker-s9") {
+				t.Errorf("the private copy still carries core.pager:\n%s", copyBytes)
+			}
+			want := util.NeverCarriedNotice([]string{"core.pager"})
+			if info == nil || info.StartNotice != want {
+				t.Errorf("StartNotice = %q, want %q", infoNotice(info), want)
+			}
+			if info == nil || !slices.Contains(info.RelayedWarnings, want) {
+				t.Errorf("RelayedWarnings do not carry the notice: %v", info)
+			}
+		})
+	}
 	t.Run("Apple container runtime refuses before Run", func(t *testing.T) {
 		_, _, ran, err := startWithRepoKey(t, "container")
 		if err == nil || !strings.Contains(err.Error(), "core.pager") || ran {
