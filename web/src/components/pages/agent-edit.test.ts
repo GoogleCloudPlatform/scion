@@ -968,6 +968,13 @@ describe('dispositionSummary', () => {
         { phase: 'running', editability: hubEditability('running') }
       )
     ).toBe('Saved name. Saved explicitTimezone; applies at next start.');
+
+    expect(
+      dispositionSummary({ applied: ['explicitTimezone'], held: [], heldForReincarnate: [] }, [], {
+        phase: 'running',
+        editability: { phase: 'running' } as unknown as Agent['editability'],
+      })
+    ).toBe('Saved explicitTimezone; applies at next start.');
   });
 });
 

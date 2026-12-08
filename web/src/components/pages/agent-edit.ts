@@ -245,7 +245,7 @@ export function dispositionSummary(
   const isLive = Boolean(phase && LIVE_PHASES.has(phase));
   const isNextStartApplied = (k: string): boolean => {
     if (!isLive) return false;
-    const field = context?.editability?.fields[k];
+    const field = context?.editability?.fields?.[k];
     if (field) return field.disposition === 'now';
     return k === 'explicitTimezone';
   };
