@@ -26,9 +26,11 @@
 // test binary.
 //
 // Checked shapes:
-//  1. Any reference to hub.reattributeInitiator (direct call, local function
-//     value alias, or package-level var/func-literal alias) resolved via
-//     go/types outside reattribAllowed (explicit file + receiver+func table).
+//  1. Any reference to a shape-1 re-attribution target (hub.reattributeInitiator
+//     or schedulerServiceDeps.ReattributeInitiator — direct call, local function
+//     or method value alias, method expression, or package-level var/func-literal
+//     alias) resolved via go/types outside reattribAllowed (explicit file +
+//     receiver+func table).
 //  2. Any direct assignment, increment/decrement, copy destination, or
 //     address-of targeting store.Trigger's .AuthorityCeiling or
 //     .InitiatorAttribution — including promoted writes through the embedded
@@ -65,6 +67,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -137,7 +140,8 @@ func defaultTriggerReattributionAllowLists() triggerReattributionAllowLists {
 	return triggerReattributionAllowLists{
 		reattribAllowed: map[string]map[string]bool{
 			"trigger_rules.go":      {"(*Server).reattributeTriggerRevision": true},
-			"handlers_schedules.go": {"(*Server).updateSchedule": true, "(*Server).resumeSchedule": true},
+			"handlers_schedules.go": {"(schedulerService).updateSchedule": true, "(schedulerService).resumeSchedule": true},
+			"deps_scheduler.go":     {"(schedulerDeps).ReattributeInitiator": true},
 		},
 		triggerCeilingLiteralAllowed: map[string]map[string]bool{
 			"handlers_triggers.go":          {"(*Server).createTriggerCore": true},
@@ -149,10 +153,49 @@ func defaultTriggerReattributionAllowLists() triggerReattributionAllowLists {
 	}
 }
 
+type targetKind int
+
+const (
+	targetKindFunc targetKind = iota
+	targetKindMethod
+	targetKindIfaceMethod
+)
+
+type targetRole int
+
+const (
+	targetRoleShape1 targetRole = iota
+	targetRoleGuardedHelper
+)
+
+type triggerReattributionTargetSpec struct {
+	pkgPath  string
+	typeName string
+	name     string
+	kind     targetKind
+	role     targetRole
+	required bool
+}
+
+func (s triggerReattributionTargetSpec) displayName() string {
+	if s.typeName == "" {
+		return s.name
+	}
+	return s.typeName + "." + s.name
+}
+
+func defaultTriggerReattributionTargetSpecs() []triggerReattributionTargetSpec {
+	return []triggerReattributionTargetSpec{
+		{pkgPath: hubPkgPath, typeName: "", name: "reattributeInitiator", kind: targetKindFunc, role: targetRoleShape1, required: true},
+		{pkgPath: hubPkgPath, typeName: "schedulerServiceDeps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+		{pkgPath: hubPkgPath, typeName: "Server", name: "reattributeTriggerRevision", kind: targetKindMethod, role: targetRoleGuardedHelper, required: true},
+	}
+}
+
 type triggerReattributionTargets struct {
 	storeTriggerType      types.Type
 	updateTriggerBoundSig *types.Signature
-	reattribInitiatorFunc *types.Func
+	shape1Targets         map[*types.Func]string
 	guardedHelperFunc     *types.Func
 }
 
@@ -163,7 +206,55 @@ type checkedTriggerGuardPackage struct {
 	files map[string]*ast.File
 }
 
-func resolveTriggerReattributionTargets(storePkg, hubPkg *types.Package) (triggerReattributionTargets, error) {
+func resolveTargetFunc(pkg *types.Package, spec triggerReattributionTargetSpec) *types.Func {
+	if pkg == nil {
+		return nil
+	}
+	switch spec.kind {
+	case targetKindFunc:
+		if obj := pkg.Scope().Lookup(spec.name); obj != nil {
+			if fn, ok := obj.(*types.Func); ok {
+				return fn
+			}
+		}
+	case targetKindMethod:
+		typeObj := pkg.Scope().Lookup(spec.typeName)
+		if typeObj == nil {
+			return nil
+		}
+		for _, recvType := range []types.Type{types.NewPointer(typeObj.Type()), typeObj.Type()} {
+			mset := types.NewMethodSet(recvType)
+			if sel := mset.Lookup(pkg, spec.name); sel != nil {
+				if fn, ok := sel.Obj().(*types.Func); ok {
+					return fn
+				}
+			}
+		}
+	case targetKindIfaceMethod:
+		typeObj := pkg.Scope().Lookup(spec.typeName)
+		if typeObj == nil {
+			return nil
+		}
+		iface, ok := typeObj.Type().Underlying().(*types.Interface)
+		if !ok {
+			return nil
+		}
+		for i := 0; i < iface.NumMethods(); i++ {
+			m := iface.Method(i)
+			if m.Name() == spec.name {
+				return m
+			}
+		}
+	}
+	return nil
+}
+
+func resolveTriggerReattributionTargets(
+	storePkg *types.Package,
+	pkgsByPath map[string]*types.Package,
+	specs []triggerReattributionTargetSpec,
+	requireTargets bool,
+) (triggerReattributionTargets, error) {
 	if storePkg == nil {
 		return triggerReattributionTargets{}, fmt.Errorf("missing store package")
 	}
@@ -198,21 +289,23 @@ func resolveTriggerReattributionTargets(storePkg, hubPkg *types.Package) (trigge
 	targets := triggerReattributionTargets{
 		storeTriggerType:      triggerObj.Type(),
 		updateTriggerBoundSig: updateSig,
+		shape1Targets:         make(map[*types.Func]string),
 	}
 
-	if hubPkg != nil {
-		if obj := hubPkg.Scope().Lookup("reattributeInitiator"); obj != nil {
-			if fn, ok := obj.(*types.Func); ok {
-				targets.reattribInitiatorFunc = fn
+	for _, spec := range specs {
+		pkg := pkgsByPath[spec.pkgPath]
+		fn := resolveTargetFunc(pkg, spec)
+		if fn == nil {
+			if spec.required && requireTargets {
+				return triggerReattributionTargets{}, fmt.Errorf("required target %s in %s not found", spec.displayName(), spec.pkgPath)
 			}
+			continue
 		}
-		if serverObj := hubPkg.Scope().Lookup("Server"); serverObj != nil {
-			mset := types.NewMethodSet(types.NewPointer(serverObj.Type()))
-			if sel := mset.Lookup(hubPkg, "reattributeTriggerRevision"); sel != nil {
-				if fn, ok := sel.Obj().(*types.Func); ok {
-					targets.guardedHelperFunc = fn
-				}
-			}
+		switch spec.role {
+		case targetRoleShape1:
+			targets.shape1Targets[fn] = spec.displayName()
+		case targetRoleGuardedHelper:
+			targets.guardedHelperFunc = fn
 		}
 	}
 
@@ -484,12 +577,14 @@ func checkTriggerReattributionPackages(
 		ast.Inspect(root, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.Ident:
-				if targets.reattribInitiatorFunc != nil && info.Uses[node] == targets.reattribInitiatorFunc {
-					if inReattribAllow {
-						markSeenEntry(reattribSeen, relPath, declKey)
-					} else {
-						pos := fset.Position(node.Pos())
-						violations = append(violations, fmt.Sprintf("%s: reference to reattributeInitiator in %s:%s (must use Server.reattributeTriggerRevision)", pos, relPath, declKey))
+				if fn, ok := info.Uses[node].(*types.Func); ok {
+					if targetName, match := targets.shape1Targets[fn]; match {
+						if inReattribAllow {
+							markSeenEntry(reattribSeen, relPath, declKey)
+						} else {
+							pos := fset.Position(node.Pos())
+							violations = append(violations, fmt.Sprintf("%s: reference to %s in %s:%s (must use Server.reattributeTriggerRevision)", pos, targetName, relPath, declKey))
+						}
 					}
 				}
 			case *ast.AssignStmt:
@@ -666,7 +761,7 @@ func selectTargets(list []*packages.Package) []string {
 
 // load discovers packages matching patterns under dir and type-checks those
 // that are pkg/hub or transitively import pkg/store.
-func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checkedTriggerGuardPackage, triggerReattributionTargets, error) {
+func load(dir, relBaseDir string, specs []triggerReattributionTargetSpec, requireTargets bool, patterns ...string) ([]checkedTriggerGuardPackage, triggerReattributionTargets, error) {
 	absBase, err := filepath.Abs(relBaseDir)
 	if err != nil {
 		return nil, triggerReattributionTargets{}, err
@@ -701,11 +796,15 @@ func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checke
 		return nil, triggerReattributionTargets{}, fmt.Errorf("%d package type-check error(s)", n)
 	}
 
-	var hubPkg, storePkg *types.Package
+	var storePkg *types.Package
+	pkgsByPath := make(map[string]*types.Package, len(loaded))
 	checked := make([]checkedTriggerGuardPackage, 0, len(loaded))
 	for _, p := range loaded {
-		if p.PkgPath == hubPkgPath {
-			hubPkg = p.Types
+		pkgsByPath[p.PkgPath] = p.Types
+		for impPath, imp := range p.Imports {
+			if _, exists := pkgsByPath[impPath]; !exists && imp.Types != nil {
+				pkgsByPath[impPath] = imp.Types
+			}
 		}
 		if storePkg == nil {
 			if sp, ok := p.Imports[storePkgPath]; ok {
@@ -732,24 +831,13 @@ func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checke
 		})
 	}
 
-	if requireHub && hubPkg == nil {
-		return nil, triggerReattributionTargets{}, fmt.Errorf("failed to load %s", hubPkgPath)
-	}
 	if storePkg == nil {
 		return nil, triggerReattributionTargets{}, fmt.Errorf("failed to resolve %s from loaded imports", storePkgPath)
 	}
 
-	targets, err := resolveTriggerReattributionTargets(storePkg, hubPkg)
+	targets, err := resolveTriggerReattributionTargets(storePkg, pkgsByPath, specs, requireTargets)
 	if err != nil {
 		return nil, triggerReattributionTargets{}, err
-	}
-	if requireHub {
-		if targets.reattribInitiatorFunc == nil {
-			return nil, triggerReattributionTargets{}, fmt.Errorf("hub.reattributeInitiator not found")
-		}
-		if targets.guardedHelperFunc == nil {
-			return nil, triggerReattributionTargets{}, fmt.Errorf("(*hub.Server).reattributeTriggerRevision not found")
-		}
 	}
 
 	return checked, targets, nil
@@ -766,6 +854,10 @@ func main() {
 // run analyses patterns (default ./pkg/hub/...) under dir and returns:
 // 0 = clean, 1 = violations found, 2 = could not analyse (including empty selection).
 func run(dir string, patterns []string, stdout, stderr io.Writer) int {
+	return runWithTargetSpecs(dir, patterns, defaultTriggerReattributionTargetSpecs(), len(patterns) == 0, stdout, stderr)
+}
+
+func runWithTargetSpecs(dir string, patterns []string, specs []triggerReattributionTargetSpec, requireTargets bool, stdout, stderr io.Writer) int {
 	defaultScan := len(patterns) == 0
 	relBase := dir
 	if defaultScan {
@@ -778,7 +870,7 @@ func run(dir string, patterns []string, stdout, stderr io.Writer) int {
 		relBase = filepath.Join(dir, "pkg", "hub")
 	}
 
-	pkgs, targets, err := load(dir, relBase, defaultScan, patterns...)
+	pkgs, targets, err := load(dir, relBase, specs, requireTargets, patterns...)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ABORT: check-trigger-reattribution could not analyse: %v\n", err)
 		return 2
@@ -802,8 +894,9 @@ func run(dir string, patterns []string, stdout, stderr io.Writer) int {
 }
 
 // selfTest proves from the module root that the real run path catches planted
-// violations (exit 1), passes a clean package (exit 0), and fails closed on an
-// empty selection (exit 2).
+// violations (exit 1), passes a clean package (exit 0), fails closed on an
+// empty selection (exit 2), catches an interface-method shape-1 violation
+// (exit 1), and fails closed when a required interface target is missing (exit 2).
 func selfTest(dir string, stderr io.Writer) int {
 	if got := run(dir, []string{"./hack/checktriggerreattribution/testdata/violates"}, io.Discard, io.Discard); got != 1 {
 		_, _ = fmt.Fprintf(stderr, "check-trigger-reattribution self-test: violates package gave exit %d, want 1\n", got)
@@ -817,6 +910,29 @@ func selfTest(dir string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "check-trigger-reattribution self-test: empty selection gave exit %d, want 2\n", got)
 		return 2
 	}
+
+	const violatesPkgPath = "github.com/GoogleCloudPlatform/scion/hack/checktriggerreattribution/testdata/violates"
+	var ifaceStderr bytes.Buffer
+	ifaceSpecs := []triggerReattributionTargetSpec{
+		{pkgPath: violatesPkgPath, typeName: "ReattributeDeps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+	}
+	if got := runWithTargetSpecs(dir, []string{"./hack/checktriggerreattribution/testdata/violates"}, ifaceSpecs, true, io.Discard, &ifaceStderr); got != 1 {
+		_, _ = fmt.Fprintf(stderr, "check-trigger-reattribution self-test: iface-method violates package gave exit %d, want 1\n", got)
+		return 2
+	}
+	if !strings.Contains(ifaceStderr.String(), "ReattributeDeps.ReattributeInitiator") || !strings.Contains(ifaceStderr.String(), "ifaceReattribCall") {
+		_, _ = fmt.Fprintf(stderr, "check-trigger-reattribution self-test: iface-method violation missing from stderr:\n%s\n", ifaceStderr.String())
+		return 2
+	}
+
+	missingSpecs := []triggerReattributionTargetSpec{
+		{pkgPath: violatesPkgPath, typeName: "ReattributeDeps", name: "MissingReattributeMethod", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+	}
+	if got := runWithTargetSpecs(dir, []string{"./hack/checktriggerreattribution/testdata/violates"}, missingSpecs, true, io.Discard, io.Discard); got != 2 {
+		_, _ = fmt.Fprintf(stderr, "check-trigger-reattribution self-test: missing required iface row gave exit %d, want 2\n", got)
+		return 2
+	}
+
 	_, _ = fmt.Fprintln(stderr, "check-trigger-reattribution self-test: ok")
 	return 0
 }

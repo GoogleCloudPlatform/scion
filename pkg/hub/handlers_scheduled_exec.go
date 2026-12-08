@@ -183,7 +183,16 @@ func (svc schedulerService) auditScheduledExecCancel(ctx context.Context, evt st
 // scheduled_event.create; this validates the exec payload and cron timing,
 // authorizes live agent.attach on the target, checks active exec quotas
 // atomically under the per-project quota lock, and emits schedule.exec.create.
-func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduleRequest) {
+func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduleRequest) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return
+	}
 	if req.Message != "" || req.Interrupt || req.Wake || req.Template != "" || req.Task != "" || req.Branch != "" {
 		ValidationError(w, "exec schedules take agentId or agentName, command and timeoutSeconds only", nil)
 		return
@@ -195,7 +204,7 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 			ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return
 		}
-		if !s.validateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
+		if !svc.d.ValidateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
 			return
 		}
 		var err error
@@ -225,7 +234,7 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 		writeCronParseError(w, err)
 		return
 	}
-	if !s.checkScheduleFrequency(w, req.CronExpr) {
+	if !svc.checkScheduleFrequency(w, req.CronExpr) {
 		return
 	}
 	timeZone, err := normalizeScheduleTimeZone(req.TimeZone)
@@ -239,7 +248,7 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 
-	if _, ok := s.authorizeScheduledExecAuthoringOpts(w, r, projectID, p, "", true); !ok {
+	if _, ok := svc.d.AuthorizeScheduledExecAuthoringOpts(w, r, projectID, p, "", true); !ok {
 		return
 	}
 	payload, err := p.Encode()
@@ -247,13 +256,13 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 		ValidationError(w, err.Error(), nil)
 		return
 	}
-	ceiling, ok := s.revisionAuthorityCeiling(w, r, projectID, ActionCreate)
+	ceiling, ok := svc.d.RevisionAuthorityCeiling(w, r, projectID, authzkernel.ActionCreate)
 	if !ok {
 		return
 	}
 
 	createdBy := ""
-	if identity := GetIdentityFromContext(r.Context()); identity != nil {
+	if identity := svc.identityFromContext(r.Context()); identity != nil {
 		createdBy = identity.ID()
 	}
 	schedule := store.Schedule{
@@ -267,29 +276,29 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 		Status:               store.ScheduleStatusActive,
 		NextRunAt:            &nextRunAt,
 		CreatedBy:            createdBy,
-		InitiatorAttribution: newInitiatorAttribution(r.Context()),
+		InitiatorAttribution: svc.d.NewInitiatorAttribution(r.Context()),
 		AuthorityCeiling:     ceiling,
 	}
-	if err := stampSchedule(r.Context(), s.store, &schedule, fixturePrincipalFromContext(r.Context())); err != nil {
-		if !writeFixtureRootError(w, err) {
+	if err := svc.d.StampSchedule(r.Context(), &schedule); err != nil {
+		if !svc.d.WriteFixtureRootError(w, err) {
 			writeErrorFromErr(w, err, "")
 		}
 		return
 	}
 
 	targetID := p.AgentID
-	maxActive := s.config.ScheduleMaxActivePerProject
-	if err := s.store.CreateScheduleChecked(r.Context(), &schedule, scheduledExecMaxPerProject+1, func(snap store.ScheduledExecQuotaSnapshot) error {
-		if err := scheduledExecQuotaCheck(snap, targetID, ""); err != nil {
+	maxActive := svc.d.Config().ScheduleMaxActivePerProject
+	if err := st.CreateScheduleChecked(r.Context(), &schedule, svc.d.ScheduledExecMaxPerProject()+1, func(snap store.ScheduledExecQuotaSnapshot) error {
+		if err := svc.d.CheckScheduledExecQuota(snap, targetID, ""); err != nil {
 			return err
 		}
 		return scheduleQuotaCheck(snap, maxActive)
 	}); err != nil {
-		if writeScheduleQuotaError(w, err) {
+		if svc.writeScheduleQuotaError(w, err) {
 			return
 		}
 		if errors.Is(err, store.ErrAlreadyExists) {
-			writeScheduleNameConflict(w, r, req.Name)
+			svc.writeScheduleNameConflict(w, r, req.Name)
 			return
 		}
 		writeErrorFromErr(w, err, "")
@@ -297,17 +306,17 @@ func (s *Server) createExecSchedule(w http.ResponseWriter, r *http.Request, proj
 	}
 
 	out := schedule
-	if created, err := s.store.GetSchedule(r.Context(), schedule.ID); err == nil {
+	if created, err := st.GetSchedule(r.Context(), schedule.ID); err == nil {
 		out = *created
 	}
-	s.auditScheduledExec(r.Context(), newScheduleExecAuthoringAudit(r.Context(), ScheduledExecAuditCreate, out, p))
-	writeJSON(w, http.StatusCreated, scheduleResponse(s.newExecRevealer(r.Context()), out))
+	svc.d.AuditScheduleExecAuthoring(r.Context(), ScheduledExecAuditCreate, out, p)
+	writeJSON(w, http.StatusCreated, scheduleResponse(svc.d.NewExecRevealer(r.Context()), out))
 }
 
 // prepareExecScheduleUpdate validates and authorizes an exec schedule PATCH
 // that supplies exec fields/payload or changes future dispatch, returning the
 // resolved payload and its canonical JSON encoding.
-func (s *Server) prepareExecScheduleUpdate(
+func (svc schedulerService) prepareExecScheduleUpdate(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
@@ -316,7 +325,11 @@ func (s *Server) prepareExecScheduleUpdate(
 	req *UpdateScheduleRequest,
 	hasExecFields bool,
 ) (*scheduledExecPayload, string, bool) {
-	prevLive, ok := s.authorizeStoredExecTargetForUpdate(w, r, projectID, execPayloadTarget(originalPayload))
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		return nil, "", false
+	}
+	prevLive, ok := svc.d.AuthorizeStoredExecTargetForUpdate(w, r, projectID, execPayloadTarget(originalPayload))
 	if !ok {
 		return nil, "", false
 	}
@@ -383,7 +396,7 @@ func (s *Server) prepareExecScheduleUpdate(
 	}
 
 	checkQuota := schedule.Status == store.ScheduleStatusActive
-	if _, ok := s.authorizeScheduledExecAuthoringOpts(w, r, projectID, p, schedule.ID, checkQuota); !ok {
+	if _, ok := svc.d.AuthorizeScheduledExecAuthoringOpts(w, r, projectID, p, schedule.ID, checkQuota); !ok {
 		return nil, "", false
 	}
 	encoded, err := p.Encode()

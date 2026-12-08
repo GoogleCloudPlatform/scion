@@ -86,6 +86,16 @@ func (d schedulerDeps) Engine() SchedulerEngine {
 	return d.s.scheduler
 }
 
+func (d schedulerDeps) Config() SchedulerConfig {
+	if d.s == nil {
+		return SchedulerConfig{}
+	}
+	return SchedulerConfig{
+		ScheduleMinInterval:         d.s.config.ScheduleMinInterval,
+		ScheduleMaxActivePerProject: d.s.config.ScheduleMaxActivePerProject,
+	}
+}
+
 func (d schedulerDeps) ExecSchedulesEnabled() bool {
 	if d.s == nil {
 		return false
@@ -256,6 +266,52 @@ func (d schedulerDeps) ScheduledInitiator(attr store.InitiatorAttribution) firep
 	return d.s.scheduledInitiator(attr)
 }
 
+func (d schedulerDeps) AuthorizeScheduledExecAuthoringOpts(w http.ResponseWriter, r *http.Request, projectID string, p *firepayload.ScheduledExecPayload, excludeScheduleID string, checkQuota bool) (*store.Agent, bool) {
+	if d.s == nil {
+		return nil, false
+	}
+	return d.s.authorizeScheduledExecAuthoringOpts(w, r, projectID, p, excludeScheduleID, checkQuota)
+}
+
+func (d schedulerDeps) AuthorizeStoredExecTargetForUpdate(w http.ResponseWriter, r *http.Request, projectID, prevTargetID string) (bool, bool) {
+	if d.s == nil {
+		return false, false
+	}
+	return d.s.authorizeStoredExecTargetForUpdate(w, r, projectID, prevTargetID)
+}
+
+func (d schedulerDeps) ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution {
+	if d.s == nil {
+		return store.InitiatorAttribution{}
+	}
+	return reattributeInitiator(ctx, prev)
+}
+
+func (d schedulerDeps) AuditScheduleExecMutation(ctx context.Context, action string, sc store.Schedule) {
+	if d.s == nil {
+		return
+	}
+	d.s.auditScheduleExecMutation(ctx, action, sc)
+}
+
+func (d schedulerDeps) AuditScheduleExecAuthoring(ctx context.Context, action string, sc store.Schedule, p *firepayload.ScheduledExecPayload) {
+	if d.s == nil {
+		return
+	}
+	d.s.auditScheduledExec(ctx, newScheduleExecAuthoringAudit(ctx, action, sc, p))
+}
+
+func (d schedulerDeps) StampSchedule(ctx context.Context, sc *store.Schedule) error {
+	if d.s == nil || d.s.store == nil {
+		return errFixtureRootUnresolved
+	}
+	return stampSchedule(ctx, d.s.store, sc, fixturePrincipalFromContext(ctx))
+}
+
+func (d schedulerDeps) WriteFixtureRootError(w http.ResponseWriter, err error) bool {
+	return writeFixtureRootError(w, err)
+}
+
 func (s *Server) schedSvc() schedulerService {
 	return newSchedulerService(schedulerDeps{s: s})
 }
@@ -264,10 +320,6 @@ func (s *Server) schedSvc() schedulerService {
 
 func (s *Server) handleScheduledEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
 	s.schedSvc().handleScheduledEvents(w, r, projectID, eventPath)
-}
-
-func (s *Server) scheduledEventTypeSupported(eventType string) bool {
-	return s.schedSvc().scheduledEventTypeSupported(eventType)
 }
 
 func (s *Server) supportedScheduledEventTypes() string {

@@ -70,9 +70,9 @@ var dispatchClassGuardAllowed = map[seamCallerSite]string{
 	{file: "pkg/hub/raw_tombstone.go", fn: "(*Server).validateScheduledEventPayloadJSON"}:              "validates scheduled-event payload JSON by eventType",
 	{file: "pkg/hub/handlers_scheduled_events.go", fn: "(schedulerService).createScheduledEvent"}:      "scheduled-event create handler (eventType, not trigger action)",
 	{file: "pkg/hub/handlers_scheduled_exec.go", fn: "(schedulerService).scheduledEventTypeSupported"}: "scheduled-event type allowlist",
-	{file: "pkg/hub/handlers_schedules.go", fn: "(*Server).createSchedule"}:                            "schedule create handler (eventType, not trigger action)",
-	{file: "pkg/hub/handlers_schedules.go", fn: "(*Server).updateSchedule"}:                            "schedule update handler (eventType, not trigger action)",
-	{file: "pkg/hub/handlers_schedules.go", fn: "(*Server).resumeSchedule"}:                            "schedule resume handler (eventType, not trigger action)",
+	{file: "pkg/hub/handlers_schedules.go", fn: "(schedulerService).createSchedule"}:                  "schedule create handler (eventType, not trigger action)",
+	{file: "pkg/hub/handlers_schedules.go", fn: "(schedulerService).updateSchedule"}:                  "schedule update handler (eventType, not trigger action)",
+	{file: "pkg/hub/handlers_schedules.go", fn: "(schedulerService).resumeSchedule"}:                  "schedule resume handler (eventType, not trigger action)",
 	{file: "pkg/hub/handlers_schedules.go", fn: "(*Server).runScheduleNow"}:                            "schedule run-now handler (eventType, not trigger action)",
 }
 

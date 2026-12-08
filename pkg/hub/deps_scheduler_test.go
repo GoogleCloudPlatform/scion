@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -124,6 +125,23 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.ErrorIs(t, nilDeps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", ""), errNilSchedulerServer)
 	assert.True(t, nilDeps.IsScheduledExecQuotaError(errScheduledExecQuota))
 	assert.False(t, nilDeps.IsScheduledExecQuotaError(nil))
+
+	// Nil *Server fails closed on P2c recurring authoring/config/audit methods.
+	assert.Equal(t, SchedulerConfig{}, nilDeps.Config())
+	wNilP2c := httptest.NewRecorder()
+	agNil, okNil := nilDeps.AuthorizeScheduledExecAuthoringOpts(wNilP2c, req, "p1", &firepayload.ScheduledExecPayload{}, "", true)
+	assert.Nil(t, agNil)
+	assert.False(t, okNil)
+	prevLiveNil, okStoredNil := nilDeps.AuthorizeStoredExecTargetForUpdate(wNilP2c, req, "p1", "agent-1")
+	assert.False(t, prevLiveNil)
+	assert.False(t, okStoredNil)
+	assert.Empty(t, wNilP2c.Body.Bytes(), "nil *Server P2c Authorize* must write nothing")
+	assert.Equal(t, store.InitiatorAttribution{}, nilDeps.ReattributeInitiator(ctx, store.InitiatorAttribution{AuthorizationRevision: 2}))
+	nilDeps.AuditScheduleExecMutation(ctx, ScheduledExecAuditUpdate, store.Schedule{ID: "s1"})
+	nilDeps.AuditScheduleExecAuthoring(ctx, ScheduledExecAuditCreate, store.Schedule{ID: "s1"}, nil)
+	assert.ErrorIs(t, nilDeps.StampSchedule(ctx, &store.Schedule{ID: "s1"}), errFixtureRootUnresolved)
+	assert.False(t, nilDeps.WriteFixtureRootError(wNilP2c, store.ErrNotFound))
+	assert.Empty(t, wNilP2c.Body.Bytes())
 
 	// Unset fields on a non-nil *Server must also return untyped nil / fail closed.
 	uninitSrv := &Server{}
@@ -309,6 +327,18 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	assert.Equal(t, "evt-1", auditRec.TargetID)
 	assert.NoError(t, deps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", ""))
 
+	// Live read-after-set: Config() observes mutations to Server.config at call time.
+	assert.Equal(t, SchedulerConfig{}, deps.Config())
+	srv.config.ScheduleMinInterval = 5 * time.Minute
+	srv.config.ScheduleMaxActivePerProject = 42
+	assert.Equal(t, SchedulerConfig{
+		ScheduleMinInterval:         5 * time.Minute,
+		ScheduleMaxActivePerProject: 42,
+	}, deps.Config())
+	srv.config.ScheduleMinInterval = 0
+	srv.config.ScheduleMaxActivePerProject = 0
+	assert.Equal(t, SchedulerConfig{}, deps.Config())
+
 	// F4: zero allocations on schedulerDeps zero-alloc forwarders and (*Server).schedSvc().
 	srv.scheduler = engInst
 	wDiscard := httptest.NewRecorder()
@@ -317,6 +347,7 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotCallers    hubdeps.Callers
 		gotEngine     SchedulerEngine
 		gotNilEngine  SchedulerEngine
+		gotCfg        SchedulerConfig
 		gotNilExecOn  bool
 		gotSvc        schedulerService
 		gotNilRev     firepayload.Revealer
@@ -327,11 +358,13 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotTplOK      bool
 		gotTplMsg     string
 		gotAttr       store.InitiatorAttribution
+		gotReattr     store.InitiatorAttribution
 		gotAudit      *store.MutationAuditRecord
 		gotMaxExec    int
 		gotQuotaErr   error
 		gotIsQuotaErr bool
 		gotBool       bool
+		gotPrevLive   bool
 		gotAgent      *store.Agent
 		gotCeiling    store.EffectCeiling
 	)
@@ -341,6 +374,7 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotCallers = deps.Callers()
 		gotEngine = deps.Engine()
 		gotNilEngine = nilDeps.Engine()
+		gotCfg = deps.Config()
 		gotNilExecOn = nilDeps.ExecSchedulesEnabled()
 		gotSvc = srv.schedSvc()
 		gotNilRev = nilDeps.NewExecRevealer(ctx)
@@ -353,8 +387,11 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotTplOK = deps.TemplateRefAllowed("valid-template")
 		gotTplMsg = deps.TemplateRefRefusal()
 		gotAttr = nilDeps.NewInitiatorAttribution(ctx)
+		gotReattr = nilDeps.ReattributeInitiator(ctx, gotAttr)
 		gotAudit = nilDeps.NewSchedulingAudit(ctx, mutationTypeScheduledEventCancel, "scheduled_event", "e1")
 		nilDeps.AuditScheduledEventExecAuthoring(ctx, "create", "proj-1", "e1", nil, "")
+		nilDeps.AuditScheduleExecMutation(ctx, ScheduledExecAuditUpdate, store.Schedule{ID: "s1"})
+		nilDeps.AuditScheduleExecAuthoring(ctx, ScheduledExecAuditCreate, store.Schedule{ID: "s1"}, nil)
 		gotMaxExec = deps.ScheduledExecMaxPerProject()
 		gotQuotaErr = deps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", "")
 		gotQuotaErr = nilDeps.CheckScheduledExecQuota(store.ScheduledExecQuotaSnapshot{}, "a1", "")
@@ -365,6 +402,8 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		gotBool = nilDeps.AuthorizeAgentCreate(wDiscard, req, "proj-1")
 		gotBool = nilDeps.AuthorizeScheduledMessageAuthoring(wDiscard, req, "proj-1", "", "a1", "")
 		gotAgent, gotBool = nilDeps.AuthorizeScheduledExecAuthoring(wDiscard, req, "proj-1", nil)
+		gotAgent, gotBool = nilDeps.AuthorizeScheduledExecAuthoringOpts(wDiscard, req, "proj-1", nil, "", true)
+		gotPrevLive, gotBool = nilDeps.AuthorizeStoredExecTargetForUpdate(wDiscard, req, "proj-1", "a1")
 		gotCeiling, gotBool = nilDeps.RevisionAuthorityCeiling(wDiscard, req, "proj-1", ActionCreate)
 		gotBool = nilDeps.ValidateAndRejectScheduledPayload(wDiscard, req, "message", `{"message":"hi"}`)
 	})
@@ -374,6 +413,7 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotCallers
 	_ = gotEngine
 	_ = gotNilEngine
+	_ = gotCfg
 	_ = gotNilExecOn
 	_ = gotSvc
 	_ = gotNilRev
@@ -384,11 +424,13 @@ func TestSchedulerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_ = gotTplOK
 	_ = gotTplMsg
 	_ = gotAttr
+	_ = gotReattr
 	_ = gotAudit
 	_ = gotMaxExec
 	_ = gotQuotaErr
 	_ = gotIsQuotaErr
 	_ = gotBool
+	_ = gotPrevLive
 	_ = gotAgent
 	_ = gotCeiling
 
@@ -665,6 +707,63 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 			name: "getScheduleHistory_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
 				zeroSvc.getScheduleHistory(w, r, "proj-1", "sched-1")
+			},
+		},
+		{
+			name: "createSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.createSchedule(w, r, "proj-1")
+			},
+		},
+		{
+			name: "createSchedule_nil_store",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				uninitSrv.schedSvc().createSchedule(w, r, "proj-1")
+			},
+		},
+		{
+			name: "createExecSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.createExecSchedule(w, r, "proj-1", &CreateScheduleRequest{})
+			},
+		},
+		{
+			name: "prepareExecScheduleUpdate_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				p, enc, ok := zeroSvc.prepareExecScheduleUpdate(w, r, "proj-1", &store.Schedule{}, "", "", &UpdateScheduleRequest{}, false)
+				assert.Nil(t, p)
+				assert.Empty(t, enc)
+				assert.False(t, ok)
+			},
+		},
+		{
+			name: "updateSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.updateSchedule(w, r, "proj-1", "sched-1")
+			},
+		},
+		{
+			name: "deleteSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.deleteSchedule(w, r, "proj-1", "sched-1", nil)
+			},
+		},
+		{
+			name: "pauseSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.pauseSchedule(w, r, "proj-1", "sched-1", nil)
+			},
+		},
+		{
+			name: "resumeSchedule_zero_value",
+			call: func(w http.ResponseWriter, r *http.Request) {
+				zeroSvc.resumeSchedule(w, r, "proj-1", "sched-1")
+			},
+		},
+		{
+			name: "checkScheduleFrequency_zero_value",
+			call: func(w http.ResponseWriter, _ *http.Request) {
+				assert.False(t, zeroSvc.checkScheduleFrequency(w, "* * * * *"))
 			},
 		},
 	} {
