@@ -34,7 +34,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { srOnlyStyles } from './styles.js';
 import { customElement, property, state } from 'lit/decorators.js';
-import { navigateTo } from '../../client/navigation.js';
+import { loadPage, navigateTo } from '../../client/navigation.js';
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                      */
@@ -521,17 +521,88 @@ export class ScionSecurityReviewDialog extends LitElement {
     if (!d) return;
 
     if (d.impactPreviewUrl) {
-      navigateTo(d.impactPreviewUrl);
-    } else {
-      // Default: navigate to the first affected boundary's detail page
-      const firstBoundary = d.boundaries[0];
-      if (firstBoundary) {
-        navigateTo(`/admin/access-boundaries/${firstBoundary.boundaryId}`);
-      } else {
-        navigateTo('/admin/access-boundaries');
+      const resolved = resolveImpactPreviewTarget(d.impactPreviewUrl);
+      if (resolved) {
+        if (resolved.kind === 'spa') {
+          navigateTo(resolved.target);
+        } else {
+          loadPage(resolved.target);
+        }
+        return;
       }
     }
+
+    // Default (or fallback when impactPreviewUrl is rejected): navigate to the
+    // first affected boundary's detail page.
+    const firstBoundary = d.boundaries[0];
+    if (firstBoundary) {
+      navigateTo(`/admin/access-boundaries/${firstBoundary.boundaryId}`);
+    } else {
+      navigateTo('/admin/access-boundaries');
+    }
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Helper: validate and classify server-supplied impactPreviewUrl             */
+/* -------------------------------------------------------------------------- */
+
+export interface ImpactPreviewTarget {
+  /** 'spa' for an unprefixed single-slash app path; 'full' for a full page load. */
+  kind: 'spa' | 'full';
+  /** Target string for navigateTo (when 'spa') or loadPage (when 'full'). */
+  target: string;
+}
+
+/**
+ * Validate a server-supplied `impactPreviewUrl` and classify how it should be
+ * navigated:
+ * - Rejects cross-origin URLs, non-http(s) schemes (e.g. `javascript:`), and
+ *   malformed or empty strings by returning `null`.
+ * - Single-slash app paths not already under `import.meta.env.BASE_URL` route
+ *   through the client router (`navigateTo`).
+ * - Other valid same-origin URLs (absolute same-origin URLs, protocol-relative
+ *   same-origin URLs, relative paths, or paths already prefixed with `BASE_URL`)
+ *   route through `loadPage` using the resolved same-origin URL so `fullPageUrl`
+ *   neither pushes a malformed router path nor doubles the base-path prefix.
+ */
+export function resolveImpactPreviewTarget(rawUrl: string): ImpactPreviewTarget | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, window.location.href);
+  } catch {
+    return null;
+  }
+
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.origin === 'null' ||
+    parsed.origin !== window.location.origin
+  ) {
+    return null;
+  }
+
+  const rawBase = import.meta.env.BASE_URL;
+  const baseNoSlash = rawBase && rawBase !== '/' ? rawBase.replace(/\/+$/, '') : '';
+  const isUnderBase =
+    baseNoSlash !== '' &&
+    (parsed.pathname === baseNoSlash || parsed.pathname.startsWith(`${baseNoSlash}/`));
+
+  const isSingleSlashAppPath =
+    trimmed.startsWith('/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.startsWith('/\\') &&
+    !parsed.pathname.startsWith('//') &&
+    !isUnderBase;
+
+  if (isSingleSlashAppPath) {
+    return { kind: 'spa', target: trimmed };
+  }
+
+  return { kind: 'full', target: parsed.href };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -552,7 +623,8 @@ export function parseSecurityReviewResponse(
   if (error.code !== 'SECURITY_REVIEW_REQUIRED') return null;
 
   const details = (error.details ?? {}) as Record<string, unknown>;
-  const impactPreviewUrl = details.impactPreviewUrl as string | undefined;
+  const impactPreviewUrl =
+    typeof details.impactPreviewUrl === 'string' ? details.impactPreviewUrl.trim() : undefined;
   const canCommit = (details.canCommit as boolean) ?? false;
 
   const rawBoundaries = (details.affectedBoundaries ?? []) as Array<Record<string, unknown>>;
