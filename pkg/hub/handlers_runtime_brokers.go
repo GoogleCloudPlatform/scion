@@ -2505,9 +2505,11 @@ func (s *Server) loadProviderProjects(ctx context.Context, providers []store.Pro
 		if err != nil {
 			return nil, err
 		}
+		if res == nil {
+			continue
+		}
 		for i := range res.Items {
-			p := res.Items[i]
-			projectsByID[p.ID] = &p
+			projectsByID[res.Items[i].ID] = &res.Items[i]
 		}
 	}
 	return projectsByID, nil
