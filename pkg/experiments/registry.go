@@ -153,6 +153,13 @@ const BrokerLayoutRepair = "broker.layout_repair"
 // retroactively strip delegation edges of agents already created while it was on.
 const UATSecretReadSelector = "hub.uat_secret_read_selector"
 
+// DockerSandboxRuntime gates the docker-sandbox runtime
+// (GoogleCloudPlatform/scion#6699): agents run in Docker Sandboxes microVMs
+// through the local sbx CLI. Default off; the hub sends its state with each
+// dispatch, and a Runtime Broker refuses to start an agent on a
+// docker-sandbox runtime while it is off.
+const DockerSandboxRuntime = "broker.docker_sandbox_runtime"
+
 // K8sWorkloadIdentitySetup gates the hub's Workload Identity setup for the
 // GCP service accounts it mints (ptone/scion#3329 phase 5): at mint, the hub
 // grants roles/iam.workloadIdentityUser on the new account to the
@@ -2001,6 +2008,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10857",
 		Owner:       "workspace",
 		ReviewBy:    "2027-03-04",
+	},
+	{
+		Name:        DockerSandboxRuntime,
+		Title:       "Docker Sandboxes runtime",
+		Description: "Lets a Runtime Broker start agents on the docker-sandbox runtime, which runs each agent in a Docker Sandboxes microVM (its own kernel and Docker Engine, deny-by-default egress) through the local sbx CLI. A profile selects it with a runtime of type docker-sandbox; it is never auto-detected. While off, brokers refuse to start agents on it with experiment_disabled; agents already running are not stopped.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#6699",
+		Owner:       "runtime-broker",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        BrokerLayoutRepair,

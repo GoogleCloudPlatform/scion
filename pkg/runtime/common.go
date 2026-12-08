@@ -1238,7 +1238,14 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	// provide PID 1 a TTY). See tmuxAgentWindowCmd/buildTmuxStartCmd for the
 	// shared definition across runtimes.
 	agentWindowCmd := tmuxAgentWindowCmdForConfig("sh", cmdLine, config)
-	tmuxCmd := buildTmuxStartCmd(agentWindowCmd, tmuxAttachSession)
+	// A docker-sandbox start runs sciontool init in the background with no
+	// TTY (sbx never runs the image entrypoint as PID 1), so it polls the
+	// session instead of attaching to it.
+	sessionEnd := tmuxAttachSession
+	if config.RuntimeName == dockerSandboxRuntimeName {
+		sessionEnd = tmuxPollSession
+	}
+	tmuxCmd := buildTmuxStartCmd(agentWindowCmd, sessionEnd)
 
 	if len(fuseMounts) > 0 {
 		// Write tmuxCmd to an agent-private file under the agent's home dir and

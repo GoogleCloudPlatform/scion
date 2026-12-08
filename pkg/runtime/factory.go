@@ -156,7 +156,7 @@ func selectRuntime(projectPath string, profileName string) runtimeSelection {
 			util.Debugf("GetRuntime: ResolveRuntime failed: %v", err)
 			// If profile resolution fails, we might be passed a direct runtime type
 			// Fallback to legacy behavior for now if profileName matches a known type
-			if profileName == "docker" || profileName == "podman" || profileName == "kubernetes" || profileName == "k8s" || profileName == "container" || profileName == "remote" || profileName == "local" || profileName == "cloudrun" || profileName == "cloudrun-instances" || profileName == "cloudrun-sandbox" || profileName == "substrate" {
+			if profileName == "docker" || profileName == "podman" || profileName == "kubernetes" || profileName == "k8s" || profileName == "container" || profileName == "remote" || profileName == "local" || profileName == "cloudrun" || profileName == "cloudrun-instances" || profileName == "cloudrun-sandbox" || profileName == "substrate" || profileName == dockerSandboxRuntimeName {
 				runtimeType = profileName
 				util.Debugf("GetRuntime: using profileName as runtimeType: %s", runtimeType)
 			} else {
@@ -361,6 +361,10 @@ func (s runtimeSelection) build() Runtime {
 	case "cloudrun-sandbox":
 		rt := NewCloudRunSandboxRuntime(rtConfig.CloudRunSandbox)
 		return rt
+	case dockerSandboxRuntimeName:
+		// No auto-detect branch: docker-sandbox is only selected
+		// explicitly, by a profile's runtime type.
+		return NewDockerSandboxRuntime()
 	case "substrate":
 		// No auto-detect branch: substrate is only ever selected explicitly
 		// by profile (substrate-runtime.md §2), so this case is unreachable via

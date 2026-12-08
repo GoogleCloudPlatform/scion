@@ -1427,12 +1427,13 @@ func ReincarnateEligible(hasGitClone bool, workspace string, emptyPerAgent bool)
 // reincarnation can reuse it in place (miller79/scion#167). It is the one
 // allow-list behind both the Hub's reincarnate gate and the broker's
 // Manager.Reprovision guard. The values are runtime Name()s ("docker",
-// "podman", "container"), plus "apple", which some brokers record as a
-// profile Type for the Apple container runtime. Kubernetes, cloud runtimes,
-// and empty or unknown values are refused (fail closed).
+// "podman", "container", "docker-sandbox", whose sandboxes bind-mount the
+// broker-local workspace like a container), plus "apple", which some brokers
+// record as a profile Type for the Apple container runtime. Kubernetes, cloud
+// runtimes, and empty or unknown values are refused (fail closed).
 func IsLocalDiskRuntime(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "docker", "podman", "container", "apple":
+	case "docker", "podman", "container", "apple", "docker-sandbox":
 		return true
 	default:
 		return false

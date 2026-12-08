@@ -233,7 +233,7 @@ if [ -z "$stime" ]; then
 fi
 echo "$found $stime"`
 
-	cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID, "sh", "-c", script)
+	cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), "exec", "--user", execUser, containerID, "sh", "-c", script)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", "", err
@@ -280,7 +280,7 @@ if [ "$current" = "` + expectedStartTime + `" ]; then
   kill -TERM ` + pid + ` 2>/dev/null
 fi`
 
-	cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID, "sh", "-c", script)
+	cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), "exec", "--user", execUser, containerID, "sh", "-c", script)
 	_ = cmd.Run() // Best-effort, ignore errors
 }
 
@@ -430,7 +430,7 @@ func activateTmuxSetTitles(ctx context.Context, runtimeCmd, containerID, execUse
 		{"set-titles", "on"},
 		{"set-titles-string", "#W"},
 	} {
-		cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID,
+		cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), "exec", "--user", execUser, containerID,
 			"tmux", "set-option", "-t", "scion", opt.key, opt.val)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			slog.Debug("Failed to activate tmux set-titles",
@@ -453,7 +453,7 @@ func queryTmuxActiveWindow(ctx context.Context, runtimeCmd, containerID, execUse
 		cmd = exec.CommandContext(ctx, cloudRunSandboxBin, "exec", containerID, "--",
 			"/usr/bin/tmux", "display-message", "-t", "scion", "-p", "#{window_name}")
 	} else {
-		cmd = exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID,
+		cmd = exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), "exec", "--user", execUser, containerID,
 			"tmux", "display-message", "-t", "scion", "-p", "#{window_name}")
 	}
 	out, err := cmd.Output()
@@ -1172,7 +1172,7 @@ func (s *LocalPTYSession) startDockerExec() error {
 
 	// Use exec.Command (NOT exec.CommandContext) so that context cancellation
 	// does not immediately SIGKILL the process. See gracefulShutdownExec.
-	s.cmd = exec.Command(s.runtimeCmd, args...)
+	s.cmd = exec.Command(runtime.ExecCLI(s.runtimeCmd), args...)
 
 	ptmx, err := pty.StartWithSize(s.cmd, &pty.Winsize{
 		Cols: uint16(s.cols),
@@ -1746,7 +1746,7 @@ func (h *StreamPTYHandler) startDockerExec() error {
 
 	// Use exec.Command (NOT exec.CommandContext) so that context cancellation
 	// does not immediately SIGKILL the process. See gracefulShutdownExec.
-	h.cmd = exec.Command(runtimeCmd, args...)
+	h.cmd = exec.Command(runtime.ExecCLI(runtimeCmd), args...)
 
 	// Start with a real PTY - this provides proper terminal handling
 	ptmx, err := pty.StartWithSize(h.cmd, &pty.Winsize{
