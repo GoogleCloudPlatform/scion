@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -575,15 +576,13 @@ func TestIsUAT(t *testing.T) {
 	}
 }
 
-// uatBearerCheckStore pairs proxyAuthStore (users) with mockUATStore (tokens)
-// so bearerStillValid can be unit-tested without SQLite.
-type uatBearerCheckStore struct {
-	*proxyAuthStore
-	tokens *mockUATStore
-}
-
-func (s *uatBearerCheckStore) GetUserAccessToken(ctx context.Context, id string) (*store.UserAccessToken, error) {
-	return s.tokens.GetUserAccessToken(ctx, id)
+// newUATBearerCheckStore pairs proxyAuthStore (users) with mockUATStore (tokens)
+// via hubstorefakes.HookStore so bearerStillValid can be unit-tested without SQLite.
+func newUATBearerCheckStore(users *proxyAuthStore, tokens *mockUATStore) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store:                users,
+		OnGetUserAccessToken: tokens.GetUserAccessToken,
+	}
 }
 
 // TestValidateToken_RejectsNonHumanAccountKinds verifies that all UAT
@@ -701,7 +700,7 @@ func TestValidateToken_RejectsNonHumanAccountKinds(t *testing.T) {
 			}
 
 			// 3. bearerStillValid (live stream recheck path)
-			srv := &Server{store: &uatBearerCheckStore{proxyAuthStore: pStore, tokens: tokenStore}}
+			srv := &Server{store: newUATBearerCheckStore(pStore, tokenStore)}
 			authUser := NewAuthenticatedUser(userID, email, "Account", store.UserRoleMember, string(ClientTypeAPI))
 			recheckCtx := contextWithCredentialContext(
 				contextWithIdentity(ctx, authUser),
@@ -808,7 +807,7 @@ func TestAccountKindConsistency_SessionAndUATValidation(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			})).ServeHTTP(mwRec, mwReq)
 
-			srv := &Server{store: &uatBearerCheckStore{proxyAuthStore: pStore, tokens: tokenStore}}
+			srv := &Server{store: newUATBearerCheckStore(pStore, tokenStore)}
 			authUser := NewAuthenticatedUser(userID, email, "Parity User", store.UserRoleMember, string(ClientTypeAPI))
 			recheckCtx := contextWithCredentialContext(
 				contextWithIdentity(ctx, authUser),
