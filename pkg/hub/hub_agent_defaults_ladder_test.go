@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -974,7 +975,7 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_MissingTemplate_DoesNotFai
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	logs := captureHarnessLogs(srv)
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultTemplate: "deleted-template"})
 
@@ -1006,7 +1007,7 @@ func TestDispatchAgentEventHandler_PayloadTemplate_Missing_KeepsName(t *testing.
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	logs := captureHarnessLogs(srv)
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultTemplate: "deleted-template"})
 
@@ -1027,15 +1028,19 @@ func TestDispatchAgentEventHandler_PayloadTemplate_Missing_KeepsName(t *testing.
 		"the hub-default degradation must not fire for a payload-supplied name")
 }
 
-// erroringSchedulerStore is the scheduler-path counterpart of
+// newErroringSchedulerStore is the scheduler-path counterpart of
 // erroringTemplateStore.
-type erroringSchedulerStore struct {
-	*mockScheduledEventStore
-	err error
-}
-
-func (s *erroringSchedulerStore) GetTemplate(context.Context, string) (*store.Template, error) {
-	return nil, s.err
+func newErroringSchedulerStore(ms *mockScheduledEventStore, err error) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnGetTemplate: func(context.Context, string) (*store.Template, error) {
+			return nil, err
+		},
+	}
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 // TestDispatchAgentEventHandler_HubDefaultTemplate_StoreError_KeepsName is the
@@ -1051,10 +1056,7 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_StoreError_KeepsName(t *te
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(&erroringSchedulerStore{
-		mockScheduledEventStore: ms,
-		err:                     errors.New("connection reset by peer"),
-	})
+	srv := newEventHandlerTestServer(newErroringSchedulerStore(ms, errors.New("connection reset by peer")))
 	logs := captureHarnessLogs(srv)
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultTemplate: "hub-tmpl"})
 
@@ -1084,7 +1086,7 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_Applies(t *testing.T) {
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(&resolvingTemplateStore{ms})
+	srv := newEventHandlerTestServer(newResolvingTemplateStore(ms))
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultTemplate: "hub-tmpl"})
 
 	err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
@@ -1112,7 +1114,7 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_LosesToPayloadAndAnnotatio
 		ms := newMockStore()
 		ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 		creatorID := seedFullRoleDispatchCreator(ms, "project-1")
-		srv := newEventHandlerTestServer(&resolvingTemplateStore{ms})
+		srv := newEventHandlerTestServer(newResolvingTemplateStore(ms))
 		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultTemplate: "hub-tmpl"})
 
 		err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
@@ -1137,7 +1139,7 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_LosesToPayloadAndAnnotatio
 			Annotations: map[string]string{projectSettingDefaultTemplate: "annotation-tmpl"},
 		}
 		creatorID := seedFullRoleDispatchCreator(ms, "project-1")
-		srv := newEventHandlerTestServer(&resolvingTemplateStore{ms})
+		srv := newEventHandlerTestServer(newResolvingTemplateStore(ms))
 		setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultTemplate: "hub-tmpl"})
 
 		err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
@@ -1155,28 +1157,33 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_LosesToPayloadAndAnnotatio
 	})
 }
 
-// resolvingHarnessConfigStore mirrors the existing resolvingTemplateStore: the
-// one method change that lets populateAgentConfig actually stamp an ID, so a
+// newResolvingHarnessConfigStore mirrors the existing newResolvingTemplateStore:
+// the one method change that lets populateAgentConfig actually stamp an ID, so a
 // test can assert on the stamp rather than only on the name.
 //
 // The plain mockScheduledEventStore returns ErrNotFound here, which is enough to
 // prove the NAME reaches the slot but says nothing about WHEN — the hub rung
 // could run after populateAgentConfig and the name would still be on the record.
 // Only a stamped ID distinguishes the two.
-type resolvingHarnessConfigStore struct {
-	*mockScheduledEventStore
-}
-
-func (r *resolvingHarnessConfigStore) GetHarnessConfigBySlug(_ context.Context, slug, _, _ string) (*store.HarnessConfig, error) {
-	return &store.HarnessConfig{
-		ID:          "hc-resolvable",
-		Name:        slug,
-		Slug:        slug,
-		Harness:     "claude",
-		ContentHash: "cafebabe",
-		Scope:       store.HarnessConfigScopeGlobal,
-		Status:      store.HarnessConfigStatusActive,
-	}, nil
+func newResolvingHarnessConfigStore(ms *mockScheduledEventStore) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnGetHarnessConfigBySlug: func(_ context.Context, slug, _, _ string) (*store.HarnessConfig, error) {
+			return &store.HarnessConfig{
+				ID:          "hc-resolvable",
+				Name:        slug,
+				Slug:        slug,
+				Harness:     "claude",
+				ContentHash: "cafebabe",
+				Scope:       store.HarnessConfigScopeGlobal,
+				Status:      store.HarnessConfigStatusActive,
+			}, nil
+		},
+	}
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 // TestDispatchAgentEventHandler_HubDefaultHarnessConfig_Applies is the scheduler
@@ -1193,7 +1200,7 @@ func TestDispatchAgentEventHandler_HubDefaultHarnessConfig_Applies(t *testing.T)
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(&resolvingHarnessConfigStore{ms})
+	srv := newEventHandlerTestServer(newResolvingHarnessConfigStore(ms))
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-wide-hc"})
 
 	err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
@@ -1238,7 +1245,7 @@ func TestDispatchAgentEventHandler_HubDefaultHarnessConfig_LosesToProjectAnnotat
 	}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(&resolvingHarnessConfigStore{ms})
+	srv := newEventHandlerTestServer(newResolvingHarnessConfigStore(ms))
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-hc-x"})
 
 	err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
@@ -1266,7 +1273,7 @@ func TestDispatchAgentEventHandler_HubDefaultHarnessConfig_LosesToTemplate(t *te
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(&resolvingTemplateStore{ms})
+	srv := newEventHandlerTestServer(newResolvingTemplateStore(ms))
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{DefaultHarnessConfig: "hub-wide-hc"})
 
 	err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
@@ -1292,7 +1299,7 @@ func TestDispatchAgentEventHandler_FileMode_NoHubDefaultRungFires(t *testing.T) 
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	require.Equal(t, opsettings.AgentDefaultsSettings{}, srv.hubAgentDefaults(),
 		"file-mode precondition: no hub agent defaults are cached")
 

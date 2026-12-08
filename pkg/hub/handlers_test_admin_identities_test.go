@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1573,20 +1574,26 @@ func TestTestAdmin_NotAConstraintAdminForRemovalLockout(t *testing.T) {
 	assert.NoError(t, checkUserRemovalAdminLockout(ctx, s, time.Now(), human.ID, userRemovalSuspend))
 }
 
-// taBindingReadFaultStore fails the per-principal binding read behind
+// newTABindingReadFaultStore fails the per-principal binding read behind
 // activeDirectProjectRoles (synthetic error).
-type taBindingReadFaultStore struct{ *containmentMockStore }
-
-func (taBindingReadFaultStore) ListRoleBindingsForPrincipal(context.Context, string, string) ([]*store.RoleBinding, error) {
-	return nil, errors.New("synthetic binding read failure")
+func newTABindingReadFaultStore(ms *containmentMockStore) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnListRoleBindingsForPrincipal: func(context.Context, string, string) ([]*store.RoleBinding, error) {
+			return nil, errors.New("synthetic binding read failure")
+		},
+	}
 }
 
-// taBindingReadPanicStore panics in the same read, as a store embedding a
+// newTABindingReadPanicStore panics in the same read, as a store embedding a
 // nil store.Store without the method does.
-type taBindingReadPanicStore struct{ *containmentMockStore }
-
-func (taBindingReadPanicStore) ListRoleBindingsForPrincipal(context.Context, string, string) ([]*store.RoleBinding, error) {
-	panic("synthetic binding read panic")
+func newTABindingReadPanicStore(ms *containmentMockStore) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnListRoleBindingsForPrincipal: func(context.Context, string, string) ([]*store.RoleBinding, error) {
+			panic("synthetic binding read panic")
+		},
+	}
 }
 
 func taOwnerPiercingServer(st store.Store) *Server {
@@ -1618,12 +1625,12 @@ func TestTestAdmin_OwnerPiercingFailsClosedOnRoleReadFault(t *testing.T) {
 	sender := NewAuthenticatedUser(ownerID, "owner@example.com", "Owner", "member", "web")
 
 	// Control: with the read working, the owner pierces lineage mode.
-	allowed, reason, _ := taOwnerPiercingServer(ms).authorizeAgentMessage(ctx, sender, target, false)
+	allowed, reason, _ := taOwnerPiercingServer(ms.asStore()).authorizeAgentMessage(ctx, sender, target, false)
 	require.True(t, allowed, reason)
 	require.Equal(t, "project owner piercing", reason)
 
 	// A read error denies.
-	fault := taOwnerPiercingServer(taBindingReadFaultStore{ms})
+	fault := taOwnerPiercingServer(newTABindingReadFaultStore(ms))
 	assert.False(t, fault.isProjectOwner(ctx, ownerID, projectID))
 	allowed, reason, _ = fault.authorizeAgentMessage(ctx, sender, target, false)
 	assert.False(t, allowed, "a binding read error must not allow: %s", reason)
@@ -1634,7 +1641,7 @@ func TestTestAdmin_OwnerPiercingFailsClosedOnRoleReadFault(t *testing.T) {
 	assert.NotPanics(t, func() { assert.False(t, (&Server{}).isProjectOwner(ctx, ownerID, projectID)) })
 
 	// A panic in the read, behind the HTTP recovery: 500, never the allow.
-	panicking := taOwnerPiercingServer(taBindingReadPanicStore{ms})
+	panicking := taOwnerPiercingServer(newTABindingReadPanicStore(ms))
 	allowWritten := false
 	h := panicking.recoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ok, _, _ := panicking.authorizeAgentMessage(r.Context(), sender, target, false); ok {

@@ -370,7 +370,7 @@ func TestSchedulerNoHandlers(t *testing.T) {
 func TestOneShotTimerFiresAtCorrectTime(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 	s.RegisterAction(newTestFireAction("message", func(_ context.Context, _ hubfire.FireRequest) error {
 		return nil
 	}))
@@ -465,7 +465,7 @@ func TestOneShotExpiredTimerFiresImmediately(t *testing.T) {
 	}
 	_ = ms.CreateScheduledEvent(ctx, &evt)
 
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 	s.RegisterAction(newTestFireAction("message", func(_ context.Context, _ hubfire.FireRequest) error {
 		return nil
 	}))
@@ -500,7 +500,7 @@ func TestOneShotExpiredTimerFiresImmediately(t *testing.T) {
 func TestOneShotTimerCancellation(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -550,7 +550,7 @@ func TestOneShotTimerCancellation(t *testing.T) {
 func TestScheduleEventPersistsAndSchedules(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -593,7 +593,7 @@ func TestScheduleEventPersistsAndSchedules(t *testing.T) {
 func TestStopCancelsAllOneShotTimers(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -636,7 +636,7 @@ func TestStopCancelsAllOneShotTimers(t *testing.T) {
 func TestOneShotHandlerPanicRecovery(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 	s.RegisterAction(newTestFireAction("message", func(_ context.Context, _ hubfire.FireRequest) error {
 		return nil
 	}))
@@ -670,7 +670,7 @@ func TestOneShotHandlerPanicRecovery(t *testing.T) {
 func TestOneShotUnknownEventTypeReturnsError(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -732,7 +732,7 @@ func TestOneShotNilStoreSafety(t *testing.T) {
 func TestRegisterEventHandlerAndDispatch(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	var handlerCalled atomic.Int32
 	var receivedPayload string
@@ -782,7 +782,7 @@ func TestRegisterEventHandlerAndDispatch(t *testing.T) {
 func TestEventHandlerErrorIsCaptured(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	s.RegisterAction(newTestFireAction("message", func(_ context.Context, _ hubfire.FireRequest) error {
 		return fmt.Errorf("handler failed: something went wrong")
@@ -816,7 +816,7 @@ func TestEventHandlerErrorIsCaptured(t *testing.T) {
 func TestUnregisteredEventTypeReturnsError(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 	// Deliberately do not register any handler
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -850,7 +850,7 @@ func TestScheduleEventWithCancelledCallerContext(t *testing.T) {
 	// the caller's context (r.Context()) is cancelled as soon as the response
 	// is sent. The timer must still fire using the scheduler's long-lived context.
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	var handlerCalled atomic.Int32
 	s.RegisterAction(newTestFireAction("message", func(_ context.Context, _ hubfire.FireRequest) error {
@@ -932,7 +932,7 @@ func TestExpiredEventsFromDowntimeStillFire(t *testing.T) {
 		_ = ms.CreateScheduledEvent(ctx, &evt)
 	}
 
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 	s.RegisterAction(newTestFireAction("message", func(_ context.Context, _ hubfire.FireRequest) error {
 		fired.Add(1)
 		return nil
@@ -1021,7 +1021,7 @@ func TestMessageEventHandler_AgentNotFound(t *testing.T) {
 	_ = ms.CreateScheduledEvent(ctx, &evt)
 
 	// Create a Server with the mock store — no agents registered
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "message", evt)
 	}
@@ -1052,7 +1052,7 @@ func TestMessageEventHandler_AgentNotFoundByID(t *testing.T) {
 	evt = withSessionRevision(evt, seedEventHandlerMessageUser(ms, "project-1"))
 	_ = ms.CreateScheduledEvent(ctx, &evt)
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "message", evt)
 	}
@@ -1071,7 +1071,7 @@ func TestMessageEventHandler_AgentNotFoundByID(t *testing.T) {
 func TestMultipleEventHandlers(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	s := newTestSchedulerWithStore(1*time.Second, ms)
+	s := newTestSchedulerWithStore(1*time.Second, ms.asStore())
 
 	var messageCalled, statusCalled atomic.Int32
 
@@ -1122,7 +1122,7 @@ func TestMultipleEventHandlers(t *testing.T) {
 func TestDispatchAgentEventHandler_InvalidPayload(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1147,7 +1147,7 @@ func TestDispatchAgentEventHandler_InvalidPayload(t *testing.T) {
 func TestDispatchAgentEventHandler_MissingAgentName(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1173,7 +1173,7 @@ func TestDispatchAgentEventHandler_ProjectNotFound(t *testing.T) {
 	t.Parallel()
 	ms := newMockStore()
 	creatorID := seedFullRoleDispatchCreator(ms, "nonexistent-project")
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1214,7 +1214,7 @@ func TestDispatchAgentEventHandler_AgentAlreadyExists(t *testing.T) {
 		Phase:     "running",
 	}
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1271,7 +1271,7 @@ func newBlockedFireFixture(t *testing.T, createdBy string) *blockedFireFixture {
 		ID: "errored-1", Slug: "worker-1", Name: "worker-1", ProjectID: "project-1",
 		Phase: "error", Message: refused,
 	}
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
 	all, unsub := pub.Subscribe(">")
@@ -1472,7 +1472,7 @@ func TestDispatchAgentEventHandler_CreatesAgentNoDispatcher(t *testing.T) {
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1530,7 +1530,7 @@ func TestDispatchAgentEventHandler_FireRequiresAgentCreateScope(t *testing.T) {
 		AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleReadOnly)},
 	}
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1583,8 +1583,8 @@ func TestAuthorizeScheduledAgentCreate_UserSuccessReturnsAllowed(t *testing.T) {
 		CreatedBy:        store.SystemReconcileCreatedBy,
 	})
 
-	srv := newEventHandlerTestServer(ms)
-	srv.authzService = NewAuthzService(ms, slog.Default())
+	srv := newEventHandlerTestServer(ms.asStore())
+	srv.authzService = NewAuthzService(ms.asStore(), slog.Default())
 
 	allowed, err := authorizeDispatchAgentForTest(context.Background(), srv, withSessionRevision(store.ScheduledEvent{
 		ID:        "dispatch-admin-user",
@@ -1612,8 +1612,8 @@ func TestDispatchAgentEventHandler_SuspendedUserCreatorDenied(t *testing.T) {
 		Status:      store.UserStatusSuspended,
 	}
 
-	srv := newEventHandlerTestServer(ms)
-	srv.authzService = NewAuthzService(ms, slog.Default())
+	srv := newEventHandlerTestServer(ms.asStore())
+	srv.authzService = NewAuthzService(ms.asStore(), slog.Default())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1641,7 +1641,7 @@ func TestDispatchAgentEventHandler_EmptyCreatorDenied(t *testing.T) {
 	ms := newMockStore()
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -1686,7 +1686,7 @@ func TestDispatchAgentEventHandler_ResolvableTemplateDoesNotPanic(t *testing.T) 
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
 
-	srv := newEventHandlerTestServer(&resolvingTemplateStore{ms})
+	srv := newEventHandlerTestServer(newResolvingTemplateStore(ms))
 	handler := func(ctx context.Context, evt store.ScheduledEvent) error {
 		return fireScheduledActionForTest(ctx, srv, "dispatch_agent", evt)
 	}
@@ -2567,7 +2567,7 @@ func TestDispatchAgentEventHandler_AgentCreatorSetsCreatorName(t *testing.T) {
 	seedFullRoleDispatchCreator(ms, "project-1")
 	ms.agents["creator-agent"].Name = "lead-agent"
 
-	srv := newEventHandlerTestServer(ms)
+	srv := newEventHandlerTestServer(ms.asStore())
 	if err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
 		ID:        "dispatch-creator-name",
 		ProjectID: "project-1",

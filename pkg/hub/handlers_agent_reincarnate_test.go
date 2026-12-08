@@ -5526,7 +5526,7 @@ func TestDispatchAgentEventHandler_SetsCreateInputs(t *testing.T) {
 	ms := newMockStore()
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
-	srv := newEventHandlerTestServer(&resolvingTemplateStore{ms})
+	srv := newEventHandlerTestServer(newResolvingTemplateStore(ms))
 
 	err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
 		ID:        "dispatch-createinputs-1",

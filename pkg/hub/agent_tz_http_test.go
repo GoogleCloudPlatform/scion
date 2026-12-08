@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
@@ -210,23 +211,28 @@ func TestCreateAgent_CapturesTimezone(t *testing.T) {
 	}
 }
 
-// tzTemplateStore resolves any template slug to a global template whose
+// newTZTemplateStore resolves any template slug to a global template whose
 // agent config env carries TZ, for the scheduled-spawn create path.
-type tzTemplateStore struct {
-	*mockScheduledEventStore
-}
-
-func (r *tzTemplateStore) GetTemplateBySlug(_ context.Context, slug, _, _ string) (*store.Template, error) {
-	return &store.Template{
-		ID:          "tmpl-tz",
-		Slug:        slug,
-		Name:        slug,
-		Harness:     "claude",
-		ContentHash: "d00dfeed",
-		Status:      "active",
-		Scope:       store.TemplateScopeGlobal,
-		AgentConfig: &api.ScionConfig{Harness: "claude", Env: map[string]string{"TZ": "Asia/Kathmandu"}},
-	}, nil
+func newTZTemplateStore(ms *mockScheduledEventStore) store.Store {
+	hs := &hubstorefakes.HookStore{
+		Store: ms.asStore(),
+		OnGetTemplateBySlug: func(_ context.Context, slug, _, _ string) (*store.Template, error) {
+			return &store.Template{
+				ID:          "tmpl-tz",
+				Slug:        slug,
+				Name:        slug,
+				Harness:     "claude",
+				ContentHash: "d00dfeed",
+				Status:      "active",
+				Scope:       store.TemplateScopeGlobal,
+				AgentConfig: &api.ScionConfig{Harness: "claude", Env: map[string]string{"TZ": "Asia/Kathmandu"}},
+			}, nil
+		},
+	}
+	hs.OnWithTx = func(_ context.Context, fn func(tx store.Store) error) error {
+		return fn(hs)
+	}
+	return hs
 }
 
 // TestDispatchAgentEventHandler_CapturesTimezone covers writer (a) on the
@@ -237,7 +243,7 @@ func TestDispatchAgentEventHandler_CapturesTimezone(t *testing.T) {
 	ms := newMockStore()
 	ms.projects["project-1"] = &store.Project{ID: "project-1", Name: "test-project"}
 	creatorID := seedFullRoleDispatchCreator(ms, "project-1")
-	srv := newEventHandlerTestServer(&tzTemplateStore{ms})
+	srv := newEventHandlerTestServer(newTZTemplateStore(ms))
 
 	err := fireScheduledActionForTest(context.Background(), srv, "dispatch_agent", withMockAgentRevision(store.ScheduledEvent{
 		ID:        "dispatch-tz-1",

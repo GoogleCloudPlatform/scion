@@ -203,6 +203,39 @@ type HookStore struct {
 	OnUpsertConversationByExternalRef                  func(ctx context.Context, conv *store.Conversation) (*store.Conversation, error)
 	OnUpsertHubSetting                                 func(ctx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error)
 	OnWithTx                                           func(ctx context.Context, fn func(tx store.Store) error) error
+	OnAdvanceScheduleNextRun                           func(ctx context.Context, id string, nextRunAt time.Time) error
+	OnCancelScheduledEvent                             func(ctx context.Context, id string) error
+	OnCancelScheduledEventWithReason                   func(ctx context.Context, id string, reason string) error
+	OnCompleteFiringScheduledEvent                     func(ctx context.Context, id string, status string, firedAt time.Time, errMsg string, scheduleID string, ranAt time.Time) (bool, error)
+	OnCompleteUnadmittedExecEvent                      func(ctx context.Context, id string, status string, errMsg string, scheduleID string, ranAt time.Time) (bool, error)
+	OnCreateDelegationEdge                             func(ctx context.Context, edge *store.DelegationEdge) error
+	OnCreateScheduledEvent                             func(ctx context.Context, event *store.ScheduledEvent) error
+	OnGetActiveHubPreStartHook                         func(ctx context.Context) (*store.ProjectPreStartHook, error)
+	OnGetActiveProjectPreStartHook                     func(ctx context.Context, projectID string) (*store.ProjectPreStartHook, error)
+	OnGetActiveProjectWorkspaceMigration               func(ctx context.Context, projectID string) (*store.ProjectWorkspaceMigration, error)
+	OnGetHarnessConfigBySlug                           func(ctx context.Context, slug, scope, scopeID string) (*store.HarnessConfig, error)
+	OnGetProjectForUpdate                              func(ctx context.Context, id string) (*store.Project, error)
+	OnGetProjectMembership                             func(ctx context.Context, projectID, userID string) (*store.ProjectMembership, error)
+	OnGetProjectProvider                               func(ctx context.Context, projectID, brokerID string) (*store.ProjectProvider, error)
+	OnGetProjectProviders                              func(ctx context.Context, projectID string) ([]store.ProjectProvider, error)
+	OnGetSchedule                                      func(ctx context.Context, id string) (*store.Schedule, error)
+	OnGetScheduledEvent                                func(ctx context.Context, id string) (*store.ScheduledEvent, error)
+	OnGetTemplate                                      func(ctx context.Context, id string) (*store.Template, error)
+	OnGetTemplateBySlug                                func(ctx context.Context, slug, scope, projectID string) (*store.Template, error)
+	OnListFiringScheduledEvents                        func(ctx context.Context, cutoff time.Time, limit int) ([]store.ScheduledEvent, error)
+	OnListGCPServiceAccounts                           func(ctx context.Context, filter store.GCPServiceAccountFilter) ([]store.GCPServiceAccount, error)
+	OnListPendingScheduledEvents                       func(ctx context.Context) ([]store.ScheduledEvent, error)
+	OnListScheduledEvents                              func(ctx context.Context, filter store.ScheduledEventFilter, opts store.ListOptions) (*store.ListResult[store.ScheduledEvent], error)
+	OnListSkillInjections                              func(ctx context.Context, scope, scopeID string) ([]store.SkillInjection, error)
+	OnMarkAgentDelivery                                func(ctx context.Context, agentID string) (*store.Agent, bool, error)
+	OnMarkMessageFailed                                func(ctx context.Context, id string, reason string) error
+	OnPrepareOrHoldMessage                             func(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode) (store.PrepareOrHoldResult, error)
+	OnPurgeOldScheduledEvents                          func(ctx context.Context, cutoff time.Time) (int, error)
+	OnRecordScheduleRun                                func(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
+	OnReplaceAgentIdentityKeys                         func(ctx context.Context, agentID, projectID string, keys []string) error
+	OnReplaceAgentServiceAccountAssignment             func(ctx context.Context, a *store.AgentServiceAccountAssignment) error
+	OnUpdateScheduleAfterRun                           func(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error
+	OnUpdateScheduledEventStatus                       func(ctx context.Context, id string, status string, firedAt *time.Time, errMsg string) error
 }
 
 func (h *HookStore) AddGroupMember(ctx context.Context, member *store.GroupMember) error {
@@ -1357,4 +1390,235 @@ func (h *HookStore) GetTriggerEvent(ctx context.Context, id string) (*store.Trig
 		return h.OnGetTriggerEvent(ctx, id)
 	}
 	return h.Store.GetTriggerEvent(ctx, id)
+}
+
+func (h *HookStore) AdvanceScheduleNextRun(ctx context.Context, id string, nextRunAt time.Time) error {
+	if h.OnAdvanceScheduleNextRun != nil && h.Fault.Active() {
+		return h.OnAdvanceScheduleNextRun(ctx, id, nextRunAt)
+	}
+	return h.Store.AdvanceScheduleNextRun(ctx, id, nextRunAt)
+}
+
+func (h *HookStore) CancelScheduledEvent(ctx context.Context, id string) error {
+	if h.OnCancelScheduledEvent != nil && h.Fault.Active() {
+		return h.OnCancelScheduledEvent(ctx, id)
+	}
+	return h.Store.CancelScheduledEvent(ctx, id)
+}
+
+func (h *HookStore) CancelScheduledEventWithReason(ctx context.Context, id string, reason string) error {
+	if h.OnCancelScheduledEventWithReason != nil && h.Fault.Active() {
+		return h.OnCancelScheduledEventWithReason(ctx, id, reason)
+	}
+	return h.Store.CancelScheduledEventWithReason(ctx, id, reason)
+}
+
+func (h *HookStore) CompleteFiringScheduledEvent(ctx context.Context, id string, status string, firedAt time.Time, errMsg string, scheduleID string, ranAt time.Time) (bool, error) {
+	if h.OnCompleteFiringScheduledEvent != nil && h.Fault.Active() {
+		return h.OnCompleteFiringScheduledEvent(ctx, id, status, firedAt, errMsg, scheduleID, ranAt)
+	}
+	return h.Store.CompleteFiringScheduledEvent(ctx, id, status, firedAt, errMsg, scheduleID, ranAt)
+}
+
+func (h *HookStore) CompleteUnadmittedExecEvent(ctx context.Context, id string, status string, errMsg string, scheduleID string, ranAt time.Time) (bool, error) {
+	if h.OnCompleteUnadmittedExecEvent != nil && h.Fault.Active() {
+		return h.OnCompleteUnadmittedExecEvent(ctx, id, status, errMsg, scheduleID, ranAt)
+	}
+	return h.Store.CompleteUnadmittedExecEvent(ctx, id, status, errMsg, scheduleID, ranAt)
+}
+
+func (h *HookStore) CreateDelegationEdge(ctx context.Context, edge *store.DelegationEdge) error {
+	if h.OnCreateDelegationEdge != nil && h.Fault.Active() {
+		return h.OnCreateDelegationEdge(ctx, edge)
+	}
+	return h.Store.CreateDelegationEdge(ctx, edge)
+}
+
+func (h *HookStore) CreateScheduledEvent(ctx context.Context, event *store.ScheduledEvent) error {
+	if h.OnCreateScheduledEvent != nil && h.Fault.Active() {
+		return h.OnCreateScheduledEvent(ctx, event)
+	}
+	return h.Store.CreateScheduledEvent(ctx, event)
+}
+
+func (h *HookStore) GetActiveHubPreStartHook(ctx context.Context) (*store.ProjectPreStartHook, error) {
+	if h.OnGetActiveHubPreStartHook != nil && h.Fault.Active() {
+		return h.OnGetActiveHubPreStartHook(ctx)
+	}
+	return h.Store.GetActiveHubPreStartHook(ctx)
+}
+
+func (h *HookStore) GetActiveProjectPreStartHook(ctx context.Context, projectID string) (*store.ProjectPreStartHook, error) {
+	if h.OnGetActiveProjectPreStartHook != nil && h.Fault.Active() {
+		return h.OnGetActiveProjectPreStartHook(ctx, projectID)
+	}
+	return h.Store.GetActiveProjectPreStartHook(ctx, projectID)
+}
+
+func (h *HookStore) GetActiveProjectWorkspaceMigration(ctx context.Context, projectID string) (*store.ProjectWorkspaceMigration, error) {
+	if h.OnGetActiveProjectWorkspaceMigration != nil && h.Fault.Active() {
+		return h.OnGetActiveProjectWorkspaceMigration(ctx, projectID)
+	}
+	return h.Store.GetActiveProjectWorkspaceMigration(ctx, projectID)
+}
+
+func (h *HookStore) GetHarnessConfigBySlug(ctx context.Context, slug, scope, scopeID string) (*store.HarnessConfig, error) {
+	if h.OnGetHarnessConfigBySlug != nil && h.Fault.Active() {
+		return h.OnGetHarnessConfigBySlug(ctx, slug, scope, scopeID)
+	}
+	return h.Store.GetHarnessConfigBySlug(ctx, slug, scope, scopeID)
+}
+
+func (h *HookStore) GetProjectForUpdate(ctx context.Context, id string) (*store.Project, error) {
+	if h.OnGetProjectForUpdate != nil && h.Fault.Active() {
+		return h.OnGetProjectForUpdate(ctx, id)
+	}
+	return h.Store.GetProjectForUpdate(ctx, id)
+}
+
+func (h *HookStore) GetProjectMembership(ctx context.Context, projectID, userID string) (*store.ProjectMembership, error) {
+	if h.OnGetProjectMembership != nil && h.Fault.Active() {
+		return h.OnGetProjectMembership(ctx, projectID, userID)
+	}
+	return h.Store.GetProjectMembership(ctx, projectID, userID)
+}
+
+func (h *HookStore) GetProjectProvider(ctx context.Context, projectID, brokerID string) (*store.ProjectProvider, error) {
+	if h.OnGetProjectProvider != nil && h.Fault.Active() {
+		return h.OnGetProjectProvider(ctx, projectID, brokerID)
+	}
+	return h.Store.GetProjectProvider(ctx, projectID, brokerID)
+}
+
+func (h *HookStore) GetProjectProviders(ctx context.Context, projectID string) ([]store.ProjectProvider, error) {
+	if h.OnGetProjectProviders != nil && h.Fault.Active() {
+		return h.OnGetProjectProviders(ctx, projectID)
+	}
+	return h.Store.GetProjectProviders(ctx, projectID)
+}
+
+func (h *HookStore) GetSchedule(ctx context.Context, id string) (*store.Schedule, error) {
+	if h.OnGetSchedule != nil && h.Fault.Active() {
+		return h.OnGetSchedule(ctx, id)
+	}
+	return h.Store.GetSchedule(ctx, id)
+}
+
+func (h *HookStore) GetScheduledEvent(ctx context.Context, id string) (*store.ScheduledEvent, error) {
+	if h.OnGetScheduledEvent != nil && h.Fault.Active() {
+		return h.OnGetScheduledEvent(ctx, id)
+	}
+	return h.Store.GetScheduledEvent(ctx, id)
+}
+
+func (h *HookStore) GetTemplate(ctx context.Context, id string) (*store.Template, error) {
+	if h.OnGetTemplate != nil && h.Fault.Active() {
+		return h.OnGetTemplate(ctx, id)
+	}
+	return h.Store.GetTemplate(ctx, id)
+}
+
+func (h *HookStore) GetTemplateBySlug(ctx context.Context, slug, scope, projectID string) (*store.Template, error) {
+	if h.OnGetTemplateBySlug != nil && h.Fault.Active() {
+		return h.OnGetTemplateBySlug(ctx, slug, scope, projectID)
+	}
+	return h.Store.GetTemplateBySlug(ctx, slug, scope, projectID)
+}
+
+func (h *HookStore) ListFiringScheduledEvents(ctx context.Context, cutoff time.Time, limit int) ([]store.ScheduledEvent, error) {
+	if h.OnListFiringScheduledEvents != nil && h.Fault.Active() {
+		return h.OnListFiringScheduledEvents(ctx, cutoff, limit)
+	}
+	return h.Store.ListFiringScheduledEvents(ctx, cutoff, limit)
+}
+
+func (h *HookStore) ListGCPServiceAccounts(ctx context.Context, filter store.GCPServiceAccountFilter) ([]store.GCPServiceAccount, error) {
+	if h.OnListGCPServiceAccounts != nil && h.Fault.Active() {
+		return h.OnListGCPServiceAccounts(ctx, filter)
+	}
+	return h.Store.ListGCPServiceAccounts(ctx, filter)
+}
+
+func (h *HookStore) ListPendingScheduledEvents(ctx context.Context) ([]store.ScheduledEvent, error) {
+	if h.OnListPendingScheduledEvents != nil && h.Fault.Active() {
+		return h.OnListPendingScheduledEvents(ctx)
+	}
+	return h.Store.ListPendingScheduledEvents(ctx)
+}
+
+func (h *HookStore) ListScheduledEvents(ctx context.Context, filter store.ScheduledEventFilter, opts store.ListOptions) (*store.ListResult[store.ScheduledEvent], error) {
+	if h.OnListScheduledEvents != nil && h.Fault.Active() {
+		return h.OnListScheduledEvents(ctx, filter, opts)
+	}
+	return h.Store.ListScheduledEvents(ctx, filter, opts)
+}
+
+func (h *HookStore) ListSkillInjections(ctx context.Context, scope, scopeID string) ([]store.SkillInjection, error) {
+	if h.OnListSkillInjections != nil && h.Fault.Active() {
+		return h.OnListSkillInjections(ctx, scope, scopeID)
+	}
+	return h.Store.ListSkillInjections(ctx, scope, scopeID)
+}
+
+func (h *HookStore) MarkAgentDelivery(ctx context.Context, agentID string) (*store.Agent, bool, error) {
+	if h.OnMarkAgentDelivery != nil && h.Fault.Active() {
+		return h.OnMarkAgentDelivery(ctx, agentID)
+	}
+	return h.Store.MarkAgentDelivery(ctx, agentID)
+}
+
+func (h *HookStore) MarkMessageFailed(ctx context.Context, id string, reason string) error {
+	if h.OnMarkMessageFailed != nil && h.Fault.Active() {
+		return h.OnMarkMessageFailed(ctx, id, reason)
+	}
+	return h.Store.MarkMessageFailed(ctx, id, reason)
+}
+
+func (h *HookStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+	if h.OnPrepareOrHoldMessage != nil && h.Fault.Active() {
+		return h.OnPrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode)
+	}
+	return h.Store.PrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode)
+}
+
+func (h *HookStore) PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error) {
+	if h.OnPurgeOldScheduledEvents != nil && h.Fault.Active() {
+		return h.OnPurgeOldScheduledEvents(ctx, cutoff)
+	}
+	return h.Store.PurgeOldScheduledEvents(ctx, cutoff)
+}
+
+func (h *HookStore) RecordScheduleRun(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error {
+	if h.OnRecordScheduleRun != nil && h.Fault.Active() {
+		return h.OnRecordScheduleRun(ctx, id, ranAt, status, errMsg)
+	}
+	return h.Store.RecordScheduleRun(ctx, id, ranAt, status, errMsg)
+}
+
+func (h *HookStore) ReplaceAgentIdentityKeys(ctx context.Context, agentID, projectID string, keys []string) error {
+	if h.OnReplaceAgentIdentityKeys != nil && h.Fault.Active() {
+		return h.OnReplaceAgentIdentityKeys(ctx, agentID, projectID, keys)
+	}
+	return h.Store.ReplaceAgentIdentityKeys(ctx, agentID, projectID, keys)
+}
+
+func (h *HookStore) ReplaceAgentServiceAccountAssignment(ctx context.Context, a *store.AgentServiceAccountAssignment) error {
+	if h.OnReplaceAgentServiceAccountAssignment != nil && h.Fault.Active() {
+		return h.OnReplaceAgentServiceAccountAssignment(ctx, a)
+	}
+	return h.Store.ReplaceAgentServiceAccountAssignment(ctx, a)
+}
+
+func (h *HookStore) UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error {
+	if h.OnUpdateScheduleAfterRun != nil && h.Fault.Active() {
+		return h.OnUpdateScheduleAfterRun(ctx, id, ranAt, nextRunAt, status, errMsg)
+	}
+	return h.Store.UpdateScheduleAfterRun(ctx, id, ranAt, nextRunAt, status, errMsg)
+}
+
+func (h *HookStore) UpdateScheduledEventStatus(ctx context.Context, id string, status string, firedAt *time.Time, errMsg string) error {
+	if h.OnUpdateScheduledEventStatus != nil && h.Fault.Active() {
+		return h.OnUpdateScheduledEventStatus(ctx, id, status, firedAt, errMsg)
+	}
+	return h.Store.UpdateScheduledEventStatus(ctx, id, status, firedAt, errMsg)
 }

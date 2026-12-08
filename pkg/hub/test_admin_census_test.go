@@ -143,6 +143,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"internal/hubstorefakes/hook_store.go:GetGroupMembers:GetGroupMembers":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembership:GetGroupMembership":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetParentGroups:GetParentGroups":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetProjectMembership:GetProjectMembership":                   "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetUserGroups:GetUserGroups":                                 "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:ListProjectMembers:ListProjectMembers":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":   "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
