@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"golang.org/x/sync/singleflight"
 )
 
 // The fleet-wide rollout gate for launch-commit quota reservation
@@ -46,6 +47,7 @@ const (
 
 type launchCommitQuotaGate struct {
 	mu          sync.Mutex
+	flight      singleflight.Group
 	value       bool
 	refreshedAt time.Time
 }
@@ -71,6 +73,8 @@ func (s *Server) hubInstanceRegistryActive() bool {
 
 // launchCommitQuotaAllowed reports whether every live hub instance advertises
 // api.HubInstanceFeatureLaunchCommitQuotaV1, using a 30-second TTL cache.
+// Concurrent misses coalesce via singleflight so at most one ListHubInstances
+// refresh runs in flight per replica.
 func (s *Server) launchCommitQuotaAllowed(ctx context.Context) bool {
 	if s == nil {
 		return false
@@ -83,7 +87,30 @@ func (s *Server) launchCommitQuotaAllowed(ctx context.Context) bool {
 		return val
 	}
 	g.mu.Unlock()
-	return s.launchCommitQuotaAllowedFresh(ctx)
+
+	v, _, _ := g.flight.Do("refresh", func() (any, error) {
+		// Re-check the TTL cache in case a preceding flight populated it
+		// between our unlocked check above and entering Do.
+		g.mu.Lock()
+		if !g.refreshedAt.IsZero() && launchCommitQuotaGateNow().Sub(g.refreshedAt) < launchCommitQuotaGateTTL {
+			val := g.value
+			g.mu.Unlock()
+			return val, nil
+		}
+		g.mu.Unlock()
+
+		// Detach cancellation from whichever caller became the singleflight
+		// leader so one canceled request cannot abort the shared refresh and
+		// poison the TTL cache for concurrent waiters. computeLaunchCommitQuotaGate
+		// still bounds the read with launchCommitQuotaGateReadTimeout.
+		refreshCtx := context.Background()
+		if ctx != nil {
+			refreshCtx = context.WithoutCancel(ctx)
+		}
+		return s.launchCommitQuotaAllowedFresh(refreshCtx), nil
+	})
+	allowed, _ := v.(bool)
+	return allowed
 }
 
 // launchCommitQuotaAllowedFresh bypasses the TTL cache, reads hub_instances
