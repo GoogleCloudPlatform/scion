@@ -73,6 +73,7 @@ import { setAdminPathChecker } from './admin-route-check.js';
 import { isInPagePop, pushRouteEntry, type RouteShell } from './route-history.js';
 import {
   browserPath,
+  consumeVetoRestore,
   fullPageUrl,
   mayLeave,
   noteShownEntry,
@@ -1723,6 +1724,7 @@ function setupRouter(): void {
   // A page's own in-page entry on the path already shown (a chat panel on a
   // phone) is restored by that page; rendering would rebuild it.
   window.addEventListener('popstate', (e: PopStateEvent) => {
+    if (consumeVetoRestore()) return;
     const path = stripBasePath(window.location.pathname);
     const search = window.location.search;
     const appPath = search ? `${path}${search}` : path;
@@ -1796,7 +1798,7 @@ function navigateTo(path: string, options?: RouteNavigationOptions): void {
 
   // Prefix app-relative paths with the base path for the browser URL bar
   window.history.pushState({}, '', browserPath(path));
-  noteShownEntry();
+  noteShownEntry(true);
   void renderRoute(path, options);
 }
 
@@ -1839,7 +1841,7 @@ function pushRoute(path: string, state: Record<string, unknown> = {}): Promise<v
     browserPath(path),
     state
   );
-  noteShownEntry();
+  noteShownEntry(true);
   return done;
 }
 

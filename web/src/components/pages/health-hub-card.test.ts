@@ -105,7 +105,7 @@ describe('scion-health-hub-card', () => {
       expect(window.location.hash).toBe('#' + hubInstanceAnchor('hub-b-1'));
       // The new entry and the one it came from are in-page entries, so the
       // router leaves Back and Forward to the page.
-      expect(history.state).toEqual({ [IN_PAGE_STATE_KEY]: { hubInstance: 'hub-b-1' } });
+      expect(history.state).toMatchObject({ [IN_PAGE_STATE_KEY]: { hubInstance: 'hub-b-1' } });
       const shell = { currentPath: '/health' } as RouteShell;
       expect(isInPagePop(history.state, '/health', shell, false)).toBe(true);
       expect(replace).toHaveBeenCalledTimes(1);

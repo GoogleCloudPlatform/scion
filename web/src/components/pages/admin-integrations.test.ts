@@ -1525,7 +1525,7 @@ describe('scion-page-admin-integrations — tab shell and routing (M2.1)', () =>
     expect(window.history.length).toBe(historyLengthBefore);
     expect(window.history.pushState).not.toHaveBeenCalled();
     expect(window.history.replaceState).toHaveBeenCalledWith(
-      {},
+      expect.any(Object),
       '',
       '/admin/integrations/skill-registries/reg-42'
     );

@@ -163,4 +163,61 @@ describe('main.ts router leave guard', () => {
     expect(shown(GROUPS)).toBe(true);
     expect(shown(USERS)).toBe(false);
   });
+
+  it('real Back veto restores via history.go(+1), asks the guard once, and keeps forward history', async () => {
+    await show('/admin/users', USERS);
+    await show('/admin/groups', GROUPS);
+    await show('/admin/users', USERS);
+    // Step back to /admin/groups so /admin/users sits both behind and ahead.
+    window.history.back();
+    await vi.waitFor(() => expect(shown(GROUPS)).toBe(true), BOOT_WAIT);
+
+    const stay = vi.fn(() => false);
+    const remove = addLeaveGuard(stay);
+    removers.push(remove);
+    const lengthBefore = window.history.length;
+
+    window.history.back();
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/groups'), BOOT_WAIT);
+    await settled();
+
+    expect(stay).toHaveBeenCalledTimes(1);
+    expect(shown(GROUPS)).toBe(true);
+    expect(shown(USERS)).toBe(false);
+    expect(window.history.length).toBe(lengthBefore);
+
+    // Removing the guard and going Forward reaches the preserved forward entry.
+    remove();
+    window.history.forward();
+    await vi.waitFor(() => expect(shown(USERS)).toBe(true), BOOT_WAIT);
+    expect(window.location.pathname).toBe('/admin/users');
+  });
+
+  it('real Forward veto restores via history.go(-1), asks the guard once, and pushes no duplicate', async () => {
+    await show('/admin/users', USERS);
+    await show('/admin/groups', GROUPS);
+    await show('/admin/users', USERS);
+    window.history.back();
+    await vi.waitFor(() => expect(shown(GROUPS)).toBe(true), BOOT_WAIT);
+
+    const stay = vi.fn(() => false);
+    const remove = addLeaveGuard(stay);
+    removers.push(remove);
+    const lengthBefore = window.history.length;
+
+    window.history.forward();
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/groups'), BOOT_WAIT);
+    await settled();
+
+    expect(stay).toHaveBeenCalledTimes(1);
+    expect(shown(GROUPS)).toBe(true);
+    expect(shown(USERS)).toBe(false);
+    expect(window.history.length).toBe(lengthBefore);
+
+    // Removing the guard and going Back reaches /admin/users directly.
+    remove();
+    window.history.back();
+    await vi.waitFor(() => expect(shown(USERS)).toBe(true), BOOT_WAIT);
+    expect(window.location.pathname).toBe('/admin/users');
+  });
 });

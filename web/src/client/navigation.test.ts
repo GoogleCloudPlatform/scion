@@ -18,6 +18,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   addLeaveGuard,
   browserPath,
+  consumeVetoRestore,
   fullPageUrl,
   loadPage,
   mayLeave,
@@ -199,7 +200,7 @@ describe('replaceSearch', () => {
     expect(window.location.search).toBe('?q=new&tab=mine');
     expect(window.location.hash).toBe('#top');
     expect(window.history.length).toBe(before);
-    expect(window.history.state).toEqual({ keep: 1 });
+    expect(window.history.state).toMatchObject({ keep: 1 });
   });
 
   it('accepts a string with or without a leading ? and clears on empty', () => {
@@ -222,7 +223,7 @@ describe('pushInPageFragment', () => {
     expect(window.location.search).toBe('?x=1');
     expect(window.location.hash).toBe('#row-a');
     expect(window.history.length).toBe(before + 1);
-    expect(window.history.state).toEqual({ [IN_PAGE_STATE_KEY]: { row: 'a' } });
+    expect(window.history.state).toMatchObject({ [IN_PAGE_STATE_KEY]: { row: 'a' } });
     expect(replace).toHaveBeenCalledWith({ keep: 1, [IN_PAGE_STATE_KEY]: { row: null } }, '');
     const shell = { currentPath: '/health?x=1' } as RouteShell;
     expect(isInPagePop(window.history.state, '/health?x=1', shell, false)).toBe(true);
@@ -246,7 +247,7 @@ describe('pushInPageFragment', () => {
     pushInPageFragment('#row-b', { row: 'b' }, { row: null });
     expect(replace).not.toHaveBeenCalled();
     expect(window.location.hash).toBe('#row-b');
-    expect(window.history.state).toEqual({ [IN_PAGE_STATE_KEY]: { row: 'b' } });
+    expect(window.history.state).toMatchObject({ [IN_PAGE_STATE_KEY]: { row: 'b' } });
     replace.mockRestore();
   });
 
@@ -292,7 +293,7 @@ describe('leave guards (ptone/scion#3460)', () => {
       expect(window.location.pathname).toBe('/admin/access-boundaries/new');
       expect(window.location.search).toBe('?step=2');
       expect(window.location.hash).toBe('#rules');
-      expect(window.history.state).toEqual({ page: 'editor' });
+      expect(window.history.state).toMatchObject({ page: 'editor' });
       expect(window.history.length).toBe(before + 1);
     } finally {
       remove();
@@ -308,5 +309,166 @@ describe('leave guards (ptone/scion#3460)', () => {
     expect(vetoPopState()).toBe(false);
     expect(window.location.pathname).toBe('/admin/access-boundaries');
     remove();
+  });
+
+  it('on a vetoed Back, restores via history.go(+1) and preserves the forward stack', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/access-boundaries/new');
+    pushUrl('/admin/users');
+
+    // Move back to the middle entry and note it as shown.
+    window.history.back();
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+    noteShownEntry();
+
+    const lengthBefore = window.history.length;
+    const goSpy = vi.spyOn(window.history, 'go');
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const remove = addLeaveGuard(() => false);
+    try {
+      // Simulate browser Back from the guarded middle entry to /projects.
+      window.history.back();
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/projects'));
+
+      expect(vetoPopState()).toBe(true);
+      expect(goSpy).toHaveBeenCalledWith(1);
+      expect(pushSpy).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+      expect(consumeVetoRestore()).toBe(true);
+      expect(consumeVetoRestore()).toBe(false);
+      expect(window.history.length).toBe(lengthBefore);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+      pushSpy.mockRestore();
+    }
+
+    // Forward stack must still be intact after the vetoed Back.
+    window.history.forward();
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/users'));
+  });
+
+  it('on a vetoed Forward, restores via history.go(-1) without pushing a duplicate entry', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/access-boundaries/new');
+    pushUrl('/admin/users');
+
+    // Move back to the middle entry and note it as shown.
+    window.history.back();
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+    noteShownEntry();
+
+    const lengthBefore = window.history.length;
+    const goSpy = vi.spyOn(window.history, 'go');
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const remove = addLeaveGuard(() => false);
+    try {
+      // Simulate browser Forward from the guarded middle entry to /admin/users.
+      window.history.forward();
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/users'));
+
+      expect(vetoPopState()).toBe(true);
+      expect(goSpy).toHaveBeenCalledWith(-1);
+      expect(pushSpy).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+      expect(consumeVetoRestore()).toBe(true);
+      expect(consumeVetoRestore()).toBe(false);
+      expect(window.history.length).toBe(lengthBefore);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+      pushSpy.mockRestore();
+    }
+
+    // Back must still go directly to /projects (no duplicate /admin/users below).
+    window.history.back();
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/projects'));
+  });
+
+  it('on a multi-step vetoed Back, restores via history.go(+delta)', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/users');
+    pushUrl('/admin/access-boundaries/new');
+
+    const goSpy = vi.spyOn(window.history, 'go');
+    const remove = addLeaveGuard(() => false);
+    try {
+      window.history.go(-2);
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/projects'));
+
+      expect(vetoPopState()).toBe(true);
+      expect(goSpy).toHaveBeenCalledWith(2);
+
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+      expect(consumeVetoRestore()).toBe(true);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+    }
+  });
+
+  it('consumeVetoRestore preserves pendingRestoreIndex across a non-matching popstate until the restore arrives', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/users');
+    pushUrl('/admin/access-boundaries/new');
+
+    const origGo = window.history.go.bind(window.history);
+    let deferredDelta: number | null = null;
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation((delta?: number) => {
+      deferredDelta = delta ?? 0;
+    });
+    const remove = addLeaveGuard(() => false);
+    try {
+      window.history.back();
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/users'));
+
+      expect(vetoPopState()).toBe(true);
+      expect(deferredDelta).toBe(1);
+
+      // Before history.go(+1) executes, an intermediate popstate at a different
+      // history index must return false without clearing pendingRestoreIndex.
+      expect(consumeVetoRestore()).toBe(false);
+
+      // Now let the queued history.go(+1) arrive at the guarded entry.
+      origGo(deferredDelta!);
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/admin/access-boundaries/new'));
+      expect(consumeVetoRestore()).toBe(true);
+      expect(consumeVetoRestore()).toBe(false);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+    }
+  });
+
+  it('vetoPopState pushState fallback clears any stale pendingRestoreIndex', async () => {
+    window.history.replaceState({}, '', '/projects');
+    noteShownEntry();
+    pushUrl('/admin/access-boundaries/new');
+
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    const remove = addLeaveGuard(() => false);
+    try {
+      window.history.back();
+      await vi.waitFor(() => expect(window.location.pathname).toBe('/projects'));
+
+      // First veto sets pendingRestoreIndex via history.go(+1) (stubbed not to arrive).
+      expect(vetoPopState()).toBe(true);
+      expect(goSpy).toHaveBeenCalledWith(1);
+
+      // An untracked entry falls back to pushState(shownEntry.state, ...) and must
+      // clear pendingRestoreIndex so the restored index is not left stale.
+      window.history.replaceState({}, '', '/untracked');
+      expect(vetoPopState()).toBe(true);
+      expect(consumeVetoRestore()).toBe(false);
+    } finally {
+      remove();
+      goSpy.mockRestore();
+    }
   });
 });

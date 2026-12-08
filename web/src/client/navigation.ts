@@ -112,8 +112,11 @@ export function navigateTo(path: string): void {
  * in-page tab switches whose URL should be reachable via Back/Forward.
  */
 export function pushUrl(path: string): void {
-  window.history.pushState({}, '', browserPath(path));
-  noteShownEntry();
+  const index = nextHistoryIndex();
+  const state = withHistoryIndex({}, index);
+  const url = browserPath(path);
+  window.history.pushState(state, '', url);
+  recordShownEntry(index, state, url);
 }
 
 /**
@@ -122,8 +125,11 @@ export function pushUrl(path: string): void {
  * tab normalization.
  */
 export function replaceUrl(path: string): void {
-  window.history.replaceState({}, '', browserPath(path));
-  noteShownEntry();
+  const index = currentHistoryIndex();
+  const state = withHistoryIndex({}, index);
+  const url = browserPath(path);
+  window.history.replaceState(state, '', url);
+  recordShownEntry(index, state, url);
 }
 
 /**
@@ -134,20 +140,72 @@ export type LeaveGuard = () => boolean;
 
 const leaveGuards = new Set<LeaveGuard>();
 
-/** The browser URL and history state of the entry on screen (see noteShownEntry). */
-let shownEntry: { url: string; state: unknown } | null = null;
+/**
+ * Key in `history.state` holding a monotonic session-history index for each
+ * entry the app shows or writes, so a vetoed `popstate` can compute the exact
+ * `history.go(delta)` back to the guarded entry without dropping forward
+ * entries (vetoed Back) or pushing a duplicate entry (vetoed Forward).
+ */
+const HISTORY_INDEX_KEY = 'scionHistoryIndex';
+
+function readHistoryIndex(state: unknown): number | null {
+  if (typeof state !== 'object' || state === null) return null;
+  const idx = (state as Record<string, unknown>)[HISTORY_INDEX_KEY];
+  return typeof idx === 'number' && Number.isInteger(idx) ? idx : null;
+}
+
+function withHistoryIndex(state: unknown, index: number): Record<string, unknown> {
+  const base =
+    typeof state === 'object' && state !== null ? (state as Record<string, unknown>) : {};
+  return { ...base, [HISTORY_INDEX_KEY]: index };
+}
+
+function nextHistoryIndex(): number {
+  return shownEntry !== null ? shownEntry.index + 1 : 0;
+}
+
+function currentHistoryIndex(): number {
+  return readHistoryIndex(window.history.state) ?? (shownEntry !== null ? shownEntry.index : 0);
+}
+
+/** The browser URL, history state, and history index of the entry on screen (see noteShownEntry). */
+let shownEntry: { url: string; state: unknown; index: number } | null = null;
 
 /**
- * Record the current browser URL and history state as the entry on screen,
- * for a vetoed Back/Forward to put back. The router calls it after each URL
- * it writes or renders, and so do the URL helpers here, the terminal
- * workspace, and the chat panel history.
+ * Target history index of an in-flight `history.go(delta)` triggered by
+ * `vetoPopState()`. The resulting `popstate` is absorbed by `consumeVetoRestore()`
+ * so the router neither re-asks leave guards nor re-renders the guarded page.
  */
-export function noteShownEntry(): void {
+let pendingRestoreIndex: number | null = null;
+
+function recordShownEntry(index: number, state: unknown, url?: string): void {
+  pendingRestoreIndex = null;
   shownEntry = {
-    url: `${window.location.pathname}${window.location.search}${window.location.hash}`,
-    state: window.history.state,
+    url: url ?? `${window.location.pathname}${window.location.search}${window.location.hash}`,
+    state,
+    index,
   };
+}
+
+/**
+ * Record the current browser URL, history state, and history index as the entry
+ * on screen, for a vetoed Back/Forward to restore via `history.go(delta)`.
+ * Pass `pushed = true` after `history.pushState` so the new entry always gets
+ * the next index even if the caller copied the previous entry's state.
+ * The router calls it after each URL it writes or renders, and so do the URL
+ * helpers here, the terminal workspace, and the chat panel history.
+ */
+export function noteShownEntry(pushed = false): void {
+  const existing = readHistoryIndex(window.history.state);
+  const index = pushed
+    ? nextHistoryIndex()
+    : (existing ?? (shownEntry !== null ? shownEntry.index : 0));
+  let state: unknown = window.history.state;
+  if (existing !== index) {
+    state = withHistoryIndex(state, index);
+    window.history.replaceState(state, '');
+  }
+  recordShownEntry(index, state);
 }
 
 /**
@@ -175,14 +233,35 @@ export function mayLeave(): boolean {
 }
 
 /**
+ * For the router's `popstate` handler: returns true and absorbs the event when
+ * it is the arrival of a `history.go(delta)` issued by `vetoPopState()`.
+ */
+export function consumeVetoRestore(): boolean {
+  if (pendingRestoreIndex === null) return false;
+  if (readHistoryIndex(window.history.state) !== pendingRestoreIndex) return false;
+  pendingRestoreIndex = null;
+  return true;
+}
+
+/**
  * For the router, on a popstate that would remove the guarded page: the
- * browser has already moved to the other entry. When a guard vetoes, push
- * the entry that was on screen back as a new entry and return true; the
- * router must then not render. (A vetoed Back so drops the forward entries;
- * a vetoed Forward leaves the target entry below the restored one.)
+ * browser has already moved to the other entry. When a guard vetoes, move back
+ * to the guarded entry with `history.go(delta)` using the tracked history
+ * indices so Back preserves forward entries and Forward pushes no duplicate;
+ * fall back to `pushState` only when the popped entry has no tracked index.
+ * The router must then not render (and must call `consumeVetoRestore()` on the
+ * restoring `popstate`).
  */
 export function vetoPopState(): boolean {
   if (!shownEntry || mayLeave()) return false;
+  const poppedIndex = readHistoryIndex(window.history.state);
+  if (poppedIndex !== null && poppedIndex !== shownEntry.index) {
+    const delta = shownEntry.index - poppedIndex;
+    pendingRestoreIndex = shownEntry.index;
+    window.history.go(delta);
+    return true;
+  }
+  pendingRestoreIndex = null;
   window.history.pushState(shownEntry.state, '', shownEntry.url);
   return true;
 }
@@ -196,8 +275,10 @@ export function vetoPopState(): boolean {
 export function replaceSearch(search: URLSearchParams | string): void {
   const qs = (typeof search === 'string' ? search : search.toString()).replace(/^\?/, '');
   const url = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
-  window.history.replaceState(window.history.state, '', url);
-  noteShownEntry();
+  const index = currentHistoryIndex();
+  const state = withHistoryIndex(window.history.state, index);
+  window.history.replaceState(state, '', url);
+  recordShownEntry(index, state, url);
 }
 
 /**
@@ -222,10 +303,9 @@ export function pushInPageFragment(
       typeof current === 'object' && current !== null ? (current as Record<string, unknown>) : {};
     h.replaceState({ ...kept, [IN_PAGE_STATE_KEY]: leaving }, '');
   }
-  h.pushState(
-    { [IN_PAGE_STATE_KEY]: state },
-    '',
-    `${window.location.pathname}${window.location.search}${fragment}`
-  );
-  noteShownEntry();
+  const index = nextHistoryIndex();
+  const nextState = withHistoryIndex({ [IN_PAGE_STATE_KEY]: state }, index);
+  const url = `${window.location.pathname}${window.location.search}${fragment}`;
+  h.pushState(nextState, '', url);
+  recordShownEntry(index, nextState, url);
 }
