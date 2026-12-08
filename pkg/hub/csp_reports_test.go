@@ -123,6 +123,17 @@ func routedCSPServer(t *testing.T, buf *bytes.Buffer) *Server {
 	return srv
 }
 
+// freezeCSPReportLimiterClock pins every sub-limiter's clock to at so no
+// bucket refills unexpectedly during a test.
+func freezeCSPReportLimiterClock(l *cspReportLimiter, at time.Time) {
+	fn := func() time.Time { return at }
+	l.read.nowFunc = fn
+	l.perIP.nowFunc = fn
+	l.recordShare.nowFunc = fn
+	l.recordShared.nowFunc = fn
+	l.global.nowFunc = fn
+}
+
 // TestCSPReportRouteNeedsNoSignIn: the hub accepts a report sent without
 // signing in and logs it; other methods are refused.
 func TestCSPReportRouteNeedsNoSignIn(t *testing.T) {
@@ -169,9 +180,7 @@ func TestCSPReportRouteRateLimited(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
 	// A fixed clock, so no bucket refills while the burst is sent.
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		if rec := postCSPReport(srv.Handler(), "192.0.2.20:5000", routedCSPReportN(i)); rec.Code != http.StatusNoContent {
@@ -207,9 +216,8 @@ func TestCSPReportRouteRepeatFloodIsNotCharged(t *testing.T) {
 	srv := routedCSPServer(t, &buf)
 	now := time.Unix(1_700_000_000, 0)
 	readNow := now
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, now)
 	srv.cspReportLimiter.read.nowFunc = func() time.Time { return readNow }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
 
 	const flood = cspReportReadBurst
 	if flood <= cspReportBurst {
@@ -253,10 +261,7 @@ func TestCSPReportRouteRepeatFloodIsNotCharged(t *testing.T) {
 func TestCSPReportRouteReadCeiling(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportReadBurst; i++ {
 		rec := postCSPReportAs(srv.Handler(), "192.0.2.80:5000", "application/csp-report", safariCSPReport)
@@ -336,9 +341,7 @@ func TestCSPReportThroughWebServer(t *testing.T) {
 func TestCSPReportRouteChargesHubWidePerRecord(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	// Each report is its own violation, so none is collapsed as a repeat.
 	parts := make([]string, 15)
@@ -381,9 +384,7 @@ const safariCSPReport = `{"type":"csp-violation","url":"https://hub.example/proj
 func TestCSPReportRouteCollapsesOnePageLoad(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		rec := postCSPReportAs(srv.Handler(), "192.0.2.60:5000", "application/csp-report", safariCSPReport)
@@ -419,10 +420,7 @@ func TestCSPReportHandlerCollapsesRepeats(t *testing.T) {
 func TestCSPReportMetricsExportCounts(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -485,10 +483,7 @@ func TestCSPReportMetricsExportCounts(t *testing.T) {
 func TestCSPReportPendingRefusalsWrittenOnCleanup(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		postCSPReport(srv.Handler(), "192.0.2.95:5000", routedCSPReportN(i))
@@ -515,10 +510,7 @@ func TestCSPReportPendingRefusalsWrittenOnCleanup(t *testing.T) {
 func TestCSPReportRefusalsDuringTheDrainWrittenAfterIt(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	srv.cspReportLimiter.read.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.perIP.nowFunc = func() time.Time { return now }
-	srv.cspReportLimiter.global.nowFunc = func() time.Time { return now }
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	for i := 0; i < cspReportBurst; i++ {
 		postCSPReport(srv.Handler(), "192.0.2.96:5000", routedCSPReportN(i))
@@ -555,13 +547,7 @@ func TestCSPReportRefusalsDuringTheDrainWrittenAfterIt(t *testing.T) {
 func TestCSPReportRouteFairShareTwoHeavyOneLight(t *testing.T) {
 	var buf bytes.Buffer
 	srv := routedCSPServer(t, &buf)
-	now := time.Unix(1_700_000_000, 0)
-	setNow := func() time.Time { return now }
-	srv.cspReportLimiter.read.nowFunc = setNow
-	srv.cspReportLimiter.perIP.nowFunc = setNow
-	srv.cspReportLimiter.recordShare.nowFunc = setNow
-	srv.cspReportLimiter.recordShared.nowFunc = setNow
-	srv.cspReportLimiter.global.nowFunc = setNow
+	freezeCSPReportLimiterClock(srv.cspReportLimiter, time.Unix(1_700_000_000, 0))
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
