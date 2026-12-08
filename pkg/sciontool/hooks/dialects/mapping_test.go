@@ -1178,6 +1178,42 @@ func TestBundledDialects_FailureEvents(t *testing.T) {
 		assert.False(t, stopFailEv.Data.Success)
 	})
 
+	t.Run("copilot postToolUseFailure", func(t *testing.T) {
+		md, err := LoadMappingDialect(testutil.HarnessDialectPath(t, "copilot"))
+		require.NoError(t, err)
+
+		ev, err := md.Parse(map[string]interface{}{
+			"hook_event_name": "postToolUseFailure",
+			"sessionId":       "copilot-session-42",
+			"timestamp":       float64(1760136000000),
+			"cwd":             "/workspace",
+			"toolName":        "bash",
+			"toolArgs":        map[string]interface{}{"command": "false"},
+			"error":           "Command exited with code 1",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventToolEnd, ev.Name)
+		assert.Equal(t, "copilot-session-42", ev.Data.SessionID)
+		assert.Equal(t, "bash", ev.Data.ToolName)
+		assert.JSONEq(t, `{"command":"false"}`, ev.Data.ToolInput)
+		assert.Equal(t, "Command exited with code 1", ev.Data.Error)
+		assert.True(t, ev.Data.Failed)
+		assert.False(t, ev.Data.Success)
+
+		emptyEv, err := md.Parse(map[string]interface{}{
+			"hook_event_name": "postToolUseFailure",
+			"sessionId":       "copilot-session-42",
+			"toolName":        "bash",
+			"error":           "",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hooks.EventToolEnd, emptyEv.Name)
+		assert.Equal(t, "bash", emptyEv.Data.ToolName)
+		assert.True(t, emptyEv.Data.Failed)
+		assert.False(t, emptyEv.Data.Success)
+		assert.Empty(t, emptyEv.Data.Error)
+	})
+
 	t.Run("copilot errorOccurred with empty error message", func(t *testing.T) {
 		md, err := LoadMappingDialect(testutil.HarnessDialectPath(t, "copilot"))
 		require.NoError(t, err)

@@ -31,6 +31,17 @@ const copilotPostToolUse = `{
   "toolResult": {"resultType": "success", "textResultForLlm": "README.md"}
 }`
 
+// copilotPostToolUseFailure is a documented postToolUseFailure payload in
+// Copilot's camelCase format (docs.github.com/en/copilot/reference/hooks-configuration).
+const copilotPostToolUseFailure = `{
+  "sessionId": "copilot-session-42",
+  "timestamp": 1760136000000,
+  "cwd": "/workspace",
+  "toolName": "bash",
+  "toolArgs": {"command": "false"},
+  "error": "Command exited with code 1"
+}`
+
 func decodeEventData(t *testing.T, data []byte) map[string]interface{} {
 	t.Helper()
 	var m map[string]interface{}
@@ -208,6 +219,34 @@ func TestCopilotPostToolUse_StdinThroughDialect(t *testing.T) {
 	assert.Equal(t, "README.md", event.Data.ToolOutput)
 }
 
+// TestCopilotPostToolUseFailure_StdinThroughDialect runs a documented camelCase
+// postToolUseFailure payload from a stdin pipe through the positional event
+// path and the shipped Copilot dialect into the normalized tool-end event.
+func TestCopilotPostToolUseFailure_StdinThroughDialect(t *testing.T) {
+	md, err := dialects.LoadMappingDialect(testutil.HarnessDialectPath(t, "copilot"))
+	require.NoError(t, err)
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = r.Close() }()
+	_, err = w.WriteString(copilotPostToolUseFailure)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	var raw map[string]interface{}
+	require.NoError(t, json.Unmarshal(positionalEventData("postToolUseFailure", readOptionalStdin(r, time.Second)), &raw))
+	event, err := md.Parse(raw)
+	require.NoError(t, err)
+
+	assert.Equal(t, hooks.EventToolEnd, event.Name)
+	assert.Equal(t, "bash", event.Data.ToolName)
+	assert.Equal(t, "copilot-session-42", event.Data.SessionID)
+	assert.True(t, event.Data.Failed)
+	assert.False(t, event.Data.Success)
+	assert.Equal(t, "Command exited with code 1", event.Data.Error)
+	assert.JSONEq(t, `{"command":"false"}`, event.Data.ToolInput)
+}
+
 func TestCopilotDialect_CamelCasePayloads(t *testing.T) {
 	md, err := dialects.LoadMappingDialect(testutil.HarnessDialectPath(t, "copilot"))
 	require.NoError(t, err)
@@ -224,10 +263,27 @@ func TestCopilotDialect_CamelCasePayloads(t *testing.T) {
 	t.Run("non-success resultType string is not success", func(t *testing.T) {
 		// Guard on the success string rule, not a documented Copilot payload:
 		// the docs list only resultType "success" on postToolUse (failed
-		// tools arrive on postToolUseFailure, which is not registered here).
+		// tools arrive on postToolUseFailure).
 		ev := parse("postToolUse", `{"sessionId":"s1","toolName":"bash","toolResult":{"resultType":"failure","textResultForLlm":"exit 1"}}`)
 		assert.Equal(t, "bash", ev.Data.ToolName)
 		assert.False(t, ev.Data.Success)
+	})
+	t.Run("tool failure", func(t *testing.T) {
+		ev := parse("postToolUseFailure", `{"sessionId":"s1","toolName":"bash","toolArgs":{"command":"false"},"error":"Command exited with code 1"}`)
+		assert.Equal(t, hooks.EventToolEnd, ev.Name)
+		assert.Equal(t, "bash", ev.Data.ToolName)
+		assert.Equal(t, "s1", ev.Data.SessionID)
+		assert.True(t, ev.Data.Failed)
+		assert.False(t, ev.Data.Success)
+		assert.Equal(t, "Command exited with code 1", ev.Data.Error)
+		assert.JSONEq(t, `{"command":"false"}`, ev.Data.ToolInput)
+
+		// Even with an empty error string, postToolUseFailure stays marked failed.
+		emptyErr := parse("postToolUseFailure", `{"sessionId":"s1","toolName":"bash","error":""}`)
+		assert.Equal(t, hooks.EventToolEnd, emptyErr.Name)
+		assert.True(t, emptyErr.Data.Failed)
+		assert.False(t, emptyErr.Data.Success)
+		assert.Empty(t, emptyErr.Data.Error)
 	})
 	t.Run("tool start", func(t *testing.T) {
 		ev := parse("preToolUse", `{"sessionId":"s1","toolName":"view","toolArgs":"{\"path\":\"a\"}"}`)

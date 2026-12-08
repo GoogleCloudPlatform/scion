@@ -1761,5 +1761,43 @@ class DockerfileSmokeCheckTests(unittest.TestCase):
             self.assertIn("failed to parse command.base", res.stderr)
 
 
+class WriteHooksTest(unittest.TestCase):
+    """Tests for _write_hooks and ~/.copilot/hooks/scion.json generation."""
+
+    DIALECT_YAML_PATH = os.path.join(os.path.dirname(__file__), "dialect.yaml")
+
+    def test_writes_all_registered_events_including_post_tool_use_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            provision._write_hooks(home)
+            hooks_path = os.path.join(home, ".copilot", "hooks", "scion.json")
+            with open(hooks_path, encoding="utf-8") as f:
+                data = json.load(f)
+
+        self.assertEqual(data["version"], 1)
+        hooks = data["hooks"]
+        self.assertIn("postToolUseFailure", hooks)
+        self.assertEqual(set(hooks.keys()), set(provision._COPILOT_HOOK_EVENTS))
+        for event in provision._COPILOT_HOOK_EVENTS:
+            self.assertEqual(
+                hooks[event],
+                [
+                    {
+                        "type": "command",
+                        "bash": f"sciontool hook {event} --dialect=copilot",
+                    }
+                ],
+            )
+
+    def test_every_registered_hook_has_dialect_mapping(self) -> None:
+        with open(self.DIALECT_YAML_PATH, encoding="utf-8") as f:
+            dialect_text = f.read()
+        for event in provision._COPILOT_HOOK_EVENTS:
+            self.assertRegex(
+                dialect_text,
+                rf"(?m)^  {re.escape(event)}:\s*$",
+                f"hook event {event!r} registered in provision.py must be mapped in dialect.yaml",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
