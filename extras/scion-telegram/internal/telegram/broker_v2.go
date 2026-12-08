@@ -61,6 +61,7 @@ type TelegramBrokerV2 struct {
 	botInfo *BotUser
 
 	hubURL                 string
+	registerBaseURL        string
 	hmacKey                string
 	brokerID               string
 	pluginName             string
@@ -531,6 +532,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if v, ok := config["hub_url"]; ok {
 		b.hubURL = v
 	}
+	b.registerBaseURL = resolveRegisterBaseURL(config, b.hubURL)
 	if v, ok := config["hmac_key"]; ok {
 		b.hmacKey = v
 	}
@@ -660,7 +662,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	// Create component handlers.
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
-	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
+	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = b.clearAgentListRefusals
 
 	// Handle v1 migration: import chat routes as group links.
@@ -712,6 +714,18 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		"inbound_mode", b.inboundMode,
 	)
 	return retired, nil
+}
+
+// resolveRegisterBaseURL selects the base URL for user-facing /register links
+// with precedence: register_url → public_url → fallbackHubURL.
+func resolveRegisterBaseURL(config map[string]string, fallbackHubURL string) string {
+	if v := strings.TrimSpace(config["register_url"]); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(config["public_url"]); v != "" {
+		return v
+	}
+	return strings.TrimSpace(fallbackHubURL)
 }
 
 // openSQLiteStore opens the SQLite store in Configure. Tests replace it to
