@@ -43,7 +43,9 @@
 // hack/hubshard/extract/families/hubtestutil-wave3.txt; pkg/hub keeps their
 // names through pkg/hub/zz_alias_hubtestutil_wave3_test.go).
 //
-// Hand-written: OpenMigratedTestStore (teststore.go), a migrated test store
-// for area packages, and RunTestMain (runtestmain.go and
-// runtestmain_integration.go), the TestMain harness pkg/hub delegates to.
+// Hand-written: NewTestStore, NewTestStoreWithClient, NewTestStoreAt,
+// OpenMigratedTestStore, OpenTestClient and WithAgentHook (teststore.go),
+// migrated test stores for pkg/hub and its area packages, and RunTestMain
+// (runtestmain.go and runtestmain_integration.go), the TestMain harness
+// pkg/hub delegates to.
 package hubtestutil
