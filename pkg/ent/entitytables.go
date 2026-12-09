@@ -15,6 +15,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentidentitykey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecyclecursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentlifecycleoutbox"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreadinessstreak"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentrecovery"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreincarnation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentserviceaccountassignment"
@@ -230,6 +231,12 @@ var EntityTables = []EntityTable{
 		Table:   agentlifecycleoutbox.Table,
 		PK:      agentlifecycleoutbox.FieldID,
 		Columns: agentlifecycleoutbox.Columns,
+	},
+	{
+		Client:  "AgentReadinessStreak",
+		Table:   agentreadinessstreak.Table,
+		PK:      agentreadinessstreak.FieldID,
+		Columns: agentreadinessstreak.Columns,
 	},
 	{
 		Client:  "AgentRecovery",

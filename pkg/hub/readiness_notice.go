@@ -15,8 +15,11 @@
 package hub
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -40,14 +43,15 @@ var readyReasonHints = map[string]string{
 // formatNotReadyReason renders the reason portion of a not_ready failure
 // notice (design §4.6, ptone/scion#11376). base is the stored
 // DispatchFailureReason (e.g. "agent did not become ready").
-func formatNotReadyReason(base string, outcome *store.DeliveryOutcome, recipientSlug string) string {
-	return formatNotReadyReasonParts(base, outcome, recipientSlug, "", false)
+func formatNotReadyReason(base string, outcome *store.DeliveryOutcome, streak *store.ReadinessStreak, recipientSlug string) string {
+	return formatNotReadyReasonParts(base, outcome, streak, recipientSlug, "", false)
 }
 
 // formatNotReadyReasonParts assembles the not_ready failure reason with
-// optional untrusted pane detail and enforces maxFailureReasonBytes by
-// dropping the inspect hint first, then the detail (design §4.6).
-func formatNotReadyReasonParts(base string, outcome *store.DeliveryOutcome, recipientSlug, detail string, includeDetail bool) string {
+// optional streak clause and untrusted pane detail and enforces
+// maxFailureReasonBytes by dropping the inspect hint first, then the detail
+// (design §4.6).
+func formatNotReadyReasonParts(base string, outcome *store.DeliveryOutcome, streak *store.ReadinessStreak, recipientSlug, detail string, includeDetail bool) string {
 	core := strings.TrimSpace(base)
 	if core == "" {
 		core = store.MessageHoldFailReasonReadyTimeout
@@ -62,6 +66,15 @@ func formatNotReadyReasonParts(base string, outcome *store.DeliveryOutcome, reci
 			core = fmt.Sprintf("%s — %s [%s]", core, hint, code)
 		} else {
 			core = fmt.Sprintf("%s — [%s]", core, code)
+		}
+	}
+
+	if streak != nil && streak.Consecutive >= 2 {
+		if !streak.FirstFailureAt.IsZero() {
+			since := streak.FirstFailureAt.UTC().Truncate(time.Second).Format(time.RFC3339)
+			core = fmt.Sprintf("%s; %d consecutive not_ready failures since %s", core, streak.Consecutive, since)
+		} else {
+			core = fmt.Sprintf("%s; %d consecutive not_ready failures", core, streak.Consecutive)
 		}
 	}
 
@@ -104,4 +117,48 @@ func joinNotReadyReason(core, inspectPart, detailPart string) string {
 		core += "."
 	}
 	return core + " " + strings.Join(extras, " ")
+}
+
+// recordReadinessStreakNotReady records a not_ready delivery attempt in the
+// readiness streak table (design §4.4, W1/W2) and returns the post-write
+// streak row (or nil on error). Best-effort: store errors are logged and never
+// fail the delivery path.
+func (s *Server) recordReadinessStreakNotReady(ctx context.Context, agentID, runID, reason, detail string) *store.ReadinessStreak {
+	if s == nil || s.store == nil || agentID == "" {
+		return nil
+	}
+	finCtx, cancel := finalizationContext(ctx)
+	defer cancel()
+	st, err := s.store.RecordNotReady(finCtx, agentID, runID, reason, detail, time.Now().UTC())
+	if err != nil {
+		if s.messageLog != nil {
+			s.messageLog.Warn("message delivery: failed to record readiness streak",
+				"agent_id", agentID, "error", err)
+		} else {
+			slog.Warn("message delivery: failed to record readiness streak",
+				"agent_id", agentID, "error", err)
+		}
+		return nil
+	}
+	return &st
+}
+
+// resetReadinessStreak clears agentID's readiness streak after a delivery
+// outcome that proves readiness passed (design §4.4, W3/W4). Best-effort:
+// store errors are logged and never fail the delivery path.
+func (s *Server) resetReadinessStreak(ctx context.Context, agentID string) {
+	if s == nil || s.store == nil || agentID == "" {
+		return
+	}
+	finCtx, cancel := finalizationContext(ctx)
+	defer cancel()
+	if err := s.store.ResetReadinessStreak(finCtx, agentID); err != nil {
+		if s.messageLog != nil {
+			s.messageLog.Warn("message delivery: failed to reset readiness streak",
+				"agent_id", agentID, "error", err)
+		} else {
+			slog.Warn("message delivery: failed to reset readiness streak",
+				"agent_id", agentID, "error", err)
+		}
+	}
 }

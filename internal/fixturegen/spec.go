@@ -373,6 +373,14 @@ func Spec() []TableFixture {
 				"created": baseTime,
 			},
 		}},
+		{Table: "agent_readiness_streaks", Rows: []row{
+			{ // per-agent consecutive not_ready readiness streak (ptone/scion#11422)
+				"agent_id": agentID, "run_id": "55555555-5555-5555-5555-5555555555aa",
+				"consecutive": 3, "first_failure_at": baseTime,
+				"last_failure_at": baseTime.Add(2 * time.Minute),
+				"last_reason":     "pane_unmatched", "last_detail": "prompt >",
+			},
+		}},
 		{Table: "agent_suspend_screens", Rows: []row{
 			{ // saved terminal screen before suspend (ptone/scion#8530)
 				"id": "5c000000-0000-0000-0000-000000000001", "agent_id": agentID,

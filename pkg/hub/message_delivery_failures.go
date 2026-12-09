@@ -261,8 +261,9 @@ func (s *Server) handleBrokerMessageFailures(w http.ResponseWriter, r *http.Requ
 	}
 
 	resp := messageDeliveryFailuresResponse{}
+	notReadyRecorded := make(map[string]*store.ReadinessStreak)
 	for _, f := range req.Failures {
-		switch s.applyBrokerMessageFailureOutcome(ctx, brokerID, f) {
+		switch s.applyBrokerMessageFailureOutcomeWithStreak(ctx, brokerID, f, notReadyRecorded) {
 		case brokerFailureMarked:
 			resp.Marked++
 		case brokerFailureHeld:
@@ -328,6 +329,10 @@ func (s *Server) agentUsesConduitDelivery(ctx context.Context, agent *store.Agen
 
 // applyBrokerMessageFailureOutcome validates and applies one reported failure.
 func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID string, f messageDeliveryFailure) brokerFailureOutcome {
+	return s.applyBrokerMessageFailureOutcomeWithStreak(ctx, brokerID, f, nil)
+}
+
+func (s *Server) applyBrokerMessageFailureOutcomeWithStreak(ctx context.Context, brokerID string, f messageDeliveryFailure, notReadyRecorded map[string]*store.ReadinessStreak) brokerFailureOutcome {
 	if f.MessageID == "" {
 		return brokerFailureIgnored
 	}
@@ -481,6 +486,7 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 			// Wait for a readiness/activity change or backoff rather than
 			// immediately re-driving into an unready terminal (ptone/scion#11062).
 			s.recordNotReadyBackoff(agent.ID)
+			s.recordBrokerNotReadyStreakOnce(ctx, agent, readyReason, readyDetail, notReadyRecorded)
 			return brokerFailureHeld
 		}
 	}
@@ -574,6 +580,7 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 
 	noticeReason := reason
 	if isNotReady {
+		streak := s.recordBrokerNotReadyStreakOnce(ctx, agent, readyReason, readyDetail, notReadyRecorded)
 		outcome := msg.DeliveryOutcome
 		if readyReason != "" {
 			outcome = &store.DeliveryOutcome{
@@ -586,10 +593,26 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 		if recipientSlug == "" {
 			recipientSlug = strings.TrimPrefix(msg.Recipient, "agent:")
 		}
-		noticeReason = formatNotReadyReason(reason, outcome, recipientSlug)
+		noticeReason = formatNotReadyReason(reason, outcome, streak, recipientSlug)
 	}
 	s.notifyStoredMessageSenderFailed(ctx, agent, msg, noticeReason)
 	return brokerFailureMarked
+}
+
+func (s *Server) recordBrokerNotReadyStreakOnce(ctx context.Context, agent *store.Agent, reason, detail string, recorded map[string]*store.ReadinessStreak) *store.ReadinessStreak {
+	if agent == nil {
+		return nil
+	}
+	if recorded != nil {
+		if st, seen := recorded[agent.ID]; seen {
+			return st
+		}
+	}
+	st := s.recordReadinessStreakNotReady(ctx, agent.ID, agent.RunID, reason, detail)
+	if recorded != nil {
+		recorded[agent.ID] = st
+	}
+	return st
 }
 
 // applyBrokerMessageDeliveryOutcome validates broker ownership and atomically
@@ -652,6 +675,7 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 				"attempts", d.Attempts,
 			)
 		}
+		s.resetReadinessStreak(finCtx, agent.ID)
 		s.notifyStoredMessageSenderPartial(finCtx, msg)
 		return true
 	case "", "delivered":
@@ -673,6 +697,7 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 			)
 		}
 
+		s.resetReadinessStreak(finCtx, agent.ID)
 		s.notifyStoredMessageSenderDelivered(finCtx, msg)
 		return true
 	default:

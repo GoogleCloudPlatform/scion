@@ -687,6 +687,29 @@ var (
 			},
 		},
 	}
+	// AgentReadinessStreaksColumns holds the columns for the "agent_readiness_streaks" table.
+	AgentReadinessStreaksColumns = []*schema.Column{
+		{Name: "agent_id", Type: field.TypeString},
+		{Name: "run_id", Type: field.TypeString, Nullable: true, Size: 128, Default: ""},
+		{Name: "consecutive", Type: field.TypeInt, Default: 0},
+		{Name: "first_failure_at", Type: field.TypeTime},
+		{Name: "last_failure_at", Type: field.TypeTime},
+		{Name: "last_reason", Type: field.TypeString, Nullable: true, Size: 48, Default: ""},
+		{Name: "last_detail", Type: field.TypeString, Nullable: true, Size: 512, Default: ""},
+	}
+	// AgentReadinessStreaksTable holds the schema information for the "agent_readiness_streaks" table.
+	AgentReadinessStreaksTable = &schema.Table{
+		Name:       "agent_readiness_streaks",
+		Columns:    AgentReadinessStreaksColumns,
+		PrimaryKey: []*schema.Column{AgentReadinessStreaksColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "agentreadinessstreak_last_failure_at",
+				Unique:  false,
+				Columns: []*schema.Column{AgentReadinessStreaksColumns[4]},
+			},
+		},
+	}
 	// AgentRecoveriesColumns holds the columns for the "agent_recoveries" table.
 	AgentRecoveriesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeString},
@@ -6070,6 +6093,7 @@ var (
 		AgentIdentityKeysTable,
 		AgentLifecycleCursorsTable,
 		AgentLifecycleOutboxTable,
+		AgentReadinessStreaksTable,
 		AgentRecoveriesTable,
 		AgentReincarnationsTable,
 		AgentServiceAccountAssignmentsTable,
@@ -6236,6 +6260,9 @@ func init() {
 	}
 	AgentLifecycleOutboxTable.Annotation = &entsql.Annotation{
 		Table: "agent_lifecycle_outbox",
+	}
+	AgentReadinessStreaksTable.Annotation = &entsql.Annotation{
+		Table: "agent_readiness_streaks",
 	}
 	AgentSessionMetricsTable.Annotation = &entsql.Annotation{
 		Table: "agent_session_metrics",
