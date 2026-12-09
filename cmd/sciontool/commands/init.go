@@ -509,10 +509,8 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 	// Set up scion user UID/GID to match host user
 	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
-	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, os.Geteuid(), os.Getegid())
-	if msg := hostUIDMismatchWarning(os.Getenv("SCION_HOST_UID"), os.Getenv("SCION_HOST_GID"), targetUID, targetGID, rootless, os.Geteuid(), os.Getegid()); msg != "" {
-		log.Warn("%s", msg)
-	}
+	euid, egid := runInitGeteuid(), runInitGetegid()
+	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, euid, egid)
 
 	// Fail closed rather than start the harness as root (see
 	// InitRunOptions.RequirePrivilegeDrop's doc comment). No secrets in this
@@ -527,6 +525,19 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// defence in depth rather than the primary fail-closed mechanism.
 		reportInitFailure(resolveAgentHome(targetUID, rootless), err)
 		return exitCodePrivilegeDropRequired
+	}
+
+	// Under a rootful runtime with host UID/GID provided, a failed realignment
+	// must stop init with a clear error naming the expected and actual UID/GID
+	// instead of continuing with a mismatched identity (ptone/scion#4403).
+	hostUID, hostGID := os.Getenv("SCION_HOST_UID"), os.Getenv("SCION_HOST_GID")
+	if err := rootfulHostUIDRealignmentError(hostUID, hostGID, targetUID, targetGID, rootless, euid, egid); err != nil {
+		log.Error("%v", err)
+		reportInitFailure(resolveAgentHome(targetUID, rootless), err)
+		return 1
+	}
+	if msg := hostUIDMismatchWarning(hostUID, hostGID, targetUID, targetGID, rootless, euid, egid); msg != "" {
+		log.Warn("%s", msg)
 	}
 
 	// Chown the log file so the scion user can write to it even if it was created by root
@@ -3517,6 +3528,15 @@ var setupHostUserGetuid = os.Getuid
 var setupHostUserHasCapSetUID = hasCapSetUID
 var setupHostUserIsUIDMapped = isUIDMapped
 
+// runInitGeteuid and runInitGetegid are os.Geteuid's and os.Getegid's call
+// sites inside RunInit right after setupHostUser, as package vars: paired
+// with setupHostUserGetuid above so a non-root unit test can exercise
+// RunInit's rootful host-UID realignment check as if PID 1 started as root.
+// Production code always leaves these at their defaults; only a test
+// replaces them.
+var runInitGeteuid = os.Geteuid
+var runInitGetegid = os.Getegid
+
 // runAdjustScionUser is adjustScionUser's call site inside setupHostUser, as
 // a package var: this seam is paired with the three vars above so a test
 // can reach this call and observe the requirePrivilegeDrop argument
@@ -3644,6 +3664,32 @@ func setupHostUser(requirePrivilegeDrop bool) (int, int, bool) {
 	return runAdjustScionUser(uid, gid, hostUID, hostGID, requirePrivilegeDrop)
 }
 
+// rootfulHostUIDRealignmentError returns an error when init is running as
+// root under a rootful runtime (euid == 0 and !rootless), the runtime
+// provided SCION_HOST_UID and SCION_HOST_GID, and setupHostUser's resolved
+// identity (targetUID/targetGID, or euid/egid when targetUID == 0 and no
+// privilege drop happens) does not match them (ptone/scion#4403).
+//
+// Sandboxed, rootless, and user-namespace setups (rootless == true),
+// non-root containers (euid != 0), and setups where SCION_HOST_UID or
+// SCION_HOST_GID is unset return nil so they are unaffected. When hostUID
+// and hostGID are both "0" and init remains uid 0/gid 0, the expected and
+// actual IDs match so this also returns nil.
+func rootfulHostUIDRealignmentError(hostUID, hostGID string, targetUID, targetGID int, rootless bool, euid, egid int) error {
+	if euid != 0 || rootless || hostUID == "" || hostGID == "" {
+		return nil
+	}
+	uid, gid, how := targetUID, targetGID, ""
+	if targetUID == 0 {
+		uid, gid, how = euid, egid, ", no privilege drop"
+	}
+	if hostUID == strconv.Itoa(uid) && hostGID == strconv.Itoa(gid) {
+		return nil
+	}
+	return fmt.Errorf("host uid/gid realignment failed under rootful runtime: expected uid %s (gid %s), actual uid %d (gid %d%s)",
+		hostUID, hostGID, uid, gid, how)
+}
+
 // hostUIDMismatchWarning returns a warning when the uid and gid the harness
 // will run as (setupHostUser's targetUID and targetGID, or init's own euid
 // and egid when targetUID is 0 and so no privilege drop happens) differ
@@ -3681,15 +3727,15 @@ func hostUIDMismatchWarning(hostUID, hostGID string, targetUID, targetGID int, r
 // or pass the capability/env preconditions above it in setupHostUser (same
 // reasoning as requirePrivilegeDropOrFail).
 //
-// requirePrivilegeDrop gates three checks in this function: a missing
-// "scion" user, a directSetUID rewrite that matches nothing, and a
-// post-adjust verify that cannot confirm the target UID/GID. When true,
-// each of these returns (0, 0, false), which requirePrivilegeDropOrFail
-// turns into a fail-closed refusal to start the harness, reported through
-// RunInit's own failure path. When false (every runtime except
-// substrate-serve), this function's return value is byte-identical to the
-// path that logs and continues past all three: every other caller depends
-// on that lenient fallback and must see it unchanged.
+// setupHostUser only reaches adjustScionUser under a rootful runtime with
+// SCION_HOST_UID/GID provided (not non-root, not CAP_SETUID-absent
+// sandboxes, not keep-id, not unmapped rootless namespaces). A missing
+// "scion" user, a directSetUID rewrite that matches nothing, or a
+// post-adjust verify that cannot confirm the target UID/GID all return
+// (0, 0, false), so RunInit fails closed via requirePrivilegeDropOrFail
+// (substrate) or rootfulHostUIDRealignmentError (rootful runtimes,
+// ptone/scion#4403). requirePrivilegeDrop is still forwarded to
+// runDirectSetUID to gate its homeDir non-directory/symlink refusal.
 func adjustScionUser(uid, gid int, hostUID, hostGID string, requirePrivilegeDrop bool) (int, int, bool) {
 	// Skip if UID/GID already match (1001 is the default)
 	currentInfo, lookupErr := scionUserLookup("scion")
@@ -3703,9 +3749,7 @@ func adjustScionUser(uid, gid int, hostUID, hostGID string, requirePrivilegeDrop
 		}
 	} else {
 		log.Error("scion user not found in system: %v", lookupErr)
-		if requirePrivilegeDrop {
-			return 0, 0, false
-		}
+		return 0, 0, false
 	}
 
 	log.Info("Adjusting scion user to UID=%d, GID=%d", uid, gid)
@@ -3714,13 +3758,7 @@ func adjustScionUser(uid, gid int, hostUID, hostGID string, requirePrivilegeDrop
 		log.Info("Using direct /etc/passwd edit (avoiding slow usermod on this runtime)")
 		if err := runDirectSetUID("scion", hostUID, hostGID, requirePrivilegeDrop); err != nil {
 			log.Error("Direct passwd/group edit failed: %v", err)
-			if requirePrivilegeDrop || !errors.Is(err, errPasswdEntryNotRewritten) {
-				return 0, 0, false
-			}
-			// requirePrivilegeDrop is false and the only problem was the
-			// "nothing to rewrite" detection: fall through to the verify
-			// step below, which (also gated on requirePrivilegeDrop) just
-			// logs.
+			return 0, 0, false
 		}
 	} else {
 		if testing.Testing() && os.Geteuid() == 0 {
@@ -3758,9 +3796,7 @@ func adjustScionUser(uid, gid int, hostUID, hostGID string, requirePrivilegeDrop
 			log.Info("usermod failed (exit: %v), falling back to direct passwd edit", err)
 			if err := runDirectSetUID("scion", hostUID, hostGID, requirePrivilegeDrop); err != nil {
 				log.Error("Direct passwd/group fallback also failed: %v", err)
-				if requirePrivilegeDrop || !errors.Is(err, errPasswdEntryNotRewritten) {
-					return 0, 0, false
-				}
+				return 0, 0, false
 			}
 		}
 	}
@@ -3772,7 +3808,7 @@ func adjustScionUser(uid, gid int, hostUID, hostGID string, requirePrivilegeDrop
 	} else {
 		log.Error("Failed to verify scion user after adjustment: %v", verifyErr)
 	}
-	if requirePrivilegeDrop && !verifiedUserMatches(updatedInfo, verifyErr, uid, gid) {
+	if !verifiedUserMatches(updatedInfo, verifyErr, uid, gid) {
 		log.Error("Post-adjust verify failed: scion user does not show UID=%d GID=%d", uid, gid)
 		return 0, 0, false
 	}
