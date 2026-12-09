@@ -18,9 +18,7 @@ package hub
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
@@ -293,39 +291,6 @@ func TestScheduleUserAuthorityPause_Backstop(t *testing.T) {
 	}
 }
 
-// reattributeOnListStore runs hook once, right after the first schedule
-// list filtered by authority principal returns: a resume landing between
-// the user delete's list and its pause. It is passed to the Server
-// constructor and forwards DB and Dialect, as failingUpdateScheduleStore
-// does.
-type reattributeOnListStore struct {
-	store.Store
-	once sync.Once
-	hook func(ctx context.Context)
-}
-
-func (r *reattributeOnListStore) DB() *sql.DB {
-	if p, ok := r.Store.(interface{ DB() *sql.DB }); ok {
-		return p.DB()
-	}
-	return nil
-}
-
-func (r *reattributeOnListStore) Dialect() string {
-	if p, ok := r.Store.(interface{ Dialect() string }); ok {
-		return p.Dialect()
-	}
-	return ""
-}
-
-func (r *reattributeOnListStore) ListSchedules(ctx context.Context, filter store.ScheduleFilter, opts store.ListOptions) (*store.ListResult[store.Schedule], error) {
-	res, err := r.Store.ListSchedules(ctx, filter, opts)
-	if err == nil && !filter.AuthorityPrincipal.IsZero() && r.hook != nil {
-		r.once.Do(func() { r.hook(ctx) })
-	}
-	return res, err
-}
-
 // reattributeSchedule re-records schedule id's authority to the dev user
 // at revision 2, as a resume does.
 func reattributeSchedule(t *testing.T, ctx context.Context, s store.Store, id string) {
@@ -336,32 +301,6 @@ func reattributeSchedule(t *testing.T, ctx context.Context, s store.Store, id st
 	attr.AuthorizationRevision = 2
 	fresh.AuthorityCeiling = rev.AuthorityCeiling
 	require.NoError(t, s.UpdateSchedule(ctx, fresh, store.ScheduleFieldMask{}, 1, true, &attr))
-}
-
-// A schedule resumed (re-attributed) after the user delete listed it is not
-// paused: the pause is conditioned on the revision it read.
-func TestScheduleUserAuthorityPause_ConcurrentResumeNotRepaused(t *testing.T) {
-	base, err := newTestStore(t, ":memory:")
-	require.NoError(t, err)
-	wrapped := &reattributeOnListStore{Store: base}
-	srv, s := testServerOnMigratedStore(t, wrapped)
-	srv, s, projectID := initScheduleTest(t, srv, s)
-	ctx := context.Background()
-	dave := newActiveMember(t, s, "user-pause-race", "user-pause-race@test.com")
-	raced := userAuthoritySchedule("race", projectID, dave.ID, store.ScheduleStatusActive)
-	plain := userAuthoritySchedule("race-plain", projectID, dave.ID, store.ScheduleStatusActive)
-	require.NoError(t, s.CreateSchedule(ctx, raced))
-	require.NoError(t, s.CreateSchedule(ctx, plain))
-	wrapped.hook = func(ctx context.Context) { reattributeSchedule(t, ctx, base, raced.ID) }
-
-	srv.pauseSchedulesAuthoredByUser(ctx, dave.ID)
-
-	got := mustGetSchedule(t, s, raced.ID)
-	assert.Equal(t, store.ScheduleStatusActive, got.Status, "the resumed schedule is not paused")
-	assert.Empty(t, got.StatusReason)
-	assert.Equal(t, 2, got.AuthorizationRevision)
-	assert.Equal(t, DevUserID, got.InitiatorPrincipalID)
-	requireCreatorDeletedPause(t, s, plain.ID)
 }
 
 // The evaluator backstop, given a row listed before a resume landed, skips

@@ -249,6 +249,7 @@ type HookStore struct {
 	OnRecordScheduleRun                                func(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
 	OnReplaceAgentIdentityKeys                         func(ctx context.Context, agentID, projectID string, keys []string) error
 	OnReplaceAgentServiceAccountAssignment             func(ctx context.Context, a *store.AgentServiceAccountAssignment) error
+	OnUpdateSchedule                                   func(ctx context.Context, schedule *store.Schedule, fields store.ScheduleFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
 	OnUpdateScheduleAfterRun                           func(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error
 	OnUpdateScheduleStatus                             func(ctx context.Context, id string, status string, reason string) error
 	OnUpdateScheduledEventStatus                       func(ctx context.Context, id string, status string, firedAt *time.Time, errMsg string) error
@@ -1728,6 +1729,13 @@ func (h *HookStore) ReplaceAgentServiceAccountAssignment(ctx context.Context, a 
 		return h.OnReplaceAgentServiceAccountAssignment(ctx, a)
 	}
 	return h.Store.ReplaceAgentServiceAccountAssignment(ctx, a)
+}
+
+func (h *HookStore) UpdateSchedule(ctx context.Context, schedule *store.Schedule, fields store.ScheduleFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error {
+	if h.OnUpdateSchedule != nil && h.Fault.Active() {
+		return h.OnUpdateSchedule(ctx, schedule, fields, prevRevision, prevRevisionKnown, attribution)
+	}
+	return h.Store.UpdateSchedule(ctx, schedule, fields, prevRevision, prevRevisionKnown, attribution)
 }
 
 func (h *HookStore) UpdateScheduleAfterRun(ctx context.Context, id string, ranAt time.Time, nextRunAt time.Time, status string, errMsg string) error {
