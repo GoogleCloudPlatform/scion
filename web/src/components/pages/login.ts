@@ -23,6 +23,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { getBranding, getBrandName, getBrandSubtitle } from '../../client/branding.js';
+import { safeSameOriginPath } from '../../client/navigation.js';
 import {
   brandMarkStyles,
   observeBranding,
@@ -368,7 +369,7 @@ export class ScionLoginPage extends LitElement {
 
     const returnTo = params.get('returnTo');
     if (returnTo) {
-      this.returnTo = returnTo;
+      this.returnTo = safeSameOriginPath(returnTo);
     }
 
     // Fetch available OAuth providers from the server
@@ -540,9 +541,10 @@ export class ScionLoginPage extends LitElement {
       `;
     }
 
+    const safeReturnTo = this.returnTo ? safeSameOriginPath(this.returnTo) : '';
     const loginUrl =
       `/auth/login/${provider.id}` +
-      (this.returnTo ? `?returnTo=${encodeURIComponent(this.returnTo)}` : '');
+      (safeReturnTo ? `?returnTo=${encodeURIComponent(safeReturnTo)}` : '');
 
     return html`
       <a

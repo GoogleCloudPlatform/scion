@@ -28,6 +28,66 @@
 
 import { hasInPageState, IN_PAGE_STATE_KEY } from './route-history.js';
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Report whether `target` is a same-origin relative path: starts with a single
+ * `/`, no `//` or backslash forms (raw or percent-encoded in the path), no
+ * scheme or host, no ASCII control characters (raw or percent-encoded in the
+ * path), and unchanged under URL pathname normalization. Query strings and
+ * fragments are allowed.
+ */
+export function isSafeSameOriginPath(target: string | null | undefined): target is string {
+  if (typeof target !== 'string' || target.length === 0) return false;
+  if (!target.startsWith('/') || target.startsWith('//')) return false;
+  if (target.includes('\\') || hasAsciiControlChar(target)) return false;
+
+  const rawPathname = target.split(/[?#]/, 1)[0];
+  const lowerRawPathname = rawPathname.toLowerCase();
+  if (lowerRawPathname.includes('%2f%2f') || lowerRawPathname.includes('%5c')) {
+    return false;
+  }
+
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(rawPathname);
+  } catch {
+    return false;
+  }
+  if (
+    !decodedPathname.startsWith('/') ||
+    decodedPathname.startsWith('//') ||
+    decodedPathname.includes('\\') ||
+    hasAsciiControlChar(decodedPathname)
+  ) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(target, 'https://scion.invalid');
+    if (parsed.origin !== 'https://scion.invalid') return false;
+    if (parsed.pathname.startsWith('//')) return false;
+    if (parsed.pathname !== rawPathname) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Return `target` when it is a same-origin relative path (see
+ * {@link isSafeSameOriginPath}), or `fallback` (default `'/'`) otherwise.
+ */
+export function safeSameOriginPath(target: string | null | undefined, fallback = '/'): string {
+  return isSafeSameOriginPath(target) ? target : fallback;
+}
+
 /**
  * Prefix an app path (e.g. `/projects/abc`) with the configured base path
  * for use as a browser URL. Returns the path unchanged when the app is

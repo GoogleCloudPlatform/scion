@@ -26,6 +26,7 @@
  */
 
 import { nothing, type TemplateResult } from 'lit';
+import { isSafeSameOriginPath } from '../../client/navigation.js';
 import type {
   TriggerActionSpec,
   TriggerDefinition,
@@ -494,29 +495,11 @@ export function registerActionEditor(
 }
 
 /**
- * Validates that a link or redirect target is a same-origin app path:
- * relative, starting with a single `/`, not `//`, no scheme, no backslashes,
- * no ASCII control characters, and unchanged under URL pathname normalization.
- * Refuses external or hostile URLs.
+ * Validates that a link or redirect target is a same-origin app path.
+ * Delegates to the shared {@link isSafeSameOriginPath} helper.
  */
 export function isSafeAppPath(target: string | null | undefined): target is string {
-  if (typeof target !== 'string' || target.length === 0) return false;
-  if (!target.startsWith('/') || target.startsWith('//')) return false;
-  if (target.includes('\\')) return false;
-  for (let i = 0; i < target.length; i++) {
-    const code = target.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return false;
-  }
-  try {
-    const parsed = new URL(target, 'https://scion.invalid');
-    if (parsed.origin !== 'https://scion.invalid') return false;
-    if (parsed.pathname.startsWith('//')) return false;
-    const rawPathname = target.split(/[?#]/, 1)[0];
-    if (parsed.pathname !== rawPathname) return false;
-    return true;
-  } catch {
-    return false;
-  }
+  return isSafeSameOriginPath(target);
 }
 
 function isRegistrationEnabled(entry: { isEnabled?: () => boolean }): boolean {

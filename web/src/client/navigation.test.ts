@@ -20,6 +20,7 @@ import {
   browserPath,
   consumeVetoRestore,
   fullPageUrl,
+  isSafeSameOriginPath,
   loadPage,
   mayLeave,
   navigateTo,
@@ -28,6 +29,7 @@ import {
   pushInPageFragment,
   pushUrl,
   replaceSearch,
+  safeSameOriginPath,
   stripBasePath,
   vetoPopState,
 } from './navigation.js';
@@ -470,5 +472,60 @@ describe('leave guards (ptone/scion#3460)', () => {
       remove();
       goSpy.mockRestore();
     }
+  });
+});
+
+describe('isSafeSameOriginPath / safeSameOriginPath', () => {
+  const validCases = [
+    '/',
+    '/projects/p1',
+    '/projects/p1?tab=agents',
+    '/projects/p1?tab=agents#logs',
+    '/projects/p1/agents/a1?tab=logs&q=a%2Fb#sec',
+    '/projects/my%20project?next=%2Fagents#top',
+  ];
+
+  const invalidCases: Array<[string, string | null | undefined]> = [
+    ['empty string', ''],
+    ['null', null],
+    ['undefined', undefined],
+    ['relative without leading slash', 'projects/p1'],
+    ['leading space', ' /projects/p1'],
+    ['https absolute URL', 'https://evil.example/path'],
+    ['http absolute URL', 'http://evil.example/path'],
+    ['scheme-relative //host', '//evil.example/path'],
+    ['scheme-relative with userinfo', '//user@evil.example/'],
+    ['backslash after slash', '/\\evil.example'],
+    ['leading backslash', '\\evil.example'],
+    ['encoded double slash lowercase', '/%2f%2fevil.example/x'],
+    ['encoded double slash uppercase', '/%2F%2Fevil.example/x'],
+    ['encoded single slash after leading slash', '/%2fevil.example'],
+    ['encoded backslash lowercase', '/%5cevil.example'],
+    ['encoded backslash uppercase', '/%5Cevil.example'],
+    ['encoded double slash without leading slash', '%2f%2fevil.example'],
+    ['javascript scheme', 'javascript:alert(1)'],
+    ['data scheme', 'data:text/html,<script>alert(1)</script>'],
+    ['CRLF control chars', '/ok\r\nSet-Cookie: x=1'],
+    ['LF control char', '/projects/p1\n/bad'],
+    ['tab control char', '/\t/evil.example'],
+    ['NUL control char', '/ok\x00'],
+    ['DEL control char', '/\x7f/evil.example'],
+    ['encoded CRLF in path', '/ok%0d%0aSet-Cookie:%20x=1'],
+    ['encoded NUL in path', '/%00'],
+    ['dot-segment traversal', '/a/../b'],
+    ['dot-segment scheme-relative', '/..//evil.example'],
+    ['line separator normalized by URL', '/\u2028x'],
+    ['malformed percent encoding', '/%ZZ'],
+  ];
+
+  it.each(validCases)('accepts same-origin path %s', (target) => {
+    expect(isSafeSameOriginPath(target)).toBe(true);
+    expect(safeSameOriginPath(target)).toBe(target);
+  });
+
+  it.each(invalidCases)('rejects %s and returns fallback', (_label, target) => {
+    expect(isSafeSameOriginPath(target)).toBe(false);
+    expect(safeSameOriginPath(target)).toBe('/');
+    expect(safeSameOriginPath(target, '/home')).toBe('/home');
   });
 });
