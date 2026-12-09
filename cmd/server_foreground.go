@@ -5216,7 +5216,7 @@ func logHomeStorageStartup(gs *config.VersionedSettings, logf func(format string
 	if gs == nil || gs.Server == nil {
 		return
 	}
-	if err := gs.Server.EffectiveHomeStorage().Validate(); err != nil {
+	if err := gs.Server.ValidateEffectiveHomeStorage(); err != nil {
 		logf("Warning: %v", err)
 		return
 	}

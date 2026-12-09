@@ -154,6 +154,25 @@ variable "nfs_subpath_root" {
   default = "projects"
 }
 
+variable "nfs_homes" {
+  description = "Agent home storage backend: \"local\" (default) or \"nfs\"."
+  type        = string
+  default     = "local"
+  nullable    = false
+}
+
+variable "nfs_homes_options" {
+  description = "Operational knobs for NFS agent homes (used only when nfs_homes is \"nfs\")."
+  type = object({
+    leaf                     = optional(string, "")
+    stop_grace_seconds       = optional(number, 0)
+    termination_wait_seconds = optional(number, 0)
+    skeleton_max_bytes       = optional(number, 0)
+  })
+  default  = {}
+  nullable = false
+}
+
 variable "nfs_capacity" {
   description = "Advertised PV/PVC capacity (bookkeeping only; Filestore Basic doesn't enforce per-subdirectory quotas)."
   type        = string

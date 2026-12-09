@@ -649,7 +649,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Renders server.project_storage (backend nfs, homes local) and the hub pod's inline nfs volume. Refused with config.existingSecret and with config.extra.server.project_storage (or a deprecated workspace_storage, shared_dir_storage or home_storage block)."
+              "description": "Renders server.project_storage (backend nfs) and the hub pod's inline nfs volume. Refused with config.existingSecret and with config.extra.server.project_storage (or a deprecated workspace_storage, shared_dir_storage or home_storage block)."
             },
             "server": {
               "type": "string",
@@ -669,11 +669,43 @@
             },
             "pvName": {
               "type": "string",
-              "description": "Optional PersistentVolumeClaim agent pods mount the share through (rendered as shares[0].pv_name). Empty: agent pods mount the share inline, one NFS volume per directory, with no mount options."
+              "description": "Optional PersistentVolumeClaim agent pods mount the share through (rendered as shares[0].pv_name). Required when homes is nfs. Empty: agent pods mount the share inline, one NFS volume per directory, with no mount options."
             },
             "subpathRoot": {
               "type": "string",
               "description": "Relative directory for project trees on the share. Rendered as subpath_root."
+            },
+            "homes": {
+              "type": "string",
+              "enum": ["local", "nfs"],
+              "description": "Agent home storage backend: local (default) or nfs (requires pvName). Rendered as server.project_storage.homes when nfs."
+            },
+            "homesOptions": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Operational knobs for NFS agent homes, rendered as server.project_storage.homes_options when homes is nfs.",
+              "properties": {
+                "leaf": {
+                  "type": "string",
+                  "enum": ["", "pod", "broker"],
+                  "description": "How the agent home directory is created on the export: pod (default) or broker."
+                },
+                "stopGraceSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Termination grace period (seconds) for pods with an NFS home. 0 uses the hub default (30)."
+                },
+                "terminationWaitSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Extra wait (seconds) beyond stopGraceSeconds for a previous pod to terminate. 0 uses the hub default (15)."
+                },
+                "skeletonMaxBytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Cap (bytes) on the image home skeleton copied into a new NFS home. 0 uses the hub default (256 MiB)."
+                }
+              }
             }
           }
         }

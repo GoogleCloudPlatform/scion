@@ -35,7 +35,7 @@ const (
 
 // hsSettings returns global settings with a gke profile on a Kubernetes
 // runtime and a docker profile, a complete shared_dir_storage nfs block
-// and server.home_storage nfs with the development gate set.
+// and server.home_storage nfs.
 func hsSettings() *config.VersionedSettings {
 	return &config.VersionedSettings{
 		ActiveProfile: "local",
@@ -48,7 +48,7 @@ func hsSettings() *config.VersionedSettings {
 					Shares:      []config.V1NFSShare{{ID: "share-1", PVName: "pv-1"}},
 				},
 			},
-			HomeStorage: &config.V1HomeStorageConfig{Backend: "nfs", AllowIncompletePhases: true},
+			HomeStorage: &config.V1HomeStorageConfig{Backend: "nfs"},
 		},
 		Runtimes: map[string]config.V1RuntimeConfig{
 			"docker": {Type: "docker"},
@@ -218,9 +218,6 @@ func TestResolveHomeStorage_FirstStartFailures(t *testing.T) {
 		{"agent ID equals slug", func(h *hsHarness, in *homeStorageInput) { in.Slug = hsTestAgentID }, "no agent ID"},
 		{"no project ID", func(h *hsHarness, in *homeStorageInput) { in.ProjectID = "" }, "no valid hub project ID"},
 		{"bad project ID", func(h *hsHarness, in *homeStorageInput) { in.ProjectID = "../x" }, "no valid hub project ID"},
-		{"development gate unset", func(h *hsHarness, in *homeStorageInput) {
-			h.gs.Server.HomeStorage.AllowIncompletePhases = false
-		}, "allow_incomplete_phases"},
 		{"invalid home_storage block", func(h *hsHarness, in *homeStorageInput) {
 			h.gs.Server.HomeStorage.StopGraceSeconds = -1
 		}, "stop_grace_seconds"},
@@ -276,6 +273,20 @@ func TestResolveHomeStorage_UnknownValuesFailAndAreNotRecorded(t *testing.T) {
 		{"leaf wrong case", func(h *hsHarness, in *homeStorageInput) {
 			h.gs.Server.HomeStorage.Leaf = "Broker"
 		}, "server.home_storage.leaf"},
+		{"project_storage homes wrong case", func(h *hsHarness, in *homeStorageInput) {
+			h.gs.Server.HomeStorage = nil
+			h.gs.Server.SharedDirStorage = nil
+			h.gs.Server.ProjectStorage = &config.V1ProjectStorageConfig{Backend: "nfs", Homes: "NFS"}
+		}, "server.project_storage.homes"},
+		{"project_storage leaf wrong case", func(h *hsHarness, in *homeStorageInput) {
+			h.gs.Server.HomeStorage = nil
+			h.gs.Server.SharedDirStorage = nil
+			h.gs.Server.ProjectStorage = &config.V1ProjectStorageConfig{
+				Backend:      "nfs",
+				Homes:        "nfs",
+				HomesOptions: &config.V1HomesOptionsConfig{Leaf: "Broker"},
+			}
+		}, "server.project_storage.homes_options.leaf"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

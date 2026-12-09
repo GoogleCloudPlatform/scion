@@ -619,3 +619,36 @@ func TestRollback_K8sNFSHomePrefersRecordedSubPathRoot(t *testing.T) {
 	assert.NoDirExists(t, legacyHomeParent)
 	assert.FileExists(t, filepath.Join(decoyHome, "keep.txt"), "decoy under current default subpath_root must remain untouched")
 }
+
+func TestK8sMoveBundleConfigured_WithoutAllowIncompletePhases(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	mountRoot := filepath.Join(tmp, "nfs")
+	require.NoError(t, os.MkdirAll(filepath.Join(mountRoot, "share-1"), 0o755))
+
+	globalDir := filepath.Join(tmp, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	settingsYAML := `schema_version: "1"
+active_profile: gke
+runtimes:
+  kubernetes:
+    type: kubernetes
+profiles:
+  gke:
+    runtime: kubernetes
+server:
+  project_storage:
+    backend: nfs
+    homes: nfs
+    nfs:
+      mount_root: ` + mountRoot + `
+      subpath_root: projects
+      shares:
+        - id: share-1
+          server: 10.0.0.10
+          export: /export
+          pv_name: pv-1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(settingsYAML), 0o644))
+	assert.True(t, k8sMoveBundleConfigured(), "k8sMoveBundleConfigured should be true without allow_incomplete_phases")
+}

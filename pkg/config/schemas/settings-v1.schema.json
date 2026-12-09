@@ -2973,7 +2973,7 @@
             "stop_grace_seconds": { "type": "integer", "minimum": 0, "default": 30, "description": "Termination grace period of pods with an NFS home." },
             "termination_wait_seconds": { "type": "integer", "minimum": 0, "default": 15, "description": "Extra time, beyond the grace period, a start waits for the agent's previous pod to stop." },
             "skeleton_max_bytes": { "type": "integer", "minimum": 0, "default": 268435456, "description": "Largest image home skeleton copied into a new home." },
-            "allow_incomplete_phases": { "type": "boolean", "default": false, "description": "Development only. Allows nfs homes before the feature is complete." }
+            "allow_incomplete_phases": { "type": "boolean", "default": false, "description": "Deprecated no-op retained for compatibility with existing settings files." }
           },
           "additionalProperties": false
         }
@@ -3103,7 +3103,7 @@
         "stop_grace_seconds": { "type": "integer", "minimum": 0, "default": 30, "description": "Termination grace period of pods with an NFS home." },
         "termination_wait_seconds": { "type": "integer", "minimum": 0, "default": 15, "description": "Extra time, beyond the grace period, a start waits for the agent's previous pod to stop." },
         "skeleton_max_bytes": { "type": "integer", "minimum": 0, "default": 268435456, "description": "Largest image home skeleton copied into a new home." },
-        "allow_incomplete_phases": { "type": "boolean", "default": false, "description": "Development only. Allows the nfs backend before the feature is complete." }
+        "allow_incomplete_phases": { "type": "boolean", "default": false, "description": "Deprecated no-op retained for compatibility with existing settings files." }
       },
       "additionalProperties": false
     },

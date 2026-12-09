@@ -814,6 +814,33 @@ workspaceStorage:
     # (templates/_helpers.tpl); change both together.
     subpathRoot: projects
 
+    # Agent home storage backend: "local" (default, ephemeral in the pod) or
+    # "nfs" (per-agent directory on this share, persisted across stops and
+    # restarts; Kubernetes agents only). Setting "nfs" requires pvName to be
+    # non-empty because agent pods must mount the share through a PVC. Omitted
+    # from settings.yaml when "local" so existing renders stay byte-identical.
+    # This default is repeated in scion-hub.assertConfigSource
+    # (templates/_helpers.tpl); change both together.
+    homes: local
+
+    # Operational knobs for agent homes on NFS, rendered as
+    # server.project_storage.homes_options when homes is "nfs". Refused when
+    # homes is "local" or workspaceStorage.nfs.enabled is false.
+    homesOptions:
+      # How the agent home directory is created on the export: "pod" (default,
+      # init container in the agent pod) or "broker" (through the hub pod's
+      # mount of the export). Omitted when empty (hub defaults to "pod").
+      leaf: ""
+      # Termination grace period (seconds) for pods with an NFS home.
+      # 0 uses the hub default (30).
+      stopGraceSeconds: 0
+      # Extra wait (seconds) beyond stopGraceSeconds for a previous pod to
+      # terminate before starting a new one. 0 uses the hub default (15).
+      terminationWaitSeconds: 0
+      # Cap (bytes) on the image home skeleton copied into a new NFS home.
+      # 0 uses the hub default (256 MiB).
+      skeletonMaxBytes: 0
+
 # The conduit relay's internal hop between hub nodes, over native TLS.
 #
 # enabled is true, false or "auto". "auto" (the default) turns it on when

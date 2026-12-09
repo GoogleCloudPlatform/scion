@@ -197,15 +197,33 @@ locals {
       }
 
       workspaceStorage = {
-        nfs = {
-          enabled     = true
-          server      = var.nfs.server
-          export      = var.nfs.export
-          mountRoot   = var.nfs_mount_root
-          shareId     = var.hub_name
-          pvName      = var.nfs.pv_name
-          subpathRoot = var.nfs_subpath_root
-        }
+        nfs = merge(
+          {
+            enabled     = true
+            server      = var.nfs.server
+            export      = var.nfs.export
+            mountRoot   = var.nfs_mount_root
+            shareId     = var.hub_name
+            pvName      = var.nfs.pv_name
+            subpathRoot = var.nfs_subpath_root
+          },
+          var.nfs_homes == "nfs" ? { homes = "nfs" } : {},
+          (
+            var.nfs_homes == "nfs" && (
+              var.nfs_homes_options.leaf != "" ||
+              var.nfs_homes_options.stop_grace_seconds > 0 ||
+              var.nfs_homes_options.termination_wait_seconds > 0 ||
+              var.nfs_homes_options.skeleton_max_bytes > 0
+            )
+            ) ? {
+            homesOptions = merge(
+              var.nfs_homes_options.leaf != "" ? { leaf = var.nfs_homes_options.leaf } : {},
+              var.nfs_homes_options.stop_grace_seconds > 0 ? { stopGraceSeconds = var.nfs_homes_options.stop_grace_seconds } : {},
+              var.nfs_homes_options.termination_wait_seconds > 0 ? { terminationWaitSeconds = var.nfs_homes_options.termination_wait_seconds } : {},
+              var.nfs_homes_options.skeleton_max_bytes > 0 ? { skeletonMaxBytes = var.nfs_homes_options.skeleton_max_bytes } : {},
+            )
+          } : {},
+        )
       }
     },
     var.hub_replica_count > 1 ? {

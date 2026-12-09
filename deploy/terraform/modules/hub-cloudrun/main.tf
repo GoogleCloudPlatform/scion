@@ -259,6 +259,8 @@ resource "google_secret_manager_secret_version" "settings" {
     nfs_uid              = var.nfs_uid
     nfs_gid              = var.nfs_gid
     nfs_subpath_root     = var.nfs_subpath_root
+    nfs_homes            = var.nfs_homes
+    nfs_homes_options    = var.nfs_homes_options
     image_registry       = var.image_registry
     broker_id            = local.broker_id
     broker_name          = "${local.hub_id}-broker"

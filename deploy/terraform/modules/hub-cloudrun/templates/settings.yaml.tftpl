@@ -80,12 +80,29 @@ server:
     # server.hub.write_timeout above is raised.
     write_timeout: ${broker_write_timeout}
     auto_provide: true
-  # The one storage block (workspace, shared dirs and homes; homes stay
-  # local in the agent pod). It replaces workspace_storage,
-  # shared_dir_storage and home_storage; the hub refuses to start with it
-  # and any of those together.
+  # The one storage block (workspace, shared dirs and homes). It replaces
+  # workspace_storage, shared_dir_storage and home_storage; the hub refuses
+  # to start with it and any of those together.
   project_storage:
     backend: nfs
+%{ if nfs_homes == "nfs" ~}
+    homes: nfs
+%{ if nfs_homes_options.leaf != "" || nfs_homes_options.stop_grace_seconds > 0 || nfs_homes_options.termination_wait_seconds > 0 || nfs_homes_options.skeleton_max_bytes > 0 ~}
+    homes_options:
+%{ if nfs_homes_options.leaf != "" ~}
+      leaf: ${nfs_homes_options.leaf}
+%{ endif ~}
+%{ if nfs_homes_options.stop_grace_seconds > 0 ~}
+      stop_grace_seconds: ${nfs_homes_options.stop_grace_seconds}
+%{ endif ~}
+%{ if nfs_homes_options.termination_wait_seconds > 0 ~}
+      termination_wait_seconds: ${nfs_homes_options.termination_wait_seconds}
+%{ endif ~}
+%{ if nfs_homes_options.skeleton_max_bytes > 0 ~}
+      skeleton_max_bytes: ${nfs_homes_options.skeleton_max_bytes}
+%{ endif ~}
+%{ endif ~}
+%{ endif ~}
     nfs:
       mount_root: ${nfs_mount_root}
       uid: ${nfs_uid}

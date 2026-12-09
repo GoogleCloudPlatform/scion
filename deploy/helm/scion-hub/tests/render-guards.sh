@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=351   # 77 (upstream) + 53 (credential guard fixes: F2 name-axis, multi-line-leaf, anchor-class, map-KEY, URL-userinfo F3, readyz probe-path) - 13 (the assertHAUnlanded block and its ha-gates-derived refusal checks, removed with the acknowledgement) + 33 (HA routes under proxy, auth.proxy.iap.audience, auth.proxy.provider, auth.transport) + 1 (the httpGet path extractor's self-test row) + 1 (HA oidcAudience of only slashes) + 7 (secrets.backend: five refusals, one acceptance, one rendered-shape check) + 10 (agents.imageRegistry for the in-process broker: four refusals, six acceptances) + 4 (the Deployment selector-label contract) + 11 (hub.extraEnv over the koanf env layer: eight refusals, three acceptances) + 1 (SCION_SERVER_SECRETS_* refusal) + 3 (hub.adminEmails: two refusals, one rendered-shape check) + 18 (workspaceStorage.nfs: thirteen refusals, two acceptances, three rendered-shape checks) + 6 (runtime.gke: five refusals, one rendered-shape check) + 11 (conduit.internalTls: eight refusals, two acceptances, one rendered-shape check) + 3 (relay hop: cert-without-key refusals on non-loopback and loopback listeners, no relay-level trusted_proxies) + 3 (internal_listen loopback needs host:port and a valid 127.x: no-port IP, no-port localhost, out-of-range octet) + 5 (internal_listen: leading and trailing whitespace, port 65536, port 0, no port with TLS files) + 4 (TLS settings as written: server name with a slash, server name with trailing whitespace, blank cert path, padded key path) + 9 (minimum hub image for the relay wiring: older and minimum semver, newer semver, older and minimum nightly, no gate with the relay off, the unverified annotation, no annotation on a checked tag, the NOTES warning present and absent) + 8 (older tag with build metadata, minimum with build metadata, pre-release of the minimum, malformed version, config.extra listener on an older tag and on a digest, the digest annotation, padded CA path; the gate block now runs 16 rows) + 4 (overflowing version number, newer pre-release, newer tag with build metadata, config.extra loopback listener on an older tag; the gate block now runs 20 rows) + 1 (localhost:port without TLS is not loopback, as the hub reads it) + 1 (the default-tag refusal names image.tag and image.digest; the gate block now runs 21 rows) + 6 (the semver refusal names no placeholder floor, so the gate block now runs 22 rows; whitespace-only listen: spaces and tab, with TLS files and without; SCION_SERVER_HUB_CONDUIT_INTERNAL* refused in hub.extraEnv) + 2 (the malformed-version remedy by mode; the config.extra path names removing that listener; the gate block now runs 24 rows) + 1 (the NOTES warning on the config.extra path names removing that listener; the gate block now runs 25 rows) + 1 (the same NOTES check for an image.digest; the gate block now runs 26 rows) + 4 (conduit.internalTls auto: one refusal, three acceptances) + 8 (the relay version floor set to v0.3.0-preview.5: v0.3.0-preview.4, v0.2.99 and nightly-20261028 refused, v0.3.0-preview.5, v0.3.0, v0.3.1-preview.1 and nightly-20261029 accepted, the default-tag refusal offers the release floor; the empty-floor case moves to a chart copy; the pre-release-of-the-minimum row is dropped, the preview.4 row covering it; the gate block now runs 34 rows) + 3 (v0.3.0-preview.10 accepted, numeric pre-release precedence at the floor's core version; the empty-floor chart copy also refuses the default tag and a malformed version tag; the gate block now runs 37 rows) + 12 (scion-hub.fullname injectivity, preserved names, >63 digest, fullnameOverride upgrade path and NOTES disclosure) + 22 (HA PDB + external Conduit Relay role + peerAuth auto->hmac + oidc refusal) + 7 (hub.trustedProxies: default omission, list render, credential guard, existingSecret refusal, relay Secret isolation, catch-all refusal, hub.extraEnv conflict) + 11 (conduit.internalTls.allowUnverifiedImage: inert-while-disabled and existingSecret refusals; digest and unparseable-tag refusals without acknowledgement on wiring and config.extra paths; relay-off digest and latest acceptances; verified-tag with ack acceptance; older-tag still refused with ack; config.extra with enabled=false and ack; the gate block now runs 46 rows) + 11 (hub.publicIngress: default omission, url + disabledCategories render, single :8080 port invariant, same-host refusal, http:// baseUrl matching host refusal, case-insensitive path-bearing baseUrl matching host refusal, invalid scheme/path refusal, invalid category refusal, unknown deniedMode refusal, existingSecret url refusal, existingSecret disabledCategories refusal).
+EXPECTED_TOTAL=360   # 351 (prior) + 9 (workspaceStorage.nfs.homes & homesOptions: 7 refusals, 1 acceptance, 1 rendered-shape check).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1407,7 +1407,16 @@ reject "shareId with a slash" "workspaceStorage.nfs.shareId is" "${NFS[@]}" --se
 reject "relative mountRoot" "workspaceStorage.nfs.mountRoot is" "${NFS[@]}" --set-string workspaceStorage.nfs.mountRoot=mnt/nfs
 reject "subpathRoot escaping with .." "workspaceStorage.nfs.subpathRoot is" "${NFS[@]}" --set-string workspaceStorage.nfs.subpathRoot=../escape
 reject "relative export" "workspaceStorage.nfs.export is" "${NFS[@]}" --set-string workspaceStorage.nfs.export=rg_share
+reject "homes: nfs without pvName" "requires workspaceStorage.nfs.pvName" "${NFS[@]}" --set-string workspaceStorage.nfs.pvName= --set-string workspaceStorage.nfs.homes=nfs
+reject "homes: nfs while disabled" "workspaceStorage.nfs.homes set while workspaceStorage.nfs.enabled is false" --set-string workspaceStorage.nfs.homes=nfs
+reject "homesOptions.leaf while homes is local" "workspaceStorage.nfs.homesOptions.leaf set while workspaceStorage.nfs.homes is local" "${NFS[@]}" --set-string workspaceStorage.nfs.homesOptions.leaf=broker
+reject "invalid homes value (template guard)" "workspaceStorage.nfs.homes is" --skip-schema-validation "${NFS[@]}" --set-string workspaceStorage.nfs.homes=gcs
+reject "invalid homesOptions.leaf (template guard)" "workspaceStorage.nfs.homesOptions.leaf is" --skip-schema-validation "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs --set-string workspaceStorage.nfs.homesOptions.leaf=node
+reject "negative homesOptions.stopGraceSeconds (template guard)" "workspaceStorage.nfs.homesOptions.stopGraceSeconds is" --skip-schema-validation "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs --set workspaceStorage.nfs.homesOptions.stopGraceSeconds=-1
+reject "homes: nfs with config.existingSecret" "workspaceStorage.nfs.homes" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs
 accept "the minimal enabled set" "${NFS[@]}"
+accept "homes: nfs with pvName" "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs
 
 # THE POSITIVE SHAPE, and the one assertion the runtime owner asked for: the hub
 # container's mountPath must equal the RENDERED mount_root + "/" + shares[0].id,
@@ -1468,6 +1477,27 @@ else
 fi
 unset _ni _ni_mount
 # Disabled (the default) renders neither half.
+executed=$((executed + 1))
+_nh="$(render "${NFS[@]}" --set-string workspaceStorage.nfs.homes=nfs \
+  --set-string workspaceStorage.nfs.homesOptions.leaf=broker \
+  --set workspaceStorage.nfs.homesOptions.stopGraceSeconds=40 \
+  --set workspaceStorage.nfs.homesOptions.terminationWaitSeconds=20 \
+  --set workspaceStorage.nfs.homesOptions.skeletonMaxBytes=134217728)"
+if ! printf '%s\n' "$_nh" | grep -qE '^kind: Deployment$'; then
+  echo "FAIL  NFS homes shape: the render produced no Deployment, so nothing was inspected"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_nh" | grep -qE '^        homes: nfs$' \
+  && printf '%s\n' "$_nh" | grep -qE '^        homes_options:$' \
+  && printf '%s\n' "$_nh" | grep -qE '^          leaf: broker$' \
+  && printf '%s\n' "$_nh" | grep -qE '^          stop_grace_seconds: 40$' \
+  && printf '%s\n' "$_nh" | grep -qE '^          termination_wait_seconds: 20$' \
+  && printf '%s\n' "$_nh" | grep -qE '^          skeleton_max_bytes: 134217728$'; then
+  echo "ok    NFS homes: nfs renders server.project_storage.homes and homes_options"
+else
+  echo "FAIL  NFS homes shape: homes or homes_options fields missing in rendered settings"
+  failed=$((failed + 1))
+fi
+unset _nh
 executed=$((executed + 1))
 _nd="$(render)"
 if ! printf '%s\n' "$_nd" | grep -qE '^kind: Deployment$'; then
