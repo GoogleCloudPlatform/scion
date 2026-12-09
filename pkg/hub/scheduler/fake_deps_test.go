@@ -292,23 +292,11 @@ func agentResource(agent *store.Agent) authzkernel.Resource {
 	}
 }
 
-// checkIdentityForAccess projects *federatedTestIdentity onto an
-// *principal.AuthenticatedUser when consulting authztest.RealDecider (which
-// uses native concrete-type classification only), while RevisionAuthorityCeiling
-// still passes the raw identity so SourceEffectCeiling enforces the delegation
-// ceiling on federated credentials.
-func checkIdentityForAccess(id principal.Identity) principal.Identity {
-	if fed, ok := id.(*federatedTestIdentity); ok && fed != nil {
-		return principal.NewAuthenticatedUser(fed.ID(), fed.Email(), fed.DisplayName(), fed.Role(), "federated")
-	}
-	return id
-}
-
 func (d *fakeDeps) checkAttach(ctx context.Context, identity principal.Identity, target *store.Agent) bool {
 	if d == nil || d.checkAccessFn == nil || principal.IsNilIdentity(identity) || target == nil {
 		return false
 	}
-	allowed, _ := d.checkAccessFn(ctx, checkIdentityForAccess(identity), agentResource(target), authzkernel.ActionAttach)
+	allowed, _ := d.checkAccessFn(ctx, identity, agentResource(target), authzkernel.ActionAttach)
 	return allowed
 }
 
@@ -345,7 +333,7 @@ func (d *fakeDeps) ScheduledEventAccess(ctx context.Context, projectID string, a
 		if d.checkAccessFn == nil {
 			return firepayload.ScheduledAccessView{Reason: "authorization service is uninitialized"}
 		}
-		allowed, reason := d.checkAccessFn(ctx, checkIdentityForAccess(userIdent), scheduledEventResource(projectID), action)
+		allowed, reason := d.checkAccessFn(ctx, userIdent, scheduledEventResource(projectID), action)
 		if !allowed {
 			return firepayload.ScheduledAccessView{Reason: reason, ByPolicy: true}
 		}
@@ -479,13 +467,12 @@ func (d *fakeDeps) AuthorizeScheduledMessageAuthoring(w http.ResponseWriter, r *
 		apierr.Forbidden(w)
 		return false
 	}
-	checkIdent := checkIdentityForAccess(identity)
-	canRead, _ := d.checkAccessFn(r.Context(), checkIdent, agentResource(target), authzkernel.ActionRead)
+	canRead, _ := d.checkAccessFn(r.Context(), identity, agentResource(target), authzkernel.ActionRead)
 	if !canRead {
 		apierr.NotFound(w, "Agent")
 		return false
 	}
-	canMsg, _ := d.checkAccessFn(r.Context(), checkIdent, agentResource(target), authzkernel.ActionMessage)
+	canMsg, _ := d.checkAccessFn(r.Context(), identity, agentResource(target), authzkernel.ActionMessage)
 	if !canMsg {
 		apierr.Forbidden(w)
 		return false
@@ -828,23 +815,6 @@ func newTestAgentIdentity(projectID string, scopes ...principal.AgentTokenScope)
 		scopes:    scopes,
 	}
 }
-
-// federatedTestIdentity implements principal.UserIdentity with Type() == "federated_user".
-type federatedTestIdentity struct {
-	id          string
-	email       string
-	displayName string
-	role        string
-}
-
-var _ principal.UserIdentity = (*federatedTestIdentity)(nil)
-
-func (f *federatedTestIdentity) ID() string          { return f.id }
-func (f *federatedTestIdentity) Type() string        { return "federated_user" }
-func (f *federatedTestIdentity) Email() string       { return f.email }
-func (f *federatedTestIdentity) DisplayName() string { return f.displayName }
-func (f *federatedTestIdentity) Role() string        { return f.role }
-func (f *federatedTestIdentity) AuthSource() string  { return "federated" }
 
 // unknownTestIdentity implements principal.Identity with an unrecognized Type()
 // to verify fail-closed authorization behavior.

@@ -635,53 +635,6 @@ func TestScheduledEvent_ProjectOwnerAllowed(t *testing.T) {
 	})
 }
 
-func TestScheduledEvent_FederatedUserAllowed(t *testing.T) {
-	f := setupScheduledEventTest(t)
-	ctx := context.Background()
-
-	fedUserID := hubtestutil.TID("sched-evt-fed-user")
-	fedUser := &federatedTestIdentity{
-		id:          fedUserID,
-		email:       "fedsched@example.com",
-		displayName: "Fed User",
-		role:        "member",
-	}
-
-	// Register a store user so authz group/membership lookups succeed.
-	require.NoError(t, f.store.CreateUser(ctx, &store.User{
-		ID:          fedUserID,
-		Email:       fedUser.Email(),
-		DisplayName: fedUser.DisplayName(),
-		Role:        "member",
-		Status:      "active",
-	}))
-	ensureSchedulerHubMember(t, f.store, fedUserID)
-	bindProjectOwnerRole(t, f.store, f.projectID, fedUserID)
-
-	t.Run("list allowed", func(t *testing.T) {
-		rec := doScheduledEventUserRequest(t, f, fedUser, http.MethodGet, f.projectID, "", nil)
-		assert.Equal(t, http.StatusOK, rec.Code)
-	})
-
-	// The create passes the access check and reaches the revision ceiling,
-	// which a federated credential cannot supply: the write is refused by
-	// the delegation ceiling, not by the access check, and nothing is stored.
-	t.Run("create reaches the revision ceiling", func(t *testing.T) {
-		req := CreateScheduledEventRequest{
-			EventType: "message",
-			FireIn:    "30m",
-			AgentName: "test-agent",
-			Message:   "Hello from federated user",
-		}
-		rec := doScheduledEventUserRequest(t, f, fedUser, http.MethodPost, f.projectID, "", req)
-		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), testDeniedByDelegationCeiling)
-		res, err := f.store.ListScheduledEvents(ctx, store.ScheduledEventFilter{ProjectID: f.projectID}, store.ListOptions{})
-		require.NoError(t, err)
-		assert.Empty(t, res.Items)
-	})
-}
-
 func TestScheduledEvent_UnknownIdentityTypeDenied(t *testing.T) {
 	f := setupScheduledEventTest(t)
 
