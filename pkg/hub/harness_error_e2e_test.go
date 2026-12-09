@@ -286,8 +286,17 @@ func TestQuotaExhausted_EndToEndAndDedup(t *testing.T) {
 		recorder.getCalls()[0].Message,
 	)
 
-	// 3. A retry starts (PreInvocation -> thinking) and hits 429 again:
-	//    notification is deduplicated so lead is still notified only once.
+	// 3. Same-period re-report (no activity change) stays deduplicated.
+	hook(map[string]interface{}{
+		"hook_event_name": "Stop",
+		"conversationId":  "conv-qe",
+		"error":           "RESOURCE_EXHAUSTED (code 429): TPM quota exhausted; retry in 5 minutes",
+	})
+	time.Sleep(150 * time.Millisecond)
+	assert.Len(t, recorder.getCalls(), 1, "same-period quota_exhausted re-report must stay deduplicated")
+
+	// 4. A retry starts (PreInvocation -> thinking) and hits 429 again:
+	//    re-entering quota_exhausted after resuming work notifies a second time.
 	hook(map[string]interface{}{
 		"hook_event_name": "PreInvocation",
 		"conversationId":  "conv-qe",
@@ -297,10 +306,10 @@ func TestQuotaExhausted_EndToEndAndDedup(t *testing.T) {
 		"conversationId":  "conv-qe",
 		"error":           "RESOURCE_EXHAUSTED (code 429): TPM quota exhausted; retry in 5 minutes",
 	})
-	time.Sleep(150 * time.Millisecond)
-	assert.Len(t, recorder.getCalls(), 1, "repeated quota_exhausted across retries must notify once")
+	require.Eventually(t, func() bool { return len(recorder.getCalls()) == 2 }, 5*time.Second, 20*time.Millisecond)
 	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeAgent, subscriber.Slug, false)
 	require.NoError(t, err)
-	assert.Len(t, notifs, 1)
+	require.Len(t, notifs, 2)
 	assert.Equal(t, NotificationStatusQuotaExhausted, notifs[0].Status)
+	assert.Equal(t, NotificationStatusQuotaExhausted, notifs[1].Status)
 }

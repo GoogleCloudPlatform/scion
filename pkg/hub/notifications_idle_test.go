@@ -471,7 +471,15 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 		},
 	}
 
-	for _, act := range []state.Activity{state.ActivityIdle, state.ActivityCompleted, state.ActivityWaitingForInput} {
+	for _, act := range []state.Activity{
+		state.ActivityIdle,
+		state.ActivityCompleted,
+		state.ActivityWaitingForInput,
+		state.ActivityQuotaExhausted,
+		state.ActivityHarnessError,
+		state.ActivityStalled,
+		state.ActivityDegenerateOutput,
+	} {
 		trigger := strings.ToUpper(string(act))
 		for _, tc := range orderings {
 			for _, restart := range []bool{false, true} {
@@ -499,7 +507,7 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 		}
 	}
 
-	for _, nonPerPeriod := range []state.Activity{state.ActivityStalled, state.ActivityHarnessError} {
+	for _, nonPerPeriod := range []state.Activity{state.ActivityLimitsExceeded, state.ActivityBlocked} {
 		trigger := strings.ToUpper(string(nonPerPeriod))
 		for _, restart := range []bool{false, true} {
 			mode := "live"
@@ -534,27 +542,27 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *testing.T) {
 	env := setupNotificationTest(t)
 	ctx := context.Background()
-	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"STALLED", NotificationStatusHarnessError, "IDLE"}))
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"LIMITS_EXCEEDED", "BLOCKED", "IDLE"}))
 	env.nd.Start()
 	defer env.nd.Stop()
 
-	// stalled -> working -> stalled must still deduplicate STALLED (not per-period).
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityStalled))
+	// limits_exceeded -> working -> limits_exceeded must still deduplicate LIMITS_EXCEEDED (not per-period).
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityLimitsExceeded))
 	waitWatchedCalls(t, env, 1)
-	assert.Contains(t, watchedAgentCalls(env)[0].Message, "STALLED")
+	assert.Contains(t, watchedAgentCalls(env)[0].Message, "LIMITS_EXCEEDED")
 
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityStalled))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityLimitsExceeded))
 	flushNotificationDispatcher(t, env)
-	assert.Len(t, watchedAgentCalls(env), 1, "STALLED must keep status-based deduplication across stalled -> working -> stalled")
+	assert.Len(t, watchedAgentCalls(env), 1, "LIMITS_EXCEEDED must keep status-based deduplication across limits_exceeded -> working -> limits_exceeded")
 
-	// Switching to HARNESS_ERROR notifies once, and harness_error -> offline -> harness_error stays deduplicated.
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityHarnessError))
+	// Switching to BLOCKED notifies once, and blocked -> offline -> blocked stays deduplicated.
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityBlocked))
 	waitWatchedCalls(t, env, 2)
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityOffline))
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityHarnessError))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityBlocked))
 	flushNotificationDispatcher(t, env)
-	assert.Len(t, watchedAgentCalls(env), 2, "HARNESS_ERROR must keep status-based deduplication across offline blips")
+	assert.Len(t, watchedAgentCalls(env), 2, "BLOCKED must keep status-based deduplication across offline blips")
 
 	// Non-status project events (e.g. exposed-port updates) must not trigger notifications on IDLE periods.
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
@@ -563,6 +571,48 @@ func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *t
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
 	flushNotificationDispatcher(t, env)
 	assert.Len(t, watchedAgentCalls(env), 3)
+}
+
+func TestNotificationDispatcher_RepeatedQuotaExhaustedNotifiesEachTime(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(
+		ctx, env.sub.ID, []string{NotificationStatusQuotaExhausted},
+	))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// Period 1: agent hits quota limit -> notifies once.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityQuotaExhausted),
+		Message:  "429 TPM quota exhausted (first)",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 1)
+	assert.Contains(t, watchedAgentCalls(env)[0].Message, "429 TPM quota exhausted (first)")
+
+	// Unchanged repeat / heartbeat in the same quota_exhausted period -> must NOT re-notify.
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, watchedAgentCalls(env), 1, "re-reporting unchanged quota_exhausted must be deduplicated")
+
+	// Agent is nudged, resumes thinking, and hits quota limit again -> notifies a second time.
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityThinking))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityQuotaExhausted),
+		Message:  "429 TPM quota exhausted (second)",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 2)
+	assert.Contains(t, watchedAgentCalls(env)[1].Message, "429 TPM quota exhausted (second)")
+
+	notifs, err := env.store.GetNotificationsByAgent(ctx, env.watched.ID, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 2)
+	assert.Equal(t, NotificationStatusQuotaExhausted, notifs[0].Status)
+	assert.Equal(t, NotificationStatusQuotaExhausted, notifs[1].Status)
 }
 
 func TestNotificationDispatcher_RepeatedWaitingForInputNotifiesEachTime(t *testing.T) {
@@ -619,7 +669,7 @@ func TestNotificationDispatcher_ProjectSubscriptionDedupIsPerAgent(t *testing.T)
 		SubscriberType:    store.SubscriberTypeAgent,
 		SubscriberID:      env.subscriber.Slug,
 		ProjectID:         env.project.ID,
-		TriggerActivities: []string{"WAITING_FOR_INPUT", "STALLED"},
+		TriggerActivities: []string{"WAITING_FOR_INPUT", "LIMITS_EXCEEDED"},
 		CreatedAt:         time.Now().Add(-time.Minute),
 		CreatedBy:         "test",
 	}
@@ -693,26 +743,26 @@ func TestNotificationDispatcher_ProjectSubscriptionDedupIsPerAgent(t *testing.T)
 	assert.Len(t, callsFor(env.watched.Slug), 1, "unchanged repeat for agent A must stay deduplicated")
 	assert.Len(t, callsFor(secondAgent.Slug), 1, "unchanged repeat for agent B must stay deduplicated")
 
-	// Non-per-period status (STALLED): A stalls -> notified; B stalls -> also notified;
-	// A stalls again across working -> still deduplicated for A.
+	// Non-per-period status (LIMITS_EXCEEDED): A hits limits -> notified; B hits limits -> also notified;
+	// A hits limits again across working -> still deduplicated for A.
 	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
 		Phase:    string(state.PhaseRunning),
-		Activity: string(state.ActivityStalled),
+		Activity: string(state.ActivityLimitsExceeded),
 	}))
 	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
 	require.Eventually(t, func() bool { return len(callsFor(env.watched.Slug)) == 2 }, 2*time.Second, 5*time.Millisecond)
 
 	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
 		Phase:    string(state.PhaseRunning),
-		Activity: string(state.ActivityStalled),
+		Activity: string(state.ActivityLimitsExceeded),
 	}))
 	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
 	require.Eventually(t, func() bool { return len(callsFor(secondAgent.Slug)) == 2 }, 2*time.Second, 5*time.Millisecond)
 
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityStalled))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityLimitsExceeded))
 	flushNotificationDispatcher(t, env)
-	assert.Len(t, callsFor(env.watched.Slug), 2, "STALLED repeat for agent A must still be deduplicated")
+	assert.Len(t, callsFor(env.watched.Slug), 2, "LIMITS_EXCEEDED repeat for agent A must still be deduplicated")
 }
 
 func TestNotificationDispatcher_AutoSuspendStalledWithRetainedActivityFiresSuspendedOnly(t *testing.T) {
