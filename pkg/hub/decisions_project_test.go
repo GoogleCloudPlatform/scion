@@ -1444,7 +1444,8 @@ func TestDecisions_SingleGateMatrixAndRetiredOverrides(t *testing.T) {
 	decEntry := findEntry(adminGet, experiments.Decisions)
 	require.NotNil(t, decEntry)
 	assert.False(t, decEntry.Enabled)
-	assert.Nil(t, decEntry.Override)
+	require.NotNil(t, decEntry.Override)
+	assert.False(t, *decEntry.Override)
 
 	// Attempting to write either retired name returns 400.
 	for _, retiredName := range []string{"web.chat_choices", "web.project_decisions"} {
