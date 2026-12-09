@@ -255,7 +255,7 @@ func TestScheduleCreatorPause_ConcurrentResumeWins(t *testing.T) {
 	fresh.AuthorityCeiling = userRev.AuthorityCeiling
 	require.NoError(t, s.UpdateSchedule(ctx, fresh, store.ScheduleFieldMask{}, 1, true, &newAttr))
 
-	err := srv.schedSvc().pauseScheduleWithReason(ctx, stale, store.ScheduleStatusReasonCreatorDeleted)
+	err := srv.schedSvc().PauseScheduleWithReason(ctx, stale, store.ScheduleStatusReasonCreatorDeleted)
 	require.ErrorIs(t, err, store.ErrRevisionConflict)
 	got := mustGetSchedule(t, s, sc.ID)
 	assert.Equal(t, store.ScheduleStatusActive, got.Status)

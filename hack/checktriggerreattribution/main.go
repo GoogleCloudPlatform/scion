@@ -27,7 +27,7 @@
 //
 // Checked shapes:
 //  1. Any reference to a shape-1 re-attribution target (hub.reattributeInitiator
-//     or schedulerServiceDeps.ReattributeInitiator — direct call, local function
+//     or scheduler.Deps.ReattributeInitiator — direct call, local function
 //     or method value alias, method expression, or package-level var/func-literal
 //     alias) resolved via go/types outside reattribAllowed (explicit file +
 //     receiver+func table).
@@ -82,8 +82,9 @@ import (
 )
 
 const (
-	hubPkgPath   = "github.com/GoogleCloudPlatform/scion/pkg/hub"
-	storePkgPath = "github.com/GoogleCloudPlatform/scion/pkg/store"
+	hubPkgPath       = "github.com/GoogleCloudPlatform/scion/pkg/hub"
+	schedulerPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+	storePkgPath     = "github.com/GoogleCloudPlatform/scion/pkg/store"
 
 	// hubStoreFakesPkgPath is excluded from the trigger re-attribution scan by
 	// exact import path only: it is a testsupport-only store wrapper package
@@ -139,9 +140,9 @@ type triggerReattributionAllowLists struct {
 func defaultTriggerReattributionAllowLists() triggerReattributionAllowLists {
 	return triggerReattributionAllowLists{
 		reattribAllowed: map[string]map[string]bool{
-			"trigger_rules.go":      {"(*Server).reattributeTriggerRevision": true},
-			"handlers_schedules.go": {"(schedulerService).updateSchedule": true, "(schedulerService).resumeSchedule": true},
-			"deps_scheduler.go":     {"(schedulerDeps).ReattributeInitiator": true},
+			"trigger_rules.go":                {"(*Server).reattributeTriggerRevision": true},
+			"scheduler/handlers_schedules.go": {"(Service).UpdateSchedule": true, "(Service).ResumeSchedule": true},
+			"deps_scheduler.go":               {"(schedulerDeps).ReattributeInitiator": true},
 		},
 		triggerCeilingLiteralAllowed: map[string]map[string]bool{
 			"handlers_triggers.go":          {"(*Server).createTriggerCore": true},
@@ -187,7 +188,7 @@ func (s triggerReattributionTargetSpec) displayName() string {
 func defaultTriggerReattributionTargetSpecs() []triggerReattributionTargetSpec {
 	return []triggerReattributionTargetSpec{
 		{pkgPath: hubPkgPath, typeName: "", name: "reattributeInitiator", kind: targetKindFunc, role: targetRoleShape1, required: true},
-		{pkgPath: hubPkgPath, typeName: "schedulerServiceDeps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
+		{pkgPath: schedulerPkgPath, typeName: "Deps", name: "ReattributeInitiator", kind: targetKindIfaceMethod, role: targetRoleShape1, required: true},
 		{pkgPath: hubPkgPath, typeName: "Server", name: "reattributeTriggerRevision", kind: targetKindMethod, role: targetRoleGuardedHelper, required: true},
 	}
 }

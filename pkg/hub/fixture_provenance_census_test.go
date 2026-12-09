@@ -173,9 +173,9 @@ var fixtureCreateSites = []fixtureCreateSite{
 		"createProjectMembersGroup: the project's members group; stampProjectGroup copies the project's stamp"},
 	{"pkg/hub/handlers_groups.go", "tx.CreateGroup(ctx, group)", true,
 		"group API create; stampGroup from the request principal, before the create transaction"},
-	{"pkg/hub/handlers_schedules.go", "st.CreateScheduleChecked(r.Context(), &schedule, 1", true,
+	{"pkg/hub/scheduler/handlers_schedules.go", "st.CreateScheduleChecked(r.Context(), &schedule, 1", true,
 		"schedule API create (quota-checked for the per-project active schedule cap); stampSchedule from the request principal"},
-	{"pkg/hub/handlers_scheduled_exec.go", "st.CreateScheduleChecked(r.Context(), &schedule", true,
+	{"pkg/hub/scheduler/handlers_scheduled_exec.go", "st.CreateScheduleChecked(r.Context(), &schedule", true,
 		"exec schedule API create; stampSchedule from the request principal"},
 	{"pkg/store/entadapter/scheduled_exec_run_store.go", "return tx.CreateSchedule(ctx, sc)", false,
 		"CreateScheduleChecked: store quota-checked wrapper delegating to tx.CreateSchedule; every non-test caller is classified in fixtureCreateSites and stamps sc"},
@@ -219,6 +219,7 @@ var fixtureCreateSites = []fixtureCreateSite{
 	{"pkg/hub/controlchannel_client.go", "c.httpClient.CreateAgent(", false, "broker RPC (HTTP)"},
 	{"pkg/managedagent/google/backend.go", "b.client.CreateAgent(", false, "managed-agent backend API, not a hub row"},
 	{"extras/scion-discord/internal/discord/commands.go", "h.hubClient.CreateAgent(", false, "hub API client; the hub stamps the row"},
+	{"pkg/hub/scheduler/handlers_schedules.go", "svc.CreateSchedule(w, r, projectID)", false, "HTTP handler dispatch to (Service).CreateSchedule, which stamps and calls st.CreateScheduleChecked"},
 }
 
 // TestFixtureProvenanceCensus_CreateCallSites: every non-test call of a

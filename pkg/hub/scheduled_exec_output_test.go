@@ -64,7 +64,7 @@ func checkExecOutputReaderCalls(fset *token.FileSet, name string, f *ast.File, a
 func TestExecOutputReaders(t *testing.T) {
 	allowedCallers := map[string]map[string]bool{
 		"GetScheduledExecRunOutput": {
-			"handlers_scheduled_exec_output.go": true,
+			"scheduler/handlers_scheduled_exec_output.go": true,
 		},
 		"GetActionRunOutput": {
 			"handlers_command_request_output.go": true,

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"context"
@@ -21,19 +21,22 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// scheduledEventTypeSupported reports whether one-shot scheduled events and
+// ScheduledEventTypeSupported reports whether one-shot scheduled events and
 // recurring schedules of eventType may be authored. exec is supported only
 // while exec schedules are enabled (hub.exec_schedules and hub.conduit, D8);
 // otherwise it is answered exactly like any unknown type.
-func (svc schedulerService) scheduledEventTypeSupported(eventType string) bool {
+func (svc Service) ScheduledEventTypeSupported(eventType string) bool {
 	switch eventType {
 	case "message", "dispatch_agent":
 		return true
-	case scheduledEventTypeExec:
+	case firepayload.ScheduledEventTypeExec:
 		if svc.d == nil {
 			return false
 		}
@@ -42,55 +45,55 @@ func (svc schedulerService) scheduledEventTypeSupported(eventType string) bool {
 	return false
 }
 
-// supportedScheduledEventTypes names the supported event types for the
+// SupportedScheduledEventTypes names the supported event types for the
 // unsupported-type message.
-func (svc schedulerService) supportedScheduledEventTypes() string {
+func (svc Service) SupportedScheduledEventTypes() string {
 	if svc.d != nil && svc.d.ExecSchedulesEnabled() {
 		return "message, dispatch_agent, exec"
 	}
 	return "message, dispatch_agent"
 }
 
-// createScheduledExecEvent creates a one-shot exec event (ptone/scion#7883).
+// CreateScheduledExecEvent creates a one-shot exec event (ptone/scion#7883).
 // The router has already run the authoring credential gate and the
 // scheduled_event.create check; this adds the exec payload validation and
 // the exec authoring decision (authorizeScheduledExecAuthoring), records the
 // revision's ceiling, and audits the create. Nothing is stored on a refusal.
-func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduledEventRequest) {
+func (svc Service) CreateScheduledExecEvent(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduledEventRequest) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	if req.Message != "" || req.Interrupt || req.Plain || req.Wake || req.Template != "" || req.Task != "" || req.Branch != "" {
-		ValidationError(w, "exec events take agentId or agentName, command and timeoutSeconds only", nil)
+		apierr.ValidationError(w, "exec events take agentId or agentName, command and timeoutSeconds only", nil)
 		return
 	}
 
-	var p *scheduledExecPayload
+	var p *firepayload.ScheduledExecPayload
 	if req.Payload != "" {
 		if len(req.Command) > 0 || req.TimeoutSeconds != 0 || req.CaptureOutput != "" || req.AgentID != "" || req.AgentName != "" {
-			ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
+			apierr.ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return
 		}
 		if !svc.d.ValidateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
 			return
 		}
 		var err error
-		if p, err = decodeScheduledExecPayload(req.Payload); err != nil {
-			BadRequest(w, err.Error())
+		if p, err = firepayload.DecodeScheduledExecPayload(req.Payload); err != nil {
+			apierr.BadRequest(w, err.Error())
 			return
 		}
 		if len(p.ContextAttributes) > 0 {
-			ValidationError(w, "contextAttributes is not supported for schedules", nil)
+			apierr.ValidationError(w, "contextAttributes is not supported for schedules", nil)
 			return
 		}
 	} else {
-		p = &scheduledExecPayload{
+		p = &firepayload.ScheduledExecPayload{
 			AgentID:        req.AgentID,
 			AgentName:      req.AgentName,
 			Command:        req.Command,
@@ -98,7 +101,7 @@ func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *h
 			CaptureOutput:  req.CaptureOutput,
 		}
 		if err := p.Validate(); err != nil {
-			ValidationError(w, err.Error(), nil)
+			apierr.ValidationError(w, err.Error(), nil)
 			return
 		}
 	}
@@ -114,7 +117,7 @@ func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *h
 
 	payload, err := p.Encode()
 	if err != nil {
-		ValidationError(w, err.Error(), nil)
+		apierr.ValidationError(w, err.Error(), nil)
 		return
 	}
 
@@ -130,7 +133,7 @@ func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *h
 	evt := store.ScheduledEvent{
 		ID:                   api.NewUUID(),
 		ProjectID:            projectID,
-		EventType:            scheduledEventTypeExec,
+		EventType:            firepayload.ScheduledEventTypeExec,
 		FireAt:               fireAt,
 		Payload:              payload,
 		Status:               store.ScheduledEventPending,
@@ -140,7 +143,7 @@ func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *h
 	}
 	eng := svc.d.Engine()
 	if eng == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	// The quota is checked again atomically with the insert, under the
@@ -153,71 +156,71 @@ func (svc schedulerService) createScheduledExecEvent(w http.ResponseWriter, r *h
 		})
 	}); err != nil {
 		if svc.d.IsScheduledExecQuotaError(err) {
-			writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded, err.Error(), nil)
+			apierr.WriteError(w, http.StatusTooManyRequests, apierr.ErrCodeQuotaExceeded, err.Error(), nil)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 	svc.d.AuditScheduledEventExecAuthoring(r.Context(), "create", projectID, evt.ID, p, "")
-	svc.writeCreatedScheduledEvent(w, r, evt)
+	svc.WriteCreatedScheduledEvent(w, r, evt)
 }
 
-// auditScheduledExecCancel records the cancel of a one-shot exec event by
+// AuditScheduledExecCancel records the cancel of a one-shot exec event by
 // the request in ctx. A payload that no longer decodes is audited without
 // its command fields.
-func (svc schedulerService) auditScheduledExecCancel(ctx context.Context, evt store.ScheduledEvent) {
+func (svc Service) AuditScheduledExecCancel(ctx context.Context, evt store.ScheduledEvent) {
 	if svc.d == nil {
 		return
 	}
-	p, err := decodeScheduledExecPayload(evt.Payload)
+	p, err := firepayload.DecodeScheduledExecPayload(evt.Payload)
 	if err != nil {
-		svc.d.AuditScheduledEventExecAuthoring(ctx, "delete", evt.ProjectID, evt.ID, nil, execPayloadTarget(evt.Payload))
+		svc.d.AuditScheduledEventExecAuthoring(ctx, "delete", evt.ProjectID, evt.ID, nil, firepayload.ExecPayloadTarget(evt.Payload))
 		return
 	}
 	svc.d.AuditScheduledEventExecAuthoring(ctx, "delete", evt.ProjectID, evt.ID, p, "")
 }
 
-// createExecSchedule creates a recurring exec schedule (ptone/scion#7884).
+// CreateExecSchedule creates a recurring exec schedule (ptone/scion#7884).
 // The router has already enforced the authoring credential gate and
 // scheduled_event.create; this validates the exec payload and cron timing,
 // authorizes live agent.attach on the target, checks active exec quotas
 // atomically under the per-project quota lock, and emits schedule.exec.create.
-func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduleRequest) {
+func (svc Service) CreateExecSchedule(w http.ResponseWriter, r *http.Request, projectID string, req *CreateScheduleRequest) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	st := svc.d.Store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
 	if req.Message != "" || req.Interrupt || req.Wake || req.Template != "" || req.Task != "" || req.Branch != "" {
-		ValidationError(w, "exec schedules take agentId or agentName, command and timeoutSeconds only", nil)
+		apierr.ValidationError(w, "exec schedules take agentId or agentName, command and timeoutSeconds only", nil)
 		return
 	}
 
-	var p *scheduledExecPayload
+	var p *firepayload.ScheduledExecPayload
 	if req.Payload != "" {
 		if req.Command != nil || req.TimeoutSeconds != 0 || req.CaptureOutput != "" || req.AgentID != "" || req.AgentName != "" {
-			ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
+			apierr.ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return
 		}
 		if !svc.d.ValidateAndRejectScheduledPayload(w, r, req.EventType, req.Payload) {
 			return
 		}
 		var err error
-		if p, err = decodeScheduledExecPayload(req.Payload); err != nil {
-			BadRequest(w, err.Error())
+		if p, err = firepayload.DecodeScheduledExecPayload(req.Payload); err != nil {
+			apierr.BadRequest(w, err.Error())
 			return
 		}
 		if len(p.ContextAttributes) > 0 {
-			ValidationError(w, "contextAttributes is not supported for schedules", nil)
+			apierr.ValidationError(w, "contextAttributes is not supported for schedules", nil)
 			return
 		}
 	} else {
-		p = &scheduledExecPayload{
+		p = &firepayload.ScheduledExecPayload{
 			AgentID:        req.AgentID,
 			AgentName:      req.AgentName,
 			Command:        req.Command,
@@ -225,24 +228,24 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 			CaptureOutput:  req.CaptureOutput,
 		}
 		if err := p.Validate(); err != nil {
-			ValidationError(w, err.Error(), nil)
+			apierr.ValidationError(w, err.Error(), nil)
 			return
 		}
 	}
 
-	if _, err := parseScheduleCron(req.CronExpr); err != nil {
+	if _, err := schedcron.ParseScheduleCron(req.CronExpr); err != nil {
 		writeCronParseError(w, err)
 		return
 	}
-	if !svc.checkScheduleFrequency(w, req.CronExpr) {
+	if !svc.CheckScheduleFrequency(w, req.CronExpr) {
 		return
 	}
-	timeZone, err := normalizeScheduleTimeZone(req.TimeZone)
+	timeZone, err := schedcron.NormalizeScheduleTimeZone(req.TimeZone)
 	if err != nil {
 		writeScheduleTimingError(w, err)
 		return
 	}
-	nextRunAt, err := scheduleNextRun(req.CronExpr, timeZone, time.Now().UTC())
+	nextRunAt, err := schedcron.ScheduleNextRun(req.CronExpr, timeZone, time.Now().UTC())
 	if err != nil {
 		writeScheduleTimingError(w, err)
 		return
@@ -253,7 +256,7 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 	}
 	payload, err := p.Encode()
 	if err != nil {
-		ValidationError(w, err.Error(), nil)
+		apierr.ValidationError(w, err.Error(), nil)
 		return
 	}
 	ceiling, ok := svc.d.RevisionAuthorityCeiling(w, r, projectID, authzkernel.ActionCreate)
@@ -271,7 +274,7 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 		Name:                 req.Name,
 		CronExpr:             req.CronExpr,
 		TimeZone:             timeZone,
-		EventType:            scheduledEventTypeExec,
+		EventType:            firepayload.ScheduledEventTypeExec,
 		Payload:              payload,
 		Status:               store.ScheduleStatusActive,
 		NextRunAt:            &nextRunAt,
@@ -281,7 +284,7 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 	}
 	if err := svc.d.StampSchedule(r.Context(), &schedule); err != nil {
 		if !svc.d.WriteFixtureRootError(w, err) {
-			writeErrorFromErr(w, err, "")
+			apierr.WriteErrorFromErr(w, err, "")
 		}
 		return
 	}
@@ -292,7 +295,7 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 		if err := svc.d.CheckScheduledExecQuota(snap, targetID, ""); err != nil {
 			return err
 		}
-		return scheduleQuotaCheck(snap, maxActive)
+		return schedcron.ScheduleQuotaCheck(snap, maxActive)
 	}); err != nil {
 		if svc.writeScheduleQuotaError(w, err) {
 			return
@@ -301,7 +304,7 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 			svc.writeScheduleNameConflict(w, r, req.Name)
 			return
 		}
-		writeErrorFromErr(w, err, "")
+		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
 
@@ -309,14 +312,14 @@ func (svc schedulerService) createExecSchedule(w http.ResponseWriter, r *http.Re
 	if created, err := st.GetSchedule(r.Context(), schedule.ID); err == nil {
 		out = *created
 	}
-	svc.d.AuditScheduleExecAuthoring(r.Context(), ScheduledExecAuditCreate, out, p)
-	writeJSON(w, http.StatusCreated, buildScheduleResponse(svc.d.NewExecRevealer(r.Context()), out))
+	svc.d.AuditScheduleExecAuthoring(r.Context(), firepayload.ScheduledExecAuditCreate, out, p)
+	apierr.WriteJSON(w, http.StatusCreated, BuildScheduleResponse(svc.d.NewExecRevealer(r.Context()), out))
 }
 
-// prepareExecScheduleUpdate validates and authorizes an exec schedule PATCH
+// PrepareExecScheduleUpdate validates and authorizes an exec schedule PATCH
 // that supplies exec fields/payload or changes future dispatch, returning the
 // resolved payload and its canonical JSON encoding.
-func (svc schedulerService) prepareExecScheduleUpdate(
+func (svc Service) PrepareExecScheduleUpdate(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
@@ -324,41 +327,41 @@ func (svc schedulerService) prepareExecScheduleUpdate(
 	originalEventType, originalPayload string,
 	req *UpdateScheduleRequest,
 	hasExecFields bool,
-) (*scheduledExecPayload, string, bool) {
+) (*firepayload.ScheduledExecPayload, string, bool) {
 	if svc.d == nil {
-		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Scheduler service unavailable", nil)
+		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return nil, "", false
 	}
-	prevLive, ok := svc.d.AuthorizeStoredExecTargetForUpdate(w, r, projectID, execPayloadTarget(originalPayload))
+	prevLive, ok := svc.d.AuthorizeStoredExecTargetForUpdate(w, r, projectID, firepayload.ExecPayloadTarget(originalPayload))
 	if !ok {
 		return nil, "", false
 	}
 	if !prevLive && req.Payload == "" && req.Command == nil && (req.AgentID != "" || req.AgentName != "") {
-		ValidationError(w, "retargeting an exec schedule whose previous target was deleted requires command or payload", nil)
+		apierr.ValidationError(w, "retargeting an exec schedule whose previous target was deleted requires command or payload", nil)
 		return nil, "", false
 	}
 
-	var p *scheduledExecPayload
+	var p *firepayload.ScheduledExecPayload
 	switch {
 	case req.Payload != "":
 		if hasExecFields {
-			ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
+			apierr.ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return nil, "", false
 		}
-		decoded, err := decodeScheduledExecPayload(req.Payload)
+		decoded, err := firepayload.DecodeScheduledExecPayload(req.Payload)
 		if err != nil {
-			BadRequest(w, err.Error())
+			apierr.BadRequest(w, err.Error())
 			return nil, "", false
 		}
 		if len(decoded.ContextAttributes) > 0 {
-			ValidationError(w, "contextAttributes is not supported for schedules", nil)
+			apierr.ValidationError(w, "contextAttributes is not supported for schedules", nil)
 			return nil, "", false
 		}
 		p = decoded
 	case hasExecFields:
-		var base scheduledExecPayload
-		if prevLive && originalEventType == scheduledEventTypeExec && originalPayload != "" {
-			if prev, err := decodeScheduledExecPayload(originalPayload); err == nil {
+		var base firepayload.ScheduledExecPayload
+		if prevLive && originalEventType == firepayload.ScheduledEventTypeExec && originalPayload != "" {
+			if prev, err := firepayload.DecodeScheduledExecPayload(originalPayload); err == nil {
 				base = *prev
 				if base.AgentID != "" {
 					base.AgentName = ""
@@ -379,14 +382,14 @@ func (svc schedulerService) prepareExecScheduleUpdate(
 			base.CaptureOutput = *req.CaptureOutput
 		}
 		if err := base.Validate(); err != nil {
-			ValidationError(w, err.Error(), nil)
+			apierr.ValidationError(w, err.Error(), nil)
 			return nil, "", false
 		}
 		p = &base
 	default:
-		decoded, err := decodeScheduledExecPayload(originalPayload)
+		decoded, err := firepayload.DecodeScheduledExecPayload(originalPayload)
 		if err != nil {
-			BadRequest(w, err.Error())
+			apierr.BadRequest(w, err.Error())
 			return nil, "", false
 		}
 		if decoded.AgentID != "" {
@@ -401,7 +404,7 @@ func (svc schedulerService) prepareExecScheduleUpdate(
 	}
 	encoded, err := p.Encode()
 	if err != nil {
-		ValidationError(w, err.Error(), nil)
+		apierr.ValidationError(w, err.Error(), nil)
 		return nil, "", false
 	}
 	return p, encoded, true

@@ -23,29 +23,38 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestSchedulerDepsGuard enforces the schedulerService / schedulerServiceDeps
-// seam invariants across the entire module via a fast AST scan (modelled on
+const schedulerPkgImportPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+
+// TestSchedulerDepsGuard enforces the scheduler.Service / scheduler.Deps seam
+// invariants across the entire module via a fast AST scan (modelled on
 // gcp_deps_guard_test.go):
 //
-//   - (a) schedulerServiceDeps (declared in pkg/hub/scheduler_service_deps.go)
+//   - (a) scheduler.Deps (declared in pkg/hub/scheduler/scheduler_service_deps.go)
 //     has schedulerDeps in pkg/hub/deps_scheduler.go as its sole non-test
 //     implementation across the module (including transitive struct/interface
 //     embedding).
-//   - (b) newSchedulerService is declared only in
-//     pkg/hub/scheduler_service_deps.go and referenced in non-test code
-//     exclusively by (*Server).schedSvc in pkg/hub/deps_scheduler.go. Direct
-//     schedulerService{...} composite literals (including elided literals inside
-//     slice/array/map/struct containers), type aliases/definitions wrapping
-//     schedulerService, struct embeddings of schedulerService, and direct writes
-//     to the unexported .d field on schedulerService values are forbidden
-//     outside pkg/hub/scheduler_service_deps.go:newSchedulerService.
+//   - (b) scheduler.New is declared only in
+//     pkg/hub/scheduler/scheduler_service_deps.go and referenced in non-test
+//     code exclusively by pkg/hub/zz_alias_scheduler.go:newSchedulerService
+//     (and pkg/hub/deps_scheduler.go:(*Server).schedSvc if called directly);
+//     newSchedulerService is declared only in pkg/hub/zz_alias_scheduler.go and
+//     referenced in non-test code exclusively by (*Server).schedSvc in
+//     pkg/hub/deps_scheduler.go. Direct scheduler.Service{...} /
+//     schedulerService{...} composite literals (including qualified selectors
+//     and elided literals inside slice/array/map/struct containers), type
+//     aliases/definitions wrapping scheduler.Service (other than the generated
+//     pkg/hub/zz_alias_scheduler.go alias), struct embeddings of
+//     scheduler.Service, and direct writes to the unexported .d field on
+//     scheduler.Service values are forbidden outside
+//     pkg/hub/scheduler/scheduler_service_deps.go:New.
 //   - (c) schedulerDeps.Callers (and schedulerDeps.Classifier if declared) in
 //     pkg/hub/deps_scheduler.go must return baseDeps{} and nothing else (design
-//     §3.3.1), so schedulerService always uses hub's exact caller/identity
+//     §3.3.1), so scheduler.Service always uses hub's exact caller/identity
 //     classification.
 func TestSchedulerDepsGuard(t *testing.T) {
 	root := schedGuardFindRepoRoot(t)
@@ -60,7 +69,8 @@ func TestSchedulerDepsGuard(t *testing.T) {
 
 	for _, key := range []string{
 		"newSchedulerService@pkg/hub/deps_scheduler.go:(*Server).schedSvc",
-		"schedulerServiceLit@pkg/hub/scheduler_service_deps.go:newSchedulerService",
+		"scheduler.New@pkg/hub/zz_alias_scheduler.go:newSchedulerService",
+		"schedulerServiceLit@pkg/hub/scheduler/scheduler_service_deps.go:New",
 		"baseDepsReturn@pkg/hub/deps_scheduler.go:(schedulerDeps).Callers",
 	} {
 		if observed[key] == 0 {
@@ -75,15 +85,25 @@ func TestSchedulerDepsGuard(t *testing.T) {
 
 	t.Run("self_test", func(t *testing.T) {
 		validBase := map[string]string{
-			"pkg/hub/scheduler_service_deps.go": `package hub
-type schedulerServiceDeps interface {
+			"pkg/hub/scheduler/scheduler_service_deps.go": `package scheduler
+type Deps interface {
 	Store() any
 	Callers() any
 	AuthorizeScheduledEventRow() bool
 	NewExecRevealer() any
 }
-type schedulerService struct { d schedulerServiceDeps }
-func newSchedulerService(d schedulerServiceDeps) schedulerService { return schedulerService{d: d} }
+type Service struct { d Deps }
+func New(d Deps) Service { return Service{d: d} }
+`,
+			"pkg/hub/zz_alias_scheduler.go": `package hub
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+type (
+	schedulerService     = scheduler.Service
+	schedulerServiceDeps = scheduler.Deps
+)
+func newSchedulerService(p0 scheduler.Deps) scheduler.Service {
+	return scheduler.New(p0)
+}
 `,
 			"pkg/hub/deps_scheduler.go": `package hub
 type schedulerDeps struct { s *Server }
@@ -126,6 +146,26 @@ func setOther() {
 	var o otherStruct
 	o.d = 1
 }
+`,
+				}),
+				wantErr: false,
+			},
+			{
+				name: "valid_unrelated_service_in_other_pkg_passes",
+				files: withOverlay(map[string]string{
+					"pkg/artifacts/service.go": `package artifacts
+type Service struct { d int }
+func New() Service { return Service{d: 1} }
+`,
+				}),
+				wantErr: false,
+			},
+			{
+				name: "valid_unrelated_deps_embed_outside_scheduler_passes",
+				files: withOverlay(map[string]string{
+					"pkg/other/unrelated_deps.go": `package other
+type Deps interface { Ping() }
+type wrapper struct{ Deps }
 `,
 				}),
 				wantErr: false,
@@ -175,10 +215,40 @@ type rogueIfaceEmbed struct{ schedulerServiceDeps }
 				wantErr: true,
 			},
 			{
+				name: "a_planted_second_implementer_via_qualified_deps_embedding",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_deps_embed.go": `package other
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+type rogueDepsEmbed struct{ scheduler.Deps }
+`,
+				}),
+				wantErr: true,
+			},
+			{
 				name: "b_planted_second_constructor_caller_in_hub",
 				files: withOverlay(map[string]string{
 					"pkg/hub/rogue_caller.go": `package hub
 func rogue() schedulerService { return newSchedulerService(nil) }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_direct_scheduler_new_caller_outside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_sched_new.go": `package other
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+func rogue() scheduler.Service { return scheduler.New(nil) }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_dot_import_scheduler_new_outside_hub",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_dot_import.go": `package other
+import . "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+func rogue() Service { return New(nil) }
 `,
 				}),
 				wantErr: true,
@@ -200,11 +270,21 @@ func rogue() schedulerService { return schedulerService{d: nil} }
 				wantErr: true,
 			},
 			{
+				name: "b_planted_qualified_struct_literal_outside_constructor",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_qual_lit.go": `package other
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
+func rogue() any { return scheduler.Service{} }
+`,
+				}),
+				wantErr: true,
+			},
+			{
 				name: "b_planted_field_write_on_zero_value",
 				files: withOverlay(map[string]string{
-					"pkg/hub/rogue_write_zero.go": `package hub
-func rogue(d schedulerServiceDeps) schedulerService {
-	var svc schedulerService
+					"pkg/hub/scheduler/rogue_write_zero.go": `package scheduler
+func rogue(d Deps) Service {
+	var svc Service
 	svc.d = d
 	return svc
 }
@@ -215,9 +295,9 @@ func rogue(d schedulerServiceDeps) schedulerService {
 			{
 				name: "b_planted_field_write_on_new",
 				files: withOverlay(map[string]string{
-					"pkg/hub/rogue_write_new.go": `package hub
-func rogue(d schedulerServiceDeps) *schedulerService {
-	svc := new(schedulerService)
+					"pkg/hub/scheduler/rogue_write_new.go": `package scheduler
+func rogue(d Deps) *Service {
+	svc := new(Service)
 	svc.d = d
 	return svc
 }
@@ -228,8 +308,8 @@ func rogue(d schedulerServiceDeps) *schedulerService {
 			{
 				name: "b_planted_field_write_on_receiver",
 				files: withOverlay(map[string]string{
-					"pkg/hub/rogue_write_recv.go": `package hub
-func (svc *schedulerService) rogue(d schedulerServiceDeps) {
+					"pkg/hub/scheduler/rogue_write_recv.go": `package scheduler
+func (svc *Service) rogue(d Deps) {
 	svc.d = d
 }
 `,
@@ -348,6 +428,7 @@ func rogue() schedulerService {
 
 type schedGuardPkgInventory struct {
 	pkgDir       string
+	dotImported  bool
 	methods      map[string]map[string]bool
 	embeds       map[string][]string
 	declAt       map[string]string
@@ -368,7 +449,8 @@ func (inv *schedGuardPkgInventory) hasMethod(typeName, method string, visited ma
 	}
 	visited[typeName] = true
 	for _, emb := range inv.embeds[typeName] {
-		if emb == "schedulerServiceDeps" && inv.pkgDir == "pkg/hub" {
+		if (emb == "schedulerServiceDeps" && inv.pkgDir == "pkg/hub") ||
+			(emb == "Deps" && (inv.pkgDir == "pkg/hub/scheduler" || inv.dotImported)) {
 			for _, m := range crossPkgMethods {
 				if m == method {
 					return true
@@ -377,7 +459,7 @@ func (inv *schedGuardPkgInventory) hasMethod(typeName, method string, visited ma
 			continue
 		}
 		if sel, ok := strings.CutPrefix(emb, "sel:"); ok {
-			if sel == "schedulerServiceDeps" {
+			if sel == "Deps" || sel == "schedulerServiceDeps" {
 				for _, m := range crossPkgMethods {
 					if m == method {
 						return true
@@ -402,18 +484,56 @@ func (inv *schedGuardPkgInventory) hasAllMethods(typeName string, required []str
 	return true
 }
 
-func schedGuardIsServiceType(expr ast.Expr) bool {
+func schedGuardImportAliases(file *ast.File) (map[string]bool, token.Pos) {
+	aliases := map[string]bool{}
+	var dotImportPos token.Pos
+	for _, imp := range file.Imports {
+		if imp.Path == nil {
+			continue
+		}
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || p != schedulerPkgImportPath {
+			continue
+		}
+		if imp.Name != nil {
+			if imp.Name.Name == "." {
+				dotImportPos = imp.Pos()
+			} else if imp.Name.Name != "_" {
+				aliases[imp.Name.Name] = true
+			}
+		} else {
+			aliases["scheduler"] = true
+		}
+	}
+	return aliases, dotImportPos
+}
+
+func schedGuardIsServiceType(expr ast.Expr, pkgDir string, schedAliases map[string]bool, dotImported bool) bool {
 	switch t := expr.(type) {
 	case *ast.StarExpr:
-		return schedGuardIsServiceType(t.X)
+		return schedGuardIsServiceType(t.X, pkgDir, schedAliases, dotImported)
 	case *ast.Ident:
-		return t.Name == "schedulerService"
+		if t.Name == "schedulerService" {
+			return true
+		}
+		return (pkgDir == "pkg/hub/scheduler" || dotImported) && t.Name == "Service"
 	case *ast.SelectorExpr:
-		return t.Sel != nil && t.Sel.Name == "schedulerService"
+		if t.Sel == nil {
+			return false
+		}
+		if t.Sel.Name == "schedulerService" {
+			return true
+		}
+		if t.Sel.Name == "Service" {
+			if x, ok := t.X.(*ast.Ident); ok && schedAliases[x.Name] {
+				return true
+			}
+		}
+		return false
 	case *ast.IndexExpr:
-		return schedGuardIsServiceType(t.X)
+		return schedGuardIsServiceType(t.X, pkgDir, schedAliases, dotImported)
 	case *ast.IndexListExpr:
-		return schedGuardIsServiceType(t.X)
+		return schedGuardIsServiceType(t.X, pkgDir, schedAliases, dotImported)
 	default:
 		return false
 	}
@@ -482,7 +602,17 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 			return fmt.Errorf("parse %s: %w", displayPath, parseErr)
 		}
 
+		schedAliases, dotImportPos := schedGuardImportAliases(file)
+		dotImported := dotImportPos.IsValid()
 		inv := getPkg(pkgDir)
+		if dotImported {
+			inv.dotImported = true
+			pos := fset.Position(dotImportPos)
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: dot import of %s is forbidden",
+				displayPath, pos.Line, schedulerPkgImportPath,
+			))
+		}
 
 		for _, decl := range file.Decls {
 			enclosing := ""
@@ -514,10 +644,17 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 							}
 						}
 					}
-					if d.Name.Name == "newSchedulerService" && displayPath != "pkg/hub/scheduler_service_deps.go" {
+					if d.Name.Name == "newSchedulerService" && displayPath != "pkg/hub/zz_alias_scheduler.go" {
 						pos := fset.Position(d.Name.Pos())
 						violations = append(violations, fmt.Sprintf(
-							"%s:%d: newSchedulerService declared outside pkg/hub/scheduler_service_deps.go",
+							"%s:%d: newSchedulerService declared outside pkg/hub/zz_alias_scheduler.go",
+							displayPath, pos.Line,
+						))
+					}
+					if pkgDir == "pkg/hub/scheduler" && d.Recv == nil && d.Name.Name == "New" && displayPath != "pkg/hub/scheduler/scheduler_service_deps.go" {
+						pos := fset.Position(d.Name.Pos())
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d: scheduler.New declared outside pkg/hub/scheduler/scheduler_service_deps.go",
 							displayPath, pos.Line,
 						))
 					}
@@ -530,10 +667,13 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 							continue
 						}
 						declIdents[ts.Name] = true
-						if schedGuardIsServiceType(ts.Type) && displayPath != "pkg/hub/scheduler_service_deps.go" {
+						isGeneratedServiceAlias := displayPath == "pkg/hub/zz_alias_scheduler.go" && ts.Name.Name == "schedulerService" && ts.Assign.IsValid()
+						if schedGuardIsServiceType(ts.Type, pkgDir, schedAliases, dotImported) &&
+							displayPath != "pkg/hub/scheduler/scheduler_service_deps.go" &&
+							!isGeneratedServiceAlias {
 							pos := fset.Position(ts.Pos())
 							violations = append(violations, fmt.Sprintf(
-								"%s:%d: type %s wraps or aliases schedulerService outside pkg/hub/scheduler_service_deps.go",
+								"%s:%d: type %s wraps or aliases scheduler.Service outside pkg/hub/scheduler/scheduler_service_deps.go",
 								displayPath, pos.Line, ts.Name.Name,
 							))
 						}
@@ -543,7 +683,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 									if len(m.Names) > 0 {
 										for _, n := range m.Names {
 											inv.ifaceMethods[ts.Name.Name] = append(inv.ifaceMethods[ts.Name.Name], n.Name)
-											if displayPath == "pkg/hub/scheduler_service_deps.go" && ts.Name.Name == "schedulerServiceDeps" {
+											if displayPath == "pkg/hub/scheduler/scheduler_service_deps.go" && ts.Name.Name == "Deps" {
 												requiredMethods = append(requiredMethods, n.Name)
 											}
 										}
@@ -556,16 +696,21 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 							}
 							continue
 						}
+						// Do not treat generated alias `type schedulerServiceDeps = scheduler.Deps`
+						// as a concrete struct implementer.
+						if displayPath == "pkg/hub/zz_alias_scheduler.go" && ts.Assign.IsValid() {
+							continue
+						}
 						inv.declAt[ts.Name.Name] = displayPath
 						if st, ok := ts.Type.(*ast.StructType); ok && st.Fields != nil {
 							for _, field := range st.Fields.List {
 								if len(field.Names) != 0 {
 									continue
 								}
-								if schedGuardIsServiceType(field.Type) && displayPath != "pkg/hub/scheduler_service_deps.go" {
+								if schedGuardIsServiceType(field.Type, pkgDir, schedAliases, dotImported) && displayPath != "pkg/hub/scheduler/scheduler_service_deps.go" {
 									pos := fset.Position(field.Pos())
 									violations = append(violations, fmt.Sprintf(
-										"%s:%d: struct %s embeds schedulerService outside pkg/hub/scheduler_service_deps.go",
+										"%s:%d: struct %s embeds scheduler.Service outside pkg/hub/scheduler/scheduler_service_deps.go",
 										displayPath, pos.Line, ts.Name.Name,
 									))
 								}
@@ -578,13 +723,13 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 				}
 			}
 
-			schedSvcVars := schedGuardLocalServiceVars(decl)
+			schedSvcVars := schedGuardLocalServiceVars(decl, pkgDir, schedAliases, dotImported)
 			seenSelIdents := make(map[*ast.Ident]bool)
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.CompositeLit:
-					if schedGuardIsServiceType(node.Type) {
-						if displayPath == "pkg/hub/scheduler_service_deps.go" && enclosing == "newSchedulerService" {
+					if schedGuardIsServiceType(node.Type, pkgDir, schedAliases, dotImported) {
+						if displayPath == "pkg/hub/scheduler/scheduler_service_deps.go" && enclosing == "New" {
 							observed["schedulerServiceLit@"+displayPath+":"+enclosing]++
 						} else {
 							pos := fset.Position(node.Pos())
@@ -593,18 +738,18 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 								where = "package-level declaration"
 							}
 							violations = append(violations, fmt.Sprintf(
-								"%s:%d: schedulerService composite literal in %s (only pkg/hub/scheduler_service_deps.go:newSchedulerService may construct schedulerService)",
+								"%s:%d: scheduler.Service composite literal in %s (only pkg/hub/scheduler/scheduler_service_deps.go:New may construct scheduler.Service)",
 								displayPath, pos.Line, where,
 							))
 						}
-					} else if schedGuardHasElidedServiceLit(node) {
+					} else if schedGuardHasElidedServiceLit(node, pkgDir, schedAliases, dotImported) {
 						pos := fset.Position(node.Pos())
 						where := enclosing
 						if where == "" {
 							where = "package-level declaration"
 						}
 						violations = append(violations, fmt.Sprintf(
-							"%s:%d: elided schedulerService composite literal in %s (only pkg/hub/scheduler_service_deps.go:newSchedulerService may construct schedulerService)",
+							"%s:%d: elided scheduler.Service composite literal in %s (only pkg/hub/scheduler/scheduler_service_deps.go:New may construct scheduler.Service)",
 							displayPath, pos.Line, where,
 						))
 					}
@@ -614,8 +759,8 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 						if !ok || sel.Sel == nil || sel.Sel.Name != "d" {
 							continue
 						}
-						if schedGuardLooksLikeService(sel.X, schedSvcVars) {
-							if displayPath == "pkg/hub/scheduler_service_deps.go" && enclosing == "newSchedulerService" {
+						if schedGuardLooksLikeService(sel.X, schedSvcVars, pkgDir, schedAliases, dotImported) {
+							if displayPath == "pkg/hub/scheduler/scheduler_service_deps.go" && enclosing == "New" {
 								continue
 							}
 							pos := fset.Position(sel.Pos())
@@ -624,7 +769,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 								where = "package-level declaration"
 							}
 							violations = append(violations, fmt.Sprintf(
-								"%s:%d: direct write to schedulerService.d in %s (schedulerService deps may be set only by pkg/hub/scheduler_service_deps.go:newSchedulerService)",
+								"%s:%d: direct write to scheduler.Service.d in %s (scheduler.Service deps may be set only by pkg/hub/scheduler/scheduler_service_deps.go:New)",
 								displayPath, pos.Line, where,
 							))
 						}
@@ -633,7 +778,11 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 					if node.Sel != nil {
 						seenSelIdents[node.Sel] = true
 						if node.Sel.Name == "newSchedulerService" {
-							checkSchedNewRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
+							checkSchedNewAliasRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
+						} else if node.Sel.Name == "New" {
+							if x, ok := node.X.(*ast.Ident); ok && schedAliases[x.Name] {
+								checkSchedNewRef(fset, displayPath, enclosing, node.Sel, &violations, observed)
+							}
 						}
 					}
 				case *ast.Ident:
@@ -641,6 +790,8 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 						return true
 					}
 					if node.Name == "newSchedulerService" {
+						checkSchedNewAliasRef(fset, displayPath, enclosing, node, &violations, observed)
+					} else if (pkgDir == "pkg/hub/scheduler" || dotImported) && node.Name == "New" {
 						checkSchedNewRef(fset, displayPath, enclosing, node, &violations, observed)
 					}
 				}
@@ -655,11 +806,11 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 	}
 
 	if len(requiredMethods) == 0 {
-		violations = append(violations, "schedulerServiceDeps interface declaration with >=1 method not found in pkg/hub/scheduler_service_deps.go")
+		violations = append(violations, "Deps interface declaration with >=1 method not found in pkg/hub/scheduler/scheduler_service_deps.go")
 		return violations, observed, filesScanned, nil
 	}
 
-	// (a) Check schedulerServiceDeps implementers across all non-test named types.
+	// (a) Check scheduler.Deps implementers across all non-test named types.
 	var hubImpls []string
 	for pkgDir, inv := range byPkg {
 		typeNames := make(map[string]bool)
@@ -684,7 +835,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 				continue
 			}
 			violations = append(violations, fmt.Sprintf(
-				"schedulerServiceDeps implemented outside pkg/hub by %s:%s (%s)",
+				"scheduler.Deps implemented outside pkg/hub by %s:%s (%s)",
 				pkgDir, tn, inv.declAt[tn],
 			))
 		}
@@ -692,7 +843,7 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 	sort.Strings(hubImpls)
 	if len(hubImpls) != 1 || hubImpls[0] != "schedulerDeps" {
 		violations = append(violations, fmt.Sprintf(
-			"schedulerServiceDeps must have exactly one pkg/hub implementer (schedulerDeps in pkg/hub/deps_scheduler.go), found %v",
+			"scheduler.Deps must have exactly one pkg/hub implementer (schedulerDeps in pkg/hub/deps_scheduler.go), found %v",
 			hubImpls,
 		))
 	}
@@ -702,9 +853,9 @@ func scanTreeForSchedulerDepsGuard(root string) ([]string, map[string]int, int, 
 
 // schedGuardHasElidedServiceLit reports whether cl is a slice, array, map, or
 // anonymous-struct composite literal whose element/value/field type is
-// schedulerService (or *schedulerService) and contains an elided (untyped)
-// nested composite literal element.
-func schedGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
+// scheduler.Service (or *scheduler.Service / schedulerService) and contains an
+// elided (untyped) nested composite literal element.
+func schedGuardHasElidedServiceLit(cl *ast.CompositeLit, pkgDir string, schedAliases map[string]bool, dotImported bool) bool {
 	if cl == nil || cl.Type == nil {
 		return false
 	}
@@ -725,11 +876,11 @@ func schedGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
 	}
 	switch t := cl.Type.(type) {
 	case *ast.ArrayType:
-		if schedGuardIsServiceType(t.Elt) {
+		if schedGuardIsServiceType(t.Elt, pkgDir, schedAliases, dotImported) {
 			return containsElided(cl.Elts)
 		}
 	case *ast.MapType:
-		if schedGuardIsServiceType(t.Value) {
+		if schedGuardIsServiceType(t.Value, pkgDir, schedAliases, dotImported) {
 			return containsElided(cl.Elts)
 		}
 	case *ast.StructType:
@@ -737,7 +888,7 @@ func schedGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
 			return false
 		}
 		for _, f := range t.Fields.List {
-			if schedGuardIsServiceType(f.Type) {
+			if schedGuardIsServiceType(f.Type, pkgDir, schedAliases, dotImported) {
 				return containsElided(cl.Elts)
 			}
 		}
@@ -747,16 +898,16 @@ func schedGuardHasElidedServiceLit(cl *ast.CompositeLit) bool {
 
 // schedGuardLocalServiceVars collects, per top-level declaration, the local
 // names (receivers, parameters, and local variables) known to hold a
-// schedulerService or *schedulerService value so direct writes to their .d
+// scheduler.Service or *scheduler.Service value so direct writes to their .d
 // field are caught.
-func schedGuardLocalServiceVars(decl ast.Decl) map[string]bool {
+func schedGuardLocalServiceVars(decl ast.Decl, pkgDir string, schedAliases map[string]bool, dotImported bool) map[string]bool {
 	vars := map[string]bool{}
 	addFields := func(fl *ast.FieldList) {
 		if fl == nil {
 			return
 		}
 		for _, f := range fl.List {
-			if schedGuardIsServiceType(f.Type) {
+			if schedGuardIsServiceType(f.Type, pkgDir, schedAliases, dotImported) {
 				for _, n := range f.Names {
 					vars[n.Name] = true
 				}
@@ -780,16 +931,16 @@ func schedGuardLocalServiceVars(decl ast.Decl) map[string]bool {
 					if !ok {
 						continue
 					}
-					if schedGuardIsServiceSource(t.Rhs[i], vars) {
+					if schedGuardIsServiceSource(t.Rhs[i], vars, pkgDir, schedAliases, dotImported) {
 						vars[id.Name] = true
 					}
 				}
 			case *ast.ValueSpec:
 				for i, id := range t.Names {
-					if schedGuardIsServiceType(t.Type) {
+					if schedGuardIsServiceType(t.Type, pkgDir, schedAliases, dotImported) {
 						vars[id.Name] = true
 					}
-					if i < len(t.Values) && schedGuardIsServiceSource(t.Values[i], vars) {
+					if i < len(t.Values) && schedGuardIsServiceSource(t.Values[i], vars, pkgDir, schedAliases, dotImported) {
 						vars[id.Name] = true
 					}
 				}
@@ -800,47 +951,54 @@ func schedGuardLocalServiceVars(decl ast.Decl) map[string]bool {
 	return vars
 }
 
-func schedGuardIsServiceSource(e ast.Expr, vars map[string]bool) bool {
+func schedGuardIsServiceSource(e ast.Expr, vars map[string]bool, pkgDir string, schedAliases map[string]bool, dotImported bool) bool {
 	switch t := e.(type) {
 	case *ast.UnaryExpr:
-		return schedGuardIsServiceSource(t.X, vars)
+		return schedGuardIsServiceSource(t.X, vars, pkgDir, schedAliases, dotImported)
 	case *ast.ParenExpr:
-		return schedGuardIsServiceSource(t.X, vars)
+		return schedGuardIsServiceSource(t.X, vars, pkgDir, schedAliases, dotImported)
 	case *ast.CompositeLit:
-		return schedGuardIsServiceType(t.Type)
+		return schedGuardIsServiceType(t.Type, pkgDir, schedAliases, dotImported)
 	case *ast.Ident:
 		return vars[t.Name]
 	case *ast.CallExpr:
 		switch f := t.Fun.(type) {
 		case *ast.Ident:
-			if f.Name == "new" && len(t.Args) == 1 && schedGuardIsServiceType(t.Args[0]) {
+			if f.Name == "new" && len(t.Args) == 1 && schedGuardIsServiceType(t.Args[0], pkgDir, schedAliases, dotImported) {
 				return true
 			}
-			return f.Name == "newSchedulerService" || f.Name == "schedSvc"
+			return f.Name == "newSchedulerService" || f.Name == "schedSvc" || ((pkgDir == "pkg/hub/scheduler" || dotImported) && f.Name == "New")
 		case *ast.SelectorExpr:
-			if f.Sel != nil && (f.Sel.Name == "newSchedulerService" || f.Sel.Name == "schedSvc") {
-				return true
+			if f.Sel != nil {
+				if f.Sel.Name == "newSchedulerService" || f.Sel.Name == "schedSvc" {
+					return true
+				}
+				if f.Sel.Name == "New" {
+					if x, ok := f.X.(*ast.Ident); ok && schedAliases[x.Name] {
+						return true
+					}
+				}
 			}
 		}
 	}
 	return false
 }
 
-func schedGuardLooksLikeService(x ast.Expr, vars map[string]bool) bool {
+func schedGuardLooksLikeService(x ast.Expr, vars map[string]bool, pkgDir string, schedAliases map[string]bool, dotImported bool) bool {
 	switch t := x.(type) {
 	case *ast.Ident:
 		return vars[t.Name]
 	case *ast.ParenExpr:
-		return schedGuardLooksLikeService(t.X, vars)
+		return schedGuardLooksLikeService(t.X, vars, pkgDir, schedAliases, dotImported)
 	case *ast.StarExpr:
-		return schedGuardLooksLikeService(t.X, vars)
+		return schedGuardLooksLikeService(t.X, vars, pkgDir, schedAliases, dotImported)
 	case *ast.CallExpr:
-		return schedGuardIsServiceSource(t, vars)
+		return schedGuardIsServiceSource(t, vars, pkgDir, schedAliases, dotImported)
 	}
 	return false
 }
 
-func checkSchedNewRef(
+func checkSchedNewAliasRef(
 	fset *token.FileSet,
 	displayPath, enclosing string,
 	ident *ast.Ident,
@@ -858,6 +1016,29 @@ func checkSchedNewRef(
 	}
 	*violations = append(*violations, fmt.Sprintf(
 		"%s:%d: newSchedulerService referenced in %s (only pkg/hub/deps_scheduler.go:(*Server).schedSvc is permitted)",
+		displayPath, pos.Line, where,
+	))
+}
+
+func checkSchedNewRef(
+	fset *token.FileSet,
+	displayPath, enclosing string,
+	ident *ast.Ident,
+	violations *[]string,
+	observed map[string]int,
+) {
+	if (displayPath == "pkg/hub/zz_alias_scheduler.go" && enclosing == "newSchedulerService") ||
+		(displayPath == "pkg/hub/deps_scheduler.go" && enclosing == "(*Server).schedSvc") {
+		observed["scheduler.New@"+displayPath+":"+enclosing]++
+		return
+	}
+	pos := fset.Position(ident.Pos())
+	where := enclosing
+	if where == "" {
+		where = "package-level declaration"
+	}
+	*violations = append(*violations, fmt.Sprintf(
+		"%s:%d: scheduler.New referenced in %s (only pkg/hub/zz_alias_scheduler.go:newSchedulerService or pkg/hub/deps_scheduler.go:(*Server).schedSvc is permitted)",
 		displayPath, pos.Line, where,
 	))
 }

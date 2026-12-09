@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -29,7 +30,7 @@ import (
 )
 
 // SchedulerEngine is the narrow subset of *Scheduler called by
-// schedulerService. *Scheduler satisfies it.
+// Service. *Scheduler satisfies it.
 type SchedulerEngine interface {
 	ScheduleEvent(ctx context.Context, evt store.ScheduledEvent) error
 	ScheduleEventVia(ctx context.Context, evt store.ScheduledEvent, create func(context.Context, *store.ScheduledEvent) error) error
@@ -44,7 +45,7 @@ type SchedulerConfig struct {
 }
 
 // RunNowStatus reports the outcome of a manual schedule fire submitted through
-// schedulerServiceDeps.RunScheduleNow. Its zero value fails closed as
+// Deps.RunScheduleNow. Its zero value fails closed as
 // RunNowStatusUnavailable.
 type RunNowStatus int
 
@@ -67,7 +68,7 @@ const (
 	RunNowStatusCompleted
 )
 
-// RunNowOutcome is the result of schedulerServiceDeps.RunScheduleNow.
+// RunNowOutcome is the result of Deps.RunScheduleNow.
 type RunNowOutcome struct {
 	Status  RunNowStatus
 	Event   store.ScheduledEvent
@@ -75,13 +76,13 @@ type RunNowOutcome struct {
 	Message string
 }
 
-// schedulerServiceDeps is the hub-side dependency boundary for schedulerService
+// Deps is the hub-side dependency boundary for Service
 // (ptone/scion#4279, R2-2). Methods are added only when a consumer in the
 // scheduler area calls them — no speculative methods.
 //
 // Production code implements this interface solely via schedulerDeps in
 // pkg/hub/deps_scheduler.go (enforced by scheduler_deps_guard_test.go).
-type schedulerServiceDeps interface {
+type Deps interface {
 	Store() store.Store
 	Callers() hubdeps.Callers
 	Engine() SchedulerEngine
@@ -122,24 +123,24 @@ type schedulerServiceDeps interface {
 	RunScheduleNow(ctx context.Context, sched store.Schedule, evt store.ScheduledEvent, detachedFire bool) RunNowOutcome
 }
 
-// schedulerService holds schedule and scheduled-event handlers decoupled from
-// *Server via schedulerServiceDeps. It is a stateless value struct; all mutable
-// state stays on *Server and is read live through schedulerServiceDeps. A zero
+// Service holds schedule and scheduled-event handlers decoupled from
+// *Server via Deps. It is a stateless value struct; all mutable
+// state stays on *Server and is read live through Deps. A zero
 // value (nil deps) fails closed on every method.
-type schedulerService struct {
-	d schedulerServiceDeps
+type Service struct {
+	d Deps
 }
 
-// newSchedulerService constructs a schedulerService backed by d. In production
+// New constructs a Service backed by d. In production
 // code this constructor is called solely by (*Server).schedSvc in
 // pkg/hub/deps_scheduler.go (enforced by scheduler_deps_guard_test.go).
-func newSchedulerService(d schedulerServiceDeps) schedulerService {
-	return schedulerService{d: d}
+func New(d Deps) Service {
+	return Service{d: d}
 }
 
 // identityFromContext returns the authenticated identity from ctx via
 // Deps.Callers(), stripping typed-nil identities and failing closed on nil deps.
-func (svc schedulerService) identityFromContext(ctx context.Context) principal.Identity {
+func (svc Service) identityFromContext(ctx context.Context) principal.Identity {
 	if svc.d == nil {
 		return nil
 	}
@@ -156,7 +157,7 @@ func (svc schedulerService) identityFromContext(ctx context.Context) principal.I
 
 // agentIdentityFromContext returns the authenticated agent identity from ctx
 // via Deps.Callers(), stripping typed-nil identities.
-func (svc schedulerService) agentIdentityFromContext(ctx context.Context) principal.AgentIdentity {
+func (svc Service) agentIdentityFromContext(ctx context.Context) principal.AgentIdentity {
 	id := svc.identityFromContext(ctx)
 	if id == nil {
 		return nil
@@ -167,11 +168,11 @@ func (svc schedulerService) agentIdentityFromContext(ctx context.Context) princi
 	return nil
 }
 
-// checkAgentReadScope enforces that agent callers hold ScopeProjectRead.
-func (svc schedulerService) checkAgentReadScope(w http.ResponseWriter, r *http.Request) bool {
+// CheckAgentReadScope enforces that agent callers hold ScopeProjectRead.
+func (svc Service) CheckAgentReadScope(w http.ResponseWriter, r *http.Request) bool {
 	if agentIdent := svc.agentIdentityFromContext(r.Context()); agentIdent != nil {
 		if !agentIdent.HasScope(principal.ScopeProjectRead) {
-			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
 				"Missing required scope: project:read", nil)
 			return false
 		}
@@ -179,16 +180,16 @@ func (svc schedulerService) checkAgentReadScope(w http.ResponseWriter, r *http.R
 	return true
 }
 
-// isAgentCaller reports whether the authenticated identity in ctx is an agent.
-func (svc schedulerService) isAgentCaller(ctx context.Context) bool {
+// IsAgentCaller reports whether the authenticated identity in ctx is an agent.
+func (svc Service) IsAgentCaller(ctx context.Context) bool {
 	id := svc.identityFromContext(ctx)
 	return id != nil && id.Type() == "agent"
 }
 
-// agentListFilter returns the agent ID an agent caller's list is narrowed to in
+// AgentListFilter returns the agent ID an agent caller's list is narrowed to in
 // the store ("" for any non-agent caller). ok is false when deps/callers are
 // uninitialized (fail closed) or when an agent caller has an empty ID.
-func (svc schedulerService) agentListFilter(ctx context.Context) (agentID string, ok bool) {
+func (svc Service) AgentListFilter(ctx context.Context) (agentID string, ok bool) {
 	if svc.d == nil {
 		return "", false
 	}
@@ -206,7 +207,7 @@ func (svc schedulerService) agentListFilter(ctx context.Context) (agentID string
 
 // logger returns the configured lifecycle logger, falling back to slog.Default()
 // when deps or the returned logger is nil.
-func (svc schedulerService) logger() *slog.Logger {
+func (svc Service) logger() *slog.Logger {
 	if svc.d != nil {
 		if l := svc.d.Logger(); l != nil {
 			return l

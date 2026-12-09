@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -525,29 +526,29 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 
 	// isAgentCaller and agentListFilter must fail closed on zero-value / nil-deps
 	// service and distinguish agent vs user callers via Callers().
-	assert.False(t, zeroSvc.isAgentCaller(ctx))
-	assert.False(t, nilDepsSvc.isAgentCaller(ctx))
+	assert.False(t, zeroSvc.IsAgentCaller(ctx))
+	assert.False(t, nilDepsSvc.IsAgentCaller(ctx))
 	devCtx := contextWithIdentity(ctx, &DevUser{id: "dev-1"})
-	assert.False(t, uninitSrv.schedSvc().isAgentCaller(devCtx))
+	assert.False(t, uninitSrv.schedSvc().IsAgentCaller(devCtx))
 	agentCtx := contextWithIdentity(ctx, &storedAgentIdentity{agent: &store.Agent{ID: "agent-1"}})
-	assert.True(t, uninitSrv.schedSvc().isAgentCaller(agentCtx))
+	assert.True(t, uninitSrv.schedSvc().IsAgentCaller(agentCtx))
 
-	_, ok := zeroSvc.agentListFilter(ctx)
+	_, ok := zeroSvc.AgentListFilter(ctx)
 	assert.False(t, ok)
-	_, ok = nilDepsSvc.agentListFilter(ctx)
+	_, ok = nilDepsSvc.AgentListFilter(ctx)
 	assert.False(t, ok)
-	gotAgentID, ok := uninitSrv.schedSvc().agentListFilter(devCtx)
+	gotAgentID, ok := uninitSrv.schedSvc().AgentListFilter(devCtx)
 	assert.True(t, ok)
 	assert.Empty(t, gotAgentID)
-	gotAgentID, ok = uninitSrv.schedSvc().agentListFilter(agentCtx)
+	gotAgentID, ok = uninitSrv.schedSvc().AgentListFilter(agentCtx)
 	assert.True(t, ok)
 	assert.Equal(t, "agent-1", gotAgentID)
 	emptyAgentCtx := contextWithIdentity(ctx, &storedAgentIdentity{agent: &store.Agent{ID: ""}})
-	_, ok = uninitSrv.schedSvc().agentListFilter(emptyAgentCtx)
+	_, ok = uninitSrv.schedSvc().AgentListFilter(emptyAgentCtx)
 	assert.False(t, ok)
 
 	// visibleScheduledRows fails closed on zero-value / nil-deps service.
-	vis, visCount := visibleScheduledRows(agentCtx, zeroSvc, "proj-1", []store.Schedule{{ID: "s1"}}, 1, scheduleRowView)
+	vis, visCount := visibleScheduledRows(agentCtx, zeroSvc, "proj-1", []store.Schedule{{ID: "s1"}}, 1, scheduler.ScheduleRowView)
 	assert.Empty(t, vis)
 	assert.Zero(t, visCount)
 
@@ -563,17 +564,17 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	assert.Len(t, scheduleResponses(nil, []store.Schedule{{ID: "s1", EventType: firepayload.ScheduledEventTypeExec, Payload: execRaw}}), 1)
 
 	// Type-support and exec-cancel audit helpers fail closed on zero-value / nil-deps service.
-	assert.False(t, zeroSvc.scheduledEventTypeSupported(scheduledEventTypeExec))
-	assert.False(t, nilDepsSvc.scheduledEventTypeSupported(scheduledEventTypeExec))
-	assert.True(t, zeroSvc.scheduledEventTypeSupported("message"))
-	assert.True(t, zeroSvc.scheduledEventTypeSupported("dispatch_agent"))
-	assert.Equal(t, "message, dispatch_agent", zeroSvc.supportedScheduledEventTypes())
-	zeroSvc.auditScheduledExecCancel(ctx, store.ScheduledEvent{ID: "e1", ProjectID: "proj-1", EventType: scheduledEventTypeExec, Payload: "not-json"})
+	assert.False(t, zeroSvc.ScheduledEventTypeSupported(scheduledEventTypeExec))
+	assert.False(t, nilDepsSvc.ScheduledEventTypeSupported(scheduledEventTypeExec))
+	assert.True(t, zeroSvc.ScheduledEventTypeSupported("message"))
+	assert.True(t, zeroSvc.ScheduledEventTypeSupported("dispatch_agent"))
+	assert.Equal(t, "message, dispatch_agent", zeroSvc.SupportedScheduledEventTypes())
+	zeroSvc.AuditScheduledExecCancel(ctx, store.ScheduledEvent{ID: "e1", ProjectID: "proj-1", EventType: scheduledEventTypeExec, Payload: "not-json"})
 
 	// checkAgentReadScope denies an agent caller missing project:read and allows one with it.
 	wNoScope := httptest.NewRecorder()
 	noScopeReq := req.WithContext(agentCtx)
-	assert.False(t, uninitSrv.schedSvc().checkAgentReadScope(wNoScope, noScopeReq))
+	assert.False(t, uninitSrv.schedSvc().CheckAgentReadScope(wNoScope, noScopeReq))
 	assert.Equal(t, http.StatusForbidden, wNoScope.Code)
 
 	for _, tc := range []struct {
@@ -583,91 +584,91 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "handleScheduledEvents_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.handleScheduledEvents(w, r, "proj-1", "")
+				zeroSvc.HandleScheduledEvents(w, r, "proj-1", "")
 			},
 		},
 		{
 			name: "handleScheduledEvents_nil_deps",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				nilDepsSvc.handleScheduledEvents(w, r, "proj-1", "")
+				nilDepsSvc.HandleScheduledEvents(w, r, "proj-1", "")
 			},
 		},
 		{
 			name: "createScheduledEvent_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.createScheduledEvent(w, r, "proj-1")
+				zeroSvc.CreateScheduledEvent(w, r, "proj-1")
 			},
 		},
 		{
 			name: "createScheduledEvent_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().createScheduledEvent(w, r, "proj-1")
+				uninitSrv.schedSvc().CreateScheduledEvent(w, r, "proj-1")
 			},
 		},
 		{
 			name: "writeCreatedScheduledEvent_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.writeCreatedScheduledEvent(w, r, store.ScheduledEvent{ID: "evt-1"})
+				zeroSvc.WriteCreatedScheduledEvent(w, r, store.ScheduledEvent{ID: "evt-1"})
 			},
 		},
 		{
 			name: "writeCreatedScheduledEvent_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().writeCreatedScheduledEvent(w, r, store.ScheduledEvent{ID: "evt-1"})
+				uninitSrv.schedSvc().WriteCreatedScheduledEvent(w, r, store.ScheduledEvent{ID: "evt-1"})
 			},
 		},
 		{
 			name: "cancelScheduledEvent_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.cancelScheduledEvent(w, r, "proj-1", "evt-1")
+				zeroSvc.CancelScheduledEvent(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "cancelScheduledEvent_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().cancelScheduledEvent(w, r, "proj-1", "evt-1")
+				uninitSrv.schedSvc().CancelScheduledEvent(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "createScheduledExecEvent_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.createScheduledExecEvent(w, r, "proj-1", &CreateScheduledEventRequest{})
+				zeroSvc.CreateScheduledExecEvent(w, r, "proj-1", &CreateScheduledEventRequest{})
 			},
 		},
 		{
 			name: "createScheduledExecEvent_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().createScheduledExecEvent(w, r, "proj-1", &CreateScheduledEventRequest{})
+				uninitSrv.schedSvc().CreateScheduledExecEvent(w, r, "proj-1", &CreateScheduledEventRequest{})
 			},
 		},
 		{
 			name: "getScheduledEventOutput_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.getScheduledEventOutput(w, r, "proj-1", "evt-1")
+				zeroSvc.GetScheduledEventOutput(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "getScheduledEventOutput_nil_deps",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				nilDepsSvc.getScheduledEventOutput(w, r, "proj-1", "evt-1")
+				nilDepsSvc.GetScheduledEventOutput(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "getScheduledEventOutput_nil_server",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				nilSrv.schedSvc().getScheduledEventOutput(w, r, "proj-1", "evt-1")
+				nilSrv.schedSvc().GetScheduledEventOutput(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "getScheduledEventOutput_uninitialized_server_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().getScheduledEventOutput(w, r, "proj-1", "evt-1")
+				uninitSrv.schedSvc().GetScheduledEventOutput(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "loadScheduledEventForProject_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				evt, ok := zeroSvc.loadScheduledEventForProject(w, r, "proj-1", "evt-1")
+				evt, ok := zeroSvc.LoadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
 			},
@@ -675,7 +676,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "loadScheduledEventForProject_nil_deps",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				evt, ok := nilDepsSvc.loadScheduledEventForProject(w, r, "proj-1", "evt-1")
+				evt, ok := nilDepsSvc.LoadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
 			},
@@ -683,7 +684,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "loadScheduledEventForProject_nil_server",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				evt, ok := nilSrv.schedSvc().loadScheduledEventForProject(w, r, "proj-1", "evt-1")
+				evt, ok := nilSrv.schedSvc().LoadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
 			},
@@ -691,7 +692,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "loadScheduledEventForProject_uninitialized_server_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				evt, ok := uninitSrv.schedSvc().loadScheduledEventForProject(w, r, "proj-1", "evt-1")
+				evt, ok := uninitSrv.schedSvc().LoadScheduledEventForProject(w, r, "proj-1", "evt-1")
 				assert.Nil(t, evt)
 				assert.False(t, ok)
 			},
@@ -699,19 +700,19 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "handleSchedules_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.handleSchedules(w, r, "proj-1", "")
+				zeroSvc.HandleSchedules(w, r, "proj-1", "")
 			},
 		},
 		{
 			name: "handleSchedules_nil_deps",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				nilDepsSvc.handleSchedules(w, r, "proj-1", "")
+				nilDepsSvc.HandleSchedules(w, r, "proj-1", "")
 			},
 		},
 		{
 			name: "loadScheduleForProject_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				sc, ok := zeroSvc.loadScheduleForProject(w, r, "proj-1", "sched-1")
+				sc, ok := zeroSvc.LoadScheduleForProject(w, r, "proj-1", "sched-1")
 				assert.Nil(t, sc)
 				assert.False(t, ok)
 			},
@@ -719,7 +720,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "loadScheduleForProject_nil_server",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				sc, ok := nilSrv.schedSvc().loadScheduleForProject(w, r, "proj-1", "sched-1")
+				sc, ok := nilSrv.schedSvc().LoadScheduleForProject(w, r, "proj-1", "sched-1")
 				assert.Nil(t, sc)
 				assert.False(t, ok)
 			},
@@ -727,67 +728,67 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "listScheduledEvents_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.listScheduledEvents(w, r, "proj-1")
+				zeroSvc.ListScheduledEvents(w, r, "proj-1")
 			},
 		},
 		{
 			name: "listScheduledEvents_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().listScheduledEvents(w, r, "proj-1")
+				uninitSrv.schedSvc().ListScheduledEvents(w, r, "proj-1")
 			},
 		},
 		{
 			name: "getScheduledEvent_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.getScheduledEvent(w, r, "proj-1", "evt-1")
+				zeroSvc.GetScheduledEvent(w, r, "proj-1", "evt-1")
 			},
 		},
 		{
 			name: "listSchedules_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.listSchedules(w, r, "proj-1")
+				zeroSvc.ListSchedules(w, r, "proj-1")
 			},
 		},
 		{
 			name: "listSchedulesByTargetAgent_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.listSchedulesByTargetAgent(w, r, "proj-1", "", store.ScheduleFilter{}, "agent-1")
+				zeroSvc.ListSchedulesByTargetAgent(w, r, "proj-1", "", store.ScheduleFilter{}, "agent-1")
 			},
 		},
 		{
 			name: "getSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.getSchedule(w, r, "proj-1", "sched-1")
+				zeroSvc.GetSchedule(w, r, "proj-1", "sched-1")
 			},
 		},
 		{
 			name: "getScheduleHistory_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.getScheduleHistory(w, r, "proj-1", "sched-1")
+				zeroSvc.GetScheduleHistory(w, r, "proj-1", "sched-1")
 			},
 		},
 		{
 			name: "createSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.createSchedule(w, r, "proj-1")
+				zeroSvc.CreateSchedule(w, r, "proj-1")
 			},
 		},
 		{
 			name: "createSchedule_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().createSchedule(w, r, "proj-1")
+				uninitSrv.schedSvc().CreateSchedule(w, r, "proj-1")
 			},
 		},
 		{
 			name: "createExecSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.createExecSchedule(w, r, "proj-1", &CreateScheduleRequest{})
+				zeroSvc.CreateExecSchedule(w, r, "proj-1", &CreateScheduleRequest{})
 			},
 		},
 		{
 			name: "prepareExecScheduleUpdate_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				p, enc, ok := zeroSvc.prepareExecScheduleUpdate(w, r, "proj-1", &store.Schedule{}, "", "", &UpdateScheduleRequest{}, false)
+				p, enc, ok := zeroSvc.PrepareExecScheduleUpdate(w, r, "proj-1", &store.Schedule{}, "", "", &UpdateScheduleRequest{}, false)
 				assert.Nil(t, p)
 				assert.Empty(t, enc)
 				assert.False(t, ok)
@@ -796,43 +797,43 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 		{
 			name: "updateSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.updateSchedule(w, r, "proj-1", "sched-1")
+				zeroSvc.UpdateSchedule(w, r, "proj-1", "sched-1")
 			},
 		},
 		{
 			name: "deleteSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.deleteSchedule(w, r, "proj-1", "sched-1", nil)
+				zeroSvc.DeleteSchedule(w, r, "proj-1", "sched-1", nil)
 			},
 		},
 		{
 			name: "pauseSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.pauseSchedule(w, r, "proj-1", "sched-1", nil)
+				zeroSvc.PauseSchedule(w, r, "proj-1", "sched-1", nil)
 			},
 		},
 		{
 			name: "resumeSchedule_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.resumeSchedule(w, r, "proj-1", "sched-1")
+				zeroSvc.ResumeSchedule(w, r, "proj-1", "sched-1")
 			},
 		},
 		{
 			name: "runScheduleNow_zero_value",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				zeroSvc.runScheduleNow(w, r, "proj-1", "sched-1")
+				zeroSvc.RunScheduleNow(w, r, "proj-1", "sched-1")
 			},
 		},
 		{
 			name: "runScheduleNow_nil_store",
 			call: func(w http.ResponseWriter, r *http.Request) {
-				uninitSrv.schedSvc().runScheduleNow(w, r, "proj-1", "sched-1")
+				uninitSrv.schedSvc().RunScheduleNow(w, r, "proj-1", "sched-1")
 			},
 		},
 		{
 			name: "checkScheduleFrequency_zero_value",
 			call: func(w http.ResponseWriter, _ *http.Request) {
-				assert.False(t, zeroSvc.checkScheduleFrequency(w, "* * * * *"))
+				assert.False(t, zeroSvc.CheckScheduleFrequency(w, "* * * * *"))
 			},
 		},
 	} {
@@ -864,27 +865,27 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	discardLog := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	for _, svc := range []schedulerService{zeroSvc, nilDepsSvc, nilSrv.schedSvc(), uninitSrv.schedSvc()} {
-		gone, err := svc.scheduleAuthorityGone(ctx, sampleSched)
+		gone, err := svc.ScheduleAuthorityGone(ctx, sampleSched)
 		assert.False(t, gone)
-		assert.ErrorIs(t, err, errSchedulerStoreUnavailable)
+		assert.ErrorIs(t, err, scheduler.ErrSchedulerStoreUnavailable)
 
-		gone, err = svc.scheduleTargetGone(ctx, sampleSched)
+		gone, err = svc.ScheduleTargetGone(ctx, sampleSched)
 		assert.False(t, gone)
-		assert.ErrorIs(t, err, errSchedulerStoreUnavailable)
+		assert.ErrorIs(t, err, scheduler.ErrSchedulerStoreUnavailable)
 
-		assert.ErrorIs(t, svc.pauseScheduleWithReason(ctx, sampleSched, store.ScheduleStatusReasonCreatorDeleted), errSchedulerStoreUnavailable)
-		assert.False(t, svc.pauseScheduleIfAuthorityGone(ctx, sampleSched, discardLog))
-		assert.False(t, svc.pauseScheduleIfAuthorityGone(ctx, sampleSched, nil))
-		assert.False(t, svc.pauseScheduleIfTargetGone(ctx, sampleSched, discardLog))
-		assert.False(t, svc.pauseScheduleIfTargetGone(ctx, sampleSched, nil))
-		svc.pauseSchedulesAuthoredByAgent(ctx, sampleAgent)
-		svc.pauseSchedulesTargetingAgent(ctx, sampleAgent)
-		svc.pauseSchedulesAuthoredByUser(ctx, "user-1")
-		svc.pauseSchedulesWithAuthority(ctx, "proj-1", store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: "agent-1"}, nil)
-		svc.pauseZonePrefixedSchedules(ctx)
+		assert.ErrorIs(t, svc.PauseScheduleWithReason(ctx, sampleSched, store.ScheduleStatusReasonCreatorDeleted), scheduler.ErrSchedulerStoreUnavailable)
+		assert.False(t, svc.PauseScheduleIfAuthorityGone(ctx, sampleSched, discardLog))
+		assert.False(t, svc.PauseScheduleIfAuthorityGone(ctx, sampleSched, nil))
+		assert.False(t, svc.PauseScheduleIfTargetGone(ctx, sampleSched, discardLog))
+		assert.False(t, svc.PauseScheduleIfTargetGone(ctx, sampleSched, nil))
+		svc.PauseSchedulesAuthoredByAgent(ctx, sampleAgent)
+		svc.PauseSchedulesTargetingAgent(ctx, sampleAgent)
+		svc.PauseSchedulesAuthoredByUser(ctx, "user-1")
+		svc.PauseSchedulesWithAuthority(ctx, "proj-1", store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: "agent-1"}, nil)
+		svc.PauseZonePrefixedSchedules(ctx)
 	}
-	assert.Zero(t, zeroSvc.scheduleAuthorityPrincipal(sampleSched))
-	assert.Zero(t, nilSrv.schedSvc().scheduleAuthorityPrincipal(sampleSched))
+	assert.Zero(t, zeroSvc.ScheduleAuthorityPrincipal(sampleSched))
+	assert.Zero(t, nilSrv.schedSvc().ScheduleAuthorityPrincipal(sampleSched))
 
 	// Nil *Server forwarders must also fail closed without panicking.
 	assert.False(t, nilSrv.pauseScheduleIfAuthorityGone(ctx, sampleSched, discardLog))
@@ -897,7 +898,7 @@ func TestSchedulerService_NilFailClosed(t *testing.T) {
 	// scheduleCreatorMayStop must fail closed on zero-value, nil-deps, nil-server,
 	// and uninitialized-server (nil store) services.
 	for _, svc := range []schedulerService{zeroSvc, nilDepsSvc, nilSrv.schedSvc(), uninitSrv.schedSvc()} {
-		rev, ok := svc.scheduleCreatorMayStop(req.WithContext(devCtx), "proj-1", "sched-1")
+		rev, ok := svc.ScheduleCreatorMayStop(req.WithContext(devCtx), "proj-1", "sched-1")
 		assert.Zero(t, rev)
 		assert.False(t, ok)
 	}

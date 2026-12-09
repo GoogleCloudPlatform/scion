@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package scheduler
 
 import (
 	"context"
@@ -22,15 +22,16 @@ import (
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/cronzone"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/schedcron"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// zonePrefixPassBatchSize is the number of rows pauseZonePrefixedSchedules
+// ZonePrefixPassBatchSize is the number of rows PauseZonePrefixedSchedules
 // fetches per batch. It is a variable so tests can force several batches.
-var zonePrefixPassBatchSize = 200
+var ZonePrefixPassBatchSize = 200
 
-// pauseZonePrefixedSchedules pauses every active schedule whose cron
+// PauseZonePrefixedSchedules pauses every active schedule whose cron
 // expression carries a zone prefix (CRON_TZ=, TZ=). Such expressions are no
 // longer supported; pausing makes the change visible and reversible (the user
 // edits the expression to UTC and resumes it) instead of silently shifting
@@ -51,7 +52,7 @@ var zonePrefixPassBatchSize = 200
 // terminates after at most one iteration per candidate row. Errors are
 // logged, not returned; the evaluator backstop in executeSchedule covers any
 // row this pass misses.
-func (svc schedulerService) pauseZonePrefixedSchedules(ctx context.Context) {
+func (svc Service) PauseZonePrefixedSchedules(ctx context.Context) {
 	if svc.d == nil {
 		return
 	}
@@ -68,7 +69,7 @@ func (svc schedulerService) pauseZonePrefixedSchedules(ctx context.Context) {
 	var excludeIDs []string
 	paused, failed := 0, 0
 	for {
-		batch, err := st.ListActiveZonePrefixedSchedules(ctx, zonePrefixPassBatchSize, excludeIDs)
+		batch, err := st.ListActiveZonePrefixedSchedules(ctx, ZonePrefixPassBatchSize, excludeIDs)
 		if err != nil {
 			log.Error("schedule zone-prefix check: failed to list active schedules", "error", err)
 			return
@@ -83,7 +84,7 @@ func (svc schedulerService) pauseZonePrefixedSchedules(ctx context.Context) {
 			}
 			progressed = true
 			seen[sched.ID] = struct{}{}
-			if !hasCronZonePrefix(sched.CronExpr) {
+			if !schedcron.HasCronZonePrefix(sched.CronExpr) {
 				excludeIDs = append(excludeIDs, sched.ID)
 				continue
 			}
@@ -123,7 +124,7 @@ func (svc schedulerService) pauseZonePrefixedSchedules(ctx context.Context) {
 // scheduleNextRun or normalizeScheduleTimeZone.
 func writeScheduleTimingError(w http.ResponseWriter, err error) {
 	if errors.Is(err, cronzone.ErrInvalidZone) {
-		ValidationError(w, err.Error(), map[string]interface{}{"field": "timeZone"})
+		apierr.ValidationError(w, err.Error(), map[string]interface{}{"field": "timeZone"})
 		return
 	}
 	writeCronParseError(w, err)
@@ -133,8 +134,8 @@ func writeScheduleTimingError(w http.ResponseWriter, err error) {
 // parseScheduleCron rejected.
 func writeCronParseError(w http.ResponseWriter, err error) {
 	if errors.Is(err, schedcron.ErrCronZonePrefix) {
-		ValidationError(w, cronZonePrefixMessage, nil)
+		apierr.ValidationError(w, schedcron.CronZonePrefixMessage, nil)
 		return
 	}
-	ValidationError(w, fmt.Sprintf("invalid cron expression: %v", err), nil)
+	apierr.ValidationError(w, fmt.Sprintf("invalid cron expression: %v", err), nil)
 }

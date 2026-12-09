@@ -57,6 +57,7 @@ var guardScanSubdirs = []string{
 	"internal/upstreamtext",
 	"maintenance",
 	"oidckeys",
+	"scheduler",
 	"scimserver",
 	"webchat",
 }
