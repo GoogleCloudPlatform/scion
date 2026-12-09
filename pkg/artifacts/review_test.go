@@ -289,6 +289,24 @@ func TestNotifyReview_SubmitAuthorizedPerAccess(t *testing.T) {
 	}
 }
 
+// TestNotifyReview_CarriesSponsorRef pins that ReviewNotice forwards the
+// artifact's recorded delegating user (SponsorRef) so the hub can route
+// review notices to the steward when an owning agent is deleted (#7135).
+func TestNotifyReview_CarriesSponsorRef(t *testing.T) {
+	var got []ReviewNotice
+	svc := NewService(newFakeHost())
+	svc.SetReviewNotifier(func(_ context.Context, n ReviewNotice) { got = append(got, n) })
+	a := &Artifact{
+		ID: "art-1", ScopeKind: ScopeKindProject, ScopeRef: "project-1",
+		OwnerKind: agentA.kind, OwnerRef: agentA.ref, SponsorRef: "user-steward-1",
+	}
+	byReviewer := &Version{Seq: 2, Kind: VersionKindReview, CreatedByKind: reviewer.kind, CreatedByRef: reviewer.ref}
+	svc.notifyReview(context.Background(), a, byReviewer, accessReviewGrant)
+	if len(got) != 1 || got[0].SponsorRef != "user-steward-1" {
+		t.Fatalf("got notices %+v, want one with SponsorRef=%q", got, "user-steward-1")
+	}
+}
+
 // TestReviewNoticeUnauthorizedRefused: authorization is decided by the
 // finalize request itself. A reviewer whose review grant is removed after
 // starting the review is refused at finalize and nothing is announced; a

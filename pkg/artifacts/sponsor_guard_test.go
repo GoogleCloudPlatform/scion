@@ -52,6 +52,8 @@ var sponsorRefSites = []struct{ file, line, role string }{
 	{"pkg/artifacts/publish.go", "a.SponsorRef = s.sponsorFor(ctx, kind, ref, a.ScopeKind)", "write"},
 	{"pkg/artifacts/schema.go", "ALTER TABLE artifact ADD COLUMN IF NOT EXISTS sponsor_ref TEXT;", "ddl"},
 	{"pkg/artifacts/schema.go", "ALTER TABLE artifact ADD COLUMN sponsor_ref TEXT;", "ddl"},
+	{"pkg/artifacts/service.go", "SponsorRef   string", "read"},
+	{"pkg/artifacts/service.go", "SponsorRef:   a.SponsorRef,", "pass"},
 	{"pkg/artifacts/sponsor_backfill.go", "WHERE owner_kind = ? AND owner_ref = ? AND scope_kind = ? AND sponsor_ref IS NULL AND deleted_at IS NULL`),", "write"},
 	{"pkg/artifacts/sponsor_backfill.go", "WHERE owner_kind = ? AND scope_kind = ? AND sponsor_ref IS NULL AND deleted_at IS NULL AND owner_ref > ?", "read"},
 	{"pkg/artifacts/sponsor_backfill.go", "r, err := s.db.ExecContext(ctx, s.rebind(`UPDATE artifact SET sponsor_ref = ?", "write"},
@@ -71,6 +73,7 @@ var sponsorRefSites = []struct{ file, line, role string }{
 	{"pkg/artifacts/store_transfer.go", "if err := tx.QueryRowContext(ctx, s.rebind(`SELECT scope_kind, scope_ref, owner_kind, owner_ref, \"key\", sponsor_ref, expiry_source", "read"},
 	{"pkg/artifacts/transfer.go", "if sponsor != a.SponsorRef {", "subject"},
 	{"pkg/artifacts/versions.go", "a.SponsorRef = s.sponsorFor(ctx, kind, ref, a.ScopeKind)", "write"},
+	{"pkg/hub/artifacts_review_summary.go", "stewardID := n.SponsorRef", "pass"},
 }
 
 // TestSponsorRefWriteSites pins the single write path of the recorded
