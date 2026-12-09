@@ -176,8 +176,9 @@ func TestAuthz_AgentAssignBaseline_HubScopedDenied(t *testing.T) {
 		ScopeID: tid("some-hub"),
 		Email:   "hub-sa@example.iam.gserviceaccount.com",
 	})
-	require.Empty(t, hubSA.ParentType,
-		"a hub-scoped SA must be parentless for this test to mean anything")
+	require.Equal(t, "system", hubSA.ParentType,
+		"a hub-scoped SA must carry the canonical system parent")
+	require.Empty(t, hubSA.ParentID)
 	require.Empty(t, projectIDForResource(hubSA))
 
 	decision := f.authz.CheckAccess(ctx, f.identity, hubSA, ActionAssign)

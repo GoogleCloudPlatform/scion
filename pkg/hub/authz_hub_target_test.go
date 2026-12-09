@@ -60,7 +60,8 @@ func TestHubScopedResource_ResolvesHubForEveryHubLevelType(t *testing.T) {
 				"a parentless %s must not resolve to the hub scope without the adapter", tc.resourceType)
 
 			assert.True(t, isHubScopedResource(adapted))
-			assert.True(t, isHubScopedResource(Resource{Type: tc.resourceType, ID: tc.id}))
+			assert.False(t, isHubScopedResource(Resource{Type: tc.resourceType, ID: tc.id}),
+				"a parentless %s must not be treated as hub-scoped", tc.resourceType)
 			assert.False(t, isHubScopedResource(Resource{Type: tc.resourceType, ID: tc.id, ParentType: "project", ParentID: "p"}))
 		})
 	}
@@ -100,6 +101,13 @@ func TestHubScopedResource_KernelScopeMatchesParentless(t *testing.T) {
 			for _, action := range actions {
 				parentless := f.srv.authzService.CheckAccess(ctx, user, Resource{Type: tc.resourceType, ID: tc.id}, Action(action))
 				adapted := f.srv.authzService.CheckAccess(ctx, user, hubScopedResource(tc.resourceType, tc.id), Action(action))
+				if tc.resourceType == "gcp_service_account" && action == "assign" &&
+					(name == "hub-admin" || name == "hub-member" || name == "proj-owner") {
+					assert.False(t, parentless.Allowed, "%s: parentless gcp_service_account must not receive hub-member assign", name)
+					assert.True(t, adapted.Allowed, "%s: system-parented gcp_service_account must receive hub-member assign", name)
+					allowed++
+					continue
+				}
 				assert.Equal(t, parentless.Allowed, adapted.Allowed, "%s %s:%s: allowed differs (parentless %q, adapted %q)", name, tc.resourceType, action, parentless.Reason, adapted.Reason)
 				assert.Equal(t, parentless.Reason, adapted.Reason, "%s %s:%s: reason differs", name, tc.resourceType, action)
 				if adapted.Allowed {
@@ -278,33 +286,38 @@ func TestBearerGate_PermissionBoundaryEligibilityAppliesToLegacyCeilings(t *test
 }
 
 // TestHubSARelationshipRule_AcceptsSystemParentShape pins that the
-// hub-member assign rule and the owner rule's hub-scoped exclusion apply to
-// a hub-scoped service account in both shapes: no parent, and an explicit
-// system parent.
+// hub-member assign rule and the owner rule's hub-scoped exclusion apply only
+// to a hub-scoped service account with an explicit system parent, and fail
+// closed for a parentless resource.
 func TestHubSARelationshipRule_AcceptsSystemParentShape(t *testing.T) {
 	f := setupHubScopedAssignTest(t)
 	ctx := context.Background()
 	member := NewAuthenticatedUser(f.member.ID, f.member.Email, f.member.DisplayName, "member", "api")
 
-	parentless := Resource{Type: "gcp_service_account", ID: "sa-hub"}
 	systemParent := hubScopedResource("gcp_service_account", "sa-hub")
-	for name, r := range map[string]Resource{"parentless": parentless, "system parent": systemParent} {
-		t.Run(name, func(t *testing.T) {
-			assert.True(t, isHubScopedServiceAccount(r))
-			decision := f.srv.authzService.CheckAccess(ctx, member, r, ActionAssign)
-			assert.True(t, decision.Allowed, "reason %q", decision.Reason)
-			assert.Equal(t, "relationship grant: hub member hub-scoped assign", decision.Reason)
+	t.Run("system parent", func(t *testing.T) {
+		assert.True(t, isHubScopedServiceAccount(systemParent))
+		decision := f.srv.authzService.CheckAccess(ctx, member, systemParent, ActionAssign)
+		assert.True(t, decision.Allowed, "reason %q", decision.Reason)
+		assert.Equal(t, "relationship grant: hub member hub-scoped assign", decision.Reason)
 
-			owned := r
-			owned.OwnerID = f.member.ID
-			var rules []string
-			for _, c := range f.srv.authzService.RelationshipCandidates(principalContextForIdentity(member), owned, ActionAssign, "gcp_service_account.assign") {
-				rules = append(rules, string(c.Rule()))
-			}
-			assert.NotContains(t, rules, string(RelationshipRuleOwner), "assign on a hub-scoped account is governed by hub membership, not ownership")
-			assert.Contains(t, rules, string(RelationshipRuleHubMemberSAAssign))
-		})
-	}
+		owned := systemParent
+		owned.OwnerID = f.member.ID
+		var rules []string
+		for _, c := range f.srv.authzService.RelationshipCandidates(principalContextForIdentity(member), owned, ActionAssign, "gcp_service_account.assign") {
+			rules = append(rules, string(c.Rule()))
+		}
+		assert.NotContains(t, rules, string(RelationshipRuleOwner), "assign on a hub-scoped account is governed by hub membership, not ownership")
+		assert.Contains(t, rules, string(RelationshipRuleHubMemberSAAssign))
+	})
+
+	parentless := Resource{Type: "gcp_service_account", ID: "sa-hub"}
+	t.Run("parentless fails closed", func(t *testing.T) {
+		assert.False(t, isHubScopedServiceAccount(parentless))
+		decision := f.srv.authzService.CheckAccess(ctx, member, parentless, ActionAssign)
+		assert.False(t, decision.Allowed, "parentless SA must not receive hub-member assign")
+	})
+
 	assert.False(t, isHubScopedServiceAccount(Resource{Type: "gcp_service_account", ID: "sa-p", ParentType: "project", ParentID: f.project.ID}))
 }
 

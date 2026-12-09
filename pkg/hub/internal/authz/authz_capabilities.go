@@ -171,16 +171,19 @@ func GcpServiceAccountResource(sa *store.GCPServiceAccount) authzkernel.Resource
 		ID:      sa.ID,
 		OwnerID: sa.CreatedBy,
 	}
-	// Only project-scoped service accounts get a project ParentType/ParentID
-	// (mirrors HarnessConfigResource). That link — not any SA-specific rule in
-	// the kernel — is what makes the ComputeCapabilities owner/admin
-	// short-circuit below apply to project-scoped accounts alone. For hub- and
-	// user-scoped accounts ScopeID is a hub or user ID, not a project ID:
-	// giving them a project parent would hand the short-circuit to the owner
-	// of whatever project happened to share that ID.
-	if sa.Scope == store.ScopeProject && sa.ScopeID != "" {
-		r.ParentType = "project"
-		r.ParentID = sa.ScopeID
+	// Project-scoped service accounts carry a project parent; hub-scoped
+	// service accounts carry the canonical system parent (matching
+	// HubScopedResource). User-scoped, malformed project-scoped (empty
+	// ScopeID), empty, and unknown scopes stay parentless so hub-scoped
+	// checks fail closed.
+	switch sa.Scope {
+	case store.ScopeProject:
+		if sa.ScopeID != "" {
+			r.ParentType = "project"
+			r.ParentID = sa.ScopeID
+		}
+	case store.ScopeHub:
+		r.ParentType = "system"
 	}
 	return r
 }

@@ -248,9 +248,9 @@ func TestHubScopedAssign_ProjectScopedPolicy_CannotGrantHubScoped(t *testing.T) 
 	sa := mkHubScopedSA(t, f.store, tid("a-stranger"))
 	resource := gcpServiceAccountResource(sa)
 
-	// Verify the resource is parentless (hub-scoped)
-	assert.Empty(t, resource.ParentType,
-		"hub-scoped SA resource must have no parent type")
+	// Verify the resource carries the canonical hub-scoped system parent.
+	assert.Equal(t, "system", resource.ParentType,
+		"hub-scoped SA resource must carry system parent type")
 	assert.Empty(t, resource.ParentID,
 		"hub-scoped SA resource must have no parent ID")
 

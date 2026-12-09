@@ -84,7 +84,8 @@ func TestRelationshipCharacterization_Owner(t *testing.T) {
 	// Hub-scoped service accounts: the owner relationship does not admit
 	// assign; every other same-type permission is admitted.
 	hubSA := gcpServiceAccountResource(&store.GCPServiceAccount{ID: tid("relchar-hub-sa"), CreatedBy: owner.ID(), Scope: store.ScopeHub, ScopeID: "hub"})
-	require.Empty(t, hubSA.ParentType)
+	require.Equal(t, "system", hubSA.ParentType)
+	require.Empty(t, hubSA.ParentID)
 	want := characterizedSet(relationshipAllowKey{"owner", "user", "gcp_service_account"})
 	for _, p := range sameTypeRegistryPermissions("gcp_service_account") {
 		d := decideExplicit(t, authz, owner, hubSA, p)
