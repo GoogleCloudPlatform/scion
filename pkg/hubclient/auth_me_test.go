@@ -74,3 +74,46 @@ func TestAuthMe_DecodesCredentialKindAndScope(t *testing.T) {
 		assert.Empty(t, u.CredentialScope)
 	})
 }
+
+func TestAuthMe_DecodesHubPublicURL(t *testing.T) {
+	t.Run("present", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, http.MethodGet, r.Method)
+			require.Equal(t, "/api/v1/auth/me", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": "u1",
+				"email": "u1@example.com",
+				"displayName": "User One",
+				"role": "member",
+				"hubPublicUrl": "https://public.scion.example.com"
+			}`))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL)
+		require.NoError(t, err)
+		u, err := c.Auth().Me(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "https://public.scion.example.com", u.HubPublicURL)
+	})
+
+	t.Run("absent_older_hub", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id": "u1",
+				"email": "u1@example.com",
+				"displayName": "User One",
+				"role": "member"
+			}`))
+		}))
+		defer srv.Close()
+
+		c, err := New(srv.URL)
+		require.NoError(t, err)
+		u, err := c.Auth().Me(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, u.HubPublicURL)
+	})
+}

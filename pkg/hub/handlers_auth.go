@@ -20,8 +20,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/google/uuid"
 )
 
@@ -67,6 +70,12 @@ type UserResponse struct {
 	// carry secret material, token hashes, or token IDs.
 	CredentialKind  string `json:"credentialKind,omitempty"`
 	CredentialScope string `json:"credentialScope,omitempty"`
+
+	// HubPublicURL is the Hub's user-facing public web URL
+	// (server.hub.public_url / HubEndpoints().Public, trailing slash trimmed),
+	// populated only by handleAuthMe so non-admin CLI callers can build
+	// browser-reachable web links even when connecting via an internal alias.
+	HubPublicURL string `json:"hubPublicUrl,omitempty"`
 }
 
 // AuthTokenRequest is the request body for /api/v1/auth/token.
@@ -832,6 +841,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credKind, credScope := authMeCredentialMeta(r.Context(), identity, token)
+	hubPublicURL := normalizeAuthMePublicURL(s.HubEndpoints().Public)
 	// Check for agent identity first — agent tokens don't implement UserIdentity
 	// but should still be recognized as authenticated callers.
 	if agentIdent := GetAgentIdentityFromContext(r.Context()); agentIdent != nil {
@@ -842,6 +852,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			PrincipalKind:   identity.Type(),
 			CredentialKind:  credKind,
 			CredentialScope: credScope,
+			HubPublicURL:    hubPublicURL,
 		})
 		return
 	}
@@ -869,7 +880,52 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		Preferences:     prefs,
 		CredentialKind:  credKind,
 		CredentialScope: credScope,
+		HubPublicURL:    hubPublicURL,
 	})
+}
+
+// normalizeAuthMePublicURL normalizes raw to a bare http or https origin
+// (scheme://host[:port]) with no userinfo, path, query, or fragment. It
+// returns "" when raw is empty or cannot be normalized to an HTTP(S) origin.
+func normalizeAuthMePublicURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, ok := urlredact.HostAndPath(raw)
+	if !ok || u.Opaque != "" || u.Host == "" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || strings.Contains(host, "%") {
+		return ""
+	}
+	if net.ParseIP(host) == nil {
+		for i := 0; i < len(host); i++ {
+			if !isLowerHostnameByte(host[i]) {
+				return ""
+			}
+		}
+	}
+	authority := host
+	if portStr := u.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return ""
+		}
+		authority = net.JoinHostPort(host, strconv.Itoa(port))
+	} else if strings.Contains(host, ":") {
+		authority = "[" + host + "]"
+	}
+	return scheme + "://" + authority
+}
+
+func isLowerHostnameByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
 }
 
 // authMeCredentialMeta derives the non-secret credential kind and scope for

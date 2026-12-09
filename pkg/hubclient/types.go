@@ -706,6 +706,7 @@ type User struct {
 	PrincipalKind   string           `json:"principalKind,omitempty"`
 	CredentialKind  string           `json:"credentialKind,omitempty"`
 	CredentialScope string           `json:"credentialScope,omitempty"`
+	HubPublicURL    string           `json:"hubPublicUrl,omitempty"`
 	Preferences     *UserPreferences `json:"preferences,omitempty"`
 	Created         time.Time        `json:"created"`
 	LastLogin       time.Time        `json:"lastLogin,omitzero"`

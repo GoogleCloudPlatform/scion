@@ -75,8 +75,14 @@ func TestPublishArtifactSingleFileSendsExpiresIn(t *testing.T) {
 
 	settings := &config.Settings{Hub: &config.HubClientConfig{ProjectID: "proj-1"}}
 	require.NoError(t, publishArtifactCmd(cmd, settings, c, srv.URL, file))
-	require.Len(t, *seen, 1)
-	assert.Equal(t, "720h", (*seen)[0].URL.Query().Get("expires_in"))
+	var publishReqs []*http.Request
+	for _, r := range *seen {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts" {
+			publishReqs = append(publishReqs, r)
+		}
+	}
+	require.Len(t, publishReqs, 1)
+	assert.Equal(t, "720h", publishReqs[0].URL.Query().Get("expires_in"))
 }
 
 func TestPublishBundleSendsExpiresIn(t *testing.T) {
