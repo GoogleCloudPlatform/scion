@@ -1793,15 +1793,27 @@ func TestClassifyConduitAnswer_UnconfirmedAndNotReady(t *testing.T) {
 	})
 
 	t.Run("422 not_ready stops without retry or exec fallback", func(t *testing.T) {
+		diag := &tmuxdeliver.ReadyDiag{
+			Reason: tmuxdeliver.ReadyReasonPaneUnmatched,
+			Detail: "prompt ⏎ ∅",
+		}
 		outcome, err := classifyConduitAnswer(http.StatusUnprocessableEntity, agentcontrol.DeliverResponse{
-			Outcome: agentcontrol.OutcomeNotReady,
-			Stage:   agentcontrol.StageReady,
+			Outcome:   agentcontrol.OutcomeNotReady,
+			Stage:     agentcontrol.StageReady,
+			ReadyDiag: diag,
 		}, nil)
 		if outcome != conduitDone || err == nil {
 			t.Fatalf("got (%v, %v), want (conduitDone, error)", outcome, err)
 		}
 		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
 			t.Fatalf("err = %v, want wrapping ErrHarnessNotReady and ErrAwaitingSession", err)
+		}
+		var notReadyErr *HarnessNotReadyError
+		if !errors.As(err, &notReadyErr) {
+			t.Fatalf("err = %T (%v), want *HarnessNotReadyError via errors.As", err, err)
+		}
+		if notReadyErr.Diag == nil || notReadyErr.Diag.Reason != diag.Reason || notReadyErr.Diag.Detail != diag.Detail {
+			t.Fatalf("ReadyDiag = %+v, want %+v", notReadyErr.Diag, diag)
 		}
 	})
 

@@ -6276,6 +6276,10 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 						f.Code = hubclient.MessageFailureCodeAwaitingSession
 					}
 					f.Reason = "not_ready"
+					var notReadyErr *agent.HarnessNotReadyError
+					if errors.As(deliveryErr, &notReadyErr) && notReadyErr.Diag != nil {
+						f.ReadyDiag = notReadyErr.Diag
+					}
 				default:
 					if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
 						f.Code = hubclient.MessageFailureCodeAwaitingSession
@@ -6311,17 +6315,21 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 			if projID == "" {
 				projID = req.ProjectID
 			}
-			reason := "broker delivery failed: " + err.Error()
-			if errors.Is(err, agent.ErrHarnessNotReady) {
-				reason = "not_ready"
-			}
-			if _, held := s.reportMessageFailureSync(connName, hubclient.MessageFailure{
+			failure := hubclient.MessageFailure{
 				MessageID: req.MessageID,
 				AgentID:   id,
 				ProjectID: projID,
 				Code:      hubclient.MessageFailureCodeAwaitingSession,
-				Reason:    reason,
-			}); held {
+				Reason:    "broker delivery failed: " + err.Error(),
+			}
+			if errors.Is(err, agent.ErrHarnessNotReady) {
+				failure.Reason = "not_ready"
+				var notReadyErr *agent.HarnessNotReadyError
+				if errors.As(err, &notReadyErr) && notReadyErr.Diag != nil {
+					failure.ReadyDiag = notReadyErr.Diag
+				}
+			}
+			if _, held := s.reportMessageFailureSync(connName, failure); held {
 				w.WriteHeader(http.StatusOK)
 				return
 			}

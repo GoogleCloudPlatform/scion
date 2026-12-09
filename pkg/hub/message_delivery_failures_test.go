@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
@@ -1216,5 +1217,192 @@ func TestBufferedFlushFailure_ContainerNotRunning_HoldsAndAutoWakes(t *testing.T
 		assert.Equal(t, store.MessageDispatchFailed, row.DispatchState)
 		require.NotNil(t, row.DispatchFailureReason)
 		assert.Equal(t, "agent container is not running", *row.DispatchFailureReason)
+	})
+}
+
+func TestHandleBrokerMessageFailures_NotReadyDiag(t *testing.T) {
+	t.Run("hold_branch_stores_ready_reason_and_logs_sanitized_detail", func(t *testing.T) {
+		srv, s, _, sender, target, _, _ := deliverySetup(t)
+		ctx := context.Background()
+
+		var logBuf bytes.Buffer
+		origLog := srv.messageLog
+		srv.messageLog = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		t.Cleanup(func() { srv.messageLog = origLog })
+
+		res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "exec not_ready hold"))
+		require.Nil(t, dmErr)
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: res.MessageID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonNotReady,
+			ReadyDiag: &tmuxdeliver.ReadyDiag{
+				Reason: tmuxdeliver.ReadyReasonPaneUnmatched,
+				Detail: "top\x1b[31m\u202e\n>\nbottom",
+			},
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 1, resp.Held)
+		assert.Equal(t, 0, resp.Marked)
+
+		row, err := s.GetMessage(ctx, res.MessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, row.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, row.HoldKind)
+		require.NotNil(t, row.DeliveryOutcome)
+		assert.Equal(t, "not_ready", row.DeliveryOutcome.Outcome)
+		assert.Equal(t, "ready", row.DeliveryOutcome.Stage)
+		assert.Equal(t, tmuxdeliver.ReadyReasonPaneUnmatched, row.DeliveryOutcome.ReadyReason)
+
+		logText := logBuf.String()
+		assert.Contains(t, logText, "ready_reason=pane_unmatched")
+		assert.Contains(t, logText, `ready_detail="top[31m > bottom"`)
+		assert.NotContains(t, logText, "\x1b")
+	})
+
+	t.Run("hold_branch_drops_invalid_ready_reason_without_detail", func(t *testing.T) {
+		srv, s, _, sender, target, _, _ := deliverySetup(t)
+		ctx := context.Background()
+
+		res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "exec invalid diag"))
+		require.Nil(t, dmErr)
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: res.MessageID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonNotReady,
+			ReadyDiag: &tmuxdeliver.ReadyDiag{
+				Reason: "INVALID CODE!",
+			},
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 1, resp.Held)
+
+		row, err := s.GetMessage(ctx, res.MessageID)
+		require.NoError(t, err)
+		require.NotNil(t, row.DeliveryOutcome)
+		assert.Equal(t, "not_ready", row.DeliveryOutcome.Outcome)
+		assert.Empty(t, row.DeliveryOutcome.ReadyReason)
+	})
+
+	t.Run("fail_through_formats_notice_with_reason_and_preserves_stored_base", func(t *testing.T) {
+		srv, s, proj, sender, target, _, disp := deliverySetup(t)
+		ctx := context.Background()
+
+		b := eventbus.NewInProcessEventBus(slog.Default())
+		defer func() { _ = b.Close() }()
+		events := NewChannelEventPublisher()
+		defer events.Close()
+		srv.SetMessageBrokerProxy(NewMessageBrokerProxy(b, s, events, func() AgentDispatcher { return disp }, slog.Default()))
+
+		// A row already in partial cannot be held by HoldMessageAwaitingSession,
+		// so it falls through to FailUndeliveredMessage.
+		msgID := api.NewUUID()
+		require.NoError(t, s.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     proj.ID,
+			Sender:        "agent:" + sender.Slug,
+			SenderID:      sender.ID,
+			Recipient:     "agent:" + target.Slug,
+			RecipientID:   target.ID,
+			Msg:           "exec fail-through with diag",
+			Type:          "instruction",
+			AgentID:       sender.ID,
+			DispatchState: store.MessageDispatchPartial,
+		}))
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: msgID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonNotReady,
+			ReadyDiag: &tmuxdeliver.ReadyDiag{
+				Reason: tmuxdeliver.ReadyReasonPaneUnmatched,
+				Detail: "secret\x1b[31m pane text",
+			},
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 0, resp.Held)
+		assert.Equal(t, 1, resp.Marked)
+
+		// Stored DispatchFailureReason stays the short base string (design §4.6).
+		row, err := s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchFailed, row.DispatchState)
+		require.NotNil(t, row.DispatchFailureReason)
+		assert.Equal(t, "agent harness did not become ready", *row.DispatchFailureReason)
+
+		// Sender notice is enriched with formatNotReadyReason and never leaks pane detail.
+		var notice *dispatchCall
+		for _, c := range disp.getCalls() {
+			if c.Agent.ID == sender.ID {
+				c := c
+				notice = &c
+			}
+		}
+		require.NotNil(t, notice, "sending agent must be notified of fail-through failure")
+		assert.Equal(t, "DELIVERY_FAILED", notice.StructuredMessage.Status)
+		assert.Contains(t, notice.Message, `Message delivery failed to agent "`+target.Slug+`":`)
+		assert.Contains(t, notice.Message, "agent harness did not become ready — harness pane did not match ready prompt [pane_unmatched]")
+		assert.Contains(t, notice.Message, "Inspect with `scion look "+target.Slug+"`.")
+		assert.NotContains(t, notice.Message, "secret")
+		assert.NotContains(t, notice.Message, "\x1b")
+	})
+
+	t.Run("fail_through_without_ready_diag_mixed_version", func(t *testing.T) {
+		srv, s, proj, sender, target, _, disp := deliverySetup(t)
+		ctx := context.Background()
+
+		b := eventbus.NewInProcessEventBus(slog.Default())
+		defer func() { _ = b.Close() }()
+		events := NewChannelEventPublisher()
+		defer events.Close()
+		srv.SetMessageBrokerProxy(NewMessageBrokerProxy(b, s, events, func() AgentDispatcher { return disp }, slog.Default()))
+
+		msgID := api.NewUUID()
+		require.NoError(t, s.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     proj.ID,
+			Sender:        "agent:" + sender.Slug,
+			SenderID:      sender.ID,
+			Recipient:     "agent:" + target.Slug,
+			RecipientID:   target.ID,
+			Msg:           "exec fail-through legacy broker",
+			Type:          "instruction",
+			AgentID:       sender.ID,
+			DispatchState: store.MessageDispatchPartial,
+		}))
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: msgID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonNotReady,
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 0, resp.Held)
+		assert.Equal(t, 1, resp.Marked)
+
+		row, err := s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		require.NotNil(t, row.DispatchFailureReason)
+		assert.Equal(t, "agent harness did not become ready", *row.DispatchFailureReason)
+
+		var notice *dispatchCall
+		for _, c := range disp.getCalls() {
+			if c.Agent.ID == sender.ID {
+				c := c
+				notice = &c
+			}
+		}
+		require.NotNil(t, notice)
+		assert.Contains(t, notice.Message, "agent harness did not become ready. Inspect with `scion look "+target.Slug+"`.")
 	})
 }

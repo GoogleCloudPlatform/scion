@@ -562,6 +562,61 @@ func TestSendMessage_VerifiedOutcomeWiring(t *testing.T) {
 		}
 	})
 
+	t.Run("buffered_not_ready_propagates_ready_diag", func(t *testing.T) {
+		wantDiag := &tmuxdeliver.ReadyDiag{
+			Reason: tmuxdeliver.ReadyReasonPaneUnmatched,
+			Detail: "line1 ⏎ ∅",
+		}
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			if fn := agent.DeliveryFailureHandlerFromContext(ctx); fn != nil {
+				fn(&agent.HarnessNotReadyError{Diag: wantDiag})
+			}
+			return nil
+		})
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "hello", MessageID: "msg-nr-diag-buf", ProjectID: "proj-1"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		reports := waitForReports(t, hubA, 1)
+		if len(reports[0].Failures) != 1 {
+			t.Fatalf("expected 1 failure, got %+v", reports[0].Failures)
+		}
+		f := reports[0].Failures[0]
+		if f.Code != hubclient.MessageFailureCodeAwaitingSession || f.Reason != "not_ready" {
+			t.Fatalf("got Code=%q Reason=%q, want awaiting_session / not_ready", f.Code, f.Reason)
+		}
+		if f.ReadyDiag == nil || f.ReadyDiag.Reason != wantDiag.Reason || f.ReadyDiag.Detail != wantDiag.Detail {
+			t.Fatalf("got ReadyDiag=%+v, want %+v", f.ReadyDiag, wantDiag)
+		}
+	})
+
+	t.Run("interrupt_not_ready_propagates_ready_diag_sync", func(t *testing.T) {
+		wantDiag := &tmuxdeliver.ReadyDiag{
+			Reason: tmuxdeliver.ReadyReasonSettling,
+		}
+		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
+			return &agent.HarnessNotReadyError{Diag: wantDiag}
+		})
+		hubA.messageFailureResp = &hubclient.MessageFailuresResponse{Held: 1}
+
+		w := postBrokerMessage(t, srv, "hub-a", MessageRequest{Message: "urgent", MessageID: "msg-nr-diag-int", ProjectID: "proj-1", Interrupt: true})
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 when hub holds interrupt, got %d: %s", w.Code, w.Body.String())
+		}
+		reports := hubA.getMessageFailureReports()
+		if len(reports) != 1 || len(reports[0].Failures) != 1 {
+			t.Fatalf("expected 1 failure report, got %+v", reports)
+		}
+		f := reports[0].Failures[0]
+		if f.Code != hubclient.MessageFailureCodeAwaitingSession || f.Reason != "not_ready" {
+			t.Fatalf("got Code=%q Reason=%q, want awaiting_session / not_ready", f.Code, f.Reason)
+		}
+		if f.ReadyDiag == nil || f.ReadyDiag.Reason != wantDiag.Reason {
+			t.Fatalf("got ReadyDiag=%+v, want %+v", f.ReadyDiag, wantDiag)
+		}
+	})
+
 	t.Run("buffered_container_not_running_reports_awaiting_session_and_reason", func(t *testing.T) {
 		srv, hubA := newBrokerWithHub(t, func(ctx context.Context, _ bool) error {
 			if fn := agent.DeliveryFailureHandlerFromContext(ctx); fn != nil {

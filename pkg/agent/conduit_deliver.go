@@ -272,7 +272,7 @@ func classifyConduitAnswer(status int, resp agentcontrol.DeliverResponse, err er
 		if resp.Held {
 			return conduitDone, errDeliveryHeldByHub
 		}
-		return conduitDone, &finalDeliveryError{Err: fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+		return conduitDone, &finalDeliveryError{Err: &HarnessNotReadyError{Diag: resp.ReadyDiag}}
 	case status == http.StatusUnprocessableEntity && resp.Outcome == agentcontrol.OutcomeOutOfBounds:
 		// The agent image's own readiness spec is outside the route
 		// bounds; nothing was done. Exec applies the spec in full
