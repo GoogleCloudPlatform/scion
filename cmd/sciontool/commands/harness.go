@@ -192,7 +192,8 @@ func runHarnessProvisionSteps(ctx context.Context, manifestPath string, rec *pro
 	manifest.Outputs.ResolvedAuth = dirs.OutputPath(manifest.Outputs.ResolvedAuth)
 	manifest.Outputs.Status = dirs.OutputPath(manifest.Outputs.Status)
 
-	if err := validateManifestPaths(manifest, bundleRoot, home, dirs.ExtraRoots()...); err != nil {
+	resolved, err := validateAndResolveManifestPaths(manifest, bundleRoot, home, dirs.ExtraRoots()...)
+	if err != nil {
 		return err
 	}
 
@@ -251,14 +252,14 @@ func runHarnessProvisionSteps(ctx context.Context, manifestPath string, rec *pro
 		}
 	}
 
-	// Validate the well-known outputs.
-	if manifest.Outputs.Env != "" && fileExists(manifest.Outputs.Env) {
-		if err := validateJSONFile(manifest.Outputs.Env, 1<<20); err != nil {
+	// Validate the well-known outputs using the resolved paths from validation.
+	if resolved.env != "" && fileExists(resolved.env) {
+		if err := validateJSONFile(resolved.env, 1<<20); err != nil {
 			return fmt.Errorf("invalid env output: %w", err)
 		}
 	}
-	if manifest.Outputs.ResolvedAuth != "" && fileExists(manifest.Outputs.ResolvedAuth) {
-		if err := validateJSONFile(manifest.Outputs.ResolvedAuth, 1<<20); err != nil {
+	if resolved.resolvedAuth != "" && fileExists(resolved.resolvedAuth) {
+		if err := validateJSONFile(resolved.resolvedAuth, 1<<20); err != nil {
 			return fmt.Errorf("invalid resolved-auth output: %w", err)
 		}
 	}
@@ -297,8 +298,14 @@ func resolveManifestHomePaths(m *containerProvisionManifest, home string) {
 		if p == "$HOME" {
 			return home
 		}
-		if len(p) >= 6 && p[:6] == "$HOME/" {
-			return filepath.Join(home, p[6:])
+		if strings.HasPrefix(p, "$HOME/") {
+			rest := p[6:]
+			if hasDotDotComponent(rest) {
+				// Keep raw '..' components intact so validateManifestPaths
+				// rejects them rather than collapsing them via filepath.Join.
+				return strings.TrimRight(home, "/") + "/" + rest
+			}
+			return filepath.Join(home, rest)
 		}
 		return p
 	}
@@ -318,22 +325,39 @@ func resolveManifestHomePaths(m *containerProvisionManifest, home string) {
 	}
 }
 
+// resolvedManifestPaths holds canonical output paths resolved during
+// validateAndResolveManifestPaths without mutating the manifest fields.
+type resolvedManifestPaths struct {
+	env          string
+	resolvedAuth string
+}
+
 // validateManifestPaths verifies that staged manifest paths stay within the
 // allowed roots (the harness bundle dir, the agent home, or configured extra
 // roots), that AgentHome and AgentWorkspace are well-formed absolute paths
 // without ".." components when set, and that provisioner.command[0] has no
 // ".." path component.
 func validateManifestPaths(m *containerProvisionManifest, bundleRoot, home string, extraRoots ...string) error {
+	_, err := validateAndResolveManifestPaths(m, bundleRoot, home, extraRoots...)
+	return err
+}
+
+func validateAndResolveManifestPaths(m *containerProvisionManifest, bundleRoot, home string, extraRoots ...string) (resolvedManifestPaths, error) {
 	allowed := append([]string{bundleRoot, home}, extraRoots...)
-	check := func(label, path string) error {
+	check := func(label, path string) (string, error) {
 		if path == "" {
-			return nil
+			return "", nil
 		}
 		if err := pathcanon.ValidInputPath(path); err != nil {
-			return fmt.Errorf("%s path %q is invalid: %w", label, path, err)
+			return "", fmt.Errorf("%s path %q is invalid: %w", label, path, err)
 		}
 		if !filepath.IsAbs(path) {
-			return fmt.Errorf("%s path %q must be absolute (escapes allowed roots %v)", label, path, allowed)
+			return "", fmt.Errorf("%s path %q must be absolute (escapes allowed roots %v)", label, path, allowed)
+		}
+		// Reject '..' components before pathcanon.Within because pathcanon.Resolve
+		// calls filepath.Abs (lexical clean) before EvalSymlinks.
+		if hasDotDotComponent(path) {
+			return "", fmt.Errorf("%s path %q contains '..' path component (escapes allowed roots %v)", label, path, allowed)
 		}
 		var lastErr error
 		for _, root := range allowed {
@@ -346,13 +370,17 @@ func validateManifestPaths(m *containerProvisionManifest, bundleRoot, home strin
 				continue
 			}
 			if ok {
-				return nil
+				resolved, rerr := pathcanon.Resolve(path)
+				if rerr != nil {
+					return "", fmt.Errorf("%s path %q escapes allowed roots %v: %w", label, filepath.Clean(path), allowed, rerr)
+				}
+				return resolved, nil
 			}
 		}
 		if lastErr != nil {
-			return fmt.Errorf("%s path %q escapes allowed roots %v: %w", label, filepath.Clean(path), allowed, lastErr)
+			return "", fmt.Errorf("%s path %q escapes allowed roots %v: %w", label, filepath.Clean(path), allowed, lastErr)
 		}
-		return fmt.Errorf("%s path %q escapes allowed roots %v", label, filepath.Clean(path), allowed)
+		return "", fmt.Errorf("%s path %q escapes allowed roots %v", label, filepath.Clean(path), allowed)
 	}
 
 	checkHygiene := func(label, path string) error {
@@ -371,40 +399,46 @@ func validateManifestPaths(m *containerProvisionManifest, bundleRoot, home strin
 		return nil
 	}
 
+	var out resolvedManifestPaths
 	if err := checkHygiene("agent_home", m.AgentHome); err != nil {
-		return err
+		return out, err
 	}
 	if err := checkHygiene("agent_workspace", m.AgentWorkspace); err != nil {
-		return err
+		return out, err
 	}
-	if err := check("harness_bundle_dir", m.HarnessBundleDir); err != nil {
-		return err
+	if _, err := check("harness_bundle_dir", m.HarnessBundleDir); err != nil {
+		return out, err
 	}
 	for k, v := range m.Inputs {
-		if err := check("inputs."+k, v); err != nil {
-			return err
+		if _, err := check("inputs."+k, v); err != nil {
+			return out, err
 		}
 	}
-	if err := check("outputs.env", m.Outputs.Env); err != nil {
-		return err
+	var err error
+	if out.env, err = check("outputs.env", m.Outputs.Env); err != nil {
+		return out, err
 	}
-	if err := check("outputs.resolved_auth", m.Outputs.ResolvedAuth); err != nil {
-		return err
+	if out.resolvedAuth, err = check("outputs.resolved_auth", m.Outputs.ResolvedAuth); err != nil {
+		return out, err
 	}
-	if err := check("outputs.status", m.Outputs.Status); err != nil {
-		return err
+	if _, err := check("outputs.status", m.Outputs.Status); err != nil {
+		return out, err
 	}
 
 	// Provisioner command path must be absolute or resolve via PATH; we leave
-	// PATH lookups to exec.Command. Reject ".." path components while allowing
-	// ordinary names that contain ".." (such as "foo..bar").
+	// PATH lookups to exec.Command. Reject invalid paths (such as NUL bytes) and
+	// ".." path components while allowing ordinary names that contain ".."
+	// (such as "foo..bar").
 	prov := m.HarnessConfig.Provisioner
 	if prov != nil && len(prov.Command) > 0 {
+		if err := pathcanon.ValidInputPath(prov.Command[0]); err != nil {
+			return out, fmt.Errorf("provisioner.command[0] %q is invalid: %w", prov.Command[0], err)
+		}
 		if hasDotDotComponent(prov.Command[0]) {
-			return fmt.Errorf("provisioner.command[0] %q contains '..' path component", prov.Command[0])
+			return out, fmt.Errorf("provisioner.command[0] %q contains '..' path component", prov.Command[0])
 		}
 	}
-	return nil
+	return out, nil
 }
 
 // hasDotDotComponent reports whether p contains a ".." path component.

@@ -274,6 +274,28 @@ func TestValidateManifestPaths_SymlinkContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Dangling directory symlink inside outputs pointing to a missing outside dir (rejected).
+	danglingDirLink := filepath.Join(bundleRoot, "outputs", "dangling-dir")
+	if err := os.Symlink(filepath.Join(outside, "missing-dir"), danglingDirLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Relative symlink inside outputs resolving outside allowed roots (rejected).
+	relOutsideLink := filepath.Join(bundleRoot, "outputs", "rel-outside")
+	if err := os.Symlink(filepath.Join("..", "..", "..", "..", "outside"), relOutsideLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink loop inside outputs (rejected).
+	loopA := filepath.Join(bundleRoot, "outputs", "loop-a")
+	loopB := filepath.Join(bundleRoot, "outputs", "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		name       string
 		bundleRoot string
@@ -357,6 +379,36 @@ func TestValidateManifestPaths_SymlinkContainment(t *testing.T) {
 			wantSubstr: "escapes allowed roots",
 		},
 		{
+			name:       "dangling symlink with missing tail is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = filepath.Join(danglingDirLink, "sub", "env.json")
+			},
+			wantErr:    true,
+			wantSubstr: "escapes allowed roots",
+		},
+		{
+			name:       "relative symlink pointing outside is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = filepath.Join(relOutsideLink, "env.json")
+			},
+			wantErr:    true,
+			wantSubstr: "escapes allowed roots",
+		},
+		{
+			name:       "symlink loop under outputs is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = filepath.Join(loopA, "env.json")
+			},
+			wantErr:    true,
+			wantSubstr: "escapes allowed roots",
+		},
+		{
 			name:       "dot-dot component escape is rejected",
 			bundleRoot: bundleRoot,
 			home:       realHome,
@@ -365,6 +417,54 @@ func TestValidateManifestPaths_SymlinkContainment(t *testing.T) {
 			},
 			wantErr:    true,
 			wantSubstr: "escapes allowed roots",
+		},
+		{
+			name:       "symlink followed by dot-dot in output path is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = outsideDirLink + "/../target.json"
+			},
+			wantErr:    true,
+			wantSubstr: "contains '..'",
+		},
+		{
+			name:       "dangling symlink followed by dot-dot in output path is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = danglingDirLink + "/../env.json"
+			},
+			wantErr:    true,
+			wantSubstr: "contains '..'",
+		},
+		{
+			name:       "symlink followed by dot-dot in input path is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Inputs["auth_candidates"] = outsideDirLink + "/../target.json"
+			},
+			wantErr:    true,
+			wantSubstr: "contains '..'",
+		},
+		{
+			name:       "raw dot-dot component in bundle dir is rejected",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.HarnessBundleDir = bundleRoot + "/outputs/.."
+			},
+			wantErr:    true,
+			wantSubstr: "contains '..'",
+		},
+		{
+			name:       "dot-dot substring inside output filename is accepted",
+			bundleRoot: bundleRoot,
+			home:       realHome,
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = filepath.Join(bundleRoot, "outputs", "env..v2.json")
+			},
 		},
 		{
 			name:       "absolute path outside roots is rejected",
@@ -579,6 +679,7 @@ func TestValidateManifestPaths_ProvisionerCommand(t *testing.T) {
 		{name: "middle dot-dot component rejected", cmd0: "/usr/bin/../sbin/tool", wantErr: true},
 		{name: "relative middle dot-dot rejected", cmd0: "a/../b", wantErr: true},
 		{name: "trailing dot-dot component rejected", cmd0: "/home/scion/..", wantErr: true},
+		{name: "NUL byte rejected", cmd0: "/usr/bin/python3\x00", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -857,6 +958,76 @@ func TestResolveManifestHomePaths(t *testing.T) {
 	}
 	if m.Inputs["auth_candidates"] != "/home/scion/.scion/harness/inputs/auth-candidates.json" {
 		t.Errorf("Inputs[auth_candidates] = %q", m.Inputs["auth_candidates"])
+	}
+}
+
+func TestResolveManifestHomePaths_PreservesDotDotForValidation(t *testing.T) {
+	home := t.TempDir()
+	bundle := filepath.Join(home, ".scion", "harness")
+	if err := os.MkdirAll(filepath.Join(bundle, "outputs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		mutate     func(m *containerProvisionManifest)
+		wantErr    bool
+		wantSubstr string
+	}{
+		{
+			name: "agent_home with $HOME dot-dot is rejected",
+			mutate: func(m *containerProvisionManifest) {
+				m.AgentHome = "$HOME/../../etc"
+			},
+			wantErr:    true,
+			wantSubstr: "agent_home",
+		},
+		{
+			name: "agent_workspace with $HOME dot-dot is rejected",
+			mutate: func(m *containerProvisionManifest) {
+				m.AgentWorkspace = "$HOME/../../etc"
+			},
+			wantErr:    true,
+			wantSubstr: "agent_workspace",
+		},
+		{
+			name: "outputs.env with $HOME dot-dot is rejected",
+			mutate: func(m *containerProvisionManifest) {
+				m.Outputs.Env = "$HOME/.scion/harness/outputs/sub/../env.json"
+			},
+			wantErr:    true,
+			wantSubstr: "contains '..'",
+		},
+		{
+			name: "dot-dot substring under $HOME is accepted",
+			mutate: func(m *containerProvisionManifest) {
+				m.AgentWorkspace = "$HOME/work..dir"
+				m.Outputs.Env = "$HOME/.scion/harness/outputs/env..v2.json"
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &containerProvisionManifest{
+				HarnessBundleDir: "$HOME/.scion/harness",
+				AgentHome:        "$HOME",
+				AgentWorkspace:   "/workspace",
+				Inputs:           map[string]string{},
+				Outputs: containerOutputs{
+					Env: "$HOME/.scion/harness/outputs/env.json",
+				},
+			}
+			tt.mutate(m)
+			resolveManifestHomePaths(m, home)
+			err := validateManifestPaths(m, bundle, home)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateManifestPaths() error = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if tt.wantErr && tt.wantSubstr != "" && !strings.Contains(err.Error(), tt.wantSubstr) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tt.wantSubstr)
+			}
+		})
 	}
 }
 
