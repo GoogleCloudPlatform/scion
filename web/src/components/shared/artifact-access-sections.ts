@@ -36,8 +36,9 @@ export interface AccessCapabilities {
 
 /**
  * People and access: "edit" is the full people section (search users and
- * projects, change and remove); "bounded" adds review access and removes
- * any grant (a steward); "remove-only" lists grants with Remove only.
+ * projects, give any level including admin, change and remove); "bounded" is
+ * a steward's people section (give read, review or write, never admin, and
+ * change or remove grants); "remove-only" lists grants with Remove only.
  */
 export type PeopleState = 'edit' | 'bounded' | 'remove-only' | 'hidden';
 

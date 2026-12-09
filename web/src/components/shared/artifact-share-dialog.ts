@@ -144,7 +144,7 @@ export function expiryWarning(linksCutShort: number, grantsRemoved: number): str
   return parts.join(' and ');
 }
 
-/** Pending offer to send a review request right after a Can review grant (ptone/scion#11304). */
+/** Pending offer to send a review request right after a review-capable grant (ptone/scion#11304, ptone/scion#7732). */
 interface ReviewOffer {
   subjectRef: string;
   label: string;
@@ -153,8 +153,22 @@ interface ReviewOffer {
   retryable: boolean;
 }
 
-/** The permissions the home project's grant may have (the API refuses admin). */
+/** Whether a grant permission allows reviewing the artifact (read < review < write < admin). */
+export function allowsReview(permission: GrantPermission): boolean {
+  return permission === 'review' || permission === 'write' || permission === 'admin';
+}
+
+/** The permissions the home project's grant may have (the API refuses admin and review). */
 const HOME_GRANT_PERMISSIONS: readonly GrantPermission[] = ['read', 'write'];
+
+/** Permissions a manager may give a user in Manage access. */
+const MANAGE_USER_PERMISSIONS: readonly GrantPermission[] = ['read', 'review', 'write', 'admin'];
+
+/** Permissions a steward may give a user in Manage access (never admin). */
+const STEWARD_USER_PERMISSIONS: readonly GrantPermission[] = ['read', 'review', 'write'];
+
+/** Permissions a steward may give an agent or another project (never review or admin). */
+const STEWARD_NON_USER_PERMISSIONS: readonly GrantPermission[] = ['read', 'write'];
 
 @customElement('scion-artifact-share-dialog')
 export class ScionArtifactShareDialog extends LitElement {
@@ -206,9 +220,7 @@ export class ScionArtifactShareDialog extends LitElement {
   @state() private saving = false;
   /** Display names by "user:id", "agent:id" or "project:id". */
   @state() private names = new Map<string, string>();
-  /** In review mode: the people given review access since the dialog opened. */
-  @state() private reviewers: string[] = [];
-  /** Post-grant offer to send a review request to the person just given Can review. */
+  /** Post-grant offer to send a review request to the person just given review-capable access. */
   @state() private reviewOffer: ReviewOffer | null = null;
   /** Polite status announcement after a review request completes from the offer. */
   @state() private reviewOfferStatus: string | null = null;
@@ -450,9 +462,28 @@ export class ScionArtifactShareDialog extends LitElement {
     return sectionStates(this.capabilities, { stewardCreateLink: STEWARD_CREATE_LINK });
   }
 
-  /** The add row gives users review access only (a steward: bounded). */
-  private get reviewAdd(): boolean {
-    return this.states.people === 'bounded';
+  /** Whether the caller may grant admin ("Can manage") on this artifact. */
+  private get canGrantAdmin(): boolean {
+    return this.states.people === 'edit';
+  }
+
+  /** Permission choices offered in the Add row for the current caller and picked subject. */
+  private addPermissionOptions(): readonly GrantPermission[] {
+    if (this.mode !== 'manage') return SELECTABLE_PERMISSIONS;
+    if (this.subject?.subjectKind === 'scope') {
+      return this.canGrantAdmin ? SELECTABLE_PERMISSIONS : STEWARD_NON_USER_PERMISSIONS;
+    }
+    return this.canGrantAdmin ? MANAGE_USER_PERMISSIONS : STEWARD_USER_PERMISSIONS;
+  }
+
+  /** Permission choices offered on an existing non-home grant row. */
+  private grantPermissionOptions(g: ArtifactGrant): readonly GrantPermission[] {
+    if (this.mode !== 'manage') return SELECTABLE_PERMISSIONS;
+    const isUser = g.subjectKind === 'principal' && splitPrincipal(g.subjectRef)[0] === 'user';
+    if (isUser) {
+      return this.canGrantAdmin ? MANAGE_USER_PERMISSIONS : STEWARD_USER_PERMISSIONS;
+    }
+    return this.canGrantAdmin ? SELECTABLE_PERMISSIONS : STEWARD_NON_USER_PERMISSIONS;
   }
 
   /** The caller's steward clause: the capabilities' in manage mode, the property otherwise. */
@@ -481,9 +512,8 @@ export class ScionArtifactShareDialog extends LitElement {
     this.query = '';
     this.suggestions = [];
     this.subject = null;
-    this.permission = this.reviewAdd ? 'review' : 'read';
+    this.permission = 'read';
     this.retention = this.artifact?.expiresAt ? 'current' : 'never';
-    this.reviewers = [];
     if (!needsAccessData(this.states)) {
       // Review mode reads no grants or links; drop any a previous Share
       // session left, so neither the search filter nor the page uses them.
@@ -631,8 +661,7 @@ export class ScionArtifactShareDialog extends LitElement {
   private async search(q: string): Promise<void> {
     const gen = ++this.searchGen;
     const users = searchUsers(q);
-    const projects =
-      this.crossProjectSharing && !this.reviewAdd ? searchProjects(q) : Promise.resolve([]);
+    const projects = this.crossProjectSharing ? searchProjects(q) : Promise.resolve([]);
     const [u, p] = await Promise.all([users, projects]);
     if (gen !== this.searchGen) return;
     const taken = new Set(this.grants.map((g) => `${g.subjectKind}:${g.subjectRef}`));
@@ -643,13 +672,12 @@ export class ScionArtifactShareDialog extends LitElement {
     this.subject = s;
     this.query = s.label;
     this.suggestions = [];
+    if (!this.addPermissionOptions().includes(this.permission)) {
+      this.permission = 'read';
+    }
   }
 
   private async add(): Promise<void> {
-    if (this.reviewAdd) {
-      await this.grantReview();
-      return;
-    }
     const a = this.artifact;
     const s = this.subject;
     if (!a || !s || this.adding) return;
@@ -671,29 +699,6 @@ export class ScionArtifactShareDialog extends LitElement {
     }
   }
 
-  /** A steward's Add: a review grant to the picked user, and nothing else. */
-  private async grantReview(): Promise<void> {
-    const a = this.artifact;
-    const s = this.subject;
-    if (!a || !s || this.adding) return;
-    if (s.subjectKind !== 'principal' || splitPrincipal(s.subjectRef)[0] !== 'user') return;
-    this.adding = true;
-    this.error = null;
-    try {
-      await putGrant(a.id, 'principal', s.subjectRef, 'review');
-      this.reviewers = [...this.reviewers.filter((r) => r !== s.label), s.label];
-      this.subject = null;
-      this.query = '';
-      this.maybeOfferReviewRequest(s, 'review');
-      // A steward also sees the grant list: reload it so the new grant shows.
-      void this.load(true);
-    } catch (err) {
-      this.fail(err, 'Could not grant review access');
-    } finally {
-      this.adding = false;
-    }
-  }
-
   private canOfferReviewRequest(
     subjectKind: ArtifactGrant['subjectKind'],
     subjectRef: string,
@@ -701,7 +706,7 @@ export class ScionArtifactShareDialog extends LitElement {
   ): boolean {
     if (!this.canRequestReview) return false;
     if ((this.artifact?.currentSeq ?? 0) <= 0) return false;
-    if (permission !== 'review') return false;
+    if (!allowsReview(permission)) return false;
     if (subjectKind !== 'principal' || splitPrincipal(subjectRef)[0] !== 'user') return false;
     if (this.currentUserId && subjectRef === `user:${this.currentUserId}`) return false;
     return true;
@@ -795,6 +800,16 @@ export class ScionArtifactShareDialog extends LitElement {
     try {
       const updated = await putGrant(a.id, g.subjectKind, g.subjectRef, permission);
       this.grants = this.grants.map((x) => (x.id === g.id ? updated : x));
+      if (this.canOfferReviewRequest(g.subjectKind, g.subjectRef, permission)) {
+        const [kind, ref] = splitPrincipal(g.subjectRef);
+        const label = kind ? this.label(kind, ref) : g.subjectRef;
+        this.maybeOfferReviewRequest(
+          { subjectKind: g.subjectKind, subjectRef: g.subjectRef, label, detail: '' },
+          permission
+        );
+      } else if (g.subjectKind === 'principal' && this.reviewOffer?.subjectRef === g.subjectRef) {
+        this.forgetReviewOffer();
+      }
     } catch (err) {
       this.fail(err, 'Could not change the permission');
       // live() puts the select back to the stored permission.
@@ -1152,9 +1167,14 @@ export class ScionArtifactShareDialog extends LitElement {
                 </ul>`
               : nothing}
           </div>
-          ${this.renderPermissionSelect(this.permission, false, (p) => {
-            this.permission = p;
-          })}
+          ${this.renderPermissionSelect(
+            this.permission,
+            false,
+            (p) => {
+              this.permission = p;
+            },
+            this.addPermissionOptions()
+          )}
           <sl-button
             size="small"
             ?disabled=${!this.subject}
@@ -1171,78 +1191,15 @@ export class ScionArtifactShareDialog extends LitElement {
     `;
   }
 
-  /** The review add row: who was given review access, the people search and Add. */
-  private renderReviewAdd(): TemplateResult {
-    return html`
-      ${this.reviewers.map(
-        (r) =>
-          html`<sl-alert class="granted" variant="success" open>
-            <sl-icon slot="icon" name="check-circle-fill"></sl-icon>
-            <strong>${r}</strong> can now review.
-          </sl-alert>`
-      )}
-      ${this.renderReviewOffer()}
-      <div class="row">
-        <div class="picker grow">
-          <sl-input
-            size="small"
-            placeholder="Search people"
-            aria-label="User"
-            autocomplete="off"
-            .value=${this.query}
-            @sl-input=${(e: Event): void => this.onQuery(e)}
-          ></sl-input>
-          ${this.suggestions.length > 0
-            ? html`<ul class="suggestions" role="listbox">
-                ${this.suggestions.map(
-                  (s) =>
-                    html`<li role="option">
-                      <button type="button" @click=${(): void => this.pick(s)}>
-                        <sl-icon name="person"></sl-icon>
-                        <span>${s.label}</span>
-                        <span class="muted">${s.detail}</span>
-                      </button>
-                    </li>`
-                )}
-              </ul>`
-            : nothing}
-        </div>
-        <span class="muted permission">Permission: ${PERMISSION_LABELS.review}</span>
-        <sl-button
-          size="small"
-          ?disabled=${!this.subject}
-          ?loading=${this.adding}
-          @click=${(): void => void this.add()}
-          >Add</sl-button
-        >
-      </div>
-    `;
-  }
-
   /**
-   * Manage mode's people section (mock v1): the full section for a manager;
-   * review access plus the grant list with Remove for a steward.
+   * Manage mode's people section: managers get all levels including Can manage;
+   * stewards get Can view, Can review and Can edit (never Can manage).
    */
   private renderManagePeople(): TemplateResult | typeof nothing {
     const st = this.states.people;
     if (st === 'hidden') return nothing;
-    if (st === 'edit') return this.renderPeople('People and access');
-    if (st === 'remove-only') return this.renderAccessList('People and access');
-    const others = this.grants.filter((g) => !g.home);
-    return html`
-      <section aria-labelledby="people-heading">
-        <h3 id="people-heading"><sl-icon name="people"></sl-icon>People and access</h3>
-        <p class="hint">
-          You can give review access here and remove anyone's access. To give
-          <em>${PERMISSION_LABELS.read}</em> or <em>${PERMISSION_LABELS.write}</em>, use
-          <code>scion artifact grants</code> for now.
-        </p>
-        ${this.renderReviewAdd()} ${this.grants.map((g) => this.renderGrantReadOnly(g))}
-        ${others.length === 0
-          ? html`<p class="empty">No other people or projects have access.</p>`
-          : nothing}
-      </section>
-    `;
+    if (st === 'edit' || st === 'bounded') return this.renderPeople('People and access');
+    return this.renderAccessList('People and access');
   }
 
   /** Manage mode's note on why a steward may manage access. */
@@ -1448,11 +1405,18 @@ export class ScionArtifactShareDialog extends LitElement {
       </span>
       ${boundedLabel
         ? nothing
-        : g.permission === 'review'
+        : this.mode !== 'manage' && g.permission === 'review'
           ? html`<span class="muted">${PERMISSION_LABELS.review}</span>`
-          : this.renderPermissionSelect(g.permission, !!this.busyId || locked, (p) => {
-              void this.changePermission(g, p);
-            })}
+          : !this.canGrantAdmin && g.permission === 'admin'
+            ? html`<span class="muted permission">${PERMISSION_LABELS.admin}</span>`
+            : this.renderPermissionSelect(
+                g.permission,
+                !!this.busyId || locked,
+                (p) => {
+                  void this.changePermission(g, p);
+                },
+                this.grantPermissionOptions(g)
+              )}
       <sl-button
         size="small"
         variant="text"
@@ -1620,9 +1584,12 @@ export function splitPrincipal(ref: string): ['user' | 'agent' | '', string] {
 
 export async function searchUsers(q: string): Promise<ShareSubject[]> {
   try {
-    const res = await apiFetch(`/api/v1/users?search=${encodeURIComponent(q)}&limit=5`, {
-      suppressAccessDeniedToast: true,
-    });
+    const res = await apiFetch(
+      `/api/v1/users?search=${encodeURIComponent(q)}&limit=5&status=active`,
+      {
+        suppressAccessDeniedToast: true,
+      }
+    );
     if (!res.ok) return [];
     const body = (await res.json()) as {
       users?: Array<{ id: string; email: string; displayName?: string }>;
