@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
@@ -216,7 +217,15 @@ func TestSlowReaderStallsOnlyItsStream(t *testing.T) {
 // stream's data is queued, then issues an RPC: the RPC request must be the
 // next frame written, ahead of every queued data frame.
 func TestControlFramesBypassBulkData(t *testing.T) {
-	s, raw := dialAgainstRaw(t, Config{}, transport.MemoryOptions{Buffer: 0})
+	dataInFlight := make(chan struct{})
+	var markData sync.Once
+	icpt := func(dir Direction, f *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == Outbound && f.GetStreamData() != nil {
+			markData.Do(func() { close(dataInFlight) })
+		}
+		return []*conduitv1.Frame{f}
+	}
+	s, raw := dialAgainstRaw(t, Config{Interceptor: icpt}, transport.MemoryOptions{Buffer: 0})
 	openRes := make(chan Stream, 1)
 	go func() {
 		st, err := s.OpenStream(context.Background(), tcpOpen())
@@ -231,15 +240,48 @@ func TestControlFramesBypassBulkData(t *testing.T) {
 
 	// Queue 1 MiB of data; the unbuffered pipe holds the writer on the first
 	// frame because the raw peer is not reading.
-	go func() { _, _ = st.Write(make([]byte, 1<<20)) }()
-	// Wait until all 16 frames are queued and the writer holds the first.
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := st.Write(make([]byte, 1<<20))
+		writeDone <- err
+	}()
+	// Wait until all 16 frames are queued and the writer has dequeued the
+	// first data frame (and is therefore committed to writing it before the
+	// next scheduler dequeue).
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("stream write: %v", err)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatal("timed out waiting for stream write to queue all frames")
+	}
+	select {
+	case <-dataInFlight:
+	case <-time.After(waitTimeout):
+		t.Fatal("timed out waiting for writer to take first data frame")
+	}
 	const frames = (1 << 20) / MaxDataFrame
-	eventually(t, "writer blocked on a data frame", func() bool {
-		return s.Stats().QueuedDataBytes == (frames-1)*(MaxDataFrame+dataFrameOverhead)
-	})
+	if got, want := s.Stats().QueuedDataBytes, int64(frames-1)*(MaxDataFrame+dataFrameOverhead); got != want {
+		t.Fatalf("QueuedDataBytes = %d, want %d", got, want)
+	}
 
+	rpcQueued := make(chan struct{}, 1)
+	s.onCallQueued = func(string) {
+		select {
+		case rpcQueued <- struct{}{}:
+		default:
+		}
+	}
 	go func() { _, _ = s.Call(context.Background(), &conduitv1.RpcRequest{Method: "POST", Path: "/lifecycle"}) }()
-	eventually(t, "rpc queued", func() bool { return s.Stats().QueuedControlBytes > 0 })
+	select {
+	case <-rpcQueued:
+	case <-time.After(waitTimeout):
+		t.Fatal("timed out waiting for rpc queued")
+	}
+	if got := s.Stats().QueuedControlBytes; got <= 0 {
+		t.Fatalf("QueuedControlBytes = %d, want > 0", got)
+	}
 
 	// The frame already in the writer's hands is data; the very next one must
 	// be the RPC.
