@@ -1501,19 +1501,17 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 	// On agent-to-agent DMs, msg.AgentID holds the sender while msg.RecipientID
 	// holds the recipient; publishing to both ensures the recipient's stream
 	// receives incoming DMs as well as user→agent messages.
-	var agentSubjects [3]string
-	nAgentSubjects := 0
+	agentSubjects := make([]string, 0, 3)
 	addAgentSubject := func(id string) {
 		if id == "" {
 			return
 		}
-		for i := 0; i < nAgentSubjects; i++ {
-			if agentSubjects[i] == id {
+		for _, s := range agentSubjects {
+			if s == id {
 				return
 			}
 		}
-		agentSubjects[nAgentSubjects] = id
-		nAgentSubjects++
+		agentSubjects = append(agentSubjects, id)
 	}
 	if strings.HasPrefix(msg.Sender, "agent:") {
 		addAgentSubject(msg.SenderID)
@@ -1522,8 +1520,8 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 		addAgentSubject(msg.RecipientID)
 	}
 	addAgentSubject(msg.AgentID)
-	for i := 0; i < nAgentSubjects; i++ {
-		p.sink("agent."+agentSubjects[i]+".message", evt)
+	for _, subject := range agentSubjects {
+		p.sink("agent."+subject+".message", evt)
 	}
 	// Fan out to project-scoped chat subject for web-channel native topic
 	// conversations (not direct/DM). This enables shared-space SSE: all project
