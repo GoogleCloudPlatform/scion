@@ -931,6 +931,33 @@
           "type": "string",
           "maxLength": 512,
           "description": "Optional Go RE2 regular expression that the tmux pane capture must match before the harness counts as ready (AND-ed with strategy)."
+        },
+        "pane_diagnostics": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                "description": "Machine-stable reason code emitted when pattern matches on a pane_pattern mismatch."
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Go RE2 regular expression matched against the tmux pane capture."
+              },
+              "clear": {
+                "type": "boolean",
+                "description": "Whether this diagnostic is eligible for automatic whitespace clearing (requires a (?P<clear>...) named group)."
+              }
+            },
+            "required": ["code", "pattern"],
+            "additionalProperties": false
+          },
+          "description": "Optional harness-declared pane diagnostic patterns evaluated in order when pane_pattern does not match."
         }
       },
       "additionalProperties": false

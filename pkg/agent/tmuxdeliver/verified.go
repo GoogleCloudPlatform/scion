@@ -63,13 +63,22 @@ type Result struct {
 	Err error `json:"-"`
 }
 
+// PaneDiagnostic is a harness-declared pane diagnostic pattern evaluated when
+// ReadyPanePattern does not match during readiness checks (design §4.2.1).
+type PaneDiagnostic struct {
+	Code    string
+	Pattern string
+	Clear   bool
+}
+
 // VerifiedSpec carries the resolved readiness and delivery parameters for
 // DeliverVerified. Plain value fields keep tmuxdeliver a leaf package.
 type VerifiedSpec struct {
-	ReadyStrategy    string
-	ReadySettle      time.Duration
-	ReadyTimeout     time.Duration
-	ReadyPanePattern string
+	ReadyStrategy        string
+	ReadySettle          time.Duration
+	ReadyTimeout         time.Duration
+	ReadyPanePattern     string
+	ReadyPaneDiagnostics []PaneDiagnostic
 
 	Disabled         bool
 	SubmitKeys       []string
@@ -498,12 +507,27 @@ func waitReadyInContainer(
 	timeout := spec.ReadyTimeout
 
 	var paneRE *regexp.Regexp
+	var paneDiags []compiledPaneDiag
 	if spec.ReadyPanePattern != "" {
 		re, err := regexp.Compile(spec.ReadyPanePattern)
 		if err != nil {
 			return false, "", ReadyDiag{Reason: ReadyReasonPanePatternInvalid}
 		}
 		paneRE = re
+		for _, d := range spec.ReadyPaneDiagnostics {
+			if d.Code == "" || d.Pattern == "" {
+				continue
+			}
+			dre, err := regexp.Compile(d.Pattern)
+			if err != nil {
+				continue
+			}
+			paneDiags = append(paneDiags, compiledPaneDiag{
+				code:  d.Code,
+				re:    dre,
+				clear: d.Clear,
+			})
+		}
 	}
 
 	// Read init-run file if present to obtain nonce and any image-side spec.
@@ -600,10 +624,7 @@ func waitReadyInContainer(
 				if err != nil {
 					lastDiag = ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}
 				} else {
-					lastDiag = ReadyDiag{
-						Reason: ReadyReasonPaneUnmatched,
-						Detail: FormatReadyDetail(captured),
-					}
+					lastDiag = classifyUnmatchedPane(captured, paneDiags)
 				}
 			} else {
 				lastDiag = ReadyDiag{Reason: ReadyReasonMarkerMissing}
@@ -622,10 +643,7 @@ func waitReadyInContainer(
 				if err != nil {
 					lastDiag = ReadyDiag{Reason: ReadyReasonPaneCaptureFailed}
 				} else {
-					lastDiag = ReadyDiag{
-						Reason: ReadyReasonPaneUnmatched,
-						Detail: FormatReadyDetail(captured),
-					}
+					lastDiag = classifyUnmatchedPane(captured, paneDiags)
 				}
 			} else {
 				lastDiag = ReadyDiag{Reason: ReadyReasonSettling}
@@ -659,6 +677,31 @@ func waitReadyInContainer(
 		if !sleep(ctx, min(pollInterval, rem)) {
 			return false, nonce, lastDiag
 		}
+	}
+}
+
+type compiledPaneDiag struct {
+	code  string
+	re    *regexp.Regexp
+	clear bool
+}
+
+// classifyUnmatchedPane evaluates harness-declared pane diagnostics in declared
+// order after pane_pattern fails to match. The first matching diagnostic wins;
+// otherwise it falls back to ReadyReasonPaneUnmatched. Both carry Detail.
+func classifyUnmatchedPane(captured string, diags []compiledPaneDiag) ReadyDiag {
+	detail := FormatReadyDetail(captured)
+	for _, d := range diags {
+		if d.re.MatchString(captured) {
+			return ReadyDiag{
+				Reason: d.code,
+				Detail: detail,
+			}
+		}
+	}
+	return ReadyDiag{
+		Reason: ReadyReasonPaneUnmatched,
+		Detail: detail,
 	}
 }
 
@@ -839,12 +882,23 @@ func ResolveVerifiedSpec(opts ResolveSpecOptions) (VerifiedSpec, error) {
 
 	var readyStrategy, readyPanePattern string
 	var readySettle, readyTimeout time.Duration
+	var readyPaneDiagnostics []PaneDiagnostic
 	if rawReady := strings.TrimSpace(getenv(state.HarnessReadyEnv)); rawReady != "" {
 		if parsed, err := state.ParseReadySpecEnv(rawReady); err == nil {
 			readyStrategy = parsed.Strategy
 			readySettle = parsed.Settle
 			readyTimeout = parsed.Timeout
 			readyPanePattern = parsed.PanePattern
+			if len(parsed.PaneDiagnostics) > 0 {
+				readyPaneDiagnostics = make([]PaneDiagnostic, len(parsed.PaneDiagnostics))
+				for i, d := range parsed.PaneDiagnostics {
+					readyPaneDiagnostics[i] = PaneDiagnostic{
+						Code:    d.Code,
+						Pattern: d.Pattern,
+						Clear:   d.Clear,
+					}
+				}
+			}
 		}
 	}
 	if readyStrategy == "" && opts.InitRunPath != "" {
@@ -909,18 +963,19 @@ func ResolveVerifiedSpec(opts ResolveSpecOptions) (VerifiedSpec, error) {
 	}
 
 	return VerifiedSpec{
-		ReadyStrategy:    readyStrategy,
-		ReadySettle:      readySettle,
-		ReadyTimeout:     readyTimeout,
-		ReadyPanePattern: readyPanePattern,
-		Disabled:         disabled,
-		SubmitKeys:       submitKeys,
-		ExtraSubmits:     extraSubmits,
-		ExtraSubmitDelay: extraSubmitDelay,
-		InterruptKeys:    opts.InterruptKeys,
-		Verify:           verify,
-		VerifyEvents:     verifyEvents,
-		VerifyTimeout:    verifyTimeout,
-		Retries:          retries,
+		ReadyStrategy:        readyStrategy,
+		ReadySettle:          readySettle,
+		ReadyTimeout:         readyTimeout,
+		ReadyPanePattern:     readyPanePattern,
+		ReadyPaneDiagnostics: readyPaneDiagnostics,
+		Disabled:             disabled,
+		SubmitKeys:           submitKeys,
+		ExtraSubmits:         extraSubmits,
+		ExtraSubmitDelay:     extraSubmitDelay,
+		InterruptKeys:        opts.InterruptKeys,
+		Verify:               verify,
+		VerifyEvents:         verifyEvents,
+		VerifyTimeout:        verifyTimeout,
+		Retries:              retries,
 	}, nil
 }

@@ -16,6 +16,7 @@ package hooks
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -102,7 +103,7 @@ func TestLoadReadySpec_MissingEnvDefaultsDelay(t *testing.T) {
 	} {
 		before := logSize(t)
 		got := LoadReadySpec(func(k string) string { return env[k] })
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: LoadReadySpec = %+v, want %+v", name, got, want)
 		}
 		// The fallback is logged at Info (sign-off D3), naming the variable.
@@ -151,7 +152,7 @@ func TestLoadReadySpec_ValidEnv(t *testing.T) {
 			}
 			return ""
 		})
-		if got != spec {
+		if !reflect.DeepEqual(got, spec) {
 			t.Errorf("LoadReadySpec(%s) = %+v, want %+v", raw, got, spec)
 		}
 	}
@@ -159,7 +160,7 @@ func TestLoadReadySpec_ValidEnv(t *testing.T) {
 	got := LoadReadySpec(func(string) string {
 		return `{"strategy":"hook","settle_ms":2000,"timeout_ms":30000,"pane_regex":"x"}`
 	})
-	if want := (api.ReadySpec{Strategy: "hook", Settle: 2 * time.Second, Timeout: 30 * time.Second}); got != want {
+	if want := (api.ReadySpec{Strategy: "hook", Settle: 2 * time.Second, Timeout: 30 * time.Second}); !reflect.DeepEqual(got, want) {
 		t.Errorf("unknown field: got %+v, want %+v", got, want)
 	}
 }

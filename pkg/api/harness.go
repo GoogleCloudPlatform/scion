@@ -142,6 +142,14 @@ type DeliverySpec struct {
 	Retries int
 }
 
+// PaneDiagnostic is a harness-declared tmux pane diagnostic pattern evaluated
+// when ReadySpec.PanePattern does not match during readiness checks.
+type PaneDiagnostic struct {
+	Code    string `json:"code" yaml:"code" koanf:"code"`
+	Pattern string `json:"pattern" yaml:"pattern" koanf:"pattern"`
+	Clear   bool   `json:"clear,omitempty" yaml:"clear,omitempty" koanf:"clear"`
+}
+
 // ReadySpec is the resolved form of a harness-config ready block: how the
 // harness's readiness for a pasted message is decided. A harness is ready at
 // signal time plus Settle; Timeout is the deadline from launch and applies
@@ -160,4 +168,8 @@ type ReadySpec struct {
 	// PanePattern is an optional Go RE2 regex that the tmux pane capture must
 	// match before the harness counts as ready (AND-ed with Strategy).
 	PanePattern string
+	// PaneDiagnostics are optional harness-declared regex patterns evaluated in
+	// declared order when PanePattern does not match. The first matching entry
+	// supplies the readiness diagnostic reason code.
+	PaneDiagnostics []PaneDiagnostic
 }

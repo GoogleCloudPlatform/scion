@@ -3851,6 +3851,8 @@ const (
 // return them without an import cycle.
 type ReadySpec = api.ReadySpec
 
+type PaneDiagnostic = api.PaneDiagnostic
+
 type DeliverySpec = api.DeliverySpec
 
 // HarnessReadyConfig declares how a harness's readiness for a pasted message
@@ -3868,6 +3870,9 @@ type HarnessReadyConfig struct {
 	// PanePattern is an optional Go RE2 regex that `tmux capture-pane` must
 	// match before the harness counts as ready (AND-ed with Strategy).
 	PanePattern string `json:"pane_pattern,omitempty" yaml:"pane_pattern,omitempty" koanf:"pane_pattern"`
+	// PaneDiagnostics are optional harness-declared regex patterns evaluated
+	// in declared order when PanePattern does not match.
+	PaneDiagnostics []PaneDiagnostic `json:"pane_diagnostics,omitempty" yaml:"pane_diagnostics,omitempty" koanf:"pane_diagnostics"`
 }
 
 // HarnessDeliveryConfig declares how a message is submitted after it is
@@ -3985,9 +3990,19 @@ func (r *HarnessReadyConfig) panePattern() (string, error) {
 	return r.PanePattern, nil
 }
 
+func (r *HarnessReadyConfig) paneDiagnostics() ([]PaneDiagnostic, error) {
+	if len(r.PaneDiagnostics) == 0 {
+		return nil, nil
+	}
+	if err := state.CheckReadyPaneDiagnostics(r.PaneDiagnostics); err != nil {
+		return nil, err
+	}
+	return slices.Clone(r.PaneDiagnostics), nil
+}
+
 // Validate checks the rules the JSON schema cannot express: duration ranges,
-// regex syntax for pane_pattern, and that timeout is not set for the delay
-// strategy. A nil block is valid.
+// regex syntax for pane_pattern and pane_diagnostics, and that timeout is not
+// set for the delay strategy. A nil block is valid.
 func (r *HarnessReadyConfig) Validate() error {
 	if r == nil {
 		return nil
@@ -4003,6 +4018,9 @@ func (r *HarnessReadyConfig) Validate() error {
 		return err
 	}
 	if _, err := r.panePattern(); err != nil {
+		return err
+	}
+	if _, err := r.paneDiagnostics(); err != nil {
 		return err
 	}
 	return nil
@@ -4173,6 +4191,15 @@ func warnResolveFallback(harness string, err error) {
 // never matching the "Signing in..." splash screen).
 const AntigravityReadyPanePattern = `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`
 
+// AntigravityComposerExtraLinesCode and AntigravityComposerExtraLinesPattern
+// identify the Antigravity composer state where leftover blank lines between
+// the horizontal rules prevent AntigravityReadyPanePattern from matching
+// (design §4.2.1, ptone/scion#11423).
+const (
+	AntigravityComposerExtraLinesCode    = "composer_extra_lines"
+	AntigravityComposerExtraLinesPattern = `(?m)^─{10,}\r?\n>(?P<clear>[ \t]*(?:\r?\n[ \t]*)+)\r?\n─{10,}`
+)
+
 // harnessDeliveryDefaults holds built-in per-harness delivery and readiness
 // defaults that live in code rather than bundled config.yaml files so those
 // files stay compatible with the pre-#3698 settings schema
@@ -4182,6 +4209,7 @@ type harnessDeliveryDefaults struct {
 	verify                  string
 	verifyEvents            []string
 	panePattern             string
+	paneDiagnostics         []PaneDiagnostic
 }
 
 var builtinHarnessDeliveryDefaults = map[string]harnessDeliveryDefaults{
@@ -4194,6 +4222,13 @@ var builtinHarnessDeliveryDefaults = map[string]harnessDeliveryDefaults{
 		verify:                  state.DeliveryVerifyHook,
 		verifyEvents:            []string{state.DeliveryVerifyEventModelStart},
 		panePattern:             AntigravityReadyPanePattern,
+		paneDiagnostics: []PaneDiagnostic{
+			{
+				Code:    AntigravityComposerExtraLinesCode,
+				Pattern: AntigravityComposerExtraLinesPattern,
+				Clear:   false,
+			},
+		},
 	},
 }
 
@@ -4208,6 +4243,7 @@ func (e *HarnessConfigEntry) ResolvedReady() ReadySpec {
 	if e.Ready == nil {
 		spec := DefaultReadySpec(ReadyStrategyDelay)
 		spec.PanePattern = def.panePattern
+		spec.PaneDiagnostics = slices.Clone(def.paneDiagnostics)
 		return spec
 	}
 	r := e.Ready
@@ -4235,6 +4271,14 @@ func (e *HarnessConfigEntry) ResolvedReady() ReadySpec {
 		}
 	} else {
 		spec.PanePattern = def.panePattern
+	}
+	if r.PaneDiagnostics != nil {
+		if spec.PaneDiagnostics, err = r.paneDiagnostics(); err != nil {
+			warnResolveFallback(e.Harness, err)
+			spec.PaneDiagnostics = slices.Clone(def.paneDiagnostics)
+		}
+	} else {
+		spec.PaneDiagnostics = slices.Clone(def.paneDiagnostics)
 	}
 	return spec
 }

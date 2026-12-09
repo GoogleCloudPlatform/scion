@@ -91,7 +91,7 @@ func TestResolve_ReadyOrDeliveryOnlyConfigIsDeclarative(t *testing.T) {
 			if got := resolved.Harness.GetInterruptKey(); got != tc.wantInterrupt {
 				t.Errorf("GetInterruptKey() = %q, want %q", got, tc.wantInterrupt)
 			}
-			if got := resolved.Harness.ReadySpec(); got != tc.wantReady {
+			if got := resolved.Harness.ReadySpec(); !reflect.DeepEqual(got, tc.wantReady) {
 				t.Errorf("ReadySpec() = %+v, want %+v", got, tc.wantReady)
 			}
 			if got := resolved.Harness.DeliverySpec(); !reflect.DeepEqual(got, tc.wantDelivery) {

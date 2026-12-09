@@ -49,7 +49,7 @@ func TestMergeHarnessConfigEntries_ReplacesReadyDeliveryBlocks(t *testing.T) {
 			t.Fatalf("Delivery = %+v, want %+v (no field-level merge)", got.Delivery, overlayDelivery)
 		}
 		wantReady := api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second}
-		if r := got.ResolvedReady(); r != wantReady {
+		if r := got.ResolvedReady(); !reflect.DeepEqual(r, wantReady) {
 			t.Fatalf("ResolvedReady() = %+v, want %+v", r, wantReady)
 		}
 		wantDelivery := api.DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 0, ExtraSubmitDelay: 300 * time.Millisecond}
@@ -114,7 +114,7 @@ func TestResolve_ConfigWithoutReadyGetsBundleReady(t *testing.T) {
 			if _, isGeneric := resolved.Harness.(*Generic); isGeneric != tc.generic {
 				t.Fatalf("harness is %T, want plain Generic = %v", resolved.Harness, tc.generic)
 			}
-			if got := resolved.Harness.ReadySpec(); got != tc.want {
+			if got := resolved.Harness.ReadySpec(); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("ReadySpec() = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -144,13 +144,20 @@ func TestResolve_BuiltInNameWithoutDirKeepsBundleReady(t *testing.T) {
 			want = config.DefaultReadySpec(config.ReadyStrategyHook)
 		} else if name == "antigravity" {
 			want.PanePattern = config.AntigravityReadyPanePattern
+			want.PaneDiagnostics = []api.PaneDiagnostic{
+				{
+					Code:    config.AntigravityComposerExtraLinesCode,
+					Pattern: config.AntigravityComposerExtraLinesPattern,
+					Clear:   false,
+				},
+			}
 		}
-		if got := resolved.Harness.ReadySpec(); got != want {
+		if got := resolved.Harness.ReadySpec(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: ReadySpec() = %+v, want %+v", name, got, want)
 		}
 	}
 	// The zero Generic (harness.New for an unknown name) keeps the default.
-	if got := (&Generic{}).ReadySpec(); got != config.DefaultReadySpec(config.ReadyStrategyDelay) {
+	if got := (&Generic{}).ReadySpec(); !reflect.DeepEqual(got, config.DefaultReadySpec(config.ReadyStrategyDelay)) {
 		t.Errorf("zero Generic ReadySpec() = %+v", got)
 	}
 }
@@ -171,8 +178,15 @@ func TestEffectiveConfig_ReadyFromBundleMatchesLegacyTable(t *testing.T) {
 			want = config.DefaultReadySpec(config.ReadyStrategyHook)
 		} else if name == "antigravity" {
 			want.PanePattern = config.AntigravityReadyPanePattern
+			want.PaneDiagnostics = []api.PaneDiagnostic{
+				{
+					Code:    config.AntigravityComposerExtraLinesCode,
+					Pattern: config.AntigravityComposerExtraLinesPattern,
+					Clear:   false,
+				},
+			}
 		}
-		if got := entry.ResolvedReady(); got != want {
+		if got := entry.ResolvedReady(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: ResolvedReady() = %+v, want %+v", name, got, want)
 		}
 	}

@@ -15,6 +15,7 @@
 package state
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -78,7 +79,7 @@ func TestInitRunSpec_RoundTrip(t *testing.T) {
 			t.Fatalf("%+v: ParseInitRunSpec(%q) rejected", spec, content)
 		}
 		want := InitRunSpec{Nonce: "0123abcd", Mode: ReadyModeForStrategy(spec.Strategy), HasSpec: true, Spec: spec}
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("round trip %q: got %+v, want %+v", content, got, want)
 		}
 	}
@@ -137,7 +138,7 @@ func TestParseInitRunSpec_NoLine2(t *testing.T) {
 		for _, in := range []string{FormatInitRun("abcd", mode), strings.TrimSuffix(FormatInitRun("abcd", mode), "\n"), FormatInitRun("abcd", mode) + "\n", FormatInitRun("abcd", mode) + "   \n"} {
 			got, ok := ParseInitRunSpec(in)
 			want := InitRunSpec{Nonce: "abcd", Mode: mode, Spec: DefaultReadySpec(strategy)}
-			if !ok || got != want {
+			if !ok || !reflect.DeepEqual(got, want) {
 				t.Errorf("ParseInitRunSpec(%q) = %+v %v, want %+v", in, got, ok, want)
 			}
 		}
@@ -184,7 +185,7 @@ func TestParseInitRunSpec_UnknownKeysIgnored_BadValuesDefault(t *testing.T) {
 			if !ok {
 				t.Fatalf("ParseInitRunSpec(%q) rejected", tt.in)
 			}
-			if !got.HasSpec || got.Nonce != "ab" || got.Spec != tt.want {
+			if !got.HasSpec || got.Nonce != "ab" || !reflect.DeepEqual(got.Spec, tt.want) {
 				t.Errorf("ParseInitRunSpec(%q) = %+v, want HasSpec and spec %+v", tt.in, got, tt.want)
 			}
 			if err := CheckReadySpec(got.Spec); err != nil {
@@ -195,11 +196,11 @@ func TestParseInitRunSpec_UnknownKeysIgnored_BadValuesDefault(t *testing.T) {
 }
 
 func TestDefaultReadySpec(t *testing.T) {
-	if got, want := DefaultReadySpec(ReadyStrategyHook), (api.ReadySpec{Strategy: "hook", Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}); got != want {
+	if got, want := DefaultReadySpec(ReadyStrategyHook), (api.ReadySpec{Strategy: "hook", Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}); !reflect.DeepEqual(got, want) {
 		t.Errorf("hook = %+v, want %+v", got, want)
 	}
 	for _, s := range []string{ReadyStrategyDelay, "", "pane", "HOOK"} {
-		if got, want := DefaultReadySpec(s), (api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second}); got != want {
+		if got, want := DefaultReadySpec(s), (api.ReadySpec{Strategy: "delay", Settle: 8 * time.Second}); !reflect.DeepEqual(got, want) {
 			t.Errorf("DefaultReadySpec(%q) = %+v, want %+v", s, got, want)
 		}
 	}
@@ -242,18 +243,46 @@ func TestCheckReadySpec(t *testing.T) {
 // TestReadySpecEnv_Golden pins the SCION_HARNESS_READY wire format, which a
 // broker and an image of different versions must agree on.
 func TestReadySpecEnv_Golden(t *testing.T) {
-	for spec, want := range map[api.ReadySpec]string{
-		DefaultReadySpec(ReadyStrategyHook):                                                   `{"strategy":"hook","settle_ms":1500,"timeout_ms":90000}`,
-		DefaultReadySpec(ReadyStrategyDelay):                                                  `{"strategy":"delay","settle_ms":8000,"timeout_ms":0}`,
-		{Strategy: ReadyStrategyHook, Settle: 0, Timeout: 10 * time.Minute}:                   `{"strategy":"hook","settle_ms":0,"timeout_ms":600000}`,
-		{Strategy: ReadyStrategyDelay, Settle: 8 * time.Second, PanePattern: `(?m)^>[^\n]*$`}: `{"strategy":"delay","settle_ms":8000,"timeout_ms":0,"pane_pattern":"(?m)^\u003e[^\\n]*$"}`,
-	} {
-		if got := FormatReadySpecEnv(spec); got != want {
-			t.Errorf("FormatReadySpecEnv(%+v) = %s, want %s", spec, got, want)
+	cases := []struct {
+		spec api.ReadySpec
+		want string
+	}{
+		{
+			spec: DefaultReadySpec(ReadyStrategyHook),
+			want: `{"strategy":"hook","settle_ms":1500,"timeout_ms":90000}`,
+		},
+		{
+			spec: DefaultReadySpec(ReadyStrategyDelay),
+			want: `{"strategy":"delay","settle_ms":8000,"timeout_ms":0}`,
+		},
+		{
+			spec: api.ReadySpec{Strategy: ReadyStrategyHook, Settle: 0, Timeout: 10 * time.Minute},
+			want: `{"strategy":"hook","settle_ms":0,"timeout_ms":600000}`,
+		},
+		{
+			spec: api.ReadySpec{Strategy: ReadyStrategyDelay, Settle: 8 * time.Second, PanePattern: `(?m)^>[^\n]*$`},
+			want: `{"strategy":"delay","settle_ms":8000,"timeout_ms":0,"pane_pattern":"(?m)^\u003e[^\\n]*$"}`,
+		},
+		{
+			spec: api.ReadySpec{
+				Strategy:    ReadyStrategyDelay,
+				Settle:      8 * time.Second,
+				PanePattern: `^>$`,
+				PaneDiagnostics: []api.PaneDiagnostic{
+					{Code: "composer_extra_lines", Pattern: `(?P<clear>\n+)`, Clear: true},
+					{Code: "survey_prompt", Pattern: `feedback`},
+				},
+			},
+			want: `{"strategy":"delay","settle_ms":8000,"timeout_ms":0,"pane_pattern":"^\u003e$","pane_diagnostics":[{"code":"composer_extra_lines","pattern":"(?P\u003cclear\u003e\\n+)","clear":true},{"code":"survey_prompt","pattern":"feedback"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		if got := FormatReadySpecEnv(tc.spec); got != tc.want {
+			t.Errorf("FormatReadySpecEnv(%+v) = %s, want %s", tc.spec, got, tc.want)
 		}
-		got, err := ParseReadySpecEnv(want)
-		if err != nil || got != spec {
-			t.Errorf("ParseReadySpecEnv(%s) = %+v, %v; want %+v", want, got, err, spec)
+		got, err := ParseReadySpecEnv(tc.want)
+		if err != nil || !reflect.DeepEqual(got, tc.spec) {
+			t.Errorf("ParseReadySpecEnv(%s) = %+v, %v; want %+v", tc.want, got, err, tc.spec)
 		}
 	}
 }
@@ -275,14 +304,71 @@ func TestParseReadySpecEnv_Rejects(t *testing.T) {
 		`{"strategy":"delay","settle_ms":9223372036854775807}`,
 		`{"strategy":"delay","settle_ms":"8000"}`,
 		`{"strategy":"delay","settle_ms":8000,"pane_pattern":"[invalid"}`,
+		`{"strategy":"delay","settle_ms":8000,"pane_diagnostics":[{"code":"BAD","pattern":"x"}]}`,
+		`{"strategy":"delay","settle_ms":8000,"pane_diagnostics":[{"code":"ok_code","pattern":"[invalid"}]}`,
+		`{"strategy":"delay","settle_ms":8000,"pane_diagnostics":[{"code":"ok_code","pattern":"x","clear":true}]}`,
 	} {
 		if spec, err := ParseReadySpecEnv(raw); err == nil {
 			t.Errorf("ParseReadySpecEnv(%s) accepted: %+v", raw, spec)
 		}
 	}
-	// Unknown fields are ignored.
-	got, err := ParseReadySpecEnv(`{"strategy":"delay","settle_ms":3000,"timeout_ms":0,"pane_regex":"x"}`)
-	if err != nil || got != (api.ReadySpec{Strategy: ReadyStrategyDelay, Settle: 3 * time.Second}) {
-		t.Errorf("unknown field: got %+v, %v", got, err)
+	// Unknown fields are ignored (both top-level and inside pane_diagnostics).
+	got, err := ParseReadySpecEnv(`{"strategy":"delay","settle_ms":3000,"timeout_ms":0,"pane_regex":"x","pane_diagnostics":[{"code":"d1","pattern":"foo","future_field":123}]}`)
+	want := api.ReadySpec{
+		Strategy: ReadyStrategyDelay,
+		Settle:   3 * time.Second,
+		PaneDiagnostics: []api.PaneDiagnostic{
+			{Code: "d1", Pattern: "foo"},
+		},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("unknown field: got %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestCheckReadySpec_PaneDiagnosticsBounds(t *testing.T) {
+	base := api.ReadySpec{Strategy: ReadyStrategyDelay, Settle: time.Second}
+
+	t.Run("accepts_up_to_4_valid_entries", func(t *testing.T) {
+		spec := base
+		spec.PaneDiagnostics = []api.PaneDiagnostic{
+			{Code: "a", Pattern: "x"},
+			{Code: strings.Repeat("a", 48), Pattern: strings.Repeat("x", MaxReadyPanePatternBytes)},
+			{Code: "clearable_1", Pattern: `(?P<clear>\s+)`, Clear: true},
+			{Code: "d4", Pattern: `foo|bar`, Clear: false},
+		}
+		if err := CheckReadySpec(spec); err != nil {
+			t.Fatalf("CheckReadySpec rejected valid diagnostics: %v", err)
+		}
+	})
+
+	badCases := map[string][]api.PaneDiagnostic{
+		"more_than_4_entries": {
+			{Code: "d1", Pattern: "a"},
+			{Code: "d2", Pattern: "b"},
+			{Code: "d3", Pattern: "c"},
+			{Code: "d4", Pattern: "d"},
+			{Code: "d5", Pattern: "e"},
+		},
+		"empty_code":               {{Code: "", Pattern: "a"}},
+		"uppercase_code":           {{Code: "BadCode", Pattern: "a"}},
+		"leading_digit_code":       {{Code: "1bad", Pattern: "a"}},
+		"hyphen_code":              {{Code: "bad-code", Pattern: "a"}},
+		"code_over_48_bytes":       {{Code: strings.Repeat("a", 49), Pattern: "a"}},
+		"duplicate_codes":          {{Code: "dup", Pattern: "a"}, {Code: "dup", Pattern: "b"}},
+		"empty_pattern":            {{Code: "ok", Pattern: ""}},
+		"pattern_over_max_bytes":   {{Code: "ok", Pattern: strings.Repeat("a", MaxReadyPanePatternBytes+1)}},
+		"invalid_regex":            {{Code: "ok", Pattern: "[unclosed"}},
+		"clear_without_named_grp":  {{Code: "ok", Pattern: `(\s+)`, Clear: true}},
+		"clear_with_wrong_grpname": {{Code: "ok", Pattern: `(?P<other>\s+)`, Clear: true}},
+	}
+	for name, diags := range badCases {
+		t.Run("rejects/"+name, func(t *testing.T) {
+			spec := base
+			spec.PaneDiagnostics = diags
+			if err := CheckReadySpec(spec); err == nil {
+				t.Fatalf("CheckReadySpec(%s) accepted invalid diagnostics: %+v", name, diags)
+			}
+		})
 	}
 }

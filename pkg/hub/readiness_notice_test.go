@@ -92,6 +92,28 @@ func TestFormatNotReadyReason(t *testing.T) {
 		)
 	})
 
+	t.Run("known_harness_diagnostic_codes_render_hints", func(t *testing.T) {
+		gotComposer := formatNotReadyReason(
+			store.MessageHoldFailReasonReadyTimeout,
+			&store.DeliveryOutcome{Outcome: "not_ready", Stage: "ready", ReadyReason: "composer_extra_lines"},
+			"repo-maintenance",
+		)
+		assert.Equal(t,
+			"agent did not become ready — composer has leftover blank lines [composer_extra_lines]. Inspect with `scion look repo-maintenance`.",
+			gotComposer,
+		)
+
+		gotSurvey := formatNotReadyReason(
+			store.MessageHoldFailReasonReadyTimeout,
+			&store.DeliveryOutcome{Outcome: "not_ready", Stage: "ready", ReadyReason: "feedback_survey_prompt"},
+			"pkg-refactor-lead",
+		)
+		assert.Equal(t,
+			"agent did not become ready — interactive feedback survey prompt blocking composer [feedback_survey_prompt]. Inspect with `scion look pkg-refactor-lead`.",
+			gotSurvey,
+		)
+	})
+
 	t.Run("unknown_harness_code_renders_bracketed_without_hint", func(t *testing.T) {
 		got := formatNotReadyReason(
 			store.MessageHoldFailReasonReadyTimeout,
