@@ -31,6 +31,8 @@ scion start <name> \
 
 **Avoid non-ASCII escape sequences in shell strings.** Bash only expands `\x` hex escapes inside `$'...'` quoting — inside double quotes, `\xe2\x80\x94` sends 12 literal characters, not an em-dash. Use plain ASCII punctuation in task prompts and messages.
 
+**Use explicit arrays and capture full output + exit status before filtering.** Agent containers may run `zsh` (which does not word-split unquoted `$var`), so pass argument lists via explicit arrays or `bash` `"$@"` loops. Never pipe state-changing `scion` CLI commands or background/loop scripts directly into `tail` or `grep` without capturing the full output and exit status first — piping hides HTTP errors and non-zero exit codes.
+
 ## Recommended Commands
 
 - **Know Yourself**: `scion whoami` — shows your agent identity, project, template, and configuration. Use `--format json` for structured output.

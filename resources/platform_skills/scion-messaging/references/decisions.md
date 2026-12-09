@@ -366,6 +366,7 @@ adds replaced, withdrawn and dismissed versions, and `-q`/`--search <text>` (2
 to 256 characters) searches the question, key, effective answer label, Other
 text, comment, and dismissal reason. `show <key>` prints every version of a key with its choices,
 withdrawal or dismissal details, and every recorded answer (including any comment). Both take `--json`.
+In agent mode, `scion decisions list` (including `--all`) shows only decisions created by the calling agent, not another agent's pending cards in the same conversation; after ownership transfers, have the prior owner withdraw obsolete pending cards and re-send any still-open decisions from the new owner so responses route to it.
 
 ## A user answers in words instead
 

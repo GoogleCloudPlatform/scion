@@ -181,13 +181,16 @@ scion artifact review-requests scion://artifact/<id>
 scion artifact request-review scion://artifact/<id> --withdraw --user <user-id>
 ```
 
-- `--delegator` resolves your delegating user on the Hub (agent mode only).
+- `--delegator` resolves your delegating user on the Hub (agent mode only). In
+  agent mode, `--user` accepts a user ID (`<id>` or `user:<id>`) only — email
+  lookup is unavailable in agent mode.
 - Reviewers who read the artifact via a role in your project receive a bounded
   review grant (at most 10 bounded grants per artifact) that never confers read
   access on its own.
 - Use `scion artifact review-requests` to inspect open requests and read dismiss
-  notes; when a reviewer dismisses your request, the Hub also delivers a system
-  message with their note.
+  notes (publishers see all open requests; other readers see only requests
+  addressed to themselves); when a reviewer dismisses your request, the Hub also
+  delivers a system message with their note.
 - `--withdraw` withdraws an open request you created and removes its bounded
   grant if no human has edited it.
 
@@ -209,6 +212,9 @@ file and line (`@<seq>` for a specific review, `--format json` for scripts).
 mark accepted, and `--kind publish` the newest version that is not a review.
 Apply or answer the marks, then publish the result with `--version-of`. The
 artifact shows *Review on latest* until an ordinary version is current again.
+On a decision or tracking ledger, review marks may record human decisions or
+routing instructions rather than literal copy edits — inspect the marks before
+applying `--accept` blindly.
 
 ## Send a reference in a message
 
@@ -230,10 +236,20 @@ scion message @reviewer "Design ready for review." --artifact scion://artifact/<
 
 Sharing, grants, deleting and moving are for users (agents can set publish-time
 retention with `--expires-in`, subject to the Hub's limits, but cannot change
-expiry afterwards). In an agent,
-`scion artifact share`, `scion artifact grants` and `scion artifact delete`
-do not exist: they fail with `unknown command "share" for "scion artifact"`
-(or `"grants"`, `"delete"`). That is expected, not an old CLI.
+expiry afterwards). In an agent, `scion artifact share`, `scion artifact grants`,
+`scion artifact delete`, and `scion artifact transfer` fail with
+`command "scion artifact <subcmd>" is not available in agent mode`. That is
+expected, not an old CLI.
+
+- **Ownership transfer (`hub.artifacts_transfer`, human-mode only):** to ask a
+  steward (a project owner, super-admin, or the owning agent's delegating user)
+  to transfer an agent-owned artifact via `--command-request`, propose
+  `scion artifact transfer <ref> --to <agent> --yes` (without `@<seq>`; add
+  `--clear-key` if the target already owns a live artifact with the same key).
+  `--yes` only suppresses the local CLI confirmation prompt when stdin has no
+  TTY — it does not bypass human command-request approval, the approver's
+  interactive `scion login` session, steward authority, live-owner control (if
+  the current owner is live), or target eligibility.
 
 - To make an artifact readable outside your project, ask the user who
   delegated to you, or an owner of your project, to share it.
