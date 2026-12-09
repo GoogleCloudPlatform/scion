@@ -158,11 +158,29 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 
 	// Live read-after-set for ExperimentEnabled(): swap experiment registry after construction.
 	regOff, err := experiments.NewRegistry([]experiments.Experiment{
-		{Name: experiments.Triggers, Layers: []experiments.Layer{experiments.LayerServer}, Default: false},
+		{
+			Name:        experiments.Triggers,
+			Title:       "Triggers",
+			Description: "Test triggers experiment",
+			Issue:       "ptone/scion#11470",
+			Owner:       "@test",
+			ReviewBy:    "2027-01-01",
+			Layers:      []experiments.Layer{experiments.LayerServer},
+			Default:     false,
+		},
 	}, nil)
 	require.NoError(t, err)
 	regOn, err := experiments.NewRegistry([]experiments.Experiment{
-		{Name: experiments.Triggers, Layers: []experiments.Layer{experiments.LayerServer}, Default: true},
+		{
+			Name:        experiments.Triggers,
+			Title:       "Triggers",
+			Description: "Test triggers experiment",
+			Issue:       "ptone/scion#11470",
+			Owner:       "@test",
+			ReviewBy:    "2027-01-01",
+			Layers:      []experiments.Layer{experiments.LayerServer},
+			Default:     true,
+		},
 	}, nil)
 	require.NoError(t, err)
 	srv.setExperimentRegistry(regOff)
@@ -537,7 +555,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 			tc.svc.streamTriggerEventPayload(w, r, "proj-1", &store.TriggerEvent{
 				ID:         "ev-1",
 				ProjectID:  "proj-1",
-				PayloadRef: "projects/proj-1/trigger-events/ev-1.json",
+				PayloadRef: "trigger-events/proj-1/ev-1.json",
 			})
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		})
