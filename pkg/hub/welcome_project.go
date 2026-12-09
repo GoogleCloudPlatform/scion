@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +65,11 @@ const (
 
 	// welcomePreviewTTL is how long a preview_id may be used.
 	welcomePreviewTTL = 30 * time.Minute
+	// welcomeClaimIdleExpiry is how long an unfinished welcome claim (claimed
+	// or previewed) must sit idle before another authorized admin may take it
+	// over. It matches welcomePreviewTTL so a takeover never preempts an
+	// active preview.
+	welcomeClaimIdleExpiry = welcomePreviewTTL
 	// welcomePreviewMax bounds the previews held in memory.
 	welcomePreviewMax = 8
 	// welcomeDetachedTimeout bounds the work that must finish even if the
@@ -142,6 +148,24 @@ func (s *Server) welcomeNow() time.Time {
 		return s.welcome.now()
 	}
 	return time.Now()
+}
+
+// welcomeClock returns the authoritative current time for ledger timestamps
+// and claim-expiry checks. Tests may override it via s.welcome.now; in
+// production it uses the store clock (DB time on Postgres) and fails closed
+// on error rather than falling back to a potentially skewed local clock.
+func (s *Server) welcomeClock(ctx context.Context) (time.Time, error) {
+	if s.welcome.now != nil {
+		return s.welcome.now().UTC(), nil
+	}
+	if s.store == nil {
+		return time.Time{}, errors.New("welcome store unavailable")
+	}
+	now, err := s.store.StoreClock(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return now.UTC(), nil
 }
 
 func welcomePreviewKey(id string) string {
@@ -342,20 +366,42 @@ func (s *Server) handleWelcomePreview(w http.ResponseWriter, r *http.Request) {
 		writeWelcomeDone(w, l)
 		return
 	}
-	if l.exists() && l.doc.OwnerUserID != user.ID() {
-		writeWelcomeNotOwner(w)
-		return
-	}
-
 	// Claim: the project id is chosen once and saved, so a resumed install
 	// creates the same project.
 	projectID := api.NewUUID()
 	if l.exists() && l.doc.ProjectID != "" {
 		projectID = l.doc.ProjectID
 	}
-	if !l.exists() {
+	if l.exists() && l.doc.OwnerUserID != user.ID() {
+		now, err := s.welcomeClock(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "could not read the welcome project clock", nil)
+			return
+		}
+		if !welcomeClaimStale(l.doc, now) {
+			writeWelcomeNotOwner(w)
+			return
+		}
+		prevOwner := l.doc.OwnerUserID
+		claim := welcomeLedgerDoc{
+			State:       welcomeStateClaimed,
+			OwnerUserID: user.ID(),
+			ProjectID:   projectID,
+			Takeovers: append(slices.Clone(l.doc.Takeovers), welcomeTakeover{
+				FromUserID: prevOwner,
+				ToUserID:   user.ID(),
+				At:         now,
+			}),
+		}
+		if err := s.saveWelcomeLedgerAt(ctx, l, claim, now); err != nil {
+			writeWelcomeLedgerError(w, err)
+			return
+		}
+		s.dropWelcomePreviews()
+		slog.Info("welcome project: stale claim taken over", "from_user_id", prevOwner, "to_user_id", user.ID())
+	} else if !l.exists() {
 		claim := welcomeLedgerDoc{State: welcomeStateClaimed, OwnerUserID: user.ID(), ProjectID: projectID}
-		if _, err := s.transitionWelcomeLedger(ctx, claim, ""); err != nil {
+		if _, err := s.transitionWelcomeLedger(ctx, l, claim, ""); err != nil {
 			writeWelcomeLedgerError(w, err)
 			return
 		}
@@ -377,12 +423,12 @@ func (s *Server) handleWelcomePreview(w http.ResponseWriter, r *http.Request) {
 		// The failed preview ends the step, so an earlier preview no longer
 		// installs: forget it and remove its staging dir.
 		s.dropWelcomePreviews()
-		s.failWelcome(ctx, user.ID(), projectID, reason, welcomeStateClaimed, welcomeStatePreviewed)
+		s.failWelcome(ctx, l, user.ID(), projectID, reason, welcomeStateClaimed, welcomeStatePreviewed)
 		writeError(w, http.StatusUnprocessableEntity, errCodeWelcomeFailed, reason, nil)
 		return
 	}
 	doc := welcomeLedgerDoc{State: welcomeStatePreviewed, OwnerUserID: user.ID(), ProjectID: projectID, Manifest: &staged.manifest}
-	if _, err := s.transitionWelcomeLedger(ctx, doc, welcomeStateClaimed, welcomeStatePreviewed); err != nil {
+	if _, err := s.transitionWelcomeLedger(ctx, l, doc, welcomeStateClaimed, welcomeStatePreviewed); err != nil {
 		removeWelcomeStagingDir(staged.dir)
 		writeWelcomeLedgerError(w, err)
 		return
@@ -423,11 +469,12 @@ func writeWelcomeLedgerError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "could not save the welcome project state", nil)
 }
 
-// failWelcome records failed with reason, from one of the given states. It
-// logs the reason only: no local path, no owner address.
-func (s *Server) failWelcome(ctx context.Context, ownerID, projectID, reason string, from ...string) {
+// failWelcome records failed with reason, from one of the given states,
+// CAS-fenced on l's observed revision. It logs the reason only: no local
+// path, no owner address.
+func (s *Server) failWelcome(ctx context.Context, l *welcomeLedger, ownerID, projectID, reason string, from ...string) {
 	doc := welcomeLedgerDoc{State: welcomeStateFailed, Reason: reason, OwnerUserID: ownerID, ProjectID: projectID}
-	if _, err := s.transitionWelcomeLedger(ctx, doc, from...); err != nil {
+	if _, err := s.transitionWelcomeLedger(ctx, l, doc, from...); err != nil {
 		slog.Error("welcome project: could not record the failure", "reason", reason)
 	}
 	slog.Warn("welcome project: failed; it will not be retried", "reason", reason)
@@ -436,7 +483,8 @@ func (s *Server) failWelcome(ctx context.Context, ownerID, projectID, reason str
 // handleWelcomeSkip handles POST /api/v1/system/welcome/skip. It is
 // idempotent: a repeat after skipped answers the same. After any other final
 // state it is refused, and while claimed or previewed only the user who
-// claimed the step may skip it.
+// claimed the step may skip it unless the claim has been idle past
+// welcomeClaimIdleExpiry.
 func (s *Server) handleWelcomeSkip(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, http.MethodPost)
@@ -456,12 +504,6 @@ func (s *Server) handleWelcomeSkip(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "could not read the welcome project state", nil)
 		return
 	}
-	// While claimed or previewed the step belongs to its first user, as for
-	// preview and install.
-	if l.exists() && !welcomeStateFinal(l.doc.State) && l.doc.OwnerUserID != user.ID() {
-		writeWelcomeNotOwner(w)
-		return
-	}
 	if l.exists() && l.doc.State == welcomeStateSkipped {
 		writeJSON(w, http.StatusOK, welcomeStateResponse{State: welcomeStateSkipped})
 		return
@@ -470,12 +512,46 @@ func (s *Server) handleWelcomeSkip(w http.ResponseWriter, r *http.Request) {
 		writeWelcomeDone(w, l)
 		return
 	}
-	doc := welcomeLedgerDoc{State: welcomeStateSkipped, OwnerUserID: user.ID()}
-	if _, err := s.transitionWelcomeLedger(ctx, doc, "", welcomeStateClaimed, welcomeStatePreviewed); err != nil {
-		writeWelcomeLedgerError(w, err)
-		return
+	// While claimed or previewed the step belongs to its owner until the
+	// claim has been idle past welcomeClaimIdleExpiry.
+	var takeovers []welcomeTakeover
+	var now time.Time
+	takingOver := false
+	prevOwner := ""
+	if l.exists() && l.doc.OwnerUserID != user.ID() {
+		now, err = s.welcomeClock(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "could not read the welcome project clock", nil)
+			return
+		}
+		if !welcomeClaimStale(l.doc, now) {
+			writeWelcomeNotOwner(w)
+			return
+		}
+		takingOver = true
+		prevOwner = l.doc.OwnerUserID
+		takeovers = append(slices.Clone(l.doc.Takeovers), welcomeTakeover{
+			FromUserID: prevOwner,
+			ToUserID:   user.ID(),
+			At:         now,
+		})
+	}
+	doc := welcomeLedgerDoc{State: welcomeStateSkipped, OwnerUserID: user.ID(), Takeovers: takeovers}
+	if takingOver {
+		if err := s.saveWelcomeLedgerAt(ctx, l, doc, now); err != nil {
+			writeWelcomeLedgerError(w, err)
+			return
+		}
+	} else {
+		if _, err := s.transitionWelcomeLedger(ctx, l, doc, "", welcomeStateClaimed, welcomeStatePreviewed); err != nil {
+			writeWelcomeLedgerError(w, err)
+			return
+		}
 	}
 	s.dropWelcomePreviews()
+	if takingOver {
+		slog.Info("welcome project: stale claim taken over", "from_user_id", prevOwner, "to_user_id", user.ID())
+	}
 	slog.Info("welcome project: skipped")
 	writeJSON(w, http.StatusOK, welcomeStateResponse{State: welcomeStateSkipped})
 }
@@ -530,7 +606,7 @@ func (s *Server) handleWelcomeInstall(w http.ResponseWriter, r *http.Request) {
 	manifest := p.staged.manifest
 
 	fail := func(reason string, from ...string) {
-		s.failWelcome(ctx, user.ID(), p.projectID, reason, from...)
+		s.failWelcome(ctx, l, user.ID(), p.projectID, reason, from...)
 		writeError(w, http.StatusUnprocessableEntity, errCodeWelcomeFailed, reason, nil)
 	}
 
@@ -562,7 +638,7 @@ func (s *Server) handleWelcomeInstall(w http.ResponseWriter, r *http.Request) {
 
 	created := welcomeLedgerDoc{State: welcomeStateCreated, OwnerUserID: user.ID(), ProjectID: project.ID,
 		ProjectSlug: project.Slug, Manifest: &manifest}
-	if _, err := s.transitionWelcomeLedger(ctx, created, welcomeStatePreviewed); err != nil {
+	if _, err := s.transitionWelcomeLedger(ctx, l, created, welcomeStatePreviewed); err != nil {
 		rollback()
 		writeWelcomeLedgerError(w, err)
 		return
@@ -578,7 +654,7 @@ func (s *Server) handleWelcomeInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	final := created
 	final.State, final.AgentID = state, agentID
-	if _, err := s.transitionWelcomeLedger(ctx, final, welcomeStateCreated); err != nil {
+	if _, err := s.transitionWelcomeLedger(ctx, l, final, welcomeStateCreated); err != nil {
 		writeWelcomeLedgerError(w, err)
 		return
 	}

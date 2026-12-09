@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,9 +46,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
@@ -1499,13 +1503,15 @@ func TestWelcomeArchiveFetcher_OnlyGitHubArchiveHosts(t *testing.T) {
 func TestWelcomeLedger_CASRefusesStaleTransition(t *testing.T) {
 	f := newWelcomeFixture(t)
 	ctx := context.Background()
-	_, err := f.srv.transitionWelcomeLedger(ctx, welcomeLedgerDoc{State: welcomeStateClaimed, OwnerUserID: "u"}, "")
+	l, err := f.srv.loadWelcomeLedger(ctx)
 	require.NoError(t, err)
-	_, err = f.srv.transitionWelcomeLedger(ctx, welcomeLedgerDoc{State: welcomeStateClaimed, OwnerUserID: "v"}, "")
+	l, err = f.srv.transitionWelcomeLedger(ctx, l, welcomeLedgerDoc{State: welcomeStateClaimed, OwnerUserID: "u"}, "")
+	require.NoError(t, err)
+	_, err = f.srv.transitionWelcomeLedger(ctx, &welcomeLedger{}, welcomeLedgerDoc{State: welcomeStateClaimed, OwnerUserID: "v"}, "")
 	require.ErrorIs(t, err, errWelcomeLedgerConflict, "a second claim loses")
 	stale, err := f.srv.loadWelcomeLedger(ctx)
 	require.NoError(t, err)
-	_, err = f.srv.transitionWelcomeLedger(ctx, welcomeLedgerDoc{State: welcomeStateSkipped}, welcomeStateClaimed)
+	_, err = f.srv.transitionWelcomeLedger(ctx, l, welcomeLedgerDoc{State: welcomeStateSkipped}, welcomeStateClaimed)
 	require.NoError(t, err)
 	err = f.srv.saveWelcomeLedger(ctx, stale, welcomeLedgerDoc{State: welcomeStateStarted})
 	require.ErrorIs(t, err, errWelcomeLedgerConflict, "a write from a stale revision loses")
@@ -2125,4 +2131,498 @@ func TestWelcome_SlowCoordinatorCreateAfterWriteTimeout_GetsResponse(t *testing.
 			assert.NoError(t, err, "coordinator agent row must exist")
 		})
 	}
+}
+
+// --- ptone/scion#7580: stale welcome-claim takeover --------------------------
+
+func TestWelcome_StaleClaimTakeover_PreviewBoundaryAndAudit(t *testing.T) {
+	f := newWelcomeFixture(t)
+	ctx := context.Background()
+	pvA := f.preview()
+	origProjectID := f.ledger().ProjectID
+	require.NotEmpty(t, origProjectID)
+
+	adminBID := hubConfigTokenUser(t, f.store, "welcome-takeover-b", store.SystemRoleSuperAdmin)
+	adminB, err := f.store.GetUser(ctx, adminBID)
+	require.NoError(t, err)
+
+	// 1 second before expiry: takeover is refused with 409 and discloses no owner details.
+	f.now = f.now.Add(welcomeClaimIdleExpiry - time.Second)
+	rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), DevUserID, "refusal must not disclose current holder user ID")
+	assert.Empty(t, f.ledger().Takeovers, "refused takeover must not write a takeover record")
+	assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+
+	// At exact expiry (+1s from previous): takeover succeeds and records who/from/when.
+	f.now = f.now.Add(time.Second)
+	takeoverAt := f.now
+	rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var pvB welcomePreviewResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pvB))
+	require.NotEmpty(t, pvB.PreviewID)
+
+	led := f.ledger()
+	assert.Equal(t, welcomeStatePreviewed, led.State)
+	assert.Equal(t, adminBID, led.OwnerUserID)
+	assert.Equal(t, origProjectID, led.ProjectID, "takeover must preserve the claimed project ID")
+	require.Len(t, led.Takeovers, 1)
+	assert.Equal(t, DevUserID, led.Takeovers[0].FromUserID)
+	assert.Equal(t, adminBID, led.Takeovers[0].ToUserID)
+	assert.True(t, led.Takeovers[0].At.Equal(takeoverAt), "takeover timestamp %v != %v", led.Takeovers[0].At, takeoverAt)
+
+	// Previous holder cannot install with their old preview_id and cannot reclaim before expiry.
+	rec = f.install(pvA.PreviewID)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	rec = f.post(welcomePreviewPath, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	// Chained takeover: after admin B also goes stale, admin C takes over and both entries are kept.
+	adminCID := hubConfigTokenUser(t, f.store, "welcome-takeover-c", store.SystemRoleHubAdmin)
+	adminC, err := f.store.GetUser(ctx, adminCID)
+	require.NoError(t, err)
+	f.now = f.now.Add(welcomeClaimIdleExpiry + time.Second)
+	takeover2At := f.now
+	rec = doRequestAsUserLoopback(t, f.srv, adminC, http.MethodPost, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var pvC welcomePreviewResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pvC))
+
+	led = f.ledger()
+	assert.Equal(t, adminCID, led.OwnerUserID)
+	require.Len(t, led.Takeovers, 2)
+	assert.Equal(t, welcomeTakeover{FromUserID: DevUserID, ToUserID: adminBID, At: takeoverAt}, led.Takeovers[0])
+	assert.Equal(t, welcomeTakeover{FromUserID: adminBID, ToUserID: adminCID, At: takeover2At}, led.Takeovers[1])
+
+	// Admin C completes install; the final ledger preserves the full takeover history.
+	rec = doRequestAsUserLoopback(t, f.srv, adminC, http.MethodPost, welcomeInstallPath, welcomeInstallRequest{PreviewID: pvC.PreviewID})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	finalLed := f.ledger()
+	assert.True(t, welcomeStateFinal(finalLed.State), "expected final state, got %s", finalLed.State)
+	assert.Equal(t, origProjectID, finalLed.ProjectID)
+	require.Len(t, finalLed.Takeovers, 2, "takeover history must survive install transitions")
+	assert.Equal(t, adminCID, finalLed.Takeovers[1].ToUserID)
+
+	// Final state can never be taken over, even long after expiry.
+	f.now = f.now.Add(2 * welcomeClaimIdleExpiry)
+	rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
+func TestWelcome_StaleClaimTakeover_CancelledClaimedState(t *testing.T) {
+	f := newWelcomeFixture(t)
+	ctx := context.Background()
+
+	// Admin A cancels mid-preview, leaving the ledger in state "claimed".
+	reqCtx, cancel := context.WithCancel(context.Background())
+	baseResolve := f.srv.welcome.resolveRef
+	f.srv.welcome.resolveRef = func(rctx context.Context, owner, repo, ref string) (string, error) {
+		cancel()
+		return "", rctx.Err()
+	}
+	rec := wpServeWithContext(f, reqCtx, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	f.srv.welcome.resolveRef = baseResolve
+
+	led := f.ledger()
+	require.Equal(t, welcomeStateClaimed, led.State)
+	origProjectID := led.ProjectID
+
+	adminBID := hubConfigTokenUser(t, f.store, "welcome-claimed-takeover", store.SystemRoleSuperAdmin)
+	adminB, err := f.store.GetUser(ctx, adminBID)
+	require.NoError(t, err)
+
+	// 1 second before expiry: conflict.
+	f.now = f.now.Add(welcomeClaimIdleExpiry - time.Second)
+	rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, welcomeStateClaimed, f.ledger().State)
+	assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+
+	// 1 second after expiry: takeover succeeds.
+	f.now = f.now.Add(2 * time.Second)
+	takeoverAt := f.now
+	rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	led = f.ledger()
+	assert.Equal(t, welcomeStatePreviewed, led.State)
+	assert.Equal(t, adminBID, led.OwnerUserID)
+	assert.Equal(t, origProjectID, led.ProjectID)
+	require.Len(t, led.Takeovers, 1)
+	assert.Equal(t, welcomeTakeover{FromUserID: DevUserID, ToUserID: adminBID, At: takeoverAt}, led.Takeovers[0])
+}
+
+func TestWelcome_StaleClaimTakeover_SkipBoundaryAndAudit(t *testing.T) {
+	f := newWelcomeFixture(t)
+	ctx := context.Background()
+	f.preview()
+
+	adminBID := hubConfigTokenUser(t, f.store, "welcome-skip-takeover", store.SystemRoleSuperAdmin)
+	adminB, err := f.store.GetUser(ctx, adminBID)
+	require.NoError(t, err)
+
+	// 1 second before expiry: another admin cannot skip.
+	f.now = f.now.Add(welcomeClaimIdleExpiry - time.Second)
+	rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomeSkipPath, nil)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, welcomeStatePreviewed, f.ledger().State)
+	assert.Empty(t, f.ledger().Takeovers)
+
+	// After expiry: another admin can take over and skip; previews are dropped and takeover is recorded.
+	f.now = f.now.Add(2 * time.Second)
+	takeoverAt := f.now
+	rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomeSkipPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, welcomeStateSkipped, decodeWelcomeState(t, rec).State)
+	assert.Empty(t, f.srv.welcome.previews, "skip takeover must drop stale previews")
+
+	led := f.ledger()
+	assert.Equal(t, welcomeStateSkipped, led.State)
+	assert.Equal(t, adminBID, led.OwnerUserID)
+	require.Len(t, led.Takeovers, 1)
+	assert.Equal(t, welcomeTakeover{FromUserID: DevUserID, ToUserID: adminBID, At: takeoverAt}, led.Takeovers[0])
+
+	// After skipped (final), preview is refused even far past expiry.
+	f.now = f.now.Add(2 * welcomeClaimIdleExpiry)
+	rec = f.post(welcomePreviewPath, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
+func TestWelcome_StaleClaimTakeover_AuthorizationMatrix(t *testing.T) {
+	f := newWelcomeFixture(t)
+	ctx := context.Background()
+	f.preview()
+
+	// Advance well past idle expiry.
+	f.now = f.now.Add(welcomeClaimIdleExpiry + time.Minute)
+
+	// 1. Unauthenticated caller -> 401.
+	for _, path := range []string{welcomePreviewPath, welcomeSkipPath} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.RemoteAddr = "127.0.0.1:41000"
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "unauthenticated %s", path)
+	}
+
+	// 2. Non-admin roles (hub-viewer, hub-member) -> 403.
+	for _, tc := range []struct {
+		name string
+		role string
+	}{
+		{"viewer", store.SystemRoleHubViewer},
+		{"member", store.SystemRoleHubMember},
+	} {
+		uid := tid("welcome-noauth-" + tc.name)
+		createTestUserWithRole(t, f.store, uid, uid+"@test.com", "member", tc.role)
+		u, err := f.store.GetUser(ctx, uid)
+		require.NoError(t, err)
+		for _, path := range []string{welcomePreviewPath, welcomeSkipPath} {
+			rec := doRequestAsUserLoopback(t, f.srv, u, http.MethodPost, path, nil)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "%s on %s: %s", tc.name, path, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), DevUserID)
+		}
+	}
+
+	// 3. System role with hub.config.read ONLY (missing hub.config.update) -> 403.
+	readOnlyRoleID := tid("welcome-readonly-role")
+	_, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          readOnlyRoleID,
+		Name:        "welcome-config-reader",
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: []string{"hub.config.read"},
+	})
+	require.NoError(t, err)
+	readerUID := tid("welcome-config-reader-user")
+	createTestUserWithRole(t, f.store, readerUID, readerUID+"@test.com", "member", store.SystemRoleHubViewer)
+	_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("welcome-readonly-rb"),
+		RoleDefinitionID: readOnlyRoleID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      readerUID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+	readerUser, err := f.store.GetUser(ctx, readerUID)
+	require.NoError(t, err)
+	for _, path := range []string{welcomePreviewPath, welcomeSkipPath} {
+		rec := doRequestAsUserLoopback(t, f.srv, readerUser, http.MethodPost, path, nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "config-reader on %s: %s", path, rec.Body.String())
+	}
+
+	// Ledger must be completely untouched after all unauthorized attempts.
+	assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+	assert.Empty(t, f.ledger().Takeovers)
+
+	// 4. Authorized hub-admin (holds hub.config.update) -> 200 takeover succeeds.
+	hubAdminID := hubConfigTokenUser(t, f.store, "welcome-auth-hub-admin", store.SystemRoleHubAdmin)
+	hubAdmin, err := f.store.GetUser(ctx, hubAdminID)
+	require.NoError(t, err)
+	rec := doRequestAsUserLoopback(t, f.srv, hubAdmin, http.MethodPost, welcomePreviewPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, hubAdminID, f.ledger().OwnerUserID)
+	require.Len(t, f.ledger().Takeovers, 1)
+	assert.Equal(t, DevUserID, f.ledger().Takeovers[0].FromUserID)
+	assert.Equal(t, hubAdminID, f.ledger().Takeovers[0].ToUserID)
+}
+
+func TestWelcome_StaleClaimTakeover_SelfRefreshIsNotATakeover(t *testing.T) {
+	f := newWelcomeFixture(t)
+	ctx := context.Background()
+	f.preview()
+
+	// Owner returns after idle expiry and previews again: refreshes timer, no takeover recorded.
+	f.now = f.now.Add(welcomeClaimIdleExpiry + time.Minute)
+	refreshedAt := f.now
+	f.preview()
+
+	led := f.ledger()
+	assert.Equal(t, DevUserID, led.OwnerUserID)
+	assert.True(t, led.UpdatedAt.Equal(refreshedAt))
+	assert.Empty(t, led.Takeovers, "self-refresh must not record a takeover")
+
+	// Another admin 1 second later is blocked because the owner's refresh reset the idle timer.
+	adminBID := hubConfigTokenUser(t, f.store, "welcome-after-refresh", store.SystemRoleSuperAdmin)
+	adminB, err := f.store.GetUser(ctx, adminBID)
+	require.NoError(t, err)
+	f.now = f.now.Add(time.Second)
+	rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+}
+
+func TestWelcome_StaleClaimTakeover_ClockAndFailClosed(t *testing.T) {
+	t.Run("zero UpdatedAt fails closed", func(t *testing.T) {
+		f := newWelcomeFixture(t)
+		ctx := context.Background()
+		raw, err := json.Marshal(welcomeLedgerDoc{
+			SchemaVersion: welcomeLedgerSchemaVersion,
+			State:         welcomeStateClaimed,
+			OwnerUserID:   DevUserID,
+			ProjectID:     api.NewUUID(),
+		})
+		require.NoError(t, err)
+		_, err = f.store.UpsertHubSetting(ctx, welcomeLedgerSection, raw, welcomeLedgerUpdatedBy, 0, "seeded")
+		require.NoError(t, err)
+
+		adminBID := hubConfigTokenUser(t, f.store, "welcome-zero-ts", store.SystemRoleSuperAdmin)
+		adminB, err := f.store.GetUser(ctx, adminBID)
+		require.NoError(t, err)
+		rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+		assert.Equal(t, http.StatusConflict, rec.Code, "zero UpdatedAt must fail closed: %s", rec.Body.String())
+		assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+	})
+
+	t.Run("StoreClock error fails closed and skewed StoreClock governs expiry", func(t *testing.T) {
+		var clockMu sync.Mutex
+		clockNow := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+		var clockErr error
+
+		var fault *storeFaultSwitch
+		f := newWelcomeFixture(t, func(srv *Server) {
+			_, fault = installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: sw,
+					OnStoreClock: func(ctx context.Context) (time.Time, error) {
+						clockMu.Lock()
+						defer clockMu.Unlock()
+						if clockErr != nil {
+							return time.Time{}, clockErr
+						}
+						return clockNow, nil
+					},
+				}
+			})
+		})
+		f.srv.welcome.now = nil // exercise production StoreClock path
+		fault.Arm()
+
+		f.preview()
+		adminBID := hubConfigTokenUser(t, f.store, "welcome-storeclock", store.SystemRoleSuperAdmin)
+		adminB, err := f.store.GetUser(context.Background(), adminBID)
+		require.NoError(t, err)
+
+		// StoreClock error -> 500 fail closed, no takeover.
+		clockMu.Lock()
+		clockErr = errors.New("db clock unavailable")
+		clockMu.Unlock()
+		rec := doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		assert.Equal(t, DevUserID, f.ledger().OwnerUserID)
+		assert.Empty(t, f.ledger().Takeovers)
+
+		// Advance skewed StoreClock past expiry -> takeover succeeds and records StoreClock time.
+		clockMu.Lock()
+		clockErr = nil
+		clockNow = clockNow.Add(welcomeClaimIdleExpiry + 5*time.Second)
+		expectedAt := clockNow
+		clockMu.Unlock()
+
+		rec = doRequestAsUserLoopback(t, f.srv, adminB, http.MethodPost, welcomePreviewPath, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		led := f.ledger()
+		assert.Equal(t, adminBID, led.OwnerUserID)
+		require.Len(t, led.Takeovers, 1)
+		assert.True(t, led.Takeovers[0].At.Equal(expectedAt), "got %v want %v", led.Takeovers[0].At, expectedAt)
+	})
+}
+
+// TestWelcome_StaleClaimTakeover_ConcurrentRace_Postgres exercises locked-row
+// CAS takeover races against an enttest-backed store (SQLite by default; real
+// Postgres READ COMMITTED under -tags integration with SCION_TEST_POSTGRES_URL).
+func TestWelcome_StaleClaimTakeover_ConcurrentRace_Postgres(t *testing.T) {
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+	ctx := context.Background()
+	resetLedger := func(t *testing.T) {
+		t.Helper()
+		err := cs.DeleteHubSetting(ctx, welcomeLedgerSection)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			require.NoError(t, err)
+		}
+	}
+
+	t.Run("original holder refresh racing stale takeover loses to CAS", func(t *testing.T) {
+		resetLedger(t)
+		t0 := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+		srvA := &Server{store: cs}
+		srvA.welcome.now = func() time.Time { return t0 }
+		srvB := &Server{store: cs}
+		srvB.welcome.now = func() time.Time { return t0.Add(welcomeClaimIdleExpiry + time.Second) }
+
+		// Admin A claims at t0.
+		lA, err := srvA.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		_, err = srvA.transitionWelcomeLedger(ctx, lA, welcomeLedgerDoc{
+			State: welcomeStateClaimed, OwnerUserID: "admin-a", ProjectID: "proj-1",
+		}, "")
+		require.NoError(t, err)
+
+		// Admin B loads the stale ledger at rev=1, then Admin A refreshes (rev=1->2)
+		// before Admin B's takeover CAS write executes.
+		lB, err := srvB.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		require.True(t, welcomeClaimStale(lB.doc, srvB.welcomeNow()))
+
+		srvA.welcome.now = func() time.Time { return t0.Add(welcomeClaimIdleExpiry + time.Second) }
+		_, err = srvA.transitionWelcomeLedger(ctx, lA, welcomeLedgerDoc{
+			State: welcomeStatePreviewed, OwnerUserID: "admin-a", ProjectID: "proj-1",
+		}, welcomeStateClaimed)
+		require.NoError(t, err)
+
+		// Admin B's CAS takeover at stale rev=1 MUST fail with errWelcomeLedgerConflict.
+		nowB := srvB.welcomeNow()
+		err = srvB.saveWelcomeLedgerAt(ctx, lB, welcomeLedgerDoc{
+			State:       welcomeStateClaimed,
+			OwnerUserID: "admin-b",
+			ProjectID:   "proj-1",
+			Takeovers:   []welcomeTakeover{{FromUserID: "admin-a", ToUserID: "admin-b", At: nowB}},
+		}, nowB)
+		require.ErrorIs(t, err, errWelcomeLedgerConflict)
+
+		final, err := srvA.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "admin-a", final.doc.OwnerUserID)
+		assert.Equal(t, welcomeStatePreviewed, final.doc.State)
+		assert.Empty(t, final.doc.Takeovers)
+	})
+
+	t.Run("two admins racing stale takeover yield exactly one winner", func(t *testing.T) {
+		resetLedger(t)
+		t0 := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+		t1 := t0.Add(welcomeClaimIdleExpiry + time.Second)
+
+		seedSrv := &Server{store: cs}
+		seedSrv.welcome.now = func() time.Time { return t0 }
+		l0, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		_, err = seedSrv.transitionWelcomeLedger(ctx, l0, welcomeLedgerDoc{
+			State: welcomeStateClaimed, OwnerUserID: "admin-a", ProjectID: "proj-2",
+		}, "")
+		require.NoError(t, err)
+
+		// Both B and C load the stale rev=1 row concurrently before racing CAS.
+		lB, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		lC, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+
+		var wins, conflicts atomic.Int32
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		race := func(uid string, l *welcomeLedger) {
+			defer wg.Done()
+			srv := &Server{store: cs}
+			srv.welcome.now = func() time.Time { return t1 }
+			<-start
+			err := srv.saveWelcomeLedgerAt(ctx, l, welcomeLedgerDoc{
+				State:       welcomeStateClaimed,
+				OwnerUserID: uid,
+				ProjectID:   "proj-2",
+				Takeovers:   []welcomeTakeover{{FromUserID: "admin-a", ToUserID: uid, At: t1}},
+			}, t1)
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case errors.Is(err, errWelcomeLedgerConflict):
+				conflicts.Add(1)
+			default:
+				t.Errorf("unexpected error for %s: %v", uid, err)
+			}
+		}
+		wg.Add(2)
+		go race("admin-b", lB)
+		go race("admin-c", lC)
+		close(start)
+		wg.Wait()
+
+		assert.Equal(t, int32(1), wins.Load(), "exactly one racing admin must win")
+		assert.Equal(t, int32(1), conflicts.Load(), "the losing admin must get conflict")
+
+		final, err := seedSrv.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		assert.Contains(t, []string{"admin-b", "admin-c"}, final.doc.OwnerUserID)
+		require.Len(t, final.doc.Takeovers, 1)
+		assert.Equal(t, "admin-a", final.doc.Takeovers[0].FromUserID)
+		assert.Equal(t, final.doc.OwnerUserID, final.doc.Takeovers[0].ToUserID)
+	})
+
+	t.Run("displaced owner failing preview cannot clobber new owner", func(t *testing.T) {
+		resetLedger(t)
+		t0 := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+		t1 := t0.Add(welcomeClaimIdleExpiry + time.Second)
+
+		srvA := &Server{store: cs}
+		srvA.welcome.now = func() time.Time { return t0 }
+		lA, err := srvA.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		_, err = srvA.transitionWelcomeLedger(ctx, lA, welcomeLedgerDoc{
+			State: welcomeStateClaimed, OwnerUserID: "admin-a", ProjectID: "proj-3",
+		}, "")
+		require.NoError(t, err)
+
+		// Admin B takes over after expiry (rev=1->2).
+		srvB := &Server{store: cs}
+		srvB.welcome.now = func() time.Time { return t1 }
+		lB, err := srvB.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		require.NoError(t, srvB.saveWelcomeLedgerAt(ctx, lB, welcomeLedgerDoc{
+			State:       welcomeStateClaimed,
+			OwnerUserID: "admin-b",
+			ProjectID:   "proj-3",
+			Takeovers:   []welcomeTakeover{{FromUserID: "admin-a", ToUserID: "admin-b", At: t1}},
+		}, t1))
+
+		// Displaced Admin A's failWelcome using stale lA (rev=1) must NOT overwrite Admin B's claim.
+		srvA.failWelcome(ctx, lA, "admin-a", "proj-3", "fetch failed", welcomeStateClaimed, welcomeStatePreviewed)
+
+		final, err := srvB.loadWelcomeLedger(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, welcomeStateClaimed, final.doc.State, "displaced owner must not mark new owner's claim failed")
+		assert.Equal(t, "admin-b", final.doc.OwnerUserID)
+		require.Len(t, final.doc.Takeovers, 1)
+	})
 }

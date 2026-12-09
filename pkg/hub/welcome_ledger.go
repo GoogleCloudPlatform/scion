@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -70,6 +71,14 @@ type welcomeManifest struct {
 	SkippedEntries int `json:"skipped_entries"`
 }
 
+// welcomeTakeover records one takeover of a stale welcome claim: who held the
+// claim before, who took it over, and when the takeover occurred.
+type welcomeTakeover struct {
+	FromUserID string    `json:"from_user_id"`
+	ToUserID   string    `json:"to_user_id"`
+	At         time.Time `json:"at"`
+}
+
 // welcomeLedgerDoc is the JSON value stored in the hub_settings row.
 type welcomeLedgerDoc struct {
 	SchemaVersion int    `json:"schema_version"`
@@ -79,10 +88,11 @@ type welcomeLedgerDoc struct {
 	ProjectID     string `json:"project_id,omitempty"`
 	// ProjectSlug is the slug the project was actually created with (the
 	// next free one when "welcome" is taken).
-	ProjectSlug string           `json:"project_slug,omitempty"`
-	AgentID     string           `json:"agent_id,omitempty"`
-	Manifest    *welcomeManifest `json:"manifest,omitempty"`
-	UpdatedAt   time.Time        `json:"updated_at"`
+	ProjectSlug string            `json:"project_slug,omitempty"`
+	AgentID     string            `json:"agent_id,omitempty"`
+	Manifest    *welcomeManifest  `json:"manifest,omitempty"`
+	Takeovers   []welcomeTakeover `json:"takeovers,omitempty"`
+	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
 // welcomeLedger is a loaded ledger row: its document and the revision the
@@ -105,6 +115,19 @@ func welcomeStateFinal(state string) bool {
 		return true
 	}
 	return false
+}
+
+// welcomeClaimStale reports whether doc holds a non-final welcome claim that
+// has been idle for at least welcomeClaimIdleExpiry as of now. A zero now or
+// zero UpdatedAt fails closed (returns false).
+func welcomeClaimStale(doc welcomeLedgerDoc, now time.Time) bool {
+	if now.IsZero() || doc.UpdatedAt.IsZero() {
+		return false
+	}
+	if doc.State != welcomeStateClaimed && doc.State != welcomeStatePreviewed {
+		return false
+	}
+	return !now.Before(doc.UpdatedAt.Add(welcomeClaimIdleExpiry))
 }
 
 // errWelcomeLedgerConflict reports that another writer changed the ledger
@@ -136,8 +159,22 @@ func (s *Server) loadWelcomeLedger(ctx context.Context) (*welcomeLedger, error) 
 // re-decides (a state change is never blindly re-applied). On success l
 // holds the written document and its new revision.
 func (s *Server) saveWelcomeLedger(ctx context.Context, l *welcomeLedger, doc welcomeLedgerDoc) error {
+	now, err := s.welcomeClock(ctx)
+	if err != nil {
+		return fmt.Errorf("clock %s: %w", welcomeLedgerSection, err)
+	}
+	return s.saveWelcomeLedgerAt(ctx, l, doc, now)
+}
+
+func (s *Server) saveWelcomeLedgerAt(ctx context.Context, l *welcomeLedger, doc welcomeLedgerDoc, now time.Time) error {
+	if l == nil {
+		l = &welcomeLedger{}
+	}
 	doc.SchemaVersion = welcomeLedgerSchemaVersion
-	doc.UpdatedAt = s.welcomeNow().UTC()
+	doc.UpdatedAt = now.UTC()
+	if len(doc.Takeovers) == 0 && len(l.doc.Takeovers) > 0 {
+		doc.Takeovers = slices.Clone(l.doc.Takeovers)
+	}
 	value, err := json.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", welcomeLedgerSection, err)
@@ -154,14 +191,14 @@ func (s *Server) saveWelcomeLedger(ctx context.Context, l *welcomeLedger, doc we
 	return nil
 }
 
-// transitionWelcomeLedger moves the ledger from one of the states in from
-// ("" meaning no row) to doc's state. It reloads first, so a caller holding
-// a stale copy cannot overwrite a newer state; a ledger in any other state
-// returns errWelcomeLedgerConflict.
-func (s *Server) transitionWelcomeLedger(ctx context.Context, doc welcomeLedgerDoc, from ...string) (*welcomeLedger, error) {
-	l, err := s.loadWelcomeLedger(ctx)
-	if err != nil {
-		return nil, err
+// transitionWelcomeLedger moves l from one of the states in from ("" meaning
+// no row) to doc's state using l's observed revision for CAS. It does not
+// reload l, so a concurrent change since the caller's load (such as a fresh
+// preview, skip or takeover) fails with errWelcomeLedgerConflict on the
+// locked row in UpsertHubSetting.
+func (s *Server) transitionWelcomeLedger(ctx context.Context, l *welcomeLedger, doc welcomeLedgerDoc, from ...string) (*welcomeLedger, error) {
+	if l == nil {
+		l = &welcomeLedger{}
 	}
 	current := ""
 	if l.exists() {
