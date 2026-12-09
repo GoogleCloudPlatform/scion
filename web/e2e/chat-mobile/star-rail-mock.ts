@@ -228,7 +228,42 @@ export async function setupStarRail(
       return;
     }
     if (path === '/api/v1/chat/stars') {
-      void route.fulfill({ json: { items: [] } });
+      const key = url.searchParams.get('conversationKey') ?? '';
+      const conv = byKey(key);
+      if (!conv) {
+        void route.fulfill({ json: { items: [] } });
+        return;
+      }
+      const limit = Number(url.searchParams.get('limit') ?? '20');
+      const offset = Number((url.searchParams.get('cursor') ?? 'o-0').slice(2));
+      const rows = [...conv.starred].sort((a, b) => b - a);
+      const slice = rows.slice(offset, offset + limit);
+      void route.fulfill({
+        json: {
+          items: slice.map((n) => {
+            const permalink =
+              conv.kind === 'dm'
+                ? `/chat/dm/${encodeURIComponent(conv.key)}#msg-${msgId(conv.key, n)}`
+                : `/chat/space/${conv.projectId}/thread/${conv.key}#msg-${msgId(conv.key, n)}`;
+            return {
+              messageId: msgId(conv.key, n),
+              conversationKey: conv.key,
+              conversationKind: conv.kind,
+              ...(conv.projectId
+                ? { projectId: conv.projectId, projectName: conv.projectName }
+                : {}),
+              conversationName: conv.name,
+              senderName: 'Mock Person',
+              messageCreatedAt: messageBody(conv, n).createdAt,
+              starredAt: new Date(Date.parse('2026-10-22T08:00:00Z') + n * 60_000).toISOString(),
+              excerpt: String(messageBody(conv, n).msg),
+              edited: false,
+              permalink,
+            };
+          }),
+          ...(offset + limit < rows.length ? { nextCursor: `o-${offset + limit}` } : {}),
+        },
+      });
       return;
     }
     const target = find(decodeURIComponent(path.split('/').pop() ?? ''));
