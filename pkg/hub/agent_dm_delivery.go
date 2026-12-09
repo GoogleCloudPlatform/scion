@@ -216,6 +216,7 @@ var (
 // expires. Zero value is ready to use.
 type dispatchedMarkReconciler struct {
 	mu      sync.Mutex
+	flushMu sync.Mutex
 	pending map[string]time.Time // msgID -> retry deadline
 	stopCh  chan struct{}
 	cancel  context.CancelFunc
@@ -340,7 +341,19 @@ func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
 		id       string
 		deadline time.Time
 	}
+	type removeEntry struct {
+		id       string
+		deadline time.Time
+		expired  bool
+	}
 	r := &s.dispatchedMarks
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
+
+	if s.ShuttingDown() || ctx.Err() != nil {
+		return false
+	}
+
 	r.mu.Lock()
 	if len(r.pending) == 0 {
 		r.mu.Unlock()
@@ -353,7 +366,7 @@ func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
 	r.mu.Unlock()
 
 	now := time.Now()
-	var remove []string
+	var remove []removeEntry
 	progressed := false
 
 	for _, entry := range entries {
@@ -361,7 +374,7 @@ func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
 			break
 		}
 		if now.After(entry.deadline) {
-			remove = append(remove, entry.id)
+			remove = append(remove, removeEntry{id: entry.id, deadline: entry.deadline, expired: true})
 			if s.messageLog != nil {
 				s.messageLog.Warn("agent DM: deferred MarkMessageDispatched retry TTL expired",
 					"message_id", entry.id)
@@ -372,7 +385,7 @@ func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
 		dispatched, err := s.store.MarkMessageDispatched(attemptCtx, entry.id)
 		cancel()
 		if err == nil {
-			remove = append(remove, entry.id)
+			remove = append(remove, removeEntry{id: entry.id, deadline: entry.deadline, expired: false})
 			progressed = true
 			if s.messageLog != nil {
 				if dispatched {
@@ -386,7 +399,7 @@ func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
 			continue
 		}
 		if isNonRetryableFinalizationError(err) {
-			remove = append(remove, entry.id)
+			remove = append(remove, removeEntry{id: entry.id, deadline: entry.deadline, expired: false})
 			progressed = true
 			continue
 		}
@@ -397,8 +410,13 @@ func (s *Server) flushPendingDispatchedMarks(ctx context.Context) bool {
 
 	if len(remove) > 0 {
 		r.mu.Lock()
-		for _, id := range remove {
-			delete(r.pending, id)
+		for _, entry := range remove {
+			if currentDL, exists := r.pending[entry.id]; exists {
+				if entry.expired && currentDL.After(entry.deadline) {
+					continue
+				}
+				delete(r.pending, entry.id)
+			}
 		}
 		r.mu.Unlock()
 	}

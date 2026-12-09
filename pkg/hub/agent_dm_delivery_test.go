@@ -1144,6 +1144,7 @@ type markFinalizationFaultStore struct {
 	dispatchedDeadlines []time.Time
 	failedDeadlines     []time.Time
 	sawExpiredCtx       bool
+	onMarkDispatched    func(ctx context.Context, id string)
 }
 
 func (w *markFinalizationFaultStore) MarkMessageDispatched(ctx context.Context, id string) (bool, error) {
@@ -1158,14 +1159,21 @@ func (w *markFinalizationFaultStore) MarkMessageDispatched(ctx context.Context, 
 	if dl, ok := ctx.Deadline(); ok {
 		w.dispatchedDeadlines = append(w.dispatchedDeadlines, dl)
 	}
+	hook := w.onMarkDispatched
 	if len(w.dispatchedErrs) > 0 {
 		err := w.dispatchedErrs[0]
 		w.dispatchedErrs = w.dispatchedErrs[1:]
 		w.mu.Unlock()
+		if hook != nil {
+			hook(ctx, id)
+		}
 		return false, err
 	}
 	casMiss := w.forceCASMiss
 	w.mu.Unlock()
+	if hook != nil {
+		hook(ctx, id)
+	}
 	if casMiss {
 		return false, nil
 	}
@@ -1528,4 +1536,122 @@ func TestDelivery_MarkDispatchedDeferredReconciler_ShutdownStopsCleanly(t *testi
 	runningAfter := srv.dispatchedMarks.running
 	srv.dispatchedMarks.mu.Unlock()
 	assert.False(t, runningAfter, "enqueue after shutdown must not restart the worker")
+}
+
+func TestDelivery_MarkDispatchedDeferredReconciler_SerializesConcurrentFlushes(t *testing.T) {
+	srv, _, faultStore, fault, _, _, _ := deliverySetupWithFinalizationFault(t)
+	t.Cleanup(srv.stopDispatchedMarkReconciler)
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var inFlight, maxInFlight int
+	var concMu sync.Mutex
+
+	faultStore.mu.Lock()
+	faultStore.forceCASMiss = true
+	faultStore.onMarkDispatched = func(_ context.Context, _ string) {
+		concMu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		concMu.Unlock()
+		entered <- struct{}{}
+		<-release
+		concMu.Lock()
+		inFlight--
+		concMu.Unlock()
+	}
+	faultStore.mu.Unlock()
+	fault.Arm()
+
+	srv.dispatchedMarks.mu.Lock()
+	srv.dispatchedMarks.pending = map[string]time.Time{
+		"msg-concurrent-flush": time.Now().Add(time.Minute),
+	}
+	srv.dispatchedMarks.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		srv.flushPendingDispatchedMarks(context.Background())
+	}()
+
+	// Wait until the first flush is inside MarkMessageDispatched before
+	// launching the second concurrent flush (simulating sweep + reconciler).
+	<-entered
+	secondDone := make(chan bool, 1)
+	go func() {
+		defer wg.Done()
+		secondDone <- srv.flushPendingDispatchedMarks(context.Background())
+	}()
+
+	// Give the second goroutine a brief moment to block on flushMu and confirm
+	// it does not enter MarkMessageDispatched concurrently.
+	select {
+	case <-entered:
+		close(release)
+		t.Fatal("second concurrent flush entered MarkMessageDispatched while first flush was in flight")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(release)
+	wg.Wait()
+
+	assert.False(t, <-secondDone, "second flush must see empty pending map after first flush completes")
+	concMu.Lock()
+	assert.Equal(t, 1, maxInFlight, "concurrent flushes must be serialized")
+	concMu.Unlock()
+
+	faultStore.mu.Lock()
+	attempts := faultStore.dispatchedAttempts
+	faultStore.mu.Unlock()
+	assert.Equal(t, 1, attempts, "serialized second flush must not issue redundant MarkMessageDispatched calls")
+}
+
+func TestDelivery_MarkDispatchedDeferredReconciler_PreservesFreshDeadlineOverExpiredRemoval(t *testing.T) {
+	origInit := pendingDispatchedMarkInitialDelay
+	pendingDispatchedMarkInitialDelay = time.Hour
+	t.Cleanup(func() {
+		pendingDispatchedMarkInitialDelay = origInit
+	})
+
+	srv, _, faultStore, fault, _, _, _ := deliverySetupWithFinalizationFault(t)
+	t.Cleanup(srv.stopDispatchedMarkReconciler)
+
+	const expiredID = "msg-expired-then-refreshed"
+	const liveID = "msg-live-during-flush"
+
+	faultStore.mu.Lock()
+	faultStore.forceCASMiss = true
+	faultStore.onMarkDispatched = func(_ context.Context, id string) {
+		if id == liveID {
+			// Simulate a concurrent re-enqueue refreshing expiredID with a new
+			// future deadline while this flush pass is still in flight.
+			srv.enqueueDispatchedMarkRetry(expiredID)
+		}
+	}
+	faultStore.mu.Unlock()
+	fault.Arm()
+
+	expiredDL := time.Now().Add(-time.Minute)
+	srv.dispatchedMarks.mu.Lock()
+	srv.dispatchedMarks.pending = map[string]time.Time{
+		expiredID: expiredDL,
+		liveID:    time.Now().Add(time.Minute),
+	}
+	srv.dispatchedMarks.mu.Unlock()
+
+	progressed := srv.flushPendingDispatchedMarks(context.Background())
+	assert.True(t, progressed)
+
+	srv.dispatchedMarks.mu.Lock()
+	_, liveStillPending := srv.dispatchedMarks.pending[liveID]
+	refreshedDL, expiredStillPending := srv.dispatchedMarks.pending[expiredID]
+	srv.dispatchedMarks.mu.Unlock()
+
+	assert.False(t, liveStillPending, "flushed live entry must be removed from pending")
+	assert.True(t, expiredStillPending, "freshly re-enqueued entry must not be deleted by stale expiry removal")
+	assert.True(t, refreshedDL.After(expiredDL), "preserved entry must retain the refreshed deadline")
 }
