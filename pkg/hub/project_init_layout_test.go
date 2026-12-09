@@ -70,39 +70,23 @@ func collectTreeLayout(t *testing.T, root string) []layoutEntry {
 }
 
 // isolateProjectInitEnv points HOME (and USERPROFILE on Windows) at a fresh
-// temp dir and clears ambient SCION_* variables that config.InitProject and
-// config.LoadVersionedSettings read, so tests remain hermetic when run inside
-// an agent container (ptone/scion#11510).
+// temp dir and clears ambient SCION_* variables (preserving test-harness
+// controls SCION_HUB_TEST_* and SCION_TEST_*) so config.InitProject and
+// config.LoadVersionedSettings remain hermetic when run inside an agent
+// container or developer shell (ptone/scion#11510).
 func isolateProjectInitEnv(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	for _, name := range []string{
-		"SCION_HUB_ENABLED",
-		"SCION_HUB_LINKED",
-		"SCION_HUB_ENDPOINT",
-		"SCION_HUB_URL",
-		"SCION_HUB_PROJECT_ID",
-		"SCION_HUB_LOCAL_ONLY",
-		"SCION_HUB_TOKEN",
-		"SCION_HUB_API_KEY",
-		"SCION_PROJECT_ID",
-		"SCION_PROJECT_TYPE",
-		"SCION_AGENT_ID",
-		"SCION_HOST_UID",
-		"SCION_CLI_MODE",
-		"SCION_DEFAULT_TEMPLATE",
-		"SCION_SCHEMA_VERSION",
-	} {
-		t.Setenv(name, "")
-	}
 	for _, kv := range os.Environ() {
 		name, _, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(name, "SCION_HUB_") && !strings.HasPrefix(name, "SCION_HUB_TEST_") {
+		if strings.HasPrefix(name, "SCION_") &&
+			!strings.HasPrefix(name, "SCION_HUB_TEST_") &&
+			!strings.HasPrefix(name, "SCION_TEST_") {
 			t.Setenv(name, "")
 		}
 	}
