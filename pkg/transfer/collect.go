@@ -242,12 +242,17 @@ func (b *ManifestBuilder) shouldExclude(relPath string, isDir bool) bool {
 			// the root. Paths are slash-normalized, so use path.Match on every OS.
 			suffix := strings.TrimPrefix(pattern, "**/")
 			if suffix != pattern {
+				hasMeta := strings.ContainsAny(suffix, "*?[\\")
 				for candidate := relPath; candidate != ""; {
-					matched, err := path.Match(suffix, candidate)
-					if err != nil {
-						break
-					}
-					if matched {
+					if hasMeta {
+						matched, err := path.Match(suffix, candidate)
+						if err != nil {
+							break
+						}
+						if matched {
+							return true
+						}
+					} else if candidate == suffix {
 						return true
 					}
 					_, candidate, _ = strings.Cut(candidate, "/")
