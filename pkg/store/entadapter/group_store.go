@@ -18,6 +18,7 @@ package entadapter
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -680,39 +681,65 @@ func (s *GroupStore) AddGroupMember(ctx context.Context, member *store.GroupMemb
 		if err := s.deleteExpiredMembership(ctx, groupmembership.GroupIDEQ(groupUID), groupmembership.UserIDEQ(memberUID)); err != nil {
 			return err
 		}
+		addedAt := time.Now().UTC().Truncate(time.Microsecond)
+		issuanceID := issuanceStamp(shaping)
+		// Single-row Create + OnConflictColumns + DoNothing emits
+		// INSERT ... ON CONFLICT (group_id, user_id) DO NOTHING RETURNING id:
+		// - When inserted, RETURNING yields the new ID in one statement.
+		// - When (group_id, user_id) already exists, DO NOTHING suppresses only
+		//   that unique conflict without aborting an enclosing PostgreSQL
+		//   transaction (SQLSTATE 25P02) and RETURNING yields sql.ErrNoRows,
+		//   which maps to store.ErrAlreadyExists. Other constraint errors (such
+		//   as missing-user foreign-key violations) still surface via mapError.
 		create := s.client.GroupMembership.Create().
 			SetGroupID(groupUID).
 			SetUserID(memberUID).
 			SetRole(groupmembership.Role(member.Role)).
 			SetAddedBy(member.AddedBy).
+			SetAddedAt(addedAt).
 			SetNillableExpiresAt(expiresAt).
-			SetNillableIssuanceID(issuanceStamp(shaping))
-		m, err := create.Save(ctx)
+			SetNillableIssuanceID(issuanceID)
+		_, err = create.
+			OnConflictColumns(groupmembership.FieldGroupID, groupmembership.FieldUserID).
+			DoNothing().
+			ID(ctx)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return store.ErrAlreadyExists
+			}
 			return mapError(err)
 		}
-		member.AddedAt = m.AddedAt
-		member.ExpiresAt = m.ExpiresAt
-		member.IssuanceID = m.IssuanceID
+		member.AddedAt = addedAt
+		member.ExpiresAt = expiresAt
+		member.IssuanceID = issuanceID
 
 	case store.GroupMemberTypeAgent:
 		if err := s.deleteExpiredMembership(ctx, groupmembership.GroupIDEQ(groupUID), groupmembership.AgentIDEQ(memberUID)); err != nil {
 			return err
 		}
+		addedAt := time.Now().UTC().Truncate(time.Microsecond)
+		issuanceID := issuanceStamp(shaping)
 		create := s.client.GroupMembership.Create().
 			SetGroupID(groupUID).
 			SetAgentID(memberUID).
 			SetRole(groupmembership.Role(member.Role)).
 			SetAddedBy(member.AddedBy).
+			SetAddedAt(addedAt).
 			SetNillableExpiresAt(expiresAt).
-			SetNillableIssuanceID(issuanceStamp(shaping))
-		m, err := create.Save(ctx)
+			SetNillableIssuanceID(issuanceID)
+		_, err = create.
+			OnConflictColumns(groupmembership.FieldGroupID, groupmembership.FieldAgentID).
+			DoNothing().
+			ID(ctx)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return store.ErrAlreadyExists
+			}
 			return mapError(err)
 		}
-		member.AddedAt = m.AddedAt
-		member.ExpiresAt = m.ExpiresAt
-		member.IssuanceID = m.IssuanceID
+		member.AddedAt = addedAt
+		member.ExpiresAt = expiresAt
+		member.IssuanceID = issuanceID
 
 	case store.GroupMemberTypeGroup:
 		// Project members groups are system-managed and cannot be nested

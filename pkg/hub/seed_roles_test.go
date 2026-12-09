@@ -31,6 +31,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1651,6 +1653,40 @@ func TestSyncHubRoleGrants_UnsupportedRole(t *testing.T) {
 		assert.Error(t, err, "role %q should be rejected", role)
 	}
 	assert.Equal(t, before, observeHubRoleGrants(t, s, u.ID), "unsupported role must not change grants")
+}
+
+// TestSyncHubRoleGrants_ExistingMemberInTxDeletesViewerBinding is the
+// end-to-end regression test for ptone/scion#11439: when a user is already a
+// member of hub-members and also carries a hub-viewer role binding, calling
+// syncHubRoleGrants(member) inside WithTx must not poison the transaction on
+// PostgreSQL (SQLSTATE 25P02), so deleteHubViewerBindingsTx commits cleanly.
+// Runs on SQLite by default and on PostgreSQL under -tags integration with
+// SCION_TEST_POSTGRES_URL set.
+func TestSyncHubRoleGrants_ExistingMemberInTxDeletesViewerBinding(t *testing.T) {
+	_, s := testServerWithStore(t, entadapter.NewCompositeStore(enttest.NewClient(t)))
+	ctx := context.Background()
+
+	u := setupHubRoleGrantState(t, s, "sync-existing-member-tx", store.UserRoleMember)
+	// Also give the user a stale hub-viewer binding so deleteHubViewerBindingsTx
+	// must execute a DELETE in the same transaction after ensureHubMembershipTx.
+	viewerRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubViewer, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: viewerRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      u.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemBackfillCreatedBy,
+	})
+	require.NoError(t, err)
+	require.Equal(t, hubRoleGrantState{InHubMembers: true, HubViewerBindings: 1}, observeHubRoleGrants(t, s, u.ID))
+
+	err = s.WithTx(ctx, func(tx store.Store) error {
+		return syncHubRoleGrants(ctx, tx, u.ID, store.UserRoleMember, store.AdminAPICreatedBy)
+	})
+	require.NoError(t, err, "syncHubRoleGrants inside WithTx must not abort on existing hub-members membership")
+
+	assert.Equal(t, hubRoleGrantState{InHubMembers: true, HubViewerBindings: 0}, observeHubRoleGrants(t, s, u.ID))
 }
 
 func TestNormalizedDefaultRole(t *testing.T) {
