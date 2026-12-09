@@ -153,6 +153,11 @@ type TrajectoryArtifactRule struct {
 	// placeholder, required for Kind == TrajectoryArtifactKindExport. Executed
 	// directly without a shell.
 	ExportCommand []string
+	// AllowedTables, when non-empty on a TrajectoryArtifactKindSnapshot rule,
+	// restricts SQLite snapshots to a fresh database containing ONLY the named
+	// tables (default-deny). Table-filtered rules emit snapshot_method
+	// "allowlist_copy" and are never raw-copied by host broker harvest.
+	AllowedTables []string
 }
 
 // HarnessTrajectorySpec is the single Go registry entry for a harness's
@@ -241,9 +246,15 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 			{
 				Root:                ".local/share/opencode",
 				Suffix:              ".db",
-				PathPattern:         "opencode*.db",
+				PathPattern:         "opencode.db",
 				Kind:                TrajectoryArtifactKindSnapshot,
 				SnapshotMinInterval: DefaultTrajectorySnapshotMinInterval,
+				AllowedTables: []string{
+					"project",
+					"session_v2",
+					"session_message",
+					"session_part",
+				},
 			},
 		},
 	},
@@ -273,6 +284,11 @@ func HarnessTrajectorySpecFor(harness string) (HarnessTrajectorySpec, bool) {
 			cmdCopy := make([]string, len(r.ExportCommand))
 			copy(cmdCopy, r.ExportCommand)
 			r.ExportCommand = cmdCopy
+		}
+		if len(r.AllowedTables) > 0 {
+			tablesCopy := make([]string, len(r.AllowedTables))
+			copy(tablesCopy, r.AllowedTables)
+			r.AllowedTables = tablesCopy
 		}
 		rulesCopy[i] = r
 	}

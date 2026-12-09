@@ -174,7 +174,8 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	}
 	if agy.Rules[0].Root != ".gemini/antigravity-cli/conversations" ||
 		agy.Rules[0].Suffix != ".db" ||
-		agy.Rules[0].Kind != TrajectoryArtifactKindSnapshot {
+		agy.Rules[0].Kind != TrajectoryArtifactKindSnapshot ||
+		len(agy.Rules[0].AllowedTables) != 0 {
 		t.Fatalf("unexpected antigravity rule[0]: %+v", agy.Rules[0])
 	}
 	if agy.Rules[1].Root != ".gemini/antigravity-cli/brain" ||
@@ -183,7 +184,7 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 		t.Fatalf("unexpected antigravity rule[1]: %+v", agy.Rules[1])
 	}
 
-	// OpenCode: opencode*.db (snapshot).
+	// OpenCode: opencode.db only (snapshot with explicit table allowlist).
 	oc, ok := HarnessTrajectorySpecFor("opencode")
 	if !ok {
 		t.Fatal("HarnessTrajectorySpecFor(opencode) = false, want true")
@@ -191,11 +192,24 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if oc.ConverterParserVersion != "" {
 		t.Fatalf("opencode ConverterParserVersion = %q, want empty", oc.ConverterParserVersion)
 	}
+	wantOCTables := []string{"project", "session_v2", "session_message", "session_part"}
 	if len(oc.Rules) != 1 ||
 		oc.Rules[0].Root != ".local/share/opencode" ||
-		oc.Rules[0].PathPattern != "opencode*.db" ||
-		oc.Rules[0].Kind != TrajectoryArtifactKindSnapshot {
+		oc.Rules[0].PathPattern != "opencode.db" ||
+		oc.Rules[0].Kind != TrajectoryArtifactKindSnapshot ||
+		len(oc.Rules[0].AllowedTables) != len(wantOCTables) {
 		t.Fatalf("unexpected opencode rules: %+v", oc.Rules)
+	}
+	for i, want := range wantOCTables {
+		if oc.Rules[0].AllowedTables[i] != want {
+			t.Fatalf("opencode AllowedTables[%d] = %q, want %q", i, oc.Rules[0].AllowedTables[i], want)
+		}
+	}
+	// Defensive copy check: mutating the returned slice must not mutate the registry.
+	oc.Rules[0].AllowedTables[0] = "credential"
+	ocAgain, ok := HarnessTrajectorySpecFor("opencode")
+	if !ok || ocAgain.Rules[0].AllowedTables[0] != "project" {
+		t.Fatalf("HarnessTrajectorySpecFor did not defensively copy AllowedTables: %+v", ocAgain.Rules)
 	}
 
 	// Muse Code: ~/.local/share/muse/sessions/**/session.jsonl (jsonl_append),

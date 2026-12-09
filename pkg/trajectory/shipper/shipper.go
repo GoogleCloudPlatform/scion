@@ -648,7 +648,7 @@ func (s *Shipper) discoverTrackedForHarvestLocked(ctx context.Context, st *State
 		if entry.ArtifactKind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
 			continue
 		}
-		kind, verr := ValidateNativeRelativePath(rel, s.spec)
+		rule, verr := matchArtifactRule(rel, s.spec)
 		if verr != nil {
 			disc.Refused = append(disc.Refused, RefusedPath{
 				NativeRelativePath: rel,
@@ -656,13 +656,16 @@ func (s *Shipper) discoverTrackedForHarvestLocked(ctx context.Context, st *State
 			})
 			continue
 		}
+		kind := rule.Kind
 		// Broker harvest mode ships tracked jsonl_append artifacts and
-		// tracked, non-gapped, non-in-progress snapshot artifacts (via
-		// raw_copy_tar); export artifacts are never executed or shipped.
+		// tracked, non-gapped, non-in-progress, unfiltered snapshot artifacts
+		// (via raw_copy_tar); export artifacts and table-filtered SQLite
+		// snapshots (len(rule.AllowedTables) > 0) are never executed or
+		// raw-copied by the host broker.
 		if kind == ArtifactKindExport {
 			continue
 		}
-		if kind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
+		if kind == ArtifactKindSnapshot && (len(rule.AllowedTables) > 0 || entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
 			continue
 		}
 		disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{

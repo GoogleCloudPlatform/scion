@@ -135,12 +135,15 @@ func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	assert.Equal(t, ".gemini/antigravity-cli/conversations/sess-1.db", res.Artifacts[1].NativeRelativePath)
 	assert.Equal(t, ArtifactKindSnapshot, res.Artifacts[1].Kind)
 
-	// OpenCode files: opencode.db and opencode-dev.db match; other.db and sub/opencode.db do not.
-	ocOK1 := filepath.Join(home, ".local/share/opencode/opencode.db")
-	ocOK2 := filepath.Join(home, ".local/share/opencode/opencode-dev.db")
-	ocSkip1 := filepath.Join(home, ".local/share/opencode/other.db")
-	ocSkip2 := filepath.Join(home, ".local/share/opencode/sub/opencode.db")
-	for _, p := range []string{ocOK1, ocOK2, ocSkip1, ocSkip2} {
+	// OpenCode files: only opencode.db matches; opencode-dev.db, opencode-next.db,
+	// auth.json, other.db, and sub/opencode.db do not.
+	ocOK := filepath.Join(home, ".local/share/opencode/opencode.db")
+	ocSkip1 := filepath.Join(home, ".local/share/opencode/opencode-dev.db")
+	ocSkip2 := filepath.Join(home, ".local/share/opencode/opencode-next.db")
+	ocSkip3 := filepath.Join(home, ".local/share/opencode/auth.json")
+	ocSkip4 := filepath.Join(home, ".local/share/opencode/other.db")
+	ocSkip5 := filepath.Join(home, ".local/share/opencode/sub/opencode.db")
+	for _, p := range []string{ocOK, ocSkip1, ocSkip2, ocSkip3, ocSkip4, ocSkip5} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
 	}
@@ -149,10 +152,10 @@ func TestDiscover_AntigravityAndOpenCodeRules(t *testing.T) {
 	require.True(t, ok)
 	ocRes, err := Discover(home, ocSpec)
 	require.NoError(t, err)
-	require.Len(t, ocRes.Artifacts, 2)
-	assert.Equal(t, ".local/share/opencode/opencode-dev.db", ocRes.Artifacts[0].NativeRelativePath)
-	assert.Equal(t, ".local/share/opencode/opencode.db", ocRes.Artifacts[1].NativeRelativePath)
+	require.Len(t, ocRes.Artifacts, 1)
+	assert.Equal(t, ".local/share/opencode/opencode.db", ocRes.Artifacts[0].NativeRelativePath)
 	assert.Equal(t, ArtifactKindSnapshot, ocRes.Artifacts[0].Kind)
+	assert.Equal(t, []string{"project", "session_v2", "session_message", "session_part"}, ocRes.Artifacts[0].AllowedTables)
 }
 
 func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
@@ -231,7 +234,7 @@ func TestSnapshotRoundTrip_ReassemblesByteIdenticallyAndOpens(t *testing.T) {
 
 func TestSnapshotDedupeAndIntervalRules(t *testing.T) {
 	home := t.TempDir()
-	rel := ".local/share/opencode/opencode.db"
+	rel := ".gemini/antigravity-cli/conversations/conv-dedupe.db"
 	dbPath := filepath.Join(home, filepath.FromSlash(rel))
 
 	var vacuumCalls atomic.Int32
@@ -241,7 +244,7 @@ func TestSnapshotDedupeAndIntervalRules(t *testing.T) {
 	s, err := New(Config{
 		HomeDir:  home,
 		RunID:    "run-snap-2",
-		Harness:  "opencode",
+		Harness:  "antigravity",
 		Uploader: up,
 		SnapshotProducer: func(ctx context.Context, srcPath, dstPath string) error {
 			vacuumCalls.Add(1)
@@ -1562,4 +1565,175 @@ func TestSnapshotResume_HashCacheHitMissAndEviction(t *testing.T) {
 	cacheLen := len(sRestart.snapshotHashCache)
 	sRestart.mu.RUnlock()
 	assert.Equal(t, 0, cacheLen, "completed snapshot must evict its hash cache entry")
+}
+
+func TestSnapshotAllowlistCopy_LifecycleDedupeAndResume(t *testing.T) {
+	home := t.TempDir()
+	rel := ".local/share/opencode/opencode.db"
+	dbPath := filepath.Join(home, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+	const (
+		credCanary1 = "CANARY_OC2_INITIAL_TOKEN_1111"
+		credCanary2 = "CANARY_OC2_REFRESHED_TOKEN_2222"
+		credCanary3 = "CANARY_OC2_RESUMED_TOKEN_3333"
+	)
+
+	up := newRecordingUploader(nil)
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	newShipper := func(runID string) *Shipper {
+		s, err := New(Config{
+			HomeDir:          home,
+			RunID:            runID,
+			Harness:          "opencode",
+			MaxSegmentBytes:  4096,
+			MaxRoundBytes:    1 << 20,
+			Uploader:         up,
+			SnapshotProducer: testSnapshotProducer(),
+			Now:              func() time.Time { return now },
+		})
+		require.NoError(t, err)
+		return s
+	}
+
+	s := newShipper("run-oc2-1")
+	_, err := s.Baseline(context.Background())
+	require.NoError(t, err)
+
+	// 1. DB initially contains ONLY credential (zero allowlisted tables):
+	//    RunRound succeeds cleanly with 0 segments shipped, 0 ArtifactErrors,
+	//    and records the source stat fingerprint.
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE credential (provider TEXT PRIMARY KEY, token TEXT);
+		INSERT INTO credential VALUES ('anthropic', '` + credCanary1 + `');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	r0, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, r0.ArtifactErrors)
+	assert.Equal(t, 0, r0.SegmentsShipped)
+	assert.Equal(t, 0, r0.GenerationBumps)
+	assert.Empty(t, up.segments)
+
+	// 2. Write allowlisted tables (project, session_v2, session_message, session_part).
+	//    Advance clock past SnapshotMinInterval and ship generation 0.
+	now = now.Add(10 * time.Minute)
+	db, err = sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		CREATE TABLE project (id TEXT PRIMARY KEY, name TEXT);
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, title TEXT);
+		CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, data TEXT);
+		CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, session_id TEXT, type TEXT, data TEXT, PRIMARY KEY (message_id, ordinal));
+		INSERT INTO project VALUES ('p1', 'scion');
+		INSERT INTO session_v2 VALUES ('s1', 'p1', 'initial');
+		INSERT INTO session_message VALUES ('m1', 's1', 1, '{"tokens":10}');
+		INSERT INTO session_part VALUES ('m1', 0, 's1', 'text', '{"text":"hello"}');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	r1, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, r1.ArtifactErrors)
+	require.GreaterOrEqual(t, r1.SegmentsShipped, 1)
+	assert.Equal(t, 0, r1.GenerationBumps)
+
+	gen0Bytes := reassembleSnapshotGen(t, up.segments, 0)
+	for _, seg := range up.segments {
+		assert.Equal(t, ArtifactKindSnapshot, seg.ArtifactKind)
+		assert.Equal(t, SnapshotMethodAllowlistCopy, seg.SnapshotMethod)
+	}
+	assert.False(t, bytes.Contains(gen0Bytes, []byte(credCanary1)), "gen 0 must not contain credential canary")
+	assertSQLiteContainsSession(t, gen0Bytes, "s1", "initial", 1)
+
+	// 3. Credential-only mutation (OAuth token refresh): changes mtime/WAL,
+	//    triggers re-snapshot, produces byte-identical stripped DB, and dedupes
+	//    via SHA-256 without bumping generation or shipping new segments.
+	now = now.Add(10 * time.Minute)
+	db, err = sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE credential SET token = '` + credCanary2 + `' WHERE provider = 'anthropic';`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	prevSegCount := len(up.segments)
+	r2, err := s.RunRound(context.Background(), RoundOptions{Reason: ReasonPeriodic})
+	require.NoError(t, err)
+	assert.Empty(t, r2.ArtifactErrors)
+	assert.Equal(t, 0, r2.SegmentsShipped, "credential-only write must SHA-256 dedupe without shipping")
+	assert.Equal(t, 0, r2.GenerationBumps, "credential-only write must not bump generation")
+	assert.Len(t, up.segments, prevSegCount)
+
+	// 4. Resume / re-capture across a new Shipper instance (new RunID) + ResumeCatchup:
+	//    further session + credential writes ship generation 1 with zero credential bytes.
+	now = now.Add(10 * time.Minute)
+	db, err = sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		INSERT INTO session_v2 VALUES ('s2', 'p1', 'after-resume');
+		INSERT INTO credential VALUES ('openai', '` + credCanary3 + `');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	sResumed := newShipper("run-oc2-2")
+	r3, err := sResumed.ResumeCatchup(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, r3.ArtifactErrors)
+	require.GreaterOrEqual(t, r3.SegmentsShipped, 1)
+	assert.Equal(t, 1, r3.GenerationBumps)
+
+	gen1Bytes := reassembleSnapshotGen(t, up.segments, 1)
+	for _, canary := range []string{credCanary1, credCanary2, credCanary3} {
+		assert.False(t, bytes.Contains(gen1Bytes, []byte(canary)),
+			"gen 1 after resume must not contain credential canary %q", canary)
+	}
+	assertSQLiteContainsSession(t, gen1Bytes, "s2", "after-resume", 2)
+}
+
+func reassembleSnapshotGen(t *testing.T, segs []Segment, gen int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	var count int
+	for _, seg := range segs {
+		if seg.Generation != gen {
+			continue
+		}
+		count++
+		gz, err := gzip.NewReader(bytes.NewReader(seg.Compressed))
+		require.NoError(t, err)
+		raw, err := io.ReadAll(gz)
+		require.NoError(t, gz.Close())
+		require.NoError(t, err)
+		buf.Write(raw)
+	}
+	require.Greater(t, count, 0, "expected at least one segment for generation %d", gen)
+	return buf.Bytes()
+}
+
+func assertSQLiteContainsSession(t *testing.T, dbBytes []byte, wantID, wantTitle string, wantCount int) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "reassembled.db")
+	require.NoError(t, os.WriteFile(p, dbBytes, 0o600))
+	db, err := sql.Open("sqlite", p)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	var credTbl int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'credential'`).Scan(&credTbl))
+	assert.Equal(t, 0, credTbl, "credential table must not exist in reassembled DB")
+
+	var cnt int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM session_v2`).Scan(&cnt))
+	assert.Equal(t, wantCount, cnt)
+
+	var title string
+	require.NoError(t, db.QueryRow(`SELECT title FROM session_v2 WHERE id = ?`, wantID).Scan(&title))
+	assert.Equal(t, wantTitle, title)
 }

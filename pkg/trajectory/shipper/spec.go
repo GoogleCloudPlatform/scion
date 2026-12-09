@@ -64,6 +64,10 @@ const (
 	// SnapshotMethodVacuumInto indicates an in-container SQLite VACUUM INTO snapshot.
 	SnapshotMethodVacuumInto = telemetrycontract.TrajectorySnapshotMethodVacuumInto
 
+	// SnapshotMethodAllowlistCopy indicates an in-container table-allowlisted
+	// SQLite snapshot built into a fresh database containing only allowlisted tables.
+	SnapshotMethodAllowlistCopy = telemetrycontract.TrajectorySnapshotMethodAllowlistCopy
+
 	// SnapshotMethodRawCopy indicates a broker raw-copy snapshot.
 	SnapshotMethodRawCopy = telemetrycontract.TrajectorySnapshotMethodRawCopy
 
@@ -99,6 +103,11 @@ type ArtifactRule struct {
 	// ExportCommand is an argv template with "{out}" as the output-path
 	// placeholder, required when Kind == ArtifactKindExport. Executed without a shell.
 	ExportCommand []string
+	// AllowedTables, when non-empty on an ArtifactKindSnapshot rule, restricts
+	// SQLite snapshots to a fresh database containing ONLY the named tables
+	// (default-deny). Table-filtered rules emit SnapshotMethodAllowlistCopy and
+	// are never raw-copied by host broker harvest.
+	AllowedTables []string
 }
 
 // HarnessSpec defines the allow-listed artifact discovery rules for a harness.
@@ -128,6 +137,11 @@ func HarnessSpecFor(name string) (HarnessSpec, bool) {
 			exportCmd = make([]string, len(r.ExportCommand))
 			copy(exportCmd, r.ExportCommand)
 		}
+		var allowedTables []string
+		if len(r.AllowedTables) > 0 {
+			allowedTables = make([]string, len(r.AllowedTables))
+			copy(allowedTables, r.AllowedTables)
+		}
 		rules[i] = ArtifactRule{
 			Root:                r.Root,
 			Suffix:              r.Suffix,
@@ -135,6 +149,7 @@ func HarnessSpecFor(name string) (HarnessSpec, bool) {
 			PathPattern:         r.PathPattern,
 			SnapshotMinInterval: r.SnapshotMinInterval,
 			ExportCommand:       exportCmd,
+			AllowedTables:       allowedTables,
 		}
 	}
 	return HarnessSpec{
@@ -156,6 +171,7 @@ type DiscoveredArtifact struct {
 	SessionID           string
 	SnapshotMinInterval time.Duration
 	ExportCommand       []string
+	AllowedTables       []string
 }
 
 // RefusedPath records a path skipped during discovery due to a safety check
@@ -500,6 +516,11 @@ func walkRuleDir(
 				exportCmd = make([]string, len(matchedRule.ExportCommand))
 				copy(exportCmd, matchedRule.ExportCommand)
 			}
+			var allowedTables []string
+			if len(matchedRule.AllowedTables) > 0 {
+				allowedTables = make([]string, len(matchedRule.AllowedTables))
+				copy(allowedTables, matchedRule.AllowedTables)
+			}
 			res.Artifacts = append(res.Artifacts, DiscoveredArtifact{
 				NativeRelativePath:  childRel,
 				AbsPath:             childPath,
@@ -509,6 +530,7 @@ func walkRuleDir(
 				SessionID:           extractSessionID(spec.Name, childRel),
 				SnapshotMinInterval: matchedRule.SnapshotMinInterval,
 				ExportCommand:       exportCmd,
+				AllowedTables:       allowedTables,
 			})
 		}
 		if errors.Is(rerr, io.EOF) {
