@@ -935,6 +935,8 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(isSafeAppPath('http://evil.example/phish')).toBe(false);
     expect(isSafeAppPath('//evil.example/phish')).toBe(false);
     expect(isSafeAppPath('/\\evil.example/phish')).toBe(false);
+    expect(isSafeAppPath('/%2f%2fevil.example/phish')).toBe(false);
+    expect(isSafeAppPath('/%5cevil.example/phish')).toBe(false);
     expect(isSafeAppPath('/..//evil.example')).toBe(false);
     expect(isSafeAppPath('/a/../b')).toBe(false);
     expect(isSafeAppPath('/\u2028x')).toBe(false);

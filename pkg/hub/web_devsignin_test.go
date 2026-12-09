@@ -474,36 +474,128 @@ func TestDevSignIn_NextIsLocalOnly(t *testing.T) {
 
 func TestLocalRedirectPath(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                           "/",
-		"/":                          "/",
-		"/onboarding":                "/onboarding",
-		"/projects/p1?tab=agents":    "/projects/p1?tab=agents",
-		"//evil.example/":            "/",
-		"/\\evil.example":            "/",
-		"https://evil.example/":      "/",
-		"evil.example":               "/",
-		"javascript:alert(1)":        "/",
-		"/ok\r\nSet-Cookie: x=1":     "/",
-		devSignInPath + "?code=abc":  "/",
-		devLaunchPath:                "/",
-		"\\evil.example":             "/",
-		"/\t/evil.example":           "/",
-		"/ok\x00":                    "/",
-		"https:/evil.example":        "/",
-		"/%2F%2Fevil.example/x":      "/%2F%2Fevil.example/x",
-		"%2F%2Fevil.example/x":       "/",
-		"/%5Cevil.example":           "/%5Cevil.example",
-		"/ok%0d%0aSet-Cookie:%20x=1": "/ok%0d%0aSet-Cookie:%20x=1",
-		"//user@evil.example/":       "/",
-		" /evil.example":             "/",
-		" //evil.example":            "/",
-		"/\x7f/evil.example":         "/",
-		"/\uFF0Fevil.example":        "/\uFF0Fevil.example",
-		"/\u2215evil.example":        "/\u2215evil.example",
-		"/\u2044evil.example":        "/\u2044evil.example",
-		"/\uFF3Cevil.example":        "/\uFF3Cevil.example",
+		"":                             "/",
+		"/":                            "/",
+		"/onboarding":                  "/onboarding",
+		"/projects/p1?tab=agents":      "/projects/p1?tab=agents",
+		"/projects/p1?tab=agents#logs": "/projects/p1?tab=agents#logs",
+		"/projects/p1/agents/a1?tab=logs&q=a%2Fb":  "/projects/p1/agents/a1?tab=logs&q=a%2Fb",
+		"/projects/my%20project?tab=1#sec":         "/projects/my%20project?tab=1#sec",
+		"//evil.example/":                          "/",
+		"/\\evil.example":                          "/",
+		"https://evil.example/":                    "/",
+		"http://evil.example/path":                 "/",
+		"evil.example":                             "/",
+		"javascript:alert(1)":                      "/",
+		"data:text/html,<script>alert(1)</script>": "/",
+		"/ok\r\nSet-Cookie: x=1":                   "/",
+		devSignInPath + "?code=abc":                "/",
+		"/auth/./dev-signin":                       "/",
+		"/auth/../auth/dev-signin":                 "/",
+		devLaunchPath:                              "/",
+		"\\evil.example":                           "/",
+		"/\t/evil.example":                         "/",
+		"/ok\x00":                                  "/",
+		"https:/evil.example":                      "/",
+		"/%2F%2Fevil.example/x":                    "/",
+		"/%2f%2fevil.example/x":                    "/",
+		"/%2fevil.example":                         "/",
+		"%2F%2Fevil.example/x":                     "/",
+		"/%5Cevil.example":                         "/",
+		"/%5cevil.example":                         "/",
+		"/projects/%2F%2Fevil.example?tab=a":       "/",
+		"/projects/%5Cevil.example?tab=a":          "/",
+		"/ok%0d%0aSet-Cookie:%20x=1":               "/",
+		"/%00":                                     "/",
+		"//user@evil.example/":                     "/",
+		" /evil.example":                           "/",
+		" //evil.example":                          "/",
+		"/\x7f/evil.example":                       "/",
+		"/\uFF0Fevil.example":                      "/\uFF0Fevil.example",
+		"/\u2215evil.example":                      "/\u2215evil.example",
+		"/\u2044evil.example":                      "/\u2044evil.example",
+		"/\uFF3Cevil.example":                      "/\uFF3Cevil.example",
 	} {
 		assert.Equal(t, want, localRedirectPath(in), in)
+	}
+}
+
+// TestLocalRedirectPath_SameOriginParityVectors verifies that server-side
+// localRedirectPath produces the exact same accept/reject decisions as the
+// mirrored table in web/src/client/navigation.test.ts.
+func TestLocalRedirectPath_SameOriginParityVectors(t *testing.T) {
+	vectors := []struct {
+		label  string
+		input  string
+		accept bool
+	}{
+		{"root path", "/", true},
+		{"simple app path", "/projects/p1", true},
+		{"path with trailing slash", "/api/v1/agents/a1/ports/8080/proxy/", true},
+		{"path with query", "/projects/p1?tab=agents", true},
+		{"path with query and fragment", "/projects/p1?tab=agents#logs", true},
+		{"path with encoded slash in query", "/projects/p1/agents/a1?tab=logs&q=a%2Fb#sec", true},
+		{"path with encoded space", "/projects/my%20project?next=%2Fagents#top", true},
+		{"path with dots in segment names", "/projects/.hidden/v1.2/a..b/...", true},
+		{"path with dot-segments only in query and fragment", "/projects/p1?path=../foo#..", true},
+		{"base-prefixed path", "/scion/projects/p1?tab=agents#logs", true},
+		{"empty string", "", false},
+		{"relative without leading slash", "projects/p1", false},
+		{"leading space", " /projects/p1", false},
+		{"https absolute URL", "https://evil.example/path", false},
+		{"http absolute URL", "http://evil.example/path", false},
+		{"scheme with single slash", "https:/evil.example", false},
+		{"scheme-relative //host", "//evil.example/path", false},
+		{"scheme-relative with userinfo", "//user@evil.example/", false},
+		{"backslash after slash", "/\\evil.example", false},
+		{"leading backslash", "\\evil.example", false},
+		{"encoded double slash lowercase", "/%2f%2fevil.example/x", false},
+		{"encoded double slash uppercase", "/%2F%2Fevil.example/x", false},
+		{"encoded single slash after leading slash", "/%2fevil.example", false},
+		{"encoded double slash mid-path", "/projects/%2F%2Fevil.example?tab=a", false},
+		{"encoded double slash without leading slash", "%2f%2fevil.example", false},
+		{"encoded backslash lowercase", "/%5cevil.example", false},
+		{"encoded backslash uppercase", "/%5Cevil.example", false},
+		{"encoded backslash mid-path", "/projects/%5Cevil.example?tab=a", false},
+		{"javascript scheme", "javascript:alert(1)", false},
+		{"data scheme", "data:text/html,<script>alert(1)</script>", false},
+		{"CRLF control chars", "/ok\r\nSet-Cookie: x=1", false},
+		{"LF control char", "/projects/p1\n/bad", false},
+		{"tab control char", "/\t/evil.example", false},
+		{"NUL control char", "/ok\x00", false},
+		{"DEL control char", "/\x7f/evil.example", false},
+		{"encoded CRLF in path", "/ok%0d%0aSet-Cookie:%20x=1", false},
+		{"encoded NUL in path", "/%00", false},
+		{"malformed percent encoding", "/%ZZ", false},
+		{"single dot segment root", "/.", false},
+		{"double dot segment root", "/..", false},
+		{"single dot segment leading", "/./projects", false},
+		{"single dot segment middle", "/a/./b", false},
+		{"single dot segment trailing", "/a/.", false},
+		{"double dot segment leading", "/../projects", false},
+		{"double dot segment middle", "/a/../b", false},
+		{"double dot segment trailing", "/a/..", false},
+		{"double dot segment with query and fragment", "/a/../b?tab=1#top", false},
+		{"double dot segment scheme-relative", "/..//evil.example", false},
+		{"double dot segment mid-path scheme-relative", "/a/..//evil.example", false},
+		{"encoded single dot lowercase", "/a/%2e/b", false},
+		{"encoded single dot uppercase", "/a/%2E/b", false},
+		{"encoded single dot trailing", "/a/%2e", false},
+		{"encoded double dot lowercase", "/a/%2e%2e/b", false},
+		{"encoded double dot uppercase", "/a/%2E%2E/b", false},
+		{"mixed encoded double dot leading", "/a/%2e./b", false},
+		{"mixed encoded double dot trailing", "/a/.%2e/b", false},
+		{"encoded double dot root", "/%2e%2e", false},
+		{"encoded double dot with encoded slash", "/a/%2e%2e%2fb", false},
+		{"encoded double dot scheme-relative", "/%2e%2e//evil.example", false},
+	}
+
+	for _, tc := range vectors {
+		want := "/"
+		if tc.accept {
+			want = tc.input
+		}
+		assert.Equal(t, want, localRedirectPath(tc.input), "%s (%q)", tc.label, tc.input)
 	}
 }
 
@@ -665,10 +757,10 @@ func TestSessionAuthMiddleware_ReturnPathKeepsQuery(t *testing.T) {
 		"/projects/p1?next=https://evil.example/x":   "/projects/p1?next=https://evil.example/x",
 		"/projects/p1?x=%0d%0aSet-Cookie:%20a=1":     "/projects/p1?x=%0d%0aSet-Cookie:%20a=1",
 		"http://evil.example/projects/p1?tab=agents": "/projects/p1?tab=agents",
-		"/%2F%2Fevil.example/x?tab=a":                "/%2F%2Fevil.example/x?tab=a",
-		"/projects/%2F%2Fevil.example?tab=a":         "/projects/%2F%2Fevil.example?tab=a",
-		"/projects/%5Cevil.example?tab=a":            "/projects/%5Cevil.example?tab=a",
-		"/ok%0d%0aSet-Cookie:%20a=1":                 "/ok%0d%0aSet-Cookie:%20a=1",
+		"/%2F%2Fevil.example/x?tab=a":                "/",
+		"/projects/%2F%2Fevil.example?tab=a":         "/",
+		"/projects/%5Cevil.example?tab=a":            "/",
+		"/ok%0d%0aSet-Cookie:%20a=1":                 "/",
 		"//evil.example/x?tab=a":                     "/",
 		"/projects/p1?next=\\evil.example":           "/",
 		"/projects/p1?next=/\\evil.example":          "/",
@@ -755,6 +847,9 @@ func TestOAuthLogin_ProviderStoresLocalReturnTo(t *testing.T) {
 		"/projects/p1/agents/a1":  "/projects/p1/agents/a1",
 		"https://evil.example/x":  "/",
 		"//evil.example/x":        "/",
+		"/%2f%2fevil.example/x":   "/",
+		"/%5cevil.example/x":      "/",
+		"javascript:alert(1)":     "/",
 		devSignInPath + "?code=a": "/",
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/auth/login/github?returnTo="+url.QueryEscape(returnTo), nil)
@@ -1009,7 +1104,7 @@ func TestDevSignIn_OpenRedirectAndEscapingOnConfirmPage(t *testing.T) {
 	e := newDevSignInEnv(t)
 	launch := e.mintCode(t)
 
-	for _, badNext := range []string{"https://evil.example/", "//evil.example/", "/\\evil.example", devSignInPath + "?code=x"} {
+	for _, badNext := range []string{"https://evil.example/", "//evil.example/", "/\\evil.example", "/%2f%2fevil.example/", "/%5cevil.example", "javascript:alert(1)", devSignInPath + "?code=x"} {
 		rec := e.signInPage(launch.SignInPath + "&next=" + url.QueryEscape(badNext))
 		require.Equal(t, http.StatusOK, rec.Code, badNext)
 		body := rec.Body.String()
@@ -1083,7 +1178,10 @@ func TestOAuthLogin_ProviderlessStoresLocalReturnTo(t *testing.T) {
 			"https://evil.example/x":  "/",
 			"//evil.example/x":        "/",
 			"/\\evil.example/x":       "/",
+			"/%2f%2fevil.example/x":   "/",
+			"/%5cevil.example/x":      "/",
 			"/\t/evil.example/x":      "/",
+			"javascript:alert(1)":     "/",
 			"evil.example/x":          "/",
 		} {
 			query := "?returnTo=" + url.QueryEscape(returnTo)

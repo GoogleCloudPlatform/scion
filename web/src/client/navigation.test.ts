@@ -20,6 +20,7 @@ import {
   browserPath,
   consumeVetoRestore,
   fullPageUrl,
+  isSafeSameOriginPath,
   loadPage,
   mayLeave,
   navigateTo,
@@ -28,6 +29,7 @@ import {
   pushInPageFragment,
   pushUrl,
   replaceSearch,
+  safeSameOriginPath,
   stripBasePath,
   vetoPopState,
 } from './navigation.js';
@@ -470,5 +472,106 @@ describe('leave guards (ptone/scion#3460)', () => {
       remove();
       goSpy.mockRestore();
     }
+  });
+});
+
+describe('isSafeSameOriginPath / safeSameOriginPath', () => {
+  // Mirrored in pkg/hub/web_devsignin_test.go (TestLocalRedirectPath_SameOriginParityVectors):
+  // client and server must make the same accept/reject decision for every entry.
+  const parityVectors: Array<[string, string, boolean]> = [
+    ['root path', '/', true],
+    ['simple app path', '/projects/p1', true],
+    ['path with trailing slash', '/api/v1/agents/a1/ports/8080/proxy/', true],
+    ['path with query', '/projects/p1?tab=agents', true],
+    ['path with query and fragment', '/projects/p1?tab=agents#logs', true],
+    ['path with encoded slash in query', '/projects/p1/agents/a1?tab=logs&q=a%2Fb#sec', true],
+    ['path with encoded space', '/projects/my%20project?next=%2Fagents#top', true],
+    ['path with dots in segment names', '/projects/.hidden/v1.2/a..b/...', true],
+    ['path with dot-segments only in query and fragment', '/projects/p1?path=../foo#..', true],
+    ['base-prefixed path', '/scion/projects/p1?tab=agents#logs', true],
+    ['empty string', '', false],
+    ['relative without leading slash', 'projects/p1', false],
+    ['leading space', ' /projects/p1', false],
+    ['https absolute URL', 'https://evil.example/path', false],
+    ['http absolute URL', 'http://evil.example/path', false],
+    ['scheme with single slash', 'https:/evil.example', false],
+    ['scheme-relative //host', '//evil.example/path', false],
+    ['scheme-relative with userinfo', '//user@evil.example/', false],
+    ['backslash after slash', '/\\evil.example', false],
+    ['leading backslash', '\\evil.example', false],
+    ['encoded double slash lowercase', '/%2f%2fevil.example/x', false],
+    ['encoded double slash uppercase', '/%2F%2Fevil.example/x', false],
+    ['encoded single slash after leading slash', '/%2fevil.example', false],
+    ['encoded double slash mid-path', '/projects/%2F%2Fevil.example?tab=a', false],
+    ['encoded double slash without leading slash', '%2f%2fevil.example', false],
+    ['encoded backslash lowercase', '/%5cevil.example', false],
+    ['encoded backslash uppercase', '/%5Cevil.example', false],
+    ['encoded backslash mid-path', '/projects/%5Cevil.example?tab=a', false],
+    ['javascript scheme', 'javascript:alert(1)', false],
+    ['data scheme', 'data:text/html,<script>alert(1)</script>', false],
+    ['CRLF control chars', '/ok\r\nSet-Cookie: x=1', false],
+    ['LF control char', '/projects/p1\n/bad', false],
+    ['tab control char', '/\t/evil.example', false],
+    ['NUL control char', '/ok\x00', false],
+    ['DEL control char', '/\x7f/evil.example', false],
+    ['encoded CRLF in path', '/ok%0d%0aSet-Cookie:%20x=1', false],
+    ['encoded NUL in path', '/%00', false],
+    ['malformed percent encoding', '/%ZZ', false],
+    ['single dot segment root', '/.', false],
+    ['double dot segment root', '/..', false],
+    ['single dot segment leading', '/./projects', false],
+    ['single dot segment middle', '/a/./b', false],
+    ['single dot segment trailing', '/a/.', false],
+    ['double dot segment leading', '/../projects', false],
+    ['double dot segment middle', '/a/../b', false],
+    ['double dot segment trailing', '/a/..', false],
+    ['double dot segment with query and fragment', '/a/../b?tab=1#top', false],
+    ['double dot segment scheme-relative', '/..//evil.example', false],
+    ['double dot segment mid-path scheme-relative', '/a/..//evil.example', false],
+    ['encoded single dot lowercase', '/a/%2e/b', false],
+    ['encoded single dot uppercase', '/a/%2E/b', false],
+    ['encoded single dot trailing', '/a/%2e', false],
+    ['encoded double dot lowercase', '/a/%2e%2e/b', false],
+    ['encoded double dot uppercase', '/a/%2E%2E/b', false],
+    ['mixed encoded double dot leading', '/a/%2e./b', false],
+    ['mixed encoded double dot trailing', '/a/.%2e/b', false],
+    ['encoded double dot root', '/%2e%2e', false],
+    ['encoded double dot with encoded slash', '/a/%2e%2e%2fb', false],
+    ['encoded double dot scheme-relative', '/%2e%2e//evil.example', false],
+  ];
+
+  const clientOnlyInvalidCases: Array<[string, string | null | undefined]> = [
+    ['null', null],
+    ['undefined', undefined],
+    ['line separator normalized by URL', '/\u2028x'],
+  ];
+
+  it.each(parityVectors)('parity vector %s: %j -> accept=%s', (_label, target, accept) => {
+    expect(isSafeSameOriginPath(target)).toBe(accept);
+    if (accept) {
+      expect(safeSameOriginPath(target)).toBe(target);
+      expect(safeSameOriginPath(target, '/home')).toBe(target);
+    } else {
+      expect(safeSameOriginPath(target)).toBe('/');
+      expect(safeSameOriginPath(target, '/home')).toBe('/home');
+    }
+  });
+
+  it.each(clientOnlyInvalidCases)('rejects %s and returns fallback', (_label, target) => {
+    expect(isSafeSameOriginPath(target)).toBe(false);
+    expect(safeSameOriginPath(target)).toBe('/');
+    expect(safeSameOriginPath(target, '/home')).toBe('/home');
+  });
+
+  it.each([
+    ['empty fallback', ''],
+    ['absolute URL fallback', 'https://evil.example/'],
+    ['scheme-relative fallback', '//evil.example/path'],
+    ['javascript fallback', 'javascript:alert(1)'],
+    ['dot-segment fallback', '/a/../b'],
+    ['encoded dot-segment fallback', '/a/%2e%2e/b'],
+  ])('falls back to / when fallback itself is unsafe (%s)', (_label, unsafeFallback) => {
+    expect(safeSameOriginPath('https://evil.example/target', unsafeFallback)).toBe('/');
+    expect(safeSameOriginPath(null, unsafeFallback)).toBe('/');
   });
 });

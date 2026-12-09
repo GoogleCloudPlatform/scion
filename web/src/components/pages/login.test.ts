@@ -90,3 +90,51 @@ describe('scion-login-page on a dev sign-in server', () => {
     expect(el.shadowRoot!.textContent).not.toContain('No authentication providers configured');
   });
 });
+
+describe('scion-login-page returnTo query parameter handling', () => {
+  async function mountWithReturnTo(rawReturnTo: string): Promise<ScionLoginPage> {
+    window.history.replaceState(null, '', `/login?returnTo=${encodeURIComponent(rawReturnTo)}`);
+    const el = document.createElement('scion-login-page');
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('a.provider-btn.google')).not.toBeNull();
+    });
+    return el;
+  }
+
+  function googleHref(el: ScionLoginPage): string {
+    return el.shadowRoot!.querySelector('a.provider-btn.google')!.getAttribute('href')!;
+  }
+
+  it('preserves a same-origin path with query string and fragment', async () => {
+    const target = '/projects/p1/agents/a1?tab=logs&q=a%2Fb#latest';
+    const el = await mountWithReturnTo(target);
+    expect(el.returnTo).toBe(target);
+    expect(googleHref(el)).toBe(`/auth/login/google?returnTo=${encodeURIComponent(target)}`);
+  });
+
+  it.each([
+    'https://evil.example/path',
+    '//evil.example/path',
+    '/\\evil.example/path',
+    '/%2f%2fevil.example/path',
+    '/%5cevil.example/path',
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    '/ok\r\nSet-Cookie: x=1',
+  ])('falls back to / when returnTo is %s', async (badTarget) => {
+    const el = await mountWithReturnTo(badTarget);
+    expect(el.returnTo).toBe('/');
+    expect(googleHref(el)).toBe(`/auth/login/google?returnTo=${encodeURIComponent('/')}`);
+  });
+
+  it('falls back to / when returnTo property is set directly to a non-local target', async () => {
+    const el = document.createElement('scion-login-page');
+    el.returnTo = '//evil.example/direct';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('a.provider-btn.google')).not.toBeNull();
+    });
+    expect(googleHref(el)).toBe(`/auth/login/google?returnTo=${encodeURIComponent('/')}`);
+  });
+});
