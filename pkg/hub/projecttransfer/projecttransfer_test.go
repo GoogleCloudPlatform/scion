@@ -640,6 +640,121 @@ func TestStripSkillURIUserinfo(t *testing.T) {
 			want: "skill://project/my-skill@>=1.0.0",
 		},
 		{
+			name: "legitimate_skill_uri_with_content_hash",
+			in:   "skill://scion/global/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "skill://scion/global/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			name: "legitimate_project_skill_uri_with_content_hash",
+			in:   "skill://project/proj-1/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "skill://project/proj-1/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			name: "userinfo_stripped_with_content_hash",
+			in:   "skill://alice:FAKE_PASS_99@registry.example.com/global/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "skill://registry.example.com/global/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			name: "empty_registry_without_version",
+			in:   "skill:///global/scion",
+			want: "skill:///global/scion",
+		},
+		{
+			name: "empty_registry_with_version",
+			in:   "skill:///global/scion@^1.0",
+			want: "skill:///global/scion@^1.0",
+		},
+		{
+			name: "empty_registry_project_with_version",
+			in:   "skill:///project/proj-1/my-skill@1.0.0",
+			want: "skill:///project/proj-1/my-skill@1.0.0",
+		},
+		{
+			name: "empty_registry_with_content_hash",
+			in:   "skill:///global/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "skill:///global/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			name: "empty_skill_scheme_rejected",
+			in:   "skill://",
+			want: "",
+		},
+		{
+			name: "empty_skill_scheme_with_query_rejected",
+			in:   "skill://?token=FAKE_TOK",
+			want: "",
+		},
+		{
+			name: "empty_host_with_userinfo_rejected",
+			in:   "skill://alice:FAKE_PASS_99@/global/scion@^1.0",
+			want: "",
+		},
+		{
+			name: "empty_registry_userinfo_path_segment_rejected",
+			in:   "skill:///alice:FAKE_PASS_99@example.com/my-skill",
+			want: "",
+		},
+		{
+			name: "empty_registry_userinfo_path_segment_with_version_rejected",
+			in:   "skill:///alice:FAKE_PASS_99@example.com/my-skill@1.0.0",
+			want: "",
+		},
+		{
+			name: "empty_registry_token_path_segment_rejected",
+			in:   "skill:///FAKE_TOKEN_99@example.com",
+			want: "",
+		},
+		{
+			name: "empty_registry_hostname_suffix_rejected",
+			in:   "skill:///my-skill@vault.example.com",
+			want: "",
+		},
+		{
+			name: "sha256_non_hex_hostname_rejected",
+			in:   "skill://user:8443/my-skill@sha256:vault.example.com",
+			want: "",
+		},
+		{
+			name: "sha256_non_hex_same_length_rejected",
+			in:   "skill://user:8443/my-skill@sha256:g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "",
+		},
+		{
+			name: "sha256_uppercase_hex_rejected",
+			in:   "skill://user:8443/my-skill@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "",
+		},
+		{
+			name: "sha256_short_hex_rejected",
+			in:   "skill://user:8443/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+			want: "",
+		},
+		{
+			name: "sha256_long_hex_rejected",
+			in:   "skill://user:8443/my-skill@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
+			want: "",
+		},
+		{
+			name: "sha256_invalid_skill_name_rejected",
+			in:   "skill://user:8443/FAKE_SECRET_99@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want: "",
+		},
+		{
+			name: "sha256_in_userinfo_stripped",
+			in:   "skill://sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@registry.example.com/global/my-skill",
+			want: "skill://registry.example.com/global/my-skill",
+		},
+		{
+			name: "sha256_in_userinfo_with_content_hash_pin",
+			in:   "skill://sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@registry.example.com/global/my-skill@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+			want: "skill://registry.example.com/global/my-skill@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+		},
+		{
+			name: "sha256_in_password_stripped",
+			in:   "skill://alice:sha256:FAKE_PASS_99@registry.example.com/global/my-skill",
+			want: "skill://registry.example.com/global/my-skill",
+		},
+		{
 			name: "userinfo_stripped_with_version",
 			in:   "skill://alice:FAKE_PASS_99@registry.example.com/global/helper@1.0.0",
 			want: "skill://registry.example.com/global/helper@1.0.0",
@@ -892,6 +1007,41 @@ func TestRewriteSkillInjectionForExport_OmitsUserinfoFromWarnings(t *testing.T) 
 			rawURI: "skill://alice:8443/FAKE_SECRET_99@1password.example.com",
 			marker: "FAKE_SECRET_99",
 		},
+		{
+			name:   "skill_uri_sha256_non_hex_suffix",
+			rawURI: "skill://user:8443/my-skill@sha256:vault.example.com",
+			marker: "vault.example.com",
+		},
+		{
+			name:   "skill_uri_sha256_short_hex_suffix",
+			rawURI: "skill://user:8443/my-skill@sha256:0123456789abcdef",
+			marker: "0123456789abcdef",
+		},
+		{
+			name:   "skill_uri_sha256_invalid_skill_name",
+			rawURI: "skill://user:8443/FAKE_SECRET_99@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			marker: "FAKE_SECRET_99",
+		},
+		{
+			name:   "empty_host_with_userinfo",
+			rawURI: "skill://alice:FAKE_PASS_99@/global/scion@^1.0",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "empty_registry_userinfo_path_segment",
+			rawURI: "skill:///alice:FAKE_PASS_99@example.com/my-skill",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "empty_registry_userinfo_path_segment_with_version",
+			rawURI: "skill:///alice:FAKE_PASS_99@example.com/my-skill@1.0.0",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "empty_registry_token_path_segment",
+			rawURI: "skill:///FAKE_TOKEN_99@example.com",
+			marker: "FAKE_TOKEN_99",
+		},
 	}
 
 	for _, tc := range cases {
@@ -905,6 +1055,95 @@ func TestRewriteSkillInjectionForExport_OmitsUserinfoFromWarnings(t *testing.T) 
 			}
 			if strings.Contains(warning, tc.marker) {
 				t.Errorf("warning %q contains marker %q", warning, tc.marker)
+			}
+		})
+	}
+}
+
+func TestRewriteSkillInjectionForExport_PreservesContentHashAndEmptyRegistry(t *testing.T) {
+	proj := &store.Project{ID: "proj-1", Slug: "my-project"}
+	const (
+		hashA = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		hashB = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	)
+	cases := []struct {
+		name          string
+		rawURI        string
+		wantRewritten string
+		wantExternal  bool
+		absentMarker  string
+	}{
+		{
+			name:          "global_content_hash_pin",
+			rawURI:        "skill://scion/global/my-skill@" + hashA,
+			wantRewritten: "skill://scion/global/my-skill@" + hashA,
+			wantExternal:  true,
+		},
+		{
+			name:          "project_content_hash_pin",
+			rawURI:        "skill://project/proj-1/my-skill@" + hashA,
+			wantRewritten: "skill://project/my-skill@" + hashA,
+			wantExternal:  false,
+		},
+		{
+			name:          "empty_registry_global_no_version",
+			rawURI:        "skill:///global/scion",
+			wantRewritten: "skill:///global/scion",
+			wantExternal:  true,
+		},
+		{
+			name:          "empty_registry_global_with_version",
+			rawURI:        "skill:///global/scion@^1.0",
+			wantRewritten: "skill:///global/scion@^1.0",
+			wantExternal:  true,
+		},
+		{
+			name:          "empty_registry_global_with_content_hash",
+			rawURI:        "skill:///global/my-skill@" + hashA,
+			wantRewritten: "skill:///global/my-skill@" + hashA,
+			wantExternal:  true,
+		},
+		{
+			name:          "empty_registry_project_no_version",
+			rawURI:        "skill:///project/proj-1/my-skill",
+			wantRewritten: "skill://project/my-skill",
+			wantExternal:  false,
+		},
+		{
+			name:          "empty_registry_project_with_version",
+			rawURI:        "skill:///project/proj-1/my-skill@1.0.0",
+			wantRewritten: "skill://project/my-skill@1.0.0",
+			wantExternal:  false,
+		},
+		{
+			name:          "empty_registry_project_with_content_hash",
+			rawURI:        "skill:///project/proj-1/my-skill@" + hashA,
+			wantRewritten: "skill://project/my-skill@" + hashA,
+			wantExternal:  false,
+		},
+		{
+			name:          "userinfo_with_sha256_prefix_stripped_preserving_content_hash",
+			rawURI:        "skill://" + hashA + "@registry.example.com/global/my-skill@" + hashB,
+			wantRewritten: "skill://registry.example.com/global/my-skill@" + hashB,
+			wantExternal:  true,
+			absentMarker:  hashA,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rewritten, external, warning := rewriteSkillInjectionForExport(tc.rawURI, proj)
+			if rewritten != tc.wantRewritten || external != tc.wantExternal || warning != "" {
+				t.Errorf("rewriteSkillInjectionForExport(%q) = (%q, %v, %q), want (%q, %v, %q)",
+					tc.rawURI, rewritten, external, warning, tc.wantRewritten, tc.wantExternal, "")
+			}
+			if tc.absentMarker != "" {
+				if strings.Contains(rewritten, tc.absentMarker) {
+					t.Errorf("rewritten URI %q contains marker %q", rewritten, tc.absentMarker)
+				}
+				if strings.Contains(warning, tc.absentMarker) {
+					t.Errorf("warning %q contains marker %q", warning, tc.absentMarker)
+				}
 			}
 		})
 	}

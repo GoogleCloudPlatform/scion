@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	mmsemver "github.com/Masterminds/semver/v3"
@@ -1510,7 +1511,7 @@ func stripSkillURIUserinfo(raw string) string {
 			}
 		}
 		u, ok := urlredact.HostAndPath(base)
-		if !ok || u.Host == "" {
+		if !ok || (u.Host == "" && u.Path == "") {
 			return ""
 		}
 		return u.String() + verSuffix
@@ -1529,14 +1530,15 @@ func stripSkillURIUserinfo(raw string) string {
 	return u.String()
 }
 
-// isSkillVersionSuffix reports whether v is "latest" or a valid semver
-// version/constraint suffix (e.g. "1.0.0", "^1.0", "~1.2", "v1.0.0").
+// isSkillVersionSuffix reports whether v is "latest", a canonical content hash
+// ("sha256:<64-hex>"), or a valid semver version/constraint suffix (e.g.
+// "1.0.0", "^1.0", "~1.2", "v1.0.0").
 func isSkillVersionSuffix(v string) bool {
+	if v == "latest" || transfer.IsContentHash(v) {
+		return true
+	}
 	if v == "" || strings.ContainsAny(v, "@:/?# \t\r\n") {
 		return false
-	}
-	if v == "latest" {
-		return true
 	}
 	_, err := mmsemver.NewConstraint(v)
 	return err == nil
