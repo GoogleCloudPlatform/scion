@@ -297,6 +297,54 @@ func (g *credRecordingTokenGen) minted() []*store.AgentCredential {
 	return append([]*store.AgentCredential(nil), g.creds...)
 }
 
+// isolateCreateAgentEnv isolates a test from ambient user home and SCION_*
+// environment variables read by config.LoadEffectiveSettings and the
+// Hub -> RuntimeBroker create-agent path, while preserving test-harness
+// control variables (SCION_HUB_TEST_*, SCION_TEST_*).
+func isolateCreateAgentEnv(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, key := range []string{
+		"SCION_ACTIVE_PROFILE",
+		"SCION_DEFAULT_TEMPLATE",
+		"SCION_SCHEMA_VERSION",
+		"SCION_PROJECT_ID",
+		"SCION_PROJECT_TYPE",
+		"SCION_CLI_MODE",
+		"SCION_AGENT_ID",
+		"SCION_HOST_UID",
+		"SCION_HUB_ENDPOINT",
+		"SCION_HUB_URL",
+		"SCION_HUB_TOKEN",
+		"SCION_HUB_API_KEY",
+		"SCION_HUB_PROJECT_ID",
+		"SCION_HUB_ENABLED",
+		"SCION_HUB_LINKED",
+		"SCION_HUB_LOCAL_ONLY",
+		"SCION_IMAGE_REGISTRY",
+		"SCION_IMAGE_TAG",
+		"SCION_OTEL_INSECURE",
+		"SCION_AUTO_EXPOSE_PORTS",
+		"SCION_METADATA_BIND_ADDRESS",
+	} {
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !strings.HasPrefix(key, "SCION_") {
+			continue
+		}
+		if strings.HasPrefix(key, "SCION_HUB_TEST_") || strings.HasPrefix(key, "SCION_TEST_") {
+			continue
+		}
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+}
+
 // TestCreateAgent_EndToEndUnknownProfileRefusedAndRolledBack exercises the full
 // Hub -> HTTPAgentDispatcher -> runtimebroker.Server path without a DB
 // settings overlay:
@@ -306,7 +354,7 @@ func (g *credRecordingTokenGen) minted() []*store.AgentCredential {
 //   - valid explicit and default-profile creates succeed;
 //   - flat Runtime Brokers keep returning 422 runtime_profile_unsupported.
 func TestCreateAgent_EndToEndUnknownProfileRefusedAndRolledBack(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateCreateAgentEnv(t)
 	prevOverlay := config.GetGlobalSettingsOverlay()
 	config.SetGlobalSettingsOverlay(nil)
 	t.Cleanup(func() { config.SetGlobalSettingsOverlay(prevOverlay) })
