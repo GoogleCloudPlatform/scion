@@ -495,8 +495,14 @@ type UpdateTriggerRequest struct {
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
 	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
-	ExpectedRevision        *int64                   `json:"expectedRevision,omitempty"`
-	IfMatch                 string                   `json:"-"`
+	// ExpectedRevision sets the expected trigger revision in the request body
+	// and, when positive and IfMatch is empty, the HTTP If-Match header to
+	// `"<ExpectedRevision>"`. Nil or zero sends no If-Match header; negative
+	// values return a client-side error without sending a request.
+	ExpectedRevision *int64 `json:"expectedRevision,omitempty"`
+	// IfMatch sets the HTTP If-Match header verbatim (e.g. `"3"`). Takes
+	// precedence over ExpectedRevision for the header when non-empty.
+	IfMatch string `json:"-"`
 }
 
 // TriggerMutationOptions carries optional concurrency controls for trigger
@@ -504,6 +510,7 @@ type UpdateTriggerRequest struct {
 type TriggerMutationOptions struct {
 	// ExpectedRevision sets the HTTP If-Match header to `"<ExpectedRevision>"`
 	// when > 0 and IfMatch is empty. Zero or unset sends no If-Match header.
+	// Negative values return a client-side error without sending a request.
 	ExpectedRevision int64
 	// IfMatch sets the HTTP If-Match header verbatim (e.g. `"3"`). Takes
 	// precedence over ExpectedRevision when non-empty.
@@ -743,9 +750,17 @@ func (s *triggerService) List(ctx context.Context, opts *ListTriggersOptions) (*
 
 func (s *triggerService) Update(ctx context.Context, id string, req *UpdateTriggerRequest) (*Trigger, error) {
 	var headers http.Header
-	if req != nil && req.IfMatch != "" {
-		headers = http.Header{}
-		headers.Set("If-Match", req.IfMatch)
+	if req != nil {
+		if req.ExpectedRevision != nil && *req.ExpectedRevision < 0 {
+			return nil, fmt.Errorf("expectedRevision must be non-negative")
+		}
+		if req.IfMatch != "" {
+			headers = http.Header{}
+			headers.Set("If-Match", req.IfMatch)
+		} else if req.ExpectedRevision != nil && *req.ExpectedRevision > 0 {
+			headers = http.Header{}
+			headers.Set("If-Match", fmt.Sprintf(`"%d"`, *req.ExpectedRevision))
+		}
 	}
 	resp, err := s.c.patch(ctx, s.basePath()+"/"+url.PathEscape(id), req, headers)
 	if err != nil {
@@ -757,25 +772,32 @@ func (s *triggerService) Update(ctx context.Context, id string, req *UpdateTrigg
 	return apiclient.DecodeRequired[Trigger](resp)
 }
 
-func triggerIfMatchHeaders(opts *TriggerMutationOptions) http.Header {
+func triggerIfMatchHeaders(opts *TriggerMutationOptions) (http.Header, error) {
 	if opts == nil {
-		return nil
+		return nil, nil
+	}
+	if opts.ExpectedRevision < 0 {
+		return nil, fmt.Errorf("expectedRevision must be non-negative")
 	}
 	if opts.IfMatch != "" {
 		headers := http.Header{}
 		headers.Set("If-Match", opts.IfMatch)
-		return headers
+		return headers, nil
 	}
 	if opts.ExpectedRevision > 0 {
 		headers := http.Header{}
 		headers.Set("If-Match", fmt.Sprintf(`"%d"`, opts.ExpectedRevision))
-		return headers
+		return headers, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func (s *triggerService) Delete(ctx context.Context, id string, opts *TriggerMutationOptions) error {
-	resp, err := s.c.delete(ctx, s.basePath()+"/"+url.PathEscape(id), triggerIfMatchHeaders(opts))
+	headers, err := triggerIfMatchHeaders(opts)
+	if err != nil {
+		return err
+	}
+	resp, err := s.c.delete(ctx, s.basePath()+"/"+url.PathEscape(id), headers)
 	if err != nil {
 		return err
 	}
@@ -786,7 +808,11 @@ func (s *triggerService) Delete(ctx context.Context, id string, opts *TriggerMut
 }
 
 func (s *triggerService) Pause(ctx context.Context, id string, opts *TriggerMutationOptions) (*Trigger, error) {
-	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/pause", nil, triggerIfMatchHeaders(opts))
+	headers, err := triggerIfMatchHeaders(opts)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/pause", nil, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -797,7 +823,11 @@ func (s *triggerService) Pause(ctx context.Context, id string, opts *TriggerMuta
 }
 
 func (s *triggerService) Resume(ctx context.Context, id string, opts *TriggerMutationOptions) (*Trigger, error) {
-	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/resume", nil, triggerIfMatchHeaders(opts))
+	headers, err := triggerIfMatchHeaders(opts)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/resume", nil, headers)
 	if err != nil {
 		return nil, err
 	}

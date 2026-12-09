@@ -3515,12 +3515,14 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	}
 
 	var (
+		reqCount   int
 		gotHasHdr  bool
 		gotIfMatch string
 		gotMethod  string
 		gotPath    string
 	)
 	withMockTriggerHub(t, func(w http.ResponseWriter, r *http.Request) {
+		reqCount++
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		vals, ok := r.Header["If-Match"]
@@ -3538,7 +3540,15 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(hubclient.Trigger{ID: trID, Name: "rev-test", Revision: 6, Status: "paused"})
 	}, hubsync.CredentialKindOAuth)
 
-	// Pause: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	assertNegativeRevisionUsageErr := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		var ue *usageError
+		require.ErrorAs(t, err, &ue, "expected usageError, got %T: %v", err, err)
+		assert.Equal(t, "--revision must be non-negative", err.Error())
+	}
+
+	// Pause: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
 	triggerPauseRevision = 5
 	_ = captureStdout(t, func() {
 		require.NoError(t, runTriggerPause(triggerPauseCmd, []string{trID}))
@@ -3554,11 +3564,13 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	})
 	assert.False(t, gotHasHdr)
 
+	reqCount = 0
 	triggerPauseRevision = -1
-	require.Error(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	assertNegativeRevisionUsageErr(t, runTriggerPause(triggerPauseCmd, []string{trID}))
+	assert.Equal(t, 0, reqCount, "pause --revision -1 must not send an HTTP request")
 	triggerPauseRevision = 0
 
-	// Resume: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	// Resume: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
 	triggerResumeRevision = 5
 	_ = captureStdout(t, func() {
 		require.NoError(t, runTriggerResume(triggerResumeCmd, []string{trID}))
@@ -3574,11 +3586,13 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	})
 	assert.False(t, gotHasHdr)
 
+	reqCount = 0
 	triggerResumeRevision = -1
-	require.Error(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	assertNegativeRevisionUsageErr(t, runTriggerResume(triggerResumeCmd, []string{trID}))
+	assert.Equal(t, 0, reqCount, "resume --revision -1 must not send an HTTP request")
 	triggerResumeRevision = 0
 
-	// Delete: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> error.
+	// Delete: --revision 5 -> If-Match: "5"; --revision 0 -> no header; --revision -1 -> usage error.
 	triggerDeleteRevision = 5
 	_ = captureStdout(t, func() {
 		require.NoError(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
@@ -3594,7 +3608,9 @@ func TestTriggerCLI_PauseResumeDeleteRevisionFlag(t *testing.T) {
 	})
 	assert.False(t, gotHasHdr)
 
+	reqCount = 0
 	triggerDeleteRevision = -1
-	require.Error(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	assertNegativeRevisionUsageErr(t, runTriggerDelete(triggerDeleteCmd, []string{trID}))
+	assert.Equal(t, 0, reqCount, "delete --revision -1 must not send an HTTP request")
 	triggerDeleteRevision = 0
 }

@@ -4700,10 +4700,12 @@ func TestTriggersRevision_AC3_PauseResumeDeleteIfMatch(t *testing.T) {
 }
 
 // TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete verifies
-// conflict detail gating across pause, resume, and delete: cross-project
-// requests with stale If-Match return 404 without leaking currentRevision, and
-// callers that lose read access concurrently receive 409 revision_conflict
-// without currentRevision.
+// authz-before-If-Match ordering and conflict detail gating across pause,
+// resume, and delete: cross-project (404) and unauthorized (403) callers
+// sending stale, matching, or malformed If-Match receive their authz outcome
+// with no currentRevision or header echo and the row unchanged; callers that
+// lose read access concurrently receive 409 revision_conflict without
+// currentRevision.
 func TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete(t *testing.T) {
 	f := setupTriggersTestFixture(t)
 	ctx := context.Background()
@@ -4742,25 +4744,59 @@ func TestTriggersRevision_AC3_ConflictDetailGatingPauseResumeDelete(t *testing.T
 		return got
 	}
 
-	// 1. Cross-project HTTP requests with stale If-Match -> 404 without currentRevision.
-	crossTr := makeAgentTrigger("ac3-cross-tr", store.TriggerStatusActive)
-	for _, tc := range []struct {
-		name   string
-		method string
-		suffix string
+	// 1. Cross-project and unauthorized callers with stale, matching, and
+	// malformed If-Match on pause/resume/delete must receive the authz outcome
+	// (404 for cross-project, 403 for unauthorized), never 400 or 409, with
+	// no currentRevision/header echo and the row unchanged.
+	activeTr := makeAgentTrigger("ac3-authz-active-tr", store.TriggerStatusActive)
+	pausedTr := makeAgentTrigger("ac3-authz-paused-tr", store.TriggerStatusPaused)
+	headers := []struct {
+		name  string
+		value string
 	}{
-		{"pause", http.MethodPost, crossTr.ID + "/pause"},
-		{"resume", http.MethodPost, crossTr.ID + "/resume"},
-		{"delete", http.MethodDelete, crossTr.ID},
-	} {
-		t.Run("cross-project/"+tc.name, func(t *testing.T) {
-			req := authoredRequest(t, f.ownerAuth, tc.method, "/api/v1/projects/"+f.otherProjID+"/triggers/"+tc.suffix, nil)
-			req.Header.Set("If-Match", `"99"`)
-			rec := httptest.NewRecorder()
-			f.srv.handleTriggers(rec, req, f.otherProjID, tc.suffix)
-			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-			assert.NotContains(t, rec.Body.String(), "currentRevision")
-		})
+		{"stale", `"99"`},
+		{"matching", `"1"`},
+		{"malformed", `not-a-rev`},
+	}
+	verbs := []struct {
+		name    string
+		method  string
+		trigger *store.Trigger
+		suffix  string
+	}{
+		{"pause", http.MethodPost, activeTr, activeTr.ID + "/pause"},
+		{"resume", http.MethodPost, pausedTr, pausedTr.ID + "/resume"},
+		{"delete", http.MethodDelete, activeTr, activeTr.ID},
+	}
+	callers := []struct {
+		name       string
+		auth       Identity
+		projectID  string
+		wantStatus int
+	}{
+		{"cross-project", f.ownerAuth, f.otherProjID, http.StatusNotFound},
+		{"unauthorized-agent", f.agentBAuth, f.projectID, http.StatusForbidden},
+		{"unauthorized-viewer", f.viewerAuth, f.projectID, http.StatusForbidden},
+	}
+	for _, caller := range callers {
+		for _, verb := range verbs {
+			for _, hdr := range headers {
+				t.Run(caller.name+"/"+verb.name+"/"+hdr.name, func(t *testing.T) {
+					req := authoredRequest(t, caller.auth, verb.method, "/api/v1/projects/"+caller.projectID+"/triggers/"+verb.suffix, nil)
+					req.Header.Set("If-Match", hdr.value)
+					rec := httptest.NewRecorder()
+					f.srv.handleTriggers(rec, req, caller.projectID, verb.suffix)
+					require.Equal(t, caller.wantStatus, rec.Code, rec.Body.String())
+					assert.NotContains(t, rec.Body.String(), "currentRevision")
+					assert.NotContains(t, rec.Body.String(), "not-a-rev")
+
+					after, gErr := f.store.GetTrigger(ctx, verb.trigger.ID)
+					require.NoError(t, gErr, "trigger row must still exist after rejected %s", verb.name)
+					assert.Equal(t, verb.trigger.Status, after.Status)
+					assert.Equal(t, verb.trigger.Revision, after.Revision)
+				})
+			}
+		}
 	}
 
 	reattributeToOwner := func(hookCtx context.Context, triggerID string) {
@@ -4849,4 +4885,85 @@ func TestListTriggers_ScopeCapabilities(t *testing.T) {
 	// Project viewer lacks trigger.list -> 403.
 	recViewer := f.doTrigger(t, f.viewerAuth, "", http.MethodGet, nil)
 	assert.Equal(t, http.StatusForbidden, recViewer.Code)
+}
+
+// TestTriggersRevision_UpdateHeaderAndBodyPrecedence verifies that PATCH checks
+// the If-Match header before the body expectedRevision field and requires both
+// to match when both are supplied:
+//   - stale If-Match + current body expectedRevision -> 409, row unchanged
+//   - current If-Match + stale body expectedRevision -> 409, row unchanged
+//   - current If-Match + current body expectedRevision -> 200 with new ETag
+func TestTriggersRevision_UpdateHeaderAndBodyPrecedence(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+	ep := f.mustCreateEndpoint(t, f.ownerAuth, "prec-ep")
+
+	createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "prec-v1",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: ep.ID},
+		Action: TriggerActionSpec{Type: "message", AgentID: f.targetAgent.ID, Message: "hi"},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+	require.Equal(t, int64(1), created.Revision)
+
+	// Advance to revision 2 so both stale (1) and current (2) are positive revisions.
+	nameV2 := "prec-v2"
+	advRec := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &nameV2}, map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusOK, advRec.Code, advRec.Body.String())
+	assert.Equal(t, `"2"`, advRec.Header().Get("ETag"))
+
+	staleRev := int64(1)
+	curRev := int64(2)
+
+	// 1. Header stale + body current -> 409 revision_conflict; row unchanged.
+	staleHdrName := "prec-stale-header"
+	recStaleHdr := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &staleHdrName, ExpectedRevision: &curRev},
+		map[string]string{"If-Match": `"1"`})
+	require.Equal(t, http.StatusConflict, recStaleHdr.Code, recStaleHdr.Body.String())
+	code, reportedRev, hasCur := decodeRevisionConflictDetails(t, recStaleHdr.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", recStaleHdr.Body.String())
+	assert.Equal(t, int64(2), reportedRev)
+
+	rowAfterStaleHdr, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "prec-v2", rowAfterStaleHdr.Name)
+	assert.Equal(t, int64(2), rowAfterStaleHdr.Revision)
+
+	// 2. Header current + body stale -> 409 revision_conflict; row unchanged.
+	staleBodyName := "prec-stale-body"
+	recStaleBody := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &staleBodyName, ExpectedRevision: &staleRev},
+		map[string]string{"If-Match": `"2"`})
+	require.Equal(t, http.StatusConflict, recStaleBody.Code, recStaleBody.Body.String())
+	code, reportedRev, hasCur = decodeRevisionConflictDetails(t, recStaleBody.Body.Bytes())
+	assert.Equal(t, ErrCodeRevisionConflict, code)
+	require.True(t, hasCur, "409 body must include details.currentRevision: %s", recStaleBody.Body.String())
+	assert.Equal(t, int64(2), reportedRev)
+
+	rowAfterStaleBody, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "prec-v2", rowAfterStaleBody.Name)
+	assert.Equal(t, int64(2), rowAfterStaleBody.Revision)
+
+	// 3. Both current -> 200 OK with new ETag "3" and persisted row updated.
+	nameV3 := "prec-v3"
+	recBothCur := f.doTriggerWithHeaders(t, f.ownerAuth, created.ID, http.MethodPatch,
+		UpdateTriggerRequest{Name: &nameV3, ExpectedRevision: &curRev},
+		map[string]string{"If-Match": `"2"`})
+	require.Equal(t, http.StatusOK, recBothCur.Code, recBothCur.Body.String())
+	assert.Equal(t, `"3"`, recBothCur.Header().Get("ETag"))
+	var afterBoth TriggerResponse
+	require.NoError(t, json.Unmarshal(recBothCur.Body.Bytes(), &afterBoth))
+	assert.Equal(t, int64(3), afterBoth.Revision)
+	assert.Equal(t, "prec-v3", afterBoth.Name)
+
+	rowAfterBoth, err := f.store.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "prec-v3", rowAfterBoth.Name)
+	assert.Equal(t, int64(3), rowAfterBoth.Revision)
 }

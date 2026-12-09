@@ -366,16 +366,22 @@ func TestTriggerService(t *testing.T) {
 	require.NoError(t, svc.Delete(ctx, "tr-456", nil))
 }
 
-func TestTriggerService_PauseResumeDeleteIfMatch(t *testing.T) {
+func TestTriggerService_ExpectedRevisionAndIfMatch(t *testing.T) {
 	var (
+		reqCount   int
 		gotMethod  string
 		gotPath    string
 		gotHasHdr  bool
 		gotIfMatch string
+		gotBody    []byte
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount++
 		gotMethod = r.Method
 		gotPath = r.URL.Path
+		var rErr error
+		gotBody, rErr = io.ReadAll(r.Body)
+		require.NoError(t, rErr)
 		vals, ok := r.Header["If-Match"]
 		gotHasHdr = ok
 		if ok && len(vals) > 0 {
@@ -397,43 +403,141 @@ func TestTriggerService_PauseResumeDeleteIfMatch(t *testing.T) {
 	svc := c.Triggers("proj-1")
 	ctx := context.Background()
 
-	cases := []struct {
-		name    string
-		opts    *TriggerMutationOptions
-		wantHdr bool
-		wantVal string
-	}{
-		{name: "nil opts", opts: nil, wantHdr: false},
-		{name: "zero revision", opts: &TriggerMutationOptions{ExpectedRevision: 0}, wantHdr: false},
-		{name: "expected revision", opts: &TriggerMutationOptions{ExpectedRevision: 7}, wantHdr: true, wantVal: `"7"`},
-		{name: "explicit IfMatch", opts: &TriggerMutationOptions{IfMatch: `"11"`}, wantHdr: true, wantVal: `"11"`},
+	int64Ptr := func(v int64) *int64 { return &v }
+	desc := "updated"
+
+	type revCase struct {
+		name              string
+		updateReq         *UpdateTriggerRequest
+		mutOpts           *TriggerMutationOptions
+		wantErr           bool
+		wantHdr           bool
+		wantHdrVal        string
+		wantUpdateBodyRev *int64
 	}
 
-	for _, tc := range cases {
-		t.Run("pause/"+tc.name, func(t *testing.T) {
-			_, err := svc.Pause(ctx, "tr-9", tc.opts)
-			require.NoError(t, err)
-			assert.Equal(t, http.MethodPost, gotMethod)
-			assert.Equal(t, "/api/v1/projects/proj-1/triggers/tr-9/pause", gotPath)
-			assert.Equal(t, tc.wantHdr, gotHasHdr)
-			assert.Equal(t, tc.wantVal, gotIfMatch)
-		})
-		t.Run("resume/"+tc.name, func(t *testing.T) {
-			_, err := svc.Resume(ctx, "tr-9", tc.opts)
-			require.NoError(t, err)
-			assert.Equal(t, http.MethodPost, gotMethod)
-			assert.Equal(t, "/api/v1/projects/proj-1/triggers/tr-9/resume", gotPath)
-			assert.Equal(t, tc.wantHdr, gotHasHdr)
-			assert.Equal(t, tc.wantVal, gotIfMatch)
-		})
-		t.Run("delete/"+tc.name, func(t *testing.T) {
-			err := svc.Delete(ctx, "tr-9", tc.opts)
-			require.NoError(t, err)
-			assert.Equal(t, http.MethodDelete, gotMethod)
-			assert.Equal(t, "/api/v1/projects/proj-1/triggers/tr-9", gotPath)
-			assert.Equal(t, tc.wantHdr, gotHasHdr)
-			assert.Equal(t, tc.wantVal, gotIfMatch)
-		})
+	cases := []revCase{
+		{
+			name:      "nil",
+			updateReq: &UpdateTriggerRequest{Description: &desc},
+			mutOpts:   nil,
+			wantHdr:   false,
+		},
+		{
+			name:              "zero",
+			updateReq:         &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(0)},
+			mutOpts:           &TriggerMutationOptions{ExpectedRevision: 0},
+			wantHdr:           false,
+			wantUpdateBodyRev: int64Ptr(0),
+		},
+		{
+			name:              "positive",
+			updateReq:         &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(7)},
+			mutOpts:           &TriggerMutationOptions{ExpectedRevision: 7},
+			wantHdr:           true,
+			wantHdrVal:        `"7"`,
+			wantUpdateBodyRev: int64Ptr(7),
+		},
+		{
+			name:       "explicit IfMatch",
+			updateReq:  &UpdateTriggerRequest{Description: &desc, IfMatch: `"11"`},
+			mutOpts:    &TriggerMutationOptions{IfMatch: `"11"`},
+			wantHdr:    true,
+			wantHdrVal: `"11"`,
+		},
+		{
+			name:      "negative",
+			updateReq: &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(-1)},
+			mutOpts:   &TriggerMutationOptions{ExpectedRevision: -1},
+			wantErr:   true,
+		},
+		{
+			name:      "negative with IfMatch",
+			updateReq: &UpdateTriggerRequest{Description: &desc, ExpectedRevision: int64Ptr(-2), IfMatch: `"11"`},
+			mutOpts:   &TriggerMutationOptions{ExpectedRevision: -2, IfMatch: `"11"`},
+			wantErr:   true,
+		},
+	}
+
+	verbs := []struct {
+		name       string
+		wantMethod string
+		wantPath   string
+		call       func(tc revCase) error
+	}{
+		{
+			name:       "update",
+			wantMethod: http.MethodPatch,
+			wantPath:   "/api/v1/projects/proj-1/triggers/tr-9",
+			call: func(tc revCase) error {
+				_, err := svc.Update(ctx, "tr-9", tc.updateReq)
+				return err
+			},
+		},
+		{
+			name:       "pause",
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/projects/proj-1/triggers/tr-9/pause",
+			call: func(tc revCase) error {
+				_, err := svc.Pause(ctx, "tr-9", tc.mutOpts)
+				return err
+			},
+		},
+		{
+			name:       "resume",
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/projects/proj-1/triggers/tr-9/resume",
+			call: func(tc revCase) error {
+				_, err := svc.Resume(ctx, "tr-9", tc.mutOpts)
+				return err
+			},
+		},
+		{
+			name:       "delete",
+			wantMethod: http.MethodDelete,
+			wantPath:   "/api/v1/projects/proj-1/triggers/tr-9",
+			call: func(tc revCase) error {
+				return svc.Delete(ctx, "tr-9", tc.mutOpts)
+			},
+		},
+	}
+
+	for _, verb := range verbs {
+		for _, tc := range cases {
+			t.Run(verb.name+"/"+tc.name, func(t *testing.T) {
+				reqCount = 0
+				gotMethod = ""
+				gotPath = ""
+				gotHasHdr = false
+				gotIfMatch = ""
+				gotBody = nil
+
+				err := verb.call(tc)
+				if tc.wantErr {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "non-negative")
+					assert.Equal(t, 0, reqCount, "negative ExpectedRevision must not send an HTTP request")
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, 1, reqCount)
+				assert.Equal(t, verb.wantMethod, gotMethod)
+				assert.Equal(t, verb.wantPath, gotPath)
+				assert.Equal(t, tc.wantHdr, gotHasHdr)
+				assert.Equal(t, tc.wantHdrVal, gotIfMatch)
+				if verb.name == "update" {
+					var bodyMap map[string]any
+					require.NoError(t, json.Unmarshal(gotBody, &bodyMap))
+					rawRev, hasRev := bodyMap["expectedRevision"]
+					if tc.wantUpdateBodyRev == nil {
+						assert.False(t, hasRev, "expectedRevision should be omitted from PATCH body: %s", string(gotBody))
+					} else {
+						require.True(t, hasRev, "expectedRevision should be present in PATCH body: %s", string(gotBody))
+						assert.Equal(t, float64(*tc.wantUpdateBodyRev), rawRev)
+					}
+				}
+			})
+		}
 	}
 }
 
