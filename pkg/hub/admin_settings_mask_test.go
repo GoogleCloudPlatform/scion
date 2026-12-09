@@ -1164,79 +1164,433 @@ func maskedFieldFromJSON(t *testing.T, server map[string]interface{}, f maskedSe
 	return p
 }
 
+// schemaNonSubschemaKeywords lists JSON Schema keywords that cannot introduce
+// nested property subschemas (validation constraints, metadata, and definition
+// containers). Any other non-vendor keyword encountered during traversal fails
+// closed so future subschema applicators cannot hide x-sensitive fields.
+var schemaNonSubschemaKeywords = map[string]bool{
+	"$schema":           true,
+	"$id":               true,
+	"$comment":          true,
+	"$defs":             true,
+	"definitions":       true,
+	"title":             true,
+	"description":       true,
+	"examples":          true,
+	"deprecated":        true,
+	"readOnly":          true,
+	"writeOnly":         true,
+	"contentEncoding":   true,
+	"contentMediaType":  true,
+	"type":              true,
+	"enum":              true,
+	"const":             true,
+	"default":           true,
+	"format":            true,
+	"pattern":           true,
+	"minimum":           true,
+	"maximum":           true,
+	"exclusiveMinimum":  true,
+	"exclusiveMaximum":  true,
+	"multipleOf":        true,
+	"minLength":         true,
+	"maxLength":         true,
+	"minItems":          true,
+	"maxItems":          true,
+	"uniqueItems":       true,
+	"minProperties":     true,
+	"maxProperties":     true,
+	"required":          true,
+	"dependentRequired": true,
+	"propertyNames":     true,
+}
+
+func resolveLocalSchemaRef(root map[string]any, ref string) (map[string]any, error) {
+	if !strings.HasPrefix(ref, "#/") {
+		return nil, fmt.Errorf("unsupported non-local $ref %q", ref)
+	}
+	parts := strings.Split(strings.TrimPrefix(ref, "#/"), "/")
+	var cur any = root
+	for _, rawPart := range parts {
+		part := strings.NewReplacer("~1", "/", "~0", "~").Replace(rawPart)
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("cannot resolve $ref %q: non-object segment %q", ref, part)
+		}
+		next, exists := m[part]
+		if !exists {
+			return nil, fmt.Errorf("unresolved $ref %q: missing %q", ref, part)
+		}
+		cur = next
+	}
+	target, ok := cur.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("$ref %q target is not a schema object", ref)
+	}
+	return target, nil
+}
+
+// schemaSensitiveServerPathsFromJSON walks properties.server in a JSON Schema
+// document, following local $ref pointers (including #/$defs/ and
+// #/definitions/) and schema combinators (allOf, anyOf, oneOf, if/then/else,
+// not), and returns every dotted path marked with "x-sensitive": true, sorted.
+// It fails closed on any unrecognized or malformed schema construct so a future
+// x-sensitive field cannot escape traversal.
+func schemaSensitiveServerPathsFromJSON(raw []byte) ([]string, error) {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, fmt.Errorf("unmarshal settings schema: %w", err)
+	}
+	rootProps, ok := root["properties"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("settings schema missing properties object")
+	}
+	serverSchema, ok := rootProps["server"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("settings schema missing properties.server object")
+	}
+
+	seenPaths := map[string]bool{}
+	var walk func(node map[string]any, path string, activeRefs map[string]bool) error
+	walk = func(node map[string]any, path string, activeRefs map[string]bool) error {
+		if node == nil {
+			return nil
+		}
+		keys := make([]string, 0, len(node))
+		for k := range node {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		for _, k := range keys {
+			v := node[k]
+			switch k {
+			case "$ref":
+				ref, ok := v.(string)
+				if !ok {
+					return fmt.Errorf("$ref at %s must be string", path)
+				}
+				if activeRefs[ref] {
+					continue
+				}
+				target, err := resolveLocalSchemaRef(root, ref)
+				if err != nil {
+					return fmt.Errorf("at %s: %w", path, err)
+				}
+				activeRefs[ref] = true
+				err = walk(target, path, activeRefs)
+				delete(activeRefs, ref)
+				if err != nil {
+					return err
+				}
+			case "x-sensitive":
+				sensitive, ok := v.(bool)
+				if !ok {
+					return fmt.Errorf("x-sensitive at %s must be boolean", path)
+				}
+				if sensitive {
+					seenPaths[path] = true
+				}
+			case "properties":
+				props, ok := v.(map[string]any)
+				if !ok {
+					return fmt.Errorf("properties at %s must be object", path)
+				}
+				propKeys := make([]string, 0, len(props))
+				for pk := range props {
+					propKeys = append(propKeys, pk)
+				}
+				sort.Strings(propKeys)
+				for _, pk := range propKeys {
+					switch child := props[pk].(type) {
+					case map[string]any:
+						if err := walk(child, path+"."+pk, activeRefs); err != nil {
+							return err
+						}
+					case bool:
+					default:
+						return fmt.Errorf("property %s.%s is not a schema object or boolean", path, pk)
+					}
+				}
+			case "patternProperties":
+				props, ok := v.(map[string]any)
+				if !ok {
+					return fmt.Errorf("patternProperties at %s must be object", path)
+				}
+				patterns := make([]string, 0, len(props))
+				for pat := range props {
+					patterns = append(patterns, pat)
+				}
+				sort.Strings(patterns)
+				for _, pat := range patterns {
+					switch child := props[pat].(type) {
+					case map[string]any:
+						if err := walk(child, path+".*", activeRefs); err != nil {
+							return err
+						}
+					case bool:
+					default:
+						return fmt.Errorf("patternProperties[%q] at %s is not a schema object or boolean", pat, path)
+					}
+				}
+			case "items":
+				switch child := v.(type) {
+				case map[string]any:
+					if err := walk(child, path+"[]", activeRefs); err != nil {
+						return err
+					}
+				case bool:
+				default:
+					return fmt.Errorf("items at %s is not a schema object or boolean", path)
+				}
+			case "additionalProperties":
+				switch child := v.(type) {
+				case map[string]any:
+					if err := walk(child, path+".*", activeRefs); err != nil {
+						return err
+					}
+				case bool:
+				default:
+					return fmt.Errorf("additionalProperties at %s is not a schema object or boolean", path)
+				}
+			case "allOf", "anyOf", "oneOf":
+				branches, ok := v.([]any)
+				if !ok {
+					return fmt.Errorf("%s at %s must be array", k, path)
+				}
+				for i, b := range branches {
+					switch sub := b.(type) {
+					case map[string]any:
+						if err := walk(sub, path, activeRefs); err != nil {
+							return err
+						}
+					case bool:
+					default:
+						return fmt.Errorf("%s[%d] at %s is not a schema object or boolean", k, i, path)
+					}
+				}
+			case "if", "then", "else", "not":
+				switch sub := v.(type) {
+				case map[string]any:
+					if err := walk(sub, path, activeRefs); err != nil {
+						return err
+					}
+				case bool:
+				default:
+					return fmt.Errorf("%s at %s is not a schema object or boolean", k, path)
+				}
+			default:
+				if schemaNonSubschemaKeywords[k] || strings.HasPrefix(k, "x-") {
+					continue
+				}
+				return fmt.Errorf("unsupported schema keyword %q at %s", k, path)
+			}
+		}
+		return nil
+	}
+
+	if err := walk(serverSchema, "server", map[string]bool{}); err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(seenPaths))
+	for p := range seenPaths {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
 // schemaSensitiveServerPaths walks properties.server in the v1 settings JSON
-// Schema (resolving #/$defs/ references) and returns every dotted path marked
-// with "x-sensitive": true, sorted.
+// Schema (resolving local $ref pointers and combinators) and returns every
+// dotted path marked with "x-sensitive": true, sorted.
 func schemaSensitiveServerPaths(t *testing.T) []string {
 	t.Helper()
 	raw, err := config.GetSettingsSchemaJSON("1")
 	if err != nil {
 		t.Fatalf("GetSettingsSchemaJSON: %v", err)
 	}
-	var root map[string]any
-	if err := json.Unmarshal(raw, &root); err != nil {
-		t.Fatalf("unmarshal settings schema: %v", err)
+	paths, err := schemaSensitiveServerPathsFromJSON(raw)
+	if err != nil {
+		t.Fatalf("schemaSensitiveServerPaths: %v", err)
 	}
-	defs, _ := root["$defs"].(map[string]any)
-	resolve := func(node map[string]any) map[string]any {
-		seen := map[string]bool{}
-		for node != nil {
-			ref, ok := node["$ref"].(string)
-			if !ok || !strings.HasPrefix(ref, "#/$defs/") || seen[ref] {
-				return node
-			}
-			seen[ref] = true
-			target, _ := defs[strings.TrimPrefix(ref, "#/$defs/")].(map[string]any)
-			if target == nil {
-				return node
-			}
-			merged := make(map[string]any, len(target)+len(node))
-			for k, v := range target {
-				merged[k] = v
-			}
-			for k, v := range node {
-				if k != "$ref" {
-					merged[k] = v
-				}
-			}
-			node = merged
-		}
-		return node
-	}
-
-	var paths []string
-	var walk func(node map[string]any, path string)
-	walk = func(node map[string]any, path string) {
-		node = resolve(node)
-		if node == nil {
-			return
-		}
-		if sensitive, _ := node["x-sensitive"].(bool); sensitive {
-			paths = append(paths, path)
-		}
-		if props, ok := node["properties"].(map[string]any); ok {
-			for k, v := range props {
-				if child, ok := v.(map[string]any); ok {
-					walk(child, path+"."+k)
-				}
-			}
-		}
-		if items, ok := node["items"].(map[string]any); ok {
-			walk(items, path+"[]")
-		}
-		if addl, ok := node["additionalProperties"].(map[string]any); ok {
-			walk(addl, path+".*")
-		}
-	}
-
-	rootProps, _ := root["properties"].(map[string]any)
-	serverSchema, _ := rootProps["server"].(map[string]any)
-	if serverSchema == nil {
-		t.Fatal("settings schema missing properties.server")
-	}
-	walk(serverSchema, "server")
-	sort.Strings(paths)
 	return paths
+}
+
+func TestSchemaSensitiveServerPaths(t *testing.T) {
+	t.Run("traverses combinators and refs", func(t *testing.T) {
+		schema := `{
+			"$defs": {
+				"defsBlock": {
+					"type": "object",
+					"properties": {
+						"defs_secret": {"type": "string", "x-sensitive": true}
+					}
+				},
+				"recursiveNode": {
+					"type": "object",
+					"properties": {
+						"leaf_secret": {"type": "string", "x-sensitive": true},
+						"next": {"$ref": "#/$defs/recursiveNode"}
+					}
+				}
+			},
+			"definitions": {
+				"legacyBlock": {
+					"type": "object",
+					"properties": {
+						"definitions_secret": {"type": "string", "x-sensitive": true}
+					}
+				}
+			},
+			"properties": {
+				"server": {
+					"type": "object",
+					"allOf": [
+						{
+							"properties": {
+								"all_of_secret": {"type": "string", "x-sensitive": true}
+							}
+						},
+						{
+							"$ref": "#/$defs/defsBlock"
+						}
+					],
+					"anyOf": [
+						{
+							"properties": {
+								"any_of_secret": {"type": "string", "x-sensitive": true}
+							}
+						}
+					],
+					"oneOf": [
+						{
+							"properties": {
+								"one_of_secret": {"type": "string", "x-sensitive": true}
+							}
+						}
+					],
+					"properties": {
+						"legacy": {"$ref": "#/definitions/legacyBlock"},
+						"chain": {"$ref": "#/$defs/recursiveNode"},
+						"non_secret": {"type": "string"}
+					}
+				}
+			}
+		}`
+
+		got, err := schemaSensitiveServerPathsFromJSON([]byte(schema))
+		if err != nil {
+			t.Fatalf("schemaSensitiveServerPathsFromJSON: %v", err)
+		}
+		want := []string{
+			"server.all_of_secret",
+			"server.any_of_secret",
+			"server.chain.leaf_secret",
+			"server.defs_secret",
+			"server.legacy.definitions_secret",
+			"server.one_of_secret",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	failCases := []struct {
+		name   string
+		schema string
+	}{
+		{
+			name: "external ref",
+			schema: `{
+				"properties": {
+					"server": {
+						"properties": {
+							"ext": {"$ref": "https://example.com/other.json#/$defs/secret"}
+						}
+					}
+				}
+			}`,
+		},
+		{
+			name: "unresolved local ref",
+			schema: `{
+				"properties": {
+					"server": {
+						"properties": {
+							"broken": {"$ref": "#/$defs/doesNotExist"}
+						}
+					}
+				}
+			}`,
+		},
+		{
+			name: "unsupported dependentSchemas",
+			schema: `{
+				"properties": {
+					"server": {
+						"dependentSchemas": {
+							"mode": {
+								"properties": {
+									"token": {"type": "string", "x-sensitive": true}
+								}
+							}
+						}
+					}
+				}
+			}`,
+		},
+		{
+			name: "unsupported dynamicRef",
+			schema: `{
+				"properties": {
+					"server": {
+						"$dynamicRef": "#meta"
+					}
+				}
+			}`,
+		},
+		{
+			name: "unsupported unevaluatedProperties",
+			schema: `{
+				"properties": {
+					"server": {
+						"unevaluatedProperties": {"type": "string", "x-sensitive": true}
+					}
+				}
+			}`,
+		},
+		{
+			name: "malformed combinator",
+			schema: `{
+				"properties": {
+					"server": {
+						"allOf": {"properties": {"bad": {"type": "string"}}}
+					}
+				}
+			}`,
+		},
+		{
+			name: "non-boolean x-sensitive",
+			schema: `{
+				"properties": {
+					"server": {
+						"properties": {
+							"bad_flag": {"type": "string", "x-sensitive": "true"}
+						}
+					}
+				}
+			}`,
+		},
+	}
+
+	for _, tc := range failCases {
+		t.Run("fails_closed/"+tc.name, func(t *testing.T) {
+			got, err := schemaSensitiveServerPathsFromJSON([]byte(tc.schema))
+			if err == nil {
+				t.Fatalf("expected error for %s, got paths %v", tc.name, got)
+			}
+		})
+	}
 }
 
 // TestMaskedServerFields_MatchesSettingsSchema verifies that every server.*
