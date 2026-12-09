@@ -102,16 +102,19 @@ def _capture_exported_auth(
 
     fd, tmp_path = tempfile.mkstemp(prefix="opencode_auth_", suffix=".json")
     try:
+        f = None
         try:
             os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(exported)
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
+            f = os.fdopen(fd, "w", encoding="utf-8")
+            f.write(exported)
+        finally:
+            if f is not None:
+                f.close()
+            else:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
         cmd = [
             "scion", "secret", "set", "OPENCODE_AUTH",

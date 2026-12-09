@@ -672,6 +672,34 @@ class AuthFileImportTest(unittest.TestCase):
                 self.assertEqual(auth_json_existed_during_import, [False])
                 self.assertFalse(os.path.exists(auth_file))
 
+    def test_unlinks_symlinked_auth_json_before_import_without_removing_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target_file = os.path.join(tmp, "mounted-secret.json")
+            with open(target_file, "w", encoding="utf-8") as f:
+                f.write(self.SAMPLE_EXPORT)
+            auth_file = os.path.join(tmp, ".local", "share", "opencode", "auth.json")
+            os.makedirs(os.path.dirname(auth_file), exist_ok=True)
+            os.symlink(target_file, auth_file)
+
+            symlink_existed_during_import: list[bool] = []
+
+            def fake_run(cmd, **kwargs):
+                symlink_existed_during_import.append(os.path.lexists(auth_file))
+                self.assertTrue(os.path.isfile(cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with unittest.mock.patch.object(provision.subprocess, "run", side_effect=fake_run):
+                _invoke(
+                    tmp,
+                    env_vars=[],
+                    explicit_type="auth-file",
+                    file_secret_files={"OPENCODE_AUTH": auth_file},
+                )
+            self.assertEqual(symlink_existed_during_import, [False])
+            self.assertFalse(os.path.lexists(auth_file))
+            # Unlinking the symlink must leave its target intact.
+            self.assertTrue(os.path.isfile(target_file))
+
     def test_unlinks_broker_staged_auth_json_on_validation_and_import_failure(self) -> None:
         for label, payload in (
             ("empty", "   "),

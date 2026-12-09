@@ -239,12 +239,11 @@ def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | N
 
 
 def _unlink_auth_json(auth_file: str) -> None:
-    """Remove a regular plaintext auth.json file if present (ignore EROFS/EBUSY)."""
-    if os.path.isfile(auth_file) and not os.path.islink(auth_file):
-        try:
-            os.unlink(auth_file)
-        except OSError:
-            pass
+    """Remove a plaintext auth.json file or symlink if present (ignore EROFS/EBUSY)."""
+    try:
+        os.unlink(auth_file)
+    except OSError:
+        pass
 
 
 def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
@@ -292,16 +291,19 @@ def _import_opencode_auth(ctx: sh.ProvisionContext) -> bool:
         os.makedirs(data_dir, mode=0o700, exist_ok=True)
 
         fd, tmp_path = tempfile.mkstemp(prefix="opencode-auth-", suffix=".json", dir=data_dir)
+        f = None
         try:
             os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(content)
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
+            f = os.fdopen(fd, "w", encoding="utf-8")
+            f.write(content)
+        finally:
+            if f is not None:
+                f.close()
+            else:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
         # Unlink any staged auth.json before invoking opencode so OpenCode 2.x's
         # first-run V1 legacy credential migration does not see a V2 JSON array.
