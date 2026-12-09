@@ -16,11 +16,14 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
@@ -32,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 )
 
 // TriggerPresetFieldErrorView is the seam-local representation of a
@@ -53,6 +57,21 @@ type TriggerPresetCompileErrorView struct {
 // *AuthzService satisfies it.
 type triggerAuthz interface {
 	CheckAccess(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action) Decision
+	ComputeCapabilities(ctx context.Context, identity principal.Identity, resource authzkernel.Resource) *Capabilities
+}
+
+// FireActionPreview is the seam-local representation of a side-effect-free
+// action validation and recorded-authority preview result.
+type FireActionPreview struct {
+	Validate  string // "ok" | "failed"
+	Authority string // "ok" | "refused" | "skipped"
+	Note      string
+}
+
+// TriggerEventPublisher is the narrow project-event publisher consumed by
+// triggerService when persisting GitHub trigger source settings.
+type TriggerEventPublisher interface {
+	PublishProjectUpdated(ctx context.Context, project *store.Project)
 }
 
 // TriggerRevealer is the area-facing contract for per-request exec argv
@@ -161,6 +180,35 @@ type triggerServiceDeps interface {
 	AgentHoldsDirectRuleAuthoring(ctx context.Context, projectID, opPerm string) bool
 	ReattributeInitiator(ctx context.Context, prev store.InitiatorAttribution) store.InitiatorAttribution
 	AgentAuthoringFlip(w http.ResponseWriter, r *http.Request, req AgentAuthoringFlipRequest) AgentAuthoringFlipOutcome
+
+	// --- P2b: render, simulate, GitHub trigger settings ---
+	AuthorizeTriggerRow(w http.ResponseWriter, r *http.Request, projectID string, action authzkernel.Action, tr *store.Trigger) bool
+	BuildDispatchTemplateVars(req hubfire.FireRequest, projectName, sourceName, signatureMode string) triggertemplate.Vars
+	BuildDispatchFrameContext(sourceKind, sourceName, signatureMode, eventID string, githubAccessUnavailable bool) triggertemplate.FrameContext
+	BuildGitHubCommentTemplateVars(ev *hubfire.FireEvent, project *store.Project) triggertemplate.Vars
+	ResolveEffectiveDispatchGitHubToken(stored, sourceKind string) string
+	ResolveEffectiveDispatchRole(project *store.Project, payload DispatchAgentEventPayload, effectiveGitHubToken string) (effective, stored, source string)
+	HasProjectGitHubMintInstallation(project *store.Project) bool
+	SetTriggerSimulateAuditSink(sink trigger.SimulateAuditSink)
+	TriggerSimulateAudit() trigger.SimulateAuditSink
+	SetTriggerSimulateRateWindow(d time.Duration)
+	AllowTriggerSimulate(projectID string) bool
+	TriggerPreFireRefuser() trigger.PreFireRefuser
+	AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error)
+	NeedsTriggerEventEnrichment(ev *hubfire.FireEvent) bool
+	EnrichTriggerEvent(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error)
+	CheckTriggerRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error)
+	PreviewFireAction(ctx context.Context, req hubfire.FireRequest) FireActionPreview
+	CountLiveAgentsMatching(ctx context.Context, filter store.AgentFilter) (int, error)
+	Now() time.Time
+	Authorize(w http.ResponseWriter, r *http.Request, resource authzkernel.Resource, action authzkernel.Action) bool
+	AuditActorPrincipal(ctx context.Context) (kind, id string)
+	ApplyAuditActor(ctx context.Context, rec *store.MutationAuditRecord)
+	Events() TriggerEventPublisher
+	GitHubTriggersProjectReadiness(ctx context.Context) firepayload.GitHubTriggersProjectReadiness
+	GitHubOwnerRepo(remote string) string
+	IsGitHubTriggerCandidate(installationID int64, proj *store.Project, repo string) bool
+	ApplyGitHubPrimaryRouting(candidates []store.Project, routing map[string]store.GitHubTriggerRoute, repo string) (selected []store.Project, bypassed []string, status string, isOK bool)
 }
 
 // triggerService holds trigger HTTP and authoring handlers decoupled from
@@ -236,4 +284,32 @@ func (svc triggerService) logger() *slog.Logger {
 		}
 	}
 	return slog.Default()
+}
+
+// loadTriggerForProject loads triggerID and verifies it belongs to projectID,
+// writing 503/500/404 responses on failure.
+func (svc triggerService) loadTriggerForProject(w http.ResponseWriter, r *http.Request, projectID, triggerID string) (*store.Trigger, bool) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return nil, false
+	}
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return nil, false
+	}
+	tr, err := st.GetTrigger(r.Context(), triggerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			NotFound(w, "Trigger")
+			return nil, false
+		}
+		writeErrorFromErr(w, err, "")
+		return nil, false
+	}
+	if tr.ProjectID != projectID {
+		NotFound(w, "Trigger")
+		return nil, false
+	}
+	return tr, true
 }

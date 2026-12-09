@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	githubtrigger "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
@@ -43,7 +44,7 @@ const (
 
 	// TriggerTemplateSlotGitHubCommentBody is the PhasePre template slot for
 	// github.comment action bodies (§7.1).
-	TriggerTemplateSlotGitHubCommentBody = "github.comment.body"
+	TriggerTemplateSlotGitHubCommentBody = firepayload.TriggerTemplateSlotGitHubCommentBody
 
 	// TriggerTemplateSlotGitHubAckCommentBody is the PhasePost template slot for
 	// dispatch_agent ackComment bodies (§7.1, §7.2).

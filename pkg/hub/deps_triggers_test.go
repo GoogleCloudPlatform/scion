@@ -25,8 +25,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -37,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -758,6 +761,183 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 	_, _ = directCompileErr, fwdCompileErr
 }
 
+type noopSimulateAuditSink struct{}
+
+func (noopSimulateAuditSink) RecordSimulate(context.Context, trigger.SimulateAuditRecord) {}
+
+func TestTriggerDeps_P2b_LiveAdapterAndZeroAllocs(t *testing.T) {
+	ctx := context.Background()
+	devCtx := contextWithIdentity(ctx, &DevUser{id: DevUserID})
+	proj := &store.Project{ID: "proj-1", Name: "proj-1", GitRemote: "https://github.com/acme/repo.git"}
+	sampleTrigger := &store.Trigger{ID: "tr-1", ProjectID: "proj-1"}
+	sampleEvent := &store.TriggerEvent{ID: "ev-1", ProjectID: "proj-1", SourceKind: store.TriggerSourceKindWebhook}
+	sampleFireEvent := &hubfire.FireEvent{ID: "ev-1", SourceKind: store.TriggerSourceKindWebhook}
+	sampleFireReq := hubfire.FireRequest{
+		ProjectID:  "proj-1",
+		ActionType: store.TriggerActionMessage,
+		Event:      sampleFireEvent,
+	}
+
+	// Nil *Server must fail closed without panicking and return untyped nil for interface getters.
+	nilDeps := triggerDeps{s: nil}
+	wNil := httptest.NewRecorder()
+	reqNil := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/simulate", nil)
+
+	assert.False(t, nilDeps.AuthorizeTriggerRow(wNil, reqNil, "proj-1", ActionRead, sampleTrigger))
+	assert.False(t, nilDeps.Authorize(wNil, reqNil, projectResource(proj), ActionRead))
+	assert.Empty(t, wNil.Body.Bytes(), "nil *Server authz forwarders must not write to ResponseWriter")
+
+	assert.Nil(t, nilDeps.BuildDispatchTemplateVars(sampleFireReq, "proj-1", "src", "hmac"))
+	assert.Equal(t, triggertemplate.FrameContext{}, nilDeps.BuildDispatchFrameContext("webhook", "src", "hmac", "ev-1", true))
+	assert.Nil(t, nilDeps.BuildGitHubCommentTemplateVars(sampleFireEvent, proj))
+	assert.Equal(t, firepayload.DispatchAgentGitHubTokenUserPreferred, nilDeps.ResolveEffectiveDispatchGitHubToken("", store.TriggerSourceKindGitHub))
+	assert.Equal(t, "custom", nilDeps.ResolveEffectiveDispatchGitHubToken("custom", store.TriggerSourceKindGitHub))
+	effRole, storedRole, roleSrc := nilDeps.ResolveEffectiveDispatchRole(proj, DispatchAgentEventPayload{NoAuth: true, AgentRole: "full"}, "")
+	assert.Equal(t, string(agentrole.AgentRoleNone), effRole)
+	assert.Equal(t, string(agentrole.AgentRoleNone), storedRole)
+	assert.Equal(t, firepayload.AgentRoleSourceExplicit, roleSrc)
+	effRole, storedRole, roleSrc = nilDeps.ResolveEffectiveDispatchRole(proj, DispatchAgentEventPayload{AgentRole: "baseline"}, "")
+	assert.Empty(t, effRole)
+	assert.Equal(t, "baseline", storedRole)
+	assert.Empty(t, roleSrc)
+	assert.False(t, nilDeps.HasProjectGitHubMintInstallation(proj))
+
+	assert.Nil(t, nilDeps.TriggerRules())
+	nilDeps.SetTriggerSimulateAuditSink(noopSimulateAuditSink{})
+	assert.NotNil(t, nilDeps.TriggerSimulateAudit())
+	nilDeps.SetTriggerSimulateRateWindow(time.Second)
+	assert.False(t, nilDeps.AllowTriggerSimulate("proj-1"), "nil *Server AllowTriggerSimulate must fail closed")
+	assert.True(t, nilDeps.TriggerPreFireRefuser() == nil, "nil *Server TriggerPreFireRefuser must be untyped nil")
+	okSrc, errSrc := nilDeps.AuthorizeEventSource(ctx, sampleEvent)
+	assert.False(t, okSrc)
+	assert.Error(t, errSrc)
+	assert.False(t, nilDeps.NeedsTriggerEventEnrichment(sampleFireEvent))
+	_, _, errEnrich := nilDeps.EnrichTriggerEvent(ctx, sampleFireEvent)
+	assert.Error(t, errEnrich)
+	_, errRecAuth := nilDeps.CheckTriggerRecordedAuthority(ctx, sampleTrigger)
+	assert.Error(t, errRecAuth)
+	prevNil := nilDeps.PreviewFireAction(ctx, sampleFireReq)
+	assert.Equal(t, "failed", prevNil.Validate)
+	cntNil, errCntNil := nilDeps.CountLiveAgentsMatching(ctx, store.AgentFilter{ProjectID: "proj-1"})
+	assert.Zero(t, cntNil)
+	assert.Error(t, errCntNil)
+
+	assert.False(t, nilDeps.Now().IsZero())
+	ak, aid := nilDeps.AuditActorPrincipal(devCtx)
+	assert.Empty(t, ak)
+	assert.Empty(t, aid)
+	recNil := &store.MutationAuditRecord{}
+	nilDeps.ApplyAuditActor(devCtx, recNil)
+	assert.Empty(t, recNil.ActorPrincipalID)
+	assert.True(t, nilDeps.Events() == nil, "nil *Server Events() must be untyped nil")
+	assert.Equal(t, firepayload.GitHubTriggersProjectReadiness{}, nilDeps.GitHubTriggersProjectReadiness(ctx))
+	assert.Empty(t, nilDeps.GitHubOwnerRepo(proj.GitRemote))
+	assert.False(t, nilDeps.IsGitHubTriggerCandidate(1, proj, "acme/repo"))
+	selNil, bypNil, stNil, okRoutingNil := nilDeps.ApplyGitHubPrimaryRouting([]store.Project{*proj}, nil, "acme/repo")
+	assert.Nil(t, selNil)
+	assert.Nil(t, bypNil)
+	assert.Empty(t, stNil)
+	assert.False(t, okRoutingNil)
+
+	// Unset & typed-nil fields on a non-nil *Server must return untyped nil.
+	srv := &Server{}
+	deps := triggerDeps{s: srv}
+	assert.True(t, deps.Events() == nil, "unset Server.events must return untyped nil")
+	var typedNilEvents *ChannelEventPublisher
+	srv.events = typedNilEvents
+	assert.True(t, deps.Events() == nil, "typed-nil *ChannelEventPublisher must return untyped nil from Events()")
+	srv.events = noopEventPublisher{}
+	assert.True(t, deps.Events() != nil, "live Server.events set after construction must be observed by Events()")
+	srv.events = nil
+	assert.True(t, deps.Events() == nil, "clearing Server.events must immediately return untyped nil")
+
+	// Live read-after-set for simulate audit sink and rate window.
+	customSink := noopSimulateAuditSink{}
+	srv.SetTriggerSimulateAuditSink(customSink)
+	assert.Equal(t, customSink, deps.TriggerSimulateAudit())
+	srv.SetTriggerSimulateAuditSink(nil)
+	assert.NotNil(t, deps.TriggerSimulateAudit())
+	assert.NotEqual(t, customSink, deps.TriggerSimulateAudit())
+
+	srv.SetTriggerSimulateRateWindow(time.Hour)
+	assert.True(t, deps.AllowTriggerSimulate("proj-1"), "first simulate call within window must be allowed")
+	assert.False(t, deps.AllowTriggerSimulate("proj-1"), "second simulate call within window must be rate-limited")
+	srv.SetTriggerSimulateRateWindow(-1)
+	assert.True(t, deps.AllowTriggerSimulate("proj-1"), "negative window disables rate cap live")
+	srv.SetTriggerSimulateRateWindow(0)
+
+	// Live read-after-set for TriggerRules.
+	assert.Nil(t, deps.TriggerRules())
+	rules := &triggerrule.Rules{}
+	srv.triggerRules = rules
+	assert.Same(t, rules, deps.TriggerRules(), "live Server.triggerRules must be observed by TriggerRules()")
+	srv.triggerRules = nil
+
+	// F4: zero allocations on P2b zero-alloc forwarders and getters.
+	srv.events = noopEventPublisher{}
+	srv.SetTriggerSimulateAuditSink(customSink)
+	srv.SetTriggerSimulateRateWindow(-1)
+	var (
+		gotBool    bool
+		gotStr     string
+		gotStr2    string
+		gotStr3    string
+		gotRules   *triggerrule.Rules
+		gotSink    trigger.SimulateAuditSink
+		gotPreFire trigger.PreFireRefuser
+		gotEvents  TriggerEventPublisher
+		gotTime    time.Time
+		gotErr     error
+		gotPrev    FireActionPreview
+	)
+	allocs := testing.AllocsPerRun(100, func() {
+		gotBool = nilDeps.AuthorizeTriggerRow(wNil, reqNil, "proj-1", ActionRead, sampleTrigger)
+		gotBool = nilDeps.Authorize(wNil, reqNil, projectResource(proj), ActionRead)
+		gotStr = deps.ResolveEffectiveDispatchGitHubToken("custom", store.TriggerSourceKindGitHub)
+		gotStr = nilDeps.ResolveEffectiveDispatchGitHubToken("", store.TriggerSourceKindGitHub)
+		gotStr, gotStr2, gotStr3 = deps.ResolveEffectiveDispatchRole(proj, DispatchAgentEventPayload{NoAuth: true}, "")
+		gotStr, gotStr2, gotStr3 = nilDeps.ResolveEffectiveDispatchRole(proj, DispatchAgentEventPayload{NoAuth: true}, "")
+		gotBool = deps.HasProjectGitHubMintInstallation(proj)
+		gotBool = nilDeps.HasProjectGitHubMintInstallation(proj)
+		gotRules = deps.TriggerRules()
+		gotRules = nilDeps.TriggerRules()
+		gotSink = deps.TriggerSimulateAudit()
+		gotBool = deps.AllowTriggerSimulate("proj-1")
+		gotBool = nilDeps.AllowTriggerSimulate("proj-1")
+		gotPreFire = deps.TriggerPreFireRefuser()
+		gotPreFire = nilDeps.TriggerPreFireRefuser()
+		gotBool = deps.NeedsTriggerEventEnrichment(sampleFireEvent)
+		gotBool = nilDeps.NeedsTriggerEventEnrichment(sampleFireEvent)
+		gotBool, gotErr = nilDeps.AuthorizeEventSource(ctx, sampleEvent)
+		_, _, gotErr = nilDeps.EnrichTriggerEvent(ctx, sampleFireEvent)
+		gotStr, gotErr = nilDeps.CheckTriggerRecordedAuthority(ctx, sampleTrigger)
+		gotPrev = nilDeps.PreviewFireAction(ctx, sampleFireReq)
+		_, gotErr = nilDeps.CountLiveAgentsMatching(ctx, store.AgentFilter{ProjectID: "proj-1"})
+		gotTime = deps.Now()
+		gotStr, gotStr2 = nilDeps.AuditActorPrincipal(devCtx)
+		gotStr, gotStr2 = deps.AuditActorPrincipal(ctx)
+		nilDeps.ApplyAuditActor(devCtx, recNil)
+		gotEvents = deps.Events()
+		gotEvents = nilDeps.Events()
+		gotStr = nilDeps.GitHubOwnerRepo(proj.GitRemote)
+		gotBool = deps.IsGitHubTriggerCandidate(1, proj, "acme/repo")
+		gotBool = nilDeps.IsGitHubTriggerCandidate(1, proj, "acme/repo")
+		_, _, _, gotBool = nilDeps.ApplyGitHubPrimaryRouting(nil, nil, "acme/repo")
+	})
+	assert.Equal(t, float64(0), allocs, "P2b zero-alloc triggerDeps forwarders must be zero-alloc")
+	_ = gotBool
+	_ = gotStr
+	_ = gotStr2
+	_ = gotStr3
+	_ = gotRules
+	_ = gotSink
+	_ = gotPreFire
+	_ = gotEvents
+	_ = gotTime
+	_ = gotErr
+	_ = gotPrev
+}
+
 func TestTriggerService_NilFailClosed(t *testing.T) {
 	ctx := context.Background()
 	devCtx := contextWithIdentity(ctx, &DevUser{id: DevUserID})
@@ -1077,5 +1257,107 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 		_, _, _, _, okSubj := nilSrv.writeAndValidateTriggerSubject(wSubj, devCtx, nil, false)
 		assert.False(t, okSubj)
 		assert.Equal(t, http.StatusInternalServerError, wSubj.Code)
+	})
+
+	// P2b handlers: zero-value and nil-deps triggerService must fail closed with 503.
+	proj := &store.Project{ID: "proj-1", Name: "proj-1"}
+	for _, tc := range []struct {
+		name string
+		svc  triggerService
+	}{
+		{name: "zero_value", svc: zeroSvc},
+		{name: "nil_deps", svc: nilDepsSvc},
+	} {
+		t.Run("render_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/tr-1/render?eventId=ev-1", nil).WithContext(devCtx)
+			tc.svc.renderTrigger(w, r, "proj-1", "tr-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("simulate_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/simulate", strings.NewReader(`{"eventId":"ev-1"}`)).WithContext(devCtx)
+			tc.svc.simulateTriggers(w, r, "proj-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("load_simulate_candidates_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/simulate", nil).WithContext(devCtx)
+			cands, ok := tc.svc.loadSimulateCandidates(w, r, "proj-1", &store.TriggerEvent{ID: "ev-1", ProjectID: "proj-1"}, nil)
+			assert.Nil(t, cands)
+			assert.False(t, ok)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("github_settings_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/trigger-sources/github", nil).WithContext(devCtx)
+			tc.svc.handleProjectGitHubTriggerSettings(w, r, "proj-1")
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("github_settings_get_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/trigger-sources/github", nil).WithContext(devCtx)
+			tc.svc.handleGetProjectGitHubTriggerSettings(w, r, proj)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("github_settings_put_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPut, "/api/v1/projects/proj-1/trigger-sources/github", strings.NewReader(`{}`)).WithContext(devCtx)
+			tc.svc.handlePutProjectGitHubTriggerSettings(w, r, proj)
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("github_settings_persist_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPut, "/api/v1/projects/proj-1/trigger-sources/github", nil).WithContext(devCtx)
+			tc.svc.persistProjectGitHubTriggerSettings(w, r, proj, ProjectGitHubTriggerSettingsUpdateRequest{})
+			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
+		t.Run("github_settings_build_resp_"+tc.name, func(t *testing.T) {
+			_, err := tc.svc.buildProjectGitHubTriggerSettingsResponse(devCtx, proj)
+			assert.Error(t, err)
+		})
+		t.Run("github_settings_routing_view_"+tc.name, func(t *testing.T) {
+			view, warnings, err := tc.svc.projectGitHubTriggerRoutingView(devCtx, proj)
+			assert.NoError(t, err)
+			assert.Empty(t, view.OtherProjects)
+			assert.Nil(t, warnings)
+		})
+	}
+
+	// Nil *Server fails closed on P2b forwarders without panicking.
+	t.Run("render_nil_server", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/tr-1/render?eventId=ev-1", nil).WithContext(devCtx)
+		nilSrv.renderTrigger(w, r, "proj-1", "tr-1")
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+	})
+	t.Run("simulate_nil_server", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/triggers/simulate", strings.NewReader(`{"eventId":"ev-1"}`)).WithContext(devCtx)
+		nilSrv.simulateTriggers(w, r, "proj-1")
+		assert.Equal(t, http.StatusTooManyRequests, w.Code)
+	})
+	t.Run("github_settings_nil_server", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/trigger-sources/github", nil).WithContext(devCtx)
+		nilSrv.handleProjectGitHubTriggerSettings(w, r, "proj-1")
+		assert.Equal(t, http.StatusForbidden, w.Code)
+	})
+	t.Run("dry_run_adapters_nil_deps_fail_closed", func(t *testing.T) {
+		ok, err := (dryRunSourceAuthorizer{}).AuthorizeEventSource(ctx, &store.TriggerEvent{ID: "ev-1"})
+		assert.False(t, ok)
+		assert.Error(t, err)
+
+		assert.False(t, (dryRunSourceEnricher{}).NeedsEnrichment(&hubfire.FireEvent{ID: "ev-1"}))
+		_, _, err = (dryRunSourceEnricher{}).Enrich(ctx, &hubfire.FireEvent{ID: "ev-1"})
+		assert.Error(t, err)
+
+		_, err = (dryRunRecordedAuthorityChecker{}).CheckRecordedAuthority(ctx, &store.Trigger{ID: "tr-1"})
+		assert.Error(t, err)
+
+		trace := (dryRunActionPreviewer{}).PreviewAction(ctx, &store.Trigger{ID: "tr-1", ProjectID: "proj-1"}, 0, store.TriggerAction{Type: store.TriggerActionMessage}, &hubfire.FireEvent{ID: "ev-1"})
+		assert.Equal(t, "failed", trace.Validate)
+
+		assert.Nil(t, (dryRunLimitsPreviewer{}).PreviewLimits(ctx, &store.Trigger{ID: "tr-1"}, nil))
 	})
 }

@@ -64,7 +64,7 @@ const (
 	triggerLabelKeyTriggerEvent  = firepayload.TriggerLabelKeyTriggerEvent
 	triggerLabelKeyTriggerSource = firepayload.TriggerLabelKeyTriggerSource
 
-	hubAppliedTriggerLabelCount = 3
+	hubAppliedTriggerLabelCount = firepayload.HubAppliedTriggerLabelCount
 	maxNameCollisionRetries     = 3
 
 	githubAccessUnavailableNote = "GitHub access is not available for this run."

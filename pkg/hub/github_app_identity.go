@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -77,14 +78,7 @@ type GitHubTriggersReadiness struct {
 // GitHubTriggersProjectReadiness is the project-scoped readiness view (§10.2):
 // project members see overall readiness and missing App items without hub-level
 // webhook configuration fields.
-type GitHubTriggersProjectReadiness struct {
-	Ready              bool       `json:"ready"`
-	MissingEvents      []string   `json:"missing_events"`
-	MissingPermissions []string   `json:"missing_permissions"`
-	AppSlug            string     `json:"app_slug,omitempty"`
-	CheckedAt          *time.Time `json:"checked_at,omitempty"`
-	Error              string     `json:"error,omitempty"`
-}
+type GitHubTriggersProjectReadiness = firepayload.GitHubTriggersProjectReadiness
 
 // githubTriggersEnabled reports whether GitHub App triggers are enabled.
 // Both hub.triggers and hub.github_triggers must be enabled server-side (§4.1 step 0, §8.2).

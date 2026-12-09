@@ -29,4 +29,11 @@ const (
 	TriggerLabelKeyTrigger       = "trigger"
 	TriggerLabelKeyTriggerEvent  = "trigger_event"
 	TriggerLabelKeyTriggerSource = "trigger_source"
+
+	// HubAppliedTriggerLabelCount is the number of hub-applied trigger provenance labels.
+	HubAppliedTriggerLabelCount = 3
+
+	// TriggerTemplateSlotGitHubCommentBody is the PhasePre template slot for
+	// github.comment action bodies (§7.1).
+	TriggerTemplateSlotGitHubCommentBody = "github.comment.body"
 )

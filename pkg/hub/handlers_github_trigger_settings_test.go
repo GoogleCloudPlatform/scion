@@ -380,7 +380,7 @@ func TestProjectGitHubTriggerSettings_RoundTripValidationAndAudit(t *testing.T) 
 	// leaving the previous editor's updated-by stamped on a new mutation.
 	emptyPrincipalReq := httptest.NewRequest(http.MethodPut, path, nil)
 	emptyPrincipalRR := httptest.NewRecorder()
-	srv.persistProjectGitHubTriggerSettings(emptyPrincipalRR, emptyPrincipalReq, stored, ProjectGitHubTriggerSettingsUpdateRequest{
+	srv.triggerSvc().persistProjectGitHubTriggerSettings(emptyPrincipalRR, emptyPrincipalReq, stored, ProjectGitHubTriggerSettingsUpdateRequest{
 		UnmatchedCommandReply: true,
 		UnmatchedCommandText:  "must-not-persist-or-echo",
 	})
