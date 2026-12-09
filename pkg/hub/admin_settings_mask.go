@@ -160,6 +160,17 @@ var maskedServerFields = []maskedServerField{
 		}
 		return &s.GitHubApp.WebhookSecret
 	}, block: gitHubAppBlock},
+	{name: "server.oidc_login.client_secret", get: func(s *config.V1ServerConfig) *string {
+		if s.OIDCLogin == nil {
+			return nil
+		}
+		return &s.OIDCLogin.ClientSecret
+	}, block: func(s *config.V1ServerConfig) any {
+		if s.OIDCLogin != nil {
+			return s.OIDCLogin
+		}
+		return nil
+	}},
 }
 
 // maskSensitiveFields redacts secrets from the response before sending to the
@@ -198,7 +209,7 @@ func maskSensitiveFields(resp *ServerConfigResponse) {
 // unchanged, a placeholder in a non-secret field never matches a real
 // stored value, and new fields are covered without being listed. The block
 // is the struct the secret sits in (OAuth provider, GitHub App, auth,
-// broker, database, secrets) or the notification channel (matched by
+// broker, database, secrets, oidc_login) or the notification channel (matched by
 // matchStoredChannel; each stored channel at most once). Editing any field
 // of such a block means sending its secrets in clear.
 //

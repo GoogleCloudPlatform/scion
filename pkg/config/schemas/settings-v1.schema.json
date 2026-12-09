@@ -2721,7 +2721,7 @@
       "type": "object",
       "properties": {
         "driver": { "type": "string", "enum": ["sqlite", "postgres"], "default": "sqlite", "x-env-var": "SCION_SERVER_DATABASE_DRIVER" },
-        "url": { "type": "string", "x-env-var": "SCION_SERVER_DATABASE_URL" },
+        "url": { "type": "string", "x-sensitive": true, "x-env-var": "SCION_SERVER_DATABASE_URL" },
         "max_open_conns": {
           "type": "integer",
           "description": "Maximum number of open connections to the database. For sqlite this is forced to 1 whatever is configured, to serialize writes. For postgres a value of 1 or less takes the default (5)."
@@ -3044,7 +3044,7 @@
       "properties": {
         "backend": { "type": "string", "enum": ["local", "gcpsm"], "default": "local", "x-env-var": "SCION_SERVER_SECRETS_BACKEND" },
         "gcp_project_id": { "type": "string", "x-env-var": "SCION_SERVER_SECRETS_GCPPROJECTID" },
-        "gcp_credentials": { "type": "string", "x-env-var": "SCION_SERVER_SECRETS_GCPCREDENTIALS" },
+        "gcp_credentials": { "type": "string", "x-sensitive": true, "x-env-var": "SCION_SERVER_SECRETS_GCPCREDENTIALS" },
         "gcp_replication_locations": {
           "type": "array",
           "items": { "type": "string" },
