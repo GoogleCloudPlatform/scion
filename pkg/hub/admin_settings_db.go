@@ -2031,11 +2031,21 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// for other harnesses it is saved and ignored, with the same warning as
 	// config validate and settings load (ptone/scion#8532). Checked after
 	// section validation so a rejected save does not log a save warning.
+	var sentHarnessConfigs opsettings.HarnessConfigsSettings
 	if doc, ok := sectionDocs["harness_configs"]; ok {
-		var harnessConfigs opsettings.HarnessConfigsSettings
-		if err := json.Unmarshal(doc, &harnessConfigs); err == nil {
-			saveWarnings = append(saveWarnings, harnessArgsIgnoredSaveWarnings(harnessConfigs)...)
+		if err := json.Unmarshal(doc, &sentHarnessConfigs); err == nil {
+			saveWarnings = append(saveWarnings, harnessArgsIgnoredSaveWarnings(sentHarnessConfigs)...)
 		}
+	}
+	// The built-in "shell" harness config ignores settings and profile overlays
+	// by design (ptone/scion#8812). Warn on save for any harness_configs.shell
+	// or profiles.<name>.harness_overrides.shell entry in the submitted sections.
+	var sentProfilesForShell opsettings.ProfilesSettings
+	if doc, ok := sectionDocs["profiles"]; ok {
+		_ = json.Unmarshal(doc, &sentProfilesForShell)
+	}
+	if len(sentHarnessConfigs) > 0 || len(sentProfilesForShell) > 0 {
+		saveWarnings = append(saveWarnings, shellHarnessIgnoredSaveWarnings(sentHarnessConfigs, sentProfilesForShell)...)
 	}
 
 	// uploads.max_pending_bytes_per_user warning (§3.11): warn (do not reject)

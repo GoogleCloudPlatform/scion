@@ -1156,6 +1156,30 @@ func HarnessArgsIgnoredWarnings(harnessConfigs map[string]HarnessConfigEntry) []
 	return warnings
 }
 
+// ShellHarnessIgnoredWarnings returns a warning when settings define
+// harness_configs.shell or any profiles.<name>.harness_overrides.shell entry.
+// The built-in "shell" harness config ignores all settings and profile
+// overlays by design (ptone/scion#8812). Results are sorted.
+func ShellHarnessIgnoredWarnings(harnessConfigs map[string]HarnessConfigEntry, profiles map[string]V1ProfileConfig) []string {
+	var warnings []string
+	if _, ok := harnessConfigs[ShellHarnessConfigName]; ok {
+		warnings = append(warnings, fmt.Sprintf(
+			"harness_configs.%s is set but the built-in %q harness config ignores settings and profile overlays by design; it is ignored",
+			ShellHarnessConfigName, ShellHarnessConfigName,
+		))
+	}
+	for name, p := range profiles {
+		if _, ok := p.HarnessOverrides[ShellHarnessConfigName]; ok {
+			warnings = append(warnings, fmt.Sprintf(
+				"profiles.%s.harness_overrides.%s is set but the built-in %q harness config ignores settings and profile overlays by design; it is ignored",
+				name, ShellHarnessConfigName, ShellHarnessConfigName,
+			))
+		}
+	}
+	sort.Strings(warnings)
+	return warnings
+}
+
 // GetHubEndpoint returns the Hub endpoint from settings, or empty string if not configured.
 func (vs *VersionedSettings) GetHubEndpoint() string {
 	if vs.Hub != nil {
@@ -6888,6 +6912,7 @@ func loadEffectiveSettings(projectPath string, withGlobalOverlay bool) (*Version
 		o.Apply(vs)
 	}
 	warnings = append(warnings, HarnessArgsIgnoredWarnings(vs.HarnessConfigs)...)
+	warnings = append(warnings, ShellHarnessIgnoredWarnings(vs.HarnessConfigs, vs.Profiles)...)
 	return vs, warnings, nil
 }
 
