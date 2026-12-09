@@ -344,8 +344,6 @@ pkg/hub/sa_assign_ceiling_reason_test.go | 1
 pkg/hub/sa_assignment_mint_test.go | 1
 pkg/hub/sa_assignment_write_test.go | 1
 pkg/hub/sa_unavailable_message_test.go | 1
-pkg/hub/schedule_creator_pause_test.go | 2
-pkg/hub/schedule_user_authority_pause_test.go | 1
 pkg/hub/scheduled_authority_test.go | 2
 pkg/hub/scheduled_exec_recurring_fire_test.go | 2
 pkg/hub/scheduled_exec_round1_test.go | 2

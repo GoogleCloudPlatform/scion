@@ -1310,10 +1310,10 @@ var projectOperations = []OperationSpec{
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestScheduleRunNow_UsesRunnerAttributionAndCeilingNotAuthor"},
 			{Package: "pkg/hub", Function: "TestScheduleRunNow_AuthoringCredentialGateRefused"},
-			{Package: "pkg/hub", Function: "TestScheduleRunNow_AuthzAndCrossProjectIsolation"},
+			{Package: "pkg/hub/scheduler", Function: "TestScheduleRunNow_AuthzAndCrossProjectIsolation"},
 			{Package: "pkg/hub", Function: "TestScheduleRunNow_ExecCaptureOutputAndAuthz"},
-			{Package: "pkg/hub", Function: "TestScheduleRunNow_DispatchAgentAuthzDenied"},
-			{Package: "pkg/hub", Function: "TestScheduleRunNow_MessageAuthzDenied"},
+			{Package: "pkg/hub/scheduler", Function: "TestScheduleRunNow_DispatchAgentAuthzDenied"},
+			{Package: "pkg/hub/scheduler", Function: "TestScheduleRunNow_MessageAuthzDenied"},
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 	},

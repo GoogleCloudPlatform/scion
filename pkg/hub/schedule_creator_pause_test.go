@@ -18,17 +18,14 @@ package hub
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -193,109 +190,6 @@ func TestScheduleCreatorPause_FireWithLiveCreatorFires(t *testing.T) {
 	assert.Equal(t, 1, scheduleEventCount(t, s, projectID, sc.ID))
 }
 
-// Resuming a schedule paused with creator_deleted clears the reason and
-// re-records the authority to the resumer in the same write.
-func TestScheduleCreatorPause_ResumeClearsReasonAndReRecordsAuthority(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	ctx := context.Background()
-	sc := creatorPauseSchedule("resume", projectID, authzHelperAgentID, store.ScheduleStatusActive)
-	require.NoError(t, s.CreateSchedule(ctx, sc))
-	require.NoError(t, s.DeleteAgent(ctx, authzHelperAgentID))
-	srv.executeSchedule(ctx, *mustGetSchedule(t, s, sc.ID), time.Now().UTC())
-	require.Equal(t, store.ScheduleStatusReasonCreatorDeleted, mustGetSchedule(t, s, sc.ID).StatusReason)
-
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/schedules/"+sc.ID+"/resume", nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, store.ScheduleStatusActive, body["status"])
-	assert.NotContains(t, body, "statusReason", "an empty reason is omitted")
-
-	got := mustGetSchedule(t, s, sc.ID)
-	assert.Equal(t, store.ScheduleStatusActive, got.Status)
-	assert.Empty(t, got.StatusReason, "resume clears the reason")
-	assert.Equal(t, 2, got.AuthorizationRevision)
-	assert.NotEqual(t, authzHelperAgentID, got.InitiatorPrincipalID, "authority is re-recorded to the resumer")
-	assert.NotEqual(t, store.DelegationPrincipalAgent, got.InitiatorPrincipalKind)
-}
-
-// An enable through PATCH (status active) is a user status write: it
-// clears the reason.
-func TestScheduleCreatorPause_PatchEnableClearsReason(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	ctx := context.Background()
-	sc := creatorPauseSchedule("patch", projectID, authzHelperAgentID, store.ScheduleStatusPaused)
-	sc.StatusReason = store.ScheduleStatusReasonCreatorDeleted
-	require.NoError(t, s.CreateSchedule(ctx, sc))
-
-	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+projectID+"/schedules/"+sc.ID,
-		UpdateScheduleRequest{Status: store.ScheduleStatusActive})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-	got := mustGetSchedule(t, s, sc.ID)
-	assert.Equal(t, store.ScheduleStatusActive, got.Status)
-	assert.Empty(t, got.StatusReason)
-}
-
-// The system pause is conditioned on the revision it read: once a resume
-// has re-recorded the authority (bumping the revision), a pause built from
-// the earlier read does not land.
-func TestScheduleCreatorPause_ConcurrentResumeWins(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	ctx := context.Background()
-	sc := creatorPauseSchedule("race", projectID, authzHelperAgentID, store.ScheduleStatusActive)
-	require.NoError(t, s.CreateSchedule(ctx, sc))
-	stale := *mustGetSchedule(t, s, sc.ID)
-
-	// A re-attributing write lands first (as a resume's does).
-	fresh := mustGetSchedule(t, s, sc.ID)
-	userRev := withSessionRevision(store.ScheduledEvent{}, DevUserID)
-	newAttr := userRev.InitiatorAttribution
-	newAttr.AuthorizationRevision = 2
-	fresh.AuthorityCeiling = userRev.AuthorityCeiling
-	require.NoError(t, s.UpdateSchedule(ctx, fresh, store.ScheduleFieldMask{}, 1, true, &newAttr))
-
-	err := srv.schedSvc().PauseScheduleWithReason(ctx, stale, store.ScheduleStatusReasonCreatorDeleted)
-	require.ErrorIs(t, err, store.ErrRevisionConflict)
-	got := mustGetSchedule(t, s, sc.ID)
-	assert.Equal(t, store.ScheduleStatusActive, got.Status)
-	assert.Empty(t, got.StatusReason)
-}
-
-// The schedule list API carries statusReason for a system-paused schedule
-// and omits it otherwise.
-func TestScheduleCreatorPause_ListShowsReason(t *testing.T) {
-	srv, s, projectID := setupScheduleTest(t)
-	ctx := context.Background()
-	paused := creatorPauseSchedule("list-paused", projectID, authzHelperAgentID, store.ScheduleStatusPaused)
-	paused.StatusReason = store.ScheduleStatusReasonCreatorDeleted
-	active := creatorPauseSchedule("list-active", projectID, authzHelperAgentID, store.ScheduleStatusActive)
-	require.NoError(t, s.CreateSchedule(ctx, paused))
-	require.NoError(t, s.CreateSchedule(ctx, active))
-
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projectID+"/schedules", nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var resp struct {
-		Schedules []map[string]any `json:"schedules"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	byName := map[string]map[string]any{}
-	for _, sc := range resp.Schedules {
-		byName[sc["name"].(string)] = sc
-	}
-	require.Contains(t, byName, "list-paused")
-	require.Contains(t, byName, "list-active")
-	assert.Equal(t, "paused", byName["list-paused"]["status"])
-	assert.Equal(t, store.ScheduleStatusReasonCreatorDeleted, byName["list-paused"]["statusReason"])
-	assert.NotContains(t, byName["list-active"], "statusReason")
-
-	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projectID+"/schedules/"+paused.ID, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var one map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &one))
-	assert.Equal(t, store.ScheduleStatusReasonCreatorDeleted, one["statusReason"])
-}
-
 // The existing zone-prefix auto-pause now records cron_zone_unsupported.
 func TestScheduleCreatorPause_ZonePrefixPauseRecordsReason(t *testing.T) {
 	srv, s, projectID := setupScheduleTest(t)
@@ -311,31 +205,14 @@ func TestScheduleCreatorPause_ZonePrefixPauseRecordsReason(t *testing.T) {
 	assert.Equal(t, store.ScheduleStatusReasonCronZoneUnsupported, got.StatusReason)
 }
 
-// failingUpdateScheduleStore fails every UpdateSchedule with an error that is
-// neither a revision conflict nor not-found. It is passed to the Server
-// constructor, so srv.store is never reassigned; it forwards the raw store's
-// optional DB and Dialect methods, which New() and other Server code
-// type-assert (see store_fault_helpers_test.go).
-type failingUpdateScheduleStore struct {
-	store.Store
-}
-
-func (f *failingUpdateScheduleStore) DB() *sql.DB {
-	if p, ok := f.Store.(interface{ DB() *sql.DB }); ok {
-		return p.DB()
+func newFailingUpdateScheduleStore(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnUpdateSchedule: func(context.Context, *store.Schedule, store.ScheduleFieldMask, int, bool, *store.InitiatorAttribution) error {
+			return errors.New("injected update failure")
+		},
 	}
-	return nil
-}
-
-func (f *failingUpdateScheduleStore) Dialect() string {
-	if p, ok := f.Store.(interface{ Dialect() string }); ok {
-		return p.Dialect()
-	}
-	return ""
-}
-
-func (f *failingUpdateScheduleStore) UpdateSchedule(context.Context, *store.Schedule, store.ScheduleFieldMask, int, bool, *store.InitiatorAttribution) error {
-	return errors.New("injected update failure")
 }
 
 // When the backstop's pause fails with any other error, the schedule fires as
@@ -343,10 +220,8 @@ func (f *failingUpdateScheduleStore) UpdateSchedule(context.Context, *store.Sche
 // the schedule stays active with no reason, so the pause is retried at its
 // next run.
 func TestScheduleCreatorPause_BackstopPauseErrorFallsBackToFire(t *testing.T) {
-	base, err := newTestStore(t, ":memory:")
-	require.NoError(t, err)
-	srv, s := testServerOnMigratedStore(t, &failingUpdateScheduleStore{Store: base})
-	srv, s, projectID := initScheduleTest(t, srv, s)
+	srv, s, projectID, _, fault := setupScheduleTestWithStore(t, newFailingUpdateScheduleStore)
+	fault.Arm()
 	ctx := context.Background()
 	sc := creatorPauseSchedule("fallback", projectID, authzHelperAgentID, store.ScheduleStatusActive)
 	require.NoError(t, s.CreateSchedule(ctx, sc))
@@ -402,121 +277,6 @@ func TestScheduleCreatorPause_AgentDeletePagesAllSchedules(t *testing.T) {
 	for _, id := range others {
 		assert.Equal(t, store.ScheduleStatusActive, mustGetSchedule(t, s, id).Status, "user schedule %s stays active", id)
 	}
-}
-
-// cancelAfterFirstPauseStore counts UpdateSchedule calls and cancels the
-// test's context once the first one has been written, standing in for the
-// delete step's context being cancelled or timing out mid-loop. It is passed
-// to the Server constructor and forwards DB and Dialect, as
-// failingUpdateScheduleStore does.
-type cancelAfterFirstPauseStore struct {
-	store.Store
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	updates int
-}
-
-func (c *cancelAfterFirstPauseStore) DB() *sql.DB {
-	if p, ok := c.Store.(interface{ DB() *sql.DB }); ok {
-		return p.DB()
-	}
-	return nil
-}
-
-func (c *cancelAfterFirstPauseStore) Dialect() string {
-	if p, ok := c.Store.(interface{ Dialect() string }); ok {
-		return p.Dialect()
-	}
-	return ""
-}
-
-func (c *cancelAfterFirstPauseStore) UpdateSchedule(ctx context.Context, sched *store.Schedule, fields store.ScheduleFieldMask, prevRevision int, prevRevisionKnown bool, attr *store.InitiatorAttribution) error {
-	c.mu.Lock()
-	c.updates++
-	first := c.updates == 1
-	c.mu.Unlock()
-	err := c.Store.UpdateSchedule(ctx, sched, fields, prevRevision, prevRevisionKnown, attr)
-	if first && c.cancel != nil {
-		c.cancel()
-	}
-	return err
-}
-
-func (c *cancelAfterFirstPauseStore) updateCount() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.updates
-}
-
-// warnRecordHandler records the records logged at warn level or above.
-type warnRecordHandler struct {
-	mu   sync.Mutex
-	recs []slog.Record
-}
-
-func (h *warnRecordHandler) Enabled(_ context.Context, l slog.Level) bool {
-	return l >= slog.LevelWarn
-}
-
-func (h *warnRecordHandler) Handle(_ context.Context, r slog.Record) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.recs = append(h.recs, r.Clone())
-	return nil
-}
-
-func (h *warnRecordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *warnRecordHandler) WithGroup(string) slog.Handler      { return h }
-
-func (h *warnRecordHandler) records() []slog.Record {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]slog.Record(nil), h.recs...)
-}
-
-// When the delete step's context is done partway through pausing, the
-// delete hook stops: no further schedule write is attempted after the
-// cancel, and it logs one warning with the number of schedules left
-// unpaused (the evaluator backstop pauses those when they come due).
-func TestScheduleCreatorPause_AgentDeleteStopsOnDoneContext(t *testing.T) {
-	base, err := newTestStore(t, ":memory:")
-	require.NoError(t, err)
-	wrapped := &cancelAfterFirstPauseStore{Store: base}
-	srv, s := testServerOnMigratedStore(t, wrapped)
-	srv, s, projectID := initScheduleTest(t, srv, s)
-	const total = 4
-	var ids []string
-	for i := 0; i < total; i++ {
-		sc := creatorPauseSchedule(fmt.Sprintf("done-ctx-%d", i), projectID, authzHelperAgentID, store.ScheduleStatusActive)
-		require.NoError(t, s.CreateSchedule(context.Background(), sc))
-		ids = append(ids, sc.ID)
-	}
-	logs := &warnRecordHandler{}
-	srv.agentLifecycleLog = slog.New(logs)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	wrapped.cancel = cancel
-	srv.pauseSchedulesAuthoredByAgent(ctx, &store.Agent{ID: authzHelperAgentID, ProjectID: projectID})
-
-	assert.Equal(t, 1, wrapped.updateCount(), "no schedule write is attempted after the context is done")
-	paused := 0
-	for _, id := range ids {
-		if mustGetSchedule(t, s, id).Status == store.ScheduleStatusPaused {
-			paused++
-		}
-	}
-	assert.Equal(t, 1, paused, "only the write before the cancel pauses a schedule")
-	recs := logs.records()
-	require.Len(t, recs, 1, "one warning is logged for the stopped loop")
-	var unpaused int64 = -1
-	recs[0].Attrs(func(a slog.Attr) bool {
-		if a.Key == "unpaused" {
-			unpaused = a.Value.Int64()
-		}
-		return true
-	})
-	assert.Equal(t, int64(total-1), unpaused, "the warning counts the schedules left unpaused")
 }
 
 // targetPauseMessageSchedule returns a due message schedule with the given
@@ -721,10 +481,8 @@ func TestScheduleTargetPause_FireWithDeletedMessageTargetPauses(t *testing.T) {
 // soft-deleted agent by agentId, the fallback fire is refused and recorded as
 // a failed event (error), never success.
 func TestScheduleTargetPause_BackstopPauseErrorFallsBackToRefusedFire(t *testing.T) {
-	base, err := newTestStore(t, ":memory:")
-	require.NoError(t, err)
-	srv, s := testServerOnMigratedStore(t, &failingUpdateScheduleStore{Store: base})
-	srv, s, projectID := initScheduleTest(t, srv, s)
+	srv, s, projectID, _, fault := setupScheduleTestWithStore(t, newFailingUpdateScheduleStore)
+	fault.Arm()
 	ctx := context.Background()
 
 	softDeleted := &store.Agent{

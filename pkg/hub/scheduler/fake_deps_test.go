@@ -206,6 +206,7 @@ type fakeDeps struct {
 	decideFn              func(ctx context.Context, identity principal.Identity, resource authzkernel.Resource, action authzkernel.Action, permission string) (allowed bool, reason string)
 
 	// Optional per-test overrides.
+	logger                   *slog.Logger
 	authorizeAuthoringCredFn func(w http.ResponseWriter, r *http.Request) bool
 	validatePayloadFn        func(w http.ResponseWriter, r *http.Request, eventType, payload string) bool
 	templateRefAllowedFn     func(v string) bool
@@ -754,6 +755,9 @@ func (d *fakeDeps) NewExecRevealer(ctx context.Context) firepayload.Revealer {
 }
 
 func (d *fakeDeps) Logger() *slog.Logger {
+	if d != nil && d.logger != nil {
+		return d.logger
+	}
 	return slog.Default()
 }
 

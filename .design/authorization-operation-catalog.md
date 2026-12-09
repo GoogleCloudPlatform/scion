@@ -4243,10 +4243,10 @@
 
 - `pkg/hub:TestScheduleRunNow_UsesRunnerAttributionAndCeilingNotAuthor`
 - `pkg/hub:TestScheduleRunNow_AuthoringCredentialGateRefused`
-- `pkg/hub:TestScheduleRunNow_AuthzAndCrossProjectIsolation`
+- `pkg/hub/scheduler:TestScheduleRunNow_AuthzAndCrossProjectIsolation`
 - `pkg/hub:TestScheduleRunNow_ExecCaptureOutputAndAuthz`
-- `pkg/hub:TestScheduleRunNow_DispatchAgentAuthzDenied`
-- `pkg/hub:TestScheduleRunNow_MessageAuthzDenied`
+- `pkg/hub/scheduler:TestScheduleRunNow_DispatchAgentAuthzDenied`
+- `pkg/hub/scheduler:TestScheduleRunNow_MessageAuthzDenied`
 
 ---
 
