@@ -240,10 +240,6 @@ func (s *Server) handleTriggerFires(w http.ResponseWriter, r *http.Request, proj
 	s.triggerSvc().handleTriggerFires(w, r, projectID, firePath)
 }
 
-func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
-	return s.triggerSvc().buildTriggerFireResponses(ctx, fires)
-}
-
 func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
 	return s.triggerSvc().buildTriggerFireResponsesWithFacts(ctx, fires, hydrateChatFacts)
 }

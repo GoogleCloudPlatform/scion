@@ -648,7 +648,7 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 	})
 
 	t.Run("fire_responses_nil_server", func(t *testing.T) {
-		resps := nilSrv.buildTriggerFireResponses(devCtx, []store.TriggerFire{
+		resps := nilSrv.triggerSvc().buildTriggerFireResponses(devCtx, []store.TriggerFire{
 			{ID: "f-1", ProjectID: "proj-1", EventID: "ev-1", ActionType: store.TriggerActionExec},
 		})
 		require.Len(t, resps, 1)
