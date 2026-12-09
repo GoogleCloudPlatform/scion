@@ -175,13 +175,25 @@ func stripShellComment(line string) string {
 	return line
 }
 
+// hasShellLineContinuation reports whether an uncommented, CR-stripped shell
+// line ends with an unescaped backslash line continuation.
+func hasShellLineContinuation(line string) bool {
+	bs := 0
+	for i := len(line) - 1; i >= 0 && line[i] == '\\'; i-- {
+		bs++
+	}
+	return bs%2 == 1
+}
+
 // shellLogicalCommands splits a shell script into whitespace-normalized logical
 // commands with comments stripped and backslash line continuations joined.
 func shellLogicalCommands(content string) []string {
 	var cmds []string
 	var cur strings.Builder
 	for _, raw := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(stripShellComment(raw))
+		uncommented := strings.TrimSuffix(stripShellComment(raw), "\r")
+		isContinuation := hasShellLineContinuation(uncommented)
+		trimmed := strings.TrimSpace(uncommented)
 		if trimmed == "" {
 			if cur.Len() > 0 {
 				cmds = append(cmds, strings.Join(strings.Fields(cur.String()), " "))
@@ -189,7 +201,7 @@ func shellLogicalCommands(content string) []string {
 			}
 			continue
 		}
-		if strings.HasSuffix(trimmed, "\\") {
+		if isContinuation {
 			cur.WriteString(strings.TrimSuffix(trimmed, "\\"))
 			cur.WriteString(" ")
 			continue
@@ -326,5 +338,63 @@ func TestCloudRunDockerfileContractDetectsViolations(t *testing.T) {
 		if errs := checkCloudRunDockerfileContract(t, root, src); len(errs) != 0 {
 			t.Errorf("%s: valid Dockerfile reported violations: %q", name, errs)
 		}
+	}
+}
+
+func TestShellLogicalCommandsLineContinuations(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "LF line continuation",
+			src:  "docker build \\\n  --build-arg A=1\n",
+			want: []string{"docker build --build-arg A=1"},
+		},
+		{
+			name: "CRLF line continuation",
+			src:  "docker build \\\r\n  --build-arg A=1\r\n",
+			want: []string{"docker build --build-arg A=1"},
+		},
+		{
+			name: "trailing space after backslash is not a continuation",
+			src:  "docker build \\ \n  --build-arg A=1\n",
+			want: []string{`docker build \`, "--build-arg A=1"},
+		},
+		{
+			name: "trailing tab after backslash is not a continuation",
+			src:  "docker build \\\t\n  --build-arg A=1\n",
+			want: []string{`docker build \`, "--build-arg A=1"},
+		},
+		{
+			name: "comment after backslash is not a continuation",
+			src:  "docker build \\ # keep going\n  --build-arg A=1\n",
+			want: []string{`docker build \`, "--build-arg A=1"},
+		},
+		{
+			name: "escaped backslash at end of line is not a continuation",
+			src:  "echo foo\\\\\n  bar\n",
+			want: []string{`echo foo\\`, "bar"},
+		},
+		{
+			name: "odd backslashes at end of line is a continuation",
+			src:  "echo foo\\\\\\\n  bar\n",
+			want: []string{`echo foo\\ bar`},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shellLogicalCommands(tc.src)
+			if len(got) != len(tc.want) {
+				t.Fatalf("shellLogicalCommands(%q) = %q, want %q", tc.src, got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("cmd[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
 	}
 }
