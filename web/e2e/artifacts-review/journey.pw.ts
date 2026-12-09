@@ -402,11 +402,12 @@ test('a stale review reloads the current version and keeps the discarded text', 
   await startGraphicalReview(page);
   await endOf(page, 'second paragraph');
   await page.keyboard.type(' Late.');
-  // Someone publishes a new version meanwhile.
+  // Someone publishes a new version meanwhile (force bypasses default-on open-review check).
   await publish({
     artifactId: a.id,
     entry: 'index.md',
     files: { 'index.md': Buffer.from(DOC + '\nNew.\n') },
+    force: true,
   });
   await page
     .locator('scion-page-artifact-detail .edit-footer sl-button', {
@@ -416,7 +417,12 @@ test('a stale review reloads the current version and keeps the discarded text', 
   await expect(page.locator('scion-page-artifact-detail sl-alert[variant="danger"]')).toContainText(
     'Your review was not saved'
   );
-  await expect(page.locator('scion-page-artifact-detail .discarded-review')).toContainText(
+  await page
+    .locator('scion-page-artifact-detail sl-alert[variant="danger"] sl-button', {
+      hasText: 'Move my review to the current version',
+    })
+    .click();
+  await expect(page.locator('scion-page-artifact-detail .carried-review')).toContainText(
     '{++ Late.++}'
   );
   await expect(editor(page)).toContainText('New.');

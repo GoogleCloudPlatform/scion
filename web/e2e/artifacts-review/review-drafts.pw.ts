@@ -500,11 +500,12 @@ test('stale-version move flow: newer publish triggers move with read-only carrie
     await ctxA.close();
   }
 
-  // Publisher publishes v2 while the reviewer is away.
+  // Publisher publishes v2 while the reviewer is away (force bypasses default-on open-review check).
   const v2 = await publish({
     artifactId: a.id,
     entry: 'plan.md',
     files: { 'plan.md': Buffer.from(DOC_V2) },
+    force: true,
   });
   expect(v2.seq).toBe(2);
 

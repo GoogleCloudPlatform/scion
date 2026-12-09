@@ -1,6 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 import { installEventSourceStub } from '../event-source-stub.js';
 
+// Desktop width wide enough for the agent DM header to show the full action row
+// alongside the sidebar, members rail, and default-on web.decisions button.
+test.use({ viewport: { width: 1280, height: 720 } });
+
 // ---------------------------------------------------------------------------
 // #1702 — DM header Terminal/Graph buttons & member list Graph icon
 // ---------------------------------------------------------------------------

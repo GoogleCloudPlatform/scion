@@ -125,6 +125,7 @@ export async function publish(opts: {
   title?: string;
   entry: string;
   files: Record<string, Buffer>;
+  force?: boolean;
 }): Promise<Published> {
   const manifest = Object.entries(opts.files).map(([path, data]) => ({
     path,
@@ -133,6 +134,7 @@ export async function publish(opts: {
   }));
   const req: Record<string, unknown> = { entry: opts.entry, files: manifest };
   if (opts.title) req.title = opts.title;
+  if (opts.force) req.force = true;
   if (!opts.artifactId && opts.project) req.scope = opts.project;
   const created = await ok(
     admin(

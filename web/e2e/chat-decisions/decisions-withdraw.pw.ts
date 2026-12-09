@@ -282,6 +282,14 @@ test.describe('Withdraw decisions on real hub (ptone/scion#8193)', () => {
 
     const ctx = await openUserContext(browser, hub, userA);
     try {
+      // Pin web.inbox_dashboard off so <scion-profile-nav> renders the standalone Decisions badge.
+      await ctx.addInitScript(() => {
+        const w = window as unknown as { __SCION_FEATURES__?: Record<string, boolean> };
+        w.__SCION_FEATURES__ = {
+          ...w.__SCION_FEATURES__,
+          'web.inbox_dashboard': false,
+        };
+      });
       const tab1 = await ctx.newPage();
       const tab2 = await ctx.newPage();
       const [bootTab1, bootTab2] = await Promise.all([
