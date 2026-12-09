@@ -586,6 +586,18 @@ func (a *fakeAgentIdentity) Ancestry() []string   { return a.ancestry }
 func (a *fakeAgentIdentity) OriginUserID() string { return a.originUserID }
 func (a *fakeAgentIdentity) TokenID() string      { return a.tokenID }
 
+// fakeBrokerIdentity implements principal.BrokerIdentity for tests that
+// exercise broker-caller branches.
+type fakeBrokerIdentity struct {
+	id string
+}
+
+var _ principal.BrokerIdentity = (*fakeBrokerIdentity)(nil)
+
+func (b *fakeBrokerIdentity) ID() string       { return b.id }
+func (b *fakeBrokerIdentity) Type() string     { return "broker" }
+func (b *fakeBrokerIdentity) BrokerID() string { return b.id }
+
 // seedGCPTestRoles seeds the built-in system and project role definitions and
 // the canonical hub-members group into a freshly migrated test store.
 func seedGCPTestRoles(t testing.TB, st store.Store) {

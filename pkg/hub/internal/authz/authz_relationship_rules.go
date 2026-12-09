@@ -243,10 +243,13 @@ func (a *AuthzService) RelationshipCandidates(principal authzkernel.PrincipalCon
 		out = append(out, c)
 	}
 
-	// Owner: a user principal that owns the resource. Assign on a hub-scoped
-	// service account is governed by hub membership instead.
+	// Owner: a user principal that owns the resource. For gcp_service_account,
+	// ActionAssign is admitted via ownership only on project-scoped accounts
+	// with a project parent ID (hub-scoped assign is governed by hub
+	// membership; parentless accounts are not assignable).
 	if isUserPrincipal(principal.Kind) && resource.OwnerID != "" && resource.OwnerID == principal.ID &&
-		(action != authzkernel.ActionAssign || !IsHubScopedServiceAccount(resource)) {
+		(action != authzkernel.ActionAssign || resource.Type != "gcp_service_account" ||
+			(resource.ParentType == "project" && resource.ParentID != "")) {
 		out = append(out, RelationshipCandidate{
 			rule: RelationshipRuleOwner,
 			decision: Decision{

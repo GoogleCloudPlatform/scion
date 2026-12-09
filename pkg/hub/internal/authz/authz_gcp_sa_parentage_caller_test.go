@@ -170,9 +170,9 @@ func TestGcpServiceAccountParentage_CallerAssignAndCapabilities(t *testing.T) {
 }
 
 // TestGcpServiceAccountParentage_HubBoundaryTokenDeniedEndToEnd verifies that
-// even when the token holder is a super-admin whose session is allowed on a
-// hub-scoped SA, a hub-boundary UAT holding gcp_service_account:read, verify,
-// or assign is still denied on that hub-scoped SA.
+// even when the token holder is an admin whose session is allowed on a
+// hub-scoped SA, a hub-boundary UAT is denied for every gcp_service_account
+// action on that hub-scoped SA.
 func TestGcpServiceAccountParentage_HubBoundaryTokenDeniedEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	st, err := hubtestutil.OpenMigratedTestStore(t)
@@ -183,9 +183,18 @@ func TestGcpServiceAccountParentage_HubBoundaryTokenDeniedEndToEnd(t *testing.T)
 		ID: adminID, Email: "sa-hub-uat-admin@test.local", DisplayName: "Admin", Status: store.UserStatusActive,
 	}))
 	hubAdminRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
-		Name:        store.SystemRoleHubAdmin,
-		ScopeType:   store.RoleScopeSystem,
-		Permissions: []string{"gcp_service_account.read", "gcp_service_account.verify", "gcp_service_account.assign"},
+		Name:      store.SystemRoleHubAdmin,
+		ScopeType: store.RoleScopeSystem,
+		Permissions: []string{
+			"gcp_service_account.read",
+			"gcp_service_account.verify",
+			"gcp_service_account.assign",
+			"gcp_service_account.delete",
+			"gcp_service_account.create",
+			"gcp_service_account.list",
+			"gcp_service_account.mint",
+			"gcp_service_account.use",
+		},
 	})
 	require.NoError(t, err)
 	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
@@ -215,6 +224,11 @@ func TestGcpServiceAccountParentage_HubBoundaryTokenDeniedEndToEnd(t *testing.T)
 		{"read", authzkernel.ActionRead, "gcp_service_account:read", "gcp_service_account.read"},
 		{"verify", authzkernel.ActionVerify, "gcp_service_account:verify", "gcp_service_account.verify"},
 		{"assign", authzkernel.ActionAssign, "gcp_service_account:assign", "gcp_service_account.assign"},
+		{"delete", authzkernel.ActionDelete, "", "gcp_service_account.delete"},
+		{"create", authzkernel.ActionCreate, "", "gcp_service_account.create"},
+		{"list", authzkernel.ActionList, "gcp_service_account:list", "gcp_service_account.list"},
+		{"mint", authzkernel.ActionMint, "", "gcp_service_account.mint"},
+		{"use", authzkernel.ActionUse, "", "gcp_service_account.use"},
 	}
 
 	for _, tc := range cases {
@@ -222,6 +236,10 @@ func TestGcpServiceAccountParentage_HubBoundaryTokenDeniedEndToEnd(t *testing.T)
 			sessionDecision := authzSvc.CheckAccess(ctx, admin, hubSA, tc.action)
 			assert.True(t, sessionDecision.Allowed, "admin session must remain allowed on hub-scoped SA: %q", sessionDecision.Reason)
 
+			var scopes []string
+			if tc.scope != "" {
+				scopes = []string{tc.scope}
+			}
 			ceiling := permissions.FrozenPermissionCeiling{
 				Version:       permissions.CeilingVersionV1,
 				PermissionIDs: []string{tc.permissionID},
@@ -229,14 +247,162 @@ func TestGcpServiceAccountParentage_HubBoundaryTokenDeniedEndToEnd(t *testing.T)
 			hubToken := principal.NewScopedUserIdentityWithBoundaryAndDecoration(
 				admin,
 				principal.TokenBoundary{Kind: principal.BoundaryKindHub},
-				[]string{tc.scope},
+				scopes,
 				api.NewUUID(),
 				ceiling,
 				nil,
 			)
 			tokenDecision := authzSvc.CheckAccess(ctx, hubToken, hubSA, tc.action)
-			assert.False(t, tokenDecision.Allowed, "hub-boundary UAT with %s must stay denied on hub-scoped SA", tc.scope)
+			assert.False(t, tokenDecision.Allowed, "hub-boundary UAT with %s must stay denied on hub-scoped SA", tc.permissionID)
 			assert.Equal(t, BearerReasonHubLevelResource, tokenDecision.Reason)
+		})
+	}
+}
+
+// TestGcpServiceAccountOwnerRule_AssignRequiresProjectParent verifies that
+// ownership grants ActionAssign on a gcp_service_account only when the resource
+// carries a well-formed project parent (ParentType "project" with non-empty
+// ParentID). Parentless user-scoped, malformed, empty, or unknown-scope SAs do
+// not admit assign in CheckAccess or ComputeCapabilities, while read, delete,
+// and verify remain available to the creator on a user-scoped SA.
+func TestGcpServiceAccountOwnerRule_AssignRequiresProjectParent(t *testing.T) {
+	ctx := context.Background()
+	st, err := hubtestutil.OpenMigratedTestStore(t)
+	require.NoError(t, err)
+
+	creatorID := api.NewUUID()
+	projectID := api.NewUUID()
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID: creatorID, Email: "sa-owner-assign@test.local", DisplayName: "Creator", Status: store.UserStatusActive,
+	}))
+	proj := &store.Project{
+		ID: projectID, Name: "sa-owner-assign-proj", Slug: "sa-owner-assign-proj", OwnerID: creatorID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	// Grant project.read only (not gcp_service_account.assign) so creator has
+	// active project access for RelationshipProjectAccessStage while assign on
+	// the project-scoped SA is exercised strictly through RelationshipRuleOwner.
+	viewerRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "sa-owner-proj-viewer",
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read"},
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: viewerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      creatorID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+
+	authzSvc := NewAuthzServiceWithSeams(st, slog.Default(), noOpTestSeams(), AuthzWiring{})
+	creator := principal.NewAuthenticatedUser(creatorID, "sa-owner-assign@test.local", "Creator", store.UserRoleMember, "api")
+
+	cases := []struct {
+		name       string
+		resource   authzkernel.Resource
+		wantAssign bool
+		wantOwner  bool
+	}{
+		{
+			name: "well-formed project-scoped SA admits assign via owner",
+			resource: GcpServiceAccountResource(&store.GCPServiceAccount{
+				ID:        "sa-owner-proj-ok",
+				Scope:     store.ScopeProject,
+				ScopeID:   projectID,
+				CreatedBy: creatorID,
+			}),
+			wantAssign: true,
+			wantOwner:  true,
+		},
+		{
+			name: "user-scoped SA denies assign via owner",
+			resource: GcpServiceAccountResource(&store.GCPServiceAccount{
+				ID:        "sa-owner-user",
+				Scope:     store.ScopeUser,
+				ScopeID:   creatorID,
+				CreatedBy: creatorID,
+			}),
+			wantAssign: false,
+			wantOwner:  true,
+		},
+		{
+			name: "malformed project-scoped SA with empty scope ID denies assign",
+			resource: GcpServiceAccountResource(&store.GCPServiceAccount{
+				ID:        "sa-owner-proj-empty",
+				Scope:     store.ScopeProject,
+				ScopeID:   "",
+				CreatedBy: creatorID,
+			}),
+			wantAssign: false,
+			wantOwner:  true,
+		},
+		{
+			name: "empty-scope SA denies assign",
+			resource: GcpServiceAccountResource(&store.GCPServiceAccount{
+				ID:        "sa-owner-empty-scope",
+				Scope:     "",
+				CreatedBy: creatorID,
+			}),
+			wantAssign: false,
+			wantOwner:  true,
+		},
+		{
+			name: "unknown-scope SA denies assign",
+			resource: GcpServiceAccountResource(&store.GCPServiceAccount{
+				ID:        "sa-owner-unknown-scope",
+				Scope:     "organization",
+				ScopeID:   "org-1",
+				CreatedBy: creatorID,
+			}),
+			wantAssign: false,
+			wantOwner:  true,
+		},
+		{
+			name: "parentless resource literal denies assign",
+			resource: authzkernel.Resource{
+				Type:    "gcp_service_account",
+				ID:      "sa-owner-parentless",
+				OwnerID: creatorID,
+			},
+			wantAssign: false,
+			wantOwner:  true,
+		},
+		{
+			name: "unknown parent type denies assign",
+			resource: authzkernel.Resource{
+				Type:       "gcp_service_account",
+				ID:         "sa-owner-unknown-parent",
+				ParentType: "org",
+				ParentID:   "org-1",
+				OwnerID:    creatorID,
+			},
+			wantAssign: false,
+			wantOwner:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assignDecision := authzSvc.CheckAccess(ctx, creator, tc.resource, authzkernel.ActionAssign)
+			assert.Equal(t, tc.wantAssign, assignDecision.Allowed, "CheckAccess(assign) reason=%q", assignDecision.Reason)
+
+			caps := authzSvc.ComputeCapabilities(ctx, creator, tc.resource)
+			if tc.wantAssign {
+				assert.Contains(t, caps.Actions, string(authzkernel.ActionAssign))
+			} else {
+				assert.NotContains(t, caps.Actions, string(authzkernel.ActionAssign))
+			}
+
+			if tc.wantOwner {
+				for _, action := range []authzkernel.Action{authzkernel.ActionRead, authzkernel.ActionDelete, authzkernel.ActionVerify} {
+					d := authzSvc.CheckAccess(ctx, creator, tc.resource, action)
+					assert.True(t, d.Allowed, "owner CheckAccess(%s) should stay allowed: %q", action, d.Reason)
+				}
+			}
 		})
 	}
 }
