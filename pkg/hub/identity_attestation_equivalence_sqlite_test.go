@@ -106,3 +106,12 @@ func TestAncestryIsHubAttested_EquivalenceTableSQLiteFakes(t *testing.T) {
 		})
 	}
 }
+
+// unknownTestIdentity is a test identity with an unrecognized Type() string,
+// verifying fail-closed classification and attestation behavior.
+type unknownTestIdentity struct {
+	id string
+}
+
+func (u *unknownTestIdentity) ID() string   { return u.id }
+func (u *unknownTestIdentity) Type() string { return "unknown_test_type" }
