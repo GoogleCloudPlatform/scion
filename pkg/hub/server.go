@@ -2794,6 +2794,13 @@ type Server struct {
 	// it before the store closes (broker_work.go, ptone/scion#4869).
 	brokerWork brokerWorkTracker
 
+	// startupStorageWork admits, cancels, and joins background startup and
+	// storage-migration notice goroutines (cloned project identity alignment,
+	// project config identity ensure, legacy provision promotion, and storage
+	// migration notice planning) before the audit writer and store close
+	// (startup_work.go, ptone/scion#11573).
+	startupStorageWork startupWorkTracker
+
 	// scheduledDetachedFires admits and joins recurring detached fires (wake
 	// and exec, ptone/scion#7734), which run off the schedule evaluator loop
 	// (executeSchedule). Admission closes when the hub stops its dispatch
@@ -9106,6 +9113,12 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		// interrupted and its temporary file removed before the process exits.
 		s.stopStoredTimestampCheck()
 		s.stopGitHubAppIdentityInit()
+		// Cancel and join background startup / storage maintenance passes
+		// before the audit writer and store close (ptone/scion#11573).
+		if n := s.startupStorageWork.stop(ctx, startupStorageWorkStopGrace); n > 0 {
+			slog.Warn("Startup storage work still running after shutdown grace",
+				"running", n, "grace", startupStorageWorkStopGrace)
+		}
 		s.unbindProxyUserCacheInvalidationEvents()
 
 		// Likewise for an auto-suspend in flight; the cancelled ctx above
