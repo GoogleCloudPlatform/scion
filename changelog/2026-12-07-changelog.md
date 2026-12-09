@@ -1,9 +1,9 @@
 # Release Notes (2026-12-07)
 
-This day saw `v0.4.0` published. The Hub now refuses to start with operational settings in `SCION_SERVER_*` environment variables, and shared-workspace migration gained a CLI, web UI and batch reincarnation. It also added SCIM administration, editable display names, initial participants on new conversations and an opt-in GitHub workflows permission for agents.
+This day saw `v0.4.0` published. The Hub now refuses to start with operational settings in `SCION_SERVER_*` environment variables, and shared-workspace migration gained a CLI, web UI and batch reincarnation. It also added SCIM administration, editable display names, initial participants in new conversations and an opt-in GitHub workflows permission for agents.
 
 ## ⚠️ BREAKING CHANGES
-* **Operational settings in `SCION_SERVER_*` stop the Hub from starting** (#6752): A Hub process now fails at startup if any `SCION_SERVER_*` variable sets a setting stored in the database (Layer 1), where 12-06 only logged an error. Broker-only and relay processes start with a warning. Move such values to `SCION_SEED_*`, or set them in the database. Runtime overlays for these settings are removed, and `scion admin` gains a settings-reset break-glass command.
+* **Operational settings in `SCION_SERVER_*` stop the Hub from starting** (#6752): A Hub process now fails at startup if any `SCION_SERVER_*` variable sets a setting stored in the database (Layer 1), where previously it only logged an error. Broker-only and relay processes start with a warning. Move such values to `SCION_SEED_*`, or set them in the database. Runtime overlays for these settings are removed, and `scion admin` gains a settings-reset break-glass command.
 * **Helm `hub.adminMode` and `hub.maintenanceMessage` are removed** (#6752): The chart fails validation if either value is set.
 
 ## 🚀 Features
