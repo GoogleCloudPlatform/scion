@@ -650,6 +650,13 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 				return "/api/v1/agents/" + f.agentA.ID + "/trajectory/runs/run-1/sessions/sess-1/download"
 			},
 		},
+		"POST /api/v1/agents/{id}/mcp-auth/attempts/{attemptId}/authorization-link": {
+			reason: "user-only MCP client auth authorization-link read; refuses agent tokens",
+			method: http.MethodPost,
+			path: func(f *standingCoverageFixture) string {
+				return "/api/v1/agents/" + f.agentA.ID + "/mcp-auth/attempts/attempt-1/authorization-link"
+			},
+		},
 		"POST /api/v1/agents/{id}/workspace/sync-from": {
 			reason: "user/broker-only workspace sync; refuses agent tokens",
 			method: http.MethodPost,
@@ -1057,6 +1064,7 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 				e.Name == experiments.Artifacts ||
 				e.Name == experiments.FederationProjectVisitors ||
 				e.Name == experiments.CommandRequests ||
+				e.Name == experiments.MCPClientAuth ||
 				e.Name == experiments.TokenomicsTrajectoryCapture ||
 				e.Name == conduitExperiment {
 				e.Default = true
