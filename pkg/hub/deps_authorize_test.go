@@ -199,6 +199,7 @@ func TestAuthorizeService_NilDepsFailClosed(t *testing.T) {
 			assert.False(t, tc.svc.ScheduledTargetReadable(ctx, user, agent))
 			assert.False(t, tc.svc.BrokerMayReadCatalogResource(ctx, broker, store.TemplateScopeProject, "p-1"))
 			assert.False(t, tc.svc.BrokerMayReadUserTemplateForAgent(ctx, broker, tmpl, "a-1"))
+			assert.False(t, tc.svc.BrokerMayReadUserHarnessConfigForAgent(ctx, broker, &store.HarnessConfig{ID: "hc-1", Scope: store.HarnessConfigScopeUser, ScopeID: "u-1"}, "a-1"))
 
 			createDec := tc.svc.AgentCreateDecision(ctx, user, "p-1")
 			assert.False(t, createDec.Allowed)

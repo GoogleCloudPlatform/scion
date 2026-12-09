@@ -161,6 +161,11 @@ func (s *Server) brokerMayReadUserTemplateForAgent(ctx context.Context, broker B
 	return svc.BrokerMayReadUserTemplateForAgent(ctx, broker, template, agentID)
 }
 
+func (s *Server) brokerMayReadUserHarnessConfigForAgent(ctx context.Context, broker BrokerIdentity, hc *store.HarnessConfig, agentID string) bool {
+	svc := s.authorizeSvc()
+	return svc.BrokerMayReadUserHarnessConfigForAgent(ctx, broker, hc, agentID)
+}
+
 func (s *Server) agentCreateDecision(ctx context.Context, identity Identity, projectID string) Decision {
 	svc := s.authorizeSvc()
 	return svc.AgentCreateDecision(ctx, identity, projectID)

@@ -594,3 +594,269 @@ func TestBrokerMayReadUserTemplateForAgent_MismatchedPinnedBrokerDenied(t *testi
 	assert.False(t, mkServer(otherBrokerID).brokerMayReadUserTemplateForAgent(context.Background(), broker, tpl, agentID),
 		"mismatched PinnedRuntimeBrokerID must be denied even when RuntimeBrokerID matches")
 }
+
+// ============================================================================
+// ptone/scion#5775: agent-bound broker reads of user-scoped harness configs.
+// An HMAC-authenticated broker may read a user-scoped harness config on per-ID
+// read routes (GET, /download, /files/{path}) only when its signed request
+// carries ?agentId=<id> naming a live, non-halted agent assigned to that
+// broker whose Hub-recorded AppliedConfig.HarnessConfigID matches the harness
+// config ID. Directory listing (/files and /files/), list (/harness-configs),
+// validate, image actions, and mutation/delete/clone/reimport routes remain
+// denied.
+// ============================================================================
+
+func mustCreateSyncedUserHarnessConfig(t *testing.T, f *brokerScopeFixture, name, ownerID string, fileContent []byte) *store.HarnessConfig {
+	t.Helper()
+	ctx := context.Background()
+	stor, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "test-bucket",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	f.srv.SetStorage(stor)
+
+	storagePath := storage.HarnessConfigStoragePath(f.srv.HubID(), store.HarnessConfigScopeUser, ownerID, name)
+	filePath := "config.yaml"
+	_, err = stor.Upload(ctx, storagePath+"/"+filePath, bytes.NewReader(fileContent), storage.UploadOptions{ContentType: "text/yaml"})
+	require.NoError(t, err)
+
+	hash := transfer.HashBytes(fileContent)
+	hc := &store.HarnessConfig{
+		ID:          tid(name),
+		Slug:        name,
+		Name:        name,
+		Scope:       store.HarnessConfigScopeUser,
+		ScopeID:     ownerID,
+		OwnerID:     ownerID,
+		Status:      store.HarnessConfigStatusActive,
+		Harness:     "claude",
+		StoragePath: storagePath,
+		ContentHash: hash,
+		Files: []store.TemplateFile{
+			{Path: filePath, Size: int64(len(fileContent)), Hash: hash, Mode: "0644"},
+		},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, f.store.CreateHarnessConfig(ctx, hc))
+	return hc
+}
+
+func mustCreateBrokerAgentWithHarnessConfig(t *testing.T, s store.Store, name, projectID, brokerID, harnessConfigID, phase string, pinnedBrokerID string) *store.Agent {
+	t.Helper()
+	a := &store.Agent{
+		ID:              tid(name),
+		Slug:            name,
+		Name:            name,
+		ProjectID:       projectID,
+		RuntimeBrokerID: brokerID,
+		Phase:           phase,
+		AppliedConfig: &store.AgentAppliedConfig{
+			HarnessConfigID: harnessConfigID,
+		},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	if pinnedBrokerID != "" {
+		a.PinnedRuntimeBrokerID = pinnedBrokerID
+		a.PinnedRuntimeTargetID = "docker-default"
+		a.PinnedRuntimeTargetType = "docker"
+	}
+	require.NoError(t, s.CreateAgent(context.Background(), a))
+	return a
+}
+
+func TestBrokerCatalogScope_UserHarnessConfig_LegacyBrokerAgentBoundAllowed(t *testing.T) {
+	f := setupBrokerScopeTest(t)
+	ownerID := tid("uhc-legacy-owner")
+	wantBytes := []byte("harness: claude\nimage: example/claude:latest\n")
+	hc := mustCreateSyncedUserHarnessConfig(t, f, "uhc-legacy-hc", ownerID, wantBytes)
+
+	for _, phase := range []string{
+		string(state.PhaseCreated),
+		string(state.PhaseRunning),
+		string(state.PhaseStopped),
+		string(state.PhaseSuspended),
+	} {
+		t.Run("phase_"+phase, func(t *testing.T) {
+			agent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-legacy-agent-"+phase, f.projP.ID, f.broker.ID, hc.ID, phase, "")
+
+			// 1. Metadata GET succeeds with bound agentId.
+			rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+hc.ID+"?agentId="+agent.ID)
+			require.Equal(t, http.StatusOK, rec.Code, "legacy broker must read user-scoped harness config for assigned agent; got: %s", rec.Body.String())
+
+			// 2. Download URLs succeed and propagate agentId onto local proxy URLs.
+			dlRec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+hc.ID+"/download?agentId="+agent.ID)
+			require.Equal(t, http.StatusOK, dlRec.Code, "legacy broker must obtain download URLs for assigned agent; got: %s", dlRec.Body.String())
+			var dlResp DownloadResponse
+			require.NoError(t, json.Unmarshal(dlRec.Body.Bytes(), &dlResp))
+			require.Len(t, dlResp.Files, 1)
+
+			parsed, err := url.Parse(dlResp.Files[0].URL)
+			require.NoError(t, err)
+			assert.Equal(t, agent.ID, parsed.Query().Get("agentId"), "rewritten local download URL must carry agentId")
+
+			// 3. Single-file fetch via rewritten URL succeeds.
+			fileRec := f.asBroker(t, http.MethodGet, parsed.RequestURI())
+			require.Equal(t, http.StatusOK, fileRec.Code, "legacy broker must download file via rewritten URL; got: %s", fileRec.Body.String())
+			assert.Equal(t, wantBytes, fileRec.Body.Bytes())
+		})
+	}
+}
+
+func TestBrokerCatalogScope_UserHarnessConfig_FlatBrokerAgentBoundAllowed(t *testing.T) {
+	f := setupBrokerScopeTest(t)
+	flatBroker, flatSecret := f.mustCreateExtraBroker(t, "uhc-flat-broker")
+	ownerID := tid("uhc-flat-owner")
+	wantBytes := []byte("harness: gemini\nimage: example/gemini:latest\n")
+	hc := mustCreateSyncedUserHarnessConfig(t, f, "uhc-flat-hc", ownerID, wantBytes)
+	agent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-flat-agent", f.projP.ID, flatBroker.ID, hc.ID, string(state.PhaseCreated), flatBroker.ID)
+
+	rec := f.asSpecificBroker(t, flatBroker.ID, flatSecret, http.MethodGet, "/api/v1/harness-configs/"+hc.ID+"?agentId="+agent.ID)
+	require.Equal(t, http.StatusOK, rec.Code, "flat broker must read user-scoped harness config for pinned agent; got: %s", rec.Body.String())
+
+	dlRec := f.asSpecificBroker(t, flatBroker.ID, flatSecret, http.MethodGet, "/api/v1/harness-configs/"+hc.ID+"/download?agentId="+agent.ID)
+	require.Equal(t, http.StatusOK, dlRec.Code, "flat broker must obtain download URLs for pinned agent; got: %s", dlRec.Body.String())
+
+	fileRec := f.asSpecificBroker(t, flatBroker.ID, flatSecret, http.MethodGet, "/api/v1/harness-configs/"+hc.ID+"/files/config.yaml?raw=1&agentId="+agent.ID)
+	require.Equal(t, http.StatusOK, fileRec.Code, "flat broker must download file for pinned agent; got: %s", fileRec.Body.String())
+	assert.Equal(t, wantBytes, fileRec.Body.Bytes())
+}
+
+func TestBrokerCatalogScope_UserHarnessConfig_AgentBoundNegativeCases(t *testing.T) {
+	f := setupBrokerScopeTest(t)
+	otherBroker, otherSecret := f.mustCreateExtraBroker(t, "uhc-neg-other-broker")
+	aliceID := tid("uhc-neg-alice")
+	bobID := tid("uhc-neg-bob")
+
+	aliceHC := mustCreateSyncedUserHarnessConfig(t, f, "uhc-neg-alice-hc", aliceID, []byte("harness: claude\n"))
+	bobHC := mustCreateScopeHarnessConfig(t, f.store, "uhc-neg-bob-hc", store.HarnessConfigScopeUser, bobID, bobID)
+	aliceOtherHC := mustCreateScopeHarnessConfig(t, f.store, "uhc-neg-alice-other-hc", store.HarnessConfigScopeUser, aliceID, aliceID)
+
+	liveAgent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-neg-live-agent", f.projP.ID, f.broker.ID, aliceHC.ID, string(state.PhaseRunning), "")
+	haltedAgent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-neg-halted-agent", f.projP.ID, f.broker.ID, aliceHC.ID, string(state.PhaseHalted), "")
+	otherPinnedAgent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-neg-other-pinned-agent", f.projP.ID, otherBroker.ID, aliceHC.ID, string(state.PhaseRunning), otherBroker.ID)
+
+	deletedAgent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-neg-deleted-agent", f.projP.ID, f.broker.ID, aliceHC.ID, string(state.PhaseStopped), "")
+	deletedAt := time.Now().UTC()
+	n, err := f.store.UpdateAgentDeletion(context.Background(), deletedAgent.ID, store.DeletionPredicate{}, store.DeletionFields{DeletedAt: &deletedAt})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	t.Run("unbound_read_denied", func(t *testing.T) {
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/download").Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/files/config.yaml?raw=1").Code)
+	})
+
+	t.Run("directory_listing_denied_even_with_valid_agent", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/files?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "GET /harness-configs/{id}/files directory listing must remain denied for agent-bound broker reads")
+		recSlash := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/files/?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, recSlash.Code, "GET /harness-configs/{id}/files/ trailing-slash directory listing must remain denied for agent-bound broker reads")
+	})
+
+	t.Run("non_hydration_actions_denied_even_with_valid_agent", func(t *testing.T) {
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/validate?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/image-status?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/check-image?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodDelete, "/api/v1/harness-configs/"+aliceHC.ID+"?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodPost, "/api/v1/harness-configs/"+aliceHC.ID+"/clone?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodPost, "/api/v1/harness-configs/"+aliceHC.ID+"/reimport?agentId="+liveAgent.ID).Code)
+	})
+
+	t.Run("harness_config_list_excludes_user_harness_config_even_with_agentId", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs?agentId="+liveAgent.ID)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp ListHarnessConfigsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		for _, hc := range resp.HarnessConfigs {
+			assert.NotEqual(t, aliceHC.ID, hc.ID, "list must never return user-scoped harness configs to a broker")
+		}
+	})
+
+	t.Run("wrong_broker_denied", func(t *testing.T) {
+		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/download?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"/files/config.yaml?raw=1&agentId="+liveAgent.ID).Code)
+	})
+
+	t.Run("flat_pinned_other_broker_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"?agentId="+otherPinnedAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "broker must be denied when agent is validly pinned to another broker")
+	})
+
+	t.Run("halted_agent_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"?agentId="+haltedAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "halted agent must not authorize user-scoped harness config reads")
+	})
+
+	t.Run("soft_deleted_agent_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"?agentId="+deletedAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "soft-deleted agent must not authorize user-scoped harness config reads")
+	})
+
+	t.Run("nonexistent_agent_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceHC.ID+"?agentId="+tid("uhc-neg-missing-agent"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("mismatched_harness_config_same_owner_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+aliceOtherHC.ID+"?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent bound to hc A must not authorize reading hc B")
+	})
+
+	t.Run("other_users_harness_config_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+bobHC.ID+"?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent bound to Alice's harness config must not authorize reading Bob's harness config")
+	})
+
+	t.Run("project_scoped_harness_config_non_provider_still_denied_with_agentId", func(t *testing.T) {
+		projQHC := mustCreateScopeHarnessConfig(t, f.store, "uhc-neg-projq-hc", store.HarnessConfigScopeProject, f.projQ.ID, aliceID)
+		projQAgent := mustCreateBrokerAgentWithHarnessConfig(t, f.store, "uhc-neg-projq-agent", f.projQ.ID, f.broker.ID, projQHC.ID, string(state.PhaseRunning), "")
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/harness-configs/"+projQHC.ID+"?agentId="+projQAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent-bound exemption applies only to user-scoped harness configs; non-provider project scope stays denied")
+	})
+}
+
+// TestBrokerMayReadUserHarnessConfigForAgent_MismatchedPinnedBrokerDenied covers
+// the defense-in-depth PinnedRuntimeBrokerID check in
+// brokerMayReadUserHarnessConfigForAgent.
+func TestBrokerMayReadUserHarnessConfigForAgent_MismatchedPinnedBrokerDenied(t *testing.T) {
+	const (
+		brokerID        = "broker-a"
+		otherBrokerID   = "broker-b"
+		harnessConfigID = "hc-user-1"
+		agentID         = "agent-pinned-mismatch"
+	)
+	hc := &store.HarnessConfig{
+		ID:      harnessConfigID,
+		Scope:   store.HarnessConfigScopeUser,
+		ScopeID: "user-1",
+	}
+	broker := NewBrokerIdentity(brokerID)
+
+	mkServer := func(pinnedBrokerID string) *Server {
+		return &Server{
+			store: &hubstorefakes.HookStore{
+				OnGetAgent: func(_ context.Context, id string) (*store.Agent, error) {
+					require.Equal(t, agentID, id)
+					return &store.Agent{
+						ID:                    agentID,
+						RuntimeBrokerID:       brokerID,
+						PinnedRuntimeBrokerID: pinnedBrokerID,
+						Phase:                 string(state.PhaseRunning),
+						AppliedConfig:         &store.AgentAppliedConfig{HarnessConfigID: harnessConfigID},
+					}, nil
+				},
+			},
+		}
+	}
+
+	assert.True(t, mkServer(brokerID).brokerMayReadUserHarnessConfigForAgent(context.Background(), broker, hc, agentID),
+		"matching PinnedRuntimeBrokerID should be allowed")
+	assert.False(t, mkServer(otherBrokerID).brokerMayReadUserHarnessConfigForAgent(context.Background(), broker, hc, agentID),
+		"mismatched PinnedRuntimeBrokerID must be denied even when RuntimeBrokerID matches")
+}
