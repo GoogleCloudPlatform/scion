@@ -114,7 +114,7 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestMCPAuth_EndToEndAndAuthz",
 	},
 	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts"}: {
-		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission and owner isolation",
+		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission, bearer/agent refusal, and owner isolation",
 		Pin:    "TestMCPAuth_ListAttemptsReloadRecoveryAndIsolation",
 	},
 	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}"}: {

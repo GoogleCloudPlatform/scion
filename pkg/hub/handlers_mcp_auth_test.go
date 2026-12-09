@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -244,6 +245,14 @@ func doMCPAuthRequest(t *testing.T, srv *Server, method, path string, body any, 
 	return rec
 }
 
+func assertMCPAuthUsersOnlyRefusal(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+	t.Helper()
+	assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", label, rec.Body.String())
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp), "%s: %s", label, rec.Body.String())
+	assert.Equal(t, ErrCodeUsersOnly, errResp.Error.Code, "%s: %s", label, rec.Body.String())
+}
+
 func TestMCPAuth_EndToEndAndAuthz(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
@@ -316,6 +325,7 @@ func TestMCPAuth_EndToEndAndAuthz(t *testing.T) {
 
 	creatorIdent := NewAuthenticatedUser(creator.ID, creator.Email, creator.DisplayName, creator.Role, string(ClientTypeWeb))
 	creatorCred := CredentialContext{Kind: CredentialKindInteractive, Type: creatorIdent.Type()}
+	creatorUATCred := CredentialContext{Kind: CredentialKindUAT, Type: creatorIdent.Type()}
 	adminIdent := NewAuthenticatedUser(otherAdmin.ID, otherAdmin.Email, otherAdmin.DisplayName, otherAdmin.Role, string(ClientTypeWeb))
 	adminCred := CredentialContext{Kind: CredentialKindInteractive, Type: adminIdent.Type()}
 	agentIdent := &storedAgentIdentity{agent: ag}
@@ -334,12 +344,18 @@ func TestMCPAuth_EndToEndAndAuthz(t *testing.T) {
 	// Enable hub.mcp_client_auth.
 	setExperimentOverrides(t, srv, map[string]bool{experiments.MCPClientAuth: true})
 
-	// 2. Agent bearer token refused (403).
+	// 2. Agent bearer token and user bearer token (UAT) refused (403).
 	rec = doMCPAuthRequest(t, srv, http.MethodPost, basePath, map[string]any{
 		"server_name": "auth-probe",
 		"request_id":  reqID,
 	}, agentIdent, CredentialContext{}, nil)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assertMCPAuthUsersOnlyRefusal(t, rec, "agent POST /attempts")
+
+	rec = doMCPAuthRequest(t, srv, http.MethodPost, basePath, map[string]any{
+		"server_name": "auth-probe",
+		"request_id":  reqID,
+	}, creatorIdent, creatorUATCred, nil)
+	requireSessionOnlyRefusal(t, rec, authzop.ReasonInteractiveState, "UAT POST /attempts")
 
 	// 3. Cross-site CSRF mutation refused (403).
 	rec = doMCPAuthRequest(t, srv, http.MethodPost, basePath, map[string]any{
@@ -403,6 +419,33 @@ func TestMCPAuth_EndToEndAndAuthz(t *testing.T) {
 
 	// 9. Authorization link fetch returns URL with Cache-Control: no-store & Referrer-Policy: no-referrer.
 	linkPath := basePath + "/" + attempt.ID + "/authorization-link"
+	attemptPath := basePath + "/" + attempt.ID
+	checkPath := attemptPath + "/check"
+	cancelPath := attemptPath + "/cancel"
+
+	// User bearer token (UAT) and agent token are refused on all per-attempt routes
+	// while the attempt is active (ensuring neither reads, link fetches, checks, nor
+	// cancellations bypass the browser-session-only gate).
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"GET /attempts/{attemptId}", http.MethodGet, attemptPath, nil},
+		{"POST /authorization-link", http.MethodPost, linkPath, map[string]any{"expected_version": attempt.Version}},
+		{"POST /check", http.MethodPost, checkPath, map[string]any{"expected_version": attempt.Version}},
+		{"POST /cancel", http.MethodPost, cancelPath, map[string]any{"expected_version": attempt.Version}},
+	} {
+		rec = doMCPAuthRequest(t, srv, tc.method, tc.path, tc.body, creatorIdent, creatorUATCred, nil)
+		requireSessionOnlyRefusal(t, rec, authzop.ReasonInteractiveState, "UAT "+tc.name)
+		assert.NotContains(t, rec.Body.String(), "secret_oauth_state_123")
+
+		rec = doMCPAuthRequest(t, srv, tc.method, tc.path, tc.body, agentIdent, CredentialContext{}, nil)
+		assertMCPAuthUsersOnlyRefusal(t, rec, "agent "+tc.name)
+		assert.NotContains(t, rec.Body.String(), "secret_oauth_state_123")
+	}
+
 	rec = doMCPAuthRequest(t, srv, http.MethodPost, linkPath, map[string]any{
 		"expected_version": attempt.Version,
 	}, creatorIdent, creatorCred, nil)
@@ -1309,6 +1352,15 @@ func TestMCPAuth_ListAttemptsReloadRecoveryAndIsolation(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
 	assert.Empty(t, listResp.Attempts)
+
+	// User bearer token (UAT) and agent token are refused (403) on GET /attempts.
+	uatCred := CredentialContext{Kind: CredentialKindUAT, Type: env.ident.Type()}
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath, nil, env.ident, uatCred, nil)
+	requireSessionOnlyRefusal(t, rec, authzop.ReasonInteractiveState, "UAT GET /attempts")
+
+	agentIdent := &storedAgentIdentity{agent: env.agent}
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath, nil, agentIdent, CredentialContext{}, nil)
+	assertMCPAuthUsersOnlyRefusal(t, rec, "agent GET /attempts")
 
 	// Another admin receives nondisclosing 404.
 	otherAdmin := &store.User{
