@@ -798,8 +798,11 @@ func TestCommandRunP2_SweeperC_MultiReplicaClaimAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusAccepted, res.Status)
 
-	// Wait briefly for echo to finish into its tombstone.
-	time.Sleep(150 * time.Millisecond)
+	// Wait for echo to finish into its tombstone before sweeping.
+	require.Eventually(t, func() bool {
+		st, err := fx.srv.AgentExecRunStatus(ctx, fx.launched.ID, fx.launched.RunID, run.ID, agentcontrol.ExecCaptureTail)
+		return err == nil && st.Finished()
+	}, 10*time.Second, 20*time.Millisecond, "exec run should finish into its tombstone before sweep")
 
 	// Create a second live run that is owned by this replica's tracker -> must
 	// be excluded by sweepCommandRuns.
