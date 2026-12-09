@@ -1088,6 +1088,104 @@ func TestStartClaim_ConvertUnconfirmedToStopRefusesDeletedOrDeleteHeld(t *testin
 
 func TestStartClaim_CommitFailureDoesNotReportSuccess(t *testing.T) {
 	injectedCommitErr := errors.New("injected commit failure")
+	failCommit := func(func() error) error { return injectedCommitErr }
+
+	t.Run("RenewAgentStart", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := newClaimAgent(t, ctx, s, projectID, "sc-renew-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+		before, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		require.NotNil(t, before.StartClaimLeaseUntil)
+
+		s.commitStartClaimTx = failCommit
+		held, err := s.RenewAgentStart(ctx, a.ID, c.ID, "hub-1", 2*testClaimTTL)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, held, "failed commit must not report held=true")
+
+		// Lease must remain unchanged after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		require.NotNil(t, after.StartClaimLeaseUntil)
+		assert.True(t, before.StartClaimLeaseUntil.Equal(*after.StartClaimLeaseUntil), "lease must remain unchanged after commit failure")
+
+		// Subsequent call without commit failure succeeds as before.
+		held, err = s.RenewAgentStart(ctx, a.ID, c.ID, "hub-1", 2*testClaimTTL)
+		require.NoError(t, err)
+		assert.True(t, held)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		require.NotNil(t, after.StartClaimLeaseUntil)
+		assert.True(t, after.StartClaimLeaseUntil.After(*before.StartClaimLeaseUntil))
+	})
+
+	t.Run("MarkStartUnconfirmed", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := newClaimAgent(t, ctx, s, projectID, "sc-unconfirmed-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+
+		s.commitStartClaimTx = failCommit
+		held, err := s.MarkStartUnconfirmed(ctx, a.ID, c.ID, "hub-1", time.Minute)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, held, "failed commit must not report held=true")
+
+		// Claim must remain live after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.ID, after.StartClaimID)
+		assert.Equal(t, store.StartClaimLive, after.StartClaimState, "claim must remain live after commit failure")
+		assert.Nil(t, after.StartClaimUnconfirmedAt)
+		assert.Nil(t, after.StartClaimHoldUntil)
+
+		// Subsequent call without commit failure succeeds as before.
+		held, err = s.MarkStartUnconfirmed(ctx, a.ID, c.ID, "hub-1", time.Minute)
+		require.NoError(t, err)
+		assert.True(t, held)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.StartClaimUnconfirmed, after.StartClaimState)
+		assert.NotNil(t, after.StartClaimUnconfirmedAt)
+	})
+
+	t.Run("ReleaseAgentStart", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := newClaimAgent(t, ctx, s, projectID, "sc-release-agent-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+
+		s.commitStartClaimTx = failCommit
+		held, err := s.ReleaseAgentStart(ctx, a.ID, c.ID, "hub-1")
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, held, "failed commit must not report held=true")
+
+		// Claim must remain intact after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.ID, after.StartClaimID, "claim must still be held after commit failure")
+		assert.Equal(t, store.StartClaimLive, after.StartClaimState)
+
+		// Subsequent call without commit failure succeeds as before.
+		held, err = s.ReleaseAgentStart(ctx, a.ID, c.ID, "hub-1")
+		require.NoError(t, err)
+		assert.True(t, held)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Empty(t, after.StartClaimID)
+	})
 
 	t.Run("ReleaseSupersededStart", func(t *testing.T) {
 		ctx := context.Background()
@@ -1099,7 +1197,7 @@ func TestStartClaim_CommitFailureDoesNotReportSuccess(t *testing.T) {
 		stopAt, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
 		require.NoError(t, err)
 
-		s.commitStartClaimTx = func() error { return injectedCommitErr }
+		s.commitStartClaimTx = failCommit
 		released, err := s.ReleaseSupersededStart(ctx, a.ID, c.ID, stopAt)
 		s.commitStartClaimTx = nil
 
@@ -1130,7 +1228,7 @@ func TestStartClaim_CommitFailureDoesNotReportSuccess(t *testing.T) {
 		require.NoError(t, err)
 		setClaimLeaseUntil(t, ctx, s, a.ID, time.Now().Add(-time.Minute))
 
-		s.commitStartClaimTx = func() error { return injectedCommitErr }
+		s.commitStartClaimTx = failCommit
 		demoted, err := s.DemoteExpiredStartClaim(ctx, a.ID, c.ID, testHolds)
 		s.commitStartClaimTx = nil
 
@@ -1153,5 +1251,134 @@ func TestStartClaim_CommitFailureDoesNotReportSuccess(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, store.StartClaimUnconfirmed, after.StartClaimState)
 		assert.NotNil(t, after.StartClaimUnconfirmedAt)
+	})
+
+	t.Run("DemoteOwnerStartClaims", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a1 := newClaimAgent(t, ctx, s, projectID, "sc-demote-owner-fail-1")
+		a2 := newClaimAgent(t, ctx, s, projectID, "sc-demote-owner-fail-2")
+
+		_, err := s.ClaimAgentStart(ctx, a1.ID, "hub-pod-fail-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+		_, err = s.ClaimAgentStart(ctx, a2.ID, "hub-pod-fail-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+
+		// Failure on the first commit must report 0 demoted and leave both live.
+		s.commitStartClaimTx = failCommit
+		n, err := s.DemoteOwnerStartClaims(ctx, "hub-pod-fail-", "hub-pod-fail-9", testHolds)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.Equal(t, 0, n, "failed first commit must report 0 demoted")
+		for _, id := range []string{a1.ID, a2.ID} {
+			after, gerr := s.GetAgent(ctx, id)
+			require.NoError(t, gerr)
+			assert.Equal(t, store.StartClaimLive, after.StartClaimState)
+		}
+
+		// Failure on the second commit must report only the 1 committed item.
+		calls := 0
+		s.commitStartClaimTx = func(commit func() error) error {
+			calls++
+			if calls == 2 {
+				return injectedCommitErr
+			}
+			return commit()
+		}
+		n, err = s.DemoteOwnerStartClaims(ctx, "hub-pod-fail-", "hub-pod-fail-9", testHolds)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.Equal(t, 1, n, "failed second commit must count only the committed first item")
+		unconfirmed, live := 0, 0
+		for _, id := range []string{a1.ID, a2.ID} {
+			after, gerr := s.GetAgent(ctx, id)
+			require.NoError(t, gerr)
+			switch after.StartClaimState {
+			case store.StartClaimUnconfirmed:
+				unconfirmed++
+			case store.StartClaimLive:
+				live++
+			}
+		}
+		assert.Equal(t, 1, unconfirmed, "first item must be committed as unconfirmed")
+		assert.Equal(t, 1, live, "rolled-back second item must remain live")
+
+		// Subsequent call without commit failure demotes the remaining item.
+		n, err = s.DemoteOwnerStartClaims(ctx, "hub-pod-fail-", "hub-pod-fail-9", testHolds)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		for _, id := range []string{a1.ID, a2.ID} {
+			after, gerr := s.GetAgent(ctx, id)
+			require.NoError(t, gerr)
+			assert.Equal(t, store.StartClaimUnconfirmed, after.StartClaimState)
+		}
+	})
+
+	t.Run("ReleaseUnconfirmedStart", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := newClaimAgent(t, ctx, s, projectID, "sc-release-unconf-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimUser, "docker", testClaimTTL)
+		require.NoError(t, err)
+		held, err := s.MarkStartUnconfirmed(ctx, a.ID, c.ID, "hub-1", time.Minute)
+		require.NoError(t, err)
+		require.True(t, held)
+
+		s.commitStartClaimTx = failCommit
+		released, err := s.ReleaseUnconfirmedStart(ctx, a.ID, c.ID)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, released, "failed commit must not report released=true")
+
+		// Claim must remain unconfirmed after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.ID, after.StartClaimID, "claim must still be held after commit failure")
+		assert.Equal(t, store.StartClaimUnconfirmed, after.StartClaimState)
+
+		// Subsequent call without commit failure succeeds as before.
+		released, err = s.ReleaseUnconfirmedStart(ctx, a.ID, c.ID)
+		require.NoError(t, err)
+		assert.True(t, released)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Empty(t, after.StartClaimID)
+	})
+
+	t.Run("SettleEndedLaunchClaim", func(t *testing.T) {
+		ctx := context.Background()
+		s, projectID := newTestAgentStore(t)
+		a := createLaunchableAgent(t, ctx, s, projectID, "sc-settle-launch-commit-fail")
+
+		c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", store.StartClaimCreate, "", testClaimTTL)
+		require.NoError(t, err)
+		_, err = s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, time.Hour)
+		require.NoError(t, err)
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running"}))
+
+		s.commitStartClaimTx = failCommit
+		changed, err := s.SettleEndedLaunchClaim(ctx, a.ID, c.ID)
+		s.commitStartClaimTx = nil
+
+		require.ErrorIs(t, err, injectedCommitErr)
+		assert.False(t, changed, "failed commit must not report changed=true")
+
+		// Claim must remain intact after rollback.
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, c.ID, after.StartClaimID, "claim must still be held after commit failure")
+		assert.Equal(t, store.StartClaimLive, after.StartClaimState)
+
+		// Subsequent call without commit failure succeeds as before.
+		changed, err = s.SettleEndedLaunchClaim(ctx, a.ID, c.ID)
+		require.NoError(t, err)
+		assert.True(t, changed)
+		after, err = s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Empty(t, after.StartClaimID)
 	})
 }
