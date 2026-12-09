@@ -692,6 +692,8 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		{api.LaunchCodeSkillSchemeUnsupportedByBroker, api.LaunchStepLaunching, "", "the runtime broker does not support the skill provider; upgrade the broker"},
 		{api.LaunchCodeRetiredProjectLayout, api.LaunchStepLaunching, "", "the project directory on this broker uses a retired layout; run scion doctor on the broker host"},
 		{api.LaunchCodePrivateStatePermissions, api.LaunchStepLaunching, "", "broker state directories are group or world writable; run scion doctor on the broker host"},
+		{api.LaunchCodePreviousPodUnconfirmed, api.LaunchStepPreClean, "", "the previous agent pod has not finished terminating; retry later"},
+		{api.LaunchCodePreviousPodUnconfirmed, api.LaunchStepPodCreate, "", "the previous agent pod has not finished terminating; retry later"},
 		// A reason that is not an enum (free text) is never reported.
 		{api.LaunchCodeCrashLoop, api.LaunchStepContainerStart, "back-off restarting ns-secret/agent-secret-pod", "the agent container keeps crashing on start"},
 	} {

@@ -965,14 +965,14 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 		}
 	}
 	podCreateStart := time.Now()
-	createdPod, err := r.Client.Clientset.CoreV1().Pods(namespace).Create(ctx, pod, metav1.CreateOptions{})
+	createdPod, err := r.createPodWithTerminationWait(ctx, namespace, pod, config, nfsHomeStart)
 	if err != nil {
 		// The deferred cleanup removes this start's Secrets (an async
 		// launch leaves them to its launch cleanup, by recorded UID). If ctx
 		// was cancelled while the request was in flight, the pod may exist
 		// even though Create reported an error; the cleanup then removes it
 		// too, matched by this start's ID.
-		return "", fmt.Errorf("failed to create pod: %w", err)
+		return "", err
 	}
 	podCreated = true
 	r.trackCreatedPod(createdPod)
@@ -4250,15 +4250,23 @@ func (r *KubernetesRuntime) cleanupStalePod(ctx context.Context, namespace, podN
 	if err != nil && (nfsHome || hs != nil) {
 		// An NFS-home start never force-deletes a pod it could not read:
 		// it may be a previous pod of this agent still writing to the home.
-		return fmt.Errorf("%w: cannot read the previous pod %s: %w", errPreviousPodUnconfirmed, podName, err)
+		return previousPodUnconfirmedFailure(api.LaunchStepPreClean,
+			fmt.Errorf("%w: cannot read the previous pod %s: %w", errPreviousPodUnconfirmed, podName, err))
 	}
 	if err == nil && isNFSHomePod(pod) {
 		if derr := pods.Delete(ctx, podName, podDeleteOptions(pod)); derr != nil && !k8serrors.IsNotFound(derr) {
-			return fmt.Errorf("%w: failed to delete the previous pod %s: %w", errPreviousPodUnconfirmed, podName, derr)
+			return previousPodUnconfirmedFailure(api.LaunchStepPreClean,
+				fmt.Errorf("%w: failed to delete the previous pod %s: %w", errPreviousPodUnconfirmed, podName, derr))
 		}
 		bound := nfsHomeTerminationBound(pod, hs)
 		runtimeLog().Info("Waiting for the previous pod to stop", "pod", podName, "namespace", namespace, "bound", bound.String(), "phase", "home-wait")
-		return r.waitForPodTermination(ctx, namespace, podName, pod.UID, bound)
+		if werr := r.waitForPodTermination(ctx, namespace, podName, pod.UID, bound); werr != nil {
+			if errors.Is(werr, errPreviousPodUnconfirmed) {
+				return previousPodUnconfirmedFailure(api.LaunchStepPreClean, werr)
+			}
+			return werr
+		}
+		return nil
 	}
 	gracePeriod := int64(0)
 	err = pods.Delete(ctx, podName, metav1.DeleteOptions{

@@ -100,6 +100,7 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeAppCacheFull:                         "the runtime broker application snapshot cache is full",
 	api.LaunchCodeRetiredProjectLayout:                 "the project directory on this broker uses a retired layout; run scion doctor on the broker host",
 	api.LaunchCodePrivateStatePermissions:              "broker state directories are group or world writable; run scion doctor on the broker host",
+	api.LaunchCodePreviousPodUnconfirmed:               "the previous agent pod has not finished terminating; retry later",
 }
 
 // launchStepLabel returns the label for a launch step. A step this CLI does

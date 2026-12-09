@@ -216,4 +216,7 @@ const (
 	// LaunchCodePrivateStatePermissions: broker private-state directories are
 	// group- or world-writable and fail scionfs.PolicyPrivateState (ptone/scion#11152).
 	LaunchCodePrivateStatePermissions = "private_state_permissions"
+	// LaunchCodePreviousPodUnconfirmed: the previous pod of an NFS-home agent
+	// has not finished terminating within the configured bound (retryable).
+	LaunchCodePreviousPodUnconfirmed = "previous_pod_unconfirmed"
 )

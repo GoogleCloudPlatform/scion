@@ -114,6 +114,7 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
     'the project directory on this broker uses a retired layout; run scion doctor on the broker host',
   private_state_permissions:
     'broker state directories are group or world writable; run scion doctor on the broker host',
+  previous_pod_unconfirmed: 'the previous agent pod has not finished terminating; retry later',
 };
 
 function fallbackLabel(key: string): string {

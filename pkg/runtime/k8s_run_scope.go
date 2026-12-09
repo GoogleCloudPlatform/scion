@@ -382,9 +382,10 @@ func (r *KubernetesRuntime) preCleanForRun(ctx context.Context, namespace, podNa
 		if nfsHomeStart {
 			// An NFS-home start never proceeds past a pod it could not
 			// read: it may be a previous pod still writing to the home.
-			return opaqueStartError(errPreviousPodUnconfirmed.Error()+": failed to read the previous agent pod; retry later",
-				fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, err),
-				"pod", podName, "namespace", namespace, "run_id", runID)
+			return previousPodUnconfirmedFailure(api.LaunchStepPreClean,
+				opaqueStartError(errPreviousPodUnconfirmed.Error()+": failed to read the previous agent pod; retry later",
+					fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, err),
+					"pod", podName, "namespace", namespace, "run_id", runID))
 		}
 		return opaqueStartError("failed to read the existing agent pod before start", err,
 			"pod", podName, "namespace", namespace, "run_id", runID)
@@ -469,9 +470,10 @@ func (r *KubernetesRuntime) removePreviousPodForRun(ctx context.Context, namespa
 		// that would only report the old pod as still there; a Forbidden
 		// or API error is surfaced as itself.
 		if isNFSHomePod(pod) {
-			return opaqueStartError(errPreviousPodUnconfirmed.Error()+": failed to delete the previous agent pod; retry later",
-				fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, err),
-				"pod", podName, "namespace", namespace, "run_id", runID)
+			return previousPodUnconfirmedFailure(api.LaunchStepPreClean,
+				opaqueStartError(errPreviousPodUnconfirmed.Error()+": failed to delete the previous agent pod; retry later",
+					fmt.Errorf("%w: %w", errPreviousPodUnconfirmed, err),
+					"pod", podName, "namespace", namespace, "run_id", runID))
 		}
 		return opaqueStartError("failed to delete the stale agent pod before start", err,
 			"pod", podName, "namespace", namespace, "run_id", runID)
@@ -488,6 +490,8 @@ func (r *KubernetesRuntime) removePreviousPodForRun(ctx context.Context, namespa
 		msg := "the previous agent pod has not been confirmed stopped"
 		if errors.Is(err, errPreviousPodUnconfirmed) {
 			msg = errPreviousPodUnconfirmed.Error() + ": " + msg + "; retry later"
+			return previousPodUnconfirmedFailure(api.LaunchStepPreClean,
+				opaqueStartError(msg, err, "pod", podName, "namespace", namespace, "run_id", runID))
 		}
 		return opaqueStartError(msg, err, "pod", podName, "namespace", namespace, "run_id", runID)
 	}

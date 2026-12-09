@@ -25,8 +25,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -76,12 +78,17 @@ func TestPreCleanForRun_NFSHome_WaitsForConfirmedTermination(t *testing.T) {
 	start := time.Unix(1000, 0)
 	fc := &fakeTerminationClock{now: start}
 	fc.onTick = func(now time.Time) {
-		if now.Sub(start) >= 30*time.Second {
+		if now.Sub(start) >= 20*time.Second && now.Sub(start) < 30*time.Second {
+			// Containers report Terminated while the pod object is still being
+			// finalized/deleted; preCleanForRun must keep waiting until NotFound.
 			p, _ := cs.CoreV1().Pods("default").Get(context.Background(), "a", metav1.GetOptions{})
 			if p != nil && p.Status.ContainerStatuses[0].State.Terminated == nil {
 				p.Status.ContainerStatuses[0].State = stTerminated
 				_, _ = cs.CoreV1().Pods("default").UpdateStatus(context.Background(), p, metav1.UpdateOptions{})
 			}
+		}
+		if now.Sub(start) >= 30*time.Second {
+			_ = cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "default", "a")
 		}
 	}
 	rt.execReadyClock = fc.clock()
@@ -367,4 +374,187 @@ func TestPreCleanForRun_NFSHome_DeleteErrorUnconfirmed(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "previous_pod_unconfirmed") {
 		t.Errorf("error text %q lacks the previous_pod_unconfirmed code", err)
 	}
+}
+
+// Immediate-resume race (ptone/scion#11461): when the previous NFS-home pod's
+// containers all report State.Terminated (~6s) while the Pod object is still
+// terminating in Kubernetes (DeletionTimestamp != nil), home-wait must NOT
+// exit early; it must wait for NotFound within the bound, and if the pod
+// object never disappears before the bound expires, return a retryable
+// previous_pod_unconfirmed LaunchFailure.
+func TestPreCleanForRun_NFSHome_TerminatedContainersStillDeletingWaitsUntilNotFound(t *testing.T) {
+	t.Run("waits past container termination until pod disappears", func(t *testing.T) {
+		rt, cs, _ := newTestK8sRuntime()
+		now := metav1.Now()
+		seedNFSPod(t, rt, rsRunB, corev1.PodRunning, func(p *corev1.Pod) {
+			p.DeletionTimestamp = &now
+			p.Finalizers = []string{"example.com/hold"}
+		})
+		keepPodsOnDelete(cs)
+		start := time.Unix(1000, 0)
+		fc := &fakeTerminationClock{now: start}
+		fc.onTick = func(cur time.Time) {
+			elapsed := cur.Sub(start)
+			if elapsed >= 6*time.Second && elapsed < 12*time.Second {
+				p, _ := cs.CoreV1().Pods("default").Get(context.Background(), "a", metav1.GetOptions{})
+				if p != nil && p.Status.ContainerStatuses[0].State.Terminated == nil {
+					p.Status.ContainerStatuses[0].State = stTerminated
+					_, _ = cs.CoreV1().Pods("default").UpdateStatus(context.Background(), p, metav1.UpdateOptions{})
+				}
+			}
+			if elapsed >= 12*time.Second {
+				_ = cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "default", "a")
+			}
+		}
+		rt.execReadyClock = fc.clock()
+
+		if err := rt.preCleanForRun(context.Background(), "default", "a", rsRunA, true, nfsHS()); err != nil {
+			t.Fatalf("preCleanForRun: %v", err)
+		}
+		if waited := fc.now.Sub(start); waited < 12*time.Second {
+			t.Errorf("waited %s, want >= 12s (must not exit early when containers terminate at 6s while pod object still exists)", waited)
+		}
+	})
+
+	t.Run("returns retryable previous_pod_unconfirmed LaunchFailure if pod never disappears", func(t *testing.T) {
+		rt, cs, _ := newTestK8sRuntime()
+		now := metav1.Now()
+		seedNFSPod(t, rt, rsRunB, corev1.PodRunning, func(p *corev1.Pod) {
+			p.DeletionTimestamp = &now
+			p.Finalizers = []string{"example.com/hold"}
+			p.Status.ContainerStatuses[0].State = stTerminated
+		})
+		keepPodsOnDelete(cs)
+		start := time.Unix(1000, 0)
+		fc := &fakeTerminationClock{now: start}
+		rt.execReadyClock = fc.clock()
+
+		err := rt.preCleanForRun(context.Background(), "default", "a", rsRunA, true, nfsHS())
+		if !errors.Is(err, errPreviousPodUnconfirmed) {
+			t.Fatalf("err = %v, want errPreviousPodUnconfirmed", err)
+		}
+		var lf *LaunchFailure
+		if !errors.As(err, &lf) || lf.Code != api.LaunchCodePreviousPodUnconfirmed || lf.Step != api.LaunchStepPreClean {
+			t.Fatalf("LaunchFailure = %+v, want code=%q step=%q", lf, api.LaunchCodePreviousPodUnconfirmed, api.LaunchStepPreClean)
+		}
+		if waited := fc.now.Sub(start); waited < 45*time.Second || waited > 47*time.Second {
+			t.Errorf("refused after %s, want the 45s bound", waited)
+		}
+	})
+}
+
+// Pod Create encountering AlreadyExists ("object is being deleted") while a
+// terminating pod still exists must wait for NotFound and retry Create, or
+// return retryable previous_pod_unconfirmed (never terminal runtime_error).
+func TestCreatePodWithTerminationWait_AlreadyExistsDuringDeletion(t *testing.T) {
+	newPod := func(runID string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "a",
+				Namespace: "default",
+				Labels:    map[string]string{api.LabelRunID: runID},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "agent"}}},
+		}
+	}
+
+	t.Run("waits for terminating pod to disappear and retries Create", func(t *testing.T) {
+		rt, cs, _ := newTestK8sRuntime()
+		now := metav1.Now()
+		seedNFSPod(t, rt, rsRunB, corev1.PodRunning, func(p *corev1.Pod) {
+			p.DeletionTimestamp = &now
+			p.Finalizers = []string{"example.com/hold"}
+			p.Status.ContainerStatuses[0].State = stTerminated
+		})
+		start := time.Unix(1000, 0)
+		fc := &fakeTerminationClock{now: start}
+		fc.onTick = func(cur time.Time) {
+			if cur.Sub(start) >= 5*time.Second {
+				_ = cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "default", "a")
+			}
+		}
+		rt.execReadyClock = fc.clock()
+
+		cfg := withRunID(nfsHomeTestConfig(true), rsRunA)
+		cfg.Name = "a"
+		created, err := rt.createPodWithTerminationWait(context.Background(), "default", newPod(rsRunA), cfg, true)
+		if err != nil {
+			t.Fatalf("createPodWithTerminationWait: %v", err)
+		}
+		if created == nil || created.Labels[api.LabelRunID] != rsRunA {
+			t.Fatalf("created pod = %+v, want run %q", created, rsRunA)
+		}
+		if waited := fc.now.Sub(start); waited < 5*time.Second {
+			t.Errorf("waited %s, want >= 5s", waited)
+		}
+	})
+
+	t.Run("returns retryable previous_pod_unconfirmed when terminating pod outlives bound", func(t *testing.T) {
+		rt, _, _ := newTestK8sRuntime()
+		now := metav1.Now()
+		seedNFSPod(t, rt, rsRunB, corev1.PodRunning, func(p *corev1.Pod) {
+			p.DeletionTimestamp = &now
+			p.Finalizers = []string{"example.com/hold"}
+			p.Status.ContainerStatuses[0].State = stTerminated
+		})
+		start := time.Unix(1000, 0)
+		fc := &fakeTerminationClock{now: start}
+		rt.execReadyClock = fc.clock()
+
+		cfg := withRunID(nfsHomeTestConfig(true), rsRunA)
+		cfg.Name = "a"
+		cfg.HomeStorage = nfsHS()
+		_, err := rt.createPodWithTerminationWait(context.Background(), "default", newPod(rsRunA), cfg, true)
+		if !errors.Is(err, errPreviousPodUnconfirmed) {
+			t.Fatalf("err = %v, want errPreviousPodUnconfirmed", err)
+		}
+		var lf *LaunchFailure
+		if !errors.As(err, &lf) || lf.Code != api.LaunchCodePreviousPodUnconfirmed || lf.Step != api.LaunchStepPodCreate {
+			t.Fatalf("LaunchFailure = %+v, want code=%q step=%q", lf, api.LaunchCodePreviousPodUnconfirmed, api.LaunchStepPodCreate)
+		}
+		if waited := fc.now.Sub(start); waited < 45*time.Second || waited > 47*time.Second {
+			t.Errorf("refused after %s, want 45s bound", waited)
+		}
+	})
+
+	t.Run("retries immediately when terminating pod disappears between Create and Get", func(t *testing.T) {
+		rt, cs, _ := newTestK8sRuntime()
+		attempts := 0
+		cs.PrependReactor("create", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			attempts++
+			if attempts == 1 {
+				return true, nil, k8serrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, "a")
+			}
+			return false, nil, nil
+		})
+		fc := &fakeTerminationClock{now: time.Unix(1000, 0)}
+		rt.execReadyClock = fc.clock()
+
+		cfg := withRunID(nfsHomeTestConfig(true), rsRunA)
+		cfg.Name = "a"
+		created, err := rt.createPodWithTerminationWait(context.Background(), "default", newPod(rsRunA), cfg, true)
+		if err != nil {
+			t.Fatalf("createPodWithTerminationWait: %v", err)
+		}
+		if created == nil || attempts != 2 || fc.sleeps != 0 {
+			t.Errorf("created=%v attempts=%d sleeps=%d, want created on 2nd attempt with 0 sleeps", created != nil, attempts, fc.sleeps)
+		}
+	})
+
+	t.Run("live non-terminating pod of another run returns ErrRunConflict", func(t *testing.T) {
+		rt, _, _ := newTestK8sRuntime()
+		seedNFSPod(t, rt, rsRunB, corev1.PodRunning, nil)
+		fc := &fakeTerminationClock{now: time.Unix(1000, 0)}
+		rt.execReadyClock = fc.clock()
+
+		cfg := withRunID(nfsHomeTestConfig(true), rsRunA)
+		cfg.Name = "a"
+		_, err := rt.createPodWithTerminationWait(context.Background(), "default", newPod(rsRunA), cfg, true)
+		if !errors.Is(err, ErrRunConflict) {
+			t.Fatalf("err = %v, want ErrRunConflict", err)
+		}
+		if fc.sleeps != 0 {
+			t.Errorf("sleeps = %d, want 0", fc.sleeps)
+		}
+	})
 }
