@@ -625,6 +625,21 @@ func TestStripSkillURIUserinfo(t *testing.T) {
 			want: "skill://project/my-skill@latest",
 		},
 		{
+			name: "legitimate_skill_uri_with_v_prefix_semver",
+			in:   "skill://project/my-skill@v1.2.3",
+			want: "skill://project/my-skill@v1.2.3",
+		},
+		{
+			name: "legitimate_skill_uri_with_tilde_constraint",
+			in:   "skill://project/my-skill@~1.2",
+			want: "skill://project/my-skill@~1.2",
+		},
+		{
+			name: "legitimate_skill_uri_with_range_constraint",
+			in:   "skill://project/my-skill@>=1.0.0",
+			want: "skill://project/my-skill@>=1.0.0",
+		},
+		{
 			name: "userinfo_stripped_with_version",
 			in:   "skill://alice:FAKE_PASS_99@registry.example.com/global/helper@1.0.0",
 			want: "skill://registry.example.com/global/helper@1.0.0",
@@ -670,6 +685,71 @@ func TestStripSkillURIUserinfo(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "ipv4_suffix_rejected",
+			in:   "skill://user:8443/FAKE_SECRET_99@10.0.0.1",
+			want: "",
+		},
+		{
+			name: "ipv4_suffix_alice_rejected",
+			in:   "skill://alice:8443/FAKE_SECRET_99@10.0.0.1",
+			want: "",
+		},
+		{
+			name: "ipv4_suffix_after_valid_name_rejected",
+			in:   "skill://user:8443/my-skill@10.0.0.1",
+			want: "",
+		},
+		{
+			name: "v_prefixed_hostname_suffix_rejected",
+			in:   "skill://user:8443/FAKE_SECRET_99@vault.example.com",
+			want: "",
+		},
+		{
+			name: "v_prefixed_hostname_alice_rejected",
+			in:   "skill://alice:8443/FAKE_SECRET_99@vault.example.com",
+			want: "",
+		},
+		{
+			name: "v_prefixed_hostname_token_path_rejected",
+			in:   "skill://my-token/my-secret@vault.example.com",
+			want: "",
+		},
+		{
+			name: "v_prefixed_hostname_after_valid_name_rejected",
+			in:   "skill://user:8443/my-skill@vault.example.com",
+			want: "",
+		},
+		{
+			name: "v_digit_hostname_suffix_rejected",
+			in:   "skill://user:8443/my-skill@v1.example.com",
+			want: "",
+		},
+		{
+			name: "digit_prefixed_hostname_suffix_rejected",
+			in:   "skill://user:8443/my-skill@1.example.com",
+			want: "",
+		},
+		{
+			name: "digit_prefixed_word_hostname_suffix_rejected",
+			in:   "skill://alice:8443/FAKE_SECRET_99@1password.example.com",
+			want: "",
+		},
+		{
+			name: "numeric_label_hostname_suffix_rejected",
+			in:   "skill://user:8443/my-skill@123host.example.com",
+			want: "",
+		},
+		{
+			name: "caret_hostname_suffix_rejected",
+			in:   "skill://user:8443/my-skill@^host.example.com",
+			want: "",
+		},
+		{
+			name: "invalid_skill_name_with_semver_suffix_rejected",
+			in:   "skill://user:8443/FAKE_SECRET_99@1.0.0",
+			want: "",
+		},
+		{
 			name: "question_mark_in_password_rejected",
 			in:   "skill://alice:FAKE?PASS_99@scope/name",
 			want: "",
@@ -685,9 +765,59 @@ func TestStripSkillURIUserinfo(t *testing.T) {
 			want: "https://example.com/skills/one",
 		},
 		{
+			name: "protocol_relative_userinfo_stripped",
+			in:   "//alice:FAKE_PASS_99@example.com/skill",
+			want: "//example.com/skill",
+		},
+		{
+			name: "protocol_relative_slash_in_password_rejected",
+			in:   "//alice:FAKE/PASS_99@example.com/skill",
+			want: "",
+		},
+		{
+			name: "protocol_relative_invalid_port_rejected",
+			in:   "//alice:FAKE_PASS_99@example.com:badport/skill",
+			want: "",
+		},
+		{
+			name: "scheme_less_user_pass_host_rejected",
+			in:   "alice:FAKE_PASS_99@example.com",
+			want: "",
+		},
+		{
+			name: "scheme_less_user_pass_short_host_rejected",
+			in:   "alice:FAKE_PASS_99@host",
+			want: "",
+		},
+		{
+			name: "scheme_less_user_pass_host_path_rejected",
+			in:   "alice:FAKE_PASS_99@example.com/skill",
+			want: "",
+		},
+		{
+			name: "scheme_less_token_host_rejected",
+			in:   "FAKE_TOKEN_99@example.com",
+			want: "",
+		},
+		{
+			name: "scheme_less_scp_style_rejected",
+			in:   "git@github.com:org/repo.git",
+			want: "",
+		},
+		{
 			name: "bare_name_preserved",
 			in:   "my-skill",
 			want: "my-skill",
+		},
+		{
+			name: "bare_name_query_and_fragment_stripped",
+			in:   "my-skill?token=FAKE_TOK#frag",
+			want: "my-skill",
+		},
+		{
+			name: "scheme_less_control_char_rejected",
+			in:   "my-skill\x00",
+			want: "",
 		},
 	}
 
@@ -695,6 +825,86 @@ func TestStripSkillURIUserinfo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := stripSkillURIUserinfo(tc.in); got != tc.want {
 				t.Errorf("stripSkillURIUserinfo(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRewriteSkillInjectionForExport_OmitsUserinfoFromWarnings(t *testing.T) {
+	proj := &store.Project{ID: "proj-1", Slug: "my-project"}
+	cases := []struct {
+		name   string
+		rawURI string
+		marker string
+	}{
+		{
+			name:   "protocol_relative_userinfo",
+			rawURI: "//alice:FAKE_PASS_99@example.com/skill",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "scheme_less_user_pass_host",
+			rawURI: "alice:FAKE_PASS_99@example.com",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "scheme_less_user_pass_short_host",
+			rawURI: "alice:FAKE_PASS_99@host",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "scheme_less_user_pass_host_path",
+			rawURI: "alice:FAKE_PASS_99@example.com/skill",
+			marker: "FAKE_PASS_99",
+		},
+		{
+			name:   "scheme_less_token_host",
+			rawURI: "FAKE_TOKEN_99@example.com",
+			marker: "FAKE_TOKEN_99",
+		},
+		{
+			name:   "skill_uri_ipv4_suffix",
+			rawURI: "skill://user:8443/FAKE_SECRET_99@10.0.0.1",
+			marker: "FAKE_SECRET_99",
+		},
+		{
+			name:   "skill_uri_ipv4_suffix_alice",
+			rawURI: "skill://alice:8443/FAKE_SECRET_99@10.0.0.1",
+			marker: "FAKE_SECRET_99",
+		},
+		{
+			name:   "skill_uri_hostname_suffix",
+			rawURI: "skill://user:8443/FAKE_SECRET_99@vault.example.com",
+			marker: "FAKE_SECRET_99",
+		},
+		{
+			name:   "skill_uri_hostname_suffix_alice",
+			rawURI: "skill://alice:8443/FAKE_SECRET_99@vault.example.com",
+			marker: "FAKE_SECRET_99",
+		},
+		{
+			name:   "skill_uri_hostname_suffix_kebab_token_path",
+			rawURI: "skill://my-token/my-secret@vault.example.com",
+			marker: "my-secret",
+		},
+		{
+			name:   "skill_uri_digit_hostname_suffix",
+			rawURI: "skill://alice:8443/FAKE_SECRET_99@1password.example.com",
+			marker: "FAKE_SECRET_99",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rewritten, external, warning := rewriteSkillInjectionForExport(tc.rawURI, proj)
+			if rewritten != "" || external {
+				t.Errorf("rewriteSkillInjectionForExport(%q) = (%q, %v, %q), want omitted (empty, false)", tc.rawURI, rewritten, external, warning)
+			}
+			if strings.Contains(rewritten, tc.marker) {
+				t.Errorf("rewritten URI %q contains marker %q", rewritten, tc.marker)
+			}
+			if strings.Contains(warning, tc.marker) {
+				t.Errorf("warning %q contains marker %q", warning, tc.marker)
 			}
 		})
 	}

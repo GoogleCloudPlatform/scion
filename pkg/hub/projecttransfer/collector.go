@@ -1483,9 +1483,9 @@ func rewriteSkillInjectionForExport(rawURI string, project *store.Project) (rewr
 }
 
 // stripSkillURIUserinfo removes authority userinfo, query, and fragment from a
-// skill:// (or other scheme-bearing) URI using the shared urlredact.HostAndPath
-// rule, while preserving a trailing @<version> suffix on the final path segment
-// of a skill:// URI. Malformed or ambiguous URIs fail closed to "".
+// skill:// or other URI using the shared urlredact.HostAndPath rule, while
+// preserving a trailing @<version> suffix on the final path segment of a
+// skill:// URI. Unparseable or ambiguous inputs fail closed to "".
 func stripSkillURIUserinfo(raw string) string {
 	if raw == "" {
 		return ""
@@ -1499,8 +1499,9 @@ func stripSkillURIUserinfo(raw string) string {
 			lastSeg := rest[lastSlash+1:]
 			if !strings.ContainsAny(lastSeg, "?#") {
 				if atIdx := strings.IndexByte(lastSeg, '@'); atIdx > 0 && strings.LastIndexByte(lastSeg, '@') == atIdx {
+					name := lastSeg[:atIdx]
 					ver := lastSeg[atIdx+1:]
-					if isSkillVersionSuffix(ver) {
+					if api.ValidateSkillName(name) == nil && isSkillVersionSuffix(ver) {
 						cut := len(skillScheme) + lastSlash + 1 + atIdx
 						base = raw[:cut]
 						verSuffix = raw[cut:]
@@ -1521,14 +1522,15 @@ func stripSkillURIUserinfo(raw string) string {
 		}
 		return u.String()
 	}
-	if urlredact.Undelimited(raw) {
+	u, ok := urlredact.HostAndPath(raw)
+	if !ok {
 		return ""
 	}
-	return raw
+	return u.String()
 }
 
-// isSkillVersionSuffix reports whether v has the shape of a skill version or
-// semver constraint suffix (e.g. "1.0.0", "^1.0", "~1.2", "v1.0.0", "latest").
+// isSkillVersionSuffix reports whether v is "latest" or a valid semver
+// version/constraint suffix (e.g. "1.0.0", "^1.0", "~1.2", "v1.0.0").
 func isSkillVersionSuffix(v string) bool {
 	if v == "" || strings.ContainsAny(v, "@:/?# \t\r\n") {
 		return false
@@ -1536,12 +1538,8 @@ func isSkillVersionSuffix(v string) bool {
 	if v == "latest" {
 		return true
 	}
-	switch v[0] {
-	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '^', '~', '=', '<', '>', 'v':
-		return true
-	default:
-		return false
-	}
+	_, err := mmsemver.NewConstraint(v)
+	return err == nil
 }
 
 func parsePortableSettingAnnotation(sp SettingPortability, raw string) (any, bool) {
