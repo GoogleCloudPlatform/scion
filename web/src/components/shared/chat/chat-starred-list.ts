@@ -419,7 +419,7 @@ export class ScionChatStarredList extends LitElement {
     stateManager.addEventListener('connected', this.handleInvalidate);
     chatStarsLocalChanges.addEventListener('changed', this.handleLocalChange);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    if (this.conversationKey) {
+    if (this.hasUpdated && this.conversationKey) {
       void this.checkPresence();
     }
   }
@@ -440,9 +440,11 @@ export class ScionChatStarredList extends LitElement {
   }
 
   protected override willUpdate(changed: PropertyValues<this>): void {
-    if (changed.has('conversationKey') && changed.get('conversationKey') !== undefined) {
-      this.closePanel(false);
-      this.reset();
+    if (changed.has('conversationKey')) {
+      if (changed.get('conversationKey') !== undefined) {
+        this.closePanel(false);
+        this.reset();
+      }
       if (this.isConnected && this.conversationKey) {
         void this.checkPresence();
       }

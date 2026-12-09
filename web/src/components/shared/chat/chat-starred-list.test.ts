@@ -734,6 +734,18 @@ describe('scion-chat-starred-list: toolbar highlight', () => {
     expect(button(el).classList.contains('has-starred')).toBe(true);
   });
 
+  it('probes presence once when conversationKey is assigned after connection (template binding order)', async () => {
+    apiFetch.mockResolvedValueOnce(json({ items: [item(1)] }));
+    const el = document.createElement('scion-chat-starred-list') as ScionChatStarredList;
+    document.body.appendChild(el);
+    el.conversationKey = 'topic-1';
+    await vi.waitFor(() => expect(button(el).classList.contains('has-starred')).toBe(true));
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(String(apiFetch.mock.calls[0][0])).toBe(
+      '/api/v1/chat/stars?conversationKey=topic-1&limit=1'
+    );
+  });
+
   it('keeps the star icon neutral on mount when the conversation has no starred messages', async () => {
     const el = await mount([]);
     expect(button(el).classList.contains('has-starred')).toBe(false);
