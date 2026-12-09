@@ -32,50 +32,65 @@ import (
 
 // handleTriggerEvents routes requests under
 // /api/v1/projects/{projectId}/trigger-events[/{id}] (§10.1, §10.2).
-func (s *Server) handleTriggerEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
-	s.requireExperiment(experiments.Triggers, func(w http.ResponseWriter, r *http.Request) {
-		identity := GetIdentityFromContext(r.Context())
-		if identity == nil {
-			Unauthorized(w)
+func (svc triggerService) handleTriggerEvents(w http.ResponseWriter, r *http.Request, projectID, eventPath string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	if !svc.d.ExperimentEnabled(experiments.Triggers) {
+		NotFound(w, "route")
+		return
+	}
+	identity := svc.identityFromContext(r.Context())
+	if identity == nil {
+		Unauthorized(w)
+		return
+	}
+	if !svc.checkAgentReadScope(w, r) {
+		return
+	}
+	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
+		if agentIdentity.ProjectID() != projectID {
+			Forbidden(w)
 			return
 		}
-		if !checkAgentReadScope(w, r) {
-			return
-		}
-		if agentIdentity := GetAgentIdentityFromContext(r.Context()); agentIdentity != nil {
-			if agentIdentity.ProjectID() != projectID {
-				Forbidden(w)
-				return
-			}
-		}
+	}
 
-		if r.Method != http.MethodGet {
-			MethodNotAllowed(w, http.MethodGet)
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+
+	authzAction := ActionList
+	if eventPath != "" {
+		if strings.Contains(eventPath, "/") {
+			NotFound(w, "Trigger event")
 			return
 		}
+		authzAction = ActionRead
+	}
 
-		authzAction := ActionList
-		if eventPath != "" {
-			if strings.Contains(eventPath, "/") {
-				NotFound(w, "Trigger event")
-				return
-			}
-			authzAction = ActionRead
-		}
+	if !svc.d.AuthorizeTriggerEventAccess(w, r, projectID, authzAction) {
+		return
+	}
 
-		if !s.authorizeTriggerEventAccess(w, r, projectID, authzAction) {
-			return
-		}
-
-		if eventPath == "" {
-			s.listTriggerEvents(w, r, projectID)
-			return
-		}
-		s.getTriggerEvent(w, r, projectID, eventPath)
-	})(w, r)
+	if eventPath == "" {
+		svc.listTriggerEvents(w, r, projectID)
+		return
+	}
+	svc.getTriggerEvent(w, r, projectID, eventPath)
 }
 
-func (s *Server) listTriggerEvents(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc triggerService) listTriggerEvents(w http.ResponseWriter, r *http.Request, projectID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return
+	}
 	ctx := r.Context()
 	query := r.URL.Query()
 
@@ -88,8 +103,8 @@ func (s *Server) listTriggerEvents(w http.ResponseWriter, r *http.Request, proje
 		if _, parseErr := uuid.Parse(sourceID); parseErr != nil {
 			// Allow callers to filter by an endpoint name they can read without
 			// revealing endpoints owned by other principals.
-			if ep, err := s.store.GetWebhookEndpointByName(ctx, projectID, sourceID); err == nil && ep != nil {
-				if s.webhookEndpointAccessDecision(ctx, projectID, ActionRead, ep).allowed {
+			if ep, err := st.GetWebhookEndpointByName(ctx, projectID, sourceID); err == nil && ep != nil {
+				if svc.d.WebhookEndpointAccessDecision(ctx, projectID, ActionRead, ep) {
 					sourceID = ep.ID
 				}
 			}
@@ -125,8 +140,8 @@ func (s *Server) listTriggerEvents(w http.ResponseWriter, r *http.Request, proje
 		Since:      since,
 	}
 	scope := ""
-	if isAgentCaller(ctx) {
-		identity := GetIdentityFromContext(ctx)
+	if svc.isAgentCaller(ctx) {
+		identity := svc.identityFromContext(ctx)
 		if identity == nil || identity.ID() == "" {
 			Unauthorized(w)
 			return
@@ -135,7 +150,7 @@ func (s *Server) listTriggerEvents(w http.ResponseWriter, r *http.Request, proje
 		scope = "caller"
 	}
 
-	result, err := s.store.ListTriggerEvents(ctx, filter, listOptionsFromQuery(query))
+	result, err := st.ListTriggerEvents(ctx, filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -150,9 +165,18 @@ func (s *Server) listTriggerEvents(w http.ResponseWriter, r *http.Request, proje
 	})
 }
 
-func (s *Server) getTriggerEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+func (svc triggerService) getTriggerEvent(w http.ResponseWriter, r *http.Request, projectID, eventID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return
+	}
 	ctx := r.Context()
-	ev, err := s.store.GetTriggerEvent(ctx, eventID)
+	ev, err := st.GetTriggerEvent(ctx, eventID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			NotFound(w, "Trigger event")
@@ -165,13 +189,13 @@ func (s *Server) getTriggerEvent(w http.ResponseWriter, r *http.Request, project
 		NotFound(w, "Trigger event")
 		return
 	}
-	if !s.authorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
+	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, ActionRead, ev) {
 		return
 	}
 
 	payloadParam := strings.TrimSpace(r.URL.Query().Get("payload"))
 	if payloadParam == "1" || strings.EqualFold(payloadParam, "true") {
-		s.streamTriggerEventPayload(w, r, projectID, ev)
+		svc.streamTriggerEventPayload(w, r, projectID, ev)
 		return
 	}
 
@@ -182,7 +206,7 @@ func (s *Server) getTriggerEvent(w http.ResponseWriter, r *http.Request, project
 // caller's already-verified trigger.read + row-visibility authorization
 // (Stage 2 §8, §9.2, S21). Overflow payloads are streamed directly from
 // hub-private pkg/storage without ever issuing a signed URL.
-func (s *Server) streamTriggerEventPayload(w http.ResponseWriter, r *http.Request, projectID string, ev *store.TriggerEvent) {
+func (svc triggerService) streamTriggerEventPayload(w http.ResponseWriter, r *http.Request, projectID string, ev *store.TriggerEvent) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
@@ -192,7 +216,10 @@ func (s *Server) streamTriggerEventPayload(w http.ResponseWriter, r *http.Reques
 			InternalError(w)
 			return
 		}
-		stor := s.GetStorage()
+		var stor storage.Storage
+		if svc.d != nil {
+			stor = svc.d.Storage()
+		}
 		if stor == nil {
 			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "trigger payload storage unavailable", nil)
 			return
@@ -226,40 +253,55 @@ func (s *Server) streamTriggerEventPayload(w http.ResponseWriter, r *http.Reques
 
 // handleTriggerFires routes requests under
 // /api/v1/projects/{projectId}/trigger-fires (Stage 2 §9.2).
-func (s *Server) handleTriggerFires(w http.ResponseWriter, r *http.Request, projectID, firePath string) {
-	s.requireExperiment(experiments.Triggers, func(w http.ResponseWriter, r *http.Request) {
-		identity := GetIdentityFromContext(r.Context())
-		if identity == nil {
-			Unauthorized(w)
+func (svc triggerService) handleTriggerFires(w http.ResponseWriter, r *http.Request, projectID, firePath string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	if !svc.d.ExperimentEnabled(experiments.Triggers) {
+		NotFound(w, "route")
+		return
+	}
+	identity := svc.identityFromContext(r.Context())
+	if identity == nil {
+		Unauthorized(w)
+		return
+	}
+	if !svc.checkAgentReadScope(w, r) {
+		return
+	}
+	if agentIdentity := svc.agentIdentityFromContext(r.Context()); agentIdentity != nil {
+		if agentIdentity.ProjectID() != projectID {
+			Forbidden(w)
 			return
 		}
-		if !checkAgentReadScope(w, r) {
-			return
-		}
-		if agentIdentity := GetAgentIdentityFromContext(r.Context()); agentIdentity != nil {
-			if agentIdentity.ProjectID() != projectID {
-				Forbidden(w)
-				return
-			}
-		}
+	}
 
-		if firePath != "" {
-			NotFound(w, "Trigger fire")
-			return
-		}
-		if r.Method != http.MethodGet {
-			MethodNotAllowed(w, http.MethodGet)
-			return
-		}
-		if !s.authorizeTriggerAccess(w, r, projectID, ActionList) {
-			return
-		}
+	if firePath != "" {
+		NotFound(w, "Trigger fire")
+		return
+	}
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if !svc.d.AuthorizeTriggerAccess(w, r, projectID, ActionList) {
+		return
+	}
 
-		s.listTriggerFires(w, r, projectID)
-	})(w, r)
+	svc.listTriggerFires(w, r, projectID)
 }
 
-func (s *Server) listTriggerFires(w http.ResponseWriter, r *http.Request, projectID string) {
+func (svc triggerService) listTriggerFires(w http.ResponseWriter, r *http.Request, projectID string) {
+	if svc.d == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Trigger service unavailable", nil)
+		return
+	}
+	st := svc.d.Store()
+	if st == nil {
+		InternalError(w)
+		return
+	}
 	ctx := r.Context()
 	query := r.URL.Query()
 
@@ -269,8 +311,8 @@ func (s *Server) listTriggerFires(w http.ResponseWriter, r *http.Request, projec
 			// Allow callers to filter by a trigger name they can read without
 			// revealing triggers owned by other principals.
 			resolved := ""
-			if tr, err := s.store.GetTriggerByName(ctx, projectID, triggerID); err == nil && tr != nil {
-				if s.triggerAccessDecision(ctx, projectID, ActionRead, triggerRowOf(tr)).allowed {
+			if tr, err := st.GetTriggerByName(ctx, projectID, triggerID); err == nil && tr != nil {
+				if svc.d.TriggerAccessDecision(ctx, projectID, ActionRead, tr) {
 					resolved = tr.ID
 				}
 			}
@@ -327,8 +369,8 @@ func (s *Server) listTriggerFires(w http.ResponseWriter, r *http.Request, projec
 		Since:     since,
 	}
 	scope := ""
-	if isAgentCaller(ctx) {
-		identity := GetIdentityFromContext(ctx)
+	if svc.isAgentCaller(ctx) {
+		identity := svc.identityFromContext(ctx)
 		if identity == nil || identity.ID() == "" {
 			Unauthorized(w)
 			return
@@ -337,7 +379,7 @@ func (s *Server) listTriggerFires(w http.ResponseWriter, r *http.Request, projec
 		scope = "caller"
 	}
 
-	result, err := s.store.ListTriggerFires(ctx, filter, listOptionsFromQuery(query))
+	result, err := st.ListTriggerFires(ctx, filter, svc.d.ListOptionsFromQuery(query))
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -345,7 +387,7 @@ func (s *Server) listTriggerFires(w http.ResponseWriter, r *http.Request, projec
 
 	writeJSON(w, http.StatusOK, ListTriggerFiresResponse{
 		Scope:      scope,
-		Fires:      s.buildTriggerFireResponses(ctx, result.Items),
+		Fires:      svc.buildTriggerFireResponses(ctx, result.Items),
 		NextCursor: result.NextCursor,
 		TotalCount: result.TotalCount,
 		ServerTime: time.Now().UTC(),

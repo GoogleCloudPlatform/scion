@@ -18,11 +18,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
@@ -367,7 +369,7 @@ func buildTriggerActionSpecRaw(actionType, rawPayload string) TriggerActionSpec 
 	return spec
 }
 
-func buildTriggerActionSpec(rev *execRevealer, actionType, rawPayload string) TriggerActionSpec {
+func buildTriggerActionSpec(rev TriggerRevealer, actionType, rawPayload string) TriggerActionSpec {
 	spec := TriggerActionSpec{Type: actionType}
 	if rawPayload == "" {
 		if actionType == store.TriggerActionExec {
@@ -390,7 +392,7 @@ func buildTriggerActionSpec(rev *execRevealer, actionType, rawPayload string) Tr
 		if len(p.ContextAttributes) > 0 {
 			spec.ContextAttributes = append([]string(nil), p.ContextAttributes...)
 		}
-		if rev != nil && rev.reveals(p.AgentID) {
+		if rev != nil && rev.Reveals(p.AgentID) {
 			if len(p.Command) > 0 {
 				spec.Command = append([]string(nil), p.Command...)
 			}
@@ -463,7 +465,10 @@ func buildTriggerActionSpec(rev *execRevealer, actionType, rawPayload string) Tr
 	return spec
 }
 
-func buildTriggerResponse(rev *execRevealer, tr store.Trigger) TriggerResponse {
+func buildTriggerResponse(rev TriggerRevealer, tr store.Trigger) TriggerResponse {
+	if rev == nil {
+		rev = noOpTriggerRevealer{}
+	}
 	types := make([]string, len(tr.MatchTypes))
 	copy(types, tr.MatchTypes)
 	normRules, rulesErr := triggerMatchRules(tr)
@@ -494,11 +499,11 @@ func buildTriggerResponse(rev *execRevealer, tr store.Trigger) TriggerResponse {
 			// Condition A (ptone/scion#9837): the Hub is the single source of
 			// truth for githubToken normalization; GET/LIST/POST/PATCH/resume
 			// return the effective token so clients echo verbatim.
-			spec.GithubToken = resolveEffectiveDispatchGitHubToken(spec.GithubToken, tr.SourceKind)
+			spec.GithubToken = rev.ResolveEffectiveDispatchGitHubToken(spec.GithubToken, tr.SourceKind)
 			// O-a (ptone/scion#9837): expose the live effective role (min of
 			// stored role and live caps for defaulted roles) beside the stored
 			// role so lowered caps are visible without rewriting stored state.
-			spec.EffectiveAgentRole = rev.effectiveDispatchAgentRole(tr, spec)
+			spec.EffectiveAgentRole = rev.EffectiveDispatchAgentRole(tr, spec)
 		}
 		respActions[i] = spec
 	}
@@ -568,7 +573,7 @@ func buildTriggerResponse(rev *execRevealer, tr store.Trigger) TriggerResponse {
 	}
 }
 
-func buildTriggerResponses(rev *execRevealer, triggers []store.Trigger) []TriggerResponse {
+func buildTriggerResponses(rev TriggerRevealer, triggers []store.Trigger) []TriggerResponse {
 	out := make([]TriggerResponse, len(triggers))
 	for i := range triggers {
 		out[i] = buildTriggerResponse(rev, triggers[i])
@@ -641,11 +646,15 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 	return resp
 }
 
-func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
-	return s.buildTriggerFireResponsesWithFacts(ctx, fires, true)
+func (svc triggerService) buildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
+	return svc.buildTriggerFireResponsesWithFacts(ctx, fires, true)
 }
 
-func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
+func (svc triggerService) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
+	var st store.Store
+	if svc.d != nil {
+		st = svc.d.Store()
+	}
 	var execFireIDs []string
 	for i := range fires {
 		if fires[i].ActionType == store.TriggerActionExec {
@@ -653,9 +662,9 @@ func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires [
 		}
 	}
 	var runs map[string]store.ScheduledExecRun
-	if len(execFireIDs) > 0 && s != nil && s.store != nil {
+	if len(execFireIDs) > 0 && st != nil {
 		var err error
-		if runs, err = s.store.ListScheduledExecRunsByFire(ctx, execFireIDs); err != nil {
+		if runs, err = st.ListScheduledExecRunsByFire(ctx, execFireIDs); err != nil {
 			slog.WarnContext(ctx, "trigger fire response: exec run lookup failed", "error", err)
 		}
 	}
@@ -672,17 +681,17 @@ func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires [
 			runPtr = &runCopy
 		}
 		resp := buildTriggerFireResponseWithRun(fires[i], runPtr)
-		if hydrateChatFacts && fires[i].EventID != "" && s != nil && s.store != nil {
+		if hydrateChatFacts && fires[i].EventID != "" && st != nil {
 			ev, cached := eventsByID[fires[i].EventID]
 			if !cached {
-				if loaded, err := s.store.GetTriggerEvent(ctx, fires[i].EventID); err == nil {
+				if loaded, err := st.GetTriggerEvent(ctx, fires[i].EventID); err == nil {
 					ev = loaded
 				}
 				eventsByID[fires[i].EventID] = ev
 			}
 			if ev != nil && ev.ProjectID == fires[i].ProjectID &&
 				ev.SourceKind == store.TriggerSourceKindChat && ev.Facts != "" &&
-				s.triggerEventAccessDecision(ctx, fires[i].ProjectID, ActionRead, ev).allowed {
+				svc.d.TriggerEventAccessDecision(ctx, fires[i].ProjectID, ActionRead, ev) {
 				resp.Facts = validatedTriggerChatFactsJSON(*ev, !warnedInvalidFacts)
 				if resp.Facts == nil {
 					warnedInvalidFacts = true
@@ -782,4 +791,153 @@ func buildTriggerEventDetailResponse(ev store.TriggerEvent) TriggerEventDetailRe
 		Payload:                     rawPayload,
 		Facts:                       validatedTriggerChatFactsJSON(ev, true),
 	}
+}
+
+const (
+	neutralEventContentType = "application/octet-stream"
+	maxSafeContentTypeBytes = 128
+)
+
+var safeContentTypeParamMaxLen = map[string]int{
+	"charset": 32,
+	"version": 16,
+}
+
+func isSafeMediaTypeToken(s string, maxLen int) bool {
+	if len(s) == 0 || len(s) > maxLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		isAlphaNum := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+		if i == 0 {
+			if !isAlphaNum {
+				return false
+			}
+			continue
+		}
+		if !isAlphaNum && b != '.' && b != '_' && b != '+' && b != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func trimHTTPOWS(s string) string {
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t') {
+		end--
+	}
+	return s[start:end]
+}
+
+// sanitizeEventContentType restricts an event's content_type attribute to a
+// canonical lowercase media-type token ("type/subtype") plus an optional
+// allowlisted token parameter subset (charset, version). Any malformed value,
+// quoted string, comment, control byte, or unknown parameter is replaced with
+// neutralEventContentType while leaving the event body untouched.
+func sanitizeEventContentType(raw string) string {
+	if len(raw) == 0 || len(raw) > maxSafeContentTypeBytes {
+		return neutralEventContentType
+	}
+	for i := 0; i < len(raw); i++ {
+		if (raw[i] < 0x20 && raw[i] != '\t') || raw[i] > 0x7e {
+			return neutralEventContentType
+		}
+	}
+	trimmed := trimHTTPOWS(raw)
+	if trimmed == "" {
+		return neutralEventContentType
+	}
+	parts := strings.Split(trimmed, ";")
+	if len(parts) > 1+len(safeContentTypeParamMaxLen) {
+		return neutralEventContentType
+	}
+	media := trimHTTPOWS(parts[0])
+	slash := strings.IndexByte(media, '/')
+	if slash <= 0 || slash >= len(media)-1 || strings.IndexByte(media[slash+1:], '/') >= 0 {
+		return neutralEventContentType
+	}
+	mainType := media[:slash]
+	subType := media[slash+1:]
+	if !isSafeMediaTypeToken(mainType, 64) || !isSafeMediaTypeToken(subType, 64) {
+		return neutralEventContentType
+	}
+
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	b.WriteString(strings.ToLower(mainType))
+	b.WriteByte('/')
+	b.WriteString(strings.ToLower(subType))
+
+	var seenParams map[string]struct{}
+	for _, rawParam := range parts[1:] {
+		p := trimHTTPOWS(rawParam)
+		if p == "" {
+			return neutralEventContentType
+		}
+		eq := strings.IndexByte(p, '=')
+		if eq <= 0 || eq >= len(p)-1 || strings.IndexByte(p[eq+1:], '=') >= 0 {
+			return neutralEventContentType
+		}
+		k := strings.ToLower(p[:eq])
+		v := p[eq+1:]
+		maxValLen, allowed := safeContentTypeParamMaxLen[k]
+		if !allowed || !isSafeMediaTypeToken(v, maxValLen) {
+			return neutralEventContentType
+		}
+		if seenParams == nil {
+			seenParams = make(map[string]struct{}, len(parts)-1)
+		}
+		if _, dup := seenParams[k]; dup {
+			return neutralEventContentType
+		}
+		seenParams[k] = struct{}{}
+		b.WriteString("; ")
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(strings.ToLower(v))
+	}
+	return b.String()
+}
+
+// validateTriggerChatFactsForDisplay validates a stored trigger_events.facts
+// snapshot against ScopeTriggerChat and maxBytes ([D1], O4). When validation
+// fails and warn is true, it emits one content-free WARN
+// trigger.chat.facts_unavailable carrying reason_class, event_id, snapshot_bytes,
+// and snapshot_cap (never message body text).
+func validateTriggerChatFactsForDisplay(raw []byte, maxBytes int, eventID string, warn bool) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = store.MaxTriggerEventFactsBytes
+	}
+	validated, err := rulefacts.ValidateTriggerChatSnapshot(raw, maxBytes)
+	if err == nil {
+		return json.RawMessage(validated)
+	}
+	if warn {
+		reasonClass := "snapshot_invalid"
+		size := len(raw)
+		capBytes := maxBytes
+		var tooLarge *rulefacts.SnapshotTooLargeError
+		if errors.As(err, &tooLarge) {
+			reasonClass = "snapshot_too_large"
+			size = tooLarge.Size
+			capBytes = tooLarge.MaxBytes
+		}
+		slog.Warn("trigger.chat.facts_unavailable",
+			"event", "trigger.chat.facts_unavailable",
+			"reason_class", reasonClass,
+			"event_id", eventID,
+			"snapshot_bytes", size,
+			"snapshot_cap", capBytes,
+		)
+	}
+	return nil
 }
