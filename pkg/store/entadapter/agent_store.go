@@ -82,6 +82,11 @@ type AgentStore struct {
 	// skew between the Hub process clock and the store clock.
 	storeNow func(ctx context.Context) (time.Time, error)
 
+	// commitStartClaimTx, when set (tests only), replaces ltx.tx.Commit() in
+	// withLockedAgent so tests can inject a commit failure and verify the
+	// transaction rolls back without reporting success.
+	commitStartClaimTx func() error
+
 	// lifecycle is the agent-write observer slot, shared with the
 	// transactional copies of this store; entTx is the ambient transaction
 	// when there is one (lifecycle_outbox_store.go).
