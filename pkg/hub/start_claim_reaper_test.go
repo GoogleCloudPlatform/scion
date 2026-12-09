@@ -506,8 +506,9 @@ func TestStartClaimReaper_SettleAndReleaseErrorsKeepClaimAndRetryNextTick(t *tes
 	injectedErr := errors.New("start claim: commit: injected")
 
 	t.Run("SettleEndedLaunchClaim", func(t *testing.T) {
-		f, _, a := newClaimFixture(t)
+		f, _, _ := newClaimFixture(t)
 		ctx := context.Background()
+		a := f.addAgent("settle-err", "created", "")
 
 		var settleCalls atomic.Int32
 		hook, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
