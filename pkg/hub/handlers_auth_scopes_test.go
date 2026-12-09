@@ -1155,17 +1155,10 @@ func TestHandleAuthScopes_UATSecretReadSelectorExperimentGate(t *testing.T) {
 	memberID := tid("authscopes-secret-read-gate-member")
 	createRS1Project(t, s, projectID, ownerID)
 	ensureHubMembership(ctx, s, ownerID)
+	uatpMember(t, s, projectID, memberID)
 
-	member := &store.User{
-		ID:          memberID,
-		Email:       "secret-read-member@example.com",
-		DisplayName: "Secret Read Member",
-		Role:        store.UserRoleMember,
-		Status:      "active",
-	}
-	require.NoError(t, s.CreateUser(ctx, member))
-	ensureHubMembership(ctx, s, member.ID)
-	grantRS1Role(t, s, member.ID, projectID, store.ProjectRoleMember)
+	member, err := s.GetUser(ctx, memberID)
+	require.NoError(t, err)
 
 	owner, err := s.GetUser(ctx, ownerID)
 	require.NoError(t, err)
