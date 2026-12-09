@@ -541,6 +541,88 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			assert.True(t, released, "soft-deleted row must release")
 			assert.False(t, softDel.active(t, ctx))
 		})
+
+		t.Run("only if agent absent", func(t *testing.T) {
+			s := factory(t)
+
+			// Absent agent row (never present / hard-deleted) releases once, and retry is idempotent.
+			absentDef := seedReservationLimit(t, ctx, s)
+			absentID := uuid.NewString()
+			_, err := s.CreateUsageReservation(ctx, newBrokerReservation(absentDef, uuid.NewString(), absentID))
+			require.NoError(t, err)
+			released, err := s.ReleaseReservationIfAgent(ctx, absentDef, absentID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			require.NoError(t, err)
+			assert.True(t, released, "absent agent row must release")
+			_, err = s.GetActiveReservation(ctx, absentDef, absentID)
+			assert.ErrorIs(t, err, store.ErrNotFound)
+
+			released, err = s.ReleaseReservationIfAgent(ctx, absentDef, absentID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "retry on already-released absent agent must be idempotent")
+
+			// Live running agent refuses.
+			running := newReleaseFixture(t, ctx, s, "running", "", "run-1")
+			released, err = s.ReleaseReservationIfAgent(ctx, running.def, running.agent.ID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "running agent must keep its reservation")
+			assert.True(t, running.active(t, ctx))
+
+			// Idle stopped agent still present in DB refuses.
+			stopped := newReleaseFixture(t, ctx, s, "stopped", "", "run-1")
+			released, err = s.ReleaseReservationIfAgent(ctx, stopped.def, stopped.agent.ID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "existing stopped row must keep its reservation")
+			assert.True(t, stopped.active(t, ctx))
+
+			// Delete-held agent refuses.
+			delHeld := newReleaseFixture(t, ctx, s, "stopping", "", "run-1")
+			deleting := store.DeletionStateDeleting
+			now := time.Now()
+			futureLease := now.Add(time.Minute)
+			n, err := s.UpdateAgentDeletion(ctx, delHeld.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				State:     &deleting,
+				BumpClaim: true,
+				LeaseAt:   &futureLease,
+				StartedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, delHeld.def, delHeld.agent.ID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "delete-held row must keep its reservation")
+			assert.True(t, delHeld.active(t, ctx))
+
+			// Soft-deleted agent refuses.
+			softDel := newReleaseFixture(t, ctx, s, "stopped", "", "run-1")
+			n, err = s.UpdateAgentDeletion(ctx, softDel.agent.ID, store.DeletionPredicate{}, store.DeletionFields{
+				DeletedAt: &now,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			released, err = s.ReleaseReservationIfAgent(ctx, softDel.def, softDel.agent.ID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			require.NoError(t, err)
+			assert.False(t, released, "soft-deleted row must keep its reservation")
+			assert.True(t, softDel.active(t, ctx))
+
+			// Malformed agent ID fails closed with ErrNotFound.
+			released, err = s.ReleaseReservationIfAgent(ctx, absentDef, "not-a-uuid", store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
+			assert.ErrorIs(t, err, store.ErrNotFound)
+			assert.False(t, released)
+		})
 	})
 
 	t.Run("release_if_scope_broker_absent", func(t *testing.T) {

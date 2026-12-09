@@ -155,7 +155,13 @@ type HookStore struct {
 	OnListGroups                                       func(ctx context.Context, filter store.GroupFilter, opts store.ListOptions) (*store.ListResult[store.Group], error)
 	OnListHubInstances                                 func(ctx context.Context, window time.Duration) ([]store.HubInstance, time.Time, error)
 	OnStoreClock                                       func(ctx context.Context) (time.Time, error)
+	OnReleaseReservation                               func(ctx context.Context, limitDefinitionID, resourceID string) error
 	OnReleaseReservationIfAgent                        func(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error)
+	OnDeleteSecretsByScope                             func(ctx context.Context, scope, scopeID string) (int, error)
+	OnListMutationAudits                               func(ctx context.Context, filter store.MutationAuditFilter) ([]*store.MutationAuditRecord, int, error)
+	OnListSecrets                                      func(ctx context.Context, filter store.SecretFilter) ([]store.Secret, error)
+	OnWithdrawAgentCommandRequestsOnDelete             func(ctx context.Context, agentID string, now time.Time) ([]*store.CommandRequest, error)
+	OnWithdrawAgentSecretRequestsOnDelete              func(ctx context.Context, agentID string, now time.Time) ([]*store.SecretRequest, error)
 	OnListHubSettings                                  func(ctx context.Context) ([]store.HubSetting, error)
 	OnListMessagePolicies                              func(ctx context.Context, filter store.MessagePolicyFilter, opts store.ListOptions) (*store.ListResult[store.MessagePolicy], error)
 	OnListMessages                                     func(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error)
@@ -880,11 +886,53 @@ func (h *HookStore) StoreClock(ctx context.Context) (time.Time, error) {
 	return h.Store.StoreClock(ctx)
 }
 
+func (h *HookStore) ReleaseReservation(ctx context.Context, limitDefinitionID, resourceID string) error {
+	if h.OnReleaseReservation != nil && h.Fault.Active() {
+		return h.OnReleaseReservation(ctx, limitDefinitionID, resourceID)
+	}
+	return h.Store.ReleaseReservation(ctx, limitDefinitionID, resourceID)
+}
+
 func (h *HookStore) ReleaseReservationIfAgent(ctx context.Context, limitDefinitionID, agentID string, cond store.AgentReleaseCond) (bool, error) {
 	if h.OnReleaseReservationIfAgent != nil && h.Fault.Active() {
 		return h.OnReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
 	}
 	return h.Store.ReleaseReservationIfAgent(ctx, limitDefinitionID, agentID, cond)
+}
+
+func (h *HookStore) DeleteSecretsByScope(ctx context.Context, scope, scopeID string) (int, error) {
+	if h.OnDeleteSecretsByScope != nil && h.Fault.Active() {
+		return h.OnDeleteSecretsByScope(ctx, scope, scopeID)
+	}
+	return h.Store.DeleteSecretsByScope(ctx, scope, scopeID)
+}
+
+func (h *HookStore) ListMutationAudits(ctx context.Context, filter store.MutationAuditFilter) ([]*store.MutationAuditRecord, int, error) {
+	if h.OnListMutationAudits != nil && h.Fault.Active() {
+		return h.OnListMutationAudits(ctx, filter)
+	}
+	return h.Store.ListMutationAudits(ctx, filter)
+}
+
+func (h *HookStore) ListSecrets(ctx context.Context, filter store.SecretFilter) ([]store.Secret, error) {
+	if h.OnListSecrets != nil && h.Fault.Active() {
+		return h.OnListSecrets(ctx, filter)
+	}
+	return h.Store.ListSecrets(ctx, filter)
+}
+
+func (h *HookStore) WithdrawAgentCommandRequestsOnDelete(ctx context.Context, agentID string, now time.Time) ([]*store.CommandRequest, error) {
+	if h.OnWithdrawAgentCommandRequestsOnDelete != nil && h.Fault.Active() {
+		return h.OnWithdrawAgentCommandRequestsOnDelete(ctx, agentID, now)
+	}
+	return h.Store.WithdrawAgentCommandRequestsOnDelete(ctx, agentID, now)
+}
+
+func (h *HookStore) WithdrawAgentSecretRequestsOnDelete(ctx context.Context, agentID string, now time.Time) ([]*store.SecretRequest, error) {
+	if h.OnWithdrawAgentSecretRequestsOnDelete != nil && h.Fault.Active() {
+		return h.OnWithdrawAgentSecretRequestsOnDelete(ctx, agentID, now)
+	}
+	return h.Store.WithdrawAgentSecretRequestsOnDelete(ctx, agentID, now)
 }
 
 func (h *HookStore) ListMessagePolicies(ctx context.Context, filter store.MessagePolicyFilter, opts store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {

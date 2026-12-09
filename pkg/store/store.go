@@ -5954,8 +5954,10 @@ type QuotaStore interface {
 	// locks the agent row (SELECT ... FOR UPDATE on Postgres; writers are
 	// serialized on SQLite), evaluates cond on it and releases in the same
 	// transaction. released is false when cond does not hold or no active
-	// row matches. A missing agent row returns ErrNotFound. Must not be
-	// called from inside WithTx.
+	// row matches. A missing agent row returns ErrNotFound unless
+	// cond.OnlyIfAgentAbsent is set (in which case a missing row satisfies
+	// the condition and any existing row returns released=false, err=nil).
+	// Must not be called from inside WithTx.
 	ReleaseReservationIfAgent(ctx context.Context, limitDefinitionID, agentID string, cond AgentReleaseCond) (released bool, err error)
 
 	// ReleaseReservationIfScopeBrokerAbsent releases the active reservation

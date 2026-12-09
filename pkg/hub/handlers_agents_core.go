@@ -1568,6 +1568,66 @@ func (s *Server) releaseAgentQuotas(ctx context.Context, resourceID, runtimeBrok
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerProject, resourceID)
 }
 
+// releaseAgentQuotasIf conditionally releases agent's per-broker (when
+// runtimeBrokerID is non-empty) and per-project quota reservations inside
+// ReleaseReservationIfAgent's store transaction under cond. Each release
+// detaches from ctx cancellation and is idempotent on retry (ptone/scion#4121).
+func (s *Server) releaseAgentQuotasIf(ctx context.Context, agent *store.Agent, runtimeBrokerID string, cond store.AgentReleaseCond) {
+	if s.quotaService == nil || agent == nil {
+		return
+	}
+	target := agent
+	if runtimeBrokerID != agent.RuntimeBrokerID {
+		cp := *agent
+		cp.RuntimeBrokerID = runtimeBrokerID
+		target = &cp
+	}
+	if runtimeBrokerID != "" {
+		_, _ = s.releaseBrokerQuotaIf(ctx, target, cond)
+	}
+	_, _ = s.releaseProjectQuotaIf(ctx, target, cond)
+}
+
+// errCreateRowAbsentAfterError is returned by deleteFailedCreateRow when an
+// earlier attempt failed with a non-held error (whose commit may have landed)
+// and a subsequent retry found the row gone (n == 0). The caller must not
+// treat that as a concurrent delete without checking the row atomically in
+// ReleaseReservationIfAgent(OnlyIfAgentAbsent: true) (ptone/scion#4121).
+var errCreateRowAbsentAfterError = errors.New("agent row absent after prior rollback delete error")
+
+// compensationAuditLanded reports whether this rollback's own
+// agent_create_dispatch_failed audit record with opID is present in the store,
+// proving compensateAgentCreate's transaction committed even though it
+// reported an error (ptone/scion#4121). Fails closed (false) on any store
+// error or empty opID.
+func (s *Server) compensationAuditLanded(ctx context.Context, agentID, opID string) bool {
+	if agentID == "" || opID == "" {
+		return false
+	}
+	rctx, cancel := detachedCleanupContext(ctx, createCleanupStoreTimeout)
+	defer cancel()
+	recs, _, err := s.store.ListMutationAudits(rctx, store.MutationAuditFilter{
+		MutationType: mutationTypeAgentCreateDispatchFailed,
+		TargetType:   "agent",
+		TargetID:     agentID,
+		Limit:        10,
+	})
+	if err != nil {
+		s.agentLifecycleLog.Warn("Create-failure cleanup: reading compensation audit failed",
+			"agent_id", agentID, "op_id", opID, "error", err)
+		return false
+	}
+	for _, rec := range recs {
+		var summary struct {
+			OpID string `json:"op_id"`
+		}
+		if json.Unmarshal([]byte(rec.AfterSummary), &summary) == nil && summary.OpID == opID {
+			return true
+		}
+	}
+	return false
+}
+
 // Budgets for best-effort cleanup that must outlive the request that
 // triggered it (ptone/scion#2087). Each step gets its own budget on a fresh
 // detached context, so a slow runtime delete cannot starve the store delete
@@ -1755,6 +1815,9 @@ func (s *Server) cleanupFailedCreate(ctx context.Context, rb createRollback) (co
 	// leftContended: the row was left to a concurrent writer after the
 	// fallback's conditional deletes gave up (ErrVersionConflict).
 	leftContended := false
+	// markedError: fallback row delete failed and the kept row was marked
+	// PhaseError; release quotas only if the row remains idle on its run.
+	markedError := false
 	func() {
 		sctx, cancel := detachedCleanupContext(ctx, createCleanupStoreTimeout)
 		defer cancel()
@@ -1789,12 +1852,28 @@ func (s *Server) cleanupFailedCreate(ctx context.Context, rb createRollback) (co
 		// message.
 		derr := s.deleteFailedCreateRow(lifecycleCreateRollback(ctx, rb.Stage), agent, opID)
 		if errors.Is(derr, errCreateRowDeleteHeld) {
+			// Distinguish our own compensation transaction having committed
+			// before reporting an error from a concurrent delete owning the
+			// row (ptone/scion#4121): when our opID's audit record landed,
+			// the row was removed by this rollback, so release quotas
+			// conditionally (OnlyIfAgentAbsent) below.
+			if s.compensationAuditLanded(ctx, agent.ID, opID) {
+				s.agentLifecycleLog.Info("Create-failure cleanup: compensation audit landed despite error; releasing quotas if row is absent",
+					"agent_id", agent.ID, "op_id", opID, "stage", rb.Stage)
+				return
+			}
 			// A delete claimed the row since: it owns the row and its
 			// edge. The failed compensation's correlation ID is logged
 			// above (logCompensationFailure) and returned, but a caller
 			// that answers 409 for a delete that won does not put it in
 			// the response.
 			deleteWon = true
+			return
+		}
+		if errors.Is(derr, errCreateRowAbsentAfterError) {
+			// A prior fallback delete attempt reported an error and a later
+			// retry saw the row gone: proceed to conditional quota release
+			// (OnlyIfAgentAbsent), which releases only if no row exists.
 			return
 		}
 		if errors.Is(derr, store.ErrVersionConflict) {
@@ -1817,6 +1896,7 @@ func (s *Server) cleanupFailedCreate(ctx context.Context, rb createRollback) (co
 			}); err != nil {
 				s.agentLifecycleLog.Warn("Create-failure cleanup: marking the row failed also failed", "agent_id", agent.ID, "error", err)
 			} else {
+				markedError = true
 				s.expireHeldMessagesForAgent(mctx, agent.ID, holdFailReasonAgentStopped)
 			}
 			return
@@ -1829,8 +1909,22 @@ func (s *Server) cleanupFailedCreate(ctx context.Context, rb createRollback) (co
 		// The delete releases the quotas when it finishes.
 		return compensationFailureCorrelationID
 	}
-	// Detaches from ctx and applies its own timeout internally.
-	s.releaseAgentQuotas(ctx, agent.ID, rb.RuntimeBrokerID)
+	// Conditional release inside the store transaction (ptone/scion#4121,
+	// ptone/scion#2028): when the row was kept and marked PhaseError, release
+	// only if it remains idle on its run with no start-kind claim; otherwise
+	// release only if the row is absent (hard-deleted), failing closed if any
+	// live or delete-held row still exists.
+	if markedError {
+		s.releaseAgentQuotasIf(ctx, agent, rb.RuntimeBrokerID, store.AgentReleaseCond{
+			ExpectedRunID:    agent.RunID,
+			NoStartKindClaim: true,
+			NotCounted:       true,
+		})
+		return compensationFailureCorrelationID
+	}
+	s.releaseAgentQuotasIf(ctx, agent, rb.RuntimeBrokerID, store.AgentReleaseCond{
+		OnlyIfAgentAbsent: true,
+	})
 	return compensationFailureCorrelationID
 }
 
@@ -1908,6 +2002,7 @@ func (s *Server) deleteFailedCreateRow(ctx context.Context, agent *store.Agent, 
 	agentID := agent.ID
 	actor := auditActorFromContext(ctx)
 	var err error
+	hadUncertainErr := false
 	for attempt := 0; attempt < createCleanupDeleteAttempts; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * createCleanupDeleteBackoff)
@@ -1929,14 +2024,21 @@ func (s *Server) deleteFailedCreateRow(ctx context.Context, agent *store.Agent, 
 					}))
 			})
 			if err == nil && n == 0 {
-				err = errCreateRowDeleteHeld
+				if hadUncertainErr {
+					err = errCreateRowAbsentAfterError
+				} else {
+					err = errCreateRowDeleteHeld
+				}
 			}
 		}()
-		if errors.Is(err, errCreateRowDeleteHeld) {
+		if errors.Is(err, errCreateRowDeleteHeld) || errors.Is(err, errCreateRowAbsentAfterError) {
 			return err
 		}
 		if err == nil || errors.Is(err, store.ErrNotFound) {
 			return nil
+		}
+		if !errors.Is(err, store.ErrVersionConflict) {
+			hadUncertainErr = true
 		}
 	}
 	return err

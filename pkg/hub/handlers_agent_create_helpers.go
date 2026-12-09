@@ -2271,6 +2271,13 @@ func (s *Server) handleExistingAgent(
 			return existingAgentErrored
 		}
 		if err != nil {
+			// If the hard-delete commit actually landed before reporting an
+			// error, release the absent row's quotas atomically; if any row
+			// still exists (tx rolled back, or a live/delete-held row),
+			// OnlyIfAgentAbsent refuses and keeps the slot (ptone/scion#4121).
+			s.releaseAgentQuotasIf(ctx, existingAgent, existingAgent.RuntimeBrokerID, store.AgentReleaseCond{
+				OnlyIfAgentAbsent: true,
+			})
 			writeErrorFromErr(w, err, "")
 			return existingAgentErrored
 		}
@@ -2278,17 +2285,12 @@ func (s *Server) handleExistingAgent(
 			*carriedSecrets = snap
 		}
 		// Reached only when this path removed the row; a row a delete holds
-		// keeps its quotas for that delete.
-		// ptone/scion#1963 delete-path audit: this hard-deletes a
-		// provisioning-phase agent, which counts against
-		// max_agents_per_broker (isBrokerQuotaCountedPhase). Release both
-		// limits via releaseAgentQuotas, matching the main delete handler
-		// (handlers_agents_core.go). releaseAgentQuotas detaches from ctx
-		// (ptone/scion#2087): the row is already gone, so a release that
-		// failed on a canceled request would strand the per-project
-		// reservation for good — the stale-reservation reconcile only
-		// reclaims max_agents_per_broker.
-		s.releaseAgentQuotas(ctx, existingAgent.ID, existingAgent.RuntimeBrokerID)
+		// keeps its quotas for that delete. Conditional release inside the
+		// store transaction guarantees we never release a live row's slot
+		// (ptone/scion#1963, ptone/scion#2087, ptone/scion#4121).
+		s.releaseAgentQuotasIf(ctx, existingAgent, existingAgent.RuntimeBrokerID, store.AgentReleaseCond{
+			OnlyIfAgentAbsent: true,
+		})
 		return existingAgentDeleted
 	}
 

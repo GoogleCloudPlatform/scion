@@ -411,3 +411,30 @@ func TestAgentReleaseCond_OnlyIfDeleteHeld(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentReleaseCond_OnlyIfAgentAbsent(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	liveLease := now.Add(time.Minute)
+	cond := AgentReleaseCond{OnlyIfAgentAbsent: true}
+
+	for _, tc := range []struct {
+		name  string
+		agent *Agent
+		want  bool
+	}{
+		{name: "nil agent (absent row) releases", agent: nil, want: true},
+		{name: "running agent refuses", agent: &Agent{RunID: "run-1", Phase: string(state.PhaseRunning)}, want: false},
+		{name: "starting agent refuses", agent: &Agent{RunID: "run-1", Phase: string(state.PhaseStarting), StartClaimID: "c1"}, want: false},
+		{name: "created agent refuses", agent: &Agent{RunID: "run-1", Phase: string(state.PhaseCreated)}, want: false},
+		{name: "stopped agent refuses", agent: &Agent{RunID: "run-1", Phase: string(state.PhaseStopped)}, want: false},
+		{name: "delete-held agent refuses", agent: &Agent{RunID: "run-1", Phase: string(state.PhaseStopping), DeletionState: DeletionStateDeleting, DeletionLeaseAt: &liveLease}, want: false},
+		{name: "soft-deleted agent refuses", agent: &Agent{RunID: "run-1", Phase: string(state.PhaseStopped), DeletedAt: now}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, cond.HoldsAt(tc.agent, now))
+		})
+	}
+
+	// Without OnlyIfAgentAbsent, nil agent fails closed.
+	assert.False(t, (AgentReleaseCond{}).HoldsAt(nil, now))
+}
