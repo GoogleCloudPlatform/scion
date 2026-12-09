@@ -524,6 +524,17 @@ Agents are assigned one of four named roles, each mapping to a fixed set of JWT 
 | `baseline` | `project:read`<br>`agent:status:update`<br>`agent:token:refresh`<br>`project:agent:notify`<br>`agent:port:forward` | Standard execution permissions. Allows the agent to report progress, refresh its token, register reverse-proxied port forwards, send notifications, and manage its own notification subscriptions. |
 | `full` | *All baseline scopes* +<br>`project:agent:create`<br>`project:agent:sa_assign`<br>`project:agent:lifecycle`<br>`project:secret:read` | Complete agent control. Allows spawning child (sub) agents, assigning GCP service accounts to agents, managing their lifecycles, and reading project-scoped secrets from the secret backend. |
 
+#### Creating `full` Agents with a User Access Token
+
+Creating or reincarnating a `full` agent from a [user access token](/scion/hosted/user/personal-access-tokens/) requires the opt-in `project:secret_read` selector (gated by the `hub.uat_secret_read_selector` server experiment, off by default):
+
+| Selector | Permission ID | Allowed boundary | Mint eligibility | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `project:secret_read` | `project.secret_read` | Project-only (`--boundary project`; hub-bounded requests return `boundary_not_allowed`) | Flat role only: `project-owner`, `project-admin`, or a custom project role holding `project.secret_read` | Excluded from all scope aliases; requires `hub.uat_secret_read_selector` enabled on the Hub |
+
+The complete 16-selector set required on a project-bounded UAT for the `full` agent role is:
+`agent:attach`, `agent:create`, `agent:delete`, `agent:lifecycle`, `agent:set_message_mode`, `gcp_service_account:assign`, `harness_config:list`, `harness_config:read`, `project:read`, `project:secret_read`, `skill:list`, `skill:read`, `template:create`, `template:list`, `template:read`, `template:update`.
+
 #### Creation-Time Role Ceilings
 The effective role granted to an agent at creation depends on the caller:
 

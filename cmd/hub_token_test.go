@@ -31,10 +31,18 @@ func TestHubTokenCreateHelpUsesRegistryScopes(t *testing.T) {
 	if !strings.Contains(help, permissions.UATScopeHelp()) {
 		t.Fatal("hub token create help must include registry-derived UAT scope help")
 	}
-	for _, required := range []string{store.UATScopeProjectUpdate, store.UATScopeAgentPortAccess} {
+	for _, required := range []string{store.UATScopeProjectUpdate, store.UATScopeAgentPortAccess, store.UATScopeProjectSecretRead} {
 		if !strings.Contains(help, required) {
 			t.Fatalf("hub token create help missing valid scope %q", required)
 		}
+	}
+	scopesFlag := hubTokenCreateCmd.Flags().Lookup("scopes")
+	if scopesFlag == nil {
+		t.Fatal("hub token create missing --scopes flag")
+	}
+	const wantScopesNote = "project:secret_read requires the hub experiment hub.uat_secret_read_selector and a project boundary; required with the other full-role selectors to create full agents."
+	if !strings.Contains(scopesFlag.Usage, wantScopesNote) {
+		t.Fatalf("--scopes flag help missing project:secret_read note:\ngot:  %q\nwant substring: %q", scopesFlag.Usage, wantScopesNote)
 	}
 	for _, stale := range []string{
 		store.UATScopeAgentStart,
