@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 // linkedCheckoutErrPrefix starts every client-facing refusal from
@@ -237,24 +238,20 @@ func existingNonLocalWorkspace(in startContextInputs) bool {
 	return false
 }
 
-// redactRemoteForDisplay returns a git remote (URL or scp-like form) for a
-// client-facing message with any credentials removed: everything between
-// the scheme and the last '@' is dropped, and so are a query string and a
-// fragment. It errs on the side of dropping too much, so it does not rely
-// on the remote being well-formed.
+// redactRemoteForDisplay returns a git remote for a client-facing message by
+// its scheme, host, port and path using the shared urlredact.HostAndPath rule.
+// Inputs that do not parse or whose userinfo cannot be delimited return
+// "<redacted>".
 func redactRemoteForDisplay(raw string) string {
 	s := strings.TrimSpace(raw)
-	scheme := ""
-	if i := strings.Index(s, "://"); i >= 0 {
-		scheme, s = s[:i+3], s[i+3:]
+	if s == "" {
+		return ""
 	}
-	if i := strings.LastIndex(s, "@"); i >= 0 {
-		s = s[i+1:]
+	u, ok := urlredact.HostAndPath(s)
+	if !ok {
+		return "<redacted>"
 	}
-	if i := strings.IndexAny(s, "?#"); i >= 0 {
-		s = s[:i]
-	}
-	return scheme + s
+	return u.String()
 }
 
 // isHubManagedProjectPath reports whether projectPath is a hub-managed

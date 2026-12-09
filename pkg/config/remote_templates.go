@@ -49,6 +49,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/fserrors"
@@ -1035,11 +1036,11 @@ var gitLsRemoteTimeout = 30 * time.Second
 // process's output pipes to close after the timeout kills git.
 var gitLsRemoteWaitDelay = 5 * time.Second
 
-// redactedRepoName returns the "owner/repo" portion of a git remote URL with
-// any credentials stripped, for use in logs and error messages.
+// redactedRepoName returns the "owner/repo" portion of a git remote URL using
+// the shared urlredact.HostAndPath rule, for use in logs and error messages.
 func redactedRepoName(repoURL string) string {
-	u, err := url.Parse(repoURL)
-	if err != nil || u.Path == "" {
+	u, ok := urlredact.HostAndPath(repoURL)
+	if !ok || u.Path == "" {
 		return "<unknown repository>"
 	}
 	return strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), ".git")

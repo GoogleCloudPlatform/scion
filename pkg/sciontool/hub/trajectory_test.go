@@ -621,3 +621,95 @@ func TestTrajectoryUploader_WithHarnessVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactTrajectoryUploadURL(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+		{
+			name: "legitimate_url",
+			in:   "https://storage.example.com/bucket/obj.seg.gz",
+			want: "https://storage.example.com/bucket/obj.seg.gz",
+		},
+		{
+			name: "query_tokens_stripped",
+			in:   "https://storage.example.com/bucket/obj.seg.gz?X-Goog-Signature=FAKE_SIG_99&token=FAKE_TOK",
+			want: "https://storage.example.com/bucket/obj.seg.gz",
+		},
+		{
+			name: "bare_trailing_query_stripped",
+			in:   "https://storage.example.com/bucket/obj.seg.gz?",
+			want: "https://storage.example.com/bucket/obj.seg.gz",
+		},
+		{
+			name: "fragment_stripped",
+			in:   "https://storage.example.com/bucket/obj.seg.gz#access_token=FAKE_FRAG",
+			want: "https://storage.example.com/bucket/obj.seg.gz",
+		},
+		{
+			name: "ipv6_host_and_port",
+			in:   "https://[::1]:8443/bucket/obj.seg.gz?sig=FAKE_SIG",
+			want: "https://[::1]:8443/bucket/obj.seg.gz",
+		},
+		{
+			name: "userinfo_stripped",
+			in:   "https://alice:FAKE_PASS_99@storage.example.com/upload?sig=FAKE",
+			want: "https://storage.example.com/upload",
+		},
+		{
+			name: "bare_token_userinfo_stripped",
+			in:   "https://FAKE_TOKEN_99@storage.example.com/upload",
+			want: "https://storage.example.com/upload",
+		},
+		{
+			name: "malformed_port_with_query_and_userinfo",
+			in:   "https://alice:FAKE_PASS_99@storage.example.com:badport/upload?X-Goog-Signature=FAKE_SIG",
+			want: "<invalid-url>",
+		},
+		{
+			name: "at_and_slash_in_password",
+			in:   "https://alice:FAKE@ss/PASS_99@storage.example.com/upload",
+			want: "<invalid-url>",
+		},
+		{
+			name: "slash_in_password_with_query",
+			in:   "https://u:p/w@storage.example.com/upload?sig=FAKE",
+			want: "<invalid-url>",
+		},
+		{
+			name: "question_mark_in_password",
+			in:   "https://alice:FAKE?PASS_99@storage.example.com/upload",
+			want: "<invalid-url>",
+		},
+		{
+			name: "port_path_before_at",
+			in:   "https://u:8461/FAKE_SEG@storage.example.com/upload?sig=FAKE",
+			want: "<invalid-url>",
+		},
+		{
+			name: "token_path_before_at",
+			in:   "https://FAKE_TOK/seg@storage.example.com/upload?sig=FAKE",
+			want: "<invalid-url>",
+		},
+		{
+			name: "unparseable_url",
+			in:   "://invalid url",
+			want: "<invalid-url>",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := redactTrajectoryUploadURL(tc.in); got != tc.want {
+				t.Errorf("redactTrajectoryUploadURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

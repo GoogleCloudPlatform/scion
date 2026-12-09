@@ -1312,3 +1312,64 @@ func TestHandleSkillsDiscoverDirectory_AgentOmitsProjectID(t *testing.T) {
 			capturedAuthHeader, "Bearer agent-project-token")
 	}
 }
+
+func TestHandleSkillsDiscoverDirectory_RejectsUnstructuredSourceURLs(t *testing.T) {
+	tests := []struct {
+		name      string
+		sourceURL string
+		forbidden string
+	}{
+		{
+			name:      "empty",
+			sourceURL: "",
+		},
+		{
+			name:      "at_in_path_on_known_host",
+			sourceURL: "https://github.com/FAKE_SECRET@evil.example/tree/main/skills",
+			forbidden: "FAKE_SECRET",
+		},
+		{
+			name:      "slash_in_password",
+			sourceURL: "https://alice:FAKE/PASS_99@github.com/acme/repo/tree/main/skills",
+			forbidden: "PASS_99",
+		},
+		{
+			name:      "at_and_slash_in_password",
+			sourceURL: "https://alice:FAKE@ss/PASS_99@github.com/acme/repo/tree/main/skills",
+			forbidden: "PASS_99",
+		},
+		{
+			name:      "malformed_port",
+			sourceURL: "https://alice:FAKE_PASS_99@github.com:badport/acme/repo/tree/main/skills",
+			forbidden: "FAKE_PASS_99",
+		},
+		{
+			name:      "ipv6_unregistered_host",
+			sourceURL: "https://[::1]:8443/acme/repo/tree/main/skills",
+		},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, _ := testTemplateBootstrapServer(t)
+			admin := skillDiscoverAdmin(t, s, fmt.Sprintf("user-skill-discover-unstructured-%d", i))
+			var logBuf bytes.Buffer
+			srv.resourceLog = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, skillsDiscoverPath, DiscoverSkillsRequest{
+				SourceURL: tc.sourceURL,
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %q, got %d: %s", tc.sourceURL, rec.Code, rec.Body.String())
+			}
+			if tc.forbidden != "" {
+				if strings.Contains(rec.Body.String(), tc.forbidden) {
+					t.Errorf("response body contains %q: %s", tc.forbidden, rec.Body.String())
+				}
+				if strings.Contains(logBuf.String(), tc.forbidden) {
+					t.Errorf("logs contain %q: %s", tc.forbidden, logBuf.String())
+				}
+			}
+		})
+	}
+}

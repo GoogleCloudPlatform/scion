@@ -163,7 +163,7 @@ func TestRedactAndBoundCommandOutput_ANSIProviderKeysAndURLCreds(t *testing.T) {
 
 	tail, count := redactAndBoundCommandOutput([]byte(input))
 	assert.Equal(t, 8, count)
-	assert.Contains(t, tail, "remote: https://alice:[REDACTED]@git.example.com/org/repo.git")
+	assert.Contains(t, tail, "remote: https://[REDACTED]@git.example.com/org/repo.git")
 	assert.Contains(t, tail, "STRIPE_API_KEY=[REDACTED]")
 	assert.Contains(t, tail, "CLOUD_ACCESS_KEY=[REDACTED]")
 	for _, secret := range []string{
@@ -174,5 +174,101 @@ func TestRedactAndBoundCommandOutput_ANSIProviderKeysAndURLCreds(t *testing.T) {
 		"raw_access_key_val_888",
 	} {
 		assert.NotContains(t, tail, secret, "secret %q must be redacted", secret)
+	}
+}
+
+func TestRedactCommandOutput_URLUserInfo(t *testing.T) {
+	tests := []struct {
+		name      string
+		in        string
+		want      string
+		wantCount int
+	}{
+		{
+			name:      "empty",
+			in:        "",
+			want:      "",
+			wantCount: 0,
+		},
+		{
+			name:      "legitimate_url_preserved",
+			in:        "fetching https://git.example.com/org/repo.git",
+			want:      "fetching https://git.example.com/org/repo.git",
+			wantCount: 0,
+		},
+		{
+			name:      "ipv6_host_and_port_preserved",
+			in:        "connecting to https://[::1]:8443/org/repo",
+			want:      "connecting to https://[::1]:8443/org/repo",
+			wantCount: 0,
+		},
+		{
+			name:      "ipv6_host_with_userinfo",
+			in:        "connecting to https://alice:FAKE_PASS_99@[::1]:8443/org/repo",
+			want:      "connecting to https://[REDACTED]@[::1]:8443/org/repo",
+			wantCount: 1,
+		},
+		{
+			name:      "user_and_password",
+			in:        "remote https://alice:FAKE_PASS_99@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]@git.example.com/org/repo",
+			wantCount: 1,
+		},
+		{
+			name:      "bare_token_userinfo",
+			in:        "remote https://FAKE_TOKEN_99@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]@git.example.com/org/repo",
+			wantCount: 1,
+		},
+		{
+			name:      "slash_in_password",
+			in:        "remote https://alice:FAKE/PASS99@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]",
+			wantCount: 1,
+		},
+		{
+			name:      "at_in_password",
+			in:        "remote https://alice:FAKE@PASS99@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]@git.example.com/org/repo",
+			wantCount: 1,
+		},
+		{
+			name:      "at_and_slash_in_password",
+			in:        "remote https://alice:FAKE@ss/PASS99@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]",
+			wantCount: 1,
+		},
+		{
+			name:      "question_mark_in_password_with_token_param",
+			in:        "remote https://alice:FAKE_PASS?token=foo@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]",
+			wantCount: 1,
+		},
+		{
+			name:      "query_token_without_userinfo",
+			in:        "curl https://git.example.com/org/repo?access_token=FAKE_QUERY_TOK",
+			want:      "curl https://git.example.com/org/repo?access_token=[REDACTED]",
+			wantCount: 1,
+		},
+		{
+			name:      "fragment_token_without_userinfo",
+			in:        "curl https://git.example.com/org/repo#access_token=FAKE_FRAG_TOK",
+			want:      "curl https://git.example.com/org/repo#access_token=[REDACTED]",
+			wantCount: 1,
+		},
+		{
+			name:      "already_redacted_no_recount",
+			in:        "remote https://[REDACTED]@git.example.com/org/repo",
+			want:      "remote https://[REDACTED]@git.example.com/org/repo",
+			wantCount: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, count := redactCommandOutput(tc.in)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.wantCount, count)
+		})
 	}
 }

@@ -18,6 +18,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 const (
@@ -119,20 +121,7 @@ var commandOutputRedactRules = []commandOutputRedactRule{
 			return commandOutputRedactedMarker, true
 		},
 	},
-	// 12. URL userinfo credentials (scheme://user:pass@host).
-	{
-		re: regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`),
-		replace: func(src string, loc []int) (string, bool) {
-			prefix := src[loc[2]:loc[3]]
-			pass := src[loc[4]:loc[5]]
-			suffix := src[loc[6]:loc[7]]
-			if pass == commandOutputRedactedMarker {
-				return src[loc[0]:loc[1]], false
-			}
-			return prefix + commandOutputRedactedMarker + suffix, true
-		},
-	},
-	// 13. Space-separated CLI secret flags (--password <val>, --token <val>, --secret <val>, --api-key <val>).
+	// 12. Space-separated CLI secret flags (--password <val>, --token <val>, --secret <val>, --api-key <val>).
 	{
 		re: regexp.MustCompile(`(?i)(--(?:[a-z0-9_-]*-)?(?:password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key)[ \t]+)("[^"\r\n]+"|'[^'\r\n]+'|[^\s"'` + "`" + `,;]+)`),
 		replace: func(src string, loc []int) (string, bool) {
@@ -145,7 +134,7 @@ var commandOutputRedactRules = []commandOutputRedactRule{
 			return prefix + commandOutputRedactedMarker, true
 		},
 	},
-	// 14. password|passwd|secret|token|api_key|access_key|private_key key-value assignments (env, shell, YAML, JSON).
+	// 13. password|passwd|secret|token|api_key|access_key|private_key key-value assignments (env, shell, YAML, JSON).
 	{
 		re: regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*"?[ \t]*[:=][ \t]*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s"'` + "`" + `,;\}]+)`),
 		replace: func(src string, loc []int) (string, bool) {
@@ -170,6 +159,10 @@ var commandOutputRedactRules = []commandOutputRedactRule{
 // explicit share_output opt-in is the primary access control (D3).
 func redactCommandOutput(input string) (redacted string, count int) {
 	s := ansiEscapeRE.ReplaceAllString(strings.ToValidUTF8(input, "\uFFFD"), "")
+	if next := urlredact.RedactUserInfoIn(s, commandOutputRedactedMarker); next != s {
+		s = next
+		count++
+	}
 	for _, rule := range commandOutputRedactRules {
 		locs := rule.re.FindAllStringSubmatchIndex(s, -1)
 		if len(locs) == 0 {

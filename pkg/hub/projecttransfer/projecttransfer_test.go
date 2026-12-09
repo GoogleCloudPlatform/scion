@@ -592,3 +592,110 @@ func TestCollector_NonConformingEnvKeyWarnedNotFatal(t *testing.T) {
 		t.Fatalf("Write must succeed after omitting non-conforming env key: %v", err)
 	}
 }
+
+func TestStripSkillURIUserinfo(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+		{
+			name: "legitimate_skill_uri",
+			in:   "skill://project/my-skill",
+			want: "skill://project/my-skill",
+		},
+		{
+			name: "legitimate_skill_uri_with_version",
+			in:   "skill://project/my-skill@1.2.3",
+			want: "skill://project/my-skill@1.2.3",
+		},
+		{
+			name: "legitimate_skill_uri_with_caret_constraint",
+			in:   "skill://scion/global/scion@^1.0",
+			want: "skill://scion/global/scion@^1.0",
+		},
+		{
+			name: "legitimate_skill_uri_with_latest",
+			in:   "skill://project/my-skill@latest",
+			want: "skill://project/my-skill@latest",
+		},
+		{
+			name: "userinfo_stripped_with_version",
+			in:   "skill://alice:FAKE_PASS_99@registry.example.com/global/helper@1.0.0",
+			want: "skill://registry.example.com/global/helper@1.0.0",
+		},
+		{
+			name: "uppercase_scheme_userinfo_stripped",
+			in:   "SKILL://alice:FAKE_PASS_99@scope/name",
+			want: "skill://scope/name",
+		},
+		{
+			name: "bare_token_userinfo_stripped",
+			in:   "skill://FAKE_TOKEN_99@scope/name",
+			want: "skill://scope/name",
+		},
+		{
+			name: "query_and_fragment_stripped",
+			in:   "skill://scope/name?token=FAKE_TOK#frag",
+			want: "skill://scope/name",
+		},
+		{
+			name: "ipv6_host_and_port",
+			in:   "skill://alice:FAKE_PASS@[::1]:8443/global/helper@1.0.0",
+			want: "skill://[::1]:8443/global/helper@1.0.0",
+		},
+		{
+			name: "slash_in_password_rejected",
+			in:   "skill://alice:FAKE/PASS_99@scope/name",
+			want: "",
+		},
+		{
+			name: "at_and_slash_in_password_rejected",
+			in:   "skill://alice:FAKE@ss/PASS_99@scope/name",
+			want: "",
+		},
+		{
+			name: "port_path_before_at_rejected",
+			in:   "skill://user:8443/FAKE_SECRET_99@scope/name",
+			want: "",
+		},
+		{
+			name: "port_path_before_non_version_at_rejected",
+			in:   "skill://user:8443/FAKE_SECRET_99@scope",
+			want: "",
+		},
+		{
+			name: "question_mark_in_password_rejected",
+			in:   "skill://alice:FAKE?PASS_99@scope/name",
+			want: "",
+		},
+		{
+			name: "malformed_skill_uri_rejected",
+			in:   "skill://alice:FAKE_PASS@scope:badport/name",
+			want: "",
+		},
+		{
+			name: "other_scheme_userinfo_stripped",
+			in:   "https://alice:FAKE_PASS@example.com/skills/one?token=FAKE",
+			want: "https://example.com/skills/one",
+		},
+		{
+			name: "bare_name_preserved",
+			in:   "my-skill",
+			want: "my-skill",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripSkillURIUserinfo(tc.in); got != tc.want {
+				t.Errorf("stripSkillURIUserinfo(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
 // brokerCodeTemplateError is the runtime broker's code for a failure to
@@ -40,9 +41,13 @@ const maxRelayedFileNameBytes = 255
 // CLI applies the same bound (cmd boundedBrokerText).
 const maxRelayedReasonRunes = 1024
 
-// urlWithUserinfoPattern matches a URL that carries userinfo
-// (scheme://user[:password]@host). A reason holding one is not relayed.
-var urlWithUserinfoPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/[:space:]]*@`)
+// containsURLWithUserinfo reports whether s contains any URL carrying userinfo
+// (including undelimited forms) according to the shared urlredact rule. Checking
+// two distinct masks ensures a literal mask value in userinfo is still detected.
+func containsURLWithUserinfo(s string) bool {
+	return urlredact.RedactUserInfoIn(s, urlredact.Mask) != s ||
+		urlredact.RedactUserInfoIn(s, "yyyyy") != s
+}
 
 // runIDPattern is the form run ids are minted in (uuid.NewString(), at the
 // hub's start dispatch and the runtime broker's start context): a canonical
@@ -95,7 +100,7 @@ func brokerFailureDetails(err error) map[string]interface{} {
 		}
 		// The userinfo check runs on the whole control-stripped text, before
 		// the length cap, so a URL that straddles the cut is still caught.
-		if urlWithUserinfoPattern.MatchString(printableText(reason, 0)) {
+		if containsURLWithUserinfo(printableText(reason, 0)) {
 			return nil
 		}
 		reason = boundedRelayText(reason)
@@ -145,14 +150,14 @@ func brokerRecordText(se *brokerStatusError) string {
 }
 
 // relayableBrokerMessage reports whether a broker's error message m may be
-// relayed: it holds no URL with userinfo (urlWithUserinfoPattern), no path
+// relayed: it holds no URL with userinfo (containsURLWithUserinfo), no path
 // separator (the separator test of relayableFileName) and no token shape
 // (hasTokenShape). The checks run on the whole message, before any cap, so
 // a value that straddles the cap is still caught. A URL with userinfo always
 // holds "://" and so already fails the separator test; the userinfo test is
 // kept as defence in depth, should the separator test ever change.
 func relayableBrokerMessage(m string) bool {
-	return !urlWithUserinfoPattern.MatchString(m) && !strings.ContainsAny(m, `/\`) && !hasTokenShape(m)
+	return !containsURLWithUserinfo(m) && !strings.ContainsAny(m, `/\`) && !hasTokenShape(m)
 }
 
 // hasTokenShape reports whether s holds a run of tokenRunPattern with a

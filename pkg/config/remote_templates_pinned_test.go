@@ -157,3 +157,68 @@ func TestGitHubArchiveURLBySHA(t *testing.T) {
 	_, err = GitHubArchiveURLBySHA("org", "repo", pinnedSHA1[:12])
 	assert.Error(t, err, "an abbreviated sha is refused")
 }
+
+func TestRedactedRepoName(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: "<unknown repository>",
+		},
+		{
+			name: "legitimate_https_git",
+			in:   "https://github.com/org/repo.git",
+			want: "org/repo",
+		},
+		{
+			name: "legitimate_https_no_suffix",
+			in:   "https://github.com/org/repo",
+			want: "org/repo",
+		},
+		{
+			name: "userinfo_stripped",
+			in:   "https://alice:FAKE_PASS_99@github.com/org/repo.git",
+			want: "org/repo",
+		},
+		{
+			name: "query_and_fragment_stripped",
+			in:   "https://github.com/org/repo.git?token=FAKE_TOK#frag",
+			want: "org/repo",
+		},
+		{
+			name: "ipv6_host_and_port",
+			in:   "https://[::1]:8443/org/repo.git",
+			want: "org/repo",
+		},
+		{
+			name: "at_and_slash_in_password",
+			in:   "https://alice:FAKE@ss/PASS_99@github.com/org/repo.git",
+			want: "<unknown repository>",
+		},
+		{
+			name: "port_path_before_at",
+			in:   "https://user:8443/FAKE_SECRET_99@github.com/org/repo.git",
+			want: "<unknown repository>",
+		},
+		{
+			name: "slash_in_password",
+			in:   "https://alice:FAKE/PASS_99@github.com/org/repo.git",
+			want: "<unknown repository>",
+		},
+		{
+			name: "malformed_url",
+			in:   "://invalid url",
+			want: "<unknown repository>",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, redactedRepoName(tc.in))
+		})
+	}
+}

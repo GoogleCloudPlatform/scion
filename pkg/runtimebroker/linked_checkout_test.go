@@ -131,7 +131,7 @@ func TestResolveLinkedCheckout(t *testing.T) {
 		{name: "path missing", mutate: func(in *linkedCheckoutInput) { in.ProjectPath = filepath.Join(plainDir, "gone", ".scion") },
 			wantRefusal: "is not in a git checkout"},
 		{name: "remote mismatch", mutate: func(in *linkedCheckoutInput) { in.ProjectPath = otherScion },
-			wantRefusal: "has origin github.com:acme/other.git, but the hub project's repository is https://github.com/acme/widgets.git"},
+			wantRefusal: "has origin <redacted>, but the hub project's repository is https://github.com/acme/widgets.git"},
 		{name: "no origin", mutate: func(in *linkedCheckoutInput) { in.ProjectPath = noOriginScion },
 			wantRefusal: "has no origin remote, but the hub project's repository is https://github.com/acme/widgets.git"},
 	}
@@ -193,8 +193,8 @@ func TestResolveLinkedCheckout(t *testing.T) {
 				t.Errorf("Refusal %q contains %q", got.Refusal, secret)
 			}
 		}
-		if !strings.Contains(got.Refusal, "has origin https://github.com/acme/other.git") ||
-			!strings.Contains(got.Refusal, "repository is https://github.com/acme/widgets.git") {
+		if !strings.Contains(got.Refusal, "has origin <redacted>") ||
+			!strings.Contains(got.Refusal, "repository is <redacted>") {
 			t.Errorf("Refusal %q does not show the redacted remotes", got.Refusal)
 		}
 	})
@@ -279,25 +279,123 @@ func TestIsHubManagedProjectPath(t *testing.T) {
 }
 
 func TestRedactRemoteForDisplay(t *testing.T) {
-	tests := map[string]string{
-		"https://github.com/acme/w.git":                     "https://github.com/acme/w.git",
-		"https://tok@github.com/acme/w.git":                 "https://github.com/acme/w.git",
-		"https://u:p@ss@github.com/acme/w.git":              "https://github.com/acme/w.git",
-		"https://u:123/x@github.com/acme/w.git":             "https://github.com/acme/w.git",
-		"https://u:p?w@github.com/acme/w.git":               "https://github.com/acme/w.git",
-		"https://github.com/acme/w.git?access_token=abc":    "https://github.com/acme/w.git",
-		"https://github.com/acme/w.git#frag":                "https://github.com/acme/w.git",
-		"ssh://git@github.com/acme/w.git":                   "ssh://github.com/acme/w.git",
-		"git@github.com:acme/w.git":                         "github.com:acme/w.git",
-		"/srv/git/w.git":                                    "/srv/git/w.git",
-		"  https://u:p@github.com/acme/w.git  ":             "https://github.com/acme/w.git",
-		"https://x-access-token:a/b/c@host.example/r.git":   "https://host.example/r.git",
-		"git@host.example:team/repo-with-dash_and.dots.git": "host.example:team/repo-with-dash_and.dots.git",
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+		{
+			name: "whitespace_only",
+			in:   "   \t  ",
+			want: "",
+		},
+		{
+			name: "legitimate_https",
+			in:   "https://github.com/acme/w.git",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "trimmed_userinfo",
+			in:   "  https://u:p@github.com/acme/w.git  ",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "bare_token_userinfo",
+			in:   "https://tok@github.com/acme/w.git",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "at_in_password",
+			in:   "https://u:p@ss@github.com/acme/w.git",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "port_path_before_at",
+			in:   "https://u:123/x@github.com/acme/w.git",
+			want: "<redacted>",
+		},
+		{
+			name: "question_mark_in_password",
+			in:   "https://u:p?w@github.com/acme/w.git",
+			want: "<redacted>",
+		},
+		{
+			name: "slash_in_password",
+			in:   "https://x-access-token:a/b/c@host.example/r.git",
+			want: "<redacted>",
+		},
+		{
+			name: "query_token_stripped",
+			in:   "https://github.com/acme/w.git?access_token=FAKE_TOK",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "bare_trailing_query_stripped",
+			in:   "https://github.com/acme/w.git?",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "fragment_stripped",
+			in:   "https://github.com/acme/w.git#frag",
+			want: "https://github.com/acme/w.git",
+		},
+		{
+			name: "at_in_query_before_token",
+			in:   "https://git.example.com/org/repo?email=alice@example.com&access_token=FAKE_TOKEN_99",
+			want: "<redacted>",
+		},
+		{
+			name: "at_in_fragment_before_token",
+			in:   "https://git.example.com/org/repo#user@host&token=FAKE_TOKEN_99",
+			want: "<redacted>",
+		},
+		{
+			name: "at_in_path",
+			in:   "https://git.example.com/org/repo@v1",
+			want: "<redacted>",
+		},
+		{
+			name: "ssh_scheme_userinfo",
+			in:   "ssh://git@github.com/acme/w.git",
+			want: "ssh://github.com/acme/w.git",
+		},
+		{
+			name: "scp_form_redacted",
+			in:   "git@github.com:acme/w.git",
+			want: "<redacted>",
+		},
+		{
+			name: "scp_form_custom_host_redacted",
+			in:   "git@host.example:team/repo-with-dash_and.dots.git",
+			want: "<redacted>",
+		},
+		{
+			name: "local_path",
+			in:   "/srv/git/w.git",
+			want: "/srv/git/w.git",
+		},
+		{
+			name: "ipv6_host_and_port",
+			in:   "https://alice:FAKE_PASS@[::1]:8443/acme/w.git?token=FAKE",
+			want: "https://[::1]:8443/acme/w.git",
+		},
+		{
+			name: "malformed_url",
+			in:   "https://alice:FAKE_PASS@host:badport/acme/w.git?token=FAKE",
+			want: "<redacted>",
+		},
 	}
-	for in, want := range tests {
-		if got := redactRemoteForDisplay(in); got != want {
-			t.Errorf("redactRemoteForDisplay(%q) = %q, want %q", in, got, want)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := redactRemoteForDisplay(tc.in); got != tc.want {
+				t.Errorf("redactRemoteForDisplay(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 

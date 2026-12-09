@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package urlredact
+package urlredact_test
 
 import (
 	"net/http"
@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact/urlredacttest"
 )
 
@@ -37,7 +38,7 @@ import (
 // without echoing the URL.
 
 const (
-	hubSkillsSpanStart = "\tu, parseErr := url.Parse(req.SourceURL)\n"
+	hubSkillsSpanStart = "\trawU, parseErr := url.Parse(req.SourceURL)\n"
 	hubSkillsSpanEnd   = "\tbase := u.String()\n"
 	hubSkillsRejected  = "(rejected: 400, URL not echoed)"
 )
@@ -50,8 +51,9 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	writeError := func(_ http.ResponseWriter, _ int, _, _ string, _ map[string]interface{}) {
 		out = hubSkillsRejected
 	}
-	u, parseErr := url.Parse(req.SourceURL)
-	if parseErr != nil || u.Scheme != "https" || u.Opaque != "" {
+	rawU, parseErr := url.Parse(req.SourceURL)
+	u, hostPathOK := urlredact.HostAndPath(req.SourceURL)
+	if parseErr != nil || !hostPathOK || u.Scheme != "https" || u.Opaque != "" {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"sourceUrl must be an https://github.com/... URL", nil)
 		return
@@ -78,14 +80,9 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	//     Only the supported query parameter (token) is kept; every other
 	//     parameter (including GitLab's ?ref_type=heads|tags) is dropped here, so
 	//     nothing else the caller put in the query is copied onto the returned URIs.
-	//   - Drop any #fragment, for the same concatenation reason: ".../skills#notes"
-	//     would yield child URLs like ".../skills#notes/alpha-skill".
-	//   - Drop any userinfo. "https://x-access-token:SECRET@github.com/..." parses
-	//     with Host == "github.com", and base is both logged and echoed in the
-	//     "no skills found at <base>" message — so leaving it in would write a
-	//     pasted credential to the hub log and hand it back to the client.
-	//     Discovery authenticates from project credentials, never from the URL.
-	tokenName, hasToken := api.SkillURITokenParam(u.RawQuery)
+	//   - Drop userinfo, query, ForceQuery, and fragment via urlredact.HostAndPath
+	//     above so base is always a clean host-and-path URL.
+	tokenName, hasToken := api.SkillURITokenParam(rawU.RawQuery)
 	if hasToken && !api.IsValidSkillTokenSecretName(tokenName) {
 		// Input hygiene, not the redaction boundary: a secret name and a pasted
 		// secret cannot be told apart from the string, so this check only
@@ -102,12 +99,6 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	if hasToken {
 		tokenSuffix = "?token=" + tokenName
 	}
-	u.User = nil
-	// A bare trailing '?' (".../skills?" or ".../skills?#notes") parses with an
-	// empty RawQuery but ForceQuery set, and u.String() would still write the
-	// '?': base and every child URL would carry it.
-	u.ForceQuery = false
-	u.Fragment = ""
 	if hostEntry.Provider == scm.AzureDevOps {
 		if repo, rerr := scm.ParseRemote("https://"+strings.ToLower(u.Hostname())+u.EscapedPath(), scm.DefaultHostTable()); rerr == nil && repo.Provider == scm.AzureDevOps && len(repo.Path) == 3 {
 			u.Host = hostEntry.WebHost
@@ -117,8 +108,8 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 			u.Host = hostEntry.WebHost
 		}
 		cleanQuery := url.Values{}
-		if u.RawQuery != "" && !strings.Contains(u.RawQuery, ";") {
-			if q, qerr := url.ParseQuery(u.RawQuery); qerr == nil {
+		if rawU.RawQuery != "" && !strings.Contains(rawU.RawQuery, ";") {
+			if q, qerr := url.ParseQuery(rawU.RawQuery); qerr == nil {
 				if p := q.Get("path"); p != "" {
 					cleanQuery.Set("path", p)
 				}
