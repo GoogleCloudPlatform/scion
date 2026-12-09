@@ -201,7 +201,7 @@ func TestListProjectGCPServiceAccounts_MintNotReportedWhenUnconfigured(t *testin
 // _capabilities produced by projectGCPServiceAccountCapabilities agree with
 // live enforcement (gcpServiceAccountVerdict for read/delete/verify, and
 // ReachableFromProject + CheckAccess for assign) across hub, project, user,
-// malformed project, and legacy parentless scopes.
+// malformed project, legacy parentless, and unknown scopes.
 func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 	deps, svc, s, _, _ := newT4aTestWithMinting(t)
 	deps.authz = authz.NewAuthzServiceWithSeams(s, slog.Default(), authz.AuthzSeams{
@@ -268,10 +268,50 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 		nil,
 	)
 
+	creatorHubUAT := principal.NewScopedUserIdentityWithBoundaryAndDecoration(
+		creatorIdent,
+		principal.TokenBoundary{Kind: principal.BoundaryKindHub},
+		[]string{"gcp_service_account:read", "gcp_service_account:verify", "gcp_service_account:delete", "gcp_service_account:assign", "gcp_service_account:list"},
+		api.NewUUID(),
+		permissions.FrozenPermissionCeiling{
+			Version: permissions.CeilingVersionV1,
+			PermissionIDs: []string{
+				"gcp_service_account.read",
+				"gcp_service_account.verify",
+				"gcp_service_account.delete",
+				"gcp_service_account.assign",
+				"gcp_service_account.list",
+			},
+		},
+		nil,
+	)
+
+	creatorProjectUAT := principal.NewScopedUserIdentityWithBoundaryAndDecoration(
+		creatorIdent,
+		principal.TokenBoundary{Kind: principal.BoundaryKindProject, ProjectID: project.ID},
+		[]string{"gcp_service_account:read", "gcp_service_account:verify", "gcp_service_account:delete", "gcp_service_account:assign", "gcp_service_account:list"},
+		api.NewUUID(),
+		permissions.FrozenPermissionCeiling{
+			Version: permissions.CeilingVersionV1,
+			PermissionIDs: []string{
+				"gcp_service_account.read",
+				"gcp_service_account.verify",
+				"gcp_service_account.delete",
+				"gcp_service_account.assign",
+				"gcp_service_account.list",
+			},
+		},
+		nil,
+	)
+
 	agentIdent := &fakeAgentIdentity{
 		id:        hubtestutil.TID("parity-agent"),
 		projectID: project.ID,
 		scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead, principal.ScopeAgentSAAssign},
+	}
+
+	brokerIdent := &fakeBrokerIdentity{
+		id: hubtestutil.TID("parity-broker"),
 	}
 
 	// Build service accounts for each scope (all created by creatorUser so
@@ -301,6 +341,11 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 		Email: "parity-malformed@p.iam.gserviceaccount.com", ProjectID: "p", CreatedBy: creatorUser.ID,
 		Verified: true, VerificationStatus: store.GCPVerificationVerified,
 	}
+	unknownScopeSA := &store.GCPServiceAccount{
+		ID: hubtestutil.TID("parity-sa-unknown"), Scope: "organization", ScopeID: "org-1",
+		Email: "parity-unknown@p.iam.gserviceaccount.com", ProjectID: "p", CreatedBy: creatorUser.ID,
+		Verified: true, VerificationStatus: store.GCPVerificationVerified,
+	}
 	for _, sa := range []*store.GCPServiceAccount{hubSA, projectSA, userSA} {
 		require.NoError(t, s.CreateGCPServiceAccount(ctx, sa))
 	}
@@ -318,7 +363,10 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 		{"creator", creatorIdent},
 		{"project_member", projectMemberIdent},
 		{"hub_boundary_uat", hubUAT},
+		{"creator_hub_uat", creatorHubUAT},
+		{"creator_project_uat", creatorProjectUAT},
 		{"agent", agentIdent},
+		{"broker", brokerIdent},
 	}
 
 	scopes := []struct {
@@ -330,6 +378,7 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 		{"user", userSA},
 		{"legacy_parentless", legacyParentlessSA},
 		{"malformed_project", malformedProjectSA},
+		{"unknown", unknownScopeSA},
 	}
 
 	// Expected advertised capabilities for each (principal, scope) pair.
@@ -340,6 +389,7 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 			"user":              {read: false, delete: false, verify: false, assign: false},
 			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
 			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
 		},
 		"hub_member": {
 			"hub":               {read: true, delete: false, verify: false, assign: true},
@@ -347,6 +397,7 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 			"user":              {read: false, delete: false, verify: false, assign: false},
 			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
 			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
 		},
 		"creator": {
 			"hub":               {read: true, delete: true, verify: true, assign: true},
@@ -354,6 +405,7 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 			"user":              {read: true, delete: true, verify: true, assign: false},
 			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
 			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
 		},
 		"project_member": {
 			"hub":               {read: true, delete: false, verify: false, assign: true},
@@ -361,6 +413,7 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 			"user":              {read: false, delete: false, verify: false, assign: false},
 			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
 			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
 		},
 		"hub_boundary_uat": {
 			"hub":               {read: false, delete: false, verify: false, assign: false},
@@ -368,6 +421,23 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 			"user":              {read: false, delete: false, verify: false, assign: false},
 			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
 			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
+		},
+		"creator_hub_uat": {
+			"hub":               {read: false, delete: false, verify: false, assign: false},
+			"project":           {read: true, delete: false, verify: false, assign: true},
+			"user":              {read: false, delete: false, verify: false, assign: false},
+			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
+			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
+		},
+		"creator_project_uat": {
+			"hub":               {read: false, delete: false, verify: false, assign: false},
+			"project":           {read: false, delete: false, verify: false, assign: true},
+			"user":              {read: false, delete: false, verify: false, assign: false},
+			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
+			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
 		},
 		"agent": {
 			"hub":               {read: false, delete: false, verify: false, assign: false},
@@ -375,6 +445,15 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 			"user":              {read: false, delete: false, verify: false, assign: false},
 			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
 			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
+		},
+		"broker": {
+			"hub":               {read: false, delete: false, verify: false, assign: false},
+			"project":           {read: false, delete: false, verify: false, assign: false},
+			"user":              {read: false, delete: false, verify: false, assign: false},
+			"legacy_parentless": {read: false, delete: false, verify: false, assign: false},
+			"malformed_project": {read: false, delete: false, verify: false, assign: false},
+			"unknown":           {read: false, delete: false, verify: false, assign: false},
 		},
 	}
 
@@ -395,8 +474,13 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 				assert.Equal(t, want.verify, authz.CapabilityAllows(got, authzkernel.ActionVerify), "verify capability")
 				assert.Equal(t, want.assign, authz.CapabilityAllows(got, authzkernel.ActionAssign), "assign capability")
 
-				// Parity against live enforcement for delete and verify.
-				for _, action := range []authzkernel.Action{authzkernel.ActionDelete, authzkernel.ActionVerify} {
+				// Parity against live enforcement for read (non-project scopes),
+				// delete, and verify.
+				verdictActions := []authzkernel.Action{authzkernel.ActionDelete, authzkernel.ActionVerify}
+				if sc.sa.Scope != store.ScopeProject {
+					verdictActions = append([]authzkernel.Action{authzkernel.ActionRead}, verdictActions...)
+				}
+				for _, action := range verdictActions {
 					verdict, err := svc.gcpServiceAccountVerdict(reqCtx, sc.sa, action)
 					liveAllowed := err == nil && verdict.allowed
 					if sc.sa.Scope == store.ScopeProject && sc.sa.ScopeID == "" {
@@ -405,9 +489,7 @@ func TestGCPServiceAccountCapabilities_ParityWithEnforcement(t *testing.T) {
 					if authz.CapabilityAllows(got, action) {
 						assert.True(t, liveAllowed, "advertised %s must be allowed by live verdict", action)
 					}
-					if sc.sa.Scope != store.ScopeUser || !principal.IsScopedUserIdentity(p.ident) {
-						assert.Equal(t, liveAllowed, authz.CapabilityAllows(got, action), "parity for %s", action)
-					}
+					assert.Equal(t, liveAllowed, authz.CapabilityAllows(got, action), "parity for %s", action)
 				}
 
 				// Parity against live enforcement for assign: ReachableFromProject && CheckAccess.
@@ -470,6 +552,74 @@ func TestGCPServiceAccountCapabilities_FlatByIDParity(t *testing.T) {
 	} {
 		rec := doGCPRequest(t, deps, svc, otherAdminIdent, tc.method, tc.path, nil)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "non-creator admin %s %s", tc.method, tc.path)
+	}
+
+	// Creator-held scoped user access tokens (both hub-boundary and
+	// project-boundary) are denied on user-scoped SAs (404 on GET, verify,
+	// delete) even when the token belongs to the creator.
+	uatScopes := []string{
+		"gcp_service_account:read",
+		"gcp_service_account:verify",
+		"gcp_service_account:delete",
+		"gcp_service_account:assign",
+		"gcp_service_account:list",
+	}
+	uatCeiling := permissions.FrozenPermissionCeiling{
+		Version: permissions.CeilingVersionV1,
+		PermissionIDs: []string{
+			"gcp_service_account.read",
+			"gcp_service_account.verify",
+			"gcp_service_account.delete",
+			"gcp_service_account.assign",
+			"gcp_service_account.list",
+		},
+	}
+	for _, tc := range []struct {
+		name  string
+		ident principal.Identity
+		sa    *store.GCPServiceAccount
+	}{
+		{
+			"member_creator_hub_uat",
+			principal.NewScopedUserIdentityWithBoundaryAndDecoration(
+				memberCreatorIdent,
+				principal.TokenBoundary{Kind: principal.BoundaryKindHub},
+				uatScopes, api.NewUUID(), uatCeiling, nil,
+			),
+			userSAByMember,
+		},
+		{
+			"member_creator_project_uat",
+			principal.NewScopedUserIdentityWithBoundaryAndDecoration(
+				memberCreatorIdent,
+				principal.TokenBoundary{Kind: principal.BoundaryKindProject, ProjectID: hubtestutil.TID("flat-parity-proj")},
+				uatScopes, api.NewUUID(), uatCeiling, nil,
+			),
+			userSAByMember,
+		},
+		{
+			"admin_creator_hub_uat",
+			principal.NewScopedUserIdentityWithBoundaryAndDecoration(
+				adminCreatorIdent,
+				principal.TokenBoundary{Kind: principal.BoundaryKindHub},
+				uatScopes, api.NewUUID(), uatCeiling, nil,
+			),
+			userSAByAdmin,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, req := range []struct {
+				method string
+				path   string
+			}{
+				{http.MethodGet, flatSAPath + tc.sa.ID},
+				{http.MethodPost, flatSAPath + tc.sa.ID + "/verify"},
+				{http.MethodDelete, flatSAPath + tc.sa.ID},
+			} {
+				rec := doGCPRequest(t, deps, svc, tc.ident, req.method, req.path, nil)
+				assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s %s", tc.name, req.method, req.path)
+			}
+		})
 	}
 
 	// Creator (both non-admin and admin) gets read/delete/verify and NO assign

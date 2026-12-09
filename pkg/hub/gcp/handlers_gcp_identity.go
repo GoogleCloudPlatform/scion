@@ -212,8 +212,15 @@ func (svc *Service) gcpServiceAccountVerdict(ctx context.Context, sa *store.GCPS
 
 	case store.ScopeUser:
 		// THE ONLY CREATOR TEST FOR USER-SCOPED ACCOUNTS. No admin bypass:
-		// every caller but the creator is denied, admins included. Both routes
-		// reach this line; neither has a copy of it.
+		// every caller but the creator is denied, admins included. Scoped user
+		// access tokens are rejected here as well so live enforcement matches
+		// ComputeCapabilities. Both routes reach this line; neither has a copy
+		// of it.
+		if principal.IsScopedUserIdentity(user) {
+			return gcpSAVerdict{
+				reason: "Scoped user access tokens cannot manage user-scoped GCP service accounts",
+			}, nil
+		}
 		if sa.CreatedBy != user.ID() {
 			return gcpSAVerdict{
 				reason: "You don't have permission to manage another user's GCP service account",
