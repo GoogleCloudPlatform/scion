@@ -4127,23 +4127,23 @@ func init() {
 	// scheduledevent.DefaultAuthorityCeilingBoundaryProjectID holds the default value on creation for the authority_ceiling_boundary_project_id field.
 	scheduledevent.DefaultAuthorityCeilingBoundaryProjectID = scheduledeventDescAuthorityCeilingBoundaryProjectID.Default.(string)
 	// scheduledeventDescEventType is the schema descriptor for event_type field.
-	scheduledeventDescEventType := scheduledeventFields[2].Descriptor()
+	scheduledeventDescEventType := scheduledeventFields[3].Descriptor()
 	// scheduledevent.EventTypeValidator is a validator for the "event_type" field. It is called by the builders before save.
 	scheduledevent.EventTypeValidator = scheduledeventDescEventType.Validators[0].(func(string) error)
 	// scheduledeventDescPayload is the schema descriptor for payload field.
-	scheduledeventDescPayload := scheduledeventFields[4].Descriptor()
+	scheduledeventDescPayload := scheduledeventFields[5].Descriptor()
 	// scheduledevent.PayloadValidator is a validator for the "payload" field. It is called by the builders before save.
 	scheduledevent.PayloadValidator = scheduledeventDescPayload.Validators[0].(func(string) error)
 	// scheduledeventDescStatus is the schema descriptor for status field.
-	scheduledeventDescStatus := scheduledeventFields[5].Descriptor()
+	scheduledeventDescStatus := scheduledeventFields[6].Descriptor()
 	// scheduledevent.DefaultStatus holds the default value on creation for the status field.
 	scheduledevent.DefaultStatus = scheduledeventDescStatus.Default.(string)
 	// scheduledeventDescManual is the schema descriptor for manual field.
-	scheduledeventDescManual := scheduledeventFields[10].Descriptor()
+	scheduledeventDescManual := scheduledeventFields[11].Descriptor()
 	// scheduledevent.DefaultManual holds the default value on creation for the manual field.
 	scheduledevent.DefaultManual = scheduledeventDescManual.Default.(bool)
 	// scheduledeventDescCreated is the schema descriptor for created field.
-	scheduledeventDescCreated := scheduledeventFields[11].Descriptor()
+	scheduledeventDescCreated := scheduledeventFields[12].Descriptor()
 	// scheduledevent.DefaultCreated holds the default value on creation for the created field.
 	scheduledevent.DefaultCreated = scheduledeventDescCreated.Default.(func() time.Time)
 	// scheduledeventDescID is the schema descriptor for id field.

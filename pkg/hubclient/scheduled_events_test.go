@@ -57,6 +57,36 @@ func TestScheduledEvent_JSON(t *testing.T) {
 		if _, ok := m["execSummary"]; ok {
 			t.Errorf("execSummary present when nil, want omitted: %v", m["execSummary"])
 		}
+		if _, ok := m["name"]; ok {
+			t.Errorf("name present when empty, want omitted: %v", m["name"])
+		}
+	})
+
+	t.Run("marshal and unmarshal optional name", func(t *testing.T) {
+		req := CreateScheduledEventRequest{
+			Name:      "ci-check",
+			EventType: "message",
+			FireIn:    "5m",
+		}
+		reqData, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("Marshal req failed: %v", err)
+		}
+		var reqMap map[string]any
+		if err := json.Unmarshal(reqData, &reqMap); err != nil {
+			t.Fatalf("Unmarshal req failed: %v", err)
+		}
+		if reqMap["name"] != "ci-check" {
+			t.Errorf("req name = %v, want ci-check", reqMap["name"])
+		}
+
+		var got ScheduledEvent
+		if err := json.Unmarshal([]byte(`{"id":"e1","projectId":"p1","name":"ci-check"}`), &got); err != nil {
+			t.Fatalf("Unmarshal event failed: %v", err)
+		}
+		if got.Name != "ci-check" {
+			t.Errorf("got.Name = %q, want ci-check", got.Name)
+		}
 	})
 
 	t.Run("unmarshal execSummary preserves zero exitCode and nullable pointers", func(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -133,6 +134,7 @@ func (svc Service) CreateScheduledExecEvent(w http.ResponseWriter, r *http.Reque
 	evt := store.ScheduledEvent{
 		ID:                   api.NewUUID(),
 		ProjectID:            projectID,
+		Name:                 strings.TrimSpace(req.Name),
 		EventType:            firepayload.ScheduledEventTypeExec,
 		FireAt:               fireAt,
 		Payload:              payload,

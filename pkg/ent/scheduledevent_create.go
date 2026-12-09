@@ -213,6 +213,20 @@ func (_c *ScheduledEventCreate) SetProjectID(v uuid.UUID) *ScheduledEventCreate 
 	return _c
 }
 
+// SetName sets the "name" field.
+func (_c *ScheduledEventCreate) SetName(v string) *ScheduledEventCreate {
+	_c.mutation.SetName(v)
+	return _c
+}
+
+// SetNillableName sets the "name" field if the given value is not nil.
+func (_c *ScheduledEventCreate) SetNillableName(v *string) *ScheduledEventCreate {
+	if v != nil {
+		_c.SetName(*v)
+	}
+	return _c
+}
+
 // SetEventType sets the "event_type" field.
 func (_c *ScheduledEventCreate) SetEventType(v string) *ScheduledEventCreate {
 	_c.mutation.SetEventType(v)
@@ -568,6 +582,10 @@ func (_c *ScheduledEventCreate) createSpec() (*ScheduledEvent, *sqlgraph.CreateS
 		_spec.SetField(scheduledevent.FieldProjectID, field.TypeUUID, value)
 		_node.ProjectID = value
 	}
+	if value, ok := _c.mutation.Name(); ok {
+		_spec.SetField(scheduledevent.FieldName, field.TypeString, value)
+		_node.Name = value
+	}
 	if value, ok := _c.mutation.EventType(); ok {
 		_spec.SetField(scheduledevent.FieldEventType, field.TypeString, value)
 		_node.EventType = value
@@ -913,6 +931,24 @@ func (u *ScheduledEventUpsert) SetProjectID(v uuid.UUID) *ScheduledEventUpsert {
 // UpdateProjectID sets the "project_id" field to the value that was provided on create.
 func (u *ScheduledEventUpsert) UpdateProjectID() *ScheduledEventUpsert {
 	u.SetExcluded(scheduledevent.FieldProjectID)
+	return u
+}
+
+// SetName sets the "name" field.
+func (u *ScheduledEventUpsert) SetName(v string) *ScheduledEventUpsert {
+	u.Set(scheduledevent.FieldName, v)
+	return u
+}
+
+// UpdateName sets the "name" field to the value that was provided on create.
+func (u *ScheduledEventUpsert) UpdateName() *ScheduledEventUpsert {
+	u.SetExcluded(scheduledevent.FieldName)
+	return u
+}
+
+// ClearName clears the value of the "name" field.
+func (u *ScheduledEventUpsert) ClearName() *ScheduledEventUpsert {
+	u.SetNull(scheduledevent.FieldName)
 	return u
 }
 
@@ -1376,6 +1412,27 @@ func (u *ScheduledEventUpsertOne) SetProjectID(v uuid.UUID) *ScheduledEventUpser
 func (u *ScheduledEventUpsertOne) UpdateProjectID() *ScheduledEventUpsertOne {
 	return u.Update(func(s *ScheduledEventUpsert) {
 		s.UpdateProjectID()
+	})
+}
+
+// SetName sets the "name" field.
+func (u *ScheduledEventUpsertOne) SetName(v string) *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetName(v)
+	})
+}
+
+// UpdateName sets the "name" field to the value that was provided on create.
+func (u *ScheduledEventUpsertOne) UpdateName() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateName()
+	})
+}
+
+// ClearName clears the value of the "name" field.
+func (u *ScheduledEventUpsertOne) ClearName() *ScheduledEventUpsertOne {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearName()
 	})
 }
 
@@ -2028,6 +2085,27 @@ func (u *ScheduledEventUpsertBulk) SetProjectID(v uuid.UUID) *ScheduledEventUpse
 func (u *ScheduledEventUpsertBulk) UpdateProjectID() *ScheduledEventUpsertBulk {
 	return u.Update(func(s *ScheduledEventUpsert) {
 		s.UpdateProjectID()
+	})
+}
+
+// SetName sets the "name" field.
+func (u *ScheduledEventUpsertBulk) SetName(v string) *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.SetName(v)
+	})
+}
+
+// UpdateName sets the "name" field to the value that was provided on create.
+func (u *ScheduledEventUpsertBulk) UpdateName() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.UpdateName()
+	})
+}
+
+// ClearName clears the value of the "name" field.
+func (u *ScheduledEventUpsertBulk) ClearName() *ScheduledEventUpsertBulk {
+	return u.Update(func(s *ScheduledEventUpsert) {
+		s.ClearName()
 	})
 }
 

@@ -55,6 +55,7 @@ func (s *scheduledEventService) basePath() string {
 
 // CreateScheduledEventRequest is the client-side request for creating a scheduled event.
 type CreateScheduledEventRequest struct {
+	Name           string   `json:"name,omitempty"`
 	EventType      string   `json:"eventType"`
 	FireAt         string   `json:"fireAt,omitempty"`
 	FireIn         string   `json:"fireIn,omitempty"`
@@ -97,6 +98,7 @@ type ExecOutput struct {
 type ScheduledEvent struct {
 	ID          string       `json:"id"`
 	ProjectID   string       `json:"projectId"`
+	Name        string       `json:"name,omitempty"`
 	EventType   string       `json:"eventType"`
 	FireAt      time.Time    `json:"fireAt"`
 	Payload     string       `json:"payload"`

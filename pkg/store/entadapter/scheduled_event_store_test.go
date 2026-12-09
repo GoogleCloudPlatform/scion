@@ -57,6 +57,16 @@ func TestScheduledEventCRUD(t *testing.T) {
 	assert.Equal(t, store.ScheduledEventPending, got.Status)
 	assert.Equal(t, "user-123", got.CreatedBy)
 
+	// Named event round-trips Name; unnamed event reads back as empty string.
+	assert.Empty(t, got.Name)
+
+	named := newTestScheduledEvent(projectID)
+	named.Name = "ci-check-pr-42"
+	require.NoError(t, s.CreateScheduledEvent(ctx, named))
+	gotNamed, err := s.GetScheduledEvent(ctx, named.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "ci-check-pr-42", gotNamed.Name)
+
 	// Update status -> fired.
 	firedAt := time.Now().UTC().Truncate(time.Second)
 	require.NoError(t, s.UpdateScheduledEventStatus(ctx, evt.ID, store.ScheduledEventFired, &firedAt, ""))

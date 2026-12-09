@@ -77,7 +77,10 @@ if it holds lifecycle permission (the `full` agent role); with the
 ### One-shot events
 
 Fire once, then done. Specify timing with `--in` (relative delay: `30m`,
-`2h`) or `--at` (absolute ISO 8601 timestamp, UTC). Pending one-shot events are
+`2h`) or `--at` (absolute ISO 8601 timestamp, UTC), and optionally label the
+event with `--name` so it appears in `scion schedule list` and can be cancelled
+with `scion schedule cancel <name>` when unique among your visible pending
+events. Pending one-shot events are
 automatically cancelled if their target agent (`target agent deleted`) or the
 agent whose recorded creating authority they run under (`creating agent deleted`)
 is deleted; already-fired events keep their status, and restoring a soft-deleted
@@ -182,7 +185,7 @@ a user, to read it back.
 | List only recurring | `scion schedule list --show recurring` |
 | List only one-shot | `scion schedule list --show events` |
 | Inspect | `scion schedule get <id>` |
-| Cancel a one-shot event | `scion schedule cancel <id>` |
+| Cancel a one-shot event | `scion schedule cancel <id-or-name>` |
 | Pause a recurring schedule | `scion schedule pause <id>` |
 | Resume a paused schedule | `scion schedule resume <id>` |
 | Delete a recurring schedule | `scion schedule delete <id>` |

@@ -301,6 +301,26 @@ func (_u *ScheduledEventUpdate) SetNillableProjectID(v *uuid.UUID) *ScheduledEve
 	return _u
 }
 
+// SetName sets the "name" field.
+func (_u *ScheduledEventUpdate) SetName(v string) *ScheduledEventUpdate {
+	_u.mutation.SetName(v)
+	return _u
+}
+
+// SetNillableName sets the "name" field if the given value is not nil.
+func (_u *ScheduledEventUpdate) SetNillableName(v *string) *ScheduledEventUpdate {
+	if v != nil {
+		_u.SetName(*v)
+	}
+	return _u
+}
+
+// ClearName clears the value of the "name" field.
+func (_u *ScheduledEventUpdate) ClearName() *ScheduledEventUpdate {
+	_u.mutation.ClearName()
+	return _u
+}
+
 // SetEventType sets the "event_type" field.
 func (_u *ScheduledEventUpdate) SetEventType(v string) *ScheduledEventUpdate {
 	_u.mutation.SetEventType(v)
@@ -612,6 +632,12 @@ func (_u *ScheduledEventUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.ProjectID(); ok {
 		_spec.SetField(scheduledevent.FieldProjectID, field.TypeUUID, value)
+	}
+	if value, ok := _u.mutation.Name(); ok {
+		_spec.SetField(scheduledevent.FieldName, field.TypeString, value)
+	}
+	if _u.mutation.NameCleared() {
+		_spec.ClearField(scheduledevent.FieldName, field.TypeString)
 	}
 	if value, ok := _u.mutation.EventType(); ok {
 		_spec.SetField(scheduledevent.FieldEventType, field.TypeString, value)
@@ -972,6 +998,26 @@ func (_u *ScheduledEventUpdateOne) SetNillableProjectID(v *uuid.UUID) *Scheduled
 	return _u
 }
 
+// SetName sets the "name" field.
+func (_u *ScheduledEventUpdateOne) SetName(v string) *ScheduledEventUpdateOne {
+	_u.mutation.SetName(v)
+	return _u
+}
+
+// SetNillableName sets the "name" field if the given value is not nil.
+func (_u *ScheduledEventUpdateOne) SetNillableName(v *string) *ScheduledEventUpdateOne {
+	if v != nil {
+		_u.SetName(*v)
+	}
+	return _u
+}
+
+// ClearName clears the value of the "name" field.
+func (_u *ScheduledEventUpdateOne) ClearName() *ScheduledEventUpdateOne {
+	_u.mutation.ClearName()
+	return _u
+}
+
 // SetEventType sets the "event_type" field.
 func (_u *ScheduledEventUpdateOne) SetEventType(v string) *ScheduledEventUpdateOne {
 	_u.mutation.SetEventType(v)
@@ -1313,6 +1359,12 @@ func (_u *ScheduledEventUpdateOne) sqlSave(ctx context.Context) (_node *Schedule
 	}
 	if value, ok := _u.mutation.ProjectID(); ok {
 		_spec.SetField(scheduledevent.FieldProjectID, field.TypeUUID, value)
+	}
+	if value, ok := _u.mutation.Name(); ok {
+		_spec.SetField(scheduledevent.FieldName, field.TypeString, value)
+	}
+	if _u.mutation.NameCleared() {
+		_spec.ClearField(scheduledevent.FieldName, field.TypeString)
 	}
 	if value, ok := _u.mutation.EventType(); ok {
 		_spec.SetField(scheduledevent.FieldEventType, field.TypeString, value)

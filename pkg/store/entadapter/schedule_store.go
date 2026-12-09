@@ -868,6 +868,7 @@ func entScheduledEventToStore(e *ent.ScheduledEvent) *store.ScheduledEvent {
 	evt := &store.ScheduledEvent{
 		ID:         e.ID.String(),
 		ProjectID:  e.ProjectID.String(),
+		Name:       e.Name,
 		EventType:  e.EventType,
 		FireAt:     e.FireAt,
 		Payload:    e.Payload,
@@ -922,6 +923,10 @@ func (s *ScheduleStore) CreateScheduledEvent(ctx context.Context, event *store.S
 		SetFireAt(event.FireAt).
 		SetPayload(event.Payload).
 		SetStatus(event.Status)
+
+	if event.Name != "" {
+		create.SetName(event.Name)
+	}
 
 	if event.CreatedBy != "" {
 		create.SetCreatedBy(event.CreatedBy)

@@ -4550,6 +4550,7 @@ type ScheduleFieldMask struct {
 type ScheduledEvent struct {
 	ID         string     `json:"id"`
 	ProjectID  string     `json:"projectId"`
+	Name       string     `json:"name,omitempty"`
 	EventType  string     `json:"eventType"` // "message", "status_update"
 	FireAt     time.Time  `json:"fireAt"`    // When to fire (UTC)
 	Payload    string     `json:"payload"`   // JSON blob (handler-specific)

@@ -59,6 +59,8 @@ func (ScheduledEvent) Fields() []ent.Field {
 			Default(uuid.New).
 			Immutable(),
 		field.UUID("project_id", uuid.UUID{}),
+		field.String("name").
+			Optional(),
 		field.String("event_type").
 			NotEmpty(),
 		field.Time("fire_at"),
