@@ -95,27 +95,33 @@ func firstTurnDialectFixture(t *testing.T, dialect string) (send func([]byte), j
 	return send, judge
 }
 
-// Review R2: OpenCode sends no turn-start event for the initial --prompt.
-// An error-free step-finish (model-end) or session.idle (agent-end) proves
-// the task started.
+// OpenCode 2.0 emits session.execution.started (agent-start) and
+// session.step.started (model-start) as turn-start events; session.created
+// alone or failed step/execution events must not count as progress.
 func TestFirstTurnWatchdog_OpenCode(t *testing.T) {
-	p := capturedHookPayloads(t, "pkg/sciontool/hooks/dialects/testdata/opencode/hook-payloads-1.18.33.jsonl")
+	p := capturedHookPayloads(t, "pkg/sciontool/hooks/dialects/testdata/opencode/hook-payloads-2.5.0.jsonl")
 
-	t.Run("text-only first turn", func(t *testing.T) {
+	t.Run("session.execution.started satisfies first-turn watchdog", func(t *testing.T) {
 		send, judge := firstTurnDialectFixture(t, "opencode")
 		send(p["session.created"][0])
-		send(p["message.part.updated.step-finish"][0])
-		send(p["session.idle"][0])
+		send(p["session.execution.started"][0])
 		_, report := judge()
 		assert.False(t, report)
 	})
-	t.Run("first step finishes before 3 min, first tool call after", func(t *testing.T) {
+	t.Run("session.step.started satisfies first-turn watchdog", func(t *testing.T) {
 		send, judge := firstTurnDialectFixture(t, "opencode")
 		send(p["session.created"][0])
-		send(p["message.part.updated.step-finish"][0])
-		_, report := judge() // the 3-minute check
+		send(p["session.step.started"][0])
+		_, report := judge()
 		assert.False(t, report)
-		send(p["tool.execute.before"][0])
+	})
+	t.Run("text-only first turn", func(t *testing.T) {
+		send, judge := firstTurnDialectFixture(t, "opencode")
+		send(p["session.created"][0])
+		send(p["session.step.ended"][0])
+		send(p["session.execution.succeeded"][0])
+		_, report := judge()
+		assert.False(t, report)
 	})
 	t.Run("first tool call before 3 min", func(t *testing.T) {
 		send, judge := firstTurnDialectFixture(t, "opencode")
@@ -124,8 +130,6 @@ func TestFirstTurnWatchdog_OpenCode(t *testing.T) {
 		_, report := judge()
 		assert.False(t, report)
 	})
-	// Residual: a single first LLM step that runs past 3 min before any
-	// tool call or step-finish sends OpenCode nothing to observe.
 	t.Run("nothing after session.created reports", func(t *testing.T) {
 		send, judge := firstTurnDialectFixture(t, "opencode")
 		send(p["session.created"][0])
@@ -133,12 +137,13 @@ func TestFirstTurnWatchdog_OpenCode(t *testing.T) {
 		assert.True(t, report)
 		assert.Equal(t, "harness did not start the initial task: pane", reason)
 	})
-	t.Run("a failed first turn is not progress", func(t *testing.T) {
+	t.Run("failed step and failed execution are not progress", func(t *testing.T) {
 		send, judge := firstTurnDialectFixture(t, "opencode")
 		send(p["session.created"][0])
-		send([]byte(`{"hook_event_name":"session.idle","session_id":"s","error":"APIError (status 400)"}`))
+		send([]byte(`{"hook_event_name":"session.step.failed","session_id":"s","error":"provider.invalid-request (status 400)"}`))
+		send([]byte(`{"hook_event_name":"session.execution.failed","session_id":"s","error":"provider.invalid-request (status 400)"}`))
 		_, report := judge()
-		assert.True(t, report, "an errored session.idle must not count as the task starting")
+		assert.True(t, report, "errored step/execution events must not count as the task starting")
 	})
 }
 

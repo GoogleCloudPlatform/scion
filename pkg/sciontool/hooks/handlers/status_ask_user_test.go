@@ -146,12 +146,12 @@ func TestAskUser_AntigravityFixture(t *testing.T) {
 	assert.Equal(t, []string{parentHeldWorking}, got)
 }
 
-// AC4: OpenCode dialect.
+// AC4: OpenCode 2.0 dialect.
 // Turn 1: ask_user -> tool.execute.before (same turn, kept) ->
-// tool.execute.after -> step-finish -> session.idle (kept + marker armed).
+// tool.execute.after -> session.step.ended -> session.execution.succeeded (kept + marker armed).
 // Turn 2a: tool.execute.before clears to executing (local + Hub).
-// Turn 2b (text-only): step-finish keeps waiting_for_input, then session.idle
-// clears to working (local + Hub).
+// Turn 2b (text-only): session.step.ended keeps waiting_for_input, then
+// session.execution.succeeded clears to working (local + Hub).
 func TestAskUser_OpenCodeDialect(t *testing.T) {
 	md := loadOpencodeDialect(t)
 	parse := func(t *testing.T, payload map[string]interface{}) *hooks.Event {
@@ -164,7 +164,7 @@ func TestAskUser_OpenCodeDialect(t *testing.T) {
 	toolStart := func(t *testing.T) *hooks.Event {
 		ev := parse(t, map[string]interface{}{
 			"hook_event_name": "tool.execute.before",
-			"tool_name":       "bash",
+			"tool_name":       "shell",
 			"session_id":      "ses_test",
 		})
 		require.Equal(t, hooks.EventToolStart, ev.Name)
@@ -173,23 +173,24 @@ func TestAskUser_OpenCodeDialect(t *testing.T) {
 	toolEnd := func(t *testing.T) *hooks.Event {
 		ev := parse(t, map[string]interface{}{
 			"hook_event_name": "tool.execute.after",
-			"tool_name":       "bash",
+			"tool_name":       "shell",
+			"success":         true,
 			"session_id":      "ses_test",
 		})
 		require.Equal(t, hooks.EventToolEnd, ev.Name)
 		return ev
 	}
-	stepFinish := func(t *testing.T) *hooks.Event {
+	stepEnded := func(t *testing.T) *hooks.Event {
 		ev := parse(t, map[string]interface{}{
-			"hook_event_name": "message.part.updated.step-finish",
+			"hook_event_name": "session.step.ended",
 			"session_id":      "ses_test",
 		})
 		require.Equal(t, hooks.EventModelEnd, ev.Name)
 		return ev
 	}
-	sessionIdle := func(t *testing.T) *hooks.Event {
+	execSucceeded := func(t *testing.T) *hooks.Event {
 		ev := parse(t, map[string]interface{}{
-			"hook_event_name": "session.idle",
+			"hook_event_name": "session.execution.succeeded",
 			"session_id":      "ses_test",
 		})
 		require.Equal(t, hooks.EventAgentEnd, ev.Name)
@@ -201,7 +202,7 @@ func TestAskUser_OpenCodeDialect(t *testing.T) {
 		sh, hh, sent := claudeHubSetup(t)
 		parentHeldHold(t, sh, "ask_user")
 
-		for _, ev := range []*hooks.Event{toolStart(t), toolEnd(t), stepFinish(t)} {
+		for _, ev := range []*hooks.Event{toolStart(t), toolEnd(t), stepEnded(t)} {
 			got, info := parentHeldStep(t, sh, hh, sent, ev)
 			assert.Equal(t, "waiting_for_input", info["activity"], ev.Name)
 			assert.Equal(t, ActivitySourceAskUser, info[activitySourceKey])
@@ -209,7 +210,7 @@ func TestAskUser_OpenCodeDialect(t *testing.T) {
 			assert.Empty(t, got)
 		}
 
-		got, info := parentHeldStep(t, sh, hh, sent, sessionIdle(t))
+		got, info := parentHeldStep(t, sh, hh, sent, execSucceeded(t))
 		assert.Equal(t, "waiting_for_input", info["activity"])
 		assert.Equal(t, ActivitySourceAskUser, info[activitySourceKey])
 		assert.Equal(t, true, info[askUserTurnEndedKey])
@@ -227,18 +228,18 @@ func TestAskUser_OpenCodeDialect(t *testing.T) {
 		assert.Equal(t, []string{parentHeldExecuting}, got)
 	})
 
-	t.Run("turn 2 text-only keeps on step-finish and clears on session.idle", func(t *testing.T) {
+	t.Run("turn 2 text-only keeps on session.step.ended and clears on session.execution.succeeded", func(t *testing.T) {
 		sh, hh, sent := runTurn1(t)
 
 		// EventModelEnd is intentionally excluded from clearing ask-user.
-		got, info := parentHeldStep(t, sh, hh, sent, stepFinish(t))
+		got, info := parentHeldStep(t, sh, hh, sent, stepEnded(t))
 		assert.Equal(t, "waiting_for_input", info["activity"])
 		assert.Equal(t, ActivitySourceAskUser, info[activitySourceKey])
 		assert.Equal(t, true, info[askUserTurnEndedKey])
 		assert.Empty(t, got)
 
-		// Turn 2 session.idle clears to working as backstop.
-		got, info = parentHeldStep(t, sh, hh, sent, sessionIdle(t))
+		// Turn 2 session.execution.succeeded clears to working as backstop.
+		got, info = parentHeldStep(t, sh, hh, sent, execSucceeded(t))
 		assert.Equal(t, "working", info["activity"])
 		assert.NotContains(t, info, activitySourceKey)
 		assert.NotContains(t, info, askUserTurnEndedKey)

@@ -369,13 +369,13 @@ func runFirstTurnWatchdog(ctx context.Context, cfg harnessWatchdogConfig, readyA
 
 // watchFirstTurnRetraction retracts the first-turn watchdog's own report
 // once the harness shows it did start: a turn event recorded after the
-// report. A harness with no turn-start event for the initial prompt (pi,
-// OpenCode) can show progress only through a tool call, a finished model
-// step or a finished turn, and a long first step can outlast
-// firstTurnTimeout. A tool call clears harness_error through the hook path
-// already, but pi's error-free agent-end does not (agent-end does not clear
-// harness_error in general: Claude's Stop and gemini-cli's AfterAgent fire
-// without an error right after a failed turn).
+// report. A harness with no turn-start event for the initial prompt (such as
+// pi) can show progress only through a tool call, a finished model step or a
+// finished turn, and a long first step can outlast firstTurnTimeout. A tool
+// call clears harness_error through the hook path already, but pi's
+// error-free agent-end does not (agent-end does not clear harness_error in
+// general: Claude's Stop and gemini-cli's AfterAgent fire without an error
+// right after a failed turn).
 //
 // The replace is guarded: only harness_error with this watchdog's own
 // reason becomes working, so a harness_error the hook path set is never

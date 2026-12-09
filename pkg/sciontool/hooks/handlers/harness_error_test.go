@@ -256,26 +256,24 @@ func TestHubHandler_TurnEndErrorReportsHarnessError(t *testing.T) {
 	})
 }
 
-// TestOpencodeHarnessErrorEndToEnd replays the OpenCode bridge's payloads
+// TestOpencodeHarnessErrorEndToEnd replays the OpenCode 2.0 bridge's payloads
 // through the real dialect.yaml, StatusHandler and HubHandler: a 400 turn's
-// gated session.idle carrying the bridge's error sets harness_error on the
-// Hub with the reason, the end-of-turn events that follow keep it, and a
-// follow-up text-only turn (one step-finish, then a clean session.idle)
-// clears it. OpenCode emits no prompt-submit, agent-start or model-start
-// on a later turn, so the error-free model-end is what clears it.
+// session.execution.failed carrying the bridge's structured error sets
+// harness_error on the Hub with the reason, a clean session.execution.succeeded
+// keeps it, and a follow-up step's session.step.ended clears it.
 func TestOpencodeHarnessErrorEndToEnd(t *testing.T) {
 	sh, hh, reports := hubRecorderSetup(t)
 	md := loadOpencodeDialect(t)
 	writeAgentInfoJSON(t, sh, `{"phase":"running","activity":"working","detail":{"message":"Harness started"}}`)
 
-	var stepFinish map[string]interface{}
+	var stepEnded map[string]interface{}
 	for _, rec := range loadOpencodeHookPayloadFixture(t) {
-		if rec["hook_event_name"] == "message.part.updated.step-finish" {
-			stepFinish = rec
+		if rec["hook_event_name"] == "session.step.ended" {
+			stepEnded = rec
 			break
 		}
 	}
-	require.NotNil(t, stepFinish)
+	require.NotNil(t, stepEnded)
 
 	step := func(payload map[string]interface{}) []hubReport {
 		t.Helper()
@@ -287,22 +285,23 @@ func TestOpencodeHarnessErrorEndToEnd(t *testing.T) {
 		return reports()[before:]
 	}
 
-	// 1. The 400 turn ends: the bridge attaches "APIError (status 400)".
+	// 1. The 400 turn ends: the bridge emits session.execution.failed with
+	// "provider.invalid-request (status 400)".
 	got := step(map[string]interface{}{
-		"hook_event_name": "session.idle",
+		"hook_event_name": "session.execution.failed",
 		"session_id":      "ses_err",
-		"error":           "APIError (status 400)",
+		"error":           "provider.invalid-request (status 400)",
 	})
 	require.Len(t, got, 1)
-	assert.Equal(t, hubReport{Activity: "harness_error", Status: "harness_error", Message: "model API: APIError (status 400)"}, got[0])
+	assert.Equal(t, hubReport{Activity: "harness_error", Status: "harness_error", Message: "model API: provider.invalid-request (status 400)"}, got[0])
 	assert.Equal(t, "harness_error", readAgentInfoMap(t, sh.StatusPath)["activity"])
 
-	// 2. A clean session.idle (end-of-turn working) does not clear it.
-	assert.Empty(t, step(map[string]interface{}{"hook_event_name": "session.idle", "session_id": "ses_err"}))
+	// 2. A clean session.execution.succeeded (end-of-turn working) does not clear it.
+	assert.Empty(t, step(map[string]interface{}{"hook_event_name": "session.execution.succeeded", "session_id": "ses_err"}))
 	assert.Equal(t, "harness_error", readAgentInfoMap(t, sh.StatusPath)["activity"])
 
-	// 3. A follow-up text-only turn: its step-finish clears it.
-	got = step(stepFinish)
+	// 3. A follow-up text-only turn: its session.step.ended clears it.
+	got = step(stepEnded)
 	require.Len(t, got, 1)
 	assert.Equal(t, "working", got[0].Activity)
 	info := readAgentInfoMap(t, sh.StatusPath)

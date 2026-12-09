@@ -102,9 +102,9 @@ func IsTurnStartEvent(name string) bool {
 // IsTurnEvent reports whether ev shows the harness running a turn: a
 // turn-start event, or a model-end or agent-end without an error. The
 // error-free ends count because some harnesses send no turn-start event for
-// the initial prompt: OpenCode maps no agent-start, model-start or
-// prompt-submit for it (its first event is a step-finish model-end, a tool
-// call or the turn's agent-end), and pi's prompt-submit is human input only.
+// the initial prompt (for example, pi's prompt-submit is human/RPC input
+// only, so its first event on an initial prompt may be a tool call or the
+// turn's agent-end).
 // A model-end or agent-end with an error is not proof of progress; it is the
 // pending error (or B1's hook path). Neither is an uncounted model-end.
 func IsTurnEvent(ev *hooks.Event) bool {

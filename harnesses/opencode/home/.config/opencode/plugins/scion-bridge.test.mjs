@@ -12,19 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Node built-in test runner (Node >= 18; the opencode harness image has
-// node available, since its Dockerfile installs opencode-ai with `npm
-// install -g`). Run with: node --test scion-bridge.test.mjs
+// Node built-in test runner (Node >= 18; zero external npm dependencies).
+// Run with: node --test harnesses/opencode/home/.config/opencode/plugins/scion-bridge.test.mjs
 //
-// Drives the real, shipped scion-bridge.js against
-// pkg/sciontool/hooks/dialects/testdata/opencode/bus-events-1.18.33.json --
-// a real capture. See pkg/sciontool/hooks/dialects/testdata/opencode/README.md
-// for the fixture's full provenance (opencode-ai version, the mock model
-// server, each run's scenario, every filter and scrub applied); the sibling
-// hook-payloads-1.18.33.jsonl fixture's own provenance is documented in
-// opencode_dialect_test.go. This is the "JS unit test for the bridge" design
-// §9 phase 3b asks for, exercising exactly the code this harness ships, not
-// a reimplementation of it.
+// Drives the shipped OpenCode 2.0 `scion-bridge.js` against scrubbed live
+// `@opencode/cli@2.5.0` wire captures in
+// `pkg/sciontool/hooks/dialects/testdata/opencode/bus-events-2.5.0.json`
+// plus targeted synthetic edge-case tests.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -32,13 +26,26 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createBridgeState, route, sessionErrorText, toolExecuteBeforeData, toolExecuteAfterData } from './scion-bridge.js';
+import plugin, {
+  createBridgeState,
+  route,
+  sessionErrorText,
+  toolExecuteBeforeData,
+  toolExecuteAfterData,
+} from './scion-bridge.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // harnesses/opencode/home/.config/opencode/plugins -> repo root is 6 levels up.
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..', '..', '..', '..');
 const FIXTURE_PATH = path.join(
-  REPO_ROOT, 'pkg', 'sciontool', 'hooks', 'dialects', 'testdata', 'opencode', 'bus-events-1.18.33.json'
+  REPO_ROOT,
+  'pkg',
+  'sciontool',
+  'hooks',
+  'dialects',
+  'testdata',
+  'opencode',
+  'bus-events-2.5.0.json'
 );
 
 function loadFixture() {
@@ -51,8 +58,7 @@ function loadFixture() {
   return byRun;
 }
 
-function emissionsFor(records, name) {
-  const state = createBridgeState();
+function replayEvents(records, state = createBridgeState()) {
   const emissions = [];
   for (const rec of records) {
     if (rec.kind !== 'event') continue;
@@ -60,750 +66,376 @@ function emissionsFor(records, name) {
       emissions.push(emission);
     }
   }
+  return { emissions, state };
+}
+
+function emissionsFor(records, name) {
+  const { emissions } = replayEvents(records);
   return name ? emissions.filter((e) => e.name === name) : emissions;
 }
 
-test('run2: N completed steps give exactly N model-end emissions', () => {
-  const run2 = loadFixture().get('run2');
-  assert.ok(run2 && run2.length > 0, 'fixture must contain run2 records');
-
-  const stepFinishes = emissionsFor(run2, 'message.part.updated.step-finish');
-  assert.equal(stepFinishes.length, 3, 'expected exactly 3 model-end emissions for the 3 real step-finish parts');
+test('default export satisfies OpenCode 2.0 PluginModule.loadServer shape', () => {
+  assert.equal(plugin.id, 'scion.bridge');
+  assert.equal(typeof plugin.setup, 'function');
 });
 
-test('run2: fork replay contributes zero model-end emissions', () => {
-  const run2 = loadFixture().get('run2');
-  const sessionCreated = run2.filter((r) => r.payload.type === 'session.created');
-  assert.equal(sessionCreated.length, 2, 'expected an original session and its fork');
-  const originalSessionID = sessionCreated[0].payload.properties.info.id;
-  const forkedSessionID = sessionCreated[1].payload.properties.info.id;
-  assert.notEqual(originalSessionID, forkedSessionID);
+// ---------------------------------------------------------------------------
+// 1. Multi-step & fork (live 2.5.0 captures)
+// ---------------------------------------------------------------------------
 
-  const stepFinishes = emissionsFor(run2, 'message.part.updated.step-finish');
-  for (const emission of stepFinishes) {
-    assert.equal(emission.data.session_id, originalSessionID, 'every model-end must belong to the original session, never the fork');
+test('multistep: emits session-start, agent-start, 3 paired model-start/end with joined model & canonical tokens, and 1 agent-end', () => {
+  const multistep = loadFixture().get('multistep');
+  assert.ok(multistep && multistep.length > 0, 'fixture must contain multistep records');
+
+  const { emissions, state } = replayEvents(multistep);
+  const byName = (n) => emissions.filter((e) => e.name === n);
+
+  assert.equal(byName('session.created').length, 1);
+  assert.equal(byName('session.execution.started').length, 1);
+  assert.equal(byName('session.execution.succeeded').length, 1);
+  assert.equal(byName('session.step.started').length, 3);
+  assert.equal(byName('session.step.ended').length, 3);
+
+  for (const e of [...byName('session.step.started'), ...byName('session.step.ended')]) {
+    assert.equal(e.data.model, 'mockprov/mock-model');
   }
+
+  const ends = byName('session.step.ended');
+  // Step 1: reasoning=5 must be summed into output_tokens (25 + 5 = 30), cache.read=0.
+  assert.deepEqual(
+    {
+      input_tokens: ends[0].data.input_tokens,
+      output_tokens: ends[0].data.output_tokens,
+      cached_tokens: ends[0].data.cached_tokens,
+      cache_write_tokens: ends[0].data.cache_write_tokens,
+      reasoning_tokens: ends[0].data.reasoning_tokens,
+    },
+    { input_tokens: 400, output_tokens: 30, cached_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 5 }
+  );
+  assert.deepEqual(
+    {
+      input_tokens: ends[1].data.input_tokens,
+      output_tokens: ends[1].data.output_tokens,
+      cached_tokens: ends[1].data.cached_tokens,
+      cache_write_tokens: ends[1].data.cache_write_tokens,
+      reasoning_tokens: ends[1].data.reasoning_tokens,
+    },
+    { input_tokens: 516, output_tokens: 25, cached_tokens: 384, cache_write_tokens: 0, reasoning_tokens: 0 }
+  );
+  assert.deepEqual(
+    {
+      input_tokens: ends[2].data.input_tokens,
+      output_tokens: ends[2].data.output_tokens,
+      cached_tokens: ends[2].data.cached_tokens,
+      cache_write_tokens: ends[2].data.cache_write_tokens,
+      reasoning_tokens: ends[2].data.reasoning_tokens,
+    },
+    { input_tokens: 148, output_tokens: 18, cached_tokens: 1152, cache_write_tokens: 0, reasoning_tokens: 0 }
+  );
+
+  // Completed steps clean up per-step caches.
+  assert.equal(state.modelByMessage.size, 0);
+  assert.equal(state.startedStepIds.size, 0);
 });
 
-test('run2: token math matches the captured step-finish parts, output includes reasoning', () => {
-  const run2 = loadFixture().get('run2');
-  const stepFinishes = emissionsFor(run2, 'message.part.updated.step-finish');
-  assert.equal(stepFinishes.length, 3);
+test('multistep: session.text.delta chunks return [] synchronously', () => {
+  const multistep = loadFixture().get('multistep');
+  const deltas = multistep.filter((r) => r.kind === 'event' && r.payload.type === 'session.text.delta');
+  assert.ok(deltas.length > 0, 'fixture must include session.text.delta to prove synchronous ignore');
 
-  // Real captured values (see fixture provenance): step1 has reasoning=5,
-  // which must be summed into output_tokens (design §3.2), and cache.read=0;
-  // steps 2 and 3 have reasoning=0 and a cache read instead; all 3 steps
-  // carry measured cache.write=0 alongside `total`.
-  assert.deepEqual(
-    { input_tokens: stepFinishes[0].data.input_tokens, output_tokens: stepFinishes[0].data.output_tokens, reasoning_tokens: stepFinishes[0].data.reasoning_tokens, cached_tokens: stepFinishes[0].data.cached_tokens, cache_write_tokens: stepFinishes[0].data.cache_write_tokens },
-    { input_tokens: 400, output_tokens: 30, reasoning_tokens: 5, cached_tokens: 0, cache_write_tokens: 0 }
-  );
-  assert.deepEqual(
-    { input_tokens: stepFinishes[1].data.input_tokens, output_tokens: stepFinishes[1].data.output_tokens, cached_tokens: stepFinishes[1].data.cached_tokens, reasoning_tokens: stepFinishes[1].data.reasoning_tokens, cache_write_tokens: stepFinishes[1].data.cache_write_tokens },
-    { input_tokens: 516, output_tokens: 25, cached_tokens: 384, reasoning_tokens: 0, cache_write_tokens: 0 }
-  );
-  assert.deepEqual(
-    { input_tokens: stepFinishes[2].data.input_tokens, output_tokens: stepFinishes[2].data.output_tokens, cached_tokens: stepFinishes[2].data.cached_tokens, reasoning_tokens: stepFinishes[2].data.reasoning_tokens, cache_write_tokens: stepFinishes[2].data.cache_write_tokens },
-    { input_tokens: 148, output_tokens: 18, cached_tokens: 1152, reasoning_tokens: 0, cache_write_tokens: 0 }
-  );
-});
-
-test('run2: streaming deltas and repeated message.updated add nothing', () => {
-  const run2 = loadFixture().get('run2');
-  const deltaRecords = run2.filter((r) => r.payload.type === 'message.part.delta');
-  assert.ok(deltaRecords.length > 0, 'fixture must include at least one message.part.delta to prove it is ignored');
-
-  const messageUpdatedRecords = run2.filter((r) => r.payload.type === 'message.updated');
-  assert.ok(messageUpdatedRecords.length > 3, 'fixture must include repeated message.updated events (more than one per message)');
-
-  // route() on a state that has ONLY ever seen delta and message.updated
-  // events (no step-finish parts at all) must emit nothing.
   const state = createBridgeState();
-  const emissions = [];
-  for (const rec of [...deltaRecords, ...messageUpdatedRecords]) {
-    emissions.push(...route(state, rec.payload));
+  for (const rec of deltas) {
+    assert.deepEqual(route(state, rec.payload), []);
   }
-  assert.deepEqual(emissions, []);
 });
 
-test('a repeated delivery of the same step-finish part is deduped', () => {
-  const run2 = loadFixture().get('run2');
-
-  // Feed the whole run2 sequence through ONE shared state twice, simulating
-  // a retried delivery.
-  const sharedState = createBridgeState();
-  const combined = [];
-  for (const rec of run2) {
-    if (rec.kind !== 'event') continue;
-    combined.push(...route(sharedState, rec.payload));
-  }
-  const secondPassCombined = [];
-  for (const rec of run2) {
-    if (rec.kind !== 'event') continue;
-    secondPassCombined.push(...route(sharedState, rec.payload));
-  }
-  assert.equal(combined.filter((e) => e.name === 'message.part.updated.step-finish').length, 3);
-  assert.equal(secondPassCombined.filter((e) => e.name === 'message.part.updated.step-finish').length, 0, 'the second delivery of the same (sessionID, messageID, part.id) must be deduped');
-});
-
-test('session and agent-end events route through the event hook', () => {
-  const run2 = loadFixture().get('run2');
-  const sessionCreatedEmissions = emissionsFor(run2, 'session.created');
-  assert.equal(sessionCreatedEmissions.length, 2, 'both the original session and the fork fire session.created');
-
-  const idleEmissions = emissionsFor(run2, 'session.idle');
-  assert.equal(idleEmissions.length, 1);
-});
-
-test('agent-end count matches the number of real prompt cycles, for every real run', () => {
-  // Each run below is one real prompt cycle from the user's perspective, so
-  // each expects exactly one agent-end, for a different reason each time:
-  const expected = {
-    // run2: a 3-step tool loop (bash, read, final answer) is ONE turn --
-    // session.status goes busy repeatedly across the three steps (the raw
-    // capture has 7 busy records for this one run), but the gate is a set
-    // membership check, not a counter, so that collapses to one armed
-    // session, and session.idle fires once at the end. The fork never
-    // receives its own session.idle in this capture (it is a separate,
-    // later-forked session; its own eventual idle, whenever it happens,
-    // would be counted independently for that session), so this run's
-    // total is still 1.
-    run2: 1,
-    // run3: one failed prompt, with several real provider retries.
-    // OpenCode's own processor publishes session.idle twice for this one
-    // cycle (see that test below for the full trace); busy/retry fire
-    // repeatedly before the first idle, but the gate is a set membership
-    // check, not a counter, so the first idle consumes it once and the
-    // second idle -- with nothing setting busy again in between -- is
-    // dropped.
-    run3: 1,
-    // run4: one prompt that requests a tool the user denies permission for,
-    // then finishes with an error message and a single session.idle.
-    run4: 1,
-    // run5: a task-tool call. The child session's own session.idle is
-    // filtered entirely (it is a subagent, not the top-level agent -- see
-    // the child-session tests below), so only the parent's one real idle
-    // is left, and it correctly consumes the parent's own busy signal.
-    run5: 1,
-  };
+test('fork: forked session emits zero replayed model-end events from parent history', () => {
   const byRun = loadFixture();
-  for (const [run, want] of Object.entries(expected)) {
-    const idleEmissions = emissionsFor(byRun.get(run), 'session.idle');
-    assert.equal(idleEmissions.length, want, `${run}: agent-end count = ${idleEmissions.length}, want ${want}`);
+  const multistep = byRun.get('multistep');
+  const fork = byRun.get('fork');
+  assert.ok(fork && fork.length > 0, 'fixture must contain fork records');
+
+  const origSession = multistep.find((r) => r.payload?.type === 'session.created').payload.data.sessionID;
+  const forkEnds = emissionsFor(fork, 'session.step.ended');
+  // The fork run executes 1 new prompt step (0 replayed steps from the 3-step parent).
+  assert.equal(forkEnds.length, 1);
+  assert.notEqual(forkEnds[0].data.session_id, origSession);
+});
+
+test('multistep: duplicate delivery of the same session.step.ended is deduped', () => {
+  const multistep = loadFixture().get('multistep');
+  const shared = createBridgeState();
+  const first = replayEvents(multistep, shared).emissions;
+  const second = replayEvents(multistep, shared).emissions;
+
+  assert.equal(first.filter((e) => e.name === 'session.step.ended').length, 3);
+  assert.equal(second.filter((e) => e.name === 'session.step.ended').length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 2. Tool hooks (multistep & tool_error)
+// ---------------------------------------------------------------------------
+
+test('tool hooks: multistep shell and read extract tool_name, stringified input, session_id, and success: true', () => {
+  const multistep = loadFixture().get('multistep');
+  const befores = multistep.filter((r) => r.kind === 'tool.execute.before');
+  const afters = multistep.filter((r) => r.kind === 'tool.execute.after');
+  assert.equal(befores.length, 2);
+  assert.equal(afters.length, 2);
+
+  const b0 = toolExecuteBeforeData(befores[0].payload);
+  assert.equal(b0.tool_name, 'shell');
+  assert.equal(b0.tool_input, '{"command":"ls -la"}');
+  assert.ok(b0.session_id);
+
+  const b1 = toolExecuteBeforeData(befores[1].payload);
+  assert.equal(b1.tool_name, 'read');
+  assert.equal(b1.tool_input, '{"path":"/workspace/project/README.md"}');
+  assert.ok(b1.session_id);
+
+  for (const a of afters) {
+    const out = toolExecuteAfterData(a.payload);
+    assert.equal(out.success, true);
+    assert.equal(out.error, undefined);
   }
 });
 
-test('run3: session.error emits nothing by itself, and the number of agent-ends equals the number of real prompt cycles', () => {
-  const run3 = loadFixture().get('run3');
-  assert.ok(run3 && run3.length > 0, 'fixture must contain run3 records');
+test('tool_error: missing file read gives success: false (no leaked error.message); shell exit 42 gives success: true', () => {
+  const toolErr = loadFixture().get('tool_error');
+  const afters = toolErr.filter((r) => r.kind === 'tool.execute.after');
+  assert.equal(afters.length, 2);
 
-  const errorEmissions = emissionsFor(run3, 'session.error');
-  assert.deepEqual(errorEmissions, [], 'session.error must never be routed to any lifecycle event');
+  const readAfter = afters.find((r) => r.payload.tool === 'read');
+  const shellAfter = afters.find((r) => r.payload.tool === 'shell');
+  assert.ok(readAfter && shellAfter);
 
-  // The raw capture has two session.idle records for this one failed
-  // prompt (OpenCode's own retry/cleanup behavior: session.error, then
-  // session.idle, then one more message.updated as the assistant message
-  // finalizes, then session.idle again). session.status goes busy/retry
-  // several times before the first idle (this run does hit real provider
-  // retries), but the gate only tracks set membership, not a count, so the
-  // first idle consumes it regardless of how many times it fired. Nothing
-  // sets busy again between the two idles, so the second idle finds
-  // nothing to consume. Net: exactly 1 agent-end, matching the 1 real
-  // prompt cycle in this run.
-  const idleEmissions = emissionsFor(run3, 'session.idle');
-  assert.equal(idleEmissions.length, 1, 'run3 is one real prompt cycle (a failed one), so exactly one agent-end is expected');
+  const readData = toolExecuteAfterData(readAfter.payload);
+  assert.equal(readData.tool_name, 'read');
+  assert.equal(readData.success, false);
+  assert.equal(readData.error, undefined, 'must never carry free-text error.message');
+  assert.deepEqual(Object.keys(readData).sort(), ['session_id', 'success', 'tool_name']);
+
+  const shellData = toolExecuteAfterData(shellAfter.payload);
+  assert.equal(shellData.tool_name, 'shell');
+  assert.equal(shellData.success, true);
 });
 
-test('run3: the captured session.error is carried onto the one agent-end as its name and status only', () => {
-  const run3 = loadFixture().get('run3');
-  const idleEmissions = emissionsFor(run3, 'session.idle');
-  assert.equal(idleEmissions.length, 1);
-  // The capture's error is {name: "APIError", data: {statusCode: 500,
-  // message: "mock upstream failure", responseBody, responseHeaders,
-  // metadata.url, ...}}; only the name and status are carried.
-  assert.equal(idleEmissions[0].data.error, 'APIError (status 500)');
-  assert.deepEqual(Object.keys(idleEmissions[0].data).sort(), ['error', 'session_id']);
+// ---------------------------------------------------------------------------
+// 3. LLM non-retryable failure (llm_error_400)
+// ---------------------------------------------------------------------------
+
+test('llm_error_400: emits step.started -> step.failed (with joined model & error) -> execution.failed (1 agent-end)', () => {
+  const err400 = loadFixture().get('llm_error_400');
+  const { emissions, state } = replayEvents(err400);
+
+  assert.deepEqual(
+    emissions.map((e) => e.name),
+    ['session.execution.started', 'session.step.started', 'session.step.failed', 'session.execution.failed']
+  );
+
+  const stepFailed = emissions[2];
+  assert.equal(stepFailed.data.model, 'mockprov/llm_error_400');
+  assert.equal(stepFailed.data.error, 'provider.invalid-request (status 400)');
+  assert.equal(stepFailed.data.input_tokens, undefined, 'failed step without tokens emits no token fields');
+
+  const execFailed = emissions[3];
+  assert.equal(execFailed.data.error, 'provider.invalid-request (status 400)');
+  assert.ok(!JSON.stringify(emissions).includes('sk-not-real'), 'must never leak provider error body/secrets');
+
+  assert.equal(state.modelByMessage.size, 0);
+  assert.equal(state.startedStepIds.size, 0);
 });
 
-test('run2/run4/run5: turns without a session.error carry no error on their agent-end', () => {
-  const byRun = loadFixture();
-  for (const run of ['run2', 'run4', 'run5']) {
-    for (const emission of emissionsFor(byRun.get(run), 'session.idle')) {
-      assert.equal(emission.data.error, undefined, `${run}: unexpected error on agent-end`);
-    }
+// ---------------------------------------------------------------------------
+// 4. LLM transient retry recovery (llm_retry_recover)
+// ---------------------------------------------------------------------------
+
+test('llm_retry_recover: two step.started with same assistantMessageID emit exactly one model-start and one model-end', () => {
+  const retryRun = loadFixture().get('llm_retry_recover');
+  const rawStarts = retryRun.filter((r) => r.kind === 'event' && r.payload.type === 'session.step.started');
+  const rawRetries = retryRun.filter((r) => r.kind === 'event' && r.payload.type === 'session.retry.scheduled');
+  assert.equal(rawStarts.length, 2, 'fixture must contain 2 raw session.step.started events');
+  assert.equal(rawRetries.length, 1, 'fixture must contain session.retry.scheduled');
+  assert.equal(rawStarts[0].payload.data.assistantMessageID, rawStarts[1].payload.data.assistantMessageID);
+
+  const { emissions } = replayEvents(retryRun);
+  assert.deepEqual(
+    emissions.map((e) => e.name),
+    ['session.execution.started', 'session.step.started', 'session.step.ended', 'session.execution.succeeded']
+  );
+  assert.equal(emissions[2].data.model, 'mockprov/llm_retry_recover');
+  assert.equal(emissions[2].data.input_tokens, 150);
+  assert.equal(emissions[2].data.output_tokens, 12);
+});
+
+// ---------------------------------------------------------------------------
+// 5 & 6. User abort (abort_sigint) & non-user interrupts
+// ---------------------------------------------------------------------------
+
+test('abort_sigint: aborted step.failed emits nothing (cleans state) and execution.interrupted carries reason with no error', () => {
+  const abortRun = loadFixture().get('abort_sigint');
+  const { emissions, state } = replayEvents(abortRun);
+
+  assert.deepEqual(
+    emissions.map((e) => e.name),
+    ['session.execution.started', 'session.step.started', 'session.execution.interrupted']
+  );
+  assert.equal(emissions[2].data.reason, 'user');
+  assert.equal(emissions[2].data.error, undefined);
+
+  assert.equal(state.modelByMessage.size, 0, 'aborted step.failed must still clean up modelByMessage');
+  assert.equal(state.startedStepIds.size, 0, 'aborted step.failed must still clean up startedStepIds');
+});
+
+test('non-user interrupts (shutdown / superseded) emit execution.interrupted with reason and no error', () => {
+  for (const reason of ['shutdown', 'superseded']) {
+    const state = createBridgeState();
+    const out = route(state, {
+      type: 'session.execution.interrupted',
+      data: { sessionID: 'ses_int', reason },
+    });
+    assert.deepEqual(out, [{ name: 'session.execution.interrupted', data: { session_id: 'ses_int', reason } }]);
   }
 });
 
-test('a pending error is attached once, then cleared, so the next turn ends clean', () => {
-  const sessionID = 'ses_synthetic_err_clear';
-  const state = createBridgeState();
-  route(state, { type: 'session.created', properties: { info: { id: sessionID } } });
+// ---------------------------------------------------------------------------
+// 7. Background subagent (subagent)
+// ---------------------------------------------------------------------------
 
-  route(state, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-  route(state, { type: 'session.error', properties: { sessionID, error: { name: 'APIError', data: { message: 'boom' } } } });
-  const first = route(state, { type: 'session.idle', properties: { sessionID } });
-  assert.equal(first.length, 1);
-  assert.equal(first[0].data.error, 'APIError');
-  // OpenCode's own duplicate idle after the error: dropped, as before.
-  assert.deepEqual(route(state, { type: 'session.idle', properties: { sessionID } }), []);
-  assert.equal(state.pendingErrors.has(sessionID), false);
+test('subagent: child session filtered from session-start/agent-start/agent-end, while child model steps are counted', () => {
+  const subRun = loadFixture().get('subagent');
+  const childCreated = subRun.find((r) => r.kind === 'event' && r.payload.type === 'session.created' && r.payload.data.parentID);
+  assert.ok(childCreated, 'fixture must contain child session.created with parentID');
+  const childID = childCreated.payload.data.sessionID;
+  const parentID = childCreated.payload.data.parentID;
 
-  route(state, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-  const second = route(state, { type: 'session.idle', properties: { sessionID } });
-  assert.equal(second.length, 1);
-  assert.equal(second[0].data.error, undefined, 'the next, successful turn must not inherit the previous error');
+  const { emissions, state } = replayEvents(subRun);
+  assert.ok(state.childSessionIds.has(childID));
+
+  // Child session.created and session.execution.* are filtered out.
+  assert.equal(emissions.filter((e) => e.name === 'session.created').length, 0);
+  const execStarts = emissions.filter((e) => e.name === 'session.execution.started');
+  const execEnds = emissions.filter((e) => e.name === 'session.execution.succeeded');
+  assert.equal(execStarts.length, 1);
+  assert.equal(execStarts[0].data.session_id, parentID);
+  assert.equal(execEnds.length, 1);
+  assert.equal(execEnds[0].data.session_id, parentID);
+
+  // Child model steps ARE counted alongside parent steps.
+  const stepEnds = emissions.filter((e) => e.name === 'session.step.ended');
+  assert.ok(stepEnds.some((e) => e.data.session_id === childID), 'child model-end must be counted');
+  assert.ok(stepEnds.some((e) => e.data.session_id === parentID), 'parent model-end must be counted');
 });
 
-test('a session.error outside an armed turn, or for a child session, is not recorded', () => {
-  const state = createBridgeState();
-  const parentID = 'ses_synthetic_err_parent';
-  const childID = 'ses_synthetic_err_child';
-  route(state, { type: 'session.created', properties: { info: { id: parentID } } });
-  route(state, { type: 'session.created', properties: { info: { id: childID, parentID } } });
+// ---------------------------------------------------------------------------
+// 8. Permissions (permission)
+// ---------------------------------------------------------------------------
 
-  // Not armed: belongs to no turn.
-  route(state, { type: 'session.error', properties: { sessionID: parentID, error: { name: 'APIError' } } });
-  assert.equal(state.pendingErrors.has(parentID), false);
-  // Child: its idle is never emitted, so its error would never be consumed.
-  route(state, { type: 'session.status', properties: { sessionID: childID, status: { type: 'busy' } } });
-  route(state, { type: 'session.error', properties: { sessionID: childID, error: { name: 'APIError' } } });
-  assert.equal(state.pendingErrors.has(childID), false);
-  // No sessionID at all (OpenCode can publish a global session.error).
-  assert.deepEqual(route(state, { type: 'session.error', properties: { error: { name: 'APIError' } } }), []);
-  assert.equal(state.pendingErrors.size, 0);
-
-  // The parent's next real turn ends clean.
-  route(state, { type: 'session.status', properties: { sessionID: parentID, status: { type: 'busy' } } });
-  const idle = route(state, { type: 'session.idle', properties: { sessionID: parentID } });
-  assert.equal(idle.length, 1);
-  assert.equal(idle[0].data.error, undefined);
-});
-
-test('a user abort (MessageAbortedError) is not reported as a failed turn', () => {
-  const sessionID = 'ses_synthetic_abort_err';
-  const state = createBridgeState();
-  route(state, { type: 'session.created', properties: { info: { id: sessionID } } });
-  route(state, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-  route(state, { type: 'session.error', properties: { sessionID, error: { name: 'MessageAbortedError', data: { message: 'aborted' } } } });
-  const idle = route(state, { type: 'session.idle', properties: { sessionID } });
-  assert.equal(idle.length, 1);
-  assert.equal(idle[0].data.error, undefined);
-});
-
-test('sessionErrorText carries only the error name and numeric status', () => {
-  assert.equal(sessionErrorText({ name: 'APIError', data: { statusCode: 429, message: 'rate limited' } }), 'APIError (status 429)');
-  assert.equal(sessionErrorText({ name: 'APIError', data: { statusCode: 500 } }), 'APIError (status 500)');
-  assert.equal(sessionErrorText({ name: 'ProviderAuthError', data: { message: 'bad key' } }), 'ProviderAuthError');
-  // A string status is compared numerically.
-  assert.equal(sessionErrorText({ name: 'APIError', data: { statusCode: '401', message: 'bad key' } }), 'APIError (status 401)');
-  // Non-numeric or out-of-range statuses are dropped.
-  for (const statusCode of ['abc', 42, 1000, 401.5, null, undefined, {}]) {
-    assert.equal(sessionErrorText({ name: 'APIError', data: { statusCode } }), 'APIError', String(statusCode));
-  }
-  // Missing or non-identifier names fall back to a fixed string.
-  assert.equal(sessionErrorText(undefined), 'session error');
-  assert.equal(sessionErrorText({ data: { message: 'only a message' } }), 'session error');
-  assert.equal(sessionErrorText({ name: 42 }), 'session error');
-  assert.equal(sessionErrorText({ name: 'Error: key sk-live-abc' }), 'session error');
-  assert.equal(sessionErrorText({ name: 'A'.repeat(65) }), 'session error');
-  assert.equal(sessionErrorText({ name: 'A'.repeat(64) }), 'A'.repeat(64));
-});
-
-test('sessionErrorText never carries provider message text, whatever it contains', () => {
-  const secretish = [
-    'Incorrect API key provided: sk-proj-****abcd',
-    'Authorization: "Bearer abc.def.ghi"',
-    'Basic dXNlcjpwYXNz',
-    'key sk_live_51Habcdef',
-    'key=abc123',
-    'token eyJ.eyJ.sig',
-    'contact someone@example.com',
-    'organization org-AbCdEfGh12345678',
-  ];
-  for (const message of secretish) {
-    for (const statusCode of [undefined, 400, 401, '403', 429, 500]) {
-      const text = sessionErrorText({
-        name: 'APIError',
-        data: { statusCode, message, responseBody: message, metadata: { url: 'https://x/?key=abc' } },
-      });
-      assert.match(text, /^APIError( \(status \d{3}\))?$/, `${message} / ${statusCode}: ${text}`);
-    }
-  }
-  // And end to end through route(): only the structured form reaches the
-  // agent-end emission.
-  const sessionID = 'ses_synthetic_secret';
-  const state = createBridgeState();
-  route(state, { type: 'session.created', properties: { info: { id: sessionID } } });
-  route(state, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-  route(state, { type: 'session.error', properties: { sessionID, error: { name: 'APIError', data: { statusCode: 403, message: secretish[0] } } } });
-  const idle = route(state, { type: 'session.idle', properties: { sessionID } });
-  assert.equal(idle.length, 1);
-  assert.equal(idle[0].data.error, 'APIError (status 403)');
-});
-
-test('run4: permission.asked and permission.replied route through the event hook', () => {
-  // Real capture correction (see the fixture's provenance/README): the
-  // actual runtime event names are permission.asked/permission.replied, not
-  // the installed @opencode-ai/sdk package's declared "permission.updated".
-  const run4 = loadFixture().get('run4');
-  assert.ok(run4 && run4.length > 0, 'fixture must contain run4 records');
-
-  const asked = emissionsFor(run4, 'permission.asked');
+test('permission: permission.asked extracts resources[0] (falling back to action/message/default) and permission.replied emits prompt-submit', () => {
+  const permRun = loadFixture().get('permission');
+  const asked = emissionsFor(permRun, 'permission.asked');
+  const replied = emissionsFor(permRun, 'permission.replied');
   assert.equal(asked.length, 1);
-  assert.equal(typeof asked[0].data.message, 'string');
-  assert.ok(asked[0].data.message.length > 0);
-
-  const replied = emissionsFor(run4, 'permission.replied');
+  assert.equal(asked[0].data.message, 'echo hello_perm');
+  assert.ok(asked[0].data.session_id);
   assert.equal(replied.length, 1);
+  assert.ok(replied[0].data.session_id);
+
+  // Fallback precedence: resources[0] -> action -> message -> 'Permission requested'.
+  const s = createBridgeState();
+  assert.equal(route(s, { type: 'permission.asked', data: { action: 'shell' } })[0].data.message, 'shell');
+  assert.equal(route(s, { type: 'permission.asked', data: { message: 'Allow write?' } })[0].data.message, 'Allow write?');
+  assert.equal(route(s, { type: 'permission.asked', data: {} })[0].data.message, 'Permission requested');
 });
 
-test('tool.execute.before/after: real field shapes, args from output not input', () => {
-  const run2 = loadFixture().get('run2');
-  const before = run2.find((r) => r.kind === 'tool.execute.before');
-  const after = run2.find((r) => r.kind === 'tool.execute.after');
-  assert.ok(before && after, 'fixture must contain a tool.execute.before/after pair');
+// ---------------------------------------------------------------------------
+// 9. Unknown-usage vs measured-zero (synthetic)
+// ---------------------------------------------------------------------------
 
-  const beforeData = toolExecuteBeforeData(before.payload.input, before.payload.output);
-  assert.equal(beforeData.tool_name, before.payload.input.tool);
-  assert.notEqual(beforeData.tool_input, '{}', 'tool_input must come from output.args, not be the old fixed "{}"');
-  assert.deepEqual(JSON.parse(beforeData.tool_input), before.payload.output.args);
-
-  const afterData = toolExecuteAfterData(after.payload.input);
-  assert.equal(afterData.success, true);
-});
-
-test('all-zero tokens with no total still count the call but emit no token fields', () => {
-  const state = createBridgeState();
-  const messageID = 'msg_synthetic_zero';
-  const sessionID = 'ses_synthetic_zero';
-  // Synthetic (not from a capture): a step-finish whose tokens are all zero
-  // and `total` is absent, which design §3.7 treats as unknown usage
-  // ("All-zero tokens with total undefined mean unknown: count the call,
-  // emit no tokens"). This exact shape was not observed in any real
-  // capture, so it is exercised here as a labelled synthetic case.
-  route(state, {
-    type: 'message.updated',
-    properties: { info: { id: messageID, role: 'assistant', providerID: 'p', modelID: 'm', time: { created: 1 } } },
+test('extractStepTokens: suppresses all-zero usage with zero/absent cost, preserves measured zeros and cache.write', () => {
+  const mkEnded = (msgID, tokens, cost) => ({
+    type: 'session.step.ended',
+    data: { sessionID: 'ses_tok', assistantMessageID: msgID, tokens, cost },
   });
-  const emissions = route(state, {
-    type: 'message.part.updated',
-    properties: {
-      part: {
-        id: 'prt_synthetic_zero', sessionID, messageID, type: 'step-finish', reason: 'stop',
-        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-      },
+
+  // All-zero with cost: 0 -> no token fields.
+  let out = route(createBridgeState(), mkEnded('m1', { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, 0));
+  assert.equal(out.length, 1);
+  assert.equal(out[0].data.input_tokens, undefined);
+  assert.equal(out[0].data.output_tokens, undefined);
+
+  // All-zero with cost: undefined -> no token fields.
+  out = route(createBridgeState(), mkEnded('m2', { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, undefined));
+  assert.equal(out[0].data.input_tokens, undefined);
+
+  // Missing tokens -> no token fields.
+  out = route(createBridgeState(), mkEnded('m3', undefined, undefined));
+  assert.equal(out[0].data.input_tokens, undefined);
+
+  // Positive input with measured 0s -> all 5 fields emitted.
+  out = route(createBridgeState(), mkEnded('m4', { input: 400, output: 25, reasoning: 5, cache: { read: 0, write: 0 } }, 0));
+  assert.deepEqual(
+    {
+      input_tokens: out[0].data.input_tokens,
+      output_tokens: out[0].data.output_tokens,
+      cached_tokens: out[0].data.cached_tokens,
+      cache_write_tokens: out[0].data.cache_write_tokens,
+      reasoning_tokens: out[0].data.reasoning_tokens,
     },
-  });
-  assert.equal(emissions.length, 1, 'the call itself is still counted');
-  assert.deepEqual(Object.keys(emissions[0].data).sort(), ['model', 'session_id'].sort(), 'no token fields when usage is unknown, only session_id and the joined model');
+    { input_tokens: 400, output_tokens: 30, cached_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 5 }
+  );
+
+  // Non-zero cache.write -> cache_write_tokens emitted.
+  out = route(createBridgeState(), mkEnded('m5', { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 7 } }, 0));
+  assert.equal(out[0].data.cache_write_tokens, 7);
 });
 
-test('all-zero tokens with total defined emit measured zeros, and absent fields remain omitted', () => {
-  const state = createBridgeState();
-  const messageID = 'msg_synthetic_measured_zero';
-  const sessionID = 'ses_synthetic_measured_zero';
-  route(state, {
-    type: 'message.updated',
-    properties: { info: { id: messageID, role: 'assistant', providerID: 'p', modelID: 'm', time: { created: 1 } } },
-  });
-  const e1 = route(state, {
-    type: 'message.part.updated',
-    properties: {
-      part: {
-        id: 'prt_measured_zero', sessionID, messageID, type: 'step-finish', reason: 'stop',
-        tokens: { total: 0, input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-      },
-    },
-  });
-  assert.equal(e1.length, 1);
-  assert.deepEqual(e1[0].data, {
-    session_id: sessionID,
-    model: 'p/m',
-    input_tokens: 0,
-    output_tokens: 0,
-    cached_tokens: 0,
-    cache_write_tokens: 0,
-    reasoning_tokens: 0,
-  });
+// ---------------------------------------------------------------------------
+// 10. Secret safety (sessionErrorText)
+// ---------------------------------------------------------------------------
 
-  // Absent fields (undefined) are not coerced to 0.
-  const e2 = route(state, {
-    type: 'message.part.updated',
-    properties: {
-      part: {
-        id: 'prt_partial_fields', sessionID, messageID, type: 'step-finish', reason: 'stop',
-        tokens: { total: 100, input: 100, output: 0 },
-      },
-    },
-  });
-  assert.equal(e2.length, 1);
-  assert.deepEqual(e2[0].data, {
-    session_id: sessionID,
-    model: 'p/m',
-    input_tokens: 100,
-    output_tokens: 0,
-  });
-  assert.ok(!Object.hasOwn(e2[0].data, 'cached_tokens'));
-  assert.ok(!Object.hasOwn(e2[0].data, 'cache_write_tokens'));
-  assert.ok(!Object.hasOwn(e2[0].data, 'reasoning_tokens'));
+test('sessionErrorText: accepts hyphenated V2 types + HTTP status, rejects malformed types, never leaks free text', () => {
+  assert.equal(
+    sessionErrorText({
+      type: 'provider.rate-limit',
+      status: 429,
+      message: 'Bearer sk-secret-token-12345',
+      response: { body: 'Authorization: Bearer top-secret' },
+    }),
+    'provider.rate-limit (status 429)'
+  );
+  assert.equal(sessionErrorText({ type: 'provider.invalid-request', status: 400 }), 'provider.invalid-request (status 400)');
+  assert.equal(sessionErrorText({ type: 'provider.internal', status: 500 }), 'provider.internal (status 500)');
+  assert.equal(sessionErrorText({ type: 'provider.auth', status: 99 }), 'provider.auth');
+  assert.equal(sessionErrorText({ type: 'provider.auth', status: 600 }), 'provider.auth');
+  assert.equal(sessionErrorText({ type: 'not valid spaces!' }), 'session error');
+  assert.equal(sessionErrorText({ type: 'a'.repeat(65) }), 'session error');
+  assert.equal(sessionErrorText(null), 'session error');
 });
 
-test('a synthetic non-zero cache_write step-finish maps through the bridge', () => {
-  // Synthetic (not from a capture): the real capture only ever has
-  // cache.write=0, because an OpenAI-compatible mock model has no
-  // cache-write concept. This pins the mapping path itself
-  // (tokens.cache.write -> data.cache_write_tokens) at a non-zero value, so
-  // a typo in either key would fail this test even though the real fixture
-  // alone could not catch it.
-  const state = createBridgeState();
-  const messageID = 'msg_synthetic_cache_write';
-  const sessionID = 'ses_synthetic_cache_write';
-  route(state, {
-    type: 'message.updated',
-    properties: { info: { id: messageID, role: 'assistant', providerID: 'p', modelID: 'm', time: { created: 1 } } },
-  });
-  const emissions = route(state, {
-    type: 'message.part.updated',
-    properties: {
-      part: {
-        id: 'prt_synthetic_cache_write', sessionID, messageID, type: 'step-finish', reason: 'stop',
-        tokens: { total: 107, input: 100, output: 0, reasoning: 0, cache: { read: 0, write: 7 } },
-      },
-    },
-  });
-  assert.equal(emissions.length, 1);
-  assert.equal(emissions[0].data.cache_write_tokens, 7);
-});
+// ---------------------------------------------------------------------------
+// 11. State cleanup & FIFO cap
+// ---------------------------------------------------------------------------
 
-test('bridge caches (liveMessageIds, modelByMessage) evict oldest entries once MAX_CACHE_ENTRIES is exceeded', () => {
+test('state caches stay bounded at MAX_CACHE_ENTRIES (4096)', () => {
   const state = createBridgeState();
-  const cap = 4096;
-  for (let i = 0; i < cap + 10; i++) {
+  for (let i = 0; i < 4200; i++) {
+    route(state, { type: 'session.created', data: { sessionID: `child_${i}`, parentID: 'parent_1' } });
     route(state, {
-      type: 'message.updated',
-      properties: { info: { id: `msg_${i}`, role: 'assistant', providerID: 'p', modelID: 'm', time: { created: i } } },
-    });
-  }
-  assert.ok(state.liveMessageIds.size <= cap, `liveMessageIds.size = ${state.liveMessageIds.size}, want <= ${cap}`);
-  assert.ok(state.modelByMessage.size <= cap, `modelByMessage.size = ${state.modelByMessage.size}, want <= ${cap}`);
-  // The oldest entries (msg_0, msg_1, ...) must be the ones evicted, not
-  // arbitrary ones -- FIFO by insertion order.
-  assert.equal(state.liveMessageIds.has('msg_0'), false);
-  assert.equal(state.liveMessageIds.has(`msg_${cap + 9}`), true);
-});
-
-test('run5: a task-tool subagent child session does not signal session-start or agent-end', () => {
-  const run5 = loadFixture().get('run5');
-  assert.ok(run5 && run5.length > 0, 'fixture must contain run5 records (a real task-tool subagent capture)');
-
-  const sessionCreatedRecords = run5.filter((r) => r.payload.type === 'session.created');
-  assert.equal(sessionCreatedRecords.length, 2, 'expected a parent session and its task-tool child');
-  const parentInfo = sessionCreatedRecords[0].payload.properties.info;
-  const childInfo = sessionCreatedRecords[1].payload.properties.info;
-  assert.equal(parentInfo.parentID, undefined, 'the parent session must have no parentID');
-  assert.equal(childInfo.parentID, parentInfo.id, 'the child session must be parented to the real parent session (real capture, not synthetic)');
-
-  const sessionStartEmissions = emissionsFor(run5, 'session.created');
-  assert.equal(sessionStartEmissions.length, 1, 'only the parent session fires session-start; the child is filtered');
-  assert.equal(sessionStartEmissions[0].data.session_id, parentInfo.id);
-
-  const idleEmissions = emissionsFor(run5, 'session.idle');
-  assert.equal(idleEmissions.length, 1, 'only the parent session fires agent-end; the child going idle must not signal it');
-  assert.equal(idleEmissions[0].data.session_id, parentInfo.id);
-});
-
-test('a session.created with no parentID (e.g. a fork) still fires session-start', () => {
-  // A fork has no parentID at all (confirmed by run2's fork session.created,
-  // see the earlier fork tests above) -- this pins that the child-session
-  // filter is keyed specifically on parentID, not on "any session that
-  // isn't the very first one".
-  const state = createBridgeState();
-  const emissions = route(state, {
-    type: 'session.created',
-    properties: { info: { id: 'ses_no_parent' } },
-  });
-  assert.equal(emissions.length, 1);
-  assert.equal(emissions[0].data.session_id, 'ses_no_parent');
-});
-
-test('session.error is unmapped for both a child session and a top-level session', () => {
-  // Labelled synthetic (not from a capture): a session's turn ends exactly
-  // once, on session.idle (routeSessionIdle's busy/retry gate); routing
-  // session.error to any lifecycle event, for a child or a top-level
-  // session, would count that same turn a second time. See dialect.yaml's
-  // comment above its mappings block for the full reasoning.
-  const state = createBridgeState();
-  const parentID = 'ses_synthetic_parent';
-  const childID = 'ses_synthetic_child';
-
-  route(state, { type: 'session.created', properties: { info: { id: parentID } } });
-  route(state, { type: 'session.created', properties: { info: { id: childID, parentID } } });
-
-  const childErrorEmissions = route(state, {
-    type: 'session.error',
-    properties: { sessionID: childID, error: { data: { message: 'child provider error' } } },
-  });
-  assert.deepEqual(childErrorEmissions, [], 'a child session error must not be routed');
-
-  const parentErrorEmissions = route(state, {
-    type: 'session.error',
-    properties: { sessionID: parentID, error: { data: { message: 'parent provider error' } } },
-  });
-  assert.deepEqual(parentErrorEmissions, [], 'a top-level session error must not be routed either');
-});
-
-test('session.error emits nothing even while the session is armed, with no idle in between (context-overflow auto-compaction path)', () => {
-  // Labelled synthetic: OpenCode's context-overflow-with-auto-compaction
-  // path publishes session.error with NO session.idle following it (the
-  // run loop continues instead of stopping), unlike every other
-  // session.error case this bridge has been tested against, which are all
-  // followed by an idle. This is exactly the shape that would defeat a
-  // mapping that routed session.error through the same gate as
-  // session.idle: busy, then error (already armed, no idle to consume the
-  // arm), then busy again for the continuation, then one real idle. If
-  // session.error consumed or itself produced an agent-end here, the
-  // total would be 2 for this one turn; it must stay 1, and the error
-  // itself must produce no emission at all.
-  const sessionID = 'ses_synthetic_overflow';
-  const state = createBridgeState();
-
-  route(state, { type: 'session.created', properties: { info: { id: sessionID } } });
-  route(state, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-
-  const errorEmissions = route(state, {
-    type: 'session.error',
-    properties: { sessionID, error: { data: { message: 'context overflow' } } },
-  });
-  assert.deepEqual(errorEmissions, [], 'session.error must emit nothing, even while its session is already armed');
-
-  route(state, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-  const idleEmissions = route(state, { type: 'session.idle', properties: { sessionID } });
-
-  assert.equal(idleEmissions.length, 1, 'the one real idle at the end of this turn must give exactly one agent-end');
-  // The run went busy again after the error (it recovered), so the turn did
-  // not end on that error and its agent-end carries none.
-  assert.equal(idleEmissions[0].data.error, undefined, 'a recovered error must not be attached to the eventual agent-end');
-});
-
-// These scenarios reproduce OpenCode v1.18.33's actual SessionProcessor
-// event order (process/halt/cleanup, read from source), not a guessed one.
-// A user abort or provider error publishes session.error, then
-// session.status{idle} and session.idle once from `halt`; `cleanup` then
-// rewrites every in-flight text/reasoning/tool part via
-// message.part.updated (and completes the assistant message); the runner
-// then publishes session.status{idle} and session.idle a second time once
-// it actually finishes. Arming on message or part activity would not work
-// here: cleanup's own part updates would re-arm the gate, giving 2
-// agent-ends for a single aborted or errored turn. Arming only on
-// session.status{busy|retry} avoids this: OpenCode publishes busy from the
-// run loop and processor on each step or attempt of an active run, but
-// never from halt, cleanup, SessionSummary, or an idle-only cancel.
-function driveScenario(events) {
-  const state = createBridgeState();
-  const emissions = [];
-  for (const event of events) {
-    emissions.push(...route(state, event));
-  }
-  return emissions.filter((e) => e.name === 'session.idle').length;
-}
-
-test('a user abort while a tool call is in flight gives exactly one agent-end', () => {
-  // Labelled synthetic: no captured MessageAbortedError payload exists (see
-  // the fixture provenance -- run3 only proves this order for a provider
-  // failure with no part in flight, not a mid-response abort).
-  const sessionID = 'ses_synthetic_abort_tool';
-  const messageID = 'msg_synthetic_abort_tool';
-  const count = driveScenario([
-    { type: 'session.created', properties: { info: { id: sessionID } } },
-    { type: 'message.updated', properties: { info: { id: 'msg_u', sessionID, role: 'user', time: { created: 1 } } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'message.updated', properties: { info: { id: messageID, sessionID, role: 'assistant', time: { created: 2 } } } },
-    { type: 'message.part.updated', properties: { part: { id: 'prt_tool', sessionID, messageID, type: 'tool', state: { status: 'running' } } } },
-    // halt(): session.error, then status idle -> idle #1.
-    { type: 'session.error', properties: { sessionID, error: { name: 'MessageAbortedError' } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'idle' } } },
-    { type: 'session.idle', properties: { sessionID } },
-    // cleanup(): the in-flight tool part is rewritten to an error state,
-    // and the assistant message is completed. Neither sets busy.
-    { type: 'message.part.updated', properties: { part: { id: 'prt_tool', sessionID, messageID, type: 'tool', state: { status: 'error' } } } },
-    { type: 'message.updated', properties: { info: { id: messageID, sessionID, role: 'assistant', time: { created: 2, completed: 3 } } } },
-    // The runner finishes: status idle -> idle #2.
-    { type: 'session.status', properties: { sessionID, status: { type: 'idle' } } },
-    { type: 'session.idle', properties: { sessionID } },
-  ]);
-  assert.equal(count, 1, 'one aborted prompt cycle must give exactly one agent-end, not two');
-});
-
-test('a user abort while text is streaming gives exactly one agent-end', () => {
-  const sessionID = 'ses_synthetic_abort_text';
-  const messageID = 'msg_synthetic_abort_text';
-  const count = driveScenario([
-    { type: 'session.created', properties: { info: { id: sessionID } } },
-    { type: 'message.updated', properties: { info: { id: 'msg_u', sessionID, role: 'user', time: { created: 1 } } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'message.updated', properties: { info: { id: messageID, sessionID, role: 'assistant', time: { created: 2 } } } },
-    { type: 'message.part.updated', properties: { part: { id: 'prt_text', sessionID, messageID, type: 'text', text: 'partial' } } },
-    { type: 'session.error', properties: { sessionID, error: { name: 'MessageAbortedError' } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'idle' } } },
-    { type: 'session.idle', properties: { sessionID } },
-    // cleanup() finalizes the in-flight text part -- another part update
-    // that must not re-arm the gate.
-    { type: 'message.part.updated', properties: { part: { id: 'prt_text', sessionID, messageID, type: 'text', text: 'partial (finalized)' } } },
-    { type: 'message.updated', properties: { info: { id: messageID, sessionID, role: 'assistant', time: { created: 2, completed: 3 } } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'idle' } } },
-    { type: 'session.idle', properties: { sessionID } },
-  ]);
-  assert.equal(count, 1, 'one aborted prompt cycle must give exactly one agent-end, not two');
-});
-
-test('a turn, then a user-message republish, then an idle-only cancel gives exactly one agent-end', () => {
-  // Labelled synthetic: models OpenCode's SessionSummary republishing an
-  // existing user message (via summary.diffs) after a real turn's idle,
-  // followed by SessionRunState.cancel on an already-idle session (which
-  // itself publishes only session.status{idle}/session.idle, no busy).
-  const sessionID = 'ses_synthetic_republish';
-  const messageID = 'msg_synthetic_republish_assistant';
-  const count = driveScenario([
-    { type: 'session.created', properties: { info: { id: sessionID } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'message.updated', properties: { info: { id: 'msg_u', sessionID, role: 'user', time: { created: 1 } } } },
-    { type: 'message.updated', properties: { info: { id: messageID, sessionID, role: 'assistant', providerID: 'p', modelID: 'm', time: { created: 2 } } } },
-    { type: 'message.part.updated', properties: { part: { id: 'prt_sf', sessionID, messageID, type: 'step-finish', tokens: { total: 1, input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } } } },
-    { type: 'message.updated', properties: { info: { id: messageID, sessionID, role: 'assistant', time: { created: 2, completed: 3 } } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'idle' } } },
-    { type: 'session.idle', properties: { sessionID } },
-    // SessionSummary republishes the existing user message; no busy is set.
-    { type: 'message.updated', properties: { info: { id: 'msg_u', sessionID, role: 'user', time: { created: 1 } } } },
-    // An idle-only cancel: no busy was set since the last agent-end.
-    { type: 'session.idle', properties: { sessionID } },
-  ]);
-  assert.equal(count, 1, 'the republish and the idle-only cancel must add nothing to the one real turn');
-});
-
-test('two consecutive prompts in one session give two agent-ends', () => {
-  const sessionID = 'ses_synthetic_two_prompts';
-  const count = driveScenario([
-    { type: 'session.created', properties: { info: { id: sessionID } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'session.idle', properties: { sessionID } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'session.idle', properties: { sessionID } },
-  ]);
-  assert.equal(count, 2, 'two real prompt cycles must give two agent-ends');
-});
-
-test('a retry within one run still gives exactly one agent-end', () => {
-  const sessionID = 'ses_synthetic_retry';
-  const count = driveScenario([
-    { type: 'session.created', properties: { info: { id: sessionID } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'retry', attempt: 1, message: 'rate limited', next: 1000 } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } },
-    { type: 'session.idle', properties: { sessionID } },
-  ]);
-  assert.equal(count, 1, 'a retried run is still one prompt cycle, so one agent-end');
-});
-
-test('a retry with no preceding busy still arms the gate on its own', () => {
-  // Pins that "retry" is checked in routeSessionStatus's arm condition, not
-  // just "busy": a session.idle following only a retry (no busy record at
-  // all first) must still give one agent-end.
-  const sessionID = 'ses_synthetic_retry_only';
-  const count = driveScenario([
-    { type: 'session.created', properties: { info: { id: sessionID } } },
-    { type: 'session.status', properties: { sessionID, status: { type: 'retry', attempt: 1, message: 'rate limited', next: 1000 } } },
-    { type: 'session.idle', properties: { sessionID } },
-  ]);
-  assert.equal(count, 1, 'retry alone must arm the gate, with no busy record required first');
-});
-
-test('bridge caches (seenModelEnds, childSessionIds, busySessionIds, pendingErrors) evict oldest entries once MAX_CACHE_ENTRIES is exceeded', () => {
-  const cap = 4096;
-
-  const modelEndState = createBridgeState();
-  for (let i = 0; i < cap + 10; i++) {
-    const sessionID = `ses_${i}`;
-    const messageID = `msg_${i}`;
-    route(modelEndState, {
-      type: 'message.updated',
-      properties: { info: { id: messageID, role: 'assistant', providerID: 'p', modelID: 'm', time: {} } },
-    });
-    route(modelEndState, {
-      type: 'message.part.updated',
-      properties: {
-        part: { id: `prt_${i}`, sessionID, messageID, type: 'step-finish', reason: 'stop', tokens: { total: 1, input: 1, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
+      type: 'session.step.started',
+      data: {
+        sessionID: 'parent_1',
+        assistantMessageID: `msg_open_${i}`,
+        model: { providerID: 'p', id: 'm' },
       },
     });
-  }
-  assert.ok(modelEndState.seenModelEnds.size <= cap, `seenModelEnds.size = ${modelEndState.seenModelEnds.size}, want <= ${cap}`);
-
-  const childState = createBridgeState();
-  for (let i = 0; i < cap + 10; i++) {
-    route(childState, {
-      type: 'session.created',
-      properties: { info: { id: `ses_child_${i}`, parentID: 'ses_parent' } },
+    route(state, {
+      type: 'session.step.ended',
+      data: { sessionID: 'parent_1', assistantMessageID: `msg_done_${i}` },
     });
   }
-  assert.ok(childState.childSessionIds.size <= cap, `childSessionIds.size = ${childState.childSessionIds.size}, want <= ${cap}`);
-  assert.equal(childState.childSessionIds.has('ses_child_0'), false);
-  assert.equal(childState.childSessionIds.has(`ses_child_${cap + 9}`), true);
-
-  const busyState = createBridgeState();
-  for (let i = 0; i < cap + 10; i++) {
-    route(busyState, {
-      type: 'session.status',
-      properties: { sessionID: `ses_busy_${i}`, status: { type: 'busy' } },
-    });
-  }
-  assert.ok(busyState.busySessionIds.size <= cap, `busySessionIds.size = ${busyState.busySessionIds.size}, want <= ${cap}`);
-  assert.equal(busyState.busySessionIds.has('ses_busy_0'), false);
-  assert.equal(busyState.busySessionIds.has(`ses_busy_${cap + 9}`), true);
-
-  // A known child session is skipped when arming, so it never grows
-  // busySessionIds at all -- its session.idle is unconditionally filtered
-  // anyway (routeSessionIdle), so there would be nothing to consult.
-  const childBusyState = createBridgeState();
-  route(childBusyState, { type: 'session.created', properties: { info: { id: 'ses_child_busy', parentID: 'ses_parent_busy' } } });
-  route(childBusyState, { type: 'session.status', properties: { sessionID: 'ses_child_busy', status: { type: 'busy' } } });
-  assert.equal(childBusyState.busySessionIds.has('ses_child_busy'), false, 'a known child session must not be armed');
-
-  // pendingErrors is bounded the same way: arm and fail many sessions
-  // without any of them going idle.
-  const errorState = createBridgeState();
-  for (let i = 0; i < cap + 10; i++) {
-    const sessionID = `ses_err_${i}`;
-    route(errorState, { type: 'session.status', properties: { sessionID, status: { type: 'busy' } } });
-    route(errorState, { type: 'session.error', properties: { sessionID, error: { name: 'APIError' } } });
-  }
-  assert.ok(errorState.pendingErrors.size <= cap, `pendingErrors.size = ${errorState.pendingErrors.size}, want <= ${cap}`);
-  assert.equal(errorState.pendingErrors.has('ses_err_0'), false);
-  assert.equal(errorState.pendingErrors.has(`ses_err_${cap + 9}`), true);
-});
-
-test('run5: child-session step-finish usage is still counted (not silently dropped)', () => {
-  const run5 = loadFixture().get('run5');
-  const stepFinishes = emissionsFor(run5, 'message.part.updated.step-finish');
-  assert.equal(stepFinishes.length, 4, 'expected 2 model-ends from the parent and 2 from the child');
-
-  const sessionCreatedRecords = run5.filter((r) => r.payload.type === 'session.created');
-  const parentID = sessionCreatedRecords[0].payload.properties.info.id;
-  const childID = sessionCreatedRecords[1].payload.properties.info.id;
-
-  const byInputTokens = (a, b) => a.data.input_tokens - b.data.input_tokens;
-  const childEmissions = stepFinishes.filter((e) => e.data.session_id === childID).sort(byInputTokens);
-  const parentEmissions = stepFinishes.filter((e) => e.data.session_id === parentID).sort(byInputTokens);
-  assert.equal(childEmissions.length, 2, 'expected 2 model-ends from the child session');
-  assert.equal(parentEmissions.length, 2, 'expected 2 model-ends from the parent session');
-
-  // Real captured values (the task mock's scripted usage): 200/10 then 250/8,
-  // for both the child (the subagent's own two steps) and the parent (its
-  // own two steps, driving the task tool then finishing).
-  assert.deepEqual(
-    childEmissions.map((e) => [e.data.input_tokens, e.data.output_tokens]),
-    [[200, 10], [250, 8]]
-  );
-  assert.deepEqual(
-    parentEmissions.map((e) => [e.data.input_tokens, e.data.output_tokens]),
-    [[200, 10], [250, 8]]
-  );
+  assert.equal(state.childSessionIds.size, 4096);
+  assert.equal(state.modelByMessage.size, 4096);
+  assert.equal(state.startedStepIds.size, 4096);
+  assert.equal(state.seenModelEnds.size, 4096);
 });

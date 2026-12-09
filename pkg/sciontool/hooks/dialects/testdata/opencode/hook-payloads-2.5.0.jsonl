@@ -1,0 +1,13 @@
+{"hook_event_name":"session.created","session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
+{"hook_event_name":"session.execution.started","session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
+{"hook_event_name":"session.step.started","session_id":"ses_da3468920ffevFJDUDMmjnJqb4","model":"mockprov/mock-model"}
+{"hook_event_name":"tool.execute.before","tool_name":"shell","tool_input":"{\"command\":\"ls -la\"}","session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
+{"hook_event_name":"tool.execute.after","tool_name":"shell","success":true,"session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
+{"hook_event_name":"session.step.ended","session_id":"ses_da3468920ffevFJDUDMmjnJqb4","model":"mockprov/mock-model","input_tokens":400,"output_tokens":30,"cached_tokens":0,"cache_write_tokens":0,"reasoning_tokens":5}
+{"hook_event_name":"session.step.started","session_id":"ses_da3468920ffevFJDUDMmjnJqb4","model":"mockprov/mock-model"}
+{"hook_event_name":"tool.execute.before","tool_name":"read","tool_input":"{\"path\":\"/workspace/project/README.md\"}","session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
+{"hook_event_name":"tool.execute.after","tool_name":"read","success":true,"session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
+{"hook_event_name":"session.step.ended","session_id":"ses_da3468920ffevFJDUDMmjnJqb4","model":"mockprov/mock-model","input_tokens":516,"output_tokens":25,"cached_tokens":384,"cache_write_tokens":0,"reasoning_tokens":0}
+{"hook_event_name":"session.step.started","session_id":"ses_da3468920ffevFJDUDMmjnJqb4","model":"mockprov/mock-model"}
+{"hook_event_name":"session.step.ended","session_id":"ses_da3468920ffevFJDUDMmjnJqb4","model":"mockprov/mock-model","input_tokens":148,"output_tokens":18,"cached_tokens":1152,"cache_write_tokens":0,"reasoning_tokens":0}
+{"hook_event_name":"session.execution.succeeded","session_id":"ses_da3468920ffevFJDUDMmjnJqb4"}
