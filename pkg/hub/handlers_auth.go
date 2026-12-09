@@ -2438,7 +2438,28 @@ func (s *Server) handleAuthScopes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	options := permissions.UATScopeOptions(false)
+	rawOptions := permissions.UATScopeOptions(false)
+	// E2: omit selectors whose permission is gated by a disabled experiment
+	// before the CanMintSelector eligibility batch and before returning the
+	// response, so disabled selectors never appear or act as an eligibility oracle.
+	options := make([]permissions.Permission, 0, len(rawOptions))
+	for _, opt := range rawOptions {
+		gatedOff := s.uatPermissionGateOff(opt.ID)
+		if !gatedOff {
+			if mapping, ok := permissions.ResolveSelector(opt.UATScope); ok {
+				for _, permID := range mapping.PermissionIDs {
+					if s.uatPermissionGateOff(permID) {
+						gatedOff = true
+						break
+					}
+				}
+			}
+		}
+		if gatedOff {
+			continue
+		}
+		options = append(options, opt)
+	}
 
 	var eligByScope map[string]SelectorEligibility
 	if boundary != nil {

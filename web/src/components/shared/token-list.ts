@@ -826,6 +826,14 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'project:secret_read',
+    label: 'project:secret_read',
+    description:
+      'Read project secret values through agents at runtime; required for the full agent role',
+    resource: 'project',
+    isAlias: false,
+  },
+  {
     value: 'project:update',
     label: 'project:update',
     description: 'Update projects',

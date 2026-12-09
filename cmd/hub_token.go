@@ -370,7 +370,7 @@ func init() {
 	hubTokenCreateCmd.Flags().StringVar(&tokenCreateProject, "project", "", "Project name or ID to scope the token to (required with --boundary project)")
 	hubTokenCreateCmd.Flags().StringVar(&tokenCreateBoundary, "boundary", tokenBoundaryProject, "Token boundary: project (default; needs --project) or hub (no --project)")
 
-	hubTokenCreateCmd.Flags().StringArrayVar(&tokenCreateScopes, "scopes", nil, "Scope to grant (required, repeatable; also accepts a comma-separated list)")
+	hubTokenCreateCmd.Flags().StringArrayVar(&tokenCreateScopes, "scopes", nil, "Scope to grant (required, repeatable; also accepts a comma-separated list). project:secret_read requires the hub experiment hub.uat_secret_read_selector and a project boundary; required with the other full-role selectors to create full agents.")
 	hubTokenCreateCmd.Flags().StringVar(&tokenCreateExpires, "expires", "", "Expiry: "+expiryAcceptedForms+" (default: 90d)")
 	// E.1 descriptive credential metadata: optional, bounded, immutable
 	// after issuance (there is no update command). Requires a hub connection,

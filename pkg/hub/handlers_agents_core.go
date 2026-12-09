@@ -2168,7 +2168,7 @@ func (s *Server) applyCreateEffectCeiling(
 	projectID string,
 	role AgentRole,
 	roleExplicit bool,
-) (ceiling store.EffectCeiling, prov store.AuthorityProvenance, capped AgentRole, ok bool) {
+) (ceiling store.EffectCeiling, prov store.AuthorityProvenance, capped AgentRole, capWarning string, ok bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
 	resource := Resource{Type: "agent", ParentType: "project", ParentID: projectID}
@@ -2181,28 +2181,37 @@ func (s *Server) applyCreateEffectCeiling(
 				"project_id", projectID, "error", err)
 			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 				"Unable to evaluate the credential's delegation ceiling; retry later", nil)
-			return store.EffectCeiling{}, store.AuthorityProvenance{}, "", false
+			return store.EffectCeiling{}, store.AuthorityProvenance{}, "", "", false
 		}
 		logAuthzDenial(r, identity, resource, ActionCreate,
 			"effect ceiling denied: "+string(cause)+": "+err.Error())
 		writeForbiddenDenial(w, ceilingSourceDenialMessage(cause), DeniedByDelegationCeiling)
-		return store.EffectCeiling{}, store.AuthorityProvenance{}, "", false
+		return store.EffectCeiling{}, store.AuthorityProvenance{}, "", "", false
 	}
 
 	// The role cap reads the hop's ceiling as every walk does
 	// (uatHopEffectCeiling); the stored ceiling stays the token's verbatim.
 	capped, cause, allowed := childRoleWithinCeiling(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), role, roleExplicit)
 	if !allowed {
-		msg := noUsableRoleMessage(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling))
 		if roleExplicit {
-			msg = fmt.Sprintf("the credential's scopes do not cover agent role %q; request a role the token covers, request role=none explicitly, or create from a session", role)
+			msg, missing := roleCeilingDenialMessage(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), role, "agent role")
+			msg = s.appendUATSecretReadGateOffHint(msg, missing)
+			logAuthzDenial(r, identity, resource, ActionCreate,
+				"effect ceiling denied: "+string(cause)+": "+msg)
+			writeForbiddenDenialMissingSelectors(w, msg, DeniedByDelegationCeiling, missing)
+			return store.EffectCeiling{}, store.AuthorityProvenance{}, "", "", false
 		}
+		msg := noUsableRoleMessage(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling))
 		logAuthzDenial(r, identity, resource, ActionCreate,
 			"effect ceiling denied: "+string(cause)+": "+msg)
 		writeForbiddenDenial(w, msg, DeniedByDelegationCeiling)
-		return store.EffectCeiling{}, store.AuthorityProvenance{}, "", false
+		return store.EffectCeiling{}, store.AuthorityProvenance{}, "", "", false
 	}
-	return ceiling, prov, capped, true
+	if !roleExplicit && capped != role && prov.SourceCredentialKind == store.SourceCredentialUAT {
+		warn, missing := roleCapWarning(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), role, capped)
+		capWarning = s.appendUATSecretReadGateOffHint(warn, missing)
+	}
+	return ceiling, prov, capped, capWarning, true
 }
 
 // ceilingSourceDenialMessage is the neutral response message for a source
@@ -2541,9 +2550,10 @@ func (s *Server) createAgentInProject(
 	// value.
 	var edgeCeiling store.EffectCeiling
 	var edgeProvenance store.AuthorityProvenance
+	var roleCapWarn string
 	if s.authzService != nil {
 		var ok bool
-		edgeCeiling, edgeProvenance, effectiveRole, ok = s.applyCreateEffectCeiling(w, r, projectID, effectiveRole, req.AgentRole != "")
+		edgeCeiling, edgeProvenance, effectiveRole, roleCapWarn, ok = s.applyCreateEffectCeiling(w, r, projectID, effectiveRole, req.AgentRole != "")
 		if !ok {
 			return
 		}
@@ -3629,6 +3639,11 @@ func (s *Server) createAgentInProject(
 	// is ignored with a warning rather than rejected: a 400 would break
 	// `scion start` run from a linked non-git directory.
 	var warnings []string
+	if roleCapWarn != "" {
+		s.agentLifecycleLog.Info("Agent role capped by UAT delegation ceiling",
+			"agent_id", agent.ID, "project_id", project.ID, "effective_role", effectiveRole, "warning", roleCapWarn)
+		warnings = append(warnings, roleCapWarn)
+	}
 	if project.IsEmptyPerAgent() && len(req.WorkspaceFiles) > 0 {
 		s.agentLifecycleLog.Warn("Ignoring workspace files for empty-per-agent project",
 			"agent_id", agent.ID, "project_id", project.ID, "files", len(req.WorkspaceFiles))

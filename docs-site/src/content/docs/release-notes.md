@@ -17,6 +17,18 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Opt-in `project:secret_read` UAT selector for creating and reincarnating `full` agents
+
+Supersedes the earlier note stating that no user access token grants `project:secret:read` for runtime secret reads or the `full` agent role:
+
+- **Experiment gate (`hub.uat_secret_read_selector`, server layer, alpha, off by default):** Enable per Hub in **Admin → Operations Settings → Experiments** (or `scion hub experiments enable hub.uat_secret_read_selector`). While off, minting `project:secret_read` returns `400` (`invalid scope`), `GET /api/v1/auth/scopes` omits it, and existing tokens behave unchanged.
+- **Project-only boundary and flat-role mint eligibility:** `project:secret_read` is allowed only on project-bounded tokens (`--boundary project`; hub-bounded requests return `boundary_not_allowed`). Only issuers holding `project.secret_read` in the target project's role (`project-owner`, `project-admin`, or a custom project role containing `project.secret_read`) may mint it. No scope alias expands to it.
+- **Exact 16-selector set for `full` agents:** To create or reincarnate a `full` agent from a project-bounded UAT (giving the agent `project:secret:read` in its JWT for runtime project-secret reads), mint the token with:
+  `agent:attach`, `agent:create`, `agent:delete`, `agent:lifecycle`, `agent:set_message_mode`, `gcp_service_account:assign`, `harness_config:list`, `harness_config:read`, `project:read`, `project:secret_read`, `skill:list`, `skill:read`, `template:create`, `template:list`, `template:read`, `template:update`.
+- **Kill-switch scope:** Turning `hub.uat_secret_read_selector` off blocks new mints, omits the selector from `/api/v1/auth/scopes`, and strips `project.secret_read` from live tokens at validation and UAT-backed execution paths (API calls, scheduled fires, Conduit relay sessions, and scope reissues). Agents already created while the flag was on keep their stored delegation edges.
+- **Token revocation vs. derived agents:** Revoking a `project:secret_read` UAT immediately blocks future direct API/HTTP calls, UAT-authored scheduled events and triggers, Conduit relay UAT sessions, and scope reissues citing that token, but does **not** deactivate already-created agents' delegation edges or stop their JWT refresh or runtime secret reads. To remediate a compromised token, **revoke the token AND stop/delete (or reincarnate under a session) any `full` agents it created** (demoting or suspending the issuer also blocks runtime reads immediately).
+- **Downgrade note:** No database migration or `DowngradeFloor` bump is required. However, older Hub binaries do not recognize the `hub.uat_secret_read_selector` gate: tokens already minted with `project:secret_read` retain `project.secret_read` in their stored ceiling and work ungated on older binaries (though older binaries cannot mint new ones). Revoke `project:secret_read` tokens before downgrading if the gate matters.
+
 ## Breaking change: strict two-layer Hub settings precedence (`SCION_SERVER_*` rejected for Layer-1 settings)
 
 Hub server settings now follow a strict two-layer contract with no per-key exceptions:

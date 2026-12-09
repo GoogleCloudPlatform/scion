@@ -624,13 +624,17 @@ func assertCreateWroteNothing(t *testing.T, s store.Store, projectID, slug, dele
 	assert.Empty(t, subs, "no subscription")
 }
 
-// assertCeilingDenial asserts a 403 carrying details.denied_by and returns
-// the message.
+// assertCeilingDenial asserts a 403 carrying details.denied_by (and optional
+// details.missingSelectors) and returns the message.
 func assertCeilingDenial(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	apiErr := decodeTargetAPIError(t, rec)
-	assert.Equal(t, map[string]interface{}{"denied_by": string(DeniedByDelegationCeiling)}, apiErr.Details)
+	require.NotNil(t, apiErr.Details, rec.Body.String())
+	assert.Equal(t, string(DeniedByDelegationCeiling), apiErr.Details["denied_by"])
+	for k := range apiErr.Details {
+		assert.Contains(t, []string{"denied_by", "missingSelectors"}, k, "unexpected detail key %q", k)
+	}
 	return apiErr.Message
 }
 

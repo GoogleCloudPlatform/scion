@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,11 +85,32 @@ func TestScopeReissue_SessionRootedClawback(t *testing.T) {
 	assert.Equal(t, string(AgentRoleBaseline), newEdge.Role)
 }
 
+// rsuSetUATSecretReadExperiment toggles hub.uat_secret_read_selector on srv.
+// Tests exercising a UAT-rooted full-role agent whose token carries
+// project.secret_read enable this experiment so E3 in reissueUATIdentity does
+// not strip project.secret_read and cap the reissued role to baseline.
+func rsuSetUATSecretReadExperiment(t *testing.T, srv *Server, on bool) {
+	t.Helper()
+	cur := srv.experimentRegistry()
+	active := make([]experiments.Experiment, 0, len(cur.All()))
+	for _, e := range cur.All() {
+		if e.Name == experiments.UATSecretReadSelector {
+			e.Default = on
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+	srv.setExperimentRegistry(reg)
+	require.Equal(t, on, srv.experimentEnabled(experiments.UATSecretReadSelector))
+}
+
 // T7: an agent rooted in an access token whose ceiling predates the
 // artifact permissions gains nothing: the token's frozen ceiling is never
 // re-derived.
 func TestScopeReissue_T7_LegacyUATRootedGainsNothing(t *testing.T) {
 	f := newUserReissueFixture(t, "rsu-t7")
+	rsuSetUATSecretReadExperiment(t, f.srv, true)
 	a := f.agent(t, "rsu-t7-agent", AgentRoleFull, state.PhaseRunning)
 	tok, c := f.legacyUAT(t, "rsu-t7-uat")
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, c, uatProv(f.userID, tok.ID))
@@ -110,6 +132,7 @@ func TestScopeReissue_T7_LegacyUATRootedGainsNothing(t *testing.T) {
 // With a token that does carry them, the re-issue equals creation today.
 func TestScopeReissue_UATRootedEqualsTokenCeiling(t *testing.T) {
 	f := newUserReissueFixture(t, "rsu-uat")
+	rsuSetUATSecretReadExperiment(t, f.srv, true)
 	ctx := context.Background()
 	a := f.agent(t, "rsu-uat-agent", AgentRoleFull, state.PhaseRunning)
 	tok, legacy := f.legacyUAT(t, "rsu-uat-tok")
@@ -127,6 +150,29 @@ func TestScopeReissue_UATRootedEqualsTokenCeiling(t *testing.T) {
 	assert.Equal(t, store.SourceCredentialUAT, edge.SourceCredentialKind)
 	assert.Equal(t, tok.ID, edge.SourceCredentialID)
 	assert.ElementsMatch(t, full, edge.PermissionIDs)
+}
+
+// E3 kill switch on scope reissue: when hub.uat_secret_read_selector is off
+// (default), reissueUATIdentity strips project.secret_read from the source UAT
+// ceiling so scope reissue caps a full-role agent down to baseline and never
+// re-grants project.secret_read on the new edge.
+func TestScopeReissue_UATRootedKillSwitchStripsSecretRead(t *testing.T) {
+	f := newUserReissueFixture(t, "rsu-uat-kill")
+	require.False(t, f.srv.experimentEnabled(experiments.UATSecretReadSelector))
+	ctx := context.Background()
+	a := f.agent(t, "rsu-uat-kill-agent", AgentRoleFull, state.PhaseRunning)
+	tok, legacy := f.legacyUAT(t, "rsu-uat-kill-tok")
+	full := boundedCeiling(agentScopeCoverage(ScopesForRole(AgentRoleFull))...).PermissionIDs
+	tok.CeilingPermissionIDs = full
+	require.NoError(t, f.store.DeleteUserAccessToken(ctx, tok.ID))
+	require.NoError(t, f.store.CreateUserAccessToken(ctx, tok))
+	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, legacy, uatProv(f.userID, tok.ID))
+
+	resp := f.run(t, a, false)
+	assert.Equal(t, string(AgentRoleBaseline), resp.RoleAfter)
+	assert.NotContains(t, resp.Added, string(ScopeProjectSkillWrite))
+	edge := f.activeEdge(t, a)
+	assert.NotContains(t, edge.PermissionIDs, "project.secret_read")
 }
 
 // T3 (user delegator): a revoked or expired source token, a missing token

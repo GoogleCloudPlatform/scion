@@ -1179,10 +1179,11 @@ func (s *Server) reincarnateAuthorityFor(w http.ResponseWriter, r *http.Request,
 		return nil, false
 	}
 	if _, cause, allowed := childRoleWithinCeiling(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), role, true); !allowed {
-		msg := fmt.Sprintf("the credential's scopes do not cover the agent's role %q", role)
+		msg, missing := roleCeilingDenialMessage(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), role, "the agent's role")
+		msg = s.appendUATSecretReadGateOffHint(msg, missing)
 		logAuthzDenial(r, identity, resource, ActionLifecycle,
 			"effect ceiling denied: "+string(cause)+": "+msg)
-		writeForbiddenDenial(w, msg, DeniedByDelegationCeiling)
+		writeForbiddenDenialMissingSelectors(w, msg, DeniedByDelegationCeiling, missing)
 		return nil, false
 	}
 	if self {

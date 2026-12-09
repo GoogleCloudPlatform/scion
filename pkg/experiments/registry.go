@@ -144,6 +144,15 @@ const CloudRunEphemeralAgents = "hub.cloudrun_ephemeral_agents"
 // affected projects with a message naming this experiment.
 const BrokerLayoutRepair = "broker.layout_repair"
 
+// UATSecretReadSelector gates the opt-in project:secret_read UAT selector
+// (ptone/scion#11442): while enabled, project owners/admins can mint
+// project-bounded UATs carrying project:secret_read so those tokens can create
+// and reincarnate full agents. While off, minting project:secret_read is
+// refused as an invalid scope, /api/v1/auth/scopes omits it, and ValidateToken
+// strips project.secret_read from live token ceilings. Turning it off does not
+// retroactively strip delegation edges of agents already created while it was on.
+const UATSecretReadSelector = "hub.uat_secret_read_selector"
+
 // K8sWorkloadIdentitySetup gates the hub's Workload Identity setup for the
 // GCP service accounts it mints (ptone/scion#3329 phase 5): at mint, the hub
 // grants roles/iam.workloadIdentityUser on the new account to the
@@ -2003,6 +2012,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#11165",
 		Owner:       "runtime-broker",
 		ReviewBy:    "2027-06-01",
+	},
+	{
+		Name:        UATSecretReadSelector,
+		Title:       "UAT secret-read selector",
+		Description: "Allow user access tokens to carry project:secret_read, so tokens can create and reincarnate full agents. Turning this off strips project.secret_read from live tokens and blocks new mints, but does not retroactively strip delegation edges of agents already created while it was on.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11442",
+		Owner:       "auth",
+		ReviewBy:    "2027-03-09",
 	},
 }
 

@@ -4570,6 +4570,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// RS4: Initialize user access token service with authorization, audit, and
 	// transactional support via the bounded domain service pattern.
 	srv.uatService = NewUserAccessTokenService(s, srv.authzService, logging.Subsystem("hub.uat"))
+	srv.uatService.permissionGateOff = srv.uatPermissionGateOff
 
 	// RS1 R2-R2: Run one-binding migration before accepting traffic.
 	// Idempotent — safe to re-run on every startup. Consolidates legacy

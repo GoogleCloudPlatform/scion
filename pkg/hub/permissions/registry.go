@@ -171,6 +171,7 @@ const (
 	UATScopeTemplateManage      = "template:manage"
 	UATScopeHarnessConfigManage = "harness_config:manage"
 	UATScopeGroupManage         = "group:manage"
+	UATScopeProjectSecretRead   = "project:secret_read"
 )
 
 // UATManageAliases maps each manage-alias scope to its resource type.
@@ -499,7 +500,7 @@ var Registry = []Permission{
 
 	{ID: "agent.status_update", Resource: ResourceAgent, Action: "status_update", AgentScopes: []string{"agent:status:update"}, Description: "Update own agent status", NonRouteUse: []string{"agent token self-status endpoint"}},
 	{ID: "agent.log_append", Resource: ResourceAgent, Action: "log_append", Description: "Append own agent logs", Reserved: "no handler checks agent.log_append; the agent:log:append agent scope maps to no permission while it is reserved"},
-	{ID: "project.secret_read", Resource: ResourceProject, Action: "secret_read", AgentScopes: []string{"project:secret:read"}, Description: "Read project secrets", NonRouteUse: []string{"agent secret/env resolution"}},
+	{ID: "project.secret_read", Resource: ResourceProject, Action: "secret_read", UATScope: "project:secret_read", AgentScopes: []string{"project:secret:read"}, Description: "Read project secret values through agents at runtime; required for the full agent role", NonRouteUse: []string{"agent secret/env resolution"}},
 	{ID: "agent.notify", Resource: ResourceAgent, Action: "notify", AgentScopes: []string{"project:agent:notify"}, Description: "Manage own notification subscriptions", NonRouteUse: []string{"agent notification endpoints"}},
 	{ID: "agent.token_refresh", Resource: ResourceAgent, Action: "token_refresh", AgentScopes: []string{"agent:token:refresh"}, Description: "Refresh own agent token", NonRouteUse: []string{"agent token refresh endpoint"}},
 	{ID: "agent.port_forward", Resource: ResourceAgent, Action: "port_forward", AgentScopes: []string{"agent:port:forward"}, Description: "Register and hold forwarded ports", NonRouteUse: []string{"agent port tunnel endpoints"}},

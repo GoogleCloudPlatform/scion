@@ -3980,6 +3980,7 @@ type SCIMToken struct {
 const (
 	UATScopeProjectRead         = permissions.ResourceProject + ":" + permissions.ActionRead
 	UATScopeProjectUpdate       = permissions.ResourceProject + ":" + permissions.ActionUpdate
+	UATScopeProjectSecretRead   = permissions.UATScopeProjectSecretRead
 	UATScopeAgentCreate         = permissions.ResourceAgent + ":" + permissions.ActionCreate
 	UATScopeAgentRead           = permissions.ResourceAgent + ":" + permissions.ActionRead
 	UATScopeAgentList           = permissions.ResourceAgent + ":" + permissions.ActionList

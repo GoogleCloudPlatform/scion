@@ -307,7 +307,14 @@ Each item delivered this way is logged at `Warn` at most once an hour per agent 
 
 ### Agents created from a user access token
 
-An agent created from a user access token is not a legacy group. Its edge records the token's frozen permission list, which names API actions only, so it never lists the agent-only permissions `secret.deliver`, `env_var.deliver`, `skill_injection.deliver` and `secret.use`. The Hub treats these four as intrinsic to such an edge (`uat_intrinsic`): the token's list does not narrow them, as for an agent created from a sign-in. The stored edge stays the token's list verbatim. The rule applies only to an edge with recorded provenance whose source credential is a user access token of a user, and only at that edge: a narrower hop elsewhere on the chain still bounds it. `project.secret_read` and `agent.identity_token` are not intrinsic.
+An agent created from a user access token is not a legacy group. Its edge records the token's frozen permission list, which names API actions only, so it never lists the agent-only permissions `secret.deliver`, `env_var.deliver`, `skill_injection.deliver` and `secret.use`. The Hub treats these four as intrinsic to such an edge (`uat_intrinsic`): the token's list does not narrow them, as for an agent created from a sign-in. The stored edge stays the token's list verbatim. The rule applies only to an edge with recorded provenance whose source credential is a user access token of a user, and only at that edge: a narrower hop elsewhere on the chain still bounds it. `project.secret_read` and `agent.identity_token` are not intrinsic; `project.secret_read` enters a UAT's hop ceiling only when explicitly minted with the opt-in `project:secret_read` selector while the `hub.uat_secret_read_selector` experiment is enabled:
+
+| Selector | Permission ID | Allowed boundary | Mint eligibility | Experiment gate |
+| :--- | :--- | :--- | :--- | :--- |
+| `project:secret_read` | `project.secret_read` | Project-only (`--boundary project`; hub-bounded requests return `boundary_not_allowed`) | Flat role only: `project-owner`, `project-admin`, or a custom project role holding `project.secret_read`. No alias expands to it. | `hub.uat_secret_read_selector` (server layer, alpha, off by default) |
+
+To create or reincarnate a `full` agent from a project-bounded UAT (with `hub.uat_secret_read_selector` enabled), the token must carry all 16 selectors required for `full`:
+`agent:attach`, `agent:create`, `agent:delete`, `agent:lifecycle`, `agent:set_message_mode`, `gcp_service_account:assign`, `harness_config:list`, `harness_config:read`, `project:read`, `project:secret_read`, `skill:list`, `skill:read`, `template:create`, `template:list`, `template:read`, `template:update`.
 
 So the delivery walk admits these agents strictly, with no fallback and no `Warn`, and applies the root user's project admission, as for any recorded chain. Each use of the rule is counted in the metric `scion.hub.authz.uat_intrinsic` (attributes `permission` and `path`), and the explain output names the step `uat_intrinsic`.
 

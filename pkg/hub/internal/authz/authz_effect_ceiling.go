@@ -87,7 +87,6 @@ var SelfOperationPermissionIDs = []string{
 // of the self-operation set, which applies to every bounded ceiling and only
 // to the bearer itself.
 var NonSelfOperationPermissionIDs = []string{
-	"project.secret_read",
 	"secret.use",
 	"agent.identity_token",
 }
@@ -435,6 +434,37 @@ func NoUsableRoleMessage(c store.EffectCeiling) string {
 		strings.Join(missing, ", ") + "; add them, request role=none explicitly, or create from a session"
 }
 
+// RoleCeilingDenialMessage is the denial message when an explicit role does
+// not fit hop ceiling c, together with the sorted missing UAT selectors (nil
+// when no selector list can be named). Selector names come from the static
+// registry, so the message reveals nothing about any principal. c must be a
+// hop ceiling (UatHopEffectCeiling passed inline by callers).
+func RoleCeilingDenialMessage(c store.EffectCeiling, role agentrole.AgentRole, subject string) (string, []string) {
+	missing := MissingRoleSelectors(c, role)
+	if len(missing) == 0 {
+		return fmt.Sprintf("the credential's scopes do not cover %s %q; request a role the token covers, request role=none explicitly, or create from a session", subject, role), nil
+	}
+	return fmt.Sprintf("the credential's scopes do not cover %s %q; it also needs the selectors %s; add them, request a role the token covers, request role=none explicitly, or create from a session",
+		subject, role, strings.Join(missing, ", ")), missing
+}
+
+// RoleCapWarning formats the warning when a defaulted role was capped from
+// `from` to `to` under hop ceiling c, together with the sorted missing UAT
+// selectors for `from`. Returns ("", nil) when from == to. Selector names
+// come from the static registry, so the warning reveals nothing about any
+// principal. c must be a hop ceiling (UatHopEffectCeiling passed inline).
+func RoleCapWarning(c store.EffectCeiling, from, to agentrole.AgentRole) (string, []string) {
+	if from == to {
+		return "", nil
+	}
+	missing := MissingRoleSelectors(c, from)
+	if len(missing) == 0 {
+		return fmt.Sprintf("agent role capped from %q to %q by the credential's delegation ceiling", from, to), nil
+	}
+	return fmt.Sprintf("agent role capped from %q to %q: the token lacks the selectors %s",
+		from, to, strings.Join(missing, ", ")), missing
+}
+
 // MissingRoleSelectors returns, sorted, the UAT selectors whose permissions
 // a bounded ceiling c lacks for role's non-optional scopes, using the same
 // per-permission rule as CeilingAllowsScope (a self operation never
@@ -442,8 +472,10 @@ func NoUsableRoleMessage(c store.EffectCeiling) string {
 // selector cannot be named (a covered permission without a UAT selector,
 // or a required scope with no registry coverage), so the caller never
 // presents an incomplete list as the full set. c must be a hop ceiling:
-// NoUsableRoleMessage's only caller passes UatHopEffectCeiling inline,
-// which TestUATIntrinsic_CeilingReadersUseHopCeiling enforces.
+// NoUsableRoleMessage, RoleCeilingDenialMessage, and RoleCapWarning are its
+// only callers, and their callers pass UatHopEffectCeiling inline, which
+// TestUATIntrinsic_CeilingReadersUseHopCeiling and
+// TestMissingRoleSelectorsSingleCaller enforce.
 func MissingRoleSelectors(c store.EffectCeiling, role agentrole.AgentRole) []string {
 	if c.Kind != store.EffectCeilingBounded {
 		return nil

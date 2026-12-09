@@ -4998,3 +4998,197 @@ func TestSystemOneInstanceProjects_AuthzAndList(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, recUnauth.Code)
 	})
 }
+
+// TestSystemOneInstances_ProbeProjectSecretRead_UAT verifies UAT authorization
+// for POST /api/v1/admin/system-one/instances/{id}/probe against a
+// project-scoped named-secret instance under hub.uat_secret_read_selector:
+//   - UAT without project:secret_read gets 403 at resolveAndAuthorizeProbeProject;
+//   - UAT with project:secret_read (and project:read, flag on) passes the
+//     project.secret_read authz check in resolveAndAuthorizeProbeProject;
+//   - flipping hub.uat_secret_read_selector off (kill switch, E3) strips
+//     project.secret_read from the same minted UAT so it gets 403;
+//   - at the full HTTP route, project-bounded UATs also remain refused (403)
+//     at requireSystemOneInstancePermission because system_one_instance.execute
+//     is not a UAT-mintable selector.
+func TestSystemOneInstances_ProbeProjectSecretRead_UAT(t *testing.T) {
+	ctx := context.Background()
+	srv, s, localBackend := newSystemOneTestServer(t, true)
+	countingBackend := &countingSecretBackendWrapper{SecretBackend: localBackend}
+	srv.SetSecretBackend(countingBackend)
+
+	setExperiments := func(uatSecretReadOn bool) {
+		ops := srv.GetOperationalSettings()
+		doc := fmt.Sprintf(`{"overrides":{%q:true,%q:%t}}`,
+			experiments.SystemOne, experiments.UATSecretReadSelector, uatSecretReadOn)
+		_, err := ops.Update(ctx, "experiments", json.RawMessage(doc), "test", ops.SectionRevision("experiments"), "managed")
+		require.NoError(t, err)
+		require.Equal(t, uatSecretReadOn, srv.experimentEnabled(experiments.UATSecretReadSelector))
+	}
+
+	superAdmin, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-uat-super", store.SystemRoleSuperAdmin))
+	require.NoError(t, err)
+	projOwner, err := s.GetUser(ctx, hubConfigTokenUser(t, s, "s1-uat-owner", store.SystemRoleHubMember))
+	require.NoError(t, err)
+	ensureHubMembership(ctx, s, projOwner.ID)
+
+	proj := &store.Project{
+		ID:      tid("s1-uat-proj"),
+		Name:    "s1-uat-proj",
+		Slug:    "s1-uat-proj",
+		OwnerID: projOwner.ID,
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+
+	// Grant projOwner project-owner on proj (holds project.read and project.secret_read)
+	// and a hub role with system_one_instance.execute so the user itself can probe.
+	ownerRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projOwner.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+		CreatedBy:        superAdmin.ID,
+	})
+	require.NoError(t, err)
+
+	hubExecRole, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "s1-uat-prober",
+		Description: "System One probe operator for UAT test",
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: []string{"system_one_instance.read", "system_one_instance.execute"},
+	})
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: hubExecRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projOwner.ID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+		CreatedBy:        superAdmin.ID,
+	})
+	require.NoError(t, err)
+
+	_, _, err = localBackend.Set(ctx, &secret.SetSecretInput{
+		Name:       "GEMINI_API_KEY",
+		Value:      "CANARY_S1_UAT_PROJ_SECRET",
+		SecretType: store.SecretTypeEnvironment,
+		Target:     "GEMINI_API_KEY",
+		Scope:      store.ScopeProject,
+		ScopeID:    proj.ID,
+		CreatedBy:  projOwner.ID,
+		UpdatedBy:  projOwner.ID,
+	})
+	require.NoError(t, err)
+
+	createRec := doRequestAsUser(t, srv, superAdmin, http.MethodPost, systemOneAdminPath, map[string]any{
+		"name":    "uat-proj-ref",
+		"adapter": geminidecisions.AdapterName,
+		"model":   "gemini-2.5-flash",
+		"auth": map[string]any{
+			"kind": "api_key",
+			"secretRef": map[string]any{
+				"name":  "GEMINI_API_KEY",
+				"scope": "project",
+			},
+		},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+	inst, err := s.GetSystemOneInstanceByName(ctx, "uat-proj-ref")
+	require.NoError(t, err)
+
+	// Enable hub.uat_secret_read_selector to mint the UATs.
+	setExperiments(true)
+
+	mintCtx := contextWithCredentialContext(
+		contextWithIdentity(ctx, authUser(projOwner)),
+		CredentialContext{Kind: CredentialKindInteractive},
+	)
+	rawWithout, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:    projOwner.ID,
+		Name:      "probe-uat-without-secret-read",
+		ProjectID: proj.ID,
+		Scopes:    []string{store.UATScopeProjectRead},
+	})
+	require.NoError(t, err)
+
+	rawWith, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:    projOwner.ID,
+		Name:      "probe-uat-with-secret-read",
+		ProjectID: proj.ID,
+		Scopes:    []string{store.UATScopeProjectRead, store.UATScopeProjectSecretRead},
+	})
+	require.NoError(t, err)
+
+	// Full HTTP route: both UATs are refused with 403 at requireSystemOneInstancePermission
+	// (system_one_instance.execute has no UAT selector), with 0 secret reads.
+	binSpec := json.RawMessage(`{"version":1,"questions":[{"id":"q_ok","type":"binary","instructions":"Check probe.text."}]}`)
+	for _, tc := range []struct {
+		name string
+		tok  string
+	}{
+		{"without_secret_read", rawWithout},
+		{"with_secret_read", rawWith},
+	} {
+		t.Run("http_route_"+tc.name, func(t *testing.T) {
+			countingBackend.getCalls.Store(0)
+			rec := doRequestWithToken(t, srv, tc.tok, http.MethodPost, systemOneAdminPath+"/uat-proj-ref/probe", map[string]any{
+				"project": proj.ID,
+				"spec":    binSpec,
+				"probe":   map[string]any{"text": "UAT probe attempt."},
+			})
+			assert.Equal(t, http.StatusForbidden, rec.Code, "HTTP probe should refuse UAT (%s): %s", tc.name, rec.Body.String())
+			assert.Zero(t, countingBackend.getCalls.Load())
+		})
+	}
+
+	// Direct project-secret authz step (resolveAndAuthorizeProbeProject) via ValidateToken:
+	t.Run("uat_without_project_secret_read_denied", func(t *testing.T) {
+		scoped, err := srv.uatService.ValidateToken(ctx, rawWithout)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, systemOneAdminPath+"/uat-proj-ref/probe?project="+proj.ID, nil)
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(req.Context(), scoped),
+			CredentialContext{Kind: CredentialKindUAT, ID: scoped.CredentialID()},
+		))
+		gotProjID, ok := srv.resolveAndAuthorizeProbeProject(rec, req, scoped, inst, proj.ID)
+		assert.False(t, ok)
+		assert.Empty(t, gotProjID)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("uat_with_project_secret_read_allowed_when_flag_on", func(t *testing.T) {
+		scoped, err := srv.uatService.ValidateToken(ctx, rawWith)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, systemOneAdminPath+"/uat-proj-ref/probe?project="+proj.ID, nil)
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(req.Context(), scoped),
+			CredentialContext{Kind: CredentialKindUAT, ID: scoped.CredentialID()},
+		))
+		gotProjID, ok := srv.resolveAndAuthorizeProbeProject(rec, req, scoped, inst, proj.ID)
+		assert.True(t, ok, "UAT with project:secret_read should pass resolveAndAuthorizeProbeProject when flag is on")
+		assert.Equal(t, proj.ID, gotProjID)
+	})
+
+	t.Run("kill_switch_flag_off_denies_same_minted_uat", func(t *testing.T) {
+		setExperiments(false)
+		scoped, err := srv.uatService.ValidateToken(ctx, rawWith)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, systemOneAdminPath+"/uat-proj-ref/probe?project="+proj.ID, nil)
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(req.Context(), scoped),
+			CredentialContext{Kind: CredentialKindUAT, ID: scoped.CredentialID()},
+		))
+		gotProjID, ok := srv.resolveAndAuthorizeProbeProject(rec, req, scoped, inst, proj.ID)
+		assert.False(t, ok, "turning hub.uat_secret_read_selector off must strip project.secret_read via E3")
+		assert.Empty(t, gotProjID)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+}

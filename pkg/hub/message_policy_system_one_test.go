@@ -1653,3 +1653,222 @@ func TestAllowMessagePolicyLiveTest_MissingIdentityFailsClosed(t *testing.T) {
 	srv.messagePolicyTestLimiter.mu.Unlock()
 	assert.Zero(t, bucketCount, "missing identity must not allocate or share a rate-limit bucket")
 }
+
+// TestMessagePolicySystemOne_TestRoute_UATSecretRead verifies UAT authorization
+// for POST /api/v1/projects/{id}/message-policies[/{policyId}]/test against a
+// System One rule referencing a project-scoped named secret:
+//   - UAT without project:secret_read gets 403 (0 secret lookups, 0 provider calls);
+//   - UAT with project:secret_read (and project:manage_message_policies +
+//     project:read, with hub.uat_secret_read_selector enabled) passes authz and
+//     completes live evaluation (200);
+//   - flipping hub.uat_secret_read_selector off (kill switch, E3) makes the
+//     same minted UAT get 403 (0 secret lookups, 0 provider calls).
+func TestMessagePolicySystemOne_TestRoute_UATSecretRead(t *testing.T) {
+	ctx := context.Background()
+	f := newMpgFixture(t, true)
+
+	setExps := func(uatSecretReadOn bool) {
+		var active []experiments.Experiment
+		for _, e := range experiments.Default().All() {
+			switch e.Name {
+			case experiments.MessagePolicies, experiments.Decisions, experiments.SystemOne:
+				e.Default = true
+			case experiments.UATSecretReadSelector:
+				e.Default = uatSecretReadOn
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, experiments.Default().Retired())
+		require.NoError(t, err)
+		f.srv.setExperimentRegistry(reg)
+		require.Equal(t, uatSecretReadOn, f.srv.experimentEnabled(experiments.UATSecretReadSelector))
+	}
+	setExps(true)
+
+	localBackend := secret.NewLocalBackend(f.s, "test-hub-id", "test-secret-signing-key")
+	countingBackend := &mpCountingSecretBackend{SecretBackend: localBackend}
+	f.srv.SetSecretBackend(countingBackend)
+	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
+		return nil, egress.ErrAuth
+	})
+
+	admin, err := f.s.GetUser(ctx, hubConfigTokenUser(t, f.s, "mp-uat-sr-admin", store.SystemRoleSuperAdmin))
+	require.NoError(t, err)
+	projOwner, err := f.s.GetUser(ctx, hubConfigTokenUser(t, f.s, "mp-uat-sr-owner", store.SystemRoleHubMember))
+	require.NoError(t, err)
+	ensureHubMembership(ctx, f.s, projOwner.ID)
+
+	ownerRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projOwner.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.project.ID,
+		CreatedBy:        admin.ID,
+	})
+	require.NoError(t, err)
+
+	const projAPIKey = "AIza-mp-uat-sr-project-secret-canary-7711"
+	_, _, err = localBackend.Set(ctx, &secret.SetSecretInput{
+		Name:       systemoneprovider.DefaultGeminiAPIKeySecretName,
+		Value:      projAPIKey,
+		SecretType: store.SecretTypeEnvironment,
+		Scope:      store.ScopeProject,
+		ScopeID:    f.project.ID,
+	})
+	require.NoError(t, err)
+
+	var (
+		providerCalls atomic.Int32
+		seenKeyHeader string
+	)
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerCalls.Add(1)
+		seenKeyHeader = r.Header.Get("x-goog-api-key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"answers": {"asks_choice": {"type": "noul", "noul": 0.96, "confidence": 0.96}},
+			"usage": {"total_input_tokens": 16, "total_output_tokens": 0, "total_tokens": 16}
+		}`))
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	f.srv.setSystemOneRuntimeOptions(
+		systemoneruntime.WithEgressOptionsForTesting(
+			egress.WithDialerForTesting(hubDialectPublicResolver{}, hubDialectTargetDialer{targetAddr: tlsSrv.Listener.Addr().String()}),
+			egress.WithTLSConfigForTesting(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // offline test TLS server
+		),
+	)
+
+	createRec := doRequestAsUser(t, f.srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
+		"name":    "gemini-uat-mp-test",
+		"adapter": "gemini_decisions",
+		"model":   "gemini-2.5-flash",
+		"auth": map[string]any{
+			"kind": "api_key",
+			"secretRef": map[string]any{
+				"name":  systemoneprovider.DefaultGeminiAPIKeySecretName,
+				"scope": systemoneprovider.SecretScopeProject,
+			},
+		},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project.ID, "gemini-uat-mp-test")
+	require.NoError(t, err)
+
+	chainSpec := testChainSpec(
+		`!message.has_choices && judgment_flags.asks_choice`,
+		`{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-uat-mp-test"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`,
+		"Rejected via UAT secret_read test.",
+		"",
+	)
+	storedPol := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
+		Name:          "uat-sr-stored-policy",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:         chainSpec,
+		SystemOneRefs: []string{"gemini-uat-mp-test"},
+		OnUncertain:   store.MessagePolicyOutcomeReject,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}
+	seedChainPolicy(t, ctx, f.s, storedPol)
+
+	mintCtx := contextWithCredentialContext(
+		contextWithIdentity(ctx, authUser(projOwner)),
+		CredentialContext{Kind: CredentialKindInteractive},
+	)
+	rawWithout, _, err := f.srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:    projOwner.ID,
+		Name:      "mp-test-uat-without-secret-read",
+		ProjectID: f.project.ID,
+		Scopes: []string{
+			"project:manage_message_policies",
+			store.UATScopeProjectRead,
+		},
+	})
+	require.NoError(t, err)
+
+	rawWith, _, err := f.srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:    projOwner.ID,
+		Name:      "mp-test-uat-with-secret-read",
+		ProjectID: f.project.ID,
+		Scopes: []string{
+			"project:manage_message_policies",
+			store.UATScopeProjectRead,
+			store.UATScopeProjectSecretRead,
+		},
+	})
+	require.NoError(t, err)
+
+	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
+	sample := &MessagePolicyTestSample{
+		Surface:   store.MessagePolicySurfaceAgentToUser,
+		Body:      "Choose A or B?",
+		Recipient: &messagepolicy.RecipientFacts{Kind: "user", ID: f.alice.ID, Slug: "alice"},
+	}
+	inlineBody := TestMessagePolicyRequest{
+		Mode:        store.MessagePolicyModeEnforce,
+		Scope:       &store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Steps:       chainSpec.Steps,
+		OnUncertain: store.MessagePolicyOutcomeReject,
+		OnFailed:    store.MessagePolicyOutcomeReject,
+		Sample:      sample,
+	}
+	storedBody := TestMessagePolicyRequest{
+		Sample: sample,
+	}
+
+	endpoints := []struct {
+		name string
+		path string
+		body TestMessagePolicyRequest
+	}{
+		{"inline_test", base + "/test", inlineBody},
+		{"stored_test", base + "/" + storedPol.ID + "/test", storedBody},
+	}
+
+	// 1. UAT without project:secret_read gets 403 on both /test and /{policyId}/test.
+	for _, ep := range endpoints {
+		t.Run("without_project_secret_read/"+ep.name, func(t *testing.T) {
+			countingBackend.getCalls.Store(0)
+			providerCalls.Store(0)
+			rec := doRequestWithToken(t, f.srv, rawWithout, http.MethodPost, ep.path, ep.body)
+			assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Zero(t, countingBackend.getCalls.Load(), "403 must make 0 SecretBackend.Get calls")
+			assert.Zero(t, providerCalls.Load(), "403 must make 0 provider calls")
+			assert.NotContains(t, rec.Body.String(), projAPIKey)
+		})
+	}
+
+	// 2. UAT with project:secret_read (flag on) passes authz and evaluates live (200).
+	for _, ep := range endpoints {
+		t.Run("with_project_secret_read_flag_on/"+ep.name, func(t *testing.T) {
+			countingBackend.getCalls.Store(0)
+			providerCalls.Store(0)
+			seenKeyHeader = ""
+			rec := doRequestWithToken(t, f.srv, rawWith, http.MethodPost, ep.path, ep.body)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, int32(1), providerCalls.Load(), "authorized UAT should reach live provider")
+			assert.Equal(t, projAPIKey, seenKeyHeader)
+			assert.NotContains(t, rec.Body.String(), projAPIKey)
+		})
+	}
+
+	// 3. Kill switch: turning hub.uat_secret_read_selector off revokes project:secret_read via E3.
+	setExps(false)
+	for _, ep := range endpoints {
+		t.Run("kill_switch_flag_off/"+ep.name, func(t *testing.T) {
+			countingBackend.getCalls.Store(0)
+			providerCalls.Store(0)
+			rec := doRequestWithToken(t, f.srv, rawWith, http.MethodPost, ep.path, ep.body)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "kill switch off must refuse same minted UAT: %s", rec.Body.String())
+			assert.Zero(t, countingBackend.getCalls.Load(), "kill switch 403 must make 0 SecretBackend.Get calls")
+			assert.Zero(t, providerCalls.Load(), "kill switch 403 must make 0 provider calls")
+			assert.NotContains(t, rec.Body.String(), projAPIKey)
+		})
+	}
+}
