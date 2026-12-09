@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -120,6 +121,8 @@ type triggerServiceDeps interface {
 	TriggerEventAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, ev *store.TriggerEvent) bool
 	WebhookEndpointAccessDecision(ctx context.Context, projectID string, action authzkernel.Action, ep *store.WebhookEndpoint) bool
 	NewTriggerRevealer(ctx context.Context) TriggerRevealer
+	Logger() *slog.Logger
+	ScheduledInitiator(attr store.InitiatorAttribution) firepayload.ScheduledInitiator
 }
 
 // triggerService holds trigger HTTP and authoring handlers decoupled from
@@ -184,4 +187,15 @@ func (svc triggerService) checkAgentReadScope(w http.ResponseWriter, r *http.Req
 		}
 	}
 	return true
+}
+
+// logger returns the server's lifecycle logger via triggerServiceDeps.Logger(),
+// falling back to slog.Default() when deps or its logger is nil.
+func (svc triggerService) logger() *slog.Logger {
+	if svc.d != nil {
+		if l := svc.d.Logger(); l != nil {
+			return l
+		}
+	}
+	return slog.Default()
 }

@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -487,6 +489,78 @@ func TestTriggerDeps_LiveAdapterAndZeroAllocs(t *testing.T) {
 		"triggerDeps.RegisteredTriggerSourcePresetKinds must not allocate more than registeredTriggerSourcePresetKinds")
 	_ = directKinds
 	_ = depsKinds
+
+	// P2e: Logger() and ScheduledInitiator() live adapter, nil fail-closed, and F4 zero-alloc.
+	assert.Same(t, slog.Default(), nilDeps.Logger(), "nil *Server Logger() must fall back to slog.Default()")
+	assert.Same(t, slog.Default(), uninitDeps.Logger(), "unset Server.agentLifecycleLog Logger() must fall back to slog.Default()")
+	customLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv.agentLifecycleLog = customLog
+	assert.Same(t, customLog, deps.Logger(), "live srv.agentLifecycleLog set after construction must be observed by Logger()")
+	srv.agentLifecycleLog = nil
+	assert.Same(t, slog.Default(), deps.Logger(), "clearing srv.agentLifecycleLog must immediately fall back to slog.Default()")
+
+	attributed := store.InitiatorAttribution{
+		AttributionVersion:      1,
+		InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+		InitiatorPrincipalID:    "user-42",
+		InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+		InitiatorCredentialID:   "sess-1",
+	}
+	nilInit := nilDeps.ScheduledInitiator(attributed)
+	assert.True(t, nilInit.LegacyUnknown, "nil *Server ScheduledInitiator must fail closed to LegacyUnknown")
+	assert.Equal(t, store.InitiatorCredentialKindLegacyUnknown, nilInit.CredentialKind)
+	assert.Empty(t, nilInit.PrincipalID)
+
+	gotInit := deps.ScheduledInitiator(attributed)
+	assert.False(t, gotInit.LegacyUnknown)
+	assert.Equal(t, store.DelegationPrincipalUser, gotInit.PrincipalKind)
+	assert.Equal(t, "user-42", gotInit.PrincipalID)
+	assert.Equal(t, store.InitiatorCredentialKindSession, gotInit.CredentialKind)
+
+	legacyInit := deps.ScheduledInitiator(store.InitiatorAttribution{})
+	assert.True(t, legacyInit.LegacyUnknown)
+	assert.Equal(t, store.InitiatorCredentialKindLegacyUnknown, legacyInit.CredentialKind)
+
+	var (
+		gotLogger    *slog.Logger
+		gotInitiator firepayload.ScheduledInitiator
+		nilSrv       *Server
+	)
+	srv.agentLifecycleLog = customLog
+	p2eAllocs := testing.AllocsPerRun(100, func() {
+		gotLogger = deps.Logger()
+		gotLogger = nilDeps.Logger()
+		gotLogger = uninitDeps.Logger()
+		gotInitiator = deps.ScheduledInitiator(attributed)
+		gotInitiator = nilDeps.ScheduledInitiator(attributed)
+		nilSrv.pauseTriggersAuthoredByAgent(ctx, nil)
+		nilSrv.pauseTriggersAuthoredByUser(ctx, "")
+		nilSrv.pauseTriggersTargetingAgent(ctx, nil)
+		srv.pauseTriggersAuthoredByAgent(ctx, nil)
+		srv.pauseTriggersAuthoredByUser(ctx, "")
+		srv.pauseTriggersTargetingAgent(ctx, nil)
+	})
+	srv.agentLifecycleLog = nil
+	assert.Equal(t, float64(0), p2eAllocs, "P2e triggerDeps getters and early-return pause forwarders must be zero-alloc")
+	_ = gotLogger
+	_ = gotInitiator
+
+	// P2e forwarder F4 check: (*Server).pauseTriggerWithReason adds 0 allocs over triggerService.pauseTriggerWithReason.
+	noopTriggerStore := &hubstorefakes.HookStore{
+		OnUpdateTrigger: func(context.Context, *store.Trigger, store.TriggerFieldMask, int64, *store.MutationAuditRecord) error {
+			return nil
+		},
+	}
+	pauseSample := store.Trigger{ID: "tr-pause-alloc", ProjectID: "proj-1", Status: store.TriggerStatusActive, Revision: 1}
+	svc := srv.triggerSvc()
+	directPauseAllocs := testing.AllocsPerRun(100, func() {
+		_ = svc.pauseTriggerWithReason(ctx, noopTriggerStore, pauseSample, store.TriggerStatusReasonSourceDeleted)
+	})
+	fwdPauseAllocs := testing.AllocsPerRun(100, func() {
+		_ = srv.pauseTriggerWithReason(ctx, noopTriggerStore, pauseSample, store.TriggerStatusReasonSourceDeleted)
+	})
+	assert.Equal(t, directPauseAllocs, fwdPauseAllocs,
+		"(*Server).pauseTriggerWithReason forwarder must not allocate more than triggerService.pauseTriggerWithReason")
 }
 
 func TestTriggerService_NilFailClosed(t *testing.T) {
@@ -702,4 +776,41 @@ func TestTriggerService_NilFailClosed(t *testing.T) {
 		assert.Equal(t, "baseline", resp.Actions[2].EffectiveAgentRole)
 		assert.Equal(t, firepayload.DispatchAgentGitHubTokenUserPreferred, resp.Actions[2].GithubToken)
 	})
+
+	// P2e: creator-pause cascades fail closed without panicking on zero-value,
+	// nil-deps, nil *Server, and uninitialized *Server.
+	sampleAgent := &store.Agent{ID: "agent-del-1", ProjectID: "proj-1"}
+	sampleTrigger := store.Trigger{
+		ID:        "tr-del-1",
+		ProjectID: "proj-1",
+		InitiatorAttribution: store.InitiatorAttribution{
+			AttributionVersion:      1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    "user-del-1",
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		svc  triggerService
+	}{
+		{name: "zero_value", svc: zeroSvc},
+		{name: "nil_deps", svc: nilDepsSvc},
+		{name: "nil_server", svc: nilSrv.triggerSvc()},
+		{name: "uninit_server", svc: uninitSrv.triggerSvc()},
+	} {
+		t.Run("creator_pause_"+tc.name, func(t *testing.T) {
+			assert.NotNil(t, tc.svc.logger(), "logger() must always return a non-nil logger")
+			assert.NotPanics(t, func() {
+				tc.svc.pauseTriggersAuthoredByAgent(ctx, sampleAgent)
+				tc.svc.pauseTriggersAuthoredByUser(ctx, "user-del-1")
+				tc.svc.pauseTriggersTargetingAgent(ctx, sampleAgent)
+				tc.svc.pauseTriggersWithAuthority(ctx, "proj-1", store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser, ID: "user-del-1"}, nil)
+			})
+			if tc.name != "uninit_server" {
+				assert.Equal(t, store.ScheduleAuthorityPrincipal{}, tc.svc.triggerAuthorityPrincipal(sampleTrigger),
+					"nil deps / nil *Server triggerAuthorityPrincipal must return zero principal")
+			}
+		})
+	}
 }

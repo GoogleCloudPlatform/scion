@@ -20,32 +20,37 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// triggerCreatorPausePageSize is the page size for scanning active triggers
+// during creator/target deletion cascades (matches scheduleCreatorPausePageSize).
+const triggerCreatorPausePageSize = 200
 
 // pauseTriggersAuthoredByAgent pauses, with status reason creator_deleted,
 // every active trigger in the agent's project whose recorded authority is the
 // agent (§5.6). Runs in its own step/budget separate from schedule pausing;
 // the fire-time standing check remains the backstop.
-func (s *Server) pauseTriggersAuthoredByAgent(ctx context.Context, agent *store.Agent) {
-	if agent == nil || agent.ID == "" || agent.ProjectID == "" {
+func (svc triggerService) pauseTriggersAuthoredByAgent(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ID == "" || agent.ProjectID == "" || svc.d == nil {
 		return
 	}
-	s.pauseTriggersWithAuthority(ctx, agent.ProjectID,
+	svc.pauseTriggersWithAuthority(ctx, agent.ProjectID,
 		store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: agent.ID},
-		s.agentLifecycleLog.With("agent_id", agent.ID, "project_id", agent.ProjectID))
+		svc.logger().With("agent_id", agent.ID, "project_id", agent.ProjectID))
 }
 
 // pauseTriggersAuthoredByUser pauses, with status reason creator_deleted,
 // every active trigger in any project whose recorded authority is the user
 // (§5.6). Runs separately from schedule pausing; the fire-time standing check
 // remains the backstop.
-func (s *Server) pauseTriggersAuthoredByUser(ctx context.Context, userID string) {
-	if userID == "" {
+func (svc triggerService) pauseTriggersAuthoredByUser(ctx context.Context, userID string) {
+	if userID == "" || svc.d == nil {
 		return
 	}
-	s.pauseTriggersWithAuthority(ctx, "",
+	svc.pauseTriggersWithAuthority(ctx, "",
 		store.ScheduleAuthorityPrincipal{Kind: store.DelegationPrincipalUser, ID: userID},
 		slog.Default().With("subsystem", "triggers", "user_id", userID))
 }
@@ -53,8 +58,11 @@ func (s *Server) pauseTriggersAuthoredByUser(ctx context.Context, userID string)
 // triggerAuthorityPrincipal returns the principal the trigger's recorded
 // authority resolves to, or the zero value for legacy attribution with no
 // recorded principal.
-func (s *Server) triggerAuthorityPrincipal(tr store.Trigger) store.ScheduleAuthorityPrincipal {
-	initiator := s.scheduledInitiator(tr.InitiatorAttribution)
+func (svc triggerService) triggerAuthorityPrincipal(tr store.Trigger) store.ScheduleAuthorityPrincipal {
+	if svc.d == nil {
+		return store.ScheduleAuthorityPrincipal{}
+	}
+	initiator := svc.d.ScheduledInitiator(tr.InitiatorAttribution)
 	if initiator.LegacyUnknown || initiator.PrincipalID == "" {
 		return store.ScheduleAuthorityPrincipal{}
 	}
@@ -65,7 +73,7 @@ const triggerAutoPauseMaxAttempts = 3
 
 // pauseTriggerWithReason pauses tr with a system status reason, conditioned on
 // the revision tr was read with so a concurrent resume or edit is never clobbered.
-func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
+func (svc triggerService) pauseTriggerWithReason(ctx context.Context, ts store.TriggerStore, tr store.Trigger, reason string) error {
 	tr.Status = store.TriggerStatusPaused
 	tr.StatusReason = reason
 	fields := store.TriggerFieldMask{Status: true}
@@ -78,7 +86,7 @@ func (s *Server) pauseTriggerWithReason(ctx context.Context, ts store.TriggerSto
 // only when the row was deleted or the predicate no longer holds (e.g. already
 // paused, re-attributed to a live principal, or retargeted). Exhausting the
 // retry bound logs a Warn with trigger_id.
-func (s *Server) pauseTriggerWithRetry(
+func (svc triggerService) pauseTriggerWithRetry(
 	ctx context.Context,
 	ts store.TriggerStore,
 	tr store.Trigger,
@@ -92,7 +100,7 @@ func (s *Server) pauseTriggerWithRetry(
 			log.Warn(failMsg, "trigger_id", tr.ID, "error", err)
 			return false
 		}
-		err := s.pauseTriggerWithReason(ctx, ts, tr, reason)
+		err := svc.pauseTriggerWithReason(ctx, ts, tr, reason)
 		switch {
 		case err == nil:
 			return true
@@ -131,14 +139,20 @@ func (s *Server) pauseTriggerWithRetry(
 // active trigger whose recorded authority is principal, in projectID or, when
 // projectID is empty, in every project (§5.6). Uses the same page size and
 // revision-CAS pattern as pauseSchedulesWithAuthority.
-func (s *Server) pauseTriggersWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
-	ts, ok := s.store.(store.TriggerStore)
+func (svc triggerService) pauseTriggersWithAuthority(ctx context.Context, projectID string, principal store.ScheduleAuthorityPrincipal, log *slog.Logger) {
+	if svc.d == nil {
+		return
+	}
+	ts, ok := svc.d.Store().(store.TriggerStore)
 	if !ok || ts == nil {
 		return
 	}
+	if log == nil {
+		log = svc.logger()
+	}
 
 	var matches []store.Trigger
-	opts := store.ListOptions{Limit: scheduleCreatorPausePageSize, SkipTotalCount: true}
+	opts := store.ListOptions{Limit: triggerCreatorPausePageSize, SkipTotalCount: true}
 	for {
 		page, err := ts.ListTriggers(ctx, store.TriggerFilter{
 			ProjectID:          projectID,
@@ -150,7 +164,7 @@ func (s *Server) pauseTriggersWithAuthority(ctx context.Context, projectID strin
 			break
 		}
 		for _, tr := range page.Items {
-			if s.triggerAuthorityPrincipal(tr) == principal {
+			if svc.triggerAuthorityPrincipal(tr) == principal {
 				matches = append(matches, tr)
 			}
 		}
@@ -161,7 +175,7 @@ func (s *Server) pauseTriggersWithAuthority(ctx context.Context, projectID strin
 	}
 
 	stillMatches := func(cur store.Trigger) bool {
-		return cur.Status == store.TriggerStatusActive && s.triggerAuthorityPrincipal(cur) == principal
+		return cur.Status == store.TriggerStatusActive && svc.triggerAuthorityPrincipal(cur) == principal
 	}
 
 	paused := 0
@@ -171,7 +185,7 @@ func (s *Server) pauseTriggersWithAuthority(ctx context.Context, projectID strin
 				"unpaused", len(matches)-i, "error", err)
 			break
 		}
-		if s.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonCreatorDeleted, stillMatches, log,
+		if svc.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonCreatorDeleted, stillMatches, log,
 			"Failed to pause trigger whose authority is a deleted principal") {
 			paused++
 		}
@@ -188,7 +202,7 @@ func triggerTargetsAgent(tr store.Trigger, agentID string) bool {
 	if agentID == "" {
 		return false
 	}
-	actions, err := triggerActions(tr)
+	actions, err := trigger.Actions(tr)
 	if err != nil {
 		return false
 	}
@@ -198,7 +212,7 @@ func triggerTargetsAgent(tr store.Trigger, agentID string) bool {
 			if trigger.ActionIsDispatchClass(act) {
 				continue
 			}
-			var p MessageEventPayload
+			var p firepayload.MessageEventPayload
 			if err := json.Unmarshal([]byte(act.Payload), &p); err != nil {
 				continue
 			}
@@ -206,7 +220,7 @@ func triggerTargetsAgent(tr store.Trigger, agentID string) bool {
 				return true
 			}
 		case store.TriggerActionExec:
-			targetID := execPayloadTarget(act.Payload)
+			targetID := firepayload.ExecPayloadTarget(act.Payload)
 			if targetID != "" && targetID == agentID {
 				return true
 			}
@@ -223,21 +237,21 @@ func triggerTargetsAgent(tr store.Trigger, agentID string) bool {
 // Queries are filtered in SQL by active status, target-bearing action types,
 // and target agent ID with SkipTotalCount, and matching rows are paused page by
 // page so keyset pagination stays stable and progress is never lost on timeout.
-func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.Agent) {
-	if agent == nil || agent.ID == "" {
+func (svc triggerService) pauseTriggersTargetingAgent(ctx context.Context, agent *store.Agent) {
+	if agent == nil || agent.ID == "" || svc.d == nil {
 		return
 	}
-	ts, ok := s.store.(store.TriggerStore)
+	ts, ok := svc.d.Store().(store.TriggerStore)
 	if !ok || ts == nil {
 		return
 	}
-	log := s.agentLifecycleLog.With("agent_id", agent.ID, "project_id", agent.ProjectID)
+	log := svc.logger().With("agent_id", agent.ID, "project_id", agent.ProjectID)
 	stillMatches := func(cur store.Trigger) bool {
 		return cur.Status == store.TriggerStatusActive && triggerTargetsAgent(cur, agent.ID)
 	}
 
 	paused := 0
-	opts := store.ListOptions{Limit: scheduleCreatorPausePageSize, SkipTotalCount: true}
+	opts := store.ListOptions{Limit: triggerCreatorPausePageSize, SkipTotalCount: true}
 	filter := store.TriggerFilter{
 		Status:        store.TriggerStatusActive,
 		ActionTypes:   []string{store.TriggerActionMessage, store.TriggerActionExec},
@@ -265,7 +279,7 @@ func (s *Server) pauseTriggersTargetingAgent(ctx context.Context, agent *store.A
 				stopped = true
 				break
 			}
-			if s.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonTargetDeleted, stillMatches, log,
+			if svc.pauseTriggerWithRetry(ctx, ts, tr, store.TriggerStatusReasonTargetDeleted, stillMatches, log,
 				"Failed to pause trigger targeting deleted agent") {
 				paused++
 			}
